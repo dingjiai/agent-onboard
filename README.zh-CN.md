@@ -1,0 +1,103 @@
+<div align="center">
+
+# agent-onboard
+
+**一条命令，零门槛配置 AI 编程助手。**
+
+[English](README.md) | 简体中文 (当前)
+
+无需翻墙 · 无需预装 Node.js · 无需管理员权限 · 零内置商业渠道 · 零意外扣费
+
+[快速开始](#快速开始) · [命令一览](#命令一览) · [安全与信任原则](#安全与信任原则) · [代码签名政策](#代码签名政策) · [下载发布版](https://github.com/dingjiai/agent-onboard/releases) · [问题反馈](https://github.com/dingjiai/agent-onboard/issues)
+
+[![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#v1-支持范围windows)
+[![Go](https://img.shields.io/github/go-mod/go-version/dingjiai/agent-onboard?label=Go&style=flat-square&color=00ADD8)](go.mod)
+[![License](https://img.shields.io/github/license/dingjiai/agent-onboard?label=License&style=flat-square&color=blue)](LICENSE)
+
+</div>
+
+---
+
+`agent-onboard` 是一个独立、开源的单文件初始化工具，专为从未打开过终端的用户设计：**无需翻墙、无需预装 Node.js、无需管理员权限、无需懂英文**。
+
+## 核心特性
+
+| 特性 | 说明 |
+| --- | --- |
+| **一键全中文向导** | 自动串联环境诊断（`doctor`）、依赖安装（`install`）与配置写入（`configure`），全程中文提示。 |
+| **免翻墙极速安装** | 当本机缺少或 Node.js `< 18` 时，通过国内镜像（`npmmirror.com`）自动安装便携版 Node.js LTS 与 `@openai/codex`。 |
+| **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
+| **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，v1 版本不捆绑任何商业渠道预设或推广链接。 |
+| **默认零扣费校验** | 向导默认仅通过免费的 `GET /models` 接口验证 Key 并自动选择模型；真实对话扣费探针仅在手动运行 `agent-onboard verify` 时触发。 |
+| **写前备份 & 一键卸载** | 首次修改前自动备份 `~/.codex/config.toml` 与 `auth.json`（保留原有注释与配置），随时可无痕恢复与卸载。 |
+
+## v1 支持范围（Windows）
+
+- **目标工具**：**Codex CLI**（`@openai/codex`）+ **Codex App**（自动检测桌面端并共享 `~/.codex` 配置；未安装桌面端时提供清晰中文指引）。
+- **运行平台**：Windows 10/11 64 位（`amd64` / `arm64`）；底层架构接口与 CI 编译检查保持跨平台兼容（`windows` / `macos` / `linux`）。
+- **零内置商业渠道**：完全中立，由用户自行输入 API BaseURL 与 API Key。
+
+## 快速开始
+
+1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的 Windows 可执行文件（`amd64` 或 `arm64`）。
+2. 双击运行 `agent-onboard.exe`，或在 PowerShell 中执行：
+
+```powershell
+.\agent-onboard.exe
+```
+
+3. 按照中文交互提示完成环境检查、便携版 Node.js LTS + Codex CLI 安装及 `~/.codex` 配置。
+
+> [!TIP]
+> 如需在脚本中无交互运行，请通过环境变量 `AGENT_ONBOARD_API_KEY` 传入 API Key。出于安全红线，程序会主动拒绝 `-k` / `--api-key` 等明文命令行参数，防止密钥泄露到历史记录或进程列表。
+
+## 命令一览
+
+| 命令 | 说明 |
+| --- | --- |
+| `agent-onboard` | 默认一键初始化向导（`doctor` → `install` → `configure`） |
+| `agent-onboard doctor` | 只读环境诊断（系统版本、架构、磁盘、国内镜像、Node.js、Codex CLI/App） |
+| `agent-onboard install` | 通过国内镜像在用户目录安装便携版 Node.js LTS 与 Codex CLI |
+| `agent-onboard configure` | 配置或恢复 Codex 设置（支持 `--restore`、`--auth-mode`、`--model`） |
+| `agent-onboard verify` | 显式发送极小额 `POST /responses` 对话探针以验证连通性（会产生极少正常调用费） |
+| `agent-onboard uninstall` | 恢复 Codex 备份并移除托管 Node/CLI 与用户级 `PATH`（支持 `--yes`、`--force`） |
+| `agent-onboard update` | 检查并执行带 SHA-256 校验的自我更新（支持 `--check`、`--manifest <URL>`） |
+| `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
+
+## 安全与信任原则
+
+- **密钥绝不进入命令行参数、日志或终端历史**：API Key 通过关闭回显的隐藏输入或 `AGENT_ONBOARD_API_KEY` 读取。
+- **写前自动备份**：首次修改前备份 `~/.codex/config.toml` 与 `auth.json`，保留原有注释与无关配置段，恢复时校验 SHA-256 防篡改。
+- **先校验后执行**：下载的安装包与更新二进制在解压或执行前强制验证 SHA-256 校验和。
+- **最小权限原则**：不请求 UAC 提权，仅操作当前用户目录与 `HKCU\Environment`。
+- **Windows 代码签名门禁**：公开 v1 正式版强制启用 Windows 代码签名，消除 SmartScreen 安全拦截提示。
+
+如需报告安全漏洞或查看完整安全声明，请参阅 [SECURITY.md](SECURITY.md)。
+
+## 本地开发与测试
+
+所有本地测试均运行在隔离临时目录（`t.TempDir()`）中，配合 mock HTTP 服务与 mock PATH 存储，绝不触碰宿主机 `~/.codex`、Node/Codex 安装或注册表：
+
+```powershell
+go vet ./...
+go test -v ./...
+go build -o agent-onboard.exe ./cmd/agent-onboard
+```
+
+欢迎参与贡献，请查阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。
+
+## 代码签名政策
+
+免费代码签名由 [SignPath.io](https://signpath.io) 提供，数字证书由 [SignPath Foundation](https://signpath.org) 颁发。
+
+- **角色与审批**：
+  - **作者 / 提交者与审查者**：[@dingjiai](https://github.com/dingjiai)
+  - **审批者**：[@dingjiai](https://github.com/dingjiai)（所有发布签名请求均需人工审批，GitHub 与 SignPath 账号均已开启 MFA）。
+- **隐私声明**：除非用户或安装/操作者明确请求，本程序不会向任何网络系统传输任何信息。API Key 仅保存在本机（`~/.codex`），绝不上传或写入日志。
+- **完全卸载**：随时运行 `agent-onboard uninstall` 即可恢复备份配置文件，并移除所有托管程序及用户级 `PATH` 条目。
+
+## 开源协议
+
+[MIT](LICENSE) © 2026 DingJiaAI

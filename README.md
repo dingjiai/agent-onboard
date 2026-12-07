@@ -1,29 +1,70 @@
+<div align="center">
+
 # agent-onboard
 
-> Onboard any AI coding agent in one command.
+**Onboard any AI coding agent in one command.**
+
+English (Current) | [简体中文](README.zh-CN.md)
+
+No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors · Zero Surprise Billing
+
+[Quick Start](#quick-start) · [Commands](#commands) · [Security](#security--trust-principles) · [Code Signing](#code-signing-policy) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
+
+[![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#v1-scope-windows)
+[![Go](https://img.shields.io/github/go-mod/go-version/dingjiai/agent-onboard?label=Go&style=flat-square&color=00ADD8)](go.mod)
+[![License](https://img.shields.io/github/license/dingjiai/agent-onboard?label=License&style=flat-square&color=blue)](LICENSE)
+
+</div>
+
+---
 
 `agent-onboard` is an independent, open-source single-binary onboarding tool for people who have never opened a terminal: **no VPN, no pre-installed Node.js, no admin rights, and no English required**.
 
+## Highlights
+
+| Capability | What `agent-onboard` Does |
+| --- | --- |
+| **One-command wizard** | Runs diagnostics (`doctor`), installs missing runtimes (`install`), and configures Codex (`configure`) in a guided Chinese interactive flow. |
+| **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`) and `@openai/codex` via domestic mirrors (`npmmirror.com`). |
+| **Zero admin rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
+| **Vendor-neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled in v1. |
+| **Zero surprise billing** | Default onboarding validates your API Key and auto-selects a default Codex model using free `GET /models`. Live `/responses` probes run only when you explicitly invoke `agent-onboard verify`. |
+| **Safe backup & clean uninstall** | Backs up `~/.codex/config.toml` and `auth.json` before first write (preserving comments) and cleanly restores them on `uninstall`. |
+
 ## v1 Scope (Windows)
 
-- **Targets**: **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, with clear Chinese manual install guidance when desktop app is not yet installed).
+- **Targets**: **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, with clear Chinese manual install guidance when the desktop app is not yet installed).
 - **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI compile checks remain cross-platform (`windows` / `macos` / `linux`).
 - **Zero built-in vendors**: Bring your own API BaseURL and API Key. No vendor presets or commercial links are bundled in v1.
-- **No-VPN installation**: Installs portable Node.js LTS (when missing or `< 18`) and `@openai/codex` via domestic mirrors (`npmmirror.com`) into user-owned directories (`%LOCALAPPDATA%\agent-onboard`) with user-level `PATH` only.
-- **Zero surprise billing**: Default onboarding validates your API Key and auto-selects a default Codex model using free `GET /models`. Live `/responses` verification runs only when you explicitly execute `agent-onboard verify`.
+
+## Quick Start
+
+1. Download the latest Windows binary (`amd64` or `arm64`) from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases).
+2. Double-click `agent-onboard.exe` or run it in PowerShell:
+
+```powershell
+.\agent-onboard.exe
+```
+
+3. Follow the interactive prompts to complete environment checks, install Node.js LTS + Codex CLI, and write your `~/.codex` configuration.
+
+> [!TIP]
+> For unattended / scripted runs, pass your API key through the `AGENT_ONBOARD_API_KEY` environment variable. Plaintext CLI flags such as `-k` or `--api-key` are intentionally rejected to keep secrets out of shell history and process lists.
 
 ## Commands
 
-```text
-agent-onboard               Default one-command onboarding wizard (doctor -> install -> configure)
-agent-onboard doctor        Read-only environment diagnostics
-agent-onboard install       Install portable Node.js LTS + Codex CLI via domestic mirrors
-agent-onboard configure     Configure or restore Codex settings (--restore, --auth-mode, --model)
-agent-onboard verify        Explicitly send a minimal /responses probe (small token cost)
-agent-onboard uninstall     Restore Codex backups and remove managed Node/CLI & user PATH entries
-agent-onboard update        Check and self-update with SHA-256 verification
-agent-onboard version       Print version information
-```
+| Command | Description |
+| --- | --- |
+| `agent-onboard` | Default one-command onboarding wizard (`doctor` → `install` → `configure`) |
+| `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App) |
+| `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors into user directories |
+| `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--auth-mode`, `--model`) |
+| `agent-onboard verify` | Explicitly send a minimal `POST /responses` probe (small normal token cost) |
+| `agent-onboard uninstall` | Restore Codex backups and remove managed Node/CLI & user `PATH` entries (`--yes`, `--force`) |
+| `agent-onboard update` | Check and self-update with SHA-256 verification (`--check`, `--manifest <URL>`) |
+| `agent-onboard version` | Print version, commit, and build date |
 
 ## Security & Trust Principles
 
@@ -32,6 +73,8 @@ agent-onboard version       Print version information
 - **Checksum before run**: Downloads verify SHA-256 before extraction or execution.
 - **No admin rights**: Everything lives under user directories and `HKCU\Environment`.
 - **Windows code signing gate**: Public v1 release is gated on Windows code signing to prevent SmartScreen warnings.
+
+For vulnerability reporting and full security details, see [SECURITY.md](SECURITY.md).
 
 ## Development & Testing
 
@@ -42,6 +85,8 @@ go vet ./...
 go test -v ./...
 go build -o agent-onboard.exe ./cmd/agent-onboard
 ```
+
+Interested in contributing? Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Code signing policy
 
@@ -55,4 +100,4 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 DingJiaAI
