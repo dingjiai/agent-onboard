@@ -160,3 +160,145 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 		t.Fatalf("expected PATH restored cleanly, got %q want %q", pathStore.val, existingPath)
 	}
 }
+
+func TestInstallRemovesPowerShellShimsForRestrictedPolicy(t *testing.T) {
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, body := range map[string]string{
+		"node-v22.14.0-win-x64/node.exe":     "fake-node",
+		"node-v22.14.0-win-x64/npm.cmd":      "fake-npm",
+		"node-v22.14.0-win-x64/npm.ps1":      "ps1-shim",
+		"node-v22.14.0-win-x64/npx.ps1":      "ps1-shim",
+		"node-v22.14.0-win-x64/corepack.ps1": "ps1-shim",
+	} {
+		f, _ := zw.Create(name)
+		_, _ = f.Write([]byte(body))
+	}
+	_ = zw.Close()
+
+	zipBytes := zipBuf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+	zipHash := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n"))
+		case "/v22.14.0/node-v22.14.0-win-x64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	appHome := t.TempDir()
+	st := state.New("0.1.0")
+	pathStore := &memPathStore{val: filepath.Join(t.TempDir(), "sysbin")}
+
+	nodeInst := &NodeInstaller{
+		AppHome:       appHome,
+		State:         st,
+		MirrorBaseURL: srv.URL,
+		HTTPClient:    srv.Client(),
+		PathStore:     pathStore,
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "v22.14.0\n", nil
+		},
+	}
+	if err := nodeInst.Install(context.Background()); err != nil {
+		t.Fatalf("NodeInstaller.Install: %v", err)
+	}
+	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
+		if _, err := os.Stat(filepath.Join(appHome, "node", shim)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted for default Restricted PowerShell", shim)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "node", "npm.cmd")); err != nil {
+		t.Fatalf("expected npm.cmd to remain intact: %v", err)
+	}
+
+	// Pre-create codex.ps1 inside npm-global as npm would do on Windows, and verify CodexCLIInstaller removes it on Windows.
+	npmGlobal := filepath.Join(appHome, "npm-global")
+	codexInst := &CodexCLIInstaller{
+		AppHome:     appHome,
+		State:       st,
+		NpmRegistry: "https://registry.npmmirror.com",
+		PathStore:   pathStore,
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				_ = os.WriteFile(filepath.Join(npmGlobal, "codex.ps1"), []byte("ps1-shim"), 0o644)
+				_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("cmd-shim"), 0o644)
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.174.0\n", nil
+		},
+	}
+	if err := codexInst.Install(context.Background()); err != nil {
+		t.Fatalf("CodexCLIInstaller.Install: %v", err)
+	}
+	if os.PathSeparator == '\\' {
+		if _, err := os.Stat(filepath.Join(npmGlobal, "codex.ps1")); !os.IsNotExist(err) {
+			t.Fatalf("expected codex.ps1 removed on Windows")
+		}
+		if _, err := os.Stat(filepath.Join(npmGlobal, "codex.cmd")); err != nil {
+			t.Fatalf("expected codex.cmd preserved on Windows: %v", err)
+		}
+	}
+}
+
+func TestNodeInstallerRejectsBadSHA256AndUnsupportedTargets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(strings.Repeat("0", 64) + "  node-v22.14.0-win-x64.zip\n"))
+		case "/v22.14.0/node-v22.14.0-win-x64.zip":
+			_, _ = w.Write([]byte("corrupted-zip-bytes"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	origPath := filepath.Join(t.TempDir(), "orig")
+	pathStore := &memPathStore{val: origPath}
+
+	inst := &NodeInstaller{
+		AppHome:       appHome,
+		State:         state.New("0.1.0"),
+		MirrorBaseURL: srv.URL,
+		HTTPClient:    srv.Client(),
+		PathStore:     pathStore,
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+	}
+	if err := inst.Install(context.Background()); err == nil {
+		t.Fatalf("expected SHA-256 mismatch failure")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
+		t.Fatalf("managed node dir must not exist after SHA-256 failure")
+	}
+	if pathStore.val != origPath {
+		t.Fatalf("PATH must not be mutated on SHA-256 failure, got %q", pathStore.val)
+	}
+
+	// Unsupported OS and 32-bit arch errors.
+	instLinux := &NodeInstaller{AppHome: appHome, TargetOS: "linux", TargetArch: "amd64"}
+	if err := instLinux.Install(context.Background()); err == nil {
+		t.Fatalf("expected non-Windows error")
+	}
+	inst386 := &NodeInstaller{AppHome: appHome, TargetOS: "windows", TargetArch: "386"}
+	if err := inst386.Install(context.Background()); err == nil {
+		t.Fatalf("expected 32-bit arch error")
+	}
+}

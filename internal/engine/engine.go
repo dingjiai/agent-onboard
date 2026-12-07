@@ -37,6 +37,7 @@ type Engine struct {
 	PathStore         install.PathStore
 	Runner            install.CommandRunner
 	DetectOpts        *detect.Options
+	ExecutablePathFn  func() (string, error)
 }
 
 // ConfigureOptions controls configure and onboarding behavior.
@@ -546,7 +547,11 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 		}
 	}
 
-	exePath, err := os.Executable()
+	exeFn := e.ExecutablePathFn
+	if exeFn == nil {
+		exeFn = os.Executable
+	}
+	exePath, err := exeFn()
 	if err != nil {
 		return fmt.Errorf("定位当前程序路径失败：%w", err)
 	}

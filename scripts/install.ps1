@@ -1,5 +1,6 @@
 ﻿# agent-onboard Windows 薄引导脚本（只负责：认平台 -> 国内直连下载 -> 验 SHA-256 -> 启动）
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 Write-Host ""

@@ -125,3 +125,94 @@ func TestCodexWriterBearerTokenFreshInstallAndRestoreDeletesCreated(t *testing.T
 		t.Fatalf("expected newly created config.toml to be removed on restore")
 	}
 }
+
+func TestCodexWriterRepeatWritePreservesOriginalBackupAndHandlesModeSwitch(t *testing.T) {
+	dir := t.TempDir()
+	origTOML := "# 中文注释：我的原始 Codex 配置\napproval_policy = \"never\"\n\n[projects.\"D:/demo\"]\ntrust_level = \"trusted\"\n"
+	origAuth := "{\n  \"keep\": \"original-value\"\n}\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(origAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+
+	// 1st write: auth_json mode
+	if _, err := w.Write(WriteOptions{
+		BaseURL:  "https://first.example.com/v1",
+		APIKey:   "sk-first-secret-1234567890",
+		Model:    "gpt-5.3-codex",
+		AuthMode: AuthModeAuthJSON,
+	}); err != nil {
+		t.Fatalf("first Write: %v", err)
+	}
+
+	// 2nd write: switch to bearer_token mode and new model/URL without calling Restore in between.
+	if _, err := w.Write(WriteOptions{
+		BaseURL:  "https://second.example.com/v1",
+		APIKey:   "sk-second-secret-9876543210",
+		Model:    "gpt-5.4-codex",
+		AuthMode: AuthModeBearerToken,
+	}); err != nil {
+		t.Fatalf("second Write: %v", err)
+	}
+
+	gotTOMLBytes, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	gotTOML := string(gotTOMLBytes)
+	if !strings.Contains(gotTOML, "# 中文注释：我的原始 Codex 配置") || !strings.Contains(gotTOML, `trust_level = "trusted"`) {
+		t.Fatalf("repeat write lost Chinese comment or custom section:\n%s", gotTOML)
+	}
+	if strings.Contains(gotTOML, "requires_openai_auth") || strings.Contains(gotTOML, "first.example.com") {
+		t.Fatalf("repeat write left stale auth_json fields:\n%s", gotTOML)
+	}
+
+	cur, err := w.ReadCurrent()
+	if err != nil {
+		t.Fatalf("ReadCurrent after switch: %v", err)
+	}
+	if cur.AuthMode != AuthModeBearerToken || cur.BaseURL != "https://second.example.com/v1" || cur.Model != "gpt-5.4-codex" {
+		t.Fatalf("unexpected ReadCurrent after switch: %+v", cur)
+	}
+
+	// Restore must revert ALL THE WAY back to the true original files before 1st write.
+	if err := w.Restore(RestoreOptions{}); err != nil {
+		t.Fatalf("Restore after repeat writes: %v", err)
+	}
+	restoredTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	restoredAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if string(restoredTOML) != origTOML {
+		t.Fatalf("restored config.toml did not match original:\ngot:\n%s\nwant:\n%s", string(restoredTOML), origTOML)
+	}
+	if string(restoredAuth) != origAuth {
+		t.Fatalf("restored auth.json did not match original:\ngot:\n%s\nwant:\n%s", string(restoredAuth), origAuth)
+	}
+}
+
+func TestCodexWriterRejectsCorruptAuthJSONWithoutMutatingConfigTOML(t *testing.T) {
+	dir := t.TempDir()
+	origTOML := "# untouched\nmodel = \"keep\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{not-valid-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(WriteOptions{
+		BaseURL:  "https://api.example.com/v1",
+		APIKey:   "sk-secret-1234567890",
+		Model:    "gpt-5.4-codex",
+		AuthMode: AuthModeAuthJSON,
+	}); err == nil {
+		t.Fatalf("expected error on corrupt auth.json")
+	}
+
+	afterTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if string(afterTOML) != origTOML {
+		t.Fatalf("config.toml was mutated despite auth.json error:\n%s", string(afterTOML))
+	}
+}

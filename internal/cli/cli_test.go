@@ -171,3 +171,116 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 		t.Fatalf("expected user PATH restored cleanly, got %q want %q", pathStore.val, existingPath)
 	}
 }
+
+func TestCLIHelpAndVersionSubcommandsDoNotExecuteActions(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cases := [][]string{
+		{"--help"},
+		{"-h"},
+		{"help"},
+		{"version"},
+		{"--version"},
+		{"doctor", "--help"},
+		{"doctor", "-h"},
+		{"install", "--help"},
+		{"configure", "--help"},
+		{"verify", "--help"},
+		{"uninstall", "--help"},
+		{"update", "--help"},
+		{"--help", "--base-url", "https://example.com"},
+	}
+
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		app := &App{
+			Commit: "abc1234",
+			Date:   "2026-12-07",
+			Engine: &engine.Engine{
+				Version:           "0.1.0-test",
+				UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+				AppHome:           t.TempDir(),
+				CodexHome:         t.TempDir(),
+				HTTPClient:        srv.Client(),
+				UpdateManifestURL: srv.URL + "/manifest.json",
+				NpmRegistry:       srv.URL,
+			},
+		}
+		if err := app.Run(context.Background(), args); err != nil {
+			t.Fatalf("args %v returned error: %v", args, err)
+		}
+		if strings.TrimSpace(out.String()) == "" {
+			t.Fatalf("args %v produced empty output", args)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("help/version subcommands must never trigger network actions, got %d hits", hits)
+	}
+}
+
+func TestCLIValidationErrors(t *testing.T) {
+	badCases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-k", "sk-123"}, "禁止通过命令行参数传入 API Key"},
+		{[]string{"--api-key=sk-123"}, "禁止通过命令行参数传入 API Key"},
+		{[]string{"-k=sk-123"}, "禁止通过命令行参数传入 API Key"},
+		{[]string{"unknown-cmd"}, "未知子命令"},
+		{[]string{"doctor", "extra"}, "不接受多余参数"},
+		{[]string{"install", "extra"}, "不接受多余参数"},
+		{[]string{"verify", "extra"}, "不接受多余参数"},
+		{[]string{"configure", "--auth-mode=invalid"}, "不支持的 --auth-mode"},
+		{[]string{"configure", "positional"}, "未知参数"},
+		{[]string{"uninstall", "extra"}, "参数错误"},
+		{[]string{"update", "extra"}, "参数错误"},
+		{[]string{"--unknown-flag"}, "参数错误"},
+	}
+
+	for _, tc := range badCases {
+		var out, errOut bytes.Buffer
+		app := &App{
+			Engine: &engine.Engine{
+				UI:        ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+				AppHome:   t.TempDir(),
+				CodexHome: t.TempDir(),
+			},
+		}
+		err := app.Run(context.Background(), tc.args)
+		if err == nil {
+			t.Fatalf("args %v expected error containing %q, got nil", tc.args, tc.want)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("args %v error = %q, want substring %q", tc.args, err.Error(), tc.want)
+		}
+	}
+}
+
+func TestCLIUpdateCheckDispatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"0.9.0","artifacts":{}}`))
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	app := &App{
+		Engine: &engine.Engine{
+			Version:    "0.1.0",
+			UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:    t.TempDir(),
+			CodexHome:  t.TempDir(),
+			HTTPClient: srv.Client(),
+		},
+	}
+	if err := app.Run(context.Background(), []string{"update", "--check", "--manifest", srv.URL}); err != nil {
+		t.Fatalf("update --check failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "0.9.0") {
+		t.Fatalf("expected 0.9.0 in output:\n%s", out.String())
+	}
+}

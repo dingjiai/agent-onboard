@@ -57,16 +57,26 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printVersion(a.Engine.UI.Out)
 		return nil
 	case "doctor":
-		if err := parseEmptyFlags("doctor", args[1:]); err != nil {
+		showHelp, err := parseEmptyFlags("doctor", args[1:])
+		if err != nil {
 			return err
 		}
-		_, err := a.Engine.RunDoctor(ctx)
+		if showHelp {
+			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard doctor\n\n只读检查系统版本、架构、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。")
+			return nil
+		}
+		_, err = a.Engine.RunDoctor(ctx)
 		return err
 	case "install":
-		if err := parseEmptyFlags("install", args[1:]); err != nil {
+		showHelp, err := parseEmptyFlags("install", args[1:])
+		if err != nil {
 			return err
 		}
-		_, err := a.Engine.RunInstall(ctx)
+		if showHelp {
+			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard install\n\n自动从国内镜像安装便携版 Node.js LTS（如缺失或 <18）与 Codex CLI（@openai/codex），仅修改当前用户级目录与 PATH。")
+			return nil
+		}
+		_, err = a.Engine.RunInstall(ctx)
 		return err
 	case "configure":
 		opts, showHelp, err := parseConfigureFlags("configure", args[1:])
@@ -79,8 +89,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		return a.Engine.RunConfigure(ctx, opts)
 	case "verify":
-		if err := parseEmptyFlags("verify", args[1:]); err != nil {
+		showHelp, err := parseEmptyFlags("verify", args[1:])
+		if err != nil {
 			return err
+		}
+		if showHelp {
+			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard verify\n\n读取当前 ~/.codex 配置并显式发送一次极小额真实 POST /responses 对话探针以验证连通性（会产生极少正常调用费用）。")
+			return nil
 		}
 		return a.Engine.RunVerify(ctx)
 	case "uninstall":
@@ -183,22 +198,28 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-func parseEmptyFlags(name string, args []string) error {
+func parseEmptyFlags(name string, args []string) (bool, error) {
 	fs := newFlagSet(name)
 	var help bool
 	fs.BoolVar(&help, "h", false, "")
 	fs.BoolVar(&help, "help", false, "")
 	if err := fs.Parse(args); err != nil {
-		return flagError(name, err)
+		if errors.Is(err, flag.ErrHelp) {
+			return true, nil
+		}
+		return false, flagError(name, err)
+	}
+	if help {
+		return true, nil
 	}
 	if fs.NArg() > 0 {
-		return &ui.UserError{
+		return false, &ui.UserError{
 			Title: fmt.Sprintf("命令 %s 不接受多余参数：%s", name, strings.Join(fs.Args(), " ")),
 			Cause: "参数数量超出预期。",
 			Fix:   []string{"运行 agent-onboard --help 查看正确用法。"},
 		}
 	}
-	return nil
+	return false, nil
 }
 
 func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, error) {
