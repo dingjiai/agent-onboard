@@ -43,6 +43,16 @@ go test -v ./...
 go build -o agent-onboard.exe ./cmd/agent-onboard
 ```
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Roles & Approval**:
+  - **Authors / Committers & Reviewers**: [@dingjiai](https://github.com/dingjiai)
+  - **Approvers**: [@dingjiai](https://github.com/dingjiai) (all release signing requests require manual approval; MFA is enabled on GitHub and SignPath accounts).
+- **Privacy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. API keys are stored strictly on the local machine (`~/.codex`) and never uploaded or logged.
+- **Uninstallation**: Run `agent-onboard uninstall` at any time to restore backed-up configuration files and remove managed binaries and user-level `PATH` entries.
+
 ## License
 
 MIT
