@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('status', 'snapshot', 'restore', 'test-novice')]
+    [ValidateSet('status', 'snapshot', 'restore', 'test-novice', 'test-no-vpn')]
     [string]$Action = 'status',
     [string]$SnapshotName = 'clean-base'
 )
@@ -28,6 +28,12 @@ $scpBaseArgs = @(
     '-o', 'ConnectTimeout=5',
     '-o', 'BatchMode=yes'
 )
+
+function Convert-ToWslPath([string]$WinPath) {
+    $drive = $WinPath.Substring(0, 1).ToLowerInvariant()
+    $rest = ($WinPath.Substring(2)) -replace '\\', '/'
+    return "/mnt/$drive$rest"
+}
 
 function Find-VmDisk {
     $disk = Get-ChildItem -Path $storageDir -File -ErrorAction SilentlyContinue |
@@ -76,16 +82,19 @@ switch ($Action) {
     }
 
     'snapshot' {
-        Write-Host "正在优雅关闭虚拟机以保存一致性快照 '$SnapshotName'..." -ForegroundColor Cyan
-        docker compose -f $composeFile stop
+        Write-Host "正在优雅关闭虚拟机以保存一致性稀疏快照 '$SnapshotName'..." -ForegroundColor Cyan
+        docker stop -t 60 agent-onboard-win10 | Out-Null
         $disk = Find-VmDisk
         $snapDir = Join-Path $snapshotsDir $SnapshotName
         New-Item -ItemType Directory -Force -Path $snapDir | Out-Null
         $dest = Join-Path $snapDir $disk.Name
-        Write-Host "正在复制磁盘 $($disk.Name) -> $dest ..."
-        Copy-Item -Path $disk.FullName -Destination $dest -Force
+        Write-Host "正在稀疏复制磁盘 $($disk.Name) -> $dest ..."
+        $srcWsl = Convert-ToWslPath $disk.FullName
+        $dstWsl = Convert-ToWslPath $dest
+        wsl -e cp --sparse=always "$srcWsl" "$dstWsl"
+        if ($LASTEXITCODE -ne 0) { Copy-Item -Path $disk.FullName -Destination $dest -Force }
         Write-Host "快照 '$SnapshotName' 保存完成，正在重新启动虚拟机..." -ForegroundColor Green
-        docker compose -f $composeFile up -d
+        docker start agent-onboard-win10 | Out-Null
         if (Wait-VmSsh -User 'novice' -TimeoutSec 180) {
             Write-Host "[OK] 虚拟机已启动且 novice SSH 就绪。" -ForegroundColor Green
         } else {
@@ -102,10 +111,14 @@ switch ($Action) {
         if (-not $snapDisk) {
             throw "快照目录中没有磁盘文件：$snapDir"
         }
-        Write-Host "正在停止虚拟机并恢复快照 '$SnapshotName'..." -ForegroundColor Cyan
-        docker compose -f $composeFile stop
-        Copy-Item -Path $snapDisk.FullName -Destination (Join-Path $storageDir $snapDisk.Name) -Force
-        docker compose -f $composeFile up -d
+        Write-Host "正在停止虚拟机并恢复稀疏快照 '$SnapshotName'..." -ForegroundColor Cyan
+        docker stop -t 60 agent-onboard-win10 | Out-Null
+        $targetDisk = Join-Path $storageDir $snapDisk.Name
+        $srcWsl = Convert-ToWslPath $snapDisk.FullName
+        $dstWsl = Convert-ToWslPath $targetDisk
+        wsl -e cp --sparse=always "$srcWsl" "$dstWsl"
+        if ($LASTEXITCODE -ne 0) { Copy-Item -Path $snapDisk.FullName -Destination $targetDisk -Force }
+        docker start agent-onboard-win10 | Out-Null
         if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 180)) {
             throw "恢复快照后等待 novice SSH 就绪超时。"
         }
@@ -159,28 +172,46 @@ $env:PATH = $newUserPath + ';' + [Environment]::GetEnvironmentVariable('Path', '
 node -v
 codex --version
 
-Write-Output ">>> STEP 4: CONFIGURE & VERIFY (MOCK LOCAL GATEWAY)"
-$spyJs = 'const http=require("http");http.createServer((req,res)=>{let b="";req.on("data",c=>b+=c);req.on("end",()=>{if(req.url==="/v1/models"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({data:[{id:"gpt-5.4-codex"}]}));}if(req.url==="/v1/responses"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({id:"resp_win_vm",object:"response",output_text:"你好"}));}res.writeHead(404);res.end();});}).listen(18999,"127.0.0.1");'
+Write-Output ">>> STEP 4: CONFIGURE, REAL CODEX EXEC & VERIFY (MOCK LOCAL GATEWAY)"
+$spyJs = 'const http=require("http");const fs=require("fs");const logFile=process.argv[2];http.createServer((req,res)=>{let b="";req.on("data",c=>b+=c);req.on("end",()=>{const auth=(req.headers["authorization"]||"(missing)").replace("sk-win-vm-test-key-1234567890","MATCHED_KEY");fs.appendFileSync(logFile,"[SPY] "+req.method+" "+req.url+" auth="+auth+"\n");if(req.url==="/v1/models"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({data:[{id:"gpt-5.4-codex"}]}));}if(req.url==="/v1/responses"){let p={};try{p=JSON.parse(b);}catch{}if(p.stream){res.writeHead(200,{"Content-Type":"text/event-stream"});res.write("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n");res.write("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n");res.write("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"WIN_VM_OK\"}\n\n");res.write("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}}\n\n");res.write("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}]}}\n\n");return res.end();}res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({id:"resp_win_vm",object:"response",output_text:"你好"}));}res.writeHead(404);res.end();});}).listen(18999,"127.0.0.1");'
+$testWork = "$env:USERPROFILE\ao-test\work"
+New-Item -ItemType Directory -Force -Path $testWork | Out-Null
+$spyLog = "$env:USERPROFILE\ao-test\spy.log"
 Set-Content -Path "$env:USERPROFILE\ao-test\spy.js" -Value $spyJs -Encoding UTF8
-$spyProc = Start-Process -FilePath "node.exe" -ArgumentList "$env:USERPROFILE\ao-test\spy.js" -PassThru -WindowStyle Hidden
+$spyProc = Start-Process -FilePath "node.exe" -ArgumentList "`"$env:USERPROFILE\ao-test\spy.js`" `"$spyLog`"" -PassThru -WindowStyle Hidden
 Start-Sleep -Seconds 2
 try {
     $env:AGENT_ONBOARD_API_KEY = 'sk-win-vm-test-key-1234567890'
     & $exe configure --base-url http://127.0.0.1:18999 --auth-mode=auth_json --yes
     if ($LASTEXITCODE -ne 0) { throw "configure auth_json 失败" }
+    Write-Output ">>> REAL WINDOWS CODEX EXEC (auth_json)"
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $codexOutA = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
+    $ErrorActionPreference = $prevEap
+    Write-Output $codexOutA
+    if ($codexOutA -notmatch 'WIN_VM_OK') { throw "Windows codex exec (auth_json) 未返回预期内容" }
     & $exe verify
     if ($LASTEXITCODE -ne 0) { throw "verify auth_json 失败" }
 
     & $exe configure --restore --yes
     & $exe configure --base-url http://127.0.0.1:18999 --auth-mode=bearer_token --yes
     if ($LASTEXITCODE -ne 0) { throw "configure bearer_token 失败" }
+    Write-Output ">>> REAL WINDOWS CODEX EXEC (bearer_token)"
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $codexOutB = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
+    $ErrorActionPreference = $prevEap
+    Write-Output $codexOutB
+    if ($codexOutB -notmatch 'WIN_VM_OK') { throw "Windows codex exec (bearer_token) 未返回预期内容" }
     & $exe verify
     if ($LASTEXITCODE -ne 0) { throw "verify bearer_token 失败" }
+
+    Write-Output ">>> SPY LOG"
+    Get-Content $spyLog
 } finally {
     Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
 }
 
-Write-Output ">>> STEP 5: CLEAN UNINSTALL"
+Write-Output ">>> STEP 5: CLEAN UNINSTALL & ZERO-TRACE CLEANUP"
 & $exe uninstall --yes
 if ($LASTEXITCODE -ne 0) { throw "uninstall 失败" }
 $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
@@ -195,13 +226,65 @@ if (Test-Path "$env:LOCALAPPDATA\agent-onboard\node") {
 if (Test-Path "$env:LOCALAPPDATA\agent-onboard\npm-global") {
     throw "卸载后托管 npm-global 目录仍存在！"
 }
-Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED!"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test" -ErrorAction SilentlyContinue
+Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED & ZERO TRACES LEFT!"
 '@
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($remoteScript))
-        & ssh.exe @sshBaseArgs 'novice@127.0.0.1' "powershell -NoProfile -EncodedCommand $encoded"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Windows 虚拟机 E2E 测试失败（退出码 $LASTEXITCODE）"
+        try {
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' "powershell -NoProfile -EncodedCommand $encoded"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows 虚拟机 E2E 测试失败（退出码 $LASTEXITCODE）"
+            }
+            Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收全部通过且零残留！" -ForegroundColor Green
+        } finally {
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --yes --force 2>$null }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
         }
-        Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收全部通过！" -ForegroundColor Green
+    }
+
+    'test-no-vpn' {
+        Write-Host "=== 注入断外网规则（封锁 github.com / nodejs.org / registry.npmjs.org / api.openai.com）===" -ForegroundColor Cyan
+        $blockCmd = @'
+$ErrorActionPreference = 'Stop'
+$hosts = @('github.com','nodejs.org','registry.npmjs.org','api.openai.com')
+$ips = @()
+foreach ($h in $hosts) {
+    try {
+        $resolved = Resolve-DnsName -Name $h -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress | Select-Object -ExpandProperty IPAddress
+        $ips += $resolved
+    } catch {}
+}
+$ips = $ips | Sort-Object -Unique
+if ($ips.Count -gt 0) {
+    New-NetFirewallRule -DisplayName 'agent-onboard-test-block-overseas' -Direction Outbound -Action Block -RemoteAddress $ips -Profile Any | Out-Null
+    Write-Output ("Blocked overseas IPs (" + $ips.Count + "): " + ($ips -join ', '))
+}
+$hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
+Copy-Item $hostsPath "$hostsPath.ao-bak" -Force
+$addLines = $hosts | ForEach-Object { "0.0.0.0 $_ # agent-onboard-test" }
+Add-Content -Path $hostsPath -Value ($addLines -join "`r`n")
+ipconfig /flushdns | Out-Null
+'@
+        $unblockCmd = @'
+Get-NetFirewallRule -DisplayName 'agent-onboard-test-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+$hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
+if (Test-Path "$hostsPath.ao-bak") {
+    Move-Item "$hostsPath.ao-bak" $hostsPath -Force
+}
+ipconfig /flushdns | Out-Null
+Write-Output "[CLEANUP] Overseas firewall & hosts blocks removed."
+'@
+        $encBlock = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($blockCmd))
+        $encUnblock = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($unblockCmd))
+        try {
+            & ssh.exe @sshBaseArgs 'tester@127.0.0.1' "powershell -NoProfile -EncodedCommand $encBlock"
+            if ($LASTEXITCODE -ne 0) { throw "设置断外网规则失败" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Action test-novice
+            if ($LASTEXITCODE -ne 0) { throw "断外网环境下 test-novice 失败" }
+            Write-Host "`n[PASS] 真·断外网（封外网源 + 仅国内镜像）全链路验收通过且零残留！" -ForegroundColor Green
+        } finally {
+            $null = Test-VmSshOnce -User 'tester' -Command "powershell -NoProfile -EncodedCommand $encUnblock"
+        }
     }
 }

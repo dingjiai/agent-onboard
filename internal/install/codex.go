@@ -180,8 +180,8 @@ func (c *CodexCLIInstaller) resolveInstalledCodex(binDir string) string {
 func CodexAppManualGuide() []string {
 	return []string{
 		"如果你更习惯图形界面，可随时安装 Windows 版 Codex / ChatGPT 桌面端：",
-		"  • 方式一：打开系统自带的 Microsoft Store，搜索并安装 OpenAI 官方 ChatGPT / Codex 应用。",
-		"  • 方式二：访问官方下载页 https://chatgpt.com/download 下载安装。",
+		"  • 方式一：打开系统自带的 Microsoft Store，搜索 ChatGPT / Codex（商店产品 ID：9PLM9XGG6VKS）并安装。",
+		"  • 方式二：在管理员 PowerShell 中运行 winget install --id 9PLM9XGG6VKS -s msstore，或访问 https://chatgpt.com/download。",
 		"  • 安装并启动后，它将自动共用本次写好的 Codex 配置（~/.codex），无需重复填写 Key。",
 	}
 }
