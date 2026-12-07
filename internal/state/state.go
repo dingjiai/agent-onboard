@@ -23,6 +23,7 @@ type State struct {
 	ManagedNodeDir   string            `json:"managed_node_dir,omitempty"`
 	ManagedNodeVer   string            `json:"managed_node_version,omitempty"`
 	ManagedNpmDir    string            `json:"managed_npm_dir,omitempty"`
+	ManagedBinDir    string            `json:"managed_bin_dir,omitempty"`
 	ManagedCodex     bool              `json:"managed_codex,omitempty"`
 	AddedPathEntries []string          `json:"added_path_entries,omitempty"`
 	ConfigBackups    map[string]string `json:"config_backups,omitempty"`

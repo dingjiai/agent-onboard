@@ -7,16 +7,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -129,9 +134,10 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		AppHome:        appHome1,
 		CodexHome:      t.TempDir(),
 		HTTPClient:     srv.Client(),
-		NodeMirrorBase: srv.URL + "/node",
-		NpmRegistry:    srv.URL + "/npm/",
-		PathStore:      pathStore1,
+		NodeMirrorBase:   srv.URL + "/node",
+		NpmRegistry:      srv.URL + "/npm/",
+		PathStore:        pathStore1,
+		MachinePathStore: &memPathStore{},
 		DetectOpts: &detect.Options{
 			AppHome:        appHome1,
 			MirrorCheckURL: srv.URL + "/npm/",
@@ -181,9 +187,10 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		AppHome:        appHome2,
 		CodexHome:      t.TempDir(),
 		HTTPClient:     srv.Client(),
-		NodeMirrorBase: srv.URL + "/node",
-		NpmRegistry:    srv.URL + "/npm/",
-		PathStore:      pathStore2,
+		NodeMirrorBase:   srv.URL + "/node",
+		NpmRegistry:      srv.URL + "/npm/",
+		PathStore:        pathStore2,
+		MachinePathStore: &memPathStore{},
 		DetectOpts: &detect.Options{
 			AppHome:        appHome2,
 			MirrorCheckURL: srv.URL + "/npm/",
@@ -358,6 +365,15 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 }
 
 func TestRunUpdateFlowAndSafety(t *testing.T) {
+	origUpdateDelay := updateRetryBaseDelay
+	origDLDelay := download.RetryBaseDelay
+	updateRetryBaseDelay = time.Millisecond
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() {
+		updateRetryBaseDelay = origUpdateDelay
+		download.RetryBaseDelay = origDLDelay
+	})
+
 	newBin := []byte("fake-agent-onboard-v0.2.0-binary-payload")
 	sum := sha256.Sum256(newBin)
 	goodHash := hex.EncodeToString(sum[:])
@@ -630,4 +646,505 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(appHome, "logs")); !os.IsNotExist(err) {
 		t.Fatalf("expected logs dir removed cleanly on uninstall even with open logger")
 	}
+}
+
+func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	zipBytes, zipHash := makeFakeNodeZip(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/node/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip","win-arm64-zip"]}]`))
+		case "/node/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n" + zipHash + "  node-v22.14.0-win-arm64.zip\n"))
+		case "/node/v22.14.0/node-v22.14.0-win-x64.zip", "/node/v22.14.0/node-v22.14.0-win-arm64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Node succeeds, Codex fails -> state.json MUST already checkpoint ManagedNodeDir,
+	// ManagedBinDir, and AddedPathEntries, AND HKLM shadowing warning must fire even though
+	// AddUserPathEntries prepended managedNodeDir to process PATH!
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	srcExe := filepath.Join(t.TempDir(), "agent-onboard.exe")
+	if err := os.WriteFile(srcExe, []byte("self-exe-payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sysNodeDir := t.TempDir()
+	sysNodeBin := "node"
+	if runtime.GOOS == "windows" {
+		sysNodeBin = "node.exe"
+	}
+	if err := os.WriteFile(filepath.Join(sysNodeDir, sysNodeBin), []byte("old-sys-node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	existingUserPath := filepath.Join(t.TempDir(), "user-bin")
+	userStore := &memPathStore{val: existingUserPath}
+	machineStore := &memPathStore{val: sysNodeDir}
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+
+	var out1, errOut1 bytes.Buffer
+	eng1 := &Engine{
+		Version:          "0.1.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
+		AppHome:          appHome,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		NodeMirrorBase:   srv.URL + "/node",
+		NpmRegistry:      srv.URL + "/npm/",
+		PathStore:        userStore,
+		MachinePathStore: machineStore,
+		SelfExePath:      srcExe,
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+		},
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "-v") {
+				return "v22.14.0\n", nil
+			}
+			return "npm ERR! simulated failure", errors.New("exit status 1")
+		},
+	}
+
+	if _, err := eng1.RunInstall(context.Background()); err == nil {
+		t.Fatalf("expected Codex CLI install failure")
+	}
+	if !strings.Contains(out1.String(), "优先级更高的旧版 node") || !strings.Contains(out1.String(), sysNodeDir) {
+		t.Fatalf("expected HKLM shadowing warning for %s, got:\n%s", sysNodeDir, out1.String())
+	}
+
+	// Verify incremental checkpoint saved self-bin + managed node BEFORE Codex failed.
+	savedSt, err := state.Load(appHome, "0.1.0-test")
+	if err != nil {
+		t.Fatalf("state.Load after partial failure: %v", err)
+	}
+	if savedSt.ManagedNodeDir != filepath.Join(appHome, "node") || savedSt.ManagedBinDir != filepath.Join(appHome, "bin") {
+		t.Fatalf("expected checkpointed ManagedNodeDir & ManagedBinDir, got %+v", savedSt)
+	}
+	if len(savedSt.AddedPathEntries) == 0 {
+		t.Fatalf("expected checkpointed AddedPathEntries, got empty")
+	}
+
+	// Uninstall after partial failure must cleanly remove node, bin, and restore user PATH.
+	if err := eng1.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+		t.Fatalf("RunUninstall after partial failure: %v", err)
+	}
+	if userStore.val != existingUserPath {
+		t.Fatalf("expected user PATH restored to %q, got %q", existingUserPath, userStore.val)
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
+		t.Fatalf("expected managed node removed on uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected managed bin removed on uninstall")
+	}
+
+	// 2. Partial-install PATH recovery: AppHome\node and AppHome\npm-global exist on disk from an
+	// earlier interrupted run WITHOUT state.json or userStore entry. RunInstall must detect them via
+	// rep.NodePath / rep.CodexCLIPath, add them to userStore, pin codex.cmd to managed node.exe,
+	// remove codex.ps1, checkpoint state.json, and emit shadowing warnings when HKLM shadows them.
+	appHome2 := filepath.Join(t.TempDir(), "agent-onboard-recover")
+	preNodeDir := filepath.Join(appHome2, "node")
+	preNodeExe := filepath.Join(preNodeDir, "node.exe")
+	_ = os.MkdirAll(preNodeDir, 0o755)
+	_ = os.WriteFile(preNodeExe, []byte("pre-existing-node"), 0o755)
+	_ = os.WriteFile(filepath.Join(preNodeDir, "npm.cmd"), []byte("pre-existing-npm"), 0o755)
+
+	preNpmDir := filepath.Join(appHome2, "npm-global")
+	preCodexCmd := filepath.Join(preNpmDir, "codex.cmd")
+	preCodexPS1 := filepath.Join(preNpmDir, "codex.ps1")
+	_ = os.MkdirAll(preNpmDir, 0o755)
+	_ = os.WriteFile(preCodexCmd, []byte("@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & \"%_prog%\" %*\r\n"), 0o755)
+	_ = os.WriteFile(preCodexPS1, []byte("ps1-shim"), 0o644)
+
+	sysCodexBin := "codex"
+	if runtime.GOOS == "windows" {
+		sysCodexBin = "codex.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(sysNodeDir, sysCodexBin), []byte("old-sys-codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	userStore2 := &memPathStore{val: existingUserPath}
+	var out2, errOut2 bytes.Buffer
+	eng2 := &Engine{
+		Version:          "0.1.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
+		AppHome:          appHome2,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		NodeMirrorBase:   srv.URL + "/node",
+		NpmRegistry:      srv.URL + "/npm/",
+		PathStore:        userStore2,
+		MachinePathStore: machineStore,
+		DetectOpts: &detect.Options{
+			AppHome:        appHome2,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return preNodeExe, "v22.14.0", true
+				}
+				if name == "codex" {
+					return preCodexCmd, "0.174.0", true
+				}
+				return "", "", false
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+	if _, err := eng2.RunInstall(context.Background()); err != nil {
+		t.Fatalf("RunInstall (partial recovery): %v", err)
+	}
+	if !strings.Contains(userStore2.val, preNodeDir) {
+		t.Fatalf("expected recovered managed node dir %q in user PATH, got %q", preNodeDir, userStore2.val)
+	}
+	recSt, err := state.Load(appHome2, "0.1.0-test")
+	if err != nil {
+		t.Fatalf("state.Load after recovery: %v", err)
+	}
+	if recSt.ManagedNodeDir != preNodeDir || !recSt.ManagedCodex {
+		t.Fatalf("expected recovered ManagedNodeDir=%q and ManagedCodex=true, got %+v", preNodeDir, recSt)
+	}
+	if _, err := os.Stat(preCodexPS1); !os.IsNotExist(err) {
+		t.Fatalf("expected recovered codex.ps1 removed")
+	}
+	pinnedCodex, err := os.ReadFile(preCodexCmd)
+	if err != nil || !strings.Contains(string(pinnedCodex), "node.exe") || !strings.Contains(string(pinnedCodex), preNodeDir) {
+		t.Fatalf("expected recovered codex.cmd pinned to managed node dir %q, err=%v content:\n%s", preNodeDir, err, string(pinnedCodex))
+	}
+	if !strings.Contains(out2.String(), "优先级更高的旧版 node") {
+		t.Fatalf("expected node shadowing warning on recovered managed node, got:\n%s", out2.String())
+	}
+	if !strings.Contains(out2.String(), "优先级更高的同名 codex") {
+		t.Fatalf("expected codex shadowing warning on recovered managed codex, got:\n%s", out2.String())
+	}
+}
+
+func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	srcExe := filepath.Join(t.TempDir(), "downloaded-agent-onboard.exe")
+	if err := os.WriteFile(srcExe, []byte("self-exe-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingUserPath := filepath.Join(t.TempDir(), "user-bin")
+	userStore := &memPathStore{val: existingUserPath}
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:          "0.1.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:          appHome,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		NpmRegistry:      srv.URL,
+		PathStore:        userStore,
+		MachinePathStore: &memPathStore{},
+		SelfExePath:      srcExe,
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return filepath.Join(existingUserPath, "node.exe"), "v22.14.0", true
+				}
+				return filepath.Join(existingUserPath, "codex.cmd"), "0.174.0", true
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	if _, err := eng.RunInstall(context.Background()); err != nil {
+		t.Fatalf("RunInstall: %v", err)
+	}
+	installedExe := filepath.Join(appHome, "bin", "agent-onboard.exe")
+	if got, err := os.ReadFile(installedExe); err != nil || string(got) != "self-exe-v1" {
+		t.Fatalf("expected self-installed exe at %s, err=%v got=%q", installedExe, err, string(got))
+	}
+	if !strings.Contains(userStore.val, filepath.Join(appHome, "bin")) {
+		t.Fatalf("expected binDir in user PATH, got %q", userStore.val)
+	}
+
+	// Now simulate running uninstall FROM the installed bin\agent-onboard.exe -> DeferredSelfDeleteFn must be called.
+	var deferredExe, deferredBin, deferredHome string
+	eng.SelfExePath = installedExe
+	eng.DeferredSelfDeleteFn = func(exePath, binDir, aHome string) error {
+		deferredExe, deferredBin, deferredHome = exePath, binDir, aHome
+		return nil
+	}
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+		t.Fatalf("RunUninstall (deferred): %v", err)
+	}
+	if deferredExe != installedExe || deferredBin != filepath.Join(appHome, "bin") || deferredHome != appHome {
+		t.Fatalf("unexpected deferred delete args: exe=%q bin=%q home=%q", deferredExe, deferredBin, deferredHome)
+	}
+	if userStore.val != existingUserPath {
+		t.Fatalf("expected user PATH restored to %q, got %q", existingUserPath, userStore.val)
+	}
+}
+
+func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
+	origUpdateDelay := updateRetryBaseDelay
+	origDLDelay := download.RetryBaseDelay
+	updateRetryBaseDelay = time.Millisecond
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() {
+		updateRetryBaseDelay = origUpdateDelay
+		download.RetryBaseDelay = origDLDelay
+	})
+
+	newBin := []byte("agent-onboard-v0.3.0-multi-mirror-payload")
+	sum := sha256.Sum256(newBin)
+	goodHash := hex.EncodeToString(sum[:])
+	platformKey := runtime.GOOS + "/" + runtime.GOARCH
+
+	var base1Hits, badArtHits, goodArtHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/base1/manifest.json":
+			base1Hits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		case "/base2/manifest.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.3.0",
+				"artifacts": map[string]any{
+					platformKey: map[string]any{
+						"urls":   []string{srv.URL + "/bad-bin", srv.URL + "/good-bin"},
+						"url":    srv.URL + "/bad-bin",
+						"sha256": goodHash,
+					},
+				},
+			})
+		case "/evil-http/manifest.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.3.0",
+				"artifacts": map[string]any{
+					platformKey: map[string]any{
+						"urls":   []string{"http://evil.example.com/agent-onboard.exe"},
+						"sha256": goodHash,
+					},
+				},
+			})
+		case "/bad-bin":
+			badArtHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/good-bin":
+			goodArtHits.Add(1)
+			_, _ = w.Write(newBin)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Multi-base manifest failover (base1 retries 3x -> base2 succeeds) + multi-URL binary failover (bad-bin -> good-bin)
+	// + startup .old cleanup via ensureDefaults().
+	appHome := t.TempDir()
+	exeDir := t.TempDir()
+	fakeExe := filepath.Join(exeDir, "agent-onboard.exe")
+	if err := os.WriteFile(fakeExe, []byte("old-v0.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleBinOld := filepath.Join(appHome, "bin", "agent-onboard.exe.old")
+	_ = os.MkdirAll(filepath.Dir(staleBinOld), 0o755)
+	_ = os.WriteFile(staleBinOld, []byte("stale-old"), 0o644)
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:          "0.1.0",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:          appHome,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		UpdateBases:      []string{srv.URL + "/base1", srv.URL + "/base2"},
+		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
+	}
+	if err := eng.RunUpdate(context.Background(), UpdateOptions{}); err != nil {
+		t.Fatalf("RunUpdate multi-mirror failover failed: %v", err)
+	}
+	if base1Hits.Load() != 3 {
+		t.Fatalf("expected 3 retry attempts on base1, got %d", base1Hits.Load())
+	}
+	if badArtHits.Load() < 1 || goodArtHits.Load() != 1 {
+		t.Fatalf("expected bad-bin failure and good-bin success, got bad=%d good=%d", badArtHits.Load(), goodArtHits.Load())
+	}
+	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newBin) {
+		t.Fatalf("updated binary mismatch")
+	}
+	if _, err := os.Stat(staleBinOld); !os.IsNotExist(err) {
+		t.Fatalf("expected stale appHome/bin/agent-onboard.exe.old cleaned up on startup")
+	}
+
+	// 2. Explicit UpdateBaseURL must NOT fail over to UpdateBases.
+	base1Hits.Store(0)
+	engExplicit := &Engine{
+		Version:          "0.1.0",
+		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+		AppHome:          t.TempDir(),
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		UpdateBaseURL:    srv.URL + "/base1",
+		UpdateBases:      []string{srv.URL + "/base2"},
+		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
+	}
+	if err := engExplicit.RunUpdate(context.Background(), UpdateOptions{}); err == nil {
+		t.Fatalf("expected explicit UpdateBaseURL failure without failover")
+	}
+
+	// 3. Non-localhost http:// artifact URL is rejected even when UpdateBaseURL starts with http://.
+	engEvil := &Engine{
+		Version:          "0.1.0",
+		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+		AppHome:          t.TempDir(),
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
+		UpdateBaseURL:    srv.URL + "/evil-http",
+		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
+	}
+	err := engEvil.RunUpdate(context.Background(), UpdateOptions{})
+	if err == nil || !strings.Contains(err.Error(), "不安全") {
+		t.Fatalf("expected insecure non-localhost http:// artifact rejection, got: %v", err)
+	}
+
+	// 4. Direct unit check of validateArtifactURL: localhost http:// rejected when allowLocalHTTP=false.
+	if err := validateArtifactURL("http://127.0.0.1:8080/bin.exe", false); err == nil {
+		t.Fatalf("expected localhost http:// rejected when allowLocalHTTP=false")
+	}
+	if err := validateArtifactURL("http://127.0.0.1:8080/bin.exe", true); err != nil {
+		t.Fatalf("expected localhost http:// allowed when allowLocalHTTP=true, got: %v", err)
+	}
+	if err := validateArtifactURL("https://get.dingjiai.com/bin.exe", false); err != nil {
+		t.Fatalf("expected https:// allowed, got: %v", err)
+	}
+}
+
+func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"resp_lock","object":"response","output_text":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-lock-test-1234567890",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	newEng := func() *Engine {
+		return &Engine{
+			Version:          "0.1.0-test",
+			UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+			AppHome:          appHome,
+			CodexHome:        codexHome,
+			HTTPClient:       srv.Client(),
+			NpmRegistry:      srv.URL,
+			UpdateBaseURL:    srv.URL,
+			PathStore:        &memPathStore{},
+			MachinePathStore: &memPathStore{},
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &goodOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "node" {
+						return filepath.Join(t.TempDir(), "node.exe"), "v22.14.0", true
+					}
+					return filepath.Join(t.TempDir(), "codex.cmd"), "0.174.0", true
+				},
+				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+	}
+
+	// 1. Hold external instance lock -> all 5 mutating commands must reject with clear Chinese UserError.
+	release, err := state.AcquireInstanceLock(appHome)
+	if err != nil {
+		t.Fatalf("AcquireInstanceLock: %v", err)
+	}
+
+	assertLocked := func(name string, gotErr error) {
+		t.Helper()
+		var ue *ui.UserError
+		if !errors.As(gotErr, &ue) || !strings.Contains(ue.Title, "另一个 agent-onboard 实例正在运行") {
+			t.Fatalf("%s: expected single-instance lock UserError, got: %v", name, gotErr)
+		}
+	}
+
+	engLocked := newEng()
+	assertLocked("RunOnboarding", engLocked.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
+	_, installErr := engLocked.RunInstall(context.Background())
+	assertLocked("RunInstall", installErr)
+	assertLocked("RunConfigure", engLocked.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
+	assertLocked("RunUpdate", engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}))
+	assertLocked("RunUninstall", engLocked.RunUninstall(context.Background(), UninstallOptions{Yes: true}))
+
+	// 2. Read-only RunDoctor and RunVerify MUST remain unlocked while another instance holds the lock.
+	if _, err := engLocked.RunDoctor(context.Background()); err != nil {
+		t.Fatalf("RunDoctor should stay unlocked, got: %v", err)
+	}
+	if err := engLocked.RunVerify(context.Background()); err != nil {
+		t.Fatalf("RunVerify should stay unlocked, got: %v", err)
+	}
+
+	// 3. Release lock -> RunOnboarding (nested RunDoctor + runInstallWithReport + RunConfigure)
+	// must succeed cleanly via re-entrant lock without deadlocking, and release the lock afterward.
+	release()
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-lock-test-1234567890")
+	engReentrant := newEng()
+	if err := engReentrant.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
+		t.Fatalf("RunOnboarding re-entrant lock failed: %v", err)
+	}
+
+	// Lock must be released after RunOnboarding returns.
+	releaseAfter, err := state.AcquireInstanceLock(appHome)
+	if err != nil {
+		t.Fatalf("expected instance lock released after RunOnboarding, got: %v", err)
+	}
+	releaseAfter()
 }

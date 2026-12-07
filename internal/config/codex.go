@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+func stripUTF8BOM(b []byte) []byte {
+	return bytes.TrimPrefix(b, utf8BOM)
+}
 
 const (
 	CodexProviderID = "custom"
@@ -236,7 +243,7 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 		}
 	}
 
-	parsed := parseCodexTOML(string(raw))
+	parsed := parseCodexTOML(string(stripUTF8BOM(raw)))
 	providerID := parsed.modelProvider
 	if providerID == "" {
 		providerID = CodexProviderID
@@ -257,7 +264,7 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 		}
 		if authExists {
 			var authMap map[string]any
-			if err := json.Unmarshal(authRaw, &authMap); err == nil {
+			if err := json.Unmarshal(stripUTF8BOM(authRaw), &authMap); err == nil {
 				if v, ok := authMap["OPENAI_API_KEY"].(string); ok {
 					cfg.APIKey = strings.TrimSpace(v)
 				}
@@ -278,7 +285,7 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 // MergeConfigTOML updates only model, model_provider, and [model_providers.custom]
 // while preserving all user comments and unrelated settings.
 func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
-	normalized := strings.ReplaceAll(string(original), "\r\n", "\n")
+	normalized := strings.ReplaceAll(string(stripUTF8BOM(original)), "\r\n", "\n")
 	var lines []string
 	if strings.TrimSpace(normalized) != "" {
 		lines = strings.Split(normalized, "\n")
@@ -360,9 +367,10 @@ func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
 
 // MergeAuthJSON updates only OPENAI_API_KEY inside ~/.codex/auth.json while preserving other keys.
 func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
+	cleaned := stripUTF8BOM(original)
 	obj := map[string]any{}
-	if len(strings.TrimSpace(string(original))) > 0 {
-		if err := json.Unmarshal(original, &obj); err != nil {
+	if len(strings.TrimSpace(string(cleaned))) > 0 {
+		if err := json.Unmarshal(cleaned, &obj); err != nil {
 			return nil, &ui.UserError{
 				Title: "现有 auth.json 格式损坏，无法安全合并",
 				Cause: fmt.Sprintf("解析 auth.json 失败：%v", err),
@@ -403,6 +411,7 @@ type parsedCodex struct {
 }
 
 func parseCodexTOML(content string) parsedCodex {
+	content = strings.TrimPrefix(content, "\uFEFF")
 	res := parsedCodex{providers: map[string]parsedProvider{}}
 	section := ""
 	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
@@ -491,7 +500,7 @@ func readManifest(backupDir string) (*backupManifest, error) {
 		return nil, err
 	}
 	var m backupManifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := json.Unmarshal(stripUTF8BOM(data), &m); err != nil {
 		return nil, err
 	}
 	if m.Files == nil {

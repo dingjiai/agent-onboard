@@ -11,6 +11,21 @@ const (
 	CodexNpmPackage       = "@openai/codex"
 )
 
+// DefaultNodeMirrors is the ordered fallback list of portable Node.js release mirrors.
+var DefaultNodeMirrors = []string{
+	"https://npmmirror.com/mirrors/node",
+	"https://mirrors.cloud.tencent.com/nodejs-release",
+	"https://mirrors.tuna.tsinghua.edu.cn/nodejs-release",
+	"https://nodejs.org/dist",
+}
+
+// DefaultNpmRegistries is the ordered fallback list of npm registries for Codex CLI installation.
+var DefaultNpmRegistries = []string{
+	"https://registry.npmmirror.com",
+	"https://mirrors.cloud.tencent.com/npm",
+	"https://registry.npmjs.org",
+}
+
 // Installer is the strategy interface for installing and uninstalling tools.
 type Installer interface {
 	ID() string

@@ -26,6 +26,33 @@ jobs:
           go vet ./...
           go test ./...
 
+      - name: Verify bootstrap script (ASCII, no BOM, PS 5.1 syntax)
+        shell: powershell
+        run: |
+          $scriptPath = Join-Path (Get-Location) "scripts\install.ps1"
+          $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
+          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            throw "scripts/install.ps1 must not contain a UTF-8 BOM."
+          }
+          $nonAscii = @()
+          for ($i = 0; $i -lt $bytes.Length; $i++) {
+            if ($bytes[$i] -gt 0x7F) {
+              $nonAscii += "offset $i (0x$($bytes[$i].ToString('X2')))"
+            }
+          }
+          if ($nonAscii.Count -gt 0) {
+            $sample = $nonAscii[0..([Math]::Min(4, $nonAscii.Count - 1))] -join ", "
+            throw "scripts/install.ps1 contains non-ASCII byte(s): $sample"
+          }
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
+            throw "PowerShell syntax error(s) in scripts/install.ps1:`n$($msgs -join "`n")"
+          }
+          Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
+
       - name: Check Windows code signing gate
         shell: pwsh
         env:
@@ -105,13 +132,18 @@ jobs:
             $path = "dist/$name"
             $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
             $lines += "$hash  $name"
-            $downloadUrl = if ($publicBase) {
-              "$publicBase/releases/$ver/$name"
+            $githubUrl = "https://github.com/$repo/releases/download/$ver/$name"
+            if ($publicBase) {
+              $r2Url = "$publicBase/releases/$ver/$name"
+              $downloadUrl = $r2Url
+              $downloadUrls = @($r2Url, $githubUrl)
             } else {
-              "https://github.com/$repo/releases/download/$ver/$name"
+              $downloadUrl = $githubUrl
+              $downloadUrls = @($githubUrl)
             }
             $artifacts["windows/$arch"] = @{
               url    = $downloadUrl
+              urls   = $downloadUrls
               sha256 = $hash
             }
           }
@@ -120,7 +152,7 @@ jobs:
           $manifestJson = (@{
             version   = $ver
             artifacts = $artifacts
-          } | ConvertTo-Json -Depth 4) + "`n"
+          } | ConvertTo-Json -Depth 5) + "`n"
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/manifest.json"), $manifestJson, $utf8NoBom)
           Write-Host "Generated manifest.json:"
           Get-Content dist/manifest.json

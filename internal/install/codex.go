@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,30 +15,63 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// CodexCLIInstaller installs @openai/codex into a user-level npm prefix via domestic npm mirror.
+const managedNodeShimMarker = "REM agent-onboard:managed-node"
+
+// CodexCLIInstaller installs @openai/codex into a user-level npm prefix via domestic/official npm registries.
 type CodexCLIInstaller struct {
-	AppHome     string
-	State       *state.State
-	NpmRegistry string
-	PathStore   PathStore
-	Runner      CommandRunner
+	AppHome       string
+	State         *state.State
+	NpmRegistry   string
+	NpmRegistries []string
+	PathStore     PathStore
+	Runner        CommandRunner
+	LookPath      func(file string) (string, error)
 }
 
 func (c *CodexCLIInstaller) ID() string          { return "codex-cli" }
 func (c *CodexCLIInstaller) DisplayName() string { return "Codex CLI (@openai/codex)" }
 
-// Install runs npm install -g @openai/codex against npmmirror into the user-owned npm-global prefix.
-func (c *CodexCLIInstaller) Install(ctx context.Context) error {
-	registry := strings.TrimSpace(c.NpmRegistry)
-	if registry == "" {
-		registry = DefaultNpmRegistry
+func (c *CodexCLIInstaller) resolvedRegistries() []string {
+	if explicit := strings.TrimSpace(c.NpmRegistry); explicit != "" {
+		return []string{explicit}
 	}
+	source := DefaultNpmRegistries
+	if len(c.NpmRegistries) > 0 {
+		source = c.NpmRegistries
+	}
+	out := make([]string, 0, len(source))
+	for _, r := range source {
+		if clean := strings.TrimSpace(r); clean != "" {
+			out = append(out, clean)
+		}
+	}
+	if len(out) == 0 {
+		return []string{DefaultNpmRegistry}
+	}
+	return out
+}
+
+// Install runs npm install -g @openai/codex with multi-registry failover, isolated npmrc/cache,
+// direct node.exe <npm-cli.js> invocation (bypassing cmd.exe), and managed-Node pinning on Windows.
+func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 	npmGlobalDir := filepath.Join(c.AppHome, "npm-global")
 	if err := os.MkdirAll(npmGlobalDir, 0o755); err != nil {
 		return fmt.Errorf("创建 Codex 安装目录失败：%w", err)
 	}
 
-	npmBin, err := c.findNpmBinary()
+	cacheDir := filepath.Join(c.AppHome, "cache")
+	npmCacheDir := filepath.Join(cacheDir, "npm-cache")
+	if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
+		return fmt.Errorf("创建 npm 隔离缓存目录失败：%w", err)
+	}
+	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
+	if _, err := os.Stat(emptyNpmrc); os.IsNotExist(err) {
+		if err := os.WriteFile(emptyNpmrc, []byte{}, 0o600); err != nil {
+			return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
+		}
+	}
+
+	cmdBin, prefixArgs, err := c.findNpmCommand()
 	if err != nil {
 		return err
 	}
@@ -47,33 +81,61 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 		runner = DefaultCommandRunner
 	}
 
-	installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-
-	args := []string{
-		"install", "-g", CodexNpmPackage,
-		"--registry=" + registry,
-		"--prefix", npmGlobalDir,
-		"--no-audit",
-		"--no-fund",
-	}
 	extraEnv := []string{
 		"CI=1",
 		"FORCE_COLOR=0",
 		"npm_config_yes=true",
 		"npm_config_update_notifier=false",
+		"npm_config_userconfig=" + emptyNpmrc,
+		"npm_config_cache=" + npmCacheDir,
 	}
-	out, err := runner(installCtx, npmBin, args, extraEnv)
-	if err != nil {
+
+	registries := c.resolvedRegistries()
+	var (
+		summaries []string
+		rawErrs   []error
+		installed bool
+	)
+	for i, registry := range registries {
+		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		args := make([]string, 0, len(prefixArgs)+7)
+		args = append(args, prefixArgs...)
+		args = append(args,
+			"install", "-g", CodexNpmPackage,
+			"--registry="+registry,
+			"--prefix", npmGlobalDir,
+			"--no-audit",
+			"--no-fund",
+		)
+		out, runErr := runner(installCtx, cmdBin, args, extraEnv)
+		cancel()
+		if runErr == nil {
+			installed = true
+			break
+		}
+		redactedTail := trimTail(ui.ScrubLogText(out), 300)
+		if redactedTail != "" {
+			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, redactedTail))
+			rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, redactedTail))
+		} else {
+			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, registry, runErr))
+			rawErrs = append(rawErrs, fmt.Errorf("%s: %w", registry, runErr))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+
+	if !installed {
 		return &ui.UserError{
 			Title: "安装 Codex CLI 失败",
-			Cause: fmt.Sprintf("npm 安装 %s 返回错误：%v", CodexNpmPackage, err),
+			Cause: fmt.Sprintf("尝试 %d 个 npm 镜像源安装 %s 均未成功。", len(summaries), CodexNpmPackage),
 			Fix: []string{
-				"检查网络是否能访问国内 npm 镜像：" + registry,
+				"检查网络是否能访问 npm 镜像：" + strings.Join(registries, " / "),
 				"如曾配置过异常代理，尝试关闭系统代理后重新运行。",
 				"若输出提示权限/杀毒拦截，可临时放行用户目录：" + npmGlobalDir,
 			},
-			Err: fmt.Errorf("%w: %s", err, trimTail(out, 400)),
+			Err: fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
 		}
 	}
 
@@ -83,7 +145,17 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 	} else {
 		// Remove npm's codex.ps1 shim so fresh Windows PowerShell (default Restricted policy)
 		// invokes codex.cmd seamlessly without requiring Set-ExecutionPolicy or admin rights.
-		_ = os.Remove(filepath.Join(npmGlobalDir, "codex.ps1"))
+		_ = state.RemoveAllWithRetry(filepath.Join(npmGlobalDir, "codex.ps1"))
+		if c.State != nil && strings.TrimSpace(c.State.ManagedNodeDir) != "" {
+			if err := PinCodexCmdToManagedNode(filepath.Join(npmGlobalDir, "codex.cmd"), c.State.ManagedNodeDir); err != nil {
+				return &ui.UserError{
+					Title: "加固 Codex CLI 启动脚本失败",
+					Cause: err.Error(),
+					Fix:   []string{"请检查安全软件是否锁定了目录：" + npmGlobalDir},
+					Err:   err,
+				}
+			}
+		}
 	}
 
 	pathStore := c.PathStore
@@ -119,8 +191,96 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 		for _, p := range added {
 			c.State.AddPathEntry(p)
 		}
+		c.State.AddPathEntry(binDir)
 	}
 	return nil
+}
+
+// PinCodexCmdToManagedNode idempotently patches npm's generated codex.cmd shim on Windows
+// so that before falling back to bare `node` (which may be shadowed by an older system Node
+// in HKLM\Path), it prefers `<managedNodeDir>\node.exe` when present.
+func PinCodexCmdToManagedNode(cmdPath, managedNodeDir string) error {
+	cmdPath = strings.TrimSpace(cmdPath)
+	managedNodeDir = strings.TrimSpace(managedNodeDir)
+	if cmdPath == "" || managedNodeDir == "" {
+		return nil
+	}
+
+	raw, err := os.ReadFile(cmdPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	content := string(raw)
+	if !strings.Contains(strings.ToLower(content), `set "_prog=node"`) &&
+		!strings.Contains(content, managedNodeShimMarker) {
+		return nil
+	}
+
+	managedNodeExe := joinWindowsNodeExe(managedNodeDir)
+	// Batch files require literal '%' characters to be doubled.
+	escapedExe := strings.ReplaceAll(managedNodeExe, "%", "%%")
+	pinLines := []string{
+		managedNodeShimMarker,
+		fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" (SET "_prog=%s")`, escapedExe, escapedExe),
+	}
+
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	// Strip any previous managed-node pin block so re-running is strictly idempotent.
+	cleaned := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == managedNodeShimMarker {
+			if i+1 < len(lines) && strings.Contains(lines[i+1], `IF EXIST "`) && strings.Contains(lines[i+1], `_prog=`) {
+				i++
+			}
+			continue
+		}
+		cleaned = append(cleaned, lines[i])
+	}
+
+	insertIdx := -1
+	for i, line := range cleaned {
+		trimmed := strings.TrimSpace(strings.ToLower(line))
+		if strings.HasPrefix(trimmed, "endlocal") {
+			insertIdx = i
+			break
+		}
+	}
+	if insertIdx < 0 {
+		for i, line := range cleaned {
+			if strings.Contains(strings.ToLower(line), `set "_prog=node"`) {
+				insertIdx = i + 1
+				break
+			}
+		}
+	}
+	if insertIdx < 0 {
+		return nil
+	}
+
+	outLines := make([]string, 0, len(cleaned)+len(pinLines))
+	outLines = append(outLines, cleaned[:insertIdx]...)
+	outLines = append(outLines, pinLines...)
+	outLines = append(outLines, cleaned[insertIdx:]...)
+
+	patched := strings.Join(outLines, "\r\n")
+	if patched == content {
+		return nil
+	}
+	return state.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+}
+
+func joinWindowsNodeExe(managedNodeDir string) string {
+	trimmed := strings.TrimSpace(managedNodeDir)
+	if strings.Contains(trimmed, `\`) {
+		return strings.TrimRight(trimmed, `\`) + `\node.exe`
+	}
+	return filepath.Join(filepath.Clean(trimmed), "node.exe")
 }
 
 // Uninstall removes the managed npm-global directory if Codex CLI was installed by agent-onboard.
@@ -129,7 +289,7 @@ func (c *CodexCLIInstaller) Uninstall(_ context.Context) error {
 	if c.State != nil && c.State.ManagedNpmDir != "" {
 		npmDir = c.State.ManagedNpmDir
 	}
-	if err := os.RemoveAll(npmDir); err != nil {
+	if err := state.RemoveAllWithRetry(npmDir); err != nil {
 		return fmt.Errorf("删除托管 Codex CLI 目录失败：%w", err)
 	}
 	if c.State != nil {
@@ -139,27 +299,77 @@ func (c *CodexCLIInstaller) Uninstall(_ context.Context) error {
 	return nil
 }
 
-func (c *CodexCLIInstaller) findNpmBinary() (string, error) {
+// findNpmCommand prefers invoking node.exe directly with npm-cli.js (bypassing cmd.exe,
+// avoiding CMD AutoRun hijacks, GBK codepage issues, and special-char escaping bugs),
+// falling back to npm.cmd / npm only when npm-cli.js cannot be located.
+func (c *CodexCLIInstaller) findNpmCommand() (string, []string, error) {
+	lookPath := c.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+
 	managedNode := filepath.Join(c.AppHome, "node")
-	candidates := []string{
+
+	// 1. Managed portable Node: node.exe + node_modules\npm\bin\npm-cli.js (Windows)
+	//    or bin/node + lib/node_modules/npm/bin/npm-cli.js (Unix).
+	managedDirect := [][2]string{
+		{
+			filepath.Join(managedNode, "node.exe"),
+			filepath.Join(managedNode, "node_modules", "npm", "bin", "npm-cli.js"),
+		},
+		{
+			filepath.Join(managedNode, "bin", "node"),
+			filepath.Join(managedNode, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+		},
+	}
+	for _, pair := range managedDirect {
+		if fileExists(pair[0]) && fileExists(pair[1]) {
+			return pair[0], []string{pair[1]}, nil
+		}
+	}
+
+	// 2. Managed npm wrapper fallback (when AppHome\node exists without npm-cli.js).
+	managedFallbacks := []string{
 		filepath.Join(managedNode, "npm.cmd"),
 		filepath.Join(managedNode, "npm.exe"),
 		filepath.Join(managedNode, "npm"),
 		filepath.Join(managedNode, "bin", "npm"),
 	}
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
+	for _, p := range managedFallbacks {
+		if fileExists(p) {
+			return p, nil, nil
 		}
 	}
-	if p, err := exec.LookPath("npm"); err == nil {
-		return p, nil
+
+	// 3. System Node: node.exe / node + sibling npm-cli.js (bypasses cmd.exe).
+	if nodePath, err := lookPath("node"); err == nil && nodePath != "" {
+		sysNodeDir := filepath.Dir(nodePath)
+		npmCliCandidates := []string{
+			filepath.Join(sysNodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+			filepath.Join(filepath.Dir(sysNodeDir), "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+		}
+		for _, cliJS := range npmCliCandidates {
+			if fileExists(cliJS) {
+				return nodePath, []string{cliJS}, nil
+			}
+		}
 	}
-	return "", &ui.UserError{
+
+	// 4. Final fallback to npm.cmd / npm on PATH.
+	if p, err := lookPath("npm"); err == nil && p != "" {
+		return p, nil, nil
+	}
+
+	return "", nil, &ui.UserError{
 		Title: "未找到可用的 npm 命令",
 		Cause: "在托管 Node 目录和系统 PATH 中均未检测到 npm。",
 		Fix:   []string{"请先重新运行 agent-onboard install 安装 Node.js 环境。"},
 	}
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func (c *CodexCLIInstaller) resolveInstalledCodex(binDir string) string {

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,5 +239,88 @@ func TestCodexWriterRejectsCorruptAuthJSONWithoutMutatingConfigTOML(t *testing.T
 	afterTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
 	if string(afterTOML) != origTOML {
 		t.Fatalf("config.toml was mutated despite auth.json error:\n%s", string(afterTOML))
+	}
+}
+
+func TestCodexConfigStripsUTF8BOMOnMergeAndRead(t *testing.T) {
+	bom := []byte{0xEF, 0xBB, 0xBF}
+
+	// 1. Direct MergeConfigTOML on BOM-prefixed Windows CRLF file (model = on line 1).
+	bomTOML := append(append([]byte(nil), bom...), []byte("model = \"old-model\"\r\nmodel_provider = \"legacy\"\r\napproval_policy = \"on-request\"\r\n\r\n[tui]\r\ntheme = \"light\"\r\n")...)
+	merged, err := MergeConfigTOML(bomTOML, WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-bom-test-1234567890",
+		Model:   "gpt-5.4-codex",
+	})
+	if err != nil {
+		t.Fatalf("MergeConfigTOML with BOM: %v", err)
+	}
+	if bytes.HasPrefix([]byte(merged), bom) || strings.HasPrefix(merged, "\uFEFF") {
+		t.Fatalf("merged config.toml must not contain leading UTF-8 BOM")
+	}
+	if count := strings.Count(merged, "model = "); count != 1 {
+		t.Fatalf("expected exactly 1 top-level 'model = ', got %d:\n%s", count, merged)
+	}
+	if count := strings.Count(merged, "model_provider = "); count != 1 {
+		t.Fatalf("expected exactly 1 top-level 'model_provider = ', got %d:\n%s", count, merged)
+	}
+	if !strings.Contains(merged, `approval_policy = "on-request"`) || !strings.Contains(merged, `theme = "light"`) {
+		t.Fatalf("lost preserved settings during BOM merge:\n%s", merged)
+	}
+
+	// 2. Direct MergeAuthJSON on BOM-prefixed auth.json preserves existing keys and writes clean UTF-8 without BOM.
+	bomAuth := append(append([]byte(nil), bom...), []byte("{\r\n  \"other_key\": \"keep-me\",\r\n  \"OPENAI_API_KEY\": \"sk-old\"\r\n}\r\n")...)
+	mergedAuth, err := MergeAuthJSON(bomAuth, "sk-new-bom-9876543210")
+	if err != nil {
+		t.Fatalf("MergeAuthJSON with BOM: %v", err)
+	}
+	if bytes.HasPrefix(mergedAuth, bom) {
+		t.Fatalf("written auth.json must not start with UTF-8 BOM")
+	}
+	var parsedAuth map[string]any
+	if err := json.Unmarshal(mergedAuth, &parsedAuth); err != nil {
+		t.Fatalf("unmarshal written auth.json: %v", err)
+	}
+	if parsedAuth["other_key"] != "keep-me" || parsedAuth["OPENAI_API_KEY"] != "sk-new-bom-9876543210" {
+		t.Fatalf("unexpected merged auth.json: %+v", parsedAuth)
+	}
+
+	// 3. End-to-end CodexWriter.ReadCurrent & Write on BOM-prefixed files on disk.
+	dir := t.TempDir()
+	diskBOMTOML := append(append([]byte(nil), bom...), []byte("model = \"gpt-5-codex\"\r\nmodel_provider = \"custom\"\r\n\r\n[model_providers.custom]\r\nbase_url = \"https://bom-read.example.com/v1\"\r\n")...)
+	diskBOMAuth := append(append([]byte(nil), bom...), []byte("{\"existing\": \"val\", \"OPENAI_API_KEY\": \"sk-bom-read-123456\"}\r\n")...)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), diskBOMTOML, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), diskBOMAuth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	cur, err := w.ReadCurrent()
+	if err != nil {
+		t.Fatalf("ReadCurrent on BOM-prefixed files: %v", err)
+	}
+	if cur.Model != "gpt-5-codex" || cur.BaseURL != "https://bom-read.example.com/v1" || cur.APIKey != "sk-bom-read-123456" {
+		t.Fatalf("unexpected ReadCurrent from BOM files: %+v", cur)
+	}
+
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://clean.example.com/v1",
+		APIKey:  "sk-clean-9876543210",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("Write over BOM files: %v", err)
+	}
+	writtenTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	writtenAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if bytes.HasPrefix(writtenTOML, bom) || bytes.HasPrefix(writtenAuth, bom) {
+		t.Fatalf("written files must never contain UTF-8 BOM")
+	}
+	if strings.Count(string(writtenTOML), "model = ") != 1 || strings.Count(string(writtenTOML), "model_provider = ") != 1 {
+		t.Fatalf("duplicate keys after Write over BOM config.toml:\n%s", string(writtenTOML))
+	}
+	if !strings.Contains(string(writtenAuth), `"existing": "val"`) {
+		t.Fatalf("lost existing key in auth.json:\n%s", string(writtenAuth))
 	}
 }

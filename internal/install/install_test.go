@@ -6,14 +6,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 type memPathStore struct {
@@ -308,29 +314,43 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
 	sysDir := t.TempDir()
+	olderUserDir := t.TempDir()
 	managedDir := t.TempDir()
 	binName := "fakeagenttool"
-	if os.PathSeparator == '\\' {
+	if runtime.GOOS == "windows" {
 		binName = "fakeagenttool.cmd"
 	}
-	if err := os.WriteFile(filepath.Join(sysDir, binName), []byte("echo sys\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(managedDir, binName), []byte("echo managed\n"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{sysDir, olderUserDir, managedDir} {
+		if err := os.WriteFile(filepath.Join(dir, binName), []byte("echo tool\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// sysDir ahead of managedDir -> shadowed!
-	_ = os.Setenv("PATH", sysDir+string(os.PathListSeparator)+managedDir)
-	shadow, shadowed := CheckPathShadowing("fakeagenttool", managedDir)
+	sep := string(os.PathListSeparator)
+
+	// Simulate real new-shell HKLM + HKCU order even when current process PATH has managedDir prepended!
+	_ = os.Setenv("PATH", managedDir+sep+sysDir)
+	machineStore := &memPathStore{val: sysDir}
+	userStore := &memPathStore{val: managedDir}
+	shadow, shadowed := CheckPathShadowingWithStores("fakeagenttool", managedDir, machineStore, userStore)
 	if !shadowed || !strings.Contains(shadow, sysDir) {
-		t.Fatalf("expected shadowing by %s, got shadowed=%v shadow=%q", sysDir, shadowed, shadow)
+		t.Fatalf("expected HKLM shadowing by %s even with mutated process PATH, got shadowed=%v shadow=%q", sysDir, shadowed, shadow)
 	}
 
-	// managedDir ahead of sysDir -> not shadowed!
-	_ = os.Setenv("PATH", managedDir+string(os.PathListSeparator)+sysDir)
-	if shadow, shadowed := CheckPathShadowing("fakeagenttool", managedDir); shadowed {
-		t.Fatalf("expected no shadowing when managedDir is first, got %q", shadow)
+	// Empty HKLM, managedDir ahead of olderUserDir in HKCU -> not shadowed!
+	if shadow, shadowed := CheckPathShadowingWithStores("fakeagenttool", managedDir, &memPathStore{}, &memPathStore{val: managedDir + sep + olderUserDir}); shadowed {
+		t.Fatalf("expected no shadowing when managedDir is first in HKCU, got %q", shadow)
+	}
+
+	// Empty HKLM, olderUserDir ahead of managedDir in HKCU -> shadowed by olderUserDir!
+	shadow, shadowed = CheckPathShadowingWithStores("fakeagenttool", managedDir, &memPathStore{}, &memPathStore{val: olderUserDir + sep + managedDir})
+	if !shadowed || !strings.Contains(shadow, olderUserDir) {
+		t.Fatalf("expected shadowing by %s, got shadowed=%v shadow=%q", olderUserDir, shadowed, shadow)
+	}
+
+	// DefaultMachinePathStore must be read-only.
+	if err := DefaultMachinePathStore().Set("should-fail"); err == nil {
+		t.Fatalf("expected DefaultMachinePathStore().Set to return read-only error")
 	}
 
 	// CleanUninstall must also remove logs/ directory cleanly.
@@ -348,5 +368,572 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 	}
 	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
 		t.Fatalf("expected logs dir removed by CleanUninstall")
+	}
+}
+
+func TestPinCodexCmdToManagedNode(t *testing.T) {
+	dir := t.TempDir()
+	cmdPath := filepath.Join(dir, "codex.cmd")
+	orig := strings.Join([]string{
+		"@ECHO off",
+		"GOTO start",
+		":find_dp0",
+		"SET dp0=%~dp0",
+		"EXIT /b",
+		":start",
+		"SETLOCAL",
+		"CALL :find_dp0",
+		"",
+		`IF EXIST "%dp0%\node.exe" (`,
+		`  SET "_prog=%dp0%\node.exe"`,
+		`) ELSE (`,
+		`  SET "_prog=node"`,
+		`  SET PATHEXT=%PATHEXT:;.JS;=;%`,
+		`)`,
+		"",
+		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+		"",
+	}, "\r\n")
+	if err := os.WriteFile(cmdPath, []byte(orig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	managedDir := `C:\Users\alice 100%\AppData\Local\agent-onboard\node`
+	if err := PinCodexCmdToManagedNode(cmdPath, managedDir); err != nil {
+		t.Fatalf("PinCodexCmdToManagedNode: %v", err)
+	}
+	firstRaw, err := os.ReadFile(cmdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := string(firstRaw)
+	wantLine := `IF /I "%_prog%"=="node" IF EXIST "C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe" (SET "_prog=C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe")`
+	if !strings.Contains(first, managedNodeShimMarker+"\r\n"+wantLine+"\r\n") {
+		t.Fatalf("patched codex.cmd missing expected managed node pin line:\n%s", first)
+	}
+	if strings.Index(first, wantLine) > strings.Index(first, "endLocal") {
+		t.Fatalf("managed node pin must appear before endLocal:\n%s", first)
+	}
+
+	// Re-running with same path must be byte-for-byte idempotent.
+	if err := PinCodexCmdToManagedNode(cmdPath, managedDir); err != nil {
+		t.Fatalf("second PinCodexCmdToManagedNode: %v", err)
+	}
+	secondRaw, _ := os.ReadFile(cmdPath)
+	if string(secondRaw) != first {
+		t.Fatalf("PinCodexCmdToManagedNode not idempotent:\nfirst:\n%s\nsecond:\n%s", first, string(secondRaw))
+	}
+
+	// Re-running with a different managedNodeDir updates the single pin line without duplication.
+	newDir := `D:\portable\node`
+	if err := PinCodexCmdToManagedNode(cmdPath, newDir); err != nil {
+		t.Fatalf("update PinCodexCmdToManagedNode: %v", err)
+	}
+	thirdRaw, _ := os.ReadFile(cmdPath)
+	third := string(thirdRaw)
+	if strings.Count(third, managedNodeShimMarker) != 1 {
+		t.Fatalf("expected exactly 1 pin marker after update, got:\n%s", third)
+	}
+	if !strings.Contains(third, `D:\portable\node\node.exe`) || strings.Contains(third, `alice 100%%`) {
+		t.Fatalf("expected updated managed node path, got:\n%s", third)
+	}
+
+	// Unrecognized custom script is left untouched.
+	customPath := filepath.Join(dir, "custom.cmd")
+	if err := os.WriteFile(customPath, []byte("@echo custom\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := PinCodexCmdToManagedNode(customPath, newDir); err != nil {
+		t.Fatalf("custom PinCodexCmdToManagedNode: %v", err)
+	}
+	customAfter, _ := os.ReadFile(customPath)
+	if string(customAfter) != "@echo custom\r\n" {
+		t.Fatalf("custom script should not be modified, got %q", string(customAfter))
+	}
+}
+
+func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	// Case 1: Managed AppHome\node\node.exe + npm-cli.js -> invoked directly (bypassing cmd.exe),
+	// with isolated empty.npmrc and npm-cache in extraEnv.
+	appHome := t.TempDir()
+	managedNodeDir := filepath.Join(appHome, "node")
+	managedNodeExe := filepath.Join(managedNodeDir, "node.exe")
+	managedNpmCli := filepath.Join(managedNodeDir, "node_modules", "npm", "bin", "npm-cli.js")
+	if err := os.MkdirAll(filepath.Dir(managedNpmCli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managedNodeExe, []byte("fake-node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managedNpmCli, []byte("fake-npm-cli"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.1.0")
+	st.ManagedNodeDir = managedNodeDir
+	var gotCmd string
+	var gotArgs []string
+	var gotEnv []string
+
+	codexInst := &CodexCLIInstaller{
+		AppHome:     appHome,
+		State:       st,
+		NpmRegistry: "https://registry.npmmirror.com",
+		PathStore:   &memPathStore{},
+		Runner: func(_ context.Context, name string, args []string, extraEnv []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				gotCmd = name
+				gotArgs = append([]string{}, args...)
+				gotEnv = append([]string{}, extraEnv...)
+				if runtime.GOOS == "windows" {
+					npmGlobal := filepath.Join(appHome, "npm-global")
+					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.ps1"), []byte("ps1"), 0o644)
+					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & \"%_prog%\"\r\n"), 0o755)
+				}
+				return "added 1 package", nil
+			}
+			return "codex-cli 0.174.0\n", nil
+		},
+	}
+	if err := codexInst.Install(context.Background()); err != nil {
+		t.Fatalf("CodexCLIInstaller.Install (managed direct): %v", err)
+	}
+	if gotCmd != managedNodeExe {
+		t.Fatalf("expected direct node.exe %q, got %q", managedNodeExe, gotCmd)
+	}
+	if len(gotArgs) == 0 || gotArgs[0] != managedNpmCli {
+		t.Fatalf("expected args[0] = npm-cli.js %q, got %v", managedNpmCli, gotArgs)
+	}
+	wantNpmrc := "npm_config_userconfig=" + filepath.Join(appHome, "cache", "empty.npmrc")
+	wantCache := "npm_config_cache=" + filepath.Join(appHome, "cache", "npm-cache")
+	joinedEnv := strings.Join(gotEnv, "\n")
+	if !strings.Contains(joinedEnv, wantNpmrc) || !strings.Contains(joinedEnv, wantCache) {
+		t.Fatalf("expected isolated npmrc & cache env, got:\n%s", joinedEnv)
+	}
+	info, err := os.Stat(filepath.Join(appHome, "cache", "empty.npmrc"))
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("expected empty.npmrc to exist and be 0 bytes, err=%v info=%v", err, info)
+	}
+	if info, err := os.Stat(filepath.Join(appHome, "cache", "npm-cache")); err != nil || !info.IsDir() {
+		t.Fatalf("expected npm-cache dir to exist, err=%v", err)
+	}
+	if runtime.GOOS == "windows" {
+		patchedCmd, err := os.ReadFile(filepath.Join(appHome, "npm-global", "codex.cmd"))
+		if err != nil {
+			t.Fatalf("read codex.cmd: %v", err)
+		}
+		if !strings.Contains(string(patchedCmd), managedNodeExe) {
+			t.Fatalf("expected codex.cmd pinned to managed node.exe %q, got:\n%s", managedNodeExe, string(patchedCmd))
+		}
+	}
+
+	// Case 2: System node + sibling npm-cli.js (when no managed AppHome\node exists).
+	sysAppHome := t.TempDir()
+	sysNodeDir := t.TempDir()
+	sysNodeExe := filepath.Join(sysNodeDir, "node.exe")
+	sysNpmCli := filepath.Join(sysNodeDir, "node_modules", "npm", "bin", "npm-cli.js")
+	if err := os.MkdirAll(filepath.Dir(sysNpmCli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(sysNodeExe, []byte("sys-node"), 0o755)
+	_ = os.WriteFile(sysNpmCli, []byte("sys-npm-cli"), 0o644)
+
+	codexSys := &CodexCLIInstaller{
+		AppHome: sysAppHome,
+		LookPath: func(file string) (string, error) {
+			if file == "node" {
+				return sysNodeExe, nil
+			}
+			return "", errors.New("not found")
+		},
+	}
+	cmdBin, prefixArgs, err := codexSys.findNpmCommand()
+	if err != nil {
+		t.Fatalf("findNpmCommand (sys node): %v", err)
+	}
+	if cmdBin != sysNodeExe || len(prefixArgs) != 1 || prefixArgs[0] != sysNpmCli {
+		t.Fatalf("expected sys node + npm-cli.js, got bin=%q prefix=%v", cmdBin, prefixArgs)
+	}
+
+	// Case 3: Fallback to npm.cmd / npm when npm-cli.js cannot be found.
+	fallbackDir := t.TempDir()
+	fallbackNpm := filepath.Join(fallbackDir, "npm.cmd")
+	_ = os.WriteFile(fallbackNpm, []byte("npm"), 0o755)
+	codexFallback := &CodexCLIInstaller{
+		AppHome: t.TempDir(),
+		LookPath: func(file string) (string, error) {
+			if file == "npm" {
+				return fallbackNpm, nil
+			}
+			return "", errors.New("not found")
+		},
+	}
+	cmdBin, prefixArgs, err = codexFallback.findNpmCommand()
+	if err != nil {
+		t.Fatalf("findNpmCommand (fallback): %v", err)
+	}
+	if cmdBin != fallbackNpm || len(prefixArgs) != 0 {
+		t.Fatalf("expected fallback npm %q with no prefix args, got bin=%q prefix=%v", fallbackNpm, cmdBin, prefixArgs)
+	}
+}
+
+func TestNodeInstallerMultiMirrorFailoverAndExplicitNoFailover(t *testing.T) {
+	origTextDelay := fetchTextRetryDelay
+	origDLDelay := download.RetryBaseDelay
+	fetchTextRetryDelay = time.Millisecond
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() {
+		fetchTextRetryDelay = origTextDelay
+		download.RetryBaseDelay = origDLDelay
+	})
+
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f1, _ := zw.Create("node-v22.14.0-win-x64/node.exe")
+	_, _ = f1.Write([]byte("good-node-from-m3"))
+	_ = zw.Close()
+	zipBytes := zipBuf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+	zipHash := hex.EncodeToString(sum[:])
+
+	var m1Hits, m2ZipHits, m3Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m1/index.json":
+			m1Hits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		case "/m2/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/m2/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n"))
+		case "/m2/v22.14.0/node-v22.14.0-win-x64.zip":
+			m2ZipHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/m3/index.json":
+			m3Hits.Add(1)
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/m3/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n"))
+		case "/m3/v22.14.0/node-v22.14.0-win-x64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Multi-mirror failover: m1 fails index (3 retries), m2 fails zip, m3 succeeds.
+	appHome := t.TempDir()
+	st := state.New("0.1.0")
+	inst := &NodeInstaller{
+		AppHome:    appHome,
+		State:      st,
+		Mirrors:    []string{srv.URL + "/m1", srv.URL + "/m2", srv.URL + "/m3"},
+		HTTPClient: srv.Client(),
+		PathStore:  &memPathStore{},
+		TargetOS:   "windows",
+		TargetArch: "amd64",
+		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "v22.14.0\n", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("expected failover to m3 to succeed, got: %v", err)
+	}
+	if m1Hits.Load() != 3 {
+		t.Fatalf("expected 3 retry attempts against m1 index.json, got %d", m1Hits.Load())
+	}
+	if m2ZipHits.Load() < 1 || m3Hits.Load() != 1 {
+		t.Fatalf("expected m2 zip attempt and m3 success, got m2Zip=%d m3=%d", m2ZipHits.Load(), m3Hits.Load())
+	}
+
+	// 2. Explicit MirrorBaseURL must NOT silently fail over to Mirrors/DefaultNodeMirrors.
+	m1Hits.Store(0)
+	m3Hits.Store(0)
+	explicitInst := &NodeInstaller{
+		AppHome:       t.TempDir(),
+		State:         state.New("0.1.0"),
+		MirrorBaseURL: srv.URL + "/m1",
+		Mirrors:       []string{srv.URL + "/m3"},
+		HTTPClient:    srv.Client(),
+		PathStore:     &memPathStore{},
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+	}
+	if err := explicitInst.Install(context.Background()); err == nil {
+		t.Fatalf("expected explicit MirrorBaseURL failure without failover")
+	}
+	if m3Hits.Load() != 0 {
+		t.Fatalf("explicit MirrorBaseURL must never fail over to other mirrors, got m3Hits=%d", m3Hits.Load())
+	}
+}
+
+func TestCodexInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	appHome := t.TempDir()
+	nodeDir := filepath.Join(appHome, "node")
+	_ = os.MkdirAll(nodeDir, 0o755)
+	_ = os.WriteFile(filepath.Join(nodeDir, "npm.cmd"), []byte("npm"), 0o755)
+
+	// 1. Multi-registry failover succeeds on 3rd registry.
+	var tried []string
+	inst := &CodexCLIInstaller{
+		AppHome:       appHome,
+		State:         state.New("0.1.0"),
+		NpmRegistries: []string{"https://r1.example", "https://r2.example", "https://r3.example"},
+		PathStore:     &memPathStore{},
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "--version") {
+				return "0.174.0\n", nil
+			}
+			for _, a := range args {
+				if strings.HasPrefix(a, "--registry=") {
+					reg := strings.TrimPrefix(a, "--registry=")
+					tried = append(tried, reg)
+					if reg != "https://r3.example" {
+						return "npm ERR! network timeout", errors.New("exit status 1")
+					}
+				}
+			}
+			return "added 1 package", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("expected registry failover to r3 to succeed, got: %v", err)
+	}
+	if strings.Join(tried, ",") != "https://r1.example,https://r2.example,https://r3.example" {
+		t.Fatalf("unexpected registry attempt order: %v", tried)
+	}
+
+	// 2. All fail -> combined UserError with redacted stderr (no plaintext secret leak).
+	secret := "sk-npm-leak-secret-1234567890"
+	instAllFail := &CodexCLIInstaller{
+		AppHome:       appHome,
+		State:         state.New("0.1.0"),
+		NpmRegistries: []string{"https://r1.example", "https://r2.example"},
+		PathStore:     &memPathStore{},
+		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "npm ERR! 401 auth Bearer " + secret, errors.New("exit status 1")
+		},
+	}
+	err := instAllFail.Install(context.Background())
+	if err == nil {
+		t.Fatalf("expected failure when all registries fail")
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error output leaked secret: %s", err.Error())
+	}
+
+	// 3. Explicit NpmRegistry must NOT fail over to NpmRegistries.
+	tried = nil
+	instExplicit := &CodexCLIInstaller{
+		AppHome:       appHome,
+		State:         state.New("0.1.0"),
+		NpmRegistry:   "https://custom.only",
+		NpmRegistries: []string{"https://r3.example"},
+		PathStore:     &memPathStore{},
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			for _, a := range args {
+				if strings.HasPrefix(a, "--registry=") {
+					tried = append(tried, strings.TrimPrefix(a, "--registry="))
+				}
+			}
+			return "fail", errors.New("exit status 1")
+		},
+	}
+	if err := instExplicit.Install(context.Background()); err == nil {
+		t.Fatalf("expected explicit NpmRegistry failure")
+	}
+	if len(tried) != 1 || tried[0] != "https://custom.only" {
+		t.Fatalf("explicit NpmRegistry must not fail over, tried=%v", tried)
+	}
+}
+
+func TestNodeAtomicDirectorySwapAndRollback(t *testing.T) {
+	base := t.TempDir()
+	nodeDir := filepath.Join(base, "node")
+	stageDir := filepath.Join(base, "node.staging")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "old.txt"), []byte("working-v20"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "new.txt"), []byte("staged-v22"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Inject failure when moving stageDir -> nodeDir: must roll back node.old -> nodeDir!
+	err := replaceDirectoryAtomically(stageDir, nodeDir, func(oldpath, newpath string) error {
+		if oldpath == stageDir && newpath == nodeDir {
+			return errors.New("simulated AV lock on stage rename")
+		}
+		return os.Rename(oldpath, newpath)
+	})
+	if err == nil {
+		t.Fatalf("expected swap error on injected rename failure")
+	}
+	gotOld, readErr := os.ReadFile(filepath.Join(nodeDir, "old.txt"))
+	if readErr != nil || string(gotOld) != "working-v20" {
+		t.Fatalf("expected original nodeDir rolled back intact, err=%v content=%q", readErr, string(gotOld))
+	}
+	if _, statErr := os.Stat(nodeDir + ".old"); !os.IsNotExist(statErr) {
+		t.Fatalf("expected node.old restored back to nodeDir")
+	}
+
+	// 2. Normal atomic swap replaces nodeDir and removes node.old cleanly.
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "new.txt"), []byte("staged-v22"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceDirectoryAtomically(stageDir, nodeDir, state.RenameWithRetry); err != nil {
+		t.Fatalf("replaceDirectoryAtomically: %v", err)
+	}
+	gotNew, readErr := os.ReadFile(filepath.Join(nodeDir, "new.txt"))
+	if readErr != nil || string(gotNew) != "staged-v22" {
+		t.Fatalf("expected swapped new.txt, err=%v content=%q", readErr, string(gotNew))
+	}
+	if _, statErr := os.Stat(filepath.Join(nodeDir, "old.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("old.txt should not exist after successful swap")
+	}
+	if _, statErr := os.Stat(nodeDir + ".old"); !os.IsNotExist(statErr) {
+		t.Fatalf("node.old should be cleaned up after successful swap")
+	}
+}
+
+func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	// 1. Go test binary names are skipped by EnsureSelfInstalled.
+	appHomeSkip := t.TempDir()
+	stSkip := state.New("0.1.0")
+	if err := EnsureSelfInstalled(appHomeSkip, filepath.Join(t.TempDir(), "install.test.exe"), stSkip, &memPathStore{}); err != nil {
+		t.Fatalf("EnsureSelfInstalled skip test binary: %v", err)
+	}
+	if stSkip.ManagedBinDir != "" {
+		t.Fatalf("expected Go test binary to be skipped, got ManagedBinDir=%q", stSkip.ManagedBinDir)
+	}
+
+	// 2. Self-install copies exe into <appHome>\bin\agent-onboard.exe and registers PATH.
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	srcDir := t.TempDir()
+	srcExe := filepath.Join(srcDir, "agent-onboard.exe")
+	if err := os.WriteFile(srcExe, []byte("v1-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingPath := filepath.Join(t.TempDir(), "existing")
+	pathStore := &memPathStore{val: existingPath}
+	st := state.New("0.1.0")
+
+	if err := EnsureSelfInstalled(appHome, srcExe, st, pathStore); err != nil {
+		t.Fatalf("EnsureSelfInstalled: %v", err)
+	}
+	binDir := filepath.Join(appHome, "bin")
+	targetExe := filepath.Join(binDir, "agent-onboard.exe")
+	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v1-binary" {
+		t.Fatalf("expected copied binary v1-binary, err=%v got=%q", err, string(got))
+	}
+	if st.ManagedBinDir != binDir || !strings.Contains(pathStore.val, binDir) {
+		t.Fatalf("expected ManagedBinDir and PATH updated, st=%+v path=%q", st, pathStore.val)
+	}
+
+	// Re-running with updated source replaces target atomically and leaves no .old.
+	if err := os.WriteFile(srcExe, []byte("v2-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSelfInstalled(appHome, srcExe, st, pathStore); err != nil {
+		t.Fatalf("second EnsureSelfInstalled: %v", err)
+	}
+	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v2-binary" {
+		t.Fatalf("expected swapped binary v2-binary, err=%v got=%q", err, string(got))
+	}
+	if _, err := os.Stat(targetExe + ".old"); !os.IsNotExist(err) {
+		t.Fatalf("expected .old removed after swap")
+	}
+
+	// 3. CleanupStaleOldBinaries removes leftover .old files and node.old.
+	staleBinOld := targetExe + ".old"
+	staleNodeOld := filepath.Join(appHome, "node.old")
+	_ = os.WriteFile(staleBinOld, []byte("old"), 0o644)
+	_ = os.MkdirAll(staleNodeOld, 0o755)
+	CleanupStaleOldBinaries(appHome, targetExe)
+	if _, err := os.Stat(staleBinOld); !os.IsNotExist(err) {
+		t.Fatalf("expected stale bin .old cleaned up")
+	}
+	if _, err := os.Stat(staleNodeOld); !os.IsNotExist(err) {
+		t.Fatalf("expected stale node.old cleaned up")
+	}
+
+	// 4. Uninstall running FROM INSIDE binDir invokes DeferredSelfDelete and cleans everything else first.
+	_ = os.MkdirAll(filepath.Join(appHome, "cache"), 0o755)
+	_ = os.WriteFile(filepath.Join(appHome, "state.json"), []byte("{}"), 0o600)
+	var deferredCalled bool
+	var gotExe, gotBin, gotHome string
+	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+		PathStore:  pathStore,
+		CurrentExe: targetExe,
+		DeferredSelfDelete: func(exePath, bDir, aHome string) error {
+			deferredCalled = true
+			gotExe, gotBin, gotHome = exePath, bDir, aHome
+			// Everything else must already be removed before deferred self-delete is invoked.
+			if _, err := os.Stat(filepath.Join(appHome, "cache")); !os.IsNotExist(err) {
+				t.Errorf("cache must be removed before deferred self-delete")
+			}
+			if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
+				t.Errorf("state.json must be removed before deferred self-delete")
+			}
+			if pathStore.val != existingPath {
+				t.Errorf("PATH must be restored before deferred self-delete, got %q", pathStore.val)
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("CleanUninstallWithOptions (deferred): %v", err)
+	}
+	if !deferredCalled || gotExe != targetExe || gotBin != binDir || gotHome != appHome {
+		t.Fatalf("unexpected deferred self-delete call: called=%v exe=%q bin=%q home=%q", deferredCalled, gotExe, gotBin, gotHome)
+	}
+
+	// 5. Uninstall running FROM OUTSIDE binDir deletes binDir and appHome directly without deferred hook.
+	stDirect := state.New("0.1.0")
+	stDirect.ManagedBinDir = binDir
+	deferredCalled = false
+	if err := CleanUninstallWithOptions(context.Background(), appHome, stDirect, UninstallOptions{
+		PathStore:  pathStore,
+		CurrentExe: srcExe,
+		DeferredSelfDelete: func(string, string, string) error {
+			deferredCalled = true
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("CleanUninstallWithOptions (direct): %v", err)
+	}
+	if deferredCalled {
+		t.Fatalf("deferred self-delete must not run when uninstalling from outside binDir")
+	}
+	if _, err := os.Stat(binDir); !os.IsNotExist(err) {
+		t.Fatalf("expected binDir removed directly")
+	}
+	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
+		t.Fatalf("expected empty appHome removed directly")
 	}
 }

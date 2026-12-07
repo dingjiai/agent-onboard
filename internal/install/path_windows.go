@@ -28,6 +28,53 @@ func DefaultUserPathStore() PathStore {
 	return windowsUserPathStore{}
 }
 
+type windowsMachinePathStore struct{}
+
+// DefaultMachinePathStore returns a read-only PathStore backed by Windows
+// HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path.
+func DefaultMachinePathStore() PathStore {
+	return windowsMachinePathStore{}
+}
+
+func (windowsMachinePathStore) Get() (string, error) {
+	k, err := registry.OpenKey(
+		registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Control\Session Manager\Environment`,
+		registry.QUERY_VALUE,
+	)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer k.Close()
+
+	val, _, err := k.GetStringValue("Path")
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	return expandPathEntry(val), nil
+}
+
+func (windowsMachinePathStore) Set(string) error {
+	return errors.New("系统级 PATH（HKLM）为只读，不支持写入")
+}
+
+func expandPathEntry(entry string) string {
+	if entry == "" {
+		return ""
+	}
+	expanded, err := registry.ExpandString(entry)
+	if err != nil {
+		return entry
+	}
+	return expanded
+}
+
 func (windowsUserPathStore) Get() (string, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
 	if err != nil {

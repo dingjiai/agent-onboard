@@ -3,10 +3,12 @@ package ui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestMaskSecret(t *testing.T) {
@@ -112,5 +114,95 @@ func TestDiagLoggerRedactsSecretsAndPrunesOldFiles(t *testing.T) {
 	}
 	if parsed["level"] != "info" || !strings.Contains(parsed["msg"], "[已脱敏]") {
 		t.Fatalf("unexpected parsed log entry: %+v", parsed)
+	}
+}
+
+func TestUserErrorDetailErrorAndRenderRedaction(t *testing.T) {
+	customKey := "custom-provider-secret-98765"
+	skKey := "sk-live-secret1234567890"
+	bearerTok := "eyJhbGciOiJIUzI1NiJ9.secretpayload"
+
+	underlying := errors.New(
+		"npm ERR! code ECONNRESET\n" +
+			"npm ERR! auth header Authorization: Bearer " + bearerTok + "\n" +
+			"npm ERR! key=" + skKey + " custom=" + customKey + "\n",
+	)
+	ue := &UserError{
+		Title: "安装 Codex CLI 失败",
+		Cause: "执行 npm install 退出码 1",
+		Fix:   []string{"稍后重试。"},
+		Err:   underlying,
+	}
+
+	// 1. Detail() is compact, trimmed, and scrubs sk-... and Bearer tokens.
+	detail := ue.Detail()
+	if !strings.Contains(detail, "npm ERR! code ECONNRESET") {
+		t.Fatalf("Detail() missing underlying npm error: %q", detail)
+	}
+	if strings.Contains(detail, "\n") {
+		t.Fatalf("Detail() must be compact single-line: %q", detail)
+	}
+	for _, leaked := range []string{skKey, bearerTok} {
+		if strings.Contains(detail, leaked) {
+			t.Fatalf("Detail() leaked secret %q: %s", leaked, detail)
+		}
+	}
+
+	// 2. UserError.Error() exposes underlying Err detail (for diaglog) and redacts secrets.
+	errStr := ue.Error()
+	if !strings.Contains(errStr, "npm ERR! code ECONNRESET") {
+		t.Fatalf("UserError.Error() dropped ue.Err: %s", errStr)
+	}
+	for _, leaked := range []string{skKey, bearerTok} {
+		if strings.Contains(errStr, leaked) {
+			t.Fatalf("UserError.Error() leaked secret %q: %s", leaked, errStr)
+		}
+	}
+
+	// 3. When Cause already contains ue.Err, Error() must not duplicate it.
+	dupUE := &UserError{
+		Title: "下载失败",
+		Cause: "下载 https://mirror.example.com 失败：HTTP 503",
+		Err:   errors.New("HTTP 503"),
+	}
+	if strings.Count(dupUE.Error(), "HTTP 503") != 1 {
+		t.Fatalf("UserError.Error() duplicated detail already present in Cause: %s", dupUE.Error())
+	}
+
+	// 4. RenderError prints `  详情：` line and redacts explicit API key + sk-... + Bearer ...
+	var buf bytes.Buffer
+	RenderError(&buf, ue, customKey)
+	rendered := buf.String()
+	if !strings.Contains(rendered, "  详情：") || !strings.Contains(rendered, "npm ERR! code ECONNRESET") {
+		t.Fatalf("RenderError missing detail line:\n%s", rendered)
+	}
+	for _, leaked := range []string{customKey, skKey, bearerTok} {
+		if strings.Contains(rendered, leaked) {
+			t.Fatalf("RenderError leaked secret %q:\n%s", leaked, rendered)
+		}
+	}
+
+	// 5. RenderError caps overly long ue.Err detail cleanly at ~400 runes with valid UTF-8.
+	longErr := &UserError{
+		Title: "命令执行失败",
+		Cause: "返回非零状态",
+		Err:   errors.New(strings.Repeat("错误日志ABC", 120)),
+	}
+	var longBuf bytes.Buffer
+	RenderError(&longBuf, longErr)
+	longOut := longBuf.String()
+	if !utf8.ValidString(longOut) {
+		t.Fatalf("RenderError produced invalid UTF-8 when truncating")
+	}
+	for _, line := range strings.Split(longOut, "\n") {
+		if strings.HasPrefix(line, "  详情：") {
+			val := strings.TrimPrefix(line, "  详情：")
+			if rLen := utf8.RuneCountInString(val); rLen > maxRenderDetailRunes {
+				t.Fatalf("detail line exceeded %d runes: got %d", maxRenderDetailRunes, rLen)
+			}
+			if !strings.HasSuffix(val, "...") {
+				t.Fatalf("expected truncated detail line to end with '...', got: %q", val)
+			}
+		}
 	}
 }

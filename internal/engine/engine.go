@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -25,21 +27,40 @@ import (
 
 const DefaultManifestURL = "https://get.dingjiai.com/manifest.json"
 
+// DefaultUpdateBases lists the ordered manifest mirror bases used by self-update
+// when no explicit UpdateBaseURL / UpdateManifestURL / --manifest override is provided.
+var DefaultUpdateBases = []string{
+	"https://get.dingjiai.com",
+	"https://github.com/dingjiai/agent-onboard/releases/latest/download",
+}
+
+// updateRetryBaseDelay controls retry backoff for manifest.json fetches; exposed for fast tests.
+var updateRetryBaseDelay = time.Second
+
 // Engine coordinates doctor, install, configure, verify, update, and uninstall flows.
 type Engine struct {
-	Version           string
-	UI                *ui.Printer
-	AppHome           string
-	CodexHome         string
-	HTTPClient        *http.Client
-	NodeMirrorBase    string
-	NpmRegistry       string
-	UpdateManifestURL string
-	PathStore          install.PathStore
-	Runner             install.CommandRunner
-	DetectOpts         *detect.Options
-	ExecutablePathFn   func() (string, error)
-	DoubleClickCheckFn func() bool
+	Version              string
+	UI                   *ui.Printer
+	AppHome              string
+	CodexHome            string
+	HTTPClient           *http.Client
+	NodeMirrorBase       string
+	NpmRegistry          string
+	UpdateBaseURL        string
+	UpdateBases          []string
+	UpdateManifestURL    string
+	PathStore            install.PathStore
+	MachinePathStore     install.PathStore
+	Runner               install.CommandRunner
+	DetectOpts           *detect.Options
+	ExecutablePathFn     func() (string, error)
+	SelfExePath          string
+	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
+	DoubleClickCheckFn   func() bool
+
+	lockMu     sync.Mutex
+	lockDepth  int
+	cleanedOld bool
 }
 
 // ConfigureOptions controls configure and onboarding behavior.
@@ -84,20 +105,91 @@ func (e *Engine) ensureDefaults() error {
 		}
 		e.CodexHome = ch
 	}
-	if e.NodeMirrorBase == "" {
-		e.NodeMirrorBase = install.DefaultNodeMirrorBase
-	}
-	if e.NpmRegistry == "" {
-		e.NpmRegistry = install.DefaultNpmRegistry
-	}
-	if e.UpdateManifestURL == "" {
-		if env := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_MANIFEST_URL")); env != "" {
-			e.UpdateManifestURL = env
-		} else {
-			e.UpdateManifestURL = DefaultManifestURL
-		}
+	if !e.cleanedOld {
+		e.cleanedOld = true
+		install.CleanupStaleOldBinaries(e.AppHome, e.resolveCurrentExe())
 	}
 	return nil
+}
+
+func (e *Engine) resolveCurrentExe() string {
+	if s := strings.TrimSpace(e.SelfExePath); s != "" {
+		return s
+	}
+	if e.ExecutablePathFn != nil {
+		if p, err := e.ExecutablePathFn(); err == nil {
+			return p
+		}
+		return ""
+	}
+	if p, err := os.Executable(); err == nil {
+		return p
+	}
+	return ""
+}
+
+func (e *Engine) userPathStore() install.PathStore {
+	if e.PathStore != nil {
+		return e.PathStore
+	}
+	return install.DefaultUserPathStore()
+}
+
+func (e *Engine) machinePathStore() install.PathStore {
+	if e.MachinePathStore != nil {
+		return e.MachinePathStore
+	}
+	return install.DefaultMachinePathStore()
+}
+
+// withInstanceLock serializes mutating engine operations per AppHome across processes
+// while staying re-entrant for nested calls on the same Engine (e.g. RunOnboarding -> RunConfigure).
+func (e *Engine) withInstanceLock(fn func() error) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+
+	e.lockMu.Lock()
+	if e.lockDepth > 0 {
+		e.lockDepth++
+		e.lockMu.Unlock()
+		defer func() {
+			e.lockMu.Lock()
+			e.lockDepth--
+			e.lockMu.Unlock()
+		}()
+		return fn()
+	}
+
+	release, err := state.AcquireInstanceLock(e.AppHome)
+	if err != nil {
+		e.lockMu.Unlock()
+		if errors.Is(err, state.ErrAlreadyRunning) {
+			return &ui.UserError{
+				Title: "检测到另一个 agent-onboard 实例正在运行",
+				Cause: "同一时间只能有一个 agent-onboard 实例执行安装、配置、更新或卸载操作，以避免文件冲突或配置损坏。",
+				Fix: []string{
+					"请等待另一个窗口中的 agent-onboard 运行完成，或关闭另一个实例后再重试。",
+				},
+				Err: err,
+			}
+		}
+		return err
+	}
+	e.lockDepth = 1
+	e.lockMu.Unlock()
+
+	defer func() {
+		e.lockMu.Lock()
+		e.lockDepth--
+		shouldRelease := e.lockDepth == 0
+		e.lockMu.Unlock()
+		if shouldRelease {
+			release()
+		}
+	}()
+
+	return fn()
 }
 
 // RunDefault handles zero-argument invocation: when double-clicked in an independent
@@ -167,38 +259,36 @@ func (e *Engine) runQuickMenu(ctx context.Context) error {
 
 // RunOnboarding executes the default zero-argument novice onboarding wizard.
 func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error {
-	if err := e.ensureDefaults(); err != nil {
-		return err
-	}
+	return e.withInstanceLock(func() error {
+		e.UI.Banner("agent-onboard — Codex 一键上手工具", "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
+		e.UI.Info("接下来将自动完成：环境体检 → 安装 Node.js / Codex CLI → 检测 Codex App → 写入配置。")
+		e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
 
-	e.UI.Banner("agent-onboard — Codex 一键上手工具", "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
-	e.UI.Info("接下来将自动完成：环境体检 → 安装 Node.js / Codex CLI → 检测 Codex App → 写入配置。")
-	e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
+		// Step 1: Doctor
+		e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
+		rep, err := e.RunDoctor(ctx)
+		if err != nil {
+			return err
+		}
 
-	// Step 1: Doctor
-	e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
-	rep, err := e.RunDoctor(ctx)
-	if err != nil {
-		return err
-	}
+		// Step 2: Install
+		e.UI.Step(2, 4, "准备运行环境与 Codex CLI（国内镜像直连）")
+		rep, err = e.runInstallWithReport(ctx, rep)
+		if err != nil {
+			return err
+		}
 
-	// Step 2: Install
-	e.UI.Step(2, 4, "准备运行环境与 Codex CLI（国内镜像直连）")
-	rep, err = e.runInstallWithReport(ctx, rep)
-	if err != nil {
-		return err
-	}
+		// Step 3: Configure
+		e.UI.Step(3, 4, "配置接口地址与 API Key（免费 /models 校验，不消耗额度）")
+		if err := e.RunConfigure(ctx, opts); err != nil {
+			return err
+		}
 
-	// Step 3: Configure
-	e.UI.Step(3, 4, "配置接口地址与 API Key（免费 /models 校验，不消耗额度）")
-	if err := e.RunConfigure(ctx, opts); err != nil {
-		return err
-	}
-
-	// Step 4: Wrap-up
-	e.UI.Step(4, 4, "全部就绪！开始使用你的 Codex")
-	e.printWrapUp(rep)
-	return nil
+		// Step 4: Wrap-up
+		e.UI.Step(4, 4, "全部就绪！开始使用你的 Codex")
+		e.printWrapUp(rep)
+		return nil
+	})
 }
 
 // RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
@@ -207,9 +297,13 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 		return nil, err
 	}
 
+	mirrorCheckURL := strings.TrimSpace(e.NpmRegistry)
+	if mirrorCheckURL == "" {
+		mirrorCheckURL = install.DefaultNpmRegistry
+	}
 	dOpts := detect.Options{
 		AppHome:        e.AppHome,
-		MirrorCheckURL: e.NpmRegistry,
+		MirrorCheckURL: mirrorCheckURL,
 		HTTPClient:     e.HTTPClient,
 	}
 	if e.DetectOpts != nil {
@@ -219,6 +313,9 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 		}
 		if dOpts.HTTPClient == nil {
 			dOpts.HTTPClient = e.HTTPClient
+		}
+		if dOpts.MirrorCheckURL == "" {
+			dOpts.MirrorCheckURL = mirrorCheckURL
 		}
 	}
 
@@ -259,14 +356,18 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 
 // RunInstall detects missing components and installs portable Node LTS and Codex CLI.
 func (e *Engine) RunInstall(ctx context.Context) (*detect.Report, error) {
-	if err := e.ensureDefaults(); err != nil {
-		return nil, err
-	}
-	rep, err := e.RunDoctor(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return e.runInstallWithReport(ctx, rep)
+	var rep *detect.Report
+	err := e.withInstanceLock(func() error {
+		var dErr error
+		rep, dErr = e.RunDoctor(ctx)
+		if dErr != nil {
+			return dErr
+		}
+		var iErr error
+		rep, iErr = e.runInstallWithReport(ctx, rep)
+		return iErr
+	})
+	return rep, err
 }
 
 func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (*detect.Report, error) {
@@ -276,6 +377,33 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 	}
 	st.MarkStep("doctor")
 
+	userStore := e.userPathStore()
+	machineStore := e.machinePathStore()
+
+	targetOS := rep.OS.GOOS
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+
+	// Self-install agent-onboard.exe into %LOCALAPPDATA%\agent-onboard\bin and register PATH.
+	if targetOS == "windows" {
+		var selfErr error
+		if explicitExe := strings.TrimSpace(e.SelfExePath); explicitExe != "" {
+			selfErr = install.EnsureSelfInstalledExplicit(e.AppHome, explicitExe, st, userStore)
+		} else if curExe := e.resolveCurrentExe(); curExe != "" {
+			selfErr = install.EnsureSelfInstalled(e.AppHome, curExe, st, userStore)
+		}
+		if selfErr != nil {
+			return rep, selfErr
+		}
+		if err := state.Save(e.AppHome, st); err != nil {
+			return rep, err
+		}
+	}
+
+	managedNodeDir := filepath.Join(e.AppHome, "node")
+	managedNpmDir := filepath.Join(e.AppHome, "npm-global")
+
 	if !rep.NodeFound || rep.NodeMajor < detect.MinNodeMajor {
 		e.UI.Info("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...")
 		lastPct := -1
@@ -284,7 +412,7 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			State:         st,
 			MirrorBaseURL: e.NodeMirrorBase,
 			HTTPClient:    e.HTTPClient,
-			PathStore:     e.PathStore,
+			PathStore:     userStore,
 			Runner:        e.Runner,
 			TargetOS:      rep.OS.GOOS,
 			TargetArch:    rep.OS.GOARCH,
@@ -302,14 +430,46 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 		if err := nodeInst.Install(ctx); err != nil {
 			return rep, err
 		}
+		if err := state.Save(e.AppHome, st); err != nil {
+			return rep, err
+		}
 		e.UI.OK("便携版 Node.js 安装并校验通过：" + st.ManagedNodeVer)
-		if shadow, shadowed := install.CheckPathShadowing("node", st.ManagedNodeDir); shadowed {
+		if shadow, shadowed := install.CheckPathShadowingWithStores("node", st.ManagedNodeDir, machineStore, userStore); shadowed {
 			e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
 		}
 		rep.NodeFound = true
 		rep.NodeVersion = st.ManagedNodeVer
 		rep.NodeMajor = detect.ParseNodeMajor(st.ManagedNodeVer)
 	} else {
+		// Recover PATH/state if rep.NodeFound matched an existing AppHome\node from an earlier interrupted run.
+		if isInsideDir(rep.NodePath, managedNodeDir) {
+			_ = os.MkdirAll(managedNpmDir, 0o755)
+			added, addErr := install.AddUserPathEntries(userStore, []string{managedNodeDir, managedNpmDir})
+			if addErr != nil {
+				return rep, &ui.UserError{
+					Title: "恢复托管 Node.js 用户 PATH 失败",
+					Cause: addErr.Error(),
+					Fix:   []string{"请手动将目录加入当前用户 PATH：" + managedNodeDir},
+					Err:   addErr,
+				}
+			}
+			st.ManagedNodeDir = managedNodeDir
+			if st.ManagedNodeVer == "" {
+				st.ManagedNodeVer = rep.NodeVersion
+			}
+			st.ManagedNpmDir = managedNpmDir
+			for _, p := range added {
+				st.AddPathEntry(p)
+			}
+			st.AddPathEntry(managedNodeDir)
+			st.AddPathEntry(managedNpmDir)
+			if err := state.Save(e.AppHome, st); err != nil {
+				return rep, err
+			}
+			if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
+				e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+			}
+		}
 		e.UI.OK("复用本机已有的 Node.js：" + rep.NodeVersion)
 	}
 
@@ -319,10 +479,13 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			AppHome:     e.AppHome,
 			State:       st,
 			NpmRegistry: e.NpmRegistry,
-			PathStore:   e.PathStore,
+			PathStore:   userStore,
 			Runner:      e.Runner,
 		}
 		if err := codexInst.Install(ctx); err != nil {
+			return rep, err
+		}
+		if err := state.Save(e.AppHome, st); err != nil {
 			return rep, err
 		}
 		e.UI.OK("Codex CLI 安装并自检通过")
@@ -330,11 +493,46 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 		if runtime.GOOS != "windows" && expectedCodexDir != "" {
 			expectedCodexDir = filepath.Join(expectedCodexDir, "bin")
 		}
-		if shadow, shadowed := install.CheckPathShadowing("codex", expectedCodexDir); shadowed {
+		if shadow, shadowed := install.CheckPathShadowingWithStores("codex", expectedCodexDir, machineStore, userStore); shadowed {
 			e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 codex（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", shadow))
 		}
 		rep.CodexCLIFound = true
 	} else {
+		if isInsideDir(rep.CodexCLIPath, managedNpmDir) {
+			binDir := managedNpmDir
+			if runtime.GOOS != "windows" {
+				binDir = filepath.Join(managedNpmDir, "bin")
+			}
+			if targetOS == "windows" {
+				_ = state.RemoveAllWithRetry(filepath.Join(managedNpmDir, "codex.ps1"))
+				if strings.TrimSpace(st.ManagedNodeDir) != "" {
+					if err := install.PinCodexCmdToManagedNode(filepath.Join(managedNpmDir, "codex.cmd"), st.ManagedNodeDir); err != nil {
+						return rep, &ui.UserError{
+							Title: "加固 Codex CLI 启动脚本失败",
+							Cause: err.Error(),
+							Fix:   []string{"请检查安全软件是否锁定了目录：" + managedNpmDir},
+							Err:   err,
+						}
+					}
+				}
+			}
+			added, addErr := install.AddUserPathEntries(userStore, []string{binDir})
+			if addErr != nil {
+				return rep, addErr
+			}
+			st.ManagedNpmDir = managedNpmDir
+			st.ManagedCodex = true
+			for _, p := range added {
+				st.AddPathEntry(p)
+			}
+			st.AddPathEntry(binDir)
+			if err := state.Save(e.AppHome, st); err != nil {
+				return rep, err
+			}
+			if shadow, shadowed := install.CheckPathShadowingWithStores("codex", binDir, machineStore, userStore); shadowed {
+				e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 codex（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", shadow))
+			}
+		}
 		e.UI.OK("本机已安装 Codex CLI：" + rep.CodexCLIVersion)
 	}
 
@@ -351,137 +549,154 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 	return rep, nil
 }
 
+func isInsideDir(targetPath, dir string) bool {
+	if strings.TrimSpace(targetPath) == "" || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	cleanTarget := filepath.Clean(targetPath)
+	cleanDir := filepath.Clean(dir)
+	rel, err := filepath.Rel(cleanDir, cleanTarget)
+	if err != nil {
+		// Fallback to case-insensitive prefix on Windows if volume casing differs.
+		if runtime.GOOS == "windows" {
+			lt := strings.ToLower(cleanTarget)
+			ld := strings.ToLower(cleanDir)
+			return lt == ld || strings.HasPrefix(lt, ld+string(os.PathSeparator))
+		}
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+}
+
 // RunConfigure prompts for BaseURL & API Key (no echo), verifies via free /models,
 // auto-selects the model, backs up existing Codex config, and writes the merged files.
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
-	if err := e.ensureDefaults(); err != nil {
-		return err
-	}
+	return e.withInstanceLock(func() error {
+		writer := config.NewCodexWriter(e.CodexHome)
+		if opts.Restore {
+			if !opts.Yes {
+				ok, err := e.UI.Confirm("确认将 Codex 配置还原到首次写入前的备份？(y/N): ")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					e.UI.Info("已取消还原。")
+					return nil
+				}
+			}
+			if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+				return err
+			}
+			e.UI.OK("Codex 配置已成功还原至备份版本。")
+			return nil
+		}
 
-	writer := config.NewCodexWriter(e.CodexHome)
-	if opts.Restore {
+		// Ensure provider registry hook stays wired (empty in v1 by design).
+		_ = (provider.EmbeddedRegistry{}).List()
+
+		e.UI.Info("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 ~/.codex 配置目录，绝不上传。")
+		e.UI.Info("本工具默认只调用免费 /models 接口校验 Key 并自动选模，不会主动产生对话费用。")
+
+		rawBase := strings.TrimSpace(opts.BaseURL)
+		if rawBase == "" {
+			rawBase = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_BASE_URL"))
+		}
+		rawKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
+
+		var (
+			probeRes *provider.ModelsResult
+			apiKey   string
+		)
+		for attempt := 1; attempt <= 3; attempt++ {
+			if rawBase == "" {
+				var err error
+				rawBase, err = e.UI.PromptLine("请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）：")
+				if err != nil {
+					return err
+				}
+			}
+			if rawKey == "" {
+				var err error
+				rawKey, err = e.UI.PromptSecret("请粘贴你的 API Key（输入时已关闭回显，回车确认）：")
+				if err != nil {
+					return err
+				}
+			}
+
+			normKey, err := provider.NormalizeKey(rawKey)
+			if err != nil {
+				ui.RenderError(e.UI.Err, err)
+				if !e.UI.IsTTY() || attempt == 3 {
+					return err
+				}
+				rawKey = ""
+				continue
+			}
+			e.UI.RegisterSecret(normKey)
+			apiKey = normKey
+
+			e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
+			res, err := provider.ProbeModels(ctx, e.HTTPClient, rawBase, apiKey)
+			if err != nil {
+				ui.RenderError(e.UI.Err, err, apiKey)
+				if !e.UI.IsTTY() || attempt == 3 {
+					return err
+				}
+				e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
+				rawBase = ""
+				rawKey = ""
+				continue
+			}
+			probeRes = res
+			break
+		}
+
+		selectedModel := strings.TrimSpace(opts.Model)
+		if selectedModel == "" {
+			selectedModel = probeRes.SelectedModel
+		}
+		if probeRes.ModelsEndpointAvailable {
+			e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
+		} else {
+			e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 agent-onboard verify 实测。", selectedModel))
+		}
+
+		e.UI.Println("\n即将写入以下 Codex 配置（写前自动备份原配置）：")
+		e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
+		e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
+		e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
+		e.UI.Printf("  • 默认模型：%s\n", selectedModel)
+
 		if !opts.Yes {
-			ok, err := e.UI.Confirm("确认将 Codex 配置还原到首次写入前的备份？(y/N): ")
+			ok, err := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
 			if err != nil {
 				return err
 			}
 			if !ok {
-				e.UI.Info("已取消还原。")
+				e.UI.Info("已取消写入，未对本机配置做任何修改。")
 				return nil
 			}
 		}
-		if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+
+		writeRes, err := writer.Write(config.WriteOptions{
+			BaseURL: probeRes.ResolvedBaseURL,
+			APIKey:  apiKey,
+			Model:   selectedModel,
+		})
+		if err != nil {
 			return err
 		}
-		e.UI.OK("Codex 配置已成功还原至备份版本。")
+
+		st, err := state.Load(e.AppHome, e.Version)
+		if err == nil {
+			st.ConfigBackups["codex"] = writeRes.BackupDir
+			st.MarkStep("configure")
+			_ = state.Save(e.AppHome, st)
+		}
+
+		e.UI.OK("配置写入完成！备份保存在：" + writeRes.BackupDir)
 		return nil
-	}
-
-	// Ensure provider registry hook stays wired (empty in v1 by design).
-	_ = (provider.EmbeddedRegistry{}).List()
-
-	e.UI.Info("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 ~/.codex 配置目录，绝不上传。")
-	e.UI.Info("本工具默认只调用免费 /models 接口校验 Key 并自动选模，不会主动产生对话费用。")
-
-	rawBase := strings.TrimSpace(opts.BaseURL)
-	if rawBase == "" {
-		rawBase = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_BASE_URL"))
-	}
-	rawKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
-
-	var (
-		probeRes *provider.ModelsResult
-		apiKey   string
-	)
-	for attempt := 1; attempt <= 3; attempt++ {
-		if rawBase == "" {
-			var err error
-			rawBase, err = e.UI.PromptLine("请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）：")
-			if err != nil {
-				return err
-			}
-		}
-		if rawKey == "" {
-			var err error
-			rawKey, err = e.UI.PromptSecret("请粘贴你的 API Key（输入时已关闭回显，回车确认）：")
-			if err != nil {
-				return err
-			}
-		}
-
-		normKey, err := provider.NormalizeKey(rawKey)
-		if err != nil {
-			ui.RenderError(e.UI.Err, err)
-			if !e.UI.IsTTY() || attempt == 3 {
-				return err
-			}
-			rawKey = ""
-			continue
-		}
-		e.UI.RegisterSecret(normKey)
-		apiKey = normKey
-
-		e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
-		res, err := provider.ProbeModels(ctx, e.HTTPClient, rawBase, apiKey)
-		if err != nil {
-			ui.RenderError(e.UI.Err, err, apiKey)
-			if !e.UI.IsTTY() || attempt == 3 {
-				return err
-			}
-			e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
-			rawBase = ""
-			rawKey = ""
-			continue
-		}
-		probeRes = res
-		break
-	}
-
-	selectedModel := strings.TrimSpace(opts.Model)
-	if selectedModel == "" {
-		selectedModel = probeRes.SelectedModel
-	}
-	if probeRes.ModelsEndpointAvailable {
-		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
-	} else {
-		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 agent-onboard verify 实测。", selectedModel))
-	}
-
-	e.UI.Println("\n即将写入以下 Codex 配置（写前自动备份原配置）：")
-	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
-	e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
-	e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
-	e.UI.Printf("  • 默认模型：%s\n", selectedModel)
-
-	if !opts.Yes {
-		ok, err := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
-		if err != nil {
-			return err
-		}
-		if !ok {
-			e.UI.Info("已取消写入，未对本机配置做任何修改。")
-			return nil
-		}
-	}
-
-	writeRes, err := writer.Write(config.WriteOptions{
-		BaseURL: probeRes.ResolvedBaseURL,
-		APIKey:  apiKey,
-		Model:   selectedModel,
 	})
-	if err != nil {
-		return err
-	}
-
-	st, err := state.Load(e.AppHome, e.Version)
-	if err == nil {
-		st.ConfigBackups["codex"] = writeRes.BackupDir
-		st.MarkStep("configure")
-		_ = state.Save(e.AppHome, st)
-	}
-
-	e.UI.OK("配置写入完成！备份保存在：" + writeRes.BackupDir)
-	return nil
 }
 
 // RunVerify explicitly sends a minimal live /responses call using the saved Codex configuration.
@@ -507,157 +722,305 @@ func (e *Engine) RunVerify(ctx context.Context) error {
 	return nil
 }
 
-// RunUninstall restores Codex configuration backups and cleans up managed Node/CLI/PATH entries.
+// RunUninstall restores Codex configuration backups and cleans up managed Node/CLI/PATH/bin entries.
 func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
-	if err := e.ensureDefaults(); err != nil {
-		return err
-	}
-	if !opts.Yes {
-		ok, err := e.UI.Confirm("将还原 Codex 配置备份并移除由 agent-onboard 安装的便携 Node/CLI 与用户 PATH，确认继续？(y/N): ")
+	uninstalled := false
+	err := e.withInstanceLock(func() error {
+		if !opts.Yes {
+			ok, err := e.UI.Confirm("将还原 Codex 配置备份并移除由 agent-onboard 安装的便携 Node/CLI 与用户 PATH，确认继续？(y/N): ")
+			if err != nil {
+				return err
+			}
+			if !ok {
+				e.UI.Info("已取消卸载。")
+				return nil
+			}
+		}
+
+		writer := config.NewCodexWriter(e.CodexHome)
+		if _, err := os.Stat(writer.BackupDir()); err == nil {
+			if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+				return err
+			}
+			e.UI.OK("已还原 Codex 配置文件至安装前状态。")
+		}
+
+		st, err := state.Load(e.AppHome, e.Version)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			e.UI.Info("已取消卸载。")
-			return nil
-		}
-	}
-
-	writer := config.NewCodexWriter(e.CodexHome)
-	if _, err := os.Stat(writer.BackupDir()); err == nil {
-		if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+		// Close any open diagnostic log file handle before removing %LOCALAPPDATA%\agent-onboard\logs on Windows.
+		e.UI.CloseLogger()
+		if err := install.CleanUninstallWithOptions(ctx, e.AppHome, st, install.UninstallOptions{
+			PathStore:          e.PathStore,
+			CurrentExe:         e.resolveCurrentExe(),
+			DeferredSelfDelete: e.DeferredSelfDeleteFn,
+		}); err != nil {
 			return err
 		}
-		e.UI.OK("已还原 Codex 配置文件至安装前状态。")
+		uninstalled = true
+		e.UI.OK("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。")
+		return nil
+	})
+	if err == nil && uninstalled && runtime.GOOS != "windows" {
+		// On Unix, releasing the flock above deletes .agent-onboard.lock so appHome can now be removed if empty.
+		_ = os.Remove(e.AppHome)
 	}
+	return err
+}
 
-	st, err := state.Load(e.AppHome, e.Version)
-	if err != nil {
-		return err
+type releaseArtifact struct {
+	URL    string   `json:"url"`
+	URLs   []string `json:"urls"`
+	SHA256 string   `json:"sha256"`
+}
+
+func (a releaseArtifact) candidateURLs() []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		if _, dup := seen[u]; dup {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
 	}
-	// Close any open diagnostic log file handle before removing %LOCALAPPDATA%\agent-onboard\logs on Windows.
-	e.UI.CloseLogger()
-	if err := install.CleanUninstall(ctx, e.AppHome, st, e.PathStore); err != nil {
-		return err
+	for _, u := range a.URLs {
+		add(u)
 	}
-	e.UI.OK("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。")
-	return nil
+	add(a.URL)
+	return out
 }
 
 type releaseManifest struct {
-	Version   string `json:"version"`
-	Artifacts map[string]struct {
-		URL    string `json:"url"`
-		SHA256 string `json:"sha256"`
-	} `json:"artifacts"`
+	Version   string                     `json:"version"`
+	Artifacts map[string]releaseArtifact `json:"artifacts"`
 }
 
-// RunUpdate checks for newer releases from the configured manifest and self-updates after SHA-256 verification.
-func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
-	if err := e.ensureDefaults(); err != nil {
-		return err
+func manifestURLFromBase(base string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(base), "/")
+	if trimmed == "" {
+		return ""
 	}
-	manifestURL := strings.TrimSpace(opts.ManifestURL)
-	if manifestURL == "" {
-		manifestURL = e.UpdateManifestURL
+	if strings.HasSuffix(strings.ToLower(trimmed), ".json") {
+		return trimmed
 	}
-	client := e.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	return trimmed + "/manifest.json"
+}
+
+func (e *Engine) resolveUpdateManifestURLs(opts UpdateOptions) (urls []string, allowLocalHTTP bool) {
+	if explicit := strings.TrimSpace(opts.ManifestURL); explicit != "" {
+		return []string{explicit}, strings.HasPrefix(strings.ToLower(explicit), "http://")
+	}
+	if explicitBase := strings.TrimSpace(e.UpdateBaseURL); explicitBase != "" {
+		return []string{manifestURLFromBase(explicitBase)}, strings.HasPrefix(strings.ToLower(explicitBase), "http://")
+	}
+	if explicitManifest := strings.TrimSpace(e.UpdateManifestURL); explicitManifest != "" {
+		return []string{explicitManifest}, strings.HasPrefix(strings.ToLower(explicitManifest), "http://")
+	}
+	if envManifest := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_MANIFEST_URL")); envManifest != "" {
+		return []string{envManifest}, strings.HasPrefix(strings.ToLower(envManifest), "http://")
+	}
+	if envMirror := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_MIRROR")); envMirror != "" {
+		return []string{manifestURLFromBase(envMirror)}, strings.HasPrefix(strings.ToLower(envMirror), "http://")
 	}
 
+	bases := DefaultUpdateBases
+	if len(e.UpdateBases) > 0 {
+		bases = e.UpdateBases
+		// Allow local HTTP in tests only when an explicit test UpdateBases entry uses http://.
+		for _, b := range bases {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(b)), "http://") {
+				allowLocalHTTP = true
+				break
+			}
+		}
+	}
+	for _, b := range bases {
+		if u := manifestURLFromBase(b); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	if len(urls) == 0 {
+		urls = []string{DefaultManifestURL}
+	}
+	return urls, allowLocalHTTP
+}
+
+func validateArtifactURL(rawURL string, allowLocalHTTP bool) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("无效的更新下载地址：%q", rawURL)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(parsed.Hostname())
+		if allowLocalHTTP && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+			return nil
+		}
+		return fmt.Errorf("安全红线：拒绝不安全的非 HTTPS 更新地址 %q", rawURL)
+	default:
+		return fmt.Errorf("安全红线：不支持的更新地址协议 %q", rawURL)
+	}
+}
+
+func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string) (*releaseManifest, error) {
+	const maxAttempts = 3
+	var (
+		summaries []string
+		rawErrs   []error
+	)
+
+	for i, manifestURL := range manifestURLs {
+		var lastErr error
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			m, err := fetchManifestOnce(ctx, client, manifestURL)
+			if err == nil {
+				return m, nil
+			}
+			lastErr = err
+			if attempt < maxAttempts && ctx.Err() == nil {
+				delay := time.Duration(attempt) * updateRetryBaseDelay
+				if delay > 0 {
+					t := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return nil, ctx.Err()
+					case <-t.C:
+					}
+				}
+			}
+		}
+		summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, manifestURL, lastErr))
+		rawErrs = append(rawErrs, fmt.Errorf("%s: %w", manifestURL, lastErr))
+		if ctx.Err() != nil {
+			break
+		}
+	}
+
+	return nil, &ui.UserError{
+		Title: "检查更新失败",
+		Cause: fmt.Sprintf("尝试 %d 个更新清单源均未成功。", len(summaries)),
+		Fix:   []string{"请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。"},
+		Err:   fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
+	}
+}
+
+func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL string) (*releaseManifest, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return &ui.UserError{
-			Title: "检查更新失败",
-			Cause: fmt.Sprintf("无法访问更新清单 %s：%v", manifestURL, err),
-			Fix:   []string{"请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。"},
-			Err:   err,
-		}
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &ui.UserError{
-			Title: "检查更新失败",
-			Cause: fmt.Sprintf("更新清单返回 HTTP %d。", resp.StatusCode),
-			Fix:   []string{"当前可能尚未发布线上清单，可前往 GitHub Releases 手动下载更新。"},
-		}
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		return nil, err
 	}
+	cleanBody := strings.TrimPrefix(string(body), "\xef\xbb\xbf")
 	var m releaseManifest
-	if err := json.Unmarshal(body, &m); err != nil || strings.TrimSpace(m.Version) == "" {
-		return errors.New("更新清单格式无效")
+	if err := json.Unmarshal([]byte(cleanBody), &m); err != nil || strings.TrimSpace(m.Version) == "" {
+		return nil, errors.New("更新清单格式无效")
 	}
+	return &m, nil
+}
 
-	if strings.TrimPrefix(m.Version, "v") == strings.TrimPrefix(e.Version, "v") {
-		e.UI.OK("当前已是最新版本：" + e.Version)
-		return nil
-	}
-	e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", m.Version, e.Version))
-	if opts.CheckOnly {
-		return nil
-	}
-
-	platformKey := runtime.GOOS + "/" + runtime.GOARCH
-	art, ok := m.Artifacts[platformKey]
-	if !ok || art.URL == "" || art.SHA256 == "" {
-		return &ui.UserError{
-			Title: "更新清单中未找到当前平台的安装包",
-			Cause: fmt.Sprintf("未找到 %s 的下载地址或 SHA-256。", platformKey),
-			Fix:   []string{"请前往 GitHub Releases 页面手动下载对应版本。"},
+// RunUpdate checks for newer releases from the configured manifest mirrors and self-updates after SHA-256 verification.
+func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
+	return e.withInstanceLock(func() error {
+		manifestURLs, allowLocalHTTP := e.resolveUpdateManifestURLs(opts)
+		client := e.HTTPClient
+		if client == nil {
+			client = download.DefaultHTTPClient()
 		}
-	}
 
-	exeFn := e.ExecutablePathFn
-	if exeFn == nil {
-		exeFn = os.Executable
-	}
-	exePath, err := exeFn()
-	if err != nil {
-		return fmt.Errorf("定位当前程序路径失败：%w", err)
-	}
-	newPath := exePath + ".new"
-	if err := download.FetchFile(ctx, download.Options{
-		URL:            art.URL,
-		DestPath:       newPath,
-		ExpectedSHA256: art.SHA256,
-		HTTPClient:     client,
-	}); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(newPath, 0o755)
-	}
-
-	// On Windows, a running executable cannot be overwritten directly,
-	// but it can be renamed out of the way before placing the new binary.
-	backupExe := exePath + ".old"
-	_ = os.Remove(backupExe)
-	if runtime.GOOS == "windows" {
-		if err := os.Rename(exePath, backupExe); err != nil {
-			_ = os.Remove(newPath)
-			return fmt.Errorf("替换当前程序失败：%w", err)
+		m, err := fetchManifestFromMirrors(ctx, client, manifestURLs)
+		if err != nil {
+			return err
 		}
-	}
-	if err := state.ReplaceFile(newPath, exePath); err != nil {
+
+		if strings.TrimPrefix(m.Version, "v") == strings.TrimPrefix(e.Version, "v") {
+			e.UI.OK("当前已是最新版本：" + e.Version)
+			return nil
+		}
+		e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", m.Version, e.Version))
+		if opts.CheckOnly {
+			return nil
+		}
+
+		platformKey := runtime.GOOS + "/" + runtime.GOARCH
+		art, ok := m.Artifacts[platformKey]
+		artifactURLs := art.candidateURLs()
+		if !ok || len(artifactURLs) == 0 || strings.TrimSpace(art.SHA256) == "" {
+			return &ui.UserError{
+				Title: "更新清单中未找到当前平台的安装包",
+				Cause: fmt.Sprintf("未找到 %s 的下载地址或 SHA-256。", platformKey),
+				Fix:   []string{"请前往 GitHub Releases 页面手动下载对应版本。"},
+			}
+		}
+
+		for _, u := range artifactURLs {
+			if err := validateArtifactURL(u, allowLocalHTTP); err != nil {
+				return &ui.UserError{
+					Title: "更新清单包含不安全的下载地址，已拒绝更新",
+					Cause: err.Error(),
+					Fix:   []string{"请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。"},
+					Err:   err,
+				}
+			}
+		}
+
+		exeFn := e.ExecutablePathFn
+		if exeFn == nil {
+			exeFn = os.Executable
+		}
+		exePath, err := exeFn()
+		if err != nil {
+			return fmt.Errorf("定位当前程序路径失败：%w", err)
+		}
+		newPath := exePath + ".new"
+		if err := download.FetchFileFromMirrors(ctx, client, artifactURLs, newPath, art.SHA256, nil); err != nil {
+			return err
+		}
+		if runtime.GOOS != "windows" {
+			_ = os.Chmod(newPath, 0o755)
+		}
+
+		// On Windows, a running executable cannot be overwritten directly,
+		// but it can be renamed out of the way before placing the new binary.
+		backupExe := exePath + ".old"
+		_ = state.RemoveAllWithRetry(backupExe)
 		if runtime.GOOS == "windows" {
-			_ = os.Rename(backupExe, exePath)
+			if err := state.RenameWithRetry(exePath, backupExe); err != nil {
+				_ = state.RemoveAllWithRetry(newPath)
+				return fmt.Errorf("替换当前程序失败：%w", err)
+			}
 		}
-		_ = os.Remove(newPath)
-		return fmt.Errorf("写入新版程序失败：%w", err)
-	}
-	e.UI.OK("更新完成！下次运行将使用新版本 " + m.Version + "。")
-	return nil
+		if err := state.ReplaceFile(newPath, exePath); err != nil {
+			if runtime.GOOS == "windows" {
+				_ = state.RenameWithRetry(backupExe, exePath)
+			}
+			_ = state.RemoveAllWithRetry(newPath)
+			return fmt.Errorf("写入新版程序失败：%w", err)
+		}
+		e.UI.OK("更新完成！下次运行将使用新版本 " + m.Version + "。")
+		return nil
+	})
 }
 
 func (e *Engine) printWrapUp(rep *detect.Report) {

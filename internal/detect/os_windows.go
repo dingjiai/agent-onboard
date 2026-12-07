@@ -76,7 +76,7 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 	defer cancel()
 	cmd := exec.CommandContext(
 		qCtx,
-		"powershell",
+		windowsPowerShellPath(),
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
@@ -89,4 +89,23 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func windowsPowerShellPath() string {
+	return resolveWindowsPowerShellPath(os.Getenv("SystemRoot"), func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	})
+}
+
+func resolveWindowsPowerShellPath(systemRoot string, exists func(string) bool) string {
+	root := strings.TrimSpace(systemRoot)
+	if root == "" {
+		root = `C:\Windows`
+	}
+	candidate := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if exists != nil && exists(candidate) {
+		return candidate
+	}
+	return "powershell"
 }

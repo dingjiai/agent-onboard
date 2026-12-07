@@ -10,6 +10,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -27,9 +28,14 @@ func main() {
 	restoreConsole := ui.DisableQuickEdit()
 	defer restoreConsole()
 
+	appHome, appHomeErr := state.AppHome()
+	if curExe, exeErr := os.Executable(); exeErr == nil || appHomeErr == nil {
+		install.CleanupStaleOldBinaries(appHome, curExe)
+	}
+
 	printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
 	if shouldEnableDiagLog(os.Args[1:]) {
-		if appHome, err := state.AppHome(); err == nil {
+		if appHomeErr == nil {
 			if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
 				printer.Logger = logger
 				logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(os.Args)-1))
