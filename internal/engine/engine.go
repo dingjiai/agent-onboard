@@ -22,7 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
-const DefaultManifestURL = "https://get.dingjiai.com/agent-onboard/manifest.json"
+const DefaultManifestURL = "https://get.dingjiai.com/manifest.json"
 
 // Engine coordinates doctor, install, configure, verify, update, and uninstall flows.
 type Engine struct {

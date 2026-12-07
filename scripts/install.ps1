@@ -3,13 +3,16 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+$isFileInvoke = -not [string]::IsNullOrEmpty($PSCommandPath)
+
 Write-Host ""
 Write-Host "你好！即将下载并启动 agent-onboard（Codex 一键上手工具）。" -ForegroundColor Cyan
 Write-Host "全程不需要管理员权限、不修改系统设置、不需要翻墙。" -ForegroundColor Gray
 
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-$baseUrl = if ($env:AGENT_ONBOARD_MIRROR) { $env:AGENT_ONBOARD_MIRROR.TrimEnd('/') } else { 'https://get.dingjiai.com/agent-onboard' }
+$baseUrl = if ($env:AGENT_ONBOARD_MIRROR) { $env:AGENT_ONBOARD_MIRROR.TrimEnd('/') } else { 'https://get.dingjiai.com' }
 $manifestUrl = "$baseUrl/manifest.json"
+$exePath = $null
 
 try {
     $manifest = Invoke-RestMethod -Uri $manifestUrl -TimeoutSec 15
@@ -34,8 +37,9 @@ try {
 } catch {
     Write-Host "`n[下载失败] $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "你可以检查网络后重试，或前往 https://github.com/dingjiai/agent-onboard/releases 手动下载。" -ForegroundColor Yellow
-    exit 1
+    if ($isFileInvoke) { exit 1 }
+    return
 }
 
 & $exePath @args
-exit $LASTEXITCODE
+if ($isFileInvoke) { exit $LASTEXITCODE }
