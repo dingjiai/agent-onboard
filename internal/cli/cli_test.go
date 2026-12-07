@@ -1,0 +1,172 @@
+package cli
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+type memPathStore struct{ val string }
+
+func (m *memPathStore) Get() (string, error) { return m.val, nil }
+func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
+
+func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
+	var out, errOut bytes.Buffer
+	app := &App{Engine: &engine.Engine{UI: ui.NewPrinter(strings.NewReader(""), &out, &errOut)}}
+	err := app.Run(context.Background(), []string{"configure", "--api-key", "sk-never-allowed"})
+	if err == nil {
+		t.Fatalf("expected error rejecting --api-key")
+	}
+	if !strings.Contains(err.Error(), "禁止通过命令行参数传入 API Key") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
+	secret := "sk-e2e-super-secret-9988776655"
+
+	// Build a fake portable Node zip archive.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f1, _ := zw.Create("node-v22.14.0-win-x64/node.exe")
+	_, _ = f1.Write([]byte("fake-node"))
+	f2, _ := zw.Create("node-v22.14.0-win-x64/npm.cmd")
+	_, _ = f2.Write([]byte("fake-npm"))
+	_ = zw.Close()
+	zipBytes := zipBuf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+	zipHash := hex.EncodeToString(sum[:])
+
+	// Mock server acting as both domestic mirror and OpenAI-compatible gateway.
+	var responsesHitCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/node/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip","win-arm64-zip"]}]`))
+		case "/node/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n" + zipHash + "  node-v22.14.0-win-arm64.zip\n"))
+		case "/node/v22.14.0/node-v22.14.0-win-x64.zip", "/node/v22.14.0/node-v22.14.0-win-arm64.zip":
+			_, _ = w.Write(zipBytes)
+		case "/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			responsesHitCount++
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"resp_e2e","object":"response","output_text":"你好"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Protect process PATH.
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	pathStore := &memPathStore{val: `C:\Windows\System32`}
+
+	// Interactive input: BaseURL + confirm y (API key comes via ReadSecretFn).
+	var out, errOut bytes.Buffer
+	printer := ui.NewPrinter(strings.NewReader(srv.URL+"\ny\n"), &out, &errOut)
+	printer.IsTTYFunc = func() bool { return true }
+	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
+
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11 (mock)", Supported: true}
+	eng := &engine.Engine{
+		Version:        "0.1.0-test",
+		UI:             printer,
+		AppHome:        appHome,
+		CodexHome:      codexHome,
+		HTTPClient:     srv.Client(),
+		NodeMirrorBase: srv.URL + "/node",
+		NpmRegistry:    srv.URL + "/npm/",
+		PathStore:      pathStore,
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+		},
+		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "-v") {
+				return "v22.14.0\n", nil
+			}
+			if strings.Contains(joined, "--version") {
+				return "0.174.0\n", nil
+			}
+			return "ok", nil
+		},
+	}
+
+	app := &App{Engine: eng}
+
+	// 1. Default zero-arg onboarding must NOT call /responses (zero billing by default!).
+	if err := app.Run(context.Background(), nil); err != nil {
+		t.Fatalf("onboarding failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	if responsesHitCount != 0 {
+		t.Fatalf("default onboarding must not invoke /responses, hit count = %d", responsesHitCount)
+	}
+	if strings.Contains(out.String(), secret) || strings.Contains(errOut.String(), secret) {
+		t.Fatalf("terminal output leaked plaintext secret!")
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatalf("expected config.toml written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); err != nil {
+		t.Fatalf("expected auth.json written: %v", err)
+	}
+
+	// 2. Explicit `verify` must call /responses and succeed.
+	if err := app.Run(context.Background(), []string{"verify"}); err != nil {
+		t.Fatalf("verify failed: %v", err)
+	}
+	if responsesHitCount != 1 {
+		t.Fatalf("expected 1 /responses hit after verify, got %d", responsesHitCount)
+	}
+	if !strings.Contains(out.String(), "你好") {
+		t.Fatalf("expected model reply in verify output")
+	}
+
+	// 3. `uninstall --yes` must cleanly restore configs and remove managed dirs & PATH.
+	if err := app.Run(context.Background(), []string{"uninstall", "--yes"}); err != nil {
+		t.Fatalf("uninstall failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("expected config.toml removed after uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected auth.json removed after uninstall")
+	}
+	if pathStore.val != `C:\Windows\System32` {
+		t.Fatalf("expected user PATH restored cleanly, got %q", pathStore.val)
+	}
+}

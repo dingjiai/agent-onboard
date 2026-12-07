@@ -1,4 +1,4 @@
-agent-onboard
-agent-onboard.exe
+/agent-onboard
+/agent-onboard.exe
 /dist/
 *.test

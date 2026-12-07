@@ -2,28 +2,46 @@
 
 > Onboard any AI coding agent in one command.
 
-`agent-onboard` installs, configures and verifies AI coding agents (Codex, Claude Code, …) for people who have never opened a terminal: one command, zero choices, verified working before it exits.
+`agent-onboard` is an independent, open-source single-binary onboarding tool for people who have never opened a terminal: **no VPN, no pre-installed Node.js, no admin rights, and no English required**.
 
-## Who this is for
+## v1 Scope (Windows)
 
-You can read, you have a computer, you have a phone that can scan a QR code — that's all you need. No VPN, no Node.js, no command-line experience, no overseas payment, no English required.
+- **Targets**: **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, with clear Chinese manual install guidance when desktop app is not yet installed).
+- **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI compile checks remain cross-platform (`windows` / `macos` / `linux`).
+- **Zero built-in vendors**: Bring your own API BaseURL and API Key. No vendor presets or commercial links are bundled in v1.
+- **No-VPN installation**: Installs portable Node.js LTS (when missing or `< 18`) and `@openai/codex` via domestic mirrors (`npmmirror.com`) into user-owned directories (`%LOCALAPPDATA%\agent-onboard`) with user-level `PATH` only.
+- **Zero surprise billing**: Default onboarding validates your API Key and auto-selects a default Codex model using free `GET /models`. Live `/responses` verification runs only when you explicitly execute `agent-onboard verify`.
 
-## How it works
+## Commands
 
-1. Run one bootstrap line (or `npx agent-onboard` if you already have Node).
-2. The tool downloads the matching binary, checks the environment, installs Node and the coding agents you need, and writes their configuration.
-3. It verifies with a real API call. Green check means it works — not "probably works".
+```text
+agent-onboard               Default one-command onboarding wizard (doctor -> install -> configure)
+agent-onboard doctor        Read-only environment diagnostics
+agent-onboard install       Install portable Node.js LTS + Codex CLI via domestic mirrors
+agent-onboard configure     Configure or restore Codex settings (--restore, --auth-mode, --model)
+agent-onboard verify        Explicitly send a minimal /responses probe (small token cost)
+agent-onboard uninstall     Restore Codex backups and remove managed Node/CLI & user PATH entries
+agent-onboard update        Check and self-update with SHA-256 verification
+agent-onboard version       Print version information
+```
 
-## Principles
+## Security & Trust Principles
 
-- **Independent open source**: no vendor is hard-coded. You bring your own API key and base URL. v1 ships with no provider list at all.
-- **Automation first**: the user watches, the tool decides. No model selection — getting it working the first time matters more than anything.
-- **No admin rights**: everything installs into the user's own directories.
-- **Trustworthy**: configuration files are backed up before any write; downloads are checksum-verified; your key never enters logs or shell history.
+- **Secrets never enter CLI arguments, logs, or shell history**: API Keys are read via hidden terminal input (echo disabled) or `AGENT_ONBOARD_API_KEY`.
+- **Backup before write**: Existing `~/.codex/config.toml` (and `auth.json`) are backed up prior to first modification, preserving user comments and unrelated sections, with SHA-256 tamper protection on restore.
+- **Checksum before run**: Downloads verify SHA-256 before extraction or execution.
+- **No admin rights**: Everything lives under user directories and `HKCU\Environment`.
+- **Windows code signing gate**: Public v1 release is gated on Windows code signing to prevent SmartScreen warnings.
 
-## Status
+## Development & Testing
 
-Early skeleton (v0.1.0-dev). See `docs/` in the project notes for the product brief, journey, competitor analysis and architecture draft.
+All local tests run in isolated temporary directories (`t.TempDir()`) with mock HTTP servers and mock PATH stores, never touching the host's `~/.codex`, Node/Codex installation, or registry:
+
+```powershell
+go vet ./...
+go test -v ./...
+go build -o agent-onboard.exe ./cmd/agent-onboard
+```
 
 ## License
 

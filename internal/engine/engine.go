@@ -1,0 +1,604 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+	"github.com/dingjiai/agent-onboard/internal/verify"
+)
+
+const DefaultManifestURL = "https://get.dingjiai.com/agent-onboard/manifest.json"
+
+// Engine coordinates doctor, install, configure, verify, update, and uninstall flows.
+type Engine struct {
+	Version           string
+	UI                *ui.Printer
+	AppHome           string
+	CodexHome         string
+	HTTPClient        *http.Client
+	NodeMirrorBase    string
+	NpmRegistry       string
+	UpdateManifestURL string
+	PathStore         install.PathStore
+	Runner            install.CommandRunner
+	DetectOpts        *detect.Options
+}
+
+// ConfigureOptions controls configure and onboarding behavior.
+type ConfigureOptions struct {
+	BaseURL  string
+	Model    string
+	AuthMode config.AuthMode
+	Yes      bool
+	Restore  bool
+	Force    bool
+}
+
+// UninstallOptions controls uninstall behavior.
+type UninstallOptions struct {
+	Yes   bool
+	Force bool
+}
+
+// UpdateOptions controls self-update behavior.
+type UpdateOptions struct {
+	CheckOnly   bool
+	ManifestURL string
+}
+
+func (e *Engine) ensureDefaults() error {
+	if e.UI == nil {
+		e.UI = ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
+	}
+	if e.Version == "" {
+		e.Version = "0.1.0-dev"
+	}
+	if e.AppHome == "" {
+		h, err := state.AppHome()
+		if err != nil {
+			return err
+		}
+		e.AppHome = h
+	}
+	if e.CodexHome == "" {
+		ch, err := config.CodexHome()
+		if err != nil {
+			return err
+		}
+		e.CodexHome = ch
+	}
+	if e.NodeMirrorBase == "" {
+		e.NodeMirrorBase = install.DefaultNodeMirrorBase
+	}
+	if e.NpmRegistry == "" {
+		e.NpmRegistry = install.DefaultNpmRegistry
+	}
+	if e.UpdateManifestURL == "" {
+		if env := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_MANIFEST_URL")); env != "" {
+			e.UpdateManifestURL = env
+		} else {
+			e.UpdateManifestURL = DefaultManifestURL
+		}
+	}
+	return nil
+}
+
+// RunOnboarding executes the default zero-argument novice onboarding wizard.
+func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+
+	e.UI.Banner("agent-onboard — Codex 一键上手工具", "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
+	e.UI.Info("接下来将自动完成：环境体检 → 安装 Node.js / Codex CLI → 检测 Codex App → 写入配置。")
+	e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
+
+	// Step 1: Doctor
+	e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
+	rep, err := e.RunDoctor(ctx)
+	if err != nil {
+		return err
+	}
+
+	// Step 2: Install
+	e.UI.Step(2, 4, "准备运行环境与 Codex CLI（国内镜像直连）")
+	rep, err = e.runInstallWithReport(ctx, rep)
+	if err != nil {
+		return err
+	}
+
+	// Step 3: Configure
+	e.UI.Step(3, 4, "配置接口地址与 API Key（免费 /models 校验，不消耗额度）")
+	if err := e.RunConfigure(ctx, opts); err != nil {
+		return err
+	}
+
+	// Step 4: Wrap-up
+	e.UI.Step(4, 4, "全部就绪！开始使用你的 Codex")
+	e.printWrapUp(rep)
+	return nil
+}
+
+// RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
+func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
+	if err := e.ensureDefaults(); err != nil {
+		return nil, err
+	}
+
+	dOpts := detect.Options{
+		AppHome:        e.AppHome,
+		MirrorCheckURL: e.NpmRegistry,
+		HTTPClient:     e.HTTPClient,
+	}
+	if e.DetectOpts != nil {
+		dOpts = *e.DetectOpts
+		if dOpts.AppHome == "" {
+			dOpts.AppHome = e.AppHome
+		}
+		if dOpts.HTTPClient == nil {
+			dOpts.HTTPClient = e.HTTPClient
+		}
+	}
+
+	rep := detect.Run(ctx, dOpts)
+	for _, item := range rep.Items {
+		line := fmt.Sprintf("%s：%s", item.Name, item.Detail)
+		switch item.Status {
+		case detect.StatusPass:
+			e.UI.OK(line)
+		case detect.StatusWarn:
+			e.UI.Warn(line)
+		case detect.StatusFail:
+			e.UI.Fail(line)
+		}
+	}
+
+	if rep.HasBlockingFailure() {
+		var fixes []string
+		var causes []string
+		for _, item := range rep.Items {
+			if item.Blocking && item.Status == detect.StatusFail {
+				causes = append(causes, item.Name+"（"+item.Detail+"）")
+				if item.Fix != "" {
+					fixes = append(fixes, item.Fix)
+				}
+			}
+		}
+		return rep, &ui.UserError{
+			Title:    "当前电脑环境暂不满足自动安装条件，已安全退出",
+			Cause:    strings.Join(causes, "；"),
+			Fix:      fixes,
+			DocURL:   "https://github.com/dingjiai/agent-onboard#who-this-is-for",
+			ExitCode: ui.ExitEnvBlocked,
+		}
+	}
+	return rep, nil
+}
+
+// RunInstall detects missing components and installs portable Node LTS and Codex CLI.
+func (e *Engine) RunInstall(ctx context.Context) (*detect.Report, error) {
+	if err := e.ensureDefaults(); err != nil {
+		return nil, err
+	}
+	rep, err := e.RunDoctor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e.runInstallWithReport(ctx, rep)
+}
+
+func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (*detect.Report, error) {
+	st, err := state.Load(e.AppHome, e.Version)
+	if err != nil {
+		return rep, err
+	}
+	st.MarkStep("doctor")
+
+	if !rep.NodeFound || rep.NodeMajor < detect.MinNodeMajor {
+		e.UI.Info("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...")
+		lastPct := -1
+		nodeInst := &install.NodeInstaller{
+			AppHome:       e.AppHome,
+			State:         st,
+			MirrorBaseURL: e.NodeMirrorBase,
+			HTTPClient:    e.HTTPClient,
+			PathStore:     e.PathStore,
+			Runner:        e.Runner,
+			Progress: func(done, total int64) {
+				if total <= 0 {
+					return
+				}
+				pct := int(done * 100 / total)
+				if pct/20 != lastPct/20 || pct == 100 {
+					lastPct = pct
+					e.UI.Printf("  下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+				}
+			},
+		}
+		if err := nodeInst.Install(ctx); err != nil {
+			return rep, err
+		}
+		e.UI.OK("便携版 Node.js 安装并校验通过：" + st.ManagedNodeVer)
+		rep.NodeFound = true
+		rep.NodeVersion = st.ManagedNodeVer
+		rep.NodeMajor = detect.ParseNodeMajor(st.ManagedNodeVer)
+	} else {
+		e.UI.OK("复用本机已有的 Node.js：" + rep.NodeVersion)
+	}
+
+	if !rep.CodexCLIFound {
+		e.UI.Info("正在通过国内 npm 镜像安装 Codex CLI（@openai/codex）...")
+		codexInst := &install.CodexCLIInstaller{
+			AppHome:     e.AppHome,
+			State:       st,
+			NpmRegistry: e.NpmRegistry,
+			PathStore:   e.PathStore,
+			Runner:      e.Runner,
+		}
+		if err := codexInst.Install(ctx); err != nil {
+			return rep, err
+		}
+		e.UI.OK("Codex CLI 安装并自检通过")
+		rep.CodexCLIFound = true
+	} else {
+		e.UI.OK("本机已安装 Codex CLI：" + rep.CodexCLIVersion)
+	}
+
+	if rep.CodexAppFound {
+		e.UI.OK("已检测到 Codex App 桌面端，接下来写入的配置将同时对其生效。")
+	} else {
+		e.UI.Warn("未检测到 Codex App 桌面端（v1 不自动下载桌面端，配完后会给出手动安装指引）。")
+	}
+
+	st.MarkStep("install")
+	if err := state.Save(e.AppHome, st); err != nil {
+		return rep, err
+	}
+	return rep, nil
+}
+
+// RunConfigure prompts for BaseURL & API Key (no echo), verifies via free /models,
+// auto-selects the model, backs up existing Codex config, and writes the merged files.
+func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+
+	writer := config.NewCodexWriter(e.CodexHome)
+	if opts.Restore {
+		if !opts.Yes {
+			ok, err := e.UI.Confirm("确认将 Codex 配置还原到首次写入前的备份？(y/N): ")
+			if err != nil {
+				return err
+			}
+			if !ok {
+				e.UI.Info("已取消还原。")
+				return nil
+			}
+		}
+		if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+			return err
+		}
+		e.UI.OK("Codex 配置已成功还原至备份版本。")
+		return nil
+	}
+
+	authMode := opts.AuthMode
+	if authMode == "" {
+		authMode = config.AuthModeAuthJSON
+	}
+
+	// Ensure provider registry hook stays wired (empty in v1 by design).
+	_ = (provider.EmbeddedRegistry{}).List()
+
+	e.UI.Info("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 ~/.codex 配置目录，绝不上传。")
+	e.UI.Info("本工具默认只调用免费 /models 接口校验 Key 并自动选模，不会主动产生对话费用。")
+
+	rawBase := strings.TrimSpace(opts.BaseURL)
+	if rawBase == "" {
+		rawBase = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_BASE_URL"))
+	}
+	rawKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
+
+	var (
+		probeRes *provider.ModelsResult
+		apiKey   string
+	)
+	for attempt := 1; attempt <= 3; attempt++ {
+		if rawBase == "" {
+			var err error
+			rawBase, err = e.UI.PromptLine("请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）：")
+			if err != nil {
+				return err
+			}
+		}
+		if rawKey == "" {
+			var err error
+			rawKey, err = e.UI.PromptSecret("请粘贴你的 API Key（输入时已关闭回显，回车确认）：")
+			if err != nil {
+				return err
+			}
+		}
+
+		normKey, err := provider.NormalizeKey(rawKey)
+		if err != nil {
+			ui.RenderError(e.UI.Err, err)
+			if !e.UI.IsTTY() || attempt == 3 {
+				return err
+			}
+			rawKey = ""
+			continue
+		}
+		e.UI.RegisterSecret(normKey)
+		apiKey = normKey
+
+		e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
+		res, err := provider.ProbeModels(ctx, e.HTTPClient, rawBase, apiKey)
+		if err != nil {
+			ui.RenderError(e.UI.Err, err, apiKey)
+			if !e.UI.IsTTY() || attempt == 3 {
+				return err
+			}
+			e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
+			rawBase = ""
+			rawKey = ""
+			continue
+		}
+		probeRes = res
+		break
+	}
+
+	selectedModel := strings.TrimSpace(opts.Model)
+	if selectedModel == "" {
+		selectedModel = probeRes.SelectedModel
+	}
+	if probeRes.ModelsEndpointAvailable {
+		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
+	} else {
+		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 agent-onboard verify 实测。", selectedModel))
+	}
+
+	e.UI.Println("\n即将写入以下 Codex 配置（写前自动备份原配置）：")
+	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(authMode), ", "))
+	e.UI.Printf("  • 写入模式：%s\n", authMode)
+	e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
+	e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
+	e.UI.Printf("  • 默认模型：%s\n", selectedModel)
+
+	if !opts.Yes {
+		ok, err := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			e.UI.Info("已取消写入，未对本机配置做任何修改。")
+			return nil
+		}
+	}
+
+	writeRes, err := writer.Write(config.WriteOptions{
+		BaseURL:  probeRes.ResolvedBaseURL,
+		APIKey:   apiKey,
+		Model:    selectedModel,
+		AuthMode: authMode,
+	})
+	if err != nil {
+		return err
+	}
+
+	st, err := state.Load(e.AppHome, e.Version)
+	if err == nil {
+		st.ConfigBackups["codex"] = writeRes.BackupDir
+		st.MarkStep("configure")
+		_ = state.Save(e.AppHome, st)
+	}
+
+	e.UI.OK("配置写入完成！备份保存在：" + writeRes.BackupDir)
+	return nil
+}
+
+// RunVerify explicitly sends a minimal live /responses call using the saved Codex configuration.
+func (e *Engine) RunVerify(ctx context.Context) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	writer := config.NewCodexWriter(e.CodexHome)
+	cfg, err := writer.ReadCurrent()
+	if err != nil {
+		return err
+	}
+	e.UI.RegisterSecret(cfg.APIKey)
+
+	e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话请求（会产生极少正常调用费用）...", cfg.BaseURL, cfg.Model))
+	res, err := verify.ProbeResponses(ctx, e.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
+	if err != nil {
+		return err
+	}
+
+	e.UI.OK(fmt.Sprintf("真实验活通过！（耗时 %dms）", res.Latency.Milliseconds()))
+	e.UI.Printf("  模型回复：%s\n", res.ReplyText)
+	return nil
+}
+
+// RunUninstall restores Codex configuration backups and cleans up managed Node/CLI/PATH entries.
+func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	if !opts.Yes {
+		ok, err := e.UI.Confirm("将还原 Codex 配置备份并移除由 agent-onboard 安装的便携 Node/CLI 与用户 PATH，确认继续？(y/N): ")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			e.UI.Info("已取消卸载。")
+			return nil
+		}
+	}
+
+	writer := config.NewCodexWriter(e.CodexHome)
+	if _, err := os.Stat(writer.BackupDir()); err == nil {
+		if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+			return err
+		}
+		e.UI.OK("已还原 Codex 配置文件至安装前状态。")
+	}
+
+	st, err := state.Load(e.AppHome, e.Version)
+	if err != nil {
+		return err
+	}
+	if err := install.CleanUninstall(ctx, e.AppHome, st, e.PathStore); err != nil {
+		return err
+	}
+	e.UI.OK("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。")
+	return nil
+}
+
+type releaseManifest struct {
+	Version   string `json:"version"`
+	Artifacts map[string]struct {
+		URL    string `json:"url"`
+		SHA256 string `json:"sha256"`
+	} `json:"artifacts"`
+}
+
+// RunUpdate checks for newer releases from the configured manifest and self-updates after SHA-256 verification.
+func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	manifestURL := strings.TrimSpace(opts.ManifestURL)
+	if manifestURL == "" {
+		manifestURL = e.UpdateManifestURL
+	}
+	client := e.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return &ui.UserError{
+			Title: "检查更新失败",
+			Cause: fmt.Sprintf("无法访问更新清单 %s：%v", manifestURL, err),
+			Fix:   []string{"请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。"},
+			Err:   err,
+		}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &ui.UserError{
+			Title: "检查更新失败",
+			Cause: fmt.Sprintf("更新清单返回 HTTP %d。", resp.StatusCode),
+			Fix:   []string{"当前可能尚未发布线上清单，可前往 GitHub Releases 手动下载更新。"},
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	var m releaseManifest
+	if err := json.Unmarshal(body, &m); err != nil || strings.TrimSpace(m.Version) == "" {
+		return errors.New("更新清单格式无效")
+	}
+
+	if strings.TrimPrefix(m.Version, "v") == strings.TrimPrefix(e.Version, "v") {
+		e.UI.OK("当前已是最新版本：" + e.Version)
+		return nil
+	}
+	e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", m.Version, e.Version))
+	if opts.CheckOnly {
+		return nil
+	}
+
+	platformKey := runtime.GOOS + "/" + runtime.GOARCH
+	art, ok := m.Artifacts[platformKey]
+	if !ok || art.URL == "" || art.SHA256 == "" {
+		return &ui.UserError{
+			Title: "更新清单中未找到当前平台的安装包",
+			Cause: fmt.Sprintf("未找到 %s 的下载地址或 SHA-256。", platformKey),
+			Fix:   []string{"请前往 GitHub Releases 页面手动下载对应版本。"},
+		}
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("定位当前程序路径失败：%w", err)
+	}
+	newPath := exePath + ".new"
+	if err := download.FetchFile(ctx, download.Options{
+		URL:            art.URL,
+		DestPath:       newPath,
+		ExpectedSHA256: art.SHA256,
+		HTTPClient:     client,
+	}); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(newPath, 0o755)
+	}
+
+	// On Windows, a running executable cannot be overwritten directly,
+	// but it can be renamed out of the way before placing the new binary.
+	backupExe := exePath + ".old"
+	_ = os.Remove(backupExe)
+	if runtime.GOOS == "windows" {
+		if err := os.Rename(exePath, backupExe); err != nil {
+			_ = os.Remove(newPath)
+			return fmt.Errorf("替换当前程序失败：%w", err)
+		}
+	}
+	if err := state.ReplaceFile(newPath, exePath); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = os.Rename(backupExe, exePath)
+		}
+		_ = os.Remove(newPath)
+		return fmt.Errorf("写入新版程序失败：%w", err)
+	}
+	e.UI.OK("更新完成！下次运行将使用新版本 " + m.Version + "。")
+	return nil
+}
+
+func (e *Engine) printWrapUp(rep *detect.Report) {
+	e.UI.Println("\n1. 如何启动：")
+	e.UI.Println("   • 新开一个 Windows 终端 / PowerShell 窗口，直接输入：codex")
+	if rep != nil && rep.CodexAppFound {
+		e.UI.Println("   • 或直接打开已安装的 Codex / ChatGPT 桌面端（若之前已打开请先彻底退出再重开以加载新配置）。")
+	}
+	e.UI.Println("\n2. 第一句可以复制试试看：")
+	e.UI.Println(`   "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释"`)
+	e.UI.Println("\n3. 常用命令：")
+	e.UI.Println("   • 真实发一条消息验活：agent-onboard verify")
+	e.UI.Println("   • 更换 Key/地址/模型 ：agent-onboard configure")
+	e.UI.Println("   • 还原配置或彻底卸载：agent-onboard uninstall")
+	e.UI.Println("   • 检查工具自身新版本：agent-onboard update")
+	if rep != nil && !rep.CodexAppFound {
+		e.UI.Println("\n4. 如需图形界面（Codex App）：")
+		for _, line := range install.CodexAppManualGuide() {
+			e.UI.Println("   " + line)
+		}
+	}
+}

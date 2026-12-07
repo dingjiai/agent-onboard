@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Gate Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run unit and integration tests
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Check Windows code signing gate
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $isPrerelease = $tag -match '-'
+          $signingConfigured = -not [string]::IsNullOrWhiteSpace("${{ secrets.WINDOWS_SIGNING_ENABLED }}")
+          if (-not $isPrerelease -and -not $signingConfigured) {
+            Write-Error "Hard release gate: public v1 Windows release requires code signing (SignPath.io / Azure Trusted Signing / EV cert) to eliminate SmartScreen warnings. Use a pre-release tag (e.g. v0.1.0-rc.1) for unsigned testing."
+            exit 1
+          }
+          Write-Host "Signing gate check passed (prerelease=$isPrerelease, signingConfigured=$signingConfigured)."
+
+      - name: Build Windows binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = "${{ github.ref_name }}"
+          $commit = (git rev-parse --short HEAD).Trim()
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $ldflags = "-s -w -X main.version=$ver -X main.commit=$commit -X main.date=$date"
+          foreach ($arch in @("amd64", "arm64")) {
+            $env:CGO_ENABLED = "0"
+            $env:GOOS = "windows"
+            $env:GOARCH = $arch
+            $out = "dist/agent-onboard_${ver}_windows_${arch}.exe"
+            go build -ldflags $ldflags -o $out ./cmd/agent-onboard
+          }
+
+      - name: Sign Windows binaries (hook)
+        if: ${{ secrets.WINDOWS_SIGNING_ENABLED != '' }}
+        shell: pwsh
+        run: |
+          # Hook for Azure Trusted Signing / SignPath.io / signtool.exe.
+          # Wire the chosen signing provider here before flipping WINDOWS_SIGNING_ENABLED.
+          Write-Host "Windows code signing hook active."
+
+      - name: Generate SHA-256 checksums and manifest.json
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          $repo = "${{ github.repository }}"
+          $lines = @()
+          $artifacts = @{}
+          foreach ($arch in @("amd64", "arm64")) {
+            $name = "agent-onboard_${ver}_windows_${arch}.exe"
+            $path = "dist/$name"
+            $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $name"
+            $artifacts["windows/$arch"] = @{
+              url    = "https://github.com/$repo/releases/download/$ver/$name"
+              sha256 = $hash
+            }
+          }
+          $lines | Set-Content -Encoding UTF8 dist/checksums.txt
+          @{
+            version   = $ver
+            artifacts = $artifacts
+          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 dist/manifest.json
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-onboard-windows-dist
+          path: dist/*
