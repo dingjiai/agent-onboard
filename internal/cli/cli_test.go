@@ -290,3 +290,19 @@ func TestCLIUpdateCheckDispatch(t *testing.T) {
 		t.Fatalf("expected 0.9.0 in output:\n%s", out.String())
 	}
 }
+
+func TestInstallScriptIsPureASCIIWithoutBOM(t *testing.T) {
+	p := filepath.Join("..", "..", "scripts", "install.ps1")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read scripts/install.ps1: %v", err)
+	}
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		t.Fatalf("scripts/install.ps1 must NOT have UTF-8 BOM (breaks Windows PowerShell 5.1 irm | iex)")
+	}
+	for i, b := range raw {
+		if b >= 0x80 {
+			t.Fatalf("scripts/install.ps1 contains non-ASCII byte 0x%02x at offset %d (breaks PowerShell 5.1 -File across locales)", b, i)
+		}
+	}
+}

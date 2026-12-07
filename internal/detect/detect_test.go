@@ -71,3 +71,28 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 		t.Fatalf("unexpected healthy report: %+v", rep)
 	}
 }
+
+func TestEvaluateWindowsVersionFloor17763(t *testing.T) {
+	cases := []struct {
+		name      string
+		major     uint32
+		minor     uint32
+		build     uint32
+		arch      string
+		supported bool
+	}{
+		{"win7", 6, 1, 7601, "amd64", false},
+		{"win10_1709_too_old", 10, 0, 16299, "amd64", false},
+		{"win10_1809_exact_floor", 10, 0, 17763, "amd64", true},
+		{"win10_ltsc_19044", 10, 0, 19044, "amd64", true},
+		{"win11_22631_amd64", 10, 0, 22631, "amd64", true},
+		{"win11_22631_arm64", 10, 0, 22631, "arm64", true},
+		{"win11_32bit_unsupported", 10, 0, 22631, "386", false},
+	}
+	for _, tc := range cases {
+		got := EvaluateWindowsVersion(tc.major, tc.minor, tc.build, tc.arch)
+		if got.Supported != tc.supported {
+			t.Fatalf("%s: Supported=%v, want %v (reason=%q)", tc.name, got.Supported, tc.supported, got.Reason)
+		}
+	}
+}

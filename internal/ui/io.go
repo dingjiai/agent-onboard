@@ -18,6 +18,7 @@ type Printer struct {
 	Err           io.Writer
 	IsTTYFunc     func() bool
 	ReadSecretFn  func(prompt string) (string, error)
+	Logger        *DiagLogger
 	reader        *bufio.Reader
 	activeSecrets []string
 }
@@ -63,6 +64,21 @@ func (p *Printer) Secrets() []string {
 	return append([]string(nil), p.activeSecrets...)
 }
 
+// CloseLogger closes any attached diagnostic log file handle (important on Windows before uninstall deletes logs/).
+func (p *Printer) CloseLogger() {
+	if p != nil && p.Logger != nil {
+		_ = p.Logger.Close()
+	}
+}
+
+// LogPath returns the path to the attached diagnostic log file, if any.
+func (p *Printer) LogPath() string {
+	if p == nil || p.Logger == nil {
+		return ""
+	}
+	return p.Logger.Path()
+}
+
 // IsTTY reports whether stdin is an interactive terminal.
 func (p *Printer) IsTTY() bool {
 	if p.IsTTYFunc == nil {
@@ -88,26 +104,36 @@ func (p *Printer) Banner(title, subtitle string) {
 		fmt.Fprintf(p.Out, "  %s\n", subtitle)
 	}
 	fmt.Fprintln(p.Out, "============================================================")
+	p.Logger.Log("banner", title+" | "+subtitle, p.activeSecrets...)
 }
 
 func (p *Printer) Step(index, total int, title string) {
 	fmt.Fprintf(p.Out, "\n[%d/%d] %s\n", index, total, title)
+	p.Logger.Log("step", fmt.Sprintf("[%d/%d] %s", index, total, title), p.activeSecrets...)
 }
 
 func (p *Printer) Info(msg string) {
-	fmt.Fprintf(p.Out, "  • %s\n", Redact(msg, p.activeSecrets...))
+	redacted := Redact(msg, p.activeSecrets...)
+	fmt.Fprintf(p.Out, "  • %s\n", redacted)
+	p.Logger.Log("info", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) OK(msg string) {
-	fmt.Fprintf(p.Out, "  [通过] %s\n", Redact(msg, p.activeSecrets...))
+	redacted := Redact(msg, p.activeSecrets...)
+	fmt.Fprintf(p.Out, "  [通过] %s\n", redacted)
+	p.Logger.Log("ok", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) Warn(msg string) {
-	fmt.Fprintf(p.Out, "  [提示] %s\n", Redact(msg, p.activeSecrets...))
+	redacted := Redact(msg, p.activeSecrets...)
+	fmt.Fprintf(p.Out, "  [提示] %s\n", redacted)
+	p.Logger.Log("warn", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) Fail(msg string) {
-	fmt.Fprintf(p.Out, "  [不通过] %s\n", Redact(msg, p.activeSecrets...))
+	redacted := Redact(msg, p.activeSecrets...)
+	fmt.Fprintf(p.Out, "  [不通过] %s\n", redacted)
+	p.Logger.Log("fail", redacted, p.activeSecrets...)
 }
 
 // PromptLine prints a prompt and reads a single trimmed line.

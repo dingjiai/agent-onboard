@@ -40,6 +40,8 @@ func CleanUninstall(ctx context.Context, appHome string, st *state.State, pathSt
 	}
 
 	_ = os.RemoveAll(filepath.Join(appHome, "cache"))
+	_ = os.RemoveAll(filepath.Join(appHome, "logs"))
 	_ = os.Remove(filepath.Join(appHome, "state.json"))
+	_ = os.Remove(appHome) // removes appHome if now empty
 	return nil
 }

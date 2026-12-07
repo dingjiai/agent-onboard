@@ -4,7 +4,6 @@ package detect
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,28 +16,10 @@ import (
 )
 
 // DetectOS inspects Windows version and architecture against the v1 floor
-// (Windows 10/11 64-bit).
+// (Windows 10 Build 17763+ / Windows 11 64-bit).
 func DetectOS() OSInfo {
 	major, minor, build := windows.RtlGetNtVersionNumbers()
-	info := OSInfo{
-		GOOS:    runtime.GOOS,
-		GOARCH:  runtime.GOARCH,
-		Major:   int(major),
-		Build:   int(build),
-		Display: fmt.Sprintf("Windows %d.%d (Build %d, %s)", major, minor, build, runtime.GOARCH),
-	}
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		info.Supported = false
-		info.Reason = fmt.Sprintf("当前系统为 %s 架构，v1 仅支持 64 位 Windows（amd64 / arm64）。", runtime.GOARCH)
-		return info
-	}
-	if major < 10 {
-		info.Supported = false
-		info.Reason = fmt.Sprintf("当前系统版本过旧（%s），v1 最低要求 Windows 10 64 位。", info.Display)
-		return info
-	}
-	info.Supported = true
-	return info
+	return EvaluateWindowsVersion(major, minor, build, runtime.GOARCH)
 }
 
 // FreeDiskBytes returns free bytes available to the current user at path.

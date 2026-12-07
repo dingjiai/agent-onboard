@@ -9,12 +9,38 @@ import (
 	"os"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
 	kernel32               = syscall.NewLazyDLL("kernel32.dll")
 	procGetConsoleProcList = kernel32.NewProc("GetConsoleProcessList")
 )
+
+// DisableQuickEdit turns off Windows console QuickEdit mode so an accidental
+// mouse click inside the terminal window does not freeze ongoing downloads or
+// npm installs. The returned function restores the original console mode.
+func DisableQuickEdit() func() {
+	h, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+	if err != nil || h == 0 || h == windows.InvalidHandle {
+		return func() {}
+	}
+	var origMode uint32
+	if err := windows.GetConsoleMode(h, &origMode); err != nil {
+		return func() {}
+	}
+	newMode := (origMode &^ windows.ENABLE_QUICK_EDIT_MODE) | windows.ENABLE_EXTENDED_FLAGS
+	if newMode == origMode {
+		return func() {}
+	}
+	if err := windows.SetConsoleMode(h, newMode); err != nil {
+		return func() {}
+	}
+	return func() {
+		_ = windows.SetConsoleMode(h, origMode)
+	}
+}
 
 // ShouldPauseOnExit detects whether the executable was launched in its own
 // dedicated console window (for example, double-clicked in Windows Explorer).

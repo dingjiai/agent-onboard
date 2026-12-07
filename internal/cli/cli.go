@@ -44,7 +44,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	}
 
 	if len(args) == 0 {
-		return a.Engine.RunOnboarding(ctx, engine.ConfigureOptions{})
+		return a.Engine.RunDefault(ctx)
 	}
 
 	first := args[0]

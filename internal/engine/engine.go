@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -34,10 +35,11 @@ type Engine struct {
 	NodeMirrorBase    string
 	NpmRegistry       string
 	UpdateManifestURL string
-	PathStore         install.PathStore
-	Runner            install.CommandRunner
-	DetectOpts        *detect.Options
-	ExecutablePathFn  func() (string, error)
+	PathStore          install.PathStore
+	Runner             install.CommandRunner
+	DetectOpts         *detect.Options
+	ExecutablePathFn   func() (string, error)
+	DoubleClickCheckFn func() bool
 }
 
 // ConfigureOptions controls configure and onboarding behavior.
@@ -95,6 +97,71 @@ func (e *Engine) ensureDefaults() error {
 			e.UpdateManifestURL = DefaultManifestURL
 		}
 	}
+	return nil
+}
+
+// RunDefault handles zero-argument invocation: when double-clicked in an independent
+// console on a machine that is already configured, it presents a concise numeric menu
+// so novices can verify, reconfigure, update, or uninstall without typing commands.
+// Otherwise it runs the standard first-time onboarding wizard.
+func (e *Engine) RunDefault(ctx context.Context) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	if e.shouldShowQuickMenu() {
+		return e.runQuickMenu(ctx)
+	}
+	return e.RunOnboarding(ctx, ConfigureOptions{})
+}
+
+func (e *Engine) shouldShowQuickMenu() bool {
+	if !e.UI.IsTTY() {
+		return false
+	}
+	dcCheck := e.DoubleClickCheckFn
+	if dcCheck == nil {
+		dcCheck = ui.ShouldPauseOnExit
+	}
+	if !dcCheck() {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(e.CodexHome, "config.toml"))
+	return err == nil
+}
+
+func (e *Engine) runQuickMenu(ctx context.Context) error {
+	e.UI.Banner("agent-onboard — Codex 快捷管理菜单", "版本 "+e.Version+" | 检测到你已完成过 Codex 配置")
+	e.UI.Println("  [1] 发一条消息实测对话是否通畅（verify）")
+	e.UI.Println("  [2] 修改接口地址 / API Key / 默认模型（configure）")
+	e.UI.Println("  [3] 检查并更新工具到最新版本（update）")
+	e.UI.Println("  [4] 还原配置并彻底卸载（uninstall）")
+	e.UI.Println("  [5] 重新运行完整环境体检与修复")
+	e.UI.Println("  [0] 退出")
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		choice, err := e.UI.PromptLine("\n请输入数字编号并按回车（0-5）：")
+		if err != nil {
+			return nil
+		}
+		switch strings.TrimSpace(choice) {
+		case "1":
+			return e.RunVerify(ctx)
+		case "2":
+			return e.RunConfigure(ctx, ConfigureOptions{})
+		case "3":
+			return e.RunUpdate(ctx, UpdateOptions{})
+		case "4":
+			return e.RunUninstall(ctx, UninstallOptions{})
+		case "5":
+			return e.RunOnboarding(ctx, ConfigureOptions{})
+		case "0", "":
+			e.UI.Info("已退出。")
+			return nil
+		default:
+			e.UI.Warn("请输入 0 到 5 之间的数字编号。")
+		}
+	}
+	e.UI.Info("多次输入无效，已退出。")
 	return nil
 }
 
@@ -183,7 +250,7 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 			Title:    "当前电脑环境暂不满足自动安装条件，已安全退出",
 			Cause:    strings.Join(causes, "；"),
 			Fix:      fixes,
-			DocURL:   "https://github.com/dingjiai/agent-onboard#who-this-is-for",
+			DocURL:   "https://github.com/dingjiai/agent-onboard#v1-scope-windows",
 			ExitCode: ui.ExitEnvBlocked,
 		}
 	}
@@ -236,6 +303,9 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			return rep, err
 		}
 		e.UI.OK("便携版 Node.js 安装并校验通过：" + st.ManagedNodeVer)
+		if shadow, shadowed := install.CheckPathShadowing("node", st.ManagedNodeDir); shadowed {
+			e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+		}
 		rep.NodeFound = true
 		rep.NodeVersion = st.ManagedNodeVer
 		rep.NodeMajor = detect.ParseNodeMajor(st.ManagedNodeVer)
@@ -256,6 +326,13 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			return rep, err
 		}
 		e.UI.OK("Codex CLI 安装并自检通过")
+		expectedCodexDir := st.ManagedNpmDir
+		if runtime.GOOS != "windows" && expectedCodexDir != "" {
+			expectedCodexDir = filepath.Join(expectedCodexDir, "bin")
+		}
+		if shadow, shadowed := install.CheckPathShadowing("codex", expectedCodexDir); shadowed {
+			e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 codex（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", shadow))
+		}
 		rep.CodexCLIFound = true
 	} else {
 		e.UI.OK("本机已安装 Codex CLI：" + rep.CodexCLIVersion)
@@ -458,6 +535,8 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 	if err != nil {
 		return err
 	}
+	// Close any open diagnostic log file handle before removing %LOCALAPPDATA%\agent-onboard\logs on Windows.
+	e.UI.CloseLogger()
 	if err := install.CleanUninstall(ctx, e.AppHome, st, e.PathStore); err != nil {
 		return err
 	}

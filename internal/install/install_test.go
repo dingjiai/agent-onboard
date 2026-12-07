@@ -302,3 +302,51 @@ func TestNodeInstallerRejectsBadSHA256AndUnsupportedTargets(t *testing.T) {
 		t.Fatalf("expected 32-bit arch error")
 	}
 }
+
+func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	sysDir := t.TempDir()
+	managedDir := t.TempDir()
+	binName := "fakeagenttool"
+	if os.PathSeparator == '\\' {
+		binName = "fakeagenttool.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(sysDir, binName), []byte("echo sys\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managedDir, binName), []byte("echo managed\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// sysDir ahead of managedDir -> shadowed!
+	_ = os.Setenv("PATH", sysDir+string(os.PathListSeparator)+managedDir)
+	shadow, shadowed := CheckPathShadowing("fakeagenttool", managedDir)
+	if !shadowed || !strings.Contains(shadow, sysDir) {
+		t.Fatalf("expected shadowing by %s, got shadowed=%v shadow=%q", sysDir, shadowed, shadow)
+	}
+
+	// managedDir ahead of sysDir -> not shadowed!
+	_ = os.Setenv("PATH", managedDir+string(os.PathListSeparator)+sysDir)
+	if shadow, shadowed := CheckPathShadowing("fakeagenttool", managedDir); shadowed {
+		t.Fatalf("expected no shadowing when managedDir is first, got %q", shadow)
+	}
+
+	// CleanUninstall must also remove logs/ directory cleanly.
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	logDir := filepath.Join(appHome, "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logDir, "run-1.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New("0.1.0")
+	if err := CleanUninstall(context.Background(), appHome, st, &memPathStore{}); err != nil {
+		t.Fatalf("CleanUninstall: %v", err)
+	}
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Fatalf("expected logs dir removed by CleanUninstall")
+	}
+}

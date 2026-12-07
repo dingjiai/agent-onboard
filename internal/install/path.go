@@ -2,6 +2,7 @@ package install
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -120,4 +121,27 @@ func containsPath(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// CheckPathShadowing resolves cmdName via PATH and checks whether a binary outside
+// expectedDir takes precedence (for example, a system-level Machine PATH entry on
+// Windows overriding a user-level managed installation).
+func CheckPathShadowing(cmdName, expectedDir string) (shadowPath string, shadowed bool) {
+	if strings.TrimSpace(cmdName) == "" || strings.TrimSpace(expectedDir) == "" {
+		return "", false
+	}
+	found, err := exec.LookPath(cmdName)
+	if err != nil {
+		return "", false
+	}
+	foundDir := strings.TrimRight(filepath.Clean(filepath.Dir(found)), string(os.PathSeparator))
+	wantDir := strings.TrimRight(filepath.Clean(expectedDir), string(os.PathSeparator))
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(foundDir, wantDir) {
+			return "", false
+		}
+	} else if foundDir == wantDir {
+		return "", false
+	}
+	return found, true
 }

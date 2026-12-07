@@ -526,3 +526,108 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 		t.Fatalf("cancelled uninstall should not delete appHome: %v", err)
 	}
 }
+
+func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"resp_menu","object":"response","output_text":"菜单验活通过"}`))
+		case "/manifest.json":
+			_, _ = w.Write([]byte(`{"version":"v0.1.0-test","artifacts":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	codexHome := t.TempDir()
+	w := config.NewCodexWriter(codexHome)
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-menu-secret-1234567890",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	// Choice 1: verify via quick menu
+	var out1, errOut1 bytes.Buffer
+	p1 := ui.NewPrinter(strings.NewReader("1\n"), &out1, &errOut1)
+	p1.IsTTYFunc = func() bool { return true }
+	eng1 := &Engine{
+		Version:            "v0.1.0-test",
+		UI:                 p1,
+		AppHome:            t.TempDir(),
+		CodexHome:          codexHome,
+		HTTPClient:         srv.Client(),
+		UpdateManifestURL:  srv.URL + "/manifest.json",
+		DoubleClickCheckFn: func() bool { return true },
+	}
+	if err := eng1.RunDefault(context.Background()); err != nil {
+		t.Fatalf("quick menu choice 1 failed: %v", err)
+	}
+	if !strings.Contains(out1.String(), "快捷管理菜单") || !strings.Contains(out1.String(), "菜单验活通过") {
+		t.Fatalf("unexpected menu choice 1 output:\n%s", out1.String())
+	}
+
+	// Choice 3: update check via quick menu
+	var out3, errOut3 bytes.Buffer
+	p3 := ui.NewPrinter(strings.NewReader("3\n"), &out3, &errOut3)
+	p3.IsTTYFunc = func() bool { return true }
+	eng3 := &Engine{
+		Version:            "v0.1.0-test",
+		UI:                 p3,
+		AppHome:            t.TempDir(),
+		CodexHome:          codexHome,
+		HTTPClient:         srv.Client(),
+		UpdateManifestURL:  srv.URL + "/manifest.json",
+		DoubleClickCheckFn: func() bool { return true },
+	}
+	if err := eng3.RunDefault(context.Background()); err != nil {
+		t.Fatalf("quick menu choice 3 failed: %v", err)
+	}
+	if !strings.Contains(out3.String(), "已是最新版本") {
+		t.Fatalf("unexpected menu choice 3 output:\n%s", out3.String())
+	}
+
+	// Choice 0: exit cleanly
+	var out0, errOut0 bytes.Buffer
+	p0 := ui.NewPrinter(strings.NewReader("0\n"), &out0, &errOut0)
+	p0.IsTTYFunc = func() bool { return true }
+	eng0 := &Engine{
+		Version:            "v0.1.0-test",
+		UI:                 p0,
+		AppHome:            t.TempDir(),
+		CodexHome:          codexHome,
+		DoubleClickCheckFn: func() bool { return true },
+	}
+	if err := eng0.RunDefault(context.Background()); err != nil {
+		t.Fatalf("quick menu choice 0 failed: %v", err)
+	}
+	if !strings.Contains(out0.String(), "已退出") {
+		t.Fatalf("unexpected menu choice 0 output:\n%s", out0.String())
+	}
+
+	// Verify RunUninstall closes an open DiagLogger handle and deletes appHome/logs cleanly on Windows.
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	logger, err := ui.NewDiagLogger(filepath.Join(appHome, "logs"), 5)
+	if err != nil {
+		t.Fatalf("NewDiagLogger: %v", err)
+	}
+	var outU, errOutU bytes.Buffer
+	pU := ui.NewPrinter(strings.NewReader(""), &outU, &errOutU)
+	pU.Logger = logger
+	engU := &Engine{
+		Version:   "v0.1.0-test",
+		UI:        pU,
+		AppHome:   appHome,
+		CodexHome: codexHome,
+		PathStore: &memPathStore{},
+	}
+	if err := engU.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+		t.Fatalf("RunUninstall with open logger failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "logs")); !os.IsNotExist(err) {
+		t.Fatalf("expected logs dir removed cleanly on uninstall even with open logger")
+	}
+}
