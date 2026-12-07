@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -44,28 +44,17 @@ type Options struct {
 	Progress       ProgressFunc
 }
 
-// DefaultHTTPClient constructs an HTTP client with sensible dial, TLS, and
-// response-header timeouts while avoiding a fixed total transfer timeout so
-// legitimate large downloads can complete over slow connections.
+// DefaultHTTPClient constructs an HTTP client with resolved proxy settings and
+// sensible dial, TLS, and response-header timeouts while avoiding a fixed total
+// transfer timeout so legitimate large downloads can complete over slow connections.
 func DefaultHTTPClient() *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   0,
-	}
+	return NewHTTPClient(netutil.ResolveProxy(context.Background()))
+}
+
+// NewHTTPClient constructs an HTTP client configured with cfg and sensible dial,
+// TLS, and response-header timeouts while avoiding a fixed total transfer timeout.
+func NewHTTPClient(cfg netutil.ProxyConfig) *http.Client {
+	return netutil.NewHTTPClient(0, cfg)
 }
 
 // FetchFile downloads URL to DestPath with resume/retry, idle-stall protection,

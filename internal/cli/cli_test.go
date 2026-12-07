@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -304,5 +306,89 @@ func TestInstallScriptIsPureASCIIWithoutBOM(t *testing.T) {
 		if b >= 0x80 {
 			t.Fatalf("scripts/install.ps1 contains non-ASCII byte 0x%02x at offset %d (breaks PowerShell 5.1 -File across locales)", b, i)
 		}
+	}
+}
+
+func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	app := &App{
+		Engine: &engine.Engine{
+			Version:       "0.2.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:       t.TempDir(),
+			CodexHome:     t.TempDir(),
+			HTTPClient:    srv.Client(),
+			NpmRegistry:   srv.URL,
+			ProxyOverride: &direct,
+			EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &win11,
+				FreeDiskFn:     func(string) (uint64, error) { return 25 * 1024 * 1024 * 1024, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "node" {
+						return `C:\node\node.exe`, "v22.14.0", true
+					}
+					if name == "codex" {
+						return `C:\npm\codex.cmd`, "0.174.0", true
+					}
+					return "", "", false
+				},
+				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+			},
+		},
+	}
+
+	if err := app.Run(context.Background(), []string{"doctor", "--json"}); err != nil {
+		t.Fatalf("doctor --json failed: %v\nstderr:\n%s", err, errOut.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("expected empty stderr for healthy doctor --json, got:\n%s", errOut.String())
+	}
+
+	trimmed := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		t.Fatalf("doctor --json must emit pure JSON without prose, got:\n%s", trimmed)
+	}
+	var payload struct {
+		SchemaVersion int           `json:"schema_version"`
+		Version       string        `json:"version"`
+		Report        detect.Report `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		t.Fatalf("failed to parse doctor --json output: %v\nraw:\n%s", err, trimmed)
+	}
+	if payload.SchemaVersion != 1 {
+		t.Fatalf("schema_version = %d, want 1", payload.SchemaVersion)
+	}
+	if payload.Version != "0.2.0-test" {
+		t.Fatalf("version = %q, want 0.2.0-test", payload.Version)
+	}
+	if payload.Report.OS.Display != "Windows 11 (Build 22631, amd64)" {
+		t.Fatalf("os.display = %q", payload.Report.OS.Display)
+	}
+	if payload.Report.Proxy.Mode != netutil.ProxyModeDirect {
+		t.Fatalf("proxy.mode = %q, want direct", payload.Report.Proxy.Mode)
+	}
+	if len(payload.Report.Items) == 0 {
+		t.Fatalf("expected non-empty report.items in JSON output")
+	}
+
+	// Verify `doctor --help` documents --json.
+	var helpOut, helpErr bytes.Buffer
+	app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &helpOut, &helpErr)
+	if err := app.Run(context.Background(), []string{"doctor", "--help"}); err != nil {
+		t.Fatalf("doctor --help failed: %v", err)
+	}
+	if !strings.Contains(helpOut.String(), "--json") {
+		t.Fatalf("doctor --help must document --json:\n%s", helpOut.String())
 	}
 }

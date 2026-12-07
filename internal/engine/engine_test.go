@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -1147,4 +1148,205 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 		t.Fatalf("expected instance lock released after RunOnboarding, got: %v", err)
 	}
 	releaseAfter()
+}
+
+func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
+	// 1. Unit test selectDoctorFixes priority & deduplication directly.
+	items := []detect.CheckItem{
+		{Name: "warn1", Status: detect.StatusWarn, Fix: "警告修复A"},
+		{Name: "fail_nonblock", Status: detect.StatusFail, Blocking: false, Fix: "非阻断失败修复"},
+		{Name: "fail_block", Status: detect.StatusFail, Blocking: true, Fix: "阻断根因修复"},
+		{Name: "fail_block_dup", Status: detect.StatusFail, Blocking: true, Fix: "阻断根因修复"},
+		{Name: "warn2_dup", Status: detect.StatusWarn, Fix: "警告修复A"},
+		{Name: "warn3", Status: detect.StatusWarn, Fix: "警告修复B"},
+	}
+	primary, others := selectDoctorFixes(items)
+	if primary != "阻断根因修复" {
+		t.Fatalf("primary = %q, want 阻断根因修复", primary)
+	}
+	wantOthers := []string{"非阻断失败修复", "警告修复A", "警告修复B"}
+	if len(others) != len(wantOthers) {
+		t.Fatalf("others = %v, want %v", others, wantOthers)
+	}
+	for i := range wantOthers {
+		if others[i] != wantOthers[i] {
+			t.Fatalf("others[%d] = %q, want %q", i, others[i], wantOthers[i])
+		}
+	}
+
+	// 2. End-to-end RunDoctor renders primary fix at bottom + compact secondary hints,
+	//    without dumping inline "建议：" under every item.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	emulatedWin11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "arm64")
+	deadProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		ProbeTarget: "127.0.0.1:7890",
+		Warning:     "检测到 Windows 系统代理（127.0.0.1:7890）但端口无响应，已自动回退直连。",
+	}
+	falseVal := false
+	eng := &Engine{
+		Version:       "0.1.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		ProxyOverride: &deadProxy,
+		EnvAuditFn: func(string, string) detect.EnvAudit {
+			return detect.EnvAudit{
+				SmartAppControl: "enabled",
+				System32InPath:  false,
+				AppHomeWritable: &falseVal,
+			}
+		},
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &emulatedWin11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		},
+	}
+
+	_, err := eng.RunDoctor(context.Background())
+	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
+		t.Fatalf("expected ExitEnvBlocked for unwritable dir, got %v", err)
+	}
+	output := out.String()
+	if !strings.Contains(output, "主要修复建议（根因优先）：") {
+		t.Fatalf("expected primary root-cause fix highlight, got:\n%s", output)
+	}
+	if !strings.Contains(output, "其他提示：") {
+		t.Fatalf("expected compact secondary hints section, got:\n%s", output)
+	}
+	// Primary fix must be the blocking directory permission error, not a warning.
+	primaryLineIdx := strings.Index(output, "主要修复建议（根因优先）：")
+	primarySection := output[primaryLineIdx:]
+	firstNewline := strings.IndexByte(primarySection, '\n')
+	if firstNewline > 0 {
+		primarySection = primarySection[:firstNewline]
+	}
+	if !strings.Contains(primarySection, "受控文件夹访问") {
+		t.Fatalf("expected blocking permission fix as primary, got line: %q", primarySection)
+	}
+}
+
+func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	eng := &Engine{
+		Version:       "1.2.3-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		ProxyOverride: &direct,
+		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		},
+	}
+
+	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
+		t.Fatalf("RunDoctorWithOptions(JSON): %v", err)
+	}
+
+	raw := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(raw, "{") || !strings.HasSuffix(raw, "}") {
+		t.Fatalf("JSON mode output must contain zero banners/prose, got:\n%s", raw)
+	}
+	var env struct {
+		SchemaVersion int           `json:"schema_version"`
+		Version       string        `json:"version"`
+		Report        detect.Report `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, raw)
+	}
+	if env.SchemaVersion != 1 || env.Version != "1.2.3-test" {
+		t.Fatalf("unexpected envelope header: schema=%d version=%q", env.SchemaVersion, env.Version)
+	}
+	if env.Report.OS.Display != "Windows 11 (Build 22631, amd64)" || env.Report.Proxy.Mode != netutil.ProxyModeDirect {
+		t.Fatalf("unexpected report payload: %+v", env.Report)
+	}
+}
+
+func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/manifest.json":
+			_, _ = w.Write([]byte(`{"version":"0.1.0-test","artifacts":{}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. ProxyModeWinINET emits Info notice once in RunConfigure.
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-notice-12345678")
+	var outCfg, errCfg bytes.Buffer
+	aliveProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINET,
+		Source:      "wininet",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Alive:       true,
+		ProbeTarget: "127.0.0.1:7890",
+	}
+	engCfg := &Engine{
+		Version:       "0.1.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &outCfg, &errCfg),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		HTTPClient:    srv.Client(),
+		ProxyOverride: &aliveProxy,
+	}
+	if err := engCfg.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure: %v", err)
+	}
+	if !strings.Contains(outCfg.String(), "已自动识别并复用 Windows 系统代理") {
+		t.Fatalf("expected WinINET proxy info notice in RunConfigure, got:\n%s", outCfg.String())
+	}
+
+	// 2. ProxyModeWinINETDead emits Warn notice once in RunUpdate.
+	var outUpd, errUpd bytes.Buffer
+	deadProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		Alive:       false,
+		ProbeTarget: "127.0.0.1:7890",
+		Warning:     "检测到 Windows 系统代理（127.0.0.1:7890）但端口无响应，已自动回退直连。",
+	}
+	engUpd := &Engine{
+		Version:           "0.1.0-test",
+		UI:                ui.NewPrinter(strings.NewReader(""), &outUpd, &errUpd),
+		AppHome:           t.TempDir(),
+		CodexHome:         t.TempDir(),
+		HTTPClient:        srv.Client(),
+		UpdateManifestURL: srv.URL + "/manifest.json",
+		ProxyOverride:     &deadProxy,
+	}
+	if err := engUpd.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
+		t.Fatalf("RunUpdate: %v", err)
+	}
+	if !strings.Contains(outUpd.String(), "[提示]") || !strings.Contains(outUpd.String(), "127.0.0.1:7890") {
+		t.Fatalf("expected dead WinINET proxy warn notice in RunUpdate, got:\n%s", outUpd.String())
+	}
 }

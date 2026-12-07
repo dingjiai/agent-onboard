@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -115,8 +116,10 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 	if err != nil {
 		return nil, err
 	}
+	var proxyCfg netutil.ProxyConfig
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		proxyCfg = netutil.ResolveProxy(ctx)
+		httpClient = netutil.NewHTTPClient(defaultHTTPTimeout, proxyCfg)
 	}
 
 	candidates := CandidateBaseURLs(base)
@@ -125,14 +128,18 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 	for _, candidate := range candidates {
 		models, status, reqErr := fetchModels(ctx, httpClient, candidate, key)
 		if reqErr != nil {
+			fix := []string{
+				"检查接口地址（BaseURL）是否拼写正确。",
+				"检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。",
+			}
+			if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
+				fix = append([]string{hint}, fix...)
+			}
 			return nil, &ui.UserError{
 				Title: "无法连接到接口地址",
 				Cause: ui.Redact(fmt.Sprintf("请求 %s/models 失败：%v", candidate, reqErr), key),
-				Fix: []string{
-					"检查接口地址（BaseURL）是否拼写正确。",
-					"检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。",
-				},
-				Err: reqErr,
+				Fix:   fix,
+				Err:   reqErr,
 			}
 		}
 

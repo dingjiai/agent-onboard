@@ -138,6 +138,7 @@ func (p *Printer) Fail(msg string) {
 
 // PromptLine prints a prompt and reads a single trimmed line.
 func (p *Printer) PromptLine(prompt string) (string, error) {
+	defer TemporarilyRestoreQuickEdit()()
 	fmt.Fprint(p.Out, prompt)
 	line, err := p.reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -154,6 +155,7 @@ func (p *Printer) PromptSecret(prompt string) (string, error) {
 	if p.ReadSecretFn != nil {
 		return p.ReadSecretFn(prompt)
 	}
+	defer TemporarilyRestoreQuickEdit()()
 	fmt.Fprint(p.Out, prompt)
 	if f, ok := p.In.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		b, err := term.ReadPassword(int(f.Fd()))

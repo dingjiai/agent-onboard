@@ -9,17 +9,45 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
+var (
+	kernel32DLL         = syscall.NewLazyDLL("kernel32.dll")
+	procIsWow64Process2 = kernel32DLL.NewProc("IsWow64Process2")
+)
+
 // DetectOS inspects Windows version and architecture against the v1 floor
-// (Windows 10 Build 17763+ / Windows 11 64-bit).
+// (Windows 10 Build 17763+ / Windows 11 64-bit), including native host arch
+// detection via IsWow64Process2 to spot amd64-on-arm64 emulation.
 func DetectOS() OSInfo {
 	major, minor, build := windows.RtlGetNtVersionNumbers()
-	return EvaluateWindowsVersion(major, minor, build, runtime.GOARCH)
+	hostArch := detectWindowsHostArch()
+	return EvaluateWindowsOS(major, minor, build, runtime.GOARCH, hostArch)
+}
+
+func detectWindowsHostArch() string {
+	if procIsWow64Process2.Find() != nil {
+		return runtime.GOARCH
+	}
+	var processMachine uint16
+	var nativeMachine uint16
+	r1, _, _ := procIsWow64Process2.Call(
+		uintptr(windows.CurrentProcess()),
+		uintptr(unsafe.Pointer(&processMachine)),
+		uintptr(unsafe.Pointer(&nativeMachine)),
+	)
+	if r1 == 0 {
+		return runtime.GOARCH
+	}
+	if arch := mapWindowsMachineArch(nativeMachine); arch != "" {
+		return arch
+	}
+	return runtime.GOARCH
 }
 
 // FreeDiskBytes returns free bytes available to the current user at path.

@@ -56,15 +56,20 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printVersion(a.Engine.UI.Out)
 		return nil
 	case "doctor":
-		showHelp, err := parseEmptyFlags("doctor", args[1:])
+		opts, showHelp, err := parseDoctorFlags(args[1:])
 		if err != nil {
 			return err
 		}
 		if showHelp {
-			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard doctor\n\n只读检查系统版本、架构、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。")
+			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard doctor [选项]
+
+只读检查系统版本、架构、系统代理、环境健康度、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。
+
+选项：
+  --json    以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）`)
 			return nil
 		}
-		_, err = a.Engine.RunDoctor(ctx)
+		_, err = a.Engine.RunDoctorWithOptions(ctx, opts)
 		return err
 	case "install":
 		showHelp, err := parseEmptyFlags("install", args[1:])
@@ -172,7 +177,7 @@ func (a *App) printHelp(w io.Writer) {
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard configure        重新修改接口地址、API Key 或默认模型
   agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
-  agent-onboard doctor           只读环境体检（不改动电脑任何设置）
+  agent-onboard doctor           只读环境体检（支持 --json 输出，不改动电脑任何设置）
   agent-onboard install          仅安装便携版 Node.js 与 Codex CLI
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
@@ -228,6 +233,34 @@ func parseEmptyFlags(name string, args []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
+	fs := newFlagSet("doctor")
+	var (
+		opts engine.DoctorOptions
+		help bool
+	)
+	fs.BoolVar(&opts.JSON, "json", false, "")
+	fs.BoolVar(&help, "h", false, "")
+	fs.BoolVar(&help, "help", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return opts, true, nil
+		}
+		return opts, false, flagError("doctor", err)
+	}
+	if help {
+		return opts, true, nil
+	}
+	if fs.NArg() > 0 {
+		return opts, false, &ui.UserError{
+			Title: fmt.Sprintf("命令 doctor 不接受多余参数：%s", strings.Join(fs.Args(), " ")),
+			Cause: "参数数量超出预期。",
+			Fix:   []string{"运行 agent-onboard doctor --help 查看正确用法。"},
+		}
+	}
+	return opts, false, nil
 }
 
 func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, error) {

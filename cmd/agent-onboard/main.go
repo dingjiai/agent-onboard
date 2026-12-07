@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/dingjiai/agent-onboard/internal/cli"
@@ -27,6 +28,10 @@ func main() {
 
 	restoreConsole := ui.DisableQuickEdit()
 	defer restoreConsole()
+	restoreUTF8 := ui.EnableUTF8Console()
+	defer restoreUTF8()
+
+	jsonMode := isJSONOutputMode(os.Args[1:])
 
 	appHome, appHomeErr := state.AppHome()
 	if curExe, exeErr := os.Executable(); exeErr == nil || appHomeErr == nil {
@@ -66,15 +71,42 @@ func main() {
 		}
 	}
 	printer.CloseLogger()
-	ui.PauseBeforeExit(os.Stdin, os.Stdout)
+	if !jsonMode {
+		ui.PauseBeforeExit(os.Stdin, os.Stdout)
+	}
 	os.Exit(ui.ErrorExitCode(err))
 }
 
+// isJSONOutputMode reports whether args invoke `doctor --json` (not `--help`),
+// in which case stdout must stay strictly pure JSON without pause prompts or log files.
+func isJSONOutputMode(args []string) bool {
+	if len(args) < 2 || args[0] != "doctor" {
+		return false
+	}
+	jsonFlag := false
+	for _, a := range args[1:] {
+		if a == "-h" || a == "--help" {
+			return false
+		}
+		lower := strings.ToLower(strings.TrimSpace(a))
+		switch lower {
+		case "--json", "-json", "--json=true", "-json=true", "--json=1", "-json=1":
+			jsonFlag = true
+		case "--json=false", "-json=false", "--json=0", "-json=0":
+			jsonFlag = false
+		}
+	}
+	return jsonFlag
+}
+
 // shouldEnableDiagLog skips creating log files for trivial read-only help/version
-// queries or explicit uninstall invocations (to keep uninstalled machines spotless).
+// queries, machine-readable JSON output, or explicit uninstall invocations.
 func shouldEnableDiagLog(args []string) bool {
 	if len(args) == 0 {
 		return true
+	}
+	if isJSONOutputMode(args) {
+		return false
 	}
 	switch args[0] {
 	case "-h", "--help", "help", "-v", "-V", "--version", "version", "uninstall":

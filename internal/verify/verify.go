@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -25,8 +26,10 @@ type ProbeResult struct {
 // ProbeResponses sends a minimal live request to POST <baseURL>/responses.
 // This is only triggered when the user explicitly runs `agent-onboard verify`.
 func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string) (*ProbeResult, error) {
+	var proxyCfg netutil.ProxyConfig
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultProbeTimeout}
+		proxyCfg = netutil.ResolveProxy(ctx)
+		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
 	defer cancel()
@@ -52,14 +55,18 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	start := time.Now()
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		fix := []string{
+			"检查本机网络是否正常，或服务商接口地址是否可达。",
+			"如配置了代理，请确认代理未拦截该域名。",
+		}
+		if _, hint := netutil.ClassifyNetworkError(err, proxyCfg); hint != "" {
+			fix = append([]string{hint}, fix...)
+		}
 		return nil, &ui.UserError{
 			Title: "真实验活请求失败（网络连接异常）",
 			Cause: ui.Redact(fmt.Sprintf("请求 %s 失败：%v", endpoint, err), apiKey),
-			Fix: []string{
-				"检查本机网络是否正常，或服务商接口地址是否可达。",
-				"如配置了代理，请确认代理未拦截该域名。",
-			},
-			Err: err,
+			Fix:   fix,
+			Err:   err,
 		}
 	}
 	defer resp.Body.Close()

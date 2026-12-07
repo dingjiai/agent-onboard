@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 const (
@@ -31,39 +33,43 @@ const (
 
 // OSInfo describes the operating system check result.
 type OSInfo struct {
-	GOOS      string
-	GOARCH    string
-	Display   string
-	Major     int
-	Build     int
-	Supported bool
-	Reason    string
+	GOOS      string `json:"goos"`
+	GOARCH    string `json:"goarch"`
+	HostArch  string `json:"host_arch,omitempty"`
+	Emulated  bool   `json:"emulated,omitempty"`
+	Display   string `json:"display"`
+	Major     int    `json:"major,omitempty"`
+	Build     int    `json:"build,omitempty"`
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // CheckItem is a single human-readable diagnostic entry.
 type CheckItem struct {
-	Name     string
-	Status   Status
-	Detail   string
-	Fix      string
-	Blocking bool
+	Name     string `json:"name"`
+	Status   Status `json:"status"`
+	Detail   string `json:"detail"`
+	Fix      string `json:"fix,omitempty"`
+	Blocking bool   `json:"blocking,omitempty"`
 }
 
 // Report aggregates all read-only environment checks.
 type Report struct {
-	OS              OSInfo
-	FreeDiskBytes   uint64
-	MirrorReachable bool
-	NodeFound       bool
-	NodeVersion     string
-	NodeMajor       int
-	NodePath        string
-	CodexCLIFound   bool
-	CodexCLIVersion string
-	CodexCLIPath    string
-	CodexAppFound   bool
-	CodexAppPath    string
-	Items           []CheckItem
+	OS              OSInfo              `json:"os"`
+	Proxy           netutil.ProxyConfig `json:"proxy"`
+	EnvAudit        EnvAudit            `json:"env_audit"`
+	FreeDiskBytes   uint64              `json:"free_disk_bytes"`
+	MirrorReachable bool                `json:"mirror_reachable"`
+	NodeFound       bool                `json:"node_found"`
+	NodeVersion     string              `json:"node_version,omitempty"`
+	NodeMajor       int                 `json:"node_major,omitempty"`
+	NodePath        string              `json:"node_path,omitempty"`
+	CodexCLIFound   bool                `json:"codex_cli_found"`
+	CodexCLIVersion string              `json:"codex_cli_version,omitempty"`
+	CodexCLIPath    string              `json:"codex_cli_path,omitempty"`
+	CodexAppFound   bool                `json:"codex_app_found"`
+	CodexAppPath    string              `json:"codex_app_path,omitempty"`
+	Items           []CheckItem         `json:"items"`
 }
 
 // HasBlockingFailure reports whether any blocking check failed.
@@ -78,14 +84,17 @@ func (r *Report) HasBlockingFailure() bool {
 
 // Options allows injecting test doubles without touching host paths or live networks.
 type Options struct {
-	AppHome         string
-	MirrorCheckURL  string
-	HTTPClient      *http.Client
-	SkipAppDetect   bool
-	OSOverride      *OSInfo
-	FreeDiskFn      func(path string) (uint64, error)
-	LookToolFn      func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
-	DetectAppFn     func(ctx context.Context) (bool, string)
+	AppHome        string
+	CodexHome      string
+	MirrorCheckURL string
+	HTTPClient     *http.Client
+	SkipAppDetect  bool
+	OSOverride     *OSInfo
+	ProxyOverride  *netutil.ProxyConfig
+	EnvAuditFn     func(appHome, codexHome string) EnvAudit
+	FreeDiskFn     func(path string) (uint64, error)
+	LookToolFn     func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
+	DetectAppFn    func(ctx context.Context) (bool, string)
 }
 
 // Run performs a full read-only environment diagnosis.
@@ -104,6 +113,14 @@ func Run(ctx context.Context, opts Options) *Report {
 			Status: StatusPass,
 			Detail: r.OS.Display,
 		})
+		if r.OS.Emulated && r.OS.HostArch != "" {
+			r.Items = append(r.Items, CheckItem{
+				Name:   "原生架构提示",
+				Status: StatusWarn,
+				Detail: fmt.Sprintf("当前正在 %s 宿主机上模拟运行 %s 版本，建议改用原生 windows/%s 版本以获得更好兼容性与性能。", r.OS.HostArch, r.OS.GOARCH, r.OS.HostArch),
+				Fix:    fmt.Sprintf("建议下载并运行原生 windows/%s 版本的 agent-onboard。", r.OS.HostArch),
+			})
+		}
 	} else {
 		r.Items = append(r.Items, CheckItem{
 			Name:     "操作系统",
@@ -114,7 +131,15 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
-	// 2. Disk Space
+	// 2. Deep Windows / Environment Audit
+	auditFn := opts.EnvAuditFn
+	if auditFn == nil {
+		auditFn = RunEnvAudit
+	}
+	r.EnvAudit = auditFn(opts.AppHome, opts.CodexHome)
+	appendEnvAuditItems(r, opts)
+
+	// 3. Disk Space
 	diskFn := opts.FreeDiskFn
 	if diskFn == nil {
 		diskFn = FreeDiskBytes
@@ -143,30 +168,53 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
-	// 3. Domestic Mirror / TLS 1.2 Reachability
+	// 4. Network Proxy (Env / WinINET with dead-proxy fallback)
+	var proxyCfg netutil.ProxyConfig
+	if opts.ProxyOverride != nil {
+		proxyCfg = *opts.ProxyOverride
+	} else {
+		proxyCfg = netutil.ResolveProxy(ctx)
+	}
+	r.Proxy = proxyCfg
+	r.Items = append(r.Items, buildProxyCheckItem(proxyCfg))
+
+	// 5. Domestic Mirror / TLS 1.2 Reachability
 	mirrorURL := opts.MirrorCheckURL
 	if mirrorURL == "" {
 		mirrorURL = DefaultNpmMirror
 	}
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = netutil.NewHTTPClient(10*time.Second, proxyCfg)
 	}
 	if err := checkURLReachable(ctx, client, mirrorURL); err != nil {
 		r.MirrorReachable = false
+		cat, hint := netutil.ClassifyNetworkError(err, proxyCfg)
+		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", mirrorURL, err)
+		if cat != "" {
+			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", mirrorURL, cat, err)
+		}
+		fix := hint
+		if fix == "" {
+			fix = "请检查本机联网状态、系统时间是否准确，或检查系统代理/防火墙是否拦截了 HTTPS 请求。"
+		}
 		r.Items = append(r.Items, CheckItem{
 			Name:     "国内镜像网络",
 			Status:   StatusFail,
-			Detail:   fmt.Sprintf("无法连接国内镜像 %s（%v）", mirrorURL, err),
-			Fix:      "请检查本机联网状态、系统时间是否准确，或检查系统代理/防火墙是否拦截了 HTTPS 请求。",
+			Detail:   detail,
+			Fix:      fix,
 			Blocking: false, // Becomes blocking only if Node or Codex CLI must be installed.
 		})
 	} else {
 		r.MirrorReachable = true
+		detail := fmt.Sprintf("国内直连正常（%s）", mirrorURL)
+		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
+			detail = fmt.Sprintf("国内镜像连通正常（%s，经代理）", mirrorURL)
+		}
 		r.Items = append(r.Items, CheckItem{
 			Name:   "国内镜像网络",
 			Status: StatusPass,
-			Detail: fmt.Sprintf("国内直连正常（%s）", mirrorURL),
+			Detail: detail,
 		})
 	}
 
@@ -265,6 +313,146 @@ func Run(ctx context.Context, opts Options) *Report {
 	}
 
 	return r
+}
+
+func appendEnvAuditItems(r *Report, opts Options) {
+	audit := r.EnvAudit
+
+	// Smart App Control (Windows 11)
+	switch audit.SmartAppControl {
+	case "enabled":
+		r.Items = append(r.Items, CheckItem{
+			Name:   "智能应用控制 (SAC)",
+			Status: StatusWarn,
+			Detail: "已开启 Windows 11 智能应用控制（Smart App Control），可能会拦截未签名或新发布的可执行文件。",
+			Fix:    "若运行或下载组件被系统拦截，请确认使用官方发布版本，或在「Windows 安全中心 → 应用和浏览器控制 → 智能应用控制」查看状态。",
+		})
+	case "evaluation":
+		r.Items = append(r.Items, CheckItem{
+			Name:   "智能应用控制 (SAC)",
+			Status: StatusPass,
+			Detail: "当前处于评估模式（Evaluation），通常不会主动拦截。",
+		})
+	}
+
+	// CMD AutoRun registry hijack check
+	if len(audit.CmdAutoRun) > 0 {
+		var hasHKCU, hasHKLM bool
+		for _, entry := range audit.CmdAutoRun {
+			upper := strings.ToUpper(strings.TrimSpace(entry))
+			if strings.HasPrefix(upper, "HKCU:") {
+				hasHKCU = true
+			} else if strings.HasPrefix(upper, "HKLM:") {
+				hasHKLM = true
+			}
+		}
+		var fixCmds []string
+		if hasHKCU {
+			fixCmds = append(fixCmds, `reg delete "HKCU\Software\Microsoft\Command Processor" /v AutoRun /f`)
+		}
+		if hasHKLM {
+			fixCmds = append(fixCmds, `reg delete "HKLM\Software\Microsoft\Command Processor" /v AutoRun /f`)
+		}
+		if len(fixCmds) == 0 {
+			fixCmds = append(fixCmds, `reg delete "HKCU\Software\Microsoft\Command Processor" /v AutoRun /f`)
+		}
+		r.Items = append(r.Items, CheckItem{
+			Name:   "CMD AutoRun",
+			Status: StatusWarn,
+			Detail: fmt.Sprintf("检测到注册表存在 CMD AutoRun（%s）；agent-onboard 安装时已绕过 cmd.exe，但可能干扰日常执行批处理脚本。", strings.Join(audit.CmdAutoRun, "；")),
+			Fix:    fmt.Sprintf("如遇命令执行异常，可在终端清理 AutoRun 项：%s", strings.Join(fixCmds, " ； ")),
+		})
+	}
+
+	// %SystemRoot%\System32 in PATH (Windows)
+	if r.OS.GOOS == "windows" && !audit.System32InPath {
+		r.Items = append(r.Items, CheckItem{
+			Name:   "系统目录 PATH",
+			Status: StatusWarn,
+			Detail: `当前 PATH 环境变量中缺少 %SystemRoot%\System32，可能导致系统自带命令或子进程执行异常。`,
+			Fix:    `请在「系统环境变量 → Path」中补回 %SystemRoot%\System32 后重开终端。`,
+		})
+	}
+
+	// Directory write permissions
+	var unwritable []string
+	if audit.AppHomeWritable != nil && !*audit.AppHomeWritable {
+		p := opts.AppHome
+		if p == "" {
+			p = "应用数据目录"
+		}
+		unwritable = append(unwritable, p)
+	}
+	if audit.CodexHomeWritable != nil && !*audit.CodexHomeWritable {
+		p := opts.CodexHome
+		if p == "" {
+			p = "Codex 配置目录"
+		}
+		unwritable = append(unwritable, p)
+	}
+	if len(unwritable) > 0 {
+		joined := strings.Join(unwritable, "、")
+		r.Items = append(r.Items, CheckItem{
+			Name:     "目录写入权限",
+			Status:   StatusFail,
+			Detail:   fmt.Sprintf("以下目录无写入权限：%s", joined),
+			Fix:      fmt.Sprintf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", joined),
+			Blocking: true,
+		})
+	}
+}
+
+func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
+	switch cfg.Mode {
+	case netutil.ProxyModeEnv:
+		addr := cfg.HTTPSProxy
+		if addr == "" {
+			addr = cfg.HTTPProxy
+		}
+		detail := "已使用环境变量代理"
+		if addr != "" {
+			detail = fmt.Sprintf("已使用环境变量代理（%s）", addr)
+		}
+		return CheckItem{
+			Name:   "网络代理",
+			Status: StatusPass,
+			Detail: detail,
+		}
+	case netutil.ProxyModeWinINET:
+		addr := cfg.HTTPSProxy
+		if addr == "" {
+			addr = cfg.HTTPProxy
+		}
+		if addr == "" {
+			addr = cfg.ProbeTarget
+		}
+		return CheckItem{
+			Name:   "网络代理",
+			Status: StatusPass,
+			Detail: fmt.Sprintf("已识别 Windows 系统代理（%s），端口连通正常", addr),
+		}
+	case netutil.ProxyModeWinINETDead:
+		detail := strings.TrimSpace(cfg.Warning)
+		if detail == "" {
+			detail = "检测到 Windows 系统代理但端口无响应，已自动回退直连。"
+		}
+		return CheckItem{
+			Name:   "网络代理",
+			Status: StatusWarn,
+			Detail: detail,
+			Fix:    "请重新启动代理软件，或关闭 Windows 设置中的「使用代理服务器」开关；本工具已自动回退直连。",
+		}
+	default:
+		detail := "未启用系统代理（直连）"
+		if cfg.AutoConfigURL != "" {
+			detail = fmt.Sprintf("未启用系统代理（直连；检测到 PAC：%s）", cfg.AutoConfigURL)
+		}
+		return CheckItem{
+			Name:   "网络代理",
+			Status: StatusPass,
+			Detail: detail,
+		}
+	}
 }
 
 func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) error {

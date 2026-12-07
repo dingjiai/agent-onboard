@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -53,14 +54,22 @@ type Engine struct {
 	MachinePathStore     install.PathStore
 	Runner               install.CommandRunner
 	DetectOpts           *detect.Options
+	ProxyOverride        *netutil.ProxyConfig
+	EnvAuditFn           func(appHome, codexHome string) detect.EnvAudit
 	ExecutablePathFn     func() (string, error)
 	SelfExePath          string
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	DoubleClickCheckFn   func() bool
 
-	lockMu     sync.Mutex
-	lockDepth  int
-	cleanedOld bool
+	lockMu       sync.Mutex
+	lockDepth    int
+	cleanedOld   bool
+	proxyNoticed bool
+}
+
+// DoctorOptions controls doctor output formatting.
+type DoctorOptions struct {
+	JSON bool
 }
 
 // ConfigureOptions controls configure and onboarding behavior.
@@ -140,6 +149,45 @@ func (e *Engine) machinePathStore() install.PathStore {
 		return e.MachinePathStore
 	}
 	return install.DefaultMachinePathStore()
+}
+
+func (e *Engine) resolveProxy(ctx context.Context) netutil.ProxyConfig {
+	if e.ProxyOverride != nil {
+		return *e.ProxyOverride
+	}
+	return netutil.ResolveProxy(ctx)
+}
+
+func (e *Engine) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
+	if e.HTTPClient != nil {
+		return e.HTTPClient
+	}
+	return netutil.NewHTTPClient(timeout, proxyCfg)
+}
+
+func (e *Engine) emitProxyNoticeOnce(cfg netutil.ProxyConfig) {
+	if e.proxyNoticed {
+		return
+	}
+	switch cfg.Mode {
+	case netutil.ProxyModeWinINET:
+		e.proxyNoticed = true
+		addr := cfg.HTTPSProxy
+		if addr == "" {
+			addr = cfg.HTTPProxy
+		}
+		if addr == "" {
+			addr = cfg.ProbeTarget
+		}
+		e.UI.Info(fmt.Sprintf("已自动识别并复用 Windows 系统代理（%s）。", addr))
+	case netutil.ProxyModeWinINETDead:
+		e.proxyNoticed = true
+		msg := strings.TrimSpace(cfg.Warning)
+		if msg == "" {
+			msg = "检测到 Windows 系统代理端口无响应，已自动回退直连。"
+		}
+		e.UI.Warn(msg)
+	}
 }
 
 // withInstanceLock serializes mutating engine operations per AppHome across processes
@@ -291,8 +339,20 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 	})
 }
 
+type doctorJSONEnvelope struct {
+	SchemaVersion int            `json:"schema_version"`
+	Version       string         `json:"version"`
+	Report        *detect.Report `json:"report"`
+}
+
 // RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
 func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
+	return e.RunDoctorWithOptions(ctx, DoctorOptions{})
+}
+
+// RunDoctorWithOptions executes read-only environment diagnostics in either
+// human-readable (with MAS root-cause fix deduplication) or pure JSON mode.
+func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
 	}
@@ -303,13 +363,19 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 	}
 	dOpts := detect.Options{
 		AppHome:        e.AppHome,
+		CodexHome:      e.CodexHome,
 		MirrorCheckURL: mirrorCheckURL,
 		HTTPClient:     e.HTTPClient,
+		ProxyOverride:  e.ProxyOverride,
+		EnvAuditFn:     e.EnvAuditFn,
 	}
 	if e.DetectOpts != nil {
 		dOpts = *e.DetectOpts
 		if dOpts.AppHome == "" {
 			dOpts.AppHome = e.AppHome
+		}
+		if dOpts.CodexHome == "" {
+			dOpts.CodexHome = e.CodexHome
 		}
 		if dOpts.HTTPClient == nil {
 			dOpts.HTTPClient = e.HTTPClient
@@ -317,29 +383,66 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 		if dOpts.MirrorCheckURL == "" {
 			dOpts.MirrorCheckURL = mirrorCheckURL
 		}
+		if dOpts.ProxyOverride == nil {
+			dOpts.ProxyOverride = e.ProxyOverride
+		}
+		if dOpts.EnvAuditFn == nil {
+			dOpts.EnvAuditFn = e.EnvAuditFn
+		}
 	}
 
 	rep := detect.Run(ctx, dOpts)
-	for _, item := range rep.Items {
-		line := fmt.Sprintf("%s：%s", item.Name, item.Detail)
-		switch item.Status {
-		case detect.StatusPass:
-			e.UI.OK(line)
-		case detect.StatusWarn:
-			e.UI.Warn(line)
-		case detect.StatusFail:
-			e.UI.Fail(line)
+
+	if opts.JSON {
+		env := doctorJSONEnvelope{
+			SchemaVersion: 1,
+			Version:       e.Version,
+			Report:        rep,
+		}
+		enc := json.NewEncoder(e.UI.Out)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(env); err != nil {
+			return rep, err
+		}
+	} else {
+		for _, item := range rep.Items {
+			line := fmt.Sprintf("%s：%s", item.Name, item.Detail)
+			switch item.Status {
+			case detect.StatusPass:
+				e.UI.OK(line)
+			case detect.StatusWarn:
+				e.UI.Warn(line)
+			case detect.StatusFail:
+				e.UI.Fail(line)
+			}
+		}
+
+		primaryFix, otherFixes := selectDoctorFixes(rep.Items)
+		if primaryFix != "" {
+			e.UI.Printf("\n  主要修复建议（根因优先）：%s\n", primaryFix)
+			if len(otherFixes) > 0 {
+				e.UI.Println("  其他提示：")
+				for _, fix := range otherFixes {
+					e.UI.Printf("    • %s\n", fix)
+				}
+			}
 		}
 	}
 
 	if rep.HasBlockingFailure() {
 		var fixes []string
 		var causes []string
+		seenFix := map[string]struct{}{}
 		for _, item := range rep.Items {
 			if item.Blocking && item.Status == detect.StatusFail {
 				causes = append(causes, item.Name+"（"+item.Detail+"）")
-				if item.Fix != "" {
-					fixes = append(fixes, item.Fix)
+				f := strings.TrimSpace(item.Fix)
+				if f != "" {
+					if _, dup := seenFix[f]; !dup {
+						seenFix[f] = struct{}{}
+						fixes = append(fixes, f)
+					}
 				}
 			}
 		}
@@ -352,6 +455,38 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// selectDoctorFixes implements MAS showfix-style root-cause deduplication:
+// picks the single highest-priority root-cause fix (Blocking Fail -> Fail -> Warn)
+// as the primary fix, and returns any remaining distinct fixes as compact secondary hints.
+func selectDoctorFixes(items []detect.CheckItem) (primary string, others []string) {
+	var ordered []string
+	seen := map[string]struct{}{}
+	addTier := func(match func(detect.CheckItem) bool) {
+		for _, item := range items {
+			if !match(item) {
+				continue
+			}
+			f := strings.TrimSpace(item.Fix)
+			if f == "" {
+				continue
+			}
+			if _, dup := seen[f]; dup {
+				continue
+			}
+			seen[f] = struct{}{}
+			ordered = append(ordered, f)
+		}
+	}
+	addTier(func(it detect.CheckItem) bool { return it.Blocking && it.Status == detect.StatusFail })
+	addTier(func(it detect.CheckItem) bool { return !it.Blocking && it.Status == detect.StatusFail })
+	addTier(func(it detect.CheckItem) bool { return it.Status == detect.StatusWarn })
+
+	if len(ordered) == 0 {
+		return "", nil
+	}
+	return ordered[0], ordered[1:]
 }
 
 // RunInstall detects missing components and installs portable Node LTS and Codex CLI.
@@ -379,6 +514,14 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 
 	userStore := e.userPathStore()
 	machineStore := e.machinePathStore()
+	var proxyCfg netutil.ProxyConfig
+	if e.ProxyOverride == nil && rep != nil && rep.Proxy.Mode != "" {
+		proxyCfg = rep.Proxy
+	} else {
+		proxyCfg = e.resolveProxy(ctx)
+	}
+	e.emitProxyNoticeOnce(proxyCfg)
+	dlClient := e.httpClientFor(0, proxyCfg)
 
 	targetOS := rep.OS.GOOS
 	if targetOS == "" {
@@ -411,7 +554,7 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			AppHome:       e.AppHome,
 			State:         st,
 			MirrorBaseURL: e.NodeMirrorBase,
-			HTTPClient:    e.HTTPClient,
+			HTTPClient:    dlClient,
 			PathStore:     userStore,
 			Runner:        e.Runner,
 			TargetOS:      rep.OS.GOOS,
@@ -479,6 +622,7 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			AppHome:     e.AppHome,
 			State:       st,
 			NpmRegistry: e.NpmRegistry,
+			ProxyConfig: &proxyCfg,
 			PathStore:   userStore,
 			Runner:      e.Runner,
 		}
@@ -594,6 +738,10 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 		// Ensure provider registry hook stays wired (empty in v1 by design).
 		_ = (provider.EmbeddedRegistry{}).List()
 
+		proxyCfg := e.resolveProxy(ctx)
+		e.emitProxyNoticeOnce(proxyCfg)
+		probeClient := e.httpClientFor(15*time.Second, proxyCfg)
+
 		e.UI.Info("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 ~/.codex 配置目录，绝不上传。")
 		e.UI.Info("本工具默认只调用免费 /models 接口校验 Key 并自动选模，不会主动产生对话费用。")
 
@@ -636,7 +784,7 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 			apiKey = normKey
 
 			e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
-			res, err := provider.ProbeModels(ctx, e.HTTPClient, rawBase, apiKey)
+			res, err := provider.ProbeModels(ctx, probeClient, rawBase, apiKey)
 			if err != nil {
 				ui.RenderError(e.UI.Err, err, apiKey)
 				if !e.UI.IsTTY() || attempt == 3 {
@@ -711,8 +859,11 @@ func (e *Engine) RunVerify(ctx context.Context) error {
 	}
 	e.UI.RegisterSecret(cfg.APIKey)
 
+	proxyCfg := e.resolveProxy(ctx)
+	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
+
 	e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话请求（会产生极少正常调用费用）...", cfg.BaseURL, cfg.Model))
-	res, err := verify.ProbeResponses(ctx, e.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
+	res, err := verify.ProbeResponses(ctx, verifyClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
 	if err != nil {
 		return err
 	}
@@ -944,10 +1095,9 @@ func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL str
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	return e.withInstanceLock(func() error {
 		manifestURLs, allowLocalHTTP := e.resolveUpdateManifestURLs(opts)
-		client := e.HTTPClient
-		if client == nil {
-			client = download.DefaultHTTPClient()
-		}
+		proxyCfg := e.resolveProxy(ctx)
+		e.emitProxyNoticeOnce(proxyCfg)
+		client := e.httpClientFor(0, proxyCfg)
 
 		m, err := fetchManifestFromMirrors(ctx, client, manifestURLs)
 		if err != nil {

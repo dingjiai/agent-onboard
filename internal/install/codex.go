@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -23,6 +24,7 @@ type CodexCLIInstaller struct {
 	State         *state.State
 	NpmRegistry   string
 	NpmRegistries []string
+	ProxyConfig   *netutil.ProxyConfig
 	PathStore     PathStore
 	Runner        CommandRunner
 	LookPath      func(file string) (string, error)
@@ -81,6 +83,13 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 		runner = DefaultCommandRunner
 	}
 
+	var proxyCfg netutil.ProxyConfig
+	if c.ProxyConfig != nil {
+		proxyCfg = *c.ProxyConfig
+	} else {
+		proxyCfg = netutil.ResolveProxy(ctx)
+	}
+
 	extraEnv := []string{
 		"CI=1",
 		"FORCE_COLOR=0",
@@ -89,6 +98,7 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 		"npm_config_userconfig=" + emptyNpmrc,
 		"npm_config_cache=" + npmCacheDir,
 	}
+	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
 
 	registries := c.resolvedRegistries()
 	var (

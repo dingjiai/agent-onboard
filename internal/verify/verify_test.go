@@ -2,10 +2,13 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestProbeResponsesSuccess(t *testing.T) {
@@ -50,5 +53,33 @@ func TestProbeResponsesQuotaErrorRedactsKey(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "余额不足") {
 		t.Fatalf("expected Chinese quota diagnosis, got: %v", err)
+	}
+}
+
+type verifyRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f verifyRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestProbeResponsesEnrichesTransportErrorHints(t *testing.T) {
+	client := &http.Client{
+		Transport: verifyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("proxyconnect tcp: dial tcp 127.0.0.1:7890: connection refused")
+		}),
+	}
+	_, err := ProbeResponses(context.Background(), client, "https://api.example.invalid/v1", "sk-live-secret-1234567890", "gpt-5-codex")
+	if err == nil {
+		t.Fatalf("expected transport error")
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	if ue.Title != "真实验活请求失败（网络连接异常）" {
+		t.Fatalf("Title = %q, want existing title preserved", ue.Title)
+	}
+	if len(ue.Fix) == 0 || !strings.Contains(ue.Fix[0], "代理") {
+		t.Fatalf("expected proxy diagnostic hint in Fix, got %v", ue.Fix)
 	}
 }

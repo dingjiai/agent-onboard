@@ -2,9 +2,18 @@ package detect
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 func TestParseNodeMajor(t *testing.T) {
@@ -93,6 +102,354 @@ func TestEvaluateWindowsVersionFloor17763(t *testing.T) {
 		got := EvaluateWindowsVersion(tc.major, tc.minor, tc.build, tc.arch)
 		if got.Supported != tc.supported {
 			t.Fatalf("%s: Supported=%v, want %v (reason=%q)", tc.name, got.Supported, tc.supported, got.Reason)
+		}
+	}
+}
+
+func TestEvaluateWindowsOSDisplayNamesAndEmulation(t *testing.T) {
+	win11 := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	if !win11.Supported || win11.Emulated || win11.HostArch != "amd64" {
+		t.Fatalf("unexpected win11 native: %+v", win11)
+	}
+	if win11.Display != "Windows 11 (Build 22631, amd64)" {
+		t.Fatalf("win11 display = %q, want Windows 11 (Build 22631, amd64)", win11.Display)
+	}
+
+	win10 := EvaluateWindowsOS(10, 0, 19044, "amd64", "amd64")
+	if !win10.Supported || win10.Emulated {
+		t.Fatalf("unexpected win10 native: %+v", win10)
+	}
+	if win10.Display != "Windows 10 (Build 19044, amd64)" {
+		t.Fatalf("win10 display = %q, want Windows 10 (Build 19044, amd64)", win10.Display)
+	}
+
+	emulated := EvaluateWindowsOS(10, 0, 22631, "amd64", "arm64")
+	if !emulated.Supported || !emulated.Emulated || emulated.HostArch != "arm64" {
+		t.Fatalf("expected emulated arm64 host: %+v", emulated)
+	}
+	if !strings.Contains(emulated.Display, "Windows 11 (Build 22631, amd64)") || !strings.Contains(emulated.Display, "arm64") {
+		t.Fatalf("expected emulation note in display, got %q", emulated.Display)
+	}
+
+	if got := mapWindowsMachineArch(winMachineARM64); got != "arm64" {
+		t.Fatalf("0xAA64 -> %q, want arm64", got)
+	}
+	if got := mapWindowsMachineArch(winMachineAMD64); got != "amd64" {
+		t.Fatalf("0x8664 -> %q, want amd64", got)
+	}
+	if got := mapWindowsMachineArch(winMachineI386); got != "386" {
+		t.Fatalf("0x014C -> %q, want 386", got)
+	}
+	if got := mapWindowsMachineArch(0xFFFF); got != "" {
+		t.Fatalf("unknown machine -> %q, want empty", got)
+	}
+}
+
+func TestRunDoctorARM64EmulationWarning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	emulatedOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "arm64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	rep := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		CodexHome:      t.TempDir(),
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &emulatedOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+
+	found := false
+	for _, it := range rep.Items {
+		if it.Status == StatusWarn && strings.Contains(it.Detail, "windows/arm64") && strings.Contains(it.Fix, "windows/arm64") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected StatusWarn recommending native windows/arm64 binary, items: %+v", rep.Items)
+	}
+}
+
+func TestRunDoctorEnvAuditChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	falseVal := false
+	trueVal := true
+
+	rep := Run(context.Background(), Options{
+		AppHome:        appHome,
+		CodexHome:      codexHome,
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn: func(string, string) EnvAudit {
+			return EnvAudit{
+				SmartAppControl:   "enabled",
+				CmdAutoRun:        []string{"HKCU: chcp 65001", "HKLM: @echo hi"},
+				System32InPath:    false,
+				AppHomeWritable:   &falseVal,
+				CodexHomeWritable: &trueVal,
+			}
+		},
+		FreeDiskFn:  func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:  func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn: func(context.Context) (bool, string) { return true, "mock" },
+	})
+
+	findItem := func(name string) *CheckItem {
+		for i := range rep.Items {
+			if rep.Items[i].Name == name {
+				return &rep.Items[i]
+			}
+		}
+		return nil
+	}
+
+	sac := findItem("智能应用控制 (SAC)")
+	if sac == nil || sac.Status != StatusWarn {
+		t.Fatalf("expected SAC StatusWarn, got %+v", sac)
+	}
+
+	ar := findItem("CMD AutoRun")
+	if ar == nil || ar.Status != StatusWarn {
+		t.Fatalf("expected CMD AutoRun StatusWarn, got %+v", ar)
+	}
+	if !strings.Contains(ar.Detail, "HKCU") || !strings.Contains(ar.Detail, "HKLM") || !strings.Contains(ar.Detail, "cmd.exe") {
+		t.Fatalf("unexpected CMD AutoRun detail: %q", ar.Detail)
+	}
+	if !strings.Contains(ar.Fix, `reg delete "HKCU\Software\Microsoft\Command Processor" /v AutoRun /f`) ||
+		!strings.Contains(ar.Fix, `reg delete "HKLM\Software\Microsoft\Command Processor" /v AutoRun /f`) {
+		t.Fatalf("unexpected CMD AutoRun fix: %q", ar.Fix)
+	}
+
+	sys32 := findItem("系统目录 PATH")
+	if sys32 == nil || sys32.Status != StatusWarn || !strings.Contains(sys32.Detail, "System32") {
+		t.Fatalf("expected missing System32 StatusWarn, got %+v", sys32)
+	}
+
+	perm := findItem("目录写入权限")
+	if perm == nil || perm.Status != StatusFail || !perm.Blocking || !strings.Contains(perm.Detail, appHome) {
+		t.Fatalf("expected blocking StatusFail for unwritable AppHome, got %+v", perm)
+	}
+	if !rep.HasBlockingFailure() {
+		t.Fatalf("expected report HasBlockingFailure() == true")
+	}
+
+	// Evaluation SAC should emit StatusPass; "off" should omit SAC item.
+	repEval := Run(context.Background(), Options{
+		AppHome:        appHome,
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{SmartAppControl: "evaluation", System32InPath: true} },
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+	var evalSAC *CheckItem
+	for i := range repEval.Items {
+		if repEval.Items[i].Name == "智能应用控制 (SAC)" {
+			evalSAC = &repEval.Items[i]
+		}
+	}
+	if evalSAC == nil || evalSAC.Status != StatusPass {
+		t.Fatalf("expected evaluation SAC StatusPass, got %+v", evalSAC)
+	}
+}
+
+func TestEnvAuditHelpers(t *testing.T) {
+	if !hasSystem32InPath(`C:\Windows\System32;C:\Tools`, `C:\Windows`) {
+		t.Fatalf("expected concrete System32 match")
+	}
+	if !hasSystem32InPath(`"c:/windows/system32/";C:\Tools`, `C:\Windows\`) {
+		t.Fatalf("expected case-insensitive trailing-slash match")
+	}
+	if !hasSystem32InPath(`%SystemRoot%\System32\;C:\Tools`, `D:\Win`) {
+		t.Fatalf("expected %%SystemRoot%%\\System32 match")
+	}
+	if hasSystem32InPath(`C:\Windows\System32\Wbem;C:\Tools`, `C:\Windows`) {
+		t.Fatalf("subdirectory Wbem must not satisfy System32 check")
+	}
+
+	// probeDirWritable leaves zero residual files and detects file-as-parent failure.
+	tmpDir := t.TempDir()
+	nested := filepath.Join(tmpDir, "does-not-exist-yet", "sub")
+	w := probeDirWritable(nested)
+	if w == nil || !*w {
+		t.Fatalf("expected writable temp parent dir, got %v", w)
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("probeDirWritable must leave zero leftover files, found %d", len(entries))
+	}
+
+	blockerFile := filepath.Join(tmpDir, "file-not-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wBad := probeDirWritable(filepath.Join(blockerFile, "child"))
+	if wBad == nil || *wBad {
+		t.Fatalf("expected unwritable when parent is a regular file, got %v", wBad)
+	}
+	if probeDirWritable("") != nil {
+		t.Fatalf("expected nil for empty path")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRunDoctorProxyModesAndClassifiedMirrorErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	cleanAudit := func(string, string) EnvAudit { return EnvAudit{System32InPath: true} }
+
+	// 1. Alive WinINET proxy
+	aliveProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINET,
+		Source:      "wininet",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Alive:       true,
+		ProbeTarget: "127.0.0.1:7890",
+	}
+	repAlive := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &aliveProxy,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+	var proxyItem *CheckItem
+	for i := range repAlive.Items {
+		if repAlive.Items[i].Name == "网络代理" {
+			proxyItem = &repAlive.Items[i]
+		}
+	}
+	if proxyItem == nil || proxyItem.Status != StatusPass || !strings.Contains(proxyItem.Detail, "127.0.0.1:7890") {
+		t.Fatalf("expected alive WinINET StatusPass, got %+v", proxyItem)
+	}
+
+	// 2. Dead zombie WinINET proxy + classified errors (DNS, TLS, dead proxy)
+	deadProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Alive:       false,
+		ProbeTarget: "127.0.0.1:7890",
+		Warning:     "检测到 Windows 系统代理（127.0.0.1:7890）但端口无响应（可能代理软件已关闭），已自动回退直连。",
+	}
+
+	errCases := []struct {
+		name    string
+		proxy   netutil.ProxyConfig
+		err     error
+		wantCat string
+	}{
+		{
+			name:    "dns_failure",
+			proxy:   netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+			err:     &net.DNSError{Err: "no such host", Name: "registry.npmmirror.com"},
+			wantCat: "[dns]",
+		},
+		{
+			name:    "tls_failure",
+			proxy:   netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+			err:     x509.CertificateInvalidError{Reason: x509.Expired},
+			wantCat: "[tls]",
+		},
+		{
+			name:    "dead_proxy_fallback_failure",
+			proxy:   deadProxy,
+			err:     errors.New("dial tcp 1.2.3.4:443: connectex: connection refused"),
+			wantCat: "[proxy]",
+		},
+	}
+
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.proxy
+			failClient := &http.Client{
+				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return nil, tc.err
+				}),
+			}
+			rep := Run(context.Background(), Options{
+				AppHome:        t.TempDir(),
+				MirrorCheckURL: "https://registry.npmmirror.com",
+				HTTPClient:     failClient,
+				OSOverride:     &winOS,
+				ProxyOverride:  &p,
+				EnvAuditFn:     cleanAudit,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+			})
+			var mirrorItem, pItem *CheckItem
+			for i := range rep.Items {
+				if rep.Items[i].Name == "国内镜像网络" {
+					mirrorItem = &rep.Items[i]
+				}
+				if rep.Items[i].Name == "网络代理" {
+					pItem = &rep.Items[i]
+				}
+			}
+			if mirrorItem == nil || mirrorItem.Status != StatusFail || !mirrorItem.Blocking {
+				t.Fatalf("expected blocking mirror failure, got %+v", mirrorItem)
+			}
+			if !strings.Contains(mirrorItem.Detail, tc.wantCat) || mirrorItem.Fix == "" {
+				t.Fatalf("expected classified category %s and actionable fix, got detail=%q fix=%q", tc.wantCat, mirrorItem.Detail, mirrorItem.Fix)
+			}
+			if tc.proxy.Mode == netutil.ProxyModeWinINETDead {
+				if pItem == nil || pItem.Status != StatusWarn || !strings.Contains(pItem.Fix, "使用代理服务器") {
+					t.Fatalf("expected dead proxy StatusWarn with fix, got %+v", pItem)
+				}
+			}
+		})
+	}
+
+	// 3. JSON serialization verifies clean JSON tags.
+	raw, err := json.Marshal(repAlive)
+	if err != nil {
+		t.Fatalf("json.Marshal(report): %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	for _, key := range []string{"os", "proxy", "env_audit", "free_disk_bytes", "mirror_reachable", "items"} {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("missing expected JSON key %q in %s", key, string(raw))
 		}
 	}
 }

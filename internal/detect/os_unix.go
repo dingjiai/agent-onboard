@@ -17,6 +17,7 @@ func DetectOS() OSInfo {
 	return OSInfo{
 		GOOS:      runtime.GOOS,
 		GOARCH:    runtime.GOARCH,
+		HostArch:  runtime.GOARCH,
 		Display:   fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 		Supported: true,
 	}

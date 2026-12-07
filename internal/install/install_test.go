@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -935,5 +936,79 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	}
 	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
 		t.Fatalf("expected empty appHome removed directly")
+	}
+}
+
+func TestCodexCLIInstallerProxyEnvPropagation(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	runWithProxy := func(t *testing.T, proxyCfg netutil.ProxyConfig) []string {
+		t.Helper()
+		appHome := t.TempDir()
+		nodeDir := filepath.Join(appHome, "node")
+		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
+		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(npmCliDir, "npm-cli.js"), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var capturedEnv []string
+		inst := &CodexCLIInstaller{
+			AppHome:     appHome,
+			State:       state.New("0.1.0"),
+			NpmRegistry: "https://registry.npmmirror.com",
+			ProxyConfig: &proxyCfg,
+			PathStore:   &memPathStore{val: filepath.Join(t.TempDir(), "sysbin")},
+			Runner: func(_ context.Context, _ string, args []string, extraEnv []string) (string, error) {
+				if strings.Contains(strings.Join(args, " "), "install -g") {
+					capturedEnv = append([]string(nil), extraEnv...)
+					return "added 1 package", nil
+				}
+				return "codex-cli 0.174.0\n", nil
+			},
+		}
+		if err := inst.Install(context.Background()); err != nil {
+			t.Fatalf("Install failed: %v", err)
+		}
+		return capturedEnv
+	}
+
+	// 1. Alive WinINET proxy must inject HTTP_PROXY, HTTPS_PROXY, and NO_PROXY into npm child env.
+	aliveEnv := runWithProxy(t, netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINET,
+		Source:      "wininet",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Bypass:      "<local>;*.corp.local",
+		Alive:       true,
+		ProbeTarget: "127.0.0.1:7890",
+	})
+	joinedAlive := strings.Join(aliveEnv, "\n")
+	if !strings.Contains(joinedAlive, "HTTP_PROXY=http://127.0.0.1:7890") ||
+		!strings.Contains(joinedAlive, "HTTPS_PROXY=http://127.0.0.1:7890") ||
+		!strings.Contains(joinedAlive, "NO_PROXY=") {
+		t.Fatalf("expected ChildProxyEnv entries for alive WinINET proxy, got:\n%s", joinedAlive)
+	}
+
+	// 2. Dead zombie WinINET proxy must NOT inject HTTP_PROXY / HTTPS_PROXY into npm child env.
+	deadEnv := runWithProxy(t, netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Alive:       false,
+		ProbeTarget: "127.0.0.1:7890",
+		Warning:     "dead proxy",
+	})
+	for _, kv := range deadEnv {
+		if strings.HasPrefix(kv, "HTTP_PROXY=") || strings.HasPrefix(kv, "HTTPS_PROXY=") || strings.HasPrefix(kv, "NO_PROXY=") {
+			t.Fatalf("dead WinINET proxy must not pass proxy env to npm, found %q", kv)
+		}
 	}
 }

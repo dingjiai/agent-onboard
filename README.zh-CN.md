@@ -27,7 +27,7 @@
 | 特性 | 说明 |
 | --- | --- |
 | **一键全中文向导** | 自动串联环境诊断（`doctor`）、依赖安装（`install`）与配置写入（`configure`），全程中文提示。 |
-| **免翻墙极速安装** | 当本机缺少或 Node.js `< 18` 时，通过国内镜像（`npmmirror.com`）自动安装便携版 Node.js LTS 与 `@openai/codex`。 |
+| **免翻墙极速安装** | 当本机缺少或 Node.js `< 18` 时，通过国内镜像自动故障切换（`npmmirror.com` 等）安装便携版 Node.js LTS 与 `@openai/codex`，并支持智能识别 WinINET 系统代理与失效代理自动直连回退。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，v1 版本不捆绑任何商业渠道预设或推广链接。 |
 | **默认零扣费校验** | 向导默认仅通过免费的 `GET /models` 接口验证 Key 并自动选择模型；真实对话扣费探针仅在手动运行 `agent-onboard verify` 时触发。 |
@@ -41,6 +41,29 @@
 
 ## 快速开始
 
+### 方式一：PowerShell 一键安装（推荐）
+
+打开 PowerShell 执行以下命令：
+
+```powershell
+irm https://get.dingjiai.com/install.ps1 | iex
+```
+
+**传参 / 无交互运行**（通过环境变量传入 API Key，并将参数直接透传给 `agent-onboard`）：
+
+```powershell
+$env:AGENT_ONBOARD_API_KEY = "sk-..."
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com/install.ps1))) --yes --base-url https://api.example.com/v1
+```
+
+**DNS-over-HTTPS（DoH）兜底方案**（当本地 DNS 无法正常解析 `get.dingjiai.com` 时）：
+
+```powershell
+curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
+```
+
+### 方式二：直接下载 `.exe` 可执行文件
+
 1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的 Windows 可执行文件（`amd64` 或 `arm64`）。
 2. 双击运行 `agent-onboard.exe`，或在 PowerShell 中执行：
 
@@ -53,13 +76,17 @@
 > [!TIP]
 > 如需在脚本中无交互运行，请通过环境变量 `AGENT_ONBOARD_API_KEY` 传入 API Key。出于安全红线，程序会主动拒绝 `-k` / `--api-key` 等明文命令行参数，防止密钥泄露到历史记录或进程列表。
 
+> [!NOTE]
+> **Windows SmartScreen 与杀毒软件说明**：预发布版或刚签名发布的新版本可能短暂触发 SmartScreen 提示（点击「更多信息」→「仍要运行」）或第三方杀毒软件误报。如被拦截或隔离，可将 `%LOCALAPPDATA%\agent-onboard\bin` 加入杀毒软件白名单，并对照 Release 校验文件核对二进制 SHA-256。
+
 ## 命令一览
 
 | 命令 | 说明 |
 | --- | --- |
 | `agent-onboard` | 默认一键初始化向导（`doctor` → `install` → `configure`） |
 | `agent-onboard doctor` | 只读环境诊断（系统版本、架构、磁盘、国内镜像、Node.js、Codex CLI/App） |
-| `agent-onboard install` | 通过国内镜像在用户目录安装便携版 Node.js LTS 与 Codex CLI |
+| `agent-onboard doctor --json` | 输出结构化、不含任何密钥的 JSON 诊断结果，便于自动化排障与问题反馈 |
+| `agent-onboard install` | 通过国内镜像（支持自动故障切换）在用户目录安装便携版 Node.js LTS 与 Codex CLI |
 | `agent-onboard configure` | 配置或恢复 Codex 设置（支持 `--restore`、`--model`） |
 | `agent-onboard verify` | 显式发送极小额 `POST /responses` 对话探针以验证连通性（会产生极少正常调用费） |
 | `agent-onboard uninstall` | 恢复 Codex 备份并移除托管 Node/CLI 与用户级 `PATH`（支持 `--yes`、`--force`） |

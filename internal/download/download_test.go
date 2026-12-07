@@ -16,7 +16,32 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
+
+func TestNewHTTPClientUsesProxyConfig(t *testing.T) {
+	cfg := netutil.ProxyConfig{
+		Mode:       netutil.ProxyModeWinINET,
+		Source:     "wininet",
+		HTTPProxy:  "http://127.0.0.1:7890",
+		HTTPSProxy: "http://127.0.0.1:7891",
+		Alive:      true,
+	}
+	client := NewHTTPClient(cfg)
+	if client.Timeout != 0 {
+		t.Fatalf("expected Timeout=0 for large download support, got %v", client.Timeout)
+	}
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		t.Fatalf("expected *http.Transport with Proxy func, got %T", client.Transport)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://nodejs.org/dist/index.json", nil)
+	u, err := tr.Proxy(req)
+	if err != nil || u == nil || u.String() != "http://127.0.0.1:7891" {
+		t.Fatalf("tr.Proxy(https) = %v err=%v, want http://127.0.0.1:7891", u, err)
+	}
+}
 
 func TestFetchFileVerifiesSHA256AndRejectsMismatch(t *testing.T) {
 	payload := []byte("hello-portable-node-archive-bytes")

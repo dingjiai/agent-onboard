@@ -27,7 +27,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | Capability | What `agent-onboard` Does |
 | --- | --- |
 | **One-command wizard** | Runs diagnostics (`doctor`), installs missing runtimes (`install`), and configures Codex (`configure`) in a guided Chinese interactive flow. |
-| **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`) and `@openai/codex` via domestic mirrors (`npmmirror.com`). |
+| **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`) and `@openai/codex` with automatic domestic mirror failover (`npmmirror.com`, etc.) and smart WinINET system proxy / dead-proxy direct fallback. |
 | **Zero admin rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled in v1. |
 | **Zero surprise billing** | Default onboarding validates your API Key and auto-selects a default Codex model using free `GET /models`. Live `/responses` probes run only when you explicitly invoke `agent-onboard verify`. |
@@ -41,6 +41,29 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 ## Quick Start
 
+### Option 1: PowerShell One-Liner (Recommended)
+
+Open PowerShell and run:
+
+```powershell
+irm https://get.dingjiai.com/install.ps1 | iex
+```
+
+**Parameterized / unattended invocation** (pass flags directly to `agent-onboard` while keeping secrets in environment variables):
+
+```powershell
+$env:AGENT_ONBOARD_API_KEY = "sk-..."
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com/install.ps1))) --yes --base-url https://api.example.com/v1
+```
+
+**DNS-over-HTTPS (DoH) fallback** (if your local DNS cannot resolve `get.dingjiai.com`):
+
+```powershell
+curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
+```
+
+### Option 2: Direct `.exe` Download
+
 1. Download the latest Windows binary (`amd64` or `arm64`) from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases).
 2. Double-click `agent-onboard.exe` or run it in PowerShell:
 
@@ -53,13 +76,17 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 > [!TIP]
 > For unattended / scripted runs, pass your API key through the `AGENT_ONBOARD_API_KEY` environment variable. Plaintext CLI flags such as `-k` or `--api-key` are intentionally rejected to keep secrets out of shell history and process lists.
 
+> [!NOTE]
+> **Windows SmartScreen & Antivirus**: Pre-release builds or newly signed releases may briefly trigger Windows SmartScreen (**More info** → **Run anyway**) or third-party antivirus heuristics. If quarantined, add `%LOCALAPPDATA%\agent-onboard\bin` to your antivirus allowlist/exclusions and verify the binary SHA-256 against the release checksums.
+
 ## Commands
 
 | Command | Description |
 | --- | --- |
 | `agent-onboard` | Default one-command onboarding wizard (`doctor` → `install` → `configure`) |
 | `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App) |
-| `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors into user directories |
+| `agent-onboard doctor --json` | Output structured, secret-free JSON diagnostics for automated troubleshooting and issue reports |
+| `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors with automatic failover into user directories |
 | `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--model`) |
 | `agent-onboard verify` | Explicitly send a minimal `POST /responses` probe (small normal token cost) |
 | `agent-onboard uninstall` | Restore Codex backups and remove managed Node/CLI & user `PATH` entries (`--yes`, `--force`) |

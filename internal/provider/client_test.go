@@ -2,10 +2,14 @@ package provider
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestEmbeddedRegistryEmptyInV1(t *testing.T) {
@@ -119,5 +123,33 @@ func TestProbeModels404FallsBackGracefully(t *testing.T) {
 	}
 	if res.SelectedModel != FallbackCodexModel {
 		t.Fatalf("SelectedModel = %q, want %q", res.SelectedModel, FallbackCodexModel)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestProbeModelsEnrichesTransportErrorHints(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: "api.example.invalid"}
+		}),
+	}
+	_, err := ProbeModels(context.Background(), client, "https://api.example.invalid/v1", "sk-valid-key-12345678")
+	if err == nil {
+		t.Fatalf("expected transport error")
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	if ue.Title != "无法连接到接口地址" {
+		t.Fatalf("Title = %q, want existing title preserved", ue.Title)
+	}
+	if len(ue.Fix) == 0 || !strings.Contains(ue.Fix[0], "DNS") {
+		t.Fatalf("expected DNS diagnostic hint in Fix, got %v", ue.Fix)
 	}
 }

@@ -206,3 +206,98 @@ func TestUserErrorDetailErrorAndRenderRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestShouldPauseForConsole(t *testing.T) {
+	tests := []struct {
+		name      string
+		procCount uint32
+		parentExe string
+		want      bool
+	}{
+		{name: "no console attached", procCount: 0, parentExe: "", want: false},
+		{name: "no console attached even with explorer parent", procCount: 0, parentExe: "explorer.exe", want: false},
+		{name: "classic conhost single process", procCount: 1, parentExe: "", want: true},
+		{name: "dedicated console single process", procCount: 1, parentExe: "cmd.exe", want: true},
+		{name: "win11 wt double-click explorer.exe", procCount: 2, parentExe: "explorer.exe", want: true},
+		{name: "win11 wt double-click full path", procCount: 2, parentExe: `C:\Windows\explorer.exe`, want: true},
+		{name: "win11 wt double-click uppercase", procCount: 2, parentExe: "EXPLORER.EXE", want: true},
+		{name: "shared console from cmd.exe", procCount: 2, parentExe: "cmd.exe", want: false},
+		{name: "shared console from powershell.exe", procCount: 2, parentExe: "powershell.exe", want: false},
+		{name: "shared console from pwsh.exe", procCount: 2, parentExe: "pwsh.exe", want: false},
+		{name: "shared console from bash.exe", procCount: 2, parentExe: "bash.exe", want: false},
+		{name: "shared console from wsl.exe", procCount: 2, parentExe: "wsl.exe", want: false},
+		{name: "shared console from wt.exe", procCount: 2, parentExe: "wt.exe", want: false},
+		{name: "shared console unknown parent", procCount: 2, parentExe: "", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldPauseForConsole(tc.procCount, tc.parentExe); got != tc.want {
+				t.Fatalf("shouldPauseForConsole(%d, %q) = %v, want %v", tc.procCount, tc.parentExe, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestShouldPauseOnExitNoPauseEnv(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_NO_PAUSE", "1")
+	if ShouldPauseOnExit() {
+		t.Fatalf("expected ShouldPauseOnExit() = false when AGENT_ONBOARD_NO_PAUSE=1")
+	}
+}
+
+func TestPromptsWithTemporarilyRestoreQuickEdit(t *testing.T) {
+	restoreUTF8 := EnableUTF8Console()
+	defer restoreUTF8()
+
+	restoreQE := DisableQuickEdit()
+	defer restoreQE()
+
+	// Ensure TemporarilyRestoreQuickEdit and its returned restore function are
+	// safe and idempotent even when stdin is not an interactive console.
+	restoreTemp := TemporarilyRestoreQuickEdit()
+	restoreTemp()
+	restoreTemp()
+
+	// PromptLine on non-TTY reader.
+	var out, errOut bytes.Buffer
+	p := NewPrinter(strings.NewReader("  https://api.example.com/v1  \n"), &out, &errOut)
+	gotLine, err := p.PromptLine("BaseURL: ")
+	if err != nil {
+		t.Fatalf("PromptLine error: %v", err)
+	}
+	if gotLine != "https://api.example.com/v1" {
+		t.Fatalf("PromptLine = %q, want %q", gotLine, "https://api.example.com/v1")
+	}
+	if out.String() != "BaseURL: " {
+		t.Fatalf("PromptLine output = %q, want %q", out.String(), "BaseURL: ")
+	}
+
+	// PromptSecret with custom ReadSecretFn bypasses console interaction cleanly.
+	called := false
+	p.ReadSecretFn = func(prompt string) (string, error) {
+		called = true
+		if prompt != "API Key: " {
+			t.Fatalf("ReadSecretFn prompt = %q, want %q", prompt, "API Key: ")
+		}
+		return "sk-from-hook", nil
+	}
+	gotSecret, err := p.PromptSecret("API Key: ")
+	if err != nil || !called || gotSecret != "sk-from-hook" {
+		t.Fatalf("PromptSecret(ReadSecretFn) = (%q, %v), called=%v", gotSecret, err, called)
+	}
+
+	// PromptSecret on non-TTY reader (ReadSecretFn == nil).
+	var secretOut, secretErr bytes.Buffer
+	p2 := NewPrinter(strings.NewReader("  sk-non-tty-secret  \n"), &secretOut, &secretErr)
+	gotNonTTY, err := p2.PromptSecret("API Key: ")
+	if err != nil {
+		t.Fatalf("PromptSecret non-TTY error: %v", err)
+	}
+	if gotNonTTY != "sk-non-tty-secret" {
+		t.Fatalf("PromptSecret non-TTY = %q, want %q", gotNonTTY, "sk-non-tty-secret")
+	}
+	if secretOut.String() != "API Key: " {
+		t.Fatalf("PromptSecret non-TTY output = %q, want %q", secretOut.String(), "API Key: ")
+	}
+}
