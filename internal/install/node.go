@@ -150,6 +150,11 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		return fmt.Errorf("部署 Node.js 目录失败：%w", err)
 	}
 	_ = os.Remove(zipPath)
+	// Remove PowerShell .ps1 shims so default Restricted ExecutionPolicy on fresh Windows
+	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
+	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
+		_ = os.Remove(filepath.Join(nodeDir, shim))
+	}
 
 	npmGlobalDir := filepath.Join(n.AppHome, "npm-global")
 	_ = os.MkdirAll(npmGlobalDir, 0o755)

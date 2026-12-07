@@ -80,6 +80,10 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 	binDir := npmGlobalDir
 	if runtime.GOOS != "windows" {
 		binDir = filepath.Join(npmGlobalDir, "bin")
+	} else {
+		// Remove npm's codex.ps1 shim so fresh Windows PowerShell (default Restricted policy)
+		// invokes codex.cmd seamlessly without requiring Set-ExecutionPolicy or admin rights.
+		_ = os.Remove(filepath.Join(npmGlobalDir, "codex.ps1"))
 	}
 
 	pathStore := c.PathStore
