@@ -137,15 +137,13 @@ func (c *CodexCLIInstaller) Uninstall(_ context.Context) error {
 
 func (c *CodexCLIInstaller) findNpmBinary() (string, error) {
 	managedNode := filepath.Join(c.AppHome, "node")
-	if runtime.GOOS == "windows" {
-		for _, name := range []string{"npm.cmd", "npm.exe", "npm"} {
-			p := filepath.Join(managedNode, name)
-			if _, err := os.Stat(p); err == nil {
-				return p, nil
-			}
-		}
-	} else {
-		p := filepath.Join(managedNode, "bin", "npm")
+	candidates := []string{
+		filepath.Join(managedNode, "npm.cmd"),
+		filepath.Join(managedNode, "npm.exe"),
+		filepath.Join(managedNode, "npm"),
+		filepath.Join(managedNode, "bin", "npm"),
+	}
+	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
 		}

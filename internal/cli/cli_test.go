@@ -87,7 +87,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
-	pathStore := &memPathStore{val: `C:\Windows\System32`}
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+	pathStore := &memPathStore{val: existingPath}
 
 	// Interactive input: BaseURL + confirm y (API key comes via ReadSecretFn).
 	var out, errOut bytes.Buffer
@@ -166,7 +167,7 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected auth.json removed after uninstall")
 	}
-	if pathStore.val != `C:\Windows\System32` {
-		t.Fatalf("expected user PATH restored cleanly, got %q", pathStore.val)
+	if pathStore.val != existingPath {
+		t.Fatalf("expected user PATH restored cleanly, got %q want %q", pathStore.val, existingPath)
 	}
 }

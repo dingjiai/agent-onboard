@@ -219,6 +219,8 @@ func (e *Engine) runInstallWithReport(ctx context.Context, rep *detect.Report) (
 			HTTPClient:    e.HTTPClient,
 			PathStore:     e.PathStore,
 			Runner:        e.Runner,
+			TargetOS:      rep.OS.GOOS,
+			TargetArch:    rep.OS.GOARCH,
 			Progress: func(done, total int64) {
 				if total <= 0 {
 					return

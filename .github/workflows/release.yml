@@ -55,9 +55,14 @@ jobs:
           }
 
       - name: Sign Windows binaries (hook)
-        if: ${{ secrets.WINDOWS_SIGNING_ENABLED != '' }}
         shell: pwsh
+        env:
+          WINDOWS_SIGNING_ENABLED: ${{ secrets.WINDOWS_SIGNING_ENABLED }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_ENABLED)) {
+            Write-Host "Windows code signing hook skipped (pre-release / unsigned test build)."
+            exit 0
+          }
           # Hook for Azure Trusted Signing / SignPath.io / signtool.exe.
           # Wire the chosen signing provider here before flipping WINDOWS_SIGNING_ENABLED.
           Write-Host "Windows code signing hook active."

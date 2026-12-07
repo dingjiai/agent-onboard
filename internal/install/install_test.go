@@ -24,8 +24,16 @@ func (m *memPathStore) Get() (string, error) { return m.val, nil }
 func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
 
 func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
-	store := &memPathStore{val: `C:\Existing\Bin`}
-	added, err := AddUserPathEntries(store, []string{`C:\Users\demo\agent-onboard\node`, `C:\Users\demo\agent-onboard\npm-global`})
+	base := t.TempDir()
+	existing := filepath.Join(base, "existing")
+	nodeDir := filepath.Join(base, "agent-onboard", "node")
+	npmDir := filepath.Join(base, "agent-onboard", "npm-global")
+
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	store := &memPathStore{val: existing}
+	added, err := AddUserPathEntries(store, []string{nodeDir, npmDir})
 	if err != nil {
 		t.Fatalf("AddUserPathEntries: %v", err)
 	}
@@ -34,7 +42,7 @@ func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
 	}
 
 	// Second add should be idempotent.
-	added2, err := AddUserPathEntries(store, []string{`C:\Users\demo\agent-onboard\node`})
+	added2, err := AddUserPathEntries(store, []string{nodeDir})
 	if err != nil {
 		t.Fatalf("second AddUserPathEntries: %v", err)
 	}
@@ -45,8 +53,8 @@ func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
 	if err := RemoveUserPathEntries(store, added); err != nil {
 		t.Fatalf("RemoveUserPathEntries: %v", err)
 	}
-	if store.val != `C:\Existing\Bin` {
-		t.Fatalf("after remove PATH = %q, want C:\\Existing\\Bin", store.val)
+	if store.val != existing {
+		t.Fatalf("after remove PATH = %q, want %q", store.val, existing)
 	}
 }
 
@@ -79,8 +87,9 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	defer srv.Close()
 
 	appHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
 	st := state.New("0.1.0")
-	pathStore := &memPathStore{val: `C:\Windows\System32`}
+	pathStore := &memPathStore{val: existingPath}
 
 	// Protect current process PATH across test.
 	origProcPath := os.Getenv("PATH")
@@ -147,7 +156,7 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node dir removed")
 	}
-	if pathStore.val != `C:\Windows\System32` {
-		t.Fatalf("expected PATH restored cleanly, got %q", pathStore.val)
+	if pathStore.val != existingPath {
+		t.Fatalf("expected PATH restored cleanly, got %q want %q", pathStore.val, existingPath)
 	}
 }
