@@ -156,9 +156,10 @@ jobs:
           if ($isPrerelease) {
             $scriptText = [System.IO.File]::ReadAllText((Join-Path (Get-Location) "scripts/install.ps1"), [System.Text.Encoding]::UTF8)
             $betaScript = $scriptText.Replace("'https://get.dingjiai.com'", "'$publicBase/beta'")
-            $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+            # MUST be UTF-8 without BOM: Windows PowerShell 5.1 `irm ... | iex` fails on leading U+FEFF.
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             $betaPath = Join-Path (Get-Location) "dist/beta-install.ps1"
-            [System.IO.File]::WriteAllText($betaPath, $betaScript, $utf8Bom)
+            [System.IO.File]::WriteAllText($betaPath, $betaScript, $utf8NoBom)
 
             Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
             Upload-R2 $betaPath "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
