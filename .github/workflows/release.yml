@@ -40,6 +40,21 @@ jobs:
           }
           Write-Host "Signing gate check passed (prerelease=$isPrerelease, signingConfigured=$signingConfigured)."
 
+      - name: Generate Windows PE VersionInfo and asInvoker manifest
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          $cleanVer = $ver.TrimStart('v')
+          $numVer = if ($cleanVer -match '^(\d+\.\d+\.\d+)') { "$($Matches[1]).0" } else { "0.1.0.0" }
+          Write-Host "Embedding Windows PE resources: ProductVersion=$cleanVer, FileVersion=$numVer"
+          go run github.com/tc-hib/go-winres@v0.3.3 make `
+            --in winres/winres.json `
+            --out cmd/agent-onboard/rsrc `
+            --arch amd64,arm64 `
+            --product-version $cleanVer `
+            --file-version $numVer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Windows binaries
         shell: pwsh
         run: |
@@ -55,6 +70,11 @@ jobs:
             $out = "dist/agent-onboard_${ver}_windows_${arch}.exe"
             go build -ldflags $ldflags -o $out ./cmd/agent-onboard
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $vi = (Get-Item $out).VersionInfo
+            if ($vi.ProductName -ne "agent-onboard" -or [string]::IsNullOrWhiteSpace($vi.ProductVersion)) {
+              throw "Missing Windows PE VersionInfo metadata on $out"
+            }
+            Write-Host "Verified PE metadata ($arch): ProductName=$($vi.ProductName), ProductVersion=$($vi.ProductVersion), FileVersion=$($vi.FileVersion)"
           }
 
       - name: Sign Windows binaries (hook)

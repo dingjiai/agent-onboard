@@ -2,4 +2,5 @@
 /agent-onboard.exe
 /dist/
 /.vm/
+/cmd/agent-onboard/rsrc_windows_*.syso
 *.test
