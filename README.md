@@ -60,7 +60,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | `agent-onboard` | Default one-command onboarding wizard (`doctor` → `install` → `configure`) |
 | `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App) |
 | `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors into user directories |
-| `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--auth-mode`, `--model`) |
+| `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--model`) |
 | `agent-onboard verify` | Explicitly send a minimal `POST /responses` probe (small normal token cost) |
 | `agent-onboard uninstall` | Restore Codex backups and remove managed Node/CLI & user `PATH` entries (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with SHA-256 verification (`--check`, `--manifest <URL>`) |

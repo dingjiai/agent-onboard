@@ -48,15 +48,11 @@ func (w *CodexWriter) BackupDir() string {
 	return filepath.Join(w.Home, backupDirName)
 }
 
-func (w *CodexWriter) TargetPaths(mode AuthMode) []string {
-	if mode == "" {
-		mode = AuthModeAuthJSON
+func (w *CodexWriter) TargetPaths() []string {
+	return []string{
+		filepath.Join(w.Home, "config.toml"),
+		filepath.Join(w.Home, "auth.json"),
 	}
-	paths := []string{filepath.Join(w.Home, "config.toml")}
-	if mode == AuthModeAuthJSON {
-		paths = append(paths, filepath.Join(w.Home, "auth.json"))
-	}
-	return paths
 }
 
 type fileBackupRecord struct {
@@ -66,27 +62,15 @@ type fileBackupRecord struct {
 
 type backupManifest struct {
 	SchemaVersion int                         `json:"schema_version"`
-	AuthMode      AuthMode                    `json:"auth_mode"`
 	Files         map[string]fileBackupRecord `json:"files"`
 }
 
 // Write backs up existing files on first touch, merges only the connection
-// elements into config.toml (and auth.json when AuthModeAuthJSON is active),
+// elements into config.toml and auth.json (the sole official Codex auth_json format),
 // and atomically writes the results with SHA-256 tamper records.
 func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	if w.Home == "" {
 		return nil, errors.New("Codex 配置目录未指定")
-	}
-	mode := opts.AuthMode
-	if mode == "" {
-		mode = AuthModeAuthJSON
-	}
-	if mode != AuthModeAuthJSON && mode != AuthModeBearerToken {
-		return nil, &ui.UserError{
-			Title: "不支持的认证写入模式",
-			Cause: fmt.Sprintf("未知模式 %q。", mode),
-			Fix:   []string{"可选值为 auth_json 或 bearer_token。"},
-		}
 	}
 	if strings.TrimSpace(opts.BaseURL) == "" || strings.TrimSpace(opts.APIKey) == "" || strings.TrimSpace(opts.Model) == "" {
 		return nil, errors.New("BaseURL、APIKey 和 Model 均不能为空")
@@ -102,34 +86,21 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 		return nil, fmt.Errorf("读取 config.toml 失败：%w", err)
 	}
 
-	updatedTOML, err := MergeConfigTOML(origConfig, WriteOptions{
-		BaseURL:  opts.BaseURL,
-		APIKey:   opts.APIKey,
-		Model:    opts.Model,
-		AuthMode: mode,
-	})
+	updatedTOML, err := MergeConfigTOML(origConfig, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	var (
-		authPath     = filepath.Join(w.Home, "auth.json")
-		origAuth     []byte
-		authExisted  bool
-		updatedAuth  []byte
-		writtenPaths = []string{configPath}
-	)
-	if mode == AuthModeAuthJSON {
-		origAuth, authExisted, err = readOptional(authPath)
-		if err != nil {
-			return nil, fmt.Errorf("读取 auth.json 失败：%w", err)
-		}
-		updatedAuth, err = MergeAuthJSON(origAuth, opts.APIKey)
-		if err != nil {
-			return nil, err
-		}
-		writtenPaths = append(writtenPaths, authPath)
+	authPath := filepath.Join(w.Home, "auth.json")
+	origAuth, authExisted, err := readOptional(authPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取 auth.json 失败：%w", err)
 	}
+	updatedAuth, err := MergeAuthJSON(origAuth, opts.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	writtenPaths := []string{configPath, authPath}
 
 	backupDir := w.BackupDir()
 	existingManifest, _ := readManifest(backupDir)
@@ -137,25 +108,20 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	if err := ensureFileBackup(backupDir, existingManifest, "config.toml", origConfig, configExisted); err != nil {
 		return nil, err
 	}
-	if mode == AuthModeAuthJSON {
-		if err := ensureFileBackup(backupDir, existingManifest, "auth.json", origAuth, authExisted); err != nil {
-			return nil, err
-		}
+	if err := ensureFileBackup(backupDir, existingManifest, "auth.json", origAuth, authExisted); err != nil {
+		return nil, err
 	}
 
 	if err := state.AtomicWriteFile(configPath, []byte(updatedTOML), 0o600); err != nil {
 		return nil, fmt.Errorf("写入 config.toml 失败：%w", err)
 	}
-	if mode == AuthModeAuthJSON {
-		if err := state.AtomicWriteFile(authPath, updatedAuth, 0o600); err != nil {
-			rollbackFile(configPath, origConfig, configExisted)
-			return nil, fmt.Errorf("写入 auth.json 失败：%w", err)
-		}
+	if err := state.AtomicWriteFile(authPath, updatedAuth, 0o600); err != nil {
+		rollbackFile(configPath, origConfig, configExisted)
+		return nil, fmt.Errorf("写入 auth.json 失败：%w", err)
 	}
 
 	m := backupManifest{
 		SchemaVersion: 1,
-		AuthMode:      mode,
 		Files:         map[string]fileBackupRecord{},
 	}
 	if existingManifest != nil {
@@ -173,17 +139,15 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 		OriginalExisted: origCfgFlag,
 		ManagedSHA256:   sha256Hex([]byte(updatedTOML)),
 	}
-	if mode == AuthModeAuthJSON {
-		origAuthFlag := authExisted
-		if existingManifest != nil {
-			if prev, ok := existingManifest.Files["auth.json"]; ok {
-				origAuthFlag = prev.OriginalExisted
-			}
+	origAuthFlag := authExisted
+	if existingManifest != nil {
+		if prev, ok := existingManifest.Files["auth.json"]; ok {
+			origAuthFlag = prev.OriginalExisted
 		}
-		m.Files["auth.json"] = fileBackupRecord{
-			OriginalExisted: origAuthFlag,
-			ManagedSHA256:   sha256Hex(updatedAuth),
-		}
+	}
+	m.Files["auth.json"] = fileBackupRecord{
+		OriginalExisted: origAuthFlag,
+		ManagedSHA256:   sha256Hex(updatedAuth),
 	}
 
 	mb, err := json.MarshalIndent(m, "", "  ")
@@ -192,16 +156,13 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	}
 	if err := state.AtomicWriteFile(filepath.Join(backupDir, manifestFile), append(mb, '\n'), 0o600); err != nil {
 		rollbackFile(configPath, origConfig, configExisted)
-		if mode == AuthModeAuthJSON {
-			rollbackFile(authPath, origAuth, authExisted)
-		}
+		rollbackFile(authPath, origAuth, authExisted)
 		return nil, fmt.Errorf("写入恢复清单失败：%w", err)
 	}
 
 	return &WriteResult{
 		WrittenPaths: writtenPaths,
 		BackupDir:    backupDir,
-		AuthMode:     mode,
 	}, nil
 }
 
@@ -287,10 +248,9 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 		BaseURL: sec.baseURL,
 	}
 	if sec.bearerToken != "" {
+		// Backward-compatible read if the user manually configured experimental_bearer_token.
 		cfg.APIKey = sec.bearerToken
-		cfg.AuthMode = AuthModeBearerToken
 	} else {
-		cfg.AuthMode = AuthModeAuthJSON
 		authRaw, authExists, err := readOptional(filepath.Join(w.Home, "auth.json"))
 		if err != nil {
 			return nil, fmt.Errorf("读取 auth.json 失败：%w", err)
@@ -318,11 +278,6 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 // MergeConfigTOML updates only model, model_provider, and [model_providers.custom]
 // while preserving all user comments and unrelated settings.
 func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
-	mode := opts.AuthMode
-	if mode == "" {
-		mode = AuthModeAuthJSON
-	}
-
 	normalized := strings.ReplaceAll(string(original), "\r\n", "\n")
 	var lines []string
 	if strings.TrimSpace(normalized) != "" {
@@ -382,11 +337,7 @@ func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
 		fmt.Sprintf("name = %q", CodexProviderID),
 		fmt.Sprintf("base_url = %q", opts.BaseURL),
 		`wire_api = "responses"`,
-	}
-	if mode == AuthModeAuthJSON {
-		block = append(block, "requires_openai_auth = true")
-	} else {
-		block = append(block, fmt.Sprintf("experimental_bearer_token = %q", opts.APIKey))
+		"requires_openai_auth = true",
 	}
 
 	out := append([]string{}, root...)

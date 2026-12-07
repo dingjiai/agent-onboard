@@ -182,28 +182,16 @@ $spyProc = Start-Process -FilePath "node.exe" -ArgumentList "`"$env:USERPROFILE\
 Start-Sleep -Seconds 2
 try {
     $env:AGENT_ONBOARD_API_KEY = 'sk-win-vm-test-key-1234567890'
-    & $exe configure --base-url http://127.0.0.1:18999 --auth-mode=auth_json --yes
-    if ($LASTEXITCODE -ne 0) { throw "configure auth_json 失败" }
-    Write-Output ">>> REAL WINDOWS CODEX EXEC (auth_json)"
+    & $exe configure --base-url http://127.0.0.1:18999 --yes
+    if ($LASTEXITCODE -ne 0) { throw "configure 失败" }
+    Write-Output ">>> REAL WINDOWS CODEX EXEC (STANDARD auth_json)"
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $codexOutA = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
     $ErrorActionPreference = $prevEap
     Write-Output $codexOutA
-    if ($codexOutA -notmatch 'WIN_VM_OK') { throw "Windows codex exec (auth_json) 未返回预期内容" }
+    if ($codexOutA -notmatch 'WIN_VM_OK') { throw "Windows codex exec 未返回预期内容" }
     & $exe verify
-    if ($LASTEXITCODE -ne 0) { throw "verify auth_json 失败" }
-
-    & $exe configure --restore --yes
-    & $exe configure --base-url http://127.0.0.1:18999 --auth-mode=bearer_token --yes
-    if ($LASTEXITCODE -ne 0) { throw "configure bearer_token 失败" }
-    Write-Output ">>> REAL WINDOWS CODEX EXEC (bearer_token)"
-    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $codexOutB = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
-    $ErrorActionPreference = $prevEap
-    Write-Output $codexOutB
-    if ($codexOutB -notmatch 'WIN_VM_OK') { throw "Windows codex exec (bearer_token) 未返回预期内容" }
-    & $exe verify
-    if ($LASTEXITCODE -ne 0) { throw "verify bearer_token 失败" }
+    if ($LASTEXITCODE -ne 0) { throw "verify 失败" }
 
     Write-Output ">>> SPY LOG"
     Get-Content $spyLog

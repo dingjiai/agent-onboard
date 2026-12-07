@@ -217,6 +217,12 @@ func TestCLIHelpAndVersionSubcommandsDoNotExecuteActions(t *testing.T) {
 		if strings.TrimSpace(out.String()) == "" {
 			t.Fatalf("args %v produced empty output", args)
 		}
+		if len(args) == 1 && args[0] == "--help" {
+			// Root help must stay concise and jargon-free for novices.
+			if strings.Contains(out.String(), "--auth-mode") || strings.Contains(out.String(), "--force") {
+				t.Fatalf("root --help should not expose removed or advanced flags:\n%s", out.String())
+			}
+		}
 	}
 	if hits != 0 {
 		t.Fatalf("help/version subcommands must never trigger network actions, got %d hits", hits)
@@ -235,7 +241,7 @@ func TestCLIValidationErrors(t *testing.T) {
 		{[]string{"doctor", "extra"}, "不接受多余参数"},
 		{[]string{"install", "extra"}, "不接受多余参数"},
 		{[]string{"verify", "extra"}, "不接受多余参数"},
-		{[]string{"configure", "--auth-mode=invalid"}, "不支持的 --auth-mode"},
+		{[]string{"configure", "--auth-mode=bearer_token"}, "参数错误"},
 		{[]string{"configure", "positional"}, "未知参数"},
 		{[]string{"uninstall", "extra"}, "参数错误"},
 		{[]string{"update", "extra"}, "参数错误"},

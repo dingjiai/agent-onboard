@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -104,7 +103,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			return err
 		}
 		if showHelp {
-			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard uninstall [--yes] [--force]")
+			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard uninstall [选项]
+
+还原首次写入前的 Codex 配置备份，并清理 agent-onboard 托管的 Node.js / Codex CLI 与用户级 PATH。
+
+选项：
+  --yes     跳过交互确认
+  --force   忽略防篡改检查，强制还原备份配置`)
 			return nil
 		}
 		return a.Engine.RunUninstall(ctx, opts)
@@ -114,7 +119,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			return err
 		}
 		if showHelp {
-			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard update [--check] [--manifest <URL>]")
+			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard update [选项]
+
+检查并更新 agent-onboard 本体（下载前强制验证 SHA-256）。
+
+选项：
+  --check             仅检查是否有新版本，不下载替换
+  --manifest <URL>    指定自定义更新清单地址`)
 			return nil
 		}
 		return a.Engine.RunUpdate(ctx, opts)
@@ -157,39 +168,36 @@ func (a *App) printHelp(w io.Writer) {
 	fmt.Fprintln(w, `agent-onboard — Codex 一键安装与配置工具（开源 · 免管理员 · 国内镜像直连）
 
 用法：
-  agent-onboard [选项]           默认一键全流程（体检 → 装环境/CLI → 配 Key → 引导上手）
-  agent-onboard doctor           只读环境体检（不修改任何文件）
-  agent-onboard install          安装便携 Node.js LTS 与 Codex CLI（国内镜像）
-  agent-onboard configure        单独配置或还原 Codex 接入参数
-  agent-onboard verify           显式发送一次最小 /responses 请求验活（会产生极少费用）
-  agent-onboard uninstall        还原配置备份并彻底卸载托管的 Node/CLI 与用户 PATH
-  agent-onboard update           检查并更新 agent-onboard 本体（SHA-256 校验）
-  agent-onboard version          显示版本信息
+  agent-onboard                  默认一键上手（体检 → 装环境与 Codex CLI → 配 Key）
+  agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
+  agent-onboard configure        重新修改接口地址、API Key 或默认模型
+  agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
+  agent-onboard doctor           只读环境体检（不改动电脑任何设置）
+  agent-onboard install          仅安装便携版 Node.js 与 Codex CLI
+  agent-onboard update           检查并更新 agent-onboard 到最新版本
+  agent-onboard version          显示版本号
 
-常用选项（用于默认一键流或 configure）：
-  --base-url <URL>               指定 API 接口地址（也可通过 AGENT_ONBOARD_BASE_URL 提供）
-  --model <ID>                   覆盖自动选择的默认模型
-  --auth-mode <mode>             Codex Key 落盘模式：auth_json（默认）或 bearer_token
-  --restore                      还原首次配置前的 Codex 备份（仅 configure）
-  --force                        忽略防篡改检查强制还原（配合 --restore / uninstall）
-  --yes                          跳过写入确认（非 TTY 自动化时必需）
+常用选项：
+  --base-url <URL>               提前指定 API 接口地址
+  --model <ID>                   手动指定默认模型（不填则自动挑选）
   -h, --help                     显示本帮助信息
   -v, --version                  显示版本号
 
-安全说明：
-  API Key 仅通过关回显交互输入或环境变量 AGENT_ONBOARD_API_KEY 提供，严禁通过命令行参数传入。`)
+提示：运行 "agent-onboard <子命令> --help" 可查看该子命令的详细选项。
+安全：API Key 仅保存在本机 ~/.codex/auth.json，支持交互隐藏输入或环境变量 AGENT_ONBOARD_API_KEY。`)
 }
 
 func (a *App) printConfigureHelp(w io.Writer) {
 	fmt.Fprintln(w, `用法：agent-onboard configure [选项]
 
+配置或还原 Codex 接入参数（标准写入 ~/.codex/config.toml 与 auth.json，写前自动备份）。
+
 选项：
   --base-url <URL>     指定 API 接口地址
-  --model <ID>         手动覆盖默认模型
-  --auth-mode <mode>   auth_json（默认：config.toml + auth.json）或 bearer_token（单文件 config.toml）
+  --model <ID>         手动覆盖自动选择的默认模型
   --restore            还原首次写入前的配置备份
-  --force              配合 --restore 使用，忽略手动修改校验强制覆盖
-  --yes                跳过交互确认`)
+  --force              配合 --restore 使用，忽略手动修改校验强制还原
+  --yes                跳过交互确认（脚本无交互运行时必需）`)
 }
 
 func newFlagSet(name string) *flag.FlagSet {
@@ -225,13 +233,11 @@ func parseEmptyFlags(name string, args []string) (bool, error) {
 func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, error) {
 	fs := newFlagSet(name)
 	var (
-		opts     engine.ConfigureOptions
-		authMode string
-		help     bool
+		opts engine.ConfigureOptions
+		help bool
 	)
 	fs.StringVar(&opts.BaseURL, "base-url", "", "")
 	fs.StringVar(&opts.Model, "model", "", "")
-	fs.StringVar(&authMode, "auth-mode", string(config.AuthModeAuthJSON), "")
 	fs.BoolVar(&opts.Yes, "yes", false, "")
 	fs.BoolVar(&opts.Restore, "restore", false, "")
 	fs.BoolVar(&opts.Force, "force", false, "")
@@ -252,16 +258,6 @@ func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, b
 			Title: fmt.Sprintf("检测到未知参数：%s", strings.Join(fs.Args(), " ")),
 			Cause: "参数格式不被识别。",
 			Fix:   []string{"运行 agent-onboard --help 查看支持的参数列表。"},
-		}
-	}
-	switch config.AuthMode(authMode) {
-	case config.AuthModeAuthJSON, config.AuthModeBearerToken:
-		opts.AuthMode = config.AuthMode(authMode)
-	default:
-		return opts, false, &ui.UserError{
-			Title: fmt.Sprintf("不支持的 --auth-mode 值：%s", authMode),
-			Cause: "仅支持 auth_json 或 bearer_token。",
-			Fix:   []string{"请使用 --auth-mode=auth_json 或 --auth-mode=bearer_token。"},
 		}
 	}
 	return opts, false, nil

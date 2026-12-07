@@ -60,7 +60,7 @@
 | `agent-onboard` | 默认一键初始化向导（`doctor` → `install` → `configure`） |
 | `agent-onboard doctor` | 只读环境诊断（系统版本、架构、磁盘、国内镜像、Node.js、Codex CLI/App） |
 | `agent-onboard install` | 通过国内镜像在用户目录安装便携版 Node.js LTS 与 Codex CLI |
-| `agent-onboard configure` | 配置或恢复 Codex 设置（支持 `--restore`、`--auth-mode`、`--model`） |
+| `agent-onboard configure` | 配置或恢复 Codex 设置（支持 `--restore`、`--model`） |
 | `agent-onboard verify` | 显式发送极小额 `POST /responses` 对话探针以验证连通性（会产生极少正常调用费） |
 | `agent-onboard uninstall` | 恢复 Codex 备份并移除托管 Node/CLI 与用户级 `PATH`（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 检查并执行带 SHA-256 校验的自我更新（支持 `--check`、`--manifest <URL>`） |

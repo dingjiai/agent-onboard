@@ -42,12 +42,11 @@ type Engine struct {
 
 // ConfigureOptions controls configure and onboarding behavior.
 type ConfigureOptions struct {
-	BaseURL  string
-	Model    string
-	AuthMode config.AuthMode
-	Yes      bool
-	Restore  bool
-	Force    bool
+	BaseURL string
+	Model   string
+	Yes     bool
+	Restore bool
+	Force   bool
 }
 
 // UninstallOptions controls uninstall behavior.
@@ -301,11 +300,6 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 		return nil
 	}
 
-	authMode := opts.AuthMode
-	if authMode == "" {
-		authMode = config.AuthModeAuthJSON
-	}
-
 	// Ensure provider registry hook stays wired (empty in v1 by design).
 	_ = (provider.EmbeddedRegistry{}).List()
 
@@ -377,8 +371,7 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 	}
 
 	e.UI.Println("\n即将写入以下 Codex 配置（写前自动备份原配置）：")
-	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(authMode), ", "))
-	e.UI.Printf("  • 写入模式：%s\n", authMode)
+	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
 	e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
 	e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
 	e.UI.Printf("  • 默认模型：%s\n", selectedModel)
@@ -395,10 +388,9 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 	}
 
 	writeRes, err := writer.Write(config.WriteOptions{
-		BaseURL:  probeRes.ResolvedBaseURL,
-		APIKey:   apiKey,
-		Model:    selectedModel,
-		AuthMode: authMode,
+		BaseURL: probeRes.ResolvedBaseURL,
+		APIKey:  apiKey,
+		Model:   selectedModel,
 	})
 	if err != nil {
 		return err
