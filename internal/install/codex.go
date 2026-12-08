@@ -16,7 +16,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const managedNodeShimMarker = "REM agent-onboard:managed-node"
+const (
+	managedNodeShimMarker       = "REM agent-onboard:managed-node"
+	managedNodeShimTargetMarker = "REM agent-onboard:managed-node-target"
+)
 
 // CodexCLIInstaller installs @openai/codex into a user-level npm prefix via domestic/official npm registries.
 type CodexCLIInstaller struct {
@@ -208,7 +211,8 @@ func (c *CodexCLIInstaller) Install(ctx context.Context) error {
 
 // PinCodexCmdToManagedNode idempotently patches npm's generated codex.cmd shim on Windows
 // so that before falling back to bare `node` (which may be shadowed by an older system Node
-// in HKLM\Path), it prefers `<managedNodeDir>\node.exe` when present.
+// in HKLM\Path), it invokes `<managedNodeDir>\node.exe` safely across CP936/CP65001,
+// DelayedExpansion (/v:on), special path characters, and poisoned ERRORLEVEL env vars.
 func PinCodexCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	cmdPath = strings.TrimSpace(cmdPath)
 	managedNodeDir = strings.TrimSpace(managedNodeDir)
@@ -225,64 +229,210 @@ func PinCodexCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	}
 
 	content := string(raw)
-	if !strings.Contains(strings.ToLower(content), `set "_prog=node"`) &&
-		!strings.Contains(content, managedNodeShimMarker) {
+	lowerContent := strings.ToLower(content)
+	if !strings.Contains(lowerContent, `set "_prog=node"`) &&
+		!strings.Contains(content, managedNodeShimMarker) &&
+		!strings.Contains(content, managedNodeShimTargetMarker) {
 		return nil
 	}
 
-	managedNodeExe := joinWindowsNodeExe(managedNodeDir)
-	// Batch files require literal '%' characters to be doubled.
-	escapedExe := strings.ReplaceAll(managedNodeExe, "%", "%%")
-	pinLines := []string{
-		managedNodeShimMarker,
-		fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" (SET "_prog=%s")`, escapedExe, escapedExe),
-	}
+	hasDP0 := strings.Contains(lowerContent, "dp0=%~dp0")
+	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir, hasDP0)
 
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	// Strip any previous managed-node pin block so re-running is strictly idempotent.
-	cleaned := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == managedNodeShimMarker {
-			if i+1 < len(lines) && strings.Contains(lines[i+1], `IF EXIST "`) && strings.Contains(lines[i+1], `_prog=`) {
-				i++
-			}
-			continue
+	// Strip any previous legacy or V3 managed-node pin blocks so re-running is strictly
+	// byte-idempotent and cleanly upgrades previously pinned shims.
+	cleaned := stripManagedNodePinBlocks(lines)
+
+	// Idempotently harden npm boilerplate lines against /v:on (DelayedExpansion), '&', and '^'.
+	for i, line := range cleaned {
+		trimmed := strings.TrimSpace(line)
+		switch strings.ToLower(trimmed) {
+		case "setlocal":
+			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			cleaned[i] = prefix + "SETLOCAL DISABLEDELAYEDEXPANSION"
+		case "set dp0=%~dp0":
+			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			cleaned[i] = prefix + `SET "dp0=%~dp0"`
 		}
-		cleaned = append(cleaned, lines[i])
 	}
 
-	insertIdx := -1
-	for i, line := range cleaned {
-		trimmed := strings.TrimSpace(strings.ToLower(line))
-		if strings.HasPrefix(trimmed, "endlocal") {
-			insertIdx = i
-			break
+	ifExistIdx := findNpmIfExistLine(cleaned)
+	launchTail := extractNpmLaunchTail(cleaned)
+
+	var outLines []string
+	if ifExistIdx >= 0 && launchTail != "" {
+		hasTrailingNL := len(cleaned) > 0 && cleaned[len(cleaned)-1] == ""
+		for len(cleaned) > 0 && cleaned[len(cleaned)-1] == "" {
+			cleaned = cleaned[:len(cleaned)-1]
 		}
-	}
-	if insertIdx < 0 {
+		guardLines := []string{
+			managedNodeShimMarker,
+			fmt.Sprintf(`IF NOT EXIST "%%dp0%%\node.exe" IF EXIST "%s" GOTO ao_managed_node`, nodeRef),
+		}
+		// Keep the managed-node launch as the final line with NO trailing EXIT /b so cmd.exe
+		// propagates exact child exit codes across direct, PS 5.1, CALL, and poisoned ERRORLEVEL.
+		targetLines := []string{
+			managedNodeShimTargetMarker,
+			"GOTO :EOF",
+			":ao_managed_node",
+			fmt.Sprintf(`"%s"  %s`, nodeRef, launchTail),
+		}
+		outLines = make([]string, 0, len(cleaned)+len(guardLines)+len(targetLines)+1)
+		outLines = append(outLines, cleaned[:ifExistIdx]...)
+		outLines = append(outLines, guardLines...)
+		outLines = append(outLines, cleaned[ifExistIdx:]...)
+		outLines = append(outLines, targetLines...)
+		if hasTrailingNL {
+			outLines = append(outLines, "")
+		}
+	} else {
+		pinLines := []string{
+			managedNodeShimMarker,
+			fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
+		}
+		insertIdx := -1
 		for i, line := range cleaned {
-			if strings.Contains(strings.ToLower(line), `set "_prog=node"`) {
-				insertIdx = i + 1
+			trimmed := strings.TrimSpace(strings.ToLower(line))
+			if strings.HasPrefix(trimmed, "endlocal") {
+				insertIdx = i
 				break
 			}
 		}
+		if insertIdx < 0 {
+			for i, line := range cleaned {
+				if strings.Contains(strings.ToLower(line), `set "_prog=node"`) {
+					insertIdx = i + 1
+					break
+				}
+			}
+		}
+		if insertIdx < 0 {
+			return nil
+		}
+		outLines = make([]string, 0, len(cleaned)+len(pinLines))
+		outLines = append(outLines, cleaned[:insertIdx]...)
+		outLines = append(outLines, pinLines...)
+		outLines = append(outLines, cleaned[insertIdx:]...)
 	}
-	if insertIdx < 0 {
-		return nil
-	}
-
-	outLines := make([]string, 0, len(cleaned)+len(pinLines))
-	outLines = append(outLines, cleaned[:insertIdx]...)
-	outLines = append(outLines, pinLines...)
-	outLines = append(outLines, cleaned[insertIdx:]...)
 
 	patched := strings.Join(outLines, "\r\n")
 	if patched == content {
 		return nil
 	}
 	return state.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+}
+
+func stripManagedNodePinBlocks(lines []string) []string {
+	cleaned := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == managedNodeShimMarker {
+			if i+1 < len(lines) {
+				nextUpper := strings.ToUpper(lines[i+1])
+				if strings.Contains(nextUpper, `IF EXIST "`) &&
+					(strings.Contains(nextUpper, `_PROG=`) || strings.Contains(nextUpper, `GOTO AO_MANAGED_NODE`)) {
+					i++
+				}
+			}
+			continue
+		}
+		if trimmed == managedNodeShimTargetMarker {
+			i++
+			for i < len(lines) {
+				t := strings.TrimSpace(strings.ToLower(lines[i]))
+				if t == "goto :eof" || strings.HasPrefix(t, "exit /b") {
+					i++
+					continue
+				}
+				if t == ":ao_managed_node" {
+					i++
+					if i < len(lines) {
+						i++ // launch line
+					}
+					if i < len(lines) && strings.HasPrefix(strings.TrimSpace(strings.ToLower(lines[i])), "exit /b") {
+						i++
+					}
+				}
+				break
+			}
+			i--
+			continue
+		}
+		cleaned = append(cleaned, lines[i])
+	}
+	return cleaned
+}
+
+func findNpmIfExistLine(lines []string) int {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(strings.ToLower(line))
+		if strings.HasPrefix(trimmed, "if exist") && strings.Contains(trimmed, `%dp0%\node.exe`) {
+			return i
+		}
+	}
+	return -1
+}
+
+func extractNpmLaunchTail(lines []string) string {
+	const progToken = `"%_prog%"`
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		if !strings.HasPrefix(strings.TrimSpace(lower), "endlocal") {
+			continue
+		}
+		idx := strings.Index(lower, progToken)
+		if idx < 0 {
+			continue
+		}
+		tail := strings.TrimSpace(line[idx+len(progToken):])
+		if tail != "" {
+			return tail
+		}
+	}
+	return ""
+}
+
+func resolveBatchNodeRef(cmdPath, managedNodeDir string, allowRelativeDP0 bool) string {
+	managedNodeExe := joinWindowsNodeExe(managedNodeDir)
+
+	if allowRelativeDP0 {
+		cleanCmdDir := normalizeDirPath(filepath.Dir(cmdPath))
+		cleanNodeDir := normalizeDirPath(managedNodeDir)
+		cmdParent := normalizeDirPath(filepath.Dir(cleanCmdDir))
+		nodeParent := normalizeDirPath(filepath.Dir(cleanNodeDir))
+		if cmdParent != "" && cmdParent != cleanCmdDir && nodeParent != cleanNodeDir && sameDirPath(cmdParent, nodeParent) {
+			if rel, err := filepath.Rel(cleanCmdDir, managedNodeExe); err == nil && rel != "" && isASCII(rel) {
+				rel = strings.ReplaceAll(rel, "/", `\`)
+				return "%dp0%" + escapeBatchPercent(rel)
+			}
+		}
+	}
+
+	if !isASCII(managedNodeExe) {
+		if shortExe, ok := tryWindowsShortPath(managedNodeExe); ok && shortExe != "" && isASCII(shortExe) {
+			return escapeBatchPercent(shortExe)
+		}
+		if shortDir, ok := tryWindowsShortPath(managedNodeDir); ok && shortDir != "" && isASCII(shortDir) {
+			return escapeBatchPercent(joinWindowsNodeExe(shortDir))
+		}
+	}
+	return escapeBatchPercent(managedNodeExe)
+}
+
+func escapeBatchPercent(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func joinWindowsNodeExe(managedNodeDir string) string {
@@ -384,9 +534,9 @@ func fileExists(path string) bool {
 
 func (c *CodexCLIInstaller) resolveInstalledCodex(binDir string) string {
 	if runtime.GOOS == "windows" {
-		for _, name := range []string{"codex.cmd", "codex.exe", "codex"} {
+		for _, name := range []string{"codex.exe", "codex.cmd", "codex"} {
 			p := filepath.Join(binDir, name)
-			if _, err := os.Stat(p); err == nil {
+			if fileExists(p) {
 				return p
 			}
 		}

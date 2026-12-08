@@ -373,9 +373,7 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 }
 
 func TestPinCodexCmdToManagedNode(t *testing.T) {
-	dir := t.TempDir()
-	cmdPath := filepath.Join(dir, "codex.cmd")
-	orig := strings.Join([]string{
+	npmShim := strings.Join([]string{
 		"@ECHO off",
 		"GOTO start",
 		":find_dp0",
@@ -395,25 +393,78 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
 		"",
 	}, "\r\n")
-	if err := os.WriteFile(cmdPath, []byte(orig), 0o755); err != nil {
+
+	// 1. Sibling layout (<appHome>\npm-global\codex.cmd + <appHome>\node) emits pure ASCII relative %dp0%..\node\node.exe.
+	appHome := filepath.Join(t.TempDir(), "测试)dir!OS!1 & a^b 100%")
+	npmDir := filepath.Join(appHome, "npm-global")
+	nodeDir := filepath.Join(appHome, "node")
+	if err := os.MkdirAll(npmDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	siblingCmd := filepath.Join(npmDir, "codex.cmd")
+	if err := os.WriteFile(siblingCmd, []byte(npmShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := PinCodexCmdToManagedNode(siblingCmd, nodeDir); err != nil {
+		t.Fatalf("PinCodexCmdToManagedNode (sibling): %v", err)
+	}
+	siblingFirstRaw, err := os.ReadFile(siblingCmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingFirst := string(siblingFirstRaw)
+	if !isASCII(siblingFirst) {
+		t.Fatalf("sibling patched codex.cmd must be pure 7-bit ASCII, got:\n%s", siblingFirst)
+	}
+	for _, want := range []string{
+		"SETLOCAL DISABLEDELAYEDEXPANSION\r\n",
+		"SET \"dp0=%~dp0\"\r\n",
+		managedNodeShimMarker + "\r\n" + `IF NOT EXIST "%dp0%\node.exe" IF EXIST "%dp0%..\node\node.exe" GOTO ao_managed_node` + "\r\n",
+		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+	} {
+		if !strings.Contains(siblingFirst, want) {
+			t.Fatalf("sibling patched codex.cmd missing %q:\n%s", want, siblingFirst)
+		}
+	}
+	if strings.Index(siblingFirst, `GOTO ao_managed_node`) > strings.Index(siblingFirst, `IF EXIST "%dp0%\node.exe"`) {
+		t.Fatalf("V3 guard must appear before npm's IF EXIST:\n%s", siblingFirst)
+	}
+	trimmedLines := strings.Split(strings.TrimRight(siblingFirst, "\r\n"), "\r\n")
+	lastLine := trimmedLines[len(trimmedLines)-1]
+	if lastLine != `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*` {
+		t.Fatalf("final line must be managed node launch with no trailing EXIT /b, got %q", lastLine)
+	}
 
+	// Re-running with same sibling path must be byte-for-byte idempotent.
+	if err := PinCodexCmdToManagedNode(siblingCmd, nodeDir); err != nil {
+		t.Fatalf("second PinCodexCmdToManagedNode (sibling): %v", err)
+	}
+	siblingSecondRaw, _ := os.ReadFile(siblingCmd)
+	if string(siblingSecondRaw) != siblingFirst {
+		t.Fatalf("sibling PinCodexCmdToManagedNode not byte-idempotent:\nfirst:\n%s\nsecond:\n%s", siblingFirst, string(siblingSecondRaw))
+	}
+
+	// 2. Non-sibling fallback must NOT climb to drive root via ..\..\..; doubles '%' in absolute path.
+	dir := t.TempDir()
+	cmdPath := filepath.Join(dir, "codex.cmd")
+	if err := os.WriteFile(cmdPath, []byte(npmShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	managedDir := `C:\Users\alice 100%\AppData\Local\agent-onboard\node`
 	if err := PinCodexCmdToManagedNode(cmdPath, managedDir); err != nil {
-		t.Fatalf("PinCodexCmdToManagedNode: %v", err)
+		t.Fatalf("PinCodexCmdToManagedNode (non-sibling): %v", err)
 	}
 	firstRaw, err := os.ReadFile(cmdPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := string(firstRaw)
-	wantLine := `IF /I "%_prog%"=="node" IF EXIST "C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe" (SET "_prog=C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe")`
-	if !strings.Contains(first, managedNodeShimMarker+"\r\n"+wantLine+"\r\n") {
-		t.Fatalf("patched codex.cmd missing expected managed node pin line:\n%s", first)
+	wantEscaped := `C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe`
+	if !strings.Contains(first, `IF NOT EXIST "%dp0%\node.exe" IF EXIST "`+wantEscaped+`" GOTO ao_managed_node`) {
+		t.Fatalf("non-sibling patched codex.cmd missing escaped absolute node path:\n%s", first)
 	}
-	if strings.Index(first, wantLine) > strings.Index(first, "endLocal") {
-		t.Fatalf("managed node pin must appear before endLocal:\n%s", first)
+	if strings.Contains(first, `..\..\`) {
+		t.Fatalf("non-sibling patched codex.cmd must not emit multi-level relative traversal:\n%s", first)
 	}
 
 	// Re-running with same path must be byte-for-byte idempotent.
@@ -425,21 +476,60 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 		t.Fatalf("PinCodexCmdToManagedNode not idempotent:\nfirst:\n%s\nsecond:\n%s", first, string(secondRaw))
 	}
 
-	// Re-running with a different managedNodeDir updates the single pin line without duplication.
+	// Re-running with a different managedNodeDir updates the single V3 block without duplication.
 	newDir := `D:\portable\node`
 	if err := PinCodexCmdToManagedNode(cmdPath, newDir); err != nil {
 		t.Fatalf("update PinCodexCmdToManagedNode: %v", err)
 	}
 	thirdRaw, _ := os.ReadFile(cmdPath)
 	third := string(thirdRaw)
-	if strings.Count(third, managedNodeShimMarker) != 1 {
-		t.Fatalf("expected exactly 1 pin marker after update, got:\n%s", third)
+	if strings.Count(third, managedNodeShimMarker+"\r\n") != 1 || strings.Count(third, managedNodeShimTargetMarker+"\r\n") != 1 {
+		t.Fatalf("expected exactly 1 guard and 1 target marker after update, got:\n%s", third)
 	}
 	if !strings.Contains(third, `D:\portable\node\node.exe`) || strings.Contains(third, `alice 100%%`) {
 		t.Fatalf("expected updated managed node path, got:\n%s", third)
 	}
 
-	// Unrecognized custom script is left untouched.
+	// 3. Legacy-to-V3 migration cleanly strips the old legacy pin block and upgrades boilerplate.
+	legacyCmd := filepath.Join(npmDir, "codex-legacy.cmd")
+	legacyContent := strings.Join([]string{
+		"@ECHO off",
+		"GOTO start",
+		":find_dp0",
+		"SET dp0=%~dp0",
+		"EXIT /b",
+		":start",
+		"SETLOCAL",
+		"CALL :find_dp0",
+		"",
+		`IF EXIST "%dp0%\node.exe" (`,
+		`  SET "_prog=%dp0%\node.exe"`,
+		`) ELSE (`,
+		`  SET "_prog=node"`,
+		`  SET PATHEXT=%PATHEXT:;.JS;=;%`,
+		`)`,
+		"",
+		managedNodeShimMarker,
+		`IF /I "%_prog%"=="node" IF EXIST "C:\old\node\node.exe" (SET "_prog=C:\old\node\node.exe")`,
+		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+		"",
+	}, "\r\n")
+	if err := os.WriteFile(legacyCmd, []byte(legacyContent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := PinCodexCmdToManagedNode(legacyCmd, nodeDir); err != nil {
+		t.Fatalf("legacy upgrade PinCodexCmdToManagedNode: %v", err)
+	}
+	upgradedRaw, _ := os.ReadFile(legacyCmd)
+	upgraded := string(upgradedRaw)
+	if strings.Contains(upgraded, `C:\old\node\node.exe`) || strings.Contains(upgraded, `(SET "_prog=`) {
+		t.Fatalf("legacy pin block was not stripped:\n%s", upgraded)
+	}
+	if upgraded != siblingFirst {
+		t.Fatalf("legacy-to-V3 upgraded script should match fresh V3 output:\nupgraded:\n%s\nwant:\n%s", upgraded, siblingFirst)
+	}
+
+	// 4. Unrecognized custom script is left untouched.
 	customPath := filepath.Join(dir, "custom.cmd")
 	if err := os.WriteFile(customPath, []byte("@echo custom\r\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -450,6 +540,33 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	customAfter, _ := os.ReadFile(customPath)
 	if string(customAfter) != "@echo custom\r\n" {
 		t.Fatalf("custom script should not be modified, got %q", string(customAfter))
+	}
+}
+
+func TestResolveInstalledCodexPrefersExeOverCmd(t *testing.T) {
+	binDir := t.TempDir()
+	inst := &CodexCLIInstaller{}
+
+	cmdPath := filepath.Join(binDir, "codex.cmd")
+	if err := os.WriteFile(cmdPath, []byte("@echo cmd\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if got := inst.resolveInstalledCodex(binDir); got != cmdPath {
+			t.Fatalf("resolveInstalledCodex with only codex.cmd = %q, want %q", got, cmdPath)
+		}
+		exePath := filepath.Join(binDir, "codex.exe")
+		if err := os.WriteFile(exePath, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := inst.resolveInstalledCodex(binDir); got != exePath {
+			t.Fatalf("resolveInstalledCodex with codex.exe + codex.cmd = %q, want %q", got, exePath)
+		}
+	} else {
+		want := filepath.Join(binDir, "codex")
+		if got := inst.resolveInstalledCodex(binDir); got != want {
+			t.Fatalf("resolveInstalledCodex on unix = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -492,7 +609,7 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					npmGlobal := filepath.Join(appHome, "npm-global")
 					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.ps1"), []byte("ps1"), 0o644)
-					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & \"%_prog%\"\r\n"), 0o755)
+					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"), 0o755)
 				}
 				return "added 1 package", nil
 			}
@@ -526,8 +643,8 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read codex.cmd: %v", err)
 		}
-		if !strings.Contains(string(patchedCmd), managedNodeExe) {
-			t.Fatalf("expected codex.cmd pinned to managed node.exe %q, got:\n%s", managedNodeExe, string(patchedCmd))
+		if !strings.Contains(string(patchedCmd), `%dp0%..\node\node.exe`) {
+			t.Fatalf("expected codex.cmd pinned to sibling relative managed node, got:\n%s", string(patchedCmd))
 		}
 	}
 
