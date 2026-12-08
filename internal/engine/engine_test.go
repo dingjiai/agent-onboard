@@ -72,8 +72,8 @@ func TestRunDoctorBlockingReturnsExitCode60(t *testing.T) {
 	var out, errOut bytes.Buffer
 	badOS := detect.OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统版本过旧"}
 	eng := &Engine{
-		Version:   "0.1.0-test",
-		UI:        ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		Version:    "0.1.0-test",
+		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:    t.TempDir(),
 		CodexHome:  t.TempDir(),
 		ClaudeHome: t.TempDir(),
@@ -573,8 +573,8 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	p := ui.NewPrinter(strings.NewReader("n\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return false }
 	eng := &Engine{
-		Version:   "0.1.0-test",
-		UI:        p,
+		Version:    "0.1.0-test",
+		UI:         p,
 		AppHome:    appHome,
 		CodexHome:  t.TempDir(),
 		ClaudeHome: t.TempDir(),
@@ -687,8 +687,8 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	pU := ui.NewPrinter(strings.NewReader(""), &outU, &errOutU)
 	pU.Logger = logger
 	engU := &Engine{
-		Version:   "v0.1.0-test",
-		UI:        pU,
+		Version:    "v0.1.0-test",
+		UI:         pU,
 		AppHome:    appHome,
 		CodexHome:  codexHome,
 		ClaudeHome: t.TempDir(),
@@ -2864,8 +2864,10 @@ func (s *stubNonNodeAdapter) Install(_ context.Context, deps agent.RuntimeDeps, 
 	return nil
 }
 
-func (s *stubNonNodeAdapter) Config(agent.RuntimeDeps) (config.Writer, error) { return nil, errors.New("unused") }
-func (s *stubNonNodeAdapter) SelectModel([]string) (string, bool)             { return "m1", false }
+func (s *stubNonNodeAdapter) Config(agent.RuntimeDeps) (config.Writer, error) {
+	return nil, errors.New("unused")
+}
+func (s *stubNonNodeAdapter) SelectModel([]string) (string, bool) { return "m1", false }
 func (s *stubNonNodeAdapter) Verify(context.Context, agent.RuntimeDeps, *config.CurrentConfig) (*verify.ProbeResult, error) {
 	return nil, errors.New("unused")
 }
@@ -3121,4 +3123,315 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 			t.Fatalf("expected config-only Agents[claude] cleared after configure --restore")
 		}
 	})
+}
+
+func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	nodePath := filepath.Join(appHome, "node", "node.exe")
+	codexPath := filepath.Join(appHome, "npm-global", "codex.cmd")
+	const exactFreeBytes uint64 = 9007199254740993 // 2^53 + 1: loses precision if decoded as float64
+
+	registeredSecret := "custom-registered-secret-token-xyz"
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.RegisterSecret(registeredSecret)
+
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	proxyCfg := netutil.ProxyConfig{
+		Mode:          netutil.ProxyModeWinINET,
+		Source:        "wininet",
+		HTTPProxy:     "http://alice:proxy-pass-999@127.0.0.1:7890",
+		HTTPSProxy:    "https://CORP\\bob:ad-secret-888@proxy.corp.local:8443",
+		AutoConfigURL: "http://pac.corp.local/proxy.pac?token=pac-secret-token-777&api_key=pac-key-666",
+		Alive:         true,
+		Warning:       "Authorization: Bearer bearer-secret-555; leaked=" + registeredSecret,
+	}
+
+	eng := &Engine{
+		Version:              "0.3.0-test",
+		UI:                   p,
+		AppHome:              appHome,
+		DefaultAgentHomeRoot: t.TempDir(),
+		HTTPClient:           srv.Client(),
+		NpmRegistry:          srv.URL,
+		ProxyOverride:        &proxyCfg,
+		EnvAuditFn: func(string, string) detect.EnvAudit {
+			return detect.EnvAudit{
+				System32InPath: true,
+				CmdAutoRun:     []string{"set OPENAI_API_KEY=sk-autorun-secret-abcdef12345"},
+			}
+		},
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return exactFreeBytes, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return nodePath, "v22.14.0", true
+				}
+				if name == "codex" {
+					return codexPath, "0.174.0", true
+				}
+				return "", "", false
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
+		t.Fatalf("RunDoctorWithOptions(JSON): %v", err)
+	}
+
+	raw := out.String()
+	for _, secret := range []string{
+		"proxy-pass-999",
+		"ad-secret-888",
+		"pac-secret-token-777",
+		"pac-key-666",
+		"bearer-secret-555",
+		registeredSecret,
+		"sk-autorun-secret-abcdef12345",
+	} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("doctor --json leaked secret %q:\n%s", secret, raw)
+		}
+	}
+	if !strings.Contains(raw, "9007199254740993") {
+		t.Fatalf("doctor --json lost exact uint64 precision for free_disk_bytes:\n%s", raw)
+	}
+
+	var env doctorJSONEnvelope
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &env); err != nil {
+		t.Fatalf("doctor --json output is not valid JSON: %v\nraw:\n%s", err, raw)
+	}
+	if env.Report == nil {
+		t.Fatalf("expected non-nil report in doctor JSON envelope")
+	}
+	if env.Report.FreeDiskBytes != exactFreeBytes {
+		t.Fatalf("free_disk_bytes = %d, want %d", env.Report.FreeDiskBytes, exactFreeBytes)
+	}
+	if env.Report.NodePath != nodePath {
+		t.Fatalf("expected unmasked local NodePath %q, got %q", nodePath, env.Report.NodePath)
+	}
+	if env.Report.CodexCLIPath != codexPath {
+		t.Fatalf("expected unmasked local CodexCLIPath %q, got %q", codexPath, env.Report.CodexCLIPath)
+	}
+}
+
+func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	t.Run("RunUninstall recovers cleanly from corrupt state.json via FallbackFromDisk", func(t *testing.T) {
+		appHome := filepath.Join(t.TempDir(), "agent-onboard")
+		nodeDir := filepath.Join(appHome, "node")
+		npmDir := filepath.Join(appHome, "npm-global")
+		binDir := filepath.Join(appHome, "bin")
+		for _, dir := range []string{nodeDir, npmDir, binDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("managed-node"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(npmDir, "codex.cmd"), []byte("managed-codex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "agent-onboard.exe"), []byte("managed-self"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(appHome, "state.json"), []byte("{corrupt-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		agentPathEntry := npmDir
+		if runtime.GOOS != "windows" {
+			agentPathEntry = filepath.Join(npmDir, "bin")
+		}
+		keepUserDir := filepath.Join(t.TempDir(), "keep-user-bin")
+		userStore := &memPathStore{
+			val: strings.Join([]string{binDir, agentPathEntry, nodeDir, keepUserDir}, string(os.PathListSeparator)),
+		}
+
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:              "0.3.0-test",
+			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:              appHome,
+			DefaultAgentHomeRoot: t.TempDir(),
+			PathStore:            userStore,
+			SelfExePath:          filepath.Join(t.TempDir(), "outside-agent-onboard.exe"),
+		}
+
+		if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+			t.Fatalf("RunUninstall with corrupt state.json failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "state.json") {
+			t.Fatalf("expected corrupt state.json warning in output:\n%s", out.String())
+		}
+		for _, p := range []string{nodeDir, npmDir, binDir, filepath.Join(appHome, "state.json")} {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Fatalf("expected %s removed on uninstall recovery, stat err=%v", p, err)
+			}
+		}
+		if userStore.val != keepUserDir {
+			t.Fatalf("expected user PATH restored to %q, got %q", keepUserDir, userStore.val)
+		}
+	})
+
+	t.Run("runInstallForAgent quarantines corrupt state.json to state.json.corrupt and rebuilds via FallbackFromDisk", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		appHome := filepath.Join(t.TempDir(), "agent-onboard")
+		claudeNpmDir := filepath.Join(appHome, "agents", "claude", "npm")
+		if err := os.MkdirAll(claudeNpmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		corruptBytes := "{corrupt-install-state"
+		if err := os.WriteFile(filepath.Join(appHome, "state.json"), []byte(corruptBytes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		sysBin := t.TempDir()
+		userStore := &memPathStore{val: sysBin}
+		winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		srcExe := filepath.Join(t.TempDir(), "agent-onboard.exe")
+		if err := os.WriteFile(srcExe, []byte("self-exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:              "0.3.0-test",
+			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:              appHome,
+			DefaultAgentHomeRoot: t.TempDir(),
+			HTTPClient:           srv.Client(),
+			NpmRegistry:          srv.URL,
+			ProxyOverride:        &direct,
+			PathStore:            userStore,
+			MachinePathStore:     &memPathStore{},
+			SelfExePath:          srcExe,
+			EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "node" {
+						return filepath.Join(sysBin, "node.exe"), "v22.14.0", true
+					}
+					if name == "codex" {
+						return filepath.Join(sysBin, "codex.cmd"), "0.174.0", true
+					}
+					return "", "", false
+				},
+				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+
+		if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
+			t.Fatalf("RunInstallWithOptions with corrupt state.json failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "state.json.corrupt") {
+			t.Fatalf("expected quarantine warning mentioning state.json.corrupt, got:\n%s", out.String())
+		}
+		gotCorrupt, err := os.ReadFile(filepath.Join(appHome, "state.json.corrupt"))
+		if err != nil {
+			t.Fatalf("expected state.json.corrupt to exist: %v", err)
+		}
+		if string(gotCorrupt) != corruptBytes {
+			t.Fatalf("state.json.corrupt content = %q, want %q", string(gotCorrupt), corruptBytes)
+		}
+		rebuilt, err := state.Load(appHome, eng.Version)
+		if err != nil {
+			t.Fatalf("expected valid rebuilt state.json after recovery: %v", err)
+		}
+		if rebuilt.Agents["claude"] == nil || rebuilt.Agents["claude"].InstallDir != claudeNpmDir {
+			t.Fatalf("expected FallbackFromDisk to preserve on-disk claude agent dir %q, got %+v", claudeNpmDir, rebuilt.Agents["claude"])
+		}
+	})
+}
+
+func TestFetchManifestFromMirrorsRetryClassification(t *testing.T) {
+	origDelay := updateRetryBaseDelay
+	updateRetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { updateRetryBaseDelay = origDelay })
+
+	var hits404, hits403, hits429, hits502, hits408, hitsOK atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m404/manifest.json":
+			hits404.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/m403/manifest.json":
+			hits403.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+		case "/m429/manifest.json":
+			hits429.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/m502/manifest.json":
+			hits502.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		case "/m408/manifest.json":
+			hits408.Add(1)
+			w.WriteHeader(http.StatusRequestTimeout)
+		case "/ok/manifest.json":
+			hitsOK.Add(1)
+			_, _ = w.Write([]byte(`{"version":"0.9.9","artifacts":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		name     string
+		path     string
+		counter  *atomic.Int32
+		wantHits int32
+	}{
+		{name: "404 fails over in 1 hit", path: "/m404/manifest.json", counter: &hits404, wantHits: 1},
+		{name: "403 fails over in 1 hit", path: "/m403/manifest.json", counter: &hits403, wantHits: 1},
+		{name: "429 retries 3x before failover", path: "/m429/manifest.json", counter: &hits429, wantHits: 3},
+		{name: "502 retries 3x before failover", path: "/m502/manifest.json", counter: &hits502, wantHits: 3},
+		{name: "408 retries 3x before failover", path: "/m408/manifest.json", counter: &hits408, wantHits: 3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.counter.Store(0)
+			hitsOK.Store(0)
+			m, err := fetchManifestFromMirrors(context.Background(), srv.Client(), []string{
+				srv.URL + tc.path,
+				srv.URL + "/ok/manifest.json",
+			})
+			if err != nil {
+				t.Fatalf("fetchManifestFromMirrors failed: %v", err)
+			}
+			if m.Version != "0.9.9" {
+				t.Fatalf("manifest version = %q, want 0.9.9", m.Version)
+			}
+			if got := tc.counter.Load(); got != tc.wantHits {
+				t.Fatalf("mirror 1 hits = %d, want %d", got, tc.wantHits)
+			}
+			if got := hitsOK.Load(); got != 1 {
+				t.Fatalf("mirror 2 hits = %d, want 1", got)
+			}
+		})
+	}
 }

@@ -1166,10 +1166,15 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	}
 
 	if opts.JSON {
-		enc := json.NewEncoder(e.UI.Out)
-		enc.SetIndent("", "  ")
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(env); err != nil {
+		raw, err := json.Marshal(env)
+		if err != nil {
+			return rep, agentDets, err
+		}
+		scrubbed, _, err := ui.ScrubJSONBytes(raw, true, e.UI.Secrets()...)
+		if err != nil {
+			return rep, agentDets, err
+		}
+		if _, err := e.UI.Out.Write(scrubbed); err != nil {
 			return rep, agentDets, err
 		}
 	}
@@ -1308,7 +1313,15 @@ func (e *Engine) runInstallForAgent(
 ) (*detect.Report, *agent.DetectResult, error) {
 	st, err := state.Load(e.AppHome, e.Version)
 	if err != nil {
-		return rep, det, err
+		if errors.Is(err, state.ErrCorruptState) {
+			statePath := filepath.Join(e.AppHome, "state.json")
+			corruptPath := filepath.Join(e.AppHome, "state.json.corrupt")
+			_ = state.ReplaceFile(statePath, corruptPath)
+			e.UI.Warn("检测到状态文件 state.json 已损坏，已备份为 state.json.corrupt 并按磁盘现状重建托管状态。")
+			st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+		} else {
+			return rep, det, err
+		}
 	}
 	meta := adapter.Meta()
 	st.MarkStep("doctor")
@@ -1906,7 +1919,12 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 
 		st, err := state.Load(e.AppHome, e.Version)
 		if err != nil {
-			return err
+			if errors.Is(err, state.ErrCorruptState) {
+				e.UI.Warn("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。")
+				st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+			} else {
+				return err
+			}
 		}
 
 		managed := e.discoverManagedAgents(st)
@@ -2261,6 +2279,9 @@ func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifest
 				return m, nil
 			}
 			lastErr = err
+			if !download.IsRetryableError(err) {
+				break
+			}
 			if attempt < maxAttempts && ctx.Err() == nil {
 				delay := time.Duration(attempt) * updateRetryBaseDelay
 				if delay > 0 {
@@ -2302,7 +2323,7 @@ func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &download.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
