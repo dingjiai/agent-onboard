@@ -1445,3 +1445,76 @@ func TestMergeConfigTOMLPreservesTrailingCommentsAfterManagedSection(t *testing.
 		}
 	})
 }
+
+func TestRTNEW8_PartialExistenceCrashRecoveryAndEmptyConfigHomeRemoval(t *testing.T) {
+	// 1. Partial pre-existence crash recovery: config.toml pre-existed, auth.json did NOT.
+	dir := filepath.Join(t.TempDir(), ".codex")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origToml := "# pre-existing user config\nmodel = \"orig-user-model\"\n"
+	cfgPath := filepath.Join(dir, "config.toml")
+	authPath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(cfgPath, []byte(origToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://first.example.com/v1",
+		APIKey:   "sk-run1-secret-12345678",
+		Model:    "gpt-5.4-codex",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatalf("Run 1 Write: %v", err)
+	}
+
+	// Simulate mid-commit crash where live config.toml & auth.json were written,
+	// backup-agent-onboard/config.toml exists, and manifest.json was not written.
+	if err := os.Remove(filepath.Join(w.BackupDir(), config.ManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://second.example.com/v1",
+		APIKey:   "sk-run2-secret-87654321",
+		Model:    "gpt-5.4-codex",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatalf("Crash-recovery Run 2 Write: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w.BackupDir(), "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("Run 2 must NOT back up Run 1's newly-created auth.json as original, stat err=%v", err)
+	}
+
+	if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("Restore after partial crash recovery: %v", err)
+	}
+	restoredToml, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile restored config.toml: %v", err)
+	}
+	if string(restoredToml) != origToml {
+		t.Fatalf("restored config.toml = %q, want %q", string(restoredToml), origToml)
+	}
+	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
+		t.Fatalf("newly-created auth.json must be deleted on Restore after crash recovery, stat err=%v", err)
+	}
+
+	// 2. Newly-created ConfigHome (0 pre-existing files) is cleanly removed when empty after Restore.
+	freshHome := filepath.Join(t.TempDir(), ".codex-fresh")
+	wf := NewCodexWriter(freshHome)
+	if _, err := wf.Write(config.WriteOptions{
+		BaseURL: "https://fresh.example.com/v1",
+		APIKey:  "sk-fresh-secret-12345678",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("fresh Write: %v", err)
+	}
+	if err := wf.Restore(config.RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("fresh Restore: %v", err)
+	}
+	if _, err := os.Stat(freshHome); !os.IsNotExist(err) {
+		t.Fatalf("expected newly-created empty ConfigHome removed on Restore, stat err=%v", err)
+	}
+}

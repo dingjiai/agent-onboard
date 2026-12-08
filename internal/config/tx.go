@@ -157,6 +157,7 @@ func CommitMultiFileTx(req MultiFileTxRequest) (*WriteResult, error) {
 		}
 	}
 
+	inCrashRecovery := req.ExistingManifest == nil && HasPreCrashBackupDir(req.BackupDir)
 	_, backupStatErr := os.Stat(req.BackupDir)
 	cleanupBackupDir := req.ExistingManifest == nil && errors.Is(backupStatErr, os.ErrNotExist)
 	defer func() {
@@ -166,15 +167,17 @@ func CommitMultiFileTx(req MultiFileTxRequest) (*WriteResult, error) {
 	}()
 
 	var warnings []string
-	for _, f := range req.Files {
-		if f.SkipWrite {
-			continue
+	if !inCrashRecovery {
+		for _, f := range req.Files {
+			if f.SkipWrite {
+				continue
+			}
+			warn, err := EnsureFileBackup(req.BackupDir, req.ExistingManifest, f.BackupKey, f.OrigData, f.OrigExisted, f.Private)
+			if err != nil {
+				return nil, err
+			}
+			warnings = AppendUniqueWarning(warnings, warn)
 		}
-		warn, err := EnsureFileBackup(req.BackupDir, req.ExistingManifest, f.BackupKey, f.OrigData, f.OrigExisted, f.Private)
-		if err != nil {
-			return nil, err
-		}
-		warnings = AppendUniqueWarning(warnings, warn)
 	}
 
 	var committed []StagedFileWrite
@@ -233,6 +236,11 @@ func CommitMultiFileTx(req MultiFileTxRequest) (*WriteResult, error) {
 		origExistedFlag := f.OrigExisted
 		if prevRec != nil {
 			origExistedFlag = prevRec.OriginalExisted
+		} else if inCrashRecovery {
+			// Multi-file crash-recovery check (RT-NEW-8): only files backed up into req.BackupDir
+			// before the interrupted run existed prior to onboarding.
+			_, statErr := os.Lstat(filepath.Join(req.BackupDir, f.BackupKey))
+			origExistedFlag = (statErr == nil)
 		} else if req.ExistingManifest == nil {
 			// Crash-recovery check (RT-NEW-8): if a backup file already existed on disk from an
 			// interrupted prior run where manifest.json was not written, OriginalExisted was true.
@@ -482,12 +490,25 @@ func PlanMultiFileStagedRestore(req MultiFileRestoreRequest) (*StagedRestorePlan
 		return nil
 	}
 
+	anyConfigHomeExisted := false
+	for _, rec := range m.Files {
+		if (rec.TargetScope == "" || rec.TargetScope == ScopeConfigHome) && rec.OriginalExisted {
+			anyConfigHomeExisted = true
+			break
+		}
+	}
+
 	removeBackupDir := func() error {
 		releaseGuard := EnterCommitGuard()
 		defer releaseGuard()
 
 		if err := fsutil.RemoveAllWithRetry(req.BackupDir); err != nil {
 			return fmt.Errorf("清理备份目录 %s 失败：%w", req.BackupDir, err)
+		}
+		if !anyConfigHomeExisted {
+			// Best-effort zero-trace removal of a newly-created empty ConfigHome (e.g. ~/.codex or ~/.claude).
+			// os.Remove only removes an empty directory, leaving any CLI session/history or user files untouched.
+			_ = os.Remove(req.ConfigHome)
 		}
 		return nil
 	}

@@ -377,8 +377,9 @@ func resolvePrevCodexConfigRecord(backupDir string, existing *config.BackupManif
 	backupPath := filepath.Join(backupDir, configFileName)
 	_, backupErr := os.Lstat(backupPath)
 	backupExistsOnDisk := backupErr == nil
+	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
 
-	if !hasRec && !backupExistsOnDisk {
+	if !hasRec && !backupExistsOnDisk && !inCrashRecovery {
 		return nil
 	}
 
@@ -396,15 +397,37 @@ func resolvePrevCodexConfigRecord(backupDir string, existing *config.BackupManif
 	_, providerPre, _ := config.GetTOMLPath(origDoc, "model_provider")
 	_, customPre, _ := config.GetTOMLPath(origDoc, "model_providers."+CodexProviderID)
 
+	entries := []config.ManagedEntry{
+		{Path: "model", Policy: config.PolicyOverwrite, PreExisted: modelPre},
+		{Path: "model_provider", Policy: config.PolicyOverwrite, PreExisted: providerPre},
+		{Path: "model_providers." + CodexProviderID, Policy: config.PolicyOverwrite, PreExisted: customPre, SectionCreated: !customPre},
+	}
+	for _, rule := range DefaultRules {
+		if rule.FileKey != configFileName || len(rule.Path) == 0 {
+			continue
+		}
+		if _, rulePre, _ := config.GetTOMLPathSegments(origDoc, rule.Path); !rulePre {
+			secCreated := false
+			if len(rule.Path) > 1 {
+				_, parentPre, _ := config.GetTOMLPathSegments(origDoc, rule.Path[:len(rule.Path)-1])
+				secCreated = !parentPre
+			}
+			writtenSHA, _ := config.CanonicalJSONSHA256(rule.DotPath(), rule.Value)
+			entries = append(entries, config.ManagedEntry{
+				Path:           rule.DotPath(),
+				Policy:         config.PolicySetIfAbsent,
+				PreExisted:     false,
+				SectionCreated: secCreated,
+				WrittenSHA256:  writtenSHA,
+			})
+		}
+	}
+
 	return &config.FileBackupRecord{
 		Private:         true,
 		OriginalExisted: origExisted,
 		ManagedSHA256:   rec.ManagedSHA256,
-		ManagedEntries: []config.ManagedEntry{
-			{Path: "model", Policy: config.PolicyOverwrite, PreExisted: modelPre},
-			{Path: "model_provider", Policy: config.PolicyOverwrite, PreExisted: providerPre},
-			{Path: "model_providers." + CodexProviderID, Policy: config.PolicyOverwrite, PreExisted: customPre, SectionCreated: !customPre},
-		},
+		ManagedEntries:  entries,
 	}
 }
 
@@ -425,8 +448,9 @@ func resolvePrevCodexAuthRecord(backupDir string, existing *config.BackupManifes
 	backupPath := filepath.Join(backupDir, authFileName)
 	_, backupErr := os.Lstat(backupPath)
 	backupExistsOnDisk := backupErr == nil
+	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
 
-	if !hasRec && !backupExistsOnDisk {
+	if !hasRec && !backupExistsOnDisk && !inCrashRecovery {
 		return nil
 	}
 

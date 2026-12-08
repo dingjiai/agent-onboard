@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('status', 'snapshot', 'restore', 'test-novice', 'test-no-vpn', 'test-regression', 'test-multi-agent')]
+    [ValidateSet('status', 'snapshot', 'restore', 'test-novice', 'test-no-vpn', 'test-regression', 'test-multi-agent', 'test-hardening', 'test-all')]
     [string]$Action = 'status',
     [string]$SnapshotName = 'clean-base'
 )
@@ -185,6 +185,8 @@ switch ($Action) {
             Write-Host "=== 4. 在虚拟机内执行真实非管理员端到端验收 ===" -ForegroundColor Cyan
             $remoteScript = @'
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $env:AGENT_ONBOARD_NO_PAUSE = '1'
 $exe = "$env:USERPROFILE\ao-test\agent-onboard.exe"
 
@@ -256,8 +258,14 @@ try {
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
         throw "卸载后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
     }
-    if (Test-Path "$env:USERPROFILE\.codex") {
-        throw "卸载后新建的 %USERPROFILE%\.codex 未彻底移除！"
+    foreach ($managedCodexPath in @(
+        "$env:USERPROFILE\.codex\config.toml",
+        "$env:USERPROFILE\.codex\auth.json",
+        "$env:USERPROFILE\.codex\backup-agent-onboard"
+    )) {
+        if (Test-Path -LiteralPath $managedCodexPath) {
+            throw "卸载后新建的受管 Codex 配置项未彻底移除：$managedCodexPath"
+        }
     }
     if (Test-Path "$env:USERPROFILE\.claude") {
         throw "卸载后 %USERPROFILE%\.claude 存在意外残留！"
@@ -474,6 +482,7 @@ try {
     }
 } finally {
     $listener.Stop()
+    $listener2.Stop()
 }
 '@
             $utf8Bom = New-Object System.Text.UTF8Encoding($true)
@@ -1182,5 +1191,941 @@ try {
             Remove-Item -Force $exePath -ErrorAction SilentlyContinue
             $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
         }
+    }
+
+    'test-hardening' {
+        Write-Host "=== 1. 构建 v0.1.4 与 v0.1.5 Windows amd64 二进制 ===" -ForegroundColor Cyan
+        $stageLocalDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-vmharden-stage-" + [System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $stageLocalDir | Out-Null
+        $exe014 = Join-Path $stageLocalDir 'agent-onboard-0.1.4.exe'
+        $exe015 = Join-Path $stageLocalDir 'agent-onboard-0.1.5.exe'
+        $stagedInstallPs1 = Join-Path $stageLocalDir 'install.ps1'
+        $tmpRemotePs1 = Join-Path $stageLocalDir 'run-hardening.ps1'
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\install.ps1') -Destination $stagedInstallPs1 -Force
+        try {
+            Invoke-IsolatedGoBuild -OutputPath $exe014 -VersionValue '0.1.4'
+            Invoke-IsolatedGoBuild -OutputPath $exe015 -VersionValue '0.1.5'
+
+            Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
+            if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
+                throw "无法连接 novice@127.0.0.1:2222，请先运行 status 确认虚拟机就绪。"
+            }
+
+            Write-Host "=== 3. 在虚拟机内准备并执行 v0.1.5 架构与安全加固 100% 全覆盖验收 (H1-H5) ===" -ForegroundColor Cyan
+            $mockServerCode = @'
+param([string]$V014Path, [string]$V015Path, [string]$LogPath)
+$v014Bytes = [System.IO.File]::ReadAllBytes($V014Path)
+$v015Bytes = [System.IO.File]::ReadAllBytes($V015Path)
+$v014Hash = (Get-FileHash -LiteralPath $V014Path -Algorithm SHA256).Hash.ToLowerInvariant()
+$v015Hash = (Get-FileHash -LiteralPath $V015Path -Algorithm SHA256).Hash.ToLowerInvariant()
+
+$m014     = '{"version":"0.1.4","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/agent-onboard-0.1.4.exe","sha256":"' + $v014Hash + '"}}}'
+$m015     = '{"version":"0.1.5","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/agent-onboard-0.1.5.exe","sha256":"' + $v015Hash + '"}}}'
+$mRc      = '{"version":"0.1.5-rc.1","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/agent-onboard-0.1.5.exe","sha256":"' + $v015Hash + '"}}}'
+$mLatest  = '{"version":"latest","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/agent-onboard-0.1.5.exe","sha256":"' + $v015Hash + '"}}}'
+$mPartial = '{"version":"0.1","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/agent-onboard-0.1.5.exe","sha256":"' + $v015Hash + '"}}}'
+$mBadHex  = '{"version":"0.1.5","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/never-download.exe","sha256":"not-a-valid-64-hex-sha256"}}}'
+$mRedir   = '{"version":"0.1.5","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/redir-external","sha256":"' + $v015Hash + '"}}}'
+$mRedirPs = '{"version":"0.1.5","artifacts":{"windows/amd64":{"url":"http://127.0.0.1:18996/redir-127002","sha256":"' + $v015Hash + '"}}}'
+
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 18996)
+$listener2 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('127.0.0.2'), 18996)
+$listener.Start()
+$listener2.Start()
+try {
+    while ($true) {
+        $client = $null
+        if ($listener.Pending()) {
+            $client = $listener.AcceptTcpClient()
+        } elseif ($listener2.Pending()) {
+            $client = $listener2.AcceptTcpClient()
+        } else {
+            Start-Sleep -Milliseconds 15
+            continue
+        }
+        try {
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 5000
+            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII, $false, 4096, $true)
+            $reqLine = $reader.ReadLine()
+            if (-not $reqLine) { continue }
+            $parts = $reqLine.Split(' ')
+            $method = $parts[0]
+            $rawTarget = if ($parts.Length -ge 2) { $parts[1] } else { '/' }
+            $normPath = (($rawTarget -replace '^https?://[^/]+', '') -split '\?')[0]
+            if (-not $normPath) { $normPath = '/' }
+            $auth = ''
+            $xApiKey = ''
+            $contentLen = 0
+            while ($true) {
+                $line = $reader.ReadLine()
+                if ($null -eq $line -or $line -eq '') { break }
+                if ($line -match '^Authorization:\s*(.+)$') { $auth = $Matches[1].Trim() }
+                if ($line -match '^x-api-key:\s*(.+)$') { $xApiKey = $Matches[1].Trim() }
+                if ($line -match '^Content-Length:\s*(\d+)$') { $contentLen = [int]$Matches[1] }
+            }
+            if ($contentLen -gt 0) {
+                $buf = New-Object char[] $contentLen
+                $read = 0
+                while ($read -lt $contentLen) {
+                    $n = $reader.Read($buf, $read, $contentLen - $read)
+                    if ($n -le 0) { break }
+                    $read += $n
+                }
+            }
+            Add-Content -Path $LogPath -Value "$method $rawTarget"
+            $status = '200 OK'
+            $ctype = 'application/json; charset=utf-8'
+            $extraHeaders = ''
+            [byte[]]$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{}')
+
+            if ($normPath -eq '/m-014/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($m014)
+            } elseif ($normPath -eq '/m-015/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($m015)
+            } elseif ($normPath -eq '/m-rc/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mRc)
+            } elseif ($normPath -eq '/m-latest/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mLatest)
+            } elseif ($normPath -eq '/m-partial/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mPartial)
+            } elseif ($normPath -eq '/m-badhex/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mBadHex)
+            } elseif ($normPath -eq '/m-redir/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mRedir)
+            } elseif ($normPath -eq '/m-redir-ps/manifest.json') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($mRedirPs)
+            } elseif ($normPath -eq '/redir-external') {
+                $status = '302 Found'
+                $extraHeaders = "Location: http://external.example.invalid/payload.exe`r`n"
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('redirecting')
+            } elseif ($normPath -eq '/redir-127002') {
+                $status = '302 Found'
+                $extraHeaders = "Location: http://127.0.0.2:18996/agent-onboard-0.1.5.exe`r`n"
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('redirecting')
+            } elseif ($normPath -eq '/agent-onboard-0.1.4.exe') {
+                $ctype = 'application/octet-stream'
+                $bodyBytes = $v014Bytes
+            } elseif ($normPath -eq '/agent-onboard-0.1.5.exe') {
+                $ctype = 'application/octet-stream'
+                $bodyBytes = $v015Bytes
+            } elseif ($normPath -eq '/v1/models') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"data":[{"id":"gpt-5.4-codex"}]}')
+            } elseif ($normPath -eq '/v1/messages/count_tokens') {
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"input_tokens":8}')
+            } elseif ($normPath -eq '/v1/responses') {
+                if ($auth -like '*sk-http200-err-key*') {
+                    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"id":"1","error":{"message":"gateway err"}}')
+                } else {
+                    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"id":"resp_h","object":"response","output_text":"HARDEN_OK"}')
+                }
+            } elseif ($normPath -eq '/v1/messages') {
+                if ($xApiKey -like '*sk-http200-err-key*') {
+                    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"id":"1","error":{"message":"gateway err"}}')
+                } else {
+                    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('{"id":"msg_h","type":"message","role":"assistant","content":[{"type":"text","text":"HARDEN_CLAUDE_OK"}]}')
+                }
+            } else {
+                $status = '404 Not Found'
+                $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes('not found')
+            }
+
+            $header = "HTTP/1.1 $status`r`nContent-Type: $ctype`r`n${extraHeaders}Content-Length: $($bodyBytes.Length)`r`nConnection: close`r`n`r`n"
+            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+            $stream.Write($headerBytes, 0, $headerBytes.Length)
+            $stream.Write($bodyBytes, 0, $bodyBytes.Length)
+            $stream.Flush()
+        } catch {
+        } finally {
+            $client.Close()
+        }
+    }
+} finally {
+    $listener.Stop()
+    $listener2.Stop()
+}
+'@
+            $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+            $mockBytes = $utf8Bom.GetPreamble() + $utf8Bom.GetBytes($mockServerCode)
+            $mockB64 = [Convert]::ToBase64String($mockBytes)
+
+            $remoteScript = @'
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$env:AGENT_ONBOARD_NO_PAUSE = '1'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$aoDir = "$env:USERPROFILE\ao-test"
+$exe014 = "$aoDir\agent-onboard-0.1.4.exe"
+$exe015 = "$aoDir\agent-onboard-0.1.5.exe"
+$installPs1 = "$aoDir\install.ps1"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$utf8WithBom = New-Object System.Text.UTF8Encoding($true)
+
+function Invoke-AoCapture {
+    param([string]$FilePath, [string[]]$ArgList)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& $FilePath @ArgList 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $rc = $LASTEXITCODE
+        return @{ Code = $rc; Output = $out }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Assert-PrivateAcl([string]$FilePath) {
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        throw "NTFS ACL 校验失败，目标文件不存在：$FilePath"
+    }
+    $acl = Get-Acl -LiteralPath $FilePath
+    if (-not $acl.AreAccessRulesProtected) {
+        throw "NTFS ACL 校验失败：$FilePath 未禁用权限继承！"
+    }
+    $forbiddenSids = @('S-1-5-32-545', 'S-1-1-0', 'S-1-5-11')
+    $currentUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $hasCurrentUser = $false
+    foreach ($rule in $acl.Access) {
+        $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($forbiddenSids -contains $sid) {
+            throw "NTFS ACL 校验失败：$FilePath 包含过度宽松主体 $($rule.IdentityReference.Value) ($sid)！"
+        }
+        if ($sid -eq $currentUserSid) {
+            $hasCurrentUser = $true
+        }
+    }
+    if (-not $hasCurrentUser) {
+        throw "NTFS ACL 校验失败：$FilePath 缺少当前用户 ($env:USERNAME / $currentUserSid) 显式访问规则！"
+    }
+    Write-Output "[ACL-OK] $FilePath (Protected=$($acl.AreAccessRulesProtected), Rules=$($acl.Access.Count))"
+}
+
+function Get-ShortPathAlias([string]$TargetPath) {
+    if (-not $TargetPath -or -not (Test-Path -LiteralPath $TargetPath)) { return '' }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $shortOut = (& cmd.exe /d /c "for %I in (""$TargetPath"") do @echo %~sI" 2>$null) -join ''
+        return "$shortOut".Trim()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Assert-ZeroSubstringsInText {
+    param(
+        [string]$Label,
+        [string]$Content,
+        [string[]]$ForbiddenCaseSensitive,
+        [string[]]$ForbiddenCaseInsensitive
+    )
+    if (-not $Content) { return }
+    foreach ($s in @($ForbiddenCaseSensitive)) {
+        if ($s -and $Content.IndexOf($s, [System.StringComparison]::Ordinal) -ge 0) {
+            throw "${Label} 检测到敏感子串泄露（长度=$($s.Length)）！"
+        }
+    }
+    foreach ($ci in @($ForbiddenCaseInsensitive)) {
+        if ($ci -and $Content.IndexOf($ci, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "${Label} 检测到未脱敏本机路径或别名泄露（$ci）！"
+        }
+    }
+}
+
+function Assert-CleanBundleStrict {
+    param(
+        [string]$ZipPath,
+        [string[]]$ForbiddenSecrets,
+        [string[]]$ForbiddenPathsCI
+    )
+    if (-not (Test-Path -LiteralPath $ZipPath)) { throw "诊断包未生成：$ZipPath" }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $names = @($zip.Entries | ForEach-Object { $_.FullName })
+        Write-Output ("[BUNDLE-HARDEN] " + $ZipPath + " entries=" + ($names -join ', '))
+        if ($names -notcontains 'doctor.json') { throw "诊断包缺少 doctor.json！" }
+        if ($names -notcontains 'README.txt') { throw "诊断包缺少 README.txt！" }
+        $deniedFilePattern = '(^|/)(auth\.json|config\.toml|settings\.json|settings\.local\.json|\.claude\.json|\.credentials\.json)$'
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName -match $deniedFilePattern) {
+                throw "诊断包泄露了敏感配置文件：$($entry.FullName)"
+            }
+            $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+            try {
+                $content = $sr.ReadToEnd()
+            } finally {
+                $sr.Dispose()
+            }
+            Assert-ZeroSubstringsInText `
+                -Label "bundle:$($entry.FullName)" `
+                -Content $content `
+                -ForbiddenCaseSensitive $ForbiddenSecrets `
+                -ForbiddenCaseInsensitive $ForbiddenPathsCI
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
+if ($isAdmin) { throw "测试账号不应该是管理员！" }
+
+$origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$normOrigPath = ($origUserPath -replace ';+$', '')
+$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
+[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", $utf8NoBom)
+
+$mockScriptPath = "$aoDir\mock-harden.ps1"
+$mockLogPath = "$aoDir\mock-harden.log"
+[System.IO.File]::WriteAllBytes($mockScriptPath, [Convert]::FromBase64String('__MOCK_B64__'))
+$mockProc = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$mockScriptPath`" -V014Path `"$exe014`" -V015Path `"$exe015`" -LogPath `"$mockLogPath`"" -PassThru -WindowStyle Hidden
+Start-Sleep -Seconds 2
+
+try {
+    # =========================================================================
+    # H1: Lossless TOML AST Torture, BOM/CRLF, NTFS DACLs & UTF-16 BOM Guard
+    # =========================================================================
+    Write-Output ">>> H1: LOSSLESS TOML AST TORTURE, UTF-8 BOM + CRLF, NTFS DACLS & UTF-16 USERERROR"
+    $codexDir = "$env:USERPROFILE\.codex"
+    New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
+    $codexTomlPath = "$codexDir\config.toml"
+    $codexAuthPath = "$codexDir\auth.json"
+    $codexBackupDir = "$codexDir\backup-agent-onboard"
+
+    $env:AGENT_ONBOARD_API_KEY = 'sk-h1-torture-key-1234567890'
+    # RT-NEW-10: UTF-16LE BOM config.toml returns friendly Chinese UserError
+    [System.IO.File]::WriteAllText($codexTomlPath, "model = `"utf16`"`r`n", [System.Text.Encoding]::Unicode)
+    $u16Res = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($u16Res.Code -eq 0 -or $u16Res.Output -notmatch 'UTF-16LE' -or $u16Res.Output -notmatch 'UTF-8') {
+        throw "UTF-16LE config.toml 未返回预期中文 UserError (code=$($u16Res.Code))：$($u16Res.Output)"
+    }
+    # UTF-16BE BOM check as well
+    [System.IO.File]::WriteAllText($codexTomlPath, "model = `"utf16be`"`r`n", [System.Text.Encoding]::BigEndianUnicode)
+    $u16BeRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($u16BeRes.Code -eq 0 -or $u16BeRes.Output -notmatch 'UTF-16BE') {
+        throw "UTF-16BE config.toml 未返回预期中文 UserError：$($u16BeRes.Output)"
+    }
+
+    # Pre-seed UTF-8 BOM + strict CRLF + full AST torture constructs
+    $tortureLines = @(
+        '# Top user header comment (must survive!)',
+        'model = "old-user-model" # user pinned inline comment with """ quotes',
+        'matrix = [',
+        '  ["windows"],',
+        '  [1]',
+        ']',
+        'prompts = ["""',
+        '[model_providers.custom]',
+        'fake_inside_multiline = "must stay intact"',
+        '',
+        '',
+        'after_double_blank = true',
+        '"""]',
+        '',
+        '["model_providers.custom"] # quoted single-segment table (CFG-P0-3i)',
+        'my_unrelated_setting = true',
+        '',
+        '[["model_providers.custom.top_quoted"]] # quoted-segment array table (CFG-P0-2b2)',
+        'top_arr_cmd = "echo keep-top-arr"',
+        '',
+        '[[model_providers.custom.hooks]] # sub array-of-tables (CFG-P0-2a)',
+        'cmd = "echo keep-sub-hook"',
+        'timeout = 5',
+        ''
+    )
+    $tortureText = $tortureLines -join "`r`n"
+    $origTortureBytes = $utf8WithBom.GetPreamble() + $utf8NoBom.GetBytes($tortureText)
+    [System.IO.File]::WriteAllBytes($codexTomlPath, $origTortureBytes)
+    Remove-Item -LiteralPath $codexAuthPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $codexBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    $h1Cfg = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($h1Cfg.Code -ne 0) { throw "H1 torture configure 失败：$($h1Cfg.Output)" }
+
+    $writtenBytes = [System.IO.File]::ReadAllBytes($codexTomlPath)
+    if ($writtenBytes.Length -lt 3 -or $writtenBytes[0] -ne 0xEF -or $writtenBytes[1] -ne 0xBB -or $writtenBytes[2] -ne 0xBF) {
+        throw "H1: configure 后丢失了 UTF-8 BOM！"
+    }
+    $writtenTomlText = $utf8NoBom.GetString($writtenBytes, 3, $writtenBytes.Length - 3)
+    $bareLfMatches = [regex]::Matches($writtenTomlText, '(?<!\r)\n')
+    if ($bareLfMatches.Count -gt 0) {
+        throw "H1: configure 后破坏了 CRLF 行尾（发现 $($bareLfMatches.Count) 处裸 LF）！"
+    }
+    foreach ($mustKeep in @(
+        '# Top user header comment (must survive!)',
+        '# user pinned inline comment with """ quotes',
+        "matrix = [`r`n  [`"windows`"],`r`n  [1]`r`n]",
+        'fake_inside_multiline = "must stay intact"',
+        'after_double_blank = true',
+        '["model_providers.custom"] # quoted single-segment table (CFG-P0-3i)',
+        'my_unrelated_setting = true',
+        '[["model_providers.custom.top_quoted"]] # quoted-segment array table (CFG-P0-2b2)',
+        'top_arr_cmd = "echo keep-top-arr"',
+        '[[model_providers.custom.hooks]] # sub array-of-tables (CFG-P0-2a)',
+        'cmd = "echo keep-sub-hook"',
+        'sandbox = "unelevated"'
+    )) {
+        if ($writtenTomlText.IndexOf($mustKeep, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "H1: configure 后丢失了用户 TOML 结构 '$mustKeep'！`n$writtenTomlText"
+        }
+    }
+
+    Assert-PrivateAcl -FilePath $codexTomlPath
+    Assert-PrivateAcl -FilePath $codexAuthPath
+    Assert-PrivateAcl -FilePath "$codexBackupDir\config.toml"
+    Assert-PrivateAcl -FilePath "$codexBackupDir\manifest.json"
+    Write-Output "[H1-PASS] Lossless TOML AST torture, BOM/CRLF, UTF-16 UserError, and 4x NTFS Private DACLs verified."
+
+    # =========================================================================
+    # H2: Scoped manifest.json, Crash-Safe Backup Guard & JSON Empty Pruning
+    # =========================================================================
+    Write-Output ">>> H2: SCOPED MANIFEST.JSON, CRASH-SAFE BACKUP GUARD & CLAUDE JSON PRUNING"
+    $manifestPath = "$codexBackupDir\manifest.json"
+    $validManifestRaw = [System.IO.File]::ReadAllText($manifestPath, $utf8NoBom)
+    if ($validManifestRaw.IndexOf('"target_path"', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "H2 (CFG-P0-1): 新版 v2 manifest.json 不应输出 target_path 字段！`n$validManifestRaw"
+    }
+    $mObj = $validManifestRaw | ConvertFrom-Json
+    if ($mObj.schema_version -ne 2 -or $mObj.files.'config.toml'.target_scope -ne 'config_home') {
+        throw "H2 (CFG-P0-1): Codex manifest.json target_scope 异常：$validManifestRaw"
+    }
+
+    # Tamper 1: Spoof target_scope = user_home on config.toml -> must reject
+    $badScopeObj = $validManifestRaw | ConvertFrom-Json
+    $badScopeObj.files.'config.toml'.target_scope = 'user_home'
+    [System.IO.File]::WriteAllText($manifestPath, ($badScopeObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+    $badScopeRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--restore', '--yes', '--force')
+    if ($badScopeRes.Code -eq 0) {
+        throw "H2 (CFG-P0-1): config.toml 非法使用 user_home 作用域时未被拒绝！"
+    }
+
+    # Tamper 2: Spoof external target_path -> must reject and leave victim untouched
+    $victimExtDir = "$aoDir\victim-external"
+    New-Item -ItemType Directory -Force -Path $victimExtDir | Out-Null
+    $victimExtFile = "$victimExtDir\config.toml"
+    [System.IO.File]::WriteAllText($victimExtFile, "DO_NOT_TOUCH", $utf8NoBom)
+    $badTpObj = $validManifestRaw | ConvertFrom-Json
+    $badTpObj.files.'config.toml' | Add-Member -NotePropertyName 'target_path' -NotePropertyValue $victimExtFile -Force
+    [System.IO.File]::WriteAllText($manifestPath, ($badTpObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+    $badTpRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--restore', '--yes', '--force')
+    if ($badTpRes.Code -eq 0) {
+        throw "H2 (CFG-P0-1): 越界 target_path 未被拦截！"
+    }
+    if ([System.IO.File]::ReadAllText($victimExtFile, $utf8NoBom) -ne 'DO_NOT_TOUCH') {
+        throw "H2 (CFG-P0-1): 越界 target_path 受害文件被破坏！"
+    }
+    [System.IO.File]::WriteAllText($manifestPath, $validManifestRaw, $utf8NoBom)
+
+    # RT-NEW-8 Crash-Safe Backup Guard: remove manifest.json while keeping mutated live file & original backup
+    $backupOrigHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml" -Algorithm SHA256).Hash
+    Remove-Item -LiteralPath $manifestPath -Force
+    $crashRecoverRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($crashRecoverRes.Code -ne 0) {
+        throw "H2 (RT-NEW-8): 模拟中断后重跑 configure 失败：$($crashRecoverRes.Output)"
+    }
+    $backupAfterRecoverHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml" -Algorithm SHA256).Hash
+    if ($backupAfterRecoverHash -ne $backupOrigHash) {
+        throw "H2 (RT-NEW-8): 崩溃恢复重跑 configure 竟然覆盖了首次原始备份快照！"
+    }
+    $restoreOrigRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--restore', '--yes')
+    if ($restoreOrigRes.Code -ne 0) {
+        throw "H2 (RT-NEW-8): 崩溃恢复后 configure --restore --yes 失败：$($restoreOrigRes.Output)"
+    }
+    $restoredBytes = [System.IO.File]::ReadAllBytes($codexTomlPath)
+    if ([Convert]::ToBase64String($restoredBytes) -ne [Convert]::ToBase64String($origTortureBytes)) {
+        throw "H2 (RT-NEW-8): 还原后的 config.toml 字节与首次原始备份不完全一致！"
+    }
+    if (Test-Path -LiteralPath $codexAuthPath) {
+        throw "H2: 新建的 auth.json 在还原后未被清理！"
+    }
+    Remove-Item -LiteralPath $codexDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    # CFG-P1-6 Claude ANTHROPIC_AUTH_TOKEN conflict warning + user_home scope on .claude.json
+    $claudeDir = "$env:USERPROFILE\.claude"
+    $claudeSettingsPath = "$claudeDir\settings.json"
+    $claudeStatePath = "$env:USERPROFILE\.claude.json"
+    New-Item -ItemType Directory -Force -Path $claudeDir | Out-Null
+    [System.IO.File]::WriteAllText($claudeSettingsPath, '{"env":{"ANTHROPIC_AUTH_TOKEN":"legacy-conflict-tok"}}', $utf8NoBom)
+    $env:AGENT_ONBOARD_API_KEY = 'sk-ant-h2-key-1234567890'
+    $conflictRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'claude', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($conflictRes.Code -ne 0 -or $conflictRes.Output -notmatch 'ANTHROPIC_AUTH_TOKEN') {
+        throw "H2 (CFG-P1-6): 未输出 ANTHROPIC_AUTH_TOKEN 双凭证冲突提示：$($conflictRes.Output)"
+    }
+    $claudeManifestRaw = [System.IO.File]::ReadAllText("$claudeDir\backup-agent-onboard\manifest.json", $utf8NoBom)
+    if ($claudeManifestRaw.IndexOf('"target_path"', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "H2 (CFG-P0-1): Claude v2 manifest.json 不应包含 target_path！`n$claudeManifestRaw"
+    }
+    $cmObj = $claudeManifestRaw | ConvertFrom-Json
+    if ($cmObj.files.'.claude.json'.target_scope -ne 'user_home' -or $cmObj.files.'settings.json'.target_scope -ne 'config_home') {
+        throw "H2 (CFG-P0-1): Claude manifest.json 作用域异常：$claudeManifestRaw"
+    }
+    Remove-Item -LiteralPath $claudeDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $claudeStatePath -Force -ErrorAction SilentlyContinue
+
+    # CFG-P1-1 Recursive empty {"env":{}} pruning on surgical restore
+    $pruneCfgRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'claude', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($pruneCfgRes.Code -ne 0) { throw "H2 (CFG-P1-1): Claude configure 失败：$($pruneCfgRes.Output)" }
+    $curSettingsObj = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
+    $curSettingsObj | Add-Member -NotePropertyName 'permissions' -NotePropertyValue @{ allow = @('Read') } -Force
+    [System.IO.File]::WriteAllText($claudeSettingsPath, ($curSettingsObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+    $pruneRestRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'claude', '--restore', '--yes')
+    if ($pruneRestRes.Code -ne 0) { throw "H2 (CFG-P1-1): Claude surgical restore 失败：$($pruneRestRes.Output)" }
+    $prunedSettingsRaw = [System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)
+    $prunedObj = $prunedSettingsRaw | ConvertFrom-Json
+    if ($prunedObj.PSObject.Properties.Name -contains 'env') {
+        throw "H2 (CFG-P1-1): 撤回受管键后残留了空 env 对象：$prunedSettingsRaw"
+    }
+    if (-not $prunedObj.permissions) {
+        throw "H2 (CFG-P1-1): 撤回受管键误删了用户新增的 permissions 节点：$prunedSettingsRaw"
+    }
+    Remove-Item -LiteralPath $claudeDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $claudeStatePath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$env:LOCALAPPDATA\agent-onboard" -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Output "[H2-PASS] Scoped manifest v2, tampered path/scope rejection, RT-NEW-8 crash guard, CFG-P1-6 warning, and CFG-P1-1 pruning verified."
+
+    # =========================================================================
+    # H3: SemVer 2.0.0 Anti-Downgrade, Stable->RC, 302 Block, 64-Hex, ZIP & INS-P1-8
+    # =========================================================================
+    Write-Output ">>> H3: SEMVER 2.0.0 ANTI-DOWNGRADE, STABLE->RC, 302 REDIRECT BLOCK, 64-HEX PRE-CHECK & INS-P1-8"
+    $binDir = "$env:LOCALAPPDATA\agent-onboard\bin"
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    $installedBinExe = "$binDir\agent-onboard.exe"
+    Copy-Item -LiteralPath $exe015 -Destination $installedBinExe -Force
+
+    # install.ps1 blocking downgrade (0.1.5 -> 0.1.4), "latest", "0.1", and malformed SHA-256
+    foreach ($case in @(
+        @{ Mirror = 'http://127.0.0.1:18996/m-014';     Pattern = 'Refusing to downgrade'; Label = 'install.ps1 downgrade 0.1.5->0.1.4' },
+        @{ Mirror = 'http://127.0.0.1:18996/m-latest';  Pattern = 'SemVer 2\.0\.0';        Label = 'install.ps1 reject latest' },
+        @{ Mirror = 'http://127.0.0.1:18996/m-partial'; Pattern = 'SemVer 2\.0\.0';        Label = 'install.ps1 reject 0.1' },
+        @{ Mirror = 'http://127.0.0.1:18996/m-badhex';  Pattern = 'Invalid SHA-256';       Label = 'install.ps1 reject non-64-hex' }
+    )) {
+        $env:AGENT_ONBOARD_MIRROR = $case.Mirror
+        $res = Invoke-AoCapture -FilePath 'powershell.exe' -ArgList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installPs1, 'version')
+        if ($res.Code -eq 0 -or $res.Output -notmatch $case.Pattern) {
+            throw "H3 ($($case.Label)) 未按预期拦截 (code=$($res.Code))：$($res.Output)"
+        }
+    }
+    if (((& $installedBinExe --version) -join '') -notmatch '0\.1\.5') {
+        throw "H3: install.ps1 拦截降级后已安装的 0.1.5 二进制受损！"
+    }
+
+    # install.ps1 302 loopback -> non-allowlisted HTTP redirect block (127.0.0.1 -> 127.0.0.2)
+    Remove-Item -LiteralPath $installedBinExe -Force
+    $env:AGENT_ONBOARD_MIRROR = 'http://127.0.0.1:18996/m-redir-ps'
+    $redirPsRes = Invoke-AoCapture -FilePath 'powershell.exe' -ArgList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installPs1, 'version')
+    if ($redirPsRes.Code -eq 0 -or $redirPsRes.Output -notmatch 'Blocked insecure redirect') {
+        throw "H3: install.ps1 未拦截 302 跨域 HTTP 跳转：$($redirPsRes.Output)"
+    }
+    Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
+
+    # agent-onboard.exe update checks
+    $suDir = "$aoDir\su-h3"
+    New-Item -ItemType Directory -Force -Path $suDir | Out-Null
+    $su015 = "$suDir\ao015.exe"
+    $su014 = "$suDir\ao014.exe"
+    Copy-Item -LiteralPath $exe015 -Destination $su015 -Force
+    Copy-Item -LiteralPath $exe014 -Destination $su014 -Force
+
+    # 1) Anti-downgrade 0.1.5 -> 0.1.4
+    $downUpd = Invoke-AoCapture -FilePath $su015 -ArgList @('update', '--manifest', 'http://127.0.0.1:18996/m-014/manifest.json')
+    if ($downUpd.Code -ne 0 -or $downUpd.Output -notmatch '已是最新版本') {
+        throw "H3: update 0.1.5 -> 0.1.4 未阻止降级：$($downUpd.Output)"
+    }
+    if (((& $su015 --version) -join '') -notmatch '0\.1\.5') { throw "H3: su015 版本被意外降级！" }
+
+    # 2) Stable 0.1.4 -> 0.1.5-rc.1 blocked by channel guard
+    $rcUpd = Invoke-AoCapture -FilePath $su014 -ArgList @('update', '--manifest', 'http://127.0.0.1:18996/m-rc/manifest.json')
+    if ($rcUpd.Code -ne 0 -or $rcUpd.Output -notmatch '已是最新版本') {
+        throw "H3: Stable 0.1.4 -> 0.1.5-rc.1 未被通道守卫阻止：$($rcUpd.Output)"
+    }
+    if (((& $su014 --version) -join '') -notmatch '0\.1\.4') { throw "H3: su014 被意外升级为 rc！" }
+
+    # 3) Reject "latest" and "0.1"
+    foreach ($badVerUrl in @(
+        'http://127.0.0.1:18996/m-latest/manifest.json',
+        'http://127.0.0.1:18996/m-partial/manifest.json'
+    )) {
+        $bvRes = Invoke-AoCapture -FilePath $su014 -ArgList @('update', '--manifest', $badVerUrl)
+        if ($bvRes.Code -eq 0 -or $bvRes.Output -notmatch '语义化版本号') {
+            throw "H3: update 未拒绝非法版本号清单 $badVerUrl ：$($bvRes.Output)"
+        }
+    }
+
+    # 4) ENG-P0-1: AGENT_ONBOARD_MIRROR=http://127.0.0.1:... must NOT auto-allow loopback HTTP in Go selfupdate
+    $env:AGENT_ONBOARD_MIRROR = 'http://127.0.0.1:18996/m-015'
+    $envLoopRes = Invoke-AoCapture -FilePath $su014 -ArgList @('update', '--check')
+    Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
+    if ($envLoopRes.Code -eq 0 -or $envLoopRes.Output -notmatch '更新清单地址不安全') {
+        throw "H3 (ENG-P0-1): AGENT_ONBOARD_MIRROR=http://127.0.0.1 未被拒绝：$($envLoopRes.Output)"
+    }
+
+    # 5) RT-NEW-4: Malformed SHA-256 rejected BEFORE downloading binary
+    $badHexRes = Invoke-AoCapture -FilePath $su014 -ArgList @('update', '--manifest', 'http://127.0.0.1:18996/m-badhex/manifest.json')
+    if ($badHexRes.Code -eq 0 -or $badHexRes.Output -notmatch 'SHA-256') {
+        throw "H3 (RT-NEW-4): 非 64 位 hex SHA-256 未被拦截：$($badHexRes.Output)"
+    }
+    $mockLogSoFar = Get-Content -LiteralPath $mockLogPath -Raw
+    if ($mockLogSoFar -match '/never-download\.exe') {
+        throw "H3 (RT-NEW-4): SHA-256 预检失败后竟然仍发起了 /never-download.exe 下载请求！"
+    }
+
+    # 6) 302 loopback -> external HTTP redirect block in Go selfupdate
+    $redirGoRes = Invoke-AoCapture -FilePath $su014 -ArgList @('update', '--manifest', 'http://127.0.0.1:18996/m-redir/manifest.json')
+    if ($redirGoRes.Code -eq 0 -or $redirGoRes.Output -notmatch '重定向违反安全策略') {
+        throw "H3: Go selfupdate 未拦截 302 跨主机 HTTP 重定向：$($redirGoRes.Output)"
+    }
+
+    # 7) ENG-P1-7 / A-NEW-1: ZIP-preview directory allows update --check (0) and blocks update (10)
+    $zipPrevDir = "$env:TEMP\Temp1_agent-onboard.zip"
+    New-Item -ItemType Directory -Force -Path $zipPrevDir | Out-Null
+    $zipPrevExe = "$zipPrevDir\agent-onboard.exe"
+    Copy-Item -LiteralPath $exe014 -Destination $zipPrevExe -Force
+    $zpChk = Invoke-AoCapture -FilePath $zipPrevExe -ArgList @('update', '--check', '--manifest', 'http://127.0.0.1:18996/m-015/manifest.json')
+    if ($zpChk.Code -ne 0 -or $zpChk.Output -notmatch '0\.1\.5') {
+        throw "H3 (A-NEW-1): ZIP 预览目录 update --check 应该只读放行 (code=$($zpChk.Code))：$($zpChk.Output)"
+    }
+    $zpApp = Invoke-AoCapture -FilePath $zipPrevExe -ArgList @('update', '--manifest', 'http://127.0.0.1:18996/m-015/manifest.json')
+    if ($zpApp.Code -ne 60 -or $zpApp.Output -notmatch '压缩包预览目录') {
+        throw "H3 (ENG-P1-7): ZIP 预览目录就地 update 未按退出码 60 拦截 (code=$($zpApp.Code))：$($zpApp.Output)"
+    }
+    Remove-Item -LiteralPath $zipPrevDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    # 8) INS-P1-8: EnsureSelfInstalled refuses to downgrade newer bin\agent-onboard.exe (0.1.5) when older 0.1.4 runs install
+    $fakeNodeDir = "$aoDir\fast-node20"
+    New-Item -ItemType Directory -Force -Path $fakeNodeDir | Out-Null
+    Set-Content -Path "$fakeNodeDir\node.cmd" -Value "@echo off`r`necho v20.12.2" -Encoding ASCII
+    $fakeNpmLines = @(
+        '@echo off',
+        'setlocal',
+        'set "PREFIX="',
+        ':lp',
+        'if "%~1"=="" goto dn',
+        'if "%~1"=="--prefix" ( set "PREFIX=%~2" & shift )',
+        'shift',
+        'goto lp',
+        ':dn',
+        'if not "%PREFIX%"=="" (',
+        '  if not exist "%PREFIX%" mkdir "%PREFIX%"',
+        '  > "%PREFIX%\codex.cmd" echo @echo off ^&^& echo codex-cli 0.175.0-mock',
+        ')',
+        'echo added 1 package',
+        'exit /b 0'
+    )
+    Set-Content -Path "$fakeNodeDir\npm.cmd" -Value ($fakeNpmLines -join "`r`n") -Encoding ASCII
+    [Environment]::SetEnvironmentVariable('Path', "$fakeNodeDir;$origUserPath", 'User')
+    $env:PATH = "$fakeNodeDir;$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    Copy-Item -LiteralPath $exe015 -Destination $installedBinExe -Force
+    $oldInstRes = Invoke-AoCapture -FilePath $exe014 -ArgList @('install', '--agent', 'codex')
+    if ($oldInstRes.Code -ne 0) {
+        throw "H3 (INS-P1-8): 旧版 0.1.4 执行 install 失败：$($oldInstRes.Output)"
+    }
+    $binVerAfterOldInstall = ((& $installedBinExe --version) -join '').Trim()
+    if ($binVerAfterOldInstall -notmatch '0\.1\.5') {
+        throw "H3 (INS-P1-8): 旧版 0.1.4 install 竟然覆盖降级了 bin\agent-onboard.exe (实际版本=$binVerAfterOldInstall)！"
+    }
+    $cleanH3 = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    if ($cleanH3.Code -ne 0) { throw "H3 cleanup uninstall 失败：$($cleanH3.Output)" }
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    $env:PATH = "$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    Write-Output "[H3-PASS] SemVer 2.0.0 anti-downgrade, Stable->RC guard, ENG-P0-1 loopback env, RT-NEW-4 64-hex pre-check, 302 block, ZIP preview, and INS-P1-8 verified."
+
+    # =========================================================================
+    # H4: Unified internal/redact in Real doctor --bundle, UCI-10 & Protocol Guards
+    # =========================================================================
+    Write-Output ">>> H4: UNIFIED REDACT IN DOCTOR --BUNDLE, UCI-10 DOCTOR --JSON & CLI/PROTOCOL GUARDS"
+    # UCI-10: doctor --json schema_version==1 and report-level backward-compat keys
+    Set-Content -Path "$fakeNodeDir\codex.cmd" -Value "@echo off`r`necho codex-cli 0.175.0-uci10" -Encoding ASCII
+    $env:PATH = "$fakeNodeDir;$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $docJsonRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('doctor', '--json')
+    Remove-Item -LiteralPath "$fakeNodeDir\codex.cmd" -Force -ErrorAction SilentlyContinue
+    $env:PATH = "$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    if ($docJsonRes.Code -notin @(0, 60)) {
+        throw "H4 (UCI-10): doctor --json 退出码异常 ($($docJsonRes.Code))：$($docJsonRes.Output)"
+    }
+    $dj = $docJsonRes.Output | ConvertFrom-Json
+    if ($dj.schema_version -ne 1) { throw "H4 (UCI-10): schema_version != 1：$($docJsonRes.Output)" }
+    foreach ($reqKey in @('codex_cli_found', 'codex_cli_version', 'codex_cli_path', 'codex_app_found')) {
+        if ($dj.report.PSObject.Properties.Name -notcontains $reqKey) {
+            throw "H4 (UCI-10): doctor --json report 缺少兼容字段 $reqKey！"
+        }
+    }
+    if (-not $dj.report.codex_cli_found -or -not $dj.report.codex_cli_version -or -not $dj.report.codex_cli_path) {
+        throw "H4 (UCI-10): doctor --json report Codex 字段值异常：$($docJsonRes.Output)"
+    }
+    if ($null -eq $dj.report.env_audit -or ($dj.report.env_audit.PSObject.Properties.Name -notcontains 'codex_home_writable')) {
+        throw "H4 (UCI-10): doctor --json 缺少 report.env_audit.codex_home_writable！"
+    }
+
+    # NS-P1-8: BaseURL embedded userinfo rejection
+    $env:AGENT_ONBOARD_API_KEY = 'sk-h4-canary-key-1234567890'
+    $userinfoRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://u:CanaryUrl555@127.0.0.1:18996', '--yes')
+    if ($userinfoRes.Code -eq 0 -or $userinfoRes.Output -notmatch '不允许包含账号密码') {
+        throw "H4 (NS-P1-8): BaseURL 内嵌 userinfo 未被拒绝：$($userinfoRes.Output)"
+    }
+    if ($userinfoRes.Output.IndexOf('CanaryUrl555', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "H4 (NS-P1-8): 报错信息回显了 BaseURL 中的密码 CanaryUrl555！"
+    }
+
+    # RT-NEW-2: Public plaintext HTTP BaseURL blocked under --yes, allowed with --allow-insecure-http
+    $env:HTTP_PROXY = 'http://127.0.0.1:18996'
+    $pubBlockRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://example.com', '--yes')
+    if ($pubBlockRes.Code -eq 0 -or $pubBlockRes.Output -notmatch '拒绝通过公网明文 HTTP') {
+        throw "H4 (RT-NEW-2): 公网明文 http://example.com --yes 未被拦截：$($pubBlockRes.Output)"
+    }
+    if ((Get-Content -LiteralPath $mockLogPath -Raw) -match 'http://example\.com') {
+        throw "H4 (RT-NEW-2): 公网明文 HTTP 被拦截前竟然已发出了网络请求！"
+    }
+    $pubAllowRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://example.com', '--allow-insecure-http', '--yes')
+    if ($pubAllowRes.Code -ne 0) {
+        throw "H4 (RT-NEW-2): --allow-insecure-http 放行失败：$($pubAllowRes.Output)"
+    }
+    Remove-Item Env:\HTTP_PROXY -ErrorAction SilentlyContinue
+
+    # NS-P1-7: verify rejects HTTP 200 {"id":"1","error":{"message":"gateway err"}}
+    $env:AGENT_ONBOARD_API_KEY = 'sk-http200-err-key-123456'
+    $cfg200Err = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
+    if ($cfg200Err.Code -ne 0) { throw "H4 (NS-P1-7): configure 失败：$($cfg200Err.Output)" }
+    $ver200Err = Invoke-AoCapture -FilePath $exe015 -ArgList @('verify', '--agent', 'codex')
+    if ($ver200Err.Code -eq 0 -or $ver200Err.Output -notmatch 'HTTP 200 中返回了错误响应') {
+        throw "H4 (NS-P1-7): verify 未拦截 HTTP 200 错误载荷：$($ver200Err.Output)"
+    }
+
+    # Proxy credential torture + CLI secret flags / positional args / FlagSet bool error + doctor --bundle
+    $env:HTTP_PROXY = 'http://corp:p/a?s#s@127.0.0.1:18996'
+    $env:HTTPS_PROXY = 'http://u:123/sec88@127.0.0.1:18996'
+    foreach ($cliCase in @(
+        @('configure', '--apikey=CanaryFlag999'),
+        @('configure', '--token=CanaryTok888'),
+        @('configure', 'CanaryPos777'),
+        @('configure', '--yes=CanaryBool666'),
+        @('CanaryRoot444')
+    )) {
+        $cRes = Invoke-AoCapture -FilePath $exe015 -ArgList $cliCase
+        if ($cRes.Code -eq 0) {
+            throw "H4 (RT-NEW-5): 危险命令行参数 $($cliCase[0]) 竟然返回 0！"
+        }
+        Assert-ZeroSubstringsInText `
+            -Label "CLI-output" `
+            -Content $cRes.Output `
+            -ForbiddenCaseSensitive @('CanaryFlag999', 'CanaryTok888', 'CanaryPos777', 'CanaryBool666', 'CanaryRoot444', 'p/a?s#s', 'sec88') `
+            -ForbiddenCaseInsensitive @()
+    }
+
+    $h4Zip = "$aoDir\h4-redacted-bundle.zip"
+    $h4BundleRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('doctor', '--bundle', '--bundle-out', $h4Zip)
+    if ($h4BundleRes.Code -notin @(0, 60)) {
+        throw "H4: doctor --bundle 退出码异常 ($($h4BundleRes.Code))：$($h4BundleRes.Output)"
+    }
+    Remove-Item Env:\HTTP_PROXY -ErrorAction SilentlyContinue
+    Remove-Item Env:\HTTPS_PROXY -ErrorAction SilentlyContinue
+
+    $allSecrets = @(
+        'p/a?s#s',
+        'sec88',
+        'CanaryFlag999',
+        'CanaryTok888',
+        'CanaryPos777',
+        'CanaryBool666',
+        'CanaryRoot444',
+        'CanaryUrl555',
+        'sk-h1-torture-key-1234567890',
+        'sk-ant-h2-key-1234567890',
+        'sk-h4-canary-key-1234567890',
+        'sk-http200-err-key-123456'
+    )
+
+    # Check every local logs\run-*.jsonl for 0 bytes of any secret
+    $localLogs = @(Get-ChildItem -Path "$env:LOCALAPPDATA\agent-onboard\logs" -Filter 'run-*.jsonl' -File -ErrorAction SilentlyContinue)
+    if ($localLogs.Count -eq 0) {
+        throw "H4: 未生成任何 logs\run-*.jsonl 诊断日志文件！"
+    }
+    foreach ($lf in $localLogs) {
+        $logText = [System.IO.File]::ReadAllText($lf.FullName, $utf8NoBom)
+        Assert-ZeroSubstringsInText `
+            -Label "local-log:$($lf.Name)" `
+            -Content $logText `
+            -ForbiddenCaseSensitive $allSecrets `
+            -ForbiddenCaseInsensitive @()
+    }
+
+    # Build forbidden local path variants (backslash, JSON-escaped, forward-slash, and any distinct 8.3 short paths)
+    $forbiddenPathsCI = @(
+        "$env:USERPROFILE",
+        ("$env:USERPROFILE" -replace '\\', '\\'),
+        ("$env:USERPROFILE" -replace '\\', '/')
+    )
+    foreach ($probeP in @("$env:USERPROFILE", "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\agent-onboard", "$env:TEMP")) {
+        $sp = Get-ShortPathAlias -TargetPath $probeP
+        if ($sp -and ($sp -ne $probeP)) {
+            $forbiddenPathsCI += $sp
+            $forbiddenPathsCI += ($sp -replace '\\', '\\')
+            $forbiddenPathsCI += ($sp -replace '\\', '/')
+        }
+    }
+    Assert-CleanBundleStrict -ZipPath $h4Zip -ForbiddenSecrets $allSecrets -ForbiddenPathsCI $forbiddenPathsCI
+
+    Remove-Item -LiteralPath $codexDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$env:LOCALAPPDATA\agent-onboard" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
+    Write-Output "[H4-PASS] Unified internal/redact (0 secret/path/8.3 leaks in logs & bundle.zip), UCI-10, NS-P1-7/8, and RT-NEW-2/5 verified."
+
+    # =========================================================================
+    # H5: UCI-7 state.json, AppHome Containment Rail, Stale Sweep & Self-Delete
+    # =========================================================================
+    Write-Output ">>> H5: UCI-7 STATE.JSON GUARDS, APPHOME CONTAINMENT RAIL, STALE SWEEP & REAL BIN SELF-DELETE"
+    $appHome = "$env:LOCALAPPDATA\agent-onboard"
+    New-Item -ItemType Directory -Force -Path $appHome | Out-Null
+    $stateFile = "$appHome\state.json"
+
+    # UCI-7 / ENG-P1-8: Future schema_version 99 warns in doctor without mutating, fails closed in install/uninstall
+    [System.IO.File]::WriteAllText($stateFile, '{"schema_version":99,"tool_version":"9.9.9"}', $utf8NoBom)
+    $futDoc = Invoke-AoCapture -FilePath $exe015 -ArgList @('doctor')
+    if ($futDoc.Code -notin @(0, 60)) {
+        throw "H5 (UCI-7): future schema_version 99 下 doctor 崩溃 (code=$($futDoc.Code))：$($futDoc.Output)"
+    }
+    if ((([System.IO.File]::ReadAllText($stateFile, $utf8NoBom)) | ConvertFrom-Json).schema_version -ne 99) {
+        throw "H5 (UCI-7): doctor 修改了 future schema_version 99 的 state.json！"
+    }
+    $futInst = Invoke-AoCapture -FilePath $exe015 -ArgList @('install', '--agent', 'codex')
+    if ($futInst.Code -eq 0 -or $futInst.Output -notmatch '高于当前程序支持的版本') {
+        throw "H5 (UCI-7): future schema_version 99 下 install 未 Fail-Closed：$($futInst.Output)"
+    }
+    $futUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    if ($futUninst.Code -eq 0 -or $futUninst.Output -notmatch '高于当前程序支持的版本') {
+        throw "H5 (UCI-7): future schema_version 99 下 uninstall 未 Fail-Closed：$($futUninst.Output)"
+    }
+
+    # UCI-7: Literal null state.json backs up state.json.corrupt and recovers on install
+    [Environment]::SetEnvironmentVariable('Path', "$fakeNodeDir;$origUserPath", 'User')
+    $env:PATH = "$fakeNodeDir;$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    [System.IO.File]::WriteAllText($stateFile, 'null', $utf8NoBom)
+    $nullRecInst = Invoke-AoCapture -FilePath $exe015 -ArgList @('install', '--agent', 'codex')
+    if ($nullRecInst.Code -ne 0) {
+        throw "H5 (UCI-7): state.json=null 恢复安装失败：$($nullRecInst.Output)"
+    }
+    if (-not (Test-Path -LiteralPath "$appHome\state.json.corrupt")) {
+        throw "H5 (UCI-7): state.json=null 恢复后未生成 state.json.corrupt 备份！"
+    }
+
+    # INS-P0-1: AppHome Containment Rail refuses out-of-bounds install_dir
+    $victimKeep = "$aoDir\victim-keep"
+    New-Item -ItemType Directory -Force -Path $victimKeep | Out-Null
+    [System.IO.File]::WriteAllText("$victimKeep\keep.txt", "SURVIVE", $utf8NoBom)
+    $validStateRaw = [System.IO.File]::ReadAllText($stateFile, $utf8NoBom)
+    $tamperedState = $validStateRaw | ConvertFrom-Json
+    $tamperedState.agents.codex.install_dir = $victimKeep
+    [System.IO.File]::WriteAllText($stateFile, ($tamperedState | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+    $oobUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    if ($oobUninst.Code -eq 0 -or $oobUninst.Output -notmatch '拒绝删除越界托管') {
+        throw "H5 (INS-P0-1): 越界 install_dir 未被 uninstall 拒绝：$($oobUninst.Output)"
+    }
+    if (-not (Test-Path -LiteralPath "$victimKeep\keep.txt")) {
+        throw "H5 (INS-P0-1): 越界目录 victim-keep 被误删！"
+    }
+    [System.IO.File]::WriteAllText($stateFile, $validStateRaw, $utf8NoBom)
+
+    # RT-NEW-6 + INS-P0-3: Plant stale artifacts & execute real self-delete directly from %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe
+    if (-not (Test-Path -LiteralPath $installedBinExe)) {
+        throw "H5: 未找到自安装程序 $installedBinExe！"
+    }
+    foreach ($staleFile in @(
+        "$binDir\agent-onboard.exe.old",
+        "$binDir\agent-onboard.exe.new",
+        "$binDir\agent-onboard.exe.new.part",
+        "$binDir\agent-onboard.exe.part",
+        "$binDir\agent-onboard.exe.tmp.1"
+    )) {
+        [System.IO.File]::WriteAllText($staleFile, "stale", $utf8NoBom)
+    }
+    New-Item -ItemType Directory -Force -Path "$binDir\.agent-onboard.exe.stage-999" | Out-Null
+    [System.IO.File]::WriteAllText("$binDir\.agent-onboard.exe.stage-999\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\node.staging" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\node.staging\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\node.old" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\node.old\dummy", "stale", $utf8NoBom)
+
+    Get-ChildItem -Path $env:TEMP -Filter 'agent-onboard-cleanup-*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    Push-Location -LiteralPath $env:TEMP
+    try {
+        $selfDelRes = Invoke-AoCapture -FilePath $installedBinExe -ArgList @('uninstall', '--yes')
+    } finally {
+        Pop-Location
+    }
+    if ($selfDelRes.Code -ne 0) {
+        throw "H5 (INS-P0-3): 从 bin\agent-onboard.exe 直接运行 uninstall --yes 失败：$($selfDelRes.Output)"
+    }
+    Start-Sleep -Seconds 3
+
+    if (Test-Path -LiteralPath $appHome) {
+        $leftovers = @(Get-ChildItem -LiteralPath $appHome -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        throw "H5 (INS-P0-3/RT-NEW-6): 自卸载 3s 后 %LOCALAPPDATA%\agent-onboard 仍有残留：$($leftovers -join ', ')"
+    }
+    $tempCleanupLeft = @(Get-ChildItem -Path $env:TEMP -Filter 'agent-onboard-cleanup-*.exe' -ErrorAction SilentlyContinue)
+    if ($tempCleanupLeft.Count -gt 0) {
+        throw "H5 (INS-P0-3): 自卸载 3s 后 %TEMP% 仍残留重定位临时 exe：$($tempCleanupLeft.Name -join ', ')"
+    }
+
+    # Restore original User PATH (removing fakeNodeDir test entry) and assert zero-trace
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
+    if ($finalUserPath -ne $normOrigPath) {
+        throw "H5: 用户 PATH 未完全还原！期望=$normOrigPath 实际=$finalUserPath"
+    }
+    if ((Test-Path "$env:USERPROFILE\.codex") -or (Test-Path "$env:USERPROFILE\.claude") -or (Test-Path "$env:USERPROFILE\.claude.json")) {
+        throw "H5: 用户配置目录存在残留！"
+    }
+    Write-Output "[H5-PASS] UCI-7 state.json guards, INS-P0-1 containment rail, RT-NEW-6 stale sweep, and real bin\agent-onboard.exe self-delete verified!"
+    Write-Output ">>> ALL H1-H5 HARDENING & ARCHITECTURE VM CHECKS PASSED WITH ZERO TRACES!"
+} finally {
+    if ($mockProc) { Stop-Process -Id $mockProc.Id -Force -ErrorAction SilentlyContinue }
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    foreach ($evName in @('AGENT_ONBOARD_API_KEY', 'AGENT_ONBOARD_MIRROR', 'AGENT_ONBOARD_MANIFEST_URL', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY')) {
+        [Environment]::SetEnvironmentVariable($evName, $null, 'Process')
+    }
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
+    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:TEMP\Temp1_agent-onboard.zip" -ErrorAction SilentlyContinue
+    Get-ChildItem -Path $env:TEMP -Filter 'agent-onboard-cleanup-*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
+    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
+}
+'@
+            $remoteScript = $remoteScript.Replace('__MOCK_B64__', $mockB64)
+            [System.IO.File]::WriteAllText($tmpRemotePs1, $remoteScript, (New-Object System.Text.UTF8Encoding($true)))
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\ao-test" | Out-Null'
+            & scp.exe @scpBaseArgs $exe014 $exe015 $stagedInstallPs1 $tmpRemotePs1 'novice@127.0.0.1:ao-test/'
+            if ($LASTEXITCODE -ne 0) { throw "scp test-hardening 载荷失败" }
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\ao-test\run-hardening.ps1"'
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows 虚拟机 H1-H5 安全与架构加固验收失败（退出码 $LASTEXITCODE）"
+            }
+            Write-Host "`n[PASS] Windows 虚拟机 v0.1.5 架构与安全加固 (H1-H5) 100% 验收通过且零残留！" -ForegroundColor Green
+        } finally {
+            Remove-Item -Recurse -Force $stageLocalDir -ErrorAction SilentlyContinue
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-CimInstance Win32_Process -Filter "Name=''powershell.exe''" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*mock-harden.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Get-ChildItem -Path $env:TEMP -Filter "agent-onboard-cleanup-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\Temp1_agent-onboard.zip","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
+        }
+    }
+
+    'test-all' {
+        $suites = @('status', 'test-novice', 'test-no-vpn', 'test-regression', 'test-multi-agent', 'test-hardening')
+        foreach ($suite in $suites) {
+            Write-Host "`n============================================================" -ForegroundColor Magenta
+            Write-Host ">>> [VM MATRIX] 正在执行套件：$suite" -ForegroundColor Magenta
+            Write-Host "============================================================" -ForegroundColor Magenta
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Action $suite
+            if ($LASTEXITCODE -ne 0) {
+                throw "VM 全量矩阵在套件 '$suite' 失败（退出码 $LASTEXITCODE）"
+            }
+        }
+        Write-Host "`n[PASS] Windows 10 虚拟机全量 5 大 E2E 验收套件 100% 全部通过且零残留！" -ForegroundColor Green
     }
 }

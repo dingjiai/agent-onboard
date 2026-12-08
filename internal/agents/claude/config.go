@@ -403,13 +403,18 @@ func resolvePrevClaudeSettingsRecord(backupDir string, existing *config.BackupMa
 		}
 	}
 	backupPath := filepath.Join(backupDir, settingsFileName)
-	if _, err := os.Lstat(backupPath); err != nil {
+	_, backupErr := os.Lstat(backupPath)
+	backupExistsOnDisk := backupErr == nil
+	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
+	if !backupExistsOnDisk && !inCrashRecovery {
 		return nil
 	}
 	// Crash-recovery synthesis (RT-NEW-8): recover PreExisted/SectionCreated from pre-crash backup snapshot.
 	var origObj map[string]any
-	if raw, err := os.ReadFile(backupPath); err == nil {
-		origObj, _ = config.ParseJSONObject(raw, settingsFileName+"（备份）")
+	if backupExistsOnDisk {
+		if raw, err := os.ReadFile(backupPath); err == nil {
+			origObj, _ = config.ParseJSONObject(raw, settingsFileName+"（备份）")
+		}
 	}
 	if origObj == nil {
 		origObj = map[string]any{}
@@ -420,7 +425,7 @@ func resolvePrevClaudeSettingsRecord(backupDir string, existing *config.BackupMa
 	_, modelPre, _ := config.GetJSONPath(origObj, pathEnvModel)
 	return &config.FileBackupRecord{
 		Private:         true,
-		OriginalExisted: true,
+		OriginalExisted: backupExistsOnDisk,
 		ManagedEntries: []config.ManagedEntry{
 			{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, PreExisted: basePre, SectionCreated: !hasEnv},
 			{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, PreExisted: keyPre, SectionCreated: !hasEnv},
@@ -437,12 +442,17 @@ func resolvePrevClaudeStateRecord(backupDir string, existing *config.BackupManif
 		}
 	}
 	backupPath := filepath.Join(backupDir, stateFileName)
-	if _, err := os.Lstat(backupPath); err != nil {
+	_, backupErr := os.Lstat(backupPath)
+	backupExistsOnDisk := backupErr == nil
+	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
+	if !backupExistsOnDisk && !inCrashRecovery {
 		return nil
 	}
 	var origObj map[string]any
-	if raw, err := os.ReadFile(backupPath); err == nil {
-		origObj, _ = config.ParseJSONObject(raw, stateFileName+"（备份）")
+	if backupExistsOnDisk {
+		if raw, err := os.ReadFile(backupPath); err == nil {
+			origObj, _ = config.ParseJSONObject(raw, stateFileName+"（备份）")
+		}
 	}
 	if origObj == nil {
 		origObj = map[string]any{}
@@ -450,15 +460,17 @@ func resolvePrevClaudeStateRecord(backupDir string, existing *config.BackupManif
 	_, onboardPre, _ := config.GetJSONPath(origObj, DefaultKeyOnboarding)
 	var entries []config.ManagedEntry
 	if !onboardPre {
+		writtenSHA, _ := config.CanonicalJSONSHA256(DefaultKeyOnboarding, true)
 		entries = append(entries, config.ManagedEntry{
-			Path:       DefaultKeyOnboarding,
-			Policy:     config.PolicySetIfAbsent,
-			PreExisted: false,
+			Path:          DefaultKeyOnboarding,
+			Policy:        config.PolicySetIfAbsent,
+			PreExisted:    false,
+			WrittenSHA256: writtenSHA,
 		})
 	}
 	return &config.FileBackupRecord{
 		Private:         true,
-		OriginalExisted: true,
+		OriginalExisted: backupExistsOnDisk,
 		ManagedEntries:  entries,
 	}
 }

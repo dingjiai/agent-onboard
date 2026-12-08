@@ -329,10 +329,32 @@ func WriteManifestWithReport(backupDir string, m *BackupManifest) (string, error
 	return warn, nil
 }
 
+// HasPreCrashBackupDir reports whether backupDir already holds at least one backed-up file
+// on disk while manifest.json is absent (indicating an interrupted prior transaction, RT-NEW-8).
+func HasPreCrashBackupDir(backupDir string) bool {
+	if strings.TrimSpace(backupDir) == "" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(backupDir, ManifestFile)); err == nil {
+		return false
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !sameBaseName(e.Name(), ManifestFile) {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureFileBackup saves the first-touch original snapshot of name inside backupDir.
-// Repeated calls for a file already recorded in existing OR already present on disk inside
-// backupDir (e.g. when manifest.json is missing after an earlier mid-write interrupt/crash)
-// are strict no-ops so the user's true pre-onboarding backup is never clobbered.
+// Repeated calls for a file already recorded in existing, already present on disk inside
+// backupDir, or during crash recovery of an interrupted multi-file transaction (where absent
+// backup files denote files that did NOT pre-exist before the crashed run, RT-NEW-8)
+// are strict no-ops so the user's true pre-onboarding state is never clobbered.
 func EnsureFileBackup(backupDir string, existing *BackupManifest, name string, original []byte, existed, private bool) (string, error) {
 	if err := ValidateBackupKey(name); err != nil {
 		return "", err

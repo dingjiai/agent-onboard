@@ -7,3 +7,4 @@
 /测试用供应商.txt
 *供应商*.txt
 *.secret*
+AUDIT_*.md
