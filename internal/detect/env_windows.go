@@ -15,9 +15,10 @@ import (
 // directory writability checks for appHome and codexHome.
 func RunEnvAudit(appHome, codexHome string) EnvAudit {
 	audit := EnvAudit{
-		SmartAppControl: readSmartAppControlState(),
-		CmdAutoRun:      readCmdAutoRunEntries(),
-		System32InPath:  hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
+		SmartAppControl:        readSmartAppControlState(),
+		ControlledFolderAccess: readControlledFolderAccessState(),
+		CmdAutoRun:             readCmdAutoRunEntries(),
+		System32InPath:         hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
 	}
 	populateCommonEnvAudit(&audit, appHome, codexHome)
 	return audit
@@ -69,6 +70,51 @@ func readSmartAppControlState() string {
 		return "unknown"
 	}
 	return classifySmartAppControlState(uint32(val), true)
+}
+
+const (
+	cfaPolicySubkey   = `SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access`
+	cfaDefenderSubkey = `SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access`
+	cfaValueName      = "EnableControlledFolderAccess"
+)
+
+func readControlledFolderAccessState() string {
+	return resolveControlledFolderAccessState(readHKLMDWORDValue)
+}
+
+func resolveControlledFolderAccessState(readDWORD func(subkey, valueName string) (uint32, bool, error)) string {
+	val, exists, err := readDWORD(cfaPolicySubkey, cfaValueName)
+	if err != nil {
+		return "unknown"
+	}
+	if exists {
+		return classifyControlledFolderAccessState(val, true)
+	}
+	val, exists, err = readDWORD(cfaDefenderSubkey, cfaValueName)
+	if err != nil {
+		return "unknown"
+	}
+	return classifyControlledFolderAccessState(val, exists)
+}
+
+func readHKLMDWORDValue(subkey, valueName string) (uint32, bool, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, subkey, registry.QUERY_VALUE)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	defer k.Close()
+
+	val, _, err := k.GetIntegerValue(valueName)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return uint32(val), true, nil
 }
 
 func readCmdAutoRunEntries() []string {

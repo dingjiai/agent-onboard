@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPrepareCommand_BatchQuotingAndEnvSanitization(t *testing.T) {
@@ -266,5 +267,74 @@ func TestFirstVersionLineAndRunVersionProbe(t *testing.T) {
 	}
 	if ver != "v22.14.0" {
 		t.Fatalf("RunVersionProbe = %q, want v22.14.0", ver)
+	}
+}
+
+func TestPrepareCommand_NonBatchExeGetsWindowsBaseEnvAndWaitDelay(t *testing.T) {
+	tmpDir := t.TempDir()
+	exePath := filepath.Join(tmpDir, "node.exe")
+	baseEnv := []string{
+		"SystemRoot=" + resolveSystemRoot(os.Environ()),
+		"ComSpec=" + filepath.Join(tmpDir, "missing-cmd.exe"),
+		"PATHEXT=.CUSTOM",
+		"PATH=" + tmpDir,
+		"CUSTOM_KEEP=yes",
+	}
+
+	cmd, err := PrepareCommandWithBaseEnv(context.Background(), exePath, []string{"-v"}, baseEnv, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommandWithBaseEnv: %v", err)
+	}
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.CmdLine != "" {
+		t.Fatalf("expected non-batch .exe not to use CmdLine wrapper, got %q", cmd.SysProcAttr.CmdLine)
+	}
+	if cmd.WaitDelay != defaultCommandWaitDelay || cmd.WaitDelay <= 0 {
+		t.Fatalf("WaitDelay = %v, want %v", cmd.WaitDelay, defaultCommandWaitDelay)
+	}
+	if len(cmd.Env) == 0 {
+		t.Fatalf("expected non-empty cmd.Env even when extraEnv is nil")
+	}
+
+	comSpec, ok := lookupEnv(cmd.Env, "ComSpec")
+	if !ok || !strings.HasSuffix(strings.ToLower(comSpec), `\system32\cmd.exe`) {
+		t.Fatalf("expected canonical System32 ComSpec, got %q (ok=%v)", comSpec, ok)
+	}
+	pathExt, ok := lookupEnv(cmd.Env, "PATHEXT")
+	if !ok || !strings.Contains(strings.ToUpper(pathExt), ".EXE") || !strings.Contains(strings.ToUpper(pathExt), ".CMD") || !strings.Contains(strings.ToUpper(pathExt), ".BAT") {
+		t.Fatalf("expected canonical PATHEXT, got %q (ok=%v)", pathExt, ok)
+	}
+	pathVal, ok := lookupEnv(cmd.Env, "PATH")
+	if !ok || !strings.Contains(strings.ToLower(pathVal), `\system32`) {
+		t.Fatalf("expected System32 injected into PATH, got %q (ok=%v)", pathVal, ok)
+	}
+	if got, ok := lookupEnv(cmd.Env, "CUSTOM_KEEP"); !ok || got != "yes" {
+		t.Fatalf("expected baseEnv entry preserved, got %q (ok=%v)", got, ok)
+	}
+}
+
+func TestPrepareCommand_WaitDelayUnblocksGrandchildPipeHang(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	cmdExe := resolveSystemCmdExe(os.Environ())
+	cmd, err := PrepareCommand(ctx, cmdExe, []string{"/d", "/v:off", "/c", "ping", "-n", "5", "127.0.0.1"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommand: %v", err)
+	}
+	if cmd.WaitDelay != defaultCommandWaitDelay {
+		t.Fatalf("WaitDelay = %v, want %v", cmd.WaitDelay, defaultCommandWaitDelay)
+	}
+	// Override to a short delay for fast, deterministic test execution.
+	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.Dir = resolveSystemRoot(os.Environ())
+
+	start := time.Now()
+	_, runErr := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+	if runErr == nil {
+		t.Fatalf("expected context deadline error, got nil")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("WaitDelay failed to unblock pipe hang quickly: elapsed=%v", elapsed)
 	}
 }

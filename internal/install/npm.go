@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -141,11 +142,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
-	runner := n.Runner
-	if runner == nil {
-		runner = DefaultCommandRunner
-	}
-
 	var proxyCfg netutil.ProxyConfig
 	if n.ProxyConfig != nil {
 		proxyCfg = *n.ProxyConfig
@@ -159,6 +155,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		"npm_config_yes=true",
 		"npm_config_update_notifier=false",
 		"npm_config_userconfig=" + emptyNpmrc,
+		"npm_config_globalconfig=" + emptyNpmrc,
 		"npm_config_cache=" + npmCacheDir,
 	}
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
@@ -171,16 +168,25 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	)
 	for i, registry := range registries {
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		args := make([]string, 0, len(prefixArgs)+7)
+		args := make([]string, 0, len(prefixArgs)+8)
 		args = append(args, prefixArgs...)
 		args = append(args,
 			"install", "-g", pkgName,
 			"--registry="+registry,
 			"--prefix", installDir,
+			"--include=optional",
 			"--no-audit",
 			"--no-fund",
 		)
-		out, runErr := runner(installCtx, cmdBin, args, extraEnv)
+		var (
+			out    string
+			runErr error
+		)
+		if n.Runner != nil {
+			out, runErr = n.Runner(installCtx, cmdBin, args, extraEnv)
+		} else {
+			out, runErr = runNpmInstallCommand(installCtx, installDir, cmdBin, args, extraEnv)
+		}
 		cancel()
 		if runErr == nil {
 			installed = true
@@ -249,7 +255,15 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	installedBin := n.resolveInstalledBinary(binDir)
 	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer verCancel()
-	verOut, verErr := runner(verCtx, installedBin, []string{"--version"}, nil)
+	var (
+		verOut string
+		verErr error
+	)
+	if n.Runner != nil {
+		verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
+	} else {
+		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, nil)
+	}
 	if verErr != nil {
 		return &ui.UserError{
 			Title: fmt.Sprintf("%s 安装后验证失败", label),
@@ -654,6 +668,23 @@ func (n *NpmPackageInstaller) resolveInstalledBinary(binDir string) string {
 		return filepath.Join(binDir, binName+".cmd")
 	}
 	return filepath.Join(binDir, binName)
+}
+
+func sanitizeNpmBaseEnv(base []string) []string {
+	scrubbed := cmdutil.ScrubEnvPrefixExcept(base, "npm_config_", "npm_config_cafile", "npm_config_ca")
+	return cmdutil.UnsetEnv(scrubbed, "NODE_OPTIONS", "NODE_ENV")
+}
+
+func runNpmInstallCommand(ctx context.Context, workDir, name string, args []string, extraEnv []string) (string, error) {
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(ctx, name, args, sanitizeNpmBaseEnv(os.Environ()), extraEnv)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(workDir) != "" {
+		cmd.Dir = workDir
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func fileExists(path string) bool {

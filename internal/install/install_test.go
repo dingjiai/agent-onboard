@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -1296,5 +1297,235 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	}
 	if got := DefaultNpmInstallDir(appHome, "gemini"); got != filepath.Join(appHome, "agents", "gemini", "npm") {
 		t.Fatalf("DefaultNpmInstallDir(gemini) = %q", got)
+	}
+}
+
+func TestSanitizeNpmBaseEnv(t *testing.T) {
+	inherited := []string{
+		"PATH=/usr/bin",
+		"HTTP_PROXY=http://127.0.0.1:7890",
+		"HTTPS_PROXY=http://127.0.0.1:7890",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/corp.pem",
+		"npm_config_cafile=/etc/ssl/npm-ca.pem",
+		"NPM_CONFIG_CA=-----BEGIN CERTIFICATE-----",
+		"npm_config_registry=https://hijack.example",
+		"NPM_CONFIG_PROXY=http://127.0.0.1:9999",
+		"npm_config_https_proxy=http://127.0.0.1:9999",
+		"npm_config_@openai:registry=https://scoped.example",
+		"npm_config_omit=optional",
+		"NPM_CONFIG_OFFLINE=true",
+		"npm_config_production=true",
+		"NODE_OPTIONS=--require /tmp/evil.js",
+		"NODE_ENV=production",
+	}
+
+	got := sanitizeNpmBaseEnv(inherited)
+	findKey := func(target string) (string, bool) {
+		for _, entry := range got {
+			idx := strings.IndexByte(entry, '=')
+			if idx <= 0 {
+				continue
+			}
+			if strings.EqualFold(entry[:idx], target) {
+				return entry[idx+1:], true
+			}
+		}
+		return "", false
+	}
+
+	// Must be truly unset (absent, not KEY=).
+	for _, removed := range []string{
+		"npm_config_registry",
+		"NPM_CONFIG_PROXY",
+		"npm_config_https_proxy",
+		"npm_config_@openai:registry",
+		"npm_config_omit",
+		"NPM_CONFIG_OFFLINE",
+		"npm_config_production",
+		"NODE_OPTIONS",
+		"NODE_ENV",
+	} {
+		if val, ok := findKey(removed); ok {
+			t.Fatalf("expected %s truly unset, found %s=%q", removed, removed, val)
+		}
+	}
+
+	// CA & proxy env vars must remain intact.
+	for _, kept := range []string{
+		"PATH",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NODE_EXTRA_CA_CERTS",
+		"npm_config_cafile",
+		"NPM_CONFIG_CA",
+	} {
+		if _, ok := findKey(kept); !ok {
+			t.Fatalf("expected %s to be preserved in sanitized npm base env", kept)
+		}
+	}
+}
+
+func TestNpmPackageInstallerHygieneArgsAndProxyMatrix(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	runInstall := func(t *testing.T, proxyCfg netutil.ProxyConfig) (appHome string, capturedArgs, capturedExtraEnv []string) {
+		t.Helper()
+		appHome = t.TempDir()
+		nodeDir := filepath.Join(appHome, "node")
+		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
+		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(npmCliDir, "npm-cli.js"), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		inst := &CodexCLIInstaller{
+			AppHome:     appHome,
+			State:       state.New("0.1.0"),
+			NpmRegistry: "https://registry.npmmirror.com",
+			ProxyConfig: &proxyCfg,
+			PathStore:   &memPathStore{val: filepath.Join(t.TempDir(), "sysbin")},
+			Runner: func(_ context.Context, _ string, args []string, extraEnv []string) (string, error) {
+				if strings.Contains(strings.Join(args, " "), "install -g") {
+					capturedArgs = append([]string(nil), args...)
+					capturedExtraEnv = append([]string(nil), extraEnv...)
+					return "added 1 package", nil
+				}
+				return "codex-cli 0.174.0\n", nil
+			},
+		}
+		if err := inst.Install(context.Background()); err != nil {
+			t.Fatalf("Install failed: %v", err)
+		}
+		return appHome, capturedArgs, capturedExtraEnv
+	}
+
+	inherited := []string{
+		"PATH=/usr/bin",
+		"npm_config_proxy=http://127.0.0.1:9999",
+		"NPM_CONFIG_HTTPS_PROXY=http://127.0.0.1:9999",
+		"npm_config_@openai:registry=https://bad.example",
+		"npm_config_cafile=/etc/ssl/corp-ca.pem",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/corp-extra.pem",
+		"NODE_OPTIONS=--inspect=127.0.0.1:9999",
+		"NODE_ENV=production",
+	}
+
+	findEnv := func(env []string, key string) (string, bool) {
+		for _, entry := range env {
+			idx := strings.IndexByte(entry, '=')
+			if idx <= 0 {
+				continue
+			}
+			if strings.EqualFold(entry[:idx], key) {
+				return entry[idx+1:], true
+			}
+		}
+		return "", false
+	}
+
+	// 1. ProxyModeWinINETDead + inherited npm_config_proxy -> NO proxy env vars at all,
+	//    --include=optional in args, npm_config_globalconfig=emptyNpmrc in extraEnv.
+	appHomeDead, argsDead, extraDead := runInstall(t, netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Alive:       false,
+		ProbeTarget: "127.0.0.1:7890",
+	})
+	var sawIncludeOptional bool
+	for _, a := range argsDead {
+		if a == "--include=optional" {
+			sawIncludeOptional = true
+		}
+	}
+	if !sawIncludeOptional {
+		t.Fatalf("expected --include=optional in npm args, got %v", argsDead)
+	}
+	wantEmptyNpmrc := filepath.Join(appHomeDead, "cache", "empty.npmrc")
+	if v, ok := findEnv(extraDead, "npm_config_globalconfig"); !ok || v != wantEmptyNpmrc {
+		t.Fatalf("npm_config_globalconfig = (%q, ok=%v), want %q", v, ok, wantEmptyNpmrc)
+	}
+
+	finalDead := cmdutil.MergeEnv(sanitizeNpmBaseEnv(inherited), extraDead)
+	for _, forbidden := range []string{
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NO_PROXY",
+		"npm_config_proxy",
+		"npm_config_https_proxy",
+		"npm_config_@openai:registry",
+		"NODE_OPTIONS",
+		"NODE_ENV",
+	} {
+		if v, ok := findEnv(finalDead, forbidden); ok {
+			t.Fatalf("ProxyModeWinINETDead child env must not contain %s (got %q)", forbidden, v)
+		}
+	}
+	if v, ok := findEnv(finalDead, "npm_config_cafile"); !ok || v != "/etc/ssl/corp-ca.pem" {
+		t.Fatalf("expected npm_config_cafile preserved, got (%q, ok=%v)", v, ok)
+	}
+
+	// 2. ProxyModeWinINET + inherited npm_config_proxy -> ONLY ChildProxyEnv() HTTP_PROXY/HTTPS_PROXY/NO_PROXY.
+	_, _, extraAlive := runInstall(t, netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINET,
+		Source:      "wininet",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		Bypass:      "<local>;*.corp.local",
+		Alive:       true,
+		ProbeTarget: "127.0.0.1:7890",
+	})
+	finalAlive := cmdutil.MergeEnv(sanitizeNpmBaseEnv(inherited), extraAlive)
+	for _, wantKey := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		if v, ok := findEnv(finalAlive, wantKey); !ok || v == "" {
+			t.Fatalf("ProxyModeWinINET child env missing %s", wantKey)
+		}
+	}
+	for _, forbidden := range []string{"npm_config_proxy", "npm_config_https_proxy", "npm_config_@openai:registry"} {
+		if v, ok := findEnv(finalAlive, forbidden); ok {
+			t.Fatalf("ProxyModeWinINET child env must scrub stale %s (got %q)", forbidden, v)
+		}
+	}
+}
+
+func TestDefaultCommandRunner_UnsetsNodeOptions(t *testing.T) {
+	t.Setenv("NODE_OPTIONS", "--inspect=127.0.0.1:9999")
+	dir := t.TempDir()
+	var script string
+	if runtime.GOOS == "windows" {
+		script = filepath.Join(dir, "check_node_opts.cmd")
+		body := strings.Join([]string{
+			"@echo off",
+			"if defined NODE_OPTIONS (",
+			"  echo NODE_OPTIONS_LEAKED",
+			"  exit /b 1",
+			")",
+			"echo CLEAN_OK",
+			"",
+		}, "\r\n")
+		if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		script = filepath.Join(dir, "check_node_opts.sh")
+		body := "#!/bin/sh\nif [ -n \"$NODE_OPTIONS\" ]; then echo NODE_OPTIONS_LEAKED; exit 1; fi\necho CLEAN_OK\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := DefaultCommandRunner(context.Background(), script, nil, nil)
+	if err != nil {
+		t.Fatalf("DefaultCommandRunner failed (%v): %s", err, out)
+	}
+	if !strings.Contains(out, "CLEAN_OK") {
+		t.Fatalf("unexpected output: %q", out)
 	}
 }

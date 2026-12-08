@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"os"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 )
@@ -39,9 +40,9 @@ type Installer interface {
 // CommandRunner executes external commands; injectable for isolated unit tests.
 type CommandRunner func(ctx context.Context, name string, args []string, extraEnv []string) (string, error)
 
-// DefaultCommandRunner runs a real OS command with optional extra environment variables.
+// DefaultCommandRunner runs a real OS command with NODE_OPTIONS unset and optional extra environment variables.
 func DefaultCommandRunner(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
-	cmd, err := cmdutil.PrepareCommand(ctx, name, args, extraEnv)
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(ctx, name, args, cmdutil.UnsetEnv(os.Environ(), "NODE_OPTIONS"), extraEnv)
 	if err != nil {
 		return "", err
 	}

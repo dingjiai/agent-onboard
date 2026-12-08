@@ -274,6 +274,92 @@ func TestRunDoctorEnvAuditChecks(t *testing.T) {
 	if evalSAC == nil || evalSAC.Status != StatusPass {
 		t.Fatalf("expected evaluation SAC StatusPass, got %+v", evalSAC)
 	}
+
+	// Controlled Folder Access (CFA) checks:
+	// - enabled -> non-blocking StatusWarn with allowlist Fix + preserved in JSON
+	// - audit   -> StatusPass with empty Fix
+	// - off / block_disk_mod / audit_disk_mod / unknown -> omitted from Items, raw value in JSON
+	cfaStates := []struct {
+		state      string
+		wantItem   bool
+		wantStatus Status
+		wantFix    bool
+	}{
+		{state: "enabled", wantItem: true, wantStatus: StatusWarn, wantFix: true},
+		{state: "audit", wantItem: true, wantStatus: StatusPass, wantFix: false},
+		{state: "off", wantItem: false},
+		{state: "block_disk_mod", wantItem: false},
+		{state: "audit_disk_mod", wantItem: false},
+		{state: "unknown", wantItem: false},
+	}
+	for _, tc := range cfaStates {
+		t.Run("cfa_"+tc.state, func(t *testing.T) {
+			repCFA := Run(context.Background(), Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				ProxyOverride:  &direct,
+				EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{ControlledFolderAccess: tc.state, System32InPath: true} },
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+				DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+			})
+			if repCFA.HasBlockingFailure() {
+				t.Fatalf("CFA %q must not be blocking", tc.state)
+			}
+			var cfaItem *CheckItem
+			for i := range repCFA.Items {
+				if repCFA.Items[i].Name == "受控文件夹访问 (CFA)" {
+					cfaItem = &repCFA.Items[i]
+				}
+			}
+			if !tc.wantItem {
+				if cfaItem != nil {
+					t.Fatalf("CFA %q should be omitted from Items, got %+v", tc.state, cfaItem)
+				}
+			} else {
+				if cfaItem == nil || cfaItem.Status != tc.wantStatus || cfaItem.Blocking {
+					t.Fatalf("CFA %q item = %+v, want non-blocking %s", tc.state, cfaItem, tc.wantStatus)
+				}
+				if tc.wantFix && !strings.Contains(cfaItem.Fix, "允许应用通过受控文件夹访问") {
+					t.Fatalf("CFA %q expected allowlist Fix, got %q", tc.state, cfaItem.Fix)
+				}
+				if !tc.wantFix && cfaItem.Fix != "" {
+					t.Fatalf("CFA %q expected empty Fix, got %q", tc.state, cfaItem.Fix)
+				}
+			}
+			rawJSON, err := json.Marshal(repCFA)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			wantJSONField := `"controlled_folder_access":"` + tc.state + `"`
+			if !strings.Contains(string(rawJSON), wantJSONField) {
+				t.Fatalf("expected JSON to contain %s, got %s", wantJSONField, string(rawJSON))
+			}
+		})
+	}
+}
+
+func TestClassifyControlledFolderAccessState(t *testing.T) {
+	cases := []struct {
+		val    uint32
+		exists bool
+		want   string
+	}{
+		{0, false, "off"},
+		{0, true, "off"},
+		{1, true, "enabled"},
+		{2, true, "audit"},
+		{3, true, "block_disk_mod"},
+		{4, true, "audit_disk_mod"},
+		{99, true, "unknown"},
+	}
+	for _, tc := range cases {
+		if got := classifyControlledFolderAccessState(tc.val, tc.exists); got != tc.want {
+			t.Fatalf("classifyControlledFolderAccessState(%d, %v) = %q, want %q", tc.val, tc.exists, got, tc.want)
+		}
+	}
 }
 
 func TestEnvAuditHelpers(t *testing.T) {

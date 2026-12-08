@@ -5,7 +5,6 @@ package detect
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -102,21 +102,61 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 	// Also check Microsoft Store AppX packages read-only with a short timeout.
 	qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
-		qCtx,
-		windowsPowerShellPath(),
+	psArgs := []string{
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
 		"Get-AppxPackage | Where-Object { $_.Name -like '*OpenAI*' -or $_.Name -like '*ChatGPT*' -or $_.Name -like '*Codex*' } | Select-Object -First 1 -ExpandProperty PackageFullName",
-	)
-	out, err := cmd.Output()
+	}
+	baseEnv := sanitizePowerShellBaseEnv(os.Environ(), func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && info.IsDir()
+	})
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(qCtx, windowsPowerShellPath(), psArgs, baseEnv, nil)
 	if err == nil {
-		if pkg := strings.TrimSpace(string(out)); pkg != "" {
-			return true, "Microsoft Store (" + pkg + ")"
+		out, err := cmd.Output()
+		if err == nil {
+			if pkg := strings.TrimSpace(string(out)); pkg != "" {
+				return true, "Microsoft Store (" + pkg + ")"
+			}
 		}
 	}
 	return false, ""
+}
+
+func sanitizePowerShellBaseEnv(base []string, isDir func(string) bool) []string {
+	sysRoot := lookupWindowsEnvValue(base, "SystemRoot")
+	if sysRoot == "" {
+		sysRoot = lookupWindowsEnvValue(base, "WINDIR")
+	}
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	cleaned := cmdutil.UnsetEnv(base, "PSModulePath")
+	modulesDir := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "Modules")
+	if isDir != nil && isDir(modulesDir) {
+		cleaned = cmdutil.MergeEnv(cleaned, []string{"PSModulePath=" + modulesDir})
+	}
+	return cleaned
+}
+
+func lookupWindowsEnvValue(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		entry := env[i]
+		if entry == "" || entry[0] == '=' {
+			continue
+		}
+		idx := strings.IndexByte(entry, '=')
+		if idx <= 0 {
+			continue
+		}
+		if strings.EqualFold(entry[:idx], name) {
+			if trimmed := strings.TrimSpace(entry[idx+1:]); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 func windowsPowerShellPath() string {

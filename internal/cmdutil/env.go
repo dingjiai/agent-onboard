@@ -3,9 +3,13 @@ package cmdutil
 import (
 	"bytes"
 	"context"
+	"os"
 	"runtime"
 	"strings"
+	"time"
 )
+
+const defaultCommandWaitDelay = 3 * time.Second
 
 // MergeEnv merges extra environment entries on top of base, deduplicating keys
 // (case-insensitively on Windows, case-sensitively on Unix) with later values winning.
@@ -63,6 +67,41 @@ func UnsetEnv(env []string, names ...string) []string {
 	return out
 }
 
+// ScrubEnvPrefixExcept returns a copy of env with all entries whose key starts
+// with prefix removed (matched case-insensitively across all OSes), except keys
+// matching any entry in allow (also case-insensitively). Windows drive-letter
+// pseudo-vars (e.g. "=C:=C:\dir") are preserved via splitEnvEntry.
+func ScrubEnvPrefixExcept(env []string, prefix string, allow ...string) []string {
+	if len(env) == 0 || prefix == "" {
+		out := make([]string, len(env))
+		copy(out, env)
+		return out
+	}
+	lowerPrefix := strings.ToLower(prefix)
+	allowed := make(map[string]struct{}, len(allow))
+	for _, name := range allow {
+		if name == "" {
+			continue
+		}
+		allowed[strings.ToLower(name)] = struct{}{}
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := splitEnvEntry(entry)
+		if !ok {
+			continue
+		}
+		lowerKey := strings.ToLower(key)
+		if strings.HasPrefix(lowerKey, lowerPrefix) {
+			if _, keep := allowed[lowerKey]; !keep {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // FirstVersionLine returns the first non-empty trimmed line from stdout,
 // falling back to stderr only when stdout contains no non-empty line.
 func FirstVersionLine(stdout, stderr []byte) string {
@@ -77,11 +116,10 @@ func FirstVersionLine(stdout, stderr []byte) string {
 // trimmed line from stdout (falling back to stderr only if stdout is empty).
 // On error it returns combined stdout/stderr diagnostics and the error.
 func RunVersionProbe(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
-	cmd, err := PrepareCommand(ctx, name, args, extraEnv)
+	cmd, err := PrepareCommandWithBaseEnv(ctx, name, args, UnsetEnv(os.Environ(), "NODE_OPTIONS"), extraEnv)
 	if err != nil {
 		return "", err
 	}
-	cmd.Env = UnsetEnv(cmd.Environ(), "NODE_OPTIONS")
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf

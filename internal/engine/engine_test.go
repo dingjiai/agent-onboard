@@ -1295,6 +1295,27 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 	if !strings.Contains(primarySection, "受控文件夹访问") {
 		t.Fatalf("expected blocking permission fix as primary, got line: %q", primarySection)
 	}
+
+	// 3. Controlled Folder Access ranking: Blocking Fail ranks above CFA=enabled Warn,
+	//    while CFA=audit (StatusPass, empty Fix) produces zero fix entries.
+	cfaItems := []detect.CheckItem{
+		{Name: "受控文件夹访问 (CFA)", Status: detect.StatusWarn, Fix: "请放行 agent-onboard.exe"},
+		{Name: "目录写入权限", Status: detect.StatusFail, Blocking: true, Fix: "目录不可写阻断修复"},
+	}
+	cfaPrimary, cfaOthers := selectDoctorFixes(cfaItems)
+	if cfaPrimary != "目录不可写阻断修复" {
+		t.Fatalf("primary = %q, want 目录不可写阻断修复", cfaPrimary)
+	}
+	if len(cfaOthers) != 1 || cfaOthers[0] != "请放行 agent-onboard.exe" {
+		t.Fatalf("others = %v, want [请放行 agent-onboard.exe]", cfaOthers)
+	}
+
+	auditPrimary, auditOthers := selectDoctorFixes([]detect.CheckItem{
+		{Name: "受控文件夹访问 (CFA)", Status: detect.StatusPass, Detail: "审核模式"},
+	})
+	if auditPrimary != "" || len(auditOthers) != 0 {
+		t.Fatalf("CFA audit StatusPass must emit no fixes, got primary=%q others=%v", auditPrimary, auditOthers)
+	}
 }
 
 func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {

@@ -10,14 +10,15 @@ import (
 // EnvAudit captures deep Windows/environment hygiene checks that frequently
 // break CLI installations on real-world user machines.
 type EnvAudit struct {
-	SmartAppControl   string         `json:"smart_app_control,omitempty"`
-	CmdAutoRun        []string       `json:"cmd_autorun,omitempty"`
-	System32InPath    bool           `json:"system32_in_path"`
-	AppHomeWritable   *bool          `json:"app_home_writable,omitempty"`
-	CodexHomeWritable *bool          `json:"codex_home_writable,omitempty"`
-	ZipPreview        ZipPreviewInfo `json:"zip_preview"`
-	HomeHasNonASCII   bool           `json:"home_has_non_ascii,omitempty"`
-	HomeHasSpaces     bool           `json:"home_has_spaces,omitempty"`
+	SmartAppControl        string         `json:"smart_app_control,omitempty"`
+	ControlledFolderAccess string         `json:"controlled_folder_access,omitempty"`
+	CmdAutoRun             []string       `json:"cmd_autorun,omitempty"`
+	System32InPath         bool           `json:"system32_in_path"`
+	AppHomeWritable        *bool          `json:"app_home_writable,omitempty"`
+	CodexHomeWritable      *bool          `json:"codex_home_writable,omitempty"`
+	ZipPreview             ZipPreviewInfo `json:"zip_preview"`
+	HomeHasNonASCII        bool           `json:"home_has_non_ascii,omitempty"`
+	HomeHasSpaces          bool           `json:"home_has_spaces,omitempty"`
 }
 
 func populateCommonEnvAudit(audit *EnvAudit, appHome, codexHome string) {
@@ -59,6 +60,24 @@ func classifySmartAppControlState(val uint32, exists bool) string {
 		return "enabled"
 	case 2:
 		return "evaluation"
+	default:
+		return "unknown"
+	}
+}
+
+func classifyControlledFolderAccessState(val uint32, exists bool) string {
+	if !exists || val == 0 {
+		return "off"
+	}
+	switch val {
+	case 1:
+		return "enabled"
+	case 2:
+		return "audit"
+	case 3:
+		return "block_disk_mod"
+	case 4:
+		return "audit_disk_mod"
 	default:
 		return "unknown"
 	}

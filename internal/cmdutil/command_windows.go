@@ -20,20 +20,33 @@ const (
 
 var requiredPathExts = []string{".COM", ".EXE", ".BAT", ".CMD"}
 
-// PrepareCommand constructs an exec.Cmd for Windows. When the resolved target
-// is a .cmd or .bat script, it routes execution through
-// `%SystemRoot%\System32\cmd.exe /d /v:off /s /c` with env-var argument
-// smuggling so CMD AutoRun, DelayedExpansion, broken ComSpec, and batch
-// metacharacters (&, ^, (, ), %, !, =, spaces, non-ASCII) cannot corrupt it.
+// PrepareCommand constructs an exec.Cmd for Windows using the inherited process
+// environment. When the resolved target is a .cmd or .bat script, it routes
+// execution through `%SystemRoot%\System32\cmd.exe /d /v:off /s /c` with
+// env-var argument smuggling so CMD AutoRun, DelayedExpansion, broken ComSpec,
+// and batch metacharacters (&, ^, (, ), %, !, =, spaces, non-ASCII) cannot
+// corrupt it.
 func PrepareCommand(ctx context.Context, name string, args []string, extraEnv []string) (*exec.Cmd, error) {
-	env := MergeEnv(os.Environ(), extraEnv)
+	return PrepareCommandWithBaseEnv(ctx, name, args, nil, extraEnv)
+}
+
+// PrepareCommandWithBaseEnv constructs an exec.Cmd for Windows starting from
+// baseEnv (defaulting to os.Environ() when nil), merging extraEnv, repairing
+// baseline Windows environment invariants (System32 in PATH, canonical ComSpec
+// and PATHEXT) for both executables and batch scripts, and setting WaitDelay.
+func PrepareCommandWithBaseEnv(ctx context.Context, name string, args []string, baseEnv, extraEnv []string) (*exec.Cmd, error) {
+	if baseEnv == nil {
+		baseEnv = os.Environ()
+	}
+	env := MergeEnv(baseEnv, extraEnv)
+	cmdExe := resolveSystemCmdExe(env)
+	env = ensureWindowsBaseEnv(env, cmdExe)
 	resolved := resolveTargetWindows(name, env)
 
 	if !isBatchScript(resolved) {
 		cmd := exec.CommandContext(ctx, resolved, args...)
-		if len(extraEnv) > 0 {
-			cmd.Env = env
-		}
+		cmd.Env = env
+		cmd.WaitDelay = defaultCommandWaitDelay
 		return cmd, nil
 	}
 
@@ -46,8 +59,7 @@ func PrepareCommand(ctx context.Context, name string, args []string, extraEnv []
 		}
 	}
 
-	cmdExe := resolveSystemCmdExe(env)
-	childEnv := prepareBatchChildEnv(env, cmdExe)
+	childEnv := scrubBatchSmuggleEnv(env)
 	childEnv = MergeEnv(childEnv, []string{batchBinEnvKey + "=" + resolved})
 
 	var (
@@ -80,6 +92,7 @@ func PrepareCommand(ctx context.Context, name string, args []string, extraEnv []
 
 	cmd := exec.CommandContext(ctx, cmdExe)
 	cmd.Env = childEnv
+	cmd.WaitDelay = defaultCommandWaitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CmdLine: fmt.Sprintf(`"%s" /d /v:off /s /c ""%%%s%%"%s"`, cmdExe, batchBinEnvKey, argExprs.String()),
 	}
@@ -185,22 +198,8 @@ func resolveSystemRoot(env []string) string {
 	return `C:\Windows`
 }
 
-func prepareBatchChildEnv(env []string, cmdExe string) []string {
-	// Scrub any pre-existing __AO_CMD_BIN or __AO_CMD_ARG_* inherited from parent.
-	cleaned := make([]string, 0, len(env)+4)
-	for _, entry := range env {
-		key, _, ok := splitEnvEntry(entry)
-		if !ok {
-			continue
-		}
-		upper := strings.ToUpper(key)
-		if upper == batchBinEnvKey || strings.HasPrefix(upper, batchArgEnvPrefix) {
-			continue
-		}
-		cleaned = append(cleaned, entry)
-	}
-
-	sysRoot := resolveSystemRoot(cleaned)
+func ensureWindowsBaseEnv(env []string, cmdExe string) []string {
+	sysRoot := resolveSystemRoot(env)
 	sys32Dir := filepath.Join(sysRoot, "System32")
 	if filepath.IsAbs(cmdExe) {
 		sys32Dir = filepath.Dir(cmdExe)
@@ -208,7 +207,7 @@ func prepareBatchChildEnv(env []string, cmdExe string) []string {
 
 	var overrides []string
 
-	pathVal, _ := lookupEnv(cleaned, "PATH")
+	pathVal, _ := lookupEnv(env, "PATH")
 	if !hasDirInWindowsPath(pathVal, sys32Dir, sysRoot) {
 		if strings.TrimSpace(pathVal) == "" {
 			overrides = append(overrides, "PATH="+sys32Dir)
@@ -221,17 +220,21 @@ func prepareBatchChildEnv(env []string, cmdExe string) []string {
 		}
 	}
 
-	comSpec, _ := lookupEnv(cleaned, "ComSpec")
+	comSpec, _ := lookupEnv(env, "ComSpec")
 	if !isCanonicalComSpec(comSpec, cmdExe) {
 		overrides = append(overrides, "ComSpec="+cmdExe)
 	}
 
-	rawPathExt, _ := lookupEnv(cleaned, "PATHEXT")
+	rawPathExt, _ := lookupEnv(env, "PATHEXT")
 	if _, canonical, valid := canonicalPathExts(rawPathExt); !valid {
 		overrides = append(overrides, "PATHEXT="+canonical)
 	}
 
-	return MergeEnv(cleaned, overrides)
+	return MergeEnv(env, overrides)
+}
+
+func scrubBatchSmuggleEnv(env []string) []string {
+	return UnsetEnv(ScrubEnvPrefixExcept(env, batchArgEnvPrefix), batchBinEnvKey)
 }
 
 func isCanonicalComSpec(comSpec, cmdExe string) bool {

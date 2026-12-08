@@ -453,6 +453,23 @@ func appendEnvAuditItems(r *Report, opts Options) {
 		})
 	}
 
+	// Windows Defender Controlled Folder Access (CFA)
+	switch audit.ControlledFolderAccess {
+	case "enabled":
+		r.Items = append(r.Items, CheckItem{
+			Name:   "受控文件夹访问 (CFA)",
+			Status: StatusWarn,
+			Detail: "已开启 Windows Defender 受控文件夹访问（Controlled Folder Access），可能会阻止在桌面导出诊断包或拦截写入受保护的用户目录。",
+			Fix:    "如遇写入被拒或无法导出诊断包到桌面，请在「Windows 安全中心 → 病毒和威胁防护 → 勒索软件防护 → 允许应用通过受控文件夹访问」放行 agent-onboard.exe。",
+		})
+	case "audit":
+		r.Items = append(r.Items, CheckItem{
+			Name:   "受控文件夹访问 (CFA)",
+			Status: StatusPass,
+			Detail: "当前处于审核模式（Audit），仅记录日志，不会主动拦截写入。",
+		})
+	}
+
 	// CMD AutoRun registry hijack check
 	if len(audit.CmdAutoRun) > 0 {
 		var hasHKCU, hasHKLM bool
