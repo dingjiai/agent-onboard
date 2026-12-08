@@ -46,12 +46,12 @@ type FileBackupRecord struct {
 // UnmarshalJSON supports both v1/v2 "managed_sha256" and alias "last_written_file_sha256".
 func (r *FileBackupRecord) UnmarshalJSON(data []byte) error {
 	type rawRecord struct {
-		TargetPath           string         `json:"target_path,omitempty"`
-		Private              bool           `json:"private,omitempty"`
-		OriginalExisted      bool           `json:"original_existed"`
-		ManagedSHA256        string         `json:"managed_sha256"`
-		LastWrittenFileSHA   string         `json:"last_written_file_sha256"`
-		ManagedEntries       []ManagedEntry `json:"managed_entries,omitempty"`
+		TargetPath         string         `json:"target_path,omitempty"`
+		Private            bool           `json:"private,omitempty"`
+		OriginalExisted    bool           `json:"original_existed"`
+		ManagedSHA256      string         `json:"managed_sha256"`
+		LastWrittenFileSHA string         `json:"last_written_file_sha256"`
+		ManagedEntries     []ManagedEntry `json:"managed_entries,omitempty"`
 	}
 	var raw rawRecord
 	if err := json.Unmarshal(data, &raw); err != nil {

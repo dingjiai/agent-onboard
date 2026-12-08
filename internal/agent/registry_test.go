@@ -15,16 +15,16 @@ type stubAdapter struct {
 	meta Meta
 }
 
-func (s *stubAdapter) Meta() Meta                                        { return s.meta }
-func (s *stubAdapter) ConfigHome(RuntimeDeps) (string, error)            { return "", nil }
+func (s *stubAdapter) Meta() Meta                             { return s.meta }
+func (s *stubAdapter) ConfigHome(RuntimeDeps) (string, error) { return "", nil }
 func (s *stubAdapter) Detect(context.Context, RuntimeDeps, *detect.Report) (*DetectResult, error) {
 	return &DetectResult{AgentID: s.meta.ID}, nil
 }
 func (s *stubAdapter) Install(context.Context, RuntimeDeps, *DetectResult, *state.State) error {
 	return nil
 }
-func (s *stubAdapter) Config(RuntimeDeps) (config.Writer, error)        { return nil, nil }
-func (s *stubAdapter) SelectModel([]string) (string, bool)              { return "", true }
+func (s *stubAdapter) Config(RuntimeDeps) (config.Writer, error) { return nil, nil }
+func (s *stubAdapter) SelectModel([]string) (string, bool)       { return "", true }
 func (s *stubAdapter) Verify(context.Context, RuntimeDeps, *config.CurrentConfig) (*verify.ProbeResult, error) {
 	return nil, nil
 }

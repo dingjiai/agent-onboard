@@ -198,8 +198,8 @@ type fakeAppModelFileInfo struct {
 	isDir bool
 }
 
-func (f fakeAppModelFileInfo) Name() string       { return f.name }
-func (f fakeAppModelFileInfo) Size() int64        { return 0 }
+func (f fakeAppModelFileInfo) Name() string { return f.name }
+func (f fakeAppModelFileInfo) Size() int64  { return 0 }
 func (f fakeAppModelFileInfo) Mode() fs.FileMode {
 	if f.isDir {
 		return fs.ModeDir | 0o755
@@ -331,7 +331,9 @@ func TestDetectCodexAppFromAppModel(t *testing.T) {
 	t.Run("accepts_permission_denied_on_hardened_windowsapps", func(t *testing.T) {
 		pkg, found, err := detectCodexAppFromAppModel(
 			func() ([]string, error) { return []string{"OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0"}, nil },
-			func(string) string { return `C:\Program Files\WindowsApps\OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0` },
+			func(string) string {
+				return `C:\Program Files\WindowsApps\OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0`
+			},
 			func(string) (os.FileInfo, error) { return nil, os.ErrPermission },
 		)
 		if err != nil {

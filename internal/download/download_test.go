@@ -155,9 +155,9 @@ func TestFetchFileResumeRetryAndIdempotentReuse(t *testing.T) {
 	validHash := hex.EncodeToString(sum[:])
 
 	var (
-		hits       int
-		sawRange   string
-		failFirst  = true
+		hits      int
+		sawRange  string
+		failFirst = true
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++

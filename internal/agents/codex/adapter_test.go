@@ -24,9 +24,9 @@ type memPathStore struct {
 	val string
 }
 
-func (m *memPathStore) Get() (string, error)    { return m.val, nil }
-func (m *memPathStore) Set(v string) error      { m.val = v; return nil }
-func (m *memPathStore) Broadcast() error        { return nil }
+func (m *memPathStore) Get() (string, error) { return m.val, nil }
+func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
+func (m *memPathStore) Broadcast() error     { return nil }
 
 func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	a := New()

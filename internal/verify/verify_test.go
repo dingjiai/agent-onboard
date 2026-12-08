@@ -168,8 +168,10 @@ func TestProbeAnthropicMessagesFixedXAPIKey(t *testing.T) {
 
 type verifyErrBodyReader struct{}
 
-func (verifyErrBodyReader) Read([]byte) (int, error) { return 0, errors.New("unexpected EOF during body read") }
-func (verifyErrBodyReader) Close() error             { return nil }
+func (verifyErrBodyReader) Read([]byte) (int, error) {
+	return 0, errors.New("unexpected EOF during body read")
+}
+func (verifyErrBodyReader) Close() error { return nil }
 
 func TestVerifyReadErrorsLargeBodyAndProxyConfig(t *testing.T) {
 	const key = "sk-verify-secret-12345678"

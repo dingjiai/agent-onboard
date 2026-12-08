@@ -1831,7 +1831,7 @@ func hasMultilineDelimiter(rawVal string) bool {
 	return strings.Contains(rawVal, `"""`) || strings.Contains(rawVal, `'''`)
 }
 
-// detectOpenMultiline returns `"""` or `'''` if rawVal opens a TOML multiline string that does not close on the same line.
+// detectOpenMultiline returns `"""` or `”'` if rawVal opens a TOML multiline string that does not close on the same line.
 func detectOpenMultiline(rawVal string) string {
 	trimmed := strings.TrimSpace(rawVal)
 	for _, delim := range []string{`"""`, `'''`} {
