@@ -136,7 +136,7 @@ func TestAtomicWritePrivateFileNTFSACLAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AtomicWritePrivateFileWithReport initial: %v", err)
 	}
-	if !rep.Hardened || rep.Warning != "" || rep.OwnerMismatch {
+	if !rep.Hardened || rep.Warning != "" {
 		t.Fatalf("expected clean NTFS hardening, got %+v", rep)
 	}
 	got, err := os.ReadFile(target)
@@ -256,84 +256,6 @@ func TestAtomicWritePrivateFileNonNTFSAndSMBDegradeNonFatally(t *testing.T) {
 	got, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("written payload mismatch: err=%v got=%q", err, got)
-	}
-}
-
-func TestSeparateAdminParentOwnerSIDMismatchWarning(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "sub", "config.toml")
-
-	origOwnerFn := dirOwnerSIDFn
-	origTokenFn := currentTokenUserFn
-	t.Cleanup(func() {
-		dirOwnerSIDFn = origOwnerFn
-		currentTokenUserFn = origTokenFn
-	})
-
-	// Real current process token against temp dir must NOT report mismatch.
-	if mismatch, warn := CheckParentOwnerMismatch(target); mismatch || warn != "" {
-		t.Fatalf("unexpected mismatch on own temp dir: mismatch=%v warn=%q", mismatch, warn)
-	}
-
-	adminUserSID, err := windows.StringToSid("S-1-5-21-100000001-200000002-300000003-500")
-	if err != nil {
-		t.Fatal(err)
-	}
-	standardUserSID, err := windows.StringToSid("S-1-5-21-100000001-200000002-300000003-1002")
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminsGroupSID, err := windows.StringToSid("S-1-5-32-544")
-	if err != nil {
-		t.Fatal(err)
-	}
-	systemSID, err := windows.StringToSid("S-1-5-18")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Case 1: Elevated separate admin (TokenUser = -500) writing into standard user's profile (-1002) -> MISMATCH!
-	currentTokenUserFn = func() (*windows.SID, bool, error) {
-		return adminUserSID, true, nil
-	}
-	dirOwnerSIDFn = func(_ string) (*windows.SID, error) {
-		return standardUserSID, nil
-	}
-	mismatch, warn := CheckParentOwnerMismatch(target)
-	if !mismatch || !strings.Contains(warn, standardUserSID.String()) || !strings.Contains(warn, adminUserSID.String()) {
-		t.Fatalf("expected separate-admin owner mismatch warning with both SIDs, got mismatch=%v warn=%q", mismatch, warn)
-	}
-
-	// Restore real currentTokenUserFn for buildPrivateFileDACL while keeping simulated separate owner on dirOwnerSIDFn.
-	currentTokenUserFn = origTokenFn
-	dirOwnerSIDFn = func(_ string) (*windows.SID, error) {
-		return standardUserSID, nil
-	}
-	rep, err := AtomicWritePrivateFileWithReport(target, []byte("model = \"gpt-5\"\n"), 0o600)
-	if err != nil {
-		t.Fatalf("AtomicWritePrivateFileWithReport with owner mismatch: %v", err)
-	}
-	if !rep.Hardened || !rep.OwnerMismatch || !strings.Contains(rep.Warning, standardUserSID.String()) {
-		t.Fatalf("expected Hardened=true OwnerMismatch=true Warning!=empty, got %+v", rep)
-	}
-
-	// Case 2: Same-user split-token UAC elevation where directory owner is BUILTIN\Administrators (S-1-5-32-544) -> NO mismatch.
-	currentTokenUserFn = func() (*windows.SID, bool, error) {
-		return adminUserSID, true, nil
-	}
-	dirOwnerSIDFn = func(_ string) (*windows.SID, error) {
-		return adminsGroupSID, nil
-	}
-	if mismatch, warn := CheckDirOwnerMismatch(dir); mismatch || warn != "" {
-		t.Fatalf("elevated BUILTIN\\Administrators dir owner must not false-positive: mismatch=%v warn=%q", mismatch, warn)
-	}
-
-	// Case 3: SYSTEM-owned directory (S-1-5-18) -> NO mismatch.
-	dirOwnerSIDFn = func(_ string) (*windows.SID, error) {
-		return systemSID, nil
-	}
-	if mismatch, warn := CheckDirOwnerMismatch(dir); mismatch || warn != "" {
-		t.Fatalf("SYSTEM dir owner must not false-positive: mismatch=%v warn=%q", mismatch, warn)
 	}
 }
 

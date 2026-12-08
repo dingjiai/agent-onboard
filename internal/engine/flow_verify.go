@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
@@ -18,9 +19,20 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 	if err := e.ensureDefaults(); err != nil {
 		return err
 	}
-	adapter, err := e.resolveTargetAgent(opts.Agent, true)
-	if err != nil {
-		return err
+	var (
+		adapter agent.Adapter
+		err     error
+	)
+	if resolveExplicitAgent(opts.Agent) == "" {
+		if configured := e.configuredAgents(); len(configured) == 1 {
+			adapter = configured[0]
+		}
+	}
+	if adapter == nil {
+		adapter, err = e.resolveTargetAgent(opts.Agent, true)
+		if err != nil {
+			return err
+		}
 	}
 
 	proxyCfg := e.resolveProxy(ctx)

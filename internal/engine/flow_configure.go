@@ -262,7 +262,8 @@ func (e *Engine) runConfigureInternal(
 		break
 	}
 
-	selectedModel := strings.TrimSpace(opts.Model)
+	explicitModel := strings.TrimSpace(opts.Model)
+	selectedModel := explicitModel
 	if selectedModel == "" {
 		selectedModel = probeRes.SelectedModel
 	}
@@ -270,11 +271,17 @@ func (e *Engine) runConfigureInternal(
 	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
 		verifyCmd = "agent-onboard verify --agent " + meta.ID
 	}
+	modelLabel := "已为你使用默认模型"
+	autoModelLabel := "已自动为你选择默认模型"
+	if explicitModel != "" {
+		modelLabel = "已按你的指定设置默认模型"
+		autoModelLabel = "已按你的指定设置默认模型"
+	}
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
 		if probeRes.ModelsEndpointAvailable {
-			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验），已为你使用默认模型：%s（后续随时可改）。", selectedModel))
+			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验），%s：%s（后续随时可改）。", modelLabel, selectedModel))
 		} else {
-			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），已使用默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），%s %s；配置完成后可运行 %s 实测。", modelLabel, selectedModel, verifyCmd))
 		}
 	} else if probeRes.ModelsEndpointAvailable {
 		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))

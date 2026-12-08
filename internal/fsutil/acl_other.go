@@ -13,7 +13,3 @@ func atomicWritePrivateFileWithReport(path string, data []byte, perm os.FileMode
 	}
 	return PrivateWriteReport{Hardened: true}, nil
 }
-
-func checkDirOwnerMismatch(_ string) (bool, string) {
-	return false, ""
-}

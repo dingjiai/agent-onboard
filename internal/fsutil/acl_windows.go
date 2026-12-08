@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -16,21 +15,14 @@ import (
 // ensuring the owning user can read, overwrite, delete, and manage ACLs on private files.
 const fileAllAccess windows.ACCESS_MASK = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x01FF
 
-// Package-level hooks for deterministic unit testing of non-NTFS / SMB / separate-admin paths.
+// Package-level hooks for deterministic unit testing of non-NTFS / SMB paths.
 var (
 	volumeSupportsACLFn   = windowsVolumeSupportsACL
 	applyPrivateFileACLFn = windowsApplyPrivateFileACL
-	dirOwnerSIDFn         = windowsPathOwnerSID
-	currentTokenUserFn    = windowsCurrentTokenUserInfo
+	currentTokenUserFn    = windowsCurrentTokenUserSID
 )
 
 func atomicWritePrivateFileWithReport(path string, data []byte, _ os.FileMode) (PrivateWriteReport, error) {
-	rawDir := filepath.Dir(path)
-	// Probe parent directory ownership BEFORE os.MkdirAll creates new directories under
-	// the current process token, so separate-account UAC elevation targeting another
-	// user's profile directory is accurately detected.
-	ownerMismatch, ownerWarn := checkDirOwnerMismatch(rawDir)
-
 	target := fixLongWinPath(path)
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -52,9 +44,7 @@ func atomicWritePrivateFileWithReport(path string, data []byte, _ os.FileMode) (
 	}()
 
 	baseName := filepath.Base(path)
-	rep := PrivateWriteReport{
-		OwnerMismatch: ownerMismatch,
-	}
+	var rep PrivateWriteReport
 
 	supported, fsName, volErr := volumeSupportsACLFn(tmp)
 	if volErr != nil {
@@ -71,14 +61,6 @@ func atomicWritePrivateFileWithReport(path string, data []byte, _ os.FileMode) (
 			rep.Warning = fmt.Sprintf("未能为 %s 应用 NTFS 访问控制保护（%v），已降级为常规写入", baseName, aclErr)
 		} else {
 			rep.Hardened = true
-		}
-	}
-
-	if ownerMismatch && ownerWarn != "" {
-		if rep.Warning == "" {
-			rep.Warning = ownerWarn
-		} else {
-			rep.Warning = rep.Warning + "；" + ownerWarn
 		}
 	}
 
@@ -141,7 +123,7 @@ func windowsApplyPrivateFileACL(tmpPath string) error {
 func buildPrivateFileDACL() (*windows.ACL, error) {
 	// Use TokenUser (NOT TokenOwner) so UAC elevated split-token runs still grant
 	// access to the real user account rather than BUILTIN\Administrators.
-	userSID, _, err := currentTokenUserFn()
+	userSID, err := currentTokenUserFn()
 	if err != nil {
 		return nil, err
 	}
@@ -184,103 +166,14 @@ func buildPrivateFileDACL() (*windows.ACL, error) {
 	return dacl, nil
 }
 
-func windowsCurrentTokenUserInfo() (userSID *windows.SID, isAdminOrElevated bool, err error) {
+func windowsCurrentTokenUserSID() (*windows.SID, error) {
 	tok := windows.GetCurrentProcessToken()
 	tokenUser, err := tok.GetTokenUser()
 	if err != nil {
-		return nil, false, fmt.Errorf("GetTokenUser: %w", err)
+		return nil, fmt.Errorf("GetTokenUser: %w", err)
 	}
 	if tokenUser.User.Sid == nil {
-		return nil, false, errors.New("GetTokenUser returned nil SID")
+		return nil, errors.New("GetTokenUser returned nil SID")
 	}
-	elevated := tok.IsElevated()
-	if !elevated {
-		if adminsSID, sidErr := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid); sidErr == nil {
-			if member, memErr := tok.IsMember(adminsSID); memErr == nil && member {
-				elevated = true
-			}
-		}
-	}
-	return tokenUser.User.Sid, elevated, nil
-}
-
-func windowsPathOwnerSID(dirPath string) (*windows.SID, error) {
-	// NOTE (NS-P0-2): windows.GetNamedSecurityInfo returns a self-relative
-	// SECURITY_DESCRIPTOR on the Go heap; NEVER call windows.LocalFree(sd).
-	sd, err := windows.GetNamedSecurityInfo(
-		fixLongWinPath(dirPath),
-		windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION,
-	)
-	if err != nil {
-		return nil, err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return nil, err
-	}
-	if owner == nil {
-		return nil, errors.New("security descriptor has nil owner SID")
-	}
-	return owner, nil
-}
-
-func deepestExistingDir(dirPath string) string {
-	trimmed := strings.TrimSpace(dirPath)
-	if trimmed == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = filepath.Clean(trimmed)
-	} else {
-		abs = filepath.Clean(abs)
-	}
-	cur := abs
-	for {
-		info, err := os.Stat(fixLongWinPath(cur))
-		if err == nil && info.IsDir() {
-			return cur
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur || parent == "." || parent == "" {
-			return ""
-		}
-		cur = parent
-	}
-}
-
-func checkDirOwnerMismatch(dirPath string) (bool, string) {
-	existingDir := deepestExistingDir(dirPath)
-	if existingDir == "" {
-		return false, ""
-	}
-	userSID, isAdminOrElevated, err := currentTokenUserFn()
-	if err != nil || userSID == nil {
-		return false, ""
-	}
-	ownerSID, err := dirOwnerSIDFn(existingDir)
-	if err != nil || ownerSID == nil {
-		return false, ""
-	}
-	if ownerSID.Equals(userSID) {
-		return false, ""
-	}
-	if systemSID, sErr := windows.CreateWellKnownSid(windows.WinLocalSystemSid); sErr == nil && ownerSID.Equals(systemSID) {
-		return false, ""
-	}
-	// On Windows, directories created under an elevated split-token admin session
-	// (including CI runners) have BUILTIN\Administrators (S-1-5-32-544) as default owner
-	// even though TokenUser is the real logged-in user account.
-	if isAdminOrElevated {
-		if adminsSID, aErr := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid); aErr == nil && ownerSID.Equals(adminsSID) {
-			return false, ""
-		}
-	}
-	warn := fmt.Sprintf(
-		"当前运行账户（%s）与目标目录所有者（%s）不一致（可能使用了独立管理员账户提权运行），加固后的私有配置文件可能导致原普通用户无法读取；建议退回目标用户普通权限重新运行",
-		userSID.String(),
-		ownerSID.String(),
-	)
-	return true, warn
+	return tokenUser.User.Sid, nil
 }

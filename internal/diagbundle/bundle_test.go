@@ -526,6 +526,10 @@ func TestCreateOversizedStateFileSkipped(t *testing.T) {
 }
 
 func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
+	origCap := maxLogFileBytes
+	maxLogFileBytes = 32 << 10 // 32 KiB exercises the exact tail-truncation path ~30x faster under -race
+	t.Cleanup(func() { maxLogFileBytes = origCap })
+
 	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
@@ -542,15 +546,15 @@ func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
 		p := filepath.Join(logsDir, name)
 		var content []byte
 		if i == 7 {
-			// Oversized (> 1 MiB) newest log: verify tail complete lines are kept and head is dropped.
+			// Oversized (> maxLogFileBytes) newest log: verify tail complete lines are kept and head is dropped.
 			var buf bytes.Buffer
 			pad := strings.Repeat("x", 900)
-			for lineNo := 1; lineNo <= 1600; lineNo++ {
+			for lineNo := 1; lineNo <= 60; lineNo++ {
 				fmt.Fprintf(&buf, `{"seq":%d,"level":"info","msg":"line-%04d-%s"}`+"\n", lineNo, lineNo, pad)
 			}
 			content = buf.Bytes()
 			if len(content) <= maxLogFileBytes {
-				t.Fatalf("test fixture must exceed 1 MiB, got %d", len(content))
+				t.Fatalf("test fixture must exceed maxLogFileBytes (%d), got %d", maxLogFileBytes, len(content))
 			}
 		} else {
 			content = []byte(fmt.Sprintf(`{"file":%d,"msg":"ok"}`+"\n", i))
@@ -606,8 +610,8 @@ func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
 	if strings.Contains(bigBody, "line-0001-") {
 		t.Fatalf("expected oldest lines to be dropped when tail-truncating")
 	}
-	if !strings.Contains(bigBody, "line-1600-") {
-		t.Fatalf("expected newest tail line-1600 to be preserved")
+	if !strings.Contains(bigBody, "line-0060-") {
+		t.Fatalf("expected newest tail line-0060 to be preserved")
 	}
 
 	scanner := bufio.NewScanner(strings.NewReader(bigBody))

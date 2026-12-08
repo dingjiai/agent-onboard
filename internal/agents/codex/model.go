@@ -7,7 +7,7 @@ import (
 )
 
 // SelectDefaultCodexModel picks the best default model for Codex CLI.
-// Priority: *-codex (newer version first) > gpt-5* > o3*/o4* > other coding/chat models.
+// Priority: unified flagship gpt-5.4+ > *-codex (newer version first) > gpt-5* > o3*/o4* > other coding/chat models.
 // Non-coding models (embeddings, whisper, tts, dall-e, moderation, audio, image, video) are excluded.
 func SelectDefaultCodexModel(models []string) string {
 	if len(models) == 0 {
@@ -26,11 +26,11 @@ func SelectDefaultCodexModel(models []string) string {
 		if lower == "" {
 			continue
 		}
-		tier := modelTier(lower)
+		maj, min := extractVersionNumbers(lower)
+		tier := modelTier(lower, maj, min)
 		if tier < 0 {
 			continue
 		}
-		maj, min := extractVersionNumbers(lower)
 		candidates = append(candidates, scored{
 			id:    strings.TrimSpace(m),
 			tier:  tier,
@@ -58,7 +58,7 @@ func SelectDefaultCodexModel(models []string) string {
 	return candidates[0].id
 }
 
-func modelTier(lower string) int {
+func modelTier(lower string, major, minor int) int {
 	for _, blocked := range []string{
 		"embedding", "whisper", "tts", "dall-e", "moderation",
 		"audio", "image", "realtime", "video", "rerank", "transcribe",
@@ -69,6 +69,10 @@ func modelTier(lower string) int {
 		}
 	}
 	switch {
+	case strings.HasPrefix(lower, "gpt-") && !strings.Contains(lower, "codex") && !strings.Contains(lower, "mini") && !strings.Contains(lower, "nano") && (major > 5 || (major == 5 && minor >= 4)):
+		// From gpt-5.4 onward, OpenAI unified Codex onto the flagship gpt-5.4+ slug;
+		// prefer it over third-party *-codex aliases that lack built-in Codex CLI metadata.
+		return 45
 	case strings.Contains(lower, "codex") && !strings.Contains(lower, "mini"):
 		return 40
 	case strings.Contains(lower, "codex"):

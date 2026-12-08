@@ -12,13 +12,8 @@ type PrivateWriteReport struct {
 	// Windows) were applied before writing secret bytes.
 	Hardened bool
 	// Warning carries a non-fatal human-readable Chinese warning when ACL hardening
-	// degraded (e.g. exFAT / WSL 9P / SMB) or when an elevated separate-admin
-	// parent directory owner SID mismatch was detected.
+	// degraded (e.g. exFAT / WSL 9P / SMB).
 	Warning string
-	// OwnerMismatch is true on Windows when the current process TokenUser SID
-	// differs from the target parent directory's owner SID (e.g. UAC elevation
-	// under a separate administrator account).
-	OwnerMismatch bool
 }
 
 // AtomicWriteFile writes data to a temporary sibling file, syncs it, and atomically replaces path.
@@ -81,22 +76,4 @@ func AtomicWritePrivateFileWithReport(path string, data []byte, perm os.FileMode
 func AtomicWritePrivateFile(path string, data []byte, perm os.FileMode) error {
 	_, err := AtomicWritePrivateFileWithReport(path, data, perm)
 	return err
-}
-
-// CheckParentOwnerMismatch checks whether the deepest existing ancestor directory of
-// targetFilePath is owned by a Windows principal distinct from the current process
-// TokenUser (such as running elevated via UAC under a separate administrator account).
-// On non-Windows platforms it always returns (false, "").
-func CheckParentOwnerMismatch(targetFilePath string) (mismatch bool, warning string) {
-	if targetFilePath == "" {
-		return false, ""
-	}
-	return checkDirOwnerMismatch(filepath.Dir(targetFilePath))
-}
-
-// CheckDirOwnerMismatch checks whether dirPath (or its deepest existing ancestor directory)
-// is owned by a Windows principal distinct from the current process TokenUser.
-// On non-Windows platforms it always returns (false, "").
-func CheckDirOwnerMismatch(dirPath string) (mismatch bool, warning string) {
-	return checkDirOwnerMismatch(dirPath)
 }

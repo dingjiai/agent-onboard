@@ -17,11 +17,13 @@ import (
 
 const (
 	maxLogFiles        = 5
-	maxLogFileBytes    = 1 << 20   // 1 MiB per log file (tail complete lines preserved)
 	maxStateBytes      = 256 << 10 // 256 KiB for state.json
 	maxTotalBytes      = 8 << 20   // 8 MiB total uncompressed across all zip entries
 	readmeReserveBytes = 16 << 10  // reserved budget for README.txt manifest
 )
+
+// Package-level var so unit tests can exercise log tail truncation without scanning MiB fixtures under -race.
+var maxLogFileBytes = 1 << 20 // 1 MiB per log file (tail complete lines preserved)
 
 // Options configures diagnostic bundle creation.
 type Options struct {

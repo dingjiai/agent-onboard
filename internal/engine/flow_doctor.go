@@ -343,7 +343,11 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 
 		primaryFix, otherFixes := selectDoctorFixes(rep.Items)
 		if primaryFix != "" {
-			e.UI.Printf("\n  主要修复建议（根因优先）：%s\n", primaryFix)
+			if rep.HasBlockingFailure() {
+				e.UI.Printf("\n  主要修复建议（根因优先）：%s\n", primaryFix)
+			} else {
+				e.UI.Printf("\n  环境提示（不阻断继续执行）：%s\n", primaryFix)
+			}
 			if len(otherFixes) > 0 {
 				e.UI.Println("  其他提示：")
 				for _, fix := range otherFixes {
@@ -432,8 +436,12 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 				}
 			}
 		}
+		title := "当前电脑环境暂不满足自动安装条件，已安全退出"
+		if env.BundlePath != "" {
+			title = fmt.Sprintf("当前电脑环境暂不满足自动安装条件，已安全退出（脱敏诊断包已成功生成：%s）", env.BundlePath)
+		}
 		return rep, agentDets, &ui.UserError{
-			Title:    "当前电脑环境暂不满足自动安装条件，已安全退出",
+			Title:    title,
 			Cause:    strings.Join(causes, "；"),
 			Fix:      fixes,
 			DocURL:   "https://github.com/dingjiai/agent-onboard#v1-scope-windows",

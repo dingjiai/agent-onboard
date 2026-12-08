@@ -123,7 +123,8 @@ switch ($Action) {
         Write-Host "正在稀疏复制磁盘 $($disk.Name) -> $dest ..."
         $srcWsl = Convert-ToWslPath $disk.FullName
         $dstWsl = Convert-ToWslPath $dest
-        wsl -e cp --sparse=always "$srcWsl" "$dstWsl"
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+        wsl -u root -e cp --sparse=always "$srcWsl" "$dstWsl"
         if ($LASTEXITCODE -ne 0) { Copy-Item -Path $disk.FullName -Destination $dest -Force }
         Write-Host "快照 '$SnapshotName' 保存完成，正在重新启动虚拟机..." -ForegroundColor Green
         docker start agent-onboard-win10 | Out-Null
@@ -154,7 +155,8 @@ switch ($Action) {
         $targetDisk = Join-Path $storageDir $snapDisk.Name
         $srcWsl = Convert-ToWslPath $snapDisk.FullName
         $dstWsl = Convert-ToWslPath $targetDisk
-        wsl -e cp --sparse=always "$srcWsl" "$dstWsl"
+        if (Test-Path -LiteralPath $targetDisk) { Remove-Item -LiteralPath $targetDisk -Force }
+        wsl -u root -e cp --sparse=always "$srcWsl" "$dstWsl"
         if ($LASTEXITCODE -ne 0) { Copy-Item -Path $snapDisk.FullName -Destination $targetDisk -Force }
         docker start agent-onboard-win10 | Out-Null
         if ($LASTEXITCODE -ne 0) {
