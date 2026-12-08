@@ -96,6 +96,19 @@ func TestParseSHASUMS256(t *testing.T) {
 	if err != nil || got != hash {
 		t.Fatalf("got %q err=%v", got, err)
 	}
+
+	// Leading UTF-8 BOM on line 1 must be stripped cleanly.
+	bomContent := "\xef\xbb\xbf" + strings.ToUpper(hash) + "  node-v22.14.0-win-x64.zip\n"
+	got, err = ParseSHASUMS256(bomContent, "node-v22.14.0-win-x64.zip")
+	if err != nil || got != hash {
+		t.Fatalf("BOM parse got %q err=%v, want %q", got, err, hash)
+	}
+
+	// 64 non-hex characters must be rejected.
+	badHex := strings.Repeat("z", 64) + "  node-v22.14.0-win-x64.zip\n"
+	if got, err := ParseSHASUMS256(badHex, "node-v22.14.0-win-x64.zip"); err == nil {
+		t.Fatalf("expected non-hex digest rejection, got %q", got)
+	}
 }
 
 func TestExtractZipStripTopDirAndRejectZipSlip(t *testing.T) {
@@ -270,6 +283,7 @@ func TestFetchFileSelfHealsCorruptedPartOnResume(t *testing.T) {
 	var badFullHits int32
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes 10-13/14")
 			w.WriteHeader(http.StatusPartialContent)
 			_, _ = w.Write([]byte("tail"))
 			return
@@ -400,6 +414,7 @@ func TestFetchFileIdleStallTimeoutRetriesAndFailsCleanly(t *testing.T) {
 			return
 		}
 		if r.Header.Get("Range") == "bytes=12-" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 12-%d/%d", len(payload)-1, len(payload)))
 			w.WriteHeader(http.StatusPartialContent)
 			_, _ = w.Write(payload[12:])
 			return
@@ -457,5 +472,387 @@ func TestFetchFileIdleStallTimeoutRetriesAndFailsCleanly(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded in error chain, got: %v", err)
+	}
+}
+
+func TestHTTPStatusErrorAndRetryClassification(t *testing.T) {
+	se := &HTTPStatusError{StatusCode: http.StatusNotFound}
+	if se.Error() != "HTTP 404" {
+		t.Fatalf("HTTPStatusError.Error() = %q, want %q", se.Error(), "HTTP 404")
+	}
+
+	for _, status := range []int{400, 401, 403, 404, 410, 416} {
+		if IsRetryableHTTPStatus(status) {
+			t.Fatalf("expected HTTP %d to be non-retryable", status)
+		}
+		if IsRetryableError(&HTTPStatusError{StatusCode: status}) {
+			t.Fatalf("expected IsRetryableError(HTTP %d) == false", status)
+		}
+	}
+	for _, status := range []int{408, 429, 500, 502, 503, 504} {
+		if !IsRetryableHTTPStatus(status) {
+			t.Fatalf("expected HTTP %d to be retryable", status)
+		}
+		if !IsRetryableError(&HTTPStatusError{StatusCode: status}) {
+			t.Fatalf("expected IsRetryableError(HTTP %d) == true", status)
+		}
+	}
+
+	if IsRetryableError(nil) {
+		t.Fatalf("expected IsRetryableError(nil) == false")
+	}
+	if IsRetryableError(context.Canceled) {
+		t.Fatalf("expected IsRetryableError(context.Canceled) == false")
+	}
+	if IsRetryableError(context.DeadlineExceeded) {
+		t.Fatalf("expected IsRetryableError(context.DeadlineExceeded) == false")
+	}
+	if IsRetryableError(fmt.Errorf("wrapped: %w", &HTTPStatusError{StatusCode: 403})) {
+		t.Fatalf("expected wrapped 403 to be non-retryable")
+	}
+	if !IsRetryableError(errors.New("connection reset by peer")) {
+		t.Fatalf("expected generic network error to be retryable")
+	}
+	idleErr := &idleTimeoutError{msg: "stall"}
+	if !IsRetryableError(idleErr) {
+		t.Fatalf("expected per-attempt idleTimeoutError to be retryable")
+	}
+	if !errors.Is(idleErr, context.DeadlineExceeded) {
+		t.Fatalf("expected idleTimeoutError to unwrap to context.DeadlineExceeded")
+	}
+}
+
+func TestParseContentRange(t *testing.T) {
+	valid := []struct {
+		hdr   string
+		start int64
+		end   int64
+		total int64
+	}{
+		{"bytes 10-61/62", 10, 61, 62},
+		{"bytes 0-61/62", 0, 61, 62},
+		{"bytes 10-61/*", 10, 61, -1},
+		{"BYTES 0-0/1", 0, 0, 1},
+	}
+	for _, tc := range valid {
+		start, end, total, ok := parseContentRange(tc.hdr)
+		if !ok || start != tc.start || end != tc.end || total != tc.total {
+			t.Fatalf("parseContentRange(%q) = (%d,%d,%d,%v), want (%d,%d,%d,true)",
+				tc.hdr, start, end, total, ok, tc.start, tc.end, tc.total)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"bytes */62",
+		"bytes 61-10/62",
+		"bytes 10-62/62",
+		"bytes -10/62",
+		"bytes +0-10/11",
+		"items 0-10/11",
+		"bytes 0-10/abc",
+		"bytes 0-10",
+		"bytes 0-10/11/12",
+	}
+	for _, hdr := range invalid {
+		if _, _, _, ok := parseContentRange(hdr); ok {
+			t.Fatalf("parseContentRange(%q) expected ok=false", hdr)
+		}
+	}
+}
+
+func TestFetchFileContentRangeValidation(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 1 * time.Millisecond
+	defer func() { RetryBaseDelay = origDelay }()
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	sum := sha256.Sum256(payload)
+	validHash := hex.EncodeToString(sum[:])
+
+	t.Run("matching Content-Range appends cleanly", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			if r.Header.Get("Range") != "bytes=10-" {
+				t.Errorf("expected Range bytes=10-, got %q", r.Header.Get("Range"))
+			}
+			w.Header().Set("Content-Range", "bytes 10-61/62")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[10:])
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "match.bin")
+		if err := os.WriteFile(dest+".part", payload[:10], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/match.bin",
+			DestPath:       dest,
+			ExpectedSHA256: validHash,
+			HTTPClient:     srv.Client(),
+			MaxRetries:     2,
+		}); err != nil {
+			t.Fatalf("FetchFile matching 206: %v", err)
+		}
+		if atomic.LoadInt32(&hits) != 1 {
+			t.Fatalf("expected 1 hit, got %d", hits)
+		}
+		got, _ := os.ReadFile(dest)
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("payload mismatch")
+		}
+	})
+
+	t.Run("misbehaving mirror 206 bytes 0-61/62 truncates cleanly", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.Header().Set("Content-Range", "bytes 0-61/62")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "full206.bin")
+		if err := os.WriteFile(dest+".part", payload[:10], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/full206.bin",
+			DestPath:       dest,
+			ExpectedSHA256: validHash,
+			HTTPClient:     srv.Client(),
+			MaxRetries:     2,
+		}); err != nil {
+			t.Fatalf("FetchFile full-rewrite 206: %v", err)
+		}
+		if atomic.LoadInt32(&hits) != 1 {
+			t.Fatalf("expected 1 hit, got %d", hits)
+		}
+		got, _ := os.ReadFile(dest)
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("payload mismatch after full-rewrite 206")
+		}
+	})
+
+	badRangeCases := []struct {
+		name         string
+		seedPart     bool
+		contentRange string
+		body         []byte
+	}{
+		{
+			name:         "mismatched start bytes 5-61/62",
+			seedPart:     true,
+			contentRange: "bytes 5-61/62",
+			body:         payload[5:],
+		},
+		{
+			name:         "missing Content-Range with existing part",
+			seedPart:     true,
+			contentRange: "",
+			body:         payload[10:],
+		},
+		{
+			name:         "missing Content-Range with zero existingSize",
+			seedPart:     false,
+			contentRange: "",
+			body:         payload,
+		},
+		{
+			name:         "partial slice from 0 bytes 0-20/62",
+			seedPart:     false,
+			contentRange: "bytes 0-20/62",
+			body:         payload[:21],
+		},
+	}
+
+	for _, tc := range badRangeCases {
+		t.Run(tc.name+" deletes part and recovers cleanly", func(t *testing.T) {
+			var hits int32
+			var secondRange string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := atomic.AddInt32(&hits, 1)
+				if n == 1 {
+					if tc.contentRange != "" {
+						w.Header().Set("Content-Range", tc.contentRange)
+					}
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(tc.body)
+					return
+				}
+				secondRange = r.Header.Get("Range")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(payload)
+			}))
+			defer srv.Close()
+
+			dest := filepath.Join(t.TempDir(), "recover.bin")
+			if tc.seedPart {
+				if err := os.WriteFile(dest+".part", payload[:10], 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := FetchFile(context.Background(), Options{
+				URL:            srv.URL + "/recover.bin",
+				DestPath:       dest,
+				ExpectedSHA256: validHash,
+				HTTPClient:     srv.Client(),
+				MaxRetries:     2,
+			}); err != nil {
+				t.Fatalf("expected clean recovery after bad 206, got: %v", err)
+			}
+			if atomic.LoadInt32(&hits) != 2 {
+				t.Fatalf("expected 2 attempts (1 bad 206 + 1 clean 200), got %d", hits)
+			}
+			if secondRange != "" {
+				t.Fatalf("expected clean retry without Range header after .part deletion, got Range=%q", secondRange)
+			}
+			got, _ := os.ReadFile(dest)
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("recovered payload mismatch")
+			}
+		})
+	}
+
+	t.Run("416 with zero existingSize returns HTTPStatusError 416 immediately", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "r416.bin")
+		err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/r416.bin",
+			DestPath:       dest,
+			ExpectedSHA256: validHash,
+			HTTPClient:     srv.Client(),
+			MaxRetries:     3,
+		})
+		if err == nil {
+			t.Fatalf("expected error on 416 with existingSize == 0")
+		}
+		var se *HTTPStatusError
+		if !errors.As(err, &se) || se.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("expected *HTTPStatusError{416}, got %v", err)
+		}
+		if atomic.LoadInt32(&hits) != 1 {
+			t.Fatalf("expected 1 hit (no retries on 416), got %d", hits)
+		}
+	})
+}
+
+func TestExtractZipReadOnlyEntryWritableAndRemovable(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "readonly.zip")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fh := &zip.FileHeader{
+		Name:   "pkg/readonly.txt",
+		Method: zip.Deflate,
+	}
+	fh.SetMode(0o444)
+	w, err := zw.CreateHeader(fh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("readonly-content")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zipPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(dir, "out")
+	if err := ExtractZip(zipPath, outDir, true); err != nil {
+		t.Fatalf("ExtractZip: %v", err)
+	}
+	extracted := filepath.Join(outDir, "readonly.txt")
+	got, err := os.ReadFile(extracted)
+	if err != nil || string(got) != "readonly-content" {
+		t.Fatalf("extracted content mismatch: %q err=%v", string(got), err)
+	}
+	info, err := os.Stat(extracted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o200 == 0 {
+		t.Fatalf("expected owner write bit 0o200 on extracted file, got mode %o", info.Mode().Perm())
+	}
+	if err := os.RemoveAll(outDir); err != nil {
+		t.Fatalf("os.RemoveAll failed on extracted read-only zip entry: %v", err)
+	}
+}
+
+func TestFetchFileFromMirrors4xxImmediateFailoverVsRetryable(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 1 * time.Millisecond
+	defer func() { RetryBaseDelay = origDelay }()
+
+	payload := []byte("mirror-fallback-ok-payload")
+	sum := sha256.Sum256(payload)
+	validHash := hex.EncodeToString(sum[:])
+
+	cases := []struct {
+		name     string
+		status   int
+		wantHits int32
+	}{
+		{"404 fails over immediately", http.StatusNotFound, 1},
+		{"403 fails over immediately", http.StatusForbidden, 1},
+		{"408 retries before failover", http.StatusRequestTimeout, 3},
+		{"429 retries before failover", http.StatusTooManyRequests, 3},
+		{"503 retries before failover", http.StatusServiceUnavailable, 3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var m1Hits, m2Hits int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/m1":
+					atomic.AddInt32(&m1Hits, 1)
+					w.WriteHeader(tc.status)
+				case "/m2":
+					atomic.AddInt32(&m2Hits, 1)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(payload)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			dest := filepath.Join(t.TempDir(), "file.bin")
+			err := FetchFileFromMirrors(
+				context.Background(),
+				srv.Client(),
+				[]string{srv.URL + "/m1", srv.URL + "/m2"},
+				dest,
+				validHash,
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("FetchFileFromMirrors failed: %v", err)
+			}
+			if got := atomic.LoadInt32(&m1Hits); got != tc.wantHits {
+				t.Fatalf("mirror 1 HTTP %d hits = %d, want %d", tc.status, got, tc.wantHits)
+			}
+			if got := atomic.LoadInt32(&m2Hits); got != 1 {
+				t.Fatalf("mirror 2 hits = %d, want 1", got)
+			}
+			gotBytes, _ := os.ReadFile(dest)
+			if !bytes.Equal(gotBytes, payload) {
+				t.Fatalf("payload mismatch")
+			}
+		})
 	}
 }
