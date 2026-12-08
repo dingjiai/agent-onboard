@@ -8,7 +8,7 @@
 
 无需翻墙 · 无需预装 Node.js · 无需管理员权限 · 零内置商业渠道 · 零意外扣费
 
-[快速开始](#快速开始) · [命令一览](#命令一览) · [安全与信任原则](#安全与信任原则) · [代码签名政策](#代码签名政策) · [下载发布版](https://github.com/dingjiai/agent-onboard/releases) · [问题反馈](https://github.com/dingjiai/agent-onboard/issues)
+[快速开始](#快速开始) · [命令一览](#命令一览) · [安全与信任原则](#安全与信任原则) · [安全与校验说明](#安全与校验说明) · [下载发布版](https://github.com/dingjiai/agent-onboard/releases) · [问题反馈](https://github.com/dingjiai/agent-onboard/issues)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -66,11 +66,13 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 
 *（使用 `https://get.dingjiai.com/install.ps1` 同样完全等效。）*
 
-**DNS-over-HTTPS（DoH）兜底方案**（当本地 DNS 无法正常解析 `get.dingjiai.com` 时）：
+**DNS-over-HTTPS（DoH）兜底方案**（需 Windows 11 / `curl 7.62+`，当本地 DNS 无法正常解析 `get.dingjiai.com` 时）：
 
 ```powershell
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
+
+*（说明：较旧的 Windows 10 内置 `curl 7.55.1` 不支持 `--doh-url`，请直接使用下方「方式二」从 GitHub Releases 下载 `.zip` 压缩包。）*
 
 ### 方式二：直接下载 `.zip` 压缩包或 `.exe` 可执行文件
 
@@ -87,7 +89,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 > 如需在脚本中无交互运行，请通过环境变量 `AGENT_ONBOARD_API_KEY` 传入 API Key。出于安全红线，程序会主动拒绝 `-k` / `--api-key` 等明文命令行参数，防止密钥泄露到历史记录或进程列表。
 
 > [!NOTE]
-> **Windows SmartScreen 与杀毒软件说明**：预发布版或刚签名发布的新版本可能短暂触发 SmartScreen 提示（点击「更多信息」→「仍要运行」）或第三方杀毒软件误报。如被拦截或隔离，可将 `%LOCALAPPDATA%\agent-onboard\bin` 加入杀毒软件白名单，并对照 Release 校验文件核对二进制 SHA-256。
+> **Windows SmartScreen 与杀毒软件说明**：当前社区发布版暂未进行代码签名（签名申请推进中），运行 `.exe` 时可能触发 Windows SmartScreen 提示（点击「更多信息」→「仍要运行」）或第三方杀毒软件误报。您也可以在 GitHub Releases 下载 `.zip` 压缩包并对照 `checksums.txt` 核对 SHA-256；如被杀毒软件隔离，可将 `%LOCALAPPDATA%\agent-onboard\bin` 加入白名单。
 
 ## 命令一览
 
@@ -110,7 +112,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 - **写前自动备份**：首次修改前备份 `~/.codex/config.toml` 与 `auth.json`，保留原有注释与无关配置段，恢复时校验 SHA-256 防篡改。
 - **先校验后执行**：下载的安装包与更新二进制在解压或执行前强制验证 SHA-256 校验和。
 - **最小权限原则**：不请求 UAC 提权，仅操作当前用户目录与 `HKCU\Environment`。
-- **Windows 代码签名门禁**：公开 v1 正式版强制启用 Windows 代码签名，消除 SmartScreen 安全拦截提示。
+- **透明公开构建**：所有发布版均由公开的 GitHub Actions 工作流直接编译并附带 `checksums.txt` 与 `manifest.json` 校验和（待代码签名证书就绪后将自动开启 Windows Authenticode 签名）。
 
 如需报告安全漏洞或查看完整安全声明，请参阅 [SECURITY.md](SECURITY.md)。
 
@@ -126,15 +128,12 @@ go build -o agent-onboard.exe ./cmd/agent-onboard
 
 欢迎参与贡献，请查阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。
 
-## 代码签名政策
+## 安全与校验说明
 
-免费代码签名由 [SignPath.io](https://signpath.io) 提供，数字证书由 [SignPath Foundation](https://signpath.org) 颁发。
-
-- **角色与审批**：
-  - **作者 / 提交者与审查者**：[@dingjiai](https://github.com/dingjiai)
-  - **审批者**：[@dingjiai](https://github.com/dingjiai)（所有发布签名请求均需人工审批，GitHub 与 SignPath 账号均已开启 MFA）。
+- **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本的二进制文件均直接由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成。PowerShell 引导脚本与 `agent-onboard update` 均会强制对照 `manifest.json` 校验 SHA-256，您也可以在 GitHub Releases 中对照 `checksums.txt` 手动核验。
+- **代码签名状态与 Windows SmartScreen 提示**：在代码签名正式就绪前，当前社区发布版为**未签名**二进制文件。首次运行 `agent-onboard.exe` 时，Windows Defender SmartScreen 可能会提示「未知发布者」——点击「更多信息」→「仍要运行」即可，或选择下载 GitHub Releases 中的 `.zip` 压缩包解压并在运行前核对 SHA-256 校验和。
 - **隐私声明**：除非用户或安装/操作者明确请求，本程序不会向任何网络系统传输任何信息。API Key 仅保存在本机（`~/.codex`），绝不上传或写入日志。
-- **完全卸载**：随时运行 `agent-onboard uninstall` 即可恢复备份配置文件，并移除所有托管程序及用户级 `PATH` 条目。
+- **完全卸载**：随时运行 `agent-onboard uninstall` 即可恢复备份的 `~/.codex` 配置文件，并移除所有托管程序及用户级 `PATH` 条目。
 
 ## 开源协议
 

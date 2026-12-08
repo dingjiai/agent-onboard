@@ -60,6 +60,7 @@ jobs:
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
           SIGNPATH_SIGN_PRERELEASE: ${{ vars.SIGNPATH_SIGN_PRERELEASE }}
           SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           SIGNPATH_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
@@ -70,26 +71,34 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $isPrerelease = $tag -match '-'
           $signPrerelease = ("$($env:SIGNPATH_SIGN_PRERELEASE)".Trim().ToLowerInvariant() -eq 'true')
-          $shouldSign = (-not $isPrerelease) -or $signPrerelease
+          $requireSigning = ("$($env:REQUIRE_WINDOWS_SIGNING)".Trim().ToLowerInvariant() -eq 'true')
 
           $hasSignPathCreds = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and
                               (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
 
-          if ($shouldSign -and -not $hasSignPathCreds) {
+          if ($hasSignPathCreds) {
             if (-not $isPrerelease) {
-              Write-Error "Hard release gate: public stable Windows release ($tag) requires real SignPath Foundation signing (secrets.SIGNPATH_API_TOKEN and secrets.SIGNPATH_ORGANIZATION_ID). Use a pre-release tag (e.g. v0.1.0-rc.1) for unsigned beta testing."
+              $shouldSign = $true
+              $verifyMode = 'strict'
+            } elseif ($signPrerelease) {
+              $shouldSign = $true
+              $verifyMode = 'test'
             } else {
-              Write-Error "vars.SIGNPATH_SIGN_PRERELEASE is 'true' but secrets.SIGNPATH_API_TOKEN or secrets.SIGNPATH_ORGANIZATION_ID is missing."
+              $shouldSign = $false
+              $verifyMode = 'none'
             }
-            exit 1
-          }
-
-          $verifyMode = if (-not $isPrerelease) {
-            'strict'
-          } elseif ($signPrerelease) {
-            'test'
           } else {
-            'none'
+            if ($signPrerelease) {
+              Write-Error "vars.SIGNPATH_SIGN_PRERELEASE is 'true' but secrets.SIGNPATH_API_TOKEN or secrets.SIGNPATH_ORGANIZATION_ID is missing."
+              exit 1
+            }
+            if ((-not $isPrerelease) -and $requireSigning) {
+              Write-Error "Hard release gate: vars.REQUIRE_WINDOWS_SIGNING is 'true', so stable Windows release ($tag) requires SignPath signing (secrets.SIGNPATH_API_TOKEN and secrets.SIGNPATH_ORGANIZATION_ID)."
+              exit 1
+            }
+            Write-Host "SignPath credentials not configured; building unsigned community release (SHA-256 verified via GitHub Actions)."
+            $shouldSign = $false
+            $verifyMode = 'none'
           }
 
           $projectSlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG)) { $env:SIGNPATH_PROJECT_SLUG.Trim() } else { 'agent-onboard' }
@@ -109,7 +118,7 @@ jobs:
           "signing_policy_slug=$signingPolicySlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "expected_signer_subject=$expectedSigner" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-          Write-Host "Release mode: tag=$tag, prerelease=$isPrerelease, shouldSign=$shouldSign, verifyMode=$verifyMode, policy=$signingPolicySlug, signer=$expectedSigner"
+          Write-Host "Release mode: tag=$tag, prerelease=$isPrerelease, shouldSign=$shouldSign, verifyMode=$verifyMode, requireSigning=$requireSigning, policy=$signingPolicySlug, signer=$expectedSigner"
 
       - name: Build unsigned Windows binaries
         shell: pwsh
@@ -187,7 +196,7 @@ jobs:
             }
           }
 
-      - name: Stage unsigned prerelease binaries
+      - name: Stage unsigned binaries
         if: steps.release_meta.outputs.should_sign != 'true'
         shell: pwsh
         run: |
@@ -262,6 +271,7 @@ jobs:
           }
           $ver = "${{ github.ref_name }}"
           $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
+          $isSigned = ("${{ steps.release_meta.outputs.should_sign }}" -eq 'true')
           $bucket = $env:R2_BUCKET.Trim()
           $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
 
@@ -292,7 +302,7 @@ jobs:
 
           # 2. Channel promotion:
           #    - Prereleases (tags with '-') ONLY update /beta/manifest.json, /beta/install.ps1, /beta/index.html.
-          #    - Signed stable releases promote to root /manifest.json, /install.ps1, /index.html.
+          #    - Stable releases promote to root /manifest.json, /install.ps1, /index.html.
           if ($isPrerelease) {
             Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
             Upload-R2 "dist/beta-install.ps1" "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
@@ -302,7 +312,11 @@ jobs:
             Upload-R2 "dist/manifest.json" "manifest.json" "application/json; charset=utf-8" "public, max-age=300"
             Upload-R2 "scripts/install.ps1" "install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
             Upload-R2 "dist/index.html" "index.html" "text/html; charset=utf-8" "public, max-age=300"
-            Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
+            if ($isSigned) {
+              Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
+            } else {
+              Write-Host "Stable unsigned community release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
+            }
           }
 
       - name: Upload workflow artifacts

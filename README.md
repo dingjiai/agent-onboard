@@ -8,7 +8,7 @@ English (Current) | [简体中文](README.zh-CN.md)
 
 No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors · Zero Surprise Billing
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Security](#security--trust-principles) · [Code Signing](#code-signing-policy) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
+[Quick Start](#quick-start) · [Commands](#commands) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -66,11 +66,13 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 
 *(Using `https://get.dingjiai.com/install.ps1` works identically.)*
 
-**DNS-over-HTTPS (DoH) fallback** (if your local DNS cannot resolve `get.dingjiai.com`):
+**DNS-over-HTTPS (DoH) fallback** (Windows 11 / `curl 7.62+`, if your local DNS cannot resolve `get.dingjiai.com`):
 
 ```powershell
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
+
+*(Note: older Windows 10 builds ship `curl 7.55.1`, which does not support `--doh-url`; use the GitHub Releases `.zip` download in Option 2 below instead.)*
 
 ### Option 2: Direct `.zip` Archive or `.exe` Download
 
@@ -87,7 +89,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 > For unattended / scripted runs, pass your API key through the `AGENT_ONBOARD_API_KEY` environment variable. Plaintext CLI flags such as `-k` or `--api-key` are intentionally rejected to keep secrets out of shell history and process lists.
 
 > [!NOTE]
-> **Windows SmartScreen & Antivirus**: Pre-release builds or newly signed releases may briefly trigger Windows SmartScreen (**More info** → **Run anyway**) or third-party antivirus heuristics. If quarantined, add `%LOCALAPPDATA%\agent-onboard\bin` to your antivirus allowlist/exclusions and verify the binary SHA-256 against the release checksums.
+> **Windows SmartScreen & Antivirus**: Community releases are currently unsigned while code signing is pending, so Windows SmartScreen may show a warning (**More info** → **Run anyway**) or third-party antivirus heuristics may flag the binary. You can also download the `.zip` archive from GitHub Releases, verify the SHA-256 against `checksums.txt`, and if quarantined, add `%LOCALAPPDATA%\agent-onboard\bin` to your antivirus allowlist/exclusions.
 
 ## Commands
 
@@ -110,7 +112,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 - **Backup before write**: Existing `~/.codex/config.toml` (and `auth.json`) are backed up prior to first modification, preserving user comments and unrelated sections, with SHA-256 tamper protection on restore.
 - **Checksum before run**: Downloads verify SHA-256 before extraction or execution.
 - **No admin rights**: Everything lives under user directories and `HKCU\Environment`.
-- **Windows code signing gate**: Public v1 release is gated on Windows code signing to prevent SmartScreen warnings.
+- **Transparent open-source builds**: All release binaries are built directly in public GitHub Actions workflows with published `checksums.txt` and `manifest.json` SHA-256 digests (Windows Authenticode signing will be enabled automatically once a code signing certificate is provisioned).
 
 For vulnerability reporting and full security details, see [SECURITY.md](SECURITY.md).
 
@@ -126,15 +128,12 @@ go build -o agent-onboard.exe ./cmd/agent-onboard
 
 Interested in contributing? Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Code signing policy
+## Security & Verification
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- **Roles & Approval**:
-  - **Authors / Committers & Reviewers**: [@dingjiai](https://github.com/dingjiai)
-  - **Approvers**: [@dingjiai](https://github.com/dingjiai) (all release signing requests require manual approval; MFA is enabled on GitHub and SignPath accounts).
-- **Privacy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. API keys are stored strictly on the local machine (`~/.codex`) and never uploaded or logged.
-- **Uninstallation**: Run `agent-onboard uninstall` at any time to restore backed-up configuration files and remove managed binaries and user-level `PATH` entries.
+- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits. Both the PowerShell bootstrap script and `agent-onboard update` enforce SHA-256 verification against `manifest.json`, and you can manually verify downloads against `checksums.txt` in each GitHub Release.
+- **Code signing & Windows SmartScreen status**: Community releases are currently **unsigned** while code signing is pending. Windows Defender SmartScreen may display an "Unknown publisher" warning when launching `agent-onboard.exe` — choose **More info** → **Run anyway**, or download and extract the `.zip` archive from GitHub Releases and verify its SHA-256 hash first.
+- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex`) and are never uploaded or logged.
+- **Clean uninstallation**: Run `agent-onboard uninstall` at any time to restore backed-up `~/.codex` configuration files and remove managed binaries and user-level `PATH` entries.
 
 ## License
 

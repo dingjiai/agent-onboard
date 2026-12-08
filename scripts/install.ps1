@@ -260,9 +260,9 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         if ($langMode -ne 'FullLanguage') {
             Write-Host "[Restricted Shell] PowerShell is running in $langMode mode (often set by enterprise policy), which may block scripted downloads or file hashing." -ForegroundColor Yellow
         }
-        Write-Host "If DNS is blocked or intercepted, try Windows built-in curl with DoH:" -ForegroundColor Yellow
+        Write-Host "If DNS is blocked or intercepted, try Windows built-in curl with DoH (Windows 11 / curl 7.62+):" -ForegroundColor Yellow
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
-        Write-Host "Or download agent-onboard.exe manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
+        Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
     } finally {
         if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
