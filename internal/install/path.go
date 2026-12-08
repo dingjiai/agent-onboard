@@ -1,6 +1,7 @@
 package install
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,40 +29,45 @@ func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
 			return nil, err
 		}
 		parts := splitPathList(cur, sep)
-		updated := append([]string{}, parts...)
+		var toPrepend []string
 
 		for _, entry := range entries {
 			clean := filepath.Clean(strings.TrimSpace(entry))
 			if clean == "" || clean == "." {
 				continue
 			}
-			if !containsPath(updated, clean) {
-				updated = append([]string{clean}, updated...)
-				added = append(added, clean)
+			if !containsPath(parts, clean) && !containsPath(toPrepend, clean) {
+				toPrepend = append(toPrepend, clean)
 			}
 		}
-		if len(added) > 0 {
+		if len(toPrepend) > 0 {
+			updated := make([]string, 0, len(toPrepend)+len(parts))
+			updated = append(updated, toPrepend...)
+			updated = append(updated, parts...)
 			if err := store.Set(strings.Join(updated, sep)); err != nil {
 				return nil, err
 			}
+			added = toPrepend
 		}
 	}
 
 	// Also update current process PATH so subsequent steps immediately find newly installed binaries.
 	procParts := splitPathList(os.Getenv("PATH"), sep)
-	procChanged := false
+	var procToPrepend []string
 	for _, entry := range entries {
 		clean := filepath.Clean(strings.TrimSpace(entry))
 		if clean == "" || clean == "." {
 			continue
 		}
-		if !containsPath(procParts, clean) {
-			procParts = append([]string{clean}, procParts...)
-			procChanged = true
+		if !containsPath(procParts, clean) && !containsPath(procToPrepend, clean) {
+			procToPrepend = append(procToPrepend, clean)
 		}
 	}
-	if procChanged {
-		_ = os.Setenv("PATH", strings.Join(procParts, sep))
+	if len(procToPrepend) > 0 {
+		updatedProc := make([]string, 0, len(procToPrepend)+len(procParts))
+		updatedProc = append(updatedProc, procToPrepend...)
+		updatedProc = append(updatedProc, procParts...)
+		_ = os.Setenv("PATH", strings.Join(updatedProc, sep))
 	}
 	return added, nil
 }
@@ -107,15 +113,29 @@ func splitPathList(raw, sep string) []string {
 	return out
 }
 
+func normalizePathEntry(raw string) string {
+	trimmed := strings.Trim(strings.TrimSpace(raw), `"`)
+	if trimmed == "" {
+		return ""
+	}
+	expanded := strings.TrimSpace(expandPathEntry(trimmed))
+	if expanded == "" {
+		return ""
+	}
+	return normalizeDirPath(expanded)
+}
+
 func containsPath(list []string, target string) bool {
-	cleanTarget := strings.TrimRight(filepath.Clean(target), string(os.PathSeparator))
+	normTarget := normalizePathEntry(target)
+	if normTarget == "" {
+		return false
+	}
 	for _, item := range list {
-		cleanItem := strings.TrimRight(filepath.Clean(item), string(os.PathSeparator))
-		if runtime.GOOS == "windows" {
-			if strings.EqualFold(cleanItem, cleanTarget) {
-				return true
-			}
-		} else if cleanItem == cleanTarget {
+		normItem := normalizePathEntry(item)
+		if normItem == "" {
+			continue
+		}
+		if sameDirPath(normItem, normTarget) {
 			return true
 		}
 	}
@@ -157,18 +177,14 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 }
 
 func checkPathShadowingInDirs(cmdName, expectedDir string, dirs []string) (string, bool) {
-	wantDir := normalizeDirPath(expandPathEntry(strings.Trim(expectedDir, `"`)))
+	wantDir := normalizePathEntry(expectedDir)
 	if wantDir == "" || wantDir == "." {
 		return "", false
 	}
 
 	candidates := commandFileCandidates(cmdName)
 	for _, rawDir := range dirs {
-		trimmed := strings.Trim(strings.TrimSpace(rawDir), `"`)
-		if trimmed == "" {
-			continue
-		}
-		cleanDir := normalizeDirPath(expandPathEntry(trimmed))
+		cleanDir := normalizePathEntry(rawDir)
 		if cleanDir == "" || cleanDir == "." {
 			continue
 		}
@@ -195,7 +211,7 @@ func commandFileCandidates(cmdName string) []string {
 		if filepath.Ext(cmdName) != "" {
 			return []string{cmdName}
 		}
-		return []string{cmdName + ".exe", cmdName + ".cmd", cmdName + ".bat"}
+		return []string{cmdName + ".exe", cmdName + ".cmd", cmdName + ".bat", cmdName + ".ps1"}
 	}
 	return []string{cmdName}
 }
@@ -206,15 +222,57 @@ func normalizeDirPath(dir string) string {
 		return ""
 	}
 	clean := filepath.Clean(trimmed)
+	if runtime.GOOS == "windows" {
+		if vol := filepath.VolumeName(clean); vol != "" && clean == vol+string(os.PathSeparator) {
+			return clean
+		}
+	}
 	if len(clean) > 1 {
 		clean = strings.TrimRight(clean, string(os.PathSeparator))
 	}
 	return clean
 }
 
-func sameDirPath(a, b string) bool {
+func samePath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	ca := filepath.Clean(ta)
+	cb := filepath.Clean(tb)
+	if sameCleanedPathString(ca, cb) {
+		return true
+	}
+
+	infoA, errA := os.Stat(ca)
+	infoB, errB := os.Stat(cb)
+	if errA == nil && errB == nil && os.SameFile(infoA, infoB) {
+		return true
+	}
+	if (errA != nil && errors.Is(errA, os.ErrNotExist)) || (errB != nil && errors.Is(errB, os.ErrNotExist)) {
+		return false
+	}
+
+	evalA, evalErrA := filepath.EvalSymlinks(ca)
+	evalB, evalErrB := filepath.EvalSymlinks(cb)
+	if evalErrA == nil && evalErrB == nil {
+		return sameCleanedPathString(filepath.Clean(evalA), filepath.Clean(evalB))
+	}
+	return false
+}
+
+func sameCleanedPathString(a, b string) bool {
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+func sameDirPath(a, b string) bool {
+	return samePath(a, b)
+}
+
+func sameFilePath(a, b string) bool {
+	return samePath(a, b)
 }

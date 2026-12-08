@@ -1539,3 +1539,697 @@ func TestDefaultCommandRunner_UnsetsNodeOptions(t *testing.T) {
 		t.Fatalf("unexpected output: %q", out)
 	}
 }
+
+type failingPathStore struct {
+	val    string
+	setErr error
+}
+
+func (f *failingPathStore) Get() (string, error) { return f.val, nil }
+func (f *failingPathStore) Set(v string) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.val = v
+	return nil
+}
+
+func makeFakeNodeZip(t *testing.T, files map[string]string) ([]byte, string) {
+	t.Helper()
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, body := range files {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+	sum := sha256.Sum256(zipBytes)
+	return zipBytes, hex.EncodeToString(sum[:])
+}
+
+func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
+	zipBytes, zipHash := makeFakeNodeZip(t, map[string]string{
+		"node-v22.14.0-win-x64/node.exe":     "new-node-exe",
+		"node-v22.14.0-win-x64/npm.cmd":      "new-npm-cmd",
+		"node-v22.14.0-win-x64/npm.ps1":      "ps1-shim",
+		"node-v22.14.0-win-x64/npx.ps1":      "ps1-shim",
+		"node-v22.14.0-win-x64/corepack.ps1": "ps1-shim",
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n"))
+		case "/v22.14.0/node-v22.14.0-win-x64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	t.Run("probe_fails_in_staging_no_path_or_dir_mutation_and_keeps_zip", func(t *testing.T) {
+		appHome := t.TempDir()
+		nodeDir := filepath.Join(appHome, "node")
+		stageDir := nodeDir + ".staging"
+		if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("old-working-node"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		existingPath := filepath.Join(t.TempDir(), "sysbin")
+		pathStore := &memPathStore{val: existingPath}
+		st := state.New("0.1.0")
+
+		var probedExe string
+		inst := &NodeInstaller{
+			AppHome:       appHome,
+			State:         st,
+			MirrorBaseURL: srv.URL,
+			HTTPClient:    srv.Client(),
+			PathStore:     pathStore,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+				probedExe = name
+				if pathStore.val != existingPath {
+					t.Errorf("PATH was mutated before node -v verification: %q", pathStore.val)
+				}
+				// .ps1 shims must already be stripped from stageDir before node -v runs.
+				if _, err := os.Stat(filepath.Join(stageDir, "npm.ps1")); !os.IsNotExist(err) {
+					t.Errorf("expected npm.ps1 stripped in stageDir before probe")
+				}
+				return "", errors.New("blocked by AV")
+			},
+		}
+
+		if err := inst.Install(context.Background()); err == nil {
+			t.Fatalf("expected Install to fail when node -v fails")
+		}
+		wantStageExe := filepath.Join(stageDir, "node.exe")
+		if !samePath(probedExe, wantStageExe) {
+			t.Fatalf("probed exe = %q, want %q", probedExe, wantStageExe)
+		}
+		if pathStore.val != existingPath {
+			t.Fatalf("pathStore mutated on probe fail: got %q want %q", pathStore.val, existingPath)
+		}
+		if _, err := os.Stat(stageDir); !os.IsNotExist(err) {
+			t.Fatalf("expected stageDir removed after probe fail")
+		}
+		gotOld, err := os.ReadFile(filepath.Join(nodeDir, "node.exe"))
+		if err != nil || string(gotOld) != "old-working-node" {
+			t.Fatalf("expected previous node.exe preserved, err=%v got=%q", err, string(gotOld))
+		}
+		zipPath := filepath.Join(appHome, "cache", "node-v22.14.0-win-x64.zip")
+		if _, err := os.Stat(zipPath); err != nil {
+			t.Fatalf("expected cached zip preserved on probe failure for retry: %v", err)
+		}
+		if st.ManagedNodeDir != "" || st.Runtimes["node"] != nil {
+			t.Fatalf("expected state unmutated on probe fail, got dir=%q rt=%+v", st.ManagedNodeDir, st.Runtimes["node"])
+		}
+	})
+
+	t.Run("path_store_fail_saves_state_for_uninstall_and_removes_zip", func(t *testing.T) {
+		appHome := t.TempDir()
+		st := state.New("0.1.0")
+		badStore := &failingPathStore{
+			val:    filepath.Join(t.TempDir(), "sysbin"),
+			setErr: errors.New("registry write denied"),
+		}
+		inst := &NodeInstaller{
+			AppHome:       appHome,
+			State:         st,
+			UsedByAgent:   "codex",
+			MirrorBaseURL: srv.URL,
+			HTTPClient:    srv.Client(),
+			PathStore:     badStore,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+				return "v22.14.0\n", nil
+			},
+		}
+
+		if err := inst.Install(context.Background()); err == nil {
+			t.Fatalf("expected error when PathStore.Set fails")
+		}
+		loaded, err := state.Load(appHome, "0.1.0")
+		if err != nil {
+			t.Fatalf("state.Load after PATH failure: %v", err)
+		}
+		wantNodeDir := filepath.Join(appHome, "node")
+		if loaded.ManagedNodeDir != wantNodeDir || loaded.Runtimes["node"] == nil || loaded.Runtimes["node"].InstallDir != wantNodeDir {
+			t.Fatalf("expected persisted state tracking nodeDir for uninstall, got %+v", loaded)
+		}
+		zipPath := filepath.Join(appHome, "cache", "node-v22.14.0-win-x64.zip")
+		if _, err := os.Stat(zipPath); !os.IsNotExist(err) {
+			t.Fatalf("expected cached zip removed after atomic swap succeeded")
+		}
+	})
+}
+
+func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	cases := []struct {
+		agentID string
+		pkg     string
+		bin     string
+	}{
+		{agentID: "codex", pkg: CodexNpmPackage, bin: "codex"},
+		{agentID: "claude", pkg: ClaudeNpmPackage, bin: "claude"},
+	}
+
+	setupManagedNode := func(t *testing.T, appHome string) {
+		t.Helper()
+		nodeDir := filepath.Join(appHome, "node")
+		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
+		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(npmCliDir, "npm-cli.js"), []byte("fake"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.agentID+"_version_probe_fails", func(t *testing.T) {
+			appHome := t.TempDir()
+			setupManagedNode(t, appHome)
+			installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+			existingPath := filepath.Join(t.TempDir(), "sysbin")
+			pathStore := &memPathStore{val: existingPath}
+			st := state.New("0.1.0")
+
+			inst := &NpmPackageInstaller{
+				AppHome:     appHome,
+				InstallDir:  installDir,
+				PackageName: tc.pkg,
+				BinaryName:  tc.bin,
+				AgentID:     tc.agentID,
+				State:       st,
+				NpmRegistry: "https://registry.npmmirror.com",
+				PathStore:   pathStore,
+				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+					if strings.Contains(strings.Join(args, " "), "install -g") {
+						return "added 1 package", nil
+					}
+					if pathStore.val != existingPath {
+						t.Errorf("PATH was mutated before --version check: %q", pathStore.val)
+					}
+					return "", errors.New("probe failed")
+				},
+			}
+
+			if err := inst.Install(context.Background()); err == nil {
+				t.Fatalf("expected %s Install to fail on --version error", tc.agentID)
+			}
+			if pathStore.val != existingPath {
+				t.Fatalf("pathStore mutated on --version fail: got %q want %q", pathStore.val, existingPath)
+			}
+			loaded, err := state.Load(appHome, "0.1.0")
+			if err != nil {
+				t.Fatalf("state.Load: %v", err)
+			}
+			ag := loaded.Agents[tc.agentID]
+			if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
+				t.Fatalf("expected persisted agent InstallDir for cleanup, got %+v", ag)
+			}
+			if len(ag.PathEntries) != 0 {
+				t.Fatalf("expected no agent PathEntries recorded on --version failure, got %v", ag.PathEntries)
+			}
+			if tc.agentID == "codex" && (!loaded.ManagedCodex || loaded.ManagedNpmDir != installDir) {
+				t.Fatalf("expected legacy codex fields persisted, got ManagedCodex=%v ManagedNpmDir=%q", loaded.ManagedCodex, loaded.ManagedNpmDir)
+			}
+		})
+
+		t.Run(tc.agentID+"_path_store_fails_saves_state", func(t *testing.T) {
+			appHome := t.TempDir()
+			setupManagedNode(t, appHome)
+			installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+			badStore := &failingPathStore{
+				val:    filepath.Join(t.TempDir(), "sysbin"),
+				setErr: errors.New("path write blocked"),
+			}
+			st := state.New("0.1.0")
+
+			inst := &NpmPackageInstaller{
+				AppHome:     appHome,
+				InstallDir:  installDir,
+				PackageName: tc.pkg,
+				BinaryName:  tc.bin,
+				AgentID:     tc.agentID,
+				State:       st,
+				NpmRegistry: "https://registry.npmmirror.com",
+				PathStore:   badStore,
+				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+					if strings.Contains(strings.Join(args, " "), "install -g") {
+						return "added 1 package", nil
+					}
+					return "1.0.0\n", nil
+				},
+			}
+			if err := inst.Install(context.Background()); err == nil {
+				t.Fatalf("expected %s Install to fail on PathStore.Set error", tc.agentID)
+			}
+			loaded, err := state.Load(appHome, "0.1.0")
+			if err != nil {
+				t.Fatalf("state.Load: %v", err)
+			}
+			ag := loaded.Agents[tc.agentID]
+			if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
+				t.Fatalf("expected persisted agent InstallDir on PATH failure, got %+v", ag)
+			}
+		})
+
+		if runtime.GOOS == "windows" {
+			t.Run(tc.agentID+"_pin_cmd_fails_saves_state", func(t *testing.T) {
+				appHome := t.TempDir()
+				setupManagedNode(t, appHome)
+				installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+				existingPath := filepath.Join(t.TempDir(), "sysbin")
+				pathStore := &memPathStore{val: existingPath}
+				st := state.New("0.1.0")
+				st.ManagedNodeDir = filepath.Join(appHome, "node")
+
+				inst := &NpmPackageInstaller{
+					AppHome:     appHome,
+					InstallDir:  installDir,
+					PackageName: tc.pkg,
+					BinaryName:  tc.bin,
+					AgentID:     tc.agentID,
+					State:       st,
+					NpmRegistry: "https://registry.npmmirror.com",
+					PathStore:   pathStore,
+					Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+						if strings.Contains(strings.Join(args, " "), "install -g") {
+							// Make <bin>.cmd a directory so os.ReadFile inside PinNpmCmdToManagedNode fails.
+							if err := os.MkdirAll(filepath.Join(installDir, tc.bin+".cmd"), 0o755); err != nil {
+								return "", err
+							}
+							return "added 1 package", nil
+						}
+						return "1.0.0\n", nil
+					},
+				}
+				if err := inst.Install(context.Background()); err == nil {
+					t.Fatalf("expected %s Install to fail on PinNpmCmdToManagedNode error", tc.agentID)
+				}
+				if pathStore.val != existingPath {
+					t.Fatalf("expected PATH untouched on pin failure, got %q", pathStore.val)
+				}
+				loaded, err := state.Load(appHome, "0.1.0")
+				if err != nil {
+					t.Fatalf("state.Load: %v", err)
+				}
+				ag := loaded.Agents[tc.agentID]
+				if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
+					t.Fatalf("expected persisted agent InstallDir on pin failure, got %+v", ag)
+				}
+			})
+		}
+	}
+}
+
+func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	findEnv := func(env []string, key string) (string, bool) {
+		for _, entry := range env {
+			idx := strings.IndexByte(entry, '=')
+			if idx <= 0 {
+				continue
+			}
+			if strings.EqualFold(entry[:idx], key) {
+				return entry[idx+1:], true
+			}
+		}
+		return "", false
+	}
+
+	runCapture := func(t *testing.T, agentID, pkg, bin string) []string {
+		t.Helper()
+		appHome := t.TempDir()
+		nodeDir := filepath.Join(appHome, "node")
+		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
+		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("fake"), 0o755)
+		_ = os.WriteFile(filepath.Join(npmCliDir, "npm-cli.js"), []byte("fake"), 0o644)
+
+		var captured []string
+		inst := &NpmPackageInstaller{
+			AppHome:     appHome,
+			PackageName: pkg,
+			BinaryName:  bin,
+			AgentID:     agentID,
+			State:       state.New("0.1.0"),
+			NpmRegistry: "https://registry.npmmirror.com",
+			ProxyConfig: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			PathStore:   &memPathStore{val: filepath.Join(t.TempDir(), "sysbin")},
+			Runner: func(_ context.Context, _ string, args []string, extraEnv []string) (string, error) {
+				if strings.Contains(strings.Join(args, " "), "install -g") {
+					captured = append([]string(nil), extraEnv...)
+					return "added 1 package", nil
+				}
+				return "1.0.0\n", nil
+			},
+		}
+		if err := inst.Install(context.Background()); err != nil {
+			t.Fatalf("Install(%s): %v", agentID, err)
+		}
+		return captured
+	}
+
+	unsetEnvForTest := func(t *testing.T, key string) {
+		t.Helper()
+		orig, existed := os.LookupEnv(key)
+		_ = os.Unsetenv(key)
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(key, orig)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+
+	t.Run("unset_injects_1_for_codex_and_claude", func(t *testing.T) {
+		unsetEnvForTest(t, "NODE_USE_SYSTEM_CA")
+		for _, tc := range []struct{ id, pkg, bin string }{
+			{"codex", CodexNpmPackage, "codex"},
+			{"claude", ClaudeNpmPackage, "claude"},
+		} {
+			extra := runCapture(t, tc.id, tc.pkg, tc.bin)
+			if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); !ok || v != "1" {
+				t.Fatalf("%s: expected NODE_USE_SYSTEM_CA=1 in extraEnv, got (%q, ok=%v)", tc.id, v, ok)
+			}
+		}
+	})
+
+	t.Run("explicit_0_is_honored", func(t *testing.T) {
+		t.Setenv("NODE_USE_SYSTEM_CA", "0")
+		extra := runCapture(t, "codex", CodexNpmPackage, "codex")
+		if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); ok {
+			t.Fatalf("expected NODE_USE_SYSTEM_CA not injected when explicitly set, got %q", v)
+		}
+	})
+
+	t.Run("additive_with_NODE_EXTRA_CA_CERTS", func(t *testing.T) {
+		unsetEnvForTest(t, "NODE_USE_SYSTEM_CA")
+		t.Setenv("NODE_EXTRA_CA_CERTS", "/corp.pem")
+		extra := runCapture(t, "claude", ClaudeNpmPackage, "claude")
+		if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); !ok || v != "1" {
+			t.Fatalf("expected NODE_USE_SYSTEM_CA=1 alongside NODE_EXTRA_CA_CERTS, got (%q, ok=%v)", v, ok)
+		}
+		merged := cmdutil.MergeEnv(sanitizeNpmBaseEnv(os.Environ()), extra)
+		if v, ok := findEnv(merged, "NODE_EXTRA_CA_CERTS"); !ok || v != "/corp.pem" {
+			t.Fatalf("expected NODE_EXTRA_CA_CERTS preserved, got (%q, ok=%v)", v, ok)
+		}
+		if v, ok := findEnv(merged, "NODE_USE_SYSTEM_CA"); !ok || v != "1" {
+			t.Fatalf("expected NODE_USE_SYSTEM_CA=1 in merged env, got (%q, ok=%v)", v, ok)
+		}
+	})
+}
+
+func TestSelfInstallSavesManagedBinDirOnPathFailureAndUsesSelfPathEntry(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	srcExe := filepath.Join(t.TempDir(), "agent-onboard.exe")
+	if err := os.WriteFile(srcExe, []byte("self-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stFail := state.New("0.1.0")
+	badStore := &failingPathStore{setErr: errors.New("HKCU write blocked")}
+	if err := EnsureSelfInstalledExplicit(appHome, srcExe, stFail, badStore); err == nil {
+		t.Fatalf("expected EnsureSelfInstalledExplicit to fail on PathStore error")
+	}
+	wantBinDir := filepath.Join(appHome, "bin")
+	loaded, err := state.Load(appHome, "0.1.0")
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if loaded.ManagedBinDir != wantBinDir {
+		t.Fatalf("expected persisted ManagedBinDir=%q on PATH failure, got %q", wantBinDir, loaded.ManagedBinDir)
+	}
+
+	stOK := state.New("0.1.0")
+	goodStore := &memPathStore{val: filepath.Join(t.TempDir(), "existing")}
+	if err := EnsureSelfInstalledExplicit(appHome, srcExe, stOK, goodStore); err != nil {
+		t.Fatalf("EnsureSelfInstalledExplicit: %v", err)
+	}
+	if !containsPath(stOK.SelfPathEntries, wantBinDir) {
+		t.Fatalf("expected binDir recorded in SelfPathEntries, got %v", stOK.SelfPathEntries)
+	}
+}
+
+func TestAddUserPathEntriesPreservesPrependOrder(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	sep := string(os.PathListSeparator)
+	base := t.TempDir()
+	dirA := filepath.Join(base, "dirA")
+	dirB := filepath.Join(base, "dirB")
+	dirC := filepath.Join(base, "dirC")
+
+	store := &memPathStore{val: dirC}
+	t.Setenv("PATH", dirC)
+
+	added, err := AddUserPathEntries(store, []string{dirA, dirA, dirB})
+	if err != nil {
+		t.Fatalf("AddUserPathEntries: %v", err)
+	}
+	if len(added) != 2 || added[0] != dirA || added[1] != dirB {
+		t.Fatalf("added = %v, want [%s %s]", added, dirA, dirB)
+	}
+	want := strings.Join([]string{dirA, dirB, dirC}, sep)
+	if store.val != want {
+		t.Fatalf("store.val = %q, want %q", store.val, want)
+	}
+	if gotProc := os.Getenv("PATH"); gotProc != want {
+		t.Fatalf("process PATH = %q, want %q", gotProc, want)
+	}
+}
+
+func TestContainsPathStripsQuotesAndExpandsEnvVars(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	base := t.TempDir()
+	nodeDir := filepath.Join(base, "ao", "node")
+	otherDir := filepath.Join(base, "other")
+	sep := string(os.PathListSeparator)
+
+	// Quoted entry matches unquoted target on all platforms.
+	quotedEntry := `"` + nodeDir + `"`
+	store := &memPathStore{val: quotedEntry + sep + otherDir}
+	added, err := AddUserPathEntries(store, []string{nodeDir})
+	if err != nil {
+		t.Fatalf("AddUserPathEntries quoted: %v", err)
+	}
+	if len(added) != 0 {
+		t.Fatalf("expected quoted entry to match and dedup, got added=%v", added)
+	}
+	if err := RemoveUserPathEntries(store, []string{nodeDir}); err != nil {
+		t.Fatalf("RemoveUserPathEntries quoted: %v", err)
+	}
+	if store.val != otherDir {
+		t.Fatalf("expected quoted entry removed, got %q want %q", store.val, otherDir)
+	}
+
+	// On Windows, %VAR% expansion inside quoted PATH entries also matches expanded path.
+	if runtime.GOOS == "windows" {
+		t.Setenv("AO_TEST_LOCALAPP", base)
+		envQuoted := `"%AO_TEST_LOCALAPP%\ao\node"`
+		storeWin := &memPathStore{val: envQuoted + sep + otherDir}
+		addedWin, err := AddUserPathEntries(storeWin, []string{nodeDir})
+		if err != nil {
+			t.Fatalf("AddUserPathEntries env-quoted: %v", err)
+		}
+		if len(addedWin) != 0 {
+			t.Fatalf("expected %%VAR%% quoted entry to match %q, got added=%v", nodeDir, addedWin)
+		}
+		if err := RemoveUserPathEntries(storeWin, []string{nodeDir}); err != nil {
+			t.Fatalf("RemoveUserPathEntries env-quoted: %v", err)
+		}
+		if storeWin.val != otherDir {
+			t.Fatalf("expected %%VAR%% quoted entry removed, got %q want %q", storeWin.val, otherDir)
+		}
+	}
+}
+
+func TestCheckPathShadowingDetectsPS1(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only .ps1 shadowing check")
+	}
+	earlier := filepath.Join(t.TempDir(), "earlier")
+	expected := filepath.Join(t.TempDir(), "managed")
+	if err := os.MkdirAll(earlier, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(expected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ps1Path := filepath.Join(earlier, "codex.ps1")
+	if err := os.WriteFile(ps1Path, []byte("Write-Host 'shadow'"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	shadow, ok := CheckPathShadowingWithStores(
+		"codex",
+		expected,
+		&memPathStore{val: earlier},
+		&memPathStore{val: expected},
+	)
+	if !ok || !samePath(shadow, ps1Path) {
+		t.Fatalf("expected .ps1 shadow %q, got (%q, %v)", ps1Path, shadow, ok)
+	}
+}
+
+func TestFetchLatestNodeLTSRejectsInvalidVersionAndFailsOver(t *testing.T) {
+	origTextDelay := fetchTextRetryDelay
+	fetchTextRetryDelay = time.Millisecond
+	t.Cleanup(func() { fetchTextRetryDelay = origTextDelay })
+
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	for _, badVer := range []string{"../evil", "v22.14.0/../../pwn", "22.14.0", "v22.14", "v22.14.0-rc1"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"version":"` + badVer + `","lts":"Jod","files":["win-x64-zip"]},{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		}))
+		ver, err := fetchLatestNodeLTS(context.Background(), srv.Client(), srv.URL, "win-x64-zip")
+		srv.Close()
+		if err == nil {
+			t.Fatalf("fetchLatestNodeLTS accepted invalid version %q (returned %q); must fail closed", badVer, ver)
+		}
+	}
+
+	// Verify multi-mirror failover succeeds when mirror 1 returns a traversal version and mirror 2 is clean.
+	zipBytes, zipHash := makeFakeNodeZip(t, map[string]string{
+		"node-v22.14.0-win-x64/node.exe": "good-node",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad/index.json":
+			_, _ = w.Write([]byte(`[{"version":"../evil","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/good/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip"]}]`))
+		case "/good/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n"))
+		case "/good/v22.14.0/node-v22.14.0-win-x64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	inst := &NodeInstaller{
+		AppHome:    t.TempDir(),
+		State:      state.New("0.1.0"),
+		Mirrors:    []string{srv.URL + "/bad", srv.URL + "/good"},
+		HTTPClient: srv.Client(),
+		PathStore:  &memPathStore{},
+		TargetOS:   "windows",
+		TargetArch: "amd64",
+		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "v22.14.0\n", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("expected failover from tampered mirror to good mirror, got: %v", err)
+	}
+}
+
+func TestFetchText4xxFailsFastWithoutRetry(t *testing.T) {
+	origTextDelay := fetchTextRetryDelay
+	fetchTextRetryDelay = time.Millisecond
+	t.Cleanup(func() { fetchTextRetryDelay = origTextDelay })
+
+	cases := []struct {
+		name     string
+		status   int
+		wantHits int32
+	}{
+		{name: "404_no_retry", status: http.StatusNotFound, wantHits: 1},
+		{name: "403_no_retry", status: http.StatusForbidden, wantHits: 1},
+		{name: "429_retries_3x", status: http.StatusTooManyRequests, wantHits: 3},
+		{name: "502_retries_3x", status: http.StatusBadGateway, wantHits: 3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			_, err := fetchText(context.Background(), srv.Client(), srv.URL+"/index.json")
+			if err == nil {
+				t.Fatalf("expected error for HTTP %d", tc.status)
+			}
+			var se *download.HTTPStatusError
+			if !errors.As(err, &se) || se.StatusCode != tc.status {
+				t.Fatalf("expected *download.HTTPStatusError(%d), got %v", tc.status, err)
+			}
+			if got := hits.Load(); got != tc.wantHits {
+				t.Fatalf("HTTP %d hits = %d, want %d", tc.status, got, tc.wantHits)
+			}
+		})
+	}
+}
+
+func TestCleanUninstallRemovesStateJSONCorrupt(t *testing.T) {
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	if err := os.MkdirAll(appHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appHome, "state.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appHome, "state.json.corrupt"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.1.0")
+	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+		PathStore:  &memPathStore{},
+		CurrentExe: filepath.Join(t.TempDir(), "outside.exe"),
+	}); err != nil {
+		t.Fatalf("CleanUninstallWithOptions: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "state.json.corrupt")); !os.IsNotExist(err) {
+		t.Fatalf("expected state.json.corrupt removed")
+	}
+	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
+		t.Fatalf("expected empty appHome removed cleanly after deleting state.json.corrupt")
+	}
+}

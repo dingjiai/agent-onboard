@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -21,6 +22,8 @@ import (
 
 // fetchTextRetryDelay controls retry backoff in fetchText; exposed for fast tests.
 var fetchTextRetryDelay = time.Second
+
+var reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
@@ -135,14 +138,50 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
+	// Remove PowerShell .ps1 shims in stageDir so default Restricted ExecutionPolicy on fresh Windows
+	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
+	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
+		_ = state.RemoveAllWithRetry(filepath.Join(stageDir, shim))
+	}
+
+	// Verify node.exe in stageDir BEFORE swapping into nodeDir or mutating user PATH.
+	// On failure, clean stageDir and preserve cached zipPath so retries avoid re-downloading.
+	stageNodeExe := filepath.Join(stageDir, "node.exe")
+	var out string
+	if n.Runner != nil {
+		out, err = n.Runner(ctx, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
+		if err == nil {
+			out = cmdutil.FirstVersionLine([]byte(out), nil)
+		}
+	} else {
+		out, err = cmdutil.RunVersionProbe(ctx, stageNodeExe, []string{"-v"}, nil)
+	}
+	if err != nil {
+		_ = state.RemoveAllWithRetry(stageDir)
+		return &ui.UserError{
+			Title: "Node.js 安装后自检未通过",
+			Cause: fmt.Sprintf("执行 %s -v 失败：%v（%s）", stageNodeExe, err, strings.TrimSpace(out)),
+			Fix:   []string{"请检查是否有安全软件拦截了新解压的 node.exe。"},
+			Err:   err,
+		}
+	}
+
 	if err := replaceDirectoryAtomically(stageDir, nodeDir, state.RenameWithRetry); err != nil {
 		return fmt.Errorf("部署 Node.js 目录失败：%w", err)
 	}
 	_ = state.RemoveAllWithRetry(zipPath)
-	// Remove PowerShell .ps1 shims so default Restricted ExecutionPolicy on fresh Windows
-	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
-	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
-		_ = state.RemoveAllWithRetry(filepath.Join(nodeDir, shim))
+
+	ver := strings.TrimSpace(out)
+	if n.State != nil {
+		n.State.ManagedNodeDir = nodeDir
+		n.State.ManagedNodeVer = ver
+
+		rt := n.State.EnsureRuntime("node")
+		rt.InstallDir = nodeDir
+		rt.Version = ver
+		if agentID := strings.TrimSpace(n.UsedByAgent); agentID != "" {
+			n.State.AddRuntimeUser("node", agentID)
+		}
 	}
 
 	pathStore := n.PathStore
@@ -151,6 +190,9 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 	added, err := AddUserPathEntries(pathStore, []string{nodeDir})
 	if err != nil {
+		if n.State != nil && strings.TrimSpace(n.AppHome) != "" {
+			_ = state.Save(n.AppHome, n.State)
+		}
 		return &ui.UserError{
 			Title: "写入当前用户 PATH 失败",
 			Cause: err.Error(),
@@ -159,39 +201,13 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	nodeExe := filepath.Join(nodeDir, "node.exe")
-	var out string
-	if n.Runner != nil {
-		out, err = n.Runner(ctx, nodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
-		if err == nil {
-			out = cmdutil.FirstVersionLine([]byte(out), nil)
-		}
-	} else {
-		out, err = cmdutil.RunVersionProbe(ctx, nodeExe, []string{"-v"}, nil)
-	}
-	if err != nil {
-		return &ui.UserError{
-			Title: "Node.js 安装后自检未通过",
-			Cause: fmt.Sprintf("执行 %s -v 失败：%v（%s）", nodeExe, err, strings.TrimSpace(out)),
-			Fix:   []string{"请检查是否有安全软件拦截了新解压的 node.exe。"},
-			Err:   err,
-		}
-	}
-
 	if n.State != nil {
-		ver := strings.TrimSpace(out)
-		n.State.ManagedNodeDir = nodeDir
-		n.State.ManagedNodeVer = ver
-
-		rt := n.State.EnsureRuntime("node")
-		rt.InstallDir = nodeDir
-		rt.Version = ver
 		for _, p := range added {
 			n.State.AddRuntimePathEntry("node", p)
 		}
 		n.State.AddRuntimePathEntry("node", nodeDir)
-		if agentID := strings.TrimSpace(n.UsedByAgent); agentID != "" {
-			n.State.AddRuntimeUser("node", agentID)
+		if strings.TrimSpace(n.AppHome) != "" {
+			_ = state.Save(n.AppHome, n.State)
 		}
 	}
 	return nil
@@ -350,7 +366,11 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 	}
 	for _, entry := range entries {
 		if entry.isLTS() && entry.hasFile(requiredFileTag) {
-			return entry.Version, nil
+			ver := strings.TrimSpace(entry.Version)
+			if !reNodeVersion.MatchString(ver) {
+				return "", fmt.Errorf("镜像源返回了非法的 Node.js 版本号：%q", entry.Version)
+			}
+			return ver, nil
 		}
 	}
 	return "", &ui.UserError{
@@ -369,6 +389,9 @@ func fetchText(ctx context.Context, client *http.Client, targetURL string) (stri
 			return text, nil
 		}
 		lastErr = err
+		if !download.IsRetryableError(err) {
+			break
+		}
 		if attempt < maxAttempts && ctx.Err() == nil {
 			delay := time.Duration(attempt) * fetchTextRetryDelay
 			if delay > 0 {
@@ -398,7 +421,7 @@ func fetchTextOnce(ctx context.Context, client *http.Client, targetURL string) (
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", &download.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {

@@ -49,7 +49,7 @@ func ensureSelfInstalled(appHome, currentExe string, st *state.State, pathStore 
 
 	cleanCur := filepath.Clean(currentExe)
 	cleanTarget := filepath.Clean(targetExe)
-	if !sameFilePath(cleanCur, cleanTarget) {
+	if !samePath(cleanCur, cleanTarget) {
 		if err := copyAndSwapBinary(cleanCur, cleanTarget); err != nil {
 			return &ui.UserError{
 				Title: "安装 agent-onboard 本体到用户目录失败",
@@ -60,11 +60,18 @@ func ensureSelfInstalled(appHome, currentExe string, st *state.State, pathStore 
 		}
 	}
 
+	if st != nil {
+		st.ManagedBinDir = binDir
+	}
+
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
 	added, err := AddUserPathEntries(pathStore, []string{binDir})
 	if err != nil {
+		if st != nil && strings.TrimSpace(appHome) != "" {
+			_ = state.Save(appHome, st)
+		}
 		return &ui.UserError{
 			Title: "将 agent-onboard 加入用户 PATH 失败",
 			Cause: err.Error(),
@@ -74,13 +81,12 @@ func ensureSelfInstalled(appHome, currentExe string, st *state.State, pathStore 
 	}
 
 	if st != nil {
-		st.ManagedBinDir = binDir
 		for _, p := range added {
-			st.AddPathEntry(p)
+			st.AddSelfPathEntry(p)
 		}
 		// Always track managed binDir so uninstall cleanly removes it from user PATH
 		// even if it had already been added during an earlier interrupted run.
-		st.AddPathEntry(binDir)
+		st.AddSelfPathEntry(binDir)
 	}
 	return nil
 }
@@ -171,13 +177,4 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 			_ = state.RemoveAllWithRetry(clean)
 		}
 	}
-}
-
-func sameFilePath(a, b string) bool {
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
-	}
-	return ca == cb
 }

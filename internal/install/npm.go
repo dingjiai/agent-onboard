@@ -167,6 +167,9 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		"npm_config_globalconfig=" + emptyGlobalNpmrc,
 		"npm_config_cache=" + npmCacheDir,
 	}
+	if _, ok := os.LookupEnv("NODE_USE_SYSTEM_CA"); !ok {
+		extraEnv = append(extraEnv, "NODE_USE_SYSTEM_CA=1")
+	}
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
 
 	registries := n.resolvedRegistries()
@@ -227,8 +230,30 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	binDir := installDir
+	agentID := strings.TrimSpace(n.AgentID)
 	managedNode := n.managedNodeDir()
+
+	// Record disk installation immediately so uninstall cleans installDir if any
+	// post-install hardening, verification, or PATH mutation fails.
+	if n.State != nil {
+		if agentID != "" {
+			ag := n.State.EnsureAgent(agentID)
+			ag.InstallKind = state.InstallKindNpm
+			ag.ManagedInstall = true
+			ag.InstallDir = installDir
+		}
+		if agentID == "codex" {
+			n.State.ManagedNpmDir = installDir
+			n.State.ManagedCodex = true
+		}
+	}
+	saveStateBestEffort := func() {
+		if n.State != nil && strings.TrimSpace(n.AppHome) != "" {
+			_ = state.Save(n.AppHome, n.State)
+		}
+	}
+
+	binDir := installDir
 	if runtime.GOOS != "windows" {
 		binDir = filepath.Join(installDir, "bin")
 	} else {
@@ -237,6 +262,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		_ = state.RemoveAllWithRetry(filepath.Join(installDir, binName+".ps1"))
 		if managedNode != "" {
 			if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
+				saveStateBestEffort()
 				return &ui.UserError{
 					Title: fmt.Sprintf("加固 %s 启动脚本失败", label),
 					Cause: err.Error(),
@@ -247,20 +273,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	pathStore := n.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-	added, err := AddUserPathEntries(pathStore, []string{binDir})
-	if err != nil {
-		return &ui.UserError{
-			Title: fmt.Sprintf("将 %s 加入用户 PATH 失败", label),
-			Cause: err.Error(),
-			Fix:   []string{"请手动将目录加入当前用户 PATH：" + binDir},
-			Err:   err,
-		}
-	}
-
+	// Verify installed binary BEFORE mutating user PATH so failed installs never pollute PATH.
 	installedBin := n.resolveInstalledBinary(binDir)
 	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer verCancel()
@@ -274,6 +287,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, nil)
 	}
 	if verErr != nil {
+		saveStateBestEffort()
 		return &ui.UserError{
 			Title: fmt.Sprintf("%s 安装后验证失败", label),
 			Cause: fmt.Sprintf("执行 %s --version 失败：%v（%s）", installedBin, verErr, strings.TrimSpace(verOut)),
@@ -282,13 +296,24 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 
+	pathStore := n.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+	added, err := AddUserPathEntries(pathStore, []string{binDir})
+	if err != nil {
+		saveStateBestEffort()
+		return &ui.UserError{
+			Title: fmt.Sprintf("将 %s 加入用户 PATH 失败", label),
+			Cause: err.Error(),
+			Fix:   []string{"请手动将目录加入当前用户 PATH：" + binDir},
+			Err:   err,
+		}
+	}
+
 	if n.State != nil {
-		agentID := strings.TrimSpace(n.AgentID)
 		if agentID != "" {
 			ag := n.State.EnsureAgent(agentID)
-			ag.InstallKind = state.InstallKindNpm
-			ag.ManagedInstall = true
-			ag.InstallDir = installDir
 			ag.InstalledAt = time.Now().UTC()
 			for _, p := range added {
 				n.State.AddAgentPathEntry(agentID, p)
@@ -303,10 +328,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			}
 			n.State.AddPathEntry(binDir)
 		}
-		if agentID == "codex" {
-			n.State.ManagedNpmDir = installDir
-			n.State.ManagedCodex = true
-		}
+		saveStateBestEffort()
 	}
 	return nil
 }

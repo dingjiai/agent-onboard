@@ -203,6 +203,7 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 	_ = state.RemoveAllWithRetry(filepath.Join(appHome, "logs"))
 	_ = state.RemoveAllWithRetry(filepath.Join(appHome, "node.old"))
 	_ = state.RemoveAllWithRetry(filepath.Join(appHome, "state.json"))
+	_ = state.RemoveAllWithRetry(filepath.Join(appHome, "state.json.corrupt"))
 
 	currentExe := strings.TrimSpace(opts.CurrentExe)
 	if currentExe == "" {
