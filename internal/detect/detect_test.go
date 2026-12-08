@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1009,5 +1010,300 @@ func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
 	writable := ProbeDirWritable(filepath.Join(t.TempDir(), "nonexistent-sub"))
 	if writable == nil || !*writable {
 		t.Fatalf("expected ProbeDirWritable on temp subdir to be true, got %v", writable)
+	}
+}
+
+func writeFakeToolShim(t *testing.T, dir, name, versionOut string, exitCode int) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, name+".cmd")
+		lines := []string{"@echo off"}
+		if versionOut != "" {
+			lines = append(lines, "echo "+versionOut)
+		}
+		lines = append(lines, "exit /b "+strings.TrimSpace(strconvItoa(exitCode)), "")
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\r\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, name)
+	lines := []string{"#!/bin/sh"}
+	if versionOut != "" {
+		lines = append(lines, "echo '"+versionOut+"'")
+	}
+	lines = append(lines, "exit "+strconvItoa(exitCode), "")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	return "1"
+}
+
+func TestDefaultLookTool_WalksPastBrokenShimToHealthyLaterPath(t *testing.T) {
+	cases := []struct {
+		name       string
+		versionArg string
+		wantVer    string
+	}{
+		{name: "node", versionArg: "-v", wantVer: "v22.14.0"},
+		{name: "codex", versionArg: "--version", wantVer: "codex-cli 0.174.0"},
+		{name: "claude", versionArg: "--version", wantVer: "2.1.0 (Claude Code)"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			brokenDir := t.TempDir()
+			healthyDir := t.TempDir()
+			_ = writeFakeToolShim(t, brokenDir, tc.name, "", 1)
+			wantPath := writeFakeToolShim(t, healthyDir, tc.name, tc.wantVer, 0)
+
+			// Quote one PATH entry and include empty segments to exercise pathDirsFromEnv.
+			t.Setenv("PATH", strings.Join([]string{
+				"",
+				`"` + brokenDir + `"`,
+				"  ",
+				healthyDir,
+			}, string(os.PathListSeparator)))
+
+			// Verify defaultLookTool never mutates caller's extraDirs backing array.
+			backing := []string{t.TempDir(), "SENTINEL_UNTOUCHED"}
+			extraDirs := backing[:1]
+
+			gotPath, gotVer, ok := defaultLookTool(context.Background(), tc.name, extraDirs, tc.versionArg)
+			if !ok {
+				t.Fatalf("expected defaultLookTool(%q) to walk past broken shim to %s", tc.name, wantPath)
+			}
+			if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(wantPath)) {
+				t.Fatalf("path = %q, want %q", gotPath, wantPath)
+			}
+			if gotVer != tc.wantVer {
+				t.Fatalf("version = %q, want %q", gotVer, tc.wantVer)
+			}
+			if backing[1] != "SENTINEL_UNTOUCHED" {
+				t.Fatalf("caller extraDirs backing array was mutated: %v", backing)
+			}
+		})
+	}
+}
+
+func TestDefaultLookTool_SkipsZeroByteAndEmptyOutputShims(t *testing.T) {
+	const toolName = "ao_fake_tool_skip"
+	zeroByteDir := t.TempDir()
+	emptyStdoutDir := t.TempDir()
+	healthyDir := t.TempDir()
+
+	// 1. 0-byte regular file (must be skipped without spawning).
+	if runtime.GOOS == "windows" {
+		if err := os.WriteFile(filepath.Join(zeroByteDir, toolName+".exe"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Also place an extensionless POSIX shim alongside a healthy dir to ensure bare name is dropped on Windows.
+		if err := os.WriteFile(filepath.Join(zeroByteDir, toolName), []byte("#!/bin/sh\necho bad\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(zeroByteDir, toolName), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Non-executable file on Unix should also be skipped.
+		nonExecDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(nonExecDir, toolName), []byte("#!/bin/sh\necho nope\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		zeroByteDir = zeroByteDir + string(os.PathListSeparator) + nonExecDir
+	}
+
+	// 2. Exit-0 shim producing empty stdout/stderr (must be treated as probe failure).
+	_ = writeFakeToolShim(t, emptyStdoutDir, toolName, "", 0)
+
+	// 3. Healthy shim later in PATH.
+	wantPath := writeFakeToolShim(t, healthyDir, toolName, "1.2.3", 0)
+
+	t.Setenv("PATH", strings.Join([]string{zeroByteDir, emptyStdoutDir, healthyDir}, string(os.PathListSeparator)))
+
+	gotPath, gotVer, ok := defaultLookTool(context.Background(), toolName, nil, "--version")
+	if !ok {
+		t.Fatalf("expected defaultLookTool to skip 0-byte & empty-output shims and find %s", wantPath)
+	}
+	if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(wantPath)) {
+		t.Fatalf("path = %q, want %q", gotPath, wantPath)
+	}
+	if gotVer != "1.2.3" {
+		t.Fatalf("version = %q, want 1.2.3", gotVer)
+	}
+
+	// Verify maxProbeAttempts cap (8): 9 broken shims before a healthy shim stops before reaching the 10th.
+	var cappedDirs []string
+	for i := 0; i < maxProbeAttempts+1; i++ {
+		d := t.TempDir()
+		_ = writeFakeToolShim(t, d, toolName, "", 1)
+		cappedDirs = append(cappedDirs, d)
+	}
+	cappedDirs = append(cappedDirs, healthyDir)
+	t.Setenv("PATH", strings.Join(cappedDirs, string(os.PathListSeparator)))
+	if p, v, found := defaultLookTool(context.Background(), toolName, nil, "--version"); found {
+		t.Fatalf("expected maxProbeAttempts=%d cap to stop before healthy dir, but got (%q, %q)", maxProbeAttempts, p, v)
+	}
+}
+
+type fakeDetectFileInfo struct {
+	name string
+	size int64
+	mode fs.FileMode
+}
+
+func (f fakeDetectFileInfo) Name() string       { return f.name }
+func (f fakeDetectFileInfo) Size() int64        { return f.size }
+func (f fakeDetectFileInfo) Mode() fs.FileMode  { return f.mode }
+func (f fakeDetectFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeDetectFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeDetectFileInfo) Sys() any           { return nil }
+
+func TestIsWindowsAppsReparseStub(t *testing.T) {
+	stubInfo := fakeDetectFileInfo{name: "python.exe", size: 0, mode: os.ModeIrregular | 0o666}
+	regZeroInfo := fakeDetectFileInfo{name: "python.exe", size: 0, mode: 0o666}
+	nonZeroInfo := fakeDetectFileInfo{name: "python.exe", size: 1024, mode: 0o666}
+	nonZeroIrregular := fakeDetectFileInfo{name: "python.exe", size: 1024, mode: os.ModeIrregular | 0o666}
+
+	cases := []struct {
+		name string
+		goos string
+		path string
+		info os.FileInfo
+		want bool
+	}{
+		{
+			name: "windowsapps_zero_byte_irregular_stub",
+			goos: "windows",
+			path: `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`,
+			info: stubInfo,
+			want: true,
+		},
+		{
+			name: "windowsapps_forward_slash_case_insensitive",
+			goos: "windows",
+			path: `c:/users/alice/appdata/local/microsoft/windowsapps/node.exe`,
+			info: stubInfo,
+			want: true,
+		},
+		{
+			name: "regular_zero_byte_not_reparse_stub",
+			goos: "windows",
+			path: `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`,
+			info: regZeroInfo,
+			want: false,
+		},
+		{
+			name: "nonzero_regular_file",
+			goos: "windows",
+			path: `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`,
+			info: nonZeroInfo,
+			want: false,
+		},
+		{
+			name: "nonzero_irregular_file",
+			goos: "windows",
+			path: `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`,
+			info: nonZeroIrregular,
+			want: false,
+		},
+		{
+			name: "non_windowsapps_path",
+			goos: "windows",
+			path: `C:\Tools\python.exe`,
+			info: stubInfo,
+			want: false,
+		},
+		{
+			name: "substring_mywindowsapps_not_segment",
+			goos: "windows",
+			path: `C:\Users\Alice\MyWindowsApps\python.exe`,
+			info: stubInfo,
+			want: false,
+		},
+		{
+			name: "non_windows_os_returns_false",
+			goos: "linux",
+			path: `/home/alice/Microsoft/WindowsApps/python.exe`,
+			info: stubInfo,
+			want: false,
+		},
+		{
+			name: "nil_fileinfo_returns_false",
+			goos: "windows",
+			path: `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`,
+			info: nil,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isWindowsAppsReparseStubForOS(tc.goos, tc.path, tc.info)
+			if got != tc.want {
+				t.Fatalf("isWindowsAppsReparseStubForOS(%q, %q, %+v) = %v, want %v", tc.goos, tc.path, tc.info, got, tc.want)
+			}
+		})
+	}
+
+	if runtime.GOOS == "windows" {
+		if !isWindowsAppsReparseStub(`C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\python.exe`, stubInfo) {
+			t.Fatalf("expected isWindowsAppsReparseStub to return true on Windows for WindowsApps stub")
+		}
+		if isWindowsAppsReparseStub(`C:\Tools\node.exe`, nonZeroInfo) {
+			t.Fatalf("expected isWindowsAppsReparseStub to return false for normal file")
+		}
+	}
+}
+
+func TestDefaultLookTool_ExtraDirsPrecedencePreserved(t *testing.T) {
+	const toolName = "ao_fake_precedence_node"
+	managedDir := t.TempDir()
+	pathDir := t.TempDir()
+
+	managedPath := writeFakeToolShim(t, managedDir, toolName, "v22.14.0", 0)
+	_ = writeFakeToolShim(t, pathDir, toolName, "v16.20.0", 0)
+
+	t.Setenv("PATH", pathDir)
+
+	gotPath, gotVer, ok := defaultLookTool(context.Background(), toolName, []string{managedDir}, "-v")
+	if !ok {
+		t.Fatalf("expected defaultLookTool to detect managed binary in extraDirs")
+	}
+	if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(managedPath)) {
+		t.Fatalf("path = %q, want managed %q (extraDirs must precede PATH)", gotPath, managedPath)
+	}
+	if gotVer != "v22.14.0" {
+		t.Fatalf("version = %q, want v22.14.0", gotVer)
+	}
+
+	// Verify candidateBinaries extension handling on Windows.
+	if runtime.GOOS == "windows" {
+		cands := candidateBinaries("codex", []string{managedDir})
+		wantCands := []string{
+			filepath.Join(managedDir, "codex.exe"),
+			filepath.Join(managedDir, "codex.cmd"),
+			filepath.Join(managedDir, "codex.bat"),
+		}
+		if len(cands) != len(wantCands) {
+			t.Fatalf("candidateBinaries(codex) = %v, want %v", cands, wantCands)
+		}
+		for i := range wantCands {
+			if cands[i] != wantCands[i] {
+				t.Fatalf("candidateBinaries(codex)[%d] = %q, want %q", i, cands[i], wantCands[i])
+			}
+		}
+
+		candsExt := candidateBinaries("node.exe", []string{managedDir})
+		if len(candsExt) != 1 || candsExt[0] != filepath.Join(managedDir, "node.exe") {
+			t.Fatalf("candidateBinaries(node.exe) = %v, want single node.exe", candsExt)
+		}
 	}
 }

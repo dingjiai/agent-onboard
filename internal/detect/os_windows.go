@@ -4,6 +4,7 @@ package detect
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -79,19 +81,13 @@ func FreeDiskBytes(path string) (uint64, error) {
 	return freeBytesAvailable, nil
 }
 
+const appModelPackagesSubkey = `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
+
 // DetectCodexApp performs a read-only check for OpenAI Codex / ChatGPT Desktop on Windows.
 func DetectCodexApp(ctx context.Context) (bool, string) {
-	local := os.Getenv("LOCALAPPDATA")
-	progFiles := os.Getenv("ProgramFiles")
-	candidates := []string{
-		filepath.Join(local, "Programs", "Codex", "Codex.exe"),
-		filepath.Join(local, "OpenAI", "Codex", "Codex.exe"),
-		filepath.Join(local, "Programs", "ChatGPT", "ChatGPT.exe"),
-		filepath.Join(progFiles, "ChatGPT", "ChatGPT.exe"),
-		filepath.Join(progFiles, "Codex", "Codex.exe"),
-	}
+	candidates := codexAppFileCandidates(os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles"))
 	for _, p := range candidates {
-		if p == "" || strings.HasPrefix(p, string(os.PathSeparator)) {
+		if !filepath.IsAbs(p) {
 			continue
 		}
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
@@ -99,14 +95,42 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 		}
 	}
 
-	// Also check Microsoft Store AppX packages read-only with a short timeout.
+	// Fast (<5ms) read-only AppModel registry lookup; only fall back to PowerShell
+	// if opening/enumerating the AppModel registry key fails.
+	listSubkeys := func() ([]string, error) {
+		k, err := registry.OpenKey(
+			registry.CURRENT_USER,
+			appModelPackagesSubkey,
+			registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE,
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer k.Close()
+		return k.ReadSubKeyNames(-1)
+	}
+	readRoot := func(subkey string) string {
+		return readRegistryStringValue(
+			registry.CURRENT_USER,
+			appModelPackagesSubkey+`\`+subkey,
+			"PackageRootFolder",
+		)
+	}
+	if pkg, found, err := detectCodexAppFromAppModel(listSubkeys, readRoot, os.Stat); err == nil {
+		if found {
+			return true, "Microsoft Store (" + pkg + ")"
+		}
+		return false, ""
+	}
+
+	// Fallback: check Microsoft Store AppX packages read-only with a short timeout.
 	qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	psArgs := []string{
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
-		"Get-AppxPackage | Where-Object { $_.Name -like '*OpenAI*' -or $_.Name -like '*ChatGPT*' -or $_.Name -like '*Codex*' } | Select-Object -First 1 -ExpandProperty PackageFullName",
+		"Get-AppxPackage | Where-Object { -not $_.IsFramework -and ($_.Name -like '*OpenAI*' -or $_.Name -like '*ChatGPT*' -or $_.Name -like '*Codex*') } | Select-Object -First 1 -ExpandProperty PackageFullName",
 	}
 	baseEnv := sanitizePowerShellBaseEnv(os.Environ(), func(p string) bool {
 		info, err := os.Stat(p)
@@ -122,6 +146,73 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func codexAppFileCandidates(localAppData, progFiles string) []string {
+	var candidates []string
+	if base := strings.TrimSpace(localAppData); base != "" && filepath.IsAbs(base) {
+		candidates = append(candidates,
+			filepath.Join(base, "Programs", "Codex", "Codex.exe"),
+			filepath.Join(base, "OpenAI", "Codex", "Codex.exe"),
+			filepath.Join(base, "Programs", "ChatGPT", "ChatGPT.exe"),
+		)
+	}
+	if base := strings.TrimSpace(progFiles); base != "" && filepath.IsAbs(base) {
+		candidates = append(candidates,
+			filepath.Join(base, "ChatGPT", "ChatGPT.exe"),
+			filepath.Join(base, "Codex", "Codex.exe"),
+		)
+	}
+	return candidates
+}
+
+func detectCodexAppFromAppModel(
+	listSubkeys func() ([]string, error),
+	readRoot func(string) string,
+	statFn func(string) (os.FileInfo, error),
+) (pkg string, found bool, err error) {
+	if listSubkeys == nil {
+		return "", false, errors.New("appmodel subkey lister is nil")
+	}
+	subkeys, err := listSubkeys()
+	if err != nil {
+		return "", false, err
+	}
+	for _, rawSubkey := range subkeys {
+		subkey := strings.TrimSpace(rawSubkey)
+		if subkey == "" {
+			continue
+		}
+		pkgName, _, _ := strings.Cut(subkey, "_")
+		lowerPkgName := strings.ToLower(pkgName)
+		if !strings.Contains(lowerPkgName, "openai") &&
+			!strings.Contains(lowerPkgName, "chatgpt") &&
+			!strings.Contains(lowerPkgName, "codex") {
+			continue
+		}
+		if strings.Contains(lowerPkgName, "runtime") {
+			continue
+		}
+		if readRoot == nil || statFn == nil {
+			continue
+		}
+		root := strings.TrimSpace(readRoot(subkey))
+		if root == "" || !filepath.IsAbs(root) {
+			continue
+		}
+		info, statErr := statFn(root)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrPermission) {
+				return subkey, true, nil
+			}
+			continue
+		}
+		if info == nil || !info.IsDir() {
+			continue
+		}
+		return subkey, true, nil
+	}
+	return "", false, nil
 }
 
 func sanitizePowerShellBaseEnv(base []string, isDir func(string) bool) []string {

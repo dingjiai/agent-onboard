@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -24,6 +23,7 @@ const (
 	DefaultNodeMirrorIndex      = "https://npmmirror.com/mirrors/node/index.json"
 	ClockSkewThreshold          = 5 * time.Minute
 	maxClockSkewCacheAgeSeconds = 3600
+	maxProbeAttempts            = 8
 	windowsTimeSyncFix          = "请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。"
 )
 
@@ -733,22 +733,46 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 }
 
 func defaultLookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
-	candidates := candidateBinaries(name, extraDirs)
-	if p, err := exec.LookPath(name); err == nil {
-		candidates = append(candidates, p)
-	}
+	pathDirs := pathDirsFromEnv(os.Getenv("PATH"))
+	dirs := make([]string, 0, len(extraDirs)+len(pathDirs))
+	dirs = append(dirs, extraDirs...)
+	dirs = append(dirs, pathDirs...)
+
+	candidates := candidateBinaries(name, dirs)
 	seen := map[string]struct{}{}
+	probes := 0
 	for _, bin := range candidates {
+		if ctx.Err() != nil {
+			return "", "", false
+		}
 		clean := filepath.Clean(bin)
-		key := strings.ToLower(clean)
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
+
 		info, err := os.Stat(clean)
 		if err != nil || info.IsDir() {
 			continue
 		}
+		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+			continue
+		}
+		if info.Size() == 0 && info.Mode().IsRegular() {
+			continue
+		}
+		if isWindowsAppsReparseStub(clean, info) {
+			continue
+		}
+		if probes >= maxProbeAttempts {
+			break
+		}
+		probes++
+
 		var args []string
 		if versionArg != "" {
 			args = []string{versionArg}
@@ -756,23 +780,79 @@ func defaultLookTool(ctx context.Context, name string, extraDirs []string, versi
 		qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		ver, err := cmdutil.RunVersionProbe(qCtx, clean, args, nil)
 		cancel()
-		if err == nil {
-			return clean, ver, true
+		if err != nil {
+			continue
 		}
+		if versionArg != "" && strings.TrimSpace(ver) == "" {
+			continue
+		}
+		return clean, ver, true
 	}
 	return "", "", false
 }
 
+func pathDirsFromEnv(pathEnv string) []string {
+	if strings.TrimSpace(pathEnv) == "" {
+		return nil
+	}
+	raw := filepath.SplitList(pathEnv)
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		d := strings.TrimSpace(entry)
+		d = strings.Trim(d, `"`)
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func isWindowsAppsReparseStub(path string, info os.FileInfo) bool {
+	return isWindowsAppsReparseStubForOS(runtime.GOOS, path, info)
+}
+
+func isWindowsAppsReparseStubForOS(goos, path string, info os.FileInfo) bool {
+	if goos != "windows" || info == nil {
+		return false
+	}
+	return info.Size() == 0 && info.Mode()&os.ModeIrregular != 0 && containsWindowsAppsSegment(path)
+}
+
+func containsWindowsAppsSegment(path string) bool {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(path)), `\`, "/")
+	if norm == "" {
+		return false
+	}
+	parts := strings.Split(norm, "/")
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "windowsapps" {
+			return true
+		}
+	}
+	return false
+}
+
 func candidateBinaries(name string, dirs []string) []string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
 	var names []string
 	if runtime.GOOS == "windows" {
-		names = []string{name + ".exe", name + ".cmd", name + ".bat", name}
+		if filepath.Ext(name) != "" {
+			names = []string{name}
+		} else {
+			names = []string{name + ".exe", name + ".cmd", name + ".bat"}
+		}
 	} else {
 		names = []string{name}
 	}
 	var out []string
 	for _, d := range dirs {
-		if strings.TrimSpace(d) == "" {
+		d = strings.TrimSpace(d)
+		if d == "" {
 			continue
 		}
 		for _, n := range names {
