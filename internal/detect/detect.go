@@ -602,50 +602,51 @@ func checkURLReachable(ctx context.Context, client *http.Client, targetURL strin
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, targetURL, nil)
-	if err != nil {
-		return reachProbeResult{}, err
-	}
-	start := nowFn()
-	resp, err := client.Do(req)
-	end := nowFn()
-	if err != nil {
-		// Fallback to GET if HEAD is rejected or fails cleanly.
-		req2, err2 := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
-		if err2 != nil {
+	doProbe := func(method string) (reachProbeResult, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, method, targetURL, nil)
+		if err != nil {
 			return reachProbeResult{}, err
 		}
-		start2 := nowFn()
-		resp2, err2 := client.Do(req2)
-		end2 := nowFn()
-		if err2 != nil {
-			return reachProbeResult{}, err2
+		start := nowFn()
+		resp, err := client.Do(req)
+		end := nowFn()
+		if err != nil {
+			return reachProbeResult{}, err
 		}
 		res := reachProbeResult{
-			StatusCode: resp2.StatusCode,
-			DateHeader: resp2.Header.Get("Date"),
-			AgeHeader:  resp2.Header.Get("Age"),
-			StartedAt:  start2,
-			EndedAt:    end2,
+			StatusCode: resp.StatusCode,
+			DateHeader: resp.Header.Get("Date"),
+			AgeHeader:  resp.Header.Get("Age"),
+			StartedAt:  start,
+			EndedAt:    end,
 		}
-		_ = resp2.Body.Close()
-		if resp2.StatusCode >= 500 {
-			return res, fmt.Errorf("HTTP %d", resp2.StatusCode)
-		}
+		_ = resp.Body.Close()
 		return res, nil
 	}
-	res := reachProbeResult{
-		StatusCode: resp.StatusCode,
-		DateHeader: resp.Header.Get("Date"),
-		AgeHeader:  resp.Header.Get("Age"),
-		StartedAt:  start,
-		EndedAt:    end,
+
+	res, err := doProbe(http.MethodHead)
+	if err != nil {
+		if ctx.Err() != nil {
+			return reachProbeResult{}, err
+		}
+		res, err = doProbe(http.MethodGet)
+		if err != nil {
+			return reachProbeResult{}, err
+		}
+	} else if (res.StatusCode == http.StatusMethodNotAllowed || res.StatusCode == http.StatusNotImplemented) && ctx.Err() == nil {
+		res, err = doProbe(http.MethodGet)
+		if err != nil {
+			return reachProbeResult{}, err
+		}
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode >= 500 {
-		return res, fmt.Errorf("HTTP %d", resp.StatusCode)
+
+	if res.StatusCode == http.StatusProxyAuthRequired {
+		return res, fmt.Errorf("HTTP %d (proxy authentication required)", res.StatusCode)
+	}
+	if res.StatusCode >= 500 {
+		return res, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return res, nil
 }

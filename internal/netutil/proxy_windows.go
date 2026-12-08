@@ -27,25 +27,25 @@ func readWinINETSettings() (WinINETSettings, error) {
 
 	if v, _, err := k.GetIntegerValue("ProxyEnable"); err == nil {
 		s.Enabled = v != 0
-	} else if !errors.Is(err, registry.ErrNotExist) {
+	} else if !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
 		return WinINETSettings{}, err
 	}
 
 	if v, _, err := k.GetStringValue("ProxyServer"); err == nil {
 		s.Server = strings.TrimSpace(v)
-	} else if !errors.Is(err, registry.ErrNotExist) {
+	} else if !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
 		return WinINETSettings{}, err
 	}
 
 	if v, _, err := k.GetStringValue("ProxyOverride"); err == nil {
 		s.Override = strings.TrimSpace(v)
-	} else if !errors.Is(err, registry.ErrNotExist) {
+	} else if !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
 		return WinINETSettings{}, err
 	}
 
 	if v, _, err := k.GetStringValue("AutoConfigURL"); err == nil {
 		s.AutoConfigURL = strings.TrimSpace(v)
-	} else if !errors.Is(err, registry.ErrNotExist) {
+	} else if !errors.Is(err, registry.ErrNotExist) && !errors.Is(err, registry.ErrUnexpectedType) {
 		return WinINETSettings{}, err
 	}
 

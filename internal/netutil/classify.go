@@ -28,21 +28,21 @@ func ClassifyNetworkError(err error, cfg ProxyConfig) (category string, hint str
 		return "proxy", "代理连接失败：请确认代理软件已正常运行、代理端口配置正确，或临时关闭代理后重试。"
 	}
 
-	// 2. TLS / x509 certificate or system clock skew errors.
-	if isTLSError(err, msg) {
-		if isClockSkewTLSError(err, msg) {
-			return "tls", "TLS 证书校验失败（证书尚未生效或已过期）：请检查电脑系统日期与时间是否准确，可在 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准后重试，并确认未处于异常 HTTPS 劫持环境。"
-		}
-		return "tls", "TLS 证书校验失败：请检查电脑系统时间是否准确，并确认未处于拦截 HTTPS 的企业代理或不受信任的根证书环境。"
-	}
-
-	// 3. DNS resolution errors.
+	// 2. DNS resolution errors (checked before TLS so hostnames containing "certificate" don't misclassify).
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) ||
 		strings.Contains(msg, "no such host") ||
 		strings.Contains(msg, "server misbehaving") ||
 		strings.Contains(msg, "nodename nor servname") {
 		return "dns", "DNS 域名解析失败：请检查目标域名拼写是否正确，并确认本机网络或 DNS 设置正常。"
+	}
+
+	// 3. TLS / x509 certificate or system clock skew errors.
+	if isTLSError(err, msg) {
+		if isClockSkewTLSError(err, msg) {
+			return "tls", "TLS 证书校验失败（证书尚未生效或已过期）：请检查电脑系统日期与时间是否准确，可在 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准后重试，并确认未处于异常 HTTPS 劫持环境。"
+		}
+		return "tls", "TLS 证书校验失败：请检查电脑系统时间是否准确，并确认未处于拦截 HTTPS 的企业代理或不受信任的根证书环境。"
 	}
 
 	// 4. Dead Windows system proxy fallback caused downstream failure.

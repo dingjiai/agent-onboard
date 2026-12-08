@@ -373,6 +373,9 @@ func TestEnvAuditHelpers(t *testing.T) {
 	if !hasSystem32InPath(`%SystemRoot%\System32\;C:\Tools`, `D:\Win`) {
 		t.Fatalf("expected %%SystemRoot%%\\System32 match")
 	}
+	if !hasSystem32InPath(`%windir%\System32;C:\Tools`, `D:\Win`) {
+		t.Fatalf("expected %%windir%%\\System32 match")
+	}
 	if hasSystem32InPath(`C:\Windows\System32\Wbem;C:\Tools`, `C:\Windows`) {
 		t.Fatalf("subdirectory Wbem must not satisfy System32 check")
 	}
@@ -402,6 +405,22 @@ func TestEnvAuditHelpers(t *testing.T) {
 	}
 	if probeDirWritable("") != nil {
 		t.Fatalf("expected nil for empty path")
+	}
+
+	// probeDirWritable must NOT climb to a writable parent on os.ErrPermission.
+	permTarget := filepath.Join(tmpDir, "denied-dir")
+	parentQueried := false
+	wPerm := probeDirWritableWith(permTarget, func(p string) (os.FileInfo, error) {
+		if p == tmpDir {
+			parentQueried = true
+		}
+		return nil, os.ErrPermission
+	})
+	if wPerm == nil || *wPerm {
+		t.Fatalf("expected unwritable on os.ErrPermission, got %v", wPerm)
+	}
+	if parentQueried {
+		t.Fatalf("probeDirWritable must not climb to parent directory on os.ErrPermission")
 	}
 }
 
@@ -1305,5 +1324,99 @@ func TestDefaultLookTool_ExtraDirsPrecedencePreserved(t *testing.T) {
 		if len(candsExt) != 1 || candsExt[0] != filepath.Join(managedDir, "node.exe") {
 			t.Fatalf("candidateBinaries(node.exe) = %v, want single node.exe", candsExt)
 		}
+	}
+}
+
+func TestCheckURLReachableFallbackFreshContextAnd407(t *testing.T) {
+	baseTime := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 1. HEAD fails with deadline exceeded -> GET fallback gets a fresh non-expired child context.
+	var sawMethods []string
+	var getCtxErr error
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			sawMethods = append(sawMethods, req.Method)
+			if req.Method == http.MethodHead {
+				return nil, context.DeadlineExceeded
+			}
+			getCtxErr = req.Context().Err()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Date": []string{baseTime.Format(http.TimeFormat)}},
+				Body:       http.NoBody,
+			}, nil
+		}),
+	}
+	res, err := checkURLReachable(context.Background(), client, "https://registry.npmmirror.com", func() time.Time { return baseTime })
+	if err != nil {
+		t.Fatalf("expected GET fallback to succeed after HEAD timeout, got: %v", err)
+	}
+	if len(sawMethods) != 2 || sawMethods[0] != http.MethodHead || sawMethods[1] != http.MethodGet {
+		t.Fatalf("methods = %v, want [HEAD GET]", sawMethods)
+	}
+	if getCtxErr != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("expected fresh context for GET fallback, getCtxErr=%v res=%+v", getCtxErr, res)
+	}
+
+	// 2. HEAD 405 and 501 fall back to GET so reachability and Date header clock skew work.
+	for _, headStatus := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+		t.Run("head_"+http.StatusText(headStatus), func(t *testing.T) {
+			skewedDate := baseTime.Add(-30 * time.Minute).Format(http.TimeFormat)
+			var methods []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				if r.Method == http.MethodHead {
+					w.WriteHeader(headStatus)
+					return
+				}
+				w.Header().Set("Date", skewedDate)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			probeRes, probeErr := checkURLReachable(context.Background(), srv.Client(), srv.URL, func() time.Time { return baseTime })
+			if probeErr != nil {
+				t.Fatalf("expected GET fallback after HEAD %d to succeed, got: %v", headStatus, probeErr)
+			}
+			if len(methods) != 2 || methods[0] != http.MethodHead || methods[1] != http.MethodGet {
+				t.Fatalf("methods = %v, want [HEAD GET]", methods)
+			}
+			skew := evaluateHTTPDateClockSkew(probeRes)
+			if !skew.Checked || !skew.Skewed {
+				t.Fatalf("expected clock skew evaluated from GET Date header, got %+v", skew)
+			}
+		})
+	}
+
+	// 3. HTTP 407 Proxy Authentication Required fails reachability and classifies as [proxy].
+	srv407 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer srv407.Close()
+
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	rep407 := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		MirrorCheckURL: srv407.URL,
+		HTTPClient:     srv407.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+	if rep407.MirrorReachable {
+		t.Fatalf("expected HTTP 407 to set MirrorReachable=false")
+	}
+	var mirrorItem *CheckItem
+	for i := range rep407.Items {
+		if rep407.Items[i].Name == "国内镜像网络" {
+			mirrorItem = &rep407.Items[i]
+		}
+	}
+	if mirrorItem == nil || mirrorItem.Status != StatusFail || !strings.Contains(mirrorItem.Detail, "[proxy]") {
+		t.Fatalf("expected HTTP 407 to fail with [proxy] classification, got %+v", mirrorItem)
 	}
 }

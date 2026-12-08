@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -720,5 +721,157 @@ func TestStripProxyCredentialsQueryADAndEmail(t *testing.T) {
 		if strings.Contains(envCfg.HTTPProxy, leaked) {
 			t.Fatalf("HTTPProxy leaked %q: %q", leaked, envCfg.HTTPProxy)
 		}
+	}
+}
+
+func TestNewHTTPClientCheckRedirect(t *testing.T) {
+	direct := ProxyConfig{Mode: ProxyModeDirect, Source: "direct", Alive: true}
+	client := NewHTTPClient(5*time.Second, direct)
+	if client.CheckRedirect == nil {
+		t.Fatalf("expected non-nil default CheckRedirect")
+	}
+
+	// 1. Redirect cap at 10 hops.
+	via10 := make([]*http.Request, 10)
+	for i := range via10 {
+		via10[i], _ = http.NewRequest(http.MethodGet, "https://example.com/hop", nil)
+	}
+	req11, _ := http.NewRequest(http.MethodGet, "https://example.com/hop11", nil)
+	if err := client.CheckRedirect(req11, via10); err == nil {
+		t.Fatalf("expected error after 10 redirects")
+	}
+
+	// 2. HTTPS -> HTTP downgrade refused.
+	prevHTTPS, _ := http.NewRequest(http.MethodGet, "https://example.com/dl", nil)
+	nextHTTP, _ := http.NewRequest(http.MethodGet, "http://example.com/dl", nil)
+	if err := client.CheckRedirect(nextHTTP, []*http.Request{prevHTTPS}); err == nil {
+		t.Fatalf("expected https -> http redirect downgrade to be refused")
+	}
+
+	// 3. POST -> GET downgrade refused; POST -> POST on same host allowed.
+	prevPOST, _ := http.NewRequest(http.MethodPost, "https://api.example.com/v1/responses", nil)
+	prevPOST.Header.Set("Authorization", "Bearer sk-test-12345678")
+	downgradedGET, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/responses", nil)
+	if err := client.CheckRedirect(downgradedGET, []*http.Request{prevPOST}); err == nil {
+		t.Fatalf("expected POST -> GET redirect downgrade to be refused")
+	}
+	preservedPOST, _ := http.NewRequest(http.MethodPost, "https://api.example.com/v2/responses", nil)
+	preservedPOST.Header.Set("Authorization", "Bearer sk-test-12345678")
+	if err := client.CheckRedirect(preservedPOST, []*http.Request{prevPOST}); err != nil {
+		t.Fatalf("expected same-host POST -> POST redirect to be allowed, got: %v", err)
+	}
+
+	// 4. Cross-host redirect WITHOUT auth headers is allowed (GitHub/R2 download) and strips Cookie/Proxy-Authorization.
+	prevPublic, _ := http.NewRequest(http.MethodGet, "https://github.com/org/repo/releases/download/v1/app.zip", nil)
+	nextCDN, _ := http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/blob/app.zip", nil)
+	nextCDN.Header.Set("Cookie", "sid=abc")
+	nextCDN.Header.Set("Proxy-Authorization", "Basic dXNlcjpwYXNz")
+	if err := client.CheckRedirect(nextCDN, []*http.Request{prevPublic}); err != nil {
+		t.Fatalf("expected unauthenticated cross-host redirect to succeed, got: %v", err)
+	}
+	if nextCDN.Header.Get("Cookie") != "" || nextCDN.Header.Get("Proxy-Authorization") != "" {
+		t.Fatalf("expected sensitive headers stripped on cross-host redirect, got %v", nextCDN.Header)
+	}
+
+	// 5. Cross-host redirect WITH Authorization or X-Api-Key is refused and headers are stripped.
+	for _, hdr := range []struct{ k, v string }{
+		{"Authorization", "Bearer sk-secret-12345678"},
+		{"X-Api-Key", "sk-ant-secret-12345678"},
+	} {
+		t.Run("cross_host_"+hdr.k, func(t *testing.T) {
+			initReq, _ := http.NewRequest(http.MethodGet, "https://api.origin.example/v1/models", nil)
+			initReq.Header.Set(hdr.k, hdr.v)
+			crossReq, _ := http.NewRequest(http.MethodGet, "https://evil.other.example/v1/models", nil)
+			crossReq.Header.Set(hdr.k, hdr.v)
+			if err := client.CheckRedirect(crossReq, []*http.Request{initReq}); err == nil {
+				t.Fatalf("expected cross-host redirect with %s to be refused", hdr.k)
+			}
+			if crossReq.Header.Get(hdr.k) != "" {
+				t.Fatalf("expected %s to be stripped on cross-host redirect", hdr.k)
+			}
+		})
+	}
+
+	// 6. Live httptest verification: cross-host x-api-key redirect fails without sending key to target.
+	var targetSawKey string
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetSawKey = r.Header.Get("x-api-key")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer originSrv.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, originSrv.URL+"/v1/messages", nil)
+	req.Header.Set("x-api-key", "sk-ant-do-not-leak")
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("expected cross-host authenticated redirect to fail")
+	}
+	if targetSawKey != "" {
+		t.Fatalf("target server received leaked x-api-key: %q", targetSawKey)
+	}
+}
+
+func TestResolveProxyPACWhenEnabledWithEmptyServer(t *testing.T) {
+	cfg := ResolveProxyWith(
+		context.Background(),
+		func(string) string { return "" },
+		func() (WinINETSettings, error) {
+			return WinINETSettings{
+				Enabled:       true,
+				Server:        "",
+				AutoConfigURL: "http://pac.corp.local/proxy.pac",
+			}, nil
+		},
+		nil,
+	)
+	if cfg.Mode != ProxyModeDirect || cfg.AutoConfigURL != "http://pac.corp.local/proxy.pac" || cfg.Warning == "" {
+		t.Fatalf("expected PAC notice when Enabled=true with empty ProxyServer, got %+v", cfg)
+	}
+}
+
+func TestPerSchemeHTTPOnlyDoesNotRouteHTTPS(t *testing.T) {
+	httpOnly := ProxyConfig{
+		Mode:      ProxyModeWinINET,
+		Source:    "wininet",
+		HTTPProxy: "http://127.0.0.1:7890",
+		Alive:     true,
+	}
+	pfHTTP := httpOnly.ProxyFunc()
+	httpReq := &http.Request{URL: &url.URL{Scheme: "http", Host: "example.com"}}
+	httpsReq := &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}}
+
+	if u, err := pfHTTP(httpReq); err != nil || u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("HTTP req proxy = %v err=%v, want http://127.0.0.1:7890", u, err)
+	}
+	if u, err := pfHTTP(httpsReq); err != nil || u != nil {
+		t.Fatalf("HTTPS req must NOT fall back to HTTP-only proxy, got u=%v err=%v", u, err)
+	}
+
+	httpsOnly := ProxyConfig{
+		Mode:       ProxyModeWinINET,
+		Source:     "wininet",
+		HTTPSProxy: "http://127.0.0.1:7891",
+		Alive:      true,
+	}
+	pfHTTPS := httpsOnly.ProxyFunc()
+	if u, err := pfHTTPS(httpsReq); err != nil || u == nil || u.String() != "http://127.0.0.1:7891" {
+		t.Fatalf("HTTPS req proxy = %v err=%v, want http://127.0.0.1:7891", u, err)
+	}
+	if u, err := pfHTTPS(httpReq); err != nil || u != nil {
+		t.Fatalf("HTTP req must NOT fall back to HTTPS-only proxy, got u=%v err=%v", u, err)
+	}
+}
+
+func TestClassifyNetworkErrorDNSHostWithCertificateSubstring(t *testing.T) {
+	direct := ProxyConfig{Mode: ProxyModeDirect, Source: "direct", Alive: true}
+	err := &net.DNSError{Err: "no such host", Name: "certificate.example.invalid"}
+	cat, hint := ClassifyNetworkError(err, direct)
+	if cat != "dns" || !strings.Contains(hint, "DNS") {
+		t.Fatalf("DNSError for hostname containing 'certificate' misclassified as cat=%q hint=%q", cat, hint)
 	}
 }

@@ -373,7 +373,7 @@ func readAndScrubStateFile(statePath string, remainingBudget int, masker *pathMa
 		}
 		return nil, fmt.Sprintf("读取 state.json 元数据失败，已跳过：%v", err), false
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
+	if linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, "检测到 state.json 为符号链接，出于安全考虑已跳过", false
 	}
 	if !linfo.Mode().IsRegular() {
@@ -437,7 +437,7 @@ func collectLogEntries(logsDir string, remainingBudget int, masker *pathMasker, 
 		}
 		return nil, nil, warnings
 	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 {
+	if dirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		warnings = append(warnings, "检测到日志目录为符号链接，出于安全考虑已跳过")
 		return nil, nil, warnings
 	}
@@ -466,7 +466,7 @@ func collectLogEntries(logsDir string, remainingBudget int, masker *pathMasker, 
 			warnings = append(warnings, fmt.Sprintf("读取日志 %s 元数据失败，已跳过：%v", name, err))
 			continue
 		}
-		if linfo.Mode()&os.ModeSymlink != 0 {
+		if linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			warnings = append(warnings, fmt.Sprintf("检测到符号链接日志 %s，出于安全考虑已跳过", name))
 			continue
 		}
@@ -921,11 +921,11 @@ func buildReadme(now time.Time, version string, filesIncluded, truncatedLogs []s
 }
 
 func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time, extraDeniedFiles, extraExcludedDirs []string) (int64, error) {
-	partPath := targetPath + ".part"
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(targetPath), filepath.Base(targetPath)+".*.part")
 	if err != nil {
 		return 0, err
 	}
+	partPath := f.Name()
 	cleanup := true
 	defer func() {
 		if cleanup {

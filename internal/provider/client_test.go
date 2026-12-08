@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -323,5 +325,174 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 	joined := ue.Title + "\n" + ue.Cause + "\n" + strings.Join(ue.Fix, "\n")
 	if !strings.Contains(joined, "--model") {
 		t.Fatalf("expected --model guidance in 400 error, got:\n%s", joined)
+	}
+}
+
+func TestNormalizeBaseURLRejectsQueryAndFragment(t *testing.T) {
+	for _, raw := range []string{
+		"https://api.example.com/v1?api_key=sk-123",
+		"https://api.example.com/v1?",
+		"https://api.example.com/v1#section",
+		"https://api.example.com/v1#",
+	} {
+		if _, err := NormalizeBaseURL(raw); err == nil {
+			t.Fatalf("expected NormalizeBaseURL(%q) to reject query/fragment", raw)
+		} else {
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("expected *ui.UserError for %q, got %T", raw, err)
+			}
+		}
+	}
+}
+
+type errBodyReader struct{}
+
+func (errBodyReader) Read([]byte) (int, error) { return 0, errors.New("stream reset") }
+func (errBodyReader) Close() error             { return nil }
+
+func TestProbeModelsValidates2xxPayloadAndReadErrors(t *testing.T) {
+	const key = "sk-valid-key-12345678"
+
+	// 1. OpenAI 200 HTML portal, 200 {"error":...}, and 200 missing data must fail (never accept key).
+	badOpenAIBodies := []struct {
+		name string
+		body string
+	}{
+		{"html_portal", "<html><body>Captive Portal Login</body></html>"},
+		{"http200_error_obj", `{"error":{"message":"invalid key ` + key + `"}}`},
+		{"missing_data", `{"ok":true}`},
+		{"null_data", `{"data":null}`},
+	}
+	for _, tc := range badOpenAIBodies {
+		t.Run("openai_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/v1", key)
+			if err == nil {
+				t.Fatalf("expected error for OpenAI 200 %s", tc.name)
+			}
+			if strings.Contains(err.Error(), key) {
+				t.Fatalf("error leaked API key: %v", err)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("expected *ui.UserError, got %T", err)
+			}
+		})
+	}
+
+	// 2. OpenAI candidate 1 returns 200 HTML, candidate 2 returns valid models JSON -> succeeds on candidate 2.
+	t.Run("openai_falls_through_invalid_candidate", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<html>not api</html>"))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"error":null,"data":[{"id":"gpt-5.3-codex"}]}`))
+		}))
+		defer srv.Close()
+
+		res, err := ProbeModels(context.Background(), srv.Client(), srv.URL, key)
+		if err != nil {
+			t.Fatalf("expected fallback to second candidate to succeed, got: %v", err)
+		}
+		if res.ResolvedBaseURL != srv.URL || res.SelectedModel != "gpt-5.3-codex" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	// 3. Anthropic 200 HTML portal, 200 {"error":...}, and 200 missing input_tokens must fail.
+	badAnthropicBodies := []struct {
+		name string
+		body string
+	}{
+		{"html_portal", "<html>Login</html>"},
+		{"http200_error_obj", `{"error":{"message":"invalid key ` + key + `"}}`},
+		{"missing_input_tokens", `{"ok":true}`},
+	}
+	for _, tc := range badAnthropicBodies {
+		t.Run("anthropic_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+				Protocol: ProtocolAnthropicMessages,
+				BaseURL:  srv.URL,
+				APIKey:   key,
+			})
+			if err == nil {
+				t.Fatalf("expected error for Anthropic 200 %s", tc.name)
+			}
+			if strings.Contains(err.Error(), key) {
+				t.Fatalf("error leaked API key: %v", err)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("expected *ui.UserError, got %T", err)
+			}
+		})
+	}
+
+	// 4. io.ReadAll body errors are surfaced on both OpenAI and Anthropic.
+	for _, proto := range []Protocol{ProtocolOpenAIResponses, ProtocolAnthropicMessages} {
+		t.Run("read_error_"+string(proto), func(t *testing.T) {
+			client := &http.Client{
+				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.ReadCloser(errBodyReader{}),
+					}, nil
+				}),
+			}
+			_, err := ProbeModelsWithOptions(context.Background(), client, ProbeModelsOptions{
+				Protocol: proto,
+				BaseURL:  "https://api.example.invalid/v1",
+				APIKey:   key,
+			})
+			if err == nil || !strings.Contains(err.Error(), "stream reset") {
+				t.Fatalf("expected body read error for %s, got: %v", proto, err)
+			}
+		})
+	}
+}
+
+func TestProbeModelsUsesProxyConfigForDeadProxyHint(t *testing.T) {
+	deadProxy := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINETDead,
+		Source:      "direct",
+		Alive:       false,
+		ProbeTarget: "127.0.0.1:7890",
+	}
+	client := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial tcp 1.2.3.4:443: connectex: connection refused")
+		}),
+	}
+	_, err := ProbeModelsWithOptions(context.Background(), client, ProbeModelsOptions{
+		Protocol:    ProtocolOpenAIResponses,
+		BaseURL:     "https://api.example.invalid/v1",
+		APIKey:      "sk-valid-key-12345678",
+		ProxyConfig: &deadProxy,
+	})
+	if err == nil {
+		t.Fatalf("expected transport error")
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	if len(ue.Fix) == 0 || !strings.Contains(ue.Fix[0], "127.0.0.1:7890") {
+		t.Fatalf("expected dead WinINET proxy hint mentioning 127.0.0.1:7890, got Fix=%v", ue.Fix)
 	}
 }

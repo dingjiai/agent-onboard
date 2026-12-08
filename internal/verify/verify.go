@@ -15,7 +15,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const defaultProbeTimeout = 30 * time.Second
+const (
+	defaultProbeTimeout   = 30 * time.Second
+	maxProbeResponseBytes = 1 << 20 // 1 MiB
+)
 
 // ProbeResult holds the verified model response details.
 type ProbeResult struct {
@@ -26,10 +29,15 @@ type ProbeResult struct {
 
 // ProbeResponses sends a minimal live request to POST <baseURL>/responses.
 // This is only triggered when the user explicitly runs `agent-onboard verify`.
-func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string) (*ProbeResult, error) {
+func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
 	var proxyCfg netutil.ProxyConfig
+	if len(proxy) > 0 {
+		proxyCfg = proxy[0]
+	}
 	if httpClient == nil {
-		proxyCfg = netutil.ResolveProxy(ctx)
+		if len(proxy) == 0 {
+			proxyCfg = netutil.ResolveProxy(ctx)
+		}
 		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
@@ -60,7 +68,10 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	}
 	defer resp.Body.Close()
 
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
+	if err != nil {
+		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, classifyProbeHTTPError(resp.StatusCode, data, resp.Header.Get("X-Request-Id"), apiKey, model, "/responses", "OpenAI Responses API（/v1/responses）")
 	}
@@ -111,10 +122,15 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 
 // ProbeAnthropicMessages sends a single minimal live request to POST <baseWithoutV1>/v1/messages
 // with "x-api-key", "anthropic-version: 2023-06-01", and max_tokens=16.
-func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string) (*ProbeResult, error) {
+func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
 	var proxyCfg netutil.ProxyConfig
+	if len(proxy) > 0 {
+		proxyCfg = proxy[0]
+	}
 	if httpClient == nil {
-		proxyCfg = netutil.ResolveProxy(ctx)
+		if len(proxy) == 0 {
+			proxyCfg = netutil.ResolveProxy(ctx)
+		}
 		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
@@ -153,7 +169,10 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 	}
 	defer resp.Body.Close()
 
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
+	if err != nil {
+		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	}
 	reqID := resp.Header.Get("Request-Id")
 	if reqID == "" {
 		reqID = resp.Header.Get("X-Request-Id")

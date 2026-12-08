@@ -206,6 +206,9 @@ func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *confi
 	if cfg == nil {
 		return nil, errors.New("Codex 配置为空，无法执行验活")
 	}
+	if deps.ProxyConfig != nil {
+		return verify.ProbeResponses(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, *deps.ProxyConfig)
+	}
 	return verify.ProbeResponses(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
 }
 

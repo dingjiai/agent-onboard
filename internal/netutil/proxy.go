@@ -155,7 +155,7 @@ func ResolveProxyWith(
 			}
 		}
 
-		if !settings.Enabled && safePAC != "" {
+		if safePAC != "" {
 			return ProxyConfig{
 				Mode:          ProxyModeDirect,
 				Source:        "direct",
@@ -214,15 +214,9 @@ func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
 				return nil, nil
 			}
 			if strings.EqualFold(req.URL.Scheme, "https") {
-				if httpsURL != nil {
-					return httpsURL, nil
-				}
-				return httpURL, nil
+				return httpsURL, nil
 			}
-			if httpURL != nil {
-				return httpURL, nil
-			}
-			return httpsURL, nil
+			return httpURL, nil
 		}
 	default:
 		// ProxyModeDirect, ProxyModeWinINETDead, or zero-value: explicitly direct.
@@ -276,12 +270,43 @@ func NewTransport(cfg ProxyConfig) *http.Transport {
 	}
 }
 
-// NewHTTPClient constructs an http.Client using NewTransport(cfg) and timeout.
+// NewHTTPClient constructs an http.Client using NewTransport(cfg), timeout,
+// and a hardened default redirect policy.
 func NewHTTPClient(timeout time.Duration, cfg ProxyConfig) *http.Client {
 	return &http.Client{
-		Transport: NewTransport(cfg),
-		Timeout:   timeout,
+		Transport:     NewTransport(cfg),
+		Timeout:       timeout,
+		CheckRedirect: defaultCheckRedirect,
 	}
+}
+
+func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	prev := via[len(via)-1]
+	if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("refusing redirect downgrade from %s to %s", prev.URL.Scheme, req.URL.Scheme)
+	}
+	if strings.EqualFold(prev.Method, http.MethodPost) && !strings.EqualFold(req.Method, http.MethodPost) {
+		return fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)
+	}
+	if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+		for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
+			req.Header.Del(h)
+		}
+		if hasAuthHeader(prev) || hasAuthHeader(via[0]) {
+			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", prev.URL.Host, req.URL.Host)
+		}
+	}
+	return nil
+}
+
+func hasAuthHeader(r *http.Request) bool {
+	return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "")
 }
 
 // ShouldBypass reports whether host matches the WinINET ProxyOverride rules or

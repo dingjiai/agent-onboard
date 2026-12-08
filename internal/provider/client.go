@@ -46,6 +46,7 @@ type ProbeModelsOptions struct {
 	RequestedModel string
 	SelectModel    func(models []string) string
 	FallbackModel  string
+	ProxyConfig    *netutil.ProxyConfig
 }
 
 // ModelsResult captures the result of validating an API key via free GET /models
@@ -106,6 +107,13 @@ func NormalizeBaseURL(raw string) (string, error) {
 			Title: "接口地址格式不正确",
 			Cause: fmt.Sprintf("无法识别地址 %q。", raw),
 			Fix:   []string{"请填写完整的 http:// 或 https:// 地址，例如 https://api.example.com/v1。"},
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return "", &ui.UserError{
+			Title: "接口地址格式不正确",
+			Cause: "接口地址（BaseURL）不应包含查询参数（?）或锚点（#）。",
+			Fix:   []string{"请去掉地址中的 ?参数 或 #锚点，仅保留基础地址，例如 https://api.example.com/v1。"},
 		}
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
@@ -175,8 +183,13 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 		return nil, err
 	}
 	var proxyCfg netutil.ProxyConfig
+	if opts.ProxyConfig != nil {
+		proxyCfg = *opts.ProxyConfig
+	}
 	if httpClient == nil {
-		proxyCfg = netutil.ResolveProxy(ctx)
+		if opts.ProxyConfig == nil {
+			proxyCfg = netutil.ResolveProxy(ctx)
+		}
 		httpClient = netutil.NewHTTPClient(defaultHTTPTimeout, proxyCfg)
 	}
 
@@ -212,10 +225,11 @@ func probeOpenAIModels(
 
 	candidates := CandidateBaseURLs(base)
 	var lastNotFound bool
+	var lastInvalidErr error
 
 	for _, candidate := range candidates {
 		endpoint := strings.TrimRight(candidate, "/") + "/models"
-		models, status, reqErr := fetchModelsEndpoint(ctx, httpClient, endpoint, map[string]string{
+		models, status, rawBody, validPayload, reqErr := fetchModelsEndpoint(ctx, httpClient, endpoint, map[string]string{
 			"Authorization": "Bearer " + key,
 			"Accept":        "application/json",
 		})
@@ -225,6 +239,18 @@ func probeOpenAIModels(
 
 		switch {
 		case status >= 200 && status < 300:
+			if !validPayload {
+				suffix := extractAPIErrorSuffix(rawBody, key)
+				lastInvalidErr = &ui.UserError{
+					Title: "服务商接口返回异常",
+					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不是有效的 OpenAI 模型列表 JSON%s。", endpoint, status, suffix),
+					Fix: []string{
+						"确认接口地址（BaseURL）填写正确（通常以 /v1 结尾），且未被登录页、网关错误页或代理拦截。",
+						"检查 API Key 是否有效，或稍后重试。",
+					},
+				}
+				continue
+			}
 			selected := selectFn(models)
 			if selected == "" {
 				selected = fallback
@@ -255,6 +281,9 @@ func probeOpenAIModels(
 		}
 	}
 
+	if lastInvalidErr != nil {
+		return nil, lastInvalidErr
+	}
 	if lastNotFound {
 		return &ModelsResult{
 			ResolvedBaseURL:         candidates[0],
@@ -316,11 +345,26 @@ func probeAnthropicCountTokens(
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if readErr != nil {
+		return nil, buildConnectError(endpoint, readErr, key, proxyCfg)
+	}
 	status := resp.StatusCode
 
 	switch {
 	case status >= 200 && status < 300:
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(respBody, &obj); err != nil || obj == nil || hasNonNullJSONField(obj, "error") || !hasNonNullJSONField(obj, "input_tokens") {
+			suffix := extractAPIErrorSuffix(respBody, key)
+			return nil, &ui.UserError{
+				Title: "服务商接口返回异常",
+				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不符合 Anthropic count_tokens JSON 格式%s。", endpoint, status, suffix),
+				Fix: []string{
+					"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
+					"检查 API Key 是否有效，或稍后重试。",
+				},
+			}
+		}
 		return &ModelsResult{
 			ResolvedBaseURL:         base,
 			SelectedModel:           probeModel,
@@ -404,13 +448,22 @@ func buildUnauthorizedError(status int) error {
 	}
 }
 
-func fetchModelsEndpoint(ctx context.Context, httpClient *http.Client, endpoint string, headers map[string]string) ([]string, int, error) {
+func hasNonNullJSONField(obj map[string]json.RawMessage, key string) bool {
+	raw, ok := obj[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func fetchModelsEndpoint(ctx context.Context, httpClient *http.Client, endpoint string, headers map[string]string) ([]string, int, []byte, bool, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, false, err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -418,26 +471,40 @@ func fetchModelsEndpoint(ctx context.Context, httpClient *http.Client, endpoint 
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, false, err
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, 0, nil, false, err
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, resp.StatusCode, nil
+		return nil, resp.StatusCode, body, false, nil
 	}
 
-	var payload struct {
-		Data []struct {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &obj); err != nil || obj == nil || hasNonNullJSONField(obj, "error") {
+		return nil, resp.StatusCode, body, false, nil
+	}
+	dataRaw, ok := obj["data"]
+	if !ok {
+		return nil, resp.StatusCode, body, false, nil
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(dataRaw, &rawItems); err != nil || rawItems == nil {
+		return nil, resp.StatusCode, body, false, nil
+	}
+
+	models := make([]string, 0, len(rawItems))
+	seen := make(map[string]struct{}, len(rawItems))
+	for _, rawItem := range rawItems {
+		var item struct {
 			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, resp.StatusCode, nil
-	}
-	models := make([]string, 0, len(payload.Data))
-	seen := make(map[string]struct{}, len(payload.Data))
-	for _, item := range payload.Data {
+		}
+		if err := json.Unmarshal(rawItem, &item); err != nil {
+			continue
+		}
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			continue
@@ -448,7 +515,7 @@ func fetchModelsEndpoint(ctx context.Context, httpClient *http.Client, endpoint 
 		seen[id] = struct{}{}
 		models = append(models, id)
 	}
-	return models, resp.StatusCode, nil
+	return models, resp.StatusCode, body, true, nil
 }
 
 // SelectDefaultCodexModel automatically chooses the best Codex-ready model from

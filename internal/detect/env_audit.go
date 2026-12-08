@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,13 +108,14 @@ func hasSystem32InPath(pathEnv, systemRoot string) bool {
 	}
 	wantConcrete := root + `\system32`
 	const wantEnvVar = `%systemroot%\system32`
+	const wantWinDir = `%windir%\system32`
 
 	for _, entry := range strings.Split(pathEnv, ";") {
 		norm := normalizeWindowsPathEntry(entry)
 		if norm == "" {
 			continue
 		}
-		if norm == wantConcrete || norm == wantEnvVar {
+		if norm == wantConcrete || norm == wantEnvVar || norm == wantWinDir {
 			return true
 		}
 	}
@@ -131,19 +133,27 @@ func ProbeDirWritable(dir string) *bool {
 // can be written to by creating and immediately deleting a unique temporary file.
 // Returns nil when dir is empty.
 func probeDirWritable(dir string) *bool {
+	return probeDirWritableWith(dir, os.Stat)
+}
+
+func probeDirWritableWith(dir string, statFn func(string) (os.FileInfo, error)) *bool {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
 		return nil
 	}
 	p := filepath.Clean(trimmed)
 	for {
-		info, err := os.Stat(p)
+		info, err := statFn(p)
 		if err == nil {
 			if !info.IsDir() {
 				res := false
 				return &res
 			}
 			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			res := false
+			return &res
 		}
 		parent := filepath.Dir(p)
 		if parent == p {

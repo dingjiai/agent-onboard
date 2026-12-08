@@ -684,7 +684,9 @@ func TestCreateAtomicPartCleanupOnReplaceError(t *testing.T) {
 
 	origReplace := replaceFileFn
 	partSeen := false
+	seenSource := ""
 	replaceFileFn = func(source, target string) error {
+		seenSource = source
 		if _, err := os.Stat(source); err == nil {
 			partSeen = true
 		}
@@ -702,11 +704,14 @@ func TestCreateAtomicPartCleanupOnReplaceError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error from simulated ReplaceFile failure")
 	}
-	if !partSeen {
-		t.Fatalf("expected .part file to be created before ReplaceFile")
+	if !partSeen || seenSource == "" || seenSource == targetZip+".part" {
+		t.Fatalf("expected unique temp .part file before ReplaceFile, partSeen=%v seenSource=%q", partSeen, seenSource)
 	}
-	if _, err := os.Stat(targetZip + ".part"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected .part file to be cleaned up on error, stat err=%v", err)
+	if _, err := os.Stat(seenSource); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temp .part file to be cleaned up on error, stat err=%v", err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(root, "*.part")); len(leftovers) != 0 {
+		t.Fatalf("expected zero leftover .part files, got %v", leftovers)
 	}
 	if _, err := os.Stat(targetZip); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected target zip not to exist after failed replace, stat err=%v", err)
@@ -843,5 +848,94 @@ func TestCreateUsesSharedSensitiveKeyRedaction(t *testing.T) {
 	}
 	if parsed["has_token"] != true || parsed["is_secret"] != false {
 		t.Fatalf("boolean flags corrupted: has_token=%v is_secret=%v", parsed["has_token"], parsed["is_secret"])
+	}
+}
+
+type irregularFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (i irregularFileInfo) Mode() os.FileMode { return i.mode }
+func (i irregularFileInfo) IsDir() bool       { return i.mode.IsDir() }
+
+func TestCreateRejectsModeIrregularReparsePoints(t *testing.T) {
+	appHome := t.TempDir()
+	logsDir := filepath.Join(appHome, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(appHome, "state.json")
+	if err := os.WriteFile(statePath, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logsDir, "run-20260101.jsonl")
+	if err := os.WriteFile(logPath, []byte(`{"msg":"ok"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: state.json and logsDir marked ModeIrregular (NTFS junction).
+	origLstat := lstatFn
+	t.Cleanup(func() { lstatFn = origLstat })
+	lstatFn = func(name string) (os.FileInfo, error) {
+		fi, err := origLstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if name == statePath {
+			return irregularFileInfo{FileInfo: fi, mode: os.ModeIrregular}, nil
+		}
+		if name == logsDir {
+			return irregularFileInfo{FileInfo: fi, mode: os.ModeDir | os.ModeIrregular}, nil
+		}
+		return fi, nil
+	}
+
+	res, err := Create(Options{
+		Version:    "v0.5.0",
+		AppHome:    appHome,
+		OutputPath: filepath.Join(t.TempDir(), "irregular-dir.zip"),
+		Report:     map[string]any{"ok": true},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	files := readZipMap(t, res.Path)
+	if _, ok := files["state.json"]; ok {
+		t.Fatalf("expected ModeIrregular state.json to be excluded")
+	}
+	if _, ok := files["logs/run-20260101.jsonl"]; ok {
+		t.Fatalf("expected logs inside ModeIrregular logsDir to be excluded")
+	}
+	if len(res.Warnings) < 2 {
+		t.Fatalf("expected warnings for irregular state.json and logsDir, got %v", res.Warnings)
+	}
+
+	// Case 2: normal logsDir, individual log file marked ModeIrregular.
+	lstatFn = func(name string) (os.FileInfo, error) {
+		fi, err := origLstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if name == logPath {
+			return irregularFileInfo{FileInfo: fi, mode: os.ModeIrregular}, nil
+		}
+		return fi, nil
+	}
+	res2, err := Create(Options{
+		Version:    "v0.5.0",
+		AppHome:    appHome,
+		OutputPath: filepath.Join(t.TempDir(), "irregular-log.zip"),
+		Report:     map[string]any{"ok": true},
+	})
+	if err != nil {
+		t.Fatalf("Create case 2: %v", err)
+	}
+	files2 := readZipMap(t, res2.Path)
+	if _, ok := files2["logs/run-20260101.jsonl"]; ok {
+		t.Fatalf("expected ModeIrregular log file to be excluded")
+	}
+	if len(res2.Warnings) == 0 {
+		t.Fatalf("expected warning for irregular log file")
 	}
 }

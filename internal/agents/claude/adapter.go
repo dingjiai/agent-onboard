@@ -213,6 +213,9 @@ func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *confi
 	if cfg == nil {
 		return nil, errors.New("Claude Code 配置为空，无法执行验活")
 	}
+	if deps.ProxyConfig != nil {
+		return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, *deps.ProxyConfig)
+	}
 	return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
 }
 
