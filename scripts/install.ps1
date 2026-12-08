@@ -219,8 +219,52 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         return $names
     }
 
+    function Get-FileSha256 {
+        param([string]$Path, [string]$LangMode, [string]$CertutilPath = '')
+        $firstErr = ''
+        try {
+            $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+            if ($h) { return @{ Ok = $true; Hash = $h; Fatal = $false; Err = '' } }
+        } catch {
+            $firstErr = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
+        }
+        $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+        if ($null -eq $item) {
+            return @{ Ok = $false; Hash = ''; Fatal = $false; Err = "File missing before SHA-256 verification: $Path" }
+        }
+        if ($item.Length -eq 0) {
+            return @{ Ok = $true; Hash = 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855'; Fatal = $false; Err = '' }
+        }
+        if ($LangMode -ne 'FullLanguage') {
+            $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+            $certExe = if ($CertutilPath) { $CertutilPath } else { Join-Path $sysRoot 'System32\certutil.exe' }
+            if (Test-Path -LiteralPath $certExe) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                $lines = @()
+                $rc = -1
+                try {
+                    $lines = & $certExe -hashfile $Path SHA256 2>&1
+                    $rc = $LASTEXITCODE
+                } catch {} finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($rc -eq 0) {
+                    foreach ($ln in @($lines)) {
+                        $clean = "$ln" -replace '\s+', ''
+                        if ($clean -match '^[0-9a-fA-F]{64}$') {
+                            return @{ Ok = $true; Hash = $clean; Fatal = $false; Err = '' }
+                        }
+                    }
+                }
+            }
+            return @{ Ok = $false; Hash = ''; Fatal = $true; Err = "SHA-256 verification unavailable in $LangMode mode ($firstErr; certutil.exe fallback failed)." }
+        }
+        return @{ Ok = $false; Hash = ''; Fatal = $false; Err = "SHA-256 computation failed: $firstErr" }
+    }
+
     Write-Host ""
-    Write-Host "Starting agent-onboard (Codex CLI & App onboarding tool)..." -ForegroundColor Cyan
+    Write-Host "Starting agent-onboard (AI coding agent onboarding tool)..." -ForegroundColor Cyan
     Write-Host "No admin rights, no system changes, no VPN required." -ForegroundColor Gray
 
     $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -406,8 +450,8 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $needDownload = $true
         if (Test-Path -LiteralPath $exePath) {
             try {
-                $cachedHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
-                if ($cachedHash -and ($cachedHash -eq $expectedSha256)) {
+                $cachedRes = Get-FileSha256 -Path $exePath -LangMode $langMode
+                if ($cachedRes['Ok'] -and $cachedRes['Hash'] -and ($cachedRes['Hash'] -eq $expectedSha256)) {
                     Write-Host "Using cached agent-onboard $manifestVersion (windows/$arch)."
                     $needDownload = $false
                 }
@@ -419,6 +463,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         if ($needDownload) {
             Write-Host "Downloading agent-onboard $manifestVersion (windows/$arch)..."
             $downloaded = $false
+            $hashFatal = $false
             $downloadErrors = @()
             for ($uIdx = 0; $uIdx -lt $candidateUrls.Count; $uIdx++) {
                 $url = $candidateUrls[$uIdx]
@@ -444,7 +489,12 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         } finally {
                             Pop-Location
                         }
-                        $actualHash = (Get-FileHash -LiteralPath $tmpPath -Algorithm SHA256).Hash
+                        $hashRes = Get-FileSha256 -Path $tmpPath -LangMode $langMode
+                        if (-not $hashRes['Ok']) {
+                            if ($hashRes['Fatal']) { $hashFatal = $true }
+                            throw $hashRes['Err']
+                        }
+                        $actualHash = $hashRes['Hash']
                         if (-not $actualHash -or ($actualHash -ne $expectedSha256)) {
                             if (Test-Path -LiteralPath $tmpPath) {
                                 Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
@@ -473,13 +523,14 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         $errMsg = $_.Exception.Message
                         if (-not $errMsg) { $errMsg = "$_" }
                         $downloadErrors += "${url} (attempt $attempt/3): $errMsg"
+                        if ($hashFatal) { break }
                         if ($attempt -lt 3) {
                             Write-Host "Download hiccup, retrying ($($attempt + 1)/3) in 2s..." -ForegroundColor Yellow
                             Start-Sleep -Seconds 2
                         }
                     }
                 }
-                if ($downloaded) { break }
+                if ($downloaded -or $hashFatal) { break }
                 if ($uIdx -lt ($candidateUrls.Count - 1)) {
                     Write-Host "Download source unavailable, trying next mirror..." -ForegroundColor Yellow
                 }

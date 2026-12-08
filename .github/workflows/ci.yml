@@ -46,7 +46,11 @@ jobs:
             $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
             throw "PowerShell syntax error(s) in scripts/install.ps1:`n$($msgs -join "`n")"
           }
-          Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
+          $scriptText = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($scriptText -match 'Codex CLI') {
+            throw "scripts/install.ps1 must not contain stale 'Codex CLI' branding."
+          }
+          Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors, agent-agnostic banner."
 
       - name: Verify bootstrap script runtime (StrictMode, TLS, CLM, proxy, AV, lock retry)
         if: runner.os == 'Windows'
@@ -159,15 +163,25 @@ jobs:
             foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
               $fnMap[$fn.Name] = $fn.Extent.Text
             }
-            foreach ($reqFn in @('Get-Prop', 'Move-FileWithRetry', 'Parse-ProxyEndpoint', 'Resolve-WinInetProxyTarget', 'Test-TcpEndpoint', 'Try-EnableDirectFallback', 'Get-ActiveAntivirusNames')) {
+            foreach ($reqFn in @('Get-Prop', 'Move-FileWithRetry', 'Parse-ProxyEndpoint', 'Resolve-WinInetProxyTarget', 'Test-TcpEndpoint', 'Try-EnableDirectFallback', 'Get-ActiveAntivirusNames', 'Get-FileSha256')) {
               if (-not $fnMap.ContainsKey($reqFn)) {
                 throw "scripts/install.ps1 missing expected function '$reqFn'."
               }
             }
 
+            $shaTestDir = Join-Path $tmpDir ("$([char]0x6D4B)$([char]0x8BD5) [1] dir")
+            New-Item -ItemType Directory -Force -Path $shaTestDir | Out-Null
+            $shaSampleFile = Join-Path $shaTestDir 'sample [1].bin'
+            [System.IO.File]::WriteAllBytes($shaSampleFile, [System.Text.Encoding]::ASCII.GetBytes('agent-onboard-sha256-test'))
+            $shaSampleExpected = (Get-FileHash -LiteralPath $shaSampleFile -Algorithm SHA256).Hash
+            $shaEmptyFile = Join-Path $shaTestDir 'empty [1].bin'
+            [System.IO.File]::WriteAllBytes($shaEmptyFile, [byte[]]@())
+            $shaMissingFile = Join-Path $shaTestDir 'missing [1].bin'
+
             # 2. Helper verification in BOTH FullLanguage and ConstrainedLanguageMode runspaces:
-            #    PSCommandPath guard, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Get-ActiveAntivirusNames.
+            #    PSCommandPath guard, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Get-ActiveAntivirusNames, Get-FileSha256.
             $helperSuiteCode = @"
+          param([string]`$Mode, [string]`$SampleFile, [string]`$SampleExpected, [string]`$EmptyFile, [string]`$MissingFile)
           Set-StrictMode -Version Latest
           `$isFile = (Test-Path Variable:PSCommandPath) -and (`$null -ne `$PSCommandPath -and `$PSCommandPath -ne '')
           Set-StrictMode -Off
@@ -176,6 +190,7 @@ jobs:
           $($fnMap['Resolve-WinInetProxyTarget'])
           $($fnMap['Try-EnableDirectFallback'])
           $($fnMap['Get-ActiveAntivirusNames'])
+          $($fnMap['Get-FileSha256'])
 
           `$obj = '{"url":"https://example.test/bin.exe"}' | ConvertFrom-Json
           if (`$isFile -or (`$null -ne (Get-Prop `$obj 'urls')) -or ((Get-Prop `$obj 'url') -ne 'https://example.test/bin.exe')) {
@@ -249,6 +264,27 @@ jobs:
           if (`$activeNames.Count -ne 2 -or `$activeNames[0] -ne 'AV-Active1' -or `$activeNames[1] -ne 'AV-Active2') {
             throw "Get-ActiveAntivirusNames bitmask filter mismatch: `$(`$activeNames -join ', ')"
           }
+
+          # Get-FileSha256: valid file in CJK+[1] path, 0-byte file, missing file, and blocked -CertutilPath under StrictMode.
+          Set-StrictMode -Version Latest
+          `$hOk = Get-FileSha256 -Path `$SampleFile -LangMode `$Mode
+          if (-not `$hOk['Ok'] -or `$hOk['Fatal'] -or (`$hOk['Hash'] -ne `$SampleExpected)) {
+            throw "Get-FileSha256 valid file check failed (`$Mode): Ok=`$(`$hOk['Ok']) Fatal=`$(`$hOk['Fatal']) Hash=`$(`$hOk['Hash']) Err=`$(`$hOk['Err'])"
+          }
+          `$hEmpty = Get-FileSha256 -Path `$EmptyFile -LangMode `$Mode
+          if (-not `$hEmpty['Ok'] -or `$hEmpty['Fatal'] -or (`$hEmpty['Hash'] -ne 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855')) {
+            throw "Get-FileSha256 0-byte file check failed (`$Mode): Ok=`$(`$hEmpty['Ok']) Fatal=`$(`$hEmpty['Fatal']) Hash=`$(`$hEmpty['Hash']) Err=`$(`$hEmpty['Err'])"
+          }
+          `$hMiss = Get-FileSha256 -Path `$MissingFile -LangMode `$Mode
+          if (`$hMiss['Ok'] -or `$hMiss['Fatal']) {
+            throw "Get-FileSha256 missing file check failed (`$Mode): Ok=`$(`$hMiss['Ok']) Fatal=`$(`$hMiss['Fatal']) Err=`$(`$hMiss['Err'])"
+          }
+          if (`$Mode -ne 'FullLanguage') {
+            `$hBlk = Get-FileSha256 -Path `$SampleFile -LangMode `$Mode -CertutilPath 'C:\nonexistent-certutil.exe'
+            if (`$hBlk['Ok'] -or (-not `$hBlk['Fatal'])) {
+              throw "Get-FileSha256 blocked certutil check failed (`$Mode): Ok=`$(`$hBlk['Ok']) Fatal=`$(`$hBlk['Fatal']) Err=`$(`$hBlk['Err'])"
+            }
+          }
           'OK'
           "@
 
@@ -262,7 +298,7 @@ jobs:
                 }
                 $mPs = [powershell]::Create()
                 $mPs.Runspace = $mRs
-                [void]$mPs.AddScript($helperSuiteCode)
+                [void]$mPs.AddScript($helperSuiteCode).AddArgument($mode).AddArgument($shaSampleFile).AddArgument($shaSampleExpected).AddArgument($shaEmptyFile).AddArgument($shaMissingFile)
                 $mRes = $mPs.Invoke()
                 if ($mPs.HadErrors -or $mPs.Streams.Error.Count -gt 0) {
                   $errs = ($mPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
@@ -271,7 +307,7 @@ jobs:
                 if ($mRes.Count -lt 1 -or $mRes[0] -ne 'OK') {
                   throw "Unexpected $mode helper output: $($mRes | Out-String)"
                 }
-                Write-Host "Verified $mode helpers (PSCommandPath, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Try-EnableDirectFallback guards, Get-ActiveAntivirusNames)."
+                Write-Host "Verified $mode helpers (PSCommandPath, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Try-EnableDirectFallback guards, Get-ActiveAntivirusNames, Get-FileSha256)."
               } finally {
                 if ($mPs) { $mPs.Dispose() }
                 $mRs.Close()
@@ -402,6 +438,136 @@ jobs:
             } finally {
               try { $fsLock.Dispose() } catch {}
               try { $unlockPs.Dispose() } catch {}
+            }
+
+            # 6. Loopback ConstrainedLanguageMode end-to-end sub-checks (CJK+[1] LOCALAPPDATA):
+            #    (a) Download + cache hit = 1 binary download; (b) blocked certutil fast-fail = 1 binary download + [Restricted Shell].
+            $clmTcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+            $clmTcp.Start()
+            $clmPort = $clmTcp.LocalEndpoint.Port
+            $clmTcp.Stop()
+
+            $clmManifestJson = "{`"version`":`"v0.0.0-ci`",`"artifacts`":{`"windows/$arch`":{`"urls`":[`"http://127.0.0.1:$clmPort/m1/agent-onboard.exe`",`"http://127.0.0.1:$clmPort/m2/agent-onboard.exe`"],`"sha256`":`"$exeSha`"}}}"
+            $clmManifestBytes = [System.Text.Encoding]::UTF8.GetBytes($clmManifestJson)
+
+            $clmListener = New-Object System.Net.HttpListener
+            $clmListener.Prefixes.Add("http://127.0.0.1:$clmPort/")
+            $clmListener.Start()
+            $clmReqLog = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+            $clmSrvPs = [powershell]::Create()
+            $clmSrvAsync = $null
+            try {
+              [void]$clmSrvPs.AddScript({
+                param($Listener, $ManifestBytes, $ExeBytes, $ReqLog)
+                while ($Listener.IsListening) {
+                  try {
+                    $ctx = $Listener.GetContext()
+                  } catch {
+                    break
+                  }
+                  $path = $ctx.Request.Url.AbsolutePath
+                  [void]$ReqLog.Add($path)
+                  $resp = $ctx.Response
+                  if ($path -eq '/manifest.json') {
+                    $resp.ContentType = 'application/json'
+                    $payload = $ManifestBytes
+                  } else {
+                    $resp.ContentType = 'application/octet-stream'
+                    $payload = $ExeBytes
+                  }
+                  $resp.ContentLength64 = $payload.Length
+                  $resp.OutputStream.Write($payload, 0, $payload.Length)
+                  $resp.OutputStream.Close()
+                }
+              }).AddArgument($clmListener).AddArgument($clmManifestBytes).AddArgument($exeBytes).AddArgument($clmReqLog)
+              $clmSrvAsync = $clmSrvPs.BeginInvoke()
+
+              $env:AGENT_ONBOARD_MIRROR = "http://127.0.0.1:$clmPort"
+
+              # (a) CLM download + cache hit (2 runs with --version)
+              $clmLocalOk = Join-Path $tmpDir ("clm-ok-$([char]0x6D4B)$([char]0x8BD5) [1] dir")
+              New-Item -ItemType Directory -Force -Path $clmLocalOk | Out-Null
+              $env:LOCALAPPDATA = $clmLocalOk
+              $clmReqLog.Clear()
+              for ($run = 1; $run -le 2; $run++) {
+                $cRs = [runspacefactory]::CreateRunspace()
+                $cRs.Open()
+                $cPs = $null
+                try {
+                  $cRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
+                  $cPs = [powershell]::Create()
+                  $cPs.Runspace = $cRs
+                  [void]$cPs.AddScript($scriptText).AddArgument('--version')
+                  $cOut = ($cPs.Invoke() | ForEach-Object { "$_" }) -join "`n"
+                  if ($cPs.HadErrors -or $cPs.Streams.Error.Count -gt 0) {
+                    $errs = ($cPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
+                    throw "CLM e2e run $run failed: $errs"
+                  }
+                  if ($cOut -notmatch 'agent-onboard') {
+                    throw "CLM e2e run $run missing expected --version output: $cOut"
+                  }
+                } finally {
+                  if ($cPs) { $cPs.Dispose() }
+                  $cRs.Close()
+                  $cRs.Dispose()
+                }
+              }
+              $okBinReqs = @($clmReqLog | Where-Object { $_ -ne '/manifest.json' })
+              $clmExeOk = Join-Path $clmLocalOk 'agent-onboard\bin\agent-onboard.exe'
+              if ($okBinReqs.Count -ne 1) {
+                throw "CLM download+cache hit expected 1 binary download, got $($okBinReqs.Count): $($clmReqLog -join ', ')"
+              }
+              if (-not (Test-Path -LiteralPath $clmExeOk)) {
+                throw "CLM download+cache hit missing installed binary: $clmExeOk"
+              }
+              if (Test-Path -LiteralPath "$clmExeOk.part") {
+                throw "CLM download+cache hit left .part file behind."
+              }
+
+              # (b) CLM blocked certutil fast-fail (2-mirror manifest -> exact 1 download, PartLeftover=False, [Restricted Shell])
+              $blockedScript = $scriptText.Replace('System32\certutil.exe', 'System32\nonexistent-certutil.exe')
+              if ($blockedScript -eq $scriptText) {
+                throw "Failed to inject nonexistent certutil.exe path for CLM fast-fail test."
+              }
+              $clmLocalFail = Join-Path $tmpDir ("clm-fail-$([char]0x6D4B)$([char]0x8BD5) [1] dir")
+              New-Item -ItemType Directory -Force -Path $clmLocalFail | Out-Null
+              $env:LOCALAPPDATA = $clmLocalFail
+              $clmReqLog.Clear()
+              $fRs = [runspacefactory]::CreateRunspace()
+              $fRs.Open()
+              $fPs = $null
+              try {
+                $fRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
+                $fPs = [powershell]::Create()
+                $fPs.Runspace = $fRs
+                [void]$fPs.AddScript($blockedScript).AddArgument('--version')
+                [void]$fPs.Invoke()
+                $infoText = ($fPs.Streams.Information | ForEach-Object { "$_" }) -join "`n"
+              } finally {
+                if ($fPs) { $fPs.Dispose() }
+                $fRs.Close()
+                $fRs.Dispose()
+              }
+              $failBinReqs = @($clmReqLog | Where-Object { $_ -ne '/manifest.json' })
+              $clmExeFail = Join-Path $clmLocalFail 'agent-onboard\bin\agent-onboard.exe'
+              if ($failBinReqs.Count -ne 1) {
+                throw "CLM blocked-certutil fast-fail expected 1 binary download (not 6), got $($failBinReqs.Count): $($clmReqLog -join ', ')"
+              }
+              if (Test-Path -LiteralPath "$clmExeFail.part") {
+                throw "CLM blocked-certutil fast-fail left .part file behind."
+              }
+              if (Test-Path -LiteralPath $clmExeFail) {
+                throw "CLM blocked-certutil fast-fail should not have installed binary."
+              }
+              if ($infoText -notmatch '\[Restricted Shell\]') {
+                throw "CLM blocked-certutil fast-fail missing [Restricted Shell] message. Info: $infoText"
+              }
+              Write-Host "Verified loopback CLM e2e: download+cache hit (1 binary download, CJK+[1] path) and blocked-certutil fast-fail (1 binary download, PartLeftover=False, [Restricted Shell])."
+            } finally {
+              try { $clmListener.Stop() } catch {}
+              try { $clmListener.Close() } catch {}
+              if ($clmSrvAsync) { try { [void]$clmSrvPs.EndInvoke($clmSrvAsync) } catch {} }
+              try { $clmSrvPs.Dispose() } catch {}
             }
           } finally {
             [Net.ServicePointManager]::SecurityProtocol = $origSecProto
