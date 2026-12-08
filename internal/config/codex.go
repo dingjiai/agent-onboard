@@ -1303,6 +1303,14 @@ func applySurgicalTOMLRevert(
 			if _, ok := opByPath[customPath]; ok {
 				if _, rawVal, hasKV := parseTOMLKeyValue(line); hasKV {
 					inMultiline = detectOpenMultiline(rawVal)
+					continue
+				}
+				// Preserve blank lines and user-added standalone comments that appear
+				// after/inside the managed section (e.g., comments placed before a
+				// user-appended [projects.*] section on Linux/macOS without [windows]).
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+					out = append(out, line)
 				}
 				continue
 			}
