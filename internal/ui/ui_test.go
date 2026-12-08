@@ -565,3 +565,357 @@ func TestScrubLogTextAnthropicEnvAndKVPatterns(t *testing.T) {
 		t.Fatalf("ScrubLogText not idempotent:\nfirst:  %q\nsecond: %q", got, again)
 	}
 }
+
+func TestRedactLongestFirstOrdering(t *testing.T) {
+	secrets := []string{"  ", "sec", "sec-long-tail", "sec-long"}
+	origCopy := append([]string(nil), secrets...)
+	got := Redact("prefix sec-long-tail middle sec-long end sec", secrets...)
+	want := "prefix [已脱敏] middle [已脱敏] end [已脱敏]"
+	if got != want {
+		t.Fatalf("Redact longest-first = %q, want %q", got, want)
+	}
+	for i := range origCopy {
+		if secrets[i] != origCopy[i] {
+			t.Fatalf("Redact mutated caller secrets slice: got %v, want %v", secrets, origCopy)
+		}
+	}
+}
+
+func TestIsSensitiveKey(t *testing.T) {
+	sensitive := []string{
+		"api_key", "API_KEY", "api-key", "apikey", "X-API-Key",
+		"authorization", "Authorization", "Proxy-Authorization", "proxy_authorization",
+		"cookie", "Cookie", "Set-Cookie", "set_cookie",
+		"password", "passwd", "db_passwd", "secret", "client-secret",
+		"token", "x-auth-token", "x-access-token", "auth-token",
+		"private_key", "private-key", "tls_private_key",
+		"session_id", "session-id", "app_session_id",
+		"AGENT_ONBOARD_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "experimental_bearer_token",
+		"custom_apikey",
+	}
+	for _, k := range sensitive {
+		if !IsSensitiveKey(k) {
+			t.Errorf("IsSensitiveKey(%q) = false, want true", k)
+		}
+	}
+
+	nonSensitive := []string{
+		"", "   ", "has_api_key", "has_token", "has-token", "is_secret", "is-secret",
+		"token_count", "max_tokens", "max_output_tokens", "mytoken", "auth_mode",
+		"model", "base_url", "free_disk_bytes",
+	}
+	for _, k := range nonSensitive {
+		if IsSensitiveKey(k) {
+			t.Errorf("IsSensitiveKey(%q) = true, want false", k)
+		}
+	}
+}
+
+func TestScrubLogTextComprehensiveBypassesAndFalsePositives(t *testing.T) {
+	t.Run("CLAUDE_CODE_OAUTH_TOKEN env secret", func(t *testing.T) {
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-env-secret-112233")
+		got := ScrubLogText("failed with oauth-env-secret-112233 in header")
+		if strings.Contains(got, "oauth-env-secret-112233") {
+			t.Fatalf("CLAUDE_CODE_OAUTH_TOKEN env leaked: %q", got)
+		}
+	})
+
+	t.Run("bypasses scrubbed cleanly with idempotency and JSON validity", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "")
+		t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+
+		cases := []struct {
+			name      string
+			input     string
+			leaked    []string
+			mustKeep  []string
+			checkJSON bool
+		}{
+			{
+				name:     "email userinfo proxy URL",
+				input:    "proxy=http://alice@corp.com:pass999@proxy:8080/u@v",
+				leaked:   []string{"alice@corp.com", "pass999"},
+				mustKeep: []string{"http://***@proxy:8080/u@v"},
+			},
+			{
+				name:     "AD domain backslash raw proxy URL",
+				input:    `proxy=http://CORP\alice:secret888@proxy:8080/path`,
+				leaked:   []string{"CORP", "alice", "secret888"},
+				mustKeep: []string{"http://***@proxy:8080/path"},
+			},
+			{
+				name:      "AD domain backslash JSON-escaped proxy URL",
+				input:     `{"proxy":"http://CORP\\alice:secret777@proxy:8080"}`,
+				leaked:    []string{"CORP", "alice", "secret777"},
+				mustKeep:  []string{`"proxy":"http://***@proxy:8080"`},
+				checkJSON: true,
+			},
+			{
+				name:     "extended auth header schemes",
+				input:    "Authorization: Token ghp_sec123\nAuthorization: ApiKey ak_sec456\nAuthorization: Api-Key ak_sec789\nAuthorization: NTLM TlRMTVNTUAABAAA=\nProxy-Authorization: Negotiate YIIproxyblob",
+				leaked:   []string{"ghp_sec123", "ak_sec456", "ak_sec789", "TlRMTVNTUAABAAA=", "YIIproxyblob"},
+				mustKeep: []string{"Authorization: Token [已脱敏]", "Authorization: ApiKey [已脱敏]", "Authorization: Api-Key [已脱敏]", "Authorization: NTLM [已脱敏]", "Proxy-Authorization: Negotiate [已脱敏]"},
+			},
+			{
+				name:      "quoted JSON auth header schemes",
+				input:     `{"Authorization":"Token ghp_json_sec","Proxy-Authorization":"NTLM TlRMTVjson="}`,
+				leaked:    []string{"ghp_json_sec", "TlRMTVjson="},
+				mustKeep:  []string{`"Authorization":"Token [已脱敏]"`, `"Proxy-Authorization":"NTLM [已脱敏]"`},
+				checkJSON: true,
+			},
+			{
+				name:     "unquoted digest headers",
+				input:    `Authorization: Digest username="alice", realm="corp", nonce="n123", response="deadbeef99"` + "\n" + `Proxy-Authorization: Digest username="bob", response="cafebabe88"`,
+				leaked:   []string{"alice", "deadbeef99", "bob", "cafebabe88", "n123"},
+				mustKeep: []string{"Authorization: Digest [已脱敏]", "Proxy-Authorization: Digest [已脱敏]"},
+			},
+			{
+				name:      "quoted JSON digest header",
+				input:     `{"Authorization":"Digest username=\"alice\", response=\"deadbeef77\""}`,
+				leaked:    []string{"alice", "deadbeef77"},
+				mustKeep:  []string{`"Authorization":"[已脱敏]"`},
+				checkJSON: true,
+			},
+			{
+				name:      "JSON-embedded unquoted digest header preserves JSON",
+				input:     `{"err":"Authorization: Digest username=\"alice\", response=\"deadbeef66\""}`,
+				leaked:    []string{"alice", "deadbeef66"},
+				mustKeep:  []string{`"err":"Authorization: Digest [已脱敏]"`},
+				checkJSON: true,
+			},
+			{
+				name:     "unquoted Cookie and Set-Cookie multi-value headers",
+				input:    "Cookie: a=secret1; b=secret2\nSet-Cookie: sid=secret3; Path=/; HttpOnly\nX-Safe: ok",
+				leaked:   []string{"secret1", "secret2", "secret3"},
+				mustKeep: []string{"Cookie: [已脱敏]", "Set-Cookie: [已脱敏]", "X-Safe: ok"},
+			},
+			{
+				name:      "JSON-embedded Cookie header preserves JSON",
+				input:     `{"err":"Cookie: a=secret1; b=secret2"}`,
+				leaked:    []string{"secret1", "secret2"},
+				mustKeep:  []string{`"err":"Cookie: [已脱敏]"`},
+				checkJSON: true,
+			},
+			{
+				name:      "escaped quotes and backslashes in double-quoted JSON KV",
+				input:     `{"password":"a\"b","secret":"foo\\bar","token":"trail\\"}`,
+				leaked:    []string{`a\"b`, `foo\\bar`, `trail\\`},
+				mustKeep:  []string{`"password":"[已脱敏]"`, `"secret":"[已脱敏]"`, `"token":"[已脱敏]"`},
+				checkJSON: true,
+			},
+			{
+				name:     "escaped quote in single-quoted KV",
+				input:    `'password':'a\'b' secret='foo\\bar'`,
+				leaked:   []string{`a\'b`, `foo\\bar`},
+				mustKeep: []string{`'password':'[已脱敏]'`, `secret='[已脱敏]'`},
+			},
+			{
+				name:     "suffix keys and extra headers when env unset",
+				input:    `AGENT_ONBOARD_API_KEY=ao-prior-123 CLAUDE_CODE_OAUTH_TOKEN=oauth-prior-456 experimental_bearer_token = "exp-tok-789" x-auth-token: xat-111 x-access-token: xact-222 client-secret=cs-333 private_key=pk-444 session_id=sid-555`,
+				leaked:   []string{"ao-prior-123", "oauth-prior-456", "exp-tok-789", "xat-111", "xact-222", "cs-333", "pk-444", "sid-555"},
+				mustKeep: []string{"AGENT_ONBOARD_API_KEY=[已脱敏]", "CLAUDE_CODE_OAUTH_TOKEN=[已脱敏]", `experimental_bearer_token = "[已脱敏]"`, "x-auth-token: [已脱敏]", "x-access-token: [已脱敏]", "client-secret=[已脱敏]", "private_key=[已脱敏]", "session_id=[已脱敏]"},
+			},
+			{
+				name:     "non-shadowing generic key before sensitive key",
+				input:    `error: "api_key": "sec-nonshadow"`,
+				leaked:   []string{"sec-nonshadow"},
+				mustKeep: []string{`error: "api_key": "[已脱敏]"`},
+			},
+			{
+				name:     "query param callback gates has_token and is_secret",
+				input:    "GET https://api.example.com/v1?has_token=1&is_secret=true&token=real-qtok&api-key=real-qak",
+				leaked:   []string{"real-qtok", "real-qak"},
+				mustKeep: []string{"?has_token=1&is_secret=true&token=[已脱敏]&api-key=[已脱敏]"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := ScrubLogText(tc.input)
+				for _, l := range tc.leaked {
+					if strings.Contains(got, l) {
+						t.Fatalf("leaked %q in %q", l, got)
+					}
+				}
+				for _, k := range tc.mustKeep {
+					if !strings.Contains(got, k) {
+						t.Fatalf("missing expected %q in %q", k, got)
+					}
+				}
+				if tc.checkJSON {
+					var parsed map[string]any
+					if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+						t.Fatalf("scrubbed output is invalid JSON: %v\n%s", err, got)
+					}
+				}
+				if again := ScrubLogText(got); again != got {
+					t.Fatalf("not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+				}
+			})
+		}
+	})
+
+	t.Run("JSON-escaped nested escaped quotes and backslashes", func(t *testing.T) {
+		inner := `{"password":"a\"b\\","Authorization":"Token ghp_nested_sec"}`
+		outerBytes, err := json.Marshal(map[string]string{"payload": inner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ScrubLogText(string(outerBytes))
+		for _, leaked := range []string{`a\"b`, "ghp_nested_sec"} {
+			if strings.Contains(got, leaked) {
+				t.Fatalf("nested JSON-escaped secret %q leaked in %s", leaked, got)
+			}
+		}
+		var outer map[string]string
+		if err := json.Unmarshal([]byte(got), &outer); err != nil {
+			t.Fatalf("outer JSON invalid after scrubbing: %v\n%s", err, got)
+		}
+		var parsedInner map[string]string
+		if err := json.Unmarshal([]byte(outer["payload"]), &parsedInner); err != nil {
+			t.Fatalf("inner JSON invalid after scrubbing: %v\n%s", err, outer["payload"])
+		}
+		if parsedInner["password"] != "[已脱敏]" {
+			t.Fatalf("inner password = %q, want [已脱敏]", parsedInner["password"])
+		}
+		if parsedInner["Authorization"] != "Token [已脱敏]" {
+			t.Fatalf("inner Authorization = %q, want Token [已脱敏]", parsedInner["Authorization"])
+		}
+		if again := ScrubLogText(got); again != got {
+			t.Fatalf("not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+		}
+	})
+
+	t.Run("UI false-positive regression checks", func(t *testing.T) {
+		safeStrings := []string{
+			"Token 已过期，请重新登录",
+			"--api-key 参数已禁用",
+			"invalid token value",
+			"ApiKey 未配置，请运行 configure",
+			"NTLM 认证握手失败",
+			"Negotiate 代理协商超时",
+			"当前 API Key：" + MaskSecret("sk-1234567890abcdef1234"),
+			"https://registry.npmmirror.com/@openai/codex",
+			"has_token=1 is_secret=true has_api_key=false",
+			"disk-1234567890 task-1234567890 max_output_tokens=16",
+		}
+		for _, s := range safeStrings {
+			if got := ScrubLogText(s); got != s {
+				t.Errorf("ScrubLogText over-scrubbed legitimate UI text:\ninput: %q\ngot:   %q", s, got)
+			}
+		}
+	})
+}
+
+func TestPrinterStdoutScrubsUnregisteredSecrets(t *testing.T) {
+	var out, errOut bytes.Buffer
+	p := NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.RegisterSecret("registered-explicit-999")
+
+	masked := MaskSecret("sk-1234567890abcdef1234")
+	p.Banner("标题 sk-ant-banner12345678", "副标题 http://u1:p1@proxy:8080")
+	p.Step(1, 2, "步骤 https://api.example.com?token=stepqtok")
+	p.Info("Token 已过期 当前 Key：" + masked + " sk-ant-info12345678")
+	p.OK("代理 http://alice@corp.com:pw2@proxy:8080")
+	p.Warn("registered-explicit-999 https://x.test?api_key=warnqkey")
+	p.Fail("Authorization: Token failtok123")
+	p.Printf("fmt %s\n", "sk-proj-printf12345678")
+	p.Println("line Cookie: sid=printlncookie")
+
+	got := out.String()
+	for _, leaked := range []string{
+		"sk-ant-banner12345678",
+		"u1:p1@",
+		"stepqtok",
+		"sk-ant-info12345678",
+		"alice@corp.com:pw2@",
+		"registered-explicit-999",
+		"warnqkey",
+		"failtok123",
+		"sk-proj-printf12345678",
+		"printlncookie",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("Printer stdout leaked %q:\n%s", leaked, got)
+		}
+	}
+	for _, keep := range []string{"Token 已过期", masked} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("Printer stdout corrupted safe text %q:\n%s", keep, got)
+		}
+	}
+}
+
+func TestScrubJSONBytesPreservesNumbersAndPaths(t *testing.T) {
+	raw := []byte(`{
+		"free_disk_bytes": 18446744073709551615,
+		"node_path": "C:\\Users\\alice\\AppData\\Local\\agent-onboard\\node\\node.exe",
+		"html_tag": "<HOME>",
+		"has_token": true,
+		"is_secret": false,
+		"api_key": "raw-api-key",
+		"api-key": "raw-hyphen-key",
+		"Proxy-Authorization": "Basic dXNlcjpwYXNz",
+		"Cookie": "sid=cookie123",
+		"Set-Cookie": "sid=cookie456; HttpOnly",
+		"empty_secret": "",
+		"null_token": null,
+		"items": [
+			{"detail": "dial via http://alice@corp.com:pw@proxy:8080?token=qsec and sk-live-abcdef123456 and explicit-sec-123"}
+		]
+	}`)
+
+	scrubbed, ok, err := ScrubJSONBytes(raw, true, "explicit-sec-123")
+	if err != nil || !ok {
+		t.Fatalf("ScrubJSONBytes failed: ok=%v err=%v", ok, err)
+	}
+	out := string(scrubbed)
+
+	for _, leaked := range []string{
+		"raw-api-key", "raw-hyphen-key", "dXNlcjpwYXNz",
+		"cookie123", "cookie456", "alice@corp.com:pw@", "qsec",
+		"sk-live-abcdef123456", "explicit-sec-123",
+	} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("ScrubJSONBytes leaked %q:\n%s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "18446744073709551615") {
+		t.Fatalf("ScrubJSONBytes lost uint64 precision:\n%s", out)
+	}
+	if !strings.Contains(out, `"<HOME>"`) || strings.Contains(out, `\u003c`) {
+		t.Fatalf("ScrubJSONBytes unexpectedly HTML-escaped angle brackets:\n%s", out)
+	}
+
+	dec := json.NewDecoder(strings.NewReader(out))
+	dec.UseNumber()
+	var parsed map[string]any
+	if err := dec.Decode(&parsed); err != nil {
+		t.Fatalf("ScrubJSONBytes produced invalid JSON: %v\n%s", err, out)
+	}
+	if parsed["node_path"] != `C:\Users\alice\AppData\Local\agent-onboard\node\node.exe` {
+		t.Fatalf("ScrubJSONBytes masked local path: %v", parsed["node_path"])
+	}
+	if parsed["has_token"] != true || parsed["is_secret"] != false {
+		t.Fatalf("boolean status keys corrupted: has_token=%v is_secret=%v", parsed["has_token"], parsed["is_secret"])
+	}
+	if parsed["empty_secret"] != "" {
+		t.Fatalf("empty_secret = %#v, want empty string", parsed["empty_secret"])
+	}
+	if parsed["null_token"] != nil {
+		t.Fatalf("null_token = %#v, want nil", parsed["null_token"])
+	}
+	for _, k := range []string{"api_key", "api-key", "Proxy-Authorization", "Cookie", "Set-Cookie"} {
+		if parsed[k] != "[已脱敏]" {
+			t.Fatalf("key %q = %#v, want [已脱敏]", k, parsed[k])
+		}
+	}
+
+	// Reject invalid / trailing JSON.
+	if _, ok, err := ScrubJSONBytes([]byte(`{"a":1}{"b":2}`), false); err == nil || ok {
+		t.Fatalf("expected error for trailing JSON, got ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := ScrubJSONBytes([]byte(`not-json`), false); err == nil || ok {
+		t.Fatalf("expected error for invalid JSON, got ok=%v err=%v", ok, err)
+	}
+}

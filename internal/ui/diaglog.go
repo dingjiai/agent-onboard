@@ -14,23 +14,34 @@ import (
 
 const DefaultMaxDiagLogFiles = 5
 
+const sensitiveKeyPattern = `[A-Za-z0-9_-]*(?:api[_-]?key|apikey|password|passwd|secret|token|private[_-]?key|session[_-]?id)|(?:proxy[_-])?authorization|(?:set[_-])?cookie`
+
 var (
-	// URL embedded credentials: scheme://user:pass@host -> scheme://***@host
-	reURLUserInfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@"'` + "`" + `\\?#]+)@`)
-	// Authorization schemes: Bearer <tok> / Basic <tok>. Excludes \ and " so JSON escapes like \" are never eaten.
+	// URL embedded credentials: scheme://user:pass@host -> scheme://***@host.
+	// Handles email usernames (alice@corp.com:pass@proxy) and AD DOMAIN\user / JSON DOMAIN\\user
+	// while stopping at '/' so scoped npm URLs (https://registry.npmmirror.com/@openai/codex) stay intact.
+	reURLUserInfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)((?:[^/\s"'` + "`" + `?#\\]|\\[^"'\s])+)@`)
+	// Authorization / Proxy-Authorization header or KV with explicit auth scheme (runs before reAuthSchemeToken).
+	reAuthHeaderScheme = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:Bearer|Basic|Token|Api-?Key|NTLM|Negotiate)\s+)([^\s"'` + "`" + `\\,;&)}{]+)`)
+	// Standalone authorization schemes: strictly Bearer / Basic (never standalone Token / Api-Key).
+	// Excludes \ and " so JSON escapes like \" are never eaten.
 	reAuthSchemeToken = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)([^\s"'` + "`" + `\\,;&)}]+)`)
-	// OpenAI / provider sk-... keys (including sk-proj-...).
+	// OpenAI / provider sk-... keys (including sk-proj-..., sk-ant-...).
 	reSKToken = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)
-	// URL query string credentials (?api_key=..., &token=...). Excludes \ and quotes.
-	reQuerySecret = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)=)([^&\s#"'` + "`" + `\\]+)`)
-	// JSON-escaped quoted KV: \"api_key\": \"value\" or api_key = \"value\"
-	reJSONEscapedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:\\")?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)(?:\\")?\s*[:=]\s*\\")([^"\\]+)(\\")`)
-	// Double-quoted JSON/TOML/KV: "api_key": "value" or api_key = "value"
-	reDoubleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*")([^"\\]+)(")`)
-	// Single-quoted TOML/KV: 'api_key': 'value' or api_key = 'value'
-	reSingleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*')([^'\\]+)(')`)
-	// Unquoted KV / HTTP header: api_key=value or X-API-Key: value (including right after quotes in strings like {"msg":"api_key=val"})
-	reUnquotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)\s*[:=]\s*)([^\s"'` + "`" + `\\,;&)}{]+)`)
+	// URL query string credentials (?api_key=..., &token=...). Key is gated by IsSensitiveKey.
+	reQuerySecret = regexp.MustCompile(`(?i)([?&])(` + sensitiveKeyPattern + `)(=)([^&\s#"'` + "`" + `\\]+)`)
+	// JSON-escaped quoted KV: \"api_key\": \"value\" or api_key = \"value\" (supports escaped quotes/backslashes).
+	reJSONEscapedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + sensitiveKeyPattern + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\]|\\\\\\\\|\\\\\\"|\\\\[^"\\]|\\[^"\\])+)(\\")`)
+	// Double-quoted JSON/TOML/KV: "api_key": "value" or api_key = "value" (supports escaped quotes/backslashes).
+	reDoubleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + sensitiveKeyPattern + `)(["']?\s*[:=]\s*")((?:[^"\\]|\\.)+)(")`)
+	// Single-quoted TOML/KV: 'api_key': 'value' or api_key = 'value' (supports escaped quotes/backslashes).
+	reSingleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + sensitiveKeyPattern + `)(["']?\s*[:=]\s*')((?:[^'\\]|\\.)+)(')`)
+	// Unquoted Digest auth header (runs after quoted KV rules; handles RFC k=v params and JSON-escaped quotes).
+	reUnquotedDigest = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:proxy[_-])?authorization\s*[:=]\s*digest\s+)((?:(?:[A-Za-z0-9_.-]+\s*=\s*(?:"(?:[^"\\\r\n]|\\.)*"|\\"(?:[^"\\\r\n]|\\\\\\"|\\\\\\\\|\\\\[^"\\]|\\[^"\\])*\\"|[^\s,;\r\n"'}\\]+)(?:\s*,\s*)?)+|[^\s"'` + "`" + `\\,;&)}{]+))`)
+	// Unquoted Cookie / Set-Cookie header (runs after quoted KV rules; covers multi-cookie values).
+	reUnquotedCookie = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)([^\r\n"'` + "`" + `\\}{]+)`)
+	// Unquoted KV / HTTP header: api_key=value or X-API-Key: value. Key is gated by IsSensitiveKey.
+	reUnquotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-]))(` + sensitiveKeyPattern + `)(\s*[:=]\s*)([^\s"'` + "`" + `\\,;&)}{]+)`)
 )
 
 // DiagLogger writes redacted JSONL diagnostic events for post-failure troubleshooting.
@@ -138,12 +149,15 @@ func (l *DiagLogger) Close() error {
 func ScrubLogText(text string, secrets ...string) string {
 	out := Redact(text, collectSecrets(secrets)...)
 	out = reURLUserInfo.ReplaceAllString(out, "${1}***@")
+	out = reAuthHeaderScheme.ReplaceAllString(out, "${1}[已脱敏]")
 	out = reAuthSchemeToken.ReplaceAllString(out, "${1}[已脱敏]")
 	out = reSKToken.ReplaceAllString(out, "[已脱敏]")
-	out = reQuerySecret.ReplaceAllString(out, "${1}[已脱敏]")
+	out = replaceQuerySecret(reQuerySecret, out)
 	out = replaceQuotedKV(reJSONEscapedKV, out)
 	out = replaceQuotedKV(reDoubleQuotedKV, out)
 	out = replaceQuotedKV(reSingleQuotedKV, out)
+	out = reUnquotedDigest.ReplaceAllString(out, "${1}[已脱敏]")
+	out = reUnquotedCookie.ReplaceAllString(out, "${1}[已脱敏]")
 	out = replaceUnquotedKV(reUnquotedKV, out)
 	return out
 }
@@ -155,7 +169,13 @@ func collectSecrets(explicit []string) []string {
 			all = append(all, trimmed)
 		}
 	}
-	for _, envKey := range []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+	for _, envKey := range []string{
+		"AGENT_ONBOARD_API_KEY",
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+	} {
 		if v := strings.TrimSpace(os.Getenv(envKey)); len(v) >= 6 {
 			all = append(all, v)
 		}
@@ -173,36 +193,57 @@ func isAlreadyRedactedValue(val string) bool {
 	if v == "[已脱敏]" {
 		return true
 	}
-	lower := strings.ToLower(v)
-	return lower == "bearer [已脱敏]" || lower == "basic [已脱敏]"
+	switch strings.ToLower(v) {
+	case "bearer [已脱敏]", "basic [已脱敏]", "token [已脱敏]",
+		"apikey [已脱敏]", "api-key [已脱敏]",
+		"ntlm [已脱敏]", "negotiate [已脱敏]", "digest [已脱敏]":
+		return true
+	}
+	return false
+}
+
+func replaceQuerySecret(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(match string) string {
+		sub := re.FindStringSubmatch(match)
+		if len(sub) != 5 {
+			return match
+		}
+		if !IsSensitiveKey(sub[2]) {
+			return match
+		}
+		return sub[1] + sub[2] + sub[3] + "[已脱敏]"
+	})
 }
 
 func replaceQuotedKV(re *regexp.Regexp, s string) string {
 	return re.ReplaceAllStringFunc(s, func(match string) string {
 		sub := re.FindStringSubmatch(match)
-		if len(sub) != 4 {
+		if len(sub) != 6 {
 			return match
 		}
-		if isAlreadyRedactedValue(sub[2]) {
+		if !IsSensitiveKey(sub[2]) || isAlreadyRedactedValue(sub[4]) {
 			return match
 		}
-		return sub[1] + "[已脱敏]" + sub[3]
+		return sub[1] + sub[2] + sub[3] + "[已脱敏]" + sub[5]
 	})
 }
 
 func replaceUnquotedKV(re *regexp.Regexp, s string) string {
 	return re.ReplaceAllStringFunc(s, func(match string) string {
 		sub := re.FindStringSubmatch(match)
-		if len(sub) != 3 {
+		if len(sub) != 5 {
 			return match
 		}
-		val := strings.TrimSpace(sub[2])
+		if !IsSensitiveKey(sub[2]) {
+			return match
+		}
+		val := strings.TrimSpace(sub[4])
 		lower := strings.ToLower(val)
 		switch lower {
-		case "", "bearer", "basic", "true", "false", "null", "[已脱敏]":
+		case "", "bearer", "basic", "token", "apikey", "api-key", "ntlm", "negotiate", "digest", "true", "false", "null", "[已脱敏]":
 			return match
 		}
-		return sub[1] + "[已脱敏]"
+		return sub[1] + sub[2] + sub[3] + "[已脱敏]"
 	})
 }
 

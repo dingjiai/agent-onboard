@@ -796,3 +796,52 @@ func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
 		t.Fatalf("expected <AGENT_HOME> placeholder in doctor.json, got:\n%s", files2["doctor.json"])
 	}
 }
+
+func TestCreateUsesSharedSensitiveKeyRedaction(t *testing.T) {
+	outZip := filepath.Join(t.TempDir(), "shared-keys.zip")
+	res, err := Create(Options{
+		Version:    "v0.5.0",
+		OutputPath: outZip,
+		Report: map[string]any{
+			"Cookie":              "sid=bundle-cookie-111; theme=dark",
+			"Set-Cookie":          "sid=bundle-setcookie-222; HttpOnly",
+			"Proxy-Authorization": "Basic YnVuZGxlOnNlY3JldA==",
+			"X-Auth-Token":        "bundle-xauth-333",
+			"api-key":             "bundle-hyphen-ak-444",
+			"private_key":         "bundle-privkey-555",
+			"session_id":          "bundle-sessid-666",
+			"has_token":           true,
+			"is_secret":           false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	files := readZipMap(t, res.Path)
+	body := files["doctor.json"]
+	for _, leaked := range []string{
+		"bundle-cookie-111",
+		"bundle-setcookie-222",
+		"YnVuZGxlOnNlY3JldA==",
+		"bundle-xauth-333",
+		"bundle-hyphen-ak-444",
+		"bundle-privkey-555",
+		"bundle-sessid-666",
+	} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("doctor.json leaked %q:\n%s", leaked, body)
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatalf("doctor.json invalid JSON: %v\n%s", err, body)
+	}
+	for _, k := range []string{"Cookie", "Set-Cookie", "Proxy-Authorization", "X-Auth-Token", "api-key", "private_key", "session_id"} {
+		if parsed[k] != "[已脱敏]" {
+			t.Fatalf("doctor.json[%q] = %#v, want [已脱敏]", k, parsed[k])
+		}
+	}
+	if parsed["has_token"] != true || parsed["is_secret"] != false {
+		t.Fatalf("boolean flags corrupted: has_token=%v is_secret=%v", parsed["has_token"], parsed["is_secret"])
+	}
+}

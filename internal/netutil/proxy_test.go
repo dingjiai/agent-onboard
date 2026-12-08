@@ -634,3 +634,91 @@ func TestIsClockSkewTLSError(t *testing.T) {
 		})
 	}
 }
+
+func TestStripProxyCredentialsQueryADAndEmail(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "PAC URL query and fragment stripped",
+			raw:  "http://user:pw@pac.corp.local/proxy.pac?token=sec123&api_key=ak456#frag",
+			want: "http://pac.corp.local/proxy.pac",
+		},
+		{
+			name: "HTTP proxy URL query stripped",
+			raw:  "http://proxy.corp.local:8080?token=sec123&api_key=ak456",
+			want: "http://proxy.corp.local:8080",
+		},
+		{
+			name: "AD backslash userinfo with @ in password and query token",
+			raw:  `http://CORP\alice:p@ss@proxy:8080/proxy.pac?token=sec`,
+			want: "http://proxy:8080/proxy.pac",
+		},
+		{
+			name: "email username with @ in path preserved",
+			raw:  "http://alice@corp.com:pass@proxy:8080/u@v",
+			want: "http://proxy:8080/u@v",
+		},
+		{
+			name: "email username with @ in path and query stripped",
+			raw:  "http://alice@corp.com:pass@proxy:8080/u@v?token=sec#top",
+			want: "http://proxy:8080/u@v",
+		},
+		{
+			name: "no scheme AD backslash fallback",
+			raw:  `CORP\alice:secret@proxy:8080/path?api_key=k`,
+			want: "proxy:8080/path",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripProxyCredentials(tc.raw); got != tc.want {
+				t.Fatalf("stripProxyCredentials(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+
+	// Verify end-to-end ResolveProxyWith redacts PAC query tokens and AD proxy creds.
+	pacCfg := ResolveProxyWith(
+		context.Background(),
+		func(string) string { return "" },
+		func() (WinINETSettings, error) {
+			return WinINETSettings{
+				Enabled:       false,
+				AutoConfigURL: `http://CORP\alice:p@ss@proxy:8080/proxy.pac?token=pacsecret&api_key=packey`,
+			}, nil
+		},
+		nil,
+	)
+	if pacCfg.AutoConfigURL != "http://proxy:8080/proxy.pac" {
+		t.Fatalf("AutoConfigURL = %q, want http://proxy:8080/proxy.pac", pacCfg.AutoConfigURL)
+	}
+	for _, leaked := range []string{"CORP", "alice", "p@ss", "pacsecret", "packey"} {
+		if strings.Contains(pacCfg.AutoConfigURL, leaked) || strings.Contains(pacCfg.Warning, leaked) {
+			t.Fatalf("PAC config leaked %q: url=%q warning=%q", leaked, pacCfg.AutoConfigURL, pacCfg.Warning)
+		}
+	}
+
+	envCfg := ResolveProxyWith(
+		context.Background(),
+		func(k string) string {
+			if k == "HTTP_PROXY" {
+				return "http://alice@corp.com:pass@proxy:8080/u@v?token=envsec&api_key=envkey"
+			}
+			return ""
+		},
+		func() (WinINETSettings, error) { return WinINETSettings{}, nil },
+		nil,
+	)
+	if envCfg.HTTPProxy != "http://proxy:8080/u@v" {
+		t.Fatalf("HTTPProxy = %q, want http://proxy:8080/u@v", envCfg.HTTPProxy)
+	}
+	for _, leaked := range []string{"alice@corp.com", "pass", "envsec", "envkey"} {
+		if strings.Contains(envCfg.HTTPProxy, leaked) {
+			t.Fatalf("HTTPProxy leaked %q: %q", leaked, envCfg.HTTPProxy)
+		}
+	}
+}

@@ -216,7 +216,7 @@ func buildProbeNetworkError(endpoint string, err error, apiKey string, proxyCfg 
 	}
 	return &ui.UserError{
 		Title: "真实验活请求失败（网络连接异常）",
-		Cause: ui.Redact(fmt.Sprintf("请求 %s 失败：%v", endpoint, err), apiKey),
+		Cause: ui.ScrubLogText(fmt.Sprintf("请求 %s 失败：%v", endpoint, err), apiKey),
 		Fix:   fix,
 		Err:   err,
 	}
@@ -231,7 +231,7 @@ func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpo
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &apiErr)
-	msg := ui.Redact(strings.TrimSpace(apiErr.Error.Message), apiKey)
+	msg := ui.ScrubLogText(strings.TrimSpace(apiErr.Error.Message), apiKey)
 	suffix := ""
 	if msg != "" {
 		suffix = "：" + msg

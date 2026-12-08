@@ -89,49 +89,52 @@ func (p *Printer) IsTTY() bool {
 
 func (p *Printer) Printf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
-	fmt.Fprint(p.Out, Redact(msg, p.activeSecrets...))
+	fmt.Fprint(p.Out, ScrubLogText(msg, p.activeSecrets...))
 }
 
 func (p *Printer) Println(args ...any) {
 	msg := fmt.Sprintln(args...)
-	fmt.Fprint(p.Out, Redact(msg, p.activeSecrets...))
+	fmt.Fprint(p.Out, ScrubLogText(msg, p.activeSecrets...))
 }
 
 func (p *Printer) Banner(title, subtitle string) {
+	safeTitle := ScrubLogText(title, p.activeSecrets...)
+	safeSubtitle := ScrubLogText(subtitle, p.activeSecrets...)
 	fmt.Fprintln(p.Out, "============================================================")
-	fmt.Fprintf(p.Out, "  %s\n", title)
+	fmt.Fprintf(p.Out, "  %s\n", safeTitle)
 	if subtitle != "" {
-		fmt.Fprintf(p.Out, "  %s\n", subtitle)
+		fmt.Fprintf(p.Out, "  %s\n", safeSubtitle)
 	}
 	fmt.Fprintln(p.Out, "============================================================")
-	p.Logger.Log("banner", title+" | "+subtitle, p.activeSecrets...)
+	p.Logger.Log("banner", safeTitle+" | "+safeSubtitle, p.activeSecrets...)
 }
 
 func (p *Printer) Step(index, total int, title string) {
-	fmt.Fprintf(p.Out, "\n[%d/%d] %s\n", index, total, title)
-	p.Logger.Log("step", fmt.Sprintf("[%d/%d] %s", index, total, title), p.activeSecrets...)
+	safeTitle := ScrubLogText(title, p.activeSecrets...)
+	fmt.Fprintf(p.Out, "\n[%d/%d] %s\n", index, total, safeTitle)
+	p.Logger.Log("step", fmt.Sprintf("[%d/%d] %s", index, total, safeTitle), p.activeSecrets...)
 }
 
 func (p *Printer) Info(msg string) {
-	redacted := Redact(msg, p.activeSecrets...)
+	redacted := ScrubLogText(msg, p.activeSecrets...)
 	fmt.Fprintf(p.Out, "  • %s\n", redacted)
 	p.Logger.Log("info", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) OK(msg string) {
-	redacted := Redact(msg, p.activeSecrets...)
+	redacted := ScrubLogText(msg, p.activeSecrets...)
 	fmt.Fprintf(p.Out, "  [通过] %s\n", redacted)
 	p.Logger.Log("ok", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) Warn(msg string) {
-	redacted := Redact(msg, p.activeSecrets...)
+	redacted := ScrubLogText(msg, p.activeSecrets...)
 	fmt.Fprintf(p.Out, "  [提示] %s\n", redacted)
 	p.Logger.Log("warn", redacted, p.activeSecrets...)
 }
 
 func (p *Printer) Fail(msg string) {
-	redacted := Redact(msg, p.activeSecrets...)
+	redacted := ScrubLogText(msg, p.activeSecrets...)
 	fmt.Fprintf(p.Out, "  [不通过] %s\n", redacted)
 	p.Logger.Log("fail", redacted, p.activeSecrets...)
 }

@@ -676,7 +676,7 @@ func scrubJSONValue(v any, masker *pathMasker, secrets []string) any {
 	case map[string]any:
 		out := make(map[string]any, len(tv))
 		for k, val := range tv {
-			if isSensitiveJSONKey(k) {
+			if ui.IsSensitiveKey(k) {
 				if val == nil {
 					out[k] = nil
 				} else if s, ok := val.(string); ok && s == "" {
@@ -700,28 +700,6 @@ func scrubJSONValue(v any, masker *pathMasker, secrets []string) any {
 	default:
 		return v
 	}
-}
-
-func isSensitiveJSONKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "" {
-		return false
-	}
-	switch k {
-	case "api_key", "apikey", "openai_api_key", "authorization", "x-api-key",
-		"password", "passwd", "secret", "client_secret",
-		"token", "access_token", "refresh_token", "auth_token", "id_token":
-		return true
-	}
-	if strings.HasPrefix(k, "has_") || strings.HasPrefix(k, "is_") {
-		return false
-	}
-	for _, suffix := range []string{"_api_key", "_secret", "_password", "_token"} {
-		if strings.HasSuffix(k, suffix) {
-			return true
-		}
-	}
-	return false
 }
 
 func scrubPlainText(s string, masker *pathMasker, secrets []string) string {

@@ -370,7 +370,7 @@ func extractAPIErrorSuffix(body []byte, key string) string {
 	if err := json.Unmarshal(body, &apiErr); err != nil {
 		return ""
 	}
-	msg := ui.Redact(strings.TrimSpace(apiErr.Error.Message), key)
+	msg := ui.ScrubLogText(strings.TrimSpace(apiErr.Error.Message), key)
 	if msg == "" {
 		return ""
 	}
@@ -387,7 +387,7 @@ func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netut
 	}
 	return &ui.UserError{
 		Title: "无法连接到接口地址",
-		Cause: ui.Redact(fmt.Sprintf("请求 %s 失败：%v", endpoint, reqErr), key),
+		Cause: ui.ScrubLogText(fmt.Sprintf("请求 %s 失败：%v", endpoint, reqErr), key),
 		Fix:   fix,
 		Err:   reqErr,
 	}

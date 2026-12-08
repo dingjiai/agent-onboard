@@ -424,19 +424,34 @@ func stripProxyCredentials(raw string) string {
 	}
 	if u, err := url.Parse(parseTarget); err == nil && u.Host != "" {
 		u.User = nil
+		u.ForceQuery = false
+		u.RawQuery = ""
+		u.Fragment = ""
 		out := u.String()
 		if !hasScheme {
 			out = strings.TrimPrefix(out, "http://")
 		}
 		return out
 	}
-	if at := strings.LastIndex(s, "@"); at >= 0 {
-		if idx := strings.Index(s, "://"); idx >= 0 && idx+3 <= at {
-			return s[:idx+3] + s[at+1:]
-		}
-		return s[at+1:]
+	if qf := strings.IndexAny(s, "?#"); qf >= 0 {
+		s = s[:qf]
 	}
-	return s
+	prefix := ""
+	rest := s
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		prefix = s[:idx+3]
+		rest = s[idx+3:]
+	}
+	authority := rest
+	pathPart := ""
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		authority = rest[:slash]
+		pathPart = rest[slash:]
+	}
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		authority = authority[at+1:]
+	}
+	return prefix + authority + pathPart
 }
 
 func extractProxyHostPort(rawProxyURL string) string {
