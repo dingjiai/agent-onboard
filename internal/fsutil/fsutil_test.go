@@ -543,6 +543,31 @@ func TestStrictDescendantJunctionAndSymlinkContainment(t *testing.T) {
 	if exists, err := EnsureStrictDescendant(junctionAppHome, realNodeDir); err != nil || exists {
 		t.Fatalf("post-apphome-delete EnsureStrictDescendant canonical child = (%v, %v), want (false, nil)", exists, err)
 	}
+
+	// 5. Stacked outer OS-level symlink/junction (simulating macOS /var -> /private/var above both paths):
+	privateVar := filepath.Join(base, "private-var")
+	if err := os.MkdirAll(privateVar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	varAlias := filepath.Join(base, "var-alias")
+	createTestDirLink(t, varAlias, privateVar)
+
+	realTargetBase := filepath.Join(privateVar, "real-d-local")
+	if err := os.MkdirAll(filepath.Join(realTargetBase, "agent-onboard", "node"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	createTestDirLink(t, filepath.Join(privateVar, "user-c-local"), realTargetBase)
+
+	viaAliasJunctionRoot := filepath.Join(varAlias, "user-c-local", "agent-onboard")
+	viaAliasRealChild := filepath.Join(varAlias, "real-d-local", "agent-onboard", "node")
+	viaAliasRealRoot := filepath.Join(varAlias, "real-d-local", "agent-onboard")
+
+	if exists, err := EnsureStrictDescendant(viaAliasJunctionRoot, viaAliasRealChild); err != nil || !exists {
+		t.Fatalf("stacked /var->/private/var + AppData link EnsureStrictDescendant = (%v, %v), want (true, nil)", exists, err)
+	}
+	if _, err := EnsureStrictDescendant(viaAliasJunctionRoot, viaAliasRealRoot); !errors.Is(err, ErrContainmentViolation) {
+		t.Fatalf("stacked /var->/private/var root==target = %v, want ErrContainmentViolation", err)
+	}
 }
 
 func TestCheckNoSymlinkAncestors(t *testing.T) {

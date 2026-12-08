@@ -183,6 +183,12 @@ func inspectStrictDescendant(rootDir, targetPath string) (canonTarget string, ex
 				break
 			}
 		}
+		if canonPr, cErr := CanonicalizePath(pr); cErr == nil {
+			if samePathFold(canonPr, canonRoot) {
+				matchedIdx = r
+				break
+			}
+		}
 	}
 	if matchedIdx < 0 {
 		return "", false, fmt.Errorf("%w: 目标路径 %q 不是根目录 %q 的严格子路径", ErrContainmentViolation, targetPath, rootDir)
