@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
@@ -685,17 +686,18 @@ func defaultLookTool(ctx context.Context, name string, extraDirs []string, versi
 			continue
 		}
 		seen[key] = struct{}{}
-		if _, err := os.Stat(clean); err != nil {
+		info, err := os.Stat(clean)
+		if err != nil || info.IsDir() {
 			continue
 		}
+		var args []string
+		if versionArg != "" {
+			args = []string{versionArg}
+		}
 		qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		out, err := exec.CommandContext(qCtx, clean, versionArg).CombinedOutput()
+		ver, err := cmdutil.RunVersionProbe(qCtx, clean, args, nil)
 		cancel()
 		if err == nil {
-			ver := strings.TrimSpace(string(out))
-			if lines := strings.Split(ver, "\n"); len(lines) > 0 {
-				ver = strings.TrimSpace(lines[0])
-			}
 			return clean, ver, true
 		}
 	}

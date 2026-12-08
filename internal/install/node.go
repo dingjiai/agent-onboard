@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -160,12 +161,16 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	runner := n.Runner
-	if runner == nil {
-		runner = DefaultCommandRunner
-	}
 	nodeExe := filepath.Join(nodeDir, "node.exe")
-	out, err := runner(ctx, nodeExe, []string{"-v"}, nil)
+	var out string
+	if n.Runner != nil {
+		out, err = n.Runner(ctx, nodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
+		if err == nil {
+			out = cmdutil.FirstVersionLine([]byte(out), nil)
+		}
+	} else {
+		out, err = cmdutil.RunVersionProbe(ctx, nodeExe, []string{"-v"}, nil)
+	}
 	if err != nil {
 		return &ui.UserError{
 			Title: "Node.js 安装后自检未通过",

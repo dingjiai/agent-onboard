@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -803,5 +804,79 @@ func TestRunDoctorZipPreviewAndHomePathFlags(t *testing.T) {
 	rawClean, _ := json.Marshal(repClean)
 	if strings.Contains(string(rawClean), "home_has_non_ascii") || strings.Contains(string(rawClean), "home_has_spaces") {
 		t.Fatalf("expected omitempty for false path flags, got %s", string(rawClean))
+	}
+}
+
+func TestDefaultLookTool_StderrDoesNotCorruptVersion(t *testing.T) {
+	dir := t.TempDir()
+	const toolName = "ao_fake_node_stderr"
+	t.Setenv("NODE_OPTIONS", "--inspect=127.0.0.1:9999")
+
+	var scriptPath string
+	if runtime.GOOS == "windows" {
+		scriptPath = filepath.Join(dir, toolName+".cmd")
+		body := strings.Join([]string{
+			"@echo off",
+			"if defined NODE_OPTIONS exit /b 1",
+			"echo WARNING: noisy stderr 1>&2",
+			"echo v22.14.0",
+			"",
+		}, "\r\n")
+		if err := os.WriteFile(scriptPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		scriptPath = filepath.Join(dir, toolName)
+		body := "#!/bin/sh\nif [ -n \"$NODE_OPTIONS\" ]; then exit 1; fi\necho 'WARNING: noisy stderr' >&2\necho 'v22.14.0'\n"
+		if err := os.WriteFile(scriptPath, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gotPath, gotVer, ok := defaultLookTool(context.Background(), toolName, []string{dir}, "-v")
+	if !ok {
+		t.Fatalf("expected defaultLookTool to detect stub at %s", scriptPath)
+	}
+	if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(scriptPath)) {
+		t.Fatalf("path = %q, want %q", gotPath, scriptPath)
+	}
+	if gotVer != "v22.14.0" {
+		t.Fatalf("version = %q, want v22.14.0", gotVer)
+	}
+	if major := ParseNodeMajor(gotVer); major != 22 {
+		t.Fatalf("ParseNodeMajor(%q) = %d, want 22", gotVer, major)
+	}
+}
+
+func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows .cmd shim test")
+	}
+
+	base := t.TempDir()
+	const toolName = "ao_fake_codex_shim"
+	for _, sub := range []string{"a&b", "测试 (1)"} {
+		t.Run(sub, func(t *testing.T) {
+			dir := filepath.Join(base, sub)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			scriptPath := filepath.Join(dir, toolName+".cmd")
+			body := "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo codex-cli 0.174.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n"
+			if err := os.WriteFile(scriptPath, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			gotPath, gotVer, ok := defaultLookTool(context.Background(), toolName, []string{dir}, "--version")
+			if !ok {
+				t.Fatalf("expected defaultLookTool to detect .cmd shim in %q", dir)
+			}
+			if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(scriptPath)) {
+				t.Fatalf("path = %q, want %q", gotPath, scriptPath)
+			}
+			if gotVer != "codex-cli 0.174.0" {
+				t.Fatalf("version = %q, want %q", gotVer, "codex-cli 0.174.0")
+			}
+		})
 	}
 }

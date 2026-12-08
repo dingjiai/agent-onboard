@@ -2,7 +2,8 @@ package install
 
 import (
 	"context"
-	"os/exec"
+
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 )
 
 const (
@@ -39,9 +40,9 @@ type CommandRunner func(ctx context.Context, name string, args []string, extraEn
 
 // DefaultCommandRunner runs a real OS command with optional extra environment variables.
 func DefaultCommandRunner(ctx context.Context, name string, args []string, extraEnv []string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	if len(extraEnv) > 0 {
-		cmd.Env = append(cmd.Environ(), extraEnv...)
+	cmd, err := cmdutil.PrepareCommand(ctx, name, args, extraEnv)
+	if err != nil {
+		return "", err
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
