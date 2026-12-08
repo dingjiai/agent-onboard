@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -290,5 +291,155 @@ func TestStateV1ToV2LosslessMigrationAndExclusivePathDiff(t *testing.T) {
 	}
 	if reloaded.Agents["claude"] == nil || len(reloaded.Runtimes["node"].UsedBy) != 1 || reloaded.Runtimes["node"].UsedBy[0] != "claude" {
 		t.Fatalf("reloaded v2 state mismatch: agents=%+v runtimes=%+v", reloaded.Agents, reloaded.Runtimes)
+	}
+}
+
+func TestDefaultFileOpRetryBudget(t *testing.T) {
+	if len(fileOpRetryDelays) != 7 {
+		t.Fatalf("len(fileOpRetryDelays) = %d, want 7 (8 total attempts)", len(fileOpRetryDelays))
+	}
+	var total time.Duration
+	for _, d := range fileOpRetryDelays {
+		total += d
+	}
+	if total != 5050*time.Millisecond {
+		t.Fatalf("total retry delay = %v, want 5.05s", total)
+	}
+}
+
+func TestLoadStripsUTF8BOM(t *testing.T) {
+	dir := t.TempDir()
+	bomJSON := append(
+		[]byte{0xEF, 0xBB, 0xBF},
+		[]byte(`{"schema_version":2,"tool_version":"0.2.0","managed_bin_dir":"C:\\ao\\bin"}`+"\n")...,
+	)
+	if err := os.WriteFile(filepath.Join(dir, stateFileName), bomJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Load(dir, "0.2.0")
+	if err != nil {
+		t.Fatalf("Load with UTF-8 BOM failed: %v", err)
+	}
+	if st.ToolVersion != "0.2.0" || st.ManagedBinDir != `C:\ao\bin` {
+		t.Fatalf("unexpected BOM-loaded state: %+v", st)
+	}
+}
+
+func TestLoadCorruptReturnsErrCorruptState(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "truncated_json", data: []byte(`{"schema_version":2,`)},
+		{name: "bom_plus_garbage", data: append([]byte{0xEF, 0xBB, 0xBF}, []byte("not-json")...)},
+		{name: "empty_file", data: []byte{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, stateFileName), tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(dir, "0.2.0")
+			if !errors.Is(err, ErrCorruptState) {
+				t.Fatalf("Load(%s) err = %v, want errors.Is(_, ErrCorruptState)", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestAppHomeResolvesRelativeOverrideToAbs(t *testing.T) {
+	rel := filepath.Join(".", "rel-ao-parent", "..", "rel-ao-home")
+	t.Setenv("AGENT_ONBOARD_HOME", rel)
+
+	got, err := AppHome()
+	if err != nil {
+		t.Fatalf("AppHome: %v", err)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("AppHome() = %q, want absolute path", got)
+	}
+	want, err := filepath.Abs(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = filepath.Clean(want)
+	if got != want {
+		t.Fatalf("AppHome() = %q, want %q", got, want)
+	}
+}
+
+func TestFallbackFromDiskReconstructsManagedDirs(t *testing.T) {
+	// Empty dir produces an empty State with no fabricated entries.
+	emptyDir := t.TempDir()
+	emptyState := FallbackFromDisk(emptyDir, "0.2.0", []string{"codex", "claude"})
+	if emptyState.ManagedNodeDir != "" || emptyState.ManagedBinDir != "" || len(emptyState.Agents) != 0 || len(emptyState.Runtimes) != 0 || len(emptyState.AllTrackedPathEntries()) != 0 {
+		t.Fatalf("expected empty fallback state for empty dir, got %+v", emptyState)
+	}
+
+	dir := t.TempDir()
+	nodeDir := filepath.Join(dir, "node")
+	binDir := filepath.Join(dir, "bin")
+	npmGlobalDir := filepath.Join(dir, "npm-global")
+	claudeNpmDir := filepath.Join(dir, "agents", "claude", "npm")
+	for _, d := range []string{nodeDir, binDir, npmGlobalDir, claudeNpmDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := FallbackFromDisk(dir, "0.2.0", []string{"codex", "claude", "missing"})
+	if st.ToolVersion != "0.2.0" || st.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("header mismatch: %+v", st)
+	}
+	if st.ManagedNodeDir != nodeDir {
+		t.Fatalf("ManagedNodeDir = %q, want %q", st.ManagedNodeDir, nodeDir)
+	}
+	nodeRT := st.Runtimes["node"]
+	if nodeRT == nil || nodeRT.InstallDir != nodeDir {
+		t.Fatalf("Runtimes[node] = %+v, want InstallDir=%q", nodeRT, nodeDir)
+	}
+	if len(nodeRT.UsedBy) != 2 || !containsString(nodeRT.UsedBy, "codex") || !containsString(nodeRT.UsedBy, "claude") {
+		t.Fatalf("node UsedBy = %v, want [codex claude]", nodeRT.UsedBy)
+	}
+	if st.ManagedBinDir != binDir || len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != binDir {
+		t.Fatalf("bin mismatch: ManagedBinDir=%q SelfPathEntries=%v", st.ManagedBinDir, st.SelfPathEntries)
+	}
+
+	expectedPathFor := func(installDir string) string {
+		if runtime.GOOS != "windows" {
+			return filepath.Join(installDir, "bin")
+		}
+		return installDir
+	}
+
+	codexAg := st.Agents["codex"]
+	if codexAg == nil || !codexAg.ManagedInstall || codexAg.InstallDir != npmGlobalDir || !st.ManagedCodex || st.ManagedNpmDir != npmGlobalDir {
+		t.Fatalf("codex mismatch: ag=%+v ManagedCodex=%v ManagedNpmDir=%q", codexAg, st.ManagedCodex, st.ManagedNpmDir)
+	}
+	wantCodexPath := expectedPathFor(npmGlobalDir)
+	if len(codexAg.PathEntries) != 1 || codexAg.PathEntries[0] != wantCodexPath {
+		t.Fatalf("codex PathEntries = %v, want [%q]", codexAg.PathEntries, wantCodexPath)
+	}
+
+	claudeAg := st.Agents["claude"]
+	if claudeAg == nil || !claudeAg.ManagedInstall || claudeAg.InstallDir != claudeNpmDir {
+		t.Fatalf("claude mismatch: %+v", claudeAg)
+	}
+	wantClaudePath := expectedPathFor(claudeNpmDir)
+	if len(claudeAg.PathEntries) != 1 || claudeAg.PathEntries[0] != wantClaudePath {
+		t.Fatalf("claude PathEntries = %v, want [%q]", claudeAg.PathEntries, wantClaudePath)
+	}
+
+	if st.Agents["missing"] != nil {
+		t.Fatalf("missing agent should not be populated: %+v", st.Agents["missing"])
+	}
+
+	allPaths := st.AllTrackedPathEntries()
+	for _, want := range []string{nodeDir, binDir, wantCodexPath, wantClaudePath} {
+		if !containsPathFold(allPaths, want) {
+			t.Fatalf("AllTrackedPathEntries = %v, missing %q", allPaths, want)
+		}
 	}
 }

@@ -6,13 +6,15 @@ import (
 )
 
 // fileOpRetryDelays defines the exponential backoff delays between retries for
-// transient Windows antivirus/search-indexer file locks (6 total attempts, ~1.55s max).
+// transient Windows antivirus/search-indexer file locks (8 total attempts, ~5.05s max).
 var fileOpRetryDelays = []time.Duration{
 	50 * time.Millisecond,
 	100 * time.Millisecond,
 	200 * time.Millisecond,
 	400 * time.Millisecond,
 	800 * time.Millisecond,
+	1500 * time.Millisecond,
+	2000 * time.Millisecond,
 }
 
 // isTransientFileLockFn is a package hook defaulting to the platform classifier.

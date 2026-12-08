@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrCorruptState indicates that state.json exists on disk but could not be parsed as valid JSON.
+var ErrCorruptState = errors.New("状态文件已损坏")
 
 const (
 	stateFileName        = "state.json"
@@ -62,19 +66,26 @@ type State struct {
 
 // AppHome returns the user-scoped directory for agent-onboard data and managed tools.
 func AppHome() (string, error) {
+	var dir string
 	if override := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_HOME")); override != "" {
-		return filepath.Clean(override), nil
-	}
-	if runtime.GOOS == "windows" {
+		dir = override
+	} else if runtime.GOOS == "windows" {
 		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-			return filepath.Join(local, "agent-onboard"), nil
+			dir = filepath.Join(local, "agent-onboard")
 		}
 	}
-	cfgDir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("无法定位用户数据目录：%w", err)
+	if dir == "" {
+		cfgDir, err := os.UserConfigDir()
+		if err != nil {
+			return "", fmt.Errorf("无法定位用户数据目录：%w", err)
+		}
+		dir = filepath.Join(cfgDir, "agent-onboard")
 	}
-	return filepath.Join(cfgDir, "agent-onboard"), nil
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("无法解析用户数据目录绝对路径：%w", err)
+	}
+	return filepath.Clean(abs), nil
 }
 
 // New returns an initialized empty State at CurrentSchemaVersion (v2).
@@ -99,12 +110,89 @@ func Load(home, toolVersion string) (*State, error) {
 		}
 		return nil, fmt.Errorf("读取状态文件失败：%w", err)
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("解析状态文件失败：%w", err)
+		return nil, fmt.Errorf("%w: %v", ErrCorruptState, err)
 	}
 	s.normalizeAndMigrate()
 	return &s, nil
+}
+
+// FallbackFromDisk reconstructs a best-effort State by scanning canonical managed
+// directories under appHome when state.json is missing or corrupt.
+func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
+	s := New(toolVersion)
+	appHome = cleanNonEmptyPath(appHome)
+	if appHome == "" {
+		return s
+	}
+
+	nodeDir := filepath.Join(appHome, "node")
+	hasNode := dirExists(nodeDir)
+	if hasNode {
+		s.ManagedNodeDir = nodeDir
+		rt := s.EnsureRuntime("node")
+		rt.InstallDir = nodeDir
+		s.AddRuntimePathEntry("node", nodeDir)
+	}
+
+	binDir := filepath.Join(appHome, "bin")
+	if dirExists(binDir) {
+		s.ManagedBinDir = binDir
+		s.AddSelfPathEntry(binDir)
+	}
+
+	registerNpmAgent := func(agentID, installDir string) {
+		ag := s.EnsureAgent(agentID)
+		if ag == nil {
+			return
+		}
+		ag.InstallKind = InstallKindNpm
+		ag.ManagedInstall = true
+		ag.InstallDir = installDir
+		pathEntry := installDir
+		if runtime.GOOS != "windows" {
+			pathEntry = filepath.Join(installDir, "bin")
+		}
+		s.AddAgentPathEntry(agentID, pathEntry)
+		if hasNode {
+			s.AddRuntimeUser("node", agentID)
+		}
+	}
+
+	npmGlobalDir := filepath.Join(appHome, "npm-global")
+	if dirExists(npmGlobalDir) {
+		s.ManagedCodex = true
+		s.ManagedNpmDir = npmGlobalDir
+		registerNpmAgent("codex", npmGlobalDir)
+	}
+
+	seen := map[string]struct{}{}
+	for _, rawID := range agentIDs {
+		id := strings.ToLower(strings.TrimSpace(rawID))
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		if id == "codex" && s.Agents["codex"] != nil {
+			continue
+		}
+		agentNpmDir := filepath.Join(appHome, "agents", id, "npm")
+		if dirExists(agentNpmDir) {
+			registerNpmAgent(id, agentNpmDir)
+		}
+	}
+
+	return s
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func (s *State) normalizeAndMigrate() {

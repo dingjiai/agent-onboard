@@ -103,9 +103,10 @@ func windowsApplyPrivateFileACL(tmpPath string) error {
 	if err != nil {
 		return err
 	}
+	targetPath := fixLongWinPath(tmpPath)
 	return RetryFileOp(func() error {
 		return windows.SetNamedSecurityInfo(
-			tmpPath,
+			targetPath,
 			windows.SE_FILE_OBJECT,
 			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 			nil,
