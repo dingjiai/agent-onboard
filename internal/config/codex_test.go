@@ -1383,4 +1383,89 @@ func TestMergeConfigTOMLPreservesTrailingCommentsAfterManagedSection(t *testing.
 			t.Fatalf("expected unmanaged [projects] section preserved:\n%s", after)
 		}
 	})
+
+	t.Run("MultilineArrayInManagedSectionMergeAndSurgicalRestore", func(t *testing.T) {
+		orig := strings.Join([]string{
+			`model = "orig-model"`,
+			`model_provider = "custom"`,
+			"",
+			"[model_providers.custom]",
+			`name = "custom"`,
+			`base_url = "https://orig.example.com/v1"`,
+			"extra_args = [",
+			`  "a",`,
+			`  "b",`,
+			"]",
+			"",
+			"# 尾部中文注释",
+			"[tui]",
+			`theme = "dark"`,
+			"",
+		}, "\n")
+
+		opts := WriteOptions{
+			BaseURL:  "https://new.example.com/v1",
+			APIKey:   "sk-multiline-array-123456",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "linux",
+		}
+		merged, err := MergeConfigTOML([]byte(orig), opts)
+		if err != nil {
+			t.Fatalf("MergeConfigTOML: %v", err)
+		}
+		if err := ValidateTOML([]byte(merged)); err != nil {
+			t.Fatalf("merged TOML invalid: %v\n%s", err, merged)
+		}
+		if strings.Contains(merged, `"a",`) || strings.Contains(merged, `"b",`) || strings.Contains(merged, "\n]\n") {
+			t.Fatalf("expected no dangling multiline-array lines in merged TOML, got:\n%s", merged)
+		}
+		if count := strings.Count(merged, "# 尾部中文注释"); count != 1 {
+			t.Fatalf("expected # 尾部中文注释 count=1 after MergeConfigTOML, got %d:\n%s", count, merged)
+		}
+		if idxC, idxT := strings.Index(merged, "# 尾部中文注释"), strings.Index(merged, "[tui]"); idxC < 0 || idxT < 0 || idxC > idxT {
+			t.Fatalf("expected # 尾部中文注释 before [tui], got:\n%s", merged)
+		}
+
+		// Also verify PreExisted == true surgical Restore preserves the full multiline array
+		// and does not duplicate the trailing comment.
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(opts); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		written, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Append unmanaged section to force manifest-v2 surgical Restore (PreExisted == true).
+		unmanaged := "\n[projects.\"/repo\"]\ntrust_level = \"trusted\"\n"
+		if err := os.WriteFile(cfgPath, append(written, []byte(unmanaged)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("surgical Restore: %v", err)
+		}
+		afterBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTOML(afterBytes); err != nil {
+			t.Fatalf("restored TOML invalid: %v\n%s", err, string(afterBytes))
+		}
+		after := string(afterBytes)
+		wantArray := "extra_args = [\n  \"a\",\n  \"b\",\n]"
+		if !strings.Contains(after, wantArray) {
+			t.Fatalf("expected multiline array intact after surgical Restore, got:\n%s", after)
+		}
+		if count := strings.Count(after, "# 尾部中文注释"); count != 1 {
+			t.Fatalf("expected # 尾部中文注释 count=1 after surgical Restore, got %d:\n%s", count, after)
+		}
+		if !strings.Contains(after, `trust_level = "trusted"`) {
+			t.Fatalf("expected unmanaged [projects] section preserved:\n%s", after)
+		}
+	})
 }

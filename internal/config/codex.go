@@ -610,8 +610,10 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 			if _, rawVal, ok := parseTOMLKeyValue(line); ok {
 				managedTrailing = nil
 				inMultiline = detectOpenMultiline(rawVal)
-			} else {
+			} else if trimmed := strings.TrimSpace(line); trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				managedTrailing = append(managedTrailing, line)
+			} else {
+				managedTrailing = nil
 			}
 			continue
 		}
@@ -1180,6 +1182,8 @@ func extractTOMLElements(raw []byte) extractedTOMLElements {
 			res.customSection = append(res.customSection, line)
 			if _, rawVal, ok := parseTOMLKeyValue(line); ok {
 				inMultiline = detectOpenMultiline(rawVal)
+				lastCustomContentLen = len(res.customSection)
+			} else if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
 				lastCustomContentLen = len(res.customSection)
 			}
 			continue
