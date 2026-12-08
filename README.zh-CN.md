@@ -46,6 +46,14 @@
 打开 PowerShell 执行以下命令：
 
 ```powershell
+irm https://get.dingjiai.com | iex
+```
+
+在浏览器中打开 `https://get.dingjiai.com` 会展示清晰的中文安装指引页面，在 PowerShell 中通过 `irm ... | iex` 运行则会直接执行带校验的安装脚本。
+
+**直接 `.ps1` 脚本入口兜底**（适合代理或偏好纯脚本 URL 的环境）：
+
+```powershell
 irm https://get.dingjiai.com/install.ps1 | iex
 ```
 
@@ -53,8 +61,10 @@ irm https://get.dingjiai.com/install.ps1 | iex
 
 ```powershell
 $env:AGENT_ONBOARD_API_KEY = "sk-..."
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com/install.ps1))) --yes --base-url https://api.example.com/v1
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --yes --base-url https://api.example.com/v1
 ```
+
+*（使用 `https://get.dingjiai.com/install.ps1` 同样完全等效。）*
 
 **DNS-over-HTTPS（DoH）兜底方案**（当本地 DNS 无法正常解析 `get.dingjiai.com` 时）：
 
@@ -62,10 +72,10 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
-### 方式二：直接下载 `.exe` 可执行文件
+### 方式二：直接下载 `.zip` 压缩包或 `.exe` 可执行文件
 
-1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的 Windows 可执行文件（`amd64` 或 `arm64`）。
-2. 双击运行 `agent-onboard.exe`，或在 PowerShell 中执行：
+1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的 Windows 发布压缩包（`agent-onboard_<版本>_windows_<架构>.zip`，内含 `agent-onboard.exe`、`LICENSE` 与 `README*`）或独立 `.exe` 可执行文件（`amd64` 或 `arm64`）。
+2. 如选择 `.zip` 压缩包，请先解压到普通文件夹，再双击运行 `agent-onboard.exe`，或在 PowerShell 中执行：
 
 ```powershell
 .\agent-onboard.exe
@@ -86,6 +96,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard` | 默认一键初始化向导（`doctor` → `install` → `configure`） |
 | `agent-onboard doctor` | 只读环境诊断（系统版本、架构、磁盘、国内镜像、Node.js、Codex CLI/App） |
 | `agent-onboard doctor --json` | 输出结构化、不含任何密钥的 JSON 诊断结果，便于自动化排障与问题反馈 |
+| `agent-onboard doctor --bundle` | 导出脱敏、不含任何密钥的诊断 `.zip` 打包文件（默认保存至桌面，可用 `--bundle-out <路径>` 指定输出位置） |
 | `agent-onboard install` | 通过国内镜像（支持自动故障切换）在用户目录安装便携版 Node.js LTS 与 Codex CLI |
 | `agent-onboard configure` | 配置或恢复 Codex 设置（支持 `--restore`、`--model`） |
 | `agent-onboard verify` | 显式发送极小额 `POST /responses` 对话探针以验证连通性（会产生极少正常调用费） |

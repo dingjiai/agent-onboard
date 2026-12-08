@@ -17,6 +17,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -56,8 +57,15 @@ type Engine struct {
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, codexHome string) detect.EnvAudit
+	NowFn                func() time.Time
+	ExePathFn            func() (string, error)
 	ExecutablePathFn     func() (string, error)
 	SelfExePath          string
+	DesktopDirFn         func() (string, error)
+	BundleUserHomeDirFn  func() (string, error)
+	BundleCwdFn          func() (string, error)
+	BundleTempDirFn      func() string
+	ConfigWriterFn       func(codexHome string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	DoubleClickCheckFn   func() bool
 
@@ -67,9 +75,11 @@ type Engine struct {
 	proxyNoticed bool
 }
 
-// DoctorOptions controls doctor output formatting.
+// DoctorOptions controls doctor output formatting and diagnostic bundle export.
 type DoctorOptions struct {
-	JSON bool
+	JSON      bool
+	Bundle    bool
+	BundleOut string
 }
 
 // ConfigureOptions controls configure and onboarding behavior.
@@ -121,9 +131,28 @@ func (e *Engine) ensureDefaults() error {
 	return nil
 }
 
+func (e *Engine) exePathFunc() func() (string, error) {
+	if e.ExePathFn != nil {
+		return e.ExePathFn
+	}
+	if e.ExecutablePathFn != nil {
+		return e.ExecutablePathFn
+	}
+	if s := strings.TrimSpace(e.SelfExePath); s != "" {
+		return func() (string, error) { return s, nil }
+	}
+	return nil
+}
+
 func (e *Engine) resolveCurrentExe() string {
 	if s := strings.TrimSpace(e.SelfExePath); s != "" {
 		return s
+	}
+	if e.ExePathFn != nil {
+		if p, err := e.ExePathFn(); err == nil {
+			return p
+		}
+		return ""
 	}
 	if e.ExecutablePathFn != nil {
 		if p, err := e.ExecutablePathFn(); err == nil {
@@ -135,6 +164,13 @@ func (e *Engine) resolveCurrentExe() string {
 		return p
 	}
 	return ""
+}
+
+func (e *Engine) newConfigWriter() config.Writer {
+	if e.ConfigWriterFn != nil {
+		return e.ConfigWriterFn(e.CodexHome)
+	}
+	return config.NewCodexWriter(e.CodexHome)
 }
 
 func (e *Engine) userPathStore() install.PathStore {
@@ -276,10 +312,11 @@ func (e *Engine) runQuickMenu(ctx context.Context) error {
 	e.UI.Println("  [3] 检查并更新工具到最新版本（update）")
 	e.UI.Println("  [4] 还原配置并彻底卸载（uninstall）")
 	e.UI.Println("  [5] 重新运行完整环境体检与修复")
+	e.UI.Println("  [6] 导出脱敏诊断包（桌面 ZIP，方便发给客服排障）")
 	e.UI.Println("  [0] 退出")
 
 	for attempt := 1; attempt <= 3; attempt++ {
-		choice, err := e.UI.PromptLine("\n请输入数字编号并按回车（0-5）：")
+		choice, err := e.UI.PromptLine("\n请输入数字编号并按回车（0-6）：")
 		if err != nil {
 			return nil
 		}
@@ -294,11 +331,14 @@ func (e *Engine) runQuickMenu(ctx context.Context) error {
 			return e.RunUninstall(ctx, UninstallOptions{})
 		case "5":
 			return e.RunOnboarding(ctx, ConfigureOptions{})
+		case "6":
+			_, err := e.RunDoctorWithOptions(ctx, DoctorOptions{Bundle: true})
+			return err
 		case "0", "":
 			e.UI.Info("已退出。")
 			return nil
 		default:
-			e.UI.Warn("请输入 0 到 5 之间的数字编号。")
+			e.UI.Warn("请输入 0 到 6 之间的数字编号。")
 		}
 	}
 	e.UI.Info("多次输入无效，已退出。")
@@ -340,9 +380,11 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 }
 
 type doctorJSONEnvelope struct {
-	SchemaVersion int            `json:"schema_version"`
-	Version       string         `json:"version"`
-	Report        *detect.Report `json:"report"`
+	SchemaVersion  int            `json:"schema_version"`
+	Version        string         `json:"version"`
+	Report         *detect.Report `json:"report"`
+	BundlePath     string         `json:"bundle_path,omitempty"`
+	BundleWarnings []string       `json:"bundle_warnings,omitempty"`
 }
 
 // RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
@@ -351,7 +393,8 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 }
 
 // RunDoctorWithOptions executes read-only environment diagnostics in either
-// human-readable (with MAS root-cause fix deduplication) or pure JSON mode.
+// human-readable (with MAS root-cause fix deduplication) or pure JSON mode,
+// and optionally exports a redacted diagnostic ZIP bundle before returning.
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
@@ -361,6 +404,7 @@ func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (
 	if mirrorCheckURL == "" {
 		mirrorCheckURL = install.DefaultNpmRegistry
 	}
+	exePathFn := e.exePathFunc()
 	dOpts := detect.Options{
 		AppHome:        e.AppHome,
 		CodexHome:      e.CodexHome,
@@ -368,6 +412,8 @@ func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (
 		HTTPClient:     e.HTTPClient,
 		ProxyOverride:  e.ProxyOverride,
 		EnvAuditFn:     e.EnvAuditFn,
+		NowFn:          e.NowFn,
+		ExePathFn:      exePathFn,
 	}
 	if e.DetectOpts != nil {
 		dOpts = *e.DetectOpts
@@ -389,23 +435,22 @@ func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (
 		if dOpts.EnvAuditFn == nil {
 			dOpts.EnvAuditFn = e.EnvAuditFn
 		}
+		if dOpts.NowFn == nil {
+			dOpts.NowFn = e.NowFn
+		}
+		if dOpts.ExePathFn == nil {
+			dOpts.ExePathFn = exePathFn
+		}
 	}
 
 	rep := detect.Run(ctx, dOpts)
+	env := doctorJSONEnvelope{
+		SchemaVersion: 1,
+		Version:       e.Version,
+		Report:        rep,
+	}
 
-	if opts.JSON {
-		env := doctorJSONEnvelope{
-			SchemaVersion: 1,
-			Version:       e.Version,
-			Report:        rep,
-		}
-		enc := json.NewEncoder(e.UI.Out)
-		enc.SetIndent("", "  ")
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(env); err != nil {
-			return rep, err
-		}
-	} else {
+	if !opts.JSON {
 		for _, item := range rep.Items {
 			line := fmt.Sprintf("%s：%s", item.Name, item.Detail)
 			switch item.Status {
@@ -427,6 +472,60 @@ func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (
 					e.UI.Printf("    • %s\n", fix)
 				}
 			}
+		}
+	}
+
+	bundleOut := strings.TrimSpace(opts.BundleOut)
+	if opts.Bundle || bundleOut != "" {
+		if e.UI.Logger != nil {
+			_ = e.UI.Logger.Sync()
+		}
+		bundleRes, bundleErr := diagbundle.Create(diagbundle.Options{
+			AppHome:       e.AppHome,
+			CodexHome:     e.CodexHome,
+			Version:       e.Version,
+			Report:        env,
+			OutputPath:    bundleOut,
+			Secrets:       e.UI.Secrets(),
+			NowFn:         e.NowFn,
+			DesktopDirFn:  e.DesktopDirFn,
+			UserHomeDirFn: e.BundleUserHomeDirFn,
+			CwdFn:         e.BundleCwdFn,
+			TempDirFn:     e.BundleTempDirFn,
+		})
+		if bundleErr != nil {
+			var ue *ui.UserError
+			if errors.As(bundleErr, &ue) {
+				return rep, bundleErr
+			}
+			return rep, &ui.UserError{
+				Title: "导出脱敏诊断包失败",
+				Cause: bundleErr.Error(),
+				Fix:   []string{"请检查目标路径是否可写，或通过 --bundle-out 指定其他可写目录。"},
+				Err:   bundleErr,
+			}
+		}
+		env.BundlePath = bundleRes.Path
+		env.BundleWarnings = bundleRes.Warnings
+		if !opts.JSON {
+			e.UI.OK("已导出脱敏诊断包：" + bundleRes.Path)
+			if len(bundleRes.TruncatedLogs) > 0 {
+				e.UI.Info(fmt.Sprintf("提示：以下较长日志已仅保留尾部最新内容：%s", strings.Join(bundleRes.TruncatedLogs, "、")))
+			}
+			for _, w := range bundleRes.Warnings {
+				if trimmed := strings.TrimSpace(w); trimmed != "" {
+					e.UI.Warn(trimmed)
+				}
+			}
+		}
+	}
+
+	if opts.JSON {
+		enc := json.NewEncoder(e.UI.Out)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(env); err != nil {
+			return rep, err
 		}
 	}
 
@@ -716,7 +815,7 @@ func isInsideDir(targetPath, dir string) bool {
 // auto-selects the model, backs up existing Codex config, and writes the merged files.
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	return e.withInstanceLock(func() error {
-		writer := config.NewCodexWriter(e.CodexHome)
+		writer := e.newConfigWriter()
 		if opts.Restore {
 			if !opts.Yes {
 				ok, err := e.UI.Confirm("确认将 Codex 配置还原到首次写入前的备份？(y/N): ")
@@ -833,6 +932,11 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 		})
 		if err != nil {
 			return err
+		}
+		for _, w := range writeRes.Warnings {
+			if trimmed := strings.TrimSpace(w); trimmed != "" {
+				e.UI.Warn(trimmed)
+			}
 		}
 
 		st, err := state.Load(e.AppHome, e.Version)
@@ -1094,6 +1198,29 @@ func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL str
 // RunUpdate checks for newer releases from the configured manifest mirrors and self-updates after SHA-256 verification.
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	return e.withInstanceLock(func() error {
+		exeFn := e.exePathFunc()
+		if exeFn == nil {
+			exeFn = os.Executable
+		}
+		if curExe, exeErr := exeFn(); exeErr == nil {
+			if zp := detect.DetectZipPreviewLaunch(curExe, detect.DefaultTempRoots()...); zp.Detected {
+				archiver := strings.TrimSpace(zp.Archiver)
+				if archiver == "" {
+					archiver = "压缩包预览"
+				}
+				installedExe := filepath.Join(e.AppHome, "bin", "agent-onboard.exe")
+				return &ui.UserError{
+					Title: "当前正从压缩包预览目录运行，已拒绝就地自更新",
+					Cause: fmt.Sprintf("检测到程序位于压缩软件（%s）创建的临时预览目录中（%s）；在预览目录内就地替换会被压缩软件关闭后清理，或导致文件占用失败。", archiver, zp.ExePath),
+					Fix: []string{
+						"请先将压缩包完整解压到普通目录（如桌面或下载文件夹）后再运行更新。",
+						"若已完成过安装，请改在新终端运行 agent-onboard update，或直接运行：" + installedExe,
+					},
+					ExitCode: ui.ExitEnvBlocked,
+				}
+			}
+		}
+
 		manifestURLs, allowLocalHTTP := e.resolveUpdateManifestURLs(opts)
 		proxyCfg := e.resolveProxy(ctx)
 		e.emitProxyNoticeOnce(proxyCfg)
@@ -1135,10 +1262,6 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			}
 		}
 
-		exeFn := e.ExecutablePathFn
-		if exeFn == nil {
-			exeFn = os.Executable
-		}
 		exePath, err := exeFn()
 		if err != nil {
 			return fmt.Errorf("定位当前程序路径失败：%w", err)
@@ -1174,6 +1297,12 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 }
 
 func (e *Engine) printWrapUp(rep *detect.Report) {
+	if rep != nil && rep.EnvAudit.ZipPreview.Detected {
+		installedExe := filepath.Join(e.AppHome, "bin", "agent-onboard.exe")
+		e.UI.Warn("检测到你本次是从压缩包预览目录直接运行的，本工具已自动复制安装副本到用户目录。")
+		e.UI.Printf("   • 后续如需运行体检、配置或自更新，请直接在新终端输入 agent-onboard，或双击：%s\n", installedExe)
+		e.UI.Println("   • 请勿继续从压缩包预览窗口中直接双击运行，否则无法执行就地自更新（update）。")
+	}
 	e.UI.Println("\n1. 如何启动：")
 	e.UI.Println("   • 新开一个 Windows 终端 / PowerShell 窗口，直接输入：codex")
 	if rep != nil && rep.CodexAppFound {

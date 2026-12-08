@@ -2,6 +2,7 @@ package detect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,10 +17,13 @@ import (
 )
 
 const (
-	MinFreeDiskBytes       = 500 * 1024 * 1024 // 500 MiB
-	MinNodeMajor           = 18
-	DefaultNpmMirror       = "https://registry.npmmirror.com"
-	DefaultNodeMirrorIndex = "https://npmmirror.com/mirrors/node/index.json"
+	MinFreeDiskBytes            = 500 * 1024 * 1024 // 500 MiB
+	MinNodeMajor                = 18
+	DefaultNpmMirror            = "https://registry.npmmirror.com"
+	DefaultNodeMirrorIndex      = "https://npmmirror.com/mirrors/node/index.json"
+	ClockSkewThreshold          = 5 * time.Minute
+	maxClockSkewCacheAgeSeconds = 3600
+	windowsTimeSyncFix          = "请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。"
 )
 
 // Status represents a check outcome.
@@ -53,11 +57,22 @@ type CheckItem struct {
 	Blocking bool   `json:"blocking,omitempty"`
 }
 
+// ClockSkewInfo records passive system clock skew findings derived from
+// the mirror reachability probe (HTTP Date header or TLS certificate validity error).
+type ClockSkewInfo struct {
+	Checked       bool   `json:"checked"`
+	Skewed        bool   `json:"skewed"`
+	OffsetSeconds int64  `json:"offset_seconds"` // signed: local minus server
+	Source        string `json:"source"`         // "http_date", "tls_cert", or ""
+	ServerTime    string `json:"server_time,omitempty"`
+}
+
 // Report aggregates all read-only environment checks.
 type Report struct {
 	OS              OSInfo              `json:"os"`
 	Proxy           netutil.ProxyConfig `json:"proxy"`
 	EnvAudit        EnvAudit            `json:"env_audit"`
+	ClockSkew       ClockSkewInfo       `json:"clock_skew"`
 	FreeDiskBytes   uint64              `json:"free_disk_bytes"`
 	MirrorReachable bool                `json:"mirror_reachable"`
 	NodeFound       bool                `json:"node_found"`
@@ -95,6 +110,8 @@ type Options struct {
 	FreeDiskFn     func(path string) (uint64, error)
 	LookToolFn     func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
 	DetectAppFn    func(ctx context.Context) (bool, string)
+	NowFn          func() time.Time
+	ExePathFn      func() (string, error)
 }
 
 // Run performs a full read-only environment diagnosis.
@@ -137,6 +154,19 @@ func Run(ctx context.Context, opts Options) *Report {
 		auditFn = RunEnvAudit
 	}
 	r.EnvAudit = auditFn(opts.AppHome, opts.CodexHome)
+	if opts.ExePathFn != nil {
+		if exePath, err := opts.ExePathFn(); err == nil && strings.TrimSpace(exePath) != "" {
+			r.EnvAudit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
+		} else {
+			r.EnvAudit.ZipPreview = ZipPreviewInfo{}
+		}
+	}
+	if pathsHaveNonASCII(opts.AppHome, opts.CodexHome) {
+		r.EnvAudit.HomeHasNonASCII = true
+	}
+	if pathsHaveSpaces(opts.AppHome, opts.CodexHome) {
+		r.EnvAudit.HomeHasSpaces = true
+	}
 	appendEnvAuditItems(r, opts)
 
 	// 3. Disk Space
@@ -178,7 +208,7 @@ func Run(ctx context.Context, opts Options) *Report {
 	r.Proxy = proxyCfg
 	r.Items = append(r.Items, buildProxyCheckItem(proxyCfg))
 
-	// 5. Domestic Mirror / TLS 1.2 Reachability
+	// 5. Domestic Mirror / TLS 1.2 Reachability & Passive Clock Skew Check (zero extra RTTs)
 	mirrorURL := opts.MirrorCheckURL
 	if mirrorURL == "" {
 		mirrorURL = DefaultNpmMirror
@@ -187,12 +217,33 @@ func Run(ctx context.Context, opts Options) *Report {
 	if client == nil {
 		client = netutil.NewHTTPClient(10*time.Second, proxyCfg)
 	}
-	if err := checkURLReachable(ctx, client, mirrorURL); err != nil {
+	nowFn := opts.NowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	probeRes, reachErr := checkURLReachable(ctx, client, mirrorURL, nowFn)
+	if reachErr != nil {
 		r.MirrorReachable = false
-		cat, hint := netutil.ClassifyNetworkError(err, proxyCfg)
-		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", mirrorURL, err)
+		if netutil.IsClockSkewTLSError(reachErr) {
+			r.ClockSkew = ClockSkewInfo{
+				Checked: true,
+				Skewed:  true,
+				Source:  "tls_cert",
+			}
+			// Place "系统时间" BEFORE "国内镜像网络" so selectDoctorFixes picks
+			// Windows clock-sync steps as primaryFix instead of a generic mirror error.
+			r.Items = append(r.Items, CheckItem{
+				Name:     "系统时间",
+				Status:   StatusFail,
+				Detail:   "HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。",
+				Fix:      windowsTimeSyncFix,
+				Blocking: false, // Promoted to blocking alongside mirror failure if Node or Codex CLI must be installed.
+			})
+		}
+		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
+		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", mirrorURL, reachErr)
 		if cat != "" {
-			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", mirrorURL, cat, err)
+			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", mirrorURL, cat, reachErr)
 		}
 		fix := hint
 		if fix == "" {
@@ -207,6 +258,20 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	} else {
 		r.MirrorReachable = true
+		r.ClockSkew = evaluateHTTPDateClockSkew(probeRes)
+		if r.ClockSkew.Skewed {
+			offset := time.Duration(r.ClockSkew.OffsetSeconds) * time.Second
+			dir := "快"
+			if offset < 0 {
+				dir = "慢"
+			}
+			r.Items = append(r.Items, CheckItem{
+				Name:   "系统时间",
+				Status: StatusWarn,
+				Detail: fmt.Sprintf("检测到本机系统时间偏差较大（比服务器时间%s%s），可能导致 HTTPS 证书校验失败或接口鉴权异常。", dir, formatClockOffsetZH(offset)),
+				Fix:    windowsTimeSyncFix,
+			})
+		}
 		detail := fmt.Sprintf("国内直连正常（%s）", mirrorURL)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
 			detail = fmt.Sprintf("国内镜像连通正常（%s，经代理）", mirrorURL)
@@ -302,11 +367,12 @@ func Run(ctx context.Context, opts Options) *Report {
 		}
 	}
 
-	// If mirror is unreachable AND we still need to install Node or Codex CLI, mark mirror failure as blocking.
+	// If mirror is unreachable AND we still need to install Node or Codex CLI, mark mirror failure
+	// (and any TLS clock-skew root cause) as blocking.
 	needsInstall := (!r.NodeFound || r.NodeMajor < MinNodeMajor) || !r.CodexCLIFound
 	if !r.MirrorReachable && needsInstall {
 		for i := range r.Items {
-			if r.Items[i].Name == "国内镜像网络" {
+			if r.Items[i].Name == "国内镜像网络" || (r.Items[i].Name == "系统时间" && r.Items[i].Status == StatusFail) {
 				r.Items[i].Blocking = true
 			}
 		}
@@ -317,6 +383,20 @@ func Run(ctx context.Context, opts Options) *Report {
 
 func appendEnvAuditItems(r *Report, opts Options) {
 	audit := r.EnvAudit
+
+	// ZIP-preview temporary launch check
+	if audit.ZipPreview.Detected {
+		archiver := strings.TrimSpace(audit.ZipPreview.Archiver)
+		if archiver == "" {
+			archiver = "压缩包预览"
+		}
+		r.Items = append(r.Items, CheckItem{
+			Name:   "运行位置",
+			Status: StatusWarn,
+			Detail: fmt.Sprintf("检测到当前是从压缩包预览临时目录直接运行 agent-onboard.exe（%s），关闭压缩软件后临时目录可能被清理；自动安装时会将工具复制到 %%LOCALAPPDATA%%\\agent-onboard\\bin，但在线更新（update）将拒绝在预览临时目录内执行。", archiver),
+			Fix:    `建议先将压缩包完整解压到普通目录（如桌面或下载文件夹）后再双击运行；若已完成安装，后续可直接运行 %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe。`,
+		})
+	}
 
 	// Smart App Control (Windows 11)
 	switch audit.SmartAppControl {
@@ -455,35 +535,141 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 	}
 }
 
-func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) error {
+type reachProbeResult struct {
+	StatusCode int
+	DateHeader string
+	AgeHeader  string
+	StartedAt  time.Time
+	EndedAt    time.Time
+}
+
+func checkURLReachable(ctx context.Context, client *http.Client, targetURL string, nowFn func() time.Time) (reachProbeResult, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, targetURL, nil)
 	if err != nil {
-		return err
+		return reachProbeResult{}, err
 	}
+	start := nowFn()
 	resp, err := client.Do(req)
+	end := nowFn()
 	if err != nil {
 		// Fallback to GET if HEAD is rejected or fails cleanly.
 		req2, err2 := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 		if err2 != nil {
-			return err
+			return reachProbeResult{}, err
 		}
+		start2 := nowFn()
 		resp2, err2 := client.Do(req2)
+		end2 := nowFn()
 		if err2 != nil {
-			return err2
+			return reachProbeResult{}, err2
+		}
+		res := reachProbeResult{
+			StatusCode: resp2.StatusCode,
+			DateHeader: resp2.Header.Get("Date"),
+			AgeHeader:  resp2.Header.Get("Age"),
+			StartedAt:  start2,
+			EndedAt:    end2,
 		}
 		_ = resp2.Body.Close()
 		if resp2.StatusCode >= 500 {
-			return fmt.Errorf("HTTP %d", resp2.StatusCode)
+			return res, fmt.Errorf("HTTP %d", resp2.StatusCode)
 		}
-		return nil
+		return res, nil
+	}
+	res := reachProbeResult{
+		StatusCode: resp.StatusCode,
+		DateHeader: resp.Header.Get("Date"),
+		AgeHeader:  resp.Header.Get("Age"),
+		StartedAt:  start,
+		EndedAt:    end,
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return res, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return nil
+	return res, nil
+}
+
+func evaluateHTTPDateClockSkew(res reachProbeResult) ClockSkewInfo {
+	if res.StatusCode < 200 || res.StatusCode >= 400 {
+		return ClockSkewInfo{}
+	}
+	dateStr := strings.TrimSpace(res.DateHeader)
+	if dateStr == "" {
+		return ClockSkewInfo{}
+	}
+	parsedDate, err := http.ParseTime(dateStr)
+	if err != nil {
+		return ClockSkewInfo{}
+	}
+	serverNow := parsedDate.UTC()
+
+	if ageStr := strings.TrimSpace(res.AgeHeader); ageStr != "" {
+		ageSec, err := strconv.ParseInt(ageStr, 10, 64)
+		if err != nil {
+			if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(ageStr, "-") {
+				return ClockSkewInfo{}
+			}
+		} else if ageSec > maxClockSkewCacheAgeSeconds {
+			return ClockSkewInfo{}
+		} else if ageSec > 0 {
+			serverNow = serverNow.Add(time.Duration(ageSec) * time.Second)
+		}
+	}
+
+	localMid := res.StartedAt
+	if !res.EndedAt.IsZero() && !res.StartedAt.IsZero() {
+		localMid = res.StartedAt.Add(res.EndedAt.Sub(res.StartedAt) / 2)
+	}
+	offset := localMid.UTC().Sub(serverNow)
+	absOffset := offset
+	if absOffset < 0 {
+		absOffset = -absOffset
+	}
+	return ClockSkewInfo{
+		Checked:       true,
+		Skewed:        absOffset > ClockSkewThreshold,
+		OffsetSeconds: int64(offset.Round(time.Second) / time.Second),
+		Source:        "http_date",
+		ServerTime:    serverNow.Format(time.RFC3339),
+	}
+}
+
+func formatClockOffsetZH(offset time.Duration) string {
+	if offset < 0 {
+		offset = -offset
+	}
+	totalSec := int64(offset.Round(time.Second) / time.Second)
+	days := totalSec / 86400
+	rem := totalSec % 86400
+	hours := rem / 3600
+	rem %= 3600
+	mins := rem / 60
+	secs := rem % 60
+	switch {
+	case days > 0:
+		if hours > 0 {
+			return fmt.Sprintf("约 %d 天 %d 小时", days, hours)
+		}
+		return fmt.Sprintf("约 %d 天", days)
+	case hours > 0:
+		if mins > 0 {
+			return fmt.Sprintf("约 %d 小时 %d 分钟", hours, mins)
+		}
+		return fmt.Sprintf("约 %d 小时", hours)
+	case mins > 0:
+		if secs > 0 {
+			return fmt.Sprintf("约 %d 分 %d 秒", mins, secs)
+		}
+		return fmt.Sprintf("约 %d 分钟", mins)
+	default:
+		return fmt.Sprintf("%d 秒", secs)
+	}
 }
 
 func defaultLookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {

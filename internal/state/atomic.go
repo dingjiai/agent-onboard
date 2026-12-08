@@ -43,3 +43,20 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	cleanup = false
 	return nil
 }
+
+// AtomicWritePrivateFileWithReport atomically writes a sensitive file (such as auth.json)
+// with owner-private access controls. On Windows NTFS volumes it creates a 0-byte sibling
+// temp file and applies an explicit protected DACL (current process TokenUser + SYSTEM only)
+// before writing any secret bytes; on non-NTFS volumes or shares where ACLs cannot be applied
+// it degrades non-fatally and returns hardened=false with a concise warning reason. On Unix it
+// delegates to AtomicWriteFile enforcing perm (defaulting to 0o600 if zero).
+func AtomicWritePrivateFileWithReport(path string, data []byte, perm os.FileMode) (hardened bool, warnReason string, err error) {
+	return atomicWritePrivateFileWithReport(path, data, perm)
+}
+
+// AtomicWritePrivateFile atomically writes a sensitive file with owner-private access controls,
+// discarding any non-fatal ACL hardening degradation warnings.
+func AtomicWritePrivateFile(path string, data []byte, perm os.FileMode) error {
+	_, _, err := AtomicWritePrivateFileWithReport(path, data, perm)
+	return err
+}

@@ -301,3 +301,232 @@ func TestPromptsWithTemporarilyRestoreQuickEdit(t *testing.T) {
 		t.Fatalf("PromptSecret non-TTY output = %q, want %q", secretOut.String(), "API Key: ")
 	}
 }
+
+func TestScrubLogTextHardening(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_API_KEY", "env-ao-secret-998877")
+	t.Setenv("OPENAI_API_KEY", "env-openai-secret-556644")
+
+	// Short env var (< 6 chars) must NOT cause aggressive redaction of normal text.
+	t.Run("short env secret ignored", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "abc")
+		t.Setenv("OPENAI_API_KEY", "12345")
+		got := ScrubLogText("hello abc 12345 world")
+		if got != "hello abc 12345 world" {
+			t.Fatalf("short env var should not scrub normal words, got %q", got)
+		}
+	})
+
+	t.Run("explicit and env secrets", func(t *testing.T) {
+		raw := "explicit=my-explicit-secret-111 ao=env-ao-secret-998877 oa=env-openai-secret-556644"
+		got := ScrubLogText(raw, "my-explicit-secret-111")
+		for _, leaked := range []string{"my-explicit-secret-111", "env-ao-secret-998877", "env-openai-secret-556644"} {
+			if strings.Contains(got, leaked) {
+				t.Fatalf("leaked secret %q in %q", leaked, got)
+			}
+		}
+	})
+
+	t.Run("url embedded userinfo", func(t *testing.T) {
+		raw := "proxy=http://alice:superpass123@127.0.0.1:7890/path socks5h://tokonly@proxy.local:1080 email=user@example.com url=https://host.local/u@v"
+		got := ScrubLogText(raw)
+		if strings.Contains(got, "alice:superpass123") || strings.Contains(got, "tokonly@") {
+			t.Fatalf("URL userinfo leaked in %q", got)
+		}
+		if !strings.Contains(got, "http://***@127.0.0.1:7890/path") {
+			t.Fatalf("expected http://***@..., got %q", got)
+		}
+		if !strings.Contains(got, "socks5h://***@proxy.local:1080") {
+			t.Fatalf("expected socks5h://***@..., got %q", got)
+		}
+		if !strings.Contains(got, "email=user@example.com") || !strings.Contains(got, "https://host.local/u@v") {
+			t.Fatalf("non-userinfo @ was over-scrubbed in %q", got)
+		}
+	})
+
+	t.Run("bearer basic sk query kv json toml", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			input    string
+			leaked   []string
+			mustKeep []string
+		}{
+			{
+				name:     "bearer and basic headers",
+				input:    "Authorization: Bearer tok-abc-123 and Authorization: Basic dXNlcjpwYXNz==",
+				leaked:   []string{"tok-abc-123", "dXNlcjpwYXNz=="},
+				mustKeep: []string{"Bearer [已脱敏]", "Basic [已脱敏]"},
+			},
+			{
+				name:     "sk and sk-proj tokens",
+				input:    "keys sk-test-secret-1234567890 and sk-proj-AbCdEf0123456789_xyz",
+				leaked:   []string{"sk-test-secret-1234567890", "sk-proj-AbCdEf0123456789_xyz"},
+				mustKeep: []string{"[已脱敏]"},
+			},
+			{
+				name:     "url query params",
+				input:    "GET https://api.example.com/v1/models?api_key=qsecret1&token=qtok2&safe=ok#frag",
+				leaked:   []string{"qsecret1", "qtok2"},
+				mustKeep: []string{"?api_key=[已脱敏]", "&token=[已脱敏]", "&safe=ok#frag"},
+			},
+			{
+				name:     "plain kv and headers",
+				input:    "apikey=ak123 openai_api_key=oak456 x-api-key: xk789 password=pw000 secret=sec111 Authorization: rawhdr222",
+				leaked:   []string{"ak123", "oak456", "xk789", "pw000", "sec111", "rawhdr222"},
+				mustKeep: []string{"apikey=[已脱敏]", "openai_api_key=[已脱敏]", "x-api-key: [已脱敏]", "password=[已脱敏]", "secret=[已脱敏]", "Authorization: [已脱敏]"},
+			},
+			{
+				name:     "toml quoted kv",
+				input:    "api_key = \"toml-secret-1\"\npassword = 'toml-pass-2'\nmodel = \"gpt-5\"",
+				leaked:   []string{"toml-secret-1", "toml-pass-2"},
+				mustKeep: []string{"api_key = \"[已脱敏]\"", "password = '[已脱敏]'", "model = \"gpt-5\""},
+			},
+			{
+				name:     "json object preserves validity",
+				input:    `{"api_key":"json-sec-1","authorization":"Bearer json-bearer-2","token":null,"ok":true}`,
+				leaked:   []string{"json-sec-1", "json-bearer-2"},
+				mustKeep: []string{`"api_key":"[已脱敏]"`, `"authorization":"Bearer [已脱敏]"`, `"token":null`, `"ok":true`},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := ScrubLogText(tc.input)
+				for _, l := range tc.leaked {
+					if strings.Contains(got, l) {
+						t.Fatalf("leaked %q in %q", l, got)
+					}
+				}
+				for _, k := range tc.mustKeep {
+					if !strings.Contains(got, k) {
+						t.Fatalf("expected %q in %q", k, got)
+					}
+				}
+				// Idempotency check
+				if again := ScrubLogText(got); again != got {
+					t.Fatalf("ScrubLogText is not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+				}
+			})
+		}
+	})
+
+	t.Run("json escaped strings preserve backslash-quote", func(t *testing.T) {
+		inner := `{"Authorization":"Bearer inner-bearer-999","api_key":"inner-key-888","proxy":"http://u:p@127.0.0.1:7890","url":"https://x.test?token=inner-qtok-777","sk":"sk-proj-InnerSecret9999"}`
+		outerBytes, err := json.Marshal(map[string]string{"payload": inner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scrubbed := ScrubLogText(string(outerBytes))
+		for _, leaked := range []string{"inner-bearer-999", "inner-key-888", "u:p@", "inner-qtok-777", "sk-proj-InnerSecret9999"} {
+			if strings.Contains(scrubbed, leaked) {
+				t.Fatalf("JSON-escaped string leaked %q:\n%s", leaked, scrubbed)
+			}
+		}
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(scrubbed), &parsed); err != nil {
+			t.Fatalf("scrubbed JSON-escaped string became invalid JSON: %v\n%s", err, scrubbed)
+		}
+		var parsedInner map[string]string
+		if err := json.Unmarshal([]byte(parsed["payload"]), &parsedInner); err != nil {
+			t.Fatalf("inner JSON payload became invalid JSON: %v\n%s", err, parsed["payload"])
+		}
+		if parsedInner["Authorization"] != "Bearer [已脱敏]" {
+			t.Fatalf("inner Authorization = %q", parsedInner["Authorization"])
+		}
+		if parsedInner["api_key"] != "[已脱敏]" {
+			t.Fatalf("inner api_key = %q", parsedInner["api_key"])
+		}
+		if parsedInner["proxy"] != "http://***@127.0.0.1:7890" {
+			t.Fatalf("inner proxy = %q", parsedInner["proxy"])
+		}
+		if parsedInner["url"] != "https://x.test?token=[已脱敏]" {
+			t.Fatalf("inner url = %q", parsedInner["url"])
+		}
+		if parsedInner["sk"] != "[已脱敏]" {
+			t.Fatalf("inner sk = %q", parsedInner["sk"])
+		}
+	})
+
+	t.Run("unquoted kv immediately following quotes", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			input     string
+			leaked    string
+			want      string
+			checkJSON bool
+		}{
+			{
+				name:      "json string value starting with unquoted kv",
+				input:     `{"msg":"api_key=rawsecret123"}`,
+				leaked:    "rawsecret123",
+				want:      `{"msg":"api_key=[已脱敏]"}`,
+				checkJSON: true,
+			},
+			{
+				name:      "single-quoted string starting with unquoted kv",
+				input:     `'token=rawtok456'`,
+				leaked:    "rawtok456",
+				want:      `'token=[已脱敏]'`,
+				checkJSON: false,
+			},
+			{
+				name:      "json-escaped string starting with unquoted kv",
+				input:     `{"payload":"\"password=rawpw789\""}`,
+				leaked:    "rawpw789",
+				want:      `{"payload":"\"password=[已脱敏]\""}`,
+				checkJSON: true,
+			},
+			{
+				name:      "json-escaped toml kv inside json string",
+				input:     `{"payload":"api_key = \"toml-escaped-sec\""}`,
+				leaked:    "toml-escaped-sec",
+				want:      `{"payload":"api_key = \"[已脱敏]\""}`,
+				checkJSON: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := ScrubLogText(tc.input)
+				if strings.Contains(got, tc.leaked) {
+					t.Fatalf("leaked %q in %q", tc.leaked, got)
+				}
+				if got != tc.want {
+					t.Fatalf("ScrubLogText(%q) = %q, want %q", tc.input, got, tc.want)
+				}
+				if tc.checkJSON {
+					var parsed map[string]string
+					if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+						t.Fatalf("scrubbed output is not valid JSON: %v\n%s", err, got)
+					}
+				}
+				if again := ScrubLogText(got); again != got {
+					t.Fatalf("ScrubLogText not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+				}
+			})
+		}
+	})
+}
+
+func TestDiagLoggerSync(t *testing.T) {
+	// Nil logger Sync must be a safe no-op.
+	var nilLogger *DiagLogger
+	if err := nilLogger.Sync(); err != nil {
+		t.Fatalf("nil Sync() returned error: %v", err)
+	}
+
+	logger, err := NewDiagLogger(t.TempDir(), 5)
+	if err != nil {
+		t.Fatalf("NewDiagLogger: %v", err)
+	}
+	logger.Log("info", "hello sync")
+	if err := logger.Sync(); err != nil {
+		t.Fatalf("active Sync() returned error: %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// Closed logger Sync must be a safe no-op.
+	if err := logger.Sync(); err != nil {
+		t.Fatalf("closed Sync() returned error: %v", err)
+	}
+}

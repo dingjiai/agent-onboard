@@ -31,7 +31,7 @@ func ClassifyNetworkError(err error, cfg ProxyConfig) (category string, hint str
 	// 2. TLS / x509 certificate or system clock skew errors.
 	if isTLSError(err, msg) {
 		if isClockSkewTLSError(err, msg) {
-			return "tls", "TLS 证书校验失败（证书尚未生效或已过期）：请检查电脑系统日期与时间是否准确同步，并确认未处于异常 HTTPS 劫持环境。"
+			return "tls", "TLS 证书校验失败（证书尚未生效或已过期）：请检查电脑系统日期与时间是否准确，可在 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准后重试，并确认未处于异常 HTTPS 劫持环境。"
 		}
 		return "tls", "TLS 证书校验失败：请检查电脑系统时间是否准确，并确认未处于拦截 HTTPS 的企业代理或不受信任的根证书环境。"
 	}
@@ -96,6 +96,15 @@ func isTLSError(err error, lowerMsg string) bool {
 		strings.Contains(lowerMsg, "not yet valid") ||
 		strings.Contains(lowerMsg, "has expired") ||
 		strings.Contains(lowerMsg, "unknown authority")
+}
+
+// IsClockSkewTLSError reports whether err indicates a TLS certificate date/validity
+// error (expired or not yet valid), which is commonly caused by a skewed local system clock.
+func IsClockSkewTLSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isClockSkewTLSError(err, strings.ToLower(err.Error()))
 }
 
 func isClockSkewTLSError(err error, lowerMsg string) bool {

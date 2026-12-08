@@ -4,16 +4,50 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // EnvAudit captures deep Windows/environment hygiene checks that frequently
 // break CLI installations on real-world user machines.
 type EnvAudit struct {
-	SmartAppControl   string   `json:"smart_app_control,omitempty"`
-	CmdAutoRun        []string `json:"cmd_autorun,omitempty"`
-	System32InPath    bool     `json:"system32_in_path"`
-	AppHomeWritable   *bool    `json:"app_home_writable,omitempty"`
-	CodexHomeWritable *bool    `json:"codex_home_writable,omitempty"`
+	SmartAppControl   string         `json:"smart_app_control,omitempty"`
+	CmdAutoRun        []string       `json:"cmd_autorun,omitempty"`
+	System32InPath    bool           `json:"system32_in_path"`
+	AppHomeWritable   *bool          `json:"app_home_writable,omitempty"`
+	CodexHomeWritable *bool          `json:"codex_home_writable,omitempty"`
+	ZipPreview        ZipPreviewInfo `json:"zip_preview"`
+	HomeHasNonASCII   bool           `json:"home_has_non_ascii,omitempty"`
+	HomeHasSpaces     bool           `json:"home_has_spaces,omitempty"`
+}
+
+func populateCommonEnvAudit(audit *EnvAudit, appHome, codexHome string) {
+	audit.AppHomeWritable = probeDirWritable(appHome)
+	audit.CodexHomeWritable = probeDirWritable(codexHome)
+	audit.HomeHasNonASCII = pathsHaveNonASCII(appHome, codexHome)
+	audit.HomeHasSpaces = pathsHaveSpaces(appHome, codexHome)
+	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
+		audit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
+	}
+}
+
+func pathsHaveNonASCII(paths ...string) bool {
+	for _, p := range paths {
+		for _, r := range strings.TrimSpace(p) {
+			if r > unicode.MaxASCII {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathsHaveSpaces(paths ...string) bool {
+	for _, p := range paths {
+		if strings.ContainsRune(strings.TrimSpace(p), ' ') {
+			return true
+		}
+	}
+	return false
 }
 
 func classifySmartAppControlState(val uint32, exists bool) string {

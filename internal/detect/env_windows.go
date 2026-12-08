@@ -7,19 +7,44 @@ import (
 	"os"
 	"strings"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 // RunEnvAudit executes read-only Windows registry/PATH probes and zero-trace
 // directory writability checks for appHome and codexHome.
 func RunEnvAudit(appHome, codexHome string) EnvAudit {
-	return EnvAudit{
-		SmartAppControl:   readSmartAppControlState(),
-		CmdAutoRun:        readCmdAutoRunEntries(),
-		System32InPath:    hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
-		AppHomeWritable:   probeDirWritable(appHome),
-		CodexHomeWritable: probeDirWritable(codexHome),
+	audit := EnvAudit{
+		SmartAppControl: readSmartAppControlState(),
+		CmdAutoRun:      readCmdAutoRunEntries(),
+		System32InPath:  hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
 	}
+	populateCommonEnvAudit(&audit, appHome, codexHome)
+	return audit
+}
+
+func resolveLongPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	in, err := windows.UTF16PtrFromString(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	buf := make([]uint16, 260)
+	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return trimmed
+	}
+	if int(n) >= len(buf) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) >= len(buf) {
+			return trimmed
+		}
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 func readSmartAppControlState() string {

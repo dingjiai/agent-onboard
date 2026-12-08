@@ -69,6 +69,9 @@ func main() {
 				fmt.Fprintf(os.Stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
 			}
 		}
+		if shouldShowBundleHint(os.Args[1:]) {
+			fmt.Fprintln(os.Stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
+		}
 	}
 	printer.CloseLogger()
 	if !jsonMode {
@@ -84,12 +87,15 @@ func isJSONOutputMode(args []string) bool {
 		return false
 	}
 	jsonFlag := false
-	for _, a := range args[1:] {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
 		if a == "-h" || a == "--help" {
 			return false
 		}
 		lower := strings.ToLower(strings.TrimSpace(a))
 		switch lower {
+		case "--bundle-out", "-bundle-out":
+			i++
 		case "--json", "-json", "--json=true", "-json=true", "--json=1", "-json=1":
 			jsonFlag = true
 		case "--json=false", "-json=false", "--json=0", "-json=0":
@@ -97,6 +103,62 @@ func isJSONOutputMode(args []string) bool {
 		}
 	}
 	return jsonFlag
+}
+
+// isDoctorBundleMode reports whether args invoke `doctor` with `--bundle` or `--bundle-out`
+// (and not `--help`).
+func isDoctorBundleMode(args []string) bool {
+	if len(args) < 2 || args[0] != "doctor" {
+		return false
+	}
+	bundleFlag := false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if a == "-h" || a == "--help" {
+			return false
+		}
+		lower := strings.ToLower(strings.TrimSpace(a))
+		switch {
+		case lower == "--bundle" || lower == "-bundle" ||
+			lower == "--bundle=true" || lower == "-bundle=true" ||
+			lower == "--bundle=1" || lower == "-bundle=1":
+			bundleFlag = true
+		case lower == "--bundle=false" || lower == "-bundle=false" ||
+			lower == "--bundle=0" || lower == "-bundle=0":
+			bundleFlag = false
+		case lower == "--bundle-out" || lower == "-bundle-out":
+			if i+1 < len(args) && strings.TrimSpace(args[i+1]) != "" {
+				bundleFlag = true
+				i++
+			}
+		case strings.HasPrefix(lower, "--bundle-out=") || strings.HasPrefix(lower, "-bundle-out="):
+			if idx := strings.IndexByte(a, '='); idx >= 0 && strings.TrimSpace(a[idx+1:]) != "" {
+				bundleFlag = true
+			}
+		}
+	}
+	return bundleFlag
+}
+
+// shouldShowBundleHint reports whether fatal error output should include the concise
+// one-line diagnostic bundle hint. Skips machine-readable JSON mode, help/version
+// invocations, and commands that already requested a diagnostic bundle.
+func shouldShowBundleHint(args []string) bool {
+	if isJSONOutputMode(args) || isDoctorBundleMode(args) {
+		return false
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--help", "help", "-v", "-V", "--version", "version":
+			return false
+		}
+		for _, a := range args[1:] {
+			if a == "-h" || a == "--help" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // shouldEnableDiagLog skips creating log files for trivial read-only help/version

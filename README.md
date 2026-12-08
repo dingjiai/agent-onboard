@@ -46,6 +46,14 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 Open PowerShell and run:
 
 ```powershell
+irm https://get.dingjiai.com | iex
+```
+
+Opening `https://get.dingjiai.com` in a browser renders a clean installation guide, while piping it in PowerShell executes the verified bootstrap script directly.
+
+**Direct `.ps1` script fallback** (for proxies or environments that prefer a raw script URL):
+
+```powershell
 irm https://get.dingjiai.com/install.ps1 | iex
 ```
 
@@ -53,8 +61,10 @@ irm https://get.dingjiai.com/install.ps1 | iex
 
 ```powershell
 $env:AGENT_ONBOARD_API_KEY = "sk-..."
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com/install.ps1))) --yes --base-url https://api.example.com/v1
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --yes --base-url https://api.example.com/v1
 ```
+
+*(Using `https://get.dingjiai.com/install.ps1` works identically.)*
 
 **DNS-over-HTTPS (DoH) fallback** (if your local DNS cannot resolve `get.dingjiai.com`):
 
@@ -62,10 +72,10 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
-### Option 2: Direct `.exe` Download
+### Option 2: Direct `.zip` Archive or `.exe` Download
 
-1. Download the latest Windows binary (`amd64` or `arm64`) from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases).
-2. Double-click `agent-onboard.exe` or run it in PowerShell:
+1. Download the latest Windows release archive (`agent-onboard_<version>_windows_<arch>.zip`, containing `agent-onboard.exe`, `LICENSE`, and `README*`) or the standalone `.exe` binary (`amd64` or `arm64`) from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases).
+2. If you downloaded the `.zip` archive, extract it to a regular folder first, then double-click `agent-onboard.exe` or run it in PowerShell:
 
 ```powershell
 .\agent-onboard.exe
@@ -86,6 +96,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard` | Default one-command onboarding wizard (`doctor` → `install` → `configure`) |
 | `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App) |
 | `agent-onboard doctor --json` | Output structured, secret-free JSON diagnostics for automated troubleshooting and issue reports |
+| `agent-onboard doctor --bundle` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default; use `--bundle-out <path>` to choose a custom path) |
 | `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors with automatic failover into user directories |
 | `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--model`) |
 | `agent-onboard verify` | Explicitly send a minimal `POST /responses` probe (small normal token cost) |

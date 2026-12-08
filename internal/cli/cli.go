@@ -63,10 +63,12 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if showHelp {
 			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard doctor [选项]
 
-只读检查系统版本、架构、系统代理、环境健康度、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。
+只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。
 
 选项：
-  --json    以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）`)
+  --json                  以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）
+  --bundle                导出脱敏诊断包 ZIP 到桌面（不含 API Key 与敏感配置）
+  --bundle-out <路径>     指定脱敏诊断包 ZIP 的输出文件或目录路径（自动启用 --bundle）`)
 			return nil
 		}
 		_, err = a.Engine.RunDoctorWithOptions(ctx, opts)
@@ -177,7 +179,7 @@ func (a *App) printHelp(w io.Writer) {
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard configure        重新修改接口地址、API Key 或默认模型
   agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
-  agent-onboard doctor           只读环境体检（支持 --json 输出，不改动电脑任何设置）
+  agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
   agent-onboard install          仅安装便携版 Node.js 与 Codex CLI
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
@@ -242,6 +244,8 @@ func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
 		help bool
 	)
 	fs.BoolVar(&opts.JSON, "json", false, "")
+	fs.BoolVar(&opts.Bundle, "bundle", false, "")
+	fs.StringVar(&opts.BundleOut, "bundle-out", "", "")
 	fs.BoolVar(&help, "h", false, "")
 	fs.BoolVar(&help, "help", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -259,6 +263,10 @@ func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
 			Cause: "参数数量超出预期。",
 			Fix:   []string{"运行 agent-onboard doctor --help 查看正确用法。"},
 		}
+	}
+	opts.BundleOut = strings.TrimSpace(opts.BundleOut)
+	if opts.BundleOut != "" {
+		opts.Bundle = true
 	}
 	return opts, false, nil
 }

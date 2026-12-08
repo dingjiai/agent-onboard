@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
@@ -447,9 +448,360 @@ func TestRunDoctorProxyModesAndClassifiedMirrorErrors(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	for _, key := range []string{"os", "proxy", "env_audit", "free_disk_bytes", "mirror_reachable", "items"} {
+	for _, key := range []string{"os", "proxy", "env_audit", "clock_skew", "free_disk_bytes", "mirror_reachable", "items"} {
 		if _, ok := decoded[key]; !ok {
 			t.Fatalf("missing expected JSON key %q in %s", key, string(raw))
 		}
+	}
+}
+
+func TestRunDoctorClockSkewHTTPDateAndAgeGuards(t *testing.T) {
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	cleanAudit := func(string, string) EnvAudit { return EnvAudit{System32InPath: true} }
+	baseTime := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	runWithServer := func(t *testing.T, status int, dateHdr, ageHdr string, localTimes []time.Time) *Report {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if dateHdr != "" {
+				w.Header().Set("Date", dateHdr)
+			}
+			if ageHdr != "" {
+				w.Header().Set("Age", ageHdr)
+			}
+			w.WriteHeader(status)
+		}))
+		defer srv.Close()
+
+		idx := 0
+		nowFn := func() time.Time {
+			if idx < len(localTimes) {
+				ts := localTimes[idx]
+				idx++
+				return ts
+			}
+			return localTimes[len(localTimes)-1]
+		}
+
+		return Run(context.Background(), Options{
+			AppHome:        t.TempDir(),
+			CodexHome:      t.TempDir(),
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &winOS,
+			ProxyOverride:  &direct,
+			EnvAuditFn:     cleanAudit,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+			NowFn:          nowFn,
+		})
+	}
+
+	findItem := func(rep *Report, name string) *CheckItem {
+		for i := range rep.Items {
+			if rep.Items[i].Name == name {
+				return &rep.Items[i]
+			}
+		}
+		return nil
+	}
+
+	t.Run("local_clock_fast_by_12m_emits_warn", func(t *testing.T) {
+		// Server Date = 12:00:00Z; local midpoint = 12:12:02Z (start 12:12:00, end 12:12:04).
+		rep := runWithServer(
+			t,
+			http.StatusOK,
+			baseTime.Format(http.TimeFormat),
+			"",
+			[]time.Time{baseTime.Add(12 * time.Minute), baseTime.Add(12*time.Minute + 4*time.Second)},
+		)
+		if !rep.ClockSkew.Checked || !rep.ClockSkew.Skewed || rep.ClockSkew.Source != "http_date" {
+			t.Fatalf("unexpected ClockSkew: %+v", rep.ClockSkew)
+		}
+		if rep.ClockSkew.OffsetSeconds != 722 {
+			t.Fatalf("OffsetSeconds = %d, want 722 (midpoint)", rep.ClockSkew.OffsetSeconds)
+		}
+		if rep.ClockSkew.ServerTime != baseTime.Format(time.RFC3339) {
+			t.Fatalf("ServerTime = %q, want %q", rep.ClockSkew.ServerTime, baseTime.Format(time.RFC3339))
+		}
+		item := findItem(rep, "系统时间")
+		if item == nil || item.Status != StatusWarn {
+			t.Fatalf("expected 系统时间 StatusWarn, got %+v", item)
+		}
+		if !strings.Contains(item.Detail, "快") || !strings.Contains(item.Fix, "设置 → 时间和语言 → 日期和时间 → 立即同步") {
+			t.Fatalf("unexpected 系统时间 item: %+v", item)
+		}
+		if rep.HasBlockingFailure() {
+			t.Fatalf("HTTP Date clock skew should be StatusWarn, not blocking")
+		}
+	})
+
+	t.Run("local_clock_slow_by_2h15m_emits_warn", func(t *testing.T) {
+		rep := runWithServer(
+			t,
+			http.StatusOK,
+			baseTime.Format(http.TimeFormat),
+			"",
+			[]time.Time{baseTime.Add(-2*time.Hour - 15*time.Minute), baseTime.Add(-2*time.Hour - 15*time.Minute)},
+		)
+		if !rep.ClockSkew.Checked || !rep.ClockSkew.Skewed || rep.ClockSkew.OffsetSeconds != -8100 {
+			t.Fatalf("unexpected ClockSkew: %+v", rep.ClockSkew)
+		}
+		item := findItem(rep, "系统时间")
+		if item == nil || item.Status != StatusWarn || !strings.Contains(item.Detail, "慢") || !strings.Contains(item.Detail, "2 小时 15 分钟") {
+			t.Fatalf("unexpected slow clock item: %+v", item)
+		}
+	})
+
+	t.Run("rfc9111_age_adjustment_prevents_false_positive", func(t *testing.T) {
+		// Origin Date is 10m ago, but CDN Age is 600s -> serverNow == baseTime -> 0s skew.
+		rep := runWithServer(
+			t,
+			http.StatusOK,
+			baseTime.Add(-10*time.Minute).Format(http.TimeFormat),
+			"600",
+			[]time.Time{baseTime, baseTime},
+		)
+		if !rep.ClockSkew.Checked || rep.ClockSkew.Skewed || rep.ClockSkew.OffsetSeconds != 0 {
+			t.Fatalf("expected Age-adjusted zero skew, got %+v", rep.ClockSkew)
+		}
+		if item := findItem(rep, "系统时间"); item != nil {
+			t.Fatalf("did not expect 系统时间 warn item when Age adjusts skew to 0, got %+v", item)
+		}
+	})
+
+	t.Run("rfc9111_age_3600_boundary_checked_and_3601_skipped", func(t *testing.T) {
+		// Age == 3600 is still trusted.
+		repOK := runWithServer(
+			t,
+			http.StatusOK,
+			baseTime.Add(-1*time.Hour).Format(http.TimeFormat),
+			"3600",
+			[]time.Time{baseTime, baseTime},
+		)
+		if !repOK.ClockSkew.Checked || repOK.ClockSkew.Skewed || repOK.ClockSkew.OffsetSeconds != 0 {
+			t.Fatalf("expected Age=3600 boundary to be checked, got %+v", repOK.ClockSkew)
+		}
+
+		// Age == 3601 (stale cache) must be skipped to avoid false positives.
+		repSkip := runWithServer(
+			t,
+			http.StatusOK,
+			baseTime.Add(-3*time.Hour).Format(http.TimeFormat),
+			"3601",
+			[]time.Time{baseTime, baseTime},
+		)
+		if repSkip.ClockSkew.Checked || repSkip.ClockSkew.Skewed {
+			t.Fatalf("expected Age>3600 to skip clock skew check, got %+v", repSkip.ClockSkew)
+		}
+		if item := findItem(repSkip, "系统时间"); item != nil {
+			t.Fatalf("did not expect 系统时间 item for stale Age>3600, got %+v", item)
+		}
+	})
+
+	t.Run("status_403_and_500_ignore_date_header", func(t *testing.T) {
+		skewedDate := baseTime.Add(-2 * time.Hour).Format(http.TimeFormat)
+
+		rep403 := runWithServer(t, http.StatusForbidden, skewedDate, "", []time.Time{baseTime, baseTime})
+		if !rep403.MirrorReachable {
+			t.Fatalf("expected HTTP 403 to remain MirrorReachable=true")
+		}
+		if rep403.ClockSkew.Checked || rep403.ClockSkew.Skewed {
+			t.Fatalf("HTTP 403 Date header must not be trusted, got %+v", rep403.ClockSkew)
+		}
+		if item := findItem(rep403, "系统时间"); item != nil {
+			t.Fatalf("did not expect 系统时间 item on HTTP 403, got %+v", item)
+		}
+
+		rep500 := runWithServer(t, http.StatusInternalServerError, skewedDate, "", []time.Time{baseTime, baseTime})
+		if rep500.MirrorReachable {
+			t.Fatalf("expected HTTP 500 to be MirrorReachable=false")
+		}
+		if rep500.ClockSkew.Checked || rep500.ClockSkew.Skewed {
+			t.Fatalf("HTTP 500 Date header must not be trusted, got %+v", rep500.ClockSkew)
+		}
+		if item := findItem(rep500, "系统时间"); item != nil {
+			t.Fatalf("did not expect 系统时间 item on HTTP 500, got %+v", item)
+		}
+	})
+}
+
+func TestRunDoctorTLSCertClockSkewOrderingBeforeMirror(t *testing.T) {
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	cleanAudit := func(string, string) EnvAudit { return EnvAudit{System32InPath: true} }
+
+	tlsClient := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, x509.CertificateInvalidError{Reason: x509.Expired}
+		}),
+	}
+
+	// Case 1: Tools missing (needsInstall=true) -> both 系统时间 and 国内镜像网络 are Blocking,
+	// and 系统时间 appears strictly BEFORE 国内镜像网络 so selectDoctorFixes picks clock sync first.
+	repNeedsInstall := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		CodexHome:      t.TempDir(),
+		MirrorCheckURL: "https://registry.npmmirror.com",
+		HTTPClient:     tlsClient,
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+	})
+
+	if !repNeedsInstall.ClockSkew.Checked || !repNeedsInstall.ClockSkew.Skewed || repNeedsInstall.ClockSkew.Source != "tls_cert" {
+		t.Fatalf("unexpected tls_cert ClockSkew: %+v", repNeedsInstall.ClockSkew)
+	}
+	clockIdx, mirrorIdx := -1, -1
+	for i, it := range repNeedsInstall.Items {
+		if it.Name == "系统时间" {
+			clockIdx = i
+		}
+		if it.Name == "国内镜像网络" {
+			mirrorIdx = i
+		}
+	}
+	if clockIdx < 0 || mirrorIdx < 0 {
+		t.Fatalf("expected both 系统时间 and 国内镜像网络 items, got %+v", repNeedsInstall.Items)
+	}
+	if clockIdx >= mirrorIdx {
+		t.Fatalf("系统时间 (idx=%d) must appear BEFORE 国内镜像网络 (idx=%d)", clockIdx, mirrorIdx)
+	}
+	clockItem := repNeedsInstall.Items[clockIdx]
+	if clockItem.Status != StatusFail || !clockItem.Blocking {
+		t.Fatalf("expected blocking StatusFail for 系统时间 when needsInstall=true, got %+v", clockItem)
+	}
+	if !strings.Contains(clockItem.Fix, "设置 → 时间和语言 → 日期和时间 → 立即同步") {
+		t.Fatalf("expected Windows time-sync fix in 系统时间 item, got %q", clockItem.Fix)
+	}
+
+	// Case 2: Tools already installed (needsInstall=false) -> neither is blocking, order still preserved.
+	repAlreadyInstalled := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		CodexHome:      t.TempDir(),
+		MirrorCheckURL: "https://registry.npmmirror.com",
+		HTTPClient:     tlsClient,
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+	if repAlreadyInstalled.HasBlockingFailure() {
+		t.Fatalf("expected HasBlockingFailure=false when Node & Codex already installed")
+	}
+	clockIdx2, mirrorIdx2 := -1, -1
+	for i, it := range repAlreadyInstalled.Items {
+		if it.Name == "系统时间" {
+			clockIdx2 = i
+		}
+		if it.Name == "国内镜像网络" {
+			mirrorIdx2 = i
+		}
+	}
+	if clockIdx2 < 0 || mirrorIdx2 < 0 || clockIdx2 >= mirrorIdx2 {
+		t.Fatalf("expected 系统时间 before 国内镜像网络 when tools installed, got clock=%d mirror=%d", clockIdx2, mirrorIdx2)
+	}
+}
+
+func TestRunDoctorZipPreviewAndHomePathFlags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	cleanAudit := func(string, string) EnvAudit { return EnvAudit{System32InPath: true} }
+
+	// 1. ZIP-preview launch via ExePathFn + non-ASCII and space paths.
+	base := t.TempDir()
+	appHome := filepath.Join(base, "张三", "agent-onboard")
+	codexHome := filepath.Join(base, "John Doe", ".codex")
+	rep := Run(context.Background(), Options{
+		AppHome:        appHome,
+		CodexHome:      codexHome,
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		ExePathFn: func() (string, error) {
+			return `C:\Users\Alice\AppData\Local\Temp\Temp1_agent-onboard.zip\agent-onboard.exe`, nil
+		},
+	})
+
+	if !rep.EnvAudit.ZipPreview.Detected || rep.EnvAudit.ZipPreview.Archiver != "Windows Explorer" {
+		t.Fatalf("expected ZipPreview detected for Windows Explorer, got %+v", rep.EnvAudit.ZipPreview)
+	}
+	if !rep.EnvAudit.HomeHasNonASCII || !rep.EnvAudit.HomeHasSpaces {
+		t.Fatalf("expected HomeHasNonASCII=true and HomeHasSpaces=true, got %+v", rep.EnvAudit)
+	}
+	var locItem *CheckItem
+	for i := range rep.Items {
+		if rep.Items[i].Name == "运行位置" {
+			locItem = &rep.Items[i]
+		}
+	}
+	if locItem == nil || locItem.Status != StatusWarn {
+		t.Fatalf("expected 运行位置 StatusWarn, got %+v", locItem)
+	}
+	if !strings.Contains(locItem.Detail, "Windows Explorer") || !strings.Contains(locItem.Detail, `%LOCALAPPDATA%\agent-onboard\bin`) {
+		t.Fatalf("unexpected 运行位置 detail: %q", locItem.Detail)
+	}
+	if !strings.Contains(locItem.Fix, "解压") {
+		t.Fatalf("expected extract recommendation in 运行位置 fix: %q", locItem.Fix)
+	}
+
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	jsonStr := string(raw)
+	for _, want := range []string{`"zip_preview"`, `"home_has_non_ascii":true`, `"home_has_spaces":true`, `"clock_skew"`} {
+		if !strings.Contains(jsonStr, want) {
+			t.Fatalf("expected JSON to contain %s, got %s", want, jsonStr)
+		}
+	}
+
+	// 2. Normal exe path + pure ASCII no-space paths -> no 运行位置 item, flags false and omitted.
+	repClean := Run(context.Background(), Options{
+		AppHome:        `C:\ao-test\app`,
+		CodexHome:      `C:\ao-test\codex`,
+		MirrorCheckURL: srv.URL,
+		HTTPClient:     srv.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		ExePathFn: func() (string, error) {
+			return `C:\Tools\agent-onboard.exe`, nil
+		},
+	})
+	if repClean.EnvAudit.ZipPreview.Detected {
+		t.Fatalf("expected ZipPreview.Detected=false for normal path, got %+v", repClean.EnvAudit.ZipPreview)
+	}
+	if repClean.EnvAudit.HomeHasNonASCII || repClean.EnvAudit.HomeHasSpaces {
+		t.Fatalf("expected HomeHasNonASCII=false and HomeHasSpaces=false for pure ASCII paths, got %+v", repClean.EnvAudit)
+	}
+	for _, it := range repClean.Items {
+		if it.Name == "运行位置" {
+			t.Fatalf("did not expect 运行位置 item for normal exe path: %+v", it)
+		}
+	}
+	rawClean, _ := json.Marshal(repClean)
+	if strings.Contains(string(rawClean), "home_has_non_ascii") || strings.Contains(string(rawClean), "home_has_spaces") {
+		t.Fatalf("expected omitempty for false path flags, got %s", string(rawClean))
 	}
 }

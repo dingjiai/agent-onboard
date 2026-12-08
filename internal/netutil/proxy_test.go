@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -520,14 +521,14 @@ func TestClassifyNetworkError(t *testing.T) {
 			err:          x509.CertificateInvalidError{Reason: x509.Expired},
 			cfg:          direct,
 			wantCategory: "tls",
-			wantContains: "系统日期与时间",
+			wantContains: "设置 → 时间和语言 → 日期和时间 → 立即同步",
 		},
 		{
 			name:         "TLS not yet valid string",
 			err:          errors.New("tls: failed to verify certificate: x509: certificate has expired or is not yet valid"),
 			cfg:          direct,
 			wantCategory: "tls",
-			wantContains: "系统日期与时间",
+			wantContains: "设置 → 时间和语言 → 日期和时间 → 立即同步",
 		},
 		{
 			name:         "TLS unknown authority",
@@ -567,6 +568,68 @@ func TestClassifyNetworkError(t *testing.T) {
 			}
 			if !strings.Contains(hint, tc.wantContains) {
 				t.Fatalf("hint = %q, expected to contain %q", hint, tc.wantContains)
+			}
+		})
+	}
+}
+
+func TestIsClockSkewTLSError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "nil error",
+			err:  nil,
+			want: false,
+		},
+		{
+			name: "typed x509 expired",
+			err:  x509.CertificateInvalidError{Reason: x509.Expired},
+			want: true,
+		},
+		{
+			name: "wrapped typed x509 expired",
+			err:  fmt.Errorf("Get https://registry.npmmirror.com: %w", x509.CertificateInvalidError{Reason: x509.Expired}),
+			want: true,
+		},
+		{
+			name: "other x509 invalid reason",
+			err:  x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign},
+			want: false,
+		},
+		{
+			name: "not yet valid message",
+			err:  errors.New("tls: failed to verify certificate: x509: certificate is NOT YET VALID"),
+			want: true,
+		},
+		{
+			name: "has expired message",
+			err:  errors.New("x509: certificate HAS EXPIRED"),
+			want: true,
+		},
+		{
+			name: "unknown authority is not clock skew",
+			err:  x509.UnknownAuthorityError{},
+			want: false,
+		},
+		{
+			name: "dns error is not clock skew",
+			err:  &net.DNSError{Err: "no such host", Name: "example.com"},
+			want: false,
+		},
+		{
+			name: "timeout is not clock skew",
+			err:  context.DeadlineExceeded,
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsClockSkewTLSError(tc.err); got != tc.want {
+				t.Fatalf("IsClockSkewTLSError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

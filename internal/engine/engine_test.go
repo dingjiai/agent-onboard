@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -130,11 +131,11 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	pathStore1 := &memPathStore{val: fakeUserBin}
 	eng1 := &Engine{
-		Version:        "0.1.0-test",
-		UI:             ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
-		AppHome:        appHome1,
-		CodexHome:      t.TempDir(),
-		HTTPClient:     srv.Client(),
+		Version:          "0.1.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
+		AppHome:          appHome1,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
 		PathStore:        pathStore1,
@@ -183,11 +184,11 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 	var out2, errOut2 bytes.Buffer
 	pathStore2 := &memPathStore{val: fakeUserBin}
 	eng2 := &Engine{
-		Version:        "0.1.0-test",
-		UI:             ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
-		AppHome:        appHome2,
-		CodexHome:      t.TempDir(),
-		HTTPClient:     srv.Client(),
+		Version:          "0.1.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
+		AppHome:          appHome2,
+		CodexHome:        t.TempDir(),
+		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
 		PathStore:        pathStore2,
@@ -1348,5 +1349,504 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	}
 	if !strings.Contains(outUpd.String(), "[提示]") || !strings.Contains(outUpd.String(), "127.0.0.1:7890") {
 		t.Fatalf("expected dead WinINET proxy warn notice in RunUpdate, got:\n%s", outUpd.String())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type stubWarningWriter struct {
+	codexHome string
+	warnings  []string
+}
+
+func (s *stubWarningWriter) ClientID() string { return "codex" }
+func (s *stubWarningWriter) TargetPaths() []string {
+	return []string{filepath.Join(s.codexHome, "config.toml"), filepath.Join(s.codexHome, "auth.json")}
+}
+func (s *stubWarningWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
+	return &config.WriteResult{
+		WrittenPaths: s.TargetPaths(),
+		BackupDir:    filepath.Join(s.codexHome, "backup-agent-onboard"),
+		Warnings:     append([]string(nil), s.warnings...),
+	}, nil
+}
+func (s *stubWarningWriter) Restore(config.RestoreOptions) error { return nil }
+func (s *stubWarningWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	return nil, errors.New("unused")
+}
+
+func inspectBundleZip(t *testing.T, zipPath string) map[string][]byte {
+	t.Helper()
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open bundle zip %s: %v", zipPath, err)
+	}
+	defer zr.Close()
+	out := make(map[string][]byte, len(zr.File))
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open zip entry %s: %v", f.Name, err)
+		}
+		var buf bytes.Buffer
+		if _, err := buf.ReadFrom(rc); err != nil {
+			_ = rc.Close()
+			t.Fatalf("read zip entry %s: %v", f.Name, err)
+		}
+		_ = rc.Close()
+		out[f.Name] = buf.Bytes()
+	}
+	return out
+}
+
+func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	secret := "sk-bundle-engine-secret-9988776655"
+	fixedNow := func() time.Time { return time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC) }
+
+	newEnv := func(t *testing.T, osInfo detect.OSInfo) (*Engine, *bytes.Buffer, *bytes.Buffer, string) {
+		t.Helper()
+		appHome := t.TempDir()
+		codexHome := t.TempDir()
+		desktopDir := t.TempDir()
+		fakeHome := t.TempDir()
+		fakeCwd := t.TempDir()
+		fakeTemp := t.TempDir()
+
+		// Seed state.json, diag log, and sensitive auth.json/config.toml (must NEVER enter zip).
+		st := state.New("0.2.0-test")
+		st.MarkStep("doctor")
+		if err := state.Save(appHome, st); err != nil {
+			t.Fatalf("state.Save: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"`+secret+`"}`), 0o600); err != nil {
+			t.Fatalf("seed auth.json: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"gpt-5.4\"\n"), 0o600); err != nil {
+			t.Fatalf("seed config.toml: %v", err)
+		}
+
+		logger, err := ui.NewDiagLogger(filepath.Join(appHome, "logs"), 5)
+		if err != nil {
+			t.Fatalf("NewDiagLogger: %v", err)
+		}
+		t.Cleanup(func() { _ = logger.Close() })
+
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		p.Logger = logger
+		p.RegisterSecret(secret)
+
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		eng := &Engine{
+			Version:             "0.2.0-test",
+			UI:                  p,
+			AppHome:             appHome,
+			CodexHome:           codexHome,
+			HTTPClient:          srv.Client(),
+			NpmRegistry:         srv.URL,
+			ProxyOverride:       &direct,
+			NowFn:               fixedNow,
+			DesktopDirFn:        func() (string, error) { return desktopDir, nil },
+			BundleUserHomeDirFn: func() (string, error) { return fakeHome, nil },
+			BundleCwdFn:         func() (string, error) { return fakeCwd, nil },
+			BundleTempDirFn:     func() string { return fakeTemp },
+			EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &osInfo,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+				DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+			},
+		}
+		return eng, &out, &errOut, desktopDir
+	}
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	// 1. Text mode `doctor --bundle` writes zip into injected Desktop dir with valid doctor.json and no secrets.
+	eng1, out1, _, desktop1 := newEnv(t, win11)
+	if _, err := eng1.RunDoctorWithOptions(context.Background(), DoctorOptions{Bundle: true}); err != nil {
+		t.Fatalf("doctor --bundle failed: %v", err)
+	}
+	wantZip1 := filepath.Join(desktop1, "agent-onboard-diag-20261207-153000.zip")
+	if !strings.Contains(out1.String(), "已导出脱敏诊断包："+wantZip1) {
+		t.Fatalf("expected bundle OK path %q in stdout:\n%s", wantZip1, out1.String())
+	}
+	files1 := inspectBundleZip(t, wantZip1)
+	if _, ok := files1["doctor.json"]; !ok {
+		t.Fatalf("missing doctor.json in bundle")
+	}
+	if _, ok := files1["auth.json"]; ok {
+		t.Fatalf("auth.json must NEVER be included in bundle")
+	}
+	if _, ok := files1["config.toml"]; ok {
+		t.Fatalf("config.toml must NEVER be included in bundle")
+	}
+	for name, content := range files1 {
+		if strings.Contains(string(content), secret) {
+			t.Fatalf("bundle entry %s leaked secret!", name)
+		}
+	}
+	var docParsed map[string]any
+	if err := json.Unmarshal(files1["doctor.json"], &docParsed); err != nil {
+		t.Fatalf("doctor.json inside zip is not valid JSON: %v", err)
+	}
+
+	// 2. Combined `doctor --json --bundle` keeps stdout 100% pure JSON including bundle_path.
+	eng2, out2, _, desktop2 := newEnv(t, win11)
+	if _, err := eng2.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, Bundle: true}); err != nil {
+		t.Fatalf("doctor --json --bundle failed: %v", err)
+	}
+	raw2 := strings.TrimSpace(out2.String())
+	if !strings.HasPrefix(raw2, "{") || !strings.HasSuffix(raw2, "}") {
+		t.Fatalf("stdout must be pure JSON, got:\n%s", raw2)
+	}
+	var env2 struct {
+		SchemaVersion  int           `json:"schema_version"`
+		Version        string        `json:"version"`
+		Report         detect.Report `json:"report"`
+		BundlePath     string        `json:"bundle_path"`
+		BundleWarnings []string      `json:"bundle_warnings"`
+	}
+	if err := json.Unmarshal([]byte(raw2), &env2); err != nil {
+		t.Fatalf("parse doctor --json --bundle stdout: %v\nraw:\n%s", err, raw2)
+	}
+	wantZip2 := filepath.Join(desktop2, "agent-onboard-diag-20261207-153000.zip")
+	if env2.BundlePath != wantZip2 {
+		t.Fatalf("bundle_path = %q, want %q", env2.BundlePath, wantZip2)
+	}
+	files2 := inspectBundleZip(t, env2.BundlePath)
+	if _, ok := files2["doctor.json"]; !ok {
+		t.Fatalf("missing doctor.json in --json --bundle zip")
+	}
+
+	// 3. Blocking failure environment STILL emits the diagnostic bundle before returning ExitEnvBlocked!
+	badOS := detect.OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统版本过旧"}
+	eng3, out3, _, desktop3 := newEnv(t, badOS)
+	_, err3 := eng3.RunDoctorWithOptions(context.Background(), DoctorOptions{Bundle: true})
+	if err3 == nil || ui.ErrorExitCode(err3) != ui.ExitEnvBlocked {
+		t.Fatalf("expected ExitEnvBlocked, got %v", err3)
+	}
+	wantZip3 := filepath.Join(desktop3, "agent-onboard-diag-20261207-153000.zip")
+	if _, statErr := os.Stat(wantZip3); statErr != nil {
+		t.Fatalf("expected bundle created even on blocking failure: %v", statErr)
+	}
+	if !strings.Contains(out3.String(), "已导出脱敏诊断包："+wantZip3) {
+		t.Fatalf("expected bundle path printed before ExitEnvBlocked:\n%s", out3.String())
+	}
+
+	// 4. Blocking failure with BOTH --json and --bundle emits pure JSON with bundle_path AND returns ExitEnvBlocked!
+	eng4, out4, _, _ := newEnv(t, badOS)
+	customOut4 := filepath.Join(t.TempDir(), "broken-diag.zip")
+	_, err4 := eng4.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, BundleOut: customOut4})
+	if err4 == nil || ui.ErrorExitCode(err4) != ui.ExitEnvBlocked {
+		t.Fatalf("expected ExitEnvBlocked in --json --bundle-out, got %v", err4)
+	}
+	var env4 struct {
+		BundlePath string `json:"bundle_path"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out4.String())), &env4); err != nil {
+		t.Fatalf("expected pure valid JSON on blocking --json --bundle-out: %v\nraw:\n%s", err, out4.String())
+	}
+	if env4.BundlePath != customOut4 {
+		t.Fatalf("bundle_path = %q, want %q", env4.BundlePath, customOut4)
+	}
+	if _, statErr := os.Stat(customOut4); statErr != nil {
+		t.Fatalf("expected custom bundle zip created on disk: %v", statErr)
+	}
+}
+
+func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	codexHome := t.TempDir()
+	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-menu6-secret-1234567890",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	desktopDir := t.TempDir()
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader("6\n"), &out, &errOut)
+	p.IsTTYFunc = func() bool { return true }
+
+	eng := &Engine{
+		Version:             "v0.2.0-test",
+		UI:                  p,
+		AppHome:             t.TempDir(),
+		CodexHome:           codexHome,
+		HTTPClient:          srv.Client(),
+		NpmRegistry:         srv.URL,
+		ProxyOverride:       &direct,
+		DoubleClickCheckFn:  func() bool { return true },
+		NowFn:               func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) },
+		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
+		BundleUserHomeDirFn: func() (string, error) { return t.TempDir(), nil },
+		BundleCwdFn:         func() (string, error) { return t.TempDir(), nil },
+		BundleTempDirFn:     func() string { return t.TempDir() },
+		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		},
+	}
+
+	if err := eng.RunDefault(context.Background()); err != nil {
+		t.Fatalf("quick menu choice 6 failed: %v", err)
+	}
+	wantZip := filepath.Join(desktopDir, "agent-onboard-diag-20261207-160000.zip")
+	if _, err := os.Stat(wantZip); err != nil {
+		t.Fatalf("expected bundle created at %s: %v", wantZip, err)
+	}
+	if !strings.Contains(out.String(), "[6] 导出脱敏诊断包") || !strings.Contains(out.String(), wantZip) {
+		t.Fatalf("unexpected quick menu [6] output:\n%s", out.String())
+	}
+}
+
+func TestRunUpdateBlockedInZipPreviewMakesZeroHTTPRequests(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	zipPreviewExe := filepath.Join(t.TempDir(), "Temp1_agent-onboard_v1.0.0.zip", "agent-onboard.exe")
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:           "0.2.0",
+		UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:           t.TempDir(),
+		CodexHome:         t.TempDir(),
+		HTTPClient:        srv.Client(),
+		UpdateManifestURL: srv.URL + "/manifest.json",
+		ExePathFn:         func() (string, error) { return zipPreviewExe, nil },
+	}
+
+	for _, opts := range []UpdateOptions{{}, {CheckOnly: true}} {
+		err := eng.RunUpdate(context.Background(), opts)
+		if err == nil {
+			t.Fatalf("expected ZIP-preview hard block for opts=%+v", opts)
+		}
+		if got := ui.ErrorExitCode(err); got != ui.ExitEnvBlocked {
+			t.Fatalf("exit code = %d, want %d (err=%v)", got, ui.ExitEnvBlocked, err)
+		}
+		var ue *ui.UserError
+		if !errors.As(err, &ue) || !strings.Contains(ue.Title, "压缩包预览目录") {
+			t.Fatalf("expected ZIP-preview UserError title, got: %v", err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("RunUpdate in ZIP-preview must make 0 HTTP requests, got %d", hits.Load())
+	}
+}
+
+func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	previewDir := filepath.Join(t.TempDir(), "Temp1_agent-onboard_v1.0.0.zip")
+	if err := os.MkdirAll(previewDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previewExe := filepath.Join(previewDir, "agent-onboard.exe")
+	if err := os.WriteFile(previewExe, []byte("zip-preview-binary-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	codexHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "user-bin")
+	userStore := &memPathStore{val: existingPath}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:          "0.2.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:          appHome,
+		CodexHome:        codexHome,
+		HTTPClient:       srv.Client(),
+		NpmRegistry:      srv.URL,
+		ProxyOverride:    &direct,
+		PathStore:        userStore,
+		MachinePathStore: &memPathStore{},
+		ExePathFn:        func() (string, error) { return previewExe, nil },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			CodexHome:      codexHome,
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return filepath.Join(existingPath, "node.exe"), "v22.14.0", true
+				}
+				return filepath.Join(existingPath, "codex.cmd"), "0.174.0", true
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	rep, err := eng.RunInstall(context.Background())
+	if err != nil {
+		t.Fatalf("RunInstall from ZIP preview must NOT be blocked, got: %v", err)
+	}
+	if !rep.EnvAudit.ZipPreview.Detected {
+		t.Fatalf("expected ZipPreview.Detected=true via ExePathFn pass-through")
+	}
+	if !strings.Contains(out.String(), "运行位置") {
+		t.Fatalf("expected ZIP-preview warning item in doctor output:\n%s", out.String())
+	}
+	rescuedExe := filepath.Join(appHome, "bin", "agent-onboard.exe")
+	if got, err := os.ReadFile(rescuedExe); err != nil || string(got) != "zip-preview-binary-v1" {
+		t.Fatalf("expected static exe rescued to %s, err=%v got=%q", rescuedExe, err, string(got))
+	}
+
+	// Verify printWrapUp reminds the user to use the installed binary going forward.
+	out.Reset()
+	eng.printWrapUp(rep)
+	if !strings.Contains(out.String(), rescuedExe) || !strings.Contains(out.String(), "请勿继续从压缩包预览窗口") {
+		t.Fatalf("expected ZIP-preview reminder in wrap-up:\n%s", out.String())
+	}
+}
+
+func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
+	skewClient := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, x509.CertificateInvalidError{Reason: x509.Expired, Detail: "current time is before notBefore"}
+		}),
+	}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:       "0.2.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		HTTPClient:    skewClient,
+		NpmRegistry:   "https://registry.npmmirror.com",
+		ProxyOverride: &direct,
+		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: "https://registry.npmmirror.com",
+			HTTPClient:     skewClient,
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	rep, err := eng.RunInstall(context.Background())
+	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
+		t.Fatalf("expected ExitEnvBlocked on TLS clock skew when install needed, got %v", err)
+	}
+	if !rep.ClockSkew.Skewed || rep.ClockSkew.Source != "tls_cert" {
+		t.Fatalf("expected tls_cert ClockSkew, got %+v", rep.ClockSkew)
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || len(ue.Fix) == 0 {
+		t.Fatalf("expected UserError with Fix, got %v", err)
+	}
+	if !strings.Contains(ue.Fix[0], "设置 → 时间和语言 → 日期和时间 → 立即同步") {
+		t.Fatalf("expected Windows time-sync fix FIRST, got Fix=%v", ue.Fix)
+	}
+	if !strings.Contains(out.String(), "主要修复建议（根因优先）：请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」") {
+		t.Fatalf("expected primaryFix to highlight Windows clock sync, got:\n%s", out.String())
+	}
+}
+
+func TestRunConfigureLogsWriteResultWarningsToDiagLogger(t *testing.T) {
+	secret := "sk-warn-config-secret-55667788"
+	t.Setenv("AGENT_ONBOARD_API_KEY", secret)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	logger, err := ui.NewDiagLogger(filepath.Join(appHome, "logs"), 5)
+	if err != nil {
+		t.Fatalf("NewDiagLogger: %v", err)
+	}
+	defer logger.Close()
+
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.Logger = logger
+
+	warnText := "当前文件系统不支持 NTFS ACL，已跳过 auth.json 权限加固"
+	eng := &Engine{
+		Version:    "0.2.0-test",
+		UI:         p,
+		AppHome:    appHome,
+		CodexHome:  codexHome,
+		HTTPClient: srv.Client(),
+		ConfigWriterFn: func(home string) config.Writer {
+			return &stubWarningWriter{
+				codexHome: home,
+				warnings:  []string{warnText},
+			}
+		},
+	}
+
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure: %v", err)
+	}
+	if err := logger.Sync(); err != nil {
+		t.Fatalf("logger.Sync: %v", err)
+	}
+	logRaw, err := os.ReadFile(logger.Path())
+	if err != nil {
+		t.Fatalf("read diag log: %v", err)
+	}
+	if !strings.Contains(out.String(), warnText) {
+		t.Fatalf("expected ACL warning in output:\n%s", out.String())
+	}
+	if !strings.Contains(string(logRaw), `"level":"warn"`) || !strings.Contains(string(logRaw), warnText) {
+		t.Fatalf("expected ACL warning recorded in DiagLogger:\n%s", string(logRaw))
+	}
+	if strings.Contains(string(logRaw), secret) || strings.Contains(out.String(), secret) {
+		t.Fatalf("secret leaked in log or stdout!")
 	}
 }

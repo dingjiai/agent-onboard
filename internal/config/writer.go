@@ -11,6 +11,7 @@ type WriteOptions struct {
 type WriteResult struct {
 	WrittenPaths []string
 	BackupDir    string
+	Warnings     []string
 }
 
 // RestoreOptions controls configuration rollback behavior.

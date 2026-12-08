@@ -17,6 +17,9 @@ import (
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
+// writePrivateFileWithReport is a package seam defaulting to state.AtomicWritePrivateFileWithReport.
+var writePrivateFileWithReport = state.AtomicWritePrivateFileWithReport
+
 func stripUTF8BOM(b []byte) []byte {
 	return bytes.TrimPrefix(b, utf8BOM)
 }
@@ -112,19 +115,26 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	backupDir := w.BackupDir()
 	existingManifest, _ := readManifest(backupDir)
 
-	if err := ensureFileBackup(backupDir, existingManifest, "config.toml", origConfig, configExisted); err != nil {
+	var warnings []string
+	if warn, err := ensureFileBackup(backupDir, existingManifest, "config.toml", origConfig, configExisted); err != nil {
 		return nil, err
+	} else if warn != "" {
+		warnings = appendUniqueWarning(warnings, warn)
 	}
-	if err := ensureFileBackup(backupDir, existingManifest, "auth.json", origAuth, authExisted); err != nil {
+	if warn, err := ensureFileBackup(backupDir, existingManifest, "auth.json", origAuth, authExisted); err != nil {
 		return nil, err
+	} else if warn != "" {
+		warnings = appendUniqueWarning(warnings, warn)
 	}
 
 	if err := state.AtomicWriteFile(configPath, []byte(updatedTOML), 0o600); err != nil {
 		return nil, fmt.Errorf("写入 config.toml 失败：%w", err)
 	}
-	if err := state.AtomicWriteFile(authPath, updatedAuth, 0o600); err != nil {
+	if _, warn, err := writePrivateFileWithReport(authPath, updatedAuth, 0o600); err != nil {
 		rollbackFile(configPath, origConfig, configExisted)
 		return nil, fmt.Errorf("写入 auth.json 失败：%w", err)
+	} else if warn != "" {
+		warnings = appendUniqueWarning(warnings, warn)
 	}
 
 	m := backupManifest{
@@ -170,6 +180,7 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	return &WriteResult{
 		WrittenPaths: writtenPaths,
 		BackupDir:    backupDir,
+		Warnings:     warnings,
 	}, nil
 }
 
@@ -214,8 +225,14 @@ func (w *CodexWriter) Restore(opts RestoreOptions) error {
 			if err != nil {
 				return fmt.Errorf("读取备份文件 %s 失败：%w", name, err)
 			}
-			if err := state.AtomicWriteFile(targetPath, backupData, 0o600); err != nil {
-				return fmt.Errorf("还原 %s 失败：%w", name, err)
+			if isPrivateConfigFile(name) {
+				if _, _, err := writePrivateFileWithReport(targetPath, backupData, 0o600); err != nil {
+					return fmt.Errorf("还原 %s 失败：%w", name, err)
+				}
+			} else {
+				if err := state.AtomicWriteFile(targetPath, backupData, 0o600); err != nil {
+					return fmt.Errorf("还原 %s 失败：%w", name, err)
+				}
 			}
 		} else {
 			if err := os.Remove(targetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -509,29 +526,54 @@ func readManifest(backupDir string) (*backupManifest, error) {
 	return &m, nil
 }
 
-func ensureFileBackup(backupDir string, existing *backupManifest, name string, original []byte, existed bool) error {
+func ensureFileBackup(backupDir string, existing *backupManifest, name string, original []byte, existed bool) (string, error) {
 	if existing != nil {
 		if _, alreadyBackedUp := existing.Files[name]; alreadyBackedUp {
-			return nil
+			return "", nil
 		}
 	}
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		return fmt.Errorf("创建备份目录失败：%w", err)
+		return "", fmt.Errorf("创建备份目录失败：%w", err)
 	}
 	if existed {
-		if err := state.AtomicWriteFile(filepath.Join(backupDir, name), original, 0o600); err != nil {
-			return fmt.Errorf("备份 %s 失败：%w", name, err)
+		target := filepath.Join(backupDir, name)
+		if isPrivateConfigFile(name) {
+			_, warn, err := writePrivateFileWithReport(target, original, 0o600)
+			if err != nil {
+				return "", fmt.Errorf("备份 %s 失败：%w", name, err)
+			}
+			return warn, nil
+		}
+		if err := state.AtomicWriteFile(target, original, 0o600); err != nil {
+			return "", fmt.Errorf("备份 %s 失败：%w", name, err)
 		}
 	}
-	return nil
+	return "", nil
 }
 
 func rollbackFile(path string, original []byte, existed bool) {
 	if existed {
-		_ = state.AtomicWriteFile(path, original, 0o600)
+		if isPrivateConfigFile(path) {
+			_, _, _ = writePrivateFileWithReport(path, original, 0o600)
+		} else {
+			_ = state.AtomicWriteFile(path, original, 0o600)
+		}
 	} else {
 		_ = os.Remove(path)
 	}
+}
+
+func isPrivateConfigFile(name string) bool {
+	return strings.EqualFold(filepath.Base(name), "auth.json")
+}
+
+func appendUniqueWarning(list []string, warn string) []string {
+	for _, existing := range list {
+		if existing == warn {
+			return list
+		}
+	}
+	return append(list, warn)
 }
 
 func sha256Hex(data []byte) string {

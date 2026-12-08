@@ -1,0 +1,343 @@
+# agent-onboard single-source Windows release build, verification, and packaging script.
+# Compatible with Windows PowerShell 5.1 and PowerShell 7+ (pwsh).
+#
+# Phases:
+#   -Phase build   : Stamp dynamic winres metadata, build windows/amd64 & windows/arm64 .exe,
+#                    verify PE VersionInfo + embedded manifest XML, clean up temp & .syso files.
+#   -Phase package : Verify Authenticode signatures (strict | test | none), create .zip archives,
+#                    generate checksums.txt and backward-compatible manifest.json.
+#   -Phase all     : Run build followed by package.
+
+[CmdletBinding()]
+param(
+    [ValidateSet('build', 'package', 'all')]
+    [string]$Phase = 'all',
+
+    [Parameter(Mandatory = $true)]
+    [string]$Version,
+
+    [string]$OutputDir = 'dist',
+
+    [string]$Repo = 'dingjiai/agent-onboard',
+
+    [string]$PublicBaseUrl = '',
+
+    [ValidateSet('strict', 'test', 'none')]
+    [string]$VerifySignedMode = 'none',
+
+    [string]$ExpectedSignerSubject = 'SignPath Foundation',
+
+    [string[]]$Arches = @('amd64', 'arm64')
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Set-StrictMode -Version Latest
+
+if ($Phase -eq 'build' -and $VerifySignedMode -ne 'none') {
+    throw "-VerifySignedMode '$VerifySignedMode' cannot be used with -Phase build (binaries are unsigned until signed before -Phase package)."
+}
+
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$outDirAbs = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
+    $OutputDir
+} else {
+    Join-Path $repoRoot $OutputDir
+}
+
+$Version = $Version.Trim()
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    throw "Version must not be empty."
+}
+$cleanVer = $Version.TrimStart('v', 'V')
+if ($cleanVer -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?') {
+    $fourth = if ($Matches[4]) { $Matches[4] } else { '0' }
+    $numVer = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$fourth"
+} else {
+    throw "Version '$Version' must start with semantic version X.Y.Z (e.g. v1.0.0 or v0.1.0-rc.1)."
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Assert-PEEmbeddedMetadata {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [Parameter(Mandatory = $true)][string]$ExpectedCleanVersion,
+        [Parameter(Mandatory = $true)][string]$ExpectedNumericVersion
+    )
+
+    if (-not (Test-Path -LiteralPath $ExePath)) {
+        throw "Expected binary not found: $ExePath"
+    }
+
+    $vi = (Get-Item -LiteralPath $ExePath).VersionInfo
+    if ($vi.ProductName -ne 'agent-onboard') {
+        throw "PE ProductName mismatch on ${ExePath}: expected 'agent-onboard', got '$($vi.ProductName)'"
+    }
+    if ($vi.ProductVersion -ne $ExpectedCleanVersion) {
+        throw "PE ProductVersion mismatch on ${ExePath}: expected '$ExpectedCleanVersion', got '$($vi.ProductVersion)'"
+    }
+    if ($vi.FileVersion -ne $ExpectedNumericVersion) {
+        throw "PE FileVersion mismatch on ${ExePath}: expected '$ExpectedNumericVersion', got '$($vi.FileVersion)'"
+    }
+
+    $rawBytes = [System.IO.File]::ReadAllBytes($ExePath)
+    $asciiText = [System.Text.Encoding]::ASCII.GetString($rawBytes)
+    $expectedVerAttr = 'version="' + $ExpectedNumericVersion + '"'
+    if ($asciiText.IndexOf('assemblyIdentity', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Embedded PE manifest XML missing assemblyIdentity in $ExePath"
+    }
+    if ($asciiText.IndexOf('DingJiaAI.agent-onboard', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Embedded PE manifest XML missing DingJiaAI.agent-onboard identity in $ExePath"
+    }
+    if ($asciiText.IndexOf($expectedVerAttr, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Embedded PE manifest XML missing $expectedVerAttr in $ExePath"
+    }
+    if ($asciiText.IndexOf('asInvoker', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Embedded PE manifest XML missing asInvoker execution level in $ExePath"
+    }
+
+    Write-Host "Verified PE metadata & manifest ($ExePath): ProductVersion=$($vi.ProductVersion), FileVersion=$($vi.FileVersion), manifest=$expectedVerAttr + asInvoker"
+}
+
+function Assert-AuthenticodeGate {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExePath,
+        [Parameter(Mandatory = $true)][string]$Mode,
+        [Parameter(Mandatory = $true)][string]$SignerSubject
+    )
+
+    if ($Mode -eq 'none') {
+        Write-Host "Authenticode verification skipped (VerifySignedMode=none): $ExePath"
+        return
+    }
+
+    $sig = Get-AuthenticodeSignature -LiteralPath $ExePath
+    $signerSubj = if ($null -ne $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+    $tsSubj = if ($null -ne $sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { '<none>' }
+
+    if ($Mode -eq 'strict') {
+        if ($sig.Status -ne 'Valid') {
+            throw "Strict Authenticode gate failed for ${ExePath}: Status=$($sig.Status) ($($sig.StatusMessage))"
+        }
+        if ($null -eq $sig.SignerCertificate) {
+            throw "Strict Authenticode gate failed for ${ExePath}: SignerCertificate is null."
+        }
+        if ($null -eq $sig.TimeStamperCertificate) {
+            throw "Strict Authenticode gate failed for ${ExePath}: TimeStamperCertificate (RFC 3161 timestamp) is missing."
+        }
+        if ([string]::IsNullOrWhiteSpace($SignerSubject) -or ($sig.SignerCertificate.Subject -notlike "*$SignerSubject*")) {
+            throw "Strict Authenticode gate failed for ${ExePath}: Signer subject '$signerSubj' does not match expected '*$SignerSubject*'."
+        }
+        Write-Host "Verified strict Authenticode ($ExePath): Status=$($sig.Status), Signer=$signerSubj, Timestamp=$tsSubj"
+        return
+    }
+
+    if ($Mode -eq 'test') {
+        if ($null -eq $sig.SignerCertificate) {
+            throw "Test Authenticode gate failed for ${ExePath}: SignerCertificate is null (Status=$($sig.Status))."
+        }
+        if ($sig.Status -in @('NotSigned', 'HashMismatch')) {
+            throw "Test Authenticode gate failed for ${ExePath}: Status=$($sig.Status) ($($sig.StatusMessage))"
+        }
+        Write-Host "Verified test Authenticode ($ExePath): Status=$($sig.Status), Signer=$signerSubj, Timestamp=$tsSubj"
+        return
+    }
+
+    throw "Unknown VerifySignedMode: $Mode"
+}
+
+function Invoke-BuildPhase {
+    New-Item -ItemType Directory -Force -Path $outDirAbs | Out-Null
+
+    $winresSourcePath = Join-Path $repoRoot 'winres\winres.json'
+    if (-not (Test-Path -LiteralPath $winresSourcePath)) {
+        throw "winres template not found: $winresSourcePath"
+    }
+
+    $winresText = [System.IO.File]::ReadAllText($winresSourcePath, [System.Text.Encoding]::UTF8)
+    $winresObj = $winresText | ConvertFrom-Json
+
+    # Dynamically stamp BOTH RT_MANIFEST identity version and RT_VERSION fields.
+    $winresObj.RT_MANIFEST.'#1'.'0409'.identity.version = $numVer
+    $winresObj.RT_VERSION.'#1'.'0000'.fixed.file_version = $numVer
+    $winresObj.RT_VERSION.'#1'.'0000'.fixed.product_version = $numVer
+    $winresObj.RT_VERSION.'#1'.'0000'.info.'0409'.FileVersion = $numVer
+    $winresObj.RT_VERSION.'#1'.'0000'.info.'0409'.ProductVersion = $cleanVer
+
+    $tempWinresJson = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-winres-" + [System.Guid]::NewGuid().ToString('N') + ".json")
+    $stampedJson = ($winresObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText($tempWinresJson, $stampedJson + "`n", $utf8NoBom)
+
+    $origCgo = [System.Environment]::GetEnvironmentVariable('CGO_ENABLED', 'Process')
+    $origGoos = [System.Environment]::GetEnvironmentVariable('GOOS', 'Process')
+    $origGoarch = [System.Environment]::GetEnvironmentVariable('GOARCH', 'Process')
+    $sysoDir = Join-Path $repoRoot 'cmd\agent-onboard'
+
+    Push-Location -LiteralPath $repoRoot
+    try {
+        # Clear any stale .syso before generating fresh resources.
+        Get-ChildItem -LiteralPath $sysoDir -Filter 'rsrc_*.syso' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+        $archList = $Arches -join ','
+        Write-Host "Generating Windows PE resources (Version=$Version, FileVersion=$numVer, ProductVersion=$cleanVer, Arches=$archList)..."
+        & go run github.com/tc-hib/go-winres@v0.3.3 make `
+            --in $tempWinresJson `
+            --out cmd/agent-onboard/rsrc `
+            --arch $archList
+        if ($LASTEXITCODE -ne 0) {
+            throw "go-winres failed with exit code $LASTEXITCODE"
+        }
+
+        $commit = 'none'
+        try {
+            $gitOut = & git rev-parse --short HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$gitOut")) {
+                $commit = "$gitOut".Trim()
+            }
+        } catch {
+            $commit = 'none'
+        }
+        $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $ldflags = "-s -w -X main.version=$Version -X main.commit=$commit -X main.date=$buildDate"
+
+        foreach ($arch in $Arches) {
+            $env:CGO_ENABLED = '0'
+            $env:GOOS = 'windows'
+            $env:GOARCH = $arch
+
+            $exeName = "agent-onboard_${Version}_windows_${arch}.exe"
+            $exePath = Join-Path $outDirAbs $exeName
+            Write-Host "Building $exeName..."
+            & go build -trimpath -ldflags $ldflags -o $exePath ./cmd/agent-onboard
+            if ($LASTEXITCODE -ne 0) {
+                throw "go build failed for windows/$arch with exit code $LASTEXITCODE"
+            }
+
+            Assert-PEEmbeddedMetadata -ExePath $exePath -ExpectedCleanVersion $cleanVer -ExpectedNumericVersion $numVer
+        }
+    } finally {
+        [System.Environment]::SetEnvironmentVariable('CGO_ENABLED', $origCgo, 'Process')
+        [System.Environment]::SetEnvironmentVariable('GOOS', $origGoos, 'Process')
+        [System.Environment]::SetEnvironmentVariable('GOARCH', $origGoarch, 'Process')
+        Pop-Location
+
+        if (Test-Path -LiteralPath $tempWinresJson) {
+            Remove-Item -LiteralPath $tempWinresJson -Force -ErrorAction SilentlyContinue
+        }
+        Get-ChildItem -LiteralPath $sysoDir -Filter 'rsrc_*.syso' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-PackagePhase {
+    if (-not (Test-Path -LiteralPath $outDirAbs)) {
+        throw "OutputDir does not exist for package phase: $outDirAbs"
+    }
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $docFiles = @('LICENSE', 'README.md', 'README.zh-CN.md')
+    foreach ($doc in $docFiles) {
+        $docPath = Join-Path $repoRoot $doc
+        if (-not (Test-Path -LiteralPath $docPath)) {
+            throw "Required release documentation file missing: $docPath"
+        }
+    }
+
+    $publicBase = $PublicBaseUrl.Trim().TrimEnd('/')
+    $checksumLines = @()
+    $artifacts = [ordered]@{}
+
+    foreach ($arch in $Arches) {
+        $exeName = "agent-onboard_${Version}_windows_${arch}.exe"
+        $exePath = Join-Path $outDirAbs $exeName
+        if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Missing binary for packaging: $exePath"
+        }
+
+        Assert-PEEmbeddedMetadata -ExePath $exePath -ExpectedCleanVersion $cleanVer -ExpectedNumericVersion $numVer
+        Assert-AuthenticodeGate -ExePath $exePath -Mode $VerifySignedMode -SignerSubject $ExpectedSignerSubject
+
+        $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+        # Package canonical .zip AFTER signing & Authenticode verification.
+        $zipName = "agent-onboard_${Version}_windows_${arch}.zip"
+        $zipPath = Join-Path $outDirAbs $zipName
+        if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+        }
+
+        $zipArchive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zipArchive, $exePath, 'agent-onboard.exe', [System.IO.Compression.CompressionLevel]::Optimal
+            )
+            foreach ($doc in $docFiles) {
+                $docPath = Join-Path $repoRoot $doc
+                [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zipArchive, $docPath, $doc, [System.IO.Compression.CompressionLevel]::Optimal
+                )
+            }
+        } finally {
+            $zipArchive.Dispose()
+        }
+
+        $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "Packaged $zipName (sha256=$zipHash)"
+
+        $checksumLines += "$exeHash  $exeName"
+        $checksumLines += "$zipHash  $zipName"
+
+        $exeGithubUrl = "https://github.com/$Repo/releases/download/$Version/$exeName"
+        $zipGithubUrl = "https://github.com/$Repo/releases/download/$Version/$zipName"
+
+        if (-not [string]::IsNullOrWhiteSpace($publicBase)) {
+            $exeR2Url = "$publicBase/releases/$Version/$exeName"
+            $exePrimaryUrl = $exeR2Url
+            $exeUrls = @($exeR2Url, $exeGithubUrl)
+
+            $zipR2Url = "$publicBase/releases/$Version/$zipName"
+            $zipPrimaryUrl = $zipR2Url
+            $zipUrls = @($zipR2Url, $zipGithubUrl)
+        } else {
+            $exePrimaryUrl = $exeGithubUrl
+            $exeUrls = @($exeGithubUrl)
+
+            $zipPrimaryUrl = $zipGithubUrl
+            $zipUrls = @($zipGithubUrl)
+        }
+
+        $artifacts["windows/$arch"] = [ordered]@{
+            url    = $exePrimaryUrl
+            urls   = $exeUrls
+            sha256 = $exeHash
+            zip    = [ordered]@{
+                url    = $zipPrimaryUrl
+                urls   = $zipUrls
+                sha256 = $zipHash
+            }
+        }
+    }
+
+    $checksumsPath = Join-Path $outDirAbs 'checksums.txt'
+    $checksumsText = ($checksumLines -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($checksumsPath, $checksumsText, $utf8NoBom)
+
+    $manifestObj = [ordered]@{
+        version   = $Version
+        artifacts = $artifacts
+    }
+    $manifestPath = Join-Path $outDirAbs 'manifest.json'
+    $manifestText = (($manifestObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
+    [System.IO.File]::WriteAllText($manifestPath, $manifestText, $utf8NoBom)
+
+    Write-Host "Generated $checksumsPath and $manifestPath"
+}
+
+if ($Phase -in @('build', 'all')) {
+    Invoke-BuildPhase
+}
+if ($Phase -in @('package', 'all')) {
+    Invoke-PackagePhase
+}

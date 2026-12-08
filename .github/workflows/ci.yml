@@ -47,3 +47,136 @@ jobs:
             throw "PowerShell syntax error(s) in scripts/install.ps1:`n$($msgs -join "`n")"
           }
           Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
+
+      - name: Dry-run release build & package (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-release-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          try {
+            & .\scripts\build-release.ps1 `
+              -Phase all `
+              -Version v0.0.0-ci `
+              -OutputDir $tmpDir `
+              -PublicBaseUrl https://get.dingjiai.com `
+              -VerifySignedMode none
+
+            $leftoverSyso = @(Get-ChildItem -Path 'cmd\agent-onboard' -Filter '*.syso' -ErrorAction SilentlyContinue)
+            if ($leftoverSyso.Count -gt 0) {
+              throw "Unexpected leftover .syso file(s): $($leftoverSyso.Name -join ', ')"
+            }
+
+            foreach ($arch in @('amd64', 'arm64')) {
+              $zipPath = Join-Path $tmpDir "agent-onboard_v0.0.0-ci_windows_${arch}.zip"
+              if (-not (Test-Path -LiteralPath $zipPath)) { throw "Missing zip: $zipPath" }
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+              try {
+                $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+              } finally {
+                $zip.Dispose()
+              }
+              foreach ($req in @('agent-onboard.exe', 'LICENSE', 'README.md', 'README.zh-CN.md')) {
+                if ($entries -notcontains $req) {
+                  throw "Zip $zipPath missing required entry '$req' (found: $($entries -join ', '))"
+                }
+              }
+            }
+
+            $manifest = Get-Content -LiteralPath (Join-Path $tmpDir 'manifest.json') -Raw | ConvertFrom-Json
+            if ($manifest.version -ne 'v0.0.0-ci') { throw "Unexpected manifest version: $($manifest.version)" }
+            foreach ($arch in @('amd64', 'arm64')) {
+              $art = $manifest.artifacts."windows/$arch"
+              if (-not $art.url -or -not $art.sha256 -or -not $art.zip.url -or -not $art.zip.sha256) {
+                throw "Incomplete manifest artifact entry for windows/$arch"
+              }
+            }
+            Write-Host "Release dry-run passed (PE metadata, .zip layout, checksums.txt, manifest.json, zero .syso leftovers)."
+          } finally {
+            if (Test-Path -LiteralPath $tmpDir) {
+              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Verify Polyglot landing page via loopback PS 5.1 irm
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-polyglot-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $listener = $null
+          $ps = $null
+          $async = $null
+          try {
+            $stablePath = Join-Path $tmpDir 'index.html'
+            $betaPath = Join-Path $tmpDir 'beta\index.html'
+            & .\scripts\build-polyglot.ps1 -OutputPath $stablePath -Version v0.0.0-ci
+            & .\scripts\build-polyglot.ps1 -OutputPath $betaPath -Version v0.0.0-ci -Beta
+
+            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+            $tcp.Start()
+            $port = $tcp.LocalEndpoint.Port
+            $tcp.Stop()
+
+            $listener = New-Object System.Net.HttpListener
+            $listener.Prefixes.Add("http://127.0.0.1:$port/")
+            $listener.Start()
+
+            $stableBytes = [System.IO.File]::ReadAllBytes($stablePath)
+            $betaBytes = [System.IO.File]::ReadAllBytes($betaPath)
+
+            $ps = [powershell]::Create()
+            [void]$ps.AddScript({
+              param($Listener, $StableBytes, $BetaBytes)
+              for ($i = 0; $i -lt 2; $i++) {
+                $ctx = $Listener.GetContext()
+                $resp = $ctx.Response
+                $resp.ContentType = 'text/html; charset=utf-8'
+                $payload = if ($ctx.Request.Url.AbsolutePath -like '/beta*') { $BetaBytes } else { $StableBytes }
+                $resp.ContentLength64 = $payload.Length
+                $resp.OutputStream.Write($payload, 0, $payload.Length)
+                $resp.OutputStream.Close()
+              }
+            }).AddArgument($listener).AddArgument($stableBytes).AddArgument($betaBytes)
+            $async = $ps.BeginInvoke()
+
+            # Intentionally call bare Invoke-RestMethod WITHOUT -UseBasicParsing in Windows PowerShell 5.1!
+            $stableResp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/" -TimeoutSec 10
+            $betaResp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/beta" -TimeoutSec 10
+
+            foreach ($pair in @(
+              @{ Name = 'stable'; Body = $stableResp; MustContain = "'https://get.dingjiai.com'" },
+              @{ Name = 'beta';   Body = $betaResp;   MustContain = "'https://get.dingjiai.com/beta'" }
+            )) {
+              if ($pair.Body -isnot [System.String]) {
+                throw "PS 5.1 bare irm for $($pair.Name) returned $($pair.Body.GetType().FullName) instead of [System.String]."
+              }
+              $tokens = $null
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseInput($pair.Body, [ref]$tokens, [ref]$errors)
+              if ($errors -and $errors.Count -gt 0) {
+                $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
+                throw "PS 5.1 AST parse error(s) in $($pair.Name) irm response:`n$($msgs -join "`n")"
+              }
+              if ($pair.Body.IndexOf($pair.MustContain, [System.StringComparison]::Ordinal) -lt 0) {
+                throw "PS 5.1 irm $($pair.Name) response missing expected channel marker $($pair.MustContain)."
+              }
+              Write-Host "Verified PS 5.1 bare irm ($($pair.Name)): [System.String], $($pair.Body.Length) chars, $($tokens.Count) tokens, 0 parse errors."
+            }
+
+            [void]$ps.EndInvoke($async)
+          } finally {
+            if ($listener) {
+              try { $listener.Stop() } catch {}
+              try { $listener.Close() } catch {}
+            }
+            if ($ps) {
+              try { $ps.Dispose() } catch {}
+            }
+            if (Test-Path -LiteralPath $tmpDir) {
+              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }

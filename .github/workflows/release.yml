@@ -7,10 +7,11 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release-windows:
-    name: Build, Gate & Publish Windows Release
+    name: Build, Sign, Gate & Publish Windows Release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,109 +54,195 @@ jobs:
           }
           Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
 
-      - name: Check Windows code signing gate
+      - name: Determine signing and release mode
+        id: release_meta
         shell: pwsh
         env:
-          WINDOWS_SIGNING_ENABLED: ${{ secrets.WINDOWS_SIGNING_ENABLED }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_SIGN_PRERELEASE: ${{ vars.SIGNPATH_SIGN_PRERELEASE }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          SIGNPATH_RELEASE_POLICY_SLUG: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
+          SIGNPATH_TEST_POLICY_SLUG: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+          EXPECTED_SIGNER_SUBJECT: ${{ vars.EXPECTED_SIGNER_SUBJECT }}
         run: |
           $tag = "${{ github.ref_name }}"
           $isPrerelease = $tag -match '-'
-          $signingConfigured = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_ENABLED)
-          if (-not $isPrerelease -and -not $signingConfigured) {
-            Write-Error "Hard release gate: public v1 Windows release requires code signing (SignPath.io / Azure Trusted Signing / EV cert) to eliminate SmartScreen warnings. Use a pre-release tag (e.g. v0.1.0-rc.1) for unsigned testing."
+          $signPrerelease = ("$($env:SIGNPATH_SIGN_PRERELEASE)".Trim().ToLowerInvariant() -eq 'true')
+          $shouldSign = (-not $isPrerelease) -or $signPrerelease
+
+          $hasSignPathCreds = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and
+                              (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+
+          if ($shouldSign -and -not $hasSignPathCreds) {
+            if (-not $isPrerelease) {
+              Write-Error "Hard release gate: public stable Windows release ($tag) requires real SignPath Foundation signing (secrets.SIGNPATH_API_TOKEN and secrets.SIGNPATH_ORGANIZATION_ID). Use a pre-release tag (e.g. v0.1.0-rc.1) for unsigned beta testing."
+            } else {
+              Write-Error "vars.SIGNPATH_SIGN_PRERELEASE is 'true' but secrets.SIGNPATH_API_TOKEN or secrets.SIGNPATH_ORGANIZATION_ID is missing."
+            }
             exit 1
           }
-          Write-Host "Signing gate check passed (prerelease=$isPrerelease, signingConfigured=$signingConfigured)."
 
-      - name: Generate Windows PE VersionInfo and asInvoker manifest
+          $verifyMode = if (-not $isPrerelease) {
+            'strict'
+          } elseif ($signPrerelease) {
+            'test'
+          } else {
+            'none'
+          }
+
+          $projectSlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG)) { $env:SIGNPATH_PROJECT_SLUG.Trim() } else { 'agent-onboard' }
+          $artifactConfigSlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ARTIFACT_CONFIG_SLUG)) { $env:SIGNPATH_ARTIFACT_CONFIG_SLUG.Trim() } else { 'default' }
+          $signingPolicySlug = if (-not $isPrerelease) {
+            if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_RELEASE_POLICY_SLUG)) { $env:SIGNPATH_RELEASE_POLICY_SLUG.Trim() } else { 'release-signing' }
+          } else {
+            if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_TEST_POLICY_SLUG)) { $env:SIGNPATH_TEST_POLICY_SLUG.Trim() } else { 'test-signing' }
+          }
+          $expectedSigner = if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SIGNER_SUBJECT)) { $env:EXPECTED_SIGNER_SUBJECT.Trim() } else { 'SignPath Foundation' }
+
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_sign=$($shouldSign.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "verify_signed_mode=$verifyMode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "project_slug=$projectSlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "artifact_config_slug=$artifactConfigSlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signing_policy_slug=$signingPolicySlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "expected_signer_subject=$expectedSigner" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Release mode: tag=$tag, prerelease=$isPrerelease, shouldSign=$shouldSign, verifyMode=$verifyMode, policy=$signingPolicySlug, signer=$expectedSigner"
+
+      - name: Build unsigned Windows binaries
         shell: pwsh
         run: |
+          & .\scripts\build-release.ps1 `
+            -Phase build `
+            -Version "${{ github.ref_name }}" `
+            -OutputDir dist/unsigned `
+            -VerifySignedMode none
+
+      - name: Upload unsigned binaries for SignPath
+        id: upload-unsigned
+        if: steps.release_meta.outputs.should_sign == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-binaries
+          path: dist/unsigned/agent-onboard_*_windows_*.exe
+          if-no-files-found: error
+
+      - name: Submit signing request to SignPath Foundation
+        if: steps.release_meta.outputs.should_sign == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.release_meta.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.release_meta.outputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ steps.release_meta.outputs.artifact_config_slug }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: dist/signed-raw
+
+      - name: Stage signed binaries & verify SHA-256 changed vs unsigned
+        if: steps.release_meta.outputs.should_sign == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $ver = "${{ github.ref_name }}"
-          $cleanVer = $ver.TrimStart('v')
-          $numVer = if ($cleanVer -match '^(\d+\.\d+\.\d+)') { "$($Matches[1]).0" } else { "0.1.0.0" }
-          Write-Host "Embedding Windows PE resources: ProductVersion=$cleanVer, FileVersion=$numVer"
-          go run github.com/tc-hib/go-winres@v0.3.3 make `
-            --in winres/winres.json `
-            --out cmd/agent-onboard/rsrc `
-            --arch amd64,arm64 `
-            --product-version $cleanVer `
-            --file-version $numVer
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build Windows binaries
-        shell: pwsh
-        run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $ver = "${{ github.ref_name }}"
-          $commit = (git rev-parse --short HEAD).Trim()
-          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ldflags = "-s -w -X main.version=$ver -X main.commit=$commit -X main.date=$date"
-          foreach ($arch in @("amd64", "arm64")) {
-            $env:CGO_ENABLED = "0"
-            $env:GOOS = "windows"
-            $env:GOARCH = $arch
-            $out = "dist/agent-onboard_${ver}_windows_${arch}.exe"
-            go build -ldflags $ldflags -o $out ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $vi = (Get-Item $out).VersionInfo
-            if ($vi.ProductName -ne "agent-onboard" -or [string]::IsNullOrWhiteSpace($vi.ProductVersion)) {
-              throw "Missing Windows PE VersionInfo metadata on $out"
+
+          $extractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-signed-extract-" + [System.Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          try {
+            $signedZips = Get-ChildItem -Path dist/signed-raw -Filter '*.zip' -Recurse -File -ErrorAction SilentlyContinue
+            foreach ($z in $signedZips) {
+              Expand-Archive -LiteralPath $z.FullName -DestinationPath $extractDir -Force
             }
-            Write-Host "Verified PE metadata ($arch): ProductName=$($vi.ProductName), ProductVersion=$($vi.ProductVersion), FileVersion=$($vi.FileVersion)"
+
+            foreach ($arch in @('amd64', 'arm64')) {
+              $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
+              $unsignedPath = Join-Path 'dist/unsigned' $exeName
+              $destPath = Join-Path 'dist' $exeName
+
+              $candidates = @(
+                Get-ChildItem -Path dist/signed-raw -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
+                Get-ChildItem -Path $extractDir -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
+              )
+              if ($candidates.Count -eq 0) {
+                throw "Signed binary '$exeName' was not found in SignPath output (dist/signed-raw)."
+              }
+
+              Copy-Item -LiteralPath $candidates[0].FullName -Destination $destPath -Force
+
+              $unsignedHash = (Get-FileHash -LiteralPath $unsignedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              $signedHash = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($signedHash -eq $unsignedHash) {
+                throw "Signing verification failed for ${exeName}: SHA-256 is identical to unsigned build ($signedHash)."
+              }
+              Write-Host "Staged signed ${exeName}: unsigned=$unsignedHash -> signed=$signedHash"
+            }
+          } finally {
+            if (Test-Path -LiteralPath $extractDir) {
+              Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
           }
 
-      - name: Sign Windows binaries (hook)
+      - name: Stage unsigned prerelease binaries
+        if: steps.release_meta.outputs.should_sign != 'true'
         shell: pwsh
-        env:
-          WINDOWS_SIGNING_ENABLED: ${{ secrets.WINDOWS_SIGNING_ENABLED }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_ENABLED)) {
-            Write-Host "Windows code signing hook skipped (pre-release / unsigned test build)."
-            exit 0
-          }
-          # Hook for SignPath.io / Azure Trusted Signing / signtool.exe.
-          # Wire the chosen signing provider here before flipping WINDOWS_SIGNING_ENABLED.
-          Write-Host "Windows code signing hook active."
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Path 'dist/unsigned/agent-onboard_*_windows_*.exe' -Destination 'dist/' -Force
 
-      - name: Generate SHA-256 checksums and manifest.json
+      - name: Verify signatures & package release (.zip, checksums.txt, manifest.json)
         shell: pwsh
         env:
           R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
-          $ver = "${{ github.ref_name }}"
-          $repo = "${{ github.repository }}"
-          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.TrimEnd('/') } else { "" }
-          $lines = @()
-          $artifacts = @{}
-          foreach ($arch in @("amd64", "arm64")) {
-            $name = "agent-onboard_${ver}_windows_${arch}.exe"
-            $path = "dist/$name"
-            $hash = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            $lines += "$hash  $name"
-            $githubUrl = "https://github.com/$repo/releases/download/$ver/$name"
-            if ($publicBase) {
-              $r2Url = "$publicBase/releases/$ver/$name"
-              $downloadUrl = $r2Url
-              $downloadUrls = @($r2Url, $githubUrl)
-            } else {
-              $downloadUrl = $githubUrl
-              $downloadUrls = @($githubUrl)
-            }
-            $artifacts["windows/$arch"] = @{
-              url    = $downloadUrl
-              urls   = $downloadUrls
-              sha256 = $hash
-            }
-          }
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/checksums.txt"), ($lines -join "`n") + "`n", $utf8NoBom)
-          $manifestJson = (@{
-            version   = $ver
-            artifacts = $artifacts
-          } | ConvertTo-Json -Depth 5) + "`n"
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/manifest.json"), $manifestJson, $utf8NoBom)
-          Write-Host "Generated manifest.json:"
+          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/') } else { '' }
+          & .\scripts\build-release.ps1 `
+            -Phase package `
+            -Version "${{ github.ref_name }}" `
+            -OutputDir dist `
+            -Repo "${{ github.repository }}" `
+            -PublicBaseUrl "$publicBase" `
+            -VerifySignedMode "${{ steps.release_meta.outputs.verify_signed_mode }}" `
+            -ExpectedSignerSubject "${{ steps.release_meta.outputs.expected_signer_subject }}"
+          Write-Host "Generated dist/manifest.json:"
           Get-Content dist/manifest.json
+
+      - name: Build Polyglot landing page & verify in Windows PowerShell 5.1
+        shell: powershell
+        env:
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ github.ref_name }}"
+          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
+          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/') } else { 'https://get.dingjiai.com' }
+
+          if ($isPrerelease) {
+            $scriptText = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'scripts\install.ps1'), [System.Text.Encoding]::UTF8)
+            $betaScript = $scriptText.Replace("'https://get.dingjiai.com'", "'$publicBase/beta'")
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $betaScriptPath = Join-Path (Get-Location) 'dist\beta-install.ps1'
+            [System.IO.File]::WriteAllText($betaScriptPath, $betaScript, $utf8NoBom)
+
+            & .\scripts\build-polyglot.ps1 `
+              -InstallScriptPath $betaScriptPath `
+              -OutputPath dist\beta-index.html `
+              -PublicBaseUrl $publicBase `
+              -Repo "${{ github.repository }}" `
+              -Version $ver `
+              -Beta
+          } else {
+            & .\scripts\build-polyglot.ps1 `
+              -OutputPath dist\index.html `
+              -PublicBaseUrl $publicBase `
+              -Repo "${{ github.repository }}" `
+              -Version $ver
+          }
 
       - name: Sync release artifacts to Cloudflare R2 (atomic order & channel isolation)
         shell: pwsh
@@ -174,9 +261,8 @@ jobs:
             exit 0
           }
           $ver = "${{ github.ref_name }}"
-          $isPrerelease = $ver -match '-'
+          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
           $bucket = $env:R2_BUCKET.Trim()
-          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.TrimEnd('/') } else { "https://get.dingjiai.com" }
           $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
 
           $env:AWS_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID.Trim()
@@ -195,31 +281,28 @@ jobs:
           }
 
           # 1. Upload immutable versioned artifacts FIRST (prevents 404 races when manifest updates).
-          foreach ($arch in @("amd64", "arm64")) {
-            $name = "agent-onboard_${ver}_windows_${arch}.exe"
-            Upload-R2 "dist/$name" "releases/$ver/$name" "application/octet-stream" "public, max-age=31536000, immutable"
+          foreach ($arch in @('amd64', 'arm64')) {
+            $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
+            $zipName = "agent-onboard_${ver}_windows_${arch}.zip"
+            Upload-R2 "dist/$exeName" "releases/$ver/$exeName" "application/octet-stream" "public, max-age=31536000, immutable"
+            Upload-R2 "dist/$zipName" "releases/$ver/$zipName" "application/zip" "public, max-age=31536000, immutable"
           }
           Upload-R2 "dist/checksums.txt" "releases/$ver/checksums.txt" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
           Upload-R2 "dist/manifest.json" "releases/$ver/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
 
           # 2. Channel promotion:
-          #    - Prereleases (tags with '-') ONLY update /beta/manifest.json & /beta/install.ps1.
-          #    - Signed stable releases promote to root /manifest.json & /install.ps1.
+          #    - Prereleases (tags with '-') ONLY update /beta/manifest.json, /beta/install.ps1, /beta/index.html.
+          #    - Signed stable releases promote to root /manifest.json, /install.ps1, /index.html.
           if ($isPrerelease) {
-            $scriptText = [System.IO.File]::ReadAllText((Join-Path (Get-Location) "scripts/install.ps1"), [System.Text.Encoding]::UTF8)
-            $betaScript = $scriptText.Replace("'https://get.dingjiai.com'", "'$publicBase/beta'")
-            # MUST be UTF-8 without BOM: Windows PowerShell 5.1 `irm ... | iex` fails on leading U+FEFF.
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            $betaPath = Join-Path (Get-Location) "dist/beta-install.ps1"
-            [System.IO.File]::WriteAllText($betaPath, $betaScript, $utf8NoBom)
-
             Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
-            Upload-R2 $betaPath "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/beta-install.ps1" "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/beta-index.html" "beta/index.html" "text/html; charset=utf-8" "public, max-age=300"
             Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
           } else {
             Upload-R2 "dist/manifest.json" "manifest.json" "application/json; charset=utf-8" "public, max-age=300"
             Upload-R2 "scripts/install.ps1" "install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
-            Write-Host "Stable signed release promoted to R2 root /manifest.json and /install.ps1."
+            Upload-R2 "dist/index.html" "index.html" "text/html; charset=utf-8" "public, max-age=300"
+            Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
           }
 
       - name: Upload workflow artifacts
@@ -228,8 +311,10 @@ jobs:
           name: agent-onboard-windows-dist
           path: |
             dist/agent-onboard_*_windows_*.exe
+            dist/agent-onboard_*_windows_*.zip
             dist/checksums.txt
             dist/manifest.json
+            dist/*index.html
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -237,10 +322,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ver = "${{ github.ref_name }}"
-          $isPrerelease = $ver -match '-'
+          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
           $files = @(
             "dist/agent-onboard_${ver}_windows_amd64.exe",
             "dist/agent-onboard_${ver}_windows_arm64.exe",
+            "dist/agent-onboard_${ver}_windows_amd64.zip",
+            "dist/agent-onboard_${ver}_windows_arm64.zip",
             "dist/checksums.txt",
             "dist/manifest.json"
           )
