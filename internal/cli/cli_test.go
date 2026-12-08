@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -622,11 +623,17 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
 		case "/v1/messages":
-			messagesHits++
 			if r.Header.Get("Authorization") != "Bearer "+claudeSecret || r.Header.Get("anthropic-version") != "2023-06-01" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			rawBody, _ := io.ReadAll(r.Body)
+			if strings.TrimSpace(string(rawBody)) == "{}" {
+				// Zero-cost auth scheme probe during onboarding: never triggers billed inference.
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			messagesHits++
 			_, _ = w.Write([]byte(`{"id":"msg_cli","content":[{"type":"text","text":"Claude CLI 验活通过"}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)

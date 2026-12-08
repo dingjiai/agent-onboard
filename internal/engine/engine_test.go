@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1985,11 +1986,17 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5-20250929"}]}`))
 		case "/anthropic/v1/messages":
-			messagesHits.Add(1)
 			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "Bearer "+claudeSecret {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			rawBody, _ := io.ReadAll(r.Body)
+			if strings.TrimSpace(string(rawBody)) == "{}" {
+				// Zero-cost auth scheme probe during configure: auth passed, empty payload rejected with 400.
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			messagesHits.Add(1)
 			_, _ = w.Write([]byte(`{"id":"msg_coexist","content":[{"type":"text","text":"Claude正常"}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)

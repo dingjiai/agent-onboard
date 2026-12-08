@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,9 +163,10 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 }
 
 // ProbeModelsWithOptions validates an API key using free GET /models according to opts.Protocol.
-// For ProtocolAnthropicMessages, trailing "/v1" is stripped from ResolvedBaseURL, requests hit
-// "<base>/v1/models" with "anthropic-version: 2023-06-01", and Bearer auth is tried first with
-// automatic single fallback to "x-api-key" on HTTP 401/403.
+// For ProtocolAnthropicMessages, trailing "/v1" is stripped from ResolvedBaseURL, GET "<base>/v1/models"
+// is queried with "anthropic-version: 2023-06-01" (Bearer first, fallback to x-api-key on 401/403), and
+// a zero-cost POST "<base>/v1/messages" probe with an empty "{}" JSON body determines the true
+// Messages auth header (x-api-key first, then Bearer, falling back to the /v1/models scheme on 404/405/network error).
 func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions) (*ModelsResult, error) {
 	proto := opts.Protocol
 	if proto == "" {
@@ -329,12 +331,13 @@ func probeAnthropicModels(
 			if selected == "" {
 				selected = fallback
 			}
+			authScheme := detectAnthropicMessagesAuthScheme(ctx, httpClient, base, key, attempt.scheme)
 			return &ModelsResult{
 				ResolvedBaseURL:         base,
 				Models:                  models,
 				SelectedModel:           selected,
 				ModelsEndpointAvailable: true,
-				AuthScheme:              attempt.scheme,
+				AuthScheme:              authScheme,
 			}, nil
 
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -345,12 +348,13 @@ func probeAnthropicModels(
 			return nil, buildUnauthorizedError(status)
 
 		case status == http.StatusNotFound:
+			authScheme := detectAnthropicMessagesAuthScheme(ctx, httpClient, base, key, attempt.scheme)
 			return &ModelsResult{
 				ResolvedBaseURL:         base,
 				Models:                  nil,
 				SelectedModel:           fallback,
 				ModelsEndpointAvailable: false,
-				AuthScheme:              attempt.scheme,
+				AuthScheme:              authScheme,
 			}, nil
 
 		default:
@@ -366,6 +370,92 @@ func probeAnthropicModels(
 	}
 
 	return nil, errors.New("模型列表探测未返回有效结果")
+}
+
+// detectAnthropicMessagesAuthScheme performs a zero-cost POST <base>/v1/messages probe
+// with an empty "{}" JSON body (no model/messages/max_tokens, so it never triggers billed
+// inference) to determine whether the gateway expects "x-api-key" or "Authorization: Bearer"
+// on the Anthropic Messages endpoint itself.
+//
+// Some dual-protocol relay gateways accept Bearer on GET /v1/models while requiring x-api-key
+// on POST /v1/messages. Testing x-api-key first and treating 400/422 (validation error after
+// auth passed) or 2xx as authenticated avoids misconfiguring Claude Code with ANTHROPIC_AUTH_TOKEN.
+func detectAnthropicMessagesAuthScheme(
+	ctx context.Context,
+	httpClient *http.Client,
+	base string,
+	key string,
+	fallbackScheme string,
+) string {
+	if fallbackScheme == "" {
+		fallbackScheme = AuthSchemeXAPIKey
+	}
+	endpoint := strings.TrimRight(base, "/") + "/v1/messages"
+	attempts := []struct {
+		scheme  string
+		headers map[string]string
+	}{
+		{
+			scheme: AuthSchemeXAPIKey,
+			headers: map[string]string{
+				"x-api-key":         key,
+				"anthropic-version": AnthropicVersion,
+				"Content-Type":      "application/json",
+				"Accept":            "application/json",
+			},
+		},
+		{
+			scheme: AuthSchemeBearer,
+			headers: map[string]string{
+				"Authorization":     "Bearer " + key,
+				"anthropic-version": AnthropicVersion,
+				"Content-Type":      "application/json",
+				"Accept":            "application/json",
+			},
+		},
+	}
+
+	for i, attempt := range attempts {
+		status, err := probeEmptyAnthropicMessages(ctx, httpClient, endpoint, attempt.headers)
+		if err != nil {
+			return fallbackScheme
+		}
+		switch {
+		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity || (status >= 200 && status < 300):
+			return attempt.scheme
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+			if i+1 < len(attempts) {
+				continue
+			}
+			return fallbackScheme
+		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+			return fallbackScheme
+		default:
+			return fallbackScheme
+		}
+	}
+	return fallbackScheme
+}
+
+func probeEmptyAnthropicMessages(ctx context.Context, httpClient *http.Client, endpoint string, headers map[string]string) (int, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return 0, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	return resp.StatusCode, nil
 }
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {

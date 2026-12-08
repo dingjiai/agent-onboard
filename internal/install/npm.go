@@ -130,10 +130,19 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
 		return fmt.Errorf("创建 npm 隔离缓存目录失败：%w", err)
 	}
+	// Use two distinct empty npmrc files for userconfig and globalconfig:
+	// npm v11+ (bundled with Node 24+/26+) aborts with "double-loading config ... as global,
+	// previously loaded as user" if both point to the exact same path.
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
 	if _, err := os.Stat(emptyNpmrc); os.IsNotExist(err) {
 		if err := os.WriteFile(emptyNpmrc, []byte{}, 0o600); err != nil {
 			return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
+		}
+	}
+	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
+	if _, err := os.Stat(emptyGlobalNpmrc); os.IsNotExist(err) {
+		if err := os.WriteFile(emptyGlobalNpmrc, []byte{}, 0o600); err != nil {
+			return fmt.Errorf("创建隔离全局 npmrc 文件失败：%w", err)
 		}
 	}
 
@@ -155,7 +164,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		"npm_config_yes=true",
 		"npm_config_update_notifier=false",
 		"npm_config_userconfig=" + emptyNpmrc,
-		"npm_config_globalconfig=" + emptyNpmrc,
+		"npm_config_globalconfig=" + emptyGlobalNpmrc,
 		"npm_config_cache=" + npmCacheDir,
 	}
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)

@@ -1448,9 +1448,19 @@ func TestNpmPackageInstallerHygieneArgsAndProxyMatrix(t *testing.T) {
 	if !sawIncludeOptional {
 		t.Fatalf("expected --include=optional in npm args, got %v", argsDead)
 	}
-	wantEmptyNpmrc := filepath.Join(appHomeDead, "cache", "empty.npmrc")
-	if v, ok := findEnv(extraDead, "npm_config_globalconfig"); !ok || v != wantEmptyNpmrc {
-		t.Fatalf("npm_config_globalconfig = (%q, ok=%v), want %q", v, ok, wantEmptyNpmrc)
+	wantUserNpmrc := filepath.Join(appHomeDead, "cache", "empty.npmrc")
+	wantGlobalNpmrc := filepath.Join(appHomeDead, "cache", "empty-global.npmrc")
+	if v, ok := findEnv(extraDead, "npm_config_userconfig"); !ok || v != wantUserNpmrc {
+		t.Fatalf("npm_config_userconfig = (%q, ok=%v), want %q", v, ok, wantUserNpmrc)
+	}
+	if v, ok := findEnv(extraDead, "npm_config_globalconfig"); !ok || v != wantGlobalNpmrc {
+		t.Fatalf("npm_config_globalconfig = (%q, ok=%v), want %q", v, ok, wantGlobalNpmrc)
+	}
+	if wantUserNpmrc == wantGlobalNpmrc {
+		t.Fatalf("npm_config_userconfig and npm_config_globalconfig must be distinct paths for npm v11+")
+	}
+	if info, err := os.Stat(wantGlobalNpmrc); err != nil || info.Size() != 0 {
+		t.Fatalf("expected empty-global.npmrc to exist and be 0 bytes, err=%v info=%v", err, info)
 	}
 
 	finalDead := cmdutil.MergeEnv(sanitizeNpmBaseEnv(inherited), extraDead)

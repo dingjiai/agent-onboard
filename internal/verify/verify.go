@@ -111,8 +111,10 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 
 // ProbeAnthropicMessages sends a minimal live request to POST <baseWithoutV1>/v1/messages
 // with max_tokens=16 and "anthropic-version: 2023-06-01".
-// authScheme accepts "" (Bearer first with automatic 401/403 fallback to x-api-key),
-// "bearer", or "x-api-key".
+// When authScheme is explicitly "bearer" or "x-api-key" (as read from settings.json),
+// ONLY that configured auth header is tested with no silent fallback so configuration
+// mismatches are surfaced honestly. When authScheme is "", x-api-key is probed first
+// with a fallback to bearer on 401/403.
 func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model, authScheme string) (*ProbeResult, error) {
 	var proxyCfg netutil.ProxyConfig
 	if httpClient == nil {
@@ -140,13 +142,16 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 
 	scheme := strings.ToLower(strings.TrimSpace(authScheme))
 	var attempts []string
+	explicitScheme := ""
 	switch scheme {
 	case provider.AuthSchemeXAPIKey:
 		attempts = []string{provider.AuthSchemeXAPIKey}
+		explicitScheme = provider.AuthSchemeXAPIKey
 	case provider.AuthSchemeBearer:
-		attempts = []string{provider.AuthSchemeBearer, provider.AuthSchemeXAPIKey}
+		attempts = []string{provider.AuthSchemeBearer}
+		explicitScheme = provider.AuthSchemeBearer
 	default:
-		attempts = []string{provider.AuthSchemeBearer, provider.AuthSchemeXAPIKey}
+		attempts = []string{provider.AuthSchemeXAPIKey, provider.AuthSchemeBearer}
 	}
 
 	for i, curScheme := range attempts {
@@ -183,7 +188,7 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 			if i+1 < len(attempts) {
 				continue
 			}
-			return nil, classifyProbeHTTPError(status, data, reqID, apiKey, model, "/v1/messages", "Anthropic Messages API（/v1/messages）")
+			return nil, classifyAnthropicAuthError(status, data, reqID, apiKey, explicitScheme)
 		}
 		if status < 200 || status >= 300 {
 			return nil, classifyProbeHTTPError(status, data, reqID, apiKey, model, "/v1/messages", "Anthropic Messages API（/v1/messages）")
@@ -252,7 +257,7 @@ func buildProbeNetworkError(endpoint string, err error, apiKey string, proxyCfg 
 	}
 }
 
-func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpointLabel, protocolLabel string) error {
+func formatProbeErrorSuffix(body []byte, reqID, apiKey string) string {
 	var apiErr struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -269,6 +274,37 @@ func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpo
 	if reqID != "" {
 		suffix += fmt.Sprintf("（Request-ID: %s）", reqID)
 	}
+	return suffix
+}
+
+func classifyAnthropicAuthError(status int, body []byte, reqID, apiKey, explicitScheme string) error {
+	suffix := formatProbeErrorSuffix(body, reqID, apiKey)
+	if explicitScheme != "" {
+		headerLabel := "x-api-key（ANTHROPIC_API_KEY）"
+		if explicitScheme == provider.AuthSchemeBearer {
+			headerLabel = "Authorization: Bearer（ANTHROPIC_AUTH_TOKEN）"
+		}
+		return &ui.UserError{
+			Title: "真实验活失败：API Key 无效、无权限或鉴权方式不匹配",
+			Cause: fmt.Sprintf("已按当前配置使用 %s 鉴权头请求 /v1/messages，但服务商返回 HTTP %d%s", headerLabel, status, suffix),
+			Fix: []string{
+				"请重新运行 agent-onboard configure --agent claude，自动重新识别服务商鉴权头并核对 API Key。",
+				"确认该 Key 未过期、未禁用，且有权调用当前模型。",
+			},
+		}
+	}
+	return &ui.UserError{
+		Title: "真实验活失败：API Key 无效或无权限",
+		Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
+		Fix: []string{
+			"运行 agent-onboard configure --agent claude 重新核对并填写 API Key。",
+			"确认该 Key 有权调用当前模型。",
+		},
+	}
+}
+
+func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpointLabel, protocolLabel string) error {
+	suffix := formatProbeErrorSuffix(body, reqID, apiKey)
 
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:

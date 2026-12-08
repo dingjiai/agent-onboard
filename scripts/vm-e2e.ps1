@@ -666,9 +666,10 @@ http.createServer((req, res) => {
     fs.appendFileSync(logFile, `[SPY] ${req.method} ${req.url} anthVer=${anthVer || "-"} auth=${safeAuth || "-"} x-api-key=${safeXKey || "-"}\n`);
 
     if (req.url === "/v1/models" && anthVer) {
-      if (auth !== "Bearer " + claudeKey && xApiKey !== claudeKey) {
+      // Simulate real dual-protocol relay: /v1/models accepts Bearer only (rejects x-api-key).
+      if (auth !== "Bearer " + claudeKey) {
         res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: { message: "bad claude key" } }));
+        return res.end(JSON.stringify({ error: { message: "bad claude models key" } }));
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5-20250929" }] }));
@@ -704,9 +705,17 @@ http.createServer((req, res) => {
     }
 
     if (req.url === "/v1/messages") {
-      if (!anthVer || (auth !== "Bearer " + claudeKey && xApiKey !== claudeKey)) {
+      // Simulate real dual-protocol relay: /v1/messages accepts x-api-key only (rejects Bearer).
+      if (!anthVer || xApiKey !== claudeKey || auth !== "") {
         res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: { message: "bad claude auth" } }));
+        return res.end(JSON.stringify({ error: { message: "missing API key" } }));
+      }
+      let p = {};
+      try { p = JSON.parse(body || "{}"); } catch {}
+      if (!p.model || !Array.isArray(p.messages)) {
+        // Zero-cost auth probe with empty "{}" -> 400 validation error after auth succeeds.
+        res.writeHead(400, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "model: Field required" } }));
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({
@@ -902,8 +911,11 @@ try {
     if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5-20250929') {
         throw "Claude ANTHROPIC_MODEL 异常：$($claudeSettings.env.ANTHROPIC_MODEL)"
     }
-    if ($claudeSettings.env.ANTHROPIC_AUTH_TOKEN -ne $claudeKey -and $claudeSettings.env.ANTHROPIC_API_KEY -ne $claudeKey) {
-        throw "Claude settings.json 未写入预期 Key！"
+    if ($claudeSettings.env.ANTHROPIC_API_KEY -ne $claudeKey) {
+        throw "双协议异构中转应写入 ANTHROPIC_API_KEY（x-api-key），实际配置：$($claudeSettings.env | ConvertTo-Json -Compress)"
+    }
+    if ($claudeSettings.env.PSObject.Properties.Name -contains 'ANTHROPIC_AUTH_TOKEN') {
+        throw "写入 ANTHROPIC_API_KEY 时不应同时残留 ANTHROPIC_AUTH_TOKEN！"
     }
     $claudeState = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
     if ($claudeState.hasCompletedOnboarding -ne $true) {
