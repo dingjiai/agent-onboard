@@ -1708,11 +1708,16 @@ func (e *Engine) runConfigureInternal(
 		e.UI.RegisterSecret(normKey)
 		apiKey = normKey
 
-		e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
+		if meta.Protocol == provider.ProtocolAnthropicMessages {
+			e.UI.Info("正在通过免费 /v1/messages/count_tokens 接口验证 API Key...")
+		} else {
+			e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
+		}
 		res, pErr := provider.ProbeModelsWithOptions(ctx, probeClient, provider.ProbeModelsOptions{
-			Protocol: meta.Protocol,
-			BaseURL:  rawBase,
-			APIKey:   apiKey,
+			Protocol:       meta.Protocol,
+			BaseURL:        rawBase,
+			APIKey:         apiKey,
+			RequestedModel: strings.TrimSpace(opts.Model),
 			SelectModel: func(models []string) string {
 				picked, isFallback := adapter.SelectModel(models)
 				if isFallback {
@@ -1740,13 +1745,19 @@ func (e *Engine) runConfigureInternal(
 	if selectedModel == "" {
 		selectedModel = probeRes.SelectedModel
 	}
-	if probeRes.ModelsEndpointAvailable {
+	verifyCmd := "agent-onboard verify"
+	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
+		verifyCmd = "agent-onboard verify --agent " + meta.ID
+	}
+	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		if probeRes.ModelsEndpointAvailable {
+			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验），已为你使用默认模型：%s（后续随时可改）。", selectedModel))
+		} else {
+			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），已使用默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+		}
+	} else if probeRes.ModelsEndpointAvailable {
 		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
 	} else {
-		verifyCmd := "agent-onboard verify"
-		if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
-			verifyCmd = "agent-onboard verify --agent " + meta.ID
-		}
 		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
 	}
 
@@ -1782,11 +1793,10 @@ func (e *Engine) runConfigureInternal(
 	}
 
 	writeRes, err = writer.Write(config.WriteOptions{
-		BaseURL:    probeRes.ResolvedBaseURL,
-		APIKey:     apiKey,
-		Model:      selectedModel,
-		TargetOS:   targetOS,
-		AuthScheme: probeRes.AuthScheme,
+		BaseURL:  probeRes.ResolvedBaseURL,
+		APIKey:   apiKey,
+		Model:    selectedModel,
+		TargetOS: targetOS,
 	})
 	if err != nil {
 		return nil, false, err

@@ -355,12 +355,12 @@ func TestJSONPatchEmptyNewlyCreatedFileDeletesZeroTrace(t *testing.T) {
 	}
 }
 
-func TestJSONPatchSchemaVersionEmptyManagedEntriesAndPolicyDeleted(t *testing.T) {
+func TestJSONPatchSchemaVersionEmptyManagedEntries(t *testing.T) {
 	home := t.TempDir()
 	backupDir := filepath.Join(home, BackupDirName)
 	target := filepath.Join(home, "settings.json")
 
-	// 1. Empty ManagedEntries: v1 MUST block on modified file; v2 returns JSONRestoreNoop (preserving file) while --force still deletes/reverts.
+	// Empty ManagedEntries: v1 MUST block on modified file; v2 returns JSONRestoreNoop (preserving file) while --force still deletes/reverts.
 	if err := WriteFileAtomic(target, []byte("{\"hasCompletedOnboarding\":false,\"numStartups\":2}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -383,68 +383,6 @@ func TestJSONPatchSchemaVersionEmptyManagedEntriesAndPolicyDeleted(t *testing.T)
 	planForceDel, err := PlanJSONRestore(backupDir, home, "settings.json", emptyRec, ManifestSchemaV2, true)
 	if err != nil || planForceDel.Action != JSONRestoreDelete {
 		t.Fatalf("force restore on empty v2 rec = (%+v, %v), want delete", planForceDel, err)
-	}
-
-	// 2. PolicyDeleted: pre-existing env.ANTHROPIC_API_KEY was deleted during auth scheme switch to Bearer.
-	origSettings := []byte("{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-ant-original-user-key\"\n  }\n}\n")
-	if _, err := EnsureFileBackup(backupDir, nil, "settings.json", origSettings, true, true); err != nil {
-		t.Fatal(err)
-	}
-	tokenHash, err := CanonicalJSONSHA256("env.ANTHROPIC_AUTH_TOKEN", "sk-bearer-managed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	delRec := FileBackupRecord{
-		Private:         true,
-		OriginalExisted: true,
-		ManagedSHA256:   SHA256Hex([]byte("original-managed-snapshot")),
-		ManagedEntries: []ManagedEntry{
-			{Path: "env.ANTHROPIC_AUTH_TOKEN", Policy: PolicyOverwrite, PreExisted: false, WrittenSHA256: tokenHash},
-			{Path: "env.ANTHROPIC_API_KEY", Policy: PolicyDeleted, PreExisted: true},
-		},
-	}
-
-	// 2a. User added unrelated field -> surgical restore removes ANTHROPIC_AUTH_TOKEN AND restores original ANTHROPIC_API_KEY from backup!
-	if err := WriteFileAtomic(target, []byte("{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-bearer-managed\"\n  },\n  \"permissions\": {\"allow\": [\"Read\"]}\n}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	planRestoreDeleted, err := PlanJSONRestore(backupDir, home, "settings.json", delRec, ManifestSchemaV2, false)
-	if err != nil {
-		t.Fatalf("PlanJSONRestore PolicyDeleted (absent): %v", err)
-	}
-	if err := ExecuteJSONRestorePlan(planRestoreDeleted); err != nil {
-		t.Fatal(err)
-	}
-	afterRestore, _ := ParseJSONObject(mustRead(t, target), "settings.json")
-	gotKey, ok, _ := GetJSONPath(afterRestore, "env.ANTHROPIC_API_KEY")
-	if !ok || gotKey != "sk-ant-original-user-key" {
-		t.Fatalf("expected original ANTHROPIC_API_KEY restored from backup, got (%v, %v)", gotKey, ok)
-	}
-	if _, tokExists, _ := GetJSONPath(afterRestore, "env.ANTHROPIC_AUTH_TOKEN"); tokExists {
-		t.Fatalf("expected managed ANTHROPIC_AUTH_TOKEN removed")
-	}
-	if afterRestore["permissions"] == nil {
-		t.Fatalf("expected user-added permissions preserved")
-	}
-
-	// 2b. User manually re-populated ANTHROPIC_API_KEY with a new key -> surgical restore skips PolicyDeleted and keeps user's new key!
-	if err := WriteFileAtomic(target, []byte("{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-bearer-managed\",\n    \"ANTHROPIC_API_KEY\": \"sk-ant-user-new-manual-key\"\n  }\n}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	planKeepManual, err := PlanJSONRestore(backupDir, home, "settings.json", delRec, ManifestSchemaV2, false)
-	if err != nil {
-		t.Fatalf("PlanJSONRestore PolicyDeleted (re-populated): %v", err)
-	}
-	if len(planKeepManual.SkippedEntries) != 1 || planKeepManual.SkippedEntries[0] != "env.ANTHROPIC_API_KEY" {
-		t.Fatalf("SkippedEntries = %v, want [env.ANTHROPIC_API_KEY]", planKeepManual.SkippedEntries)
-	}
-	if err := ExecuteJSONRestorePlan(planKeepManual); err != nil {
-		t.Fatal(err)
-	}
-	afterManual, _ := ParseJSONObject(mustRead(t, target), "settings.json")
-	gotManualKey, ok, _ := GetJSONPath(afterManual, "env.ANTHROPIC_API_KEY")
-	if !ok || gotManualKey != "sk-ant-user-new-manual-key" {
-		t.Fatalf("expected user-repopulated ANTHROPIC_API_KEY preserved, got (%v, %v)", gotManualKey, ok)
 	}
 }
 

@@ -213,7 +213,7 @@ func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *confi
 	if cfg == nil {
 		return nil, errors.New("Claude Code 配置为空，无法执行验活")
 	}
-	return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.AuthScheme)
+	return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
 }
 
 // WrapUpHints returns post-onboarding launch instructions and conditional warnings

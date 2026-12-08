@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/provider"
 )
 
 func withFakeUserHome(t *testing.T, fakeHome string) {
@@ -126,7 +125,7 @@ func TestClaudeWriterFreshWriteReadAndRestoreZeroTrace(t *testing.T) {
 		t.Fatalf("AppliedDefaults = %v, want [%s]", res.AppliedDefaults, DefaultKeyOnboarding)
 	}
 
-	// Verify settings.json stripped trailing /v1 and used ANTHROPIC_AUTH_TOKEN.
+	// Verify settings.json stripped trailing /v1 and wrote ANTHROPIC_API_KEY.
 	settingsRaw, err := os.ReadFile(filepath.Join(home, "settings.json"))
 	if err != nil {
 		t.Fatalf("read settings.json: %v", err)
@@ -142,11 +141,11 @@ func TestClaudeWriterFreshWriteReadAndRestoreZeroTrace(t *testing.T) {
 	if envMap["ANTHROPIC_BASE_URL"] != "https://gw.example.com" {
 		t.Fatalf("ANTHROPIC_BASE_URL = %v, want https://gw.example.com", envMap["ANTHROPIC_BASE_URL"])
 	}
-	if envMap["ANTHROPIC_AUTH_TOKEN"] != secret {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN mismatch")
+	if envMap["ANTHROPIC_API_KEY"] != secret {
+		t.Fatalf("ANTHROPIC_API_KEY mismatch")
 	}
-	if _, hasAPIKey := envMap["ANTHROPIC_API_KEY"]; hasAPIKey {
-		t.Fatalf("did not expect ANTHROPIC_API_KEY on default Bearer scheme")
+	if _, hasAuthToken := envMap["ANTHROPIC_AUTH_TOKEN"]; hasAuthToken {
+		t.Fatalf("did not expect ANTHROPIC_AUTH_TOKEN in fixed ANTHROPIC_API_KEY format")
 	}
 	if envMap["ANTHROPIC_MODEL"] != "claude-sonnet-4-5" {
 		t.Fatalf("ANTHROPIC_MODEL = %v, want claude-sonnet-4-5", envMap["ANTHROPIC_MODEL"])
@@ -200,7 +199,7 @@ func TestClaudeWriterFreshWriteReadAndRestoreZeroTrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
-	if cur.BaseURL != "https://gw.example.com" || cur.APIKey != secret || cur.Model != "claude-sonnet-4-5" || cur.AuthScheme != provider.AuthSchemeBearer {
+	if cur.BaseURL != "https://gw.example.com" || cur.APIKey != secret || cur.Model != "claude-sonnet-4-5" {
 		t.Fatalf("ReadCurrent = %+v", cur)
 	}
 
@@ -228,73 +227,7 @@ func TestClaudeWriterFreshWriteReadAndRestoreZeroTrace(t *testing.T) {
 	}
 }
 
-func TestClaudeWriterAuthSchemeSwitchAndReadCurrentCompat(t *testing.T) {
-	home := t.TempDir()
-	w := NewClaudeWriter(home)
-
-	// First write: Bearer (env.ANTHROPIC_AUTH_TOKEN).
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:    "https://relay.example.com/v1",
-		APIKey:     "sk-bearer-token-1111",
-		Model:      "claude-sonnet-4-5",
-		AuthScheme: provider.AuthSchemeBearer,
-	}); err != nil {
-		t.Fatalf("Write 1 (Bearer): %v", err)
-	}
-
-	// Second write: switch to x-api-key (env.ANTHROPIC_API_KEY); old ANTHROPIC_AUTH_TOKEN must be removed.
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:    "https://api.anthropic.com/v1",
-		APIKey:     "sk-ant-api03-key-2222",
-		Model:      "claude-opus-4-1-20250805",
-		AuthScheme: provider.AuthSchemeXAPIKey,
-	}); err != nil {
-		t.Fatalf("Write 2 (x-api-key): %v", err)
-	}
-
-	cur, err := w.ReadCurrent()
-	if err != nil {
-		t.Fatalf("ReadCurrent after switch: %v", err)
-	}
-	if cur.BaseURL != "https://api.anthropic.com" || cur.APIKey != "sk-ant-api03-key-2222" ||
-		cur.Model != "claude-opus-4-1-20250805" || cur.AuthScheme != provider.AuthSchemeXAPIKey {
-		t.Fatalf("ReadCurrent after switch = %+v", cur)
-	}
-
-	settingsObj, err := config.ParseJSONObject(mustReadFile(t, filepath.Join(home, "settings.json")), "settings.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	envMap := settingsObj["env"].(map[string]any)
-	if _, hasOldToken := envMap["ANTHROPIC_AUTH_TOKEN"]; hasOldToken {
-		t.Fatalf("stale ANTHROPIC_AUTH_TOKEN was not removed after switching to x-api-key")
-	}
-
-	// Simulate user adding a non-managed top-level field to settings.json, then surgical restore.
-	// Because env was created on first write, switching auth scheme must still allow pruning empty env.
-	settingsObj["permissions"] = map[string]any{"allow": []string{"Read"}}
-	modBytes, err := config.MarshalJSONObject(settingsObj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := config.WriteFileAtomic(filepath.Join(home, "settings.json"), modBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("surgical Restore after auth switch: %v", err)
-	}
-	afterObj, err := config.ParseJSONObject(mustReadFile(t, filepath.Join(home, "settings.json")), "settings.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, hasEnv := afterObj["env"]; hasEnv {
-		t.Fatalf("expected empty newly-created env pruned after auth switch restore, got %+v", afterObj)
-	}
-	if _, hasPerm := afterObj["permissions"]; !hasPerm {
-		t.Fatalf("expected user-added permissions preserved, got %+v", afterObj)
-	}
-
+func TestClaudeWriterReadCurrentCompatAndIncomplete(t *testing.T) {
 	// ReadCurrent compatibility: top-level "model" + env.ANTHROPIC_API_KEY.
 	compatHome := t.TempDir()
 	compatJSON := `{"model":"claude-3-7-sonnet-20250219","env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com","ANTHROPIC_API_KEY":"sk-ant-compat-3333"}}`
@@ -305,7 +238,7 @@ func TestClaudeWriterAuthSchemeSwitchAndReadCurrentCompat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadCurrent compat: %v", err)
 	}
-	if curCompat.Model != "claude-3-7-sonnet-20250219" || curCompat.AuthScheme != provider.AuthSchemeXAPIKey || curCompat.APIKey != "sk-ant-compat-3333" {
+	if curCompat.Model != "claude-3-7-sonnet-20250219" || curCompat.APIKey != "sk-ant-compat-3333" || curCompat.BaseURL != "https://api.anthropic.com" {
 		t.Fatalf("ReadCurrent compat = %+v", curCompat)
 	}
 
@@ -421,8 +354,8 @@ func TestClaudeWriterSurgicalRestorePreservesCLIMutationsAndTamperProtection(t *
 	if afterEnv["CUSTOM_FLAG"] != "keep-me" {
 		t.Fatalf("expected CUSTOM_FLAG preserved, got %v", afterEnv["CUSTOM_FLAG"])
 	}
-	if _, exists := afterEnv["ANTHROPIC_AUTH_TOKEN"]; exists {
-		t.Fatalf("expected managed ANTHROPIC_AUTH_TOKEN removed")
+	if _, exists := afterEnv["ANTHROPIC_API_KEY"]; exists {
+		t.Fatalf("expected managed ANTHROPIC_API_KEY removed")
 	}
 	if _, exists := afterEnv["ANTHROPIC_MODEL"]; exists {
 		t.Fatalf("expected managed ANTHROPIC_MODEL removed")
@@ -687,161 +620,6 @@ func TestClaudeWriterPreservesStateRecordWhenSetIfAbsentReleasedAndForceDeletes(
 	if _, err := os.Stat(statePath2); !os.IsNotExist(err) {
 		t.Fatalf("expected originally created .claude.json deleted on Force restore, stat err = %v", err)
 	}
-}
-
-func TestClaudeWriterAuthSwitchPolicyDeletedBidirectionalSurgicalRestore(t *testing.T) {
-	// Direction 1: User pre-existing ANTHROPIC_API_KEY -> switched to Bearer -> repeat Write Bearer ->
-	// external edit adds permissions -> non-force surgical Restore must backfill original ANTHROPIC_API_KEY.
-	t.Run("api-key to bearer backfills original api-key on surgical restore", func(t *testing.T) {
-		home := t.TempDir()
-		w := NewClaudeWriter(home)
-		settingsPath := filepath.Join(home, "settings.json")
-
-		orig := "{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-user-orig-xkey\",\n    \"ANTHROPIC_BASE_URL\": \"https://orig.anthropic.com\"\n  }\n}\n"
-		if err := os.WriteFile(settingsPath, []byte(orig), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := w.Write(config.WriteOptions{
-			BaseURL:    "https://relay1.example.com/v1",
-			APIKey:     "sk-managed-bearer-1",
-			Model:      "claude-sonnet-4-5",
-			AuthScheme: provider.AuthSchemeBearer,
-		}); err != nil {
-			t.Fatalf("Write 1: %v", err)
-		}
-		// Repeat Write with same Bearer scheme MUST keep PolicyDeleted entry for original ANTHROPIC_API_KEY.
-		if _, err := w.Write(config.WriteOptions{
-			BaseURL:    "https://relay2.example.com/v1",
-			APIKey:     "sk-managed-bearer-2",
-			Model:      "claude-sonnet-4-5",
-			AuthScheme: provider.AuthSchemeBearer,
-		}); err != nil {
-			t.Fatalf("Write 2: %v", err)
-		}
-
-		// Simulate Claude CLI/user adding non-managed field (exits whole-file fast path).
-		obj, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		obj["permissions"] = map[string]any{"allow": []string{"Read"}}
-		mod, _ := config.MarshalJSONObject(obj)
-		if err := config.WriteFileAtomic(settingsPath, mod, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
-			t.Fatalf("surgical Restore: %v", err)
-		}
-		after, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		envMap := after["env"].(map[string]any)
-		if envMap["ANTHROPIC_API_KEY"] != "sk-user-orig-xkey" {
-			t.Fatalf("expected original ANTHROPIC_API_KEY backfilled, got %+v", envMap)
-		}
-		if envMap["ANTHROPIC_BASE_URL"] != "https://orig.anthropic.com" {
-			t.Fatalf("expected original ANTHROPIC_BASE_URL restored, got %+v", envMap)
-		}
-		if _, hasBearer := envMap["ANTHROPIC_AUTH_TOKEN"]; hasBearer {
-			t.Fatalf("expected managed ANTHROPIC_AUTH_TOKEN removed, got %+v", envMap)
-		}
-		if after["permissions"] == nil {
-			t.Fatalf("expected permissions preserved")
-		}
-	})
-
-	// Direction 2: User pre-existing ANTHROPIC_AUTH_TOKEN -> switched to x-api-key ->
-	// external edit adds permissions -> non-force surgical Restore must backfill original ANTHROPIC_AUTH_TOKEN.
-	t.Run("bearer to api-key backfills original auth token on surgical restore", func(t *testing.T) {
-		home := t.TempDir()
-		w := NewClaudeWriter(home)
-		settingsPath := filepath.Join(home, "settings.json")
-
-		orig := "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-user-orig-bearer\"\n  }\n}\n"
-		if err := os.WriteFile(settingsPath, []byte(orig), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := w.Write(config.WriteOptions{
-			BaseURL:    "https://api.anthropic.com/v1",
-			APIKey:     "sk-managed-xkey-1",
-			Model:      "claude-sonnet-4-5",
-			AuthScheme: provider.AuthSchemeXAPIKey,
-		}); err != nil {
-			t.Fatalf("Write x-api-key: %v", err)
-		}
-
-		obj, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		obj["permissions"] = map[string]any{"allow": []string{"Read"}}
-		mod, _ := config.MarshalJSONObject(obj)
-		if err := config.WriteFileAtomic(settingsPath, mod, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
-			t.Fatalf("surgical Restore: %v", err)
-		}
-		after, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		envMap := after["env"].(map[string]any)
-		if envMap["ANTHROPIC_AUTH_TOKEN"] != "sk-user-orig-bearer" {
-			t.Fatalf("expected original ANTHROPIC_AUTH_TOKEN backfilled, got %+v", envMap)
-		}
-		if _, hasXKey := envMap["ANTHROPIC_API_KEY"]; hasXKey {
-			t.Fatalf("expected managed ANTHROPIC_API_KEY removed, got %+v", envMap)
-		}
-	})
-
-	// Manual re-fill case: if user manually re-populated the deleted key before Restore, preserve user's new value.
-	t.Run("preserves manually re-populated opposite auth key on surgical restore", func(t *testing.T) {
-		home := t.TempDir()
-		w := NewClaudeWriter(home)
-		settingsPath := filepath.Join(home, "settings.json")
-
-		orig := "{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-user-orig-xkey\"\n  }\n}\n"
-		if err := os.WriteFile(settingsPath, []byte(orig), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := w.Write(config.WriteOptions{
-			BaseURL:    "https://relay.example.com",
-			APIKey:     "sk-managed-bearer-1",
-			Model:      "claude-sonnet-4-5",
-			AuthScheme: provider.AuthSchemeBearer,
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		obj, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		obj["env"].(map[string]any)["ANTHROPIC_API_KEY"] = "sk-user-manual-refill"
-		mod, _ := config.MarshalJSONObject(obj)
-		if err := config.WriteFileAtomic(settingsPath, mod, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
-			t.Fatalf("surgical Restore with manual refill: %v", err)
-		}
-		after, err := config.ParseJSONObject(mustReadFile(t, settingsPath), "settings.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		envMap := after["env"].(map[string]any)
-		if envMap["ANTHROPIC_API_KEY"] != "sk-user-manual-refill" {
-			t.Fatalf("expected user-refilled ANTHROPIC_API_KEY preserved, got %+v", envMap)
-		}
-	})
 }
 
 func TestClaudeWriterReadManifestCorruptFailsClosedWithoutOverwritingBackup(t *testing.T) {

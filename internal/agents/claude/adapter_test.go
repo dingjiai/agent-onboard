@@ -505,34 +505,19 @@ func TestClaudeAdapterVerifyAnthropicMessages(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. x-api-key scheme (with trailing /v1 stripped automatically by ProbeAnthropicMessages).
+	// Fixed native x-api-key scheme (with trailing /v1 stripped automatically by ProbeAnthropicMessages).
 	res, err := a.Verify(context.Background(), agent.RuntimeDeps{HTTPClient: srv.Client()}, &config.CurrentConfig{
-		BaseURL:    srv.URL + "/v1",
-		APIKey:     "sk-ant-xkey-test",
-		Model:      "claude-sonnet-4-5",
-		AuthScheme: provider.AuthSchemeXAPIKey,
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-ant-xkey-test",
+		Model:   "claude-sonnet-4-5",
 	})
 	if err != nil {
-		t.Fatalf("Verify x-api-key: %v", err)
+		t.Fatalf("Verify: %v", err)
 	}
 	if gotPath != "/v1/messages" || gotVersion != provider.AnthropicVersion || gotXAPIKey != "sk-ant-xkey-test" || gotAuth != "" {
 		t.Fatalf("unexpected request: path=%q ver=%q x-api-key=%q auth=%q", gotPath, gotVersion, gotXAPIKey, gotAuth)
 	}
 	if res.ResponseID != "msg_verify_123" || res.ReplyText != "你好" {
 		t.Fatalf("unexpected ProbeResult: %+v", res)
-	}
-
-	// 2. Bearer scheme.
-	res2, err := a.Verify(context.Background(), agent.RuntimeDeps{HTTPClient: srv.Client()}, &config.CurrentConfig{
-		BaseURL:    srv.URL,
-		APIKey:     "sk-bearer-test",
-		Model:      "claude-sonnet-4-5",
-		AuthScheme: provider.AuthSchemeBearer,
-	})
-	if err != nil {
-		t.Fatalf("Verify bearer: %v", err)
-	}
-	if gotAuth != "Bearer sk-bearer-test" || gotXAPIKey != "" || res2.ResponseID != "msg_verify_123" {
-		t.Fatalf("unexpected bearer verify: auth=%q x-api-key=%q res=%+v", gotAuth, gotXAPIKey, res2)
 	}
 }

@@ -578,28 +578,6 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 				}
 			}
 
-		case PolicyDeleted:
-			if found {
-				// User manually re-populated a previously removed key: preserve their new value.
-				plan.SkippedEntries = append(plan.SkippedEntries, entry.Path)
-				continue
-			}
-			if entry.PreExisted {
-				orig, err := ensureOrigObj()
-				if err != nil {
-					return nil, err
-				}
-				origVal, origFound, err := GetJSONPath(orig, entry.Path)
-				if err != nil {
-					return nil, err
-				}
-				if origFound {
-					if _, _, err := SetJSONPath(curObj, entry.Path, origVal); err != nil {
-						return nil, err
-					}
-				}
-			}
-
 		default:
 			return nil, fmt.Errorf("未知的托管策略 %q（文件 %s，路径 %s）", entry.Policy, backupKey, entry.Path)
 		}

@@ -9,14 +9,13 @@ type DefaultPreview struct {
 	Tier       int
 }
 
-// WriteOptions holds the connection elements and generic platform/auth facts
+// WriteOptions holds the connection elements and generic platform facts
 // to apply to a client configuration.
 type WriteOptions struct {
-	BaseURL    string
-	APIKey     string
-	Model      string
-	TargetOS   string
-	AuthScheme string // "", "bearer", or "x-api-key"
+	BaseURL  string
+	APIKey   string
+	Model    string
+	TargetOS string
 }
 
 // WriteResult describes what paths were written and where the backup lives.
@@ -34,10 +33,9 @@ type RestoreOptions struct {
 
 // CurrentConfig captures the currently configured connection details read back from disk.
 type CurrentConfig struct {
-	BaseURL    string
-	APIKey     string
-	Model      string
-	AuthScheme string // "", "bearer", or "x-api-key"
+	BaseURL string
+	APIKey  string
+	Model   string
 }
 
 // Writer is the strategy interface implemented per AI coding client.

@@ -665,16 +665,6 @@ http.createServer((req, res) => {
     const safeXKey = xApiKey.replace(claudeKey, "MATCHED_CLAUDE_KEY");
     fs.appendFileSync(logFile, `[SPY] ${req.method} ${req.url} anthVer=${anthVer || "-"} auth=${safeAuth || "-"} x-api-key=${safeXKey || "-"}\n`);
 
-    if (req.url === "/v1/models" && anthVer) {
-      // Simulate real dual-protocol relay: /v1/models accepts Bearer only (rejects x-api-key).
-      if (auth !== "Bearer " + claudeKey) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: { message: "bad claude models key" } }));
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5-20250929" }] }));
-    }
-
     if (req.url === "/v1/models") {
       if (auth !== "Bearer " + codexKey) {
         res.writeHead(401, { "Content-Type": "application/json" });
@@ -704,18 +694,19 @@ http.createServer((req, res) => {
       return res.end(JSON.stringify({ id: "resp_multi", object: "response", output_text: "CODEX_VERIFY_OK" }));
     }
 
-    if (req.url === "/v1/messages") {
-      // Simulate real dual-protocol relay: /v1/messages accepts x-api-key only (rejects Bearer).
+    if (req.url === "/v1/messages/count_tokens") {
       if (!anthVer || xApiKey !== claudeKey || auth !== "") {
         res.writeHead(401, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "missing API key" } }));
       }
-      let p = {};
-      try { p = JSON.parse(body || "{}"); } catch {}
-      if (!p.model || !Array.isArray(p.messages)) {
-        // Zero-cost auth probe with empty "{}" -> 400 validation error after auth succeeds.
-        res.writeHead(400, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "model: Field required" } }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ input_tokens: 8 }));
+    }
+
+    if (req.url === "/v1/messages") {
+      if (!anthVer || xApiKey !== claudeKey || auth !== "") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "missing API key" } }));
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({
@@ -908,11 +899,11 @@ try {
     if ($claudeSettings.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18997') {
         throw "Claude ANTHROPIC_BASE_URL 未剥离 /v1：$($claudeSettings.env.ANTHROPIC_BASE_URL)"
     }
-    if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5-20250929') {
+    if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5') {
         throw "Claude ANTHROPIC_MODEL 异常：$($claudeSettings.env.ANTHROPIC_MODEL)"
     }
     if ($claudeSettings.env.ANTHROPIC_API_KEY -ne $claudeKey) {
-        throw "双协议异构中转应写入 ANTHROPIC_API_KEY（x-api-key），实际配置：$($claudeSettings.env | ConvertTo-Json -Compress)"
+        throw "Claude 应固定写入 ANTHROPIC_API_KEY（x-api-key），实际配置：$($claudeSettings.env | ConvertTo-Json -Compress)"
     }
     if ($claudeSettings.env.PSObject.Properties.Name -contains 'ANTHROPIC_AUTH_TOKEN') {
         throw "写入 ANTHROPIC_API_KEY 时不应同时残留 ANTHROPIC_AUTH_TOKEN！"
@@ -936,7 +927,8 @@ try {
     Assert-CleanBundle -ZipPath $configuredZip -ForbiddenSubstrings @($codexKey, $claudeKey)
 
     $spyText = Get-Content $spyLog -Raw
-    if ($spyText -notmatch 'GET /v1/models anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/models 探测：$spyText" }
+    if ($spyText -notmatch 'POST /v1/messages/count_tokens anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages/count_tokens 免费校验：$spyText" }
+    if ($spyText -match 'GET /v1/models anthVer=2023-06-01') { throw "Claude 不应再访问 /v1/models：$spyText" }
     if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages 验活：$spyText" }
     Write-Output "[OK] Claude Code install (shared Node) + configure + ACL + verify + redacted bundle passed."
 
@@ -979,7 +971,7 @@ try {
 
     # Revert Claude tamper -> now test ambiguous uninstall --yes without --agent/--all
     $restoredSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
-    $restoredSettings.env.ANTHROPIC_MODEL = 'claude-sonnet-4-5-20250929'
+    $restoredSettings.env.ANTHROPIC_MODEL = 'claude-sonnet-4-5'
     [System.IO.File]::WriteAllText($claudeSettingsPath, ($restoredSettings | ConvertTo-Json -Depth 10), $utf8NoBom)
 
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'

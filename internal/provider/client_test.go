@@ -2,8 +2,8 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -177,18 +177,16 @@ func TestNormalizeAnthropicBaseURL(t *testing.T) {
 	}
 }
 
-func TestProbeModelsAnthropicBearerFirstAndXAPIKeyFallback(t *testing.T) {
+func TestProbeAnthropicCountTokens(t *testing.T) {
 	const key = "sk-ant-test-key-12345678"
 
-	// 1. Third-party gateway accepting Bearer on /v1/models (with /v1/messages returning 404):
-	// strips trailing /v1, sends anthropic-version, falls back smoothly to AuthScheme="bearer".
-	srvBearer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/messages" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.URL.Path != "/v1/models" {
-			t.Errorf("unexpected path %q, want /v1/models", r.URL.Path)
+	// 1. Native Anthropic free POST /v1/messages/count_tokens with fixed x-api-key + anthropic-version.
+	var okHits int
+	var gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okHits++
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/count_tokens" {
+			t.Errorf("unexpected request %s %s, want POST /v1/messages/count_tokens", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -197,298 +195,133 @@ func TestProbeModelsAnthropicBearerFirstAndXAPIKeyFallback(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer "+key {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected Authorization header on Anthropic count_tokens: %q", r.Header.Get("Authorization"))
+		}
+		if r.Header.Get("x-api-key") != key {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
-	}))
-	defer srvBearer.Close()
-
-	res1, err := ProbeModelsWithOptions(context.Background(), srvBearer.Client(), ProbeModelsOptions{
-		Protocol:      ProtocolAnthropicMessages,
-		BaseURL:       srvBearer.URL + "/v1/",
-		APIKey:        key,
-		FallbackModel: FallbackClaudeModel,
-	})
-	if err != nil {
-		t.Fatalf("Anthropic Bearer probe: %v", err)
-	}
-	if res1.ResolvedBaseURL != srvBearer.URL {
-		t.Fatalf("ResolvedBaseURL = %q, want stripped %q", res1.ResolvedBaseURL, srvBearer.URL)
-	}
-	if res1.AuthScheme != AuthSchemeBearer || res1.SelectedModel != "claude-sonnet-4-5" || !res1.ModelsEndpointAvailable {
-		t.Fatalf("unexpected Bearer result: %+v", res1)
-	}
-
-	// 2. Official-style gateway rejecting Bearer with 401 and accepting x-api-key: falls back cleanly and returns AuthScheme="x-api-key".
-	var attempts []string
-	srvXAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("anthropic-version") != AnthropicVersion {
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("invalid count_tokens JSON body: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if r.URL.Path == "/v1/messages" {
-			if r.Header.Get("x-api-key") == key && r.Header.Get("Authorization") == "" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+		gotModel = body.Model
+		if len(body.Messages) != 1 || body.Messages[0].Role != "user" || body.Messages[0].Content != "hi" {
+			t.Errorf("unexpected count_tokens messages: %+v", body.Messages)
 		}
-		if r.Header.Get("Authorization") != "" {
-			attempts = append(attempts, "bearer")
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if r.Header.Get("x-api-key") == key {
-			attempts = append(attempts, "x-api-key")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-4-1"}]}`))
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"input_tokens":8}`))
 	}))
-	defer srvXAPI.Close()
+	defer srv.Close()
 
-	res2, err := ProbeModelsWithOptions(context.Background(), srvXAPI.Client(), ProbeModelsOptions{
+	// 1a. Default model (FallbackClaudeModel) when RequestedModel is empty; trailing /v1 stripped.
+	res1, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
 		Protocol:      ProtocolAnthropicMessages,
-		BaseURL:       srvXAPI.URL + "/v1",
+		BaseURL:       srv.URL + "/v1/",
 		APIKey:        key,
 		FallbackModel: FallbackClaudeModel,
 	})
 	if err != nil {
-		t.Fatalf("Anthropic x-api-key fallback probe: %v", err)
+		t.Fatalf("count_tokens default model probe: %v", err)
 	}
-	if strings.Join(attempts, ",") != "bearer,x-api-key" {
-		t.Fatalf("attempts = %v, want [bearer x-api-key]", attempts)
+	if okHits != 1 || gotModel != FallbackClaudeModel {
+		t.Fatalf("hits=%d gotModel=%q, want 1 / %q", okHits, gotModel, FallbackClaudeModel)
 	}
-	if res2.AuthScheme != AuthSchemeXAPIKey || res2.ResolvedBaseURL != srvXAPI.URL || res2.SelectedModel != "claude-opus-4-1" {
-		t.Fatalf("unexpected x-api-key result: %+v", res2)
+	if res1.ResolvedBaseURL != srv.URL || res1.SelectedModel != FallbackClaudeModel || !res1.ModelsEndpointAvailable {
+		t.Fatalf("unexpected count_tokens result: %+v", res1)
 	}
 
-	// 3. 404 on /v1/models (and /v1/messages) degrades gracefully to FallbackModel.
-	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv404.Close()
-
-	res3, err := ProbeModelsWithOptions(context.Background(), srv404.Client(), ProbeModelsOptions{
-		Protocol:      ProtocolAnthropicMessages,
-		BaseURL:       srv404.URL + "/v1",
-		APIKey:        key,
-		FallbackModel: FallbackClaudeModel,
+	// 1b. RequestedModel overrides FallbackModel in count_tokens payload.
+	resCustom, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol:       ProtocolAnthropicMessages,
+		BaseURL:        srv.URL,
+		APIKey:         key,
+		RequestedModel: "custom-claude-model",
+		FallbackModel:  FallbackClaudeModel,
 	})
 	if err != nil {
-		t.Fatalf("Anthropic 404 fallback: %v", err)
+		t.Fatalf("count_tokens requested model probe: %v", err)
 	}
-	if res3.ModelsEndpointAvailable || res3.SelectedModel != FallbackClaudeModel || res3.ResolvedBaseURL != srv404.URL || res3.AuthScheme != AuthSchemeBearer {
-		t.Fatalf("unexpected 404 fallback result: %+v", res3)
+	if gotModel != "custom-claude-model" || resCustom.SelectedModel != "custom-claude-model" || !resCustom.ModelsEndpointAvailable {
+		t.Fatalf("unexpected custom model result (gotModel=%q): %+v", gotModel, resCustom)
 	}
-}
 
-func TestProbeModelsAnthropicDualProtocolMessagesAuthDetection(t *testing.T) {
-	const key = "sk-ant-dual-proto-12345678"
+	// 2. 401 fails immediately after 1 request (zero fallback/retry).
+	var unauthHits int
+	srvUnauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unauthHits++
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srvUnauth.Close()
 
-	// 1. Heterogeneous dual-protocol relay:
-	//    GET /v1/models accepts ONLY Bearer (rejects x-api-key with 401),
-	//    POST /v1/messages accepts ONLY x-api-key (rejects Bearer with 401, returns 400 on empty "{}").
-	//    Must detect AuthSchemeXAPIKey so Claude Code writes ANTHROPIC_API_KEY instead of ANTHROPIC_AUTH_TOKEN.
-	t.Run("heterogeneous relay models=bearer messages=x-api-key", func(t *testing.T) {
-		var msgBodies []string
-		var msgAuthOrder []string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("anthropic-version") != AnthropicVersion {
-				t.Errorf("missing anthropic-version on %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			switch r.URL.Path {
-			case "/v1/models":
-				if r.Header.Get("Authorization") == "Bearer "+key {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
-					return
-				}
-				w.WriteHeader(http.StatusUnauthorized)
-			case "/v1/messages":
-				if r.Method != http.MethodPost {
-					t.Errorf("expected POST /v1/messages, got %s", r.Method)
-				}
-				if ct := r.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
-					t.Errorf("expected application/json Content-Type, got %q", ct)
-				}
-				raw, _ := io.ReadAll(r.Body)
-				msgBodies = append(msgBodies, strings.TrimSpace(string(raw)))
-				if r.Header.Get("x-api-key") == key && r.Header.Get("Authorization") == "" {
-					msgAuthOrder = append(msgAuthOrder, "x-api-key")
-					// 400 validation error proves auth passed without triggering inference billing.
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusBadRequest)
-					_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"model: Field required"}}`))
-					return
-				}
-				msgAuthOrder = append(msgAuthOrder, "bearer")
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":{"message":"missing API key"}}`))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer srv.Close()
+	if _, err := ProbeModelsWithOptions(context.Background(), srvUnauth.Client(), ProbeModelsOptions{
+		Protocol:      ProtocolAnthropicMessages,
+		BaseURL:       srvUnauth.URL,
+		APIKey:        key,
+		FallbackModel: FallbackClaudeModel,
+	}); err == nil {
+		t.Fatalf("expected 401 error")
+	}
+	if unauthHits != 1 {
+		t.Fatalf("expected strictly 1 request without fallback on 401, got %d", unauthHits)
+	}
 
-		res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
-			Protocol:      ProtocolAnthropicMessages,
-			BaseURL:       srv.URL + "/v1",
-			APIKey:        key,
-			FallbackModel: FallbackClaudeModel,
-		})
-		if err != nil {
-			t.Fatalf("ProbeModelsWithOptions: %v", err)
-		}
-		if res.AuthScheme != AuthSchemeXAPIKey {
-			t.Fatalf("AuthScheme = %q, want %q", res.AuthScheme, AuthSchemeXAPIKey)
-		}
-		if res.SelectedModel != "claude-sonnet-4-5" || !res.ModelsEndpointAvailable {
-			t.Fatalf("unexpected ModelsResult: %+v", res)
-		}
-		if strings.Join(msgAuthOrder, ",") != "x-api-key" {
-			t.Fatalf("expected single zero-cost x-api-key probe, got order %v", msgAuthOrder)
-		}
-		if len(msgBodies) != 1 || msgBodies[0] != "{}" {
-			t.Fatalf("expected empty JSON body {} to avoid billing, got %v", msgBodies)
-		}
-	})
-
-	// 2. Gateway where POST /v1/messages accepts ONLY Bearer (rejects x-api-key with 401, returns 422 on Bearer + {}).
-	t.Run("messages bearer-only returns AuthSchemeBearer", func(t *testing.T) {
-		var msgAuthOrder []string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/models":
-				if r.Header.Get("Authorization") == "Bearer "+key {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
-					return
-				}
-				w.WriteHeader(http.StatusUnauthorized)
-			case "/v1/messages":
-				if r.Header.Get("x-api-key") != "" {
-					msgAuthOrder = append(msgAuthOrder, "x-api-key")
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				if r.Header.Get("Authorization") == "Bearer "+key {
-					msgAuthOrder = append(msgAuthOrder, "bearer")
-					w.WriteHeader(http.StatusUnprocessableEntity)
-					return
-				}
-				w.WriteHeader(http.StatusForbidden)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer srv.Close()
-
-		res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
-			Protocol:      ProtocolAnthropicMessages,
-			BaseURL:       srv.URL,
-			APIKey:        key,
-			FallbackModel: FallbackClaudeModel,
-		})
-		if err != nil {
-			t.Fatalf("ProbeModelsWithOptions: %v", err)
-		}
-		if res.AuthScheme != AuthSchemeBearer {
-			t.Fatalf("AuthScheme = %q, want %q", res.AuthScheme, AuthSchemeBearer)
-		}
-		if strings.Join(msgAuthOrder, ",") != "x-api-key,bearer" {
-			t.Fatalf("messages probe order = %v, want [x-api-key bearer]", msgAuthOrder)
-		}
-	})
-
-	// 3. POST /v1/messages returns 404 or 405 -> falls back cleanly to GET /v1/models detected scheme.
+	// 3. 404/405 degrades gracefully to FallbackModel with ModelsEndpointAvailable=false.
 	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
-		t.Run("messages unavailable falls back to models scheme", func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/models" && r.Header.Get("Authorization") == "Bearer "+key {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
-					return
-				}
-				w.WriteHeader(status)
-			}))
-			defer srv.Close()
-
-			res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
-				Protocol:      ProtocolAnthropicMessages,
-				BaseURL:       srv.URL,
-				APIKey:        key,
-				FallbackModel: FallbackClaudeModel,
-			})
-			if err != nil {
-				t.Fatalf("ProbeModelsWithOptions (messages=%d): %v", status, err)
-			}
-			if res.AuthScheme != AuthSchemeBearer {
-				t.Fatalf("AuthScheme = %q, want fallback %q", res.AuthScheme, AuthSchemeBearer)
-			}
+		var hits int
+		srvMissing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			w.WriteHeader(status)
+		}))
+		resMissing, err := ProbeModelsWithOptions(context.Background(), srvMissing.Client(), ProbeModelsOptions{
+			Protocol:      ProtocolAnthropicMessages,
+			BaseURL:       srvMissing.URL + "/v1",
+			APIKey:        key,
+			FallbackModel: FallbackClaudeModel,
 		})
+		srvMissing.Close()
+		if err != nil {
+			t.Fatalf("count_tokens %d fallback: %v", status, err)
+		}
+		if hits != 1 || resMissing.ModelsEndpointAvailable || resMissing.SelectedModel != FallbackClaudeModel || resMissing.ResolvedBaseURL != srvMissing.URL {
+			t.Fatalf("unexpected %d fallback result (hits=%d): %+v", status, hits, resMissing)
+		}
 	}
 
-	// 4. GET /v1/models returns 404, but POST /v1/messages is live and accepts x-api-key (400 on {}).
-	t.Run("models 404 still detects messages x-api-key", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/messages" && r.Header.Get("x-api-key") == key {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusNotFound)
-		}))
-		defer srv.Close()
+	// 4. 400 model-rejected error returns clear Chinese guidance with --model hint and redacts API key.
+	srvBadModel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"unsupported model for ` + key + `"}}`))
+	}))
+	defer srvBadModel.Close()
 
-		res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
-			Protocol:      ProtocolAnthropicMessages,
-			BaseURL:       srv.URL,
-			APIKey:        key,
-			FallbackModel: FallbackClaudeModel,
-		})
-		if err != nil {
-			t.Fatalf("ProbeModelsWithOptions: %v", err)
-		}
-		if res.ModelsEndpointAvailable || res.SelectedModel != FallbackClaudeModel {
-			t.Fatalf("unexpected fallback model result: %+v", res)
-		}
-		if res.AuthScheme != AuthSchemeXAPIKey {
-			t.Fatalf("AuthScheme = %q, want %q", res.AuthScheme, AuthSchemeXAPIKey)
-		}
+	_, err = ProbeModelsWithOptions(context.Background(), srvBadModel.Client(), ProbeModelsOptions{
+		Protocol:      ProtocolAnthropicMessages,
+		BaseURL:       srvBadModel.URL,
+		APIKey:        key,
+		FallbackModel: FallbackClaudeModel,
 	})
-
-	// 5. Network error on POST /v1/messages falls back smoothly to GET /v1/models detected scheme.
-	t.Run("messages transport error falls back to models scheme", func(t *testing.T) {
-		client := &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Path == "/v1/models" && req.Header.Get("Authorization") == "Bearer "+key {
-					rec := httptest.NewRecorder()
-					rec.Header().Set("Content-Type", "application/json")
-					_, _ = rec.WriteString(`{"data":[{"id":"claude-sonnet-4-5"}]}`)
-					return rec.Result(), nil
-				}
-				return nil, errors.New("simulated messages network reset")
-			}),
-		}
-
-		res, err := ProbeModelsWithOptions(context.Background(), client, ProbeModelsOptions{
-			Protocol:      ProtocolAnthropicMessages,
-			BaseURL:       "https://relay.example.invalid/v1",
-			APIKey:        key,
-			FallbackModel: FallbackClaudeModel,
-		})
-		if err != nil {
-			t.Fatalf("ProbeModelsWithOptions: %v", err)
-		}
-		if res.AuthScheme != AuthSchemeBearer {
-			t.Fatalf("AuthScheme = %q, want fallback %q", res.AuthScheme, AuthSchemeBearer)
-		}
-	})
+	if err == nil {
+		t.Fatalf("expected 400 error on unsupported model")
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Fatalf("400 error leaked API key: %v", err)
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	joined := ue.Title + "\n" + ue.Cause + "\n" + strings.Join(ue.Fix, "\n")
+	if !strings.Contains(joined, "--model") {
+		t.Fatalf("expected --model guidance in 400 error, got:\n%s", joined)
+	}
 }

@@ -22,7 +22,6 @@ const (
 	ManifestSchemaV2  = 2
 	PolicyOverwrite   = "overwrite"
 	PolicySetIfAbsent = "set_if_absent"
-	PolicyDeleted     = "deleted"
 )
 
 // ManagedEntry tracks a single managed field/section in a config file without ever

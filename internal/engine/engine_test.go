@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1979,24 +1978,18 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"id":"resp_coexist","object":"response","output_text":"Codex正常"}`))
-		case "/anthropic/v1/models":
-			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "Bearer "+claudeSecret {
+		case "/anthropic/v1/messages/count_tokens":
+			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5-20250929"}]}`))
+			_, _ = w.Write([]byte(`{"input_tokens":8}`))
 		case "/anthropic/v1/messages":
-			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "Bearer "+claudeSecret {
+			messagesHits.Add(1)
+			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			rawBody, _ := io.ReadAll(r.Body)
-			if strings.TrimSpace(string(rawBody)) == "{}" {
-				// Zero-cost auth scheme probe during configure: auth passed, empty payload rejected with 400.
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			messagesHits.Add(1)
 			_, _ = w.Write([]byte(`{"id":"msg_coexist","content":[{"type":"text","text":"Claude正常"}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -2326,8 +2319,8 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 			w.WriteHeader(http.StatusOK)
 		case "/openai/v1/models":
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
-		case "/anthropic/v1/models":
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		case "/anthropic/v1/messages/count_tokens":
+			_, _ = w.Write([]byte(`{"input_tokens":8}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -3060,8 +3053,8 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 		switch r.URL.Path {
 		case "/openai/v1/models":
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
-		case "/anthropic/v1/models":
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		case "/anthropic/v1/messages/count_tokens":
+			_, _ = w.Write([]byte(`{"input_tokens":8}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

@@ -21,11 +21,10 @@ const (
 	settingsFileName = "settings.json"
 	stateFileName    = ".claude.json"
 
-	pathEnvBaseURL   = "env.ANTHROPIC_BASE_URL"
-	pathEnvAuthToken = "env.ANTHROPIC_AUTH_TOKEN"
-	pathEnvAPIKey    = "env.ANTHROPIC_API_KEY"
-	pathEnvModel     = "env.ANTHROPIC_MODEL"
-	pathTopModel     = "model"
+	pathEnvBaseURL = "env.ANTHROPIC_BASE_URL"
+	pathEnvAPIKey  = "env.ANTHROPIC_API_KEY"
+	pathEnvModel   = "env.ANTHROPIC_MODEL"
+	pathTopModel   = "model"
 
 	// DefaultKeyOnboarding is the Tier 1 Set-if-Absent key applied to .claude.json.
 	DefaultKeyOnboarding = "hasCompletedOnboarding"
@@ -182,8 +181,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 
-	authKeyPath, otherAuthKeyPath := resolveAuthEnvPaths(opts.AuthScheme)
-
 	settingsPath := w.settingsPath()
 	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
 	if err != nil {
@@ -226,41 +223,15 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		}
 	}
 
-	// Prepare settings.json bytes before patching: if switching auth scheme
-	// (Bearer <-> x-api-key), cleanly remove the opposite auth env key so Claude Code
-	// never observes conflicting ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY values.
-	settingsInput := origSettings
-	removedOtherAuthKey := false
-	if settingsExisted {
-		settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
-		if err != nil {
-			return nil, err
-		}
-		removed, err := config.DeleteJSONPath(settingsObj, otherAuthKeyPath, false)
-		if err != nil {
-			return nil, err
-		}
-		removedOtherAuthKey = removed
-		if removed {
-			settingsInput, err = config.MarshalJSONObject(settingsObj)
-			if err != nil {
-				return nil, fmt.Errorf("处理 %s 鉴权切换失败：%w", settingsFileName, err)
-			}
-		}
-	}
-
 	settingsOps := []config.JSONPatchOp{
 		{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, Value: normalizedBase},
-		{Path: authKeyPath, Policy: config.PolicyOverwrite, Value: apiKey},
+		{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, Value: apiKey},
 		{Path: pathEnvModel, Policy: config.PolicyOverwrite, Value: model},
 	}
-	resSettings, err := config.ApplyJSONPatch(settingsInput, settingsFileName, settingsOps, prevSettingsRec)
+	resSettings, err := config.ApplyJSONPatch(origSettings, settingsFileName, settingsOps, prevSettingsRec)
 	if err != nil {
 		return nil, err
 	}
-	// Preserve first-touch env section creation and PreExisted metadata across auth-scheme switches,
-	// and record PolicyDeleted when a pre-existing opposite auth key was removed.
-	reconcileSwitchedAuthMetadata(resSettings, prevSettingsRec, backupDir, authKeyPath, otherAuthKeyPath, removedOtherAuthKey)
 
 	// Prepare .claude.json patch (Tier 1 Set-if-Absent only; never touches Tier 3 trust/permission keys).
 	stateOps := []config.JSONPatchOp{
@@ -380,88 +351,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	}, nil
 }
 
-func resolveAuthEnvPaths(authScheme string) (activePath, otherPath string) {
-	if strings.EqualFold(strings.TrimSpace(authScheme), provider.AuthSchemeXAPIKey) {
-		return pathEnvAPIKey, pathEnvAuthToken
-	}
-	return pathEnvAuthToken, pathEnvAPIKey
-}
-
-func reconcileSwitchedAuthMetadata(
-	res *config.JSONPatchResult,
-	prevRec *config.FileBackupRecord,
-	backupDir string,
-	authKeyPath string,
-	otherAuthKeyPath string,
-	removedOtherAuthKey bool,
-) {
-	if res == nil {
-		return
-	}
-
-	var origBackupObj map[string]any
-	checkedOrigBackup := false
-	origBackupHasPath := func(dotPath string) bool {
-		if !checkedOrigBackup {
-			checkedOrigBackup = true
-			if prevRec != nil && prevRec.OriginalExisted {
-				if b, err := os.ReadFile(filepath.Join(backupDir, settingsFileName)); err == nil {
-					if obj, err := config.ParseJSONObject(b, settingsFileName); err == nil {
-						origBackupObj = obj
-					}
-				}
-			}
-		}
-		if origBackupObj == nil {
-			return false
-		}
-		_, found, err := config.GetJSONPath(origBackupObj, dotPath)
-		return err == nil && found
-	}
-
-	envSectionCreated := false
-	hadAuthEntry := false
-	prevOtherPreExisted := false
-	if prevRec != nil {
-		for _, e := range prevRec.ManagedEntries {
-			if strings.HasPrefix(e.Path, "env.") && e.SectionCreated {
-				envSectionCreated = true
-			}
-			if e.Path == authKeyPath {
-				hadAuthEntry = true
-			}
-			if e.Path == otherAuthKeyPath && e.PreExisted {
-				prevOtherPreExisted = true
-			}
-		}
-	}
-
-	for i := range res.ManagedEntries {
-		if envSectionCreated && strings.HasPrefix(res.ManagedEntries[i].Path, "env.") {
-			res.ManagedEntries[i].SectionCreated = true
-		}
-		if prevRec != nil && res.ManagedEntries[i].Path == authKeyPath && !hadAuthEntry && prevRec.OriginalExisted {
-			res.ManagedEntries[i].PreExisted = origBackupHasPath(authKeyPath)
-		}
-	}
-
-	// Track removal of a pre-existing mutually exclusive auth key (ANTHROPIC_API_KEY <-> ANTHROPIC_AUTH_TOKEN)
-	// so surgical restore can safely backfill the user's original credential from the ACL-protected backup.
-	otherPreExistedInOrig := false
-	if prevRec == nil {
-		otherPreExistedInOrig = removedOtherAuthKey
-	} else {
-		otherPreExistedInOrig = prevOtherPreExisted || origBackupHasPath(otherAuthKeyPath)
-	}
-	if otherPreExistedInOrig {
-		res.ManagedEntries = append(res.ManagedEntries, config.ManagedEntry{
-			Path:       otherAuthKeyPath,
-			Policy:     config.PolicyDeleted,
-			PreExisted: true,
-		})
-	}
-}
-
 // PlanRestore executes Phase 1 (read-only validation & restore planning) for all managed
 // Claude Code files without mutating disk, returning an executable Phase 2 commit closure.
 func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
@@ -517,9 +406,8 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	return execFn()
 }
 
-// ReadCurrent reads active Claude Code connection settings from settings.json,
-// supporting both env.ANTHROPIC_AUTH_TOKEN / env.ANTHROPIC_API_KEY and
-// env.ANTHROPIC_MODEL / top-level model.
+// ReadCurrent reads active Claude Code connection settings from settings.json
+// (env.ANTHROPIC_BASE_URL, env.ANTHROPIC_API_KEY, and env.ANTHROPIC_MODEL / top-level model).
 func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	if strings.TrimSpace(w.Home) == "" {
 		return nil, errors.New("Claude Code 配置目录未指定")
@@ -547,24 +435,9 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		return nil, err
 	}
 
-	authToken, err := readStringJSONPath(obj, pathEnvAuthToken)
-	if err != nil {
-		return nil, err
-	}
 	apiKey, err := readStringJSONPath(obj, pathEnvAPIKey)
 	if err != nil {
 		return nil, err
-	}
-
-	cfg := &config.CurrentConfig{
-		BaseURL: baseURL,
-	}
-	if authToken != "" {
-		cfg.APIKey = authToken
-		cfg.AuthScheme = provider.AuthSchemeBearer
-	} else if apiKey != "" {
-		cfg.APIKey = apiKey
-		cfg.AuthScheme = provider.AuthSchemeXAPIKey
 	}
 
 	model, err := readStringJSONPath(obj, pathEnvModel)
@@ -577,12 +450,17 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 			return nil, err
 		}
 	}
-	cfg.Model = model
+
+	cfg := &config.CurrentConfig{
+		BaseURL: baseURL,
+		APIKey:  apiKey,
+		Model:   model,
+	}
 
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: "Claude Code 配置不完整，无法执行验活",
-			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（ANTHROPIC_MODEL / model）和凭证（ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY）。",
+			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（ANTHROPIC_MODEL / model）和凭证（ANTHROPIC_API_KEY）。",
 			Fix:   []string{"请重新运行 agent-onboard configure --agent claude 补齐配置。"},
 		}
 	}

@@ -33,20 +33,19 @@ const (
 	// FallbackClaudeModel is only used if an Anthropic gateway disables /v1/models (HTTP 404).
 	FallbackClaudeModel = "claude-sonnet-4-5"
 
-	AuthSchemeBearer  = "bearer"
-	AuthSchemeXAPIKey = "x-api-key"
-	AnthropicVersion  = "2023-06-01"
+	AnthropicVersion = "2023-06-01"
 
 	defaultHTTPTimeout = 15 * time.Second
 )
 
-// ProbeModelsOptions configures protocol-aware free GET /models probing.
+// ProbeModelsOptions configures protocol-aware free API validation probing.
 type ProbeModelsOptions struct {
-	Protocol      Protocol
-	BaseURL       string
-	APIKey        string
-	SelectModel   func(models []string) string
-	FallbackModel string
+	Protocol       Protocol
+	BaseURL        string
+	APIKey         string
+	RequestedModel string
+	SelectModel    func(models []string) string
+	FallbackModel  string
 }
 
 // ModelsResult captures the result of validating an API key via free GET /models
@@ -56,7 +55,6 @@ type ModelsResult struct {
 	Models                  []string
 	SelectedModel           string
 	ModelsEndpointAvailable bool
-	AuthScheme              string // "bearer" or "x-api-key"
 }
 
 // NormalizeKey trims whitespace and verifies the key is structurally safe.
@@ -162,11 +160,11 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 	})
 }
 
-// ProbeModelsWithOptions validates an API key using free GET /models according to opts.Protocol.
-// For ProtocolAnthropicMessages, trailing "/v1" is stripped from ResolvedBaseURL, GET "<base>/v1/models"
-// is queried with "anthropic-version: 2023-06-01" (Bearer first, fallback to x-api-key on 401/403), and
-// a zero-cost POST "<base>/v1/messages" probe with an empty "{}" JSON body determines the true
-// Messages auth header (x-api-key first, then Bearer, falling back to the /v1/models scheme on 404/405/network error).
+// ProbeModelsWithOptions validates an API key using a single free protocol-native endpoint
+// (zero retries, zero auth-header guessing, zero host special-casing):
+//   - ProtocolOpenAIResponses: GET <base>/models with "Authorization: Bearer <key>"
+//   - ProtocolAnthropicMessages: strips trailing "/v1" from ResolvedBaseURL and sends
+//     POST <base>/v1/messages/count_tokens with "x-api-key: <key>" and "anthropic-version: 2023-06-01".
 func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions) (*ModelsResult, error) {
 	proto := opts.Protocol
 	if proto == "" {
@@ -184,7 +182,7 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 
 	switch proto {
 	case ProtocolAnthropicMessages:
-		return probeAnthropicModels(ctx, httpClient, proxyCfg, opts, key)
+		return probeAnthropicCountTokens(ctx, httpClient, proxyCfg, opts, key)
 	case ProtocolOpenAIResponses:
 		return probeOpenAIModels(ctx, httpClient, proxyCfg, opts, key)
 	default:
@@ -236,7 +234,6 @@ func probeOpenAIModels(
 				Models:                  models,
 				SelectedModel:           selected,
 				ModelsEndpointAvailable: true,
-				AuthScheme:              AuthSchemeBearer,
 			}, nil
 
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -264,14 +261,13 @@ func probeOpenAIModels(
 			Models:                  nil,
 			SelectedModel:           fallback,
 			ModelsEndpointAvailable: false,
-			AuthScheme:              AuthSchemeBearer,
 		}, nil
 	}
 
 	return nil, errors.New("模型列表探测未返回有效结果")
 }
 
-func probeAnthropicModels(
+func probeAnthropicCountTokens(
 	ctx context.Context,
 	httpClient *http.Client,
 	proxyCfg netutil.ProxyConfig,
@@ -282,180 +278,103 @@ func probeAnthropicModels(
 	if err != nil {
 		return nil, err
 	}
-	fallback := strings.TrimSpace(opts.FallbackModel)
-	if fallback == "" {
-		fallback = FallbackClaudeModel
+	probeModel := strings.TrimSpace(opts.RequestedModel)
+	if probeModel == "" {
+		probeModel = strings.TrimSpace(opts.FallbackModel)
 	}
-	selectFn := opts.SelectModel
-	if selectFn == nil {
-		selectFn = func(models []string) string {
-			if len(models) > 0 {
-				return models[0]
-			}
-			return ""
-		}
+	if probeModel == "" {
+		probeModel = FallbackClaudeModel
 	}
 
-	endpoint := strings.TrimRight(base, "/") + "/v1/models"
-	attempts := []struct {
-		scheme  string
-		headers map[string]string
-	}{
-		{
-			scheme: AuthSchemeBearer,
-			headers: map[string]string{
-				"Authorization":     "Bearer " + key,
-				"anthropic-version": AnthropicVersion,
-				"Accept":            "application/json",
-			},
-		},
-		{
-			scheme: AuthSchemeXAPIKey,
-			headers: map[string]string{
-				"x-api-key":         key,
-				"anthropic-version": AnthropicVersion,
-				"Accept":            "application/json",
-			},
+	endpoint := strings.TrimRight(base, "/") + "/v1/messages/count_tokens"
+	payload := map[string]any{
+		"model": probeModel,
+		"messages": []map[string]string{
+			{"role": "user", "content": "hi"},
 		},
 	}
-
-	for i, attempt := range attempts {
-		models, status, reqErr := fetchModelsEndpoint(ctx, httpClient, endpoint, attempt.headers)
-		if reqErr != nil {
-			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
-		}
-
-		switch {
-		case status >= 200 && status < 300:
-			selected := selectFn(models)
-			if selected == "" {
-				selected = fallback
-			}
-			authScheme := detectAnthropicMessagesAuthScheme(ctx, httpClient, base, key, attempt.scheme)
-			return &ModelsResult{
-				ResolvedBaseURL:         base,
-				Models:                  models,
-				SelectedModel:           selected,
-				ModelsEndpointAvailable: true,
-				AuthScheme:              authScheme,
-			}, nil
-
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			if i+1 < len(attempts) {
-				// Automatic single fallback from Bearer to x-api-key.
-				continue
-			}
-			return nil, buildUnauthorizedError(status)
-
-		case status == http.StatusNotFound:
-			authScheme := detectAnthropicMessagesAuthScheme(ctx, httpClient, base, key, attempt.scheme)
-			return &ModelsResult{
-				ResolvedBaseURL:         base,
-				Models:                  nil,
-				SelectedModel:           fallback,
-				ModelsEndpointAvailable: false,
-				AuthScheme:              authScheme,
-			}, nil
-
-		default:
-			return nil, &ui.UserError{
-				Title: "服务商接口返回异常",
-				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d。", endpoint, status),
-				Fix: []string{
-					"稍后重试，或检查服务商状态页是否正常运行。",
-					"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
-				},
-			}
-		}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
 	}
 
-	return nil, errors.New("模型列表探测未返回有效结果")
-}
-
-// detectAnthropicMessagesAuthScheme performs a zero-cost POST <base>/v1/messages probe
-// with an empty "{}" JSON body (no model/messages/max_tokens, so it never triggers billed
-// inference) to determine whether the gateway expects "x-api-key" or "Authorization: Bearer"
-// on the Anthropic Messages endpoint itself.
-//
-// Some dual-protocol relay gateways accept Bearer on GET /v1/models while requiring x-api-key
-// on POST /v1/messages. Testing x-api-key first and treating 400/422 (validation error after
-// auth passed) or 2xx as authenticated avoids misconfiguring Claude Code with ANTHROPIC_AUTH_TOKEN.
-func detectAnthropicMessagesAuthScheme(
-	ctx context.Context,
-	httpClient *http.Client,
-	base string,
-	key string,
-	fallbackScheme string,
-) string {
-	if fallbackScheme == "" {
-		fallbackScheme = AuthSchemeXAPIKey
-	}
-	endpoint := strings.TrimRight(base, "/") + "/v1/messages"
-	attempts := []struct {
-		scheme  string
-		headers map[string]string
-	}{
-		{
-			scheme: AuthSchemeXAPIKey,
-			headers: map[string]string{
-				"x-api-key":         key,
-				"anthropic-version": AnthropicVersion,
-				"Content-Type":      "application/json",
-				"Accept":            "application/json",
-			},
-		},
-		{
-			scheme: AuthSchemeBearer,
-			headers: map[string]string{
-				"Authorization":     "Bearer " + key,
-				"anthropic-version": AnthropicVersion,
-				"Content-Type":      "application/json",
-				"Accept":            "application/json",
-			},
-		},
-	}
-
-	for i, attempt := range attempts {
-		status, err := probeEmptyAnthropicMessages(ctx, httpClient, endpoint, attempt.headers)
-		if err != nil {
-			return fallbackScheme
-		}
-		switch {
-		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity || (status >= 200 && status < 300):
-			return attempt.scheme
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			if i+1 < len(attempts) {
-				continue
-			}
-			return fallbackScheme
-		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
-			return fallbackScheme
-		default:
-			return fallbackScheme
-		}
-	}
-	return fallbackScheme
-}
-
-func probeEmptyAnthropicMessages(ctx context.Context, httpClient *http.Client, endpoint string, headers map[string]string) (int, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
+	req.Header.Set("x-api-key", key)
+	req.Header.Set("anthropic-version", AnthropicVersion)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return nil, buildConnectError(endpoint, err, key, proxyCfg)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	return resp.StatusCode, nil
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	status := resp.StatusCode
+
+	switch {
+	case status >= 200 && status < 300:
+		return &ModelsResult{
+			ResolvedBaseURL:         base,
+			SelectedModel:           probeModel,
+			ModelsEndpointAvailable: true,
+		}, nil
+
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return nil, buildUnauthorizedError(status)
+
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+		return &ModelsResult{
+			ResolvedBaseURL:         base,
+			SelectedModel:           probeModel,
+			ModelsEndpointAvailable: false,
+		}, nil
+
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		suffix := extractAPIErrorSuffix(respBody, key)
+		return nil, &ui.UserError{
+			Title: "服务商拒绝了默认模型校验请求",
+			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d（当前校验模型：%s）%s", endpoint, status, probeModel, suffix),
+			Fix: []string{
+				"该服务商可能不支持当前默认模型名称，请附加 --model <模型ID> 指定接口支持的模型后重试。",
+				"例如：agent-onboard configure --agent claude --model <你的模型ID>",
+			},
+		}
+
+	default:
+		suffix := extractAPIErrorSuffix(respBody, key)
+		return nil, &ui.UserError{
+			Title: "服务商接口返回异常",
+			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", endpoint, status, suffix),
+			Fix: []string{
+				"稍后重试，或检查服务商状态页是否正常运行。",
+				"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
+			},
+		}
+	}
+}
+
+func extractAPIErrorSuffix(body []byte, key string) string {
+	var apiErr struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &apiErr); err != nil {
+		return ""
+	}
+	msg := ui.Redact(strings.TrimSpace(apiErr.Error.Message), key)
+	if msg == "" {
+		return ""
+	}
+	return "：" + msg
 }
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {

@@ -109,18 +109,16 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	}, nil
 }
 
-// ProbeAnthropicMessages sends a minimal live request to POST <baseWithoutV1>/v1/messages
-// with max_tokens=16 and "anthropic-version: 2023-06-01".
-// When authScheme is explicitly "bearer" or "x-api-key" (as read from settings.json),
-// ONLY that configured auth header is tested with no silent fallback so configuration
-// mismatches are surfaced honestly. When authScheme is "", x-api-key is probed first
-// with a fallback to bearer on 401/403.
-func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model, authScheme string) (*ProbeResult, error) {
+// ProbeAnthropicMessages sends a single minimal live request to POST <baseWithoutV1>/v1/messages
+// with "x-api-key", "anthropic-version: 2023-06-01", and max_tokens=16.
+func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string) (*ProbeResult, error) {
 	var proxyCfg netutil.ProxyConfig
 	if httpClient == nil {
 		proxyCfg = netutil.ResolveProxy(ctx)
 		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
 	}
+	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
+	defer cancel()
 
 	normalizedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if b, err := provider.NormalizeAnthropicBaseURL(normalizedBase); err == nil {
@@ -140,94 +138,61 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 		return nil, err
 	}
 
-	scheme := strings.ToLower(strings.TrimSpace(authScheme))
-	var attempts []string
-	explicitScheme := ""
-	switch scheme {
-	case provider.AuthSchemeXAPIKey:
-		attempts = []string{provider.AuthSchemeXAPIKey}
-		explicitScheme = provider.AuthSchemeXAPIKey
-	case provider.AuthSchemeBearer:
-		attempts = []string{provider.AuthSchemeBearer}
-		explicitScheme = provider.AuthSchemeBearer
-	default:
-		attempts = []string{provider.AuthSchemeXAPIKey, provider.AuthSchemeBearer}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", provider.AnthropicVersion)
+	req.Header.Set("Content-Type", "application/json")
+
+	start := time.Now()
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	}
+	defer resp.Body.Close()
+
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	reqID := resp.Header.Get("Request-Id")
+	if reqID == "" {
+		reqID = resp.Header.Get("X-Request-Id")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, classifyProbeHTTPError(resp.StatusCode, data, reqID, apiKey, model, "/v1/messages", "Anthropic Messages API（/v1/messages）")
 	}
 
-	for i, curScheme := range attempts {
-		reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		if curScheme == provider.AuthSchemeXAPIKey {
-			req.Header.Set("x-api-key", apiKey)
-		} else {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-		req.Header.Set("anthropic-version", provider.AnthropicVersion)
-		req.Header.Set("Content-Type", "application/json")
-
-		start := time.Now()
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			cancel()
-			return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
-		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
-		status := resp.StatusCode
-		reqID := resp.Header.Get("Request-Id")
-		if reqID == "" {
-			reqID = resp.Header.Get("X-Request-Id")
-		}
-		_ = resp.Body.Close()
-		cancel()
-
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			if i+1 < len(attempts) {
-				continue
-			}
-			return nil, classifyAnthropicAuthError(status, data, reqID, apiKey, explicitScheme)
-		}
-		if status < 200 || status >= 300 {
-			return nil, classifyProbeHTTPError(status, data, reqID, apiKey, model, "/v1/messages", "Anthropic Messages API（/v1/messages）")
-		}
-
-		var parsed struct {
-			ID      string `json:"id"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		}
-		if err := json.Unmarshal(data, &parsed); err != nil {
-			return nil, invalidAnthropicResponseError()
-		}
-
-		var parts []string
-		for _, item := range parsed.Content {
-			if item.Type == "" || item.Type == "text" {
-				if t := strings.TrimSpace(item.Text); t != "" {
-					parts = append(parts, t)
-				}
-			}
-		}
-		reply := strings.Join(parts, " ")
-		if parsed.ID == "" && reply == "" {
-			return nil, invalidAnthropicResponseError()
-		}
-		if reply == "" {
-			reply = "(已收到有效响应)"
-		}
-		return &ProbeResult{
-			ResponseID: parsed.ID,
-			ReplyText:  reply,
-			Latency:    time.Since(start),
-		}, nil
+	var parsed struct {
+		ID      string `json:"id"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, invalidAnthropicResponseError()
 	}
 
-	return nil, invalidAnthropicResponseError()
+	var parts []string
+	for _, item := range parsed.Content {
+		if item.Type == "" || item.Type == "text" {
+			if t := strings.TrimSpace(item.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	reply := strings.Join(parts, " ")
+	if parsed.ID == "" && reply == "" {
+		return nil, invalidAnthropicResponseError()
+	}
+	if reply == "" {
+		reply = "(已收到有效响应)"
+	}
+	return &ProbeResult{
+		ResponseID: parsed.ID,
+		ReplyText:  reply,
+		Latency:    time.Since(start),
+	}, nil
 }
 
 func invalidAnthropicResponseError() error {
@@ -257,7 +222,7 @@ func buildProbeNetworkError(endpoint string, err error, apiKey string, proxyCfg 
 	}
 }
 
-func formatProbeErrorSuffix(body []byte, reqID, apiKey string) string {
+func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpointLabel, protocolLabel string) error {
 	var apiErr struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -274,37 +239,6 @@ func formatProbeErrorSuffix(body []byte, reqID, apiKey string) string {
 	if reqID != "" {
 		suffix += fmt.Sprintf("（Request-ID: %s）", reqID)
 	}
-	return suffix
-}
-
-func classifyAnthropicAuthError(status int, body []byte, reqID, apiKey, explicitScheme string) error {
-	suffix := formatProbeErrorSuffix(body, reqID, apiKey)
-	if explicitScheme != "" {
-		headerLabel := "x-api-key（ANTHROPIC_API_KEY）"
-		if explicitScheme == provider.AuthSchemeBearer {
-			headerLabel = "Authorization: Bearer（ANTHROPIC_AUTH_TOKEN）"
-		}
-		return &ui.UserError{
-			Title: "真实验活失败：API Key 无效、无权限或鉴权方式不匹配",
-			Cause: fmt.Sprintf("已按当前配置使用 %s 鉴权头请求 /v1/messages，但服务商返回 HTTP %d%s", headerLabel, status, suffix),
-			Fix: []string{
-				"请重新运行 agent-onboard configure --agent claude，自动重新识别服务商鉴权头并核对 API Key。",
-				"确认该 Key 未过期、未禁用，且有权调用当前模型。",
-			},
-		}
-	}
-	return &ui.UserError{
-		Title: "真实验活失败：API Key 无效或无权限",
-		Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-		Fix: []string{
-			"运行 agent-onboard configure --agent claude 重新核对并填写 API Key。",
-			"确认该 Key 有权调用当前模型。",
-		},
-	}
-}
-
-func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpointLabel, protocolLabel string) error {
-	suffix := formatProbeErrorSuffix(body, reqID, apiKey)
 
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
