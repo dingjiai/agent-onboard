@@ -243,6 +243,15 @@ func TestShouldPauseForConsole(t *testing.T) {
 		{name: "win11 wt double-click explorer.exe", procCount: 2, parentExe: "explorer.exe", stdinTTY: true, stdoutTTY: true, want: true},
 		{name: "win11 wt double-click full path", procCount: 2, parentExe: `C:\Windows\explorer.exe`, stdinTTY: true, stdoutTTY: true, want: true},
 		{name: "win11 wt double-click uppercase", procCount: 2, parentExe: "EXPLORER.EXE", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver 7zFM.exe", procCount: 2, parentExe: `C:\Program Files\7-Zip\7zFM.exe`, stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver NanaZip.Modern.exe", procCount: 2, parentExe: "NanaZip.Modern.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver WinRAR.exe", procCount: 2, parentExe: "WinRAR.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver Bandizip.exe", procCount: 2, parentExe: "Bandizip.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver bdzip.exe", procCount: 2, parentExe: "bdzip.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver 360zip.exe", procCount: 2, parentExe: "360zip.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver peazip.exe", procCount: 2, parentExe: "peazip.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver WinZip64.exe", procCount: 2, parentExe: "WinZip64.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt archiver redirected stdout", procCount: 2, parentExe: "7zFM.exe", stdinTTY: true, stdoutTTY: false, want: false},
 		{name: "redirected stdout never pauses on single process", procCount: 1, parentExe: "", stdinTTY: true, stdoutTTY: false, want: false},
 		{name: "redirected stdin never pauses on single process", procCount: 1, parentExe: "", stdinTTY: false, stdoutTTY: true, want: false},
 		{name: "redirected stdout never pauses on explorer double-click", procCount: 2, parentExe: "explorer.exe", stdinTTY: true, stdoutTTY: false, want: false},
@@ -683,7 +692,7 @@ func TestScrubLogTextComprehensiveBypassesAndFalsePositives(t *testing.T) {
 				name:      "quoted JSON auth header schemes",
 				input:     `{"Authorization":"Token ghp_json_sec","Proxy-Authorization":"NTLM TlRMTVjson="}`,
 				leaked:    []string{"ghp_json_sec", "TlRMTVjson="},
-				mustKeep:  []string{`"Authorization":"Token [已脱敏]"`, `"Proxy-Authorization":"NTLM [已脱敏]"`},
+				mustKeep:  []string{`"Authorization":"Token [已脱敏]"`, `"Proxy-Authorization":"[已脱敏]"`},
 				checkJSON: true,
 			},
 			{
@@ -1018,4 +1027,174 @@ func TestDiagLoggerLocalFilenameAndUTCRFC3339Timestamp(t *testing.T) {
 			t.Fatalf("expected %q to be kept, kept=%v", want, kept)
 		}
 	}
+}
+
+func TestRedactSSOTWiringBypassesAndRenderErrorURLs(t *testing.T) {
+	// 1. Rune-safe MaskSecret on multi-byte Chinese characters.
+	cjkSecret := "密钥前缀测试1234567890尾部密钥"
+	maskedCJK := MaskSecret(cjkSecret)
+	if !utf8.ValidString(maskedCJK) || strings.Contains(maskedCJK, "1234567890") {
+		t.Fatalf("MaskSecret(CJK) produced invalid UTF-8 or leaked middle runes: %q", maskedCJK)
+	}
+
+	// 2. Wave-1 redact bypass classes routed through ui.ScrubLogText / RedactSecrets / ScrubJSONBytes.
+	jwtTok := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	raw := strings.Join([]string{
+		`Authorization: "Bearer quoted-bearer-sec-111"`,
+		`Authorization: 'Basic cXVvdGVkLWJhc2ljLTIyMg=='`,
+		`Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261208/us-east-1/s3/aws4_request, Signature=deadbeefcafebabe9988`,
+		`Cookie: "sid=quoted-cookie-333; theme=dark"`,
+		`api_key = """toml-triple-double-444"""`,
+		`token = '''toml-triple-single-555'''`,
+		`wininet_proxy=http=corpuser:corppass666@proxy.corp.local:8080;https=u2:pass777@proxy2.corp.local:8443`,
+		`已识别 Windows 系统代理（https://CORP\bob:ad-secret-888@proxy.corp.local:8443），端口连通正常`,
+		`jwt=` + jwtTok,
+	}, "\n")
+
+	scrubbed := ScrubLogText(raw)
+	for _, leaked := range []string{
+		"quoted-bearer-sec-111",
+		"cXVvdGVkLWJhc2ljLTIyMg==",
+		"AKIAIOSFODNN7EXAMPLE",
+		"deadbeefcafebabe9988",
+		"quoted-cookie-333",
+		"toml-triple-double-444",
+		"toml-triple-single-555",
+		"corpuser",
+		"corppass666",
+		"pass777",
+		"ad-secret-888",
+		"SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+	} {
+		if strings.Contains(scrubbed, leaked) {
+			t.Fatalf("ui.ScrubLogText leaked %q:\n%s", leaked, scrubbed)
+		}
+	}
+
+	// 3. IsSensitiveKey + ScrubJSONBytes recognize hash_secret and issuer_token without over-scrubbing has_token.
+	if !IsSensitiveKey("hash_secret") || !IsSensitiveKey("issuer_token") || IsSensitiveKey("has_token") {
+		t.Fatalf("unexpected IsSensitiveKey classification via ui->redact")
+	}
+	jBytes, ok, err := ScrubJSONBytes([]byte(`{"hash_secret":"hs-111","issuer_token":"it-222","has_token":true}`), false)
+	if err != nil || !ok || strings.Contains(string(jBytes), "hs-111") || strings.Contains(string(jBytes), "it-222") {
+		t.Fatalf("ScrubJSONBytes failed on hash_secret/issuer_token: ok=%v err=%v out=%s", ok, err, string(jBytes))
+	}
+
+	// 4. RenderError scrubs DocURL and FallbackURL query tokens / registered secrets.
+	regSecret := "explicit-doc-secret-8888"
+	ue := &UserError{
+		Title:       "认证失败",
+		Cause:       "上游拒绝访问",
+		DocURL:      "https://docs.example.com/setup?api_key=url-qkey-999&ref=" + regSecret,
+		FallbackURL: "https://user:urlpass123@mirror.example.com/download?token=fb-tok-777",
+	}
+	var errBuf bytes.Buffer
+	RenderError(&errBuf, ue, regSecret)
+	rendered := errBuf.String()
+	for _, leaked := range []string{regSecret, "url-qkey-999", "urlpass123", "fb-tok-777"} {
+		if strings.Contains(rendered, leaked) {
+			t.Fatalf("RenderError leaked URL secret %q:\n%s", leaked, rendered)
+		}
+	}
+}
+
+type rawTTYStream struct {
+	buf *bytes.Buffer
+}
+
+func (s *rawTTYStream) Read(p []byte) (int, error) {
+	return s.buf.Read(p)
+}
+
+func (s *rawTTYStream) readPasswordLine() ([]byte, error) {
+	var line []byte
+	var one [1]byte
+	for {
+		n, err := s.buf.Read(one[:])
+		if n > 0 {
+			if one[0] == '\n' {
+				return bytes.TrimSuffix(line, []byte("\r")), nil
+			}
+			line = append(line, one[0])
+		}
+		if err != nil {
+			if len(line) > 0 {
+				return bytes.TrimSuffix(line, []byte("\r")), nil
+			}
+			return nil, err
+		}
+	}
+}
+
+func TestPromptLineAndPromptSecretPasteDesyncTTY(t *testing.T) {
+	t.Run("MultiLinePasteAcrossPromptLineAndPromptSecretStaysSynchronized", func(t *testing.T) {
+		// Simulate a real TTY where PromptLine reads from p.In while term.ReadPassword reads
+		// directly from the underlying OS descriptor (bypassing any userspace bufio.Reader!).
+		stream := &rawTTYStream{
+			buf: bytes.NewBufferString("first-choice\r\nsk-pasted-secret-123456\r\nthird-choice\r\n"),
+		}
+		var out, errOut bytes.Buffer
+		p := NewPrinter(stream, &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.terminalFDFn = func() (int, bool) { return 99, true }
+		p.readPasswordFn = func(fd int) ([]byte, error) {
+			if fd != 99 {
+				t.Fatalf("unexpected fd %d", fd)
+			}
+			return stream.readPasswordLine()
+		}
+
+		first, err := p.PromptLine("1> ")
+		if err != nil || first != "first-choice" {
+			t.Fatalf("first PromptLine = (%q, %v), want first-choice", first, err)
+		}
+		secret, err := p.PromptSecret("2> ")
+		if err != nil || secret != "sk-pasted-secret-123456" {
+			t.Fatalf("PromptSecret = (%q, %v), want sk-pasted-secret-123456", secret, err)
+		}
+		third, err := p.PromptLine("3> ")
+		if err != nil || third != "third-choice" {
+			t.Fatalf("third PromptLine = (%q, %v), want third-choice", third, err)
+		}
+	})
+
+	t.Run("PreBufferedFullLineInReaderConsumedByPromptSecret", func(t *testing.T) {
+		stream := &rawTTYStream{
+			buf: bytes.NewBufferString("non-tty-first\nprebuffered-secret-777\nafter-secret\n"),
+		}
+		var out, errOut bytes.Buffer
+		p := NewPrinter(stream, &out, &errOut)
+		// Start in non-TTY mode so PromptLine uses bufio.Reader and pre-buffers remaining lines.
+		isTTY := false
+		p.IsTTYFunc = func() bool { return isTTY }
+		p.terminalFDFn = func() (int, bool) {
+			if !isTTY {
+				return 0, false
+			}
+			return 77, true
+		}
+		readPasswordCalled := false
+		p.readPasswordFn = func(int) ([]byte, error) {
+			readPasswordCalled = true
+			return stream.readPasswordLine()
+		}
+
+		first, err := p.PromptLine("1> ")
+		if err != nil || first != "non-tty-first" {
+			t.Fatalf("first = (%q, %v)", first, err)
+		}
+		// Flip TTY active while p.reader already holds buffered lines.
+		isTTY = true
+		sec, err := p.PromptSecret("2> ")
+		if err != nil || sec != "prebuffered-secret-777" {
+			t.Fatalf("PromptSecret = (%q, %v), want prebuffered-secret-777", sec, err)
+		}
+		if readPasswordCalled {
+			t.Fatalf("expected buffered full line drained from p.reader without calling ReadPassword")
+		}
+		next, err := p.PromptLine("3> ")
+		if err != nil || next != "after-secret" {
+			t.Fatalf("next PromptLine = (%q, %v), want after-secret", next, err)
+		}
+	})
 }

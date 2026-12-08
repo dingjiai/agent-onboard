@@ -724,8 +724,8 @@ func TestRunDoctorClockSkewHTTPDateAndAgeGuards(t *testing.T) {
 		skewedDate := baseTime.Add(-2 * time.Hour).Format(http.TimeFormat)
 
 		rep403 := runWithServer(t, http.StatusForbidden, skewedDate, "", []time.Time{baseTime, baseTime})
-		if !rep403.MirrorReachable {
-			t.Fatalf("expected HTTP 403 to remain MirrorReachable=true")
+		if rep403.MirrorReachable {
+			t.Fatalf("expected HTTP 403 WAF/firewall block to be MirrorReachable=false")
 		}
 		if rep403.ClockSkew.Checked || rep403.ClockSkew.Skewed {
 			t.Fatalf("HTTP 403 Date header must not be trusted, got %+v", rep403.ClockSkew)
@@ -1436,5 +1436,84 @@ func TestCheckURLReachableFallbackFreshContextAnd407(t *testing.T) {
 	}
 	if mirrorItem == nil || mirrorItem.Status != StatusFail || !strings.Contains(mirrorItem.Detail, "[proxy]") {
 		t.Fatalf("expected HTTP 407 to fail with [proxy] classification, got %+v", mirrorItem)
+	}
+}
+
+func TestMirrorProbeRejectsWAF401And403And451AndRetriesHEADWithGET(t *testing.T) {
+	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	cleanAudit := func(string, string) EnvAudit { return EnvAudit{System32InPath: true} }
+
+	// 1. Persistent WAF/Auth blocks (401, 403, 451) on both HEAD and GET must NOT be treated as healthy mirrors (DU-P1-7).
+	for _, wafCode := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnavailableForLegalReasons} {
+		var methods []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			methods = append(methods, r.Method)
+			w.WriteHeader(wafCode)
+		}))
+
+		rep := Run(context.Background(), Options{
+			AppHome:        t.TempDir(),
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &winOS,
+			ProxyOverride:  &direct,
+			EnvAuditFn:     cleanAudit,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+		})
+		srv.Close()
+
+		if rep.MirrorReachable {
+			t.Fatalf("HTTP %d must NOT set MirrorReachable=true", wafCode)
+		}
+		if len(methods) != 2 || methods[0] != http.MethodHead || methods[1] != http.MethodGet {
+			t.Fatalf("HTTP %d expected [HEAD GET] retry sequence, got %v", wafCode, methods)
+		}
+	}
+
+	// 2. CDN that rejects HEAD with 403 but serves GET 200 succeeds cleanly.
+	var headBlockedMethods []string
+	srvHead403 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headBlockedMethods = append(headBlockedMethods, r.Method)
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srvHead403.Close()
+
+	repOK := Run(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		MirrorCheckURL: srvHead403.URL,
+		HTTPClient:     srvHead403.Client(),
+		OSOverride:     &winOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     cleanAudit,
+		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
+		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
+	})
+	if !repOK.MirrorReachable || len(headBlockedMethods) != 2 {
+		t.Fatalf("expected HEAD 403 -> GET 200 to succeed, MirrorReachable=%v methods=%v", repOK.MirrorReachable, headBlockedMethods)
+	}
+
+	// 3. Malformed Age header ("30, 60") conservatively skips clock-skew warning instead of emitting false skew.
+	baseTime := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	srvBadAge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", baseTime.Add(-20*time.Minute).Format(http.TimeFormat))
+		w.Header().Set("Age", "1200, 1200")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srvBadAge.Close()
+
+	probeRes, err := checkURLReachable(context.Background(), srvBadAge.Client(), srvBadAge.URL, func() time.Time { return baseTime })
+	if err != nil {
+		t.Fatalf("checkURLReachable: %v", err)
+	}
+	if skew := evaluateHTTPDateClockSkew(probeRes); skew.Checked || skew.Skewed {
+		t.Fatalf("expected malformed Age header to conservatively skip clock-skew check, got %+v", skew)
 	}
 }

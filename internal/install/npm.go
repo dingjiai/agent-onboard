@@ -10,8 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -110,6 +112,13 @@ func (n *NpmPackageInstaller) managedNodeDir() string {
 	return ""
 }
 
+func ensureEmptyFile(path string) error {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+		return nil
+	}
+	return os.WriteFile(path, []byte{}, 0o600)
+}
+
 // Install runs npm install -g <PackageName> with multi-registry failover, isolated npmrc/cache,
 // direct node.exe <npm-cli.js> invocation (bypassing cmd.exe), and managed-Node pinning on Windows.
 func (n *NpmPackageInstaller) Install(ctx context.Context) error {
@@ -120,7 +129,13 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	}
 	label := n.DisplayName()
 
+	appHome := strings.TrimSpace(n.AppHome)
 	installDir := n.resolvedInstallDir()
+	if appHome != "" {
+		if _, err := fsutil.EnsureStrictDescendant(appHome, installDir); err != nil {
+			return fmt.Errorf("校验 %s 安装目录安全边界失败：%w", label, err)
+		}
+	}
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		return fmt.Errorf("创建 %s 安装目录失败：%w", label, err)
 	}
@@ -134,16 +149,12 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	// npm v11+ (bundled with Node 24+/26+) aborts with "double-loading config ... as global,
 	// previously loaded as user" if both point to the exact same path.
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
-	if _, err := os.Stat(emptyNpmrc); os.IsNotExist(err) {
-		if err := os.WriteFile(emptyNpmrc, []byte{}, 0o600); err != nil {
-			return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
-		}
+	if err := ensureEmptyFile(emptyNpmrc); err != nil {
+		return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
 	}
 	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
-	if _, err := os.Stat(emptyGlobalNpmrc); os.IsNotExist(err) {
-		if err := os.WriteFile(emptyGlobalNpmrc, []byte{}, 0o600); err != nil {
-			return fmt.Errorf("创建隔离全局 npmrc 文件失败：%w", err)
-		}
+	if err := ensureEmptyFile(emptyGlobalNpmrc); err != nil {
+		return fmt.Errorf("创建隔离全局 npmrc 文件失败：%w", err)
 	}
 
 	cmdBin, prefixArgs, err := n.findNpmCommand()
@@ -248,8 +259,8 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 	saveStateBestEffort := func() {
-		if n.State != nil && strings.TrimSpace(n.AppHome) != "" {
-			_ = state.Save(n.AppHome, n.State)
+		if n.State != nil && appHome != "" {
+			_ = state.Save(appHome, n.State)
 		}
 	}
 
@@ -259,7 +270,12 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	} else {
 		// Remove npm's <bin>.ps1 shim so fresh Windows PowerShell (default Restricted policy)
 		// invokes <bin>.cmd seamlessly without requiring Set-ExecutionPolicy or admin rights.
-		_ = state.RemoveAllWithRetry(filepath.Join(installDir, binName+".ps1"))
+		ps1Shim := filepath.Join(installDir, binName+".ps1")
+		if appHome != "" {
+			_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
+		} else {
+			_ = fsutil.RemoveAllWithRetry(ps1Shim)
+		}
 		if managedNode != "" {
 			if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
 				saveStateBestEffort()
@@ -284,7 +300,16 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	if n.Runner != nil {
 		verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
 	} else {
-		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, nil)
+		var probeExtraEnv []string
+		if managedNode != "" {
+			curPath := os.Getenv("PATH")
+			if curPath != "" {
+				probeExtraEnv = []string{"PATH=" + managedNode + string(os.PathListSeparator) + curPath}
+			} else {
+				probeExtraEnv = []string{"PATH=" + managedNode}
+			}
+		}
+		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeExtraEnv)
 	}
 	if verErr != nil {
 		saveStateBestEffort()
@@ -328,25 +353,31 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			}
 			n.State.AddPathEntry(binDir)
 		}
-		saveStateBestEffort()
+		if appHome != "" {
+			if err := state.Save(appHome, n.State); err != nil {
+				return fmt.Errorf("保存 %s 安装状态失败：%w", label, err)
+			}
+		}
 	}
 	return nil
 }
 
-// Uninstall removes the managed npm install directory and clears agent install state.
+// Uninstall removes the managed npm install directory strictly within AppHome
+// and clears agent install state (INS-P0-1, UCI-8).
 func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
+	appHome := strings.TrimSpace(n.AppHome)
 	installDir := n.resolvedInstallDir()
 	if n.State != nil {
 		if id := strings.TrimSpace(n.AgentID); id != "" {
 			if ag := n.State.Agents[id]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
-				installDir = ag.InstallDir
+				installDir = strings.TrimSpace(ag.InstallDir)
 			}
 		}
 		if n.AgentID == "codex" && strings.TrimSpace(n.State.ManagedNpmDir) != "" && strings.TrimSpace(n.InstallDir) == "" {
-			installDir = n.State.ManagedNpmDir
+			installDir = strings.TrimSpace(n.State.ManagedNpmDir)
 		}
 	}
-	if err := state.RemoveAllWithRetry(installDir); err != nil {
+	if err := fsutil.RemoveStrictDescendant(appHome, installDir); err != nil {
 		return fmt.Errorf("删除托管 %s 目录失败：%w", n.DisplayName(), err)
 	}
 	if n.State != nil {
@@ -397,20 +428,24 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	// Strip any previous legacy or V3 managed-node pin blocks so re-running is strictly
-	// byte-idempotent and cleanly upgrades previously pinned shims.
+	// Strip any previous legacy (V1) or V3 managed-node pin blocks so re-running is strictly
+	// byte-idempotent and cleanly upgrades previously pinned shims (UCI-6).
 	cleaned := stripManagedNodePinBlocks(lines)
 
-	// Idempotently harden npm boilerplate lines against /v:on (DelayedExpansion), '&', and '^'.
+	// Idempotently harden npm boilerplate lines against /v:on (DelayedExpansion), '&', and '^',
+	// matching both `SETLOCAL` and `@SETLOCAL` (RT-NEW-10).
 	for i, line := range cleaned {
 		trimmed := strings.TrimSpace(line)
+		prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 		switch strings.ToLower(trimmed) {
 		case "setlocal":
-			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 			cleaned[i] = prefix + "SETLOCAL DISABLEDELAYEDEXPANSION"
+		case "@setlocal":
+			cleaned[i] = prefix + "@SETLOCAL DISABLEDELAYEDEXPANSION"
 		case "set dp0=%~dp0":
-			prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 			cleaned[i] = prefix + `SET "dp0=%~dp0"`
+		case "@set dp0=%~dp0":
+			cleaned[i] = prefix + `@SET "dp0=%~dp0"`
 		}
 	}
 
@@ -451,7 +486,7 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		insertIdx := -1
 		for i, line := range cleaned {
 			trimmed := strings.TrimSpace(strings.ToLower(line))
-			if strings.HasPrefix(trimmed, "endlocal") {
+			if strings.HasPrefix(trimmed, "endlocal") || strings.HasPrefix(trimmed, "@endlocal") {
 				insertIdx = i
 				break
 			}
@@ -477,7 +512,7 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	if patched == content {
 		return nil
 	}
-	return state.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
 }
 
 func stripManagedNodePinBlocks(lines []string) []string {
@@ -523,7 +558,7 @@ func stripManagedNodePinBlocks(lines []string) []string {
 
 func findNpmIfExistLine(lines []string) int {
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(strings.ToLower(line))
+		trimmed := strings.TrimLeft(strings.TrimSpace(strings.ToLower(line)), "@")
 		if strings.HasPrefix(trimmed, "if exist") && strings.Contains(trimmed, `%dp0%\node.exe`) {
 			return i
 		}
@@ -535,7 +570,8 @@ func extractNpmLaunchTail(lines []string) string {
 	const progToken = `"%_prog%"`
 	for _, line := range lines {
 		lower := strings.ToLower(line)
-		if !strings.HasPrefix(strings.TrimSpace(lower), "endlocal") {
+		trimmed := strings.TrimLeft(strings.TrimSpace(lower), "@")
+		if !strings.HasPrefix(trimmed, "endlocal") {
 			continue
 		}
 		idx := strings.Index(lower, progToken)
@@ -714,7 +750,7 @@ func runNpmInstallCommand(ctx context.Context, workDir, name string, args []stri
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := cmdutil.CombinedOutput(cmd)
 	return string(out), err
 }
 
@@ -723,10 +759,19 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// trimTail returns at most maxLen trailing bytes of s aligned on a valid UTF-8
+// rune boundary so multi-byte CJK output is never sliced mid-rune (INS-P1-6).
 func trimTail(s string, maxLen int) string {
 	t := strings.TrimSpace(s)
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(t) <= maxLen {
 		return t
 	}
-	return "..." + t[len(t)-maxLen:]
+	idx := len(t) - maxLen
+	for idx < len(t) && !utf8.RuneStart(t[idx]) {
+		idx++
+	}
+	return "..." + t[idx:]
 }

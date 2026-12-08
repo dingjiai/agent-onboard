@@ -14,6 +14,22 @@ type PathStore interface {
 	Set(value string) error
 }
 
+// typedPathStore is an optional internal extension implemented by Windows
+// registry PathStores so REG_SZ values preserve literal '%' characters while
+// REG_EXPAND_SZ values expand environment variable tokens per entry (INS-P1-7).
+type typedPathStore interface {
+	PathStore
+	getWithExpandMode() (value string, expandVars bool, err error)
+}
+
+func readStoreWithExpandMode(store PathStore) (string, bool, error) {
+	if ts, ok := store.(typedPathStore); ok {
+		return ts.getWithExpandMode()
+	}
+	val, err := store.Get()
+	return val, true, err
+}
+
 // AddUserPathEntries idempotently prepends entries to user PATH and current process PATH.
 // Returns the list of entries newly added to the persistent store.
 func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
@@ -24,7 +40,7 @@ func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
 	var added []string
 
 	if store != nil {
-		cur, err := store.Get()
+		cur, expandStoreVars, err := readStoreWithExpandMode(store)
 		if err != nil {
 			return nil, err
 		}
@@ -36,7 +52,7 @@ func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
 			if clean == "" || clean == "." {
 				continue
 			}
-			if !containsPath(parts, clean) && !containsPath(toPrepend, clean) {
+			if !containsPathWithMode(parts, clean, expandStoreVars) && !containsPathWithMode(toPrepend, clean, true) {
 				toPrepend = append(toPrepend, clean)
 			}
 		}
@@ -59,7 +75,7 @@ func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
 		if clean == "" || clean == "." {
 			continue
 		}
-		if !containsPath(procParts, clean) && !containsPath(procToPrepend, clean) {
+		if !containsPathWithMode(procParts, clean, true) && !containsPathWithMode(procToPrepend, clean, true) {
 			procToPrepend = append(procToPrepend, clean)
 		}
 	}
@@ -78,7 +94,7 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 		return nil
 	}
 	sep := string(os.PathListSeparator)
-	cur, err := store.Get()
+	cur, expandStoreVars, err := readStoreWithExpandMode(store)
 	if err != nil {
 		return err
 	}
@@ -86,7 +102,7 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 	kept := make([]string, 0, len(parts))
 	removedAny := false
 	for _, p := range parts {
-		if containsPath(entries, p) {
+		if matchesAnyTargetEntry(p, expandStoreVars, entries) {
 			removedAny = true
 			continue
 		}
@@ -98,44 +114,106 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 	return store.Set(strings.Join(kept, sep))
 }
 
+// splitPathList splits raw on sep while respecting double-quoted segments on
+// Windows (e.g. `"C:\Program Files\Foo;Bar";C:\Tools`).
 func splitPathList(raw, sep string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	rawParts := strings.Split(raw, sep)
-	out := make([]string, 0, len(rawParts))
-	for _, p := range rawParts {
-		t := strings.TrimSpace(p)
-		if t != "" {
-			out = append(out, t)
+	if sep != ";" {
+		rawParts := strings.Split(raw, sep)
+		out := make([]string, 0, len(rawParts))
+		for _, p := range rawParts {
+			if t := strings.TrimSpace(p); t != "" {
+				out = append(out, t)
+			}
 		}
+		return out
+	}
+
+	var out []string
+	inQuotes := false
+	start := 0
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '"':
+			inQuotes = !inQuotes
+		case ';':
+			if !inQuotes {
+				if t := strings.TrimSpace(raw[start:i]); t != "" {
+					out = append(out, t)
+				}
+				start = i + 1
+			}
+		}
+	}
+	if t := strings.TrimSpace(raw[start:]); t != "" {
+		out = append(out, t)
 	}
 	return out
 }
 
+func unquotePathToken(raw string) string {
+	s := raw
+	for {
+		next := strings.TrimSpace(s)
+		next = strings.Trim(next, `"`)
+		next = strings.TrimSpace(next)
+		if next == s {
+			return next
+		}
+		s = next
+	}
+}
+
 func normalizePathEntry(raw string) string {
-	trimmed := strings.Trim(strings.TrimSpace(raw), `"`)
+	return normalizePathEntryWithMode(raw, true)
+}
+
+func normalizePathEntryWithMode(raw string, expandVars bool) string {
+	trimmed := unquotePathToken(raw)
 	if trimmed == "" {
 		return ""
 	}
-	expanded := strings.TrimSpace(expandPathEntry(trimmed))
-	if expanded == "" {
-		return ""
+	val := trimmed
+	if expandVars {
+		val = strings.TrimSpace(expandPathEntry(trimmed))
+		if val == "" {
+			return ""
+		}
 	}
-	return normalizeDirPath(expanded)
+	return normalizeDirPath(val)
 }
 
 func containsPath(list []string, target string) bool {
-	normTarget := normalizePathEntry(target)
+	return containsPathWithMode(list, target, true)
+}
+
+func containsPathWithMode(list []string, target string, expandListVars bool) bool {
+	normTarget := normalizePathEntryWithMode(target, true)
 	if normTarget == "" {
 		return false
 	}
 	for _, item := range list {
-		normItem := normalizePathEntry(item)
+		normItem := normalizePathEntryWithMode(item, expandListVars)
 		if normItem == "" {
 			continue
 		}
 		if sameDirPath(normItem, normTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesAnyTargetEntry(storeItem string, expandStoreItem bool, targets []string) bool {
+	normItem := normalizePathEntryWithMode(storeItem, expandStoreItem)
+	if normItem == "" {
+		return false
+	}
+	for _, target := range targets {
+		normTarget := normalizePathEntryWithMode(target, true)
+		if normTarget != "" && sameDirPath(normItem, normTarget) {
 			return true
 		}
 	}
@@ -165,26 +243,30 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 		userStore = DefaultUserPathStore()
 	}
 
+	type dirWithMode struct {
+		raw    string
+		expand bool
+	}
 	sep := string(os.PathListSeparator)
-	var dirs []string
-	if machineRaw, err := machineStore.Get(); err == nil {
-		dirs = append(dirs, splitPathList(machineRaw, sep)...)
+	var dirs []dirWithMode
+	if machineRaw, machineExpand, err := readStoreWithExpandMode(machineStore); err == nil {
+		for _, p := range splitPathList(machineRaw, sep) {
+			dirs = append(dirs, dirWithMode{raw: p, expand: machineExpand})
+		}
 	}
-	if userRaw, err := userStore.Get(); err == nil {
-		dirs = append(dirs, splitPathList(userRaw, sep)...)
+	if userRaw, userExpand, err := readStoreWithExpandMode(userStore); err == nil {
+		for _, p := range splitPathList(userRaw, sep) {
+			dirs = append(dirs, dirWithMode{raw: p, expand: userExpand})
+		}
 	}
-	return checkPathShadowingInDirs(cmdName, expectedDir, dirs)
-}
 
-func checkPathShadowingInDirs(cmdName, expectedDir string, dirs []string) (string, bool) {
-	wantDir := normalizePathEntry(expectedDir)
+	wantDir := normalizePathEntryWithMode(expectedDir, true)
 	if wantDir == "" || wantDir == "." {
 		return "", false
 	}
-
 	candidates := commandFileCandidates(cmdName)
-	for _, rawDir := range dirs {
-		cleanDir := normalizePathEntry(rawDir)
+	for _, entry := range dirs {
+		cleanDir := normalizePathEntryWithMode(entry.raw, entry.expand)
 		if cleanDir == "" || cleanDir == "." {
 			continue
 		}
@@ -208,10 +290,16 @@ func checkPathShadowingInDirs(cmdName, expectedDir string, dirs []string) (strin
 
 func commandFileCandidates(cmdName string) []string {
 	if runtime.GOOS == "windows" {
-		if filepath.Ext(cmdName) != "" {
+		ext := strings.ToLower(filepath.Ext(cmdName))
+		switch ext {
+		case ".exe", ".cmd", ".bat", ".com", ".ps1":
 			return []string{cmdName}
 		}
-		return []string{cmdName + ".exe", cmdName + ".cmd", cmdName + ".bat", cmdName + ".ps1"}
+		var out []string
+		if ext != "" {
+			out = append(out, cmdName)
+		}
+		return append(out, cmdName+".exe", cmdName+".cmd", cmdName+".bat", cmdName+".ps1")
 	}
 	return []string{cmdName}
 }

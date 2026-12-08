@@ -5,6 +5,7 @@ package detect
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -24,12 +25,41 @@ func RunEnvAudit(appHome, codexHome string) EnvAudit {
 	return audit
 }
 
+func toExtendedLongPathInput(path string) (ext string, hadExtended bool) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`) {
+		return trimmed, true
+	}
+	clean := filepath.Clean(trimmed)
+	if strings.HasPrefix(clean, `\\`) {
+		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`), false
+	}
+	if len(clean) >= 3 && ((clean[0] >= 'a' && clean[0] <= 'z') || (clean[0] >= 'A' && clean[0] <= 'Z')) && clean[1] == ':' && clean[2] == '\\' {
+		return `\\?\` + clean, false
+	}
+	return trimmed, false
+}
+
+func stripExtendedLongPathOutput(path string) string {
+	if strings.HasPrefix(path, `\\?\UNC\`) || strings.HasPrefix(path, `\\?\unc\`) {
+		return `\\` + path[8:]
+	}
+	if strings.HasPrefix(path, `\\?\`) {
+		return path[4:]
+	}
+	return path
+}
+
 func resolveLongPath(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return ""
 	}
-	in, err := windows.UTF16PtrFromString(trimmed)
+	extIn, hadExtended := toExtendedLongPathInput(trimmed)
+	in, err := windows.UTF16PtrFromString(extIn)
 	if err != nil {
 		return trimmed
 	}
@@ -45,7 +75,11 @@ func resolveLongPath(p string) string {
 			return trimmed
 		}
 	}
-	return windows.UTF16ToString(buf[:n])
+	out := windows.UTF16ToString(buf[:n])
+	if !hadExtended {
+		out = stripExtendedLongPathOutput(out)
+	}
+	return out
 }
 
 func readSmartAppControlState() string {
@@ -134,9 +168,14 @@ func readRegistryStringValue(root registry.Key, subkey, name string) string {
 		return ""
 	}
 	defer k.Close()
-	val, _, err := k.GetStringValue(name)
+	val, valType, err := k.GetStringValue(name)
 	if err != nil {
 		return ""
+	}
+	if valType == registry.EXPAND_SZ {
+		if expanded, expErr := registry.ExpandString(val); expErr == nil {
+			val = expanded
+		}
 	}
 	return strings.TrimSpace(val)
 }

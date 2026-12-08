@@ -46,6 +46,6 @@ func DefaultCommandRunner(ctx context.Context, name string, args []string, extra
 	if err != nil {
 		return "", err
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := cmdutil.CombinedOutput(cmd)
 	return string(out), err
 }

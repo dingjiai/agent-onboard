@@ -69,3 +69,21 @@ func TestScrubEnvPrefixExcept(t *testing.T) {
 		t.Fatalf("empty prefix len = %d, want %d", len(copyAll), len(in))
 	}
 }
+
+func TestMergeUnsetLookupAndFirstVersionLineBOM(t *testing.T) {
+	base := []string{"=C:=C:\\work", "FOO=old", "KEEP=1", "MALFORMED_NO_EQUALS"}
+	merged := MergeEnv(base, []string{"FOO=new", "ADDED=2"})
+	if v, ok := LookupEnv(merged, "FOO"); !ok || v != "new" {
+		t.Fatalf("LookupEnv(FOO) = (%q, %v), want (new, true)", v, ok)
+	}
+	if v, ok := LookupEnv(merged, "=C:"); !ok || v != `C:\work` {
+		t.Fatalf("LookupEnv(=C:) = (%q, %v), want (C:\\work, true)", v, ok)
+	}
+	afterUnset := UnsetEnv(merged, "FOO")
+	if _, ok := LookupEnv(afterUnset, "FOO"); ok {
+		t.Fatalf("expected FOO removed by UnsetEnv")
+	}
+	if got := FirstVersionLine([]byte("\xef\xbb\xbf  v22.15.0 \r\n"), nil); got != "v22.15.0" {
+		t.Fatalf("FirstVersionLine UTF-8 BOM = %q, want v22.15.0", got)
+	}
+}

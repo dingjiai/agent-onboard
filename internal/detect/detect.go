@@ -2,7 +2,6 @@ package detect
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 const (
@@ -268,10 +268,11 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Blocking: false, // Promoted to blocking alongside mirror failure if Node or Agent CLI must be installed.
 			})
 		}
+		safeMirrorURL := redact.ScrubText(redact.StripURLCredentials(mirrorURL))
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
-		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", mirrorURL, reachErr)
+		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", safeMirrorURL, reachErr)
 		if cat != "" {
-			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", mirrorURL, cat, reachErr)
+			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", safeMirrorURL, cat, reachErr)
 		}
 		fix := hint
 		if fix == "" {
@@ -300,9 +301,10 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Fix:    windowsTimeSyncFix,
 			})
 		}
-		detail := fmt.Sprintf("国内直连正常（%s）", mirrorURL)
+		safeMirrorURL := redact.ScrubText(redact.StripURLCredentials(mirrorURL))
+		detail := fmt.Sprintf("国内直连正常（%s）", safeMirrorURL)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
-			detail = fmt.Sprintf("国内镜像连通正常（%s，经代理）", mirrorURL)
+			detail = fmt.Sprintf("国内镜像连通正常（%s，经代理）", safeMirrorURL)
 		}
 		r.Items = append(r.Items, CheckItem{
 			Name:   "国内镜像网络",
@@ -544,6 +546,7 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 		if addr == "" {
 			addr = cfg.HTTPProxy
 		}
+		addr = redact.ScrubText(redact.StripURLCredentials(addr))
 		detail := "已使用环境变量代理"
 		if addr != "" {
 			detail = fmt.Sprintf("已使用环境变量代理（%s）", addr)
@@ -561,13 +564,14 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 		if addr == "" {
 			addr = cfg.ProbeTarget
 		}
+		addr = redact.ScrubText(redact.StripURLCredentials(addr))
 		return CheckItem{
 			Name:   "网络代理",
 			Status: StatusPass,
 			Detail: fmt.Sprintf("已识别 Windows 系统代理（%s），端口连通正常", addr),
 		}
 	case netutil.ProxyModeWinINETDead:
-		detail := strings.TrimSpace(cfg.Warning)
+		detail := strings.TrimSpace(redact.ScrubText(cfg.Warning))
 		if detail == "" {
 			detail = "检测到 Windows 系统代理但端口无响应，已自动回退直连。"
 		}
@@ -580,7 +584,8 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 	default:
 		detail := "未启用系统代理（直连）"
 		if cfg.AutoConfigURL != "" {
-			detail = fmt.Sprintf("未启用系统代理（直连；检测到 PAC：%s）", cfg.AutoConfigURL)
+			safePAC := redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL))
+			detail = fmt.Sprintf("未启用系统代理（直连；检测到 PAC：%s）", safePAC)
 		}
 		return CheckItem{
 			Name:   "网络代理",
@@ -635,7 +640,7 @@ func checkURLReachable(ctx context.Context, client *http.Client, targetURL strin
 		if err != nil {
 			return reachProbeResult{}, err
 		}
-	} else if (res.StatusCode == http.StatusMethodNotAllowed || res.StatusCode == http.StatusNotImplemented) && ctx.Err() == nil {
+	} else if shouldRetryMirrorHeadWithGet(res.StatusCode) && ctx.Err() == nil {
 		res, err = doProbe(http.MethodGet)
 		if err != nil {
 			return reachProbeResult{}, err
@@ -645,10 +650,37 @@ func checkURLReachable(ctx context.Context, client *http.Client, targetURL strin
 	if res.StatusCode == http.StatusProxyAuthRequired {
 		return res, fmt.Errorf("HTTP %d (proxy authentication required)", res.StatusCode)
 	}
+	if isMirrorAccessBlockedStatus(res.StatusCode) {
+		return res, fmt.Errorf("HTTP %d (mirror access denied or blocked by firewall/WAF)", res.StatusCode)
+	}
 	if res.StatusCode >= 500 {
 		return res, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return res, nil
+}
+
+func shouldRetryMirrorHeadWithGet(code int) bool {
+	switch code {
+	case http.StatusMethodNotAllowed,
+		http.StatusNotImplemented,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusUnavailableForLegalReasons:
+		return true
+	default:
+		return false
+	}
+}
+
+func isMirrorAccessBlockedStatus(code int) bool {
+	switch code {
+	case http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusUnavailableForLegalReasons:
+		return true
+	default:
+		return false
+	}
 }
 
 func evaluateHTTPDateClockSkew(res reachProbeResult) ClockSkewInfo {
@@ -667,13 +699,10 @@ func evaluateHTTPDateClockSkew(res reachProbeResult) ClockSkewInfo {
 
 	if ageStr := strings.TrimSpace(res.AgeHeader); ageStr != "" {
 		ageSec, err := strconv.ParseInt(ageStr, 10, 64)
-		if err != nil {
-			if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(ageStr, "-") {
-				return ClockSkewInfo{}
-			}
-		} else if ageSec > maxClockSkewCacheAgeSeconds {
+		if err != nil || ageSec < 0 || ageSec > maxClockSkewCacheAgeSeconds {
 			return ClockSkewInfo{}
-		} else if ageSec > 0 {
+		}
+		if ageSec > 0 {
 			serverNow = serverNow.Add(time.Duration(ageSec) * time.Second)
 		}
 	}
@@ -842,10 +871,16 @@ func candidateBinaries(name string, dirs []string) []string {
 	}
 	var names []string
 	if runtime.GOOS == "windows" {
-		if filepath.Ext(name) != "" {
+		ext := strings.ToLower(filepath.Ext(name))
+		switch ext {
+		case ".exe", ".cmd", ".bat", ".com":
 			names = []string{name}
-		} else {
-			names = []string{name + ".exe", name + ".cmd", name + ".bat"}
+		default:
+			if ext != "" {
+				names = []string{name, name + ".exe", name + ".cmd", name + ".bat"}
+			} else {
+				names = []string{name + ".exe", name + ".cmd", name + ".bat"}
+			}
 		}
 	} else {
 		names = []string{name}

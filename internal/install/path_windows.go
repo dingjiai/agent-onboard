@@ -10,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -21,7 +22,7 @@ const (
 )
 
 var (
-	user32                 = syscall.NewLazyDLL("user32.dll")
+	user32                 = windows.NewLazySystemDLL("user32.dll")
 	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
 
 	// broadcastEnvTimeout bounds total wall-clock wait for WM_SETTINGCHANGE; exposed for tests.
@@ -45,7 +46,7 @@ func DefaultMachinePathStore() PathStore {
 	return windowsMachinePathStore{}
 }
 
-func (windowsMachinePathStore) Get() (string, error) {
+func (windowsMachinePathStore) getWithExpandMode() (string, bool, error) {
 	k, err := registry.OpenKey(
 		registry.LOCAL_MACHINE,
 		`SYSTEM\CurrentControlSet\Control\Session Manager\Environment`,
@@ -53,24 +54,58 @@ func (windowsMachinePathStore) Get() (string, error) {
 	)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
-			return "", nil
+			return "", false, nil
 		}
-		return "", err
+		return "", false, err
 	}
 	defer k.Close()
 
-	val, _, err := k.GetStringValue("Path")
+	val, valType, err := k.GetStringValue("Path")
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
-			return "", nil
+			return "", false, nil
 		}
+		return "", false, err
+	}
+	return val, valType == registry.EXPAND_SZ, nil
+}
+
+func (s windowsMachinePathStore) Get() (string, error) {
+	val, expandVars, err := s.getWithExpandMode()
+	if err != nil {
 		return "", err
 	}
-	return expandPathEntry(val), nil
+	return expandRegistryPathList(val, expandVars), nil
 }
 
 func (windowsMachinePathStore) Set(string) error {
 	return errors.New("系统级 PATH（HKLM）为只读，不支持写入")
+}
+
+// expandRegistryPathList expands environment variables entry-by-entry ONLY when
+// expandVars is true (REG_EXPAND_SZ), preventing cross-semicolon `%...%`
+// corruption (e.g. `C:\a%1;C:\b%2`) and preserving literal `%` in REG_SZ (INS-P1-7).
+func expandRegistryPathList(raw string, expandVars bool) string {
+	if raw == "" || !expandVars {
+		return raw
+	}
+	parts := splitPathList(raw, ";")
+	if len(parts) == 0 {
+		return ""
+	}
+	expanded := make([]string, 0, len(parts))
+	for _, p := range parts {
+		unquoted := unquotePathToken(p)
+		if unquoted == "" {
+			continue
+		}
+		exp := expandPathEntry(unquoted)
+		if strings.ContainsRune(exp, ';') && !strings.HasPrefix(exp, `"`) {
+			exp = `"` + exp + `"`
+		}
+		expanded = append(expanded, exp)
+	}
+	return strings.Join(expanded, ";")
 }
 
 func expandPathEntry(entry string) string {
@@ -84,28 +119,86 @@ func expandPathEntry(entry string) string {
 	return expanded
 }
 
-func (windowsUserPathStore) Get() (string, error) {
+func (windowsUserPathStore) getWithExpandMode() (string, bool, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
-			return "", nil
+			return "", true, nil
 		}
-		return "", err
+		return "", true, err
 	}
 	defer k.Close()
 
-	val, _, err := k.GetStringValue("Path")
+	val, valType, err := k.GetStringValue("Path")
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
-			return "", nil
+			return "", true, nil
 		}
-		return "", err
+		return "", true, err
 	}
-	return val, nil
+	return val, valType == registry.EXPAND_SZ, nil
+}
+
+func (s windowsUserPathStore) Get() (string, error) {
+	val, _, err := s.getWithExpandMode()
+	return val, err
+}
+
+// hasWindowsEnvVarReference reports whether any individual `;`-separated PATH
+// entry contains a well-formed `%VAR%` reference (e.g. `%LOCALAPPDATA%` or
+// `%ProgramFiles(x86)%`), ignoring literal single `%` characters (such as
+// `C:\Users\100%dev\bin`) and never pairing `%` across `;` or path separators (INS-P1-7).
+func hasWindowsEnvVarReference(pathList string) bool {
+	if !strings.ContainsRune(pathList, '%') {
+		return false
+	}
+	for _, entry := range splitPathList(pathList, ";") {
+		if entryHasEnvVarToken(unquotePathToken(entry)) {
+			return true
+		}
+	}
+	return false
+}
+
+func entryHasEnvVarToken(entry string) bool {
+	for i := 0; i < len(entry); i++ {
+		if entry[i] != '%' {
+			continue
+		}
+		closeIdx := strings.IndexByte(entry[i+1:], '%')
+		if closeIdx < 0 {
+			return false
+		}
+		name := entry[i+1 : i+1+closeIdx]
+		if isValidWindowsEnvVarName(name) {
+			return true
+		}
+		// Advance to the second '%' so `100%foo\%TEMP%` still inspects `%TEMP%`.
+		i = i + closeIdx
+	}
+	return false
+}
+
+func isValidWindowsEnvVarName(name string) bool {
+	if name == "" {
+		return false
+	}
+	first := name[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_') {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		isWord := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '(' || c == ')'
+		if !isWord {
+			return false
+		}
+	}
+	return true
 }
 
 func chooseWindowsPathRegType(origType uint32, origExists bool, value string) uint32 {
-	if origExists && origType == registry.SZ && !strings.Contains(value, "%") {
+	if origExists && origType == registry.SZ && !hasWindowsEnvVarReference(value) {
 		return registry.SZ
 	}
 	return registry.EXPAND_SZ

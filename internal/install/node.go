@@ -1,6 +1,7 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,17 +12,28 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+const (
+	minSupportedNodeMajor = 18
+	maxNodeIndexTextBytes = 8 << 20
+)
+
 // fetchTextRetryDelay controls retry backoff in fetchText; exposed for fast tests.
 var fetchTextRetryDelay = time.Second
+
+// nodeVersionProbeTimeout bounds post-extract `node.exe -v` self-test execution (INS-P1-4);
+// exposed for deterministic unit tests.
+var nodeVersionProbeTimeout = 10 * time.Second
 
 var reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
@@ -113,23 +125,38 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
+	appHome := strings.TrimSpace(n.AppHome)
+	if appHome == "" {
+		return errors.New("NodeInstaller: AppHome 不能为空")
+	}
+
+	nodeDir := filepath.Join(appHome, "node")
+	stageDir := nodeDir + ".staging"
+	if _, err := fsutil.EnsureStrictDescendant(appHome, nodeDir); err != nil {
+		return fmt.Errorf("校验 Node.js 目标目录安全边界失败：%w", err)
+	}
+	if _, err := fsutil.EnsureStrictDescendant(appHome, stageDir); err != nil {
+		return fmt.Errorf("校验 Node.js 暂存目录安全边界失败：%w", err)
+	}
+
 	client := n.HTTPClient
 	if client == nil {
 		client = download.DefaultHTTPClient()
 	}
 
 	mirrors := n.resolvedMirrors()
-	cacheDir := filepath.Join(n.AppHome, "cache")
+	cacheDir := filepath.Join(appHome, "cache")
+	if _, err := fsutil.EnsureStrictDescendant(appHome, cacheDir); err != nil {
+		return fmt.Errorf("校验 Node.js 缓存目录安全边界失败：%w", err)
+	}
 	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, cacheDir)
 	if err != nil {
 		return err
 	}
 
-	nodeDir := filepath.Join(n.AppHome, "node")
-	stageDir := nodeDir + ".staging"
-	_ = state.RemoveAllWithRetry(stageDir)
+	_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
 	if err := download.ExtractZip(zipPath, stageDir, true); err != nil {
-		_ = state.RemoveAllWithRetry(stageDir)
+		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
 		return &ui.UserError{
 			Title: "解压 Node.js 压缩包失败",
 			Cause: err.Error(),
@@ -141,23 +168,29 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	// Remove PowerShell .ps1 shims in stageDir so default Restricted ExecutionPolicy on fresh Windows
 	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
 	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
-		_ = state.RemoveAllWithRetry(filepath.Join(stageDir, shim))
+		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(stageDir, shim))
 	}
 
-	// Verify node.exe in stageDir BEFORE swapping into nodeDir or mutating user PATH.
+	// Verify node.exe in stageDir with a bounded timeout BEFORE swapping into nodeDir or mutating user PATH.
 	// On failure, clean stageDir and preserve cached zipPath so retries avoid re-downloading.
 	stageNodeExe := filepath.Join(stageDir, "node.exe")
+	probeTimeout := nodeVersionProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = 10 * time.Second
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	var out string
 	if n.Runner != nil {
-		out, err = n.Runner(ctx, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
+		out, err = n.Runner(probeCtx, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
 		if err == nil {
 			out = cmdutil.FirstVersionLine([]byte(out), nil)
 		}
 	} else {
-		out, err = cmdutil.RunVersionProbe(ctx, stageNodeExe, []string{"-v"}, nil)
+		out, err = cmdutil.RunVersionProbe(probeCtx, stageNodeExe, []string{"-v"}, nil)
 	}
+	probeCancel()
 	if err != nil {
-		_ = state.RemoveAllWithRetry(stageDir)
+		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
 		return &ui.UserError{
 			Title: "Node.js 安装后自检未通过",
 			Cause: fmt.Sprintf("执行 %s -v 失败：%v（%s）", stageNodeExe, err, strings.TrimSpace(out)),
@@ -166,10 +199,10 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(stageDir, nodeDir, state.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(stageDir, nodeDir, fsutil.RenameWithRetry); err != nil {
 		return fmt.Errorf("部署 Node.js 目录失败：%w", err)
 	}
-	_ = state.RemoveAllWithRetry(zipPath)
+	_ = fsutil.RemoveStrictDescendant(appHome, zipPath)
 
 	ver := strings.TrimSpace(out)
 	if n.State != nil {
@@ -190,8 +223,8 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 	added, err := AddUserPathEntries(pathStore, []string{nodeDir})
 	if err != nil {
-		if n.State != nil && strings.TrimSpace(n.AppHome) != "" {
-			_ = state.Save(n.AppHome, n.State)
+		if n.State != nil && appHome != "" {
+			_ = state.Save(appHome, n.State)
 		}
 		return &ui.UserError{
 			Title: "写入当前用户 PATH 失败",
@@ -206,8 +239,10 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 			n.State.AddRuntimePathEntry("node", p)
 		}
 		n.State.AddRuntimePathEntry("node", nodeDir)
-		if strings.TrimSpace(n.AppHome) != "" {
-			_ = state.Save(n.AppHome, n.State)
+		if appHome != "" {
+			if err := state.Save(appHome, n.State); err != nil {
+				return fmt.Errorf("保存 Node.js 安装状态失败：%w", err)
+			}
 		}
 	}
 	return nil
@@ -293,7 +328,7 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 		HTTPClient:     client,
 		Progress:       n.Progress,
 	}); err != nil {
-		_ = state.RemoveAllWithRetry(zipPath + ".part")
+		_ = fsutil.RemoveAllWithRetry(zipPath + ".part")
 		return "", err
 	}
 	return zipPath, nil
@@ -301,52 +336,91 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 
 // replaceDirectoryAtomically swaps stageDir into targetDir without deleting targetDir first.
 // If targetDir exists, it is renamed to targetDir.old; if moving stageDir into targetDir fails,
-// targetDir.old is rolled back to targetDir so the previous working installation is preserved.
+// targetDir.old is rolled back to targetDir via renameFn so the previous working installation is preserved.
 func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpath, newpath string) error) error {
 	if renameFn == nil {
-		renameFn = state.RenameWithRetry
+		renameFn = fsutil.RenameWithRetry
 	}
 	oldDir := targetDir + ".old"
 	hadExisting := false
 	if _, err := os.Stat(targetDir); err == nil {
 		hadExisting = true
-		_ = state.RemoveAllWithRetry(oldDir)
+		_ = fsutil.RemoveAllWithRetry(oldDir)
 		if err := renameFn(targetDir, oldDir); err != nil {
-			_ = state.RemoveAllWithRetry(stageDir)
+			_ = fsutil.RemoveAllWithRetry(stageDir)
 			return fmt.Errorf("备份现有目录失败：%w", err)
 		}
 	}
 	if err := renameFn(stageDir, targetDir); err != nil {
 		if hadExisting {
-			_ = state.RenameWithRetry(oldDir, targetDir)
+			if rbErr := renameFn(oldDir, targetDir); rbErr != nil {
+				_ = fsutil.RenameWithRetry(oldDir, targetDir)
+			}
 		}
-		_ = state.RemoveAllWithRetry(stageDir)
+		_ = fsutil.RemoveAllWithRetry(stageDir)
 		return err
 	}
 	if hadExisting {
-		_ = state.RemoveAllWithRetry(oldDir)
+		_ = fsutil.RemoveAllWithRetry(oldDir)
 	}
 	return nil
 }
 
-// Uninstall removes the managed portable Node directory.
+// Uninstall removes the managed portable Node directory (and any .old / .staging
+// leftovers) strictly within AppHome (INS-P0-1, INS-P1-4, UCI-8).
 func (n *NodeInstaller) Uninstall(_ context.Context) error {
-	nodeDir := filepath.Join(n.AppHome, "node")
+	appHome := strings.TrimSpace(n.AppHome)
+	nodeDir := filepath.Join(appHome, "node")
 	if n.State != nil {
 		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
-			nodeDir = rt.InstallDir
+			nodeDir = strings.TrimSpace(rt.InstallDir)
 		} else if strings.TrimSpace(n.State.ManagedNodeDir) != "" {
-			nodeDir = n.State.ManagedNodeDir
+			nodeDir = strings.TrimSpace(n.State.ManagedNodeDir)
 		}
 	}
-	if err := state.RemoveAllWithRetry(nodeDir); err != nil {
+	if err := fsutil.RemoveStrictDescendant(appHome, nodeDir); err != nil {
 		return fmt.Errorf("删除托管 Node.js 目录失败：%w", err)
 	}
-	_ = state.RemoveAllWithRetry(nodeDir + ".old")
+	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".old")
+	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".staging")
 	if n.State != nil {
 		n.State.RemoveRuntime("node")
 	}
 	return nil
+}
+
+type parsedNodeTriplet struct {
+	raw   string
+	major uint64
+	minor uint64
+	patch uint64
+}
+
+func parseNodeVersionTriplet(ver string) (parsedNodeTriplet, bool) {
+	if !reNodeVersion.MatchString(ver) {
+		return parsedNodeTriplet{}, false
+	}
+	parts := strings.Split(ver[1:], ".")
+	if len(parts) != 3 {
+		return parsedNodeTriplet{}, false
+	}
+	maj, err1 := strconv.ParseUint(parts[0], 10, 64)
+	min, err2 := strconv.ParseUint(parts[1], 10, 64)
+	pat, err3 := strconv.ParseUint(parts[2], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return parsedNodeTriplet{}, false
+	}
+	return parsedNodeTriplet{raw: ver, major: maj, minor: min, patch: pat}, true
+}
+
+func compareNodeTriplet(a, b parsedNodeTriplet) int {
+	if c := cmp.Compare(a.major, b.major); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.minor, b.minor); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.patch, b.patch)
 }
 
 func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, requiredFileTag string) (string, error) {
@@ -364,18 +438,30 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(text, "\xef\xbb\xbf")), &entries); err != nil {
 		return "", fmt.Errorf("解析 Node.js 版本索引失败：%w", err)
 	}
+	var best parsedNodeTriplet
+	hasBest := false
 	for _, entry := range entries {
 		if entry.isLTS() && entry.hasFile(requiredFileTag) {
 			ver := strings.TrimSpace(entry.Version)
-			if !reNodeVersion.MatchString(ver) {
+			parsed, ok := parseNodeVersionTriplet(ver)
+			if !ok {
 				return "", fmt.Errorf("镜像源返回了非法的 Node.js 版本号：%q", entry.Version)
 			}
-			return ver, nil
+			if parsed.major < minSupportedNodeMajor {
+				continue
+			}
+			if !hasBest || compareNodeTriplet(parsed, best) > 0 {
+				best = parsed
+				hasBest = true
+			}
 		}
+	}
+	if hasBest {
+		return best.raw, nil
 	}
 	return "", &ui.UserError{
 		Title: "未在镜像源找到匹配的 Node.js LTS 便携包",
-		Cause: fmt.Sprintf("索引 %s 中未找到包含 %s 的 LTS 版本。", indexURL, requiredFileTag),
+		Cause: fmt.Sprintf("索引 %s 中未找到包含 %s 的 Node.js %d+ LTS 版本。", indexURL, requiredFileTag, minSupportedNodeMajor),
 		Fix:   []string{"请稍后重试，或手动从 https://nodejs.org 下载 Node.js LTS 后再运行本工具。"},
 	}
 }
@@ -423,9 +509,12 @@ func fetchTextOnce(ctx context.Context, client *http.Client, targetURL string) (
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", &download.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNodeIndexTextBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(b) > maxNodeIndexTextBytes {
+		return "", fmt.Errorf("远端文本响应超过 %d MiB 安全上限", maxNodeIndexTextBytes>>20)
 	}
 	return string(b), nil
 }

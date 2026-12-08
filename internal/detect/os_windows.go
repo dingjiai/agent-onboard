@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -19,7 +18,7 @@ import (
 )
 
 var (
-	kernel32DLL         = syscall.NewLazyDLL("kernel32.dll")
+	kernel32DLL         = windows.NewLazySystemDLL("kernel32.dll")
 	procIsWow64Process2 = kernel32DLL.NewProc("IsWow64Process2")
 )
 
@@ -77,7 +76,6 @@ func FreeDiskBytes(path string) (uint64, error) {
 	if err := windows.GetDiskFreeSpaceEx(ptr, &freeBytesAvailable, &totalBytes, &totalFreeBytes); err != nil {
 		return 0, err
 	}
-	_ = unsafe.Sizeof(freeBytesAvailable)
 	return freeBytesAvailable, nil
 }
 
@@ -138,7 +136,7 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 	})
 	cmd, err := cmdutil.PrepareCommandWithBaseEnv(qCtx, windowsPowerShellPath(), psArgs, baseEnv, nil)
 	if err == nil {
-		out, err := cmd.Output()
+		out, err := cmdutil.Output(cmd)
 		if err == nil {
 			if pkg := strings.TrimSpace(string(out)); pkg != "" {
 				return true, "Microsoft Store (" + pkg + ")"

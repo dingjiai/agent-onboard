@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -18,7 +17,7 @@ import (
 const utf8CodePage = 65001
 
 var (
-	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	kernel32               = windows.NewLazySystemDLL("kernel32.dll")
 	procGetConsoleProcList = kernel32.NewProc("GetConsoleProcessList")
 	procGetConsoleOutputCP = kernel32.NewProc("GetConsoleOutputCP")
 	procSetConsoleOutputCP = kernel32.NewProc("SetConsoleOutputCP")
@@ -33,6 +32,7 @@ var (
 	quickEditMu             sync.Mutex
 	quickEditDisabledActive bool
 	quickEditOrigEnabled    bool
+	quickEditDisableDepth   int
 	quickEditTempDepth      int
 	quickEditHandle         windows.Handle
 )
@@ -105,6 +105,7 @@ func stubConsoleHooksForTest() func() {
 	quickEditMu.Lock()
 	quickEditDisabledActive = false
 	quickEditOrigEnabled = false
+	quickEditDisableDepth = 0
 	quickEditTempDepth = 0
 	quickEditHandle = 0
 	quickEditMu.Unlock()
@@ -188,6 +189,23 @@ func DisableQuickEdit() func() {
 	if err != nil || h == 0 || h == windows.InvalidHandle {
 		return func() {}
 	}
+	quickEditMu.Lock()
+	if quickEditDisabledActive && quickEditHandle == h {
+		quickEditDisableDepth++
+		quickEditMu.Unlock()
+		var nestedOnce sync.Once
+		return func() {
+			nestedOnce.Do(func() {
+				quickEditMu.Lock()
+				if quickEditDisableDepth > 0 {
+					quickEditDisableDepth--
+				}
+				quickEditMu.Unlock()
+			})
+		}
+	}
+	quickEditMu.Unlock()
+
 	var origMode uint32
 	if err := callGetConsoleMode(h, &origMode); err != nil {
 		return func() {}
@@ -213,6 +231,7 @@ func DisableQuickEdit() func() {
 	quickEditMu.Lock()
 	quickEditDisabledActive = true
 	quickEditOrigEnabled = true
+	quickEditDisableDepth = 1
 	quickEditTempDepth = 0
 	quickEditHandle = h
 	quickEditMu.Unlock()
@@ -221,8 +240,14 @@ func DisableQuickEdit() func() {
 	return func() {
 		once.Do(func() {
 			quickEditMu.Lock()
+			if quickEditDisableDepth > 1 {
+				quickEditDisableDepth--
+				quickEditMu.Unlock()
+				return
+			}
 			quickEditDisabledActive = false
 			quickEditOrigEnabled = false
+			quickEditDisableDepth = 0
 			quickEditTempDepth = 0
 			quickEditHandle = 0
 			quickEditMu.Unlock()
@@ -307,6 +332,9 @@ func ShouldPauseOnExit() bool {
 	if !stdinTTY || !stdoutTTY {
 		return false
 	}
+	if procGetConsoleProcList.Find() != nil {
+		return false
+	}
 	var pids [4]uint32
 	count, _, _ := procGetConsoleProcList.Call(
 		uintptr(unsafe.Pointer(&pids[0])),
@@ -353,6 +381,9 @@ func parentProcessExeName(pid uint32) string {
 
 // PauseBeforeExit keeps a double-clicked console open so novices can read the output.
 func PauseBeforeExit(in io.Reader, out io.Writer) {
+	if in == nil || out == nil {
+		return
+	}
 	if !ShouldPauseOnExit() {
 		return
 	}

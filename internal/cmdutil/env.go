@@ -123,15 +123,17 @@ func RunVersionProbe(ctx context.Context, name string, args []string, extraEnv [
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
-	if err := cmd.Run(); err != nil {
+	if err := Run(cmd); err != nil {
 		return combineDiagnostics(stdoutBuf.Bytes(), stderrBuf.Bytes()), err
 	}
 	return FirstVersionLine(stdoutBuf.Bytes(), stderrBuf.Bytes()), nil
 }
 
 func firstNonEmptyLine(b []byte) string {
-	for _, raw := range strings.Split(string(b), "\n") {
-		if line := strings.TrimSpace(raw); line != "" {
+	text := strings.TrimPrefix(string(b), "\xef\xbb\xbf")
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(strings.TrimPrefix(raw, "\xef\xbb\xbf"))
+		if line != "" {
 			return line
 		}
 	}
@@ -174,6 +176,12 @@ func normalizeEnvKey(key string) string {
 		return strings.ToUpper(key)
 	}
 	return key
+}
+
+// LookupEnv searches env from last to first for name (case-insensitively on
+// Windows, case-sensitively on Unix) and returns its value and whether it existed.
+func LookupEnv(env []string, name string) (string, bool) {
+	return lookupEnv(env, name)
 }
 
 func lookupEnv(env []string, name string) (string, bool) {

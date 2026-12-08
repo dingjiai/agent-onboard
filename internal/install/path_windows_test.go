@@ -179,3 +179,105 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 		}
 	}
 }
+
+func TestChooseWindowsPathRegTypeLiteralPercentAndExpandRegistryPathList(t *testing.T) {
+	// 1. Literal '%' in REG_SZ must NOT upgrade REG_SZ to REG_EXPAND_SZ (INS-P1-7).
+	literalPercentCases := []string{
+		`C:\Users\100%dev\bin;C:\Tools`,
+		`C:\a%1;C:\b%2`,
+		`"C:\Program Files\100%Foo;Bar";C:\Tools`,
+		`C:\Users\alice\50%\tools;C:\Users\alice\75%\bin`,
+	}
+	for _, val := range literalPercentCases {
+		if got := chooseWindowsPathRegType(registry.SZ, true, val); got != registry.SZ {
+			t.Fatalf("literal '%%' value %q upgraded REG_SZ to %d; expected registry.SZ (%d)", val, got, registry.SZ)
+		}
+	}
+
+	// Well-formed %VAR% references inside a single entry DO upgrade REG_SZ -> REG_EXPAND_SZ.
+	envVarCases := []string{
+		`%LOCALAPPDATA%\agent-onboard\bin;C:\Tools`,
+		`C:\Users\100%dev\%TEMP%\bin`,
+		`%ProgramFiles(x86)%\Vendor\Bin`,
+	}
+	for _, val := range envVarCases {
+		if got := chooseWindowsPathRegType(registry.SZ, true, val); got != registry.EXPAND_SZ {
+			t.Fatalf("env-var value %q got type %d, expected registry.EXPAND_SZ (%d)", val, got, registry.EXPAND_SZ)
+		}
+	}
+
+	// 2. expandRegistryPathList expands per-entry ONLY when expandVars == true.
+	t.Setenv("AO_TEST_EXP_DIR", `C:\ExpandedDir`)
+	rawMixed := `%AO_TEST_EXP_DIR%\bin;C:\a%1;C:\b%2;"C:\Program Files\Foo;Bar"`
+
+	if gotNoExpand := expandRegistryPathList(rawMixed, false); gotNoExpand != rawMixed {
+		t.Fatalf("expandRegistryPathList(expandVars=false) mutated REG_SZ value: got %q, want %q", gotNoExpand, rawMixed)
+	}
+
+	gotExpanded := expandRegistryPathList(rawMixed, true)
+	wantExpanded := `C:\ExpandedDir\bin;C:\a%1;C:\b%2;"C:\Program Files\Foo;Bar"`
+	if gotExpanded != wantExpanded {
+		t.Fatalf("expandRegistryPathList(expandVars=true) = %q, want %q", gotExpanded, wantExpanded)
+	}
+
+	// 3. typedPathStore with REG_SZ (expandVars=false) preserves literal %AO_TEST_EXP_DIR% in store.
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	literalDir := filepath.Join(t.TempDir(), "100%dev", "bin")
+	regSZStore := &spyPathStore{
+		val:        `%AO_TEST_EXP_DIR%\bin;C:\a%1;C:\b%2`,
+		expandVars: false,
+		hasMode:    true,
+	}
+	added, err := AddUserPathEntries(regSZStore, []string{`C:\ExpandedDir\bin`, literalDir})
+	if err != nil {
+		t.Fatalf("AddUserPathEntries on REG_SZ typedPathStore: %v", err)
+	}
+	// Because REG_SZ does NOT expand `%AO_TEST_EXP_DIR%\bin`, `C:\ExpandedDir\bin` is distinct.
+	if len(added) != 2 {
+		t.Fatalf("expected 2 entries added on unexpanded REG_SZ store, got %v", added)
+	}
+	if err := RemoveUserPathEntries(regSZStore, added); err != nil {
+		t.Fatalf("RemoveUserPathEntries on REG_SZ typedPathStore: %v", err)
+	}
+	if regSZStore.val != `%AO_TEST_EXP_DIR%\bin;C:\a%1;C:\b%2` {
+		t.Fatalf("expected REG_SZ store restored verbatim, got %q", regSZStore.val)
+	}
+}
+
+func TestTryWindowsShortPathExtendedLengthPaths(t *testing.T) {
+	base := t.TempDir()
+	// Construct a >= 270-char deep directory hierarchy inside t.TempDir() using \\?\ prefix (RT-NEW-10).
+	cur := base
+	for len(cur) < 280 {
+		cur = filepath.Join(cur, "very_long_nested_segment_for_shortpath_test")
+	}
+	extDir, _ := toExtendedShortPathInput(cur)
+	if !strings.HasPrefix(extDir, `\\?\`) {
+		t.Fatalf("expected \\\\?\\ prefix from toExtendedShortPathInput, got %q", extDir)
+	}
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll extended path (%d chars): %v", len(extDir), err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(extDir) })
+
+	if gotShort, ok := tryWindowsShortPath(cur); ok {
+		if strings.HasPrefix(gotShort, `\\?\`) {
+			t.Fatalf("expected non-extended input to strip \\\\?\\ output prefix, got %q", gotShort)
+		}
+	}
+	if gotExtShort, ok := tryWindowsShortPath(extDir); ok {
+		if !strings.HasPrefix(gotExtShort, `\\?\`) {
+			t.Fatalf("expected extended input to preserve \\\\?\\ output prefix, got %q", gotExtShort)
+		}
+	}
+
+	uncExt, had := toExtendedShortPathInput(`\\server\share\dir\file.exe`)
+	if had || uncExt != `\\?\UNC\server\share\dir\file.exe` {
+		t.Fatalf("UNC toExtendedShortPathInput = (%q, %v), want (`\\\\?\\UNC\\server\\share\\dir\\file.exe`, false)", uncExt, had)
+	}
+	if stripped := stripExtendedShortPathOutput(uncExt); stripped != `\\server\share\dir\file.exe` {
+		t.Fatalf("stripExtendedShortPathOutput(UNC) = %q", stripped)
+	}
+}

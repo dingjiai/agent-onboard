@@ -108,15 +108,15 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 			fmt.Fprintf(w, "    %d. %s\n", i+1, ScrubLogText(step, secrets...))
 		}
 	}
-	if strings.TrimSpace(ue.DocURL) != "" {
-		fmt.Fprintf(w, "  参考文档：%s\n", ue.DocURL)
+	if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
+		fmt.Fprintf(w, "  参考文档：%s\n", ScrubLogText(docURL, secrets...))
 	}
 	fallback := strings.TrimSpace(ue.FallbackURL)
 	if fallback == "" {
 		fallback = strings.TrimSpace(FallbackWebURL)
 	}
 	if fallback != "" {
-		fmt.Fprintf(w, "  备用入口：%s\n", fallback)
+		fmt.Fprintf(w, "  备用入口：%s\n", ScrubLogText(fallback, secrets...))
 	}
 }
 

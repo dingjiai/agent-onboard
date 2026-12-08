@@ -148,8 +148,9 @@ func TestCreateAllowlistDenylistScrubbingAndPathMasking(t *testing.T) {
 		"ts":    "2026-12-07T10:00:00Z",
 		"level": "error",
 		"msg": fmt.Sprintf(
-			`request failed: Authorization: Bearer bearer-tok-12345 key=sk-test-secret-1234567890 env=env-secret-ao-999888 explicit=my-explicit-cred-777 proxy=http://u1:p1@127.0.0.1:7890 path=%s temp=%s home=%s appdata=%s json={"api_key":"nested-json-secret"}`,
+			`request failed: Authorization: Bearer bearer-tok-12345 key=sk-test-secret-1234567890 env=env-secret-ao-999888 explicit=my-explicit-cred-777 proxy=http://u1:p1@127.0.0.1:7890 path=%s local=%s temp=%s home=%s appdata=%s json={"api_key":"nested-json-secret"}`,
 			filepath.Join(appHome, "bin"),
+			filepath.Join(fakeLocal, "Programs", "Git"),
 			filepath.Join(fakeTemp, "download.tmp"),
 			filepath.Join(codexHome, "auth.json"),
 			filepath.Join(fakeAppData, "npm"),
@@ -262,8 +263,8 @@ func TestCreateAllowlistDenylistScrubbingAndPathMasking(t *testing.T) {
 	if err := json.Unmarshal([]byte(files["doctor.json"]), &parsedDoctor); err != nil {
 		t.Fatalf("doctor.json is not valid JSON: %v\n%s", err, files["doctor.json"])
 	}
-	if !strings.HasPrefix(parsedDoctor["app_home"].(string), "<LOCALAPPDATA>") {
-		t.Fatalf("doctor.json app_home not masked with <LOCALAPPDATA>: %q", parsedDoctor["app_home"])
+	if !strings.HasPrefix(parsedDoctor["app_home"].(string), "<APPHOME>") {
+		t.Fatalf("doctor.json app_home not masked with <APPHOME>: %q", parsedDoctor["app_home"])
 	}
 	if !strings.HasPrefix(parsedDoctor["codex_home"].(string), "<HOME>") {
 		t.Fatalf("doctor.json codex_home not masked with <HOME>: %q", parsedDoctor["codex_home"])
@@ -293,7 +294,7 @@ func TestCreateAllowlistDenylistScrubbingAndPathMasking(t *testing.T) {
 	if parsedState["has_api_key"] != true {
 		t.Fatalf("state.json has_api_key = %v, want true", parsedState["has_api_key"])
 	}
-	if !strings.HasPrefix(parsedState["managed_bin_dir"].(string), "<LOCALAPPDATA>") {
+	if !strings.HasPrefix(parsedState["managed_bin_dir"].(string), "<APPHOME>") {
 		t.Fatalf("state.json managed_bin_dir = %q", parsedState["managed_bin_dir"])
 	}
 
@@ -315,7 +316,7 @@ func TestCreateAllowlistDenylistScrubbingAndPathMasking(t *testing.T) {
 				t.Fatalf("log line 1 token = %v", obj["token"])
 			}
 			msg := obj["msg"].(string)
-			for _, want := range []string{"<LOCALAPPDATA>", "<TEMP>", "<HOME>", "<APPDATA>", "http://***@127.0.0.1:7890"} {
+			for _, want := range []string{"<APPHOME>", "<LOCALAPPDATA>", "<TEMP>", "<HOME>", "<APPDATA>", "http://***@127.0.0.1:7890"} {
 				if !strings.Contains(msg, want) {
 					t.Fatalf("log line 1 msg missing %q:\n%s", want, msg)
 				}
@@ -1015,5 +1016,172 @@ func TestCreateRejectsModeIrregularReparsePoints(t *testing.T) {
 	}
 	if len(res2.Warnings) == 0 {
 		t.Fatalf("expected warning for irregular log file")
+	}
+}
+
+func TestCreateCustomAppHomeEscapedJSONAndShortPathMasking(t *testing.T) {
+	// Allocate externalRoot BEFORE isolateDiagBundleEnv overrides TEMP so customAppHome
+	// sits completely outside <HOME>, <LOCALAPPDATA>, and <TEMP> (DU-P0-2).
+	externalRoot := t.TempDir()
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
+
+	customAppHome := filepath.Join(externalRoot, "corp-sandbox", "Long Custom AppHome Directory")
+	logsDir := filepath.Join(customAppHome, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeExe := filepath.Join(customAppHome, "node", "node.exe")
+	nestedPayloadBytes, err := json.Marshal(map[string]string{
+		"managed_node": nodeExe,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stateJSON, err := json.Marshal(map[string]any{
+		"schema_version":   2,
+		"managed_node_dir": filepath.Join(customAppHome, "node"),
+		"nested_escaped":   string(nestedPayloadBytes),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customAppHome, "state.json"), stateJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	shortHome, _ := resolvePlatformPathAliases(customAppHome)
+	logLineMap := map[string]string{
+		"ts":    "2026-12-08T01:00:00Z",
+		"level": "info",
+		"msg":   "using node at " + nodeExe,
+	}
+	if shortHome != "" && !strings.EqualFold(shortHome, customAppHome) {
+		logLineMap["short_msg"] = "short=" + filepath.Join(shortHome, "bin", "agent-onboard.exe")
+	}
+	logLineBytes, err := json.Marshal(logLineMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(logsDir, "run-20261208-010000-1.jsonl")
+	if err := os.WriteFile(logFile, append(logLineBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reportMap := map[string]any{
+		"app_home_bin":   filepath.Join(customAppHome, "bin", "agent-onboard.exe"),
+		"nested_escaped": string(nestedPayloadBytes),
+	}
+	if shortHome != "" && !strings.EqualFold(shortHome, customAppHome) {
+		reportMap["short_app_home"] = filepath.Join(shortHome, "node", "node.exe")
+	}
+
+	outZip := filepath.Join(t.TempDir(), "apphome-mask.zip")
+	res, err := Create(Options{
+		Version:       "v0.5.0",
+		AppHome:       customAppHome,
+		OutputPath:    outZip,
+		Report:        reportMap,
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	files := readZipMap(t, res.Path)
+	for _, entryName := range []string{"doctor.json", "state.json", "logs/run-20261208-010000-1.jsonl"} {
+		body := files[entryName]
+		if body == "" {
+			t.Fatalf("missing %s in diagnostic zip", entryName)
+		}
+		if strings.Contains(body, "Long Custom AppHome Directory") || strings.Contains(body, "corp-sandbox") {
+			t.Fatalf("%s leaked custom AppHome path:\n%s", entryName, body)
+		}
+		if shortHome != "" && !strings.EqualFold(shortHome, customAppHome) {
+			shortBase := filepath.Base(shortHome)
+			if strings.Contains(strings.ToLower(body), strings.ToLower(shortBase)) {
+				t.Fatalf("%s leaked Windows 8.3 short AppHome segment %q:\n%s", entryName, shortBase, body)
+			}
+		}
+		if !strings.Contains(body, "<APPHOME>") {
+			t.Fatalf("expected <APPHOME> placeholder in %s:\n%s", entryName, body)
+		}
+	}
+}
+
+func TestCreateRejectsSymlinkOrIrregularAppHomeAndOutputPath(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
+	appHome := t.TempDir()
+	logsDir := filepath.Join(appHome, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appHome, "state.json"), []byte(`{"schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "run-20261208-020000-1.jsonl"), []byte(`{"msg":"hi"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origLstat := lstatFn
+	t.Cleanup(func() { lstatFn = origLstat })
+
+	// 1. AppHome itself is a symlink/junction (DU-P0-3) -> state.json and logs/* must be skipped with warnings.
+	lstatFn = func(name string) (os.FileInfo, error) {
+		fi, err := origLstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Clean(name) == filepath.Clean(appHome) {
+			return irregularFileInfo{FileInfo: fi, mode: os.ModeSymlink}, nil
+		}
+		return fi, nil
+	}
+
+	res, err := Create(Options{
+		Version:       "v0.5.0",
+		AppHome:       appHome,
+		OutputPath:    filepath.Join(t.TempDir(), "symlink-apphome.zip"),
+		Report:        map[string]any{"ok": true},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
+	})
+	if err != nil {
+		t.Fatalf("Create with symlinked AppHome should warn and skip AppHome files, got err: %v", err)
+	}
+	files := readZipMap(t, res.Path)
+	if _, ok := files["state.json"]; ok {
+		t.Fatalf("expected state.json skipped when AppHome itself is a symlink")
+	}
+	if _, ok := files["logs/run-20261208-020000-1.jsonl"]; ok {
+		t.Fatalf("expected logs skipped when AppHome itself is a symlink")
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatalf("expected warning when AppHome itself is a symlink")
+	}
+
+	// 2. OutputPath parent directory is a symlink/junction -> fail closed!
+	outParent := t.TempDir()
+	outTarget := filepath.Join(outParent, "escape.zip")
+	lstatFn = func(name string) (os.FileInfo, error) {
+		fi, err := origLstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Clean(name) == filepath.Clean(outParent) {
+			return irregularFileInfo{FileInfo: fi, mode: os.ModeSymlink}, nil
+		}
+		return fi, nil
+	}
+	if _, err := Create(Options{
+		Version:       "v0.5.0",
+		OutputPath:    outTarget,
+		Report:        map[string]any{"ok": true},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
+	}); err == nil {
+		t.Fatalf("expected Create to reject symlinked OutputPath parent directory")
 	}
 }
