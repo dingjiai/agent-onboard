@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('status', 'snapshot', 'restore', 'test-novice', 'test-no-vpn', 'test-regression')]
+    [ValidateSet('status', 'snapshot', 'restore', 'test-novice', 'test-no-vpn', 'test-regression', 'test-multi-agent')]
     [string]$Action = 'status',
     [string]$SnapshotName = 'clean-base'
 )
@@ -227,7 +227,8 @@ Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED & ZERO TRACES LEFT!"
             }
             Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收全部通过且零残留！" -ForegroundColor Green
         } finally {
-            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --yes --force 2>$null }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --all --yes --force 2>$null }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
+            Remove-Item -Force $exePath -ErrorAction SilentlyContinue
         }
     }
 
@@ -500,13 +501,15 @@ try {
     $verifyOut = (& $selfExe verify) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyOut -notmatch '回归通过') { throw "verify 失败：$verifyOut" }
 
-    # Tamper config.toml -> restore without --force must refuse, with --force must restore exact original bytes
-    [System.IO.File]::AppendAllText("$codexDir\config.toml", "# manual tamper`n", (New-Object System.Text.UTF8Encoding($false)))
+    # Tamper managed key in config.toml -> restore without --force must refuse, with --force must restore exact original bytes
+    $tamperedToml = $mergedToml -replace 'model = "gpt-5\.4-codex"', 'model = "tampered-by-user"'
+    if ($tamperedToml -eq $mergedToml) { throw "未能定位受管 model 字段进行篡改测试：$mergedToml" }
+    [System.IO.File]::WriteAllText("$codexDir\config.toml", $tamperedToml, (New-Object System.Text.UTF8Encoding($false)))
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $tamperOut = (& $selfExe configure --restore --yes 2>&1) -join "`n"
     $tamperCode = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
-    if ($tamperCode -eq 0) { throw "防篡改校验未拦截手改后的 restore！" }
+    if ($tamperCode -eq 0) { throw "防篡改校验未拦截手改受管键后的 restore！" }
 
     & $selfExe configure --restore --yes --force
     if ($LASTEXITCODE -ne 0) { throw "configure --restore --yes --force 失败" }
@@ -617,7 +620,453 @@ exit /b 0
                 $null = Test-VmSshOnce -User 'novice' -Command 'Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
             }
         } finally {
+            Remove-Item -Force $exeV1 -ErrorAction SilentlyContinue
             Remove-Item -Force $exeV2 -ErrorAction SilentlyContinue
+        }
+    }
+
+    'test-multi-agent' {
+        Write-Host "=== 1. 构建最新 Windows amd64 二进制 ===" -ForegroundColor Cyan
+        $exePath = Join-Path $repoRoot 'agent-onboard.exe'
+        $tmpRemotePs1 = Join-Path $env:TEMP 'ao-run-multi-agent.ps1'
+        try {
+            $env:CGO_ENABLED = '0'
+            $env:GOOS = 'windows'
+            $env:GOARCH = 'amd64'
+            go build -ldflags "-s -w -X main.version=0.2.0-vmmulti" -o $exePath ./cmd/agent-onboard
+            if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
+
+            Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
+            if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
+                throw "无法连接 novice@127.0.0.1:2222，请先运行 status 确认虚拟机就绪。"
+            }
+
+            Write-Host "=== 3. 上传 agent-onboard.exe 到虚拟机 ===" -ForegroundColor Cyan
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\ao-test" | Out-Null'
+            & scp.exe @scpBaseArgs $exePath 'novice@127.0.0.1:ao-test/agent-onboard.exe'
+            if ($LASTEXITCODE -ne 0) { throw "scp 上传 agent-onboard.exe 失败" }
+
+            Write-Host "=== 4. 在虚拟机内执行多 Agent（Codex + Claude Code）100% 全覆盖验收 ===" -ForegroundColor Cyan
+            $spyJsCode = @'
+const http = require("http");
+const fs = require("fs");
+const logFile = process.argv[2];
+const codexKey = "sk-codex-multi-test-key-1234567890";
+const claudeKey = "sk-ant-multi-test-key-9876543210";
+
+http.createServer((req, res) => {
+  let body = "";
+  req.on("data", c => body += c);
+  req.on("end", () => {
+    const auth = req.headers["authorization"] || "";
+    const xApiKey = req.headers["x-api-key"] || "";
+    const anthVer = req.headers["anthropic-version"] || "";
+    const safeAuth = auth.replace(codexKey, "MATCHED_CODEX_KEY").replace(claudeKey, "MATCHED_CLAUDE_KEY");
+    const safeXKey = xApiKey.replace(claudeKey, "MATCHED_CLAUDE_KEY");
+    fs.appendFileSync(logFile, `[SPY] ${req.method} ${req.url} anthVer=${anthVer || "-"} auth=${safeAuth || "-"} x-api-key=${safeXKey || "-"}\n`);
+
+    if (req.url === "/v1/models" && anthVer) {
+      if (auth !== "Bearer " + claudeKey && xApiKey !== claudeKey) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "bad claude key" } }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5-20250929" }] }));
+    }
+
+    if (req.url === "/v1/models") {
+      if (auth !== "Bearer " + codexKey) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "bad codex key" } }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ data: [{ id: "gpt-5.4-codex" }] }));
+    }
+
+    if (req.url === "/v1/responses") {
+      if (auth !== "Bearer " + codexKey) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "bad codex key" } }));
+      }
+      let p = {};
+      try { p = JSON.parse(body); } catch {}
+      if (p.stream) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_m1","object":"response","status":"in_progress","output":[]}}\n\n');
+        res.write('event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","status":"in_progress","content":[]}}\n\n');
+        res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"MULTI_CODEX_OK"}\n\n');
+        res.write('event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"MULTI_CODEX_OK"}]}}\n\n');
+        res.write('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_m1","object":"response","status":"completed","output":[{"id":"m1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"MULTI_CODEX_OK"}]}]}}\n\n');
+        return res.end();
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ id: "resp_multi", object: "response", output_text: "CODEX_VERIFY_OK" }));
+    }
+
+    if (req.url === "/v1/messages") {
+      if (!anthVer || (auth !== "Bearer " + claudeKey && xApiKey !== claudeKey)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "bad claude auth" } }));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({
+        id: "msg_multi_1",
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "CLAUDE_VERIFY_OK" }]
+      }));
+    }
+
+    res.writeHead(404);
+    res.end("not found");
+  });
+}).listen(18997, "127.0.0.1");
+'@
+            $spyJsB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($spyJsCode))
+            $remoteScript = @'
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$env:AGENT_ONBOARD_NO_PAUSE = '1'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$aoDir = "$env:USERPROFILE\ao-test"
+$exe = "$aoDir\agent-onboard.exe"
+$testWork = "$aoDir\work"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+New-Item -ItemType Directory -Force -Path $testWork | Out-Null
+
+function Assert-PrivateAcl([string]$FilePath) {
+    $acl = Get-Acl -Path $FilePath
+    if (-not $acl.AreAccessRulesProtected) {
+        throw "NTFS ACL 校验失败：$FilePath 未禁用权限继承！"
+    }
+    $forbidden = @('BUILTIN\Users', 'Everyone', 'NT AUTHORITY\Authenticated Users')
+    $hasCurrentUser = $false
+    foreach ($rule in $acl.Access) {
+        $id = $rule.IdentityReference.Value
+        foreach ($f in $forbidden) {
+            if ($id -ieq $f) {
+                throw "NTFS ACL 校验失败：$FilePath 包含过度宽松主体 $id！"
+            }
+        }
+        if ($id -match ('(^|\\)' + [regex]::Escape($env:USERNAME) + '$')) {
+            $hasCurrentUser = $true
+        }
+    }
+    if (-not $hasCurrentUser) {
+        throw "NTFS ACL 校验失败：$FilePath 缺少当前用户 ($env:USERNAME) 显式访问规则！"
+    }
+    Write-Output "[ACL-OK] $FilePath (Protected=$($acl.AreAccessRulesProtected), Rules=$($acl.Access.Count))"
+}
+
+function Assert-CleanBundle([string]$ZipPath, [string[]]$ForbiddenSubstrings) {
+    if (-not (Test-Path $ZipPath)) { throw "诊断包未生成：$ZipPath" }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $names = @($zip.Entries | ForEach-Object { $_.FullName })
+        Write-Output ("[BUNDLE] " + $ZipPath + " entries=" + ($names -join ', '))
+        if ($names -notcontains 'doctor.json') { throw "诊断包缺少 doctor.json！" }
+        if ($names -notcontains 'README.txt') { throw "诊断包缺少 README.txt！" }
+        $deniedFilePattern = '(^|/)(auth\.json|config\.toml|settings\.json|settings\.local\.json|\.claude\.json|\.credentials\.json)$'
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName -match $deniedFilePattern) {
+                throw "诊断包泄露了敏感配置文件：$($entry.FullName)"
+            }
+            $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+            try {
+                $content = $sr.ReadToEnd()
+            } finally {
+                $sr.Dispose()
+            }
+            foreach ($secret in $ForbiddenSubstrings) {
+                if ($secret -and $content.Contains($secret)) {
+                    throw "诊断包 $($entry.FullName) 泄露了敏感凭证！"
+                }
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+Write-Output ">>> STEP 0: WHOAMI, NON-ADMIN & CLEAN BASELINE CHECK"
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
+if ($isAdmin) { throw "测试账号不应该是管理员！" }
+$origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+Write-Output "OrigUserPath=$origUserPath"
+$normOrigPath = ($origUserPath -replace ';+$', '')
+
+$spyProc = $null
+try {
+    Write-Output ">>> STEP 1: CLEAN DOCTOR / DOCTOR --JSON / DOCTOR --BUNDLE"
+    $docOut = (& $exe doctor) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "clean doctor 失败：$docOut" }
+    if ($docOut -notmatch 'Codex CLI' -or $docOut -notmatch 'Claude Code CLI') {
+        throw "clean doctor 输出缺少双 Agent 检测项：$docOut"
+    }
+
+    $docJsonRaw = (& $exe doctor --json) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "doctor --json 失败：$docJsonRaw" }
+    $docObj = $docJsonRaw | ConvertFrom-Json
+    if ($docObj.report.os.goos -ne 'windows') { throw "doctor --json report.os.goos 异常：$($docObj.report.os.goos)" }
+    if ($docObj.report.agents.codex.agent_id -ne 'codex' -or $docObj.report.agents.claude.agent_id -ne 'claude') {
+        throw "doctor --json 缺少 codex/claude 节点：$docJsonRaw"
+    }
+
+    $cleanZip = "$aoDir\clean-bundle.zip"
+    $bundleOut = (& $exe doctor --bundle --bundle-out $cleanZip) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "clean doctor --bundle 失败：$bundleOut" }
+    Assert-CleanBundle -ZipPath $cleanZip -ForbiddenSubstrings @('sk-codex-multi', 'sk-ant-multi')
+
+    Write-Output ">>> STEP 2: INSTALL & CONFIGURE CODEX CLI (PORTABLE NODE + UNELEVATED SANDBOX)"
+    $codexInstOut = (& $exe install --agent codex) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "install --agent codex 失败：$codexInstOut" }
+    $managedNodeExe = "$env:LOCALAPPDATA\agent-onboard\node\node.exe"
+    $managedCodexDir = "$env:LOCALAPPDATA\agent-onboard\npm-global"
+    if (-not (Test-Path $managedNodeExe)) { throw "未安装便携版 Node：$managedNodeExe" }
+    if (-not (Test-Path "$managedCodexDir\codex.cmd")) { throw "未安装托管 codex.cmd！" }
+    if (Test-Path "$managedCodexDir\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
+    $nodeStampBeforeClaude = (Get-Item $managedNodeExe).LastWriteTimeUtc.Ticks
+
+    $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    Write-Output ("NodeVersion=" + (& node -v))
+    Write-Output ("CodexVersion=" + (& codex --version))
+
+    # Start dual-protocol mock gateway (OpenAI Responses + Anthropic Messages)
+    $codexKey = 'sk-codex-multi-test-key-1234567890'
+    $claudeKey = 'sk-ant-multi-test-key-9876543210'
+    $spyLog = "$aoDir\dual-spy.log"
+    [System.IO.File]::WriteAllBytes("$aoDir\dual-spy.js", [Convert]::FromBase64String('__SPY_JS_B64__'))
+    $spyProc = Start-Process -FilePath $managedNodeExe -ArgumentList "`"$aoDir\dual-spy.js`" `"$spyLog`"" -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 2
+
+    $env:AGENT_ONBOARD_API_KEY = $codexKey
+    & $exe configure --agent codex --base-url 'http://127.0.0.1:18997' --yes
+    if ($LASTEXITCODE -ne 0) { throw "configure --agent codex 失败" }
+
+    $codexTomlPath = "$env:USERPROFILE\.codex\config.toml"
+    $codexAuthPath = "$env:USERPROFILE\.codex\auth.json"
+    $codexToml = [System.IO.File]::ReadAllText($codexTomlPath, $utf8NoBom)
+    $winHeaderCount = ([regex]::Matches($codexToml, '(?m)^\[windows\]\s*$')).Count
+    if ($winHeaderCount -ne 1) { throw "config.toml [windows] 表头数量异常（期望 1，实际 $winHeaderCount）：$codexToml" }
+    if ($codexToml -notmatch '(?m)^sandbox\s*=\s*"unelevated"\s*$') {
+        throw "config.toml 缺少 sandbox = `"unelevated`"：$codexToml"
+    }
+    Assert-PrivateAcl -FilePath $codexAuthPath
+
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $codexExecOut = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
+    $ErrorActionPreference = $prevEap
+    if ($codexExecOut -notmatch 'MULTI_CODEX_OK') { throw "codex exec 未返回 MULTI_CODEX_OK：$codexExecOut" }
+
+    $verifyCodexOut = (& $exe verify --agent codex) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $verifyCodexOut -notmatch 'CODEX_VERIFY_OK') {
+        throw "verify --agent codex 失败：$verifyCodexOut"
+    }
+    Write-Output "[OK] Codex CLI install + configure (unelevated) + codex exec + verify passed."
+
+    Write-Output ">>> STEP 3: INSTALL & CONFIGURE CLAUDE CODE CLI (REUSE SHARED NODE + ISOLATED PREFIX + ACL)"
+    $claudeInstOut = (& $exe install --agent claude) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "install --agent claude 失败：$claudeInstOut" }
+    Write-Output $claudeInstOut
+    $nodeStampAfterClaude = (Get-Item $managedNodeExe).LastWriteTimeUtc.Ticks
+    if ($nodeStampAfterClaude -ne $nodeStampBeforeClaude) {
+        throw "安装 Claude 时重复覆盖了共享便携 Node！"
+    }
+    if ($claudeInstOut -match '正在从国内镜像下载并安装便携版 Node') {
+        throw "安装 Claude 未复用共享便携 Node：$claudeInstOut"
+    }
+
+    $managedClaudeDir = "$env:LOCALAPPDATA\agent-onboard\agents\claude\npm"
+    if (-not (Test-Path "$managedClaudeDir\claude.cmd")) { throw "未在隔离目录找到 claude.cmd：$managedClaudeDir" }
+    if (Test-Path "$managedClaudeDir\claude.ps1") { throw "claude.ps1 shim 未被清理！" }
+
+    $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $claudeVer = (& claude --version) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "claude --version 失败：$claudeVer" }
+    Write-Output "ClaudeVersion=$claudeVer"
+
+    $env:AGENT_ONBOARD_API_KEY = $claudeKey
+    # Pass trailing /v1 intentionally to verify NormalizeAnthropicBaseURL strips /v1
+    & $exe configure --agent claude --base-url 'http://127.0.0.1:18997/v1' --yes
+    if ($LASTEXITCODE -ne 0) { throw "configure --agent claude 失败" }
+
+    $claudeSettingsPath = "$env:USERPROFILE\.claude\settings.json"
+    $claudeStatePath = "$env:USERPROFILE\.claude.json"
+    $claudeSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
+    if ($claudeSettings.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18997') {
+        throw "Claude ANTHROPIC_BASE_URL 未剥离 /v1：$($claudeSettings.env.ANTHROPIC_BASE_URL)"
+    }
+    if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5-20250929') {
+        throw "Claude ANTHROPIC_MODEL 异常：$($claudeSettings.env.ANTHROPIC_MODEL)"
+    }
+    if ($claudeSettings.env.ANTHROPIC_AUTH_TOKEN -ne $claudeKey -and $claudeSettings.env.ANTHROPIC_API_KEY -ne $claudeKey) {
+        throw "Claude settings.json 未写入预期 Key！"
+    }
+    $claudeState = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
+    if ($claudeState.hasCompletedOnboarding -ne $true) {
+        throw "~/.claude.json 未写入 hasCompletedOnboarding=true！"
+    }
+    Assert-PrivateAcl -FilePath $claudeSettingsPath
+    Assert-PrivateAcl -FilePath $claudeStatePath
+
+    $verifyClaudeOut = (& $exe verify --agent claude) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $verifyClaudeOut -notmatch 'CLAUDE_VERIFY_OK') {
+        throw "verify --agent claude 失败：$verifyClaudeOut"
+    }
+
+    # Verify doctor --bundle after BOTH agents are configured leaks zero keys/config files
+    $configuredZip = "$aoDir\configured-bundle.zip"
+    $bundleCfgOut = (& $exe doctor --bundle --bundle-out $configuredZip) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "configured doctor --bundle 失败：$bundleCfgOut" }
+    Assert-CleanBundle -ZipPath $configuredZip -ForbiddenSubstrings @($codexKey, $claudeKey)
+
+    $spyText = Get-Content $spyLog -Raw
+    if ($spyText -notmatch 'GET /v1/models anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/models 探测：$spyText" }
+    if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages 验活：$spyText" }
+    Write-Output "[OK] Claude Code install (shared Node) + configure + ACL + verify + redacted bundle passed."
+
+    Write-Output ">>> STEP 4: CLI SELF-EDIT TOLERANCE & CROSS-AGENT TWO-PHASE UNINSTALL FAIL-CLOSED"
+    # Simulate real CLI self-edits
+    [System.IO.File]::AppendAllText($codexTomlPath, "`n[projects.`"C:\\test`"]`ntrust_level = `"trusted`"`n", $utf8NoBom)
+    $claudeStateHash = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
+    $claudeStateHash | Add-Member -NotePropertyName 'numStartups' -NotePropertyValue 1 -Force
+    [System.IO.File]::WriteAllText($claudeStatePath, ($claudeStateHash | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+    # Intentionally tamper Claude managed key env.ANTHROPIC_MODEL
+    $tamperedSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
+    $tamperedSettings.env.ANTHROPIC_MODEL = 'tampered-claude-model'
+    [System.IO.File]::WriteAllText($claudeSettingsPath, ($tamperedSettings | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+    # Snapshot Codex config & backup before attempting uninstall --all --yes
+    $codexTomlHashBefore = (Get-FileHash -Path $codexTomlPath -Algorithm SHA256).Hash
+    $codexAuthHashBefore = (Get-FileHash -Path $codexAuthPath -Algorithm SHA256).Hash
+    $codexBackupDir = "$env:USERPROFILE\.codex\backup-agent-onboard"
+    if (-not (Test-Path $codexBackupDir)) { throw "Codex 备份目录不存在：$codexBackupDir" }
+
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $failAllOut = (& $exe uninstall --all --yes 2>&1) -join "`n"
+    $failAllCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($failAllCode -eq 0) { throw "Claude 被篡改时 uninstall --all --yes 必须报错中止！" }
+    if ((Get-FileHash -Path $codexTomlPath -Algorithm SHA256).Hash -ne $codexTomlHashBefore) {
+        throw "两阶段 Fail-Closed 失败：Codex config.toml 被误改！"
+    }
+    if ((Get-FileHash -Path $codexAuthPath -Algorithm SHA256).Hash -ne $codexAuthHashBefore) {
+        throw "两阶段 Fail-Closed 失败：Codex auth.json 被误改！"
+    }
+    if (-not (Test-Path $codexBackupDir)) {
+        throw "两阶段 Fail-Closed 失败：Codex backup-agent-onboard 被误删！"
+    }
+    if (-not (Test-Path $managedNodeExe) -or -not (Test-Path "$managedClaudeDir\claude.cmd")) {
+        throw "两阶段 Fail-Closed 失败：共享 Node 或 Claude 安装目录被部分删除！"
+    }
+    Write-Output "[OK] Cross-agent two-phase uninstall Fail-Closed preserved Codex & backup intact."
+
+    # Revert Claude tamper -> now test ambiguous uninstall --yes without --agent/--all
+    $restoredSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
+    $restoredSettings.env.ANTHROPIC_MODEL = 'claude-sonnet-4-5-20250929'
+    [System.IO.File]::WriteAllText($claudeSettingsPath, ($restoredSettings | ConvertTo-Json -Depth 10), $utf8NoBom)
+
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $ambigOut = (& $exe uninstall --yes 2>&1) -join "`n"
+    $ambigCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($ambigCode -eq 0) { throw "双 Agent 托管时 uninstall --yes（无 --agent/--all）必须 Fail-Closed 拒绝！" }
+    Write-Output "[OK] Ambiguous uninstall --yes refused Fail-Closed as expected."
+
+    Write-Output ">>> STEP 5: SINGLE-AGENT UNINSTALL (CLAUDE) PRESERVES SHARED NODE & CODEX"
+    & $exe uninstall --agent claude --yes
+    if ($LASTEXITCODE -ne 0) { throw "uninstall --agent claude --yes 失败" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\claude") {
+        throw "卸载 Claude 后 agents\claude 目录仍存在！"
+    }
+    if (-not (Test-Path $claudeStatePath)) {
+        throw "卸载 Claude 后含 CLI 自改写 numStartups 的 ~/.claude.json 被误删！"
+    }
+    $claudeStateAfter = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
+    if ($claudeStateAfter.numStartups -ne 1) {
+        throw "~/.claude.json 未保留 numStartups=1！"
+    }
+    if ($claudeStateAfter.PSObject.Properties.Name -contains 'hasCompletedOnboarding') {
+        throw "~/.claude.json 未撤回 hasCompletedOnboarding！"
+    }
+    if (-not (Test-Path $managedNodeExe) -or -not (Test-Path "$managedCodexDir\codex.cmd")) {
+        throw "单卸 Claude 误删了共享 Node 或 Codex！"
+    }
+
+    $afterClaudePath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($afterClaudePath -match 'agents\\claude') {
+        throw "单卸 Claude 后用户 PATH 仍残留 agents\claude：$afterClaudePath"
+    }
+    $env:PATH = $afterClaudePath + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $codexVerStill = (& codex --version) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "单卸 Claude 后 codex --version 失败：$codexVerStill" }
+    $verifyCodexStill = (& $exe verify --agent codex) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $verifyCodexStill -notmatch 'CODEX_VERIFY_OK') {
+        throw "单卸 Claude 后 verify --agent codex 失败：$verifyCodexStill"
+    }
+    Write-Output "[OK] Single-agent uninstall kept shared Node & Codex healthy; .claude.json preserved numStartups & reverted onboarding."
+
+    Write-Output ">>> STEP 6: UNINSTALL REMAINING CODEX -> PRESERVE CLI SELF-EDIT + ZERO RUNTIME/PATH TRACES"
+    # Stop spy node process first so Windows releases the lock on managed node.exe before full teardown
+    if ($spyProc) {
+        Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
+        $spyProc = $null
+        Start-Sleep -Milliseconds 500
+    }
+    & $exe uninstall --agent codex --yes
+    if ($LASTEXITCODE -ne 0) { throw "uninstall --agent codex --yes 失败" }
+
+    if (-not (Test-Path $codexTomlPath)) {
+        throw "含 [projects.`"C:\\test`"] 自改写的 config.toml 不应被整文件删除！"
+    }
+    $codexTomlAfter = [System.IO.File]::ReadAllText($codexTomlPath, $utf8NoBom)
+    if ($codexTomlAfter -notmatch 'trust_level = "trusted"') {
+        throw "单卸 Codex 丢失了 CLI 自改写 [projects.`"C:\\test`"]：$codexTomlAfter"
+    }
+    if ($codexTomlAfter -match 'model_provider = "custom"' -or $codexTomlAfter -match 'sandbox = "unelevated"') {
+        throw "单卸 Codex 未撤回受管配置项：$codexTomlAfter"
+    }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
+        throw "卸载全部 Agent 后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
+    }
+    $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
+    Write-Output "FinalUserPath=$finalUserPath"
+    if ($finalUserPath -ne $normOrigPath) {
+        throw "卸载后用户 PATH 与初始值不一致！期望=$normOrigPath 实际=$finalUserPath"
+    }
+
+    Write-Output ">>> SPY LOG SUMMARY"
+    Get-Content $spyLog
+    Write-Output ">>> ALL MULTI-AGENT (CODEX + CLAUDE CODE) VM E2E CHECKS PASSED!"
+} finally {
+    if ($spyProc) { Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue }
+    Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
+    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
+}
+'@
+            $remoteScript = $remoteScript.Replace('__SPY_JS_B64__', $spyJsB64)
+            [System.IO.File]::WriteAllText($tmpRemotePs1, $remoteScript, (New-Object System.Text.UTF8Encoding($true)))
+            & scp.exe @scpBaseArgs $tmpRemotePs1 'novice@127.0.0.1:ao-test/run-multi-agent.ps1'
+            if ($LASTEXITCODE -ne 0) { throw "scp run-multi-agent.ps1 失败" }
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\ao-test\run-multi-agent.ps1"'
+            if ($LASTEXITCODE -ne 0) {
+                throw "Windows 虚拟机多 Agent 全覆盖验收失败（退出码 $LASTEXITCODE）"
+            }
+            Write-Host "`n[PASS] Windows 虚拟机多 Agent（Codex + Claude Code）全覆盖验收全部通过且零残留！" -ForegroundColor Green
+        } finally {
+            Remove-Item -Force $tmpRemotePs1 -ErrorAction SilentlyContinue
+            Remove-Item -Force $exePath -ErrorAction SilentlyContinue
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
         }
     }
 }
