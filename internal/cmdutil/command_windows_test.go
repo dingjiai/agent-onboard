@@ -6,9 +6,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestPrepareCommand_BatchQuotingAndEnvSanitization(t *testing.T) {
@@ -312,12 +315,67 @@ func TestPrepareCommand_NonBatchExeGetsWindowsBaseEnvAndWaitDelay(t *testing.T) 
 	}
 }
 
+func TestGrandchildPipeHolder(t *testing.T) {
+	pidFile := os.Getenv("__AO_TEST_PIPE_HOLDER_PID_FILE")
+	if pidFile == "" {
+		return
+	}
+	tmpFile := pidFile + ".tmp"
+	_ = os.WriteFile(tmpFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
+	_ = os.Rename(tmpFile, pidFile)
+	time.Sleep(5 * time.Second)
+}
+
+func terminateGrandchildByPIDFile(pidFile string) {
+	var pid int
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if parsed, pErr := strconv.Atoi(strings.TrimSpace(string(raw))); pErr == nil && parsed > 0 {
+				pid = parsed
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.TerminateProcess(h, 1)
+	_, _ = windows.WaitForSingleObject(h, 2000)
+}
+
 func TestPrepareCommand_WaitDelayUnblocksGrandchildPipeHang(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	pidFile := filepath.Join(tmpDir, "grandchild.pid")
+	defer terminateGrandchildByPIDFile(pidFile)
+
+	helperScript := filepath.Join(tmpDir, "spawn-holder.cmd")
+	scriptBody := "@echo off\r\n\"%__AO_TEST_PIPE_HOLDER_EXE%\" -test.run=^TestGrandchildPipeHolder$\r\n"
+	if err := os.WriteFile(helperScript, []byte(scriptBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
 	defer cancel()
 
-	cmdExe := resolveSystemCmdExe(os.Environ())
-	cmd, err := PrepareCommand(ctx, cmdExe, []string{"/d", "/v:off", "/c", "ping", "-n", "5", "127.0.0.1"}, nil)
+	cmd, err := PrepareCommand(ctx, helperScript, nil, []string{
+		"__AO_TEST_PIPE_HOLDER_EXE=" + testExe,
+		"__AO_TEST_PIPE_HOLDER_PID_FILE=" + pidFile,
+	})
 	if err != nil {
 		t.Fatalf("PrepareCommand: %v", err)
 	}
@@ -325,7 +383,7 @@ func TestPrepareCommand_WaitDelayUnblocksGrandchildPipeHang(t *testing.T) {
 		t.Fatalf("WaitDelay = %v, want %v", cmd.WaitDelay, defaultCommandWaitDelay)
 	}
 	// Override to a short delay for fast, deterministic test execution.
-	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.WaitDelay = 200 * time.Millisecond
 	cmd.Dir = resolveSystemRoot(os.Environ())
 
 	start := time.Now()

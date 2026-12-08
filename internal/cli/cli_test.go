@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
@@ -27,6 +29,74 @@ type memPathStore struct{ val string }
 
 func (m *memPathStore) Get() (string, error) { return m.val, nil }
 func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
+
+var cliAmbientSecretEnvVars = []string{
+	"AGENT_ONBOARD_API_KEY",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+}
+
+func TestMain(m *testing.M) {
+	for _, k := range cliAmbientSecretEnvVars {
+		_ = os.Setenv(k, "")
+	}
+	os.Exit(m.Run())
+}
+
+func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.Engine {
+	t.Helper()
+	for _, k := range cliAmbientSecretEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("CLAUDE_CODE_GIT_BASH_PATH", "")
+
+	root := t.TempDir()
+	fakeExeDir := filepath.Join(root, "exe")
+	if err := os.MkdirAll(fakeExeDir, 0o755); err != nil {
+		t.Fatalf("mkdir fakeExeDir: %v", err)
+	}
+	fakeExe := filepath.Join(fakeExeDir, "agent-onboard.test.exe")
+	if err := os.WriteFile(fakeExe, []byte("isolated-cli-test-exe"), 0o755); err != nil {
+		t.Fatalf("write fakeExe: %v", err)
+	}
+
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	fakeGitBash := filepath.Join(root, "git", "bin", "bash.exe")
+
+	eng := &engine.Engine{
+		Version: "0.1.0-test",
+		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+		Registry: agent.NewRegistry(
+			codex.New(),
+			&claude.Adapter{
+				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
+					return fakeGitBash, true
+				},
+			},
+		),
+		AppHome:             filepath.Join(root, "app-home"),
+		CodexHome:           filepath.Join(root, "codex-home"),
+		ClaudeHome:          filepath.Join(root, "claude-home"),
+		PathStore:           &memPathStore{},
+		MachinePathStore:    &memPathStore{},
+		ProxyOverride:       &direct,
+		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		ExePathFn:           func() (string, error) { return fakeExe, nil },
+		DesktopDirFn:        func() (string, error) { return filepath.Join(root, "desktop"), nil },
+		BundleUserHomeDirFn: func() (string, error) { return filepath.Join(root, "user-home"), nil },
+		BundleCwdFn:         func() (string, error) { return filepath.Join(root, "cwd"), nil },
+		BundleTempDirFn:     func() string { return filepath.Join(root, "temp") },
+		DoubleClickCheckFn:  func() bool { return false },
+	}
+	for _, fn := range opts {
+		if fn != nil {
+			fn(eng)
+		}
+	}
+	return eng
+}
 
 func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
 	cases := [][]string{
@@ -41,7 +111,9 @@ func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
 	}
 	for _, args := range cases {
 		var out, errOut bytes.Buffer
-		app := &App{Engine: &engine.Engine{UI: ui.NewPrinter(strings.NewReader(""), &out, &errOut)}}
+		app := &App{Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		})}
 		err := app.Run(context.Background(), args)
 		if err == nil {
 			t.Fatalf("args %v: expected error rejecting plaintext API key flag", args)
@@ -89,20 +161,20 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 	var runnerCalls int
 	var out, errOut bytes.Buffer
 	app := &App{
-		Engine: &engine.Engine{
-			Version:        "0.2.0-test",
-			UI:             ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:        appHome,
-			CodexHome:      codexHome,
-			ClaudeHome:     claudeHome,
-			HTTPClient:     srv.Client(),
-			NodeMirrorBase: srv.URL + "/node",
-			NpmRegistry:    srv.URL + "/npm/",
-			Runner: func(context.Context, string, []string, []string) (string, error) {
+		Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "0.2.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.CodexHome = codexHome
+			e.ClaudeHome = claudeHome
+			e.HTTPClient = srv.Client()
+			e.NodeMirrorBase = srv.URL + "/node"
+			e.NpmRegistry = srv.URL + "/npm/"
+			e.Runner = func(context.Context, string, []string, []string) (string, error) {
 				runnerCalls++
 				return "", os.ErrPermission
-			},
-		},
+			}
+		}),
 	}
 
 	if err := app.Run(context.Background(), []string{"--restore", "--yes"}); err != nil {
@@ -191,17 +263,17 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
 
 	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11 (mock)", Supported: true}
-	eng := &engine.Engine{
-		Version:        "0.1.0-test",
-		UI:             printer,
-		AppHome:        appHome,
-		CodexHome:      codexHome,
-		ClaudeHome:     claudeHome,
-		HTTPClient:     srv.Client(),
-		NodeMirrorBase: srv.URL + "/node",
-		NpmRegistry:    srv.URL + "/npm/",
-		PathStore:      pathStore,
-		DetectOpts: &detect.Options{
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = printer
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.PathStore = pathStore
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -209,8 +281,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+		}
+		e.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "-v") {
 				return "v22.14.0\n", nil
@@ -219,8 +291,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 				return "0.174.0\n", nil
 			}
 			return "ok", nil
-		},
-	}
+		}
+	})
 
 	app := &App{Engine: eng}
 
@@ -296,16 +368,13 @@ func TestCLIHelpAndVersionSubcommandsDoNotExecuteActions(t *testing.T) {
 		app := &App{
 			Commit: "abc1234",
 			Date:   "2026-12-07",
-			Engine: &engine.Engine{
-				Version:           "0.1.0-test",
-				UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-				AppHome:           t.TempDir(),
-				CodexHome:         t.TempDir(),
-				ClaudeHome:        t.TempDir(),
-				HTTPClient:        srv.Client(),
-				UpdateManifestURL: srv.URL + "/manifest.json",
-				NpmRegistry:       srv.URL,
-			},
+			Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.Version = "0.1.0-test"
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				e.HTTPClient = srv.Client()
+				e.UpdateManifestURL = srv.URL + "/manifest.json"
+				e.NpmRegistry = srv.URL
+			}),
 		}
 		if err := app.Run(context.Background(), args); err != nil {
 			t.Fatalf("args %v returned error: %v", args, err)
@@ -350,12 +419,9 @@ func TestCLIValidationErrors(t *testing.T) {
 	for _, tc := range badCases {
 		var out, errOut bytes.Buffer
 		app := &App{
-			Engine: &engine.Engine{
-				UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-				AppHome:    t.TempDir(),
-				CodexHome:  t.TempDir(),
-				ClaudeHome: t.TempDir(),
-			},
+			Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			}),
 		}
 		err := app.Run(context.Background(), tc.args)
 		if err == nil {
@@ -375,14 +441,11 @@ func TestCLIUpdateCheckDispatch(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	app := &App{
-		Engine: &engine.Engine{
-			Version:    "0.1.0",
-			UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:    t.TempDir(),
-			CodexHome:  t.TempDir(),
-			ClaudeHome: t.TempDir(),
-			HTTPClient: srv.Client(),
-		},
+		Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "0.1.0"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.HTTPClient = srv.Client()
+		}),
 	}
 	if err := app.Run(context.Background(), []string{"update", "--check", "--manifest", srv.URL}); err != nil {
 		t.Fatalf("update --check failed: %v", err)
@@ -418,17 +481,14 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	app := &App{
-		Engine: &engine.Engine{
-			Version:       "0.2.0-test",
-			UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:       t.TempDir(),
-			CodexHome:     t.TempDir(),
-			ClaudeHome:    t.TempDir(),
-			HTTPClient:    srv.Client(),
-			NpmRegistry:   srv.URL,
-			ProxyOverride: &direct,
-			EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "0.2.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
 				OSOverride:     &win11,
@@ -443,8 +503,8 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 					return "", "", false
 				},
 				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-			},
-		},
+			}
+		}),
 	}
 
 	if err := app.Run(context.Background(), []string{"doctor", "--json"}); err != nil {
@@ -510,30 +570,24 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 		var out, errOut bytes.Buffer
 		desktopDir := t.TempDir()
 		app := &App{
-			Engine: &engine.Engine{
-				Version:             "0.2.0-test",
-				UI:                  ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-				AppHome:             t.TempDir(),
-				CodexHome:           t.TempDir(),
-				ClaudeHome:          t.TempDir(),
-				HTTPClient:          srv.Client(),
-				NpmRegistry:         srv.URL,
-				ProxyOverride:       &direct,
-				NowFn:               fixedNow,
-				DesktopDirFn:        func() (string, error) { return desktopDir, nil },
-				BundleUserHomeDirFn: func() (string, error) { return t.TempDir(), nil },
-				BundleCwdFn:         func() (string, error) { return t.TempDir(), nil },
-				BundleTempDirFn:     func() string { return t.TempDir() },
-				EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-				DetectOpts: &detect.Options{
+			Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.Version = "0.2.0-test"
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				e.HTTPClient = srv.Client()
+				e.NpmRegistry = srv.URL
+				e.ProxyOverride = &direct
+				e.NowFn = fixedNow
+				e.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+				e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+				e.DetectOpts = &detect.Options{
 					MirrorCheckURL: srv.URL,
 					HTTPClient:     srv.Client(),
 					OSOverride:     &win11,
 					FreeDiskFn:     func(string) (uint64, error) { return 25 * 1024 * 1024 * 1024, nil },
 					LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 					DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-				},
-			},
+				}
+			}),
 		}
 		return app, &out, &errOut, desktopDir
 	}
@@ -674,12 +728,9 @@ func TestExtractLeadingAgentFlagAndValidation(t *testing.T) {
 		for _, args := range badCases {
 			var out, errOut bytes.Buffer
 			app := &App{
-				Engine: &engine.Engine{
-					UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-					AppHome:    t.TempDir(),
-					CodexHome:  t.TempDir(),
-					ClaudeHome: t.TempDir(),
-				},
+				Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+					e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				}),
 			}
 			if err := app.Run(context.Background(), args); err == nil {
 				t.Fatalf("args %v expected error, got nil", args)
@@ -734,18 +785,18 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &engine.Engine{
-		Version:       "0.3.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:       appHome,
-		CodexHome:     codexHome,
-		ClaudeHome:    claudeHome,
-		HTTPClient:    srv.Client(),
-		NpmRegistry:   srv.URL + "/npm/",
-		ProxyOverride: &direct,
-		PathStore:     pathStore,
-		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.ProxyOverride = &direct
+		e.PathStore = pathStore
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -753,8 +804,8 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 	app := &App{Engine: eng}
 
 	// 1. Pre-subcommand `--agent claude` onboarding writes Claude config with zero /v1/messages calls.

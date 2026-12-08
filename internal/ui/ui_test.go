@@ -12,6 +12,22 @@ import (
 	"unicode/utf8"
 )
 
+func TestMain(m *testing.M) {
+	for _, k := range []string{
+		"AGENT_ONBOARD_API_KEY",
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+	} {
+		_ = os.Setenv(k, "")
+	}
+	restoreConsole := stubConsoleHooksForTest()
+	code := m.Run()
+	restoreConsole()
+	os.Exit(code)
+}
+
 func TestMaskSecret(t *testing.T) {
 	if got := MaskSecret(""); got != "(空)" {
 		t.Fatalf("empty mask = %q", got)
@@ -69,6 +85,9 @@ func TestConfirmTTYAccepts(t *testing.T) {
 }
 
 func TestDiagLoggerRedactsSecretsAndPrunesOldFiles(t *testing.T) {
+	restoreMock := stubConsoleHooksForTest()
+	defer restoreMock()
+
 	restore := DisableQuickEdit()
 	defer restore()
 
@@ -255,6 +274,9 @@ func TestShouldPauseOnExitNoPauseEnv(t *testing.T) {
 }
 
 func TestPromptsWithTemporarilyRestoreQuickEdit(t *testing.T) {
+	restoreMock := stubConsoleHooksForTest()
+	defer restoreMock()
+
 	restoreUTF8 := EnableUTF8Console()
 	defer restoreUTF8()
 

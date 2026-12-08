@@ -7,13 +7,13 @@ trigger: always_on
 Every test run—whether local Go unit/integration tests, WSL tests, or Windows VM end-to-end tests—MUST leave **zero residual traces** so the next test starts from a pristine, unpolluted environment.
 
 ## 1. Host Machine Protection (Non-Negotiable)
-- NEVER read, modify, or delete the host machine's `%USERPROFILE%\.codex`, host Node/Codex installation, or host `HKCU\Environment\Path`.
+- NEVER read, modify, or delete the host machine's `%USERPROFILE%\.codex` (`~/.codex`), `%USERPROFILE%\.claude` (`~/.claude`), `%USERPROFILE%\.claude.json` (`~/.claude.json`), host Node/Codex/Claude installation, or host `HKCU\Environment\Path`.
 - All local Go tests MUST strictly use `t.TempDir()`, `httptest.NewServer`, and mock `PathStore` / `CommandRunner` doubles.
 
 ## 2. Zero-Trace Cleanup After Every Test Run (VM & WSL)
 After **every** test execution (pass OR fail, enforced via `try / finally` or `trap EXIT`):
 1. **Uninstall & Restore**: Execute `agent-onboard uninstall --yes` (or restore the clean VM snapshot) and assert:
-   - `%USERPROFILE%\.codex` is restored to its pre-test state (or removed if newly created).
+   - `%USERPROFILE%\.codex` (`~/.codex`), `%USERPROFILE%\.claude` (`~/.claude`), and `%USERPROFILE%\.claude.json` (`~/.claude.json`) are restored to their pre-test state (or removed if newly created).
    - `%LOCALAPPDATA%\agent-onboard` (managed `node`, `npm-global`, `cache`, `state.json`) is completely removed.
    - `HKCU\Environment\Path` matches its pre-test value.
 2. **Delete Temporary Test Artifacts**: Remove all temporary test folders (`%USERPROFILE%\ao-test`, `/tmp/ao-*`, `$HOME/.ao-wsl-test`), mock HTTP server scripts, temporary logs, and downloaded installers.

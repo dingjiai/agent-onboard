@@ -37,12 +37,18 @@ func TestRunDoctorBlockingOSAndDisk(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	appHome := t.TempDir()
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	badOS := OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统过旧"}
 	rep := Run(context.Background(), Options{
-		AppHome:        t.TempDir(),
+		AppHome:        appHome,
+		CodexHome:      t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &badOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		ExePathFn:      func() (string, error) { return filepath.Join(appHome, "bin", "agent-onboard.exe"), nil },
 		FreeDiskFn:     func(string) (uint64, error) { return 100 * 1024 * 1024, nil },
 		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 		DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
@@ -58,12 +64,18 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	appHome := t.TempDir()
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	goodOS := OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	rep := Run(context.Background(), Options{
-		AppHome:        t.TempDir(),
+		AppHome:        appHome,
+		CodexHome:      t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &goodOS,
+		ProxyOverride:  &direct,
+		EnvAuditFn:     func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		ExePathFn:      func() (string, error) { return filepath.Join(appHome, "bin", "agent-onboard.exe"), nil },
 		FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 		LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 			if name == "node" {
@@ -988,10 +1000,13 @@ func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
 }
 
 func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
+	appHome := t.TempDir()
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	goodOS := OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	var looked []string
 	rep := RunHost(context.Background(), Options{
-		AppHome:        t.TempDir(),
+		AppHome:        appHome,
+		CodexHome:      t.TempDir(),
 		MirrorCheckURL: "http://127.0.0.1:1",
 		HTTPClient: &http.Client{
 			Transport: &http.Transport{
@@ -1000,8 +1015,11 @@ func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
 				},
 			},
 		},
-		OSOverride: &goodOS,
-		FreeDiskFn: func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		OSOverride:    &goodOS,
+		ProxyOverride: &direct,
+		EnvAuditFn:    func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		ExePathFn:     func() (string, error) { return filepath.Join(appHome, "bin", "agent-onboard.exe"), nil },
+		FreeDiskFn:    func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 		LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 			looked = append(looked, name)
 			if name == "node" {

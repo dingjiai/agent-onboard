@@ -16,6 +16,36 @@ import (
 	"time"
 )
 
+func isolateDiagBundleEnv(t *testing.T) (fakeHome, fakeTemp string) {
+	t.Helper()
+	envRoot := t.TempDir()
+	fakeHome = filepath.Join(envRoot, "Users", "testuser")
+	fakeLocal := filepath.Join(fakeHome, "AppData", "Local")
+	fakeRoaming := filepath.Join(fakeHome, "AppData", "Roaming")
+	fakeTemp = filepath.Join(envRoot, "Temp")
+	for _, d := range []string{fakeHome, fakeLocal, fakeRoaming, fakeTemp} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("LOCALAPPDATA", fakeLocal)
+	t.Setenv("APPDATA", fakeRoaming)
+	t.Setenv("TEMP", fakeTemp)
+	t.Setenv("TMP", fakeTemp)
+	for _, k := range []string{
+		"AGENT_ONBOARD_API_KEY",
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+	} {
+		t.Setenv(k, "")
+	}
+	return fakeHome, fakeTemp
+}
+
 func readZipMap(t *testing.T, zipPath string) map[string]string {
 	t.Helper()
 	zr, err := zip.OpenReader(zipPath)
@@ -63,6 +93,14 @@ func TestCreateAllowlistDenylistScrubbingAndPathMasking(t *testing.T) {
 	t.Setenv("APPDATA", fakeAppData)
 	t.Setenv("TEMP", fakeTemp)
 	t.Setenv("TMP", fakeTemp)
+	for _, k := range []string{
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+	} {
+		t.Setenv(k, "")
+	}
 	t.Setenv("AGENT_ONBOARD_API_KEY", "env-secret-ao-999888")
 
 	// Seed denied / sensitive files inside BOTH AppHome and CodexHome — NONE may enter the zip.
@@ -304,6 +342,7 @@ func (f fakeSymlinkInfo) Mode() os.FileMode {
 
 func TestCreateSkipsSymlinkInLogs(t *testing.T) {
 	t.Run("deterministic lstat symlink guard", func(t *testing.T) {
+		fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 		root := t.TempDir()
 		appHome := filepath.Join(root, "app")
 		logsDir := filepath.Join(appHome, "logs")
@@ -343,9 +382,11 @@ func TestCreateSkipsSymlinkInLogs(t *testing.T) {
 		t.Cleanup(func() { lstatFn = origLstat })
 
 		res, err := Create(Options{
-			AppHome:    appHome,
-			Version:    "v0.1.0",
-			OutputPath: outDir,
+			AppHome:       appHome,
+			Version:       "v0.1.0",
+			OutputPath:    outDir,
+			UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+			TempDirFn:     func() string { return fakeTemp },
 		})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
@@ -378,6 +419,7 @@ func TestCreateSkipsSymlinkInLogs(t *testing.T) {
 	})
 
 	t.Run("real os symlink", func(t *testing.T) {
+		fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 		root := t.TempDir()
 		appHome := filepath.Join(root, "app")
 		logsDir := filepath.Join(appHome, "logs")
@@ -408,9 +450,11 @@ func TestCreateSkipsSymlinkInLogs(t *testing.T) {
 		}
 
 		res, err := Create(Options{
-			AppHome:    appHome,
-			Version:    "v0.1.0",
-			OutputPath: outDir,
+			AppHome:       appHome,
+			Version:       "v0.1.0",
+			OutputPath:    outDir,
+			UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+			TempDirFn:     func() string { return fakeTemp },
 		})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
@@ -442,6 +486,7 @@ func TestCreateSkipsSymlinkInLogs(t *testing.T) {
 }
 
 func TestCreateOversizedStateFileSkipped(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	if err := os.MkdirAll(appHome, 0o700); err != nil {
@@ -454,9 +499,11 @@ func TestCreateOversizedStateFileSkipped(t *testing.T) {
 
 	outZip := filepath.Join(root, "out.zip")
 	res, err := Create(Options{
-		AppHome:    appHome,
-		Version:    "v0.4.0",
-		OutputPath: outZip,
+		AppHome:       appHome,
+		Version:       "v0.4.0",
+		OutputPath:    outZip,
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -478,6 +525,7 @@ func TestCreateOversizedStateFileSkipped(t *testing.T) {
 }
 
 func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	logsDir := filepath.Join(appHome, "logs")
@@ -516,9 +564,11 @@ func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
 	}
 
 	res, err := Create(Options{
-		AppHome:    appHome,
-		Version:    "v0.2.0",
-		OutputPath: outZip,
+		AppHome:       appHome,
+		Version:       "v0.2.0",
+		OutputPath:    outZip,
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -582,9 +632,10 @@ func TestCreateLogTailTruncationAndFiveFileCap(t *testing.T) {
 }
 
 func TestCreateDesktopCFAFallbackChain(t *testing.T) {
+	fakeHome, _ := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	// Simulate an unwritable Desktop path by pointing to a regular file (blocks both IsDir and file creation).
-	blockedDesktop := filepath.Join(root, "blocked-desktop-file")
+	blockedDesktop := filepath.Join(fakeHome, "Desktop")
 	if err := os.WriteFile(blockedDesktop, []byte("blocker"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -599,12 +650,13 @@ func TestCreateDesktopCFAFallbackChain(t *testing.T) {
 
 	fixedNow := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	res, err := Create(Options{
-		Version:      "v0.3.0",
-		Report:       map[string]any{"status": "warn"},
-		NowFn:        func() time.Time { return fixedNow },
-		DesktopDirFn: func() (string, error) { return blockedDesktop, nil },
-		CwdFn:        func() (string, error) { return cwdDir, nil },
-		TempDirFn:    func() string { return tempDir },
+		Version:       "v0.3.0",
+		Report:        map[string]any{"status": "warn"},
+		NowFn:         func() time.Time { return fixedNow },
+		DesktopDirFn:  func() (string, error) { return blockedDesktop, nil },
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		CwdFn:         func() (string, error) { return cwdDir, nil },
+		TempDirFn:     func() string { return tempDir },
 	})
 	if err != nil {
 		t.Fatalf("Create fallback failed: %v", err)
@@ -627,12 +679,13 @@ func TestCreateDesktopCFAFallbackChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	res2, err := Create(Options{
-		Version:      "v0.3.0",
-		Report:       map[string]any{"status": "warn"},
-		NowFn:        func() time.Time { return fixedNow },
-		DesktopDirFn: func() (string, error) { return blockedDesktop, nil },
-		CwdFn:        func() (string, error) { return blockedCwd, nil },
-		TempDirFn:    func() string { return tempDir },
+		Version:       "v0.3.0",
+		Report:        map[string]any{"status": "warn"},
+		NowFn:         func() time.Time { return fixedNow },
+		DesktopDirFn:  func() (string, error) { return blockedDesktop, nil },
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		CwdFn:         func() (string, error) { return blockedCwd, nil },
+		TempDirFn:     func() string { return tempDir },
 	})
 	if err != nil {
 		t.Fatalf("Create temp fallback failed: %v", err)
@@ -647,6 +700,7 @@ func TestCreateDesktopCFAFallbackChain(t *testing.T) {
 }
 
 func TestCreateExplicitOutputPathDoesNotFallback(t *testing.T) {
+	fakeHome, _ := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	blocker := filepath.Join(root, "not-a-dir")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
@@ -659,12 +713,13 @@ func TestCreateExplicitOutputPathDoesNotFallback(t *testing.T) {
 	}
 
 	_, err := Create(Options{
-		Version:      "v0.3.0",
-		OutputPath:   badOut,
-		Report:       map[string]any{"ok": true},
-		DesktopDirFn: func() (string, error) { return fallbackDir, nil },
-		CwdFn:        func() (string, error) { return fallbackDir, nil },
-		TempDirFn:    func() string { return fallbackDir },
+		Version:       "v0.3.0",
+		OutputPath:    badOut,
+		Report:        map[string]any{"ok": true},
+		DesktopDirFn:  func() (string, error) { return fallbackDir, nil },
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		CwdFn:         func() (string, error) { return fallbackDir, nil },
+		TempDirFn:     func() string { return fallbackDir },
 	})
 	if err == nil {
 		t.Fatalf("expected error for invalid explicit OutputPath, got nil")
@@ -679,6 +734,7 @@ func TestCreateExplicitOutputPathDoesNotFallback(t *testing.T) {
 }
 
 func TestCreateAtomicPartCleanupOnReplaceError(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	root := t.TempDir()
 	targetZip := filepath.Join(root, "atomic-test.zip")
 
@@ -697,9 +753,11 @@ func TestCreateAtomicPartCleanupOnReplaceError(t *testing.T) {
 	})
 
 	_, err := Create(Options{
-		Version:    "v0.3.0",
-		OutputPath: targetZip,
-		Report:     map[string]any{"ok": true},
+		Version:       "v0.3.0",
+		OutputPath:    targetZip,
+		Report:        map[string]any{"ok": true},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 	})
 	if err == nil {
 		t.Fatalf("expected error from simulated ReplaceFile failure")
@@ -743,6 +801,10 @@ func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
 		t.Fatalf("expected allowlisted log file not to be denied")
 	}
 
+	// Create externalRoot before isolateDiagBundleEnv overrides TEMP so external-vault paths stay outside fakeHome/fakeTemp.
+	externalRoot := t.TempDir()
+	initHome, initTemp := isolateDiagBundleEnv(t)
+
 	// Verify Create accepts AgentHomes, ExtraDeniedFiles, ExtraExcludedDirs cleanly and redacts Anthropic keys.
 	outZip := filepath.Join(t.TempDir(), "multi-agent.zip")
 	claudeHome := filepath.Join(t.TempDir(), ".claude")
@@ -752,6 +814,8 @@ func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
 		AgentHomes:        []string{claudeHome},
 		ExtraDeniedFiles:  []string{"settings.json", ".claude.json"},
 		ExtraExcludedDirs: []string{"backups"},
+		UserHomeDirFn:     func() (string, error) { return initHome, nil },
+		TempDirFn:         func() string { return initTemp },
 		Report: map[string]any{
 			"anthropic_api_key":    "sk-ant-leak-123456",
 			"anthropic_auth_token": "tok-ant-leak-789012",
@@ -766,10 +830,16 @@ func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
 	}
 
 	// Verify custom AgentHomes / CodexHome outside <HOME>/<TEMP> are masked with <AGENT_HOME>.
-	fakeHome := filepath.Join(t.TempDir(), "userhome")
-	fakeTemp := filepath.Join(t.TempDir(), "customtemp")
-	customClaudeDir := filepath.Join(t.TempDir(), "external-vault", "my-claude-dir")
-	customCodexDir := filepath.Join(t.TempDir(), "external-vault", "my-codex-dir")
+	fakeHome := filepath.Join(externalRoot, "userhome")
+	fakeTemp := filepath.Join(externalRoot, "customtemp")
+	if err := os.MkdirAll(fakeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fakeTemp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customClaudeDir := filepath.Join(externalRoot, "external-vault", "my-claude-dir")
+	customCodexDir := filepath.Join(externalRoot, "external-vault", "my-codex-dir")
 	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("LOCALAPPDATA", filepath.Join(fakeHome, "AppData", "Local"))
@@ -803,10 +873,13 @@ func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
 }
 
 func TestCreateUsesSharedSensitiveKeyRedaction(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	outZip := filepath.Join(t.TempDir(), "shared-keys.zip")
 	res, err := Create(Options{
-		Version:    "v0.5.0",
-		OutputPath: outZip,
+		Version:       "v0.5.0",
+		OutputPath:    outZip,
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 		Report: map[string]any{
 			"Cookie":              "sid=bundle-cookie-111; theme=dark",
 			"Set-Cookie":          "sid=bundle-setcookie-222; HttpOnly",
@@ -860,6 +933,7 @@ func (i irregularFileInfo) Mode() os.FileMode { return i.mode }
 func (i irregularFileInfo) IsDir() bool       { return i.mode.IsDir() }
 
 func TestCreateRejectsModeIrregularReparsePoints(t *testing.T) {
+	fakeHome, fakeTemp := isolateDiagBundleEnv(t)
 	appHome := t.TempDir()
 	logsDir := filepath.Join(appHome, "logs")
 	if err := os.MkdirAll(logsDir, 0o700); err != nil {
@@ -892,10 +966,12 @@ func TestCreateRejectsModeIrregularReparsePoints(t *testing.T) {
 	}
 
 	res, err := Create(Options{
-		Version:    "v0.5.0",
-		AppHome:    appHome,
-		OutputPath: filepath.Join(t.TempDir(), "irregular-dir.zip"),
-		Report:     map[string]any{"ok": true},
+		Version:       "v0.5.0",
+		AppHome:       appHome,
+		OutputPath:    filepath.Join(t.TempDir(), "irregular-dir.zip"),
+		Report:        map[string]any{"ok": true},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
@@ -923,10 +999,12 @@ func TestCreateRejectsModeIrregularReparsePoints(t *testing.T) {
 		return fi, nil
 	}
 	res2, err := Create(Options{
-		Version:    "v0.5.0",
-		AppHome:    appHome,
-		OutputPath: filepath.Join(t.TempDir(), "irregular-log.zip"),
-		Report:     map[string]any{"ok": true},
+		Version:       "v0.5.0",
+		AppHome:       appHome,
+		OutputPath:    filepath.Join(t.TempDir(), "irregular-log.zip"),
+		Report:        map[string]any{"ok": true},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
 	})
 	if err != nil {
 		t.Fatalf("Create case 2: %v", err)

@@ -1,0 +1,170 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+var ambientHostSecretEnvVars = []string{
+	"AGENT_ONBOARD_API_KEY",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+}
+
+func TestMain(m *testing.M) {
+	for _, k := range ambientHostSecretEnvVars {
+		_ = os.Setenv(k, "")
+	}
+	os.Exit(m.Run())
+}
+
+var (
+	scrubbedTestsMu sync.Mutex
+	scrubbedTests   = map[testing.TB]struct{}{}
+)
+
+func scrubAmbientSecretsOnce(t testing.TB) {
+	t.Helper()
+	scrubbedTestsMu.Lock()
+	_, already := scrubbedTests[t]
+	if !already {
+		scrubbedTests[t] = struct{}{}
+		t.Cleanup(func() {
+			scrubbedTestsMu.Lock()
+			delete(scrubbedTests, t)
+			scrubbedTestsMu.Unlock()
+		})
+	}
+	scrubbedTestsMu.Unlock()
+
+	if !already {
+		for _, k := range ambientHostSecretEnvVars {
+			t.Setenv(k, "")
+		}
+	}
+}
+
+// testEngineBuilder constructs a 100% host-isolated Engine backed by t.TempDir(),
+// in-memory PathStores, a direct no-op ProxyOverride, an in-memory EnvAuditFn stub,
+// a temp fake executable path, a stubbed Claude Git Bash detector, and cleared
+// ambient host secret environment variables.
+func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
+	t.Helper()
+	scrubAmbientSecretsOnce(t)
+
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app-home")
+	codexHome := filepath.Join(root, "codex-home")
+	claudeHome := filepath.Join(root, "claude-home")
+	desktopDir := filepath.Join(root, "desktop")
+	userHomeDir := filepath.Join(root, "user-home")
+	cwdDir := filepath.Join(root, "cwd")
+	tempDir := filepath.Join(root, "temp")
+
+	fakeExeDir := filepath.Join(root, "exe")
+	if err := os.MkdirAll(fakeExeDir, 0o755); err != nil {
+		t.Fatalf("mkdir fakeExeDir: %v", err)
+	}
+	fakeExe := filepath.Join(fakeExeDir, "agent-onboard.test.exe")
+	if err := os.WriteFile(fakeExe, []byte("isolated-test-exe"), 0o755); err != nil {
+		t.Fatalf("write fakeExe: %v", err)
+	}
+
+	direct := netutil.ProxyConfig{
+		Mode:   netutil.ProxyModeDirect,
+		Source: "direct",
+		Alive:  true,
+	}
+	fakeGitBash := filepath.Join(root, "git", "bin", "bash.exe")
+
+	e := &Engine{
+		Version: "0.1.0-test",
+		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+		Registry: agent.NewRegistry(
+			codex.New(),
+			&claude.Adapter{
+				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
+					return fakeGitBash, true
+				},
+			},
+		),
+		AppHome:             appHome,
+		CodexHome:           codexHome,
+		ClaudeHome:          claudeHome,
+		PathStore:           &memPathStore{},
+		MachinePathStore:    &memPathStore{},
+		ProxyOverride:       &direct,
+		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		ExePathFn:           func() (string, error) { return fakeExe, nil },
+		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
+		BundleUserHomeDirFn: func() (string, error) { return userHomeDir, nil },
+		BundleCwdFn:         func() (string, error) { return cwdDir, nil },
+		BundleTempDirFn:     func() string { return tempDir },
+		DoubleClickCheckFn:  func() bool { return false },
+	}
+
+	for _, fn := range opts {
+		if fn != nil {
+			fn(e)
+		}
+	}
+
+	if strings.TrimSpace(e.DefaultAgentHomeRoot) != "" && e.CodexHome == codexHome && e.ClaudeHome == claudeHome {
+		e.CodexHome = ""
+		e.ClaudeHome = ""
+	}
+
+	return e
+}
+
+func newIsolatedEngine(t testing.TB, opts ...func(*Engine)) *Engine {
+	t.Helper()
+	return testEngineBuilder(t, opts...)
+}
+
+func TestIsolatedEngineBuilderDefaults(t *testing.T) {
+	for _, k := range ambientHostSecretEnvVars {
+		t.Setenv(k, "ambient-secret-for-"+k)
+	}
+
+	eng := newIsolatedEngine(t)
+
+	for _, k := range ambientHostSecretEnvVars {
+		if got := os.Getenv(k); got != "" {
+			t.Fatalf("expected %s cleared by testEngineBuilder, got %q", k, got)
+		}
+	}
+	if eng.AppHome == "" || eng.CodexHome == "" || eng.ClaudeHome == "" {
+		t.Fatalf("expected isolated homes populated: app=%q codex=%q claude=%q", eng.AppHome, eng.CodexHome, eng.ClaudeHome)
+	}
+	if eng.ProxyOverride == nil || eng.ProxyOverride.Mode != netutil.ProxyModeDirect {
+		t.Fatalf("expected direct ProxyOverride, got %+v", eng.ProxyOverride)
+	}
+	if eng.EnvAuditFn == nil || !eng.EnvAuditFn(eng.AppHome, eng.CodexHome).System32InPath {
+		t.Fatalf("expected stubbed EnvAuditFn")
+	}
+	if eng.ExePathFn == nil {
+		t.Fatalf("expected ExePathFn populated")
+	}
+	exePath, err := eng.ExePathFn()
+	if err != nil || exePath == "" {
+		t.Fatalf("ExePathFn() = (%q, %v)", exePath, err)
+	}
+	if _, err := os.Stat(exePath); err != nil {
+		t.Fatalf("expected fakeExe on disk at %s: %v", exePath, err)
+	}
+}

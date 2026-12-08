@@ -71,21 +71,18 @@ func TestRunDoctorBlockingReturnsExitCode60(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	badOS := detect.OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统版本过旧"}
-	eng := &Engine{
-		Version:    "0.1.0-test",
-		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:    t.TempDir(),
-		CodexHome:  t.TempDir(),
-		ClaudeHome: t.TempDir(),
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &badOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 50 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	_, err := eng.RunDoctor(context.Background())
 	if err == nil {
@@ -135,18 +132,16 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 	var out1, errOut1 bytes.Buffer
 	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	pathStore1 := &memPathStore{val: fakeUserBin}
-	eng1 := &Engine{
-		Version:          "0.1.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
-		AppHome:          appHome1,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NodeMirrorBase:   srv.URL + "/node",
-		NpmRegistry:      srv.URL + "/npm/",
-		PathStore:        pathStore1,
-		MachinePathStore: &memPathStore{},
-		DetectOpts: &detect.Options{
+	eng1 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out1, &errOut1)
+		e.AppHome = appHome1
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.PathStore = pathStore1
+		e.MachinePathStore = &memPathStore{}
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome1,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -159,14 +154,14 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return true, "mock-codex-app" },
-		},
-		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		}
+		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "--version") {
 				return "0.174.0\n", nil
 			}
 			return "ok", nil
-		},
-	}
+		}
+	})
 
 	if _, err := eng1.RunInstall(context.Background()); err != nil {
 		t.Fatalf("RunInstall (reuse node): %v", err)
@@ -189,18 +184,16 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 	appHome2 := t.TempDir()
 	var out2, errOut2 bytes.Buffer
 	pathStore2 := &memPathStore{val: fakeUserBin}
-	eng2 := &Engine{
-		Version:          "0.1.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
-		AppHome:          appHome2,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NodeMirrorBase:   srv.URL + "/node",
-		NpmRegistry:      srv.URL + "/npm/",
-		PathStore:        pathStore2,
-		MachinePathStore: &memPathStore{},
-		DetectOpts: &detect.Options{
+	eng2 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out2, &errOut2)
+		e.AppHome = appHome2
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.PathStore = pathStore2
+		e.MachinePathStore = &memPathStore{}
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome2,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -213,8 +206,8 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		}
+		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "-v") {
 				return "v22.14.0\n", nil
@@ -223,8 +216,8 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 				return "0.174.0\n", nil
 			}
 			return "ok", nil
-		},
-	}
+		}
+	})
 
 	if _, err := eng2.RunInstall(context.Background()); err != nil {
 		t.Fatalf("RunInstall (old node <18): %v", err)
@@ -260,18 +253,16 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 
 	// 1. Non-TTY without --yes must refuse and leave CodexHome untouched.
 	codexHome1 := t.TempDir()
-	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
 	var out1, errOut1 bytes.Buffer
 	p1 := ui.NewPrinter(strings.NewReader("y\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return false }
-	eng1 := &Engine{
-		Version:    "0.1.0-test",
-		UI:         p1,
-		AppHome:    t.TempDir(),
-		CodexHome:  codexHome1,
-		ClaudeHome: t.TempDir(),
-		HTTPClient: srv.Client(),
-	}
+	eng1 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = p1
+		e.CodexHome = codexHome1
+		e.HTTPClient = srv.Client()
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
 	if err := eng1.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL}); err == nil {
 		t.Fatalf("expected non-TTY refusal without --yes")
 	}
@@ -283,14 +274,12 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 	var out2, errOut2 bytes.Buffer
 	p2 := ui.NewPrinter(strings.NewReader("n\n"), &out2, &errOut2)
 	p2.IsTTYFunc = func() bool { return true }
-	eng2 := &Engine{
-		Version:    "0.1.0-test",
-		UI:         p2,
-		AppHome:    t.TempDir(),
-		CodexHome:  codexHome1,
-		ClaudeHome: t.TempDir(),
-		HTTPClient: srv.Client(),
-	}
+	eng2 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = p2
+		e.CodexHome = codexHome1
+		e.HTTPClient = srv.Client()
+	})
 	if err := eng2.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL}); err != nil {
 		t.Fatalf("cancel configure returned error: %v", err)
 	}
@@ -312,14 +301,12 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		}
 		return goodSecret, nil
 	}
-	eng3 := &Engine{
-		Version:    "0.1.0-test",
-		UI:         p3,
-		AppHome:    t.TempDir(),
-		CodexHome:  codexHome3,
-		ClaudeHome: t.TempDir(),
-		HTTPClient: srv.Client(),
-	}
+	eng3 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = p3
+		e.CodexHome = codexHome3
+		e.HTTPClient = srv.Client()
+	})
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Model: "gpt-4.1"}); err != nil {
 		t.Fatalf("configure retry failed: %v", err)
 	}
@@ -390,17 +377,15 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 	}
 
 	// 5. /models 404 fallback uses default model gracefully.
-	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
 	codexHome5 := t.TempDir()
 	var out5, errOut5 bytes.Buffer
-	eng5 := &Engine{
-		Version:    "0.1.0-test",
-		UI:         ui.NewPrinter(strings.NewReader(""), &out5, &errOut5),
-		AppHome:    t.TempDir(),
-		CodexHome:  codexHome5,
-		ClaudeHome: t.TempDir(),
-		HTTPClient: srv.Client(),
-	}
+	eng5 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out5, &errOut5)
+		e.CodexHome = codexHome5
+		e.HTTPClient = srv.Client()
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
 	if err := eng5.RunConfigure(context.Background(), ConfigureOptions{
 		BaseURL: srv.URL + "/no-models",
 		Yes:     true,
@@ -478,16 +463,14 @@ func TestRunUpdateFlowAndSafety(t *testing.T) {
 
 	newEng := func(ver string) (*Engine, *bytes.Buffer) {
 		var out, errOut bytes.Buffer
-		return &Engine{
-			Version:           ver,
-			UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:           t.TempDir(),
-			CodexHome:         t.TempDir(),
-			ClaudeHome:        t.TempDir(),
-			HTTPClient:        srv.Client(),
-			UpdateManifestURL: srv.URL + "/manifest.json",
-			ExecutablePathFn:  func() (string, error) { return fakeExe, nil },
-		}, &out
+		return testEngineBuilder(t, func(e *Engine) {
+			e.Version = ver
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.HTTPClient = srv.Client()
+			e.UpdateManifestURL = srv.URL + "/manifest.json"
+			e.ExePathFn = nil
+			e.ExecutablePathFn = func() (string, error) { return fakeExe, nil }
+		}), &out
 	}
 
 	// 1. Already latest version.
@@ -572,14 +555,12 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	var out, errOut bytes.Buffer
 	p := ui.NewPrinter(strings.NewReader("n\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return false }
-	eng := &Engine{
-		Version:    "0.1.0-test",
-		UI:         p,
-		AppHome:    appHome,
-		CodexHome:  t.TempDir(),
-		ClaudeHome: t.TempDir(),
-		PathStore:  &memPathStore{},
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = p
+		e.AppHome = appHome
+		e.PathStore = &memPathStore{}
+	})
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{}); err == nil {
 		t.Fatalf("expected non-TTY uninstall refusal without --yes")
 	}
@@ -620,16 +601,14 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	var out1, errOut1 bytes.Buffer
 	p1 := ui.NewPrinter(strings.NewReader("1\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return true }
-	eng1 := &Engine{
-		Version:            "v0.1.0-test",
-		UI:                 p1,
-		AppHome:            t.TempDir(),
-		CodexHome:          codexHome,
-		ClaudeHome:         t.TempDir(),
-		HTTPClient:         srv.Client(),
-		UpdateManifestURL:  srv.URL + "/manifest.json",
-		DoubleClickCheckFn: func() bool { return true },
-	}
+	eng1 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.1.0-test"
+		e.UI = p1
+		e.CodexHome = codexHome
+		e.HTTPClient = srv.Client()
+		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.DoubleClickCheckFn = func() bool { return true }
+	})
 	if err := eng1.RunDefault(context.Background()); err != nil {
 		t.Fatalf("quick menu choice 1 failed: %v", err)
 	}
@@ -641,16 +620,14 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	var out3, errOut3 bytes.Buffer
 	p3 := ui.NewPrinter(strings.NewReader("3\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
-	eng3 := &Engine{
-		Version:            "v0.1.0-test",
-		UI:                 p3,
-		AppHome:            t.TempDir(),
-		CodexHome:          codexHome,
-		ClaudeHome:         t.TempDir(),
-		HTTPClient:         srv.Client(),
-		UpdateManifestURL:  srv.URL + "/manifest.json",
-		DoubleClickCheckFn: func() bool { return true },
-	}
+	eng3 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.1.0-test"
+		e.UI = p3
+		e.CodexHome = codexHome
+		e.HTTPClient = srv.Client()
+		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.DoubleClickCheckFn = func() bool { return true }
+	})
 	if err := eng3.RunDefault(context.Background()); err != nil {
 		t.Fatalf("quick menu choice 3 failed: %v", err)
 	}
@@ -662,14 +639,12 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	var out0, errOut0 bytes.Buffer
 	p0 := ui.NewPrinter(strings.NewReader("0\n"), &out0, &errOut0)
 	p0.IsTTYFunc = func() bool { return true }
-	eng0 := &Engine{
-		Version:            "v0.1.0-test",
-		UI:                 p0,
-		AppHome:            t.TempDir(),
-		CodexHome:          codexHome,
-		ClaudeHome:         t.TempDir(),
-		DoubleClickCheckFn: func() bool { return true },
-	}
+	eng0 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.1.0-test"
+		e.UI = p0
+		e.CodexHome = codexHome
+		e.DoubleClickCheckFn = func() bool { return true }
+	})
 	if err := eng0.RunDefault(context.Background()); err != nil {
 		t.Fatalf("quick menu choice 0 failed: %v", err)
 	}
@@ -686,14 +661,13 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	var outU, errOutU bytes.Buffer
 	pU := ui.NewPrinter(strings.NewReader(""), &outU, &errOutU)
 	pU.Logger = logger
-	engU := &Engine{
-		Version:    "v0.1.0-test",
-		UI:         pU,
-		AppHome:    appHome,
-		CodexHome:  codexHome,
-		ClaudeHome: t.TempDir(),
-		PathStore:  &memPathStore{},
-	}
+	engU := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.1.0-test"
+		e.UI = pU
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.PathStore = &memPathStore{}
+	})
 	if err := engU.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
 		t.Fatalf("RunUninstall with open logger failed: %v", err)
 	}
@@ -746,19 +720,18 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 
 	var out1, errOut1 bytes.Buffer
-	eng1 := &Engine{
-		Version:          "0.1.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
-		AppHome:          appHome,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NodeMirrorBase:   srv.URL + "/node",
-		NpmRegistry:      srv.URL + "/npm/",
-		PathStore:        userStore,
-		MachinePathStore: machineStore,
-		SelfExePath:      srcExe,
-		DetectOpts: &detect.Options{
+	eng1 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out1, &errOut1)
+		e.AppHome = appHome
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.PathStore = userStore
+		e.MachinePathStore = machineStore
+		e.ExePathFn = nil
+		e.SelfExePath = srcExe
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -766,14 +739,14 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		}
+		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "-v") {
 				return "v22.14.0\n", nil
 			}
 			return "npm ERR! simulated failure", errors.New("exit status 1")
-		},
-	}
+		}
+	})
 
 	if _, err := eng1.RunInstall(context.Background()); err == nil {
 		t.Fatalf("expected Codex CLI install failure")
@@ -836,18 +809,16 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 
 	userStore2 := &memPathStore{val: existingUserPath}
 	var out2, errOut2 bytes.Buffer
-	eng2 := &Engine{
-		Version:          "0.1.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
-		AppHome:          appHome2,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NodeMirrorBase:   srv.URL + "/node",
-		NpmRegistry:      srv.URL + "/npm/",
-		PathStore:        userStore2,
-		MachinePathStore: machineStore,
-		DetectOpts: &detect.Options{
+	eng2 := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out2, &errOut2)
+		e.AppHome = appHome2
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.PathStore = userStore2
+		e.MachinePathStore = machineStore
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome2,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -863,8 +834,8 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 	if _, err := eng2.RunInstall(context.Background()); err != nil {
 		t.Fatalf("RunInstall (partial recovery): %v", err)
 	}
@@ -912,18 +883,17 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 	defer srv.Close()
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:          "0.1.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:          appHome,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NpmRegistry:      srv.URL,
-		PathStore:        userStore,
-		MachinePathStore: &memPathStore{},
-		SelfExePath:      srcExe,
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.PathStore = userStore
+		e.MachinePathStore = &memPathStore{}
+		e.ExePathFn = nil
+		e.SelfExePath = srcExe
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -936,8 +906,8 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 				return filepath.Join(existingUserPath, "codex.cmd"), "0.174.0", true
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunInstall(context.Background()); err != nil {
 		t.Fatalf("RunInstall: %v", err)
@@ -1036,16 +1006,15 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 	_ = os.WriteFile(staleBinOld, []byte("stale-old"), 0o644)
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:          "0.1.0",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:          appHome,
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		UpdateBases:      []string{srv.URL + "/base1", srv.URL + "/base2"},
-		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.HTTPClient = srv.Client()
+		e.UpdateBases = []string{srv.URL + "/base1", srv.URL + "/base2"}
+		e.ExePathFn = nil
+		e.ExecutablePathFn = func() (string, error) { return fakeExe, nil }
+	})
 	if err := eng.RunUpdate(context.Background(), UpdateOptions{}); err != nil {
 		t.Fatalf("RunUpdate multi-mirror failover failed: %v", err)
 	}
@@ -1064,32 +1033,26 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 
 	// 2. Explicit UpdateBaseURL must NOT fail over to UpdateBases.
 	base1Hits.Store(0)
-	engExplicit := &Engine{
-		Version:          "0.1.0",
-		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
-		AppHome:          t.TempDir(),
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		UpdateBaseURL:    srv.URL + "/base1",
-		UpdateBases:      []string{srv.URL + "/base2"},
-		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
-	}
+	engExplicit := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0"
+		e.HTTPClient = srv.Client()
+		e.UpdateBaseURL = srv.URL + "/base1"
+		e.UpdateBases = []string{srv.URL + "/base2"}
+		e.ExePathFn = nil
+		e.ExecutablePathFn = func() (string, error) { return fakeExe, nil }
+	})
 	if err := engExplicit.RunUpdate(context.Background(), UpdateOptions{}); err == nil {
 		t.Fatalf("expected explicit UpdateBaseURL failure without failover")
 	}
 
 	// 3. Non-localhost http:// artifact URL is rejected even when UpdateBaseURL starts with http://.
-	engEvil := &Engine{
-		Version:          "0.1.0",
-		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
-		AppHome:          t.TempDir(),
-		CodexHome:        t.TempDir(),
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		UpdateBaseURL:    srv.URL + "/evil-http",
-		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
-	}
+	engEvil := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0"
+		e.HTTPClient = srv.Client()
+		e.UpdateBaseURL = srv.URL + "/evil-http"
+		e.ExePathFn = nil
+		e.ExecutablePathFn = func() (string, error) { return fakeExe, nil }
+	})
 	err := engEvil.RunUpdate(context.Background(), UpdateOptions{})
 	if err == nil || !strings.Contains(err.Error(), "不安全") {
 		t.Fatalf("expected insecure non-localhost http:// artifact rejection, got: %v", err)
@@ -1135,18 +1098,14 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 
 	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	newEng := func() *Engine {
-		return &Engine{
-			Version:          "0.1.0-test",
-			UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
-			AppHome:          appHome,
-			CodexHome:        codexHome,
-			ClaudeHome:       t.TempDir(),
-			HTTPClient:       srv.Client(),
-			NpmRegistry:      srv.URL,
-			UpdateBaseURL:    srv.URL,
-			PathStore:        &memPathStore{},
-			MachinePathStore: &memPathStore{},
-			DetectOpts: &detect.Options{
+		return testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.1.0-test"
+			e.AppHome = appHome
+			e.CodexHome = codexHome
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.UpdateBaseURL = srv.URL
+			e.DetectOpts = &detect.Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
@@ -1159,8 +1118,8 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 					return filepath.Join(t.TempDir(), "codex.cmd"), "0.174.0", true
 				},
 				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
 	}
 
 	// 1. Hold external instance lock -> all 5 mutating commands must reject with clear Chinese UserError.
@@ -1250,29 +1209,26 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 		Warning:     "检测到 Windows 系统代理（127.0.0.1:7890）但端口无响应，已自动回退直连。",
 	}
 	falseVal := false
-	eng := &Engine{
-		Version:       "0.1.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		ProxyOverride: &deadProxy,
-		EnvAuditFn: func(string, string) detect.EnvAudit {
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.ProxyOverride = &deadProxy
+		e.EnvAuditFn = func(string, string) detect.EnvAudit {
 			return detect.EnvAudit{
 				SmartAppControl: "enabled",
 				System32InPath:  false,
 				AppHomeWritable: &falseVal,
 			}
-		},
-		DetectOpts: &detect.Options{
+		}
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &emulatedWin11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
 			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
-		},
-	}
+		}
+	})
 
 	_, err := eng.RunDoctor(context.Background())
 	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
@@ -1327,23 +1283,20 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 	var out, errOut bytes.Buffer
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	eng := &Engine{
-		Version:       "1.2.3-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		ProxyOverride: &direct,
-		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "1.2.3-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.ProxyOverride = &direct
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
 			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
 		t.Fatalf("RunDoctorWithOptions(JSON): %v", err)
@@ -1383,7 +1336,6 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	defer srv.Close()
 
 	// 1. ProxyModeWinINET emits Info notice once in RunConfigure.
-	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-notice-12345678")
 	var outCfg, errCfg bytes.Buffer
 	aliveProxy := netutil.ProxyConfig{
 		Mode:        netutil.ProxyModeWinINET,
@@ -1393,15 +1345,13 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 		Alive:       true,
 		ProbeTarget: "127.0.0.1:7890",
 	}
-	engCfg := &Engine{
-		Version:       "0.1.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &outCfg, &errCfg),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		HTTPClient:    srv.Client(),
-		ProxyOverride: &aliveProxy,
-	}
+	engCfg := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &outCfg, &errCfg)
+		e.HTTPClient = srv.Client()
+		e.ProxyOverride = &aliveProxy
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-notice-12345678")
 	if err := engCfg.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
 		t.Fatalf("RunConfigure: %v", err)
 	}
@@ -1418,16 +1368,13 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 		ProbeTarget: "127.0.0.1:7890",
 		Warning:     "检测到 Windows 系统代理（127.0.0.1:7890）但端口无响应，已自动回退直连。",
 	}
-	engUpd := &Engine{
-		Version:           "0.1.0-test",
-		UI:                ui.NewPrinter(strings.NewReader(""), &outUpd, &errUpd),
-		AppHome:           t.TempDir(),
-		CodexHome:         t.TempDir(),
-		ClaudeHome:        t.TempDir(),
-		HTTPClient:        srv.Client(),
-		UpdateManifestURL: srv.URL + "/manifest.json",
-		ProxyOverride:     &deadProxy,
-	}
+	engUpd := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &outUpd, &errUpd)
+		e.HTTPClient = srv.Client()
+		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.ProxyOverride = &deadProxy
+	})
 	if err := engUpd.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
 		t.Fatalf("RunUpdate: %v", err)
 	}
@@ -1452,15 +1399,13 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	}
 
 	var outVerAlive, errVerAlive bytes.Buffer
-	engVerAlive := &Engine{
-		Version:       "0.1.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &outVerAlive, &errVerAlive),
-		AppHome:       t.TempDir(),
-		CodexHome:     verifyCodexHome,
-		ClaudeHome:    t.TempDir(),
-		HTTPClient:    verifySrv.Client(),
-		ProxyOverride: &aliveProxy,
-	}
+	engVerAlive := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &outVerAlive, &errVerAlive)
+		e.CodexHome = verifyCodexHome
+		e.HTTPClient = verifySrv.Client()
+		e.ProxyOverride = &aliveProxy
+	})
 	if err := engVerAlive.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
 		t.Fatalf("RunVerifyWithOptions (alive proxy): %v", err)
 	}
@@ -1469,15 +1414,13 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	}
 
 	var outVerDead, errVerDead bytes.Buffer
-	engVerDead := &Engine{
-		Version:       "0.1.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &outVerDead, &errVerDead),
-		AppHome:       t.TempDir(),
-		CodexHome:     verifyCodexHome,
-		ClaudeHome:    t.TempDir(),
-		HTTPClient:    verifySrv.Client(),
-		ProxyOverride: &deadProxy,
-	}
+	engVerDead := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &outVerDead, &errVerDead)
+		e.CodexHome = verifyCodexHome
+		e.HTTPClient = verifySrv.Client()
+		e.ProxyOverride = &deadProxy
+	})
 	if err := engVerDead.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
 		t.Fatalf("RunVerifyWithOptions (dead proxy): %v", err)
 	}
@@ -1486,15 +1429,12 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	}
 
 	var outVerMissing, errVerMissing bytes.Buffer
-	engVerMissing := &Engine{
-		Version:       "0.1.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &outVerMissing, &errVerMissing),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		HTTPClient:    verifySrv.Client(),
-		ProxyOverride: &aliveProxy,
-	}
+	engVerMissing := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.1.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &outVerMissing, &errVerMissing)
+		e.HTTPClient = verifySrv.Client()
+		e.ProxyOverride = &aliveProxy
+	})
 	if err := engVerMissing.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err == nil {
 		t.Fatalf("expected error when config is missing")
 	}
@@ -1597,30 +1537,29 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 		p.RegisterSecret(secret)
 
 		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-		eng := &Engine{
-			Version:             "0.2.0-test",
-			UI:                  p,
-			AppHome:             appHome,
-			CodexHome:           codexHome,
-			ClaudeHome:          t.TempDir(),
-			HTTPClient:          srv.Client(),
-			NpmRegistry:         srv.URL,
-			ProxyOverride:       &direct,
-			NowFn:               fixedNow,
-			DesktopDirFn:        func() (string, error) { return desktopDir, nil },
-			BundleUserHomeDirFn: func() (string, error) { return fakeHome, nil },
-			BundleCwdFn:         func() (string, error) { return fakeCwd, nil },
-			BundleTempDirFn:     func() string { return fakeTemp },
-			EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.2.0-test"
+			e.UI = p
+			e.AppHome = appHome
+			e.CodexHome = codexHome
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.NowFn = fixedNow
+			e.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+			e.BundleUserHomeDirFn = func() (string, error) { return fakeHome, nil }
+			e.BundleCwdFn = func() (string, error) { return fakeCwd, nil }
+			e.BundleTempDirFn = func() string { return fakeTemp }
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
 				OSOverride:     &osInfo,
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 				DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
-			},
-		}
+			}
+		})
 		return eng, &out, &errOut, desktopDir
 	}
 
@@ -1742,31 +1681,26 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	p := ui.NewPrinter(strings.NewReader("6\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
-	eng := &Engine{
-		Version:             "v0.2.0-test",
-		UI:                  p,
-		AppHome:             t.TempDir(),
-		CodexHome:           codexHome,
-		ClaudeHome:          t.TempDir(),
-		HTTPClient:          srv.Client(),
-		NpmRegistry:         srv.URL,
-		ProxyOverride:       &direct,
-		DoubleClickCheckFn:  func() bool { return true },
-		NowFn:               func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) },
-		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
-		BundleUserHomeDirFn: func() (string, error) { return t.TempDir(), nil },
-		BundleCwdFn:         func() (string, error) { return t.TempDir(), nil },
-		BundleTempDirFn:     func() string { return t.TempDir() },
-		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.2.0-test"
+		e.UI = p
+		e.CodexHome = codexHome
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &direct
+		e.DoubleClickCheckFn = func() bool { return true }
+		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
+		e.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
-		},
-	}
+		}
+	})
 
 	if err := eng.RunDefault(context.Background()); err != nil {
 		t.Fatalf("quick menu choice 6 failed: %v", err)
@@ -1790,16 +1724,13 @@ func TestRunUpdateBlockedInZipPreviewMakesZeroHTTPRequests(t *testing.T) {
 
 	zipPreviewExe := filepath.Join(t.TempDir(), "Temp1_agent-onboard_v1.0.0.zip", "agent-onboard.exe")
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:           "0.2.0",
-		UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:           t.TempDir(),
-		CodexHome:         t.TempDir(),
-		ClaudeHome:        t.TempDir(),
-		HTTPClient:        srv.Client(),
-		UpdateManifestURL: srv.URL + "/manifest.json",
-		ExePathFn:         func() (string, error) { return zipPreviewExe, nil },
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.HTTPClient = srv.Client()
+		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.ExePathFn = func() (string, error) { return zipPreviewExe, nil }
+	})
 
 	for _, opts := range []UpdateOptions{{}, {CheckOnly: true}} {
 		err := eng.RunUpdate(context.Background(), opts)
@@ -1845,19 +1776,18 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:          "0.2.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:          appHome,
-		CodexHome:        codexHome,
-		ClaudeHome:       t.TempDir(),
-		HTTPClient:       srv.Client(),
-		NpmRegistry:      srv.URL,
-		ProxyOverride:    &direct,
-		PathStore:        userStore,
-		MachinePathStore: &memPathStore{},
-		ExePathFn:        func() (string, error) { return previewExe, nil },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &direct
+		e.PathStore = userStore
+		e.MachinePathStore = &memPathStore{}
+		e.ExePathFn = func() (string, error) { return previewExe, nil }
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			CodexHome:      codexHome,
 			MirrorCheckURL: srv.URL,
@@ -1871,8 +1801,8 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 				return filepath.Join(existingPath, "codex.cmd"), "0.174.0", true
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	rep, err := eng.RunInstall(context.Background())
 	if err != nil {
@@ -1907,25 +1837,22 @@ func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:       "0.2.0-test",
-		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		HTTPClient:    skewClient,
-		NpmRegistry:   "https://registry.npmmirror.com",
-		ProxyOverride: &direct,
-		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.HTTPClient = skewClient
+		e.NpmRegistry = "https://registry.npmmirror.com"
+		e.ProxyOverride = &direct
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: "https://registry.npmmirror.com",
 			HTTPClient:     skewClient,
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	rep, err := eng.RunInstall(context.Background())
 	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
@@ -1948,7 +1875,6 @@ func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
 
 func TestRunConfigureLogsWriteResultWarningsToDiagLogger(t *testing.T) {
 	secret := "sk-warn-config-secret-55667788"
-	t.Setenv("AGENT_ONBOARD_API_KEY", secret)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
@@ -1972,20 +1898,20 @@ func TestRunConfigureLogsWriteResultWarningsToDiagLogger(t *testing.T) {
 	p.Logger = logger
 
 	warnText := "当前文件系统不支持 NTFS ACL，已跳过 auth.json 权限加固"
-	eng := &Engine{
-		Version:    "0.2.0-test",
-		UI:         p,
-		AppHome:    appHome,
-		CodexHome:  codexHome,
-		ClaudeHome: t.TempDir(),
-		HTTPClient: srv.Client(),
-		ConfigWriterFn: func(home string) config.Writer {
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0-test"
+		e.UI = p
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.HTTPClient = srv.Client()
+		e.ConfigWriterFn = func(home string) config.Writer {
 			return &stubWarningWriter{
 				codexHome: home,
 				warnings:  []string{warnText},
 			}
-		},
-	}
+		}
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", secret)
 
 	if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
 		t.Fatalf("RunConfigure: %v", err)
@@ -2073,21 +1999,21 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:          "0.3.0-test",
-		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		Registry:         agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }}),
-		AppHome:          appHome,
-		CodexHome:        codexHome,
-		ClaudeHome:       claudeHome,
-		HTTPClient:       srv.Client(),
-		NodeMirrorBase:   srv.URL + "/node",
-		NpmRegistry:      srv.URL + "/npm/",
-		ProxyOverride:    &direct,
-		PathStore:        userStore,
-		MachinePathStore: &memPathStore{},
-		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.Registry = agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }})
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.ProxyOverride = &direct
+		e.PathStore = userStore
+		e.MachinePathStore = &memPathStore{}
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -2114,8 +2040,8 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		}
+		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "@openai/codex") {
 				_ = os.MkdirAll(filepath.Join(appHome, "npm-global"), 0o755)
@@ -2132,8 +2058,8 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 				return "v22.14.0\n", nil
 			}
 			return "1.0.0\n", nil
-		},
-	}
+		}
+	})
 
 	// 1. Install + Configure Codex (downloads portable Node once).
 	t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
@@ -2306,14 +2232,14 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 	p.IsTTYFunc = func() bool { return false }
 
-	eng := &Engine{
-		Version:    "0.3.0-test",
-		UI:         p,
-		AppHome:    appHome,
-		CodexHome:  codexHome,
-		ClaudeHome: claudeHome,
-		PathStore:  userStore,
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = p
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.PathStore = userStore
+	})
 
 	// 1. Fail-Closed: uninstall --yes without --agent/--all MUST refuse when >=2 agents are managed.
 	err = eng.RunUninstall(context.Background(), UninstallOptions{Yes: true})
@@ -2398,23 +2324,18 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	t.Run("Codex Windows fresh applies unelevated default and prints confirmation + wrap-up hint", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
 		appHome := t.TempDir()
 		codexHome := t.TempDir()
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:          "0.3.0-test",
-			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:          appHome,
-			CodexHome:        codexHome,
-			ClaudeHome:       t.TempDir(),
-			HTTPClient:       srv.Client(),
-			NpmRegistry:      srv.URL + "/npm/",
-			ProxyOverride:    &direct,
-			PathStore:        &memPathStore{},
-			MachinePathStore: &memPathStore{},
-			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.CodexHome = codexHome
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL + "/npm/"
+			e.ProxyOverride = &direct
+			e.DetectOpts = &detect.Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL + "/npm/",
 				HTTPClient:     srv.Client(),
@@ -2422,8 +2343,9 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
 		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
 			t.Fatalf("RunOnboarding codex failed: %v", err)
 		}
@@ -2447,26 +2369,21 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 	})
 
 	t.Run("Codex Windows existing elevated sandbox is preserved without wrap-up applied hint", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
 		appHome := t.TempDir()
 		codexHome := t.TempDir()
 		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[windows]\nsandbox = \"elevated\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:          "0.3.0-test",
-			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:          appHome,
-			CodexHome:        codexHome,
-			ClaudeHome:       t.TempDir(),
-			HTTPClient:       srv.Client(),
-			NpmRegistry:      srv.URL + "/npm/",
-			ProxyOverride:    &direct,
-			PathStore:        &memPathStore{},
-			MachinePathStore: &memPathStore{},
-			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.CodexHome = codexHome
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL + "/npm/"
+			e.ProxyOverride = &direct
+			e.DetectOpts = &detect.Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL + "/npm/",
 				HTTPClient:     srv.Client(),
@@ -2474,8 +2391,9 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
 		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
 			t.Fatalf("RunOnboarding codex existing sandbox failed: %v", err)
 		}
@@ -2493,27 +2411,22 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 	})
 
 	t.Run("Claude Windows missing Git Bash applies hasCompletedOnboarding and prints Git Bash warning", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
 		appHome := t.TempDir()
 		claudeHome := t.TempDir()
 		var out, errOut bytes.Buffer
 		claudeAdapter := &claude.Adapter{
 			FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false },
 		}
-		eng := &Engine{
-			Version:          "0.3.0-test",
-			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			Registry:         agent.NewRegistry(codex.New(), claudeAdapter),
-			AppHome:          appHome,
-			CodexHome:        t.TempDir(),
-			ClaudeHome:       claudeHome,
-			HTTPClient:       srv.Client(),
-			NpmRegistry:      srv.URL + "/npm/",
-			ProxyOverride:    &direct,
-			PathStore:        &memPathStore{},
-			MachinePathStore: &memPathStore{},
-			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.Registry = agent.NewRegistry(codex.New(), claudeAdapter)
+			e.AppHome = appHome
+			e.ClaudeHome = claudeHome
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL + "/npm/"
+			e.ProxyOverride = &direct
+			e.DetectOpts = &detect.Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL + "/npm/",
 				HTTPClient:     srv.Client(),
@@ -2521,8 +2434,9 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
 		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic/v1", Yes: true}); err != nil {
 			t.Fatalf("RunOnboarding claude failed: %v", err)
 		}
@@ -2589,15 +2503,15 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	var outMenu, errMenu bytes.Buffer
 	pMenu := ui.NewPrinter(strings.NewReader("1\n2\n"), &outMenu, &errMenu)
 	pMenu.IsTTYFunc = func() bool { return true }
-	engMenu := &Engine{
-		Version:            "v0.3.0-test",
-		UI:                 pMenu,
-		AppHome:            appHome,
-		CodexHome:          codexHome,
-		ClaudeHome:         claudeHome,
-		HTTPClient:         srv.Client(),
-		DoubleClickCheckFn: func() bool { return true },
-	}
+	engMenu := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.3.0-test"
+		e.UI = pMenu
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.HTTPClient = srv.Client()
+		e.DoubleClickCheckFn = func() bool { return true }
+	})
 	if err := engMenu.RunDefault(context.Background()); err != nil {
 		t.Fatalf("multi-agent quick menu verify claude failed: %v", err)
 	}
@@ -2623,23 +2537,20 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	engDoc := &Engine{
-		Version:             "v0.3.0-test",
-		UI:                  pDoc,
-		Registry:            agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }}),
-		AppHome:             appHome,
-		CodexHome:           codexHome,
-		ClaudeHome:          claudeHome,
-		HTTPClient:          srv.Client(),
-		NpmRegistry:         srv.URL,
-		ProxyOverride:       &direct,
-		NowFn:               func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
-		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
-		BundleUserHomeDirFn: func() (string, error) { return t.TempDir(), nil },
-		BundleCwdFn:         func() (string, error) { return t.TempDir(), nil },
-		BundleTempDirFn:     func() string { return t.TempDir() },
-		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	engDoc := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.3.0-test"
+		e.UI = pDoc
+		e.Registry = agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }})
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &direct
+		e.NowFn = func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }
+		e.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &win11,
@@ -2656,8 +2567,8 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return true, `C:\CodexApp` },
-		},
-	}
+		}
+	})
 
 	if _, err := engDoc.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, Bundle: true}); err != nil {
 		t.Fatalf("doctor --json --bundle failed: %v", err)
@@ -2772,14 +2683,14 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	origPathVal := strings.Join([]string{claudeDir, codexDir, nodeDir, existingPath}, string(os.PathListSeparator))
 	userStore := &memPathStore{val: origPathVal}
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:    "0.3.0-test",
-		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:    appHome,
-		CodexHome:  codexHome,
-		ClaudeHome: claudeHome,
-		PathStore:  userStore,
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.PathStore = userStore
+	})
 
 	// Must abort in Phase 1 PlanRestore BEFORE mutating Codex config/backup or deleting any binary/PATH!
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
@@ -2820,17 +2731,16 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 
 	newEng := func(out, errOut *bytes.Buffer) *Engine {
 		// Isolate ALL agents via DefaultAgentHomeRoot alone (no CodexHome / ClaudeHome set).
-		return &Engine{
-			Version:              "0.3.0-test",
-			UI:                   ui.NewPrinter(strings.NewReader(""), out, errOut),
-			Registry:             agent.NewRegistry(codex.New(), claudeNoGitBash),
-			AppHome:              t.TempDir(),
-			DefaultAgentHomeRoot: t.TempDir(),
-			HTTPClient:           srv.Client(),
-			NpmRegistry:          srv.URL,
-			ProxyOverride:        &direct,
-			EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		return testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), out, errOut)
+			e.Registry = agent.NewRegistry(codex.New(), claudeNoGitBash)
+			e.DefaultAgentHomeRoot = t.TempDir()
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
 				OSOverride:     &winOS,
@@ -2842,8 +2752,8 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 					return "", "", false
 				},
 				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
 	}
 
 	// 1. Scoped to codex -> must NOT include Claude CLI or Git Bash warnings/fixes.
@@ -2960,27 +2870,27 @@ func TestNonNodeAdapterSkipsNodeInstallAndDefaultAgentHomeRootIsolatesAll(t *tes
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:              "0.3.0-test",
-		UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		Registry:             agent.NewRegistry(codex.New(), claude.New(), stub),
-		AppHome:              t.TempDir(),
-		DefaultAgentHomeRoot: homeRoot,
-		HTTPClient:           srv.Client(),
-		NodeMirrorBase:       srv.URL + "/node",
-		NpmRegistry:          srv.URL + "/npm/",
-		ProxyOverride:        &direct,
-		PathStore:            &memPathStore{},
-		MachinePathStore:     &memPathStore{},
-		EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.Registry = agent.NewRegistry(
+			codex.New(),
+			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false }},
+			stub,
+		)
+		e.DefaultAgentHomeRoot = homeRoot
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
 			OSOverride:     &winOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "opencode"}); err != nil {
 		t.Fatalf("RunInstallWithOptions(opencode) failed: %v", err)
@@ -3023,18 +2933,16 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:              "0.3.0-test",
-		UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:              appHome,
-		DefaultAgentHomeRoot: t.TempDir(),
-		HTTPClient:           srv.Client(),
-		NpmRegistry:          srv.URL,
-		ProxyOverride:        &direct,
-		PathStore:            userStore,
-		MachinePathStore:     &memPathStore{},
-		EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.DefaultAgentHomeRoot = t.TempDir()
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &direct
+		e.PathStore = userStore
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -3050,8 +2958,8 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
 		t.Fatalf("RunInstallWithOptions(codex) failed: %v", err)
@@ -3095,13 +3003,12 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	var out, errOut bytes.Buffer
 	p := ui.NewPrinter(strings.NewReader("1\n0\n1\n0\n1\n0\n1\n0\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
-	eng := &Engine{
-		Version:              "v0.3.0-test",
-		UI:                   p,
-		AppHome:              t.TempDir(),
-		DefaultAgentHomeRoot: homeRoot,
-		DoubleClickCheckFn:   func() bool { return true },
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.3.0-test"
+		e.UI = p
+		e.DefaultAgentHomeRoot = homeRoot
+		e.DoubleClickCheckFn = func() bool { return true }
+	})
 	if err := eng.RunDefault(context.Background()); err != nil {
 		t.Fatalf("RunDefault failed: %v", err)
 	}
@@ -3131,7 +3038,6 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 	defer srv.Close()
 
 	t.Run("corrupt config.toml fails closed during PreviewDefaults before confirmation", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-corrupt-preview-12345678")
 		homeRoot := t.TempDir()
 		codexHome := filepath.Join(homeRoot, "codex")
 		if err := os.MkdirAll(codexHome, 0o700); err != nil {
@@ -3144,14 +3050,14 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader("y\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
-		eng := &Engine{
-			Version:              "0.3.0-test",
-			UI:                   p,
-			AppHome:              t.TempDir(),
-			DefaultAgentHomeRoot: homeRoot,
-			HTTPClient:           srv.Client(),
-			DetectOpts:           &detect.Options{OSOverride: &winOS},
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = p
+			e.DefaultAgentHomeRoot = homeRoot
+			e.HTTPClient = srv.Client()
+			e.DetectOpts = &detect.Options{OSOverride: &winOS}
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-corrupt-preview-12345678")
 		err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai"})
 		if err == nil {
 			t.Fatalf("expected PreviewDefaults to fail closed on corrupt config.toml")
@@ -3162,17 +3068,17 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 	})
 
 	t.Run("configure --restore cleans state.json backup references", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-restore-state-12345678")
 		appHome := t.TempDir()
 		homeRoot := t.TempDir()
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:              "0.3.0-test",
-			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:              appHome,
-			DefaultAgentHomeRoot: homeRoot,
-			HTTPClient:           srv.Client(),
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.DefaultAgentHomeRoot = homeRoot
+			e.HTTPClient = srv.Client()
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-restore-state-12345678")
 		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic", Yes: true}); err != nil {
 			t.Fatalf("configure claude failed: %v", err)
 		}
@@ -3219,21 +3125,21 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 		Warning:       "Authorization: Bearer bearer-secret-555; leaked=" + registeredSecret,
 	}
 
-	eng := &Engine{
-		Version:              "0.3.0-test",
-		UI:                   p,
-		AppHome:              appHome,
-		DefaultAgentHomeRoot: t.TempDir(),
-		HTTPClient:           srv.Client(),
-		NpmRegistry:          srv.URL,
-		ProxyOverride:        &proxyCfg,
-		EnvAuditFn: func(string, string) detect.EnvAudit {
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.3.0-test"
+		e.UI = p
+		e.AppHome = appHome
+		e.DefaultAgentHomeRoot = t.TempDir()
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &proxyCfg
+		e.EnvAuditFn = func(string, string) detect.EnvAudit {
 			return detect.EnvAudit{
 				System32InPath: true,
 				CmdAutoRun:     []string{"set OPENAI_API_KEY=sk-autorun-secret-abcdef12345"},
 			}
-		},
-		DetectOpts: &detect.Options{
+		}
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -3249,8 +3155,8 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 				return "", "", false
 			},
 			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
 		t.Fatalf("RunDoctorWithOptions(JSON): %v", err)
@@ -3329,14 +3235,15 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 		}
 
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:              "0.3.0-test",
-			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:              appHome,
-			DefaultAgentHomeRoot: t.TempDir(),
-			PathStore:            userStore,
-			SelfExePath:          filepath.Join(t.TempDir(), "outside-agent-onboard.exe"),
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.DefaultAgentHomeRoot = t.TempDir()
+			e.PathStore = userStore
+			e.ExePathFn = nil
+			e.SelfExePath = filepath.Join(t.TempDir(), "outside-agent-onboard.exe")
+		})
 
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
 			t.Fatalf("RunUninstall with corrupt state.json failed: %v", err)
@@ -3380,19 +3287,18 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 		}
 
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:              "0.3.0-test",
-			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:              appHome,
-			DefaultAgentHomeRoot: t.TempDir(),
-			HTTPClient:           srv.Client(),
-			NpmRegistry:          srv.URL,
-			ProxyOverride:        &direct,
-			PathStore:            userStore,
-			MachinePathStore:     &memPathStore{},
-			SelfExePath:          srcExe,
-			EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-			DetectOpts: &detect.Options{
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.3.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.AppHome = appHome
+			e.DefaultAgentHomeRoot = t.TempDir()
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.PathStore = userStore
+			e.ExePathFn = nil
+			e.SelfExePath = srcExe
+			e.DetectOpts = &detect.Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
@@ -3408,8 +3314,8 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 					return "", "", false
 				},
 				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
 
 		if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
 			t.Fatalf("RunInstallWithOptions with corrupt state.json failed: %v", err)
@@ -3546,19 +3452,19 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:           "0.2.0",
-		UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:           appHome,
-		CodexHome:         codexHome,
-		ClaudeHome:        claudeHome,
-		SelfExePath:       fakeExe,
-		HTTPClient:        srv.Client(),
-		NpmRegistry:       srv.URL + "/npm/",
-		UpdateManifestURL: srv.URL + "/manifest.json",
-		ProxyOverride:     &direct,
-		EnvAuditFn:        func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		DetectOpts: &detect.Options{
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+		e.ExePathFn = nil
+		e.SelfExePath = fakeExe
+		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
 			MirrorCheckURL: srv.URL + "/npm/",
 			HTTPClient:     srv.Client(),
@@ -3566,8 +3472,8 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
-		},
-	}
+		}
+	})
 
 	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
 		t.Fatalf("RunDoctorWithOptions: %v", err)
@@ -3597,8 +3503,6 @@ type failTransport struct{ err error }
 func (f failTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 func TestRunConfigureForwardsProxyConfigToProbeErrors(t *testing.T) {
-	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-hint-test-123456")
-
 	var out, errOut bytes.Buffer
 	proxyCfg := netutil.ProxyConfig{
 		Mode:        netutil.ProxyModeWinINET,
@@ -3608,15 +3512,13 @@ func TestRunConfigureForwardsProxyConfigToProbeErrors(t *testing.T) {
 		ProbeTarget: "127.0.0.1:7890",
 		Alive:       false,
 	}
-	eng := &Engine{
-		Version:       "0.2.0",
-		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:       t.TempDir(),
-		CodexHome:     t.TempDir(),
-		ClaudeHome:    t.TempDir(),
-		ProxyOverride: &proxyCfg,
-		HTTPClient:    &http.Client{Transport: failTransport{err: errors.New("proxyconnect tcp: dial tcp 127.0.0.1:7890: connectex: connection refused")}},
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.ProxyOverride = &proxyCfg
+		e.HTTPClient = &http.Client{Transport: failTransport{err: errors.New("proxyconnect tcp: dial tcp 127.0.0.1:7890: connectex: connection refused")}}
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-hint-test-123456")
 
 	err := eng.RunConfigure(context.Background(), ConfigureOptions{
 		Agent:   "codex",
@@ -3650,14 +3552,13 @@ func TestOrphanBackupDirWithoutManifestDoesNotWedgeUninstall(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	eng := &Engine{
-		Version:    "0.2.0",
-		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:    appHome,
-		CodexHome:  codexHome,
-		ClaudeHome: claudeHome,
-		PathStore:  &memPathStore{},
-	}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.CodexHome = codexHome
+		e.ClaudeHome = claudeHome
+	})
 
 	if managed := eng.discoverManagedAgents(nil); len(managed) != 0 {
 		t.Fatalf("orphan manifest-less backup dirs must not mark agents as managed, got %d", len(managed))
@@ -3718,15 +3619,12 @@ func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
 	runCheck := func(curVer, remoteVer string) string {
 		serveVer = remoteVer
 		var out, errOut bytes.Buffer
-		eng := &Engine{
-			Version:           curVer,
-			UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-			AppHome:           t.TempDir(),
-			CodexHome:         t.TempDir(),
-			ClaudeHome:        t.TempDir(),
-			HTTPClient:        srv.Client(),
-			UpdateManifestURL: srv.URL + "/manifest.json",
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = curVer
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.HTTPClient = srv.Client()
+			e.UpdateManifestURL = srv.URL + "/manifest.json"
+		})
 		if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
 			t.Fatalf("RunUpdate(%s -> %s): %v", curVer, remoteVer, err)
 		}
@@ -3759,18 +3657,15 @@ func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testi
 
 	// (a1) Non-TTY invalid key format -> returns error with zero inline RenderError output.
 	t.Run("NonTTYInvalidKeyDefersRenderToMain", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", "bad")
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		p.IsTTYFunc = func() bool { return false }
-		eng := &Engine{
-			Version:    "0.1.0-test",
-			UI:         p,
-			AppHome:    t.TempDir(),
-			CodexHome:  t.TempDir(),
-			ClaudeHome: t.TempDir(),
-			HTTPClient: srv.Client(),
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.1.0-test"
+			e.UI = p
+			e.HTTPClient = srv.Client()
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "bad")
 		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
 			t.Fatalf("expected error for invalid key")
 		}
@@ -3781,18 +3676,15 @@ func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testi
 
 	// (a2) Non-TTY 401 probe failure -> returns error with zero inline RenderError output.
 	t.Run("NonTTY401ProbeDefersRenderToMain", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-non-tty-401-test-1234")
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		p.IsTTYFunc = func() bool { return false }
-		eng := &Engine{
-			Version:    "0.1.0-test",
-			UI:         p,
-			AppHome:    t.TempDir(),
-			CodexHome:  t.TempDir(),
-			ClaudeHome: t.TempDir(),
-			HTTPClient: srv.Client(),
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.1.0-test"
+			e.UI = p
+			e.HTTPClient = srv.Client()
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-non-tty-401-test-1234")
 		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
 			t.Fatalf("expected 401 probe error")
 		}
@@ -3803,21 +3695,18 @@ func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testi
 
 	// (b) TTY 3 failed attempts -> renders inline only on attempts 1 & 2 (count == 2); attempt 3 deferred to main.go.
 	t.Run("TTYThreeFailedAttemptsRenderTwiceInline", func(t *testing.T) {
-		t.Setenv("AGENT_ONBOARD_API_KEY", "")
-		t.Setenv("AGENT_ONBOARD_BASE_URL", "")
 		in := strings.NewReader(srv.URL + "\n" + srv.URL + "\n" + srv.URL + "\n")
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(in, &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 		p.ReadSecretFn = func(string) (string, error) { return "sk-tty-401-retry-1234", nil }
-		eng := &Engine{
-			Version:    "0.1.0-test",
-			UI:         p,
-			AppHome:    t.TempDir(),
-			CodexHome:  t.TempDir(),
-			ClaudeHome: t.TempDir(),
-			HTTPClient: srv.Client(),
-		}
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.1.0-test"
+			e.UI = p
+			e.HTTPClient = srv.Client()
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "")
+		t.Setenv("AGENT_ONBOARD_BASE_URL", "")
 		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Yes: true}); err == nil {
 			t.Fatalf("expected 401 probe error after 3 attempts")
 		}
@@ -3840,21 +3729,14 @@ func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-wording-check-12345678")
 	goodOS := detect.OSInfo{GOOS: "linux", GOARCH: "amd64", Display: "Ubuntu 24.04", Supported: true}
 	newEng := func(out, errOut *bytes.Buffer) *Engine {
-		appHome := t.TempDir()
 		toolDir := t.TempDir()
-		return &Engine{
-			Version:    "0.1.0-test",
-			UI:         ui.NewPrinter(strings.NewReader(""), out, errOut),
-			AppHome:    appHome,
-			CodexHome:  t.TempDir(),
-			ClaudeHome: t.TempDir(),
-			HTTPClient: srv.Client(),
-			PathStore:  &memPathStore{},
-			DetectOpts: &detect.Options{
-				AppHome:        appHome,
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.Version = "0.1.0-test"
+			e.UI = ui.NewPrinter(strings.NewReader(""), out, errOut)
+			e.HTTPClient = srv.Client()
+			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
 				OSOverride:     &goodOS,
@@ -3870,8 +3752,10 @@ func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
 					}
 				},
 				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
-			},
-		}
+			}
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-wording-check-12345678")
+		return eng
 	}
 
 	// Claude RunConfigure & RunOnboarding: must mention /v1/messages/count_tokens, never /models wording.

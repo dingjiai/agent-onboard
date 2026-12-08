@@ -23,12 +23,150 @@ var (
 	procGetConsoleOutputCP = kernel32.NewProc("GetConsoleOutputCP")
 	procSetConsoleOutputCP = kernel32.NewProc("SetConsoleOutputCP")
 
+	consoleHooksMu       sync.RWMutex
+	getStdInputHandleFn  = defaultGetStdInputHandle
+	getConsoleModeFn     = windows.GetConsoleMode
+	setConsoleModeFn     = windows.SetConsoleMode
+	getConsoleOutputCPFn = defaultGetConsoleOutputCP
+	setConsoleOutputCPFn = defaultSetConsoleOutputCP
+
 	quickEditMu             sync.Mutex
 	quickEditDisabledActive bool
 	quickEditOrigEnabled    bool
 	quickEditTempDepth      int
 	quickEditHandle         windows.Handle
 )
+
+func defaultGetStdInputHandle() (windows.Handle, error) {
+	return windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+}
+
+func defaultGetConsoleOutputCP() (uint32, bool) {
+	if procGetConsoleOutputCP.Find() != nil || procSetConsoleOutputCP.Find() != nil {
+		return 0, false
+	}
+	cp, _, _ := procGetConsoleOutputCP.Call()
+	return uint32(cp), cp != 0
+}
+
+func defaultSetConsoleOutputCP(cp uint32) bool {
+	if procSetConsoleOutputCP.Find() != nil {
+		return false
+	}
+	ok, _, _ := procSetConsoleOutputCP.Call(uintptr(cp))
+	return ok != 0
+}
+
+func callGetStdInputHandle() (windows.Handle, error) {
+	consoleHooksMu.RLock()
+	fn := getStdInputHandleFn
+	consoleHooksMu.RUnlock()
+	return fn()
+}
+
+func callGetConsoleMode(h windows.Handle, mode *uint32) error {
+	consoleHooksMu.RLock()
+	fn := getConsoleModeFn
+	consoleHooksMu.RUnlock()
+	return fn(h, mode)
+}
+
+func callSetConsoleMode(h windows.Handle, mode uint32) error {
+	consoleHooksMu.RLock()
+	fn := setConsoleModeFn
+	consoleHooksMu.RUnlock()
+	return fn(h, mode)
+}
+
+func callGetConsoleOutputCP() (uint32, bool) {
+	consoleHooksMu.RLock()
+	fn := getConsoleOutputCPFn
+	consoleHooksMu.RUnlock()
+	return fn()
+}
+
+func callSetConsoleOutputCP(cp uint32) bool {
+	consoleHooksMu.RLock()
+	fn := setConsoleOutputCPFn
+	consoleHooksMu.RUnlock()
+	return fn(cp)
+}
+
+// stubConsoleHooksForTest replaces Win32 console mode and output code page syscalls
+// with an isolated in-memory state machine so unit tests never mutate the host console.
+func stubConsoleHooksForTest() func() {
+	const fakeHandle = windows.Handle(0x7ace)
+	var (
+		stateMu sync.Mutex
+		curMode = uint32(windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_ECHO_INPUT | windows.ENABLE_QUICK_EDIT_MODE | windows.ENABLE_EXTENDED_FLAGS)
+		curCP   = uint32(936)
+	)
+
+	quickEditMu.Lock()
+	quickEditDisabledActive = false
+	quickEditOrigEnabled = false
+	quickEditTempDepth = 0
+	quickEditHandle = 0
+	quickEditMu.Unlock()
+
+	consoleHooksMu.Lock()
+	origGetHandle := getStdInputHandleFn
+	origGetMode := getConsoleModeFn
+	origSetMode := setConsoleModeFn
+	origGetCP := getConsoleOutputCPFn
+	origSetCP := setConsoleOutputCPFn
+
+	getStdInputHandleFn = func() (windows.Handle, error) {
+		return fakeHandle, nil
+	}
+	getConsoleModeFn = func(h windows.Handle, mode *uint32) error {
+		if h != fakeHandle {
+			return windows.ERROR_INVALID_HANDLE
+		}
+		stateMu.Lock()
+		*mode = curMode
+		stateMu.Unlock()
+		return nil
+	}
+	setConsoleModeFn = func(h windows.Handle, mode uint32) error {
+		if h != fakeHandle {
+			return windows.ERROR_INVALID_HANDLE
+		}
+		stateMu.Lock()
+		curMode = mode
+		stateMu.Unlock()
+		return nil
+	}
+	getConsoleOutputCPFn = func() (uint32, bool) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return curCP, true
+	}
+	setConsoleOutputCPFn = func(cp uint32) bool {
+		stateMu.Lock()
+		curCP = cp
+		stateMu.Unlock()
+		return true
+	}
+	consoleHooksMu.Unlock()
+
+	return func() {
+		quickEditMu.Lock()
+		quickEditDisabledActive = false
+		quickEditOrigEnabled = false
+		quickEditTempDepth = 0
+		quickEditHandle = 0
+		quickEditMu.Unlock()
+
+		consoleHooksMu.Lock()
+		getStdInputHandleFn = origGetHandle
+		getConsoleModeFn = origGetMode
+		setConsoleModeFn = origSetMode
+		getConsoleOutputCPFn = origGetCP
+		setConsoleOutputCPFn = origSetCP
+		consoleHooksMu.Unlock()
+	}
+}
 
 func computeDisableQuickEditMode(orig uint32) (newMode uint32, shouldChange bool) {
 	if (orig & windows.ENABLE_QUICK_EDIT_MODE) == 0 {
@@ -46,12 +184,12 @@ func computeRestoreQuickEditMode(orig uint32) uint32 {
 // npm installs. The returned function restores the original console mode
 // (including stdin echo if interrupted during password input).
 func DisableQuickEdit() func() {
-	h, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+	h, err := callGetStdInputHandle()
 	if err != nil || h == 0 || h == windows.InvalidHandle {
 		return func() {}
 	}
 	var origMode uint32
-	if err := windows.GetConsoleMode(h, &origMode); err != nil {
+	if err := callGetConsoleMode(h, &origMode); err != nil {
 		return func() {}
 	}
 	newMode, shouldChange := computeDisableQuickEditMode(origMode)
@@ -62,13 +200,13 @@ func DisableQuickEdit() func() {
 		return func() {
 			once.Do(func() {
 				var curMode uint32
-				if err := windows.GetConsoleMode(h, &curMode); err == nil && curMode != origMode {
-					_ = windows.SetConsoleMode(h, computeRestoreQuickEditMode(origMode))
+				if err := callGetConsoleMode(h, &curMode); err == nil && curMode != origMode {
+					_ = callSetConsoleMode(h, computeRestoreQuickEditMode(origMode))
 				}
 			})
 		}
 	}
-	if err := windows.SetConsoleMode(h, newMode); err != nil {
+	if err := callSetConsoleMode(h, newMode); err != nil {
 		return func() {}
 	}
 
@@ -88,7 +226,7 @@ func DisableQuickEdit() func() {
 			quickEditTempDepth = 0
 			quickEditHandle = 0
 			quickEditMu.Unlock()
-			_ = windows.SetConsoleMode(h, computeRestoreQuickEditMode(origMode))
+			_ = callSetConsoleMode(h, computeRestoreQuickEditMode(origMode))
 		})
 	}
 }
@@ -106,12 +244,12 @@ func TemporarilyRestoreQuickEdit() func() {
 	h := quickEditHandle
 	if quickEditTempDepth == 0 {
 		var curMode uint32
-		if err := windows.GetConsoleMode(h, &curMode); err != nil {
+		if err := callGetConsoleMode(h, &curMode); err != nil {
 			quickEditMu.Unlock()
 			return func() {}
 		}
 		restoredMode := curMode | windows.ENABLE_QUICK_EDIT_MODE | windows.ENABLE_EXTENDED_FLAGS
-		if err := windows.SetConsoleMode(h, restoredMode); err != nil {
+		if err := callSetConsoleMode(h, restoredMode); err != nil {
 			quickEditMu.Unlock()
 			return func() {}
 		}
@@ -129,9 +267,9 @@ func TemporarilyRestoreQuickEdit() func() {
 			}
 			if quickEditTempDepth == 0 && quickEditDisabledActive && quickEditHandle == h {
 				var curMode uint32
-				if err := windows.GetConsoleMode(h, &curMode); err == nil {
+				if err := callGetConsoleMode(h, &curMode); err == nil {
 					disabledMode := (curMode &^ windows.ENABLE_QUICK_EDIT_MODE) | windows.ENABLE_EXTENDED_FLAGS
-					_ = windows.SetConsoleMode(h, disabledMode)
+					_ = callSetConsoleMode(h, disabledMode)
 				}
 			}
 		})
@@ -142,22 +280,17 @@ func TemporarilyRestoreQuickEdit() func() {
 // (65001) so Chinese output renders cleanly on legacy conhost sessions.
 // The returned function restores the original output code page on exit.
 func EnableUTF8Console() func() {
-	if procGetConsoleOutputCP.Find() != nil || procSetConsoleOutputCP.Find() != nil {
+	origCP, ok := callGetConsoleOutputCP()
+	if !ok || origCP == 0 || origCP == utf8CodePage {
 		return func() {}
 	}
-	cp, _, _ := procGetConsoleOutputCP.Call()
-	origCP := uint32(cp)
-	if origCP == 0 || origCP == utf8CodePage {
-		return func() {}
-	}
-	ok, _, _ := procSetConsoleOutputCP.Call(uintptr(utf8CodePage))
-	if ok == 0 {
+	if !callSetConsoleOutputCP(utf8CodePage) {
 		return func() {}
 	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			_, _, _ = procSetConsoleOutputCP.Call(uintptr(origCP))
+			_ = callSetConsoleOutputCP(origCP)
 		})
 	}
 }
