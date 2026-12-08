@@ -48,7 +48,7 @@ jobs:
           }
           Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
 
-      - name: Verify bootstrap script runtime (StrictMode, TLS, CLM, lock retry)
+      - name: Verify bootstrap script runtime (StrictMode, TLS, CLM, proxy, AV, lock retry)
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -159,47 +159,225 @@ jobs:
             foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
               $fnMap[$fn.Name] = $fn.Extent.Text
             }
-            if (-not $fnMap.ContainsKey('Get-Prop') -or -not $fnMap.ContainsKey('Move-FileWithRetry')) {
-              throw "scripts/install.ps1 missing expected Get-Prop or Move-FileWithRetry function."
+            foreach ($reqFn in @('Get-Prop', 'Move-FileWithRetry', 'Parse-ProxyEndpoint', 'Resolve-WinInetProxyTarget', 'Test-TcpEndpoint', 'Try-EnableDirectFallback', 'Get-ActiveAntivirusNames')) {
+              if (-not $fnMap.ContainsKey($reqFn)) {
+                throw "scripts/install.ps1 missing expected function '$reqFn'."
+              }
             }
 
-            # 2. ConstrainedLanguageMode smoke check (line 4 guard + Set-StrictMode -Off + Get-Prop).
-            $clmRs = [runspacefactory]::CreateRunspace()
-            $clmRs.Open()
-            $clmPs = $null
-            try {
-              $clmRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
-              $clmPs = [powershell]::Create()
-              $clmPs.Runspace = $clmRs
-              $clmCode = @"
+            # 2. Helper verification in BOTH FullLanguage and ConstrainedLanguageMode runspaces:
+            #    PSCommandPath guard, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Get-ActiveAntivirusNames.
+            $helperSuiteCode = @"
           Set-StrictMode -Version Latest
           `$isFile = (Test-Path Variable:PSCommandPath) -and (`$null -ne `$PSCommandPath -and `$PSCommandPath -ne '')
           Set-StrictMode -Off
           $($fnMap['Get-Prop'])
+          $($fnMap['Parse-ProxyEndpoint'])
+          $($fnMap['Resolve-WinInetProxyTarget'])
+          $($fnMap['Try-EnableDirectFallback'])
+          $($fnMap['Get-ActiveAntivirusNames'])
+
           `$obj = '{"url":"https://example.test/bin.exe"}' | ConvertFrom-Json
-          @{
-            IsFile = `$isFile
-            UrlsNull = (`$null -eq (Get-Prop `$obj 'urls'))
-            Url = (Get-Prop `$obj 'url')
+          if (`$isFile -or (`$null -ne (Get-Prop `$obj 'urls')) -or ((Get-Prop `$obj 'url') -ne 'https://example.test/bin.exe')) {
+            throw 'Get-Prop / PSCommandPath check failed.'
           }
+
+          `$epCases = @(
+            @{ In = '127.0.0.1:7890'; Def = 80; H = '127.0.0.1'; P = 7890; D = '127.0.0.1:7890' },
+            @{ In = 'http://user:p@ss@127.0.0.1:7890/path?x=1#y'; Def = 80; H = '127.0.0.1'; P = 7890; D = '127.0.0.1:7890' },
+            @{ In = 'http://pac.local:8080/a/@b.pac'; Def = 80; H = 'pac.local'; P = 8080; D = 'pac.local:8080' },
+            @{ In = 'https://proxy.local/wpad.dat'; Def = 80; H = 'proxy.local'; P = 443; D = 'proxy.local:443' },
+            @{ In = 'socks5://127.0.0.1'; Def = 80; H = '127.0.0.1'; P = 1080; D = '127.0.0.1:1080' },
+            @{ In = '[::1]:7890'; Def = 80; H = '::1'; P = 7890; D = '[::1]:7890' },
+            @{ In = 'https://[::1]/proxy.pac'; Def = 80; H = '::1'; P = 443; D = '[::1]:443' },
+            @{ In = 'http://u:p@w@[::1]:8080/a/@b'; Def = 80; H = '::1'; P = 8080; D = '[::1]:8080' }
+          )
+          foreach (`$c in `$epCases) {
+            `$r = Parse-ProxyEndpoint -Raw `$c['In'] -DefaultPort `$c['Def']
+            if (`$null -eq `$r -or `$r['Host'] -ne `$c['H'] -or `$r['Port'] -ne `$c['P'] -or `$r['Display'] -ne `$c['D']) {
+              throw "Parse-ProxyEndpoint mismatch for '`$(`$c['In'])'"
+            }
+          }
+          foreach (`$bad in @('', '   ', '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:999999', '[::1]:abc', '[]:8080')) {
+            if (`$null -ne (Parse-ProxyEndpoint -Raw `$bad -DefaultPort 80)) {
+              throw "Parse-ProxyEndpoint should reject '`$bad'"
+            }
+          }
+
+          `$regCases = @(
+            @{ Json = '{"ProxyEnable":1,"ProxyServer":"127.0.0.1:7890"}'; D = '127.0.0.1:7890' },
+            @{ Json = '{"ProxyEnable":1,"ProxyServer":"http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080"}'; D = '127.0.0.1:8443' },
+            @{ Json = '{"ProxyEnable":1,"ProxyServer":"http=127.0.0.1:8080;socks=127.0.0.1:1080"}'; D = '127.0.0.1:8080' },
+            @{ Json = '{"ProxyEnable":1,"ProxyServer":"socks=127.0.0.1"}'; D = '127.0.0.1:1080' },
+            @{ Json = '{"ProxyEnable":0,"ProxyServer":"127.0.0.1:7890","AutoConfigURL":"http://pac.local:8080/a/@b.pac"}'; D = 'pac.local:8080' },
+            @{ Json = '{"ProxyEnable":0,"AutoConfigURL":"https://pac.local/wpad.dat"}'; D = 'pac.local:443' },
+            @{ Json = '{"ProxyEnable":0,"AutoConfigURL":"file:///C:/proxy.pac"}'; D = `$null },
+            @{ Json = '{"ProxyEnable":0,"ProxyServer":""}'; D = `$null }
+          )
+          foreach (`$rc in `$regCases) {
+            `$rp = `$rc['Json'] | ConvertFrom-Json
+            `$res = Resolve-WinInetProxyTarget `$rp
+            if (`$null -eq `$rc['D']) {
+              if (`$null -ne `$res) { throw "Expected null for `$(`$rc['Json'])" }
+            } elseif (`$null -eq `$res -or `$res['Display'] -ne `$rc['D']) {
+              throw "Resolve-WinInetProxyTarget mismatch for `$(`$rc['Json'])"
+            }
+          }
+
+          # Try-EnableDirectFallback guardrails (no HKCU mutation): HTTP Response present or CLM attempt 1 must return null.
+          `$httpErr = '{"Exception":{"Response":{"StatusCode":500}}}' | ConvertFrom-Json
+          if (`$null -ne (Try-EnableDirectFallback -ErrRecord `$httpErr -Attempt 1 -LangMode 'FullLanguage')) {
+            throw 'Try-EnableDirectFallback must not trigger when Exception.Response is non-null.'
+          }
+          `$netErr = '{"Exception":{"Message":"refused"}}' | ConvertFrom-Json
+          if (`$null -ne (Try-EnableDirectFallback -ErrRecord `$netErr -Attempt 1 -LangMode 'ConstrainedLanguage')) {
+            throw 'Try-EnableDirectFallback must wait until attempt 2 in ConstrainedLanguage.'
+          }
+
+          # Get-ActiveAntivirusNames: real CIM call must not throw, and 0xF000 bitmask must isolate 0x1000 only.
+          `$null = @(Get-ActiveAntivirusNames)
+          `$mockAvs = '[
+            {"displayName":"AV-Active1","productState":397312},
+            {"displayName":"  AV-Active2  ","productState":266240},
+            {"displayName":"AV-Active1","productState":397328},
+            {"displayName":"AV-Off","productState":393472},
+            {"displayName":"AV-Snoozed","productState":401408},
+            {"displayName":"AV-Unknown","productState":405504},
+            {"displayName":"AV-Null","productState":null}
+          ]' | ConvertFrom-Json
+          `$activeNames = @(Get-ActiveAntivirusNames -Products `$mockAvs)
+          if (`$activeNames.Count -ne 2 -or `$activeNames[0] -ne 'AV-Active1' -or `$activeNames[1] -ne 'AV-Active2') {
+            throw "Get-ActiveAntivirusNames bitmask filter mismatch: `$(`$activeNames -join ', ')"
+          }
+          'OK'
           "@
-              [void]$clmPs.AddScript($clmCode)
-              $clmRes = $clmPs.Invoke()
-              if ($clmPs.HadErrors -or $clmPs.Streams.Error.Count -gt 0) {
-                $errs = ($clmPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
-                throw "ConstrainedLanguageMode smoke test failed: $errs"
+
+            foreach ($mode in @('FullLanguage', 'ConstrainedLanguage')) {
+              $mRs = [runspacefactory]::CreateRunspace()
+              $mRs.Open()
+              $mPs = $null
+              try {
+                if ($mode -eq 'ConstrainedLanguage') {
+                  $mRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
+                }
+                $mPs = [powershell]::Create()
+                $mPs.Runspace = $mRs
+                [void]$mPs.AddScript($helperSuiteCode)
+                $mRes = $mPs.Invoke()
+                if ($mPs.HadErrors -or $mPs.Streams.Error.Count -gt 0) {
+                  $errs = ($mPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
+                  throw "$mode helper verification failed: $errs"
+                }
+                if ($mRes.Count -lt 1 -or $mRes[0] -ne 'OK') {
+                  throw "Unexpected $mode helper output: $($mRes | Out-String)"
+                }
+                Write-Host "Verified $mode helpers (PSCommandPath, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Try-EnableDirectFallback guards, Get-ActiveAntivirusNames)."
+              } finally {
+                if ($mPs) { $mPs.Dispose() }
+                $mRs.Close()
+                $mRs.Dispose()
               }
-              if ($clmRes.Count -lt 1 -or $clmRes[0].IsFile -or (-not $clmRes[0].UrlsNull) -or ($clmRes[0].Url -ne 'https://example.test/bin.exe')) {
-                throw "Unexpected CLM smoke test output: $($clmRes | Out-String)"
-              }
-              Write-Host "Verified ConstrainedLanguageMode smoke test (PSCommandPath guard, Set-StrictMode -Off, Get-Prop)."
-            } finally {
-              if ($clmPs) { $clmPs.Dispose() }
-              $clmRs.Close()
-              $clmRs.Dispose()
             }
 
-            # 3. Move-FileWithRetry Defender-style lock test (FileShare.ReadWrite without Delete, released after 400ms).
+            # 3. Test-TcpEndpoint against live & closed loopback listeners (IPv4 + IPv6).
+            Invoke-Expression $fnMap['Test-TcpEndpoint']
+            $v4Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+            $v6Listener = $null
+            try {
+              $v4Listener.Start()
+              $v4Port = $v4Listener.LocalEndpoint.Port
+              if (-not (Test-TcpEndpoint -TargetHost '127.0.0.1' -Port $v4Port -TimeoutMs 500)) {
+                throw "Test-TcpEndpoint returned false for live IPv4 listener 127.0.0.1:$v4Port"
+              }
+              $v4Listener.Stop()
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              $v4Closed = Test-TcpEndpoint -TargetHost '127.0.0.1' -Port $v4Port -TimeoutMs 500
+              $sw.Stop()
+              if ($v4Closed) {
+                throw "Test-TcpEndpoint returned true for closed IPv4 port $v4Port"
+              }
+              if ($sw.ElapsedMilliseconds -gt 1500) {
+                throw "Test-TcpEndpoint on closed IPv4 port took too long ($($sw.ElapsedMilliseconds) ms)"
+              }
+
+              if ($fnMap['Test-TcpEndpoint'] -notmatch 'InterNetworkV6') {
+                throw "Test-TcpEndpoint must handle IPv6 via InterNetworkV6."
+              }
+              if ([System.Net.Sockets.Socket]::OSSupportsIPv6) {
+                $v6Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::IPv6Loopback, 0)
+                $v6Listener.Start()
+                $v6Port = $v6Listener.LocalEndpoint.Port
+                $v6BlockedByFirewall = $false
+                $v6Probe = New-Object System.Net.Sockets.TcpClient([Net.Sockets.AddressFamily]::InterNetworkV6)
+                try {
+                  $v6Probe.Connect([System.Net.IPAddress]::IPv6Loopback, $v6Port)
+                } catch {
+                  $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+                  if ($inner -is [System.Net.Sockets.SocketException] -and $inner.SocketErrorCode -eq [System.Net.Sockets.SocketError]::AccessDenied) {
+                    $v6BlockedByFirewall = $true
+                  } else {
+                    throw
+                  }
+                } finally {
+                  try { $v6Probe.Close() } catch {}
+                }
+                if (-not $v6BlockedByFirewall) {
+                  if (-not (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500)) {
+                    throw "Test-TcpEndpoint returned false for live IPv6 listener [::1]:$v6Port"
+                  }
+                  $v6Listener.Stop()
+                  if (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500) {
+                    throw "Test-TcpEndpoint returned true for closed IPv6 port $v6Port"
+                  }
+                  Write-Host "Verified Test-TcpEndpoint (IPv4 + IPv6 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms)."
+                } else {
+                  $v6Listener.Stop()
+                  if (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500) {
+                    throw "Test-TcpEndpoint returned true for closed IPv6 port $v6Port"
+                  }
+                  Write-Host "Verified Test-TcpEndpoint (IPv4 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms; IPv6 loopback AccessDenied by host firewall, verified InterNetworkV6 + closed path)."
+                }
+              } else {
+                Write-Host "Verified Test-TcpEndpoint (IPv4 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms; IPv6 not supported)."
+              }
+            } finally {
+              try { $v4Listener.Stop() } catch {}
+              if ($v6Listener) { try { $v6Listener.Stop() } catch {} }
+            }
+
+            # 4. PS 5.1 [Net.WebRequest]::DefaultWebProxy save/restore (non-null sentinel AND $null initial value).
+            $trueOrigProxy = [Net.WebRequest]::DefaultWebProxy
+            try {
+              $sentinel = New-Object System.Net.WebProxy('http://127.0.0.1:9')
+              foreach ($initProxy in @($sentinel, $null)) {
+                [Net.WebRequest]::DefaultWebProxy = $initProxy
+                $saved = [Net.WebRequest]::DefaultWebProxy
+                $changed = $false
+                try {
+                  [Net.WebRequest]::DefaultWebProxy = [Net.GlobalProxySelection]::GetEmptyWebProxy()
+                  $changed = $true
+                  if ($null -eq [Net.WebRequest]::DefaultWebProxy) {
+                    throw "Expected non-null empty web proxy after switch."
+                  }
+                } finally {
+                  if ($changed) {
+                    [Net.WebRequest]::DefaultWebProxy = $saved
+                  }
+                }
+                if ($null -eq $initProxy) {
+                  if ($null -ne [Net.WebRequest]::DefaultWebProxy) {
+                    throw "DefaultWebProxy failed to restore null initial value."
+                  }
+                } elseif (-not [object]::ReferenceEquals([Net.WebRequest]::DefaultWebProxy, $initProxy)) {
+                  throw "DefaultWebProxy failed to restore original sentinel object."
+                }
+              }
+              Write-Host "Verified PS 5.1 DefaultWebProxy save/restore (sentinel and null initial value)."
+            } finally {
+              [Net.WebRequest]::DefaultWebProxy = $trueOrigProxy
+            }
+
+            # 5. Move-FileWithRetry Defender-style lock test (FileShare.ReadWrite without Delete, released after 400ms).
             $lockSrc = Join-Path $tmpDir 'locked.part'
             $lockDst = Join-Path $tmpDir 'target.exe'
             [System.IO.File]::WriteAllText($lockSrc, 'payload')

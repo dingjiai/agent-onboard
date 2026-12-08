@@ -39,6 +39,186 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         throw "Could not replace '$Dst' (file may be in use or locked by antivirus): $msg"
     }
 
+    function Parse-ProxyEndpoint {
+        param([string]$Raw, [int]$DefaultPort = 80)
+        if (-not $Raw) { return $null }
+        $s = "$Raw" -replace '^\s+|\s+$', ''
+        if (-not $s) { return $null }
+        $port = $DefaultPort
+        if ($s -match '^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$') {
+            $scheme = $Matches[1]
+            $s = $Matches[2]
+            if ($scheme -eq 'https') { $port = 443 }
+            elseif ($scheme -eq 'http') { $port = 80 }
+            elseif ($scheme -like 'socks*') { $port = 1080 }
+        }
+        $s = ($s -replace '[/?#].*$', '') -replace '^.*@', ''
+        if (-not $s) { return $null }
+        $h = ''
+        if ($s -match '^\[([^\]]+)\](?::([0-9]{1,5}))?$') {
+            $h = $Matches[1] -replace '^\s+|\s+$', ''
+            if ($Matches[2]) { $port = [int]$Matches[2] }
+        } elseif ($s -match '^\[') {
+            return $null
+        } elseif ($s -match '^([^:\[\]\s]+):([0-9]{1,5})$') {
+            $h = $Matches[1]
+            $port = [int]$Matches[2]
+        } elseif ($s -match '^([^:\[\]\s]+)$') {
+            $h = $Matches[1]
+        } else {
+            return $null
+        }
+        if (-not $h -or $port -lt 1 -or $port -gt 65535) { return $null }
+        $disp = if ($h -like '*:*') { "[$h]:$port" } else { "${h}:$port" }
+        return @{ Host = $h; Port = $port; Display = $disp }
+    }
+
+    function Resolve-WinInetProxyTarget {
+        param($RegProps)
+        if ($null -eq $RegProps) { return $null }
+        $pe = Get-Prop $RegProps 'ProxyEnable'
+        $psVal = Get-Prop $RegProps 'ProxyServer'
+        if ($null -ne $pe -and "$pe" -match '^[0-9]+$' -and ([int]$pe) -ne 0 -and $psVal) {
+            $psText = "$psVal" -replace '^\s+|\s+$', ''
+            if ($psText) {
+                if ($psText -match '(^|;)\s*[A-Za-z][A-Za-z0-9+.-]*=') {
+                    $map = @{}
+                    foreach ($entry in ($psText -split ';')) {
+                        $e = "$entry" -replace '^\s+|\s+$', ''
+                        if ($e -match '^([A-Za-z][A-Za-z0-9+.-]*)=(.+)$') {
+                            $map[$Matches[1]] = $Matches[2]
+                        }
+                    }
+                    foreach ($k in @('https', 'http')) {
+                        if ($map[$k]) {
+                            $ep = Parse-ProxyEndpoint -Raw $map[$k] -DefaultPort 80
+                            if ($null -ne $ep) { return $ep }
+                        }
+                    }
+                    foreach ($k in ($map.Keys | Sort-Object)) {
+                        if ($k -like 'socks*') {
+                            $ep = Parse-ProxyEndpoint -Raw $map[$k] -DefaultPort 1080
+                            if ($null -ne $ep) { return $ep }
+                        }
+                    }
+                } else {
+                    $ep = Parse-ProxyEndpoint -Raw $psText -DefaultPort 80
+                    if ($null -ne $ep) { return $ep }
+                }
+            }
+        }
+        $pac = Get-Prop $RegProps 'AutoConfigURL'
+        if ($pac) {
+            $pacText = "$pac" -replace '^\s+|\s+$', ''
+            if ($pacText -match '^https?://') {
+                return (Parse-ProxyEndpoint -Raw $pacText -DefaultPort 80)
+            }
+        }
+        return $null
+    }
+
+    function Test-TcpEndpoint {
+        param([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 500)
+        if (-not $TargetHost -or $Port -lt 1 -or $Port -gt 65535) { return $false }
+        $client = $null
+        $waitHandle = $null
+        try {
+            if ($TargetHost -like '*:*') {
+                $client = New-Object System.Net.Sockets.TcpClient([Net.Sockets.AddressFamily]::InterNetworkV6)
+            } else {
+                $client = New-Object System.Net.Sockets.TcpClient
+            }
+            $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
+            $waitHandle = $iar.AsyncWaitHandle
+            if (-not $waitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+            $client.EndConnect($iar)
+            return $true
+        } catch {
+            return $false
+        } finally {
+            if ($null -ne $waitHandle) { try { $waitHandle.Close() } catch {} }
+            if ($null -ne $client) { try { $client.Close() } catch {} }
+        }
+    }
+
+    function Try-EnableDirectFallback {
+        param($ErrRecord, [int]$Attempt, [string]$LangMode)
+        if ($null -ne (Get-Prop (Get-Prop $ErrRecord 'Exception') 'Response')) { return $null }
+        foreach ($ev in @($env:HTTPS_PROXY, $env:HTTP_PROXY, $env:ALL_PROXY)) {
+            if ($ev -and (("$ev" -replace '^\s+|\s+$', '') -ne '')) { return $null }
+        }
+        if ($LangMode -ne 'FullLanguage' -and $Attempt -lt 2) { return $null }
+        $regProps = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+        $ep = Resolve-WinInetProxyTarget $regProps
+        if ($null -eq $ep) { return $null }
+        if ($LangMode -eq 'FullLanguage') {
+            if (Test-TcpEndpoint -TargetHost $ep['Host'] -Port $ep['Port'] -TimeoutMs 500) { return $null }
+        }
+        $res = $null
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            $res = @{ Mode = 'noproxy'; OrigWebProxy = $null; ChangedWebProxy = $false; CurlExe = '' }
+        } elseif ($LangMode -eq 'FullLanguage') {
+            try {
+                $orig = [Net.WebRequest]::DefaultWebProxy
+                [Net.WebRequest]::DefaultWebProxy = [Net.GlobalProxySelection]::GetEmptyWebProxy()
+                $res = @{ Mode = 'emptyproxy'; OrigWebProxy = $orig; ChangedWebProxy = $true; CurlExe = '' }
+            } catch {
+                return $null
+            }
+        } else {
+            $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+            $cPath = Join-Path $sysRoot 'System32\curl.exe'
+            if (Test-Path -LiteralPath $cPath) {
+                $res = @{ Mode = 'curl'; OrigWebProxy = $null; ChangedWebProxy = $false; CurlExe = $cPath }
+            }
+        }
+        if ($null -ne $res) {
+            Write-Host "[Proxy Fallback] Detected unreachable Windows system proxy ($($ep['Display'])); retrying directly..." -ForegroundColor Yellow
+        }
+        return $res
+    }
+
+    function Invoke-CurlDirect {
+        param([string]$CurlPath, [string]$Url, [int]$MaxTime, [string]$OutFile = '')
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            if ($OutFile) {
+                $out = & $CurlPath -fsSL --noproxy '*' --connect-timeout 15 --max-time $MaxTime -o $OutFile $Url 2>&1
+            } else {
+                $out = & $CurlPath -fsSL --noproxy '*' --connect-timeout 15 --max-time $MaxTime $Url 2>&1
+            }
+            $rc = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($rc -ne 0) { throw "curl.exe failed with exit code $rc" }
+        return $out
+    }
+
+    function Get-ActiveAntivirusNames {
+        param([object[]]$Products = $null)
+        $names = @()
+        try {
+            if ($null -eq $Products) {
+                $Products = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName 'AntiVirusProduct' -OperationTimeoutSec 3 -ErrorAction Stop)
+            }
+            foreach ($av in @($Products)) {
+                $st = Get-Prop $av 'productState'
+                if ($null -ne $st -and "$st" -match '^[0-9]+$' -and (([int]$st -band 0xF000) -eq 0x1000)) {
+                    $dn = Get-Prop $av 'displayName'
+                    if ($dn) {
+                        $clean = "$dn" -replace '^\s+|\s+$', ''
+                        if ($clean -and ($names -notcontains $clean)) {
+                            $names += $clean
+                        }
+                    }
+                }
+            }
+        } catch {}
+        return $names
+    }
+
     Write-Host ""
     Write-Host "Starting agent-onboard (Codex CLI & App onboarding tool)..." -ForegroundColor Cyan
     Write-Host "No admin rights, no system changes, no VPN required." -ForegroundColor Gray
@@ -77,6 +257,10 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
     $origSecProto = $null
     $changedSecProto = $false
+    $directMode = 'none'
+    $origWebProxy = $null
+    $changedWebProxy = $false
+    $curlExe = ''
     $exePath = $null
     $tmpPath = $null
     $destDir = $null
@@ -108,16 +292,42 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             $base = $manifestBases[$m]
             $manifestUrl = "$base/manifest.json"
             for ($attempt = 1; $attempt -le 3; $attempt++) {
+                $inNetCall = $false
                 try {
-                    $manifest = Invoke-RestMethod -Uri $manifestUrl -UseBasicParsing -TimeoutSec 15
-                    if ($manifest -is [string]) {
-                        $manifest = $manifest | ConvertFrom-Json
+                    if ($directMode -eq 'curl') {
+                        $inNetCall = $true
+                        $rawLines = Invoke-CurlDirect -CurlPath $curlExe -Url $manifestUrl -MaxTime 15
+                        $inNetCall = $false
+                        $manifest = ($rawLines -join "`n") | ConvertFrom-Json
+                    } else {
+                        $reqParams = @{ Uri = $manifestUrl; UseBasicParsing = $true; TimeoutSec = 15 }
+                        if ($directMode -eq 'noproxy') { $reqParams['NoProxy'] = $true }
+                        $inNetCall = $true
+                        $manifest = Invoke-RestMethod @reqParams
+                        $inNetCall = $false
+                        if ($manifest -is [string]) {
+                            $manifest = $manifest | ConvertFrom-Json
+                        }
                     }
                     if ($manifest -and (Get-Prop $manifest 'artifacts')) {
                         break
                     }
                     throw "Manifest from $manifestUrl is missing artifacts."
                 } catch {
+                    if ($inNetCall -and $directMode -eq 'none') {
+                        $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $langMode
+                        if ($null -ne $fb) {
+                            $directMode = $fb['Mode']
+                            if ($fb['ChangedWebProxy']) {
+                                $origWebProxy = $fb['OrigWebProxy']
+                                $changedWebProxy = $true
+                            }
+                            $curlExe = $fb['CurlExe']
+                            $manifest = $null
+                            $attempt--
+                            continue
+                        }
+                    }
                     $errMsg = $_.Exception.Message
                     if (-not $errMsg) { $errMsg = "$_" }
                     $manifestErrors += "${manifestUrl} (attempt $attempt/3): $errMsg"
@@ -213,13 +423,24 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             for ($uIdx = 0; $uIdx -lt $candidateUrls.Count; $uIdx++) {
                 $url = $candidateUrls[$uIdx]
                 for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    $inNetCall = $false
                     try {
                         if (Test-Path -LiteralPath $tmpPath) {
                             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
                         }
                         Push-Location -LiteralPath $destDir
                         try {
-                            Invoke-WebRequest -Uri $url -OutFile 'agent-onboard.exe.part' -UseBasicParsing -TimeoutSec 60
+                            if ($directMode -eq 'curl') {
+                                $inNetCall = $true
+                                $null = Invoke-CurlDirect -CurlPath $curlExe -Url $url -MaxTime 60 -OutFile 'agent-onboard.exe.part'
+                                $inNetCall = $false
+                            } else {
+                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; UseBasicParsing = $true; TimeoutSec = 60 }
+                                if ($directMode -eq 'noproxy') { $dlParams['NoProxy'] = $true }
+                                $inNetCall = $true
+                                Invoke-WebRequest @dlParams
+                                $inNetCall = $false
+                            }
                         } finally {
                             Pop-Location
                         }
@@ -233,12 +454,25 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         $downloaded = $true
                         break
                     } catch {
-                        $errMsg = $_.Exception.Message
-                        if (-not $errMsg) { $errMsg = "$_" }
-                        $downloadErrors += "${url} (attempt $attempt/3): $errMsg"
                         if (Test-Path -LiteralPath $tmpPath) {
                             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
                         }
+                        if ($inNetCall -and $directMode -eq 'none') {
+                            $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $langMode
+                            if ($null -ne $fb) {
+                                $directMode = $fb['Mode']
+                                if ($fb['ChangedWebProxy']) {
+                                    $origWebProxy = $fb['OrigWebProxy']
+                                    $changedWebProxy = $true
+                                }
+                                $curlExe = $fb['CurlExe']
+                                $attempt--
+                                continue
+                            }
+                        }
+                        $errMsg = $_.Exception.Message
+                        if (-not $errMsg) { $errMsg = "$_" }
+                        $downloadErrors += "${url} (attempt $attempt/3): $errMsg"
                         if ($attempt -lt 3) {
                             Write-Host "Download hiccup, retrying ($($attempt + 1)/3) in 2s..." -ForegroundColor Yellow
                             Start-Sleep -Seconds 2
@@ -286,13 +520,24 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $errMsg = $_.Exception.Message
         if (-not $errMsg) { $errMsg = "$_" }
         Write-Host "`n[Download Failed] $errMsg" -ForegroundColor Red
+        $activeAvs = @(Get-ActiveAntivirusNames)
+        if ($activeAvs.Count -gt 0) {
+            $avTarget = if ($destDir) { $destDir } else { '%LOCALAPPDATA%\agent-onboard\bin' }
+            Write-Host "[Active Antivirus] Detected: $($activeAvs -join ', '). If download or launch was blocked/quarantined, allowlist '$avTarget' in your security software." -ForegroundColor Yellow
+        }
         if ($langMode -ne 'FullLanguage') {
-            Write-Host "[Restricted Shell] PowerShell is running in $langMode mode (often set by enterprise policy), which may block scripted downloads or file hashing." -ForegroundColor Yellow
+            Write-Host "[Restricted Shell] PowerShell is in $langMode mode (caused by __PSLockdownPolicy, WDAC, or AppLocker), which can block scripted downloads or SHA-256 hashing." -ForegroundColor Yellow
+            Write-Host "  Fix: If __PSLockdownPolicy is set, unset it and reopen PowerShell; on WDAC/AppLocker-managed PCs, download the standalone .zip directly from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
         }
         Write-Host "If DNS is blocked or intercepted, try Windows built-in curl with DoH (Windows 11 / curl 7.62+):" -ForegroundColor Yellow
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
     } finally {
+        if ($changedWebProxy) {
+            try {
+                [Net.WebRequest]::DefaultWebProxy = $origWebProxy
+            } catch {}
+        }
         if ($changedSecProto -and $null -ne $origSecProto) {
             try {
                 [Net.ServicePointManager]::SecurityProtocol = $origSecProto
@@ -321,6 +566,10 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $launchErr = $_.Exception.Message
         if (-not $launchErr) { $launchErr = "$_" }
         Write-Host "`n[Launch Failed] Could not start ${exePath}: $launchErr" -ForegroundColor Red
+        $activeAvs = @(Get-ActiveAntivirusNames)
+        if ($activeAvs.Count -gt 0) {
+            Write-Host "[Active Antivirus] Detected: $($activeAvs -join ', '). If download or launch was blocked/quarantined, allowlist '$destDir' in your security software." -ForegroundColor Yellow
+        }
         Write-Host "Antivirus, Windows Defender, or Smart App Control may have blocked or quarantined the binary." -ForegroundColor Yellow
         Write-Host "Please allowlist '$destDir' or download manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
         if ($isFileInvoke) { exit 1 }
