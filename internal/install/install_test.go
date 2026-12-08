@@ -1129,3 +1129,172 @@ func TestCodexCLIInstallerProxyEnvPropagation(t *testing.T) {
 		}
 	}
 }
+
+func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
+	appHome := filepath.Join(t.TempDir(), "测试appHome")
+	nodeDir := filepath.Join(appHome, "node")
+	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("fake-node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"), []byte("fake-npm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(appHome, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+	pathStore := &memPathStore{val: existingPath}
+	st := state.New("0.2.0")
+	st.ManagedNodeDir = nodeDir
+	st.ManagedNodeVer = "v22.14.0"
+	rt := st.EnsureRuntime("node")
+	rt.InstallDir = nodeDir
+	rt.Version = "v22.14.0"
+	st.AddRuntimePathEntry("node", nodeDir)
+	st.ManagedBinDir = binDir
+	st.AddSelfPathEntry(binDir)
+	_, _ = AddUserPathEntries(pathStore, []string{nodeDir, binDir})
+
+	npmShim := func(pkgJS string) string {
+		return strings.Join([]string{
+			"@ECHO off",
+			"GOTO start",
+			":find_dp0",
+			"SET dp0=%~dp0",
+			"EXIT /b",
+			":start",
+			"SETLOCAL",
+			"CALL :find_dp0",
+			"",
+			`IF EXIST "%dp0%\node.exe" (`,
+			`  SET "_prog=%dp0%\node.exe"`,
+			`) ELSE (`,
+			`  SET "_prog=node"`,
+			`  SET PATHEXT=%PATHEXT:;.JS;=;%`,
+			`)`,
+			"",
+			`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "` + pkgJS + `" %*`,
+			"",
+		}, "\r\n")
+	}
+
+	// 1. Install Codex CLI into <appHome>/npm-global
+	codexInst := &CodexCLIInstaller{
+		AppHome:     appHome,
+		State:       st,
+		NpmRegistry: "https://registry.npmmirror.com",
+		PathStore:   pathStore,
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				if runtime.GOOS == "windows" {
+					npmGlobal := filepath.Join(appHome, "npm-global")
+					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte(npmShim(`%dp0%\node_modules\@openai\codex\bin\codex.js`)), 0o755)
+				}
+				return "added 1 package", nil
+			}
+			return "codex 0.174.0\n", nil
+		},
+	}
+	if err := codexInst.Install(context.Background()); err != nil {
+		t.Fatalf("codex install: %v", err)
+	}
+
+	// 2. Install Claude CLI into <appHome>/agents/claude/npm via NpmPackageInstaller
+	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
+	claudeInst := &NpmPackageInstaller{
+		AppHome:        appHome,
+		InstallDir:     claudeDir,
+		PackageName:    ClaudeNpmPackage,
+		BinaryName:     "claude",
+		DisplayNameStr: "Claude Code CLI",
+		AgentID:        "claude",
+		State:          st,
+		NpmRegistry:    "https://registry.npmmirror.com",
+		PathStore:      pathStore,
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				if runtime.GOOS == "windows" {
+					_ = os.WriteFile(filepath.Join(claudeDir, "claude.ps1"), []byte("ps1"), 0o644)
+					_ = os.WriteFile(filepath.Join(claudeDir, "claude.cmd"), []byte(npmShim(`%dp0%\node_modules\@anthropic-ai\claude-code\cli.js`)), 0o755)
+				}
+				return "added 1 package", nil
+			}
+			return "1.0.0 (Claude Code)\n", nil
+		},
+	}
+	if err := claudeInst.Install(context.Background()); err != nil {
+		t.Fatalf("claude install: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := os.Stat(filepath.Join(claudeDir, "claude.ps1")); !os.IsNotExist(err) {
+			t.Fatalf("expected claude.ps1 removed on Windows")
+		}
+		patched, err := os.ReadFile(filepath.Join(claudeDir, "claude.cmd"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isASCII(string(patched)) || !strings.Contains(string(patched), `%dp0%..\..\..\node\node.exe`) {
+			t.Fatalf("expected pure-ASCII relative managed node pin for claude.cmd, got:\n%s", string(patched))
+		}
+	}
+	if len(st.Runtimes["node"].UsedBy) != 2 {
+		t.Fatalf("expected node UsedBy=[codex, claude], got %v", st.Runtimes["node"].UsedBy)
+	}
+
+	// 3. Uninstall ONLY codex -> shared Node & Claude MUST survive!
+	full1, err := UninstallAgent(context.Background(), appHome, "codex", st, UninstallOptions{PathStore: pathStore})
+	if err != nil {
+		t.Fatalf("UninstallAgent(codex): %v", err)
+	}
+	if full1 {
+		t.Fatalf("expected fullTeardown=false while claude remains")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "npm-global")); !os.IsNotExist(err) {
+		t.Fatalf("expected codex npm-global removed")
+	}
+	if _, err := os.Stat(nodeDir); err != nil {
+		t.Fatalf("expected shared node preserved while claude uses it: %v", err)
+	}
+	if _, err := os.Stat(claudeDir); err != nil {
+		t.Fatalf("expected claude dir preserved: %v", err)
+	}
+	if strings.Contains(pathStore.val, filepath.Join(appHome, "npm-global")) {
+		t.Fatalf("expected codex PATH removed, got %q", pathStore.val)
+	}
+	if !strings.Contains(pathStore.val, nodeDir) || !strings.Contains(pathStore.val, claudeDir) {
+		t.Fatalf("expected node & claude PATH preserved, got %q", pathStore.val)
+	}
+
+	// 4. Uninstall last agent (claude) -> Node UsedBy becomes empty -> full zero-trace teardown!
+	full2, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
+	if err != nil {
+		t.Fatalf("UninstallAgent(claude): %v", err)
+	}
+	if !full2 {
+		t.Fatalf("expected fullTeardown=true after last agent removed")
+	}
+	if pathStore.val != existingPath {
+		t.Fatalf("expected PATH restored to %q, got %q", existingPath, pathStore.val)
+	}
+	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
+		t.Fatalf("expected appHome completely removed on zero-trace teardown")
+	}
+
+	if got := DefaultNpmInstallDir(appHome, "codex"); got != filepath.Join(appHome, "npm-global") {
+		t.Fatalf("DefaultNpmInstallDir(codex) = %q", got)
+	}
+	if got := DefaultNpmInstallDir(appHome, "claude"); got != filepath.Join(appHome, "agents", "claude", "npm") {
+		t.Fatalf("DefaultNpmInstallDir(claude) = %q", got)
+	}
+	if got := DefaultNpmInstallDir(appHome, "gemini"); got != filepath.Join(appHome, "agents", "gemini", "npm") {
+		t.Fatalf("DefaultNpmInstallDir(gemini) = %q", got)
+	}
+}

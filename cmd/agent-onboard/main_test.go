@@ -49,6 +49,13 @@ func TestIsJSONOutputModeDiagLogAndBundleHint(t *testing.T) {
 		{[]string{"uninstall", "--yes"}, false, false, true},
 		{[]string{"--version"}, false, false, false},
 		{[]string{"version"}, false, false, false},
+		{[]string{"--agent", "claude", "doctor", "--json"}, true, false, false},
+		{[]string{"--agent=claude", "doctor", "--json", "--bundle"}, true, false, false},
+		{[]string{"doctor", "--agent", "claude", "--json"}, true, false, false},
+		{[]string{"doctor", "--agent", "--json"}, false, true, true},
+		{[]string{"--agent", "claude", "doctor", "--bundle"}, false, true, false},
+		{[]string{"--agent", "claude", "uninstall", "--yes"}, false, false, true},
+		{[]string{"--agent", "claude", "--help"}, false, false, false},
 	}
 
 	for _, tc := range cases {

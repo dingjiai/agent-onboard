@@ -26,6 +26,7 @@ var fetchTextRetryDelay = time.Second
 type NodeInstaller struct {
 	AppHome       string
 	State         *state.State
+	UsedByAgent   string
 	MirrorBaseURL string
 	Mirrors       []string
 	HTTPClient    *http.Client
@@ -92,7 +93,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	if goos != "windows" {
 		return &ui.UserError{
 			Title: "当前平台暂不支持自动便携安装 Node.js",
-			Cause: fmt.Sprintf("v1 便携 Node 自动安装面向 Windows；当前平台为 %s/%s。", goos, goarch),
+			Cause: fmt.Sprintf("便携 Node 自动安装面向 Windows；当前平台为 %s/%s。", goos, goarch),
 			Fix:   []string{"请先在本机通过包管理器或 Node 官网安装 Node.js 18+ 后重新运行。"},
 		}
 	}
@@ -144,14 +145,11 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		_ = state.RemoveAllWithRetry(filepath.Join(nodeDir, shim))
 	}
 
-	npmGlobalDir := filepath.Join(n.AppHome, "npm-global")
-	_ = os.MkdirAll(npmGlobalDir, 0o755)
-
 	pathStore := n.PathStore
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	added, err := AddUserPathEntries(pathStore, []string{nodeDir, npmGlobalDir})
+	added, err := AddUserPathEntries(pathStore, []string{nodeDir})
 	if err != nil {
 		return &ui.UserError{
 			Title: "写入当前用户 PATH 失败",
@@ -181,14 +179,20 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 
 	if n.State != nil {
+		ver := strings.TrimSpace(out)
 		n.State.ManagedNodeDir = nodeDir
-		n.State.ManagedNodeVer = strings.TrimSpace(out)
-		n.State.ManagedNpmDir = npmGlobalDir
+		n.State.ManagedNodeVer = ver
+
+		rt := n.State.EnsureRuntime("node")
+		rt.InstallDir = nodeDir
+		rt.Version = ver
 		for _, p := range added {
-			n.State.AddPathEntry(p)
+			n.State.AddRuntimePathEntry("node", p)
 		}
-		n.State.AddPathEntry(nodeDir)
-		n.State.AddPathEntry(npmGlobalDir)
+		n.State.AddRuntimePathEntry("node", nodeDir)
+		if agentID := strings.TrimSpace(n.UsedByAgent); agentID != "" {
+			n.State.AddRuntimeUser("node", agentID)
+		}
 	}
 	return nil
 }
@@ -312,16 +316,19 @@ func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpat
 // Uninstall removes the managed portable Node directory.
 func (n *NodeInstaller) Uninstall(_ context.Context) error {
 	nodeDir := filepath.Join(n.AppHome, "node")
-	if n.State != nil && n.State.ManagedNodeDir != "" {
-		nodeDir = n.State.ManagedNodeDir
+	if n.State != nil {
+		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
+			nodeDir = rt.InstallDir
+		} else if strings.TrimSpace(n.State.ManagedNodeDir) != "" {
+			nodeDir = n.State.ManagedNodeDir
+		}
 	}
 	if err := state.RemoveAllWithRetry(nodeDir); err != nil {
 		return fmt.Errorf("删除托管 Node.js 目录失败：%w", err)
 	}
 	_ = state.RemoveAllWithRetry(nodeDir + ".old")
 	if n.State != nil {
-		n.State.ManagedNodeDir = ""
-		n.State.ManagedNodeVer = ""
+		n.State.RemoveRuntime("node")
 	}
 	return nil
 }

@@ -185,18 +185,22 @@ func runWithDeps(args []string, deps runDeps) int {
 // isJSONOutputMode reports whether args invoke `doctor --json` (not `--help`),
 // in which case stdout must stay strictly pure JSON without pause prompts or log files.
 func isJSONOutputMode(args []string) bool {
-	if len(args) < 2 || args[0] != "doctor" {
+	_, rest, err := cli.ExtractLeadingAgentFlag(args)
+	if err != nil {
+		return false
+	}
+	if len(rest) < 2 || rest[0] != "doctor" {
 		return false
 	}
 	jsonFlag := false
-	for i := 1; i < len(args); i++ {
-		a := args[i]
+	for i := 1; i < len(rest); i++ {
+		a := rest[i]
 		if a == "-h" || a == "--help" {
 			return false
 		}
 		lower := strings.ToLower(strings.TrimSpace(a))
 		switch lower {
-		case "--bundle-out", "-bundle-out":
+		case "--bundle-out", "-bundle-out", "--agent", "-agent":
 			i++
 		case "--json", "-json", "--json=true", "-json=true", "--json=1", "-json=1":
 			jsonFlag = true
@@ -210,17 +214,23 @@ func isJSONOutputMode(args []string) bool {
 // isDoctorBundleMode reports whether args invoke `doctor` with `--bundle` or `--bundle-out`
 // (and not `--help`).
 func isDoctorBundleMode(args []string) bool {
-	if len(args) < 2 || args[0] != "doctor" {
+	_, rest, err := cli.ExtractLeadingAgentFlag(args)
+	if err != nil {
+		return false
+	}
+	if len(rest) < 2 || rest[0] != "doctor" {
 		return false
 	}
 	bundleFlag := false
-	for i := 1; i < len(args); i++ {
-		a := args[i]
+	for i := 1; i < len(rest); i++ {
+		a := rest[i]
 		if a == "-h" || a == "--help" {
 			return false
 		}
 		lower := strings.ToLower(strings.TrimSpace(a))
 		switch {
+		case lower == "--agent" || lower == "-agent":
+			i++
 		case lower == "--bundle" || lower == "-bundle" ||
 			lower == "--bundle=true" || lower == "-bundle=true" ||
 			lower == "--bundle=1" || lower == "-bundle=1":
@@ -229,7 +239,7 @@ func isDoctorBundleMode(args []string) bool {
 			lower == "--bundle=0" || lower == "-bundle=0":
 			bundleFlag = false
 		case lower == "--bundle-out" || lower == "-bundle-out":
-			if i+1 < len(args) && strings.TrimSpace(args[i+1]) != "" {
+			if i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "" {
 				bundleFlag = true
 				i++
 			}
@@ -249,12 +259,16 @@ func shouldShowBundleHint(args []string) bool {
 	if isJSONOutputMode(args) || isDoctorBundleMode(args) {
 		return false
 	}
-	if len(args) > 0 {
-		switch args[0] {
+	_, rest, err := cli.ExtractLeadingAgentFlag(args)
+	if err != nil {
+		return true
+	}
+	if len(rest) > 0 {
+		switch rest[0] {
 		case "-h", "--help", "help", "-v", "-V", "--version", "version":
 			return false
 		}
-		for _, a := range args[1:] {
+		for _, a := range rest[1:] {
 			if a == "-h" || a == "--help" {
 				return false
 			}
@@ -272,11 +286,15 @@ func shouldEnableDiagLog(args []string) bool {
 	if isJSONOutputMode(args) {
 		return false
 	}
-	switch args[0] {
+	_, rest, err := cli.ExtractLeadingAgentFlag(args)
+	if err != nil || len(rest) == 0 {
+		return true
+	}
+	switch rest[0] {
 	case "-h", "--help", "help", "-v", "-V", "--version", "version", "uninstall":
 		return false
 	}
-	for _, a := range args[1:] {
+	for _, a := range rest[1:] {
 		if a == "-h" || a == "--help" {
 			return false
 		}

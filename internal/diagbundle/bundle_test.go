@@ -712,3 +712,87 @@ func TestCreateAtomicPartCleanupOnReplaceError(t *testing.T) {
 		t.Fatalf("expected target zip not to exist after failed replace, stat err=%v", err)
 	}
 }
+
+func TestDeniedNamesCoverClaudeSecretsAndExtraRules(t *testing.T) {
+	for _, denied := range []string{
+		"settings.json",
+		"sub/settings.local.json",
+		".claude.json",
+		".credentials.json",
+		"backups/old.json",
+		"backup-agent-onboard/manifest.json",
+		"auth.json",
+		"config.toml",
+	} {
+		if !isDeniedName(denied) {
+			t.Fatalf("expected %q to be denied by default", denied)
+		}
+	}
+	if !isDeniedNameWithExtras("custom-secret.yaml", []string{"custom-secret.yaml"}, nil) {
+		t.Fatalf("expected ExtraDeniedFiles to block custom-secret.yaml")
+	}
+	if !isDeniedNameWithExtras("agent-vault/info.txt", nil, []string{"agent-vault"}) {
+		t.Fatalf("expected ExtraExcludedDirs to block agent-vault/info.txt")
+	}
+	if isDeniedNameWithExtras("logs/run-1.jsonl", []string{"custom-secret.yaml"}, []string{"agent-vault"}) {
+		t.Fatalf("expected allowlisted log file not to be denied")
+	}
+
+	// Verify Create accepts AgentHomes, ExtraDeniedFiles, ExtraExcludedDirs cleanly and redacts Anthropic keys.
+	outZip := filepath.Join(t.TempDir(), "multi-agent.zip")
+	claudeHome := filepath.Join(t.TempDir(), ".claude")
+	res, err := Create(Options{
+		Version:           "v0.4.0",
+		OutputPath:        outZip,
+		AgentHomes:        []string{claudeHome},
+		ExtraDeniedFiles:  []string{"settings.json", ".claude.json"},
+		ExtraExcludedDirs: []string{"backups"},
+		Report: map[string]any{
+			"anthropic_api_key":    "sk-ant-leak-123456",
+			"anthropic_auth_token": "tok-ant-leak-789012",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create multi-agent bundle: %v", err)
+	}
+	files := readZipMap(t, res.Path)
+	if strings.Contains(files["doctor.json"], "sk-ant-leak") || strings.Contains(files["doctor.json"], "tok-ant-leak") {
+		t.Fatalf("doctor.json leaked anthropic credentials:\n%s", files["doctor.json"])
+	}
+
+	// Verify custom AgentHomes / CodexHome outside <HOME>/<TEMP> are masked with <AGENT_HOME>.
+	fakeHome := filepath.Join(t.TempDir(), "userhome")
+	fakeTemp := filepath.Join(t.TempDir(), "customtemp")
+	customClaudeDir := filepath.Join(t.TempDir(), "external-vault", "my-claude-dir")
+	customCodexDir := filepath.Join(t.TempDir(), "external-vault", "my-codex-dir")
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("LOCALAPPDATA", filepath.Join(fakeHome, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(fakeHome, "AppData", "Roaming"))
+	t.Setenv("TEMP", fakeTemp)
+	t.Setenv("TMP", fakeTemp)
+
+	outZip2 := filepath.Join(t.TempDir(), "custom-agent-homes.zip")
+	res2, err := Create(Options{
+		Version:       "v0.4.0",
+		OutputPath:    outZip2,
+		CodexHome:     customCodexDir,
+		AgentHomes:    []string{customClaudeDir},
+		UserHomeDirFn: func() (string, error) { return fakeHome, nil },
+		TempDirFn:     func() string { return fakeTemp },
+		Report: map[string]any{
+			"claude_cfg": filepath.Join(customClaudeDir, "settings.json"),
+			"codex_cfg":  filepath.Join(customCodexDir, "config.toml"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create custom agent homes bundle: %v", err)
+	}
+	files2 := readZipMap(t, res2.Path)
+	if strings.Contains(files2["doctor.json"], "my-claude-dir") || strings.Contains(files2["doctor.json"], "my-codex-dir") {
+		t.Fatalf("expected custom AgentHomes/CodexHome outside <HOME> to be masked, got:\n%s", files2["doctor.json"])
+	}
+	if !strings.Contains(files2["doctor.json"], "<AGENT_HOME>") {
+		t.Fatalf("expected <AGENT_HOME> placeholder in doctor.json, got:\n%s", files2["doctor.json"])
+	}
+}

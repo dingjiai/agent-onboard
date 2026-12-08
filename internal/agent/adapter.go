@@ -1,0 +1,83 @@
+package agent
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/verify"
+)
+
+// Meta describes static capabilities and security metadata for an AI coding agent adapter.
+type Meta struct {
+	ID                 string
+	DisplayName        string
+	ShortDesc          string
+	BinaryName         string
+	MinNodeMajor       int
+	Protocol           provider.Protocol
+	SensitiveFileNames []string
+	ExcludedDirNames   []string
+	SupportsLiveVerify bool
+}
+
+// RuntimeDeps carries injectable runtime dependencies from Engine into Adapter methods
+// so adapters remain pure, testable, and isolated from host state.
+type RuntimeDeps struct {
+	AppHome              string
+	ConfigHomeOverride   string
+	NpmRegistry          string
+	NpmRegistries        []string
+	TargetOS             string
+	HTTPClient           *http.Client
+	ProxyConfig          *netutil.ProxyConfig
+	PathStore            install.PathStore
+	MachinePathStore     install.PathStore
+	Runner               install.CommandRunner
+	LookPath             func(file string) (string, error)
+	LookToolFn           func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool)
+	DetectAppFn          func(ctx context.Context) (bool, string)
+	ConfigWriterOverride config.Writer
+}
+
+// DetectResult summarizes per-agent environment detection findings.
+type DetectResult struct {
+	AgentID        string
+	Installed      bool
+	Version        string
+	BinaryPath     string
+	CompanionFound bool
+	CompanionPath  string
+	Configured     bool
+	NeedsInstall   bool
+	InstallNotice  *detect.CheckItem
+	CheckItems     []detect.CheckItem
+	ExtraNotes     []string
+}
+
+// WrapUpInfo provides agent-specific post-onboarding launch instructions and warnings.
+type WrapUpInfo struct {
+	LaunchCommand   string
+	SamplePrompt    string
+	ExtraLaunchNote string
+	CompanionTitle  string
+	CompanionLines  []string
+	PrereqWarnings  []string
+}
+
+// Adapter is the narrow 8-method extension contract implemented per AI coding agent.
+type Adapter interface {
+	Meta() Meta
+	ConfigHome(deps RuntimeDeps) (string, error)
+	Detect(ctx context.Context, deps RuntimeDeps, host *detect.Report) (*DetectResult, error)
+	Install(ctx context.Context, deps RuntimeDeps, det *DetectResult, st *state.State) error
+	Config(deps RuntimeDeps) (config.Writer, error)
+	SelectModel(models []string) (selected string, isFallback bool)
+	Verify(ctx context.Context, deps RuntimeDeps, cfg *config.CurrentConfig) (*verify.ProbeResult, error)
+	WrapUpHints(det *DetectResult, writeRes *config.WriteResult) WrapUpInfo
+}

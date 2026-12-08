@@ -537,3 +537,31 @@ func TestDiagLoggerSync(t *testing.T) {
 		t.Fatalf("closed Sync() returned error: %v", err)
 	}
 }
+
+func TestScrubLogTextAnthropicEnvAndKVPatterns(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "ak-env-anthropic-key-887766")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "cr-env-anthropic-tok-443322")
+
+	raw := `env1=ak-env-anthropic-key-887766 env2=cr-env-anthropic-tok-443322 ` +
+		`{"ANTHROPIC_API_KEY":"ak-json-key-111","ANTHROPIC_AUTH_TOKEN":"cr-json-tok-222"} ` +
+		`anthropic_api_key=ak-plain-333 anthropic_auth_token='cr-single-444' ` +
+		`https://gw.example.com?anthropic_api_key=ak-query-555&anthropic_auth_token=cr-query-666`
+	got := ScrubLogText(raw)
+	for _, leaked := range []string{
+		"ak-env-anthropic-key-887766",
+		"cr-env-anthropic-tok-443322",
+		"ak-json-key-111",
+		"cr-json-tok-222",
+		"ak-plain-333",
+		"cr-single-444",
+		"ak-query-555",
+		"cr-query-666",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("Anthropic credential %q leaked in %q", leaked, got)
+		}
+	}
+	if again := ScrubLogText(got); again != got {
+		t.Fatalf("ScrubLogText not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+	}
+}

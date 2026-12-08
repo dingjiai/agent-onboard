@@ -22,15 +22,15 @@ var (
 	// OpenAI / provider sk-... keys (including sk-proj-...).
 	reSKToken = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)
 	// URL query string credentials (?api_key=..., &token=...). Excludes \ and quotes.
-	reQuerySecret = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|openai_api_key|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)=)([^&\s#"'` + "`" + `\\]+)`)
+	reQuerySecret = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)=)([^&\s#"'` + "`" + `\\]+)`)
 	// JSON-escaped quoted KV: \"api_key\": \"value\" or api_key = \"value\"
-	reJSONEscapedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:\\")?(?:api_key|apikey|openai_api_key|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)(?:\\")?\s*[:=]\s*\\")([^"\\]+)(\\")`)
+	reJSONEscapedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:\\")?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)(?:\\")?\s*[:=]\s*\\")([^"\\]+)(\\")`)
 	// Double-quoted JSON/TOML/KV: "api_key": "value" or api_key = "value"
-	reDoubleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*")([^"\\]+)(")`)
+	reDoubleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*")([^"\\]+)(")`)
 	// Single-quoted TOML/KV: 'api_key': 'value' or api_key = 'value'
-	reSingleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*')([^'\\]+)(')`)
+	reSingleQuotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])["']?(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)["']?\s*[:=]\s*')([^'\\]+)(')`)
 	// Unquoted KV / HTTP header: api_key=value or X-API-Key: value (including right after quotes in strings like {"msg":"api_key=val"})
-	reUnquotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:api_key|apikey|openai_api_key|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)\s*[:=]\s*)([^\s"'` + "`" + `\\,;&)}{]+)`)
+	reUnquotedKV = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\])(?:api_key|apikey|openai_api_key|anthropic_api_key|anthropic_auth_token|authorization|x-api-key|access_token|refresh_token|auth_token|client_secret|token|secret|password)\s*[:=]\s*)([^\s"'` + "`" + `\\,;&)}{]+)`)
 )
 
 // DiagLogger writes redacted JSONL diagnostic events for post-failure troubleshooting.
@@ -155,7 +155,7 @@ func collectSecrets(explicit []string) []string {
 			all = append(all, trimmed)
 		}
 	}
-	for _, envKey := range []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY"} {
+	for _, envKey := range []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		if v := strings.TrimSpace(os.Getenv(envKey)); len(v) >= 6 {
 			all = append(all, v)
 		}

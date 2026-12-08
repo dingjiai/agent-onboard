@@ -20,6 +20,59 @@ type App struct {
 	Date   string
 }
 
+// ExtractLeadingAgentFlag extracts a leading --agent <id> or --agent=<id>
+// (also accepting single-dash -agent) placed before any subcommand.
+// It is shared between cmd/agent-onboard/main.go (for JSON/bundle/diag-log detection)
+// and internal/cli/cli.go so pre-subcommand and post-subcommand --agent behave identically.
+func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err error) {
+	i := 0
+	for i < len(args) {
+		a := strings.TrimSpace(args[i])
+		lower := strings.ToLower(a)
+		switch {
+		case lower == "--agent" || lower == "-agent":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）")
+			}
+			val := strings.TrimSpace(args[i+1])
+			if val == "" || strings.HasPrefix(val, "-") {
+				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）")
+			}
+			if agentID != "" && !strings.EqualFold(agentID, val) {
+				return "", nil, fmt.Errorf("重复指定了不同的 --agent 参数：%q 与 %q", agentID, val)
+			}
+			agentID = strings.ToLower(val)
+			i += 2
+		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent="):
+			idx := strings.IndexByte(a, '=')
+			val := strings.TrimSpace(a[idx+1:])
+			if val == "" {
+				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent=codex 或 --agent=claude）")
+			}
+			if agentID != "" && !strings.EqualFold(agentID, val) {
+				return "", nil, fmt.Errorf("重复指定了不同的 --agent 参数：%q 与 %q", agentID, val)
+			}
+			agentID = strings.ToLower(val)
+			i++
+		default:
+			return agentID, args[i:], nil
+		}
+	}
+	return agentID, nil, nil
+}
+
+func mergeAgentFlag(cmd, leading, trailing string) (string, error) {
+	l := strings.ToLower(strings.TrimSpace(leading))
+	t := strings.ToLower(strings.TrimSpace(trailing))
+	if l != "" && t != "" && l != t {
+		return "", flagError(cmd, fmt.Errorf("重复指定了不同的 --agent 参数：%q 与 %q", l, t))
+	}
+	if t != "" {
+		return t, nil
+	}
+	return l, nil
+}
+
 // Run parses args strictly (zero-cobra, stdlib flag) and executes the requested command.
 func (a *App) Run(ctx context.Context, args []string) error {
 	if a.Engine == nil {
@@ -43,11 +96,19 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 	}
 
-	if len(args) == 0 {
+	leadingAgent, rest, err := ExtractLeadingAgentFlag(args)
+	if err != nil {
+		return flagError("agent-onboard", err)
+	}
+
+	if len(rest) == 0 {
+		if leadingAgent != "" {
+			return a.Engine.RunOnboarding(ctx, engine.ConfigureOptions{Agent: leadingAgent})
+		}
 		return a.Engine.RunDefault(ctx)
 	}
 
-	first := args[0]
+	first := rest[0]
 	switch first {
 	case "-h", "--help", "help":
 		a.printHelp(a.Engine.UI.Out)
@@ -56,36 +117,50 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printVersion(a.Engine.UI.Out)
 		return nil
 	case "doctor":
-		opts, showHelp, err := parseDoctorFlags(args[1:])
+		opts, showHelp, err := parseDoctorFlags(rest[1:])
 		if err != nil {
 			return err
 		}
 		if showHelp {
 			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard doctor [选项]
 
-只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、国内镜像连通性、Node.js、Codex CLI 与 Codex App 状态，不修改任何文件。
+只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、国内镜像连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code）状态，不修改任何文件。
 
 选项：
+  --agent <名称>          仅诊断指定助手（不填则诊断全部已支持助手）
   --json                  以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）
   --bundle                导出脱敏诊断包 ZIP 到桌面（不含 API Key 与敏感配置）
   --bundle-out <路径>     指定脱敏诊断包 ZIP 的输出文件或目录路径（自动启用 --bundle）`)
 			return nil
 		}
+		opts.Agent, err = mergeAgentFlag("doctor", leadingAgent, opts.Agent)
+		if err != nil {
+			return err
+		}
 		_, err = a.Engine.RunDoctorWithOptions(ctx, opts)
 		return err
 	case "install":
-		showHelp, err := parseEmptyFlags("install", args[1:])
+		opts, showHelp, err := parseInstallFlags(rest[1:])
 		if err != nil {
 			return err
 		}
 		if showHelp {
-			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard install\n\n自动从国内镜像安装便携版 Node.js LTS（如缺失或 <18）与 Codex CLI（@openai/codex），仅修改当前用户级目录与 PATH。")
+			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard install [选项]
+
+自动从国内镜像安装便携版 Node.js LTS（如缺失或 <18）与指定 AI 助手 CLI，仅修改当前用户级目录与 PATH。
+
+选项：
+  --agent <名称>       指定目标助手：codex（默认）或 claude`)
 			return nil
 		}
-		_, err = a.Engine.RunInstall(ctx)
+		opts.Agent, err = mergeAgentFlag("install", leadingAgent, opts.Agent)
+		if err != nil {
+			return err
+		}
+		_, err = a.Engine.RunInstallWithOptions(ctx, opts)
 		return err
 	case "configure":
-		opts, showHelp, err := parseConfigureFlags("configure", args[1:])
+		opts, showHelp, err := parseConfigureFlags("configure", rest[1:])
 		if err != nil {
 			return err
 		}
@@ -93,35 +168,54 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			a.printConfigureHelp(a.Engine.UI.Out)
 			return nil
 		}
+		opts.Agent, err = mergeAgentFlag("configure", leadingAgent, opts.Agent)
+		if err != nil {
+			return err
+		}
 		return a.Engine.RunConfigure(ctx, opts)
 	case "verify":
-		showHelp, err := parseEmptyFlags("verify", args[1:])
+		opts, showHelp, err := parseVerifyFlags(rest[1:])
 		if err != nil {
 			return err
 		}
 		if showHelp {
-			fmt.Fprintln(a.Engine.UI.Out, "用法：agent-onboard verify\n\n读取当前 ~/.codex 配置并显式发送一次极小额真实 POST /responses 对话探针以验证连通性（会产生极少正常调用费用）。")
+			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard verify [选项]
+
+读取当前已保存的助手配置并显式发送一次极小额真实对话探针以验证连通性（会产生极少正常调用费用）。
+
+选项：
+  --agent <名称>       指定目标助手：codex（默认）或 claude`)
 			return nil
 		}
-		return a.Engine.RunVerify(ctx)
+		opts.Agent, err = mergeAgentFlag("verify", leadingAgent, opts.Agent)
+		if err != nil {
+			return err
+		}
+		return a.Engine.RunVerifyWithOptions(ctx, opts)
 	case "uninstall":
-		opts, showHelp, err := parseUninstallFlags(args[1:])
+		opts, showHelp, err := parseUninstallFlags(rest[1:])
 		if err != nil {
 			return err
 		}
 		if showHelp {
 			fmt.Fprintln(a.Engine.UI.Out, `用法：agent-onboard uninstall [选项]
 
-还原首次写入前的 Codex 配置备份，并清理 agent-onboard 托管的 Node.js / Codex CLI 与用户级 PATH。
+还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、助手 CLI 与用户级 PATH。
 
 选项：
-  --yes     跳过交互确认
-  --force   忽略防篡改检查，强制还原备份配置`)
+  --agent <名称>       仅卸载指定助手（codex / claude；共享 Node 仍有引用时自动保留）
+  --all                还原并彻底卸载本机所有已托管助手、运行环境与工具本体
+  --yes                跳过交互确认
+  --force              忽略防篡改检查，强制还原备份配置`)
 			return nil
+		}
+		opts.Agent, err = mergeAgentFlag("uninstall", leadingAgent, opts.Agent)
+		if err != nil {
+			return err
 		}
 		return a.Engine.RunUninstall(ctx, opts)
 	case "update":
-		opts, showHelp, err := parseUpdateFlags(args[1:])
+		opts, showHelp, err := parseUpdateFlags(rest[1:])
 		if err != nil {
 			return err
 		}
@@ -135,16 +229,23 @@ func (a *App) Run(ctx context.Context, args []string) error {
   --manifest <URL>    指定自定义更新清单地址`)
 			return nil
 		}
+		if leadingAgent != "" {
+			return flagError("update", errors.New("update 命令不支持 --agent 参数"))
+		}
 		return a.Engine.RunUpdate(ctx, opts)
 	default:
 		if strings.HasPrefix(first, "-") {
-			opts, showHelp, err := parseConfigureFlags("agent-onboard", args)
+			opts, showHelp, err := parseConfigureFlags("agent-onboard", rest)
 			if err != nil {
 				return err
 			}
 			if showHelp {
 				a.printHelp(a.Engine.UI.Out)
 				return nil
+			}
+			opts.Agent, err = mergeAgentFlag("agent-onboard", leadingAgent, opts.Agent)
+			if err != nil {
+				return err
 			}
 			return a.Engine.RunOnboarding(ctx, opts)
 		}
@@ -172,34 +273,36 @@ func (a *App) printVersion(w io.Writer) {
 }
 
 func (a *App) printHelp(w io.Writer) {
-	fmt.Fprintln(w, `agent-onboard — Codex 一键安装与配置工具（开源 · 免管理员 · 国内镜像直连）
+	fmt.Fprintln(w, `agent-onboard — AI 编程助手一键安装与配置工具（开源 · 免管理员 · 国内镜像直连）
 
 用法：
-  agent-onboard                  默认一键上手（体检 → 装环境与 Codex CLI → 配 Key）
+  agent-onboard                  默认一键上手（体检 → 装运行环境与所选助手 → 配 Key）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard configure        重新修改接口地址、API Key 或默认模型
   agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
-  agent-onboard install          仅安装便携版 Node.js 与 Codex CLI
+  agent-onboard install          仅安装便携版 Node.js 与指定 AI 助手 CLI
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
 
 常用选项：
+  --agent <名称>                 指定目标助手：codex（默认）或 claude
   --base-url <URL>               提前指定 API 接口地址
   --model <ID>                   手动指定默认模型（不填则自动挑选）
   -h, --help                     显示本帮助信息
   -v, --version                  显示版本号
 
 提示：运行 "agent-onboard <子命令> --help" 可查看该子命令的详细选项。
-安全：API Key 仅保存在本机 ~/.codex/auth.json，支持交互隐藏输入或环境变量 AGENT_ONBOARD_API_KEY。`)
+安全：API Key 仅保存在本机对应助手配置目录，支持交互隐藏输入或环境变量 AGENT_ONBOARD_API_KEY。`)
 }
 
 func (a *App) printConfigureHelp(w io.Writer) {
 	fmt.Fprintln(w, `用法：agent-onboard configure [选项]
 
-配置或还原 Codex 接入参数（标准写入 ~/.codex/config.toml 与 auth.json，写前自动备份）。
+配置或还原指定 AI 助手的接入参数（写前自动备份原配置）。
 
 选项：
+  --agent <名称>       指定目标助手：codex（默认）或 claude
   --base-url <URL>     指定 API 接口地址
   --model <ID>         手动覆盖自动选择的默认模型
   --restore            还原首次写入前的配置备份
@@ -213,28 +316,60 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-func parseEmptyFlags(name string, args []string) (bool, error) {
-	fs := newFlagSet(name)
-	var help bool
+func parseInstallFlags(args []string) (engine.InstallOptions, bool, error) {
+	fs := newFlagSet("install")
+	var (
+		opts engine.InstallOptions
+		help bool
+	)
+	fs.StringVar(&opts.Agent, "agent", "", "")
 	fs.BoolVar(&help, "h", false, "")
 	fs.BoolVar(&help, "help", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return true, nil
+			return opts, true, nil
 		}
-		return false, flagError(name, err)
+		return opts, false, flagError("install", err)
 	}
 	if help {
-		return true, nil
+		return opts, true, nil
 	}
 	if fs.NArg() > 0 {
-		return false, &ui.UserError{
-			Title: fmt.Sprintf("命令 %s 不接受多余参数：%s", name, strings.Join(fs.Args(), " ")),
+		return opts, false, &ui.UserError{
+			Title: fmt.Sprintf("命令 install 不接受多余参数：%s", strings.Join(fs.Args(), " ")),
 			Cause: "参数数量超出预期。",
 			Fix:   []string{"运行 agent-onboard --help 查看正确用法。"},
 		}
 	}
-	return false, nil
+	return opts, false, nil
+}
+
+func parseVerifyFlags(args []string) (engine.VerifyOptions, bool, error) {
+	fs := newFlagSet("verify")
+	var (
+		opts engine.VerifyOptions
+		help bool
+	)
+	fs.StringVar(&opts.Agent, "agent", "", "")
+	fs.BoolVar(&help, "h", false, "")
+	fs.BoolVar(&help, "help", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return opts, true, nil
+		}
+		return opts, false, flagError("verify", err)
+	}
+	if help {
+		return opts, true, nil
+	}
+	if fs.NArg() > 0 {
+		return opts, false, &ui.UserError{
+			Title: fmt.Sprintf("命令 verify 不接受多余参数：%s", strings.Join(fs.Args(), " ")),
+			Cause: "参数数量超出预期。",
+			Fix:   []string{"运行 agent-onboard --help 查看正确用法。"},
+		}
+	}
+	return opts, false, nil
 }
 
 func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
@@ -243,6 +378,7 @@ func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
 		opts engine.DoctorOptions
 		help bool
 	)
+	fs.StringVar(&opts.Agent, "agent", "", "")
 	fs.BoolVar(&opts.JSON, "json", false, "")
 	fs.BoolVar(&opts.Bundle, "bundle", false, "")
 	fs.StringVar(&opts.BundleOut, "bundle-out", "", "")
@@ -277,6 +413,7 @@ func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, b
 		opts engine.ConfigureOptions
 		help bool
 	)
+	fs.StringVar(&opts.Agent, "agent", "", "")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "")
 	fs.StringVar(&opts.Model, "model", "", "")
 	fs.BoolVar(&opts.Yes, "yes", false, "")
@@ -310,6 +447,8 @@ func parseUninstallFlags(args []string) (engine.UninstallOptions, bool, error) {
 		opts engine.UninstallOptions
 		help bool
 	)
+	fs.StringVar(&opts.Agent, "agent", "", "")
+	fs.BoolVar(&opts.All, "all", false, "")
 	fs.BoolVar(&opts.Yes, "yes", false, "")
 	fs.BoolVar(&opts.Force, "force", false, "")
 	fs.BoolVar(&help, "h", false, "")

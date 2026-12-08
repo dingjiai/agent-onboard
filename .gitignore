@@ -4,3 +4,4 @@
 /.vm/
 /cmd/agent-onboard/rsrc_windows_*.syso
 *.test
+/测试用供应商.txt

@@ -18,19 +18,44 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+// Protocol identifies the upstream API protocol family used by an AI coding agent.
+type Protocol string
+
+const (
+	ProtocolOpenAIResponses   Protocol = "openai_responses"
+	ProtocolAnthropicMessages Protocol = "anthropic_messages"
+)
+
 const (
 	// FallbackCodexModel is only used if the upstream gateway disables /models (HTTP 404).
 	FallbackCodexModel = "gpt-5-codex"
+	// FallbackClaudeModel is only used if an Anthropic gateway disables /v1/models (HTTP 404).
+	FallbackClaudeModel = "claude-sonnet-4-5"
+
+	AuthSchemeBearer  = "bearer"
+	AuthSchemeXAPIKey = "x-api-key"
+	AnthropicVersion  = "2023-06-01"
+
 	defaultHTTPTimeout = 15 * time.Second
 )
 
-// ModelsResult captures the result of validating an API key via GET /models
-// and automatically choosing a default Codex model.
+// ProbeModelsOptions configures protocol-aware free GET /models probing.
+type ProbeModelsOptions struct {
+	Protocol      Protocol
+	BaseURL       string
+	APIKey        string
+	SelectModel   func(models []string) string
+	FallbackModel string
+}
+
+// ModelsResult captures the result of validating an API key via free GET /models
+// and automatically choosing a default model.
 type ModelsResult struct {
 	ResolvedBaseURL         string
 	Models                  []string
 	SelectedModel           string
 	ModelsEndpointAvailable bool
+	AuthScheme              string // "bearer" or "x-api-key"
 }
 
 // NormalizeKey trims whitespace and verifies the key is structurally safe.
@@ -88,6 +113,25 @@ func NormalizeBaseURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+// NormalizeAnthropicBaseURL normalizes a BaseURL for Anthropic / Claude Code by stripping
+// any trailing "/v1" path segment (since Anthropic SDK / Claude Code appends "/v1/messages").
+func NormalizeAnthropicBaseURL(raw string) (string, error) {
+	base, err := NormalizeBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base, nil
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if strings.HasSuffix(strings.ToLower(p), "/v1") {
+		u.Path = strings.TrimRight(p[:len(p)-3], "/")
+		return strings.TrimRight(u.String(), "/"), nil
+	}
+	return base, nil
+}
+
 // CandidateBaseURLs builds ordered candidate base URLs so users who omit /v1 still succeed.
 func CandidateBaseURLs(normalizedBase string) []string {
 	base := strings.TrimRight(normalizedBase, "/")
@@ -108,11 +152,25 @@ func CandidateBaseURLs(normalizedBase string) []string {
 // ProbeModels validates the API key using free GET /models (zero token billing)
 // and automatically selects the best available Codex model.
 func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
-	base, err := NormalizeBaseURL(rawBaseURL)
-	if err != nil {
-		return nil, err
+	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
+		Protocol:      ProtocolOpenAIResponses,
+		BaseURL:       rawBaseURL,
+		APIKey:        apiKey,
+		SelectModel:   SelectDefaultCodexModel,
+		FallbackModel: FallbackCodexModel,
+	})
+}
+
+// ProbeModelsWithOptions validates an API key using free GET /models according to opts.Protocol.
+// For ProtocolAnthropicMessages, trailing "/v1" is stripped from ResolvedBaseURL, requests hit
+// "<base>/v1/models" with "anthropic-version: 2023-06-01", and Bearer auth is tried first with
+// automatic single fallback to "x-api-key" on HTTP 401/403.
+func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions) (*ModelsResult, error) {
+	proto := opts.Protocol
+	if proto == "" {
+		proto = ProtocolOpenAIResponses
 	}
-	key, err := NormalizeKey(apiKey)
+	key, err := NormalizeKey(opts.APIKey)
 	if err != nil {
 		return nil, err
 	}
@@ -122,49 +180,65 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 		httpClient = netutil.NewHTTPClient(defaultHTTPTimeout, proxyCfg)
 	}
 
+	switch proto {
+	case ProtocolAnthropicMessages:
+		return probeAnthropicModels(ctx, httpClient, proxyCfg, opts, key)
+	case ProtocolOpenAIResponses:
+		return probeOpenAIModels(ctx, httpClient, proxyCfg, opts, key)
+	default:
+		return nil, fmt.Errorf("不支持的接口协议：%q", proto)
+	}
+}
+
+func probeOpenAIModels(
+	ctx context.Context,
+	httpClient *http.Client,
+	proxyCfg netutil.ProxyConfig,
+	opts ProbeModelsOptions,
+	key string,
+) (*ModelsResult, error) {
+	base, err := NormalizeBaseURL(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	selectFn := opts.SelectModel
+	if selectFn == nil {
+		selectFn = SelectDefaultCodexModel
+	}
+	fallback := strings.TrimSpace(opts.FallbackModel)
+	if fallback == "" {
+		fallback = FallbackCodexModel
+	}
+
 	candidates := CandidateBaseURLs(base)
 	var lastNotFound bool
 
 	for _, candidate := range candidates {
-		models, status, reqErr := fetchModels(ctx, httpClient, candidate, key)
+		endpoint := strings.TrimRight(candidate, "/") + "/models"
+		models, status, reqErr := fetchModelsEndpoint(ctx, httpClient, endpoint, map[string]string{
+			"Authorization": "Bearer " + key,
+			"Accept":        "application/json",
+		})
 		if reqErr != nil {
-			fix := []string{
-				"检查接口地址（BaseURL）是否拼写正确。",
-				"检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。",
-			}
-			if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
-				fix = append([]string{hint}, fix...)
-			}
-			return nil, &ui.UserError{
-				Title: "无法连接到接口地址",
-				Cause: ui.Redact(fmt.Sprintf("请求 %s/models 失败：%v", candidate, reqErr), key),
-				Fix:   fix,
-				Err:   reqErr,
-			}
+			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
 		}
 
 		switch {
 		case status >= 200 && status < 300:
-			selected := SelectDefaultCodexModel(models)
+			selected := selectFn(models)
 			if selected == "" {
-				selected = FallbackCodexModel
+				selected = fallback
 			}
 			return &ModelsResult{
 				ResolvedBaseURL:         candidate,
 				Models:                  models,
 				SelectedModel:           selected,
 				ModelsEndpointAvailable: true,
+				AuthScheme:              AuthSchemeBearer,
 			}, nil
 
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			return nil, &ui.UserError{
-				Title: "API Key 验证未通过",
-				Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）。", status),
-				Fix: []string{
-					"检查 API Key 是否复制完整、是否已过期或被禁用。",
-					"确认该 Key 与你填写的接口地址属于同一家服务商。",
-				},
-			}
+			return nil, buildUnauthorizedError(status)
 
 		case status == http.StatusNotFound:
 			lastNotFound = true
@@ -173,7 +247,7 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 		default:
 			return nil, &ui.UserError{
 				Title: "服务商接口返回异常",
-				Cause: fmt.Sprintf("请求 %s/models 返回 HTTP %d。", candidate, status),
+				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d。", endpoint, status),
 				Fix: []string{
 					"稍后重试，或检查服务商状态页是否正常运行。",
 					"确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。",
@@ -186,25 +260,152 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 		return &ModelsResult{
 			ResolvedBaseURL:         candidates[0],
 			Models:                  nil,
-			SelectedModel:           FallbackCodexModel,
+			SelectedModel:           fallback,
 			ModelsEndpointAvailable: false,
+			AuthScheme:              AuthSchemeBearer,
 		}, nil
 	}
 
 	return nil, errors.New("模型列表探测未返回有效结果")
 }
 
-func fetchModels(ctx context.Context, httpClient *http.Client, baseURL, apiKey string) ([]string, int, error) {
+func probeAnthropicModels(
+	ctx context.Context,
+	httpClient *http.Client,
+	proxyCfg netutil.ProxyConfig,
+	opts ProbeModelsOptions,
+	key string,
+) (*ModelsResult, error) {
+	base, err := NormalizeAnthropicBaseURL(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	fallback := strings.TrimSpace(opts.FallbackModel)
+	if fallback == "" {
+		fallback = FallbackClaudeModel
+	}
+	selectFn := opts.SelectModel
+	if selectFn == nil {
+		selectFn = func(models []string) string {
+			if len(models) > 0 {
+				return models[0]
+			}
+			return ""
+		}
+	}
+
+	endpoint := strings.TrimRight(base, "/") + "/v1/models"
+	attempts := []struct {
+		scheme  string
+		headers map[string]string
+	}{
+		{
+			scheme: AuthSchemeBearer,
+			headers: map[string]string{
+				"Authorization":     "Bearer " + key,
+				"anthropic-version": AnthropicVersion,
+				"Accept":            "application/json",
+			},
+		},
+		{
+			scheme: AuthSchemeXAPIKey,
+			headers: map[string]string{
+				"x-api-key":         key,
+				"anthropic-version": AnthropicVersion,
+				"Accept":            "application/json",
+			},
+		},
+	}
+
+	for i, attempt := range attempts {
+		models, status, reqErr := fetchModelsEndpoint(ctx, httpClient, endpoint, attempt.headers)
+		if reqErr != nil {
+			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
+		}
+
+		switch {
+		case status >= 200 && status < 300:
+			selected := selectFn(models)
+			if selected == "" {
+				selected = fallback
+			}
+			return &ModelsResult{
+				ResolvedBaseURL:         base,
+				Models:                  models,
+				SelectedModel:           selected,
+				ModelsEndpointAvailable: true,
+				AuthScheme:              attempt.scheme,
+			}, nil
+
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+			if i+1 < len(attempts) {
+				// Automatic single fallback from Bearer to x-api-key.
+				continue
+			}
+			return nil, buildUnauthorizedError(status)
+
+		case status == http.StatusNotFound:
+			return &ModelsResult{
+				ResolvedBaseURL:         base,
+				Models:                  nil,
+				SelectedModel:           fallback,
+				ModelsEndpointAvailable: false,
+				AuthScheme:              attempt.scheme,
+			}, nil
+
+		default:
+			return nil, &ui.UserError{
+				Title: "服务商接口返回异常",
+				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d。", endpoint, status),
+				Fix: []string{
+					"稍后重试，或检查服务商状态页是否正常运行。",
+					"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
+				},
+			}
+		}
+	}
+
+	return nil, errors.New("模型列表探测未返回有效结果")
+}
+
+func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {
+	fix := []string{
+		"检查接口地址（BaseURL）是否拼写正确。",
+		"检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。",
+	}
+	if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
+		fix = append([]string{hint}, fix...)
+	}
+	return &ui.UserError{
+		Title: "无法连接到接口地址",
+		Cause: ui.Redact(fmt.Sprintf("请求 %s 失败：%v", endpoint, reqErr), key),
+		Fix:   fix,
+		Err:   reqErr,
+	}
+}
+
+func buildUnauthorizedError(status int) error {
+	return &ui.UserError{
+		Title: "API Key 验证未通过",
+		Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）。", status),
+		Fix: []string{
+			"检查 API Key 是否复制完整、是否已过期或被禁用。",
+			"确认该 Key 与你填写的接口地址属于同一家服务商。",
+		},
+	}
+}
+
+func fetchModelsEndpoint(ctx context.Context, httpClient *http.Client, endpoint string, headers map[string]string) ([]string, int, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
 	defer cancel()
 
-	endpoint := strings.TrimRight(baseURL, "/") + "/models"
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Accept", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {

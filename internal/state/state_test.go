@@ -200,3 +200,95 @@ func TestRetryFileOpBackoffAndHelpers(t *testing.T) {
 		t.Fatalf("expected sub dir to be removed")
 	}
 }
+
+func TestStateV1ToV2LosslessMigrationAndExclusivePathDiff(t *testing.T) {
+	dir := t.TempDir()
+	v1JSON := `{
+  "schema_version": 1,
+  "tool_version": "0.1.0",
+  "completed_steps": ["doctor", "install", "configure"],
+  "managed_node_dir": "C:\\app\\node",
+  "managed_node_version": "v22.14.0",
+  "managed_npm_dir": "C:\\app\\npm-global",
+  "managed_bin_dir": "C:\\app\\bin",
+  "managed_codex": true,
+  "added_path_entries": ["C:\\app\\node", "C:\\app\\npm-global", "C:\\app\\bin"],
+  "config_backups": {"codex": "C:\\Users\\u\\.codex\\backup-agent-onboard"}
+}`
+	if err := os.WriteFile(filepath.Join(dir, stateFileName), []byte(v1JSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Load(dir, "0.2.0")
+	if err != nil {
+		t.Fatalf("Load v1: %v", err)
+	}
+	if st.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("SchemaVersion = %d, want %d", st.SchemaVersion, CurrentSchemaVersion)
+	}
+	nodeRT := st.Runtimes["node"]
+	if nodeRT == nil || nodeRT.InstallDir != `C:\app\node` || nodeRT.Version != "v22.14.0" {
+		t.Fatalf("migrated node runtime = %+v", nodeRT)
+	}
+	if len(nodeRT.UsedBy) != 1 || nodeRT.UsedBy[0] != "codex" {
+		t.Fatalf("node UsedBy = %v, want [codex]", nodeRT.UsedBy)
+	}
+	codexAg := st.Agents["codex"]
+	if codexAg == nil || !codexAg.ManagedInstall || codexAg.InstallDir != `C:\app\npm-global` || codexAg.BackupDir == "" {
+		t.Fatalf("migrated codex agent = %+v", codexAg)
+	}
+	if len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != `C:\app\bin` {
+		t.Fatalf("SelfPathEntries = %v, want [C:\\app\\bin]", st.SelfPathEntries)
+	}
+
+	// Add second agent "claude" sharing node runtime and having its own npm dir.
+	claudeAg := st.EnsureAgent("claude")
+	claudeAg.InstallKind = "npm"
+	claudeAg.ManagedInstall = true
+	claudeAg.InstallDir = `C:\app\agents\claude\npm`
+	st.AddAgentPathEntry("claude", `C:\app\agents\claude\npm`)
+	st.AddAgentPathEntry("claude", `C:\app\agents\claude\npm`) // idempotent
+	st.AddRuntimeUser("node", "claude")
+	st.AddRuntimeUser("node", "claude") // idempotent
+	st.MarkAgentStep("claude", "install")
+	st.MarkAgentStep("claude", "install")
+
+	if len(st.Runtimes["node"].UsedBy) != 2 {
+		t.Fatalf("node UsedBy = %v, want 2 unique users", st.Runtimes["node"].UsedBy)
+	}
+	if !st.HasAgentStep("claude", "install") {
+		t.Fatalf("expected claude install step recorded")
+	}
+
+	// Exclusive PATH for codex must only contain C:\app\npm-global (NOT node, NOT bin, NOT claude).
+	codexExcl := st.ExclusivePathEntriesForAgent("codex")
+	if len(codexExcl) != 1 || codexExcl[0] != `C:\app\npm-global` {
+		t.Fatalf("ExclusivePathEntriesForAgent(codex) = %v, want [C:\\app\\npm-global]", codexExcl)
+	}
+	// If claude also shared a path with codex, it must not appear in exclusive list.
+	st.AddAgentPathEntry("claude", `C:\app\node`)
+	if nodeExcl := st.ExclusivePathEntriesForRuntime("node"); len(nodeExcl) != 0 {
+		t.Fatalf("node path still referenced by claude, expected empty exclusive list, got %v", nodeExcl)
+	}
+
+	// Remove codex from node UsedBy -> 1 user ("claude") remains.
+	if rem := st.RemoveRuntimeUser("node", "codex"); rem != 1 {
+		t.Fatalf("remaining node users = %d, want 1", rem)
+	}
+	st.RemoveAgent("codex")
+	if st.Agents["codex"] != nil || st.ManagedCodex {
+		t.Fatalf("expected codex removed from state")
+	}
+
+	// Save & reload v2 state cleanly.
+	if err := Save(dir, st); err != nil {
+		t.Fatalf("Save v2: %v", err)
+	}
+	reloaded, err := Load(dir, "0.2.0")
+	if err != nil {
+		t.Fatalf("Reload v2: %v", err)
+	}
+	if reloaded.Agents["claude"] == nil || len(reloaded.Runtimes["node"].UsedBy) != 1 || reloaded.Runtimes["node"].UsedBy[0] != "claude" {
+		t.Fatalf("reloaded v2 state mismatch: agents=%+v runtimes=%+v", reloaded.Agents, reloaded.Runtimes)
+	}
+}

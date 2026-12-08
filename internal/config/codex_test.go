@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	toml "github.com/pelletier/go-toml/v2"
 )
 
 func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
@@ -33,6 +35,9 @@ func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
 	if len(res.WrittenPaths) != 2 {
 		t.Fatalf("expected 2 written paths, got %v", res.WrittenPaths)
 	}
+	if len(res.AppliedDefaults) != 0 {
+		t.Fatalf("expected no platform defaults when TargetOS is empty, got %v", res.AppliedDefaults)
+	}
 
 	gotTOML, err := os.ReadFile(filepath.Join(dir, "config.toml"))
 	if err != nil {
@@ -45,6 +50,9 @@ func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
 	if !strings.Contains(sTOML, `requires_openai_auth = true`) || strings.Contains(sTOML, "sk-test-secret-1234567890") {
 		t.Fatalf("unexpected config.toml content:\n%s", sTOML)
 	}
+	if strings.Contains(sTOML, "[windows]") {
+		t.Fatalf("must not write [windows] when TargetOS is empty:\n%s", sTOML)
+	}
 
 	gotAuth, err := os.ReadFile(filepath.Join(dir, "auth.json"))
 	if err != nil {
@@ -54,13 +62,20 @@ func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
 		t.Fatalf("unexpected auth.json:\n%s", string(gotAuth))
 	}
 
-	// Verify manifest never stores plaintext key.
+	// Verify manifest v2 never stores plaintext key.
 	manifestBytes, err := os.ReadFile(filepath.Join(w.BackupDir(), manifestFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(manifestBytes), "sk-test-secret-1234567890") {
 		t.Fatalf("manifest leaked API key!")
+	}
+	m, err := ReadManifest(w.BackupDir())
+	if err != nil {
+		t.Fatalf("ReadManifest: %v", err)
+	}
+	if m.SchemaVersion != ManifestSchemaV2 {
+		t.Fatalf("expected manifest schema v2, got %d", m.SchemaVersion)
 	}
 
 	// Verify ReadCurrent reads back exact values.
@@ -72,15 +87,22 @@ func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
 		t.Fatalf("unexpected ReadCurrent: %+v", cur)
 	}
 
-	// Tamper check: manual edit blocks non-forced Restore.
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(gotTOML, []byte("# manual edit\n")...), 0o600); err != nil {
+	// Dual Contract Part A: tampering a managed overwrite key blocks non-forced Restore
+	// and leaves auth.json untouched (two-phase pre-check).
+	tamperedTOML := strings.Replace(sTOML, `model = "gpt-5.4-codex"`, `model = "my-custom-model"`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tamperedTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Restore(RestoreOptions{Force: false}); err == nil {
-		t.Fatalf("expected tamper protection error on Restore")
+		t.Fatalf("expected tamper protection error when managed key model was modified")
+	}
+	// Ensure auth.json was NOT reverted during the blocked Restore.
+	authAfterBlock, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if !strings.Contains(string(authAfterBlock), "sk-test-secret-1234567890") {
+		t.Fatalf("auth.json was mutated despite blocked Restore:\n%s", string(authAfterBlock))
 	}
 
-	// Forced restore succeeds and reverts both files cleanly.
+	// Forced restore succeeds and reverts both files cleanly to exact original snapshots.
 	if err := w.Restore(RestoreOptions{Force: true}); err != nil {
 		t.Fatalf("Restore force: %v", err)
 	}
@@ -91,6 +113,470 @@ func TestCodexWriterPreservesCommentsAndRestores(t *testing.T) {
 	}
 	if string(restoredAuth) != origAuth {
 		t.Fatalf("restored auth.json mismatch:\n%s", string(restoredAuth))
+	}
+}
+
+func TestCodexWriterDualContractSurgicalRestorePreservesUnmanagedEditsAndTokens(t *testing.T) {
+	dir := t.TempDir()
+	origTOML := "# My personal Codex config\napproval_policy = \"on-request\"\nmodel = \"old-model\"\n\n[tui]\ntheme = \"dark\"\n"
+	origAuth := "{\n  \"other_field\": \"keep-me\"\n}\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(origAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-test-secret-1234567890",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// Simulate Codex first launch & user adding unmanaged sections/comments and auth tokens.
+	writtenTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	appendedTOML := string(writtenTOML) + "\n# manual edit\n[projects.\"D:/repo\"]\ntrust_level = \"trusted\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(appendedTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writtenAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	var authObj map[string]any
+	if err := json.Unmarshal(writtenAuth, &authObj); err != nil {
+		t.Fatal(err)
+	}
+	authObj["tokens"] = map[string]any{"access_token": "oauth-tok-keep"}
+	authWithTokens, _ := json.MarshalIndent(authObj, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), append(authWithTokens, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-forced Restore MUST succeed surgically, reverting managed entries while preserving external additions.
+	if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("surgical Restore failed: %v", err)
+	}
+
+	afterTOMLBytes, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterTOML := string(afterTOMLBytes)
+	if err := ValidateTOML(afterTOMLBytes); err != nil {
+		t.Fatalf("surgically restored config.toml is invalid TOML: %v\n%s", err, afterTOML)
+	}
+	if !strings.Contains(afterTOML, `model = "old-model"`) {
+		t.Fatalf("expected original model restored:\n%s", afterTOML)
+	}
+	if strings.Contains(afterTOML, "model_provider") || strings.Contains(afterTOML, "[model_providers.custom]") {
+		t.Fatalf("expected newly added managed provider entries removed:\n%s", afterTOML)
+	}
+	if !strings.Contains(afterTOML, "# manual edit") || !strings.Contains(afterTOML, `trust_level = "trusted"`) || !strings.Contains(afterTOML, `theme = "dark"`) {
+		t.Fatalf("expected unmanaged comments/sections preserved:\n%s", afterTOML)
+	}
+
+	afterAuthBytes, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterAuth map[string]any
+	if err := json.Unmarshal(afterAuthBytes, &afterAuth); err != nil {
+		t.Fatalf("invalid restored auth.json: %v", err)
+	}
+	if _, hasKey := afterAuth["OPENAI_API_KEY"]; hasKey {
+		t.Fatalf("expected newly added OPENAI_API_KEY removed, got %+v", afterAuth)
+	}
+	if afterAuth["other_field"] != "keep-me" {
+		t.Fatalf("lost original auth.json field: %+v", afterAuth)
+	}
+	tokens, ok := afterAuth["tokens"].(map[string]any)
+	if !ok || tokens["access_token"] != "oauth-tok-keep" {
+		t.Fatalf("lost Codex-added tokens in auth.json: %+v", afterAuth)
+	}
+}
+
+func TestCodexWriterTamperedAuthKeyBlocksRestoreWithoutMutatingTOML(t *testing.T) {
+	dir := t.TempDir()
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-orig-managed-123456",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tamper OPENAI_API_KEY in auth.json.
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{\n  \"OPENAI_API_KEY\": \"sk-user-replaced-999999\"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Restore(RestoreOptions{Force: false}); err == nil {
+		t.Fatalf("expected tamper block when OPENAI_API_KEY was edited")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.toml")); err != nil {
+		t.Fatalf("config.toml should remain intact when Restore is blocked: %v", err)
+	}
+}
+
+func TestCodexWriterWindowsSandboxSixBoundaries(t *testing.T) {
+	t.Run("1_FreshInstall_TargetOS_Windows_AppliesAndRestoresCleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+
+		previews, err := w.PreviewDefaults("windows")
+		if err != nil {
+			t.Fatalf("PreviewDefaults(windows): %v", err)
+		}
+		if len(previews) != 1 || previews[0].Key != CodexWindowsSandboxDefaultKey || previews[0].AlreadySet || previews[0].Tier != 2 {
+			t.Fatalf("unexpected PreviewDefaults: %+v", previews)
+		}
+
+		res, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-win-fresh-12345678",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		})
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if len(res.AppliedDefaults) != 1 || res.AppliedDefaults[0] != CodexWindowsSandboxDefaultKey {
+			t.Fatalf("expected AppliedDefaults=[windows.sandbox], got %v", res.AppliedDefaults)
+		}
+
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		var doc map[string]any
+		if err := toml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("invalid TOML: %v\n%s", err, string(raw))
+		}
+		winTbl, ok := doc["windows"].(map[string]any)
+		if !ok || winTbl["sandbox"] != "unelevated" {
+			t.Fatalf("expected [windows] sandbox=unelevated, got %+v\n%s", doc["windows"], string(raw))
+		}
+
+		// Append Codex project trust section and verify surgical restore deletes [windows] too
+		// while preserving [projects.*].
+		appended := string(raw) + "\n[projects.\"C:/demo\"]\ntrust_level = \"trusted\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(appended), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		after, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(after), "[windows]") || strings.Contains(string(after), "sandbox") || strings.Contains(string(after), "model_provider") {
+			t.Fatalf("expected managed [windows] and connection keys removed:\n%s", string(after))
+		}
+		if !strings.Contains(string(after), `trust_level = "trusted"`) {
+			t.Fatalf("expected Codex-added [projects] preserved:\n%s", string(after))
+		}
+	})
+
+	t.Run("2_EmptyOrNonWindows_TargetOS_NeverWritesWindowsSection", func(t *testing.T) {
+		for _, targetOS := range []string{"", "linux", "darwin"} {
+			dir := t.TempDir()
+			w := NewCodexWriter(dir)
+			previews, err := w.PreviewDefaults(targetOS)
+			if err != nil {
+				t.Fatalf("PreviewDefaults(%q): %v", targetOS, err)
+			}
+			if len(previews) != 0 {
+				t.Fatalf("expected empty previews for TargetOS=%q, got %+v", targetOS, previews)
+			}
+			res, err := w.Write(WriteOptions{
+				BaseURL:  "https://api.example.com/v1",
+				APIKey:   "sk-nonwin-12345678",
+				Model:    "gpt-5.4-codex",
+				TargetOS: targetOS,
+			})
+			if err != nil {
+				t.Fatalf("Write(%q): %v", targetOS, err)
+			}
+			if len(res.AppliedDefaults) != 0 {
+				t.Fatalf("expected no AppliedDefaults for TargetOS=%q, got %v", targetOS, res.AppliedDefaults)
+			}
+			raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+			if strings.Contains(string(raw), "[windows]") || strings.Contains(string(raw), "sandbox") {
+				t.Fatalf("TargetOS=%q unexpectedly wrote windows section:\n%s", targetOS, string(raw))
+			}
+		}
+	})
+
+	t.Run("3_ExistingWindowsSectionWithoutSandbox_InsertsInPlaceNoDuplicateHeader", func(t *testing.T) {
+		dir := t.TempDir()
+		orig := "# user header\n[windows]\n# keep comment\nfoo = \"bar\"\n\n[tui]\ntheme = \"dark\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		res, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-win-existing-sec-1234",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		})
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if len(res.AppliedDefaults) != 1 || res.AppliedDefaults[0] != CodexWindowsSandboxDefaultKey {
+			t.Fatalf("expected windows.sandbox applied, got %v", res.AppliedDefaults)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		s := string(raw)
+		if count := strings.Count(s, "[windows]"); count != 1 {
+			t.Fatalf("expected exactly 1 [windows] header, got %d:\n%s", count, s)
+		}
+		var doc map[string]any
+		if err := toml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("invalid TOML: %v\n%s", err, s)
+		}
+		winTbl := doc["windows"].(map[string]any)
+		if winTbl["foo"] != "bar" || winTbl["sandbox"] != "unelevated" {
+			t.Fatalf("unexpected [windows] map: %+v", winTbl)
+		}
+
+		// Append unmanaged comment and run surgical restore: must delete sandbox ONLY and keep [windows] + foo = "bar".
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("\n# extra user comment\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("surgical Restore: %v", err)
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		afterStr := string(after)
+		if !strings.Contains(afterStr, "[windows]") || !strings.Contains(afterStr, `foo = "bar"`) || !strings.Contains(afterStr, "# extra user comment") {
+			t.Fatalf("expected existing [windows] and user settings preserved:\n%s", afterStr)
+		}
+		if strings.Contains(afterStr, "sandbox") {
+			t.Fatalf("expected managed sandbox removed:\n%s", afterStr)
+		}
+	})
+
+	t.Run("4_ExistingSandboxValues_NeverDowngradedOrManaged", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			content string
+			wantVal string
+		}{
+			{"elevated_table", "[windows]\nsandbox = \"elevated\"\n", "elevated"},
+			{"mxc_table", "[windows]\nsandbox = \"mxc\"\n", "mxc"},
+			{"unelevated_table", "[windows]\nsandbox = \"unelevated\"\n", "unelevated"},
+			{"dotted_key", "windows.sandbox = \"elevated\"\n", "elevated"},
+			{"inline_table", "windows = { sandbox = \"mxc\" }\n", "mxc"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				w := NewCodexWriter(dir)
+				previews, err := w.PreviewDefaults("windows")
+				if err != nil {
+					t.Fatalf("PreviewDefaults: %v", err)
+				}
+				if len(previews) != 1 || !previews[0].AlreadySet {
+					t.Fatalf("expected AlreadySet=true, got %+v", previews)
+				}
+
+				res, err := w.Write(WriteOptions{
+					BaseURL:  "https://api.example.com/v1",
+					APIKey:   "sk-keep-sandbox-123456",
+					Model:    "gpt-5.4-codex",
+					TargetOS: "windows",
+				})
+				if err != nil {
+					t.Fatalf("Write: %v", err)
+				}
+				if len(res.AppliedDefaults) != 0 {
+					t.Fatalf("expected AppliedDefaults empty when sandbox already set, got %v", res.AppliedDefaults)
+				}
+
+				raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+				var doc map[string]any
+				if err := toml.Unmarshal(raw, &doc); err != nil {
+					t.Fatalf("invalid TOML: %v", err)
+				}
+				gotVal, found, err := getTOMLPath(doc, CodexWindowsSandboxDefaultKey)
+				if err != nil || !found || gotVal != tc.wantVal {
+					t.Fatalf("sandbox mutated: got=%v want=%s", gotVal, tc.wantVal)
+				}
+
+				// Verify windows.sandbox is NOT in ManagedEntries.
+				m, err := ReadManifest(w.BackupDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range m.Files["config.toml"].ManagedEntries {
+					if e.Path == CodexWindowsSandboxDefaultKey {
+						t.Fatalf("pre-existing windows.sandbox must not be tracked as managed: %+v", e)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("5_UserUpgradesSandboxToElevated_PreservedOnRestoreAndRepeatWrite", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-upgrade-sandbox-1234",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// User upgrades sandbox from unelevated -> elevated.
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		upgraded := strings.Replace(string(raw), `sandbox = "unelevated"`, `sandbox = "elevated"`, 1)
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(upgraded), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Non-forced Restore skips reverting upgraded set_if_absent sandbox and preserves "elevated",
+		// while removing managed connection entries and auth.json.
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore after user sandbox upgrade failed: %v", err)
+		}
+		after, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err != nil {
+			t.Fatalf("expected config.toml preserved with elevated sandbox: %v", err)
+		}
+		var doc map[string]any
+		if err := toml.Unmarshal(after, &doc); err != nil {
+			t.Fatalf("invalid restored TOML: %v\n%s", err, string(after))
+		}
+		if v, ok, _ := getTOMLPath(doc, CodexWindowsSandboxDefaultKey); !ok || v != "elevated" {
+			t.Fatalf("expected upgraded sandbox=elevated preserved, got %v\n%s", v, string(after))
+		}
+		if _, found, _ := getTOMLPath(doc, "model"); found {
+			t.Fatalf("expected managed model removed:\n%s", string(after))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected fresh auth.json deleted on restore")
+		}
+	})
+
+	t.Run("6_ComplexStructures_FailClosedWithoutMutation", func(t *testing.T) {
+		badCases := []struct {
+			name     string
+			toml     string
+			targetOS string
+		}{
+			{"inline_windows_missing_sandbox", "windows = { foo = \"bar\" }\n", "windows"},
+			{"dotted_windows_missing_sandbox", "windows.foo = \"bar\"\n", "windows"},
+			{"multiline_model", "model = \"\"\"\ngpt-4\n\"\"\"\n", ""},
+			{"inline_model_providers", "model_providers = { custom = { base_url = \"https://old\" } }\n", ""},
+			{"corrupt_toml_syntax", "[broken\nmodel = \"x\"\n", "windows"},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				origAuth := "{\"keep\": true}\n"
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.toml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(origAuth), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				w := NewCodexWriter(dir)
+				if _, err := w.Write(WriteOptions{
+					BaseURL:  "https://api.example.com/v1",
+					APIKey:   "sk-failclosed-123456",
+					Model:    "gpt-5.4-codex",
+					TargetOS: tc.targetOS,
+				}); err == nil {
+					t.Fatalf("expected fail-closed error for case %s", tc.name)
+				}
+
+				gotTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+				gotAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+				if string(gotTOML) != tc.toml || string(gotAuth) != origAuth {
+					t.Fatalf("files were mutated despite fail-closed error")
+				}
+			})
+		}
+	})
+}
+
+func TestCodexWriterLegacyManifestV1TamperBlockingAndUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	origTOML := "# orig\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewCodexWriter(dir)
+	backupDir := w.BackupDir()
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writtenTOML := "# orig\n\nmodel = \"gpt-5-codex\"\nmodel_provider = \"custom\"\n\n[model_providers.custom]\nname = \"custom\"\nbase_url = \"https://old.example.com/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(writtenTOML+"\n[projects.\"D:/a\"]\ntrust_level = \"trusted\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1Manifest := map[string]any{
+		"schema_version": 1,
+		"files": map[string]any{
+			"config.toml": map[string]any{
+				"original_existed": true,
+				"managed_sha256":   SHA256Hex([]byte(writtenTOML)),
+			},
+		},
+	}
+	mb, _ := json.MarshalIndent(v1Manifest, "", "  ")
+	if err := os.WriteFile(filepath.Join(backupDir, manifestFile), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy v1 drift must strictly block without --force and provide helpful guidance.
+	err := w.Restore(RestoreOptions{Force: false})
+	if err == nil {
+		t.Fatalf("expected legacy v1 tamper block")
+	}
+	if !strings.Contains(err.Error(), "v1") {
+		t.Fatalf("expected legacy v1 guidance in error, got: %v", err)
+	}
+
+	// Re-running Write automatically upgrades manifest to v2 while preserving true original backup.
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://upgraded.example.com/v1",
+		APIKey:  "sk-upgraded-v2-12345678",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("Write upgrade from v1: %v", err)
+	}
+	m, err := ReadManifest(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.SchemaVersion != ManifestSchemaV2 || len(m.Files["config.toml"].ManagedEntries) == 0 {
+		t.Fatalf("expected upgraded manifest v2 with managed entries, got %+v", m)
+	}
+
+	// Now surgical restore (after another unmanaged append) succeeds cleanly.
+	curTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(curTOML, []byte("# post-upgrade note\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("Restore after v1->v2 upgrade: %v", err)
+	}
+	restored, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if !strings.Contains(string(restored), "# orig") || !strings.Contains(string(restored), "# post-upgrade note") || strings.Contains(string(restored), "model_provider") {
+		t.Fatalf("unexpected restored TOML after v1->v2 upgrade:\n%s", string(restored))
 	}
 }
 
@@ -323,4 +809,290 @@ func TestCodexConfigStripsUTF8BOMOnMergeAndRead(t *testing.T) {
 	if !strings.Contains(string(writtenAuth), `"existing": "val"`) {
 		t.Fatalf("lost existing key in auth.json:\n%s", string(writtenAuth))
 	}
+}
+
+func TestCodexWriterSurgicalEdgeCases(t *testing.T) {
+	t.Run("CreatedWindowsSectionKeepsHeaderIfCodexAddedSiblingKey", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-edge-sibling-123456",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		// Codex appends a sibling key inside [windows]
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("wsl = true\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		after, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := toml.Unmarshal(after, &doc); err != nil {
+			t.Fatalf("invalid TOML: %v\n%s", err, string(after))
+		}
+		winTbl, ok := doc["windows"].(map[string]any)
+		if !ok || winTbl["wsl"] != true {
+			t.Fatalf("expected [windows] with wsl=true preserved, got %+v\n%s", doc, string(after))
+		}
+		if _, hasSandbox := winTbl["sandbox"]; hasSandbox {
+			t.Fatalf("expected sandbox removed:\n%s", string(after))
+		}
+	})
+
+	t.Run("PreExistingCustomProviderRestoredSurgicallyWhileKeepingAppendedSection", func(t *testing.T) {
+		dir := t.TempDir()
+		orig := "model = \"orig-m\"\nmodel_provider = \"custom\"\n\n[model_providers.custom]\nname = \"custom\"\nbase_url = \"https://orig.example.com/v1\"\nwire_api = \"responses\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL: "https://new.example.com/v1",
+			APIKey:  "sk-edge-precustom-1234",
+			Model:   "gpt-5.4-codex",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("\n[projects.\"D:/keep\"]\ntrust_level = \"trusted\"\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		var doc map[string]any
+		if err := toml.Unmarshal(after, &doc); err != nil {
+			t.Fatalf("invalid TOML: %v\n%s", err, string(after))
+		}
+		if doc["model"] != "orig-m" {
+			t.Fatalf("model not restored: %v", doc["model"])
+		}
+		mp := doc["model_providers"].(map[string]any)["custom"].(map[string]any)
+		if mp["base_url"] != "https://orig.example.com/v1" {
+			t.Fatalf("original custom provider not restored: %+v", mp)
+		}
+		if !strings.Contains(string(after), `trust_level = "trusted"`) {
+			t.Fatalf("appended project section lost:\n%s", string(after))
+		}
+	})
+
+	t.Run("RepeatWriteWindowsKeepsSandboxManagedUntilUserUpgrades", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		res1, err := w.Write(WriteOptions{
+			BaseURL:  "https://first.example.com/v1",
+			APIKey:   "sk-repeat-win-1-123456",
+			Model:    "gpt-5.3-codex",
+			TargetOS: "windows",
+		})
+		if err != nil || len(res1.AppliedDefaults) != 1 {
+			t.Fatalf("first Write: err=%v applied=%v", err, res1)
+		}
+		// Second write: sandbox already present and untouched -> stays managed, no duplicate [windows].
+		res2, err := w.Write(WriteOptions{
+			BaseURL:  "https://second.example.com/v1",
+			APIKey:   "sk-repeat-win-2-123456",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		})
+		if err != nil {
+			t.Fatalf("second Write: %v", err)
+		}
+		if len(res2.AppliedDefaults) != 0 {
+			t.Fatalf("expected empty AppliedDefaults on repeat write, got %v", res2.AppliedDefaults)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if strings.Count(string(raw), "[windows]") != 1 {
+			t.Fatalf("duplicate [windows] after repeat write:\n%s", string(raw))
+		}
+		// Append comment -> surgical restore still cleans [windows] and preserves comment.
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("\n# keep-me\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore after repeat windows write: %v", err)
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if strings.Contains(string(after), "[windows]") || strings.Contains(string(after), "sandbox") || !strings.Contains(string(after), "# keep-me") {
+			t.Fatalf("unexpected restored TOML:\n%s", string(after))
+		}
+	})
+
+	t.Run("FreshInstallOnlyWhitespaceAddedDeletesEmptyTOML", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-ws-empty-12345678",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("\n\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "config.toml")); !os.IsNotExist(err) {
+			t.Fatalf("expected empty freshly created config.toml deleted")
+		}
+	})
+
+	t.Run("WindowsSubtableOnlyAllowsAppendingWindowsHeaderAndRestoresCleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		orig := "[windows.extra]\nfoo = \"bar\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		res, err := w.Write(WriteOptions{
+			BaseURL:  "https://api.example.com/v1",
+			APIKey:   "sk-win-subtable-123456",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		})
+		if err != nil {
+			t.Fatalf("Write with [windows.extra] sub-table failed: %v", err)
+		}
+		if len(res.AppliedDefaults) != 1 || res.AppliedDefaults[0] != CodexWindowsSandboxDefaultKey {
+			t.Fatalf("expected windows.sandbox applied, got %v", res.AppliedDefaults)
+		}
+
+		raw, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		var doc map[string]any
+		if err := toml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("invalid TOML: %v\n%s", err, string(raw))
+		}
+		winTbl, ok := doc["windows"].(map[string]any)
+		if !ok || winTbl["sandbox"] != "unelevated" {
+			t.Fatalf("expected windows.sandbox=unelevated, got %+v\n%s", doc, string(raw))
+		}
+		extraTbl, ok := winTbl["extra"].(map[string]any)
+		if !ok || extraTbl["foo"] != "bar" {
+			t.Fatalf("lost [windows.extra] sub-table: %+v", winTbl)
+		}
+
+		// Append unmanaged comment and run surgical restore: [windows] header removed, [windows.extra] preserved.
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(raw, []byte("\n# subtable-keep\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		afterStr := string(after)
+		if strings.Contains(afterStr, "\n[windows]\n") || strings.Contains(afterStr, "sandbox") {
+			t.Fatalf("expected created [windows] header and sandbox removed:\n%s", afterStr)
+		}
+		if !strings.Contains(afterStr, "[windows.extra]") || !strings.Contains(afterStr, `foo = "bar"`) || !strings.Contains(afterStr, "# subtable-keep") {
+			t.Fatalf("expected [windows.extra] and comment preserved:\n%s", afterStr)
+		}
+	})
+
+	t.Run("CorruptManifestFailsClosedWithoutOverwritingOriginalBackup", func(t *testing.T) {
+		dir := t.TempDir()
+		origTOML := "# true original\napproval_policy = \"on-request\"\n"
+		origAuth := "{\"keep\": \"original-secret\"}\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(origAuth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL: "https://first.example.com/v1",
+			APIKey:  "sk-first-1234567890",
+			Model:   "gpt-5.3-codex",
+		}); err != nil {
+			t.Fatalf("first Write: %v", err)
+		}
+
+		// Corrupt backup manifest.json.
+		manifestPath := filepath.Join(w.BackupDir(), manifestFile)
+		if err := os.WriteFile(manifestPath, []byte("{corrupt-manifest-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		liveTOMLBefore, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if _, err := w.Write(WriteOptions{
+			BaseURL: "https://second.example.com/v1",
+			APIKey:  "sk-second-9876543210",
+			Model:   "gpt-5.4-codex",
+		}); err == nil {
+			t.Fatalf("expected Write to fail closed on corrupt manifest.json")
+		}
+
+		// Original backup snapshots and live config must remain completely untouched.
+		backupTOML, _ := os.ReadFile(filepath.Join(w.BackupDir(), "config.toml"))
+		backupAuth, _ := os.ReadFile(filepath.Join(w.BackupDir(), "auth.json"))
+		if string(backupTOML) != origTOML {
+			t.Fatalf("original backup config.toml was overwritten:\ngot:\n%s\nwant:\n%s", string(backupTOML), origTOML)
+		}
+		if string(backupAuth) != origAuth {
+			t.Fatalf("original backup auth.json was overwritten:\ngot:\n%s\nwant:\n%s", string(backupAuth), origAuth)
+		}
+		liveTOMLAfter, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if string(liveTOMLAfter) != string(liveTOMLBefore) {
+			t.Fatalf("live config.toml mutated despite corrupt manifest error")
+		}
+	})
+
+	t.Run("PlanRestoreDefersMutationUntilCommit", func(t *testing.T) {
+		dir := t.TempDir()
+		origTOML := "# before\napproval_policy = \"on-request\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL: "https://plan.example.com/v1",
+			APIKey:  "sk-plan-restore-123456",
+			Model:   "gpt-5.4-codex",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		commit, err := w.PlanRestore(RestoreOptions{})
+		if err != nil {
+			t.Fatalf("PlanRestore: %v", err)
+		}
+		// Before commit(), files and backupDir must still be in post-Write state.
+		midTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if !strings.Contains(string(midTOML), "https://plan.example.com/v1") {
+			t.Fatalf("PlanRestore mutated config.toml before commit()")
+		}
+		if _, err := os.Stat(w.BackupDir()); err != nil {
+			t.Fatalf("PlanRestore removed backupDir before commit(): %v", err)
+		}
+
+		// After commit(), files are restored and backupDir is removed.
+		if err := commit(); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		restoredTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if string(restoredTOML) != origTOML {
+			t.Fatalf("restored config.toml mismatch:\ngot:\n%s\nwant:\n%s", string(restoredTOML), origTOML)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created auth.json removed after commit()")
+		}
+		if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
+			t.Fatalf("expected backupDir removed after commit()")
+		}
+	})
 }

@@ -26,18 +26,20 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **One-command wizard** | Runs diagnostics (`doctor`), installs missing runtimes (`install`), and configures Codex (`configure`) in a guided Chinese interactive flow. |
-| **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`) and `@openai/codex` with automatic domestic mirror failover (`npmmirror.com`, etc.) and smart WinINET system proxy / dead-proxy direct fallback. |
+| **One-command wizard** | Runs diagnostics (`doctor`), installs missing runtimes (`install`), and configures **Codex CLI** or **Claude Code** (`configure`) in a guided Chinese interactive flow. |
+| **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`, shared across agents) and `@openai/codex` / `@anthropic-ai/claude-code` with automatic domestic mirror failover (`npmmirror.com`, etc.) and smart WinINET system proxy / dead-proxy direct fallback. |
 | **Zero admin rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
-| **Vendor-neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled in v1. |
-| **Zero surprise billing** | Default onboarding validates your API Key and auto-selects a default Codex model using free `GET /models`. Live `/responses` probes run only when you explicitly invoke `agent-onboard verify`. |
-| **Safe backup & clean uninstall** | Backs up `~/.codex/config.toml` and `auth.json` before first write (preserving comments) and cleanly restores them on `uninstall`. |
+| **Vendor-neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
+| **Zero surprise billing** | Default onboarding validates your API Key and auto-selects a default model using free `GET /models`. Live dialogue probes run only when you explicitly invoke `agent-onboard verify`. |
+| **Safe backup & surgical uninstall** | Backs up `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` before first write (preserving comments and unrelated sections), supporting single-agent `--agent` uninstall (keeping shared Node while referenced) and full zero-trace `--all` uninstall. |
 
 ## v1 Scope (Windows)
 
-- **Targets**: **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, with clear Chinese manual install guidance when the desktop app is not yet installed).
+- **Targets**:
+  - **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, manual install guidance when absent, and set-if-absent admin-free `unelevated` Windows sandbox default).
+  - **Claude Code** (`@anthropic-ai/claude-code`): manages `~/.claude/settings.json` and `~/.claude.json` (auto-skips first-run English onboarding, supports Bearer / `x-api-key` auth, and checks Windows Git Bash prerequisite with clear guidance).
 - **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI compile checks remain cross-platform (`windows` / `macos` / `linux`).
-- **Zero built-in vendors**: Bring your own API BaseURL and API Key. No vendor presets or commercial links are bundled in v1.
+- **Zero built-in vendors**: Bring your own API BaseURL and API Key. No vendor presets or commercial links are bundled.
 
 ## Quick Start
 
@@ -62,6 +64,8 @@ irm https://get.dingjiai.com/install.ps1 | iex
 ```powershell
 $env:AGENT_ONBOARD_API_KEY = "sk-..."
 & ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --yes --base-url https://api.example.com/v1
+# For unattended Claude Code onboarding, pass --agent claude:
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --agent claude --yes --base-url https://api.anthropic.example.com
 ```
 
 *(Using `https://get.dingjiai.com/install.ps1` works identically.)*
@@ -83,7 +87,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 .\agent-onboard.exe
 ```
 
-3. Follow the interactive prompts to complete environment checks, install Node.js LTS + Codex CLI, and write your `~/.codex` configuration.
+3. Follow the interactive prompts to pick an AI agent (**Codex CLI** or **Claude Code**), complete environment checks, install portable Node.js LTS + the agent CLI, and write local configuration.
 
 > [!TIP]
 > For unattended / scripted runs, pass your API key through the `AGENT_ONBOARD_API_KEY` environment variable. Plaintext CLI flags such as `-k` or `--api-key` are intentionally rejected to keep secrets out of shell history and process lists.
@@ -95,21 +99,21 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | Command | Description |
 | --- | --- |
-| `agent-onboard` | Default one-command onboarding wizard (`doctor` → `install` → `configure`) |
-| `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App) |
+| `agent-onboard` | Default one-command onboarding wizard (interactive agent picker for Codex CLI / Claude Code; runs `doctor` → `install` → `configure`; supports `--agent codex\|claude` or `AGENT_ONBOARD_AGENT`) |
+| `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App, and Claude Code) |
 | `agent-onboard doctor --json` | Output structured, secret-free JSON diagnostics for automated troubleshooting and issue reports |
 | `agent-onboard doctor --bundle` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default; use `--bundle-out <path>` to choose a custom path) |
-| `agent-onboard install` | Install portable Node.js LTS + Codex CLI via domestic mirrors with automatic failover into user directories |
-| `agent-onboard configure` | Configure or restore Codex settings (`--restore`, `--model`) |
-| `agent-onboard verify` | Explicitly send a minimal `POST /responses` probe (small normal token cost) |
-| `agent-onboard uninstall` | Restore Codex backups and remove managed Node/CLI & user `PATH` entries (`--yes`, `--force`) |
+| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS + target agent CLI via domestic mirrors with automatic failover into user directories |
+| `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent settings (`--restore`, `--model`, `--yes`) |
+| `agent-onboard verify [--agent codex\|claude]` | Explicitly send a minimal live probe (OpenAI `/responses` or Anthropic `/v1/messages`, small normal token cost) |
+| `agent-onboard uninstall [--agent <id> \| --all]` | Restore backups and remove managed runtimes/CLIs & user `PATH` entries; use `--agent` for single-agent uninstall (retaining shared Node if still used) or `--all` for full zero-trace teardown (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
 ## Security & Trust Principles
 
 - **Secrets never enter CLI arguments, logs, or shell history**: API Keys are read via hidden terminal input (echo disabled) or `AGENT_ONBOARD_API_KEY`.
-- **Backup before write**: Existing `~/.codex/config.toml` (and `auth.json`) are backed up prior to first modification, preserving user comments and unrelated sections, with SHA-256 tamper protection on restore.
+- **Backup before write**: Existing `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` are backed up prior to first modification, preserving user comments and unrelated sections, with field-level SHA-256 tamper protection on restore (zero plaintext secrets in manifests).
 - **Checksum before run**: Downloads verify SHA-256 before extraction or execution.
 - **No admin rights**: Everything lives under user directories and `HKCU\Environment`.
 - **Transparent open-source builds**: All release binaries are built directly in public GitHub Actions workflows with published `checksums.txt` and `manifest.json` SHA-256 digests (Windows Authenticode signing will be enabled automatically once a code signing certificate is provisioned).
@@ -118,7 +122,7 @@ For vulnerability reporting and full security details, see [SECURITY.md](SECURIT
 
 ## Development & Testing
 
-All local tests run in isolated temporary directories (`t.TempDir()`) with mock HTTP servers and mock PATH stores, never touching the host's `~/.codex`, Node/Codex installation, or registry:
+All local tests run in isolated temporary directories (`t.TempDir()`) with mock HTTP servers and mock PATH stores, never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, Node/agent installations, or registry:
 
 ```powershell
 go vet ./...
@@ -132,8 +136,8 @@ Interested in contributing? Please read [CONTRIBUTING.md](CONTRIBUTING.md) and o
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits. Both the PowerShell bootstrap script and `agent-onboard update` enforce SHA-256 verification against `manifest.json`, and you can manually verify downloads against `checksums.txt` in each GitHub Release.
 - **Code signing & Windows SmartScreen status**: Community releases are currently **unsigned** while code signing is pending. Windows Defender SmartScreen may display an "Unknown publisher" warning when launching `agent-onboard.exe` — choose **More info** → **Run anyway**, or download and extract the `.zip` archive from GitHub Releases and verify its SHA-256 hash first.
-- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex`) and are never uploaded or logged.
-- **Clean uninstallation**: Run `agent-onboard uninstall` at any time to restore backed-up `~/.codex` configuration files and remove managed binaries and user-level `PATH` entries.
+- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex` / `~/.claude`) and are never uploaded or logged.
+- **Clean uninstallation**: Run `agent-onboard uninstall --agent <id>` for a single agent or `agent-onboard uninstall --all` at any time to restore backed-up configuration files and remove managed binaries and user-level `PATH` entries.
 
 ## License
 

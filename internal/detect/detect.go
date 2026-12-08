@@ -68,24 +68,49 @@ type ClockSkewInfo struct {
 	ServerTime    string `json:"server_time,omitempty"`
 }
 
+// AgentReport captures per-agent detection findings inside Report.Agents.
+type AgentReport struct {
+	AgentID        string `json:"agent_id"`
+	Installed      bool   `json:"installed"`
+	Version        string `json:"version,omitempty"`
+	BinaryPath     string `json:"binary_path,omitempty"`
+	CompanionFound bool   `json:"companion_found,omitempty"`
+	CompanionPath  string `json:"companion_path,omitempty"`
+	Configured     bool   `json:"configured,omitempty"`
+}
+
 // Report aggregates all read-only environment checks.
 type Report struct {
-	OS              OSInfo              `json:"os"`
-	Proxy           netutil.ProxyConfig `json:"proxy"`
-	EnvAudit        EnvAudit            `json:"env_audit"`
-	ClockSkew       ClockSkewInfo       `json:"clock_skew"`
-	FreeDiskBytes   uint64              `json:"free_disk_bytes"`
-	MirrorReachable bool                `json:"mirror_reachable"`
-	NodeFound       bool                `json:"node_found"`
-	NodeVersion     string              `json:"node_version,omitempty"`
-	NodeMajor       int                 `json:"node_major,omitempty"`
-	NodePath        string              `json:"node_path,omitempty"`
-	CodexCLIFound   bool                `json:"codex_cli_found"`
-	CodexCLIVersion string              `json:"codex_cli_version,omitempty"`
-	CodexCLIPath    string              `json:"codex_cli_path,omitempty"`
-	CodexAppFound   bool                `json:"codex_app_found"`
-	CodexAppPath    string              `json:"codex_app_path,omitempty"`
-	Items           []CheckItem         `json:"items"`
+	OS              OSInfo                 `json:"os"`
+	Proxy           netutil.ProxyConfig    `json:"proxy"`
+	EnvAudit        EnvAudit               `json:"env_audit"`
+	ClockSkew       ClockSkewInfo          `json:"clock_skew"`
+	FreeDiskBytes   uint64                 `json:"free_disk_bytes"`
+	MirrorReachable bool                   `json:"mirror_reachable"`
+	NodeFound       bool                   `json:"node_found"`
+	NodeVersion     string                 `json:"node_version,omitempty"`
+	NodeMajor       int                    `json:"node_major,omitempty"`
+	NodePath        string                 `json:"node_path,omitempty"`
+	CodexCLIFound   bool                   `json:"codex_cli_found"`
+	CodexCLIVersion string                 `json:"codex_cli_version,omitempty"`
+	CodexCLIPath    string                 `json:"codex_cli_path,omitempty"`
+	CodexAppFound   bool                   `json:"codex_app_found"`
+	CodexAppPath    string                 `json:"codex_app_path,omitempty"`
+	Agents          map[string]AgentReport `json:"agents,omitempty"`
+	Items           []CheckItem            `json:"items"`
+}
+
+// PromoteMirrorFailureBlocking marks mirror reachability failures (and any TLS
+// clock-skew root cause) as blocking when an installation still requires network access.
+func (r *Report) PromoteMirrorFailureBlocking() {
+	if r == nil || r.MirrorReachable {
+		return
+	}
+	for i := range r.Items {
+		if r.Items[i].Name == "国内镜像网络" || (r.Items[i].Name == "系统时间" && r.Items[i].Status == StatusFail) {
+			r.Items[i].Blocking = true
+		}
+	}
 }
 
 // HasBlockingFailure reports whether any blocking check failed.
@@ -115,8 +140,10 @@ type Options struct {
 	ExePathFn      func() (string, error)
 }
 
-// Run performs a full read-only environment diagnosis.
-func Run(ctx context.Context, opts Options) *Report {
+// RunHost performs host-level read-only environment checks (OS, Windows/env audit,
+// disk space, proxy, domestic mirror/TLS reachability & clock skew, and Node.js)
+// without assuming any specific AI coding agent.
+func RunHost(ctx context.Context, opts Options) *Report {
 	r := &Report{}
 
 	// 1. OS & Arch
@@ -238,7 +265,7 @@ func Run(ctx context.Context, opts Options) *Report {
 				Status:   StatusFail,
 				Detail:   "HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。",
 				Fix:      windowsTimeSyncFix,
-				Blocking: false, // Promoted to blocking alongside mirror failure if Node or Codex CLI must be installed.
+				Blocking: false, // Promoted to blocking alongside mirror failure if Node or Agent CLI must be installed.
 			})
 		}
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
@@ -255,7 +282,7 @@ func Run(ctx context.Context, opts Options) *Report {
 			Status:   StatusFail,
 			Detail:   detail,
 			Fix:      fix,
-			Blocking: false, // Becomes blocking only if Node or Codex CLI must be installed.
+			Blocking: false, // Becomes blocking only if Node or Agent CLI must be installed.
 		})
 	} else {
 		r.MirrorReachable = true
@@ -284,19 +311,14 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
-	// 4. Node.js
+	// 6. Node.js
 	extraNodeDirs := []string{}
-	extraCodexDirs := []string{}
 	if opts.AppHome != "" {
 		extraNodeDirs = append(extraNodeDirs, filepath.Join(opts.AppHome, "node"))
-		extraCodexDirs = append(extraCodexDirs,
-			filepath.Join(opts.AppHome, "npm-global"),
-			filepath.Join(opts.AppHome, "npm-global", "bin"),
-		)
 	}
 	lookFn := opts.LookToolFn
 	if lookFn == nil {
-		lookFn = defaultLookTool
+		lookFn = LookTool
 	}
 
 	nodePath, nodeVer, nodeOK := lookFn(ctx, "node", extraNodeDirs, "-v")
@@ -326,7 +348,26 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
-	// 5. Codex CLI
+	return r
+}
+
+// Run performs a full read-only environment diagnosis (backward-compatible with Codex checks).
+func Run(ctx context.Context, opts Options) *Report {
+	r := RunHost(ctx, opts)
+
+	extraCodexDirs := []string{}
+	if opts.AppHome != "" {
+		extraCodexDirs = append(extraCodexDirs,
+			filepath.Join(opts.AppHome, "npm-global"),
+			filepath.Join(opts.AppHome, "npm-global", "bin"),
+		)
+	}
+	lookFn := opts.LookToolFn
+	if lookFn == nil {
+		lookFn = LookTool
+	}
+
+	// Codex CLI
 	codexPath, codexVer, codexOK := lookFn(ctx, "codex", extraCodexDirs, "--version")
 	if codexOK {
 		r.CodexCLIFound = true
@@ -345,7 +386,7 @@ func Run(ctx context.Context, opts Options) *Report {
 		})
 	}
 
-	// 6. Codex App (Desktop, detection only in v1)
+	// Codex App (Desktop, detection only)
 	if !opts.SkipAppDetect {
 		appFn := opts.DetectAppFn
 		if appFn == nil {
@@ -371,12 +412,8 @@ func Run(ctx context.Context, opts Options) *Report {
 	// If mirror is unreachable AND we still need to install Node or Codex CLI, mark mirror failure
 	// (and any TLS clock-skew root cause) as blocking.
 	needsInstall := (!r.NodeFound || r.NodeMajor < MinNodeMajor) || !r.CodexCLIFound
-	if !r.MirrorReachable && needsInstall {
-		for i := range r.Items {
-			if r.Items[i].Name == "国内镜像网络" || (r.Items[i].Name == "系统时间" && r.Items[i].Status == StatusFail) {
-				r.Items[i].Blocking = true
-			}
-		}
+	if needsInstall {
+		r.PromoteMirrorFailureBlocking()
 	}
 
 	return r
@@ -671,6 +708,11 @@ func formatClockOffsetZH(offset time.Duration) string {
 	default:
 		return fmt.Sprintf("%d 秒", secs)
 	}
+}
+
+// LookTool searches extraDirs and PATH for name and probes its version via versionArg.
+func LookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
+	return defaultLookTool(ctx, name, extraDirs, versionArg)
 }
 
 func defaultLookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {

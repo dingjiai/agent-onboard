@@ -90,12 +90,13 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 	pathStore := &memPathStore{val: existingPath}
 
-	// Interactive input: BaseURL + confirm y (API key comes via ReadSecretFn).
+	// Interactive input: agent choice 1 (Codex CLI) + BaseURL + confirm y (API key comes via ReadSecretFn).
 	var out, errOut bytes.Buffer
-	printer := ui.NewPrinter(strings.NewReader(srv.URL+"\ny\n"), &out, &errOut)
+	printer := ui.NewPrinter(strings.NewReader("1\n"+srv.URL+"\ny\n"), &out, &errOut)
 	printer.IsTTYFunc = func() bool { return true }
 	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
 
@@ -105,6 +106,7 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 		UI:             printer,
 		AppHome:        appHome,
 		CodexHome:      codexHome,
+		ClaudeHome:     claudeHome,
 		HTTPClient:     srv.Client(),
 		NodeMirrorBase: srv.URL + "/node",
 		NpmRegistry:    srv.URL + "/npm/",
@@ -209,6 +211,7 @@ func TestCLIHelpAndVersionSubcommandsDoNotExecuteActions(t *testing.T) {
 				UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 				AppHome:           t.TempDir(),
 				CodexHome:         t.TempDir(),
+				ClaudeHome:        t.TempDir(),
 				HTTPClient:        srv.Client(),
 				UpdateManifestURL: srv.URL + "/manifest.json",
 				NpmRegistry:       srv.URL,
@@ -222,8 +225,11 @@ func TestCLIHelpAndVersionSubcommandsDoNotExecuteActions(t *testing.T) {
 		}
 		if len(args) == 1 && args[0] == "--help" {
 			// Root help must stay concise and jargon-free for novices.
-			if strings.Contains(out.String(), "--auth-mode") || strings.Contains(out.String(), "--force") {
+			if strings.Contains(out.String(), "--auth-mode") || strings.Contains(out.String(), "--force") || strings.Contains(out.String(), "--all") {
 				t.Fatalf("root --help should not expose removed or advanced flags:\n%s", out.String())
+			}
+			if !strings.Contains(out.String(), "--agent") {
+				t.Fatalf("root --help should document --agent:\n%s", out.String())
 			}
 		}
 	}
@@ -255,9 +261,10 @@ func TestCLIValidationErrors(t *testing.T) {
 		var out, errOut bytes.Buffer
 		app := &App{
 			Engine: &engine.Engine{
-				UI:        ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-				AppHome:   t.TempDir(),
-				CodexHome: t.TempDir(),
+				UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+				AppHome:    t.TempDir(),
+				CodexHome:  t.TempDir(),
+				ClaudeHome: t.TempDir(),
 			},
 		}
 		err := app.Run(context.Background(), tc.args)
@@ -283,6 +290,7 @@ func TestCLIUpdateCheckDispatch(t *testing.T) {
 			UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 			AppHome:    t.TempDir(),
 			CodexHome:  t.TempDir(),
+			ClaudeHome: t.TempDir(),
 			HTTPClient: srv.Client(),
 		},
 	}
@@ -325,6 +333,7 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 			UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 			AppHome:       t.TempDir(),
 			CodexHome:     t.TempDir(),
+			ClaudeHome:    t.TempDir(),
 			HTTPClient:    srv.Client(),
 			NpmRegistry:   srv.URL,
 			ProxyOverride: &direct,
@@ -389,7 +398,7 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 	if err := app.Run(context.Background(), []string{"doctor", "--help"}); err != nil {
 		t.Fatalf("doctor --help failed: %v", err)
 	}
-	for _, wantFlag := range []string{"--json", "--bundle", "--bundle-out"} {
+	for _, wantFlag := range []string{"--agent", "--json", "--bundle", "--bundle-out"} {
 		if !strings.Contains(helpOut.String(), wantFlag) {
 			t.Fatalf("doctor --help must document %s:\n%s", wantFlag, helpOut.String())
 		}
@@ -416,6 +425,7 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 				UI:                  ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 				AppHome:             t.TempDir(),
 				CodexHome:           t.TempDir(),
+				ClaudeHome:          t.TempDir(),
 				HTTPClient:          srv.Client(),
 				NpmRegistry:         srv.URL,
 				ProxyOverride:       &direct,
@@ -524,5 +534,215 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 	}
 	if !strings.Contains(rootHelpOut.String(), "--bundle") {
 		t.Fatalf("root --help should mention --bundle:\n%s", rootHelpOut.String())
+	}
+}
+
+func TestExtractLeadingAgentFlagAndValidation(t *testing.T) {
+	t.Run("extracts leading --agent forms cleanly", func(t *testing.T) {
+		cases := []struct {
+			in        []string
+			wantAgent string
+			wantRest  []string
+		}{
+			{[]string{"--agent", "claude", "doctor", "--json"}, "claude", []string{"doctor", "--json"}},
+			{[]string{"--agent=Claude", "install"}, "claude", []string{"install"}},
+			{[]string{"-agent", "codex", "verify"}, "codex", []string{"verify"}},
+			{[]string{"-agent=codex"}, "codex", nil},
+			{[]string{"doctor", "--agent", "claude", "--json"}, "", []string{"doctor", "--agent", "claude", "--json"}},
+			{nil, "", nil},
+		}
+		for _, tc := range cases {
+			gotAgent, gotRest, err := ExtractLeadingAgentFlag(tc.in)
+			if err != nil {
+				t.Fatalf("ExtractLeadingAgentFlag(%v) unexpected err: %v", tc.in, err)
+			}
+			if gotAgent != tc.wantAgent {
+				t.Fatalf("ExtractLeadingAgentFlag(%v) agent = %q, want %q", tc.in, gotAgent, tc.wantAgent)
+			}
+			if len(gotRest) != len(tc.wantRest) {
+				t.Fatalf("ExtractLeadingAgentFlag(%v) rest = %v, want %v", tc.in, gotRest, tc.wantRest)
+			}
+			for i := range tc.wantRest {
+				if gotRest[i] != tc.wantRest[i] {
+					t.Fatalf("ExtractLeadingAgentFlag(%v) rest[%d] = %q, want %q", tc.in, i, gotRest[i], tc.wantRest[i])
+				}
+			}
+		}
+	})
+
+	t.Run("rejects malformed or conflicting --agent flags", func(t *testing.T) {
+		badCases := [][]string{
+			{"--agent"},
+			{"--agent="},
+			{"--agent", "--help"},
+			{"--agent", "codex", "configure", "--agent", "claude"},
+			{"--agent", "unknown-agent", "verify"},
+			{"--agent", "claude", "update"},
+			{"--agent", "bogus", "update"},
+			{"update", "--agent", "claude"},
+		}
+		for _, args := range badCases {
+			var out, errOut bytes.Buffer
+			app := &App{
+				Engine: &engine.Engine{
+					UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+					AppHome:    t.TempDir(),
+					CodexHome:  t.TempDir(),
+					ClaudeHome: t.TempDir(),
+				},
+			}
+			if err := app.Run(context.Background(), args); err == nil {
+				t.Fatalf("args %v expected error, got nil", args)
+			}
+		}
+	})
+}
+
+func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
+	claudeSecret := "sk-cli-claude-secret-1122334455"
+	codexSecret := "sk-cli-codex-secret-6677889900"
+
+	var messagesHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/models":
+			if r.Header.Get("anthropic-version") == "2023-06-01" {
+				if r.Header.Get("Authorization") != "Bearer "+claudeSecret {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5-20250929"}]}`))
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/messages":
+			messagesHits++
+			if r.Header.Get("Authorization") != "Bearer "+claudeSecret || r.Header.Get("anthropic-version") != "2023-06-01" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"msg_cli","content":[{"type":"text","text":"Claude CLI 验活通过"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+	pathStore := &memPathStore{val: existingPath}
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &engine.Engine{
+		Version:       "0.3.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:       appHome,
+		CodexHome:     codexHome,
+		ClaudeHome:    claudeHome,
+		HTTPClient:    srv.Client(),
+		NpmRegistry:   srv.URL + "/npm/",
+		ProxyOverride: &direct,
+		PathStore:     pathStore,
+		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+	app := &App{Engine: eng}
+
+	// 1. Pre-subcommand `--agent claude` onboarding writes Claude config with zero /v1/messages calls.
+	t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
+	if err := app.Run(context.Background(), []string{"--agent", "claude", "--base-url", srv.URL + "/v1", "--yes"}); err != nil {
+		t.Fatalf("claude onboarding failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	if messagesHits != 0 {
+		t.Fatalf("onboarding must not hit /v1/messages, got %d", messagesHits)
+	}
+	if strings.Contains(out.String(), claudeSecret) || strings.Contains(errOut.String(), claudeSecret) {
+		t.Fatalf("output leaked claude secret!")
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); err != nil {
+		t.Fatalf("expected settings.json written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, ".claude.json")); err != nil {
+		t.Fatalf("expected .claude.json written: %v", err)
+	}
+
+	// 2. Post-subcommand `verify --agent claude` hits /v1/messages and succeeds.
+	if err := app.Run(context.Background(), []string{"verify", "--agent", "claude"}); err != nil {
+		t.Fatalf("verify --agent claude failed: %v", err)
+	}
+	if messagesHits != 1 {
+		t.Fatalf("expected 1 /v1/messages hit, got %d", messagesHits)
+	}
+	if !strings.Contains(out.String(), "Claude CLI 验活通过") {
+		t.Fatalf("expected Claude verify reply in output:\n%s", out.String())
+	}
+
+	// 3. Configure Codex too so both agents are managed, then verify uninstall Fail-Closed & --all.
+	t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
+	if err := app.Run(context.Background(), []string{"configure", "--agent", "codex", "--base-url", srv.URL, "--yes"}); err != nil {
+		t.Fatalf("configure --agent codex failed: %v", err)
+	}
+
+	if err := app.Run(context.Background(), []string{"uninstall", "--yes"}); err == nil {
+		t.Fatalf("expected Fail-Closed refusal for ambiguous uninstall --yes with 2 agents")
+	}
+	if err := app.Run(context.Background(), []string{"uninstall", "--all", "--yes"}); err != nil {
+		t.Fatalf("uninstall --all --yes failed: %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(codexHome, "config.toml"),
+		filepath.Join(codexHome, "auth.json"),
+		filepath.Join(claudeHome, "settings.json"),
+		filepath.Join(claudeHome, ".claude.json"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed after uninstall --all --yes", p)
+		}
+	}
+	if pathStore.val != existingPath {
+		t.Fatalf("expected PATH restored to %q, got %q", existingPath, pathStore.val)
+	}
+
+	// 4. Verify subcommand --help documents --agent (and uninstall --help documents --all).
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"install", "--help"}, []string{"--agent"}},
+		{[]string{"configure", "--help"}, []string{"--agent"}},
+		{[]string{"verify", "--help"}, []string{"--agent"}},
+		{[]string{"uninstall", "--help"}, []string{"--agent", "--all"}},
+	} {
+		var hOut, hErr bytes.Buffer
+		app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &hOut, &hErr)
+		if err := app.Run(context.Background(), tc.args); err != nil {
+			t.Fatalf("%v failed: %v", tc.args, err)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(hOut.String(), w) {
+				t.Fatalf("%v help missing %q:\n%s", tc.args, w, hOut.String())
+			}
+		}
 	}
 }

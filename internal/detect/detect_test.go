@@ -880,3 +880,48 @@ func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
 		})
 	}
 }
+
+func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
+	goodOS := OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	var looked []string
+	rep := RunHost(context.Background(), Options{
+		AppHome:        t.TempDir(),
+		MirrorCheckURL: "http://127.0.0.1:1",
+		HTTPClient: &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("offline")
+				},
+			},
+		},
+		OSOverride: &goodOS,
+		FreeDiskFn: func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+		LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+			looked = append(looked, name)
+			if name == "node" {
+				return `C:\node\node.exe`, "v22.14.0", true
+			}
+			return "", "", false
+		},
+	})
+	if len(looked) != 1 || looked[0] != "node" {
+		t.Fatalf("RunHost should only look up node, got %v", looked)
+	}
+	if rep.CodexCLIFound || rep.CodexAppFound {
+		t.Fatalf("RunHost must not populate Codex-specific flags")
+	}
+	if rep.HasBlockingFailure() {
+		t.Fatalf("RunHost must not prematurely mark mirror unreachable as blocking")
+	}
+	rep.PromoteMirrorFailureBlocking()
+	if !rep.HasBlockingFailure() {
+		t.Fatalf("expected PromoteMirrorFailureBlocking to mark mirror failure blocking")
+	}
+	if ProbeDirWritable("") != nil {
+		t.Fatalf("expected ProbeDirWritable empty to return nil")
+	}
+	writable := ProbeDirWritable(filepath.Join(t.TempDir(), "nonexistent-sub"))
+	if writable == nil || !*writable {
+		t.Fatalf("expected ProbeDirWritable on temp subdir to be true, got %v", writable)
+	}
+}

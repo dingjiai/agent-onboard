@@ -153,3 +153,123 @@ func TestProbeModelsEnrichesTransportErrorHints(t *testing.T) {
 		t.Fatalf("expected DNS diagnostic hint in Fix, got %v", ue.Fix)
 	}
 }
+
+func TestNormalizeAnthropicBaseURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://gw.example.com", "https://gw.example.com"},
+		{"https://gw.example.com/v1", "https://gw.example.com"},
+		{"https://gw.example.com/v1/", "https://gw.example.com"},
+		{"https://gw.example.com/proxy/v1/", "https://gw.example.com/proxy"},
+		{"api.anthropic.com/v1", "https://api.anthropic.com"},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeAnthropicBaseURL(tc.in)
+		if err != nil {
+			t.Fatalf("NormalizeAnthropicBaseURL(%q): %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeAnthropicBaseURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestProbeModelsAnthropicBearerFirstAndXAPIKeyFallback(t *testing.T) {
+	const key = "sk-ant-test-key-12345678"
+
+	// 1. Third-party gateway accepting Bearer: strips trailing /v1, sends anthropic-version, returns AuthScheme="bearer".
+	srvBearer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected path %q, want /v1/models", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("anthropic-version") != AnthropicVersion {
+			t.Errorf("missing anthropic-version header: %q", r.Header.Get("anthropic-version"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+	}))
+	defer srvBearer.Close()
+
+	res1, err := ProbeModelsWithOptions(context.Background(), srvBearer.Client(), ProbeModelsOptions{
+		Protocol:      ProtocolAnthropicMessages,
+		BaseURL:       srvBearer.URL + "/v1/",
+		APIKey:        key,
+		FallbackModel: FallbackClaudeModel,
+	})
+	if err != nil {
+		t.Fatalf("Anthropic Bearer probe: %v", err)
+	}
+	if res1.ResolvedBaseURL != srvBearer.URL {
+		t.Fatalf("ResolvedBaseURL = %q, want stripped %q", res1.ResolvedBaseURL, srvBearer.URL)
+	}
+	if res1.AuthScheme != AuthSchemeBearer || res1.SelectedModel != "claude-sonnet-4-5" || !res1.ModelsEndpointAvailable {
+		t.Fatalf("unexpected Bearer result: %+v", res1)
+	}
+
+	// 2. Official-style gateway rejecting Bearer with 401 and accepting x-api-key: falls back cleanly and returns AuthScheme="x-api-key".
+	var attempts []string
+	srvXAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("anthropic-version") != AnthropicVersion {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Authorization") != "" {
+			attempts = append(attempts, "bearer")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("x-api-key") == key {
+			attempts = append(attempts, "x-api-key")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-4-1"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srvXAPI.Close()
+
+	res2, err := ProbeModelsWithOptions(context.Background(), srvXAPI.Client(), ProbeModelsOptions{
+		Protocol:      ProtocolAnthropicMessages,
+		BaseURL:       srvXAPI.URL + "/v1",
+		APIKey:        key,
+		FallbackModel: FallbackClaudeModel,
+	})
+	if err != nil {
+		t.Fatalf("Anthropic x-api-key fallback probe: %v", err)
+	}
+	if strings.Join(attempts, ",") != "bearer,x-api-key" {
+		t.Fatalf("attempts = %v, want [bearer x-api-key]", attempts)
+	}
+	if res2.AuthScheme != AuthSchemeXAPIKey || res2.ResolvedBaseURL != srvXAPI.URL || res2.SelectedModel != "claude-opus-4-1" {
+		t.Fatalf("unexpected x-api-key result: %+v", res2)
+	}
+
+	// 3. 404 on /v1/models degrades gracefully to FallbackModel.
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv404.Close()
+
+	res3, err := ProbeModelsWithOptions(context.Background(), srv404.Client(), ProbeModelsOptions{
+		Protocol:      ProtocolAnthropicMessages,
+		BaseURL:       srv404.URL + "/v1",
+		APIKey:        key,
+		FallbackModel: FallbackClaudeModel,
+	})
+	if err != nil {
+		t.Fatalf("Anthropic 404 fallback: %v", err)
+	}
+	if res3.ModelsEndpointAvailable || res3.SelectedModel != FallbackClaudeModel || res3.ResolvedBaseURL != srv404.URL || res3.AuthScheme != AuthSchemeBearer {
+		t.Fatalf("unexpected 404 fallback result: %+v", res3)
+	}
+}

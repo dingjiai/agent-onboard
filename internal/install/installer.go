@@ -10,6 +10,7 @@ const (
 	DefaultNodeMirrorBase = "https://npmmirror.com/mirrors/node"
 	DefaultNpmRegistry    = "https://registry.npmmirror.com"
 	CodexNpmPackage       = "@openai/codex"
+	ClaudeNpmPackage      = "@anthropic-ai/claude-code"
 )
 
 // DefaultNodeMirrors is the ordered fallback list of portable Node.js release mirrors.
@@ -20,7 +21,7 @@ var DefaultNodeMirrors = []string{
 	"https://nodejs.org/dist",
 }
 
-// DefaultNpmRegistries is the ordered fallback list of npm registries for Codex CLI installation.
+// DefaultNpmRegistries is the ordered fallback list of npm registries for CLI installation.
 var DefaultNpmRegistries = []string{
 	"https://registry.npmmirror.com",
 	"https://mirrors.cloud.tencent.com/npm",

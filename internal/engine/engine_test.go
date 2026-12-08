@@ -19,12 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
+	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
 type memPathStore struct{ val string }
@@ -70,8 +74,9 @@ func TestRunDoctorBlockingReturnsExitCode60(t *testing.T) {
 	eng := &Engine{
 		Version:   "0.1.0-test",
 		UI:        ui.NewPrinter(strings.NewReader(""), &out, &errOut),
-		AppHome:   t.TempDir(),
-		CodexHome: t.TempDir(),
+		AppHome:    t.TempDir(),
+		CodexHome:  t.TempDir(),
+		ClaudeHome: t.TempDir(),
 		DetectOpts: &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -135,6 +140,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
 		AppHome:          appHome1,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
@@ -188,6 +194,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
 		AppHome:          appHome2,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
@@ -262,6 +269,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		UI:         p1,
 		AppHome:    t.TempDir(),
 		CodexHome:  codexHome1,
+		ClaudeHome: t.TempDir(),
 		HTTPClient: srv.Client(),
 	}
 	if err := eng1.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL}); err == nil {
@@ -280,6 +288,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		UI:         p2,
 		AppHome:    t.TempDir(),
 		CodexHome:  codexHome1,
+		ClaudeHome: t.TempDir(),
 		HTTPClient: srv.Client(),
 	}
 	if err := eng2.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL}); err != nil {
@@ -308,6 +317,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		UI:         p3,
 		AppHome:    t.TempDir(),
 		CodexHome:  codexHome3,
+		ClaudeHome: t.TempDir(),
 		HTTPClient: srv.Client(),
 	}
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Model: "gpt-4.1"}); err != nil {
@@ -328,20 +338,55 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("expected --model override gpt-4.1, got %q", cur.Model)
 	}
 
-	// 4. Tamper protection on RunConfigure(--restore) then --force restore.
+	// 4a. Manifest v2 surgical restore: appending unmanaged comments/sections is preserved
+	// on non-force restore while agent-onboard managed keys are removed cleanly.
 	cfgPath := filepath.Join(codexHome3, "config.toml")
 	rawCfg, _ := os.ReadFile(cfgPath)
-	if err := os.WriteFile(cfgPath, append(rawCfg, []byte("# user edited\n")...), 0o600); err != nil {
+	unmanagedTail := "\n# user edited\n[projects.\"D:\\\\work\"]\ntrust_level = \"trusted\"\n"
+	if err := os.WriteFile(cfgPath, append(rawCfg, []byte(unmanagedTail)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err != nil {
+		t.Fatalf("expected surgical restore to succeed when only unmanaged content was added: %v", err)
+	}
+	afterSurgical, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("expected config.toml preserved with unmanaged section: %v", err)
+	}
+	if !strings.Contains(string(afterSurgical), "# user edited") || !strings.Contains(string(afterSurgical), `trust_level = "trusted"`) {
+		t.Fatalf("expected unmanaged comments/section preserved, got:\n%s", string(afterSurgical))
+	}
+	if strings.Contains(string(afterSurgical), "agent_onboard") || strings.Contains(string(afterSurgical), "gpt-4.1") {
+		t.Fatalf("expected managed keys removed after surgical restore, got:\n%s", string(afterSurgical))
+	}
+	// Clean up before contract 4b so fresh-install backup semantics are exercised cleanly.
+	_ = os.Remove(cfgPath)
+
+	// 4b. Tamper protection: modifying a managed key MUST be blocked without --force,
+	// and --force MUST restore completely to pre-write state.
+	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
+	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Model: "gpt-4.1", Yes: true}); err != nil {
+		t.Fatalf("re-configure for tamper test failed: %v", err)
+	}
+	rawCfg2, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(rawCfg2), `model = "gpt-4.1"`, `model = "user-manual-model"`, 1)
+	if tampered == string(rawCfg2) {
+		t.Fatalf("failed to tamper managed model line in:\n%s", string(rawCfg2))
+	}
+	if err := os.WriteFile(cfgPath, []byte(tampered), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err == nil {
-		t.Fatalf("expected tamper protection refusal on restore")
+		t.Fatalf("expected tamper protection refusal on restore when managed key was modified")
 	}
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true, Force: true}); err != nil {
 		t.Fatalf("expected forced restore to succeed: %v", err)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("expected config.toml removed after restore")
+		t.Fatalf("expected config.toml removed after forced restore")
 	}
 
 	// 5. /models 404 fallback uses default model gracefully.
@@ -353,6 +398,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		UI:         ui.NewPrinter(strings.NewReader(""), &out5, &errOut5),
 		AppHome:    t.TempDir(),
 		CodexHome:  codexHome5,
+		ClaudeHome: t.TempDir(),
 		HTTPClient: srv.Client(),
 	}
 	if err := eng5.RunConfigure(context.Background(), ConfigureOptions{
@@ -437,6 +483,7 @@ func TestRunUpdateFlowAndSafety(t *testing.T) {
 			UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 			AppHome:           t.TempDir(),
 			CodexHome:         t.TempDir(),
+			ClaudeHome:        t.TempDir(),
 			HTTPClient:        srv.Client(),
 			UpdateManifestURL: srv.URL + "/manifest.json",
 			ExecutablePathFn:  func() (string, error) { return fakeExe, nil },
@@ -528,9 +575,10 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	eng := &Engine{
 		Version:   "0.1.0-test",
 		UI:        p,
-		AppHome:   appHome,
-		CodexHome: t.TempDir(),
-		PathStore: &memPathStore{},
+		AppHome:    appHome,
+		CodexHome:  t.TempDir(),
+		ClaudeHome: t.TempDir(),
+		PathStore:  &memPathStore{},
 	}
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{}); err == nil {
 		t.Fatalf("expected non-TTY uninstall refusal without --yes")
@@ -577,6 +625,7 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		UI:                 p1,
 		AppHome:            t.TempDir(),
 		CodexHome:          codexHome,
+		ClaudeHome:         t.TempDir(),
 		HTTPClient:         srv.Client(),
 		UpdateManifestURL:  srv.URL + "/manifest.json",
 		DoubleClickCheckFn: func() bool { return true },
@@ -597,6 +646,7 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		UI:                 p3,
 		AppHome:            t.TempDir(),
 		CodexHome:          codexHome,
+		ClaudeHome:         t.TempDir(),
 		HTTPClient:         srv.Client(),
 		UpdateManifestURL:  srv.URL + "/manifest.json",
 		DoubleClickCheckFn: func() bool { return true },
@@ -617,6 +667,7 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		UI:                 p0,
 		AppHome:            t.TempDir(),
 		CodexHome:          codexHome,
+		ClaudeHome:         t.TempDir(),
 		DoubleClickCheckFn: func() bool { return true },
 	}
 	if err := eng0.RunDefault(context.Background()); err != nil {
@@ -638,9 +689,10 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	engU := &Engine{
 		Version:   "v0.1.0-test",
 		UI:        pU,
-		AppHome:   appHome,
-		CodexHome: codexHome,
-		PathStore: &memPathStore{},
+		AppHome:    appHome,
+		CodexHome:  codexHome,
+		ClaudeHome: t.TempDir(),
+		PathStore:  &memPathStore{},
 	}
 	if err := engU.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
 		t.Fatalf("RunUninstall with open logger failed: %v", err)
@@ -699,6 +751,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out1, &errOut1),
 		AppHome:          appHome,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
@@ -788,6 +841,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out2, &errOut2),
 		AppHome:          appHome2,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NodeMirrorBase:   srv.URL + "/node",
 		NpmRegistry:      srv.URL + "/npm/",
@@ -863,6 +917,7 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:          appHome,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NpmRegistry:      srv.URL,
 		PathStore:        userStore,
@@ -986,6 +1041,7 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:          appHome,
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		UpdateBases:      []string{srv.URL + "/base1", srv.URL + "/base2"},
 		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
@@ -1013,6 +1069,7 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		AppHome:          t.TempDir(),
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		UpdateBaseURL:    srv.URL + "/base1",
 		UpdateBases:      []string{srv.URL + "/base2"},
@@ -1028,6 +1085,7 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		AppHome:          t.TempDir(),
 		CodexHome:        t.TempDir(),
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		UpdateBaseURL:    srv.URL + "/evil-http",
 		ExecutablePathFn: func() (string, error) { return fakeExe, nil },
@@ -1082,6 +1140,7 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 			UI:               ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 			AppHome:          appHome,
 			CodexHome:        codexHome,
+			ClaudeHome:       t.TempDir(),
 			HTTPClient:       srv.Client(),
 			NpmRegistry:      srv.URL,
 			UpdateBaseURL:    srv.URL,
@@ -1196,6 +1255,7 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:       t.TempDir(),
 		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
 		ProxyOverride: &deadProxy,
 		EnvAuditFn: func(string, string) detect.EnvAudit {
 			return detect.EnvAudit{
@@ -1251,6 +1311,7 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:       t.TempDir(),
 		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
 		ProxyOverride: &direct,
 		EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
 		DetectOpts: &detect.Options{
@@ -1316,6 +1377,7 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 		UI:            ui.NewPrinter(strings.NewReader(""), &outCfg, &errCfg),
 		AppHome:       t.TempDir(),
 		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
 		HTTPClient:    srv.Client(),
 		ProxyOverride: &aliveProxy,
 	}
@@ -1340,6 +1402,7 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 		UI:                ui.NewPrinter(strings.NewReader(""), &outUpd, &errUpd),
 		AppHome:           t.TempDir(),
 		CodexHome:         t.TempDir(),
+		ClaudeHome:        t.TempDir(),
 		HTTPClient:        srv.Client(),
 		UpdateManifestURL: srv.URL + "/manifest.json",
 		ProxyOverride:     &deadProxy,
@@ -1451,6 +1514,7 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 			UI:                  p,
 			AppHome:             appHome,
 			CodexHome:           codexHome,
+			ClaudeHome:          t.TempDir(),
 			HTTPClient:          srv.Client(),
 			NpmRegistry:         srv.URL,
 			ProxyOverride:       &direct,
@@ -1595,6 +1659,7 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 		UI:                  p,
 		AppHome:             t.TempDir(),
 		CodexHome:           codexHome,
+		ClaudeHome:          t.TempDir(),
 		HTTPClient:          srv.Client(),
 		NpmRegistry:         srv.URL,
 		ProxyOverride:       &direct,
@@ -1642,6 +1707,7 @@ func TestRunUpdateBlockedInZipPreviewMakesZeroHTTPRequests(t *testing.T) {
 		UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:           t.TempDir(),
 		CodexHome:         t.TempDir(),
+		ClaudeHome:        t.TempDir(),
 		HTTPClient:        srv.Client(),
 		UpdateManifestURL: srv.URL + "/manifest.json",
 		ExePathFn:         func() (string, error) { return zipPreviewExe, nil },
@@ -1696,6 +1762,7 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:          appHome,
 		CodexHome:        codexHome,
+		ClaudeHome:       t.TempDir(),
 		HTTPClient:       srv.Client(),
 		NpmRegistry:      srv.URL,
 		ProxyOverride:    &direct,
@@ -1757,6 +1824,7 @@ func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
 		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:       t.TempDir(),
 		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
 		HTTPClient:    skewClient,
 		NpmRegistry:   "https://registry.npmmirror.com",
 		ProxyOverride: &direct,
@@ -1821,6 +1889,7 @@ func TestRunConfigureLogsWriteResultWarningsToDiagLogger(t *testing.T) {
 		UI:         p,
 		AppHome:    appHome,
 		CodexHome:  codexHome,
+		ClaudeHome: t.TempDir(),
 		HTTPClient: srv.Client(),
 		ConfigWriterFn: func(home string) config.Writer {
 			return &stubWarningWriter{
@@ -1849,4 +1918,1186 @@ func TestRunConfigureLogsWriteResultWarningsToDiagLogger(t *testing.T) {
 	if strings.Contains(string(logRaw), secret) || strings.Contains(out.String(), secret) {
 		t.Fatalf("secret leaked in log or stdout!")
 	}
+}
+
+func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	codexSecret := "sk-codex-coexist-1122334455"
+	claudeSecret := "sk-claude-coexist-9988776655"
+	zipBytes, zipHash := makeFakeNodeZip(t)
+
+	var (
+		nodeDownloadHits atomic.Int32
+		responsesHits    atomic.Int32
+		messagesHits     atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/node/index.json":
+			_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["win-x64-zip","win-arm64-zip"]}]`))
+		case "/node/v22.14.0/SHASUMS256.txt":
+			_, _ = w.Write([]byte(zipHash + "  node-v22.14.0-win-x64.zip\n" + zipHash + "  node-v22.14.0-win-arm64.zip\n"))
+		case "/node/v22.14.0/node-v22.14.0-win-x64.zip", "/node/v22.14.0/node-v22.14.0-win-arm64.zip":
+			nodeDownloadHits.Add(1)
+			_, _ = w.Write(zipBytes)
+		case "/openai/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/openai/v1/responses":
+			responsesHits.Add(1)
+			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"resp_coexist","object":"response","output_text":"Codex正常"}`))
+		case "/anthropic/v1/models":
+			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "Bearer "+claudeSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5-20250929"}]}`))
+		case "/anthropic/v1/messages":
+			messagesHits.Add(1)
+			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Authorization") != "Bearer "+claudeSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"msg_coexist","content":[{"type":"text","text":"Claude正常"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+	userStore := &memPathStore{val: existingPath}
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:          "0.3.0-test",
+		UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		Registry:         agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }}),
+		AppHome:          appHome,
+		CodexHome:        codexHome,
+		ClaudeHome:       claudeHome,
+		HTTPClient:       srv.Client(),
+		NodeMirrorBase:   srv.URL + "/node",
+		NpmRegistry:      srv.URL + "/npm/",
+		ProxyOverride:    &direct,
+		PathStore:        userStore,
+		MachinePathStore: &memPathStore{},
+		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				switch name {
+				case "node":
+					p := filepath.Join(appHome, "node", "node.exe")
+					if _, err := os.Stat(p); err == nil {
+						return p, "v22.14.0", true
+					}
+				case "codex":
+					p := filepath.Join(appHome, "npm-global", "codex.cmd")
+					if _, err := os.Stat(p); err == nil {
+						return p, "0.174.0", true
+					}
+				case "claude":
+					p := filepath.Join(appHome, "agents", "claude", "npm", "claude.cmd")
+					if _, err := os.Stat(p); err == nil {
+						return p, "1.0.20", true
+					}
+				}
+				return "", "", false
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "@openai/codex") {
+				_ = os.MkdirAll(filepath.Join(appHome, "npm-global"), 0o755)
+				_ = os.WriteFile(filepath.Join(appHome, "npm-global", "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
+				return "installed codex", nil
+			}
+			if strings.Contains(joined, "@anthropic-ai/claude-code") {
+				dir := filepath.Join(appHome, "agents", "claude", "npm")
+				_ = os.MkdirAll(dir, 0o755)
+				_ = os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
+				return "installed claude", nil
+			}
+			if strings.Contains(joined, "-v") {
+				return "v22.14.0\n", nil
+			}
+			return "1.0.0\n", nil
+		},
+	}
+
+	// 1. Install + Configure Codex (downloads portable Node once).
+	t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
+	if err := eng.RunOnboarding(context.Background(), ConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL + "/openai",
+		Yes:     true,
+	}); err != nil {
+		t.Fatalf("Codex onboarding failed: %v\nstdout:\n%s", err, out.String())
+	}
+	if nodeDownloadHits.Load() != 1 {
+		t.Fatalf("expected 1 portable Node download, got %d", nodeDownloadHits.Load())
+	}
+
+	// 2. Install + Configure Claude Code (MUST reuse managed Node without re-downloading).
+	t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
+	if err := eng.RunOnboarding(context.Background(), ConfigureOptions{
+		Agent:   "claude",
+		BaseURL: srv.URL + "/anthropic/v1",
+		Yes:     true,
+	}); err != nil {
+		t.Fatalf("Claude onboarding failed: %v\nstdout:\n%s", err, out.String())
+	}
+	if nodeDownloadHits.Load() != 1 {
+		t.Fatalf("expected managed Node reused (still 1 download), got %d", nodeDownloadHits.Load())
+	}
+
+	// Verify state tracks both agents sharing portable Node.
+	st, err := state.Load(appHome, eng.Version)
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if st.Runtimes["node"] == nil || len(st.Runtimes["node"].UsedBy) != 2 {
+		t.Fatalf("expected node UsedBy=[codex claude], got %+v", st.Runtimes["node"])
+	}
+
+	// Verify both agents via live probes.
+	if err := eng.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "claude"}); err != nil {
+		t.Fatalf("Claude verify failed: %v", err)
+	}
+	if messagesHits.Load() != 1 {
+		t.Fatalf("expected 1 /anthropic/v1/messages hit, got %d", messagesHits.Load())
+	}
+
+	// 3. Single-uninstall Claude -> Claude removed, shared portable Node PRESERVED, Codex still works!
+	out.Reset()
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "claude", Yes: true}); err != nil {
+		t.Fatalf("single uninstall claude failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected Claude settings.json removed after single uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected Claude .claude.json removed after single uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "agents", "claude", "npm")); !os.IsNotExist(err) {
+		t.Fatalf("expected Claude npm dir removed after single uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "node", "node.exe")); err != nil {
+		t.Fatalf("shared portable Node MUST remain while Codex is still managed: %v", err)
+	}
+	if !strings.Contains(userStore.val, filepath.Join(appHome, "node")) {
+		t.Fatalf("shared Node PATH entry must remain in user PATH, got %q", userStore.val)
+	}
+	if strings.Contains(userStore.val, filepath.Join(appHome, "agents", "claude", "npm")) {
+		t.Fatalf("Claude exclusive PATH entry should be removed, got %q", userStore.val)
+	}
+	if !strings.Contains(out.String(), "自动保留") || !strings.Contains(out.String(), "Codex CLI") {
+		t.Fatalf("expected shared Node preserved notice with DisplayName, got:\n%s", out.String())
+	}
+
+	// Codex must continue working cleanly.
+	if err := eng.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("Codex verify after Claude uninstall failed: %v", err)
+	}
+	if responsesHits.Load() != 1 {
+		t.Fatalf("expected 1 /openai/v1/responses hit, got %d", responsesHits.Load())
+	}
+
+	// 4. Uninstall remaining Codex -> automatic full zero-trace teardown!
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", Yes: true}); err != nil {
+		t.Fatalf("uninstall final agent codex failed: %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(codexHome, "config.toml"),
+		filepath.Join(codexHome, "auth.json"),
+		filepath.Join(appHome, "npm-global"),
+		filepath.Join(appHome, "node"),
+		filepath.Join(appHome, "state.json"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed after final uninstall", p)
+		}
+	}
+	if userStore.val != existingPath {
+		t.Fatalf("expected user PATH restored to %q, got %q", existingPath, userStore.val)
+	}
+}
+
+func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+
+	nodeDir := filepath.Join(appHome, "node")
+	codexDir := filepath.Join(appHome, "npm-global")
+	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
+	for _, d := range []string{nodeDir, codexDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(nodeDir, "node.exe"), []byte("node"), 0o755)
+	_ = os.WriteFile(filepath.Join(codexDir, "codex.cmd"), []byte("codex"), 0o755)
+	_ = os.WriteFile(filepath.Join(claudeDir, "claude.cmd"), []byte("claude"), 0o755)
+
+	// Seed configs with backups for both Codex and Claude.
+	codexRes, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL:  "https://api.example.com/v1",
+		APIKey:   "sk-codex-failclosed-12345678",
+		Model:    "gpt-5.4-codex",
+		TargetOS: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeRes, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
+		BaseURL:  "https://api.anthropic.example.com",
+		APIKey:   "sk-claude-failclosed-12345678",
+		Model:    "claude-sonnet-4-5",
+		TargetOS: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.3.0-test")
+	rt := st.EnsureRuntime("node")
+	rt.InstallDir = nodeDir
+	st.ManagedNodeDir = nodeDir
+	st.AddRuntimePathEntry("node", nodeDir)
+	st.AddRuntimeUser("node", "codex")
+	st.AddRuntimeUser("node", "claude")
+
+	agCodex := st.EnsureAgent("codex")
+	agCodex.ManagedInstall = true
+	agCodex.InstallDir = codexDir
+	agCodex.ConfigHome = codexHome
+	agCodex.BackupDir = codexRes.BackupDir
+	st.ManagedCodex = true
+	st.ManagedNpmDir = codexDir
+	st.ConfigBackups["codex"] = codexRes.BackupDir
+	st.AddAgentPathEntry("codex", codexDir)
+
+	agClaude := st.EnsureAgent("claude")
+	agClaude.ManagedInstall = true
+	agClaude.InstallDir = claudeDir
+	agClaude.ConfigHome = claudeHome
+	agClaude.BackupDir = claudeRes.BackupDir
+	st.ConfigBackups["claude"] = claudeRes.BackupDir
+	st.AddAgentPathEntry("claude", claudeDir)
+
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	userStore := &memPathStore{val: strings.Join([]string{claudeDir, codexDir, nodeDir, existingPath}, string(os.PathListSeparator))}
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.IsTTYFunc = func() bool { return false }
+
+	eng := &Engine{
+		Version:    "0.3.0-test",
+		UI:         p,
+		AppHome:    appHome,
+		CodexHome:  codexHome,
+		ClaudeHome: claudeHome,
+		PathStore:  userStore,
+	}
+
+	// 1. Fail-Closed: uninstall --yes without --agent/--all MUST refuse when >=2 agents are managed.
+	err = eng.RunUninstall(context.Background(), UninstallOptions{Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "托管多个 AI 助手") {
+		t.Fatalf("expected Fail-Closed refusal for ambiguous uninstall --yes, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); statErr != nil {
+		t.Fatalf("Fail-Closed must not delete Codex config: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(claudeHome, "settings.json")); statErr != nil {
+		t.Fatalf("Fail-Closed must not delete Claude config: %v", statErr)
+	}
+	if _, statErr := os.Stat(nodeDir); statErr != nil {
+		t.Fatalf("Fail-Closed must not delete managed Node: %v", statErr)
+	}
+
+	// 2. Conflicting --agent + --all MUST error cleanly.
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", All: true, Yes: true}); err == nil {
+		t.Fatalf("expected conflict error when both --agent and --all are set")
+	}
+
+	// 3. Config pre-check BEFORE binary deletion: tamper Codex managed key -> --all --yes (without --force)
+	// MUST abort before deleting any binary or PATH!
+	cfgPath := filepath.Join(codexHome, "config.toml")
+	rawCfg, _ := os.ReadFile(cfgPath)
+	tampered := strings.Replace(string(rawCfg), `model = "gpt-5.4-codex"`, `model = "tampered-model"`, 1)
+	if err := os.WriteFile(cfgPath, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
+		t.Fatalf("expected tamper failure on --all --yes without --force")
+	}
+	if _, statErr := os.Stat(nodeDir); statErr != nil {
+		t.Fatalf("must NOT delete node dir when config restore failed: %v", statErr)
+	}
+	if _, statErr := os.Stat(claudeDir); statErr != nil {
+		t.Fatalf("must NOT delete claude dir when config restore failed: %v", statErr)
+	}
+
+	// 4. --all --yes --force MUST cleanly wipe both agents, shared Node, state.json, and PATH!
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true, Force: true}); err != nil {
+		t.Fatalf("uninstall --all --yes --force failed: %v", err)
+	}
+	for _, p := range []string{
+		filepath.Join(codexHome, "config.toml"),
+		filepath.Join(codexHome, "auth.json"),
+		filepath.Join(claudeHome, "settings.json"),
+		filepath.Join(claudeHome, ".claude.json"),
+		nodeDir,
+		codexDir,
+		claudeDir,
+		filepath.Join(appHome, "state.json"),
+	} {
+		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %s removed after --all --yes --force", p)
+		}
+	}
+	if userStore.val != existingPath {
+		t.Fatalf("expected user PATH restored to %q, got %q", existingPath, userStore.val)
+	}
+}
+
+func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) {
+	codexSecret := "sk-codex-preview-1234567890"
+	claudeSecret := "sk-claude-preview-1234567890"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/openai/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/anthropic/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	t.Run("Codex Windows fresh applies unelevated default and prints confirmation + wrap-up hint", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
+		appHome := t.TempDir()
+		codexHome := t.TempDir()
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:          "0.3.0-test",
+			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:          appHome,
+			CodexHome:        codexHome,
+			ClaudeHome:       t.TempDir(),
+			HTTPClient:       srv.Client(),
+			NpmRegistry:      srv.URL + "/npm/",
+			ProxyOverride:    &direct,
+			PathStore:        &memPathStore{},
+			MachinePathStore: &memPathStore{},
+			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL + "/npm/",
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
+			t.Fatalf("RunOnboarding codex failed: %v", err)
+		}
+		rawCfg, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rawCfg), `sandbox = "unelevated"`) {
+			t.Fatalf("expected unelevated sandbox written on Windows, got:\n%s", string(rawCfg))
+		}
+		got := out.String()
+		if !strings.Contains(got, "开箱优化：Windows 免管理员沙箱（unelevated") {
+			t.Fatalf("expected confirmation preview for Windows sandbox, got:\n%s", got)
+		}
+		if !strings.Contains(got, "已默认启用免管理员沙箱") {
+			t.Fatalf("expected wrap-up sandbox hint when default was applied, got:\n%s", got)
+		}
+		if !strings.Contains(got, "如需再配置 Claude Code，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。") {
+			t.Fatalf("expected multi-agent hint appended in section 4 for Codex without desktop app, got:\n%s", got)
+		}
+	})
+
+	t.Run("Codex Windows existing elevated sandbox is preserved without wrap-up applied hint", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
+		appHome := t.TempDir()
+		codexHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[windows]\nsandbox = \"elevated\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:          "0.3.0-test",
+			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:          appHome,
+			CodexHome:        codexHome,
+			ClaudeHome:       t.TempDir(),
+			HTTPClient:       srv.Client(),
+			NpmRegistry:      srv.URL + "/npm/",
+			ProxyOverride:    &direct,
+			PathStore:        &memPathStore{},
+			MachinePathStore: &memPathStore{},
+			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL + "/npm/",
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
+			t.Fatalf("RunOnboarding codex existing sandbox failed: %v", err)
+		}
+		rawCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+		if !strings.Contains(string(rawCfg), `sandbox = "elevated"`) {
+			t.Fatalf("existing elevated sandbox must NOT be downgraded, got:\n%s", string(rawCfg))
+		}
+		got := out.String()
+		if !strings.Contains(got, "开箱优化：检测到你已配置过 Windows 沙箱模式，将保持原样不修改") {
+			t.Fatalf("expected preserved sandbox preview line, got:\n%s", got)
+		}
+		if strings.Contains(got, "已默认启用免管理员沙箱") {
+			t.Fatalf("wrap-up must NOT claim sandbox was newly applied when already set:\n%s", got)
+		}
+	})
+
+	t.Run("Claude Windows missing Git Bash applies hasCompletedOnboarding and prints Git Bash warning", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
+		appHome := t.TempDir()
+		claudeHome := t.TempDir()
+		var out, errOut bytes.Buffer
+		claudeAdapter := &claude.Adapter{
+			FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false },
+		}
+		eng := &Engine{
+			Version:          "0.3.0-test",
+			UI:               ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			Registry:         agent.NewRegistry(codex.New(), claudeAdapter),
+			AppHome:          appHome,
+			CodexHome:        t.TempDir(),
+			ClaudeHome:       claudeHome,
+			HTTPClient:       srv.Client(),
+			NpmRegistry:      srv.URL + "/npm/",
+			ProxyOverride:    &direct,
+			PathStore:        &memPathStore{},
+			MachinePathStore: &memPathStore{},
+			EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL + "/npm/",
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic/v1", Yes: true}); err != nil {
+			t.Fatalf("RunOnboarding claude failed: %v", err)
+		}
+		rawState, err := os.ReadFile(filepath.Join(claudeHome, ".claude.json"))
+		if err != nil {
+			t.Fatalf("expected .claude.json written: %v", err)
+		}
+		if !strings.Contains(string(rawState), `"hasCompletedOnboarding": true`) {
+			t.Fatalf("expected hasCompletedOnboarding=true in .claude.json, got:\n%s", string(rawState))
+		}
+		got := out.String()
+		if !strings.Contains(got, "开箱优化：跳过首次英文引导（hasCompletedOnboarding=true") {
+			t.Fatalf("expected onboarding default preview in confirmation, got:\n%s", got)
+		}
+		if !strings.Contains(got, "已为你跳过首次英文登录引导") {
+			t.Fatalf("expected onboarding wrap-up hint, got:\n%s", got)
+		}
+		if !strings.Contains(got, "https://git-scm.com/downloads/win") {
+			t.Fatalf("expected non-blocking Windows Git Bash warning in wrap-up, got:\n%s", got)
+		}
+		if !strings.Contains(got, "agent-onboard verify --agent claude") {
+			t.Fatalf("expected claude-specific verify command in wrap-up, got:\n%s", got)
+		}
+	})
+}
+
+func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
+	codexSecret := "sk-multi-codex-secret-1111222233"
+	claudeSecret := "sk-multi-claude-secret-4444555566"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/messages":
+			_, _ = w.Write([]byte(`{"id":"msg_menu","content":[{"type":"text","text":"Claude快捷验活成功"}]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	desktopDir := t.TempDir()
+
+	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  codexSecret,
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
+		BaseURL: srv.URL,
+		APIKey:  claudeSecret,
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed extra Claude sensitive files that must NEVER enter the diagnostic ZIP.
+	_ = os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"token":"`+claudeSecret+`"}`), 0o600)
+
+	// 1. Double-click quick menu shows both configured agents and [7], and choice 1 -> 2 verifies Claude.
+	var outMenu, errMenu bytes.Buffer
+	pMenu := ui.NewPrinter(strings.NewReader("1\n2\n"), &outMenu, &errMenu)
+	pMenu.IsTTYFunc = func() bool { return true }
+	engMenu := &Engine{
+		Version:            "v0.3.0-test",
+		UI:                 pMenu,
+		AppHome:            appHome,
+		CodexHome:          codexHome,
+		ClaudeHome:         claudeHome,
+		HTTPClient:         srv.Client(),
+		DoubleClickCheckFn: func() bool { return true },
+	}
+	if err := engMenu.RunDefault(context.Background()); err != nil {
+		t.Fatalf("multi-agent quick menu verify claude failed: %v", err)
+	}
+	menuOut := outMenu.String()
+	for _, want := range []string{
+		"快捷管理菜单",
+		"已配置：Codex、Claude Code",
+		"[7] 安装或配置其他 AI 助手",
+		"请选择要操作的助手：",
+		"Claude快捷验活成功",
+	} {
+		if !strings.Contains(menuOut, want) {
+			t.Fatalf("expected %q in quick menu output:\n%s", want, menuOut)
+		}
+	}
+
+	// 2. doctor --json --bundle includes Report.Agents["codex"] & ["claude"], keeps top-level Codex fields,
+	// and leaks ZERO secrets or sensitive files into the ZIP archive.
+	var outDoc, errDoc bytes.Buffer
+	pDoc := ui.NewPrinter(strings.NewReader(""), &outDoc, &errDoc)
+	pDoc.RegisterSecret(codexSecret)
+	pDoc.RegisterSecret(claudeSecret)
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	engDoc := &Engine{
+		Version:             "v0.3.0-test",
+		UI:                  pDoc,
+		Registry:            agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }}),
+		AppHome:             appHome,
+		CodexHome:           codexHome,
+		ClaudeHome:          claudeHome,
+		HTTPClient:          srv.Client(),
+		NpmRegistry:         srv.URL,
+		ProxyOverride:       &direct,
+		NowFn:               func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
+		BundleUserHomeDirFn: func() (string, error) { return t.TempDir(), nil },
+		BundleCwdFn:         func() (string, error) { return t.TempDir(), nil },
+		BundleTempDirFn:     func() string { return t.TempDir() },
+		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				switch name {
+				case "node":
+					return `C:\node\node.exe`, "v22.14.0", true
+				case "codex":
+					return `C:\npm\codex.cmd`, "0.174.0", true
+				case "claude":
+					return `C:\claude\claude.cmd`, "1.0.20", true
+				}
+				return "", "", false
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return true, `C:\CodexApp` },
+		},
+	}
+
+	if _, err := engDoc.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, Bundle: true}); err != nil {
+		t.Fatalf("doctor --json --bundle failed: %v", err)
+	}
+	var env struct {
+		Report     detect.Report `json:"report"`
+		BundlePath string        `json:"bundle_path"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(outDoc.String())), &env); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, outDoc.String())
+	}
+	if !env.Report.CodexCLIFound || !env.Report.CodexAppFound {
+		t.Fatalf("top-level Codex fields must remain populated for backward compatibility: %+v", env.Report)
+	}
+	if !env.Report.Agents["codex"].Installed || !env.Report.Agents["codex"].Configured {
+		t.Fatalf("expected report.agents[codex] installed & configured, got %+v", env.Report.Agents["codex"])
+	}
+	if !env.Report.Agents["claude"].Installed || !env.Report.Agents["claude"].Configured {
+		t.Fatalf("expected report.agents[claude] installed & configured, got %+v", env.Report.Agents["claude"])
+	}
+
+	files := inspectBundleZip(t, env.BundlePath)
+	for _, forbidden := range []string{"auth.json", "config.toml", "settings.json", ".claude.json", ".credentials.json"} {
+		if _, exists := files[forbidden]; exists {
+			t.Fatalf("forbidden sensitive file %s found in diagnostic bundle!", forbidden)
+		}
+	}
+	for name, content := range files {
+		text := string(content)
+		if strings.Contains(text, codexSecret) || strings.Contains(text, claudeSecret) {
+			t.Fatalf("bundle entry %s leaked plaintext secret!", name)
+		}
+	}
+}
+
+func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.T) {
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	existingPath := filepath.Join(t.TempDir(), "sysbin")
+
+	nodeDir := filepath.Join(appHome, "node")
+	codexDir := filepath.Join(appHome, "npm-global")
+	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
+	for _, d := range []string{nodeDir, codexDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	codexRes, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL:  "https://api.example.com/v1",
+		APIKey:   "sk-atomic-codex-12345678",
+		Model:    "gpt-5.4-codex",
+		TargetOS: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeRes, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
+		BaseURL:  "https://api.anthropic.example.com",
+		APIKey:   "sk-atomic-claude-12345678",
+		Model:    "claude-sonnet-4-5",
+		TargetOS: "windows",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Tamper ONLY the second agent (Claude settings.json) while keeping Codex 100% intact.
+	claudeSettingsPath := filepath.Join(claudeHome, "settings.json")
+	rawClaude, err := os.ReadFile(claudeSettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedClaude := strings.Replace(string(rawClaude), `"claude-sonnet-4-5"`, `"claude-user-tampered"`, 1)
+	if tamperedClaude == string(rawClaude) {
+		t.Fatalf("failed to tamper Claude settings.json:\n%s", string(rawClaude))
+	}
+	if err := os.WriteFile(claudeSettingsPath, []byte(tamperedClaude), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.3.0-test")
+	rt := st.EnsureRuntime("node")
+	rt.InstallDir = nodeDir
+	st.ManagedNodeDir = nodeDir
+	st.AddRuntimePathEntry("node", nodeDir)
+	st.AddRuntimeUser("node", "codex")
+	st.AddRuntimeUser("node", "claude")
+
+	agCodex := st.EnsureAgent("codex")
+	agCodex.ManagedInstall = true
+	agCodex.InstallDir = codexDir
+	agCodex.ConfigHome = codexHome
+	agCodex.BackupDir = codexRes.BackupDir
+	st.ConfigBackups["codex"] = codexRes.BackupDir
+	st.AddAgentPathEntry("codex", codexDir)
+
+	agClaude := st.EnsureAgent("claude")
+	agClaude.ManagedInstall = true
+	agClaude.InstallDir = claudeDir
+	agClaude.ConfigHome = claudeHome
+	agClaude.BackupDir = claudeRes.BackupDir
+	st.ConfigBackups["claude"] = claudeRes.BackupDir
+	st.AddAgentPathEntry("claude", claudeDir)
+
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	origPathVal := strings.Join([]string{claudeDir, codexDir, nodeDir, existingPath}, string(os.PathListSeparator))
+	userStore := &memPathStore{val: origPathVal}
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:    "0.3.0-test",
+		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:    appHome,
+		CodexHome:  codexHome,
+		ClaudeHome: claudeHome,
+		PathStore:  userStore,
+	}
+
+	// Must abort in Phase 1 PlanRestore BEFORE mutating Codex config/backup or deleting any binary/PATH!
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
+		t.Fatalf("expected uninstall --all --yes to fail when Claude settings.json is tampered")
+	}
+
+	for _, mustRemain := range []string{
+		filepath.Join(codexHome, "config.toml"),
+		filepath.Join(codexHome, "auth.json"),
+		filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
+		claudeSettingsPath,
+		filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
+		nodeDir,
+		codexDir,
+		claudeDir,
+		filepath.Join(appHome, "state.json"),
+	} {
+		if _, statErr := os.Stat(mustRemain); statErr != nil {
+			t.Fatalf("two-phase atomic pre-check violated: %s was mutated/removed on failure: %v", mustRemain, statErr)
+		}
+	}
+	if userStore.val != origPathVal {
+		t.Fatalf("user PATH mutated on failed pre-check: got %q want %q", userStore.val, origPathVal)
+	}
+}
+
+func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	claudeNoGitBash := &claude.Adapter{
+		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false },
+	}
+
+	newEng := func(out, errOut *bytes.Buffer) *Engine {
+		// Isolate ALL agents via DefaultAgentHomeRoot alone (no CodexHome / ClaudeHome set).
+		return &Engine{
+			Version:              "0.3.0-test",
+			UI:                   ui.NewPrinter(strings.NewReader(""), out, errOut),
+			Registry:             agent.NewRegistry(codex.New(), claudeNoGitBash),
+			AppHome:              t.TempDir(),
+			DefaultAgentHomeRoot: t.TempDir(),
+			HTTPClient:           srv.Client(),
+			NpmRegistry:          srv.URL,
+			ProxyOverride:        &direct,
+			EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			DetectOpts: &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &winOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "node" {
+						return `C:\node\node.exe`, "v22.14.0", true
+					}
+					return "", "", false
+				},
+				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+	}
+
+	// 1. Scoped to codex -> must NOT include Claude CLI or Git Bash warnings/fixes.
+	var outCodex, errCodex bytes.Buffer
+	repCodex, err := newEng(&outCodex, &errCodex).RunDoctorWithOptions(context.Background(), DoctorOptions{Agent: "codex"})
+	if err != nil {
+		t.Fatalf("doctor --agent codex failed: %v", err)
+	}
+	if _, ok := repCodex.Agents["codex"]; !ok {
+		t.Fatalf("expected codex in rep.Agents")
+	}
+	if _, ok := repCodex.Agents["claude"]; ok {
+		t.Fatalf("claude must NOT be detected when scoped to codex")
+	}
+	if strings.Contains(outCodex.String(), "Claude Code") || strings.Contains(outCodex.String(), "Git Bash") || strings.Contains(outCodex.String(), "git-scm.com") {
+		t.Fatalf("codex-scoped doctor leaked unrelated Claude/Git Bash items:\n%s", outCodex.String())
+	}
+
+	// 2. Scoped to claude -> must NOT include Codex CLI or Codex App items.
+	var outClaude, errClaude bytes.Buffer
+	repClaude, err := newEng(&outClaude, &errClaude).RunDoctorWithOptions(context.Background(), DoctorOptions{Agent: "claude"})
+	if err != nil {
+		t.Fatalf("doctor --agent claude failed: %v", err)
+	}
+	if _, ok := repClaude.Agents["claude"]; !ok {
+		t.Fatalf("expected claude in rep.Agents")
+	}
+	if _, ok := repClaude.Agents["codex"]; ok {
+		t.Fatalf("codex must NOT be detected when scoped to claude")
+	}
+	if strings.Contains(outClaude.String(), "Codex CLI") || strings.Contains(outClaude.String(), "Codex App") {
+		t.Fatalf("claude-scoped doctor leaked unrelated Codex items:\n%s", outClaude.String())
+	}
+
+	// 3. Global doctor (no --agent) -> detects BOTH agents.
+	var outAll, errAll bytes.Buffer
+	repAll, err := newEng(&outAll, &errAll).RunDoctorWithOptions(context.Background(), DoctorOptions{})
+	if err != nil {
+		t.Fatalf("global doctor failed: %v", err)
+	}
+	if _, ok := repAll.Agents["codex"]; !ok {
+		t.Fatalf("expected codex in global rep.Agents")
+	}
+	if _, ok := repAll.Agents["claude"]; !ok {
+		t.Fatalf("expected claude in global rep.Agents")
+	}
+}
+
+type stubNonNodeAdapter struct {
+	installCalled bool
+	seenHome      string
+}
+
+func (s *stubNonNodeAdapter) Meta() agent.Meta {
+	return agent.Meta{
+		ID:           "opencode",
+		DisplayName:  "OpenCode",
+		ShortDesc:    "原生二进制助手",
+		BinaryName:   "opencode",
+		MinNodeMajor: 0, // Explicitly does NOT require Node.js
+	}
+}
+
+func (s *stubNonNodeAdapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
+	return deps.ConfigHomeOverride, nil
+}
+
+func (s *stubNonNodeAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
+	s.seenHome = deps.ConfigHomeOverride
+	return &agent.DetectResult{
+		AgentID:      "opencode",
+		Installed:    false,
+		NeedsInstall: true,
+		CheckItems: []detect.CheckItem{
+			{Name: "OpenCode", Status: detect.StatusWarn, Detail: "未安装 OpenCode"},
+		},
+	}, nil
+}
+
+func (s *stubNonNodeAdapter) Install(_ context.Context, deps agent.RuntimeDeps, _ *agent.DetectResult, st *state.State) error {
+	s.installCalled = true
+	s.seenHome = deps.ConfigHomeOverride
+	ag := st.EnsureAgent("opencode")
+	ag.ManagedInstall = true
+	return nil
+}
+
+func (s *stubNonNodeAdapter) Config(agent.RuntimeDeps) (config.Writer, error) { return nil, errors.New("unused") }
+func (s *stubNonNodeAdapter) SelectModel([]string) (string, bool)             { return "m1", false }
+func (s *stubNonNodeAdapter) Verify(context.Context, agent.RuntimeDeps, *config.CurrentConfig) (*verify.ProbeResult, error) {
+	return nil, errors.New("unused")
+}
+func (s *stubNonNodeAdapter) WrapUpHints(*agent.DetectResult, *config.WriteResult) agent.WrapUpInfo {
+	return agent.WrapUpInfo{LaunchCommand: "opencode"}
+}
+
+func TestNonNodeAdapterSkipsNodeInstallAndDefaultAgentHomeRootIsolatesAll(t *testing.T) {
+	var nodeHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/node") {
+			nodeHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	stub := &stubNonNodeAdapter{}
+	homeRoot := t.TempDir()
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:              "0.3.0-test",
+		UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		Registry:             agent.NewRegistry(codex.New(), claude.New(), stub),
+		AppHome:              t.TempDir(),
+		DefaultAgentHomeRoot: homeRoot,
+		HTTPClient:           srv.Client(),
+		NodeMirrorBase:       srv.URL + "/node",
+		NpmRegistry:          srv.URL + "/npm/",
+		ProxyOverride:        &direct,
+		PathStore:            &memPathStore{},
+		MachinePathStore:     &memPathStore{},
+		EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &winOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		},
+	}
+
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "opencode"}); err != nil {
+		t.Fatalf("RunInstallWithOptions(opencode) failed: %v", err)
+	}
+	if !stub.installCalled {
+		t.Fatalf("expected opencode adapter Install called")
+	}
+	if nodeHits.Load() != 0 {
+		t.Fatalf("non-Node adapter (MinNodeMajor=0) must NOT attempt to download Node, got %d hits", nodeHits.Load())
+	}
+	wantHome := filepath.Join(homeRoot, "opencode")
+	if stub.seenHome != wantHome {
+		t.Fatalf("DefaultAgentHomeRoot isolation: got %q want %q", stub.seenHome, wantHome)
+	}
+	if eng.CodexHome != filepath.Join(homeRoot, "codex") {
+		t.Fatalf("DefaultAgentHomeRoot should also isolate CodexHome without touching host: got %q", eng.CodexHome)
+	}
+}
+
+func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	managedNodeDir := filepath.Join(appHome, "node")
+	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	managedNodeExe := filepath.Join(managedNodeDir, "node.exe")
+	_ = os.WriteFile(managedNodeExe, []byte("managed-node"), 0o755)
+
+	sysCodexPath := filepath.Join(t.TempDir(), "sys-codex", "codex.cmd")
+	userStore := &memPathStore{val: filepath.Join(t.TempDir(), "orig-bin")}
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:              "0.3.0-test",
+		UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:              appHome,
+		DefaultAgentHomeRoot: t.TempDir(),
+		HTTPClient:           srv.Client(),
+		NpmRegistry:          srv.URL,
+		ProxyOverride:        &direct,
+		PathStore:            userStore,
+		MachinePathStore:     &memPathStore{},
+		EnvAuditFn:           func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &winOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return managedNodeExe, "v22.14.0", true
+				}
+				if name == "codex" {
+					return sysCodexPath, "0.174.0", true
+				}
+				return "", "", false
+			},
+			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("RunInstallWithOptions(codex) failed: %v", err)
+	}
+	npmGlobalDir := filepath.Join(appHome, "npm-global")
+	if _, err := os.Stat(npmGlobalDir); !os.IsNotExist(err) {
+		t.Fatalf("must NOT create empty npm-global when reusing system Codex outside appHome")
+	}
+	if strings.Contains(userStore.val, npmGlobalDir) {
+		t.Fatalf("must NOT add unused npm-global to user PATH, got %q", userStore.val)
+	}
+	st, err := state.Load(appHome, eng.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ManagedNpmDir != "" {
+		t.Fatalf("expected ManagedNpmDir empty, got %q", st.ManagedNpmDir)
+	}
+}
+
+func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testing.T) {
+	homeRoot := t.TempDir()
+	codexHome := filepath.Join(homeRoot, "codex")
+	claudeHome := filepath.Join(homeRoot, "claude")
+	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-menu-return-codex-123456",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
+		BaseURL: "https://api.anthropic.example.com",
+		APIKey:  "sk-menu-return-claude-123456",
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Return from submenu 4 times (exceeds 3 invalidAttempts limit if wrongly counted!), then exit cleanly via 0.
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader("1\n0\n1\n0\n1\n0\n1\n0\n0\n"), &out, &errOut)
+	p.IsTTYFunc = func() bool { return true }
+	eng := &Engine{
+		Version:              "v0.3.0-test",
+		UI:                   p,
+		AppHome:              t.TempDir(),
+		DefaultAgentHomeRoot: homeRoot,
+		DoubleClickCheckFn:   func() bool { return true },
+	}
+	if err := eng.RunDefault(context.Background()); err != nil {
+		t.Fatalf("RunDefault failed: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "多次输入无效") {
+		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
+	}
+	if !strings.Contains(got, "已返回快捷管理菜单（1验活 2改配置 3更新 4卸载 5体检 6诊断包 7装新助手 0退出）。") {
+		t.Fatalf("expected concise return reminder line:\n%s", got)
+	}
+	if !strings.Contains(got, "已退出。") {
+		t.Fatalf("expected clean exit after [0]:\n%s", got)
+	}
+}
+
+func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openai/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/anthropic/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("corrupt config.toml fails closed during PreviewDefaults before confirmation", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-corrupt-preview-12345678")
+		homeRoot := t.TempDir()
+		codexHome := filepath.Join(homeRoot, "codex")
+		if err := os.MkdirAll(codexHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = [broken\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("y\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		eng := &Engine{
+			Version:              "0.3.0-test",
+			UI:                   p,
+			AppHome:              t.TempDir(),
+			DefaultAgentHomeRoot: homeRoot,
+			HTTPClient:           srv.Client(),
+			DetectOpts:           &detect.Options{OSOverride: &winOS},
+		}
+		err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai"})
+		if err == nil {
+			t.Fatalf("expected PreviewDefaults to fail closed on corrupt config.toml")
+		}
+		if strings.Contains(out.String(), "确认写入配置") {
+			t.Fatalf("must fail BEFORE confirmation prompt when PreviewDefaults errors:\n%s", out.String())
+		}
+	})
+
+	t.Run("configure --restore cleans state.json backup references", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-restore-state-12345678")
+		appHome := t.TempDir()
+		homeRoot := t.TempDir()
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:              "0.3.0-test",
+			UI:                   ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:              appHome,
+			DefaultAgentHomeRoot: homeRoot,
+			HTTPClient:           srv.Client(),
+		}
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic", Yes: true}); err != nil {
+			t.Fatalf("configure claude failed: %v", err)
+		}
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", Restore: true, Yes: true}); err != nil {
+			t.Fatalf("configure --restore claude failed: %v", err)
+		}
+		st, err := state.Load(appHome, eng.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := st.ConfigBackups["claude"]; exists {
+			t.Fatalf("expected ConfigBackups[claude] cleared after configure --restore")
+		}
+		if _, exists := st.Agents["claude"]; exists {
+			t.Fatalf("expected config-only Agents[claude] cleared after configure --restore")
+		}
+	})
 }

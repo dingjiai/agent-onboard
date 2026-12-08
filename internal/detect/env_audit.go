@@ -101,6 +101,13 @@ func hasSystem32InPath(pathEnv, systemRoot string) bool {
 	return false
 }
 
+// ProbeDirWritable tests whether dir (or its nearest existing parent directory)
+// can be written to by creating and immediately deleting a unique temporary file.
+// Returns nil when dir is empty.
+func ProbeDirWritable(dir string) *bool {
+	return probeDirWritable(dir)
+}
+
 // probeDirWritable tests whether dir (or its nearest existing parent directory)
 // can be written to by creating and immediately deleting a unique temporary file.
 // Returns nil when dir is empty.

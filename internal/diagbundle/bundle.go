@@ -39,17 +39,20 @@ var (
 
 // Options configures diagnostic bundle creation.
 type Options struct {
-	AppHome       string
-	CodexHome     string
-	Version       string
-	Report        any
-	OutputPath    string
-	Secrets       []string
-	NowFn         func() time.Time
-	DesktopDirFn  func() (string, error)
-	UserHomeDirFn func() (string, error)
-	CwdFn         func() (string, error)
-	TempDirFn     func() string
+	AppHome           string
+	CodexHome         string
+	AgentHomes        []string
+	ExtraDeniedFiles  []string
+	ExtraExcludedDirs []string
+	Version           string
+	Report            any
+	OutputPath        string
+	Secrets           []string
+	NowFn             func() time.Time
+	DesktopDirFn      func() (string, error)
+	UserHomeDirFn     func() (string, error)
+	CwdFn             func() (string, error)
+	TempDirFn         func() string
 }
 
 // Result describes the created diagnostic zip archive.
@@ -145,6 +148,8 @@ func Create(opts Options) (Result, error) {
 			contentBudget-usedBytes,
 			masker,
 			opts.Secrets,
+			opts.ExtraDeniedFiles,
+			opts.ExtraExcludedDirs,
 		)
 		for _, e := range logEntries {
 			entries = append(entries, e)
@@ -179,7 +184,7 @@ func Create(opts Options) (Result, error) {
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
 			return Result{}, fmt.Errorf("创建诊断包输出目录失败：%w", err)
 		}
-		written, err := writeZipAtomic(targetPath, allEntries, now)
+		written, err := writeZipAtomic(targetPath, allEntries, now, opts.ExtraDeniedFiles, opts.ExtraExcludedDirs)
 		if err != nil {
 			return Result{}, fmt.Errorf("写入诊断包失败：%w", err)
 		}
@@ -220,7 +225,7 @@ func Create(opts Options) (Result, error) {
 		}
 
 		targetPath := filepath.Join(cand.dir, defaultFilename)
-		written, err := writeZipAtomic(targetPath, allEntries, now)
+		written, err := writeZipAtomic(targetPath, allEntries, now, opts.ExtraDeniedFiles, opts.ExtraExcludedDirs)
 		if err == nil {
 			return Result{
 				Path:          targetPath,
@@ -319,21 +324,40 @@ func resolveOutputCandidates(opts Options) ([]outputCandidate, []string) {
 }
 
 func isDeniedName(entryName string) bool {
+	return isDeniedNameWithExtras(entryName, nil, nil)
+}
+
+func isDeniedNameWithExtras(entryName string, extraDeniedFiles, extraExcludedDirs []string) bool {
 	norm := strings.ReplaceAll(strings.TrimSpace(entryName), "\\", "/")
 	if norm == "" || strings.HasPrefix(norm, "/") {
 		return true
 	}
+	excludedDirs := map[string]struct{}{
+		"..":                   {},
+		"backup-agent-onboard": {},
+		"backups":              {},
+	}
+	for _, d := range extraExcludedDirs {
+		if clean := strings.ToLower(strings.TrimSpace(d)); clean != "" {
+			excludedDirs[clean] = struct{}{}
+		}
+	}
 	parts := strings.Split(norm, "/")
 	for _, seg := range parts {
 		lower := strings.ToLower(seg)
-		if lower == ".." || lower == "backup-agent-onboard" {
+		if _, blocked := excludedDirs[lower]; blocked {
 			return true
 		}
 	}
 	base := strings.ToLower(path.Base(norm))
 	switch base {
-	case "auth.json", "config.toml":
+	case "auth.json", "config.toml", "settings.json", "settings.local.json", ".claude.json", ".credentials.json":
 		return true
+	}
+	for _, f := range extraDeniedFiles {
+		if clean := strings.ToLower(strings.TrimSpace(path.Base(strings.ReplaceAll(f, "\\", "/")))); clean != "" && base == clean {
+			return true
+		}
 	}
 	if strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") {
 		return true
@@ -400,7 +424,7 @@ type logCandidate struct {
 	modTime time.Time
 }
 
-func collectLogEntries(logsDir string, remainingBudget int, masker *pathMasker, secrets []string) ([]bundleEntry, []string, []string) {
+func collectLogEntries(logsDir string, remainingBudget int, masker *pathMasker, secrets, extraDeniedFiles, extraExcludedDirs []string) ([]bundleEntry, []string, []string) {
 	var (
 		out       []bundleEntry
 		truncated []string
@@ -433,7 +457,7 @@ func collectLogEntries(logsDir string, remainingBudget int, masker *pathMasker, 
 		if !strings.HasPrefix(name, "run-") || !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
-		if isDeniedName(name) {
+		if isDeniedNameWithExtras(name, extraDeniedFiles, extraExcludedDirs) {
 			continue
 		}
 		fullPath := filepath.Join(logsDir, name)
@@ -760,7 +784,42 @@ func newPathMasker(opts Options) *pathMasker {
 	add(os.Getenv("USERPROFILE"), "<HOME>", 1)
 	add(os.Getenv("HOME"), "<HOME>", 1)
 
-	// Sort longest-first; break ties by specificity priority (<TEMP> > <LOCALAPPDATA> > <APPDATA> > <HOME>).
+	// Include custom AgentHomes / CodexHome that reside outside standard user roots
+	// (paths already inside <HOME>/<LOCALAPPDATA>/<APPDATA>/<TEMP> keep their standard prefix).
+	isCoveredByBase := func(candidate string) bool {
+		candNorm := filepath.ToSlash(candidate)
+		if runtime.GOOS == "windows" {
+			candNorm = strings.ToLower(candNorm)
+		}
+		for _, r := range rawRules {
+			baseNorm := filepath.ToSlash(r.prefix)
+			if runtime.GOOS == "windows" {
+				baseNorm = strings.ToLower(baseNorm)
+			}
+			if candNorm == baseNorm || strings.HasPrefix(candNorm, baseNorm+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	agentHomes := make([]string, 0, len(opts.AgentHomes)+1)
+	if strings.TrimSpace(opts.CodexHome) != "" {
+		agentHomes = append(agentHomes, opts.CodexHome)
+	}
+	agentHomes = append(agentHomes, opts.AgentHomes...)
+	for _, ah := range agentHomes {
+		trimmed := strings.TrimSpace(ah)
+		if trimmed == "" {
+			continue
+		}
+		clean := strings.TrimRight(filepath.Clean(trimmed), `\/`)
+		if len(clean) < 3 || isCoveredByBase(clean) {
+			continue
+		}
+		add(clean, "<AGENT_HOME>", 0)
+	}
+
+	// Sort longest-first; break ties by specificity priority (<TEMP> > <LOCALAPPDATA> > <APPDATA> > <HOME> > <AGENT_HOME>).
 	sort.Slice(rawRules, func(i, j int) bool {
 		if len(rawRules[i].prefix) != len(rawRules[j].prefix) {
 			return len(rawRules[i].prefix) > len(rawRules[j].prefix)
@@ -876,14 +935,14 @@ func buildReadme(now time.Time, version string, filesIncluded, truncatedLogs []s
 	}
 
 	b.WriteString("隐私与脱敏说明:\n")
-	b.WriteString("  1. 本诊断包采用严格白名单，绝不包含 auth.json、config.toml、私钥 (*.pem/*.key) 及配置备份 (backup-agent-onboard/*)。\n")
+	b.WriteString("  1. 本诊断包采用严格白名单，绝不包含 auth.json、config.toml、settings.json、.claude.json、私钥 (*.pem/*.key) 及配置备份 (backup-agent-onboard/*)。\n")
 	b.WriteString("  2. API Key、Bearer/Basic 凭据、URL 账号密码及敏感字段均已替换为 [已脱敏]。\n")
 	b.WriteString("  3. 本机用户目录路径前缀已替换为 <HOME>、<LOCALAPPDATA>、<APPDATA>、<TEMP>。\n")
 	b.WriteString("  4. 分享给技术支持前，仍建议您快速浏览压缩包内容以确认符合隐私预期。\n")
 	return []byte(b.String())
 }
 
-func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time) (int64, error) {
+func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time, extraDeniedFiles, extraExcludedDirs []string) (int64, error) {
 	partPath := targetPath + ".part"
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -898,7 +957,7 @@ func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time)
 
 	zw := zip.NewWriter(f)
 	for _, e := range entries {
-		if isDeniedName(e.name) {
+		if isDeniedNameWithExtras(e.name, extraDeniedFiles, extraExcludedDirs) {
 			_ = zw.Close()
 			_ = f.Close()
 			return 0, fmt.Errorf("拒绝将敏感文件写入诊断包：%s", e.name)
