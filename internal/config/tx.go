@@ -243,6 +243,28 @@ func CommitMultiFileTx(req MultiFileTxRequest) (*WriteResult, error) {
 // managed files) and returns a Phase 2 execution closure with multi-file rollback on mid-flight
 // write failure and checked backupDir cleanup (CFG-P0-4).
 func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
+	staged, err := PlanMultiFileStagedRestore(req)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		rollback, err := staged.ApplyFiles()
+		if err != nil {
+			return err
+		}
+		if err := staged.UnlinkManifest(); err != nil {
+			if rollback != nil {
+				rollback()
+			}
+			return err
+		}
+		return staged.RemoveBackupDir()
+	}, nil
+}
+
+// PlanMultiFileStagedRestore executes Phase 1 validation and returns a three-step
+// StagedRestorePlan enabling cross-agent atomic Phase-2 rollback (A-NEW-2).
+func PlanMultiFileStagedRestore(req MultiFileRestoreRequest) (*StagedRestorePlan, error) {
 	if strings.TrimSpace(req.ConfigHome) == "" {
 		if req.ClientDisplayName != "" {
 			return nil, fmt.Errorf("%s 配置目录未指定", req.ClientDisplayName)
@@ -352,7 +374,7 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 		}
 	}
 
-	commit := func() error {
+	applyFiles := func() (func(), error) {
 		type undoEntry struct {
 			targetPath string
 			preBytes   []byte
@@ -374,7 +396,7 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 			preBytes, preExisted, err := ReadOptional(item.targetPath)
 			if err != nil {
 				rollbackRestored()
-				return fmt.Errorf("还原前读取 %s 失败：%w", item.backupKey, err)
+				return nil, fmt.Errorf("还原前读取 %s 失败：%w", item.backupKey, err)
 			}
 
 			if item.jsonPlan != nil {
@@ -384,7 +406,7 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 			}
 			if err != nil {
 				rollbackRestored()
-				return err
+				return nil, err
 			}
 			undoStack = append(undoStack, undoEntry{
 				targetPath: item.targetPath,
@@ -393,9 +415,10 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 				private:    item.private,
 			})
 		}
+		return rollbackRestored, nil
+	}
 
-		// Remove manifest.json first: if unlinking manifest.json itself fails (e.g. locked),
-		// roll back restored files so retrying Restore never hits a false tamper mismatch.
+	unlinkManifest := func() error {
 		manifestPath := filepath.Join(req.BackupDir, ManifestFile)
 		if err := fsutil.RetryFileOp(func() error {
 			rmErr := os.Remove(manifestPath)
@@ -404,17 +427,23 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 			}
 			return rmErr
 		}); err != nil {
-			rollbackRestored()
 			return fmt.Errorf("清理恢复清单 %s 失败：%w", manifestPath, err)
 		}
+		return nil
+	}
 
+	removeBackupDir := func() error {
 		if err := fsutil.RemoveAllWithRetry(req.BackupDir); err != nil {
 			return fmt.Errorf("清理备份目录 %s 失败：%w", req.BackupDir, err)
 		}
 		return nil
 	}
 
-	return commit, nil
+	return &StagedRestorePlan{
+		ApplyFiles:      applyFiles,
+		UnlinkManifest:  unlinkManifest,
+		RemoveBackupDir: removeBackupDir,
+	}, nil
 }
 
 // planJSONWithResolvedTarget runs PlanJSONRestore against an explicit trusted in-memory targetPath

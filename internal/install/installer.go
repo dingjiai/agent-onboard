@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"os"
+	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 )
@@ -10,9 +11,15 @@ import (
 const (
 	DefaultNodeMirrorBase = "https://npmmirror.com/mirrors/node"
 	DefaultNpmRegistry    = "https://registry.npmmirror.com"
-	CodexNpmPackage       = "@openai/codex"
-	ClaudeNpmPackage      = "@anthropic-ai/claude-code"
 )
+
+// SelfBinaryName returns the platform-appropriate agent-onboard executable basename.
+func SelfBinaryName(targetOS string) string {
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		return "agent-onboard.exe"
+	}
+	return "agent-onboard"
+}
 
 // DefaultNodeMirrors is the ordered fallback list of portable Node.js release mirrors.
 var DefaultNodeMirrors = []string{

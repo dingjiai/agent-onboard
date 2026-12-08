@@ -62,7 +62,17 @@ func TestRegistryOrderLookupDefaultAndDedup(t *testing.T) {
 	}
 
 	var nilReg *Registry
-	if nilReg.Default() != nil || nilReg.Len() != 0 || nilReg.List() != nil {
+	if nilReg.Default() != nil || nilReg.Len() != 0 || nilReg.List() != nil || nilReg.IDs() != nil {
 		t.Fatalf("expected nil registry to be safe")
+	}
+	if a, ok := nilReg.Get("codex"); ok || a != nil {
+		t.Fatalf("expected nilReg.Get to return (nil, false), got (%v, %v)", a, ok)
+	}
+
+	// Verify returned slices are defensive copies so caller mutation cannot corrupt registry state.
+	list[0] = nil
+	ids[0] = "mutated"
+	if reg.Default() != codexV2 || reg.IDs()[0] != "codex" {
+		t.Fatalf("List()/IDs() must return defensive slice copies")
 	}
 }

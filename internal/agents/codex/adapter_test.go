@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -34,6 +34,9 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	if meta.ID != "codex" || meta.DisplayName != "Codex CLI" || meta.BinaryName != "codex" {
 		t.Fatalf("unexpected meta identity: %+v", meta)
 	}
+	if meta.ManagedSubdir != "npm-global" {
+		t.Fatalf("ManagedSubdir = %q, want npm-global", meta.ManagedSubdir)
+	}
 	if meta.MinNodeMajor != 18 {
 		t.Fatalf("MinNodeMajor = %d, want 18", meta.MinNodeMajor)
 	}
@@ -42,6 +45,9 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	}
 	if !slices.Contains(meta.SensitiveFileNames, "auth.json") || !slices.Contains(meta.SensitiveFileNames, "config.toml") {
 		t.Fatalf("SensitiveFileNames missing auth.json/config.toml: %v", meta.SensitiveFileNames)
+	}
+	if !slices.Contains(meta.SecretEnvVars, "OPENAI_API_KEY") {
+		t.Fatalf("SecretEnvVars missing OPENAI_API_KEY: %v", meta.SecretEnvVars)
 	}
 	if !meta.SupportsLiveVerify {
 		t.Fatalf("expected SupportsLiveVerify=true")
@@ -61,17 +67,11 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	}
 
 	w, err := a.Config(agent.RuntimeDeps{ConfigHomeOverride: overrideDir})
-	if err != nil {
+	if err != nil || w == nil {
 		t.Fatalf("Config: %v", err)
 	}
-	if _, ok := w.(config.DefaultsPreviewer); !ok {
-		t.Fatalf("Codex writer must implement DefaultsPreviewer")
-	}
-	if _, ok := w.(config.BackupLocator); !ok {
-		t.Fatalf("Codex writer must implement BackupLocator")
-	}
-	if _, ok := w.(config.RestorePlanner); !ok {
-		t.Fatalf("Codex writer must implement RestorePlanner")
+	if w.BackupDir() != filepath.Join(filepath.Clean(overrideDir), config.BackupDirName) {
+		t.Fatalf("BackupDir = %q", w.BackupDir())
 	}
 }
 
@@ -111,7 +111,7 @@ func TestCodexAdapterDetect(t *testing.T) {
 	}
 
 	// Write valid config so Configured becomes true.
-	w := config.NewCodexWriter(cfgHome)
+	w := NewCodexWriter(cfgHome)
 	if _, err := w.Write(config.WriteOptions{
 		BaseURL: "https://api.example.com/v1",
 		APIKey:  "sk-detect-test-12345678",
@@ -142,23 +142,27 @@ func TestCodexAdapterDetect(t *testing.T) {
 	}
 }
 
-func TestCodexAdapterInstallAndSkipWhenPresent(t *testing.T) {
+func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
+	origProcPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
+
 	a := New()
 	appHome := t.TempDir()
 	cfgHome := t.TempDir()
 
-	// 1. Skip when already installed.
+	// 1. Skip when already installed OUTSIDE managed prefix.
 	ran := false
 	err := a.Install(context.Background(), agent.RuntimeDeps{
 		AppHome:            appHome,
 		ConfigHomeOverride: cfgHome,
+		PathStore:          &memPathStore{},
 		Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
 			ran = true
 			return "", nil
 		},
-	}, &agent.DetectResult{Installed: true, NeedsInstall: false}, state.New("test"))
+	}, &agent.DetectResult{Installed: true, NeedsInstall: false, BinaryPath: filepath.Join(t.TempDir(), "codex.exe")}, state.New("test"))
 	if err != nil {
-		t.Fatalf("Install skip: %v", err)
+		t.Fatalf("Install skip external: %v", err)
 	}
 	if ran {
 		t.Fatalf("Install must not invoke runner when already installed")
@@ -204,7 +208,7 @@ func TestCodexAdapterInstallAndSkipWhenPresent(t *testing.T) {
 		t.Fatalf("expected npm install + --version calls, got %v", seenArgs)
 	}
 	joined := strings.Join(seenArgs[0], " ")
-	if !strings.Contains(joined, install.CodexNpmPackage) || !strings.Contains(joined, expectedDir) {
+	if !strings.Contains(joined, NpmPackage) || !strings.Contains(joined, expectedDir) {
 		t.Fatalf("unexpected npm install args: %v", seenArgs[0])
 	}
 
@@ -221,6 +225,42 @@ func TestCodexAdapterInstallAndSkipWhenPresent(t *testing.T) {
 	if !st.HasAgentStep("codex", "install") {
 		t.Fatalf("expected codex install step recorded")
 	}
+
+	// 3. Reconcile when already installed INSIDE managed prefix repairs .ps1/.cmd/PATH without invoking npm.
+	if runtime.GOOS == "windows" {
+		_ = os.WriteFile(filepath.Join(expectedDir, "codex.ps1"), []byte("ps1"), 0o644)
+		_ = os.WriteFile(filepath.Join(expectedDir, "codex.cmd"), []byte("@echo off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"), 0o755)
+		repairPS := &memPathStore{}
+		repairSt := state.New("0.2.0-test")
+		repairSt.ManagedNodeDir = managedNodeDir
+		ranRepair := false
+		if err := a.Install(context.Background(), agent.RuntimeDeps{
+			AppHome:            appHome,
+			ConfigHomeOverride: cfgHome,
+			TargetOS:           "windows",
+			UsingManagedNode:   true,
+			PathStore:          repairPS,
+			Runner: func(context.Context, string, []string, []string) (string, error) {
+				ranRepair = true
+				return "", nil
+			},
+		}, &agent.DetectResult{
+			Installed:    true,
+			NeedsInstall: false,
+			BinaryPath:   filepath.Join(expectedDir, "codex.cmd"),
+		}, repairSt); err != nil {
+			t.Fatalf("Install reconcile: %v", err)
+		}
+		if ranRepair {
+			t.Fatalf("reconcile must not invoke runner")
+		}
+		if _, err := os.Stat(filepath.Join(expectedDir, "codex.ps1")); !os.IsNotExist(err) {
+			t.Fatalf("expected codex.ps1 removed during reconcile")
+		}
+		if !strings.Contains(repairPS.val, expectedDir) {
+			t.Fatalf("expected PATH repaired with %q, got %q", expectedDir, repairPS.val)
+		}
+	}
 }
 
 func TestCodexAdapterSelectModelAndVerify(t *testing.T) {
@@ -231,7 +271,7 @@ func TestCodexAdapterSelectModelAndVerify(t *testing.T) {
 		t.Fatalf("SelectModel live: got=(%q, %v)", sel, fb)
 	}
 	selFB, isFB := a.SelectModel(nil)
-	if selFB != provider.FallbackCodexModel || !isFB {
+	if selFB != FallbackModel || !isFB {
 		t.Fatalf("SelectModel fallback: got=(%q, %v)", selFB, isFB)
 	}
 
@@ -274,7 +314,7 @@ func TestCodexAdapterWrapUpHints(t *testing.T) {
 	// 1. Sandbox applied + no desktop companion -> shows exact 1-line sandbox hint + manual guide.
 	info1 := a.WrapUpHints(
 		&agent.DetectResult{CompanionFound: false},
-		&config.WriteResult{AppliedDefaults: []string{config.CodexWindowsSandboxDefaultKey}},
+		&config.WriteResult{AppliedDefaults: []string{WindowsSandboxDefaultKey}},
 	)
 	if info1.LaunchCommand != "codex" {
 		t.Fatalf("LaunchCommand = %q, want codex", info1.LaunchCommand)
@@ -282,10 +322,10 @@ func TestCodexAdapterWrapUpHints(t *testing.T) {
 	if info1.CompanionTitle != "如需图形界面（Codex App）" {
 		t.Fatalf("CompanionTitle = %q, want 如需图形界面（Codex App）", info1.CompanionTitle)
 	}
-	if info1.ExtraLaunchNote != windowsSandboxWrapUpHint {
-		t.Fatalf("ExtraLaunchNote = %q, want %q", info1.ExtraLaunchNote, windowsSandboxWrapUpHint)
+	if len(info1.ExtraLaunchNotes) != 1 || info1.ExtraLaunchNotes[0] != windowsSandboxWrapUpHint {
+		t.Fatalf("ExtraLaunchNotes = %v, want [%q]", info1.ExtraLaunchNotes, windowsSandboxWrapUpHint)
 	}
-	if len(info1.CompanionLines) != len(install.CodexAppManualGuide()) {
+	if len(info1.CompanionLines) != len(CodexAppManualGuide()) {
 		t.Fatalf("expected CodexAppManualGuide lines, got %v", info1.CompanionLines)
 	}
 
@@ -294,8 +334,8 @@ func TestCodexAdapterWrapUpHints(t *testing.T) {
 		&agent.DetectResult{CompanionFound: true, CompanionPath: `C:\Apps\Codex.exe`},
 		&config.WriteResult{AppliedDefaults: nil},
 	)
-	if info2.ExtraLaunchNote != "" {
-		t.Fatalf("expected empty ExtraLaunchNote when sandbox was not applied, got %q", info2.ExtraLaunchNote)
+	if len(info2.ExtraLaunchNotes) != 0 {
+		t.Fatalf("expected empty ExtraLaunchNotes when sandbox was not applied, got %v", info2.ExtraLaunchNotes)
 	}
 	if len(info2.CompanionLines) != 1 || !strings.Contains(info2.CompanionLines[0], "桌面端") {
 		t.Fatalf("unexpected companion lines when found: %v", info2.CompanionLines)

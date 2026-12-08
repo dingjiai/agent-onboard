@@ -1,4 +1,4 @@
-package config
+package codex
 
 import (
 	"encoding/json"
@@ -8,76 +8,15 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const (
-	CodexProviderID               = "custom"
-	CodexWindowsSandboxDefaultKey = "windows.sandbox"
-	codexWindowsSandboxDefaultVal = "unelevated"
+// userHomeDirFn is a package-level seam defaulting to os.UserHomeDir for isolated tests.
+var userHomeDirFn = os.UserHomeDir
 
-	codexConfigFileName = "config.toml"
-	codexAuthFileName   = "auth.json"
-
-	backupDirName = BackupDirName
-	manifestFile  = ManifestFile
-)
-
-// codexUserHomeDirFn is a package-level seam defaulting to os.UserHomeDir for isolated tests.
-var codexUserHomeDirFn = os.UserHomeDir
-
-// CodexDefaultRules declaratively specifies Codex CLI's out-of-box Set-if-Absent defaults.
-var CodexDefaultRules = []DefaultRule{
-	{
-		Key:        CodexWindowsSandboxDefaultKey,
-		FileKey:    codexConfigFileName,
-		Path:       []string{"windows", "sandbox"},
-		Value:      codexWindowsSandboxDefaultVal,
-		Tier:       2,
-		TargetOS:   "windows",
-		ApplyLabel: "Windows 免管理员沙箱（unelevated，避免首次打开弹出英文选择界面；卸载时自动撤回）",
-		KeptLabel:  "检测到你已配置过 Windows 沙箱模式，将保持原样不修改",
-		WrapUpNote: "已默认启用免管理员沙箱，首次打开即可直接中文对话（如需更强隔离，后续可用管理员权限重新初始化沙箱）",
-	},
-}
-
-// CodexCoreTOMLOps builds the core PolicyOverwrite TOML patch operations for Codex CLI.
-func CodexCoreTOMLOps(opts WriteOptions) []TOMLPatchOp {
-	return []TOMLPatchOp{
-		{
-			Path:    []string{"model"},
-			DotPath: "model",
-			Policy:  PolicyOverwrite,
-			Value:   opts.Model,
-		},
-		{
-			Path:    []string{"model_provider"},
-			DotPath: "model_provider",
-			Policy:  PolicyOverwrite,
-			Value:   CodexProviderID,
-		},
-		{
-			Path:      []string{"model_providers", CodexProviderID},
-			DotPath:   "model_providers." + CodexProviderID,
-			Policy:    PolicyOverwrite,
-			IsSection: true,
-			SectionKV: []TOMLKV{
-				{Key: "name", Value: CodexProviderID},
-				{Key: "base_url", Value: opts.BaseURL},
-				{Key: "wire_api", Value: "responses"},
-				{Key: "requires_openai_auth", Value: true},
-			},
-		},
-	}
-}
-
-// Compile-time interface assertions.
-var (
-	_ Writer            = (*CodexWriter)(nil)
-	_ DefaultsPreviewer = (*CodexWriter)(nil)
-	_ BackupLocator     = (*CodexWriter)(nil)
-	_ RestorePlanner    = (*CodexWriter)(nil)
-)
+// Compile-time interface assertion.
+var _ config.Writer = (*CodexWriter)(nil)
 
 // CodexWriter manages ~/.codex/config.toml and ~/.codex/auth.json.
 type CodexWriter struct {
@@ -89,7 +28,7 @@ func CodexHome() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
 		return filepath.Clean(v), nil
 	}
-	home, err := codexUserHomeDirFn()
+	home, err := userHomeDirFn()
 	if err != nil {
 		return "", fmt.Errorf("无法确定用户主目录：%w", err)
 	}
@@ -112,14 +51,14 @@ func (w *CodexWriter) homeDir() (string, error) {
 	return filepath.Clean(strings.TrimSpace(w.Home)), nil
 }
 
-func (w *CodexWriter) ClientID() string { return "codex" }
+func (w *CodexWriter) ClientID() string { return AgentID }
 
 func (w *CodexWriter) BackupDir() string {
 	home, err := w.homeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, BackupDirName)
+	return filepath.Join(home, config.BackupDirName)
 }
 
 func (w *CodexWriter) TargetPaths() []string {
@@ -128,14 +67,14 @@ func (w *CodexWriter) TargetPaths() []string {
 		return nil
 	}
 	return []string{
-		filepath.Join(home, codexConfigFileName),
-		filepath.Join(home, codexAuthFileName),
+		filepath.Join(home, configFileName),
+		filepath.Join(home, authFileName),
 	}
 }
 
 // PreviewDefaults reports the safe out-of-box defaults that CodexWriter.Write will
 // apply (or keep untouched if already set) for targetOS.
-func (w *CodexWriter) PreviewDefaults(targetOS string) ([]DefaultPreview, error) {
+func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview, error) {
 	home, err := w.homeDir()
 	if err != nil {
 		return nil, err
@@ -143,14 +82,14 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 	var cachedDoc map[string]any
 	docLoaded := false
 
-	return PreviewDefaultRules(CodexDefaultRules, targetOS, func(rule DefaultRule) (bool, error) {
+	return config.PreviewDefaultRules(DefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
 		if !docLoaded {
-			raw, exists, err := ReadOptional(filepath.Join(home, rule.FileKey))
+			raw, exists, err := config.ReadOptional(filepath.Join(home, rule.FileKey))
 			if err != nil {
 				return false, fmt.Errorf("读取 %s 失败：%w", rule.FileKey, err)
 			}
 			if exists {
-				cachedDoc, err = ParseTOMLDoc(raw, rule.FileKey)
+				cachedDoc, err = config.ParseTOMLDoc(raw, rule.FileKey)
 				if err != nil {
 					return false, err
 				}
@@ -159,7 +98,7 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 			}
 			docLoaded = true
 		}
-		_, found, err := GetTOMLPathSegments(cachedDoc, rule.Path)
+		_, found, err := config.GetTOMLPathSegments(cachedDoc, rule.Path)
 		return found, err
 	})
 }
@@ -167,30 +106,30 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 // Write backs up existing files on first touch, losslessly merges connection settings
 // and active DefaultRules into config.toml and auth.json, and commits both files plus
 // a scoped v2 manifest with owner-private permissions (0600 + non-fatal Windows NTFS DACL).
-func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
+func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
 		return nil, err
 	}
-	opts, err = NormalizeWriteOptions(opts)
+	opts, err = config.NormalizeWriteOptions(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	configPath := filepath.Join(home, codexConfigFileName)
-	origConfig, configExisted, err := ReadOptional(configPath)
+	configPath := filepath.Join(home, configFileName)
+	origConfig, configExisted, err := config.ReadOptional(configPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", codexConfigFileName, err)
+		return nil, fmt.Errorf("读取 %s 失败：%w", configFileName, err)
 	}
 
-	authPath := filepath.Join(home, codexAuthFileName)
-	origAuth, authExisted, err := ReadOptional(authPath)
+	authPath := filepath.Join(home, authFileName)
+	origAuth, authExisted, err := config.ReadOptional(authPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", codexAuthFileName, err)
+		return nil, fmt.Errorf("读取 %s 失败：%w", authFileName, err)
 	}
 
-	backupDir := filepath.Join(home, BackupDirName)
-	existingManifest, err := ReadExistingManifest(backupDir, "")
+	backupDir := filepath.Join(home, config.BackupDirName)
+	existingManifest, err := config.ReadExistingManifest(backupDir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -198,19 +137,19 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	prevConfigRec := resolvePrevCodexConfigRecord(backupDir, existingManifest)
 	prevAuthRec := resolvePrevCodexAuthRecord(backupDir, existingManifest)
 
-	tomlOps := append(CodexCoreTOMLOps(opts), BuildDefaultTOMLOps(CodexDefaultRules, codexConfigFileName, opts.TargetOS)...)
-	tomlRes, err := PatchTOML(origConfig, codexConfigFileName, tomlOps, prevConfigRec)
+	tomlOps := append(CoreTOMLOps(opts), config.BuildDefaultTOMLOps(DefaultRules, configFileName, opts.TargetOS)...)
+	tomlRes, err := config.PatchTOML(origConfig, configFileName, tomlOps, prevConfigRec)
 	if err != nil {
 		return nil, err
 	}
 
-	authRes, err := ApplyJSONPatch(
+	authRes, err := config.ApplyJSONPatch(
 		origAuth,
-		codexAuthFileName,
-		[]JSONPatchOp{
+		authFileName,
+		[]config.JSONPatchOp{
 			{
-				Path:   "OPENAI_API_KEY",
-				Policy: PolicyOverwrite,
+				Path:   codexEnvKey,
+				Policy: config.PolicyOverwrite,
 				Value:  opts.APIKey,
 			},
 		},
@@ -220,15 +159,15 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 		return nil, err
 	}
 
-	txRes, err := CommitMultiFileTx(MultiFileTxRequest{
+	txRes, err := config.CommitMultiFileTx(config.MultiFileTxRequest{
 		ConfigHome:       home,
 		BackupDir:        backupDir,
 		ExistingManifest: existingManifest,
-		Files: []StagedFileWrite{
+		Files: []config.StagedFileWrite{
 			{
-				BackupKey:      codexConfigFileName,
+				BackupKey:      configFileName,
 				TargetPath:     configPath,
-				Scope:          ScopeConfigHome,
+				Scope:          config.ScopeConfigHome,
 				Private:        true,
 				OrigData:       origConfig,
 				OrigExisted:    configExisted,
@@ -237,9 +176,9 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 				KeepInManifest: true,
 			},
 			{
-				BackupKey:      codexAuthFileName,
+				BackupKey:      authFileName,
 				TargetPath:     authPath,
-				Scope:          ScopeConfigHome,
+				Scope:          config.ScopeConfigHome,
 				Private:        true,
 				OrigData:       origAuth,
 				OrigExisted:    authExisted,
@@ -256,32 +195,50 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 	return txRes, nil
 }
 
-// PlanRestore performs Phase 1 (read-only manifest validation, tamper checking, and
-// surgical restore planning) for config.toml and auth.json without mutating disk.
-func (w *CodexWriter) PlanRestore(opts RestoreOptions) (func() error, error) {
+func (w *CodexWriter) restoreRequest(opts config.RestoreOptions) (config.MultiFileRestoreRequest, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, err
+		return config.MultiFileRestoreRequest{}, err
 	}
-	return PlanMultiFileRestore(MultiFileRestoreRequest{
+	return config.MultiFileRestoreRequest{
 		ClientDisplayName: "Codex",
 		ConfigHome:        home,
-		BackupDir:         filepath.Join(home, BackupDirName),
+		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Force:             opts.Force,
-		FormatForKey: func(backupKey string) FileFormat {
+		FormatForKey: func(backupKey string) config.FileFormat {
 			if strings.EqualFold(filepath.Ext(backupKey), ".json") {
-				return FormatJSON
+				return config.FormatJSON
 			}
-			return FormatTOML
+			return config.FormatTOML
 		},
 		DefaultPrivate: func(_ string) bool {
 			return true
 		},
-	})
+	}, nil
+}
+
+// PlanStagedRestore performs Phase 1 validation and returns a StagedRestorePlan
+// for cross-agent atomic Phase-2 rollback (A-NEW-2).
+func (w *CodexWriter) PlanStagedRestore(opts config.RestoreOptions) (*config.StagedRestorePlan, error) {
+	req, err := w.restoreRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	return config.PlanMultiFileStagedRestore(req)
+}
+
+// PlanRestore performs Phase 1 (read-only manifest validation, tamper checking, and
+// surgical restore planning) for config.toml and auth.json without mutating disk.
+func (w *CodexWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
+	req, err := w.restoreRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	return config.PlanMultiFileRestore(req)
 }
 
 // Restore reverts config.toml and auth.json using a two-phase plan/execute flow.
-func (w *CodexWriter) Restore(opts RestoreOptions) error {
+func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 	commit, err := w.PlanRestore(opts)
 	if err != nil {
 		return err
@@ -291,15 +248,15 @@ func (w *CodexWriter) Restore(opts RestoreOptions) error {
 
 // ReadCurrent reads the active Codex connection settings from config.toml (lazily reading
 // auth.json only when experimental_bearer_token is not present in config.toml).
-func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
+func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	home, err := w.homeDir()
 	if err != nil {
 		return nil, err
 	}
-	configPath := filepath.Join(home, codexConfigFileName)
-	raw, exists, err := ReadOptional(configPath)
+	configPath := filepath.Join(home, configFileName)
+	raw, exists, err := config.ReadOptional(configPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", codexConfigFileName, err)
+		return nil, fmt.Errorf("读取 %s 失败：%w", configFileName, err)
 	}
 	if !exists {
 		return nil, &ui.UserError{
@@ -309,7 +266,7 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 		}
 	}
 
-	doc, err := ParseTOMLDoc(raw, codexConfigFileName)
+	doc, err := config.ParseTOMLDoc(raw, configFileName)
 	if err != nil {
 		return nil, err
 	}
@@ -333,24 +290,24 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 		}
 	}
 
-	cfg := &CurrentConfig{
+	cfg := &config.CurrentConfig{
 		Model:   strings.TrimSpace(model),
 		BaseURL: baseURL,
 	}
 	if bearerToken != "" {
 		cfg.APIKey = bearerToken
 	} else {
-		authRaw, authExists, err := ReadOptional(filepath.Join(home, codexAuthFileName))
+		authRaw, authExists, err := config.ReadOptional(filepath.Join(home, authFileName))
 		if err != nil {
-			return nil, fmt.Errorf("读取 %s 失败：%w", codexAuthFileName, err)
+			return nil, fmt.Errorf("读取 %s 失败：%w", authFileName, err)
 		}
 		if authExists {
-			if err := CheckUTF16BOM(authRaw, codexAuthFileName); err != nil {
+			if err := config.CheckUTF16BOM(authRaw, authFileName); err != nil {
 				return nil, err
 			}
 			var authMap map[string]any
-			if err := json.Unmarshal(StripUTF8BOM(authRaw), &authMap); err == nil {
-				if v, ok := authMap["OPENAI_API_KEY"].(string); ok {
+			if err := json.Unmarshal(config.StripUTF8BOM(authRaw), &authMap); err == nil {
+				if v, ok := authMap[codexEnvKey].(string); ok {
 					cfg.APIKey = strings.TrimSpace(v)
 				}
 			}
@@ -369,14 +326,14 @@ func (w *CodexWriter) ReadCurrent() (*CurrentConfig, error) {
 
 // MergeConfigTOML losslessly updates model, model_provider, [model_providers.custom],
 // and active platform DefaultRules while preserving user comments, BOM, CRLF/LF, and unrelated tables.
-func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
+func MergeConfigTOML(original []byte, opts config.WriteOptions) (string, error) {
 	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
 	opts.APIKey = strings.TrimSpace(opts.APIKey)
 	opts.Model = strings.TrimSpace(opts.Model)
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
 
-	tomlOps := append(CodexCoreTOMLOps(opts), BuildDefaultTOMLOps(CodexDefaultRules, codexConfigFileName, opts.TargetOS)...)
-	res, err := PatchTOML(original, codexConfigFileName, tomlOps, nil)
+	tomlOps := append(CoreTOMLOps(opts), config.BuildDefaultTOMLOps(DefaultRules, configFileName, opts.TargetOS)...)
+	res, err := config.PatchTOML(original, configFileName, tomlOps, nil)
 	if err != nil {
 		return "", err
 	}
@@ -385,13 +342,13 @@ func MergeConfigTOML(original []byte, opts WriteOptions) (string, error) {
 
 // MergeAuthJSON updates only OPENAI_API_KEY inside ~/.codex/auth.json while preserving other keys.
 func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
-	res, err := ApplyJSONPatch(
+	res, err := config.ApplyJSONPatch(
 		original,
-		codexAuthFileName,
-		[]JSONPatchOp{
+		authFileName,
+		[]config.JSONPatchOp{
 			{
-				Path:   "OPENAI_API_KEY",
-				Policy: PolicyOverwrite,
+				Path:   codexEnvKey,
+				Policy: config.PolicyOverwrite,
 				Value:  strings.TrimSpace(apiKey),
 			},
 		},
@@ -403,12 +360,12 @@ func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
 	return res.Data, nil
 }
 
-func resolvePrevCodexConfigRecord(backupDir string, existing *BackupManifest) *FileBackupRecord {
-	var rec FileBackupRecord
+func resolvePrevCodexConfigRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
+	var rec config.FileBackupRecord
 	hasRec := false
 	if existing != nil {
-		if r, ok := existing.Files[codexConfigFileName]; ok {
-			if existing.SchemaVersion >= ManifestSchemaV2 && len(r.ManagedEntries) > 0 {
+		if r, ok := existing.Files[configFileName]; ok {
+			if existing.SchemaVersion >= config.ManifestSchemaV2 && len(r.ManagedEntries) > 0 {
 				copyRec := r
 				return &copyRec
 			}
@@ -417,7 +374,7 @@ func resolvePrevCodexConfigRecord(backupDir string, existing *BackupManifest) *F
 		}
 	}
 
-	backupPath := filepath.Join(backupDir, codexConfigFileName)
+	backupPath := filepath.Join(backupDir, configFileName)
 	_, backupErr := os.Lstat(backupPath)
 	backupExistsOnDisk := backupErr == nil
 
@@ -429,34 +386,34 @@ func resolvePrevCodexConfigRecord(backupDir string, existing *BackupManifest) *F
 	var origDoc map[string]any
 	if origExisted {
 		if raw, err := os.ReadFile(backupPath); err == nil {
-			origDoc, _ = ParseTOMLDoc(raw, codexConfigFileName+"（备份）")
+			origDoc, _ = config.ParseTOMLDoc(raw, configFileName+"（备份）")
 		}
 	}
 	if origDoc == nil {
 		origDoc = map[string]any{}
 	}
-	_, modelPre, _ := GetTOMLPath(origDoc, "model")
-	_, providerPre, _ := GetTOMLPath(origDoc, "model_provider")
-	_, customPre, _ := GetTOMLPath(origDoc, "model_providers."+CodexProviderID)
+	_, modelPre, _ := config.GetTOMLPath(origDoc, "model")
+	_, providerPre, _ := config.GetTOMLPath(origDoc, "model_provider")
+	_, customPre, _ := config.GetTOMLPath(origDoc, "model_providers."+CodexProviderID)
 
-	return &FileBackupRecord{
+	return &config.FileBackupRecord{
 		Private:         true,
 		OriginalExisted: origExisted,
 		ManagedSHA256:   rec.ManagedSHA256,
-		ManagedEntries: []ManagedEntry{
-			{Path: "model", Policy: PolicyOverwrite, PreExisted: modelPre},
-			{Path: "model_provider", Policy: PolicyOverwrite, PreExisted: providerPre},
-			{Path: "model_providers." + CodexProviderID, Policy: PolicyOverwrite, PreExisted: customPre, SectionCreated: !customPre},
+		ManagedEntries: []config.ManagedEntry{
+			{Path: "model", Policy: config.PolicyOverwrite, PreExisted: modelPre},
+			{Path: "model_provider", Policy: config.PolicyOverwrite, PreExisted: providerPre},
+			{Path: "model_providers." + CodexProviderID, Policy: config.PolicyOverwrite, PreExisted: customPre, SectionCreated: !customPre},
 		},
 	}
 }
 
-func resolvePrevCodexAuthRecord(backupDir string, existing *BackupManifest) *FileBackupRecord {
-	var rec FileBackupRecord
+func resolvePrevCodexAuthRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
+	var rec config.FileBackupRecord
 	hasRec := false
 	if existing != nil {
-		if r, ok := existing.Files[codexAuthFileName]; ok {
-			if existing.SchemaVersion >= ManifestSchemaV2 && len(r.ManagedEntries) > 0 {
+		if r, ok := existing.Files[authFileName]; ok {
+			if existing.SchemaVersion >= config.ManifestSchemaV2 && len(r.ManagedEntries) > 0 {
 				copyRec := r
 				return &copyRec
 			}
@@ -465,7 +422,7 @@ func resolvePrevCodexAuthRecord(backupDir string, existing *BackupManifest) *Fil
 		}
 	}
 
-	backupPath := filepath.Join(backupDir, codexAuthFileName)
+	backupPath := filepath.Join(backupDir, authFileName)
 	_, backupErr := os.Lstat(backupPath)
 	backupExistsOnDisk := backupErr == nil
 
@@ -477,26 +434,21 @@ func resolvePrevCodexAuthRecord(backupDir string, existing *BackupManifest) *Fil
 	var keyPre bool
 	if origExisted {
 		if raw, err := os.ReadFile(backupPath); err == nil {
-			if obj, err := ParseJSONObject(raw, codexAuthFileName+"（备份）"); err == nil {
-				_, keyPre, _ = GetJSONPath(obj, "OPENAI_API_KEY")
+			if obj, err := config.ParseJSONObject(raw, authFileName+"（备份）"); err == nil {
+				_, keyPre, _ = config.GetJSONPath(obj, codexEnvKey)
 			}
 		}
 	}
-	return &FileBackupRecord{
+	return &config.FileBackupRecord{
 		Private:         true,
 		OriginalExisted: origExisted,
 		ManagedSHA256:   rec.ManagedSHA256,
-		ManagedEntries: []ManagedEntry{
+		ManagedEntries: []config.ManagedEntry{
 			{
-				Path:       "OPENAI_API_KEY",
-				Policy:     PolicyOverwrite,
+				Path:       codexEnvKey,
+				Policy:     config.PolicyOverwrite,
 				PreExisted: keyPre,
 			},
 		},
 	}
-}
-
-// rollbackFile is preserved for backward compatibility with internal package tests.
-func rollbackFile(path string, original []byte, existed bool) {
-	RollbackFile(path, original, existed, true)
 }

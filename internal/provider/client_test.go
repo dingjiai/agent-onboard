@@ -45,26 +45,6 @@ func TestNormalizeBaseURLAndCandidates(t *testing.T) {
 	}
 }
 
-func TestSelectDefaultCodexModel(t *testing.T) {
-	models := []string{
-		"text-embedding-3-large",
-		"gpt-4o",
-		"gpt-5.2",
-		"gpt-5.3-codex-mini",
-		"gpt-5.3-codex",
-		"gpt-5.1-codex",
-	}
-	got := SelectDefaultCodexModel(models)
-	if got != "gpt-5.3-codex" {
-		t.Fatalf("got %q, want gpt-5.3-codex", got)
-	}
-
-	fallback := SelectDefaultCodexModel([]string{"custom-model-alpha", "custom-model-beta"})
-	if fallback != "custom-model-alpha" {
-		t.Fatalf("fallback got %q, want custom-model-alpha", fallback)
-	}
-}
-
 func TestProbeModelsSuccessAutoAppendsV1(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk-valid-key-12345678" {
@@ -76,18 +56,28 @@ func TestProbeModelsSuccessAutoAppendsV1(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4-codex"}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4"}]}`))
 	}))
 	defer srv.Close()
 
-	res, err := ProbeModels(context.Background(), srv.Client(), srv.URL, "sk-valid-key-12345678")
+	res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses,
+		BaseURL:  srv.URL,
+		APIKey:   "sk-valid-key-12345678",
+		SelectModel: func(models []string) string {
+			if len(models) > 0 {
+				return models[len(models)-1]
+			}
+			return ""
+		},
+	})
 	if err != nil {
-		t.Fatalf("ProbeModels: %v", err)
+		t.Fatalf("ProbeModelsWithOptions: %v", err)
 	}
 	if res.ResolvedBaseURL != srv.URL+"/v1" {
 		t.Fatalf("ResolvedBaseURL = %q", res.ResolvedBaseURL)
 	}
-	if res.SelectedModel != "gpt-5.4-codex" {
+	if res.SelectedModel != "gpt-5.4" {
 		t.Fatalf("SelectedModel = %q", res.SelectedModel)
 	}
 	if !res.ModelsEndpointAvailable {
@@ -124,8 +114,8 @@ func TestProbeModels404FallsBackGracefully(t *testing.T) {
 	if res.ModelsEndpointAvailable {
 		t.Fatalf("expected ModelsEndpointAvailable=false")
 	}
-	if res.SelectedModel != FallbackCodexModel {
-		t.Fatalf("SelectedModel = %q, want %q", res.SelectedModel, FallbackCodexModel)
+	if res.SelectedModel != ProtocolMeta[ProtocolOpenAIResponses].DefaultModel {
+		t.Fatalf("SelectedModel = %q, want %q", res.SelectedModel, ProtocolMeta[ProtocolOpenAIResponses].DefaultModel)
 	}
 }
 
@@ -225,20 +215,21 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1a. Default model (FallbackClaudeModel) when RequestedModel is empty; trailing /v1 stripped.
+	const testFallbackAnthropic = "claude-sonnet-4-5"
+	// 1a. Default model when RequestedModel is empty; trailing /v1 stripped.
 	res1, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
 		Protocol:      ProtocolAnthropicMessages,
 		BaseURL:       srv.URL + "/v1/",
 		APIKey:        key,
-		FallbackModel: FallbackClaudeModel,
+		FallbackModel: testFallbackAnthropic,
 	})
 	if err != nil {
 		t.Fatalf("count_tokens default model probe: %v", err)
 	}
-	if okHits != 1 || gotModel != FallbackClaudeModel {
-		t.Fatalf("hits=%d gotModel=%q, want 1 / %q", okHits, gotModel, FallbackClaudeModel)
+	if okHits != 1 || gotModel != testFallbackAnthropic {
+		t.Fatalf("hits=%d gotModel=%q, want 1 / %q", okHits, gotModel, testFallbackAnthropic)
 	}
-	if res1.ResolvedBaseURL != srv.URL || res1.SelectedModel != FallbackClaudeModel || !res1.ModelsEndpointAvailable {
+	if res1.ResolvedBaseURL != srv.URL || res1.SelectedModel != testFallbackAnthropic || !res1.ModelsEndpointAvailable {
 		t.Fatalf("unexpected count_tokens result: %+v", res1)
 	}
 
@@ -248,7 +239,7 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 		BaseURL:        srv.URL,
 		APIKey:         key,
 		RequestedModel: "custom-claude-model",
-		FallbackModel:  FallbackClaudeModel,
+		FallbackModel:  testFallbackAnthropic,
 	})
 	if err != nil {
 		t.Fatalf("count_tokens requested model probe: %v", err)
@@ -269,7 +260,7 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 		Protocol:      ProtocolAnthropicMessages,
 		BaseURL:       srvUnauth.URL,
 		APIKey:        key,
-		FallbackModel: FallbackClaudeModel,
+		FallbackModel: testFallbackAnthropic,
 	}); err == nil {
 		t.Fatalf("expected 401 error")
 	}
@@ -288,13 +279,13 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 			Protocol:      ProtocolAnthropicMessages,
 			BaseURL:       srvMissing.URL + "/v1",
 			APIKey:        key,
-			FallbackModel: FallbackClaudeModel,
+			FallbackModel: testFallbackAnthropic,
 		})
 		srvMissing.Close()
 		if err != nil {
 			t.Fatalf("count_tokens %d fallback: %v", status, err)
 		}
-		if hits != 1 || resMissing.ModelsEndpointAvailable || resMissing.SelectedModel != FallbackClaudeModel || resMissing.ResolvedBaseURL != srvMissing.URL {
+		if hits != 1 || resMissing.ModelsEndpointAvailable || resMissing.SelectedModel != testFallbackAnthropic || resMissing.ResolvedBaseURL != srvMissing.URL {
 			t.Fatalf("unexpected %d fallback result (hits=%d): %+v", status, hits, resMissing)
 		}
 	}
@@ -310,7 +301,7 @@ func TestProbeAnthropicCountTokens(t *testing.T) {
 		Protocol:      ProtocolAnthropicMessages,
 		BaseURL:       srvBadModel.URL,
 		APIKey:        key,
-		FallbackModel: FallbackClaudeModel,
+		FallbackModel: testFallbackAnthropic,
 	})
 	if err == nil {
 		t.Fatalf("expected 400 error on unsupported model")
@@ -636,13 +627,7 @@ func TestProtocolMetaOpenAI405FallbackAndOrgPrefixScoring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected 405 graceful fallback, got: %v", err)
 	}
-	if res.ModelsEndpointAvailable || res.SelectedModel != FallbackCodexModel {
+	if res.ModelsEndpointAvailable || res.SelectedModel != ProtocolMeta[ProtocolOpenAIResponses].DefaultModel {
 		t.Fatalf("unexpected 405 fallback result: %+v", res)
-	}
-
-	// Numeric org prefix ("org-100/...") must not outrank newer model version ("openai/gpt-5.4-codex").
-	picked := SelectDefaultCodexModel([]string{"org-100/gpt-5-codex", "openai/gpt-5.4-codex"})
-	if picked != "openai/gpt-5.4-codex" {
-		t.Fatalf("SelectDefaultCodexModel picked %q, want openai/gpt-5.4-codex", picked)
 	}
 }

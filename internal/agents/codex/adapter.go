@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -14,12 +15,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/verify"
-)
-
-const (
-	AgentID = "codex"
-
-	windowsSandboxWrapUpHint = "已默认启用免管理员沙箱，首次打开即可直接中文对话（如需更强隔离，后续可用管理员权限重新初始化沙箱）"
 )
 
 // Compile-time interface assertion.
@@ -33,17 +28,29 @@ func New() *Adapter {
 	return &Adapter{}
 }
 
+// InstallDir returns the v1-compatible managed npm prefix (<appHome>/npm-global) for Codex CLI.
+func InstallDir(appHome string) string {
+	trimmed := strings.TrimSpace(appHome)
+	if trimmed == "" {
+		return ""
+	}
+	return install.ManagedInstallDir(filepath.Clean(trimmed), ManagedSubdir)
+}
+
 // Meta returns static metadata and security boundaries for Codex CLI.
 func (a *Adapter) Meta() agent.Meta {
 	return agent.Meta{
 		ID:                 AgentID,
 		DisplayName:        "Codex CLI",
 		ShortDesc:          "OpenAI 协议 · 代码生成与编辑",
-		BinaryName:         "codex",
-		MinNodeMajor:       detect.MinNodeMajor,
+		BinaryName:         BinaryName,
+		ManagedSubdir:      ManagedSubdir,
+		InstallSourceLabel: "国内 npm 镜像",
+		MinNodeMajor:       MinNodeMajor,
 		Protocol:           provider.ProtocolOpenAIResponses,
-		SensitiveFileNames: []string{"auth.json", "config.toml"},
+		SensitiveFileNames: []string{authFileName, configFileName},
 		ExcludedDirNames:   []string{config.BackupDirName},
+		SecretEnvVars:      []string{codexEnvKey},
 		SupportsLiveVerify: true,
 	}
 }
@@ -53,7 +60,7 @@ func (a *Adapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
 	if override := strings.TrimSpace(deps.ConfigHomeOverride); override != "" {
 		return filepath.Clean(override), nil
 	}
-	return config.CodexHome()
+	return CodexHome()
 }
 
 // Detect inspects Codex CLI installation, Codex Desktop App companion presence, and
@@ -64,8 +71,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 	}
 
 	var extraDirs []string
-	if appHome := strings.TrimSpace(deps.AppHome); appHome != "" {
-		installDir := install.DefaultNpmInstallDir(appHome, a.Meta().ID)
+	if installDir := InstallDir(deps.AppHome); installDir != "" {
 		extraDirs = append(extraDirs,
 			installDir,
 			filepath.Join(installDir, "bin"),
@@ -76,7 +82,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 	if lookFn == nil {
 		lookFn = detect.LookTool
 	}
-	if binPath, ver, ok := lookFn(ctx, "codex", extraDirs, "--version"); ok {
+	if binPath, ver, ok := lookFn(ctx, BinaryName, extraDirs, "--version"); ok {
 		res.Installed = true
 		res.BinaryPath = binPath
 		res.Version = ver
@@ -92,13 +98,13 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 		res.CheckItems = append(res.CheckItems, detect.CheckItem{
 			Name:   "Codex CLI",
 			Status: detect.StatusWarn,
-			Detail: "未检测到 Codex CLI，将自动从国内 npm 镜像安装 @openai/codex。",
+			Detail: fmt.Sprintf("未检测到 Codex CLI，将自动从国内 npm 镜像安装 %s。", NpmPackage),
 		})
 	}
 
 	appFn := deps.DetectAppFn
 	if appFn == nil {
-		appFn = detect.DetectCodexApp
+		appFn = DetectCodexApp
 	}
 	if found, loc := appFn(ctx); found {
 		res.CompanionFound = true
@@ -136,48 +142,72 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 }
 
 // Install installs @openai/codex into the v1-compatible <AppHome>/npm-global prefix
-// using NpmPackageInstaller unless Codex CLI is already installed.
+// using NpmPackageInstaller, or idempotently repairs shims/PATH when already installed
+// inside the managed prefix.
 func (a *Adapter) Install(ctx context.Context, deps agent.RuntimeDeps, det *agent.DetectResult, st *state.State) error {
-	if det != nil && det.Installed && !det.NeedsInstall {
-		return nil
-	}
-	if strings.TrimSpace(deps.AppHome) == "" {
-		return errors.New("未指定应用数据目录（AppHome），无法安装 Codex CLI")
+	appHome := strings.TrimSpace(deps.AppHome)
+	installDir := InstallDir(appHome)
+
+	installer := &install.NpmPackageInstaller{
+		AppHome:            appHome,
+		InstallDir:         installDir,
+		PackageName:        NpmPackage,
+		BinaryName:         BinaryName,
+		DisplayNameStr:     "Codex CLI",
+		AgentID:            AgentID,
+		LegacyCompatFields: true,
+		State:              st,
+		NpmRegistry:        deps.NpmRegistry,
+		NpmRegistries:      deps.NpmRegistries,
+		ProxyConfig:        deps.ProxyConfig,
+		PathStore:          deps.PathStore,
+		Runner:             deps.Runner,
+		LookPath:           deps.LookPath,
 	}
 
-	installDir := install.DefaultNpmInstallDir(deps.AppHome, a.Meta().ID)
-	installer := &install.NpmPackageInstaller{
-		AppHome:        deps.AppHome,
-		InstallDir:     installDir,
-		PackageName:    install.CodexNpmPackage,
-		BinaryName:     "codex",
-		DisplayNameStr: "Codex CLI",
-		AgentID:        AgentID,
-		State:          st,
-		NpmRegistry:    deps.NpmRegistry,
-		NpmRegistries:  deps.NpmRegistries,
-		ProxyConfig:    deps.ProxyConfig,
-		PathStore:      deps.PathStore,
-		Runner:         deps.Runner,
-		LookPath:       deps.LookPath,
+	if det != nil && det.Installed && !det.NeedsInstall {
+		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.BinaryPath, deps.UsingManagedNode)
+		if err != nil {
+			return err
+		}
+		if reconciled && st != nil {
+			a.recordAgentState(deps, st)
+			if appHome != "" {
+				if err := state.Save(appHome, st); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if appHome == "" {
+		return errors.New("未指定应用数据目录（AppHome），无法安装 Codex CLI")
 	}
 	if err := installer.Install(ctx); err != nil {
 		return err
 	}
 
 	if st != nil {
-		ag := st.EnsureAgent(AgentID)
-		if ag.ConfigHome == "" {
-			if cfgHome, err := a.ConfigHome(deps); err == nil {
-				ag.ConfigHome = cfgHome
-			}
+		a.recordAgentState(deps, st)
+		if err := state.Save(appHome, st); err != nil {
+			return err
 		}
-		if !containsStr(ag.RequiredRuntimes, "node") {
-			ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
-		}
-		st.MarkAgentStep(AgentID, "install")
 	}
 	return nil
+}
+
+func (a *Adapter) recordAgentState(deps agent.RuntimeDeps, st *state.State) {
+	ag := st.EnsureAgent(AgentID)
+	if ag.ConfigHome == "" {
+		if cfgHome, err := a.ConfigHome(deps); err == nil && cfgHome != "" {
+			ag.ConfigHome = cfgHome
+		}
+	}
+	if !slices.Contains(ag.RequiredRuntimes, "node") {
+		ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
+	}
+	st.MarkAgentStep(AgentID, "install")
 }
 
 // Config constructs the Codex configuration Writer (honoring deps.ConfigWriterOverride).
@@ -189,16 +219,16 @@ func (a *Adapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return config.NewCodexWriter(home), nil
+	return NewCodexWriter(home), nil
 }
 
 // SelectModel picks the best Codex model from the provider's model list, or falls back to
-// provider.FallbackCodexModel when no suitable model is available.
+// FallbackModel when no suitable model is available.
 func (a *Adapter) SelectModel(models []string) (selected string, isFallback bool) {
-	if picked := provider.SelectDefaultCodexModel(models); picked != "" {
+	if picked := SelectDefaultCodexModel(models); picked != "" {
 		return picked, false
 	}
-	return provider.FallbackCodexModel, true
+	return FallbackModel, true
 }
 
 // Verify performs a minimal live OpenAI Responses API probe against the saved Codex config.
@@ -213,17 +243,17 @@ func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *confi
 }
 
 // WrapUpHints returns post-onboarding launch instructions and companion guidance for Codex.
-// The Windows sandbox hint is included ONLY when writeRes.AppliedDefaults actually applied
-// the windows.sandbox Set-if-Absent default during this run.
+// Out-of-box default hints are populated directly from DefaultRules via CollectWrapUpNotes.
 func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteResult) agent.WrapUpInfo {
-	info := agent.WrapUpInfo{
-		LaunchCommand:  "codex",
-		SamplePrompt:   "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释",
-		CompanionTitle: "如需图形界面（Codex App）",
+	var applied []string
+	if writeRes != nil {
+		applied = writeRes.AppliedDefaults
 	}
-
-	if writeRes != nil && containsStr(writeRes.AppliedDefaults, config.CodexWindowsSandboxDefaultKey) {
-		info.ExtraLaunchNote = windowsSandboxWrapUpHint
+	info := agent.WrapUpInfo{
+		LaunchCommand:    BinaryName,
+		SamplePrompt:     "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释",
+		ExtraLaunchNotes: config.CollectWrapUpNotes(DefaultRules, applied),
+		CompanionTitle:   "如需图形界面（Codex App）",
 	}
 
 	if det != nil && det.CompanionFound {
@@ -231,17 +261,8 @@ func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteRes
 			"或直接打开已安装的 Codex / ChatGPT 桌面端（若之前已打开请先彻底退出再重开以加载新配置）。",
 		}
 	} else {
-		info.CompanionLines = install.CodexAppManualGuide()
+		info.CompanionLines = CodexAppManualGuide()
 	}
 
 	return info
-}
-
-func containsStr(slice []string, target string) bool {
-	for _, s := range slice {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }

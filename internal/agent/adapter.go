@@ -19,10 +19,14 @@ type Meta struct {
 	DisplayName        string
 	ShortDesc          string
 	BinaryName         string
+	ManagedSubdir      string
+	InstallSourceLabel string
 	MinNodeMajor       int
 	Protocol           provider.Protocol
 	SensitiveFileNames []string
 	ExcludedDirNames   []string
+	SecretEnvVars      []string
+	ConflictEnvVars    []string
 	SupportsLiveVerify bool
 }
 
@@ -34,6 +38,7 @@ type RuntimeDeps struct {
 	NpmRegistry          string
 	NpmRegistries        []string
 	TargetOS             string
+	UsingManagedNode     bool
 	HTTPClient           *http.Client
 	ProxyConfig          *netutil.ProxyConfig
 	PathStore            install.PathStore
@@ -62,12 +67,12 @@ type DetectResult struct {
 
 // WrapUpInfo provides agent-specific post-onboarding launch instructions and warnings.
 type WrapUpInfo struct {
-	LaunchCommand   string
-	SamplePrompt    string
-	ExtraLaunchNote string
-	CompanionTitle  string
-	CompanionLines  []string
-	PrereqWarnings  []string
+	LaunchCommand    string
+	SamplePrompt     string
+	ExtraLaunchNotes []string
+	CompanionTitle   string
+	CompanionLines   []string
+	PrereqWarnings   []string
 }
 
 // Adapter is the narrow 8-method extension contract implemented per AI coding agent.

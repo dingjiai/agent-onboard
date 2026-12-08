@@ -91,11 +91,6 @@ type Report struct {
 	NodeVersion     string                 `json:"node_version,omitempty"`
 	NodeMajor       int                    `json:"node_major,omitempty"`
 	NodePath        string                 `json:"node_path,omitempty"`
-	CodexCLIFound   bool                   `json:"codex_cli_found"`
-	CodexCLIVersion string                 `json:"codex_cli_version,omitempty"`
-	CodexCLIPath    string                 `json:"codex_cli_path,omitempty"`
-	CodexAppFound   bool                   `json:"codex_app_found"`
-	CodexAppPath    string                 `json:"codex_app_path,omitempty"`
 	Agents          map[string]AgentReport `json:"agents,omitempty"`
 	Items           []CheckItem            `json:"items"`
 }
@@ -126,13 +121,12 @@ func (r *Report) HasBlockingFailure() bool {
 // Options allows injecting test doubles without touching host paths or live networks.
 type Options struct {
 	AppHome        string
-	CodexHome      string
+	TargetHome     string
 	MirrorCheckURL string
 	HTTPClient     *http.Client
-	SkipAppDetect  bool
 	OSOverride     *OSInfo
 	ProxyOverride  *netutil.ProxyConfig
-	EnvAuditFn     func(appHome, codexHome string) EnvAudit
+	EnvAuditFn     func(appHome, targetHome string) EnvAudit
 	FreeDiskFn     func(path string) (uint64, error)
 	LookToolFn     func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
 	DetectAppFn    func(ctx context.Context) (bool, string)
@@ -181,7 +175,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	if auditFn == nil {
 		auditFn = RunEnvAudit
 	}
-	r.EnvAudit = auditFn(opts.AppHome, opts.CodexHome)
+	r.EnvAudit = auditFn(opts.AppHome, opts.TargetHome)
 	if opts.ExePathFn != nil {
 		if exePath, err := opts.ExePathFn(); err == nil && strings.TrimSpace(exePath) != "" {
 			r.EnvAudit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
@@ -189,10 +183,10 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			r.EnvAudit.ZipPreview = ZipPreviewInfo{}
 		}
 	}
-	if pathsHaveNonASCII(opts.AppHome, opts.CodexHome) {
+	if pathsHaveNonASCII(opts.AppHome, opts.TargetHome) {
 		r.EnvAudit.HomeHasNonASCII = true
 	}
-	if pathsHaveSpaces(opts.AppHome, opts.CodexHome) {
+	if pathsHaveSpaces(opts.AppHome, opts.TargetHome) {
 		r.EnvAudit.HomeHasSpaces = true
 	}
 	appendEnvAuditItems(r, opts)
@@ -353,74 +347,6 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	return r
 }
 
-// Run performs a full read-only environment diagnosis (backward-compatible with Codex checks).
-func Run(ctx context.Context, opts Options) *Report {
-	r := RunHost(ctx, opts)
-
-	extraCodexDirs := []string{}
-	if opts.AppHome != "" {
-		extraCodexDirs = append(extraCodexDirs,
-			filepath.Join(opts.AppHome, "npm-global"),
-			filepath.Join(opts.AppHome, "npm-global", "bin"),
-		)
-	}
-	lookFn := opts.LookToolFn
-	if lookFn == nil {
-		lookFn = LookTool
-	}
-
-	// Codex CLI
-	codexPath, codexVer, codexOK := lookFn(ctx, "codex", extraCodexDirs, "--version")
-	if codexOK {
-		r.CodexCLIFound = true
-		r.CodexCLIPath = codexPath
-		r.CodexCLIVersion = codexVer
-		r.Items = append(r.Items, CheckItem{
-			Name:   "Codex CLI",
-			Status: StatusPass,
-			Detail: fmt.Sprintf("已安装 %s（%s）", codexVer, codexPath),
-		})
-	} else {
-		r.Items = append(r.Items, CheckItem{
-			Name:   "Codex CLI",
-			Status: StatusWarn,
-			Detail: "未检测到 Codex CLI，将自动从国内 npm 镜像安装 @openai/codex。",
-		})
-	}
-
-	// Codex App (Desktop, detection only)
-	if !opts.SkipAppDetect {
-		appFn := opts.DetectAppFn
-		if appFn == nil {
-			appFn = DetectCodexApp
-		}
-		if ok, loc := appFn(ctx); ok {
-			r.CodexAppFound = true
-			r.CodexAppPath = loc
-			r.Items = append(r.Items, CheckItem{
-				Name:   "Codex App（桌面端）",
-				Status: StatusPass,
-				Detail: fmt.Sprintf("已检测到桌面端（%s），将共享同一份配置。", loc),
-			})
-		} else {
-			r.Items = append(r.Items, CheckItem{
-				Name:   "Codex App（桌面端）",
-				Status: StatusWarn,
-				Detail: "未检测到桌面端（v1 不自动下载桌面端，配完后将提供手动安装指引；装好即可共享配置）。",
-			})
-		}
-	}
-
-	// If mirror is unreachable AND we still need to install Node or Codex CLI, mark mirror failure
-	// (and any TLS clock-skew root cause) as blocking.
-	needsInstall := (!r.NodeFound || r.NodeMajor < MinNodeMajor) || !r.CodexCLIFound
-	if needsInstall {
-		r.PromoteMirrorFailureBlocking()
-	}
-
-	return r
-}
-
 func appendEnvAuditItems(r *Report, opts Options) {
 	audit := r.EnvAudit
 
@@ -520,10 +446,10 @@ func appendEnvAuditItems(r *Report, opts Options) {
 		}
 		unwritable = append(unwritable, p)
 	}
-	if audit.CodexHomeWritable != nil && !*audit.CodexHomeWritable {
-		p := opts.CodexHome
+	if audit.TargetHomeWritable != nil && !*audit.TargetHomeWritable {
+		p := opts.TargetHome
 		if p == "" {
-			p = "Codex 配置目录"
+			p = "配置目录"
 		}
 		unwritable = append(unwritable, p)
 	}

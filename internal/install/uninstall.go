@@ -101,9 +101,9 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
 			return false, fmt.Errorf("拒绝删除越界托管 %s 目录：%w", agentID, err)
 		}
-	} else if agentID == "codex" && strings.TrimSpace(st.ManagedNpmDir) != "" {
+	} else if len(st.Agents) == 0 && strings.TrimSpace(st.ManagedNpmDir) != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(st.ManagedNpmDir)); err != nil {
-			return false, fmt.Errorf("拒绝删除越界托管 codex 目录：%w", err)
+			return false, fmt.Errorf("拒绝删除越界托管 npm 目录：%w", err)
 		}
 	}
 
@@ -131,9 +131,13 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 			}
 		}
 		candidateRuntimes = append(candidateRuntimes, ag.RequiredRuntimes...)
-	} else if agentID == "codex" && (st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "") {
-		codexInst := &CodexCLIInstaller{AppHome: appHome, State: st}
-		if err := codexInst.Uninstall(ctx); err != nil {
+	} else if len(st.Agents) == 0 && (st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "") {
+		legacyInst := &NpmPackageInstaller{
+			AppHome:            appHome,
+			State:              st,
+			LegacyCompatFields: true,
+		}
+		if err := legacyInst.Uninstall(ctx); err != nil {
 			return false, err
 		}
 	}
@@ -286,9 +290,13 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 		st.RemoveAgent(id)
 	}
 
-	if st.ManagedCodex || st.ManagedNpmDir != "" {
-		codexInst := &CodexCLIInstaller{AppHome: appHome, State: st}
-		if err := codexInst.Uninstall(ctx); err != nil {
+	if st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "" {
+		legacyInst := &NpmPackageInstaller{
+			AppHome:            appHome,
+			State:              st,
+			LegacyCompatFields: true,
+		}
+		if err := legacyInst.Uninstall(ctx); err != nil {
 			return err
 		}
 	}

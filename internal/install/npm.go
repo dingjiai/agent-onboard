@@ -27,19 +27,20 @@ const (
 // NpmPackageInstaller installs any npm-based agent CLI package into an isolated
 // user-level npm prefix via domestic/official npm registries.
 type NpmPackageInstaller struct {
-	AppHome        string
-	InstallDir     string
-	PackageName    string
-	BinaryName     string
-	DisplayNameStr string
-	AgentID        string
-	State          *state.State
-	NpmRegistry    string
-	NpmRegistries  []string
-	ProxyConfig    *netutil.ProxyConfig
-	PathStore      PathStore
-	Runner         CommandRunner
-	LookPath       func(file string) (string, error)
+	AppHome            string
+	InstallDir         string
+	PackageName        string
+	BinaryName         string
+	DisplayNameStr     string
+	AgentID            string
+	LegacyCompatFields bool
+	State              *state.State
+	NpmRegistry        string
+	NpmRegistries      []string
+	ProxyConfig        *netutil.ProxyConfig
+	PathStore          PathStore
+	Runner             CommandRunner
+	LookPath           func(file string) (string, error)
 }
 
 func (n *NpmPackageInstaller) ID() string {
@@ -62,22 +63,23 @@ func (n *NpmPackageInstaller) DisplayName() string {
 	return "npm CLI"
 }
 
-// DefaultNpmInstallDir returns the canonical managed npm prefix for agentID under appHome.
-// Codex preserves the legacy <appHome>/npm-global layout for v1 compatibility; all other
-// agents use <appHome>/agents/<agentID>/npm.
-func DefaultNpmInstallDir(appHome, agentID string) string {
-	id := strings.ToLower(strings.TrimSpace(agentID))
-	if id != "" && id != "codex" {
-		return filepath.Join(appHome, "agents", id, "npm")
+// ManagedInstallDir joins appHome with an adapter's declarative ManagedSubdir.
+func ManagedInstallDir(appHome, managedSubdir string) string {
+	sub := strings.TrimSpace(managedSubdir)
+	if sub == "" {
+		sub = "npm-global"
 	}
-	return filepath.Join(appHome, "npm-global")
+	return filepath.Join(filepath.Clean(appHome), filepath.FromSlash(sub))
 }
 
 func (n *NpmPackageInstaller) resolvedInstallDir() string {
 	if dir := strings.TrimSpace(n.InstallDir); dir != "" {
 		return filepath.Clean(dir)
 	}
-	return DefaultNpmInstallDir(n.AppHome, n.AgentID)
+	if n.LegacyCompatFields || strings.TrimSpace(n.AgentID) == "" {
+		return ManagedInstallDir(n.AppHome, "npm-global")
+	}
+	return ManagedInstallDir(n.AppHome, "agents/"+strings.ToLower(strings.TrimSpace(n.AgentID))+"/npm")
 }
 
 func (n *NpmPackageInstaller) resolvedRegistries() []string {
@@ -253,7 +255,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			ag.ManagedInstall = true
 			ag.InstallDir = installDir
 		}
-		if agentID == "codex" {
+		if n.LegacyCompatFields {
 			n.State.ManagedNpmDir = installDir
 			n.State.ManagedCodex = true
 		}
@@ -362,18 +364,112 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	return nil
 }
 
+// ReconcileManagedInstall idempotently repairs Windows PowerShell/.cmd shims,
+// user PATH entries, and state tracking when an already-installed binary resides
+// inside this installer's managed prefix directory.
+func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPath string, usingManagedNode bool) (binDir string, reconciled bool, err error) {
+	installDir := n.resolvedInstallDir()
+	if strings.TrimSpace(installDir) == "" || !isInsideManagedDir(detectedBinaryPath, installDir, targetOS) {
+		return "", false, nil
+	}
+	goos := strings.TrimSpace(targetOS)
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	appHome := strings.TrimSpace(n.AppHome)
+	binName := strings.TrimSpace(n.BinaryName)
+	binDir = installDir
+	if !strings.EqualFold(goos, "windows") {
+		binDir = filepath.Join(installDir, "bin")
+	} else if binName != "" {
+		ps1Shim := filepath.Join(installDir, binName+".ps1")
+		if appHome != "" {
+			_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
+		} else {
+			_ = fsutil.RemoveAllWithRetry(ps1Shim)
+		}
+		if managedNode := n.managedNodeDir(); managedNode != "" {
+			if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
+				return "", false, &ui.UserError{
+					Title: fmt.Sprintf("加固 %s 启动脚本失败", n.DisplayName()),
+					Cause: err.Error(),
+					Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
+					Err:   err,
+				}
+			}
+		}
+	}
+
+	pathStore := n.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+	added, addErr := AddUserPathEntries(pathStore, []string{binDir})
+	if addErr != nil {
+		return "", false, addErr
+	}
+
+	if n.State != nil {
+		agentID := strings.TrimSpace(n.AgentID)
+		if agentID != "" {
+			ag := n.State.EnsureAgent(agentID)
+			ag.InstallKind = state.InstallKindNpm
+			ag.ManagedInstall = true
+			ag.InstallDir = installDir
+			for _, p := range added {
+				n.State.AddAgentPathEntry(agentID, p)
+			}
+			n.State.AddAgentPathEntry(agentID, binDir)
+			if usingManagedNode {
+				n.State.AddRuntimeUser("node", agentID)
+			}
+		} else {
+			for _, p := range added {
+				n.State.AddPathEntry(p)
+			}
+			n.State.AddPathEntry(binDir)
+		}
+		if n.LegacyCompatFields {
+			n.State.ManagedNpmDir = installDir
+			n.State.ManagedCodex = true
+		}
+	}
+	return binDir, true, nil
+}
+
+func isInsideManagedDir(filePath, dirPath, targetOS string) bool {
+	if strings.TrimSpace(filePath) == "" || strings.TrimSpace(dirPath) == "" {
+		return false
+	}
+	fp := filepath.Clean(filePath)
+	dp := filepath.Clean(dirPath)
+	if runtime.GOOS == "windows" || strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		fp = strings.ToLower(fp)
+		dp = strings.ToLower(dp)
+	}
+	rel, err := filepath.Rel(dp, fp)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // Uninstall removes the managed npm install directory strictly within AppHome
 // and clears agent install state (INS-P0-1, UCI-8).
 func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
 	appHome := strings.TrimSpace(n.AppHome)
 	installDir := n.resolvedInstallDir()
 	if n.State != nil {
-		if id := strings.TrimSpace(n.AgentID); id != "" {
+		id := strings.TrimSpace(n.AgentID)
+		hasExplicitAgentDir := false
+		if id != "" {
 			if ag := n.State.Agents[id]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
 				installDir = strings.TrimSpace(ag.InstallDir)
+				hasExplicitAgentDir = true
 			}
 		}
-		if n.AgentID == "codex" && strings.TrimSpace(n.State.ManagedNpmDir) != "" && strings.TrimSpace(n.InstallDir) == "" {
+		if !hasExplicitAgentDir && strings.TrimSpace(n.InstallDir) == "" && strings.TrimSpace(n.State.ManagedNpmDir) != "" &&
+			(n.LegacyCompatFields || id == "" || len(n.State.Agents) == 0) {
 			installDir = strings.TrimSpace(n.State.ManagedNpmDir)
 		}
 	}
@@ -387,7 +483,7 @@ func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
 				ag.InstallDir = ""
 			}
 		}
-		if n.AgentID == "codex" {
+		if n.LegacyCompatFields || (strings.TrimSpace(n.State.ManagedNpmDir) != "" && sameDirPath(normalizeDirPath(installDir), normalizeDirPath(n.State.ManagedNpmDir))) {
 			n.State.ManagedCodex = false
 			n.State.ManagedNpmDir = ""
 		}

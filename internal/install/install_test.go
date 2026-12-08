@@ -19,6 +19,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -129,32 +130,37 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 		t.Fatalf("ManagedNodeVer = %q", st.ManagedNodeVer)
 	}
 
-	// Install Codex CLI via mocked runner (never touches real npm or host).
+	// Install npm CLI via mocked runner (never touches real npm or host).
 	var npmSawMirror bool
-	codexInst := &CodexCLIInstaller{
-		AppHome:     appHome,
-		State:       st,
-		NpmRegistry: "https://registry.npmmirror.com",
-		PathStore:   pathStore,
+	npmInst := &NpmPackageInstaller{
+		AppHome:            appHome,
+		InstallDir:         ManagedInstallDir(appHome, "npm-global"),
+		PackageName:        "@vendor/alpha-cli",
+		BinaryName:         "alpha",
+		AgentID:            "alpha",
+		LegacyCompatFields: true,
+		State:              st,
+		NpmRegistry:        "https://registry.npmmirror.com",
+		PathStore:          pathStore,
 		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "install -g @openai/codex") {
+			if strings.Contains(joined, "install -g @vendor/alpha-cli") {
 				if strings.Contains(joined, "--registry=https://registry.npmmirror.com") {
 					npmSawMirror = true
 				}
 				return "added 1 package", nil
 			}
 			if strings.Contains(joined, "--version") {
-				return "codex-cli 0.174.0\n", nil
+				return "alpha-cli 0.174.0\n", nil
 			}
 			return "", nil
 		},
 	}
-	if err := codexInst.Install(context.Background()); err != nil {
-		t.Fatalf("CodexCLIInstaller.Install: %v", err)
+	if err := npmInst.Install(context.Background()); err != nil {
+		t.Fatalf("NpmPackageInstaller.Install: %v", err)
 	}
 	if !npmSawMirror {
-		t.Fatalf("expected Codex CLI install to use npmmirror registry")
+		t.Fatalf("expected npm CLI install to use npmmirror registry")
 	}
 
 	// Clean uninstall should remove managed dirs and restore PATH store cleanly.
@@ -233,31 +239,35 @@ func TestInstallRemovesPowerShellShimsForRestrictedPolicy(t *testing.T) {
 		t.Fatalf("expected npm.cmd to remain intact: %v", err)
 	}
 
-	// Pre-create codex.ps1 inside npm-global as npm would do on Windows, and verify CodexCLIInstaller removes it on Windows.
-	npmGlobal := filepath.Join(appHome, "npm-global")
-	codexInst := &CodexCLIInstaller{
+	// Pre-create alpha.ps1 inside npm-global as npm would do on Windows, and verify NpmPackageInstaller removes it on Windows.
+	npmGlobal := ManagedInstallDir(appHome, "npm-global")
+	npmInst := &NpmPackageInstaller{
 		AppHome:     appHome,
+		InstallDir:  npmGlobal,
+		PackageName: "@vendor/alpha-cli",
+		BinaryName:  "alpha",
+		AgentID:     "alpha",
 		State:       st,
 		NpmRegistry: "https://registry.npmmirror.com",
 		PathStore:   pathStore,
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
-				_ = os.WriteFile(filepath.Join(npmGlobal, "codex.ps1"), []byte("ps1-shim"), 0o644)
-				_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("cmd-shim"), 0o644)
+				_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.ps1"), []byte("ps1-shim"), 0o644)
+				_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.cmd"), []byte("cmd-shim"), 0o644)
 				return "added 1 package", nil
 			}
-			return "codex-cli 0.174.0\n", nil
+			return "alpha-cli 0.174.0\n", nil
 		},
 	}
-	if err := codexInst.Install(context.Background()); err != nil {
-		t.Fatalf("CodexCLIInstaller.Install: %v", err)
+	if err := npmInst.Install(context.Background()); err != nil {
+		t.Fatalf("NpmPackageInstaller.Install: %v", err)
 	}
 	if os.PathSeparator == '\\' {
-		if _, err := os.Stat(filepath.Join(npmGlobal, "codex.ps1")); !os.IsNotExist(err) {
-			t.Fatalf("expected codex.ps1 removed on Windows")
+		if _, err := os.Stat(filepath.Join(npmGlobal, "alpha.ps1")); !os.IsNotExist(err) {
+			t.Fatalf("expected alpha.ps1 removed on Windows")
 		}
-		if _, err := os.Stat(filepath.Join(npmGlobal, "codex.cmd")); err != nil {
-			t.Fatalf("expected codex.cmd preserved on Windows: %v", err)
+		if _, err := os.Stat(filepath.Join(npmGlobal, "alpha.cmd")); err != nil {
+			t.Fatalf("expected alpha.cmd preserved on Windows: %v", err)
 		}
 	}
 }
@@ -373,7 +383,7 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 	}
 }
 
-func TestPinCodexCmdToManagedNode(t *testing.T) {
+func TestPinNpmCmdToManagedNode(t *testing.T) {
 	npmShim := strings.Join([]string{
 		"@ECHO off",
 		"GOTO start",
@@ -391,23 +401,23 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 		`  SET PATHEXT=%PATHEXT:;.JS;=;%`,
 		`)`,
 		"",
-		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
 		"",
 	}, "\r\n")
 
-	// 1. Sibling layout (<appHome>\npm-global\codex.cmd + <appHome>\node) emits pure ASCII relative %dp0%..\node\node.exe.
+	// 1. Sibling layout (<appHome>\npm-global\alpha.cmd + <appHome>\node) emits pure ASCII relative %dp0%..\node\node.exe.
 	appHome := filepath.Join(t.TempDir(), "测试)dir!OS!1 & a^b 100%")
 	npmDir := filepath.Join(appHome, "npm-global")
 	nodeDir := filepath.Join(appHome, "node")
 	if err := os.MkdirAll(npmDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	siblingCmd := filepath.Join(npmDir, "codex.cmd")
+	siblingCmd := filepath.Join(npmDir, "alpha.cmd")
 	if err := os.WriteFile(siblingCmd, []byte(npmShim), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := PinCodexCmdToManagedNode(siblingCmd, nodeDir); err != nil {
-		t.Fatalf("PinCodexCmdToManagedNode (sibling): %v", err)
+	if err := PinNpmCmdToManagedNode(siblingCmd, nodeDir); err != nil {
+		t.Fatalf("PinNpmCmdToManagedNode (sibling): %v", err)
 	}
 	siblingFirstRaw, err := os.ReadFile(siblingCmd)
 	if err != nil {
@@ -415,16 +425,16 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	}
 	siblingFirst := string(siblingFirstRaw)
 	if !isASCII(siblingFirst) {
-		t.Fatalf("sibling patched codex.cmd must be pure 7-bit ASCII, got:\n%s", siblingFirst)
+		t.Fatalf("sibling patched alpha.cmd must be pure 7-bit ASCII, got:\n%s", siblingFirst)
 	}
 	for _, want := range []string{
 		"SETLOCAL DISABLEDELAYEDEXPANSION\r\n",
 		"SET \"dp0=%~dp0\"\r\n",
 		managedNodeShimMarker + "\r\n" + `IF NOT EXIST "%dp0%\node.exe" IF EXIST "%dp0%..\node\node.exe" GOTO ao_managed_node` + "\r\n",
-		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
 	} {
 		if !strings.Contains(siblingFirst, want) {
-			t.Fatalf("sibling patched codex.cmd missing %q:\n%s", want, siblingFirst)
+			t.Fatalf("sibling patched alpha.cmd missing %q:\n%s", want, siblingFirst)
 		}
 	}
 	if strings.Index(siblingFirst, `GOTO ao_managed_node`) > strings.Index(siblingFirst, `IF EXIST "%dp0%\node.exe"`) {
@@ -432,28 +442,28 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	}
 	trimmedLines := strings.Split(strings.TrimRight(siblingFirst, "\r\n"), "\r\n")
 	lastLine := trimmedLines[len(trimmedLines)-1]
-	if lastLine != `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*` {
+	if lastLine != `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*` {
 		t.Fatalf("final line must be managed node launch with no trailing EXIT /b, got %q", lastLine)
 	}
 
 	// Re-running with same sibling path must be byte-for-byte idempotent.
-	if err := PinCodexCmdToManagedNode(siblingCmd, nodeDir); err != nil {
-		t.Fatalf("second PinCodexCmdToManagedNode (sibling): %v", err)
+	if err := PinNpmCmdToManagedNode(siblingCmd, nodeDir); err != nil {
+		t.Fatalf("second PinNpmCmdToManagedNode (sibling): %v", err)
 	}
 	siblingSecondRaw, _ := os.ReadFile(siblingCmd)
 	if string(siblingSecondRaw) != siblingFirst {
-		t.Fatalf("sibling PinCodexCmdToManagedNode not byte-idempotent:\nfirst:\n%s\nsecond:\n%s", siblingFirst, string(siblingSecondRaw))
+		t.Fatalf("sibling PinNpmCmdToManagedNode not byte-idempotent:\nfirst:\n%s\nsecond:\n%s", siblingFirst, string(siblingSecondRaw))
 	}
 
 	// 2. Non-sibling fallback must NOT climb to drive root via ..\..\..; doubles '%' in absolute path.
 	dir := t.TempDir()
-	cmdPath := filepath.Join(dir, "codex.cmd")
+	cmdPath := filepath.Join(dir, "alpha.cmd")
 	if err := os.WriteFile(cmdPath, []byte(npmShim), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	managedDir := `C:\Users\alice 100%\AppData\Local\agent-onboard\node`
-	if err := PinCodexCmdToManagedNode(cmdPath, managedDir); err != nil {
-		t.Fatalf("PinCodexCmdToManagedNode (non-sibling): %v", err)
+	if err := PinNpmCmdToManagedNode(cmdPath, managedDir); err != nil {
+		t.Fatalf("PinNpmCmdToManagedNode (non-sibling): %v", err)
 	}
 	firstRaw, err := os.ReadFile(cmdPath)
 	if err != nil {
@@ -462,25 +472,25 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	first := string(firstRaw)
 	wantEscaped := `C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe`
 	if !strings.Contains(first, `IF NOT EXIST "%dp0%\node.exe" IF EXIST "`+wantEscaped+`" GOTO ao_managed_node`) {
-		t.Fatalf("non-sibling patched codex.cmd missing escaped absolute node path:\n%s", first)
+		t.Fatalf("non-sibling patched alpha.cmd missing escaped absolute node path:\n%s", first)
 	}
 	if strings.Contains(first, `..\..\`) {
-		t.Fatalf("non-sibling patched codex.cmd must not emit multi-level relative traversal:\n%s", first)
+		t.Fatalf("non-sibling patched alpha.cmd must not emit multi-level relative traversal:\n%s", first)
 	}
 
 	// Re-running with same path must be byte-for-byte idempotent.
-	if err := PinCodexCmdToManagedNode(cmdPath, managedDir); err != nil {
-		t.Fatalf("second PinCodexCmdToManagedNode: %v", err)
+	if err := PinNpmCmdToManagedNode(cmdPath, managedDir); err != nil {
+		t.Fatalf("second PinNpmCmdToManagedNode: %v", err)
 	}
 	secondRaw, _ := os.ReadFile(cmdPath)
 	if string(secondRaw) != first {
-		t.Fatalf("PinCodexCmdToManagedNode not idempotent:\nfirst:\n%s\nsecond:\n%s", first, string(secondRaw))
+		t.Fatalf("PinNpmCmdToManagedNode not idempotent:\nfirst:\n%s\nsecond:\n%s", first, string(secondRaw))
 	}
 
 	// Re-running with a different managedNodeDir updates the single V3 block without duplication.
 	newDir := `D:\portable\node`
-	if err := PinCodexCmdToManagedNode(cmdPath, newDir); err != nil {
-		t.Fatalf("update PinCodexCmdToManagedNode: %v", err)
+	if err := PinNpmCmdToManagedNode(cmdPath, newDir); err != nil {
+		t.Fatalf("update PinNpmCmdToManagedNode: %v", err)
 	}
 	thirdRaw, _ := os.ReadFile(cmdPath)
 	third := string(thirdRaw)
@@ -492,7 +502,7 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	}
 
 	// 3. Legacy-to-V3 migration cleanly strips the old legacy pin block and upgrades boilerplate.
-	legacyCmd := filepath.Join(npmDir, "codex-legacy.cmd")
+	legacyCmd := filepath.Join(npmDir, "alpha-legacy.cmd")
 	legacyContent := strings.Join([]string{
 		"@ECHO off",
 		"GOTO start",
@@ -512,14 +522,14 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 		"",
 		managedNodeShimMarker,
 		`IF /I "%_prog%"=="node" IF EXIST "C:\old\node\node.exe" (SET "_prog=C:\old\node\node.exe")`,
-		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`,
+		`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
 		"",
 	}, "\r\n")
 	if err := os.WriteFile(legacyCmd, []byte(legacyContent), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := PinCodexCmdToManagedNode(legacyCmd, nodeDir); err != nil {
-		t.Fatalf("legacy upgrade PinCodexCmdToManagedNode: %v", err)
+	if err := PinNpmCmdToManagedNode(legacyCmd, nodeDir); err != nil {
+		t.Fatalf("legacy upgrade PinNpmCmdToManagedNode: %v", err)
 	}
 	upgradedRaw, _ := os.ReadFile(legacyCmd)
 	upgraded := string(upgradedRaw)
@@ -535,8 +545,8 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	if err := os.WriteFile(customPath, []byte("@echo custom\r\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := PinCodexCmdToManagedNode(customPath, newDir); err != nil {
-		t.Fatalf("custom PinCodexCmdToManagedNode: %v", err)
+	if err := PinNpmCmdToManagedNode(customPath, newDir); err != nil {
+		t.Fatalf("custom PinNpmCmdToManagedNode: %v", err)
 	}
 	customAfter, _ := os.ReadFile(customPath)
 	if string(customAfter) != "@echo custom\r\n" {
@@ -544,34 +554,34 @@ func TestPinCodexCmdToManagedNode(t *testing.T) {
 	}
 }
 
-func TestResolveInstalledCodexPrefersExeOverCmd(t *testing.T) {
+func TestResolveInstalledBinaryPrefersExeOverCmd(t *testing.T) {
 	binDir := t.TempDir()
-	inst := &CodexCLIInstaller{}
+	inst := &NpmPackageInstaller{BinaryName: "alpha"}
 
-	cmdPath := filepath.Join(binDir, "codex.cmd")
+	cmdPath := filepath.Join(binDir, "alpha.cmd")
 	if err := os.WriteFile(cmdPath, []byte("@echo cmd\r\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "windows" {
-		if got := inst.resolveInstalledCodex(binDir); got != cmdPath {
-			t.Fatalf("resolveInstalledCodex with only codex.cmd = %q, want %q", got, cmdPath)
+		if got := inst.resolveInstalledBinary(binDir); got != cmdPath {
+			t.Fatalf("resolveInstalledBinary with only alpha.cmd = %q, want %q", got, cmdPath)
 		}
-		exePath := filepath.Join(binDir, "codex.exe")
+		exePath := filepath.Join(binDir, "alpha.exe")
 		if err := os.WriteFile(exePath, []byte("exe"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got := inst.resolveInstalledCodex(binDir); got != exePath {
-			t.Fatalf("resolveInstalledCodex with codex.exe + codex.cmd = %q, want %q", got, exePath)
+		if got := inst.resolveInstalledBinary(binDir); got != exePath {
+			t.Fatalf("resolveInstalledBinary with alpha.exe + alpha.cmd = %q, want %q", got, exePath)
 		}
 	} else {
-		want := filepath.Join(binDir, "codex")
-		if got := inst.resolveInstalledCodex(binDir); got != want {
-			t.Fatalf("resolveInstalledCodex on unix = %q, want %q", got, want)
+		want := filepath.Join(binDir, "alpha")
+		if got := inst.resolveInstalledBinary(binDir); got != want {
+			t.Fatalf("resolveInstalledBinary on unix = %q, want %q", got, want)
 		}
 	}
 }
 
-func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
+func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
@@ -597,8 +607,12 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	var gotArgs []string
 	var gotEnv []string
 
-	codexInst := &CodexCLIInstaller{
+	npmInst := &NpmPackageInstaller{
 		AppHome:     appHome,
+		InstallDir:  ManagedInstallDir(appHome, "npm-global"),
+		PackageName: "@vendor/alpha",
+		BinaryName:  "alpha",
+		AgentID:     "alpha",
 		State:       st,
 		NpmRegistry: "https://registry.npmmirror.com",
 		PathStore:   &memPathStore{},
@@ -609,16 +623,16 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 				gotEnv = append([]string{}, extraEnv...)
 				if runtime.GOOS == "windows" {
 					npmGlobal := filepath.Join(appHome, "npm-global")
-					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.ps1"), []byte("ps1"), 0o644)
-					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"), 0o755)
+					_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.ps1"), []byte("ps1"), 0o644)
+					_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@vendor\\alpha\\bin\\alpha.js\" %*\r\n"), 0o755)
 				}
 				return "added 1 package", nil
 			}
-			return "codex-cli 0.174.0\n", nil
+			return "alpha-cli 0.174.0\n", nil
 		},
 	}
-	if err := codexInst.Install(context.Background()); err != nil {
-		t.Fatalf("CodexCLIInstaller.Install (managed direct): %v", err)
+	if err := npmInst.Install(context.Background()); err != nil {
+		t.Fatalf("NpmPackageInstaller.Install (managed direct): %v", err)
 	}
 	if gotCmd != managedNodeExe {
 		t.Fatalf("expected direct node.exe %q, got %q", managedNodeExe, gotCmd)
@@ -640,12 +654,12 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 		t.Fatalf("expected npm-cache dir to exist, err=%v", err)
 	}
 	if runtime.GOOS == "windows" {
-		patchedCmd, err := os.ReadFile(filepath.Join(appHome, "npm-global", "codex.cmd"))
+		patchedCmd, err := os.ReadFile(filepath.Join(appHome, "npm-global", "alpha.cmd"))
 		if err != nil {
-			t.Fatalf("read codex.cmd: %v", err)
+			t.Fatalf("read alpha.cmd: %v", err)
 		}
 		if !strings.Contains(string(patchedCmd), `%dp0%..\node\node.exe`) {
-			t.Fatalf("expected codex.cmd pinned to sibling relative managed node, got:\n%s", string(patchedCmd))
+			t.Fatalf("expected alpha.cmd pinned to sibling relative managed node, got:\n%s", string(patchedCmd))
 		}
 	}
 
@@ -660,7 +674,7 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	_ = os.WriteFile(sysNodeExe, []byte("sys-node"), 0o755)
 	_ = os.WriteFile(sysNpmCli, []byte("sys-npm-cli"), 0o644)
 
-	codexSys := &CodexCLIInstaller{
+	npmSys := &NpmPackageInstaller{
 		AppHome: sysAppHome,
 		LookPath: func(file string) (string, error) {
 			if file == "node" {
@@ -669,7 +683,7 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 			return "", errors.New("not found")
 		},
 	}
-	cmdBin, prefixArgs, err := codexSys.findNpmCommand()
+	cmdBin, prefixArgs, err := npmSys.findNpmCommand()
 	if err != nil {
 		t.Fatalf("findNpmCommand (sys node): %v", err)
 	}
@@ -681,7 +695,7 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	fallbackDir := t.TempDir()
 	fallbackNpm := filepath.Join(fallbackDir, "npm.cmd")
 	_ = os.WriteFile(fallbackNpm, []byte("npm"), 0o755)
-	codexFallback := &CodexCLIInstaller{
+	npmFallback := &NpmPackageInstaller{
 		AppHome: t.TempDir(),
 		LookPath: func(file string) (string, error) {
 			if file == "npm" {
@@ -690,7 +704,7 @@ func TestCodexInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 			return "", errors.New("not found")
 		},
 	}
-	cmdBin, prefixArgs, err = codexFallback.findNpmCommand()
+	cmdBin, prefixArgs, err = npmFallback.findNpmCommand()
 	if err != nil {
 		t.Fatalf("findNpmCommand (fallback): %v", err)
 	}
@@ -793,7 +807,7 @@ func TestNodeInstallerMultiMirrorFailoverAndExplicitNoFailover(t *testing.T) {
 	}
 }
 
-func TestCodexInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) {
+func TestNpmInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) {
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
@@ -804,8 +818,11 @@ func TestCodexInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) 
 
 	// 1. Multi-registry failover succeeds on 3rd registry.
 	var tried []string
-	inst := &CodexCLIInstaller{
+	inst := &NpmPackageInstaller{
 		AppHome:       appHome,
+		PackageName:   "@vendor/alpha",
+		BinaryName:    "alpha",
+		AgentID:       "alpha",
 		State:         state.New("0.1.0"),
 		NpmRegistries: []string{"https://r1.example", "https://r2.example", "https://r3.example"},
 		PathStore:     &memPathStore{},
@@ -835,8 +852,11 @@ func TestCodexInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) 
 
 	// 2. All fail -> combined UserError with redacted stderr (no plaintext secret leak).
 	secret := "sk-npm-leak-secret-1234567890"
-	instAllFail := &CodexCLIInstaller{
+	instAllFail := &NpmPackageInstaller{
 		AppHome:       appHome,
+		PackageName:   "@vendor/alpha",
+		BinaryName:    "alpha",
+		AgentID:       "alpha",
 		State:         state.New("0.1.0"),
 		NpmRegistries: []string{"https://r1.example", "https://r2.example"},
 		PathStore:     &memPathStore{},
@@ -858,8 +878,11 @@ func TestCodexInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) 
 
 	// 3. Explicit NpmRegistry must NOT fail over to NpmRegistries.
 	tried = nil
-	instExplicit := &CodexCLIInstaller{
+	instExplicit := &NpmPackageInstaller{
 		AppHome:       appHome,
+		PackageName:   "@vendor/alpha",
+		BinaryName:    "alpha",
+		AgentID:       "alpha",
 		State:         state.New("0.1.0"),
 		NpmRegistry:   "https://custom.only",
 		NpmRegistries: []string{"https://r3.example"},
@@ -923,7 +946,7 @@ func TestNodeAtomicDirectorySwapAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stageDir, "new.txt"), []byte("staged-v22"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceDirectoryAtomically(stageDir, nodeDir, state.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(stageDir, nodeDir, fsutil.RenameWithRetry); err != nil {
 		t.Fatalf("replaceDirectoryAtomically: %v", err)
 	}
 	gotNew, readErr := os.ReadFile(filepath.Join(nodeDir, "new.txt"))
@@ -1057,7 +1080,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	}
 }
 
-func TestCodexCLIInstallerProxyEnvPropagation(t *testing.T) {
+func TestNpmPackageInstallerProxyEnvPropagation(t *testing.T) {
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
@@ -1077,8 +1100,11 @@ func TestCodexCLIInstallerProxyEnvPropagation(t *testing.T) {
 		}
 
 		var capturedEnv []string
-		inst := &CodexCLIInstaller{
+		inst := &NpmPackageInstaller{
 			AppHome:     appHome,
+			PackageName: "@vendor/alpha",
+			BinaryName:  "alpha",
+			AgentID:     "alpha",
 			State:       state.New("0.1.0"),
 			NpmRegistry: "https://registry.npmmirror.com",
 			ProxyConfig: &proxyCfg,
@@ -1088,7 +1114,7 @@ func TestCodexCLIInstallerProxyEnvPropagation(t *testing.T) {
 					capturedEnv = append([]string(nil), extraEnv...)
 					return "added 1 package", nil
 				}
-				return "codex-cli 0.174.0\n", nil
+				return "alpha-cli 0.174.0\n", nil
 			},
 		}
 		if err := inst.Install(context.Background()); err != nil {
@@ -1187,33 +1213,39 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		}, "\r\n")
 	}
 
-	// 1. Install Codex CLI into <appHome>/npm-global
-	codexInst := &CodexCLIInstaller{
-		AppHome:     appHome,
-		State:       st,
-		NpmRegistry: "https://registry.npmmirror.com",
-		PathStore:   pathStore,
+	// 1. Install primary CLI into <appHome>/npm-global (LegacyCompatFields=true)
+	alphaDir := ManagedInstallDir(appHome, "npm-global")
+	alphaInst := &NpmPackageInstaller{
+		AppHome:            appHome,
+		InstallDir:         alphaDir,
+		PackageName:        "@vendor/alpha-cli",
+		BinaryName:         "alpha",
+		DisplayNameStr:     "Alpha CLI",
+		AgentID:            "alpha",
+		LegacyCompatFields: true,
+		State:              st,
+		NpmRegistry:        "https://registry.npmmirror.com",
+		PathStore:          pathStore,
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
 				if runtime.GOOS == "windows" {
-					npmGlobal := filepath.Join(appHome, "npm-global")
-					_ = os.WriteFile(filepath.Join(npmGlobal, "codex.cmd"), []byte(npmShim(`%dp0%\node_modules\@openai\codex\bin\codex.js`)), 0o755)
+					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.cmd"), []byte(npmShim(`%dp0%\node_modules\@vendor\alpha-cli\bin\alpha.js`)), 0o755)
 				}
 				return "added 1 package", nil
 			}
-			return "codex 0.174.0\n", nil
+			return "alpha 0.174.0\n", nil
 		},
 	}
-	if err := codexInst.Install(context.Background()); err != nil {
-		t.Fatalf("codex install: %v", err)
+	if err := alphaInst.Install(context.Background()); err != nil {
+		t.Fatalf("alpha install: %v", err)
 	}
 
 	// 2. Install Claude CLI into <appHome>/agents/claude/npm via NpmPackageInstaller
-	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
+	claudeDir := ManagedInstallDir(appHome, "agents/claude/npm")
 	claudeInst := &NpmPackageInstaller{
 		AppHome:        appHome,
 		InstallDir:     claudeDir,
-		PackageName:    ClaudeNpmPackage,
+		PackageName:    "@anthropic-ai/claude-code",
 		BinaryName:     "claude",
 		DisplayNameStr: "Claude Code CLI",
 		AgentID:        "claude",
@@ -1247,19 +1279,19 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		}
 	}
 	if len(st.Runtimes["node"].UsedBy) != 2 {
-		t.Fatalf("expected node UsedBy=[codex, claude], got %v", st.Runtimes["node"].UsedBy)
+		t.Fatalf("expected node UsedBy=[alpha, claude], got %v", st.Runtimes["node"].UsedBy)
 	}
 
-	// 3. Uninstall ONLY codex -> shared Node & Claude MUST survive!
-	full1, err := UninstallAgent(context.Background(), appHome, "codex", st, UninstallOptions{PathStore: pathStore})
+	// 3. Uninstall ONLY alpha -> shared Node & Claude MUST survive!
+	full1, err := UninstallAgent(context.Background(), appHome, "alpha", st, UninstallOptions{PathStore: pathStore})
 	if err != nil {
-		t.Fatalf("UninstallAgent(codex): %v", err)
+		t.Fatalf("UninstallAgent(alpha): %v", err)
 	}
 	if full1 {
 		t.Fatalf("expected fullTeardown=false while claude remains")
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "npm-global")); !os.IsNotExist(err) {
-		t.Fatalf("expected codex npm-global removed")
+		t.Fatalf("expected alpha npm-global removed")
 	}
 	if _, err := os.Stat(nodeDir); err != nil {
 		t.Fatalf("expected shared node preserved while claude uses it: %v", err)
@@ -1268,11 +1300,13 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		t.Fatalf("expected claude dir preserved: %v", err)
 	}
 	if strings.Contains(pathStore.val, filepath.Join(appHome, "npm-global")) {
-		t.Fatalf("expected codex PATH removed, got %q", pathStore.val)
+		t.Fatalf("expected alpha PATH removed, got %q", pathStore.val)
 	}
 	if !strings.Contains(pathStore.val, nodeDir) || !strings.Contains(pathStore.val, claudeDir) {
 		t.Fatalf("expected node & claude PATH preserved, got %q", pathStore.val)
 	}
+	st.ManagedCodex = false
+	st.ManagedNpmDir = ""
 
 	// 4. Uninstall last agent (claude) -> Node UsedBy becomes empty -> full zero-trace teardown!
 	full2, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
@@ -1289,14 +1323,14 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		t.Fatalf("expected appHome completely removed on zero-trace teardown")
 	}
 
-	if got := DefaultNpmInstallDir(appHome, "codex"); got != filepath.Join(appHome, "npm-global") {
-		t.Fatalf("DefaultNpmInstallDir(codex) = %q", got)
+	if got := ManagedInstallDir(appHome, "npm-global"); got != filepath.Join(appHome, "npm-global") {
+		t.Fatalf("ManagedInstallDir(npm-global) = %q", got)
 	}
-	if got := DefaultNpmInstallDir(appHome, "claude"); got != filepath.Join(appHome, "agents", "claude", "npm") {
-		t.Fatalf("DefaultNpmInstallDir(claude) = %q", got)
+	if got := ManagedInstallDir(appHome, "agents/claude/npm"); got != filepath.Join(appHome, "agents", "claude", "npm") {
+		t.Fatalf("ManagedInstallDir(agents/claude/npm) = %q", got)
 	}
-	if got := DefaultNpmInstallDir(appHome, "gemini"); got != filepath.Join(appHome, "agents", "gemini", "npm") {
-		t.Fatalf("DefaultNpmInstallDir(gemini) = %q", got)
+	if got := ManagedInstallDir(appHome, "agents/gemini/npm"); got != filepath.Join(appHome, "agents", "gemini", "npm") {
+		t.Fatalf("ManagedInstallDir(agents/gemini/npm) = %q", got)
 	}
 }
 
@@ -1384,8 +1418,11 @@ func TestNpmPackageInstallerHygieneArgsAndProxyMatrix(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		inst := &CodexCLIInstaller{
+		inst := &NpmPackageInstaller{
 			AppHome:     appHome,
+			PackageName: "@vendor/alpha",
+			BinaryName:  "alpha",
+			AgentID:     "alpha",
 			State:       state.New("0.1.0"),
 			NpmRegistry: "https://registry.npmmirror.com",
 			ProxyConfig: &proxyCfg,
@@ -1396,7 +1433,7 @@ func TestNpmPackageInstallerHygieneArgsAndProxyMatrix(t *testing.T) {
 					capturedExtraEnv = append([]string(nil), extraEnv...)
 					return "added 1 package", nil
 				}
-				return "codex-cli 0.174.0\n", nil
+				return "alpha-cli 0.174.0\n", nil
 			},
 		}
 		if err := inst.Install(context.Background()); err != nil {
@@ -1674,7 +1711,7 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 		inst := &NodeInstaller{
 			AppHome:       appHome,
 			State:         st,
-			UsedByAgent:   "codex",
+			UsedByAgent:   "alpha",
 			MirrorBaseURL: srv.URL,
 			HTTPClient:    srv.Client(),
 			PathStore:     badStore,
@@ -1703,17 +1740,19 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 	})
 }
 
-func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
+func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
 	cases := []struct {
 		agentID string
+		subdir  string
+		legacy  bool
 		pkg     string
 		bin     string
 	}{
-		{agentID: "codex", pkg: CodexNpmPackage, bin: "codex"},
-		{agentID: "claude", pkg: ClaudeNpmPackage, bin: "claude"},
+		{agentID: "alpha", subdir: "npm-global", legacy: true, pkg: "@vendor/alpha", bin: "alpha"},
+		{agentID: "claude", subdir: "agents/claude/npm", legacy: false, pkg: "@anthropic-ai/claude-code", bin: "claude"},
 	}
 
 	setupManagedNode := func(t *testing.T, appHome string) {
@@ -1735,20 +1774,21 @@ func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
 		t.Run(tc.agentID+"_version_probe_fails", func(t *testing.T) {
 			appHome := t.TempDir()
 			setupManagedNode(t, appHome)
-			installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+			installDir := ManagedInstallDir(appHome, tc.subdir)
 			existingPath := filepath.Join(t.TempDir(), "sysbin")
 			pathStore := &memPathStore{val: existingPath}
 			st := state.New("0.1.0")
 
 			inst := &NpmPackageInstaller{
-				AppHome:     appHome,
-				InstallDir:  installDir,
-				PackageName: tc.pkg,
-				BinaryName:  tc.bin,
-				AgentID:     tc.agentID,
-				State:       st,
-				NpmRegistry: "https://registry.npmmirror.com",
-				PathStore:   pathStore,
+				AppHome:            appHome,
+				InstallDir:         installDir,
+				PackageName:        tc.pkg,
+				BinaryName:         tc.bin,
+				AgentID:            tc.agentID,
+				LegacyCompatFields: tc.legacy,
+				State:              st,
+				NpmRegistry:        "https://registry.npmmirror.com",
+				PathStore:          pathStore,
 				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 					if strings.Contains(strings.Join(args, " "), "install -g") {
 						return "added 1 package", nil
@@ -1777,15 +1817,15 @@ func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
 			if len(ag.PathEntries) != 0 {
 				t.Fatalf("expected no agent PathEntries recorded on --version failure, got %v", ag.PathEntries)
 			}
-			if tc.agentID == "codex" && (!loaded.ManagedCodex || loaded.ManagedNpmDir != installDir) {
-				t.Fatalf("expected legacy codex fields persisted, got ManagedCodex=%v ManagedNpmDir=%q", loaded.ManagedCodex, loaded.ManagedNpmDir)
+			if tc.legacy && (!loaded.ManagedCodex || loaded.ManagedNpmDir != installDir) {
+				t.Fatalf("expected legacy fields persisted, got ManagedCodex=%v ManagedNpmDir=%q", loaded.ManagedCodex, loaded.ManagedNpmDir)
 			}
 		})
 
 		t.Run(tc.agentID+"_path_store_fails_saves_state", func(t *testing.T) {
 			appHome := t.TempDir()
 			setupManagedNode(t, appHome)
-			installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+			installDir := ManagedInstallDir(appHome, tc.subdir)
 			badStore := &failingPathStore{
 				val:    filepath.Join(t.TempDir(), "sysbin"),
 				setErr: errors.New("path write blocked"),
@@ -1793,14 +1833,15 @@ func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
 			st := state.New("0.1.0")
 
 			inst := &NpmPackageInstaller{
-				AppHome:     appHome,
-				InstallDir:  installDir,
-				PackageName: tc.pkg,
-				BinaryName:  tc.bin,
-				AgentID:     tc.agentID,
-				State:       st,
-				NpmRegistry: "https://registry.npmmirror.com",
-				PathStore:   badStore,
+				AppHome:            appHome,
+				InstallDir:         installDir,
+				PackageName:        tc.pkg,
+				BinaryName:         tc.bin,
+				AgentID:            tc.agentID,
+				LegacyCompatFields: tc.legacy,
+				State:              st,
+				NpmRegistry:        "https://registry.npmmirror.com",
+				PathStore:          badStore,
 				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 					if strings.Contains(strings.Join(args, " "), "install -g") {
 						return "added 1 package", nil
@@ -1825,21 +1866,22 @@ func TestNpmPackageInstallerVerifyBeforePathForCodexAndClaude(t *testing.T) {
 			t.Run(tc.agentID+"_pin_cmd_fails_saves_state", func(t *testing.T) {
 				appHome := t.TempDir()
 				setupManagedNode(t, appHome)
-				installDir := DefaultNpmInstallDir(appHome, tc.agentID)
+				installDir := ManagedInstallDir(appHome, tc.subdir)
 				existingPath := filepath.Join(t.TempDir(), "sysbin")
 				pathStore := &memPathStore{val: existingPath}
 				st := state.New("0.1.0")
 				st.ManagedNodeDir = filepath.Join(appHome, "node")
 
 				inst := &NpmPackageInstaller{
-					AppHome:     appHome,
-					InstallDir:  installDir,
-					PackageName: tc.pkg,
-					BinaryName:  tc.bin,
-					AgentID:     tc.agentID,
-					State:       st,
-					NpmRegistry: "https://registry.npmmirror.com",
-					PathStore:   pathStore,
+					AppHome:            appHome,
+					InstallDir:         installDir,
+					PackageName:        tc.pkg,
+					BinaryName:         tc.bin,
+					AgentID:            tc.agentID,
+					LegacyCompatFields: tc.legacy,
+					State:              st,
+					NpmRegistry:        "https://registry.npmmirror.com",
+					PathStore:          pathStore,
 					Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 						if strings.Contains(strings.Join(args, " "), "install -g") {
 							// Make <bin>.cmd a directory so os.ReadFile inside PinNpmCmdToManagedNode fails.
@@ -1935,11 +1977,11 @@ func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
 		})
 	}
 
-	t.Run("unset_injects_1_for_codex_and_claude", func(t *testing.T) {
+	t.Run("unset_injects_1_for_multiple_agents", func(t *testing.T) {
 		unsetEnvForTest(t, "NODE_USE_SYSTEM_CA")
 		for _, tc := range []struct{ id, pkg, bin string }{
-			{"codex", CodexNpmPackage, "codex"},
-			{"claude", ClaudeNpmPackage, "claude"},
+			{"alpha", "@vendor/alpha", "alpha"},
+			{"claude", "@anthropic-ai/claude-code", "claude"},
 		} {
 			extra := runCapture(t, tc.id, tc.pkg, tc.bin)
 			if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); !ok || v != "1" {
@@ -1950,7 +1992,7 @@ func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
 
 	t.Run("explicit_0_is_honored", func(t *testing.T) {
 		t.Setenv("NODE_USE_SYSTEM_CA", "0")
-		extra := runCapture(t, "codex", CodexNpmPackage, "codex")
+		extra := runCapture(t, "alpha", "@vendor/alpha", "alpha")
 		if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); ok {
 			t.Fatalf("expected NODE_USE_SYSTEM_CA not injected when explicitly set, got %q", v)
 		}
@@ -1959,7 +2001,7 @@ func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
 	t.Run("additive_with_NODE_EXTRA_CA_CERTS", func(t *testing.T) {
 		unsetEnvForTest(t, "NODE_USE_SYSTEM_CA")
 		t.Setenv("NODE_EXTRA_CA_CERTS", "/corp.pem")
-		extra := runCapture(t, "claude", ClaudeNpmPackage, "claude")
+		extra := runCapture(t, "claude", "@anthropic-ai/claude-code", "claude")
 		if v, ok := findEnv(extra, "NODE_USE_SYSTEM_CA"); !ok || v != "1" {
 			t.Fatalf("expected NODE_USE_SYSTEM_CA=1 alongside NODE_EXTRA_CA_CERTS, got (%q, ok=%v)", v, ok)
 		}
@@ -2095,13 +2137,13 @@ func TestCheckPathShadowingDetectsPS1(t *testing.T) {
 	if err := os.MkdirAll(expected, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ps1Path := filepath.Join(earlier, "codex.ps1")
+	ps1Path := filepath.Join(earlier, "alpha.ps1")
 	if err := os.WriteFile(ps1Path, []byte("Write-Host 'shadow'"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	shadow, ok := CheckPathShadowingWithStores(
-		"codex",
+		"alpha",
 		expected,
 		&memPathStore{val: earlier},
 		&memPathStore{val: expected},

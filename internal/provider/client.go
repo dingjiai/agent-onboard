@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -46,11 +44,6 @@ var (
 )
 
 const (
-	// FallbackCodexModel is only used if the upstream gateway disables /models (HTTP 404).
-	FallbackCodexModel = "gpt-5-codex"
-	// FallbackClaudeModel is only used if an Anthropic gateway disables /v1/models (HTTP 404).
-	FallbackClaudeModel = "claude-sonnet-4-5"
-
 	AnthropicVersion = "2023-06-01"
 
 	defaultHTTPTimeout = 15 * time.Second
@@ -314,14 +307,12 @@ func CandidateBaseURLs(normalizedBase string) []string {
 }
 
 // ProbeModels validates the API key using free GET /models (zero token billing)
-// and automatically selects the best available Codex model.
+// against an OpenAI-compatible endpoint.
 func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
 	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
-		Protocol:      ProtocolOpenAIResponses,
-		BaseURL:       rawBaseURL,
-		APIKey:        apiKey,
-		SelectModel:   SelectDefaultCodexModel,
-		FallbackModel: FallbackCodexModel,
+		Protocol: ProtocolOpenAIResponses,
+		BaseURL:  rawBaseURL,
+		APIKey:   apiKey,
 	})
 }
 
@@ -363,7 +354,7 @@ func probeOpenAIModels(
 	meta := ProtocolMeta[ProtocolOpenAIResponses]
 	selectFn := opts.SelectModel
 	if selectFn == nil {
-		selectFn = SelectDefaultCodexModel
+		selectFn = firstNonEmptyModel
 	}
 	fallback := strings.TrimSpace(opts.FallbackModel)
 	if fallback == "" {
@@ -635,119 +626,11 @@ func hasNonNullJSONField(obj map[string]json.RawMessage, key string) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-// SelectDefaultCodexModel automatically chooses the best Codex-ready model from
-// the account's live model list without prompting the user.
-func SelectDefaultCodexModel(models []string) string {
-	if len(models) == 0 {
-		return ""
+func firstNonEmptyModel(models []string) string {
+	for _, raw := range models {
+		if id := strings.TrimSpace(raw); id != "" {
+			return id
+		}
 	}
-	type scored struct {
-		id    string
-		tier  int
-		major int
-		minor int
-		mini  int
-		idx   int
-	}
-	candidates := make([]scored, 0, len(models))
-	for idx, raw := range models {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		lower := strings.ToLower(id)
-		tier := modelTier(lower)
-		major, minor := extractVersionNumbers(lower)
-		miniPenalty := 0
-		if strings.Contains(lower, "mini") || strings.Contains(lower, "nano") {
-			miniPenalty = 1
-		}
-		candidates = append(candidates, scored{
-			id:    id,
-			tier:  tier,
-			major: major,
-			minor: minor,
-			mini:  miniPenalty,
-			idx:   idx,
-		})
-	}
-	if len(candidates) == 0 {
-		return ""
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		if a.tier != b.tier {
-			return a.tier > b.tier
-		}
-		if a.tier == 0 {
-			return a.idx < b.idx
-		}
-		if a.major != b.major {
-			return a.major > b.major
-		}
-		if a.minor != b.minor {
-			return a.minor > b.minor
-		}
-		if a.mini != b.mini {
-			return a.mini < b.mini
-		}
-		return a.idx < b.idx
-	})
-	return candidates[0].id
-}
-
-func modelTier(lower string) int {
-	if strings.Contains(lower, "embedding") || strings.Contains(lower, "whisper") ||
-		strings.Contains(lower, "tts") || strings.Contains(lower, "dall-e") ||
-		strings.Contains(lower, "moderation") || strings.Contains(lower, "audio") ||
-		strings.Contains(lower, "image") || strings.Contains(lower, "realtime") {
-		return -1
-	}
-	switch {
-	case strings.Contains(lower, "gpt-5") && strings.Contains(lower, "codex"):
-		return 50
-	case strings.Contains(lower, "codex"):
-		return 40
-	case strings.HasPrefix(lower, "gpt-5") || strings.Contains(lower, "/gpt-5"):
-		return 35
-	case strings.HasPrefix(lower, "o4") || strings.HasPrefix(lower, "o3"):
-		return 25
-	case strings.HasPrefix(lower, "gpt-4.1") || strings.HasPrefix(lower, "gpt-4o"):
-		return 15
-	default:
-		return 0
-	}
-}
-
-func extractVersionNumbers(lower string) (int, int) {
-	// Strip optional provider/org namespace prefix ("org-100/gpt-5-codex" -> "gpt-5-codex")
-	// so numeric org IDs never skew model version comparison (`NS-P2-7`).
-	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
-		lower = lower[idx+1:]
-	}
-	for i := 0; i < len(lower); i++ {
-		if lower[i] < '0' || lower[i] > '9' {
-			continue
-		}
-		j := i
-		for j < len(lower) && lower[j] >= '0' && lower[j] <= '9' {
-			j++
-		}
-		major, err := strconv.Atoi(lower[i:j])
-		if err != nil {
-			continue
-		}
-		minor := 0
-		if j+1 < len(lower) && lower[j] == '.' && lower[j+1] >= '0' && lower[j+1] <= '9' {
-			k := j + 1
-			for k < len(lower) && lower[k] >= '0' && lower[k] <= '9' {
-				k++
-			}
-			if m, err := strconv.Atoi(lower[j+1 : k]); err == nil {
-				minor = m
-			}
-		}
-		return major, minor
-	}
-	return 0, 0
+	return ""
 }

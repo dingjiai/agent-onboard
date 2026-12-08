@@ -1,0 +1,455 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// RunOnboarding executes the novice onboarding wizard for the selected AI coding agent.
+func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error {
+	return e.withInstanceLock(func() error {
+		var (
+			adapter      agent.Adapter
+			usedSelector bool
+			err          error
+		)
+		if explicit := resolveExplicitAgent(opts.Agent); explicit != "" {
+			adapter, err = e.lookupAgent(explicit)
+			if err != nil {
+				return err
+			}
+		} else if e.registry().Len() == 1 {
+			adapter = e.registry().Default()
+		} else if !e.UI.IsTTY() || opts.Yes {
+			adapter = e.registry().Default()
+			if adapter == nil {
+				return fmt.Errorf("未注册任何 AI 助手适配器")
+			}
+			e.UI.Warn(e.defaultFallbackHint(adapter.Meta().ID))
+		} else {
+			var cancelled bool
+			adapter, cancelled, err = e.selectAgentForOnboarding(ctx, true)
+			if err != nil {
+				return err
+			}
+			if cancelled {
+				return nil
+			}
+			usedSelector = true
+		}
+
+		if adapter == nil {
+			return fmt.Errorf("未注册任何 AI 助手适配器")
+		}
+		opts.Agent = adapter.Meta().ID
+		return e.runOnboardingForAgentLocked(ctx, adapter, opts, usedSelector)
+	})
+}
+
+func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.Adapter, opts ConfigureOptions, selectorShown bool) error {
+	meta := adapter.Meta()
+	if !selectorShown {
+		e.UI.Banner(fmt.Sprintf("agent-onboard — %s 一键上手工具", meta.DisplayName), "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
+		if meta.MinNodeMajor > 0 {
+			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 安装 Node.js / %s → 写入配置。", meta.DisplayName))
+		} else {
+			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 安装 %s → 写入配置。", meta.DisplayName))
+		}
+		e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
+	} else {
+		e.UI.Info(fmt.Sprintf("已选择：%s（%s）", meta.DisplayName, meta.ShortDesc))
+	}
+
+	// Step 1: Doctor (strictly scoped to the selected agent)
+	e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
+	rep, dets, err := e.runDoctorInternal(ctx, DoctorOptions{Agent: meta.ID})
+	if err != nil {
+		return err
+	}
+
+	// Step 2: Install
+	e.UI.Step(2, 4, fmt.Sprintf("准备运行环境与 %s（国内镜像直连）", meta.DisplayName))
+	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
+	if err != nil {
+		return err
+	}
+
+	// Step 3: Configure
+	step3Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
+	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		step3Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
+	}
+	e.UI.Step(3, 4, step3Title)
+	cfgOpts := opts
+	cfgOpts.Agent = meta.ID
+	writeRes, cancelled, err := e.runConfigureInternal(ctx, adapter, cfgOpts)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		return nil
+	}
+
+	// Step 4: Wrap-up
+	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
+	e.printWrapUpForAgent(adapter, rep, det, writeRes)
+	return nil
+}
+
+// RunInstall detects missing components and installs portable Node LTS and the default agent CLI.
+func (e *Engine) RunInstall(ctx context.Context) (*detect.Report, error) {
+	return e.RunInstallWithOptions(ctx, InstallOptions{})
+}
+
+// RunInstallWithOptions detects missing components and installs portable Node LTS (if required) and the selected agent CLI.
+func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions) (*detect.Report, error) {
+	var rep *detect.Report
+	err := e.withInstanceLock(func() error {
+		adapter, err := e.resolveTargetAgent(opts.Agent, true)
+		if err != nil {
+			return err
+		}
+		var dets map[string]*agent.DetectResult
+		rep, dets, err = e.runDoctorInternal(ctx, DoctorOptions{Agent: adapter.Meta().ID})
+		if err != nil {
+			return err
+		}
+		rep, _, err = e.runInstallForAgent(ctx, adapter, rep, dets[adapter.Meta().ID])
+		return err
+	})
+	return rep, err
+}
+
+func (e *Engine) runInstallForAgent(
+	ctx context.Context,
+	adapter agent.Adapter,
+	rep *detect.Report,
+	det *agent.DetectResult,
+) (*detect.Report, *agent.DetectResult, error) {
+	st, err := e.loadOrRecoverState()
+	if err != nil {
+		return rep, det, err
+	}
+	meta := adapter.Meta()
+	st.MarkStep("doctor")
+	st.MarkAgentStep(meta.ID, "doctor")
+
+	userStore := e.userPathStore()
+	machineStore := e.machinePathStore()
+	var proxyCfg netutil.ProxyConfig
+	if e.ProxyOverride == nil && rep != nil && rep.Proxy.Mode != "" {
+		proxyCfg = rep.Proxy
+	} else {
+		proxyCfg = e.resolveProxy(ctx)
+	}
+	e.emitProxyNoticeOnce(proxyCfg)
+	dlClient := e.httpClientFor(0, proxyCfg)
+
+	targetOS := e.resolvedTargetOS(rep)
+
+	// Self-install agent-onboard.exe into %LOCALAPPDATA%\agent-onboard\bin and register PATH on Windows.
+	if targetOS == "windows" {
+		var selfErr error
+		if explicitExe := strings.TrimSpace(e.SelfExePath); explicitExe != "" {
+			selfErr = install.EnsureSelfInstalledExplicit(e.AppHome, explicitExe, st, userStore)
+		} else if curExe := e.resolveCurrentExe(); curExe != "" {
+			selfErr = install.EnsureSelfInstalledWithVersion(e.AppHome, curExe, e.Version, st, userStore)
+		}
+		if selfErr != nil {
+			return rep, det, selfErr
+		}
+		if err := state.Save(e.AppHome, st); err != nil {
+			return rep, det, err
+		}
+	}
+
+	minNode := meta.MinNodeMajor
+	managedNodeDir := filepath.Join(e.AppHome, "node")
+	managedAgentDir := e.managedInstallDirForAdapter(adapter)
+	usingManagedNode := false
+
+	if minNode > 0 {
+		if !rep.NodeFound || rep.NodeMajor < minNode {
+			e.UI.Info("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...")
+			lastPct := -1
+			nodeInst := &install.NodeInstaller{
+				AppHome:       e.AppHome,
+				State:         st,
+				UsedByAgent:   meta.ID,
+				MirrorBaseURL: e.NodeMirrorBase,
+				HTTPClient:    dlClient,
+				PathStore:     userStore,
+				Runner:        e.Runner,
+				TargetOS:      rep.OS.GOOS,
+				TargetArch:    rep.OS.GOARCH,
+				Progress: func(done, total int64) {
+					if total <= 0 {
+						return
+					}
+					pct := int(done * 100 / total)
+					if pct/20 != lastPct/20 || pct == 100 {
+						lastPct = pct
+						e.UI.Printf("  下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+					}
+				},
+			}
+			if err := nodeInst.Install(ctx); err != nil {
+				return rep, det, err
+			}
+			usingManagedNode = true
+			st.AddRuntimeUser("node", meta.ID)
+			if err := state.Save(e.AppHome, st); err != nil {
+				return rep, det, err
+			}
+			e.UI.OK("便携版 Node.js 安装并校验通过：" + st.ManagedNodeVer)
+			if shadow, shadowed := install.CheckPathShadowingWithStores("node", st.ManagedNodeDir, machineStore, userStore); shadowed {
+				e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+			}
+			rep.NodeFound = true
+			rep.NodeVersion = st.ManagedNodeVer
+			rep.NodeMajor = detect.ParseNodeMajor(st.ManagedNodeVer)
+			nodeBin := "node"
+			if targetOS == "windows" {
+				nodeBin = "node.exe"
+			}
+			rep.NodePath = filepath.Join(st.ManagedNodeDir, nodeBin)
+		} else {
+			if isInsideDir(rep.NodePath, managedNodeDir) {
+				usingManagedNode = true
+				added, addErr := install.AddUserPathEntries(userStore, []string{managedNodeDir})
+				if addErr != nil {
+					return rep, det, &ui.UserError{
+						Title: "恢复托管 Node.js 用户 PATH 失败",
+						Cause: addErr.Error(),
+						Fix:   []string{"请手动将目录加入当前用户 PATH：" + managedNodeDir},
+						Err:   addErr,
+					}
+				}
+				rt := st.EnsureRuntime("node")
+				rt.InstallDir = managedNodeDir
+				if rt.Version == "" {
+					rt.Version = rep.NodeVersion
+				}
+				st.ManagedNodeDir = managedNodeDir
+				if st.ManagedNodeVer == "" {
+					st.ManagedNodeVer = rep.NodeVersion
+				}
+				st.AddRuntimePathEntry("node", managedNodeDir)
+				st.AddRuntimeUser("node", meta.ID)
+				for _, p := range added {
+					st.AddPathEntry(p)
+				}
+				if err := state.Save(e.AppHome, st); err != nil {
+					return rep, det, err
+				}
+				if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
+					e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+				}
+			}
+			e.UI.OK("复用本机已有的 Node.js：" + rep.NodeVersion)
+		}
+	}
+
+	var proxyPtr *netutil.ProxyConfig
+	if proxyCfg.Mode != "" || proxyCfg.HTTPProxy != "" || proxyCfg.HTTPSProxy != "" {
+		pc := proxyCfg
+		proxyPtr = &pc
+	}
+	deps := e.agentRuntimeDeps(adapter, dlClient, proxyPtr, targetOS, nil)
+	deps.UsingManagedNode = usingManagedNode
+	if det == nil {
+		det = &agent.DetectResult{AgentID: meta.ID, NeedsInstall: true}
+	}
+
+	needInstall := !det.Installed || det.NeedsInstall
+	if needInstall {
+		srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
+		if srcLabel == "" {
+			srcLabel = "国内 npm 镜像"
+		}
+		e.UI.Info(fmt.Sprintf("正在通过%s安装 %s...", srcLabel, meta.DisplayName))
+	}
+
+	// Adapter.Install performs full npm install when missing, or idempotent managed
+	// .ps1/.cmd shim & user PATH repair when already present inside the managed prefix.
+	if err := adapter.Install(ctx, deps, det, st); err != nil {
+		return rep, det, err
+	}
+
+	if needInstall {
+		ag := st.EnsureAgent(meta.ID)
+		if ag.ConfigHome == "" {
+			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+				ag.ConfigHome = cfgHome
+			}
+		}
+		if usingManagedNode {
+			st.AddRuntimeUser("node", meta.ID)
+		}
+		st.MarkAgentStep(meta.ID, "install")
+		if err := state.Save(e.AppHome, st); err != nil {
+			return rep, det, err
+		}
+		e.UI.OK(meta.DisplayName + " 安装并自检通过")
+
+		expectedBinDir := ag.InstallDir
+		if expectedBinDir == "" {
+			expectedBinDir = managedAgentDir
+		}
+		if targetOS != "windows" && expectedBinDir != "" {
+			expectedBinDir = filepath.Join(expectedBinDir, "bin")
+		}
+		if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, expectedBinDir, machineStore, userStore); shadowed {
+			e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", meta.BinaryName, shadow))
+		}
+		det.Installed = true
+		det.NeedsInstall = false
+		if rep != nil {
+			if rep.Agents == nil {
+				rep.Agents = map[string]detect.AgentReport{}
+			}
+			ar := rep.Agents[meta.ID]
+			ar.AgentID = meta.ID
+			ar.Installed = true
+			rep.Agents[meta.ID] = ar
+		}
+	} else {
+		if managedAgentDir != "" && isInsideDir(det.BinaryPath, managedAgentDir) {
+			binDir := managedAgentDir
+			if targetOS != "windows" {
+				binDir = filepath.Join(managedAgentDir, "bin")
+			}
+			if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, binDir, machineStore, userStore); shadowed {
+				e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", meta.BinaryName, shadow))
+			}
+		}
+		e.UI.OK(fmt.Sprintf("本机已安装 %s：%s", meta.DisplayName, det.Version))
+	}
+
+	if det != nil && det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {
+		switch det.InstallNotice.Status {
+		case detect.StatusPass:
+			e.UI.OK(det.InstallNotice.Detail)
+		case detect.StatusFail:
+			e.UI.Fail(det.InstallNotice.Detail)
+		default:
+			e.UI.Warn(det.InstallNotice.Detail)
+		}
+	}
+
+	st.MarkStep("install")
+	st.MarkAgentStep(meta.ID, "install")
+	if err := state.Save(e.AppHome, st); err != nil {
+		return rep, det, err
+	}
+	return rep, det, nil
+}
+
+func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
+	if e.registry().Len() < 2 {
+		return ""
+	}
+	var others []string
+	for _, a := range e.registry().List() {
+		if a.Meta().ID != currentID {
+			others = append(others, a.Meta().DisplayName)
+		}
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("如需再配置 %s，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。", strings.Join(others, " / "))
+}
+
+func (e *Engine) printWrapUpForAgent(
+	adapter agent.Adapter,
+	rep *detect.Report,
+	det *agent.DetectResult,
+	writeRes *config.WriteResult,
+) {
+	targetOS := e.resolvedTargetOS(rep)
+	if rep != nil && rep.EnvAudit.ZipPreview.Detected {
+		installedExe := filepath.Join(e.AppHome, "bin", install.SelfBinaryName(targetOS))
+		e.UI.Warn("检测到你本次是从压缩包预览目录直接运行的，本工具已自动复制安装副本到用户目录。")
+		e.UI.Printf("   • 后续如需运行体检、配置或自更新，请直接在新终端输入 agent-onboard，或双击：%s\n", installedExe)
+		e.UI.Println("   • 请勿继续从压缩包预览窗口中直接双击运行，否则无法执行就地自更新（update）。")
+	}
+
+	meta := adapter.Meta()
+	hints := adapter.WrapUpHints(det, writeRes)
+	launchCmd := strings.TrimSpace(hints.LaunchCommand)
+	if launchCmd == "" {
+		launchCmd = meta.BinaryName
+	}
+	samplePrompt := strings.TrimSpace(hints.SamplePrompt)
+	if samplePrompt == "" {
+		samplePrompt = "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释"
+	}
+
+	e.UI.Println("\n1. 如何启动：")
+	if strings.EqualFold(targetOS, "windows") {
+		e.UI.Printf("   • 新开一个 Windows 终端 / PowerShell 窗口，直接输入：%s\n", launchCmd)
+	} else {
+		e.UI.Printf("   • 新开一个终端窗口，直接输入：%s\n", launchCmd)
+	}
+	for _, note := range hints.ExtraLaunchNotes {
+		if trimmed := strings.TrimSpace(note); trimmed != "" {
+			e.UI.Printf("   • %s\n", trimmed)
+		}
+	}
+	if det != nil && det.CompanionFound && len(hints.CompanionLines) > 0 {
+		for _, line := range hints.CompanionLines {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				e.UI.Printf("   • %s\n", trimmed)
+			}
+		}
+	}
+
+	if len(hints.PrereqWarnings) > 0 {
+		e.UI.Println()
+		for _, line := range hints.PrereqWarnings {
+			e.UI.Println("  " + line)
+		}
+	}
+
+	e.UI.Println("\n2. 第一句可以复制试试看：")
+	e.UI.Printf("   %q\n", samplePrompt)
+
+	suffix := ""
+	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
+		suffix = " --agent " + meta.ID
+	}
+	e.UI.Println("\n3. 常用命令：")
+	e.UI.Printf("   • 真实发一条消息验活：agent-onboard verify%s\n", suffix)
+	e.UI.Printf("   • 更换 Key/地址/模型 ：agent-onboard configure%s\n", suffix)
+	e.UI.Printf("   • 还原配置或彻底卸载：agent-onboard uninstall%s\n", suffix)
+	e.UI.Println("   • 检查工具自身新版本：agent-onboard update")
+
+	companionTitle := strings.TrimSpace(hints.CompanionTitle)
+	if (det == nil || !det.CompanionFound) && companionTitle != "" && len(hints.CompanionLines) > 0 {
+		e.UI.Printf("\n4. %s：\n", companionTitle)
+		for _, line := range hints.CompanionLines {
+			e.UI.Println("   " + line)
+		}
+		if otherNote := e.otherAgentsWrapUpLine(meta.ID); otherNote != "" {
+			e.UI.Println("   • " + otherNote)
+		}
+		return
+	}
+
+	if otherNote := e.otherAgentsWrapUpLine(meta.ID); otherNote != "" {
+		e.UI.Println("\n4. 补充说明：")
+		e.UI.Println("   • " + otherNote)
+	}
+}

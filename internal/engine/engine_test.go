@@ -25,7 +25,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	"github.com/dingjiai/agent-onboard/internal/verify"
@@ -317,7 +319,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 	if strings.Contains(combined, badSecret) || strings.Contains(combined, goodSecret) {
 		t.Fatalf("terminal output leaked secret during retry:\n%s", combined)
 	}
-	cur, err := config.NewCodexWriter(codexHome3).ReadCurrent()
+	cur, err := codex.NewCodexWriter(codexHome3).ReadCurrent()
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
@@ -588,7 +590,7 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 	defer srv.Close()
 
 	codexHome := t.TempDir()
-	w := config.NewCodexWriter(codexHome)
+	w := codex.NewCodexWriter(codexHome)
 	if _, err := w.Write(config.WriteOptions{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  "sk-menu-secret-1234567890",
@@ -1058,14 +1060,14 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 		t.Fatalf("expected insecure non-localhost http:// artifact rejection, got: %v", err)
 	}
 
-	// 4. Direct unit check of validateArtifactURL: localhost http:// rejected when allowLocalHTTP=false.
-	if err := validateArtifactURL("http://127.0.0.1:8080/bin.exe", false); err == nil {
+	// 4. Direct unit check of selfupdate.ValidateUpdateURL: localhost http:// rejected when allowLocalHTTP=false.
+	if _, err := selfupdate.ValidateUpdateURL("http://127.0.0.1:8080/bin.exe", false); err == nil {
 		t.Fatalf("expected localhost http:// rejected when allowLocalHTTP=false")
 	}
-	if err := validateArtifactURL("http://127.0.0.1:8080/bin.exe", true); err != nil {
+	if _, err := selfupdate.ValidateUpdateURL("http://127.0.0.1:8080/bin.exe", true); err != nil {
 		t.Fatalf("expected localhost http:// allowed when allowLocalHTTP=true, got: %v", err)
 	}
-	if err := validateArtifactURL("https://get.dingjiai.com/bin.exe", false); err != nil {
+	if _, err := selfupdate.ValidateUpdateURL("https://get.dingjiai.com/bin.exe", false); err != nil {
 		t.Fatalf("expected https:// allowed, got: %v", err)
 	}
 }
@@ -1080,6 +1082,8 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
 		case "/v1/responses":
 			_, _ = w.Write([]byte(`{"id":"resp_lock","object":"response","output_text":"ok"}`))
+		case "/manifest.json":
+			_, _ = w.Write([]byte(`{"version":"0.1.0-test","artifacts":{}}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -1088,7 +1092,7 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
-	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  "sk-lock-test-1234567890",
 		Model:   "gpt-5.4-codex",
@@ -1123,7 +1127,7 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 	}
 
 	// 1. Hold external instance lock -> all 5 mutating commands must reject with clear Chinese UserError.
-	release, err := state.AcquireInstanceLock(appHome)
+	lk, err := fsutil.AcquireInstanceLock(appHome)
 	if err != nil {
 		t.Fatalf("AcquireInstanceLock: %v", err)
 	}
@@ -1141,32 +1145,37 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 	_, installErr := engLocked.RunInstall(context.Background())
 	assertLocked("RunInstall", installErr)
 	assertLocked("RunConfigure", engLocked.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
-	assertLocked("RunUpdate", engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}))
+	assertLocked("RunUpdate(full)", engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: false}))
 	assertLocked("RunUninstall", engLocked.RunUninstall(context.Background(), UninstallOptions{Yes: true}))
 
-	// 2. Read-only RunDoctor and RunVerify MUST remain unlocked while another instance holds the lock.
+	// 2. Read-only RunDoctor, RunVerify, and RunUpdate(CheckOnly) MUST remain unlocked while another instance holds the lock.
 	if _, err := engLocked.RunDoctor(context.Background()); err != nil {
 		t.Fatalf("RunDoctor should stay unlocked, got: %v", err)
 	}
 	if err := engLocked.RunVerify(context.Background()); err != nil {
 		t.Fatalf("RunVerify should stay unlocked, got: %v", err)
 	}
+	if err := engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
+		t.Fatalf("RunUpdate(CheckOnly) should stay unlocked, got: %v", err)
+	}
 
-	// 3. Release lock -> RunOnboarding (nested RunDoctor + runInstallWithReport + RunConfigure)
-	// must succeed cleanly via re-entrant lock without deadlocking, and release the lock afterward.
-	release()
+	// 3. Release lock -> RunOnboarding (nested unlocked doctor + locked install/configure)
+	// must succeed cleanly without deadlocking, and release the lock afterward.
+	if err := lk.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
 	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-lock-test-1234567890")
 	engReentrant := newEng()
 	if err := engReentrant.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
-		t.Fatalf("RunOnboarding re-entrant lock failed: %v", err)
+		t.Fatalf("RunOnboarding failed: %v", err)
 	}
 
 	// Lock must be released after RunOnboarding returns.
-	releaseAfter, err := state.AcquireInstanceLock(appHome)
+	lkAfter, err := fsutil.AcquireInstanceLock(appHome)
 	if err != nil {
 		t.Fatalf("expected instance lock released after RunOnboarding, got: %v", err)
 	}
-	releaseAfter()
+	_ = lkAfter.Release()
 }
 
 func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
@@ -1307,9 +1316,9 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 		t.Fatalf("JSON mode output must contain zero banners/prose, got:\n%s", raw)
 	}
 	var env struct {
-		SchemaVersion int           `json:"schema_version"`
-		Version       string        `json:"version"`
-		Report        detect.Report `json:"report"`
+		SchemaVersion int                `json:"schema_version"`
+		Version       string             `json:"version"`
+		Report        doctorJSONReportV1 `json:"report"`
 	}
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, raw)
@@ -1390,7 +1399,7 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	defer verifySrv.Close()
 
 	verifyCodexHome := t.TempDir()
-	if _, err := config.NewCodexWriter(verifyCodexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(verifyCodexHome).Write(config.WriteOptions{
 		BaseURL: verifySrv.URL + "/v1",
 		APIKey:  "sk-verify-proxy-notice-1234",
 		Model:   "gpt-5.4-codex",
@@ -1464,6 +1473,15 @@ func (s *stubWarningWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		BackupDir:    filepath.Join(s.codexHome, "backup-agent-onboard"),
 		Warnings:     append([]string(nil), s.warnings...),
 	}, nil
+}
+func (s *stubWarningWriter) BackupDir() string {
+	return filepath.Join(s.codexHome, "backup-agent-onboard")
+}
+func (s *stubWarningWriter) PreviewDefaults(string) ([]config.DefaultPreview, error) {
+	return nil, nil
+}
+func (s *stubWarningWriter) PlanRestore(config.RestoreOptions) (func() error, error) {
+	return func() error { return nil }, nil
 }
 func (s *stubWarningWriter) Restore(config.RestoreOptions) error { return nil }
 func (s *stubWarningWriter) ReadCurrent() (*config.CurrentConfig, error) {
@@ -1604,11 +1622,11 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 		t.Fatalf("stdout must be pure JSON, got:\n%s", raw2)
 	}
 	var env2 struct {
-		SchemaVersion  int           `json:"schema_version"`
-		Version        string        `json:"version"`
-		Report         detect.Report `json:"report"`
-		BundlePath     string        `json:"bundle_path"`
-		BundleWarnings []string      `json:"bundle_warnings"`
+		SchemaVersion  int                `json:"schema_version"`
+		Version        string             `json:"version"`
+		Report         doctorJSONReportV1 `json:"report"`
+		BundlePath     string             `json:"bundle_path"`
+		BundleWarnings []string           `json:"bundle_warnings"`
 	}
 	if err := json.Unmarshal([]byte(raw2), &env2); err != nil {
 		t.Fatalf("parse doctor --json --bundle stdout: %v\nraw:\n%s", err, raw2)
@@ -1665,7 +1683,7 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	defer srv.Close()
 
 	codexHome := t.TempDir()
-	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  "sk-menu6-secret-1234567890",
 		Model:   "gpt-5.4-codex",
@@ -1718,7 +1736,7 @@ func TestRunUpdateBlockedInZipPreviewMakesZeroHTTPRequests(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"version":"0.2.0","artifacts":{}}`))
 	}))
 	defer srv.Close()
 
@@ -1732,21 +1750,27 @@ func TestRunUpdateBlockedInZipPreviewMakesZeroHTTPRequests(t *testing.T) {
 		e.ExePathFn = func() (string, error) { return zipPreviewExe, nil }
 	})
 
-	for _, opts := range []UpdateOptions{{}, {CheckOnly: true}} {
-		err := eng.RunUpdate(context.Background(), opts)
-		if err == nil {
-			t.Fatalf("expected ZIP-preview hard block for opts=%+v", opts)
-		}
-		if got := ui.ErrorExitCode(err); got != ui.ExitEnvBlocked {
-			t.Fatalf("exit code = %d, want %d (err=%v)", got, ui.ExitEnvBlocked, err)
-		}
-		var ue *ui.UserError
-		if !errors.As(err, &ue) || !strings.Contains(ue.Title, "压缩包预览目录") {
-			t.Fatalf("expected ZIP-preview UserError title, got: %v", err)
-		}
+	err := eng.RunUpdate(context.Background(), UpdateOptions{})
+	if err == nil {
+		t.Fatalf("expected ZIP-preview hard block for full RunUpdate")
+	}
+	if got := ui.ErrorExitCode(err); got != ui.ExitEnvBlocked {
+		t.Fatalf("exit code = %d, want %d (err=%v)", got, ui.ExitEnvBlocked, err)
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Title, "压缩包预览目录") {
+		t.Fatalf("expected ZIP-preview UserError title, got: %v", err)
 	}
 	if hits.Load() != 0 {
-		t.Fatalf("RunUpdate in ZIP-preview must make 0 HTTP requests, got %d", hits.Load())
+		t.Fatalf("full RunUpdate in ZIP-preview must make 0 HTTP requests, got %d", hits.Load())
+	}
+
+	// Read-only CheckOnly must NOT be blocked by ZIP-preview (ENG-P1-7 / A-NEW-1).
+	if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
+		t.Fatalf("CheckOnly RunUpdate in ZIP-preview should succeed read-only, got: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 manifest HTTP request for CheckOnly, got %d", hits.Load())
 	}
 }
 
@@ -1789,7 +1813,7 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 		e.ExePathFn = func() (string, error) { return previewExe, nil }
 		e.DetectOpts = &detect.Options{
 			AppHome:        appHome,
-			CodexHome:      codexHome,
+			TargetHome:     codexHome,
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &win11,
@@ -1819,9 +1843,9 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 		t.Fatalf("expected static exe rescued to %s, err=%v got=%q", rescuedExe, err, string(got))
 	}
 
-	// Verify printWrapUp reminds the user to use the installed binary going forward.
+	// Verify printWrapUpForAgent reminds the user to use the installed binary going forward.
 	out.Reset()
-	eng.printWrapUp(rep)
+	eng.printWrapUpForAgent(codex.New(), rep, &agent.DetectResult{AgentID: "codex", Installed: true}, nil)
 	if !strings.Contains(out.String(), rescuedExe) || !strings.Contains(out.String(), "请勿继续从压缩包预览窗口") {
 		t.Fatalf("expected ZIP-preview reminder in wrap-up:\n%s", out.String())
 	}
@@ -2178,7 +2202,7 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(claudeDir, "claude.cmd"), []byte("claude"), 0o755)
 
 	// Seed configs with backups for both Codex and Claude.
-	codexRes, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	codexRes, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL:  "https://api.example.com/v1",
 		APIKey:   "sk-codex-failclosed-12345678",
 		Model:    "gpt-5.4-codex",
@@ -2482,7 +2506,7 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	claudeHome := t.TempDir()
 	desktopDir := t.TempDir()
 
-	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  codexSecret,
 		Model:   "gpt-5.4-codex",
@@ -2574,8 +2598,8 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		t.Fatalf("doctor --json --bundle failed: %v", err)
 	}
 	var env struct {
-		Report     detect.Report `json:"report"`
-		BundlePath string        `json:"bundle_path"`
+		Report     doctorJSONReportV1 `json:"report"`
+		BundlePath string             `json:"bundle_path"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(outDoc.String())), &env); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, outDoc.String())
@@ -2619,7 +2643,7 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 		}
 	}
 
-	codexRes, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	codexRes, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL:  "https://api.example.com/v1",
 		APIKey:   "sk-atomic-codex-12345678",
 		Model:    "gpt-5.4-codex",
@@ -2905,8 +2929,11 @@ func TestNonNodeAdapterSkipsNodeInstallAndDefaultAgentHomeRootIsolatesAll(t *tes
 	if stub.seenHome != wantHome {
 		t.Fatalf("DefaultAgentHomeRoot isolation: got %q want %q", stub.seenHome, wantHome)
 	}
-	if eng.CodexHome != filepath.Join(homeRoot, "codex") {
-		t.Fatalf("DefaultAgentHomeRoot should also isolate CodexHome without touching host: got %q", eng.CodexHome)
+	if eng.CodexHome != "" {
+		t.Fatalf("running --agent opencode must NOT eagerly populate CodexHome (A-NEW-4), got %q", eng.CodexHome)
+	}
+	if got := eng.configHomeOverrideFor("codex"); got != filepath.Join(homeRoot, "codex") {
+		t.Fatalf("DefaultAgentHomeRoot should lazily isolate CodexHome without touching host: got %q", got)
 	}
 }
 
@@ -2984,7 +3011,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	homeRoot := t.TempDir()
 	codexHome := filepath.Join(homeRoot, "codex")
 	claudeHome := filepath.Join(homeRoot, "claude")
-	if _, err := config.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL: "https://api.example.com/v1",
 		APIKey:  "sk-menu-return-codex-123456",
 		Model:   "gpt-5.4-codex",
@@ -3341,9 +3368,9 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 }
 
 func TestFetchManifestFromMirrorsRetryClassification(t *testing.T) {
-	origDelay := updateRetryBaseDelay
-	updateRetryBaseDelay = time.Millisecond
-	t.Cleanup(func() { updateRetryBaseDelay = origDelay })
+	origDelay := selfupdate.ManifestRetryBaseDelay
+	selfupdate.ManifestRetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { selfupdate.ManifestRetryBaseDelay = origDelay })
 
 	var hits404, hits403, hits429, hits502, hits408, hitsOK atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3389,15 +3416,17 @@ func TestFetchManifestFromMirrorsRetryClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.counter.Store(0)
 			hitsOK.Store(0)
-			m, err := fetchManifestFromMirrors(context.Background(), srv.Client(), []string{
-				srv.URL + tc.path,
-				srv.URL + "/ok/manifest.json",
+			res, err := selfupdate.Check(context.Background(), selfupdate.Config{
+				CurrentVersion:    "0.1.0",
+				UpdateBases:       []string{srv.URL + tc.path, srv.URL + "/ok/manifest.json"},
+				AllowLoopbackHTTP: true,
+				HTTPClient:        srv.Client(),
 			})
 			if err != nil {
-				t.Fatalf("fetchManifestFromMirrors failed: %v", err)
+				t.Fatalf("selfupdate.Check failed: %v", err)
 			}
-			if m.Version != "0.9.9" {
-				t.Fatalf("manifest version = %q, want 0.9.9", m.Version)
+			if res.RemoteVersion != "0.9.9" {
+				t.Fatalf("manifest version = %q, want 0.9.9", res.RemoteVersion)
 			}
 			if got := tc.counter.Load(); got != tc.wantHits {
 				t.Fatalf("mirror 1 hits = %d, want %d", got, tc.wantHits)
@@ -3440,7 +3469,7 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cw := config.NewCodexWriter(codexHome)
+	cw := codex.NewCodexWriter(codexHome)
 	if _, err := cw.Write(config.WriteOptions{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  "sk-readonly-verify-1234",
@@ -3487,9 +3516,22 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 		}
 	}
 
-	// Mutating locked operation cleans up stale .old binaries once inside withInstanceLock.
+	// Read-only CheckOnly update ALSO must NOT remove stale .old binaries (ENG-P1-7).
 	if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
-		t.Fatalf("RunUpdate: %v", err)
+		t.Fatalf("RunUpdate(CheckOnly): %v", err)
+	}
+	for _, p := range []string{staleExeOld, staleBinOld} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("read-only RunUpdate(CheckOnly) must NOT remove %s: %v", p, err)
+		}
+	}
+
+	// Mutating locked operation cleans up stale .old binaries once inside withInstanceLock.
+	if err := os.WriteFile(fakeExe, []byte("current-exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: false}); err != nil {
+		t.Fatalf("RunUpdate(full): %v", err)
 	}
 	for _, p := range []string{staleExeOld, staleBinOld} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -3586,9 +3628,10 @@ func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
 		{"0.1.2-", "0.1.2", 0, false},
 	}
 	for _, tc := range cases {
-		got, ok := compareSemver(tc.a, tc.b)
+		got, err := selfupdate.CompareSemVer(tc.a, tc.b)
+		ok := err == nil
 		if ok != tc.wantOK || got != tc.want {
-			t.Fatalf("compareSemver(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
+			t.Fatalf("CompareSemVer(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
 		}
 	}
 
@@ -3804,9 +3847,9 @@ func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
 }
 
 func TestFetchManifestFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
-	origDelay := updateRetryBaseDelay
-	updateRetryBaseDelay = 0
-	t.Cleanup(func() { updateRetryBaseDelay = origDelay })
+	origDelay := selfupdate.ManifestRetryBaseDelay
+	selfupdate.ManifestRetryBaseDelay = 0
+	t.Cleanup(func() { selfupdate.ManifestRetryBaseDelay = origDelay })
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -3822,7 +3865,12 @@ func TestFetchManifestFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
 
 	u1 := srv.URL + "/m1/manifest.json"
 	u2 := srv.URL + "/m2/manifest.json"
-	_, err := fetchManifestFromMirrors(context.Background(), srv.Client(), []string{u1, u2})
+	_, err := selfupdate.Check(context.Background(), selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		UpdateBases:       []string{u1, u2},
+		AllowLoopbackHTTP: true,
+		HTTPClient:        srv.Client(),
+	})
 	if err == nil {
 		t.Fatalf("expected error when all manifest mirrors fail")
 	}

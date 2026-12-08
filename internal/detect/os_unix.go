@@ -3,7 +3,6 @@
 package detect
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,16 +44,4 @@ func FreeDiskBytes(path string) (uint64, error) {
 		return 0, err
 	}
 	return st.Bavail * uint64(st.Bsize), nil
-}
-
-// DetectCodexApp checks standard macOS application paths read-only.
-func DetectCodexApp(_ context.Context) (bool, string) {
-	if runtime.GOOS == "darwin" {
-		for _, p := range []string{"/Applications/Codex.app", "/Applications/ChatGPT.app"} {
-			if _, err := os.Stat(p); err == nil {
-				return true, p
-			}
-		}
-	}
-	return false, ""
 }

@@ -13,54 +13,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const (
-	// AgentID is the canonical identifier for the Claude Code adapter and writer.
-	AgentID = "claude"
-
-	settingsFileName = "settings.json"
-	stateFileName    = ".claude.json"
-
-	pathEnvBaseURL   = "env.ANTHROPIC_BASE_URL"
-	pathEnvAPIKey    = "env.ANTHROPIC_API_KEY"
-	pathEnvAuthToken = "env.ANTHROPIC_AUTH_TOKEN"
-	pathEnvModel     = "env.ANTHROPIC_MODEL"
-	pathTopModel     = "model"
-
-	// DefaultKeyOnboarding is the Tier 1 Set-if-Absent key applied to .claude.json.
-	DefaultKeyOnboarding = "hasCompletedOnboarding"
-
-	onboardingPreviewApplyLabel = "跳过首次英文引导（hasCompletedOnboarding=true，避免首次打开弹出英文登录向导；卸载时自动撤回）"
-	onboardingPreviewKeptLabel  = "检测到你已配置过首启引导状态，将保持原样不修改"
-
-	authTokenConflictWarning = "检测到 settings.json 的 env 中已存在 ANTHROPIC_AUTH_TOKEN，可能与本次写入的 ANTHROPIC_API_KEY 产生双凭证冲突；如连接异常请移除旧的 ANTHROPIC_AUTH_TOKEN"
-)
-
-// ClaudeDefaultRules declaratively specifies Claude Code's out-of-box Set-if-Absent defaults.
-var ClaudeDefaultRules = []config.DefaultRule{
-	{
-		Key:        DefaultKeyOnboarding,
-		FileKey:    stateFileName,
-		Path:       []string{DefaultKeyOnboarding},
-		Value:      true,
-		Tier:       1,
-		TargetOS:   "",
-		ApplyLabel: onboardingPreviewApplyLabel,
-		KeptLabel:  onboardingPreviewKeptLabel,
-		WrapUpNote: "已为你跳过首次英文登录引导，打开后可直接开始中文对话",
-	},
-}
-
 // userHomeDirFn is a package-level seam defaulting to os.UserHomeDir so unit tests
 // can verify default ~/.claude + ~/.claude.json resolution without touching the host.
 var userHomeDirFn = os.UserHomeDir
 
-// Compile-time interface checks.
-var (
-	_ config.Writer            = (*ClaudeWriter)(nil)
-	_ config.DefaultsPreviewer = (*ClaudeWriter)(nil)
-	_ config.BackupLocator     = (*ClaudeWriter)(nil)
-	_ config.RestorePlanner    = (*ClaudeWriter)(nil)
-)
+// Compile-time interface check.
+var _ config.Writer = (*ClaudeWriter)(nil)
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR
 // first and defaulting to ~/.claude.
@@ -181,7 +139,7 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 	var cachedObj map[string]any
 	loaded := false
 
-	return config.PreviewDefaultRules(ClaudeDefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
+	return config.PreviewDefaultRules(DefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
 		if !loaded {
 			raw, exists, err := config.ReadOptional(statePath)
 			if err != nil {
@@ -263,7 +221,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 
-	stateOps := config.BuildDefaultJSONOps(ClaudeDefaultRules, stateFileName, opts.TargetOS)
+	stateOps := config.BuildDefaultJSONOps(DefaultRules, stateFileName, opts.TargetOS)
 	resState, err := config.ApplyJSONPatch(origState, stateFileName, stateOps, prevStateRec)
 	if err != nil {
 		return nil, err
@@ -313,12 +271,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	return txRes, nil
 }
 
-// PlanRestore executes Phase 1 (read-only validation & restore planning) for all managed
-// Claude Code files without mutating disk, returning an executable Phase 2 commit closure.
-func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
+func (w *ClaudeWriter) restoreRequest(opts config.RestoreOptions) (config.MultiFileRestoreRequest, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, err
+		return config.MultiFileRestoreRequest{}, err
 	}
 	var userHome string
 	if uh, uhErr := userHomeDirFn(); uhErr == nil && strings.TrimSpace(uh) != "" {
@@ -328,7 +284,7 @@ func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, er
 	if sp := strings.TrimSpace(w.StatePath); sp != "" {
 		overrides = map[string]string{stateFileName: filepath.Clean(sp)}
 	}
-	return config.PlanMultiFileRestore(config.MultiFileRestoreRequest{
+	return config.MultiFileRestoreRequest{
 		ClientDisplayName:     "Claude Code",
 		ConfigHome:            home,
 		UserHome:              userHome,
@@ -337,7 +293,27 @@ func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, er
 		FormatForKey:          func(_ string) config.FileFormat { return config.FormatJSON },
 		DefaultPrivate:        func(_ string) bool { return true },
 		ExplicitPathOverrides: overrides,
-	})
+	}, nil
+}
+
+// PlanStagedRestore executes Phase 1 validation and returns a StagedRestorePlan
+// for cross-agent atomic Phase-2 rollback (A-NEW-2).
+func (w *ClaudeWriter) PlanStagedRestore(opts config.RestoreOptions) (*config.StagedRestorePlan, error) {
+	req, err := w.restoreRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	return config.PlanMultiFileStagedRestore(req)
+}
+
+// PlanRestore executes Phase 1 (read-only validation & restore planning) for all managed
+// Claude Code files without mutating disk, returning an executable Phase 2 commit closure.
+func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
+	req, err := w.restoreRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+	return config.PlanMultiFileRestore(req)
 }
 
 // Restore surgically reverts managed Claude Code fields (or restores full original snapshots

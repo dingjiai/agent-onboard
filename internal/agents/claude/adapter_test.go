@@ -15,7 +15,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
@@ -121,15 +120,21 @@ func TestSelectDefaultClaudeModelAndAdapterSelectModel(t *testing.T) {
 			wantFallback: false,
 		},
 		{
+			name:         "prefers future sonnet 4.6 and 5 over 4.5 and 3.7",
+			models:       []string{"claude-3-7-sonnet-20250219", "claude-sonnet-4-5-20250929", "claude-4.6-sonnet", "claude-sonnet-5"},
+			wantModel:    "claude-sonnet-5",
+			wantFallback: false,
+		},
+		{
 			name:         "rejects haiku and audio/image models and falls back",
 			models:       []string{"claude-3-5-haiku-20241022", "claude-audio-preview", "gpt-4o", "text-embedding-3-large"},
-			wantModel:    provider.FallbackClaudeModel,
+			wantModel:    FallbackModel,
 			wantFallback: true,
 		},
 		{
 			name:         "empty list falls back",
 			models:       nil,
-			wantModel:    provider.FallbackClaudeModel,
+			wantModel:    FallbackModel,
 			wantFallback: true,
 		},
 	}
@@ -166,11 +171,11 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 	localRoot := filepath.Join(root, "local")
 	localBash := mkFile("local/Programs/Git/bin/bash.exe")
 
-	// 1. CLAUDE_CODE_GIT_BASH_PATH has highest priority.
+	// 1. CLAUDE_CODE_GIT_BASH_PATH has highest priority (even when quoted with outer spaces).
 	got, ok := detectGitBashWith(
 		func(k string) string {
 			if k == "CLAUDE_CODE_GIT_BASH_PATH" {
-				return envBash
+				return `  "` + envBash + `"  `
 			}
 			if k == "ProgramFiles" {
 				return pfRoot
@@ -306,8 +311,8 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	if hintsApplied.LaunchCommand != "claude" {
 		t.Fatalf("LaunchCommand = %q, want claude", hintsApplied.LaunchCommand)
 	}
-	if !strings.Contains(hintsApplied.ExtraLaunchNote, "跳过首次英文登录引导") {
-		t.Fatalf("ExtraLaunchNote = %q", hintsApplied.ExtraLaunchNote)
+	if len(hintsApplied.ExtraLaunchNotes) != 1 || !strings.Contains(hintsApplied.ExtraLaunchNotes[0], "跳过首次英文登录引导") {
+		t.Fatalf("ExtraLaunchNotes = %v", hintsApplied.ExtraLaunchNotes)
 	}
 	if len(hintsApplied.PrereqWarnings) == 0 || !strings.Contains(strings.Join(hintsApplied.PrereqWarnings, "\n"), "https://git-scm.com/downloads/win") {
 		t.Fatalf("PrereqWarnings = %v", hintsApplied.PrereqWarnings)
@@ -325,10 +330,10 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 		t.Fatalf("expected WrapUpHints not to match CheckItems by Chinese name, got %v", hintsItemOnly.PrereqWarnings)
 	}
 
-	// ExtraLaunchNote MUST be omitted when hasCompletedOnboarding was not newly applied.
+	// ExtraLaunchNotes MUST be omitted when hasCompletedOnboarding was not newly applied.
 	hintsSkipped := aMissing.WrapUpHints(det, &config.WriteResult{})
-	if hintsSkipped.ExtraLaunchNote != "" {
-		t.Fatalf("expected empty ExtraLaunchNote when default not applied, got %q", hintsSkipped.ExtraLaunchNote)
+	if len(hintsSkipped.ExtraLaunchNotes) != 0 {
+		t.Fatalf("expected empty ExtraLaunchNotes when default not applied, got %v", hintsSkipped.ExtraLaunchNotes)
 	}
 
 	// Case 2: Windows, CLI installed, configured, Git Bash found -> StatusPass, no PrereqWarnings.
@@ -444,10 +449,11 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	}
 
 	deps := agent.RuntimeDeps{
-		AppHome:     appHome,
-		NpmRegistry: "https://registry.npmmirror.com",
-		PathStore:   pathStore,
-		Runner:      runner,
+		AppHome:            appHome,
+		ConfigHomeOverride: t.TempDir(),
+		NpmRegistry:        "https://registry.npmmirror.com",
+		PathStore:          pathStore,
+		Runner:             runner,
 	}
 	if err := a.Install(ctx, deps, &agent.DetectResult{Installed: false, NeedsInstall: true}, st); err != nil {
 		t.Fatalf("Install: %v", err)
@@ -458,14 +464,17 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("expected at least 2 runner calls (install + --version), got %d: %v", len(calls), calls)
 	}
 	installCmd := strings.Join(calls[0], " ")
-	if !strings.Contains(installCmd, install.ClaudeNpmPackage) || !strings.Contains(installCmd, InstallDir(appHome)) {
+	if !strings.Contains(installCmd, NpmPackage) || !strings.Contains(installCmd, InstallDir(appHome)) {
 		t.Fatalf("unexpected npm install command: %s", installCmd)
 	}
 
-	// Verify state.json v2 tracking for claude and shared node runtime.
+	// Verify state.json v2 tracking for claude, ConfigHome, install step, and shared node runtime.
 	ag := st.Agents[AgentID]
-	if ag == nil || !ag.ManagedInstall || ag.InstallDir != InstallDir(appHome) {
+	if ag == nil || !ag.ManagedInstall || ag.InstallDir != InstallDir(appHome) || ag.ConfigHome != deps.ConfigHomeOverride {
 		t.Fatalf("unexpected st.Agents[claude]: %+v", ag)
+	}
+	if !st.HasAgentStep(AgentID, "install") {
+		t.Fatalf("expected claude install step recorded")
 	}
 	foundNodeUser := false
 	for _, u := range st.Runtimes["node"].UsedBy {

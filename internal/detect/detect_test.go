@@ -40,9 +40,9 @@ func TestRunDoctorBlockingOSAndDisk(t *testing.T) {
 	appHome := t.TempDir()
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	badOS := OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统过旧"}
-	rep := Run(context.Background(), Options{
+	rep := RunHost(context.Background(), Options{
 		AppHome:        appHome,
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &badOS,
@@ -67,9 +67,9 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 	appHome := t.TempDir()
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	goodOS := OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
-	rep := Run(context.Background(), Options{
+	rep := RunHost(context.Background(), Options{
 		AppHome:        appHome,
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &goodOS,
@@ -81,17 +81,13 @@ func TestRunDoctorAllHealthy(t *testing.T) {
 			if name == "node" {
 				return `C:\node\node.exe`, "v22.14.0", true
 			}
-			if name == "codex" {
-				return `C:\npm\codex.cmd`, "0.174.0", true
-			}
 			return "", "", false
 		},
-		DetectAppFn: func(context.Context) (bool, string) { return true, `C:\ChatGPT\ChatGPT.exe` },
 	})
 	if rep.HasBlockingFailure() {
 		t.Fatalf("expected no blocking failure, got items: %+v", rep.Items)
 	}
-	if !rep.NodeFound || rep.NodeMajor != 22 || !rep.CodexCLIFound || !rep.CodexAppFound {
+	if !rep.NodeFound || rep.NodeMajor != 22 {
 		t.Fatalf("unexpected healthy report: %+v", rep)
 	}
 }
@@ -168,9 +164,9 @@ func TestRunDoctorARM64EmulationWarning(t *testing.T) {
 
 	emulatedOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "arm64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	rep := Run(context.Background(), Options{
+	rep := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &emulatedOS,
@@ -200,26 +196,26 @@ func TestRunDoctorEnvAuditChecks(t *testing.T) {
 	defer srv.Close()
 
 	appHome := t.TempDir()
-	codexHome := t.TempDir()
+	targetHome := t.TempDir()
 	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	falseVal := false
 	trueVal := true
 
-	rep := Run(context.Background(), Options{
+	rep := RunHost(context.Background(), Options{
 		AppHome:        appHome,
-		CodexHome:      codexHome,
+		TargetHome:     targetHome,
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &winOS,
 		ProxyOverride:  &direct,
 		EnvAuditFn: func(string, string) EnvAudit {
 			return EnvAudit{
-				SmartAppControl:   "enabled",
-				CmdAutoRun:        []string{"HKCU: chcp 65001", "HKLM: @echo hi"},
-				System32InPath:    false,
-				AppHomeWritable:   &falseVal,
-				CodexHomeWritable: &trueVal,
+				SmartAppControl:    "enabled",
+				CmdAutoRun:         []string{"HKCU: chcp 65001", "HKLM: @echo hi"},
+				System32InPath:     false,
+				AppHomeWritable:    &falseVal,
+				TargetHomeWritable: &trueVal,
 			}
 		},
 		FreeDiskFn:  func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
@@ -267,7 +263,7 @@ func TestRunDoctorEnvAuditChecks(t *testing.T) {
 	}
 
 	// Evaluation SAC should emit StatusPass; "off" should omit SAC item.
-	repEval := Run(context.Background(), Options{
+	repEval := RunHost(context.Background(), Options{
 		AppHome:        appHome,
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
@@ -307,7 +303,7 @@ func TestRunDoctorEnvAuditChecks(t *testing.T) {
 	}
 	for _, tc := range cfaStates {
 		t.Run("cfa_"+tc.state, func(t *testing.T) {
-			repCFA := Run(context.Background(), Options{
+			repCFA := RunHost(context.Background(), Options{
 				AppHome:        appHome,
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
@@ -458,7 +454,7 @@ func TestRunDoctorProxyModesAndClassifiedMirrorErrors(t *testing.T) {
 		Alive:       true,
 		ProbeTarget: "127.0.0.1:7890",
 	}
-	repAlive := Run(context.Background(), Options{
+	repAlive := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
@@ -524,7 +520,7 @@ func TestRunDoctorProxyModesAndClassifiedMirrorErrors(t *testing.T) {
 					return nil, tc.err
 				}),
 			}
-			rep := Run(context.Background(), Options{
+			rep := RunHost(context.Background(), Options{
 				AppHome:        t.TempDir(),
 				MirrorCheckURL: "https://registry.npmmirror.com",
 				HTTPClient:     failClient,
@@ -535,6 +531,7 @@ func TestRunDoctorProxyModesAndClassifiedMirrorErrors(t *testing.T) {
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 			})
+			rep.PromoteMirrorFailureBlocking()
 			var mirrorItem, pItem *CheckItem
 			for i := range rep.Items {
 				if rep.Items[i].Name == "国内镜像网络" {
@@ -603,9 +600,9 @@ func TestRunDoctorClockSkewHTTPDateAndAgeGuards(t *testing.T) {
 			return localTimes[len(localTimes)-1]
 		}
 
-		return Run(context.Background(), Options{
+		return RunHost(context.Background(), Options{
 			AppHome:        t.TempDir(),
-			CodexHome:      t.TempDir(),
+			TargetHome:     t.TempDir(),
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
 			OSOverride:     &winOS,
@@ -760,9 +757,9 @@ func TestRunDoctorTLSCertClockSkewOrderingBeforeMirror(t *testing.T) {
 
 	// Case 1: Tools missing (needsInstall=true) -> both 系统时间 and 国内镜像网络 are Blocking,
 	// and 系统时间 appears strictly BEFORE 国内镜像网络 so selectDoctorFixes picks clock sync first.
-	repNeedsInstall := Run(context.Background(), Options{
+	repNeedsInstall := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: "https://registry.npmmirror.com",
 		HTTPClient:     tlsClient,
 		OSOverride:     &winOS,
@@ -772,6 +769,7 @@ func TestRunDoctorTLSCertClockSkewOrderingBeforeMirror(t *testing.T) {
 		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 		DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 	})
+	repNeedsInstall.PromoteMirrorFailureBlocking()
 
 	if !repNeedsInstall.ClockSkew.Checked || !repNeedsInstall.ClockSkew.Skewed || repNeedsInstall.ClockSkew.Source != "tls_cert" {
 		t.Fatalf("unexpected tls_cert ClockSkew: %+v", repNeedsInstall.ClockSkew)
@@ -800,9 +798,9 @@ func TestRunDoctorTLSCertClockSkewOrderingBeforeMirror(t *testing.T) {
 	}
 
 	// Case 2: Tools already installed (needsInstall=false) -> neither is blocking, order still preserved.
-	repAlreadyInstalled := Run(context.Background(), Options{
+	repAlreadyInstalled := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: "https://registry.npmmirror.com",
 		HTTPClient:     tlsClient,
 		OSOverride:     &winOS,
@@ -813,7 +811,7 @@ func TestRunDoctorTLSCertClockSkewOrderingBeforeMirror(t *testing.T) {
 		DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
 	})
 	if repAlreadyInstalled.HasBlockingFailure() {
-		t.Fatalf("expected HasBlockingFailure=false when Node & Codex already installed")
+		t.Fatalf("expected HasBlockingFailure=false when tools already installed")
 	}
 	clockIdx2, mirrorIdx2 := -1, -1
 	for i, it := range repAlreadyInstalled.Items {
@@ -842,10 +840,10 @@ func TestRunDoctorZipPreviewAndHomePathFlags(t *testing.T) {
 	// 1. ZIP-preview launch via ExePathFn + non-ASCII and space paths.
 	base := t.TempDir()
 	appHome := filepath.Join(base, "张三", "agent-onboard")
-	codexHome := filepath.Join(base, "John Doe", ".codex")
-	rep := Run(context.Background(), Options{
+	targetHome := filepath.Join(base, "John Doe", ".agent")
+	rep := RunHost(context.Background(), Options{
 		AppHome:        appHome,
-		CodexHome:      codexHome,
+		TargetHome:     targetHome,
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &winOS,
@@ -893,9 +891,9 @@ func TestRunDoctorZipPreviewAndHomePathFlags(t *testing.T) {
 	}
 
 	// 2. Normal exe path + pure ASCII no-space paths -> no 运行位置 item, flags false and omitted.
-	repClean := Run(context.Background(), Options{
+	repClean := RunHost(context.Background(), Options{
 		AppHome:        `C:\ao-test\app`,
-		CodexHome:      `C:\ao-test\codex`,
+		TargetHome:     `C:\ao-test\agent`,
 		MirrorCheckURL: srv.URL,
 		HTTPClient:     srv.Client(),
 		OSOverride:     &winOS,
@@ -972,7 +970,7 @@ func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
 	}
 
 	base := t.TempDir()
-	const toolName = "ao_fake_codex_shim"
+	const toolName = "ao_fake_agent_shim"
 	for _, sub := range []string{"a&b", "测试 (1)"} {
 		t.Run(sub, func(t *testing.T) {
 			dir := filepath.Join(base, sub)
@@ -980,7 +978,7 @@ func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
 				t.Fatal(err)
 			}
 			scriptPath := filepath.Join(dir, toolName+".cmd")
-			body := "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo codex-cli 0.174.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n"
+			body := "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo agent-cli 0.174.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n"
 			if err := os.WriteFile(scriptPath, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -992,8 +990,8 @@ func TestDefaultLookTool_CmdShimSpecialChars(t *testing.T) {
 			if !strings.EqualFold(filepath.Clean(gotPath), filepath.Clean(scriptPath)) {
 				t.Fatalf("path = %q, want %q", gotPath, scriptPath)
 			}
-			if gotVer != "codex-cli 0.174.0" {
-				t.Fatalf("version = %q, want %q", gotVer, "codex-cli 0.174.0")
+			if gotVer != "agent-cli 0.174.0" {
+				t.Fatalf("version = %q, want %q", gotVer, "agent-cli 0.174.0")
 			}
 		})
 	}
@@ -1006,7 +1004,7 @@ func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
 	var looked []string
 	rep := RunHost(context.Background(), Options{
 		AppHome:        appHome,
-		CodexHome:      t.TempDir(),
+		TargetHome:     t.TempDir(),
 		MirrorCheckURL: "http://127.0.0.1:1",
 		HTTPClient: &http.Client{
 			Transport: &http.Transport{
@@ -1030,9 +1028,6 @@ func TestRunHostIsAgentAgnosticAndPromotesMirrorBlocking(t *testing.T) {
 	})
 	if len(looked) != 1 || looked[0] != "node" {
 		t.Fatalf("RunHost should only look up node, got %v", looked)
-	}
-	if rep.CodexCLIFound || rep.CodexAppFound {
-		t.Fatalf("RunHost must not populate Codex-specific flags")
 	}
 	if rep.HasBlockingFailure() {
 		t.Fatalf("RunHost must not prematurely mark mirror unreachable as blocking")
@@ -1090,7 +1085,7 @@ func TestDefaultLookTool_WalksPastBrokenShimToHealthyLaterPath(t *testing.T) {
 		wantVer    string
 	}{
 		{name: "node", versionArg: "-v", wantVer: "v22.14.0"},
-		{name: "codex", versionArg: "--version", wantVer: "codex-cli 0.174.0"},
+		{name: "alpha", versionArg: "--version", wantVer: "alpha-cli 0.174.0"},
 		{name: "claude", versionArg: "--version", wantVer: "2.1.0 (Claude Code)"},
 	}
 
@@ -1323,18 +1318,18 @@ func TestDefaultLookTool_ExtraDirsPrecedencePreserved(t *testing.T) {
 
 	// Verify candidateBinaries extension handling on Windows.
 	if runtime.GOOS == "windows" {
-		cands := candidateBinaries("codex", []string{managedDir})
+		cands := candidateBinaries("alpha", []string{managedDir})
 		wantCands := []string{
-			filepath.Join(managedDir, "codex.exe"),
-			filepath.Join(managedDir, "codex.cmd"),
-			filepath.Join(managedDir, "codex.bat"),
+			filepath.Join(managedDir, "alpha.exe"),
+			filepath.Join(managedDir, "alpha.cmd"),
+			filepath.Join(managedDir, "alpha.bat"),
 		}
 		if len(cands) != len(wantCands) {
-			t.Fatalf("candidateBinaries(codex) = %v, want %v", cands, wantCands)
+			t.Fatalf("candidateBinaries(alpha) = %v, want %v", cands, wantCands)
 		}
 		for i := range wantCands {
 			if cands[i] != wantCands[i] {
-				t.Fatalf("candidateBinaries(codex)[%d] = %q, want %q", i, cands[i], wantCands[i])
+				t.Fatalf("candidateBinaries(alpha)[%d] = %q, want %q", i, cands[i], wantCands[i])
 			}
 		}
 
@@ -1414,7 +1409,7 @@ func TestCheckURLReachableFallbackFreshContextAnd407(t *testing.T) {
 
 	winOS := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	rep407 := Run(context.Background(), Options{
+	rep407 := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
 		MirrorCheckURL: srv407.URL,
 		HTTPClient:     srv407.Client(),
@@ -1452,7 +1447,7 @@ func TestMirrorProbeRejectsWAF401And403And451AndRetriesHEADWithGET(t *testing.T)
 			w.WriteHeader(wafCode)
 		}))
 
-		rep := Run(context.Background(), Options{
+		rep := RunHost(context.Background(), Options{
 			AppHome:        t.TempDir(),
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -1485,7 +1480,7 @@ func TestMirrorProbeRejectsWAF401And403And451AndRetriesHEADWithGET(t *testing.T)
 	}))
 	defer srvHead403.Close()
 
-	repOK := Run(context.Background(), Options{
+	repOK := RunHost(context.Background(), Options{
 		AppHome:        t.TempDir(),
 		MirrorCheckURL: srvHead403.URL,
 		HTTPClient:     srvHead403.Client(),

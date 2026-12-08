@@ -137,9 +137,10 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		stNpm := state.New("0.1.5")
 		stNpm.ManagedNpmDir = siblingPrefix
 		npmInst := &NpmPackageInstaller{
-			AgentID: "codex",
-			AppHome: appHome,
-			State:   stNpm,
+			AgentID:            "alpha",
+			LegacyCompatFields: true,
+			AppHome:            appHome,
+			State:              stNpm,
 		}
 		if err := npmInst.Uninstall(context.Background()); !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("NpmPackageInstaller.Uninstall expected ErrContainmentViolation, got %v", err)

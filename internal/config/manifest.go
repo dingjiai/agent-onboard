@@ -29,6 +29,16 @@ var writePrivateFileWithReport = func(path string, data []byte, perm os.FileMode
 	return rep.Hardened, rep.Warning, err
 }
 
+// SetPrivateFileWriterForTest temporarily overrides WritePrivateFile for isolated fault/degradation tests
+// and returns a restore function to reinstate the previous implementation.
+func SetPrivateFileWriterForTest(fn func(path string, data []byte, perm os.FileMode) (bool, string, error)) func() {
+	prev := writePrivateFileWithReport
+	writePrivateFileWithReport = fn
+	return func() {
+		writePrivateFileWithReport = prev
+	}
+}
+
 const (
 	BackupDirName     = "backup-agent-onboard"
 	ManifestFile      = "manifest.json"

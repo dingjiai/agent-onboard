@@ -13,16 +13,45 @@ import (
 )
 
 // RunEnvAudit executes read-only Windows registry/PATH probes and zero-trace
-// directory writability checks for appHome and codexHome.
-func RunEnvAudit(appHome, codexHome string) EnvAudit {
+// directory writability checks for appHome and targetHome.
+func RunEnvAudit(appHome, targetHome string) EnvAudit {
 	audit := EnvAudit{
 		SmartAppControl:        readSmartAppControlState(),
 		ControlledFolderAccess: readControlledFolderAccessState(),
 		CmdAutoRun:             readCmdAutoRunEntries(),
 		System32InPath:         hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
 	}
-	populateCommonEnvAudit(&audit, appHome, codexHome)
+	populateCommonEnvAudit(&audit, appHome, targetHome)
 	return audit
+}
+
+func checkExistingDirWritableReadOnly(dirPath string) bool {
+	const (
+		fileAddFile         = 0x0002 // Win32 FILE_ADD_FILE
+		fileAddSubdirectory = 0x0004 // Win32 FILE_ADD_SUBDIRECTORY
+	)
+	extPath, _ := toExtendedLongPathInput(dirPath)
+	if extPath == "" {
+		return false
+	}
+	ptr, err := windows.UTF16PtrFromString(extPath)
+	if err != nil {
+		return false
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		fileAddFile|fileAddSubdirectory,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		return false
+	}
+	_ = windows.CloseHandle(h)
+	return true
 }
 
 func toExtendedLongPathInput(path string) (ext string, hadExtended bool) {

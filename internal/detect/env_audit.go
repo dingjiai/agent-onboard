@@ -16,17 +16,17 @@ type EnvAudit struct {
 	CmdAutoRun             []string       `json:"cmd_autorun,omitempty"`
 	System32InPath         bool           `json:"system32_in_path"`
 	AppHomeWritable        *bool          `json:"app_home_writable,omitempty"`
-	CodexHomeWritable      *bool          `json:"codex_home_writable,omitempty"`
+	TargetHomeWritable     *bool          `json:"target_home_writable,omitempty"`
 	ZipPreview             ZipPreviewInfo `json:"zip_preview"`
 	HomeHasNonASCII        bool           `json:"home_has_non_ascii,omitempty"`
 	HomeHasSpaces          bool           `json:"home_has_spaces,omitempty"`
 }
 
-func populateCommonEnvAudit(audit *EnvAudit, appHome, codexHome string) {
-	audit.AppHomeWritable = probeDirWritable(appHome)
-	audit.CodexHomeWritable = probeDirWritable(codexHome)
-	audit.HomeHasNonASCII = pathsHaveNonASCII(appHome, codexHome)
-	audit.HomeHasSpaces = pathsHaveSpaces(appHome, codexHome)
+func populateCommonEnvAudit(audit *EnvAudit, appHome, targetHome string) {
+	audit.AppHomeWritable = inspectDirWritableReadOnly(appHome)
+	audit.TargetHomeWritable = inspectDirWritableReadOnly(targetHome)
+	audit.HomeHasNonASCII = pathsHaveNonASCII(appHome, targetHome)
+	audit.HomeHasSpaces = pathsHaveSpaces(appHome, targetHome)
 	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
 		audit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
 	}
@@ -122,16 +122,25 @@ func hasSystem32InPath(pathEnv, systemRoot string) bool {
 	return false
 }
 
-// ProbeDirWritable tests whether dir (or its nearest existing parent directory)
-// can be written to by creating and immediately deleting a unique temporary file.
+// InspectDirWritableReadOnly checks whether dir (or its nearest existing ancestor
+// directory) grants file/subdirectory creation permission to the current process
+// strictly read-only, without creating or deleting any probe file on disk.
 // Returns nil when dir is empty.
-func ProbeDirWritable(dir string) *bool {
-	return probeDirWritable(dir)
+func InspectDirWritableReadOnly(dir string) *bool {
+	return inspectDirWritableReadOnly(dir)
 }
 
-// probeDirWritable tests whether dir (or its nearest existing parent directory)
-// can be written to by creating and immediately deleting a unique temporary file.
+// ProbeDirWritable checks whether dir (or its nearest existing ancestor directory)
+// is writable by the current process without leaving any trace on disk.
 // Returns nil when dir is empty.
+func ProbeDirWritable(dir string) *bool {
+	return inspectDirWritableReadOnly(dir)
+}
+
+func inspectDirWritableReadOnly(dir string) *bool {
+	return probeDirWritableWith(dir, os.Stat)
+}
+
 func probeDirWritable(dir string) *bool {
 	return probeDirWritableWith(dir, os.Stat)
 }
@@ -163,14 +172,6 @@ func probeDirWritableWith(dir string, statFn func(string) (os.FileInfo, error)) 
 		p = parent
 	}
 
-	f, err := os.CreateTemp(p, ".ao-write-probe-*")
-	if err != nil {
-		res := false
-		return &res
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-	res := true
+	res := checkExistingDirWritableReadOnly(p)
 	return &res
 }
