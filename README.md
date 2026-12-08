@@ -8,7 +8,7 @@ English (Current) | [简体中文](README.zh-CN.md)
 
 No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors · Zero Surprise Billing
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
+[Quick Start](#quick-start) · [Commands](#commands) · [Architecture](#architecture--package-layout) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -30,14 +30,14 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | **No-VPN installation** | Fetches portable Node.js LTS (when missing or `< 18`, shared across agents) and `@openai/codex` / `@anthropic-ai/claude-code` with automatic domestic mirror failover (`npmmirror.com`, etc.) and smart WinINET system proxy / dead-proxy direct fallback. |
 | **Zero admin rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
-| **Zero surprise billing** | Default onboarding validates your API Key and auto-selects a default model using free `GET /models`. Live dialogue probes run only when you explicitly invoke `agent-onboard verify`. |
-| **Safe backup & surgical uninstall** | Backs up `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` before first write (preserving comments and unrelated sections), supporting single-agent `--agent` uninstall (keeping shared Node while referenced) and full zero-trace `--all` uninstall. |
+| **Zero surprise billing** | Default onboarding validates your API Key using zero-cost protocol-native endpoints — free `GET /models` (`Bearer`) for **Codex CLI** (with automatic model selection) and free `POST /v1/messages/count_tokens` (`x-api-key`) for **Claude Code**. Live dialogue probes run only when you explicitly invoke `agent-onboard verify`. |
+| **Safe backup & zero-trace uninstall** | Backs up `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` before first write (lossless TOML AST & surgical JSON patching preserving comments, BOM/CRLF, and unrelated sections, hardened with Windows NTFS Protected DACLs and scoped Manifest v2 SHA-256 tamper checks), supporting single-agent `--agent codex\|claude` uninstall (retaining shared Node while referenced) and full zero-trace `--all` teardown. |
 
 ## v1 Scope (Windows)
 
 - **Targets**:
   - **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection & shared `~/.codex` configuration, manual install guidance when absent, and set-if-absent admin-free `unelevated` Windows sandbox default).
-  - **Claude Code** (`@anthropic-ai/claude-code`): manages `~/.claude/settings.json` and `~/.claude.json` (auto-skips first-run English onboarding, supports Bearer / `x-api-key` auth, and checks Windows Git Bash prerequisite with clear guidance).
+  - **Claude Code** (`@anthropic-ai/claude-code`): configures `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` (`x-api-key` auth), and `ANTHROPIC_MODEL` / `model` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), warns on conflicting legacy `ANTHROPIC_AUTH_TOKEN` entries, sets `hasCompletedOnboarding=true` in `~/.claude.json` if absent to skip first-run English onboarding, and checks the Windows Git Bash prerequisite with clear install guidance.
 - **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI compile checks remain cross-platform (`windows` / `macos` / `linux`).
 - **Zero built-in vendors**: Bring your own API BaseURL and API Key. No vendor presets or commercial links are bundled.
 
@@ -99,45 +99,75 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | Command | Description |
 | --- | --- |
-| `agent-onboard` | Default one-command onboarding wizard (interactive agent picker for Codex CLI / Claude Code; runs `doctor` → `install` → `configure`; supports `--agent codex\|claude` or `AGENT_ONBOARD_AGENT`) |
-| `agent-onboard doctor` | Read-only environment diagnostics (OS, arch, disk, mirrors, Node.js, Codex CLI/App, and Claude Code) |
-| `agent-onboard doctor --json` | Output structured, secret-free JSON diagnostics for automated troubleshooting and issue reports |
-| `agent-onboard doctor --bundle` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default; use `--bundle-out <path>` to choose a custom path) |
-| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS + target agent CLI via domestic mirrors with automatic failover into user directories |
-| `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent settings (`--restore`, `--model`, `--yes`) |
+| `agent-onboard [--agent codex\|claude]` | Default one-command onboarding wizard (interactive agent picker for Codex CLI / Claude Code; runs `doctor` → `install` → `configure`; also accepts `--base-url`, `--model`, `--yes`, `--restore`, `--force`, or `AGENT_ONBOARD_AGENT`) |
+| `agent-onboard doctor [--agent codex\|claude]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, Codex CLI/App, and Claude Code; pass `--agent` to scope checks to a single agent) |
+| `agent-onboard doctor --json [--agent codex\|claude]` | Output structured, secret-free JSON diagnostics (`schema_version: 1`) for automated troubleshooting and issue reports |
+| `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle via `internal/redact` (saved to Desktop by default; use `--bundle-out <path>` for a custom path) |
+| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS + target agent CLI via domestic mirrors with automatic failover and idempotent shim/PATH repair into user directories |
+| `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`) |
 | `agent-onboard verify [--agent codex\|claude]` | Explicitly send a minimal live probe (OpenAI `/responses` or Anthropic `/v1/messages`, small normal token cost) |
-| `agent-onboard uninstall [--agent <id> \| --all]` | Restore backups and remove managed runtimes/CLIs & user `PATH` entries; use `--agent` for single-agent uninstall (retaining shared Node if still used) or `--all` for full zero-trace teardown (`--yes`, `--force`) |
-| `agent-onboard update` | Check and self-update with SHA-256 verification (`--check`, `--manifest <URL>`) |
+| `agent-onboard uninstall [--agent codex\|claude \| --all]` | Restore backups and remove managed runtimes/CLIs & user `PATH` entries; use `--agent codex\|claude` for single-agent uninstall (retaining shared Node while referenced) or `--all` for full zero-trace teardown (`--yes`, `--force`) |
+| `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
 ## Security & Trust Principles
 
-- **Secrets never enter CLI arguments, logs, or shell history**: API Keys are read via hidden terminal input (echo disabled) or `AGENT_ONBOARD_API_KEY`.
-- **Backup before write**: Existing `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` are backed up prior to first modification, preserving user comments and unrelated sections, with field-level SHA-256 tamper protection on restore (zero plaintext secrets in manifests).
-- **Checksum before run**: Downloads verify SHA-256 before extraction or execution.
-- **No admin rights**: Everything lives under user directories and `HKCU\Environment`.
-- **Transparent open-source builds**: All release binaries are built directly in public GitHub Actions workflows with published `checksums.txt` and `manifest.json` SHA-256 digests (Windows Authenticode signing will be enabled automatically once a code signing certificate is provisioned).
+- **Secrets never enter CLI arguments, logs, or shell history**: Plaintext CLI secret flags (`-k`, `--api-key`, `--apikey`, `--token`, etc.) and embedded `user:pass@` BaseURL credentials are rejected upfront. API Keys are read via hidden terminal input (echo disabled) or `AGENT_ONBOARD_API_KEY`, and public-internet plaintext `http://` gateways trigger an explicit cleartext-transmission guard.
+- **Scoped Manifest v2 backups & NTFS Protected DACL isolation**: Existing `~/.codex/config.toml` & `auth.json` or `~/.claude/settings.json` & `~/.claude.json` are backed up prior to first modification (with crash-safe backup preservation and Windows NTFS Protected DACL isolation), preserving user comments and unrelated sections via lossless TOML AST byte-span and surgical JSON patching with scoped SHA-256 tamper protection on restore (zero plaintext secrets or raw absolute target paths in new manifests).
+- **Unified diagnostic redaction (`internal/redact`)**: Diagnostic logs (`logs/run-*.jsonl`), terminal errors, and `doctor --bundle` `.zip` archives scrub credentials, proxy userinfo, and local path PII (`<APPHOME>`, `<HOME>`, `<TEMP>`, including 8.3 short paths) through a single zero-dependency redaction engine.
+- **Checksum, SemVer 2.0.0 & redirect verification before run**: Node.js archives, `scripts/install.ps1`, and `agent-onboard update` validate 64-hex SHA-256 digests before extraction or execution, enforce strict SemVer 2.0.0 anti-downgrade rules, and validate every HTTP redirect hop against `https://` → `http://` downgrade.
+- **No admin rights**: Embedded `asInvoker` manifest; everything lives under `%LOCALAPPDATA%\agent-onboard` (fenced by `EnsureStrictDescendant` symlink/junction containment) and user-level `HKCU\Environment\Path`.
+- **Transparent open-source builds**: All release binaries are built directly in public GitHub Actions workflows with published `checksums.txt` and `manifest.json` SHA-256 digests, plus compile-time support for Win32 `WinVerifyTrust` Authenticode signer verification once a code signing certificate is provisioned.
 
-For vulnerability reporting and full security details, see [SECURITY.md](SECURITY.md).
+For vulnerability reporting and full security architecture details, see [SECURITY.md](SECURITY.md).
+
+## Architecture & Package Layout
+
+`agent-onboard` follows a strict layered, acyclic Go package layout (pinned to 3 direct dependencies in `go.mod`):
+
+```text
+cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
+internal/
+  cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
+  engine/                  Multi-agent workflow orchestration (doctor/install/configure/verify/uninstall/update/menu)
+  agent/                   8-method Adapter contract, declarative Meta, and agent Registry
+  agents/{codex,claude}/   Symmetric agent implementations (defaults, config writers, model selectors, companions)
+  selfupdate/              Zero-dep strict SemVer 2.0.0, per-hop HTTPS redirect policy, optional WinVerifyTrust check
+  config/                  Lossless go-toml/v2/unstable AST patcher, JSON patcher, multi-file tx, scoped Manifest v2
+  install/                 Portable Node.js LTS, npm mirror failover, shim/PATH manager, zero-trace uninstaller
+  detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, and archive-preview diagnostics
+  provider/ & verify/      BaseURL transport classification, free GET /models & count_tokens checks, live probes
+  diagbundle/              Symlink-fenced, credential- & PII-scrubbed diagnostic .zip bundle exporter
+  download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, WinINET & net/netip NO_PROXY
+  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, reference-counted v2 state store
+  ui/, fsutil/, redact/    Chinese terminal UX & UserError, atomic writes/NTFS DACL/locks/containment, unified redaction
+scripts/, web/, winres/    Bootstrap install.ps1, release/polyglot/R2 builders, test-delivery.ps1, vm-e2e.ps1, PE winres
+```
 
 ## Development & Testing
 
-All local tests run in isolated temporary directories (`t.TempDir()`) with mock HTTP servers and mock PATH stores, never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, Node/agent installations, or registry:
+All local Go unit tests and PowerShell delivery tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`, and hermetic sandbox temp folders), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `%LOCALAPPDATA%\agent-onboard`, Node/agent installations, or `HKCU\Environment\Path`:
 
 ```powershell
+gofmt -l .
 go vet ./...
-go test -v ./...
-go build -o agent-onboard.exe ./cmd/agent-onboard
+go test -count=1 ./...
+
+# Run the 10-suite hermetic delivery, bootstrap (FullLanguage + ConstrainedLanguage),
+# R2 secret-atomicity, release packaging, and HTML+PS polyglot verification suite:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
+# Optional: also verify under PowerShell 7+ (pwsh)
+pwsh -NoProfile -File scripts/test-delivery.ps1
 ```
 
 Interested in contributing? Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security & Verification
 
-- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits. Both the PowerShell bootstrap script and `agent-onboard update` enforce SHA-256 verification against `manifest.json`, and you can manually verify downloads against `checksums.txt` in each GitHub Release.
-- **Code signing & Windows SmartScreen status**: Community releases are currently **unsigned** while code signing is pending. Windows Defender SmartScreen may display an "Unknown publisher" warning when launching `agent-onboard.exe` — choose **More info** → **Run anyway**, or download and extract the `.zip` archive from GitHub Releases and verify its SHA-256 hash first.
+- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits. Both the PowerShell bootstrap script and `agent-onboard update` enforce strict SemVer 2.0.0 anti-downgrade checks, per-hop HTTPS redirect verification, and SHA-256 verification against `manifest.json`, and you can manually verify downloads against `checksums.txt` in each GitHub Release.
+- **Code signing & Windows SmartScreen status**: Official signed builds support compile-time `ExpectedSignerSubject` stamping for Win32 `WinVerifyTrust` Authenticode verification during self-updates. Community releases are currently **unsigned** while certificate provisioning is pending, so Windows Defender SmartScreen may display an "Unknown publisher" warning when launching `agent-onboard.exe` — choose **More info** → **Run anyway**, or download and extract the `.zip` archive from GitHub Releases and verify its SHA-256 hash first.
 - **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex` / `~/.claude`) and are never uploaded or logged.
-- **Clean uninstallation**: Run `agent-onboard uninstall --agent <id>` for a single agent or `agent-onboard uninstall --all` at any time to restore backed-up configuration files and remove managed binaries and user-level `PATH` entries.
+- **Zero-trace uninstallation**: Run `agent-onboard uninstall --agent codex` / `--agent claude` for a single agent (preserving shared Node.js while referenced by another agent) or `agent-onboard uninstall --all` for full zero-trace teardown — restoring backed-up configuration files, cleaning user-level `PATH` entries, and removing managed binaries cleanly (including Explorer double-click deferred self-delete after confirmation exit).
 
 ## License
 
