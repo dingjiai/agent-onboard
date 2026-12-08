@@ -94,7 +94,9 @@ func TestResolveControlledFolderAccessState(t *testing.T) {
 }
 
 func TestResolveLongPathExtendedLengthPaths(t *testing.T) {
-	base := t.TempDir()
+	// Pre-expand t.TempDir() because Windows CI runners often set %TEMP% to an 8.3 short path
+	// (e.g. C:\Users\RUNNER~1\AppData\Local\Temp for C:\Users\runneradmin).
+	base := resolveLongPath(t.TempDir())
 	cur := base
 	for len(cur) < 280 {
 		cur = filepath.Join(cur, "long_detect_env_windows_segment_name")
