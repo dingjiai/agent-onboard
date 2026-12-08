@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -324,4 +325,26 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			t.Fatalf("2nd-interrupt cleanup order = %v, want %v", got, want)
 		}
 	})
+}
+
+func TestDefaultInitPrinterDoesNotDeleteStaleOldBinaries(t *testing.T) {
+	appHome := t.TempDir()
+	t.Setenv("AGENT_ONBOARD_HOME", appHome)
+
+	staleOld := filepath.Join(appHome, "bin", "agent-onboard.exe.old")
+	if err := os.MkdirAll(filepath.Dir(staleOld), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleOld, []byte("rollback-backup"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, closeFn := defaultRunDeps().initPrinter([]string{"doctor", "--json"})
+	if closeFn != nil {
+		closeFn()
+	}
+
+	if _, err := os.Stat(staleOld); err != nil {
+		t.Fatalf("initPrinter must not delete stale .old binaries outside instance lock: %v", err)
+	}
 }

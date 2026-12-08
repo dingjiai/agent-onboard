@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -155,10 +156,6 @@ func (e *Engine) ensureDefaults() error {
 			}
 			e.CodexHome = ch
 		}
-	}
-	if !e.cleanedOld {
-		e.cleanedOld = true
-		install.CleanupStaleOldBinaries(e.AppHome, e.resolveCurrentExe())
 	}
 	return nil
 }
@@ -379,7 +376,7 @@ func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
 		}
 		if !managed {
 			if bdir := e.agentBackupDir(a, st); bdir != "" {
-				if _, err := os.Stat(bdir); err == nil {
+				if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
 					managed = true
 				}
 			}
@@ -521,6 +518,8 @@ func (e *Engine) withInstanceLock(fn func() error) error {
 		return err
 	}
 	e.lockDepth = 1
+	shouldCleanOld := !e.cleanedOld
+	e.cleanedOld = true
 	e.lockMu.Unlock()
 
 	defer func() {
@@ -532,6 +531,10 @@ func (e *Engine) withInstanceLock(fn func() error) error {
 			release()
 		}
 	}()
+
+	if shouldCleanOld {
+		install.CleanupStaleOldBinaries(e.AppHome, e.resolveCurrentExe())
+	}
 
 	return fn()
 }
@@ -1739,6 +1742,7 @@ func (e *Engine) runConfigureInternal(
 				return picked
 			},
 			FallbackModel: fallbackModel,
+			ProxyConfig:   &proxyCfg,
 		})
 		if pErr != nil {
 			ui.RenderError(e.UI.Err, pErr, apiKey)
@@ -2027,7 +2031,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			if bdir == "" {
 				continue
 			}
-			if _, statErr := os.Stat(bdir); statErr == nil {
+			if _, statErr := os.Stat(filepath.Join(bdir, config.ManifestFile)); statErr == nil {
 				toRestore = append(toRestore, restoreTarget{
 					adapter:   a,
 					writer:    w,
@@ -2337,6 +2341,68 @@ func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL str
 	return &m, nil
 }
 
+// compareSemver compares two semantic version strings (optional leading v,
+// major.minor.patch, optional -prerelease, optional +build). It returns
+// (-1/0/1, true) when both parse as semver, or (0, false) otherwise.
+func compareSemver(a, b string) (int, bool) {
+	parse := func(raw string) ([3]int, string, bool) {
+		s := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "V")
+		s, _, _ = strings.Cut(s, "+")
+		core, pre, hasPre := strings.Cut(s, "-")
+		parts := strings.Split(core, ".")
+		if (hasPre && pre == "") || len(parts) != 3 {
+			return [3]int{}, "", false
+		}
+		var n [3]int
+		for i, p := range parts {
+			v, err := strconv.Atoi(p)
+			if err != nil || v < 0 {
+				return [3]int{}, "", false
+			}
+			n[i] = v
+		}
+		return n, pre, true
+	}
+	na, pa, okA := parse(a)
+	nb, pb, okB := parse(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := range na {
+		if c := cmp.Compare(na[i], nb[i]); c != 0 {
+			return c, true
+		}
+	}
+	if pa == pb {
+		return 0, true
+	}
+	if pa == "" {
+		return 1, true
+	}
+	if pb == "" {
+		return -1, true
+	}
+	sa, sb := strings.Split(pa, "."), strings.Split(pb, ".")
+	for i := 0; i < len(sa) && i < len(sb); i++ {
+		if sa[i] == sb[i] {
+			continue
+		}
+		ia, errA := strconv.Atoi(sa[i])
+		ib, errB := strconv.Atoi(sb[i])
+		if errA == nil && errB == nil {
+			return cmp.Compare(ia, ib), true
+		}
+		if errA == nil {
+			return -1, true
+		}
+		if errB == nil {
+			return 1, true
+		}
+		return cmp.Compare(sa[i], sb[i]), true
+	}
+	return cmp.Compare(len(sa), len(sb)), true
+}
+
 // RunUpdate checks for newer releases from the configured manifest mirrors and self-updates after SHA-256 verification.
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	return e.withInstanceLock(func() error {
@@ -2373,7 +2439,12 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			return err
 		}
 
-		if strings.TrimPrefix(m.Version, "v") == strings.TrimPrefix(e.Version, "v") {
+		if cmp, ok := compareSemver(m.Version, e.Version); ok {
+			if cmp <= 0 {
+				e.UI.OK("当前已是最新版本：" + e.Version)
+				return nil
+			}
+		} else if strings.TrimPrefix(strings.TrimSpace(m.Version), "v") == strings.TrimPrefix(strings.TrimSpace(e.Version), "v") {
 			e.UI.OK("当前已是最新版本：" + e.Version)
 			return nil
 		}

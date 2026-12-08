@@ -13,7 +13,6 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/engine"
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/term"
@@ -54,9 +53,6 @@ func defaultRunDeps() runDeps {
 		forceExit:        os.Exit,
 		initPrinter: func(args []string) (*ui.Printer, func()) {
 			appHome, appHomeErr := state.AppHome()
-			if curExe, exeErr := os.Executable(); exeErr == nil || appHomeErr == nil {
-				install.CleanupStaleOldBinaries(appHome, curExe)
-			}
 
 			printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
 			if shouldEnableDiagLog(args) && appHomeErr == nil {

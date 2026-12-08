@@ -11,6 +11,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -254,6 +255,14 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		}
 	}
 
+	_, backupStatErr := os.Stat(backupDir)
+	cleanupBackupDir := existingManifest == nil && errors.Is(backupStatErr, os.ErrNotExist)
+	defer func() {
+		if cleanupBackupDir {
+			_ = state.RemoveAllWithRetry(backupDir)
+		}
+	}()
+
 	var warnings []string
 	if warn, err := config.EnsureFileBackup(backupDir, existingManifest, settingsFileName, origSettings, settingsExisted, true); err != nil {
 		return nil, err
@@ -335,6 +344,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		}
 		return nil, fmt.Errorf("写入恢复清单失败：%w", err)
 	}
+	cleanupBackupDir = false
 
 	var appliedDefaults []string
 	for _, p := range resState.AppliedPaths {
@@ -390,7 +400,7 @@ func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, er
 				return err
 			}
 		}
-		_ = os.RemoveAll(backupDir)
+		_ = state.RemoveAllWithRetry(backupDir)
 		return nil
 	}
 	return execFn, nil

@@ -37,7 +37,7 @@ func atomicWritePrivateFileWithReport(path string, data []byte, _ os.FileMode) (
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(tmpPath)
+			_ = RemoveAllWithRetry(tmpPath)
 		}
 	}()
 

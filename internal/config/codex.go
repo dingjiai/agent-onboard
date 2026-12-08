@@ -187,6 +187,14 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 		return nil, err
 	}
 
+	_, backupStatErr := os.Stat(backupDir)
+	cleanupBackupDir := existingManifest == nil && errors.Is(backupStatErr, os.ErrNotExist)
+	defer func() {
+		if cleanupBackupDir {
+			_ = state.RemoveAllWithRetry(backupDir)
+		}
+	}()
+
 	var warnings []string
 	if warn, err := EnsureFileBackup(backupDir, existingManifest, "config.toml", origConfig, configExisted, false); err != nil {
 		return nil, err
@@ -249,6 +257,7 @@ func (w *CodexWriter) Write(opts WriteOptions) (*WriteResult, error) {
 		RollbackFile(authPath, origAuth, authExisted, true)
 		return nil, fmt.Errorf("写入恢复清单失败：%w", err)
 	}
+	cleanupBackupDir = false
 
 	return &WriteResult{
 		WrittenPaths:    []string{configPath, authPath},
@@ -353,7 +362,7 @@ func (w *CodexWriter) PlanRestore(opts RestoreOptions) (func() error, error) {
 				}
 			}
 		}
-		_ = os.RemoveAll(backupDir)
+		_ = state.RemoveAllWithRetry(backupDir)
 		return nil
 	}
 	return commit, nil

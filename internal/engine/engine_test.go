@@ -1024,7 +1024,7 @@ func TestRunUpdateMultiMirrorFailoverURLsHTTPGuardAndOldCleanup(t *testing.T) {
 	defer srv.Close()
 
 	// 1. Multi-base manifest failover (base1 retries 3x -> base2 succeeds) + multi-URL binary failover (bad-bin -> good-bin)
-	// + startup .old cleanup via ensureDefaults().
+	// + stale .old cleanup inside withInstanceLock().
 	appHome := t.TempDir()
 	exeDir := t.TempDir()
 	fakeExe := filepath.Join(exeDir, "agent-onboard.exe")
@@ -3433,5 +3433,252 @@ func TestFetchManifestFromMirrorsRetryClassification(t *testing.T) {
 				t.Fatalf("mirror 2 hits = %d, want 1", got)
 			}
 		})
+	}
+}
+
+func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/npm/":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"resp_ro","object":"response","output_text":"ok"}`))
+		case "/manifest.json":
+			_, _ = w.Write([]byte(`{"version":"0.2.0","artifacts":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	fakeExe := filepath.Join(t.TempDir(), "agent-onboard.exe")
+	staleExeOld := fakeExe + ".old"
+	staleBinOld := filepath.Join(appHome, "bin", "agent-onboard.exe.old")
+	if err := os.MkdirAll(filepath.Dir(staleBinOld), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleExeOld, []byte("exe-old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleBinOld, []byte("bin-old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cw := config.NewCodexWriter(codexHome)
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-readonly-verify-1234",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:           "0.2.0",
+		UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:           appHome,
+		CodexHome:         codexHome,
+		ClaudeHome:        claudeHome,
+		SelfExePath:       fakeExe,
+		HTTPClient:        srv.Client(),
+		NpmRegistry:       srv.URL + "/npm/",
+		UpdateManifestURL: srv.URL + "/manifest.json",
+		ProxyOverride:     &direct,
+		EnvAuditFn:        func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
+			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
+		},
+	}
+
+	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
+		t.Fatalf("RunDoctorWithOptions: %v", err)
+	}
+	if err := eng.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("RunVerifyWithOptions: %v", err)
+	}
+	for _, p := range []string{staleExeOld, staleBinOld} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("read-only doctor/verify must NOT remove %s: %v", p, err)
+		}
+	}
+
+	// Mutating locked operation cleans up stale .old binaries once inside withInstanceLock.
+	if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
+		t.Fatalf("RunUpdate: %v", err)
+	}
+	for _, p := range []string{staleExeOld, staleBinOld} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected locked mutating operation to clean up %s, stat err=%v", p, err)
+		}
+	}
+}
+
+type failTransport struct{ err error }
+
+func (f failTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
+
+func TestRunConfigureForwardsProxyConfigToProbeErrors(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-hint-test-123456")
+
+	var out, errOut bytes.Buffer
+	proxyCfg := netutil.ProxyConfig{
+		Mode:        netutil.ProxyModeWinINET,
+		Source:      "wininet",
+		HTTPProxy:   "http://127.0.0.1:7890",
+		HTTPSProxy:  "http://127.0.0.1:7890",
+		ProbeTarget: "127.0.0.1:7890",
+		Alive:       false,
+	}
+	eng := &Engine{
+		Version:       "0.2.0",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
+		ProxyOverride: &proxyCfg,
+		HTTPClient:    &http.Client{Transport: failTransport{err: errors.New("proxyconnect tcp: dial tcp 127.0.0.1:7890: connectex: connection refused")}},
+	}
+
+	err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		Agent:   "codex",
+		BaseURL: "https://api.example.com/v1",
+		Yes:     true,
+	})
+	if err == nil {
+		t.Fatalf("expected configure probe failure")
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+	}
+	joinedFix := strings.Join(ue.Fix, "\n")
+	if !strings.Contains(joinedFix, "代理") {
+		t.Fatalf("expected proxy diagnostic hint in UserError.Fix when ProxyConfig is forwarded, got:\n%s", joinedFix)
+	}
+}
+
+func TestOrphanBackupDirWithoutManifestDoesNotWedgeUninstall(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+
+	// Simulate an orphan manifest-less backup directory left by an interrupted run.
+	if err := os.MkdirAll(filepath.Join(codexHome, config.BackupDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(claudeHome, config.BackupDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	eng := &Engine{
+		Version:    "0.2.0",
+		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:    appHome,
+		CodexHome:  codexHome,
+		ClaudeHome: claudeHome,
+		PathStore:  &memPathStore{},
+	}
+
+	if managed := eng.discoverManagedAgents(nil); len(managed) != 0 {
+		t.Fatalf("orphan manifest-less backup dirs must not mark agents as managed, got %d", len(managed))
+	}
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("RunUninstall must not be wedged by orphan manifest-less backup dirs: %v", err)
+	}
+}
+
+func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
+	cases := []struct {
+		a, b   string
+		want   int
+		wantOK bool
+	}{
+		{"0.1.2", "0.1.1", 1, true},
+		{"0.1.1", "0.1.2", -1, true},
+		{"v0.1.2", "0.1.2", 0, true},
+		{"0.1.2", "0.1.2-rc.1", 1, true},
+		{"0.1.2-rc.1", "0.1.2", -1, true},
+		{"0.1.2-rc.2", "0.1.2-rc.10", -1, true},
+		{"0.1.2-alpha.1", "0.1.2-beta.1", -1, true},
+		{"0.1.2+build.1", "0.1.2+build.2", 0, true},
+		{"dev", "0.1.2", 0, false},
+		{"0.1.2-", "0.1.2", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := compareSemver(tc.a, tc.b)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("compareSemver(%q, %q) = (%d, %v), want (%d, %v)", tc.a, tc.b, got, ok, tc.want, tc.wantOK)
+		}
+	}
+
+	var binHits atomic.Int32
+	serveVer := "0.1.9"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": serveVer,
+				"artifacts": map[string]any{
+					runtime.GOOS + "/" + runtime.GOARCH: map[string]string{
+						"url":    srv.URL + "/bin",
+						"sha256": strings.Repeat("a", 64),
+					},
+				},
+			})
+		case "/bin":
+			binHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	runCheck := func(curVer, remoteVer string) string {
+		serveVer = remoteVer
+		var out, errOut bytes.Buffer
+		eng := &Engine{
+			Version:           curVer,
+			UI:                ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:           t.TempDir(),
+			CodexHome:         t.TempDir(),
+			ClaudeHome:        t.TempDir(),
+			HTTPClient:        srv.Client(),
+			UpdateManifestURL: srv.URL + "/manifest.json",
+		}
+		if err := eng.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
+			t.Fatalf("RunUpdate(%s -> %s): %v", curVer, remoteVer, err)
+		}
+		return out.String()
+	}
+
+	if out := runCheck("0.2.0", "0.1.9"); !strings.Contains(out, "已是最新版本") {
+		t.Fatalf("stale mirror downgrade 0.2.0 -> 0.1.9 should be skipped, got:\n%s", out)
+	}
+	if out := runCheck("0.2.0", "0.2.0-rc.1"); !strings.Contains(out, "已是最新版本") {
+		t.Fatalf("stable 0.2.0 must not downgrade to prerelease 0.2.0-rc.1, got:\n%s", out)
+	}
+	if out := runCheck("0.2.0-rc.1", "0.2.0"); !strings.Contains(out, "发现新版本：0.2.0") {
+		t.Fatalf("prerelease 0.2.0-rc.1 should upgrade to stable 0.2.0, got:\n%s", out)
+	}
+	if out := runCheck("dev", "0.2.0"); !strings.Contains(out, "发现新版本：0.2.0") {
+		t.Fatalf("non-semver current 'dev' should fall back cleanly and detect 0.2.0, got:\n%s", out)
+	}
+	if binHits.Load() != 0 {
+		t.Fatalf("expected 0 binary download hits, got %d", binHits.Load())
 	}
 }

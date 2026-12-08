@@ -498,6 +498,38 @@ func TestClaudeWriterPreExistingOnboardingUntouchedAndCrossFileRollback(t *testi
 	if string(mustReadFile(t, filepath.Join(rollbackHome, "settings.json"))) != string(origSettings2) {
 		t.Fatalf("expected settings.json rolled back after file 2 failure")
 	}
+	if _, err := os.Stat(wRollback.BackupDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created backupDir cleaned up on first-touch Write failure, stat err=%v", err)
+	}
+
+	// Case D: Repeat Write failure (existingManifest != nil) preserves existing backupDir & manifest.
+	repeatHome := t.TempDir()
+	wRepeat := NewClaudeWriter(repeatHome)
+	if _, err := wRepeat.Write(config.WriteOptions{
+		BaseURL: "https://gw1.example.com",
+		APIKey:  "sk-repeat-ok-1234",
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatalf("initial Write: %v", err)
+	}
+	blockerFile2 := filepath.Join(repeatHome, "not-a-dir-2")
+	if err := os.WriteFile(blockerFile2, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wRepeatFail := &ClaudeWriter{
+		Home:      repeatHome,
+		StatePath: filepath.Join(blockerFile2, ".claude.json"),
+	}
+	if _, err := wRepeatFail.Write(config.WriteOptions{
+		BaseURL: "https://gw2.example.com",
+		APIKey:  "sk-repeat-fail-5678",
+		Model:   "claude-sonnet-4-5",
+	}); err == nil {
+		t.Fatalf("expected repeat Write to fail on blocked StatePath")
+	}
+	if _, err := os.Stat(filepath.Join(wRepeat.BackupDir(), config.ManifestFile)); err != nil {
+		t.Fatalf("repeat Write failure must preserve existing backup manifest: %v", err)
+	}
 }
 
 func mustReadFile(t *testing.T, path string) []byte {

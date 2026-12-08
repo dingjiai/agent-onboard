@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1134,4 +1135,67 @@ func TestCodexWriterSurgicalEdgeCases(t *testing.T) {
 			t.Fatalf("expected managed keys removed, got:\n%s", afterStr)
 		}
 	})
+}
+
+func TestCodexWriterFirstTouchFailureCleansUpOrphanBackupDir(t *testing.T) {
+	// 1. First-touch Write failure (auth.json write fails): config.toml rolled back AND newly created backupDir removed.
+	dir := t.TempDir()
+	origCfg := "model = \"orig\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origHook := writePrivateFileWithReport
+	t.Cleanup(func() { writePrivateFileWithReport = origHook })
+	writePrivateFileWithReport = func(path string, data []byte, perm os.FileMode) (bool, string, error) {
+		if filepath.Base(path) == "auth.json" {
+			return false, "", errors.New("injected auth write failure")
+		}
+		return origHook(path, data, perm)
+	}
+
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-fail-first-touch-1234",
+		Model:   "gpt-5.4-codex",
+	}); err == nil {
+		t.Fatalf("expected Write to fail on injected auth.json error")
+	}
+	gotCfg, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCfg) != origCfg {
+		t.Fatalf("expected config.toml rolled back, got %q want %q", string(gotCfg), origCfg)
+	}
+	if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created backupDir cleaned up on first-touch Write failure, stat err=%v", err)
+	}
+
+	// 2. Repeat Write failure (existingManifest != nil): existing backupDir & manifest MUST be preserved.
+	writePrivateFileWithReport = origHook
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://first.example.com/v1",
+		APIKey:  "sk-first-ok-12345678",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("first valid Write: %v", err)
+	}
+	writePrivateFileWithReport = func(path string, data []byte, perm os.FileMode) (bool, string, error) {
+		if filepath.Base(path) == "auth.json" {
+			return false, "", errors.New("injected repeat auth write failure")
+		}
+		return origHook(path, data, perm)
+	}
+	if _, err := w.Write(WriteOptions{
+		BaseURL: "https://second.example.com/v1",
+		APIKey:  "sk-repeat-fail-12345678",
+		Model:   "gpt-5.4-codex",
+	}); err == nil {
+		t.Fatalf("expected repeat Write to fail on injected auth.json error")
+	}
+	if _, err := os.Stat(filepath.Join(w.BackupDir(), ManifestFile)); err != nil {
+		t.Fatalf("repeat Write failure must preserve existing backup manifest: %v", err)
+	}
 }

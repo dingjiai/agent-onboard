@@ -230,11 +230,15 @@ jobs:
           $ver = "${{ github.ref_name }}"
           $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
           $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/') } else { 'https://get.dingjiai.com' }
+          $marker = "'https://get.dingjiai.com'"
+          $scriptText = ([System.IO.File]::ReadAllText((Join-Path (Get-Location) 'scripts\install.ps1'), [System.Text.Encoding]::UTF8) -replace "`r`n", "`n" -replace "`r", "`n")
+          if ($scriptText.IndexOf($marker, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Expected primary base marker $marker not found in scripts/install.ps1."
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
           if ($isPrerelease) {
-            $scriptText = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'scripts\install.ps1'), [System.Text.Encoding]::UTF8)
-            $betaScript = $scriptText.Replace("'https://get.dingjiai.com'", "'$publicBase/beta'")
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $betaScript = $scriptText.Replace($marker, "'$publicBase/beta'")
             $betaScriptPath = Join-Path (Get-Location) 'dist\beta-install.ps1'
             [System.IO.File]::WriteAllText($betaScriptPath, $betaScript, $utf8NoBom)
 
@@ -246,32 +250,39 @@ jobs:
               -Version $ver `
               -Beta
           } else {
+            $stableScript = if ($publicBase -ne 'https://get.dingjiai.com') {
+              $scriptText.Replace($marker, "'$publicBase'")
+            } else {
+              $scriptText
+            }
+            $stableScriptPath = Join-Path (Get-Location) 'dist\install.ps1'
+            [System.IO.File]::WriteAllText($stableScriptPath, $stableScript, $utf8NoBom)
+
             & .\scripts\build-polyglot.ps1 `
+              -InstallScriptPath $stableScriptPath `
               -OutputPath dist\index.html `
               -PublicBaseUrl $publicBase `
               -Repo "${{ github.repository }}" `
               -Version $ver
           }
 
-      - name: Sync release artifacts to Cloudflare R2 (atomic order & channel isolation)
+      - name: Upload versioned release artifacts to Cloudflare R2
         shell: pwsh
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
+          $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:R2_ACCOUNT_ID) -or
               [string]::IsNullOrWhiteSpace($env:R2_ACCESS_KEY_ID) -or
               [string]::IsNullOrWhiteSpace($env:R2_SECRET_ACCESS_KEY) -or
               [string]::IsNullOrWhiteSpace($env:R2_BUCKET)) {
-            Write-Host "Cloudflare R2 secrets not configured; skipping R2 sync."
+            Write-Host "Cloudflare R2 secrets not configured; skipping R2 versioned upload."
             exit 0
           }
           $ver = "${{ github.ref_name }}"
-          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
-          $isSigned = ("${{ steps.release_meta.outputs.should_sign }}" -eq 'true')
           $bucket = $env:R2_BUCKET.Trim()
           $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
 
@@ -300,25 +311,6 @@ jobs:
           Upload-R2 "dist/checksums.txt" "releases/$ver/checksums.txt" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
           Upload-R2 "dist/manifest.json" "releases/$ver/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
 
-          # 2. Channel promotion:
-          #    - Prereleases (tags with '-') ONLY update /beta/manifest.json, /beta/install.ps1, /beta/index.html.
-          #    - Stable releases promote to root /manifest.json, /install.ps1, /index.html.
-          if ($isPrerelease) {
-            Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/beta-install.ps1" "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/beta-index.html" "beta/index.html" "text/html; charset=utf-8" "public, max-age=300"
-            Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
-          } else {
-            Upload-R2 "dist/manifest.json" "manifest.json" "application/json; charset=utf-8" "public, max-age=300"
-            Upload-R2 "scripts/install.ps1" "install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/index.html" "index.html" "text/html; charset=utf-8" "public, max-age=300"
-            if ($isSigned) {
-              Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
-            } else {
-              Write-Host "Stable unsigned community release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
-            }
-          }
-
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -329,6 +321,7 @@ jobs:
             dist/checksums.txt
             dist/manifest.json
             dist/*index.html
+            dist/*install.ps1
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -356,3 +349,59 @@ jobs:
             & gh @argsList
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Promote live Cloudflare R2 channel pointers
+        shell: pwsh
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:R2_ACCOUNT_ID) -or
+              [string]::IsNullOrWhiteSpace($env:R2_ACCESS_KEY_ID) -or
+              [string]::IsNullOrWhiteSpace($env:R2_SECRET_ACCESS_KEY) -or
+              [string]::IsNullOrWhiteSpace($env:R2_BUCKET)) {
+            Write-Host "Cloudflare R2 secrets not configured; skipping R2 channel promotion."
+            exit 0
+          }
+          $ver = "${{ github.ref_name }}"
+          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
+          $isSigned = ("${{ steps.release_meta.outputs.should_sign }}" -eq 'true')
+          $bucket = $env:R2_BUCKET.Trim()
+          $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
+
+          $env:AWS_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID.Trim()
+          $env:AWS_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY.Trim()
+          $env:AWS_DEFAULT_REGION = "auto"
+
+          function Upload-R2([string]$LocalPath, [string]$Key, [string]$ContentType, [string]$CacheControl) {
+            Write-Host "Uploading $LocalPath -> s3://$bucket/$Key ($ContentType | $CacheControl)"
+            & aws s3 cp $LocalPath "s3://$bucket/$Key" `
+              --endpoint-url $endpoint `
+              --content-type $ContentType `
+              --cache-control $CacheControl
+            if ($LASTEXITCODE -ne 0) {
+              throw "R2 upload failed for $Key (exit $LASTEXITCODE)"
+            }
+          }
+
+          # 2. Promote live channel pointers ONLY after both versioned R2 artifacts and GitHub Release exist:
+          #    - Prereleases (tags with '-') ONLY update /beta/manifest.json, /beta/install.ps1, /beta/index.html.
+          #    - Stable releases promote to root /manifest.json, /install.ps1, /index.html.
+          if ($isPrerelease) {
+            Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/beta-install.ps1" "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/beta-index.html" "beta/index.html" "text/html; charset=utf-8" "public, max-age=300"
+            Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
+          } else {
+            Upload-R2 "dist/manifest.json" "manifest.json" "application/json; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/install.ps1" "install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
+            Upload-R2 "dist/index.html" "index.html" "text/html; charset=utf-8" "public, max-age=300"
+            if ($isSigned) {
+              Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
+            } else {
+              Write-Host "Stable unsigned community release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
+            }
+          }

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -27,14 +29,102 @@ func (m *memPathStore) Get() (string, error) { return m.val, nil }
 func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
 
 func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
-	var out, errOut bytes.Buffer
-	app := &App{Engine: &engine.Engine{UI: ui.NewPrinter(strings.NewReader(""), &out, &errOut)}}
-	err := app.Run(context.Background(), []string{"configure", "--api-key", "sk-never-allowed"})
-	if err == nil {
-		t.Fatalf("expected error rejecting --api-key")
+	cases := [][]string{
+		{"configure", "--api-key", "sk-never-allowed"},
+		{"configure", "-api-key", "sk-never-allowed"},
+		{"configure", "-API-KEY=sk-never-allowed"},
+		{"configure", "--API-KEY=sk-never-allowed"},
+		{"configure", "-k", "sk-never-allowed"},
+		{"configure", "--k", "sk-never-allowed"},
+		{"configure", "-K=sk-never-allowed"},
+		{"configure", "--K=sk-never-allowed"},
 	}
-	if !strings.Contains(err.Error(), "禁止通过命令行参数传入 API Key") {
-		t.Fatalf("unexpected error: %v", err)
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		app := &App{Engine: &engine.Engine{UI: ui.NewPrinter(strings.NewReader(""), &out, &errOut)}}
+		err := app.Run(context.Background(), args)
+		if err == nil {
+			t.Fatalf("args %v: expected error rejecting plaintext API key flag", args)
+		}
+		if !strings.Contains(err.Error(), "禁止通过命令行参数传入 API Key") {
+			t.Fatalf("args %v: unexpected error: %v", args, err)
+		}
+	}
+}
+
+func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
+	var netHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		netHits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+
+	origCodex := "model = \"orig-model\"\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(origCodex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cw := config.NewCodexWriter(codexHome)
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-restore-test-123456",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("seed codex config: %v", err)
+	}
+
+	clw := claude.NewClaudeWriter(claudeHome)
+	if _, err := clw.Write(config.WriteOptions{
+		BaseURL: "https://api.example.com",
+		APIKey:  "sk-restore-claude-123456",
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatalf("seed claude config: %v", err)
+	}
+
+	var runnerCalls int
+	var out, errOut bytes.Buffer
+	app := &App{
+		Engine: &engine.Engine{
+			Version:        "0.2.0-test",
+			UI:             ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+			AppHome:        appHome,
+			CodexHome:      codexHome,
+			ClaudeHome:     claudeHome,
+			HTTPClient:     srv.Client(),
+			NodeMirrorBase: srv.URL + "/node",
+			NpmRegistry:    srv.URL + "/npm/",
+			Runner: func(context.Context, string, []string, []string) (string, error) {
+				runnerCalls++
+				return "", os.ErrPermission
+			},
+		},
+	}
+
+	if err := app.Run(context.Background(), []string{"--restore", "--yes"}); err != nil {
+		t.Fatalf("root --restore --yes failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	gotCodex, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCodex) != origCodex {
+		t.Fatalf("codex config.toml not restored: got %q want %q", string(gotCodex), origCodex)
+	}
+
+	if err := app.Run(context.Background(), []string{"--agent", "claude", "--restore", "--yes"}); err != nil {
+		t.Fatalf("root --agent claude --restore --yes failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created claude settings.json deleted by root --restore")
+	}
+
+	if netHits != 0 || runnerCalls != 0 {
+		t.Fatalf("root --restore must bypass onboarding/install completely: netHits=%d runnerCalls=%d", netHits, runnerCalls)
 	}
 }
 

@@ -84,7 +84,12 @@ func (a *App) Run(ctx context.Context, args []string) error {
 
 	// Reject plaintext API key flags globally so secrets never enter shell history or process lists.
 	for _, arg := range args {
-		if arg == "-k" || arg == "--api-key" || strings.HasPrefix(arg, "-k=") || strings.HasPrefix(arg, "--api-key=") {
+		norm := strings.ToLower(strings.TrimSpace(arg))
+		if !strings.HasPrefix(norm, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(norm, "-"), "-"), "=")
+		if name == "k" || name == "api-key" {
 			return &ui.UserError{
 				Title: "出于安全红线，禁止通过命令行参数传入 API Key",
 				Cause: "命令行参数会被记录在终端历史与系统进程列表中，存在明文泄露风险。",
@@ -246,6 +251,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			opts.Agent, err = mergeAgentFlag("agent-onboard", leadingAgent, opts.Agent)
 			if err != nil {
 				return err
+			}
+			if opts.Restore {
+				return a.Engine.RunConfigure(ctx, opts)
 			}
 			return a.Engine.RunOnboarding(ctx, opts)
 		}

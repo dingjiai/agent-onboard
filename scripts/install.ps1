@@ -432,10 +432,10 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         try {
                             if ($directMode -eq 'curl') {
                                 $inNetCall = $true
-                                $null = Invoke-CurlDirect -CurlPath $curlExe -Url $url -MaxTime 60 -OutFile 'agent-onboard.exe.part'
+                                $null = Invoke-CurlDirect -CurlPath $curlExe -Url $url -MaxTime 300 -OutFile 'agent-onboard.exe.part'
                                 $inNetCall = $false
                             } else {
-                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; UseBasicParsing = $true; TimeoutSec = 60 }
+                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; UseBasicParsing = $true; TimeoutSec = 300 }
                                 if ($directMode -eq 'noproxy') { $dlParams['NoProxy'] = $true }
                                 $inNetCall = $true
                                 Invoke-WebRequest @dlParams
