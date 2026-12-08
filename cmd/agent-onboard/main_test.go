@@ -706,6 +706,131 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			t.Fatalf("expected forceExit(130) after commit guard timeout")
 		}
 	})
+
+	t.Run("second Ctrl+C waits for live config.CommitMultiFileTx via wired SetCommitGuardHooks", func(t *testing.T) {
+		codexHome := t.TempDir()
+		cw, err := codex.New().Config(agent.RuntimeDeps{ConfigHomeOverride: codexHome})
+		if err != nil {
+			t.Fatalf("codex writer: %v", err)
+		}
+
+		var (
+			mu     sync.Mutex
+			events []string
+		)
+		record := func(ev string) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		}
+
+		var sigCh chan<- os.Signal
+		sigReady := make(chan struct{})
+		enteredCommit := make(chan struct{})
+		allowFinishCommit := make(chan struct{})
+		forced := make(chan int, 1)
+		var out, errOut bytes.Buffer
+
+		deps := runDeps{
+			stdin:              &bytes.Buffer{},
+			stdout:             &out,
+			stderr:             &errOut,
+			stdoutIsTTY:        func() bool { return true },
+			commitGuardTimeout: time.Second,
+			setCommitGuardHooks: func(enter, exit func()) {
+				if enter == nil && exit == nil {
+					config.SetCommitGuardHooks(nil, nil)
+					return
+				}
+				var enterOnce, exitOnce sync.Once
+				config.SetCommitGuardHooks(func() {
+					if enter != nil {
+						enter()
+					}
+					enterOnce.Do(func() {
+						close(enteredCommit)
+						<-allowFinishCommit
+					})
+				}, func() {
+					exitOnce.Do(func() {
+						if _, statErr := os.Stat(filepath.Join(cw.BackupDir(), config.ManifestFile)); statErr != nil {
+							t.Errorf("commit guard released before manifest.json was written: %v", statErr)
+						}
+						record("liveCommitManifestFlushed")
+					})
+					if exit != nil {
+						exit()
+					}
+				})
+			},
+			enableUTF8:       func() func() { return func() { record("restoreUTF8") } },
+			disableQuickEdit: func() func() { return func() { record("restoreConsole") } },
+			initPrinter: func(args []string) (*ui.Printer, func()) {
+				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() { record("closeLogger") }
+			},
+			pauseBeforeExit: func(_ io.Reader, _ io.Writer) {},
+			notifySignals: func(ch chan<- os.Signal) {
+				sigCh = ch
+				close(sigReady)
+			},
+			stopSignals: func(chan<- os.Signal) {},
+			forceExit: func(code int) {
+				if _, statErr := os.Stat(filepath.Join(cw.BackupDir(), config.ManifestFile)); statErr != nil {
+					t.Errorf("forceExit fired before manifest.json was written: %v", statErr)
+				}
+				record("forceExit")
+				forced <- code
+			},
+			runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+				<-sigReady
+				writeDone := make(chan error, 1)
+				go func() {
+					_, wErr := cw.Write(config.WriteOptions{
+						BaseURL: "https://api.example.com/v1",
+						APIKey:  "sk-live-commit-guard-123456",
+						Model:   "gpt-5.4-codex",
+					})
+					writeDone <- wErr
+				}()
+
+				<-enteredCommit
+				sigCh <- os.Interrupt
+				<-ctx.Done()
+				sigCh <- os.Interrupt
+				time.Sleep(30 * time.Millisecond)
+				close(allowFinishCommit)
+
+				if wErr := <-writeDone; wErr != nil {
+					return wErr
+				}
+				select {
+				case code := <-forced:
+					forced <- code
+					return context.Canceled
+				case <-time.After(time.Second):
+					return errors.New("timed out waiting for forceExit after live CommitMultiFileTx")
+				}
+			},
+		}
+
+		_ = runWithDeps([]string{"configure"}, deps)
+		select {
+		case code := <-forced:
+			if code != 130 {
+				t.Fatalf("forceExit code = %d, want 130", code)
+			}
+		default:
+			t.Fatalf("expected forceExit(130)")
+		}
+
+		want := []string{"liveCommitManifestFlushed", "restoreConsole", "restoreUTF8", "closeLogger", "forceExit"}
+		mu.Lock()
+		got := append([]string(nil), events...)
+		mu.Unlock()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("live CommitMultiFileTx 2nd-Ctrl+C order = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) {

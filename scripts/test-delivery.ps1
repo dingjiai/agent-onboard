@@ -185,16 +185,24 @@ if ($releaseYmlText.IndexOf('\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', [Syst
     throw ".github/workflows/release.yml is missing strict SemVer 2.0.0 tag validation regex."
 }
 
+$selfUpdateGoPath = Join-Path $repoRoot 'internal\selfupdate\update.go'
 $engineGoPath = Join-Path $repoRoot 'internal\engine\engine.go'
+if (-not (Test-Path -LiteralPath $selfUpdateGoPath)) {
+    throw "Mirror SSOT check failed: internal/selfupdate/update.go not found."
+}
+$selfUpdateGoText = [System.IO.File]::ReadAllText($selfUpdateGoPath, [System.Text.Encoding]::UTF8)
+foreach ($defaultBase in @('https://get.dingjiai.com', 'https://github.com/dingjiai/agent-onboard/releases/latest/download')) {
+    if ($installScriptText.IndexOf('get.dingjiai.com', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "scripts/install.ps1 missing primary mirror domain."
+    }
+    if ($selfUpdateGoText.IndexOf($defaultBase, [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Mirror SSOT drift: internal/selfupdate/update.go missing '$defaultBase'."
+    }
+}
 if (Test-Path -LiteralPath $engineGoPath) {
     $engineGoText = [System.IO.File]::ReadAllText($engineGoPath, [System.Text.Encoding]::UTF8)
-    foreach ($defaultBase in @('https://get.dingjiai.com', 'https://github.com/dingjiai/agent-onboard/releases/latest/download')) {
-        if ($installScriptText.IndexOf('get.dingjiai.com', [System.StringComparison]::Ordinal) -lt 0) {
-            throw "scripts/install.ps1 missing primary mirror domain."
-        }
-        if ($engineGoText.IndexOf($defaultBase, [System.StringComparison]::Ordinal) -lt 0) {
-            throw "Mirror SSOT drift: internal/engine/engine.go missing '$defaultBase'."
-        }
+    if ($engineGoText.IndexOf('selfupdate.DefaultUpdateBases', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Mirror SSOT drift: internal/engine/engine.go must delegate DefaultUpdateBases to selfupdate.DefaultUpdateBases."
     }
 }
 

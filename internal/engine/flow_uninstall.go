@@ -196,48 +196,58 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			})
 		}
 
-		// Phase 2A (A-NEW-2): Two-step cross-agent config restoration.
+		// Phase 2A (A-NEW-2, UCI-3): Two-step cross-agent config restoration under a continuous commit guard.
 		// Step 1 restores target files across all agents while keeping every backupDir intact;
 		// if any agent fails mid-write, all earlier agents roll back their target files cleanly.
-		var appliedRollbacks []func()
-		rollbackAllApplied := func() {
-			for i := len(appliedRollbacks) - 1; i >= 0; i-- {
-				if appliedRollbacks[i] != nil {
-					appliedRollbacks[i]()
-				}
-			}
-		}
-		for _, item := range planned {
-			if item.staged != nil {
-				rb, rErr := item.staged.ApplyFiles()
-				if rErr != nil {
-					rollbackAllApplied()
-					return rErr
-				}
-				appliedRollbacks = append(appliedRollbacks, rb)
-			} else if item.execFn != nil {
-				if rErr := item.execFn(); rErr != nil {
-					rollbackAllApplied()
-					return rErr
-				}
-			}
-		}
-		// Step 2 finalizes manifest unlink & backupDir cleanup across all agents.
-		unlinkedAny := false
-		for _, item := range planned {
-			if item.staged != nil {
-				if uErr := item.staged.UnlinkManifest(); uErr != nil {
-					if !unlinkedAny {
-						rollbackAllApplied()
+		if len(planned) > 0 {
+			if err := func() error {
+				releaseGuard := config.EnterCommitGuard()
+				defer releaseGuard()
+
+				var appliedRollbacks []func()
+				rollbackAllApplied := func() {
+					for i := len(appliedRollbacks) - 1; i >= 0; i-- {
+						if appliedRollbacks[i] != nil {
+							appliedRollbacks[i]()
+						}
 					}
-					return uErr
 				}
-				unlinkedAny = true
-				if rmErr := item.staged.RemoveBackupDir(); rmErr != nil {
-					return rmErr
+				for _, item := range planned {
+					if item.staged != nil {
+						rb, rErr := item.staged.ApplyFiles()
+						if rErr != nil {
+							rollbackAllApplied()
+							return rErr
+						}
+						appliedRollbacks = append(appliedRollbacks, rb)
+					} else if item.execFn != nil {
+						if rErr := item.execFn(); rErr != nil {
+							rollbackAllApplied()
+							return rErr
+						}
+					}
 				}
+				// Step 2 finalizes manifest unlink & backupDir cleanup across all agents.
+				unlinkedAny := false
+				for _, item := range planned {
+					if item.staged != nil {
+						if uErr := item.staged.UnlinkManifest(); uErr != nil {
+							if !unlinkedAny {
+								rollbackAllApplied()
+							}
+							return uErr
+						}
+						unlinkedAny = true
+						if rmErr := item.staged.RemoveBackupDir(); rmErr != nil {
+							return rmErr
+						}
+					}
+					e.UI.OK(fmt.Sprintf("已还原 %s 配置文件至安装前状态。", item.adapter.Meta().DisplayName))
+				}
+				return nil
+			}(); err != nil {
+				return err
 			}
-			e.UI.OK(fmt.Sprintf("已还原 %s 配置文件至安装前状态。", item.adapter.Meta().DisplayName))
 		}
 
 		installOpts := install.UninstallOptions{

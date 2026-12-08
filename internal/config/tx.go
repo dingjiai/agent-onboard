@@ -7,10 +7,48 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
+
+var (
+	commitGuardHooksMu sync.RWMutex
+	commitGuardEnterFn func()
+	commitGuardExitFn  func()
+)
+
+// SetCommitGuardHooks registers optional enter/exit callbacks invoked around live multi-file
+// configuration and manifest commits (`CommitMultiFileTx`, `PlanMultiFileRestore`, and
+// `PlanMultiFileStagedRestore`). Wired at the Composition Root (`cmd/agent-onboard/main.go`)
+// so 2nd-`Ctrl+C` waits (`UCI-3` / `RT-NEW-8`) protect active commits without upward import cycles.
+func SetCommitGuardHooks(enter, exit func()) {
+	commitGuardHooksMu.Lock()
+	commitGuardEnterFn = enter
+	commitGuardExitFn = exit
+	commitGuardHooksMu.Unlock()
+}
+
+// EnterCommitGuard marks the start of an atomic multi-file configuration/manifest commit
+// critical section using the registered hooks and returns an idempotent release closure.
+func EnterCommitGuard() (release func()) {
+	commitGuardHooksMu.RLock()
+	enter := commitGuardEnterFn
+	exit := commitGuardExitFn
+	commitGuardHooksMu.RUnlock()
+	if enter == nil && exit == nil {
+		return func() {}
+	}
+	if enter != nil {
+		enter()
+	}
+	return sync.OnceFunc(func() {
+		if exit != nil {
+			exit()
+		}
+	})
+}
 
 // FileFormat identifies the structured syntax of a managed config file.
 type FileFormat string
@@ -103,6 +141,9 @@ func CommitMultiFileTx(req MultiFileTxRequest) (*WriteResult, error) {
 			return nil, err
 		}
 	}
+
+	releaseGuard := EnterCommitGuard()
+	defer releaseGuard()
 
 	if err := os.MkdirAll(req.ConfigHome, 0o700); err != nil {
 		return nil, fmt.Errorf("创建配置目录失败：%w", err)
@@ -248,6 +289,9 @@ func PlanMultiFileRestore(req MultiFileRestoreRequest) (func() error, error) {
 		return nil, err
 	}
 	return func() error {
+		releaseGuard := EnterCommitGuard()
+		defer releaseGuard()
+
 		rollback, err := staged.ApplyFiles()
 		if err != nil {
 			return err
@@ -375,6 +419,9 @@ func PlanMultiFileStagedRestore(req MultiFileRestoreRequest) (*StagedRestorePlan
 	}
 
 	applyFiles := func() (func(), error) {
+		releaseGuard := EnterCommitGuard()
+		defer releaseGuard()
+
 		type undoEntry struct {
 			targetPath string
 			preBytes   []byte
@@ -419,6 +466,9 @@ func PlanMultiFileStagedRestore(req MultiFileRestoreRequest) (*StagedRestorePlan
 	}
 
 	unlinkManifest := func() error {
+		releaseGuard := EnterCommitGuard()
+		defer releaseGuard()
+
 		manifestPath := filepath.Join(req.BackupDir, ManifestFile)
 		if err := fsutil.RetryFileOp(func() error {
 			rmErr := os.Remove(manifestPath)
@@ -433,6 +483,9 @@ func PlanMultiFileStagedRestore(req MultiFileRestoreRequest) (*StagedRestorePlan
 	}
 
 	removeBackupDir := func() error {
+		releaseGuard := EnterCommitGuard()
+		defer releaseGuard()
+
 		if err := fsutil.RemoveAllWithRetry(req.BackupDir); err != nil {
 			return fmt.Errorf("清理备份目录 %s 失败：%w", req.BackupDir, err)
 		}

@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"reflect"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
@@ -209,7 +208,7 @@ func Parse(args []string) (Invocation, error) {
 		}, nil
 
 	case "configure":
-		opts, allowInsecureHTTP, showHelp, err := parseConfigureFlags("configure", rest[1:])
+		opts, showHelp, err := parseConfigureFlags("configure", rest[1:])
 		if err != nil {
 			return Invocation{
 				Command:        CommandConfigure,
@@ -234,11 +233,10 @@ func Parse(args []string) (Invocation, error) {
 				ShowBundleHint: true,
 			}, err
 		}
-		setConfigureAllowInsecureHTTP(&opts, allowInsecureHTTP)
 		return Invocation{
 			Command:           CommandConfigure,
 			Agent:             opts.Agent,
-			AllowInsecureHTTP: allowInsecureHTTP,
+			AllowInsecureHTTP: opts.AllowInsecureHTTP,
 			EnableDiagLog:     true,
 			ShowBundleHint:    true,
 			Configure:         opts,
@@ -346,7 +344,7 @@ func Parse(args []string) (Invocation, error) {
 
 	default:
 		if strings.HasPrefix(first, "-") {
-			opts, allowInsecureHTTP, showHelp, err := parseConfigureFlags("agent-onboard", rest)
+			opts, showHelp, err := parseConfigureFlags("agent-onboard", rest)
 			if err != nil {
 				return Invocation{
 					Command:        CommandOnboarding,
@@ -371,7 +369,6 @@ func Parse(args []string) (Invocation, error) {
 					ShowBundleHint: true,
 				}, err
 			}
-			setConfigureAllowInsecureHTTP(&opts, allowInsecureHTTP)
 			cmdKind := CommandOnboarding
 			if opts.Restore {
 				cmdKind = CommandConfigure
@@ -379,7 +376,7 @@ func Parse(args []string) (Invocation, error) {
 			return Invocation{
 				Command:           cmdKind,
 				Agent:             opts.Agent,
-				AllowInsecureHTTP: allowInsecureHTTP,
+				AllowInsecureHTTP: opts.AllowInsecureHTTP,
 				EnableDiagLog:     true,
 				ShowBundleHint:    true,
 				Configure:         opts,
@@ -573,11 +570,10 @@ func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
 	return opts, false, nil
 }
 
-func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, bool, error) {
+func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, error) {
 	var (
-		opts              engine.ConfigureOptions
-		agentFlag         agentFlagValue
-		allowInsecureHTTP bool
+		opts      engine.ConfigureOptions
+		agentFlag agentFlagValue
 	)
 	showHelp, err := runSubcommandFlagSet(name, args, excessArgsConfigure, func(fs *flag.FlagSet) {
 		fs.Var(&agentFlag, "agent", "")
@@ -586,10 +582,10 @@ func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, b
 		fs.BoolVar(&opts.Yes, "yes", false, "")
 		fs.BoolVar(&opts.Restore, "restore", false, "")
 		fs.BoolVar(&opts.Force, "force", false, "")
-		fs.BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "")
+		fs.BoolVar(&opts.AllowInsecureHTTP, "allow-insecure-http", false, "")
 	})
 	opts.Agent = agentFlag.val
-	return opts, allowInsecureHTTP, showHelp, err
+	return opts, showHelp, err
 }
 
 func parseUninstallFlags(args []string) (engine.UninstallOptions, bool, error) {
@@ -614,20 +610,6 @@ func parseUpdateFlags(args []string) (engine.UpdateOptions, bool, error) {
 		fs.StringVar(&opts.ManifestURL, "manifest", "", "")
 	})
 	return opts, showHelp, err
-}
-
-// setConfigureAllowInsecureHTTP forwards `--allow-insecure-http` into engine.ConfigureOptions
-// whenever the target struct defines `AllowInsecureHTTP bool`, keeping CLI compilation clean
-// across parallel branches without editing internal/engine.
-func setConfigureAllowInsecureHTTP(opts *engine.ConfigureOptions, allow bool) {
-	if opts == nil || !allow {
-		return
-	}
-	v := reflect.ValueOf(opts).Elem()
-	f := v.FieldByName("AllowInsecureHTTP")
-	if f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
-		f.SetBool(true)
-	}
 }
 
 func isRootHelpToken(tok string) bool {

@@ -1073,10 +1073,10 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("`doctor --bundle-out -h` must treat `-h` as bundle-out path, got %+v err=%v", invBundleDashH, err)
 	}
 
-	// 4. `configure --allow-insecure-http` parses cleanly and dispatches through narrow EngineRunner.
+	// 4. `configure --allow-insecure-http` parses cleanly into typed ConfigureOptions and dispatches through narrow EngineRunner.
 	invInsecure, err := Parse([]string{"configure", "--agent", "codex", "--base-url", "http://example.com/v1", "--yes", "--allow-insecure-http"})
-	if err != nil || !invInsecure.AllowInsecureHTTP {
-		t.Fatalf("expected --allow-insecure-http parsed cleanly, got %+v err=%v", invInsecure, err)
+	if err != nil || !invInsecure.AllowInsecureHTTP || !invInsecure.Configure.AllowInsecureHTTP {
+		t.Fatalf("expected --allow-insecure-http parsed cleanly into ConfigureOptions, got %+v err=%v", invInsecure, err)
 	}
 
 	spy := &spyEngineRunner{}
@@ -1085,7 +1085,7 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	if err := app.RunInvocation(context.Background(), invInsecure); err != nil {
 		t.Fatalf("RunInvocation configure failed: %v", err)
 	}
-	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "codex" || !spy.gotConfigureOpts.Yes {
+	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "codex" || !spy.gotConfigureOpts.Yes || !spy.gotConfigureOpts.AllowInsecureHTTP {
 		t.Fatalf("unexpected spy state: %+v", spy)
 	}
 }

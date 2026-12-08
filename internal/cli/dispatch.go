@@ -69,28 +69,37 @@ var (
 	commitGuardIdleCh chan struct{}
 )
 
-// EnterCommitGuard marks the start of a short atomic configuration/manifest commit critical
-// section (`UCI-3` / `RT-NEW-8`). While active, `cmd/agent-onboard/main.go`'s 2nd-`Ctrl+C`
-// handler waits up to a bounded grace window (`WaitForCommitGuard`) before calling `os.Exit(130)`.
-func EnterCommitGuard() (release func()) {
+// AcquireCommitGuard increments the active atomic config/manifest commit counter (`UCI-3` / `RT-NEW-8`).
+// Every call must be paired with ReleaseCommitGuard (prefer EnterCommitGuard for an idempotent closure).
+func AcquireCommitGuard() {
 	commitGuardMu.Lock()
 	if commitGuardActive == 0 {
 		commitGuardIdleCh = make(chan struct{})
 	}
 	commitGuardActive++
 	commitGuardMu.Unlock()
+}
 
-	return sync.OnceFunc(func() {
-		commitGuardMu.Lock()
-		if commitGuardActive > 0 {
-			commitGuardActive--
-			if commitGuardActive == 0 && commitGuardIdleCh != nil {
-				close(commitGuardIdleCh)
-				commitGuardIdleCh = nil
-			}
+// ReleaseCommitGuard decrements the active atomic config/manifest commit counter and unblocks
+// any 2nd-`Ctrl+C` WaitForCommitGuard waiter once all active commits complete.
+func ReleaseCommitGuard() {
+	commitGuardMu.Lock()
+	if commitGuardActive > 0 {
+		commitGuardActive--
+		if commitGuardActive == 0 && commitGuardIdleCh != nil {
+			close(commitGuardIdleCh)
+			commitGuardIdleCh = nil
 		}
-		commitGuardMu.Unlock()
-	})
+	}
+	commitGuardMu.Unlock()
+}
+
+// EnterCommitGuard marks the start of a short atomic configuration/manifest commit critical
+// section (`UCI-3` / `RT-NEW-8`). While active, `cmd/agent-onboard/main.go`'s 2nd-`Ctrl+C`
+// handler waits up to a bounded grace window (`WaitForCommitGuard`) before calling `os.Exit(130)`.
+func EnterCommitGuard() (release func()) {
+	AcquireCommitGuard()
+	return sync.OnceFunc(ReleaseCommitGuard)
 }
 
 // WaitForCommitGuard waits up to timeout for any active commit critical sections to complete.
@@ -174,10 +183,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		if err := a.validateResolvedAgent(inv.Configure.Agent); err != nil {
 			return err
 		}
-		if inv.Configure.Restore && inv.Configure.Yes {
-			release := EnterCommitGuard()
-			defer release()
-		}
 		return runner.RunConfigure(ctx, inv.Configure)
 
 	case CommandVerify:
@@ -192,10 +197,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 			if err := a.validateResolvedAgent(inv.Uninstall.Agent); err != nil {
 				return err
 			}
-		}
-		if inv.Uninstall.Yes {
-			release := EnterCommitGuard()
-			defer release()
 		}
 		return runner.RunUninstall(ctx, inv.Uninstall)
 

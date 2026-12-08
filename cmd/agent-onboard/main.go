@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/cli"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -47,6 +48,7 @@ type runDeps struct {
 	stopSignals           func(chan<- os.Signal)
 	forceExit             func(int)
 	commitGuardTimeout    time.Duration
+	setCommitGuardHooks   func(enter, exit func())
 	parseInvocation       func(args []string) (cli.Invocation, error)
 	setDeferredExitHook   func(register func(fn func()))
 	takePendingSelfDelete func() func()
@@ -98,6 +100,7 @@ func defaultRunDeps() runDeps {
 		stopSignals:           signal.Stop,
 		forceExit:             os.Exit,
 		commitGuardTimeout:    defaultCommitGuardTimeout,
+		setCommitGuardHooks:   config.SetCommitGuardHooks,
 		parseInvocation:       parseOnce,
 		setDeferredExitHook:   install.SetDeferredExitHook,
 		takePendingSelfDelete: install.TakePendingSelfDelete,
@@ -147,6 +150,13 @@ func runWithDeps(args []string, deps runDeps) int {
 		parseFn = cli.Parse
 	}
 	inv, _ := parseFn(args)
+
+	setCommitHooks := deps.setCommitGuardHooks
+	if setCommitHooks == nil {
+		setCommitHooks = config.SetCommitGuardHooks
+	}
+	setCommitHooks(cli.AcquireCommitGuard, cli.ReleaseCommitGuard)
+	defer setCommitHooks(nil, nil)
 
 	setHook := deps.setDeferredExitHook
 	if setHook == nil {
