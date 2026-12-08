@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 // ProxyMode describes how outbound HTTP requests are routed.
@@ -94,14 +97,31 @@ func ResolveProxyWith(
 		if dispHTTPS == "" {
 			dispHTTPS = envAll
 		}
+
+		alive := true
+		warning := ""
+		for _, candidate := range []string{envHTTP, envHTTPS, envAll} {
+			if candidate == "" {
+				continue
+			}
+			if _, parseErr := parseEnvProxyURL(candidate); parseErr != nil {
+				alive = false
+				warning = redact.ScrubText(fmt.Sprintf("环境变量代理配置无效或协议不受支持（%v）。", parseErr))
+				break
+			}
+		}
+
 		return ProxyConfig{
-			Mode:        ProxyModeEnv,
-			Source:      "env",
-			HTTPProxy:   stripProxyCredentials(dispHTTP),
-			HTTPSProxy:  stripProxyCredentials(dispHTTPS),
-			Bypass:      firstNonEmptyEnv(getenv, "NO_PROXY", "no_proxy"),
-			Alive:       true,
-			rawAllProxy: normalizeProxyURL(envAll, "http"),
+			Mode:          ProxyModeEnv,
+			Source:        "env",
+			HTTPProxy:     stripProxyCredentials(dispHTTP),
+			HTTPSProxy:    stripProxyCredentials(dispHTTPS),
+			Bypass:        firstNonEmptyEnv(getenv, "NO_PROXY", "no_proxy"),
+			Alive:         alive,
+			Warning:       warning,
+			rawHTTPProxy:  envHTTP,
+			rawHTTPSProxy: envHTTPS,
+			rawAllProxy:   envAll,
 		}
 	}
 
@@ -121,6 +141,7 @@ func ResolveProxyWith(
 			}
 			hostPort := extractProxyHostPort(probeSource)
 			if hostPort != "" {
+				safeHostPort := redact.ScrubText(hostPort)
 				probeCtx, cancel := context.WithTimeout(ctx, proxyProbeTimeout)
 				conn, dialErr := dialFn(probeCtx, "tcp", hostPort)
 				cancel()
@@ -136,7 +157,7 @@ func ResolveProxyWith(
 						Bypass:        bypass,
 						AutoConfigURL: safePAC,
 						Alive:         true,
-						ProbeTarget:   hostPort,
+						ProbeTarget:   safeHostPort,
 						rawHTTPProxy:  rawHTTP,
 						rawHTTPSProxy: rawHTTPS,
 					}
@@ -149,8 +170,8 @@ func ResolveProxyWith(
 					Bypass:        bypass,
 					AutoConfigURL: safePAC,
 					Alive:         false,
-					ProbeTarget:   hostPort,
-					Warning:       fmt.Sprintf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", hostPort),
+					ProbeTarget:   safeHostPort,
+					Warning:       redact.ScrubText(fmt.Sprintf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", safeHostPort)),
 				}
 			}
 		}
@@ -161,7 +182,7 @@ func ResolveProxyWith(
 				Source:        "direct",
 				AutoConfigURL: safePAC,
 				Alive:         true,
-				Warning:       fmt.Sprintf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", safePAC),
+				Warning:       redact.ScrubText(fmt.Sprintf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", safePAC)),
 			}
 		}
 	}
@@ -174,27 +195,241 @@ func ResolveProxyWith(
 	}
 }
 
+// EnvProxyFunc returns a zero-dependency http.Transport Proxy function backed directly
+// by the injected getenv callback (never frozen by stdlib http.ProxyFromEnvironment's
+// process-wide sync.Once cache, `NS-P1-4`). It rejects unsupported proxy schemes such
+// as socks4:// / socks4a:// with a clear redacted error and evaluates NO_PROXY with
+// full :port, leading-dot .domain subdomain, bare-domain, CIDR, and IPv6 zone-ID support.
+func EnvProxyFunc(getenv func(string) string) func(*http.Request) (*url.URL, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		envHTTP := firstNonEmptyEnv(getenv, "HTTP_PROXY", "http_proxy")
+		envHTTPS := firstNonEmptyEnv(getenv, "HTTPS_PROXY", "https_proxy")
+		envAll := firstNonEmptyEnv(getenv, "ALL_PROXY", "all_proxy")
+		noProxy := firstNonEmptyEnv(getenv, "NO_PROXY", "no_proxy")
+		return evalEnvProxy(req.URL, envHTTP, envHTTPS, envAll, noProxy)
+	}
+}
+
+func evalEnvProxy(target *url.URL, rawHTTP, rawHTTPS, rawAll, noProxy string) (*url.URL, error) {
+	if target == nil {
+		return nil, nil
+	}
+	if matchEnvNoProxy(target, noProxy) {
+		return nil, nil
+	}
+	var selected string
+	if strings.EqualFold(target.Scheme, "https") || strings.EqualFold(target.Scheme, "wss") {
+		selected = firstNonEmpty(rawHTTPS, rawAll)
+	} else {
+		selected = firstNonEmpty(rawHTTP, rawAll)
+	}
+	if selected == "" {
+		return nil, nil
+	}
+	return parseEnvProxyURL(selected)
+}
+
+func parseEnvProxyURL(raw string) (*url.URL, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	safeDisp := stripProxyCredentials(s)
+	if idx := strings.Index(s, "://"); idx > 0 {
+		scheme := strings.ToLower(strings.TrimSpace(s[:idx]))
+		if scheme == "socks" {
+			s = "socks5://" + s[idx+3:]
+			scheme = "socks5"
+		}
+		switch scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http、https、socks5、socks5h）：%s", scheme, safeDisp)
+		}
+	} else {
+		s = "http://" + s
+	}
+
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("无效的代理地址：%s", safeDisp)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return u, nil
+	default:
+		return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http、https、socks5、socks5h）：%s", u.Scheme, safeDisp)
+	}
+}
+
+func matchEnvNoProxy(target *url.URL, noProxy string) bool {
+	if target == nil {
+		return false
+	}
+	rawHost := strings.TrimSpace(target.Hostname())
+	if rawHost == "" {
+		return false
+	}
+	reqAddr, isReqIP := parseNormalizedNetIP(rawHost)
+	cleanHost := strings.TrimSuffix(strings.ToLower(rawHost), ".")
+	if cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") || (isReqIP && reqAddr.IsLoopback()) {
+		return true
+	}
+
+	noProxy = strings.TrimSpace(noProxy)
+	if noProxy == "" {
+		return false
+	}
+	reqPort := target.Port()
+	if reqPort == "" {
+		reqPort = defaultPortForScheme(target.Scheme)
+	}
+
+	for _, rawToken := range strings.Split(noProxy, ",") {
+		token := strings.TrimSpace(rawToken)
+		if token == "" {
+			continue
+		}
+		if token == "*" {
+			return true
+		}
+		if strings.Contains(token, "/") && !strings.Contains(token, "://") {
+			if pfx, err := netip.ParsePrefix(token); err == nil {
+				if isReqIP && pfx.Masked().Contains(reqAddr) {
+					return true
+				}
+			}
+			continue
+		}
+
+		ruleHost, rulePort := splitNoProxyHostPort(token)
+		if ruleHost == "" {
+			continue
+		}
+		if rulePort != "" && rulePort != reqPort {
+			continue
+		}
+
+		if ruleAddr, ok := parseNormalizedNetIP(ruleHost); ok {
+			if isReqIP && ruleAddr == reqAddr {
+				return true
+			}
+			continue
+		}
+		if isReqIP {
+			continue
+		}
+
+		rh := strings.TrimSuffix(strings.ToLower(ruleHost), ".")
+		switch {
+		case strings.HasPrefix(rh, "*."):
+			suffix := rh[1:] // ".domain.com"
+			if len(suffix) > 1 && strings.HasSuffix(cleanHost, suffix) {
+				return true
+			}
+		case strings.HasPrefix(rh, "."):
+			// Leading dot (.domain.com) matches subdomains strictly (api.domain.com, NOT domain.com).
+			if len(rh) > 1 && strings.HasSuffix(cleanHost, rh) {
+				return true
+			}
+		default:
+			if rh != "" && (cleanHost == rh || strings.HasSuffix(cleanHost, "."+rh)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitNoProxyHostPort(token string) (host, port string) {
+	s := strings.TrimSpace(token)
+	if s == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(s, "[") {
+		if h, p, err := net.SplitHostPort(s); err == nil {
+			return h, p
+		}
+		if strings.HasSuffix(s, "]") {
+			return s[1 : len(s)-1], ""
+		}
+		return s, ""
+	}
+	if strings.Count(s, ":") == 1 {
+		if h, p, err := net.SplitHostPort(s); err == nil && p != "" && isDigitsOnly(p) {
+			return h, p
+		}
+	}
+	return s, ""
+}
+
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func defaultPortForScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func parseNormalizedNetIP(host string) (netip.Addr, bool) {
+	s := strings.TrimSpace(host)
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	s = strings.TrimSuffix(s, ".")
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if strings.Contains(s, ":") && strings.Contains(strings.ToLower(s), "%25") {
+		if idx := strings.Index(strings.ToLower(s), "%25"); idx >= 0 {
+			s = s[:idx] + "%" + s[idx+3:]
+		}
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap().WithZone(""), true
+}
+
 // ProxyFunc returns an http.Transport Proxy function matching c.
 func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
 	switch c.Mode {
 	case ProxyModeEnv:
-		allURL := parseURLOrNil(c.rawAllProxy)
-		if allURL == nil {
-			return http.ProxyFromEnvironment
+		rawHTTP := c.rawHTTPProxy
+		rawHTTPS := c.rawHTTPSProxy
+		rawAll := c.rawAllProxy
+		if rawHTTP == "" && rawHTTPS == "" && rawAll == "" {
+			rawHTTP = c.HTTPProxy
+			rawHTTPS = c.HTTPSProxy
 		}
 		bypass := c.Bypass
 		return func(req *http.Request) (*url.URL, error) {
 			if req == nil || req.URL == nil {
 				return nil, nil
 			}
-			u, err := http.ProxyFromEnvironment(req)
-			if err != nil || u != nil {
-				return u, err
-			}
-			if shouldBypassEnvNoProxy(req.URL.Hostname(), bypass) {
-				return nil, nil
-			}
-			return allURL, nil
+			return evalEnvProxy(req.URL, rawHTTP, rawHTTPS, rawAll, bypass)
 		}
 	case ProxyModeWinINET:
 		if !c.Alive {
@@ -294,23 +529,42 @@ func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
 	if strings.EqualFold(prev.Method, http.MethodPost) && !strings.EqualFold(req.Method, http.MethodPost) {
 		return fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)
 	}
-	if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+	if canonicalURLAuthority(req.URL) != canonicalURLAuthority(prev.URL) {
 		for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
 			req.Header.Del(h)
 		}
 		if hasAuthHeader(prev) || hasAuthHeader(via[0]) {
-			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", prev.URL.Host, req.URL.Host)
+			return fmt.Errorf(
+				"refusing cross-host redirect with credentials from %s to %s",
+				redact.ScrubText(prev.URL.Host),
+				redact.ScrubText(req.URL.Host),
+			)
 		}
 	}
 	return nil
+}
+
+func canonicalURLAuthority(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	port := u.Port()
+	if port == "" {
+		port = defaultPortForScheme(u.Scheme)
+	}
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func hasAuthHeader(r *http.Request) bool {
 	return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "")
 }
 
-// ShouldBypass reports whether host matches the WinINET ProxyOverride rules or
-// is a loopback address (localhost, 127.0.0.1, ::1).
+// ShouldBypass reports whether host matches the WinINET ProxyOverride rules
+// (including CIDR ranges, `<local>`, and wildcards) or is a loopback address.
 func ShouldBypass(host, override string) bool {
 	h := normalizeHost(host)
 	if h == "" {
@@ -319,10 +573,15 @@ func ShouldBypass(host, override string) bool {
 	if isLoopbackHost(h) {
 		return true
 	}
+	hostAddr, isHostIP := parseNormalizedNetIP(h)
+
 	for _, token := range splitBypassList(override) {
 		p := strings.ToLower(strings.TrimSpace(token))
 		if p == "" {
 			continue
+		}
+		if p == "*" {
+			return true
 		}
 		if p == "<local>" {
 			if !strings.Contains(h, ".") && !strings.Contains(h, ":") {
@@ -330,9 +589,27 @@ func ShouldBypass(host, override string) bool {
 			}
 			continue
 		}
+		// Check CIDR prefixes BEFORE stripBypassSchemeAndPort truncates `/` (`NS-P1-5`).
+		if !strings.Contains(p, "://") && strings.Contains(p, "/") {
+			if pfx, err := netip.ParsePrefix(p); err == nil {
+				if isHostIP && pfx.Masked().Contains(hostAddr) {
+					return true
+				}
+				continue
+			}
+		}
+
 		p = stripBypassSchemeAndPort(p)
 		if p == "" {
 			continue
+		}
+		if isHostIP && !strings.ContainsAny(p, "*?") {
+			if ruleAddr, ok := parseNormalizedNetIP(p); ok {
+				if ruleAddr == hostAddr {
+					return true
+				}
+				continue
+			}
 		}
 		if strings.HasPrefix(p, ".") {
 			domain := strings.TrimPrefix(p, ".")
@@ -351,6 +628,8 @@ func ShouldBypass(host, override string) bool {
 // parseWinINETProxyServer parses both unified ("127.0.0.1:7890",
 // "http://127.0.0.1:7890") and per-scheme ("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=...")
 // WinINET ProxyServer strings into normalized HTTP and HTTPS proxy URLs.
+// When `socks=` is present alongside `http=` without an explicit `https=` entry,
+// `socks=` is used for HTTPS traffic rather than silently falling back to direct (`NS-P1-5`).
 func parseWinINETProxyServer(server string) (httpProxy, httpsProxy string) {
 	raw := strings.TrimSpace(server)
 	if raw == "" {
@@ -390,8 +669,11 @@ func parseWinINETProxyServer(server string) (httpProxy, httpsProxy string) {
 				}
 			}
 		}
-		if httpProxy == "" && httpsProxy == "" && socksProxy != "" {
-			return socksProxy, socksProxy
+		if httpProxy == "" && socksProxy != "" {
+			httpProxy = socksProxy
+		}
+		if httpsProxy == "" && socksProxy != "" {
+			httpsProxy = socksProxy
 		}
 		return httpProxy, httpsProxy
 	}
@@ -437,46 +719,10 @@ func normalizeProxyURL(raw, defaultScheme string) string {
 	return u.String()
 }
 
+// stripProxyCredentials delegates directly to internal/redact's grammar-based
+// proxy endpoint credential stripper (`NS-P0-3`, `B-NEW-3`).
 func stripProxyCredentials(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	hasScheme := strings.Contains(s, "://")
-	parseTarget := s
-	if !hasScheme {
-		parseTarget = "http://" + s
-	}
-	if u, err := url.Parse(parseTarget); err == nil && u.Host != "" {
-		u.User = nil
-		u.ForceQuery = false
-		u.RawQuery = ""
-		u.Fragment = ""
-		out := u.String()
-		if !hasScheme {
-			out = strings.TrimPrefix(out, "http://")
-		}
-		return out
-	}
-	if qf := strings.IndexAny(s, "?#"); qf >= 0 {
-		s = s[:qf]
-	}
-	prefix := ""
-	rest := s
-	if idx := strings.Index(s, "://"); idx >= 0 {
-		prefix = s[:idx+3]
-		rest = s[idx+3:]
-	}
-	authority := rest
-	pathPart := ""
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		authority = rest[:slash]
-		pathPart = rest[slash:]
-	}
-	if at := strings.LastIndex(authority, "@"); at >= 0 {
-		authority = authority[at+1:]
-	}
-	return prefix + authority + pathPart
+	return redact.StripProxyEndpointCredentials(raw)
 }
 
 func extractProxyHostPort(rawProxyURL string) string {
@@ -537,8 +783,17 @@ func normalizeHost(host string) string {
 	if h == "" {
 		return ""
 	}
-	if splitHost, _, err := net.SplitHostPort(h); err == nil {
-		h = splitHost
+	if strings.HasPrefix(h, "[") {
+		if splitHost, _, err := net.SplitHostPort(h); err == nil {
+			h = splitHost
+		} else {
+			h = strings.TrimPrefix(h, "[")
+			h = strings.TrimSuffix(h, "]")
+		}
+	} else if strings.Count(h, ":") == 1 {
+		if splitHost, _, err := net.SplitHostPort(h); err == nil {
+			h = splitHost
+		}
 	}
 	h = strings.TrimPrefix(h, "[")
 	h = strings.TrimSuffix(h, "]")
@@ -550,43 +805,8 @@ func isLoopbackHost(h string) bool {
 	if h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+	if addr, ok := parseNormalizedNetIP(h); ok && addr.IsLoopback() {
 		return true
-	}
-	return false
-}
-
-// shouldBypassEnvNoProxy applies standard NO_PROXY semantics (in addition to
-// ShouldBypass rules): bare domains match subdomains (e.g. "corp.local" matches
-// "api.corp.local") and CIDR blocks match contained IPs.
-func shouldBypassEnvNoProxy(host, noProxy string) bool {
-	if ShouldBypass(host, noProxy) {
-		return true
-	}
-	h := normalizeHost(host)
-	if h == "" {
-		return false
-	}
-	ip := net.ParseIP(h)
-	for _, token := range splitBypassList(noProxy) {
-		p := strings.ToLower(strings.TrimSpace(token))
-		if p == "" || p == "<local>" {
-			continue
-		}
-		if ip != nil && strings.Contains(p, "/") {
-			if _, cidr, err := net.ParseCIDR(p); err == nil && cidr.Contains(ip) {
-				return true
-			}
-			continue
-		}
-		p = stripBypassSchemeAndPort(p)
-		if p == "" || strings.ContainsAny(p, "*?") || net.ParseIP(p) != nil {
-			continue
-		}
-		domain := strings.TrimPrefix(p, ".")
-		if domain != "" && (h == domain || strings.HasSuffix(h, "."+domain)) {
-			return true
-		}
 	}
 	return false
 }

@@ -496,3 +496,153 @@ func TestProbeModelsUsesProxyConfigForDeadProxyHint(t *testing.T) {
 		t.Fatalf("expected dead WinINET proxy hint mentioning 127.0.0.1:7890, got Fix=%v", ue.Fix)
 	}
 }
+
+func TestNormalizeBaseURLRejectsEmbeddedUserinfoAndRedactsCredentials(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		forbidden []string
+	}{
+		{
+			name:      "standard_userinfo",
+			raw:       "https://alice:s3cr3tPass@api.example.com/v1",
+			forbidden: []string{"alice", "s3cr3tPass"},
+		},
+		{
+			name:      "username_only",
+			raw:       "https://myuser@api.example.com/v1",
+			forbidden: []string{"myuser@"},
+		},
+		{
+			name:      "slash_in_password",
+			raw:       "https://alice:pa/ssw0rd@api.example.com/v1",
+			forbidden: []string{"alice", "pa/ssw0rd", "ssw0rd"},
+		},
+		{
+			name:      "numeric_port_prefix_in_password",
+			raw:       "https://alice:123/topsecret@api.example.com/v1",
+			forbidden: []string{"alice", "123/topsecret", "topsecret"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NormalizeBaseURL(tc.raw)
+			if err == nil {
+				t.Fatalf("expected NormalizeBaseURL(%q) to reject userinfo, got %q", tc.raw, got)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) {
+				t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+			}
+			rendered := err.Error() + "\n" + ue.Cause
+			for _, secret := range tc.forbidden {
+				if strings.Contains(rendered, secret) {
+					t.Fatalf("NormalizeBaseURL error leaked %q:\n%s", secret, rendered)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeAndCandidateBaseURLsCaseInsensitiveV1(t *testing.T) {
+	norm, err := NormalizeBaseURL("  https://api.example.com/V1/  ")
+	if err != nil {
+		t.Fatalf("NormalizeBaseURL(/V1/): %v", err)
+	}
+	if norm != "https://api.example.com/v1" {
+		t.Fatalf("NormalizeBaseURL(/V1/) = %q, want https://api.example.com/v1", norm)
+	}
+
+	// Direct CandidateBaseURLs call with uppercase /V1 must NOT append /V1/v1.
+	cands := CandidateBaseURLs("https://api.example.com/V1")
+	if len(cands) != 1 || cands[0] != "https://api.example.com/V1" {
+		t.Fatalf("CandidateBaseURLs(/V1) = %v, want single candidate without /v1 duplication", cands)
+	}
+
+	ant, err := NormalizeAnthropicBaseURL("https://gw.example.com/proxy/V1/")
+	if err != nil {
+		t.Fatalf("NormalizeAnthropicBaseURL(/V1/): %v", err)
+	}
+	if ant != "https://gw.example.com/proxy" {
+		t.Fatalf("NormalizeAnthropicBaseURL(/V1/) = %q, want https://gw.example.com/proxy", ant)
+	}
+}
+
+func TestClassifyBaseURLTransport(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want BaseURLTransport
+	}{
+		// HTTPS & scheme-less (defaults to HTTPS)
+		{"https://api.openai.com/v1", TransportHTTPS},
+		{"HTTPS://192.168.1.50:8443/v1", TransportHTTPS},
+		{"api.anthropic.com", TransportHTTPS},
+
+		// Loopback HTTP
+		{"http://localhost:11434/v1", TransportLoopbackHTTP},
+		{"http://ollama.localhost:11434/v1", TransportLoopbackHTTP},
+		{"http://127.0.0.1:11434/v1", TransportLoopbackHTTP},
+		{"http://127.25.0.9:8000/v1", TransportLoopbackHTTP},
+		{"http://[::1]:11434/v1", TransportLoopbackHTTP},
+
+		// Private / Intranet / Tailscale / Link-Local HTTP
+		{"http://10.0.0.15:8000/v1", TransportPrivateHTTP},
+		{"http://172.16.0.1:8000/v1", TransportPrivateHTTP},
+		{"http://172.31.255.254:8000/v1", TransportPrivateHTTP},
+		{"http://192.168.1.100:11434/v1", TransportPrivateHTTP},
+		{"http://100.64.0.1:8000/v1", TransportPrivateHTTP},
+		{"http://100.100.100.100:8000/v1", TransportPrivateHTTP}, // Tailscale CGNAT
+		{"http://100.127.255.254:8000/v1", TransportPrivateHTTP},
+		{"http://[fc00::1]:8000/v1", TransportPrivateHTTP},
+		{"http://[fd12:3456:789a::1]:8000/v1", TransportPrivateHTTP},
+		{"http://[fe80::1]:11434/v1", TransportPrivateHTTP},
+		{"http://[fe80::1%eth0]:11434/v1", TransportPrivateHTTP},
+		{"http://[fe80::1%25eth0]:11434/v1", TransportPrivateHTTP},
+
+		// Public Plaintext HTTP
+		{"http://api.openai.com/v1", TransportPublicPlaintextHTTP},
+		{"http://relay.example.com:8080/v1", TransportPublicPlaintextHTTP},
+		{"http://8.8.8.8:8000/v1", TransportPublicPlaintextHTTP},
+		{"http://100.63.255.255:8000/v1", TransportPublicPlaintextHTTP}, // Below 100.64.0.0/10
+		{"http://100.128.0.1:8000/v1", TransportPublicPlaintextHTTP},    // Above 100.64.0.0/10
+		{"http://172.15.255.255:8000/v1", TransportPublicPlaintextHTTP},
+		{"http://172.32.0.1:8000/v1", TransportPublicPlaintextHTTP},
+		{"http://[2001:4860:4860::8888]:8000/v1", TransportPublicPlaintextHTTP},
+	}
+
+	for _, tc := range cases {
+		if got := ClassifyBaseURLTransport(tc.raw); got != tc.want {
+			t.Errorf("ClassifyBaseURLTransport(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestProtocolMetaOpenAI405FallbackAndOrgPrefixScoring(t *testing.T) {
+	if spec, ok := LookupProtocolMeta(ProtocolOpenAIResponses); !ok || spec.VerifyPath != "/responses" || spec.ModelsProbePath != "/models" {
+		t.Fatalf("unexpected OpenAI ProtocolMeta: %+v ok=%v", spec, ok)
+	}
+	if spec, ok := LookupProtocolMeta(ProtocolAnthropicMessages); !ok || spec.VerifyPath != "/v1/messages" || spec.ModelsProbePath != "/v1/messages/count_tokens" {
+		t.Fatalf("unexpected Anthropic ProtocolMeta: %+v ok=%v", spec, ok)
+	}
+
+	// OpenAI /models 405 Method Not Allowed degrades gracefully like 404.
+	srv405 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer srv405.Close()
+
+	res, err := ProbeModels(context.Background(), srv405.Client(), srv405.URL+"/v1", "sk-valid-key-12345678")
+	if err != nil {
+		t.Fatalf("expected 405 graceful fallback, got: %v", err)
+	}
+	if res.ModelsEndpointAvailable || res.SelectedModel != FallbackCodexModel {
+		t.Fatalf("unexpected 405 fallback result: %+v", res)
+	}
+
+	// Numeric org prefix ("org-100/...") must not outrank newer model version ("openai/gpt-5.4-codex").
+	picked := SelectDefaultCodexModel([]string{"org-100/gpt-5-codex", "openai/gpt-5.4-codex"})
+	if picked != "openai/gpt-5.4-codex" {
+		t.Fatalf("SelectDefaultCodexModel picked %q, want openai/gpt-5.4-codex", picked)
+	}
+}

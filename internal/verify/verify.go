@@ -1,17 +1,16 @@
 package verify
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -30,18 +29,12 @@ type ProbeResult struct {
 // ProbeResponses sends a minimal live request to POST <baseURL>/responses.
 // This is only triggered when the user explicitly runs `agent-onboard verify`.
 func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
-	var proxyCfg netutil.ProxyConfig
-	if len(proxy) > 0 {
-		proxyCfg = proxy[0]
+	normalizedBase, err := provider.NormalizeBaseURL(baseURL)
+	if err != nil {
+		return nil, err
 	}
-	if httpClient == nil {
-		if len(proxy) == 0 {
-			proxyCfg = netutil.ResolveProxy(ctx)
-		}
-		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
-	defer cancel()
+	meta := provider.ProtocolMeta[provider.ProtocolOpenAIResponses]
+	endpoint := strings.TrimRight(normalizedBase, "/") + meta.VerifyPath
 
 	payload := map[string]any{
 		"model":             model,
@@ -53,27 +46,33 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 		return nil, err
 	}
 
-	endpoint := strings.TrimRight(baseURL, "/") + "/responses"
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
+	var proxyPtr *netutil.ProxyConfig
+	if len(proxy) > 0 {
+		cfg := proxy[0]
+		proxyPtr = &cfg
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
 
-	start := time.Now()
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	probeRes, proxyCfg, reqErr := provider.DoJSONProbe(ctx, provider.JSONProbeOptions{
+		HTTPClient:   httpClient,
+		ProxyConfig:  proxyPtr,
+		Timeout:      defaultProbeTimeout,
+		MaxBodyBytes: maxProbeResponseBytes,
+		Method:       http.MethodPost,
+		Endpoint:     endpoint,
+		Headers: map[string]string{
+			"Authorization": "Bearer " + apiKey,
+		},
+		Body:    bodyBytes,
+		Secrets: []string{apiKey},
+	})
+	if reqErr != nil {
+		return nil, buildProbeNetworkError(endpoint, reqErr, apiKey, proxyCfg)
 	}
-	defer resp.Body.Close()
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
-	if err != nil {
-		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	if probeRes.StatusCode < 200 || probeRes.StatusCode >= 300 {
+		return nil, classifyProbeHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, model, meta.VerifyPath, meta.DisplayName)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, classifyProbeHTTPError(resp.StatusCode, data, resp.Header.Get("X-Request-Id"), apiKey, model, "/responses", "OpenAI Responses API（/v1/responses）")
+	if probeRes.HasErrorPayload {
+		return nil, buildHTTP200ErrorPayloadUserError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, meta.DisplayName)
 	}
 
 	var parsed struct {
@@ -86,7 +85,7 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil || (parsed.ID == "" && parsed.OutputText == "" && len(parsed.Output) == 0) {
+	if err := json.Unmarshal(probeRes.Body, &parsed); err != nil || (parsed.ID == "" && parsed.OutputText == "" && len(parsed.Output) == 0) {
 		return nil, &ui.UserError{
 			Title: "服务商返回了无法识别的 Responses 响应",
 			Cause: "接口返回 HTTP 200，但响应体不符合 OpenAI Responses API 格式。",
@@ -109,38 +108,27 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 		}
 		reply = strings.Join(parts, " ")
 	}
+	reply = redact.Redact(reply, apiKey)
 	if reply == "" {
 		reply = "(已收到有效响应)"
 	}
 
 	return &ProbeResult{
-		ResponseID: parsed.ID,
+		ResponseID: redact.SanitizeRequestID(parsed.ID, apiKey),
 		ReplyText:  reply,
-		Latency:    time.Since(start),
+		Latency:    probeRes.Latency,
 	}, nil
 }
 
 // ProbeAnthropicMessages sends a single minimal live request to POST <baseWithoutV1>/v1/messages
 // with "x-api-key", "anthropic-version: 2023-06-01", and max_tokens=16.
 func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
-	var proxyCfg netutil.ProxyConfig
-	if len(proxy) > 0 {
-		proxyCfg = proxy[0]
+	normalizedBase, err := provider.NormalizeAnthropicBaseURL(baseURL)
+	if err != nil {
+		return nil, err
 	}
-	if httpClient == nil {
-		if len(proxy) == 0 {
-			proxyCfg = netutil.ResolveProxy(ctx)
-		}
-		httpClient = netutil.NewHTTPClient(defaultProbeTimeout, proxyCfg)
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
-	defer cancel()
-
-	normalizedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if b, err := provider.NormalizeAnthropicBaseURL(normalizedBase); err == nil {
-		normalizedBase = b
-	}
-	endpoint := strings.TrimRight(normalizedBase, "/") + "/v1/messages"
+	meta := provider.ProtocolMeta[provider.ProtocolAnthropicMessages]
+	endpoint := strings.TrimRight(normalizedBase, "/") + meta.VerifyPath
 
 	payload := map[string]any{
 		"model":      model,
@@ -154,31 +142,34 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
+	var proxyPtr *netutil.ProxyConfig
+	if len(proxy) > 0 {
+		cfg := proxy[0]
+		proxyPtr = &cfg
 	}
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", provider.AnthropicVersion)
-	req.Header.Set("Content-Type", "application/json")
 
-	start := time.Now()
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	probeRes, proxyCfg, reqErr := provider.DoJSONProbe(ctx, provider.JSONProbeOptions{
+		HTTPClient:   httpClient,
+		ProxyConfig:  proxyPtr,
+		Timeout:      defaultProbeTimeout,
+		MaxBodyBytes: maxProbeResponseBytes,
+		Method:       http.MethodPost,
+		Endpoint:     endpoint,
+		Headers: map[string]string{
+			"x-api-key":         apiKey,
+			"anthropic-version": provider.AnthropicVersion,
+		},
+		Body:    bodyBytes,
+		Secrets: []string{apiKey},
+	})
+	if reqErr != nil {
+		return nil, buildProbeNetworkError(endpoint, reqErr, apiKey, proxyCfg)
 	}
-	defer resp.Body.Close()
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
-	if err != nil {
-		return nil, buildProbeNetworkError(endpoint, err, apiKey, proxyCfg)
+	if probeRes.StatusCode < 200 || probeRes.StatusCode >= 300 {
+		return nil, classifyProbeHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, model, meta.VerifyPath, meta.DisplayName)
 	}
-	reqID := resp.Header.Get("Request-Id")
-	if reqID == "" {
-		reqID = resp.Header.Get("X-Request-Id")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, classifyProbeHTTPError(resp.StatusCode, data, reqID, apiKey, model, "/v1/messages", "Anthropic Messages API（/v1/messages）")
+	if probeRes.HasErrorPayload {
+		return nil, buildHTTP200ErrorPayloadUserError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, meta.DisplayName)
 	}
 
 	var parsed struct {
@@ -188,7 +179,7 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := json.Unmarshal(probeRes.Body, &parsed); err != nil {
 		return nil, invalidAnthropicResponseError()
 	}
 
@@ -204,14 +195,28 @@ func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseUR
 	if parsed.ID == "" && reply == "" {
 		return nil, invalidAnthropicResponseError()
 	}
+	reply = redact.Redact(reply, apiKey)
 	if reply == "" {
 		reply = "(已收到有效响应)"
 	}
+
 	return &ProbeResult{
-		ResponseID: parsed.ID,
+		ResponseID: redact.SanitizeRequestID(parsed.ID, apiKey),
 		ReplyText:  reply,
-		Latency:    time.Since(start),
+		Latency:    probeRes.Latency,
 	}, nil
+}
+
+func buildHTTP200ErrorPayloadUserError(status int, errMsg, reqID, protocolLabel string) error {
+	suffix := provider.FormatAPIErrorSuffix(errMsg, reqID)
+	return &ui.UserError{
+		Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
+		Cause: fmt.Sprintf("服务商返回 HTTP %d，但响应体包含错误信息%s", status, suffix),
+		Fix: []string{
+			"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
+			fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", protocolLabel),
+		},
+	}
 }
 
 func invalidAnthropicResponseError() error {
@@ -233,31 +238,18 @@ func buildProbeNetworkError(endpoint string, err error, apiKey string, proxyCfg 
 	if _, hint := netutil.ClassifyNetworkError(err, proxyCfg); hint != "" {
 		fix = append([]string{hint}, fix...)
 	}
+	safeEndpoint := redact.StripURLCredentials(endpoint)
+	safeErr := provider.SanitizeTransportError(err, apiKey)
 	return &ui.UserError{
 		Title: "真实验活请求失败（网络连接异常）",
-		Cause: ui.ScrubLogText(fmt.Sprintf("请求 %s 失败：%v", endpoint, err), apiKey),
+		Cause: fmt.Sprintf("请求 %s 失败：%v", safeEndpoint, safeErr),
 		Fix:   fix,
-		Err:   err,
+		Err:   safeErr,
 	}
 }
 
-func classifyProbeHTTPError(status int, body []byte, reqID, apiKey, model, endpointLabel, protocolLabel string) error {
-	var apiErr struct {
-		Error struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(body, &apiErr)
-	msg := ui.ScrubLogText(strings.TrimSpace(apiErr.Error.Message), apiKey)
-	suffix := ""
-	if msg != "" {
-		suffix = "：" + msg
-	}
-	if reqID != "" {
-		suffix += fmt.Sprintf("（Request-ID: %s）", reqID)
-	}
+func classifyProbeHTTPError(status int, errMsg, reqID, model, endpointLabel, protocolLabel string) error {
+	suffix := provider.FormatAPIErrorSuffix(errMsg, reqID)
 
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:

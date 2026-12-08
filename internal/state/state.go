@@ -10,16 +10,57 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 )
 
-// ErrCorruptState indicates that state.json exists on disk but could not be parsed as valid JSON.
+// ErrCorruptState indicates that state.json exists on disk but could not be parsed as a valid JSON object.
 var ErrCorruptState = errors.New("状态文件已损坏")
+
+// ErrFutureSchemaVersion indicates that state.json was written by a newer agent-onboard release
+// whose schema_version exceeds CurrentSchemaVersion.
+var ErrFutureSchemaVersion = errors.New("状态文件版本高于当前程序支持的版本")
 
 const (
 	stateFileName        = "state.json"
 	CurrentSchemaVersion = 2
 	InstallKindNpm       = "npm"
 )
+
+// FutureSchemaError is returned when state.json carries a schema_version newer than
+// CurrentSchemaVersion (v2). ReadOnlyState preserves the parsed known fields so read-only
+// diagnostics (such as `doctor`) can inspect metadata without risking destructive overwrites.
+type FutureSchemaError struct {
+	SchemaVersion int
+	ToolVersion   string
+	AppHome       string
+	ReadOnlyState *State
+}
+
+func (e *FutureSchemaError) Error() string {
+	exeName := "agent-onboard.exe"
+	if runtime.GOOS != "windows" {
+		exeName = "agent-onboard"
+	}
+	binPath := `<AppHome>\bin\` + exeName
+	if cleanHome := cleanNonEmptyPath(e.AppHome); cleanHome != "" {
+		binPath = filepath.Join(cleanHome, "bin", exeName)
+	}
+	if tv := strings.TrimSpace(e.ToolVersion); tv != "" {
+		return fmt.Sprintf(
+			"%s：检测到 state.json 版本为 v%d（由 %s 写入，当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+			ErrFutureSchemaVersion.Error(), e.SchemaVersion, tv, CurrentSchemaVersion, binPath,
+		)
+	}
+	return fmt.Sprintf(
+		"%s：检测到 state.json 版本为 v%d（当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+		ErrFutureSchemaVersion.Error(), e.SchemaVersion, CurrentSchemaVersion, binPath,
+	)
+}
+
+func (e *FutureSchemaError) Unwrap() error {
+	return ErrFutureSchemaVersion
+}
 
 // ManagedRuntime tracks a shared managed runtime (e.g. portable Node.js) and the
 // deduplicated set of agent IDs currently depending on it.
@@ -100,8 +141,23 @@ func New(toolVersion string) *State {
 }
 
 // Load reads state.json from home. If it does not exist yet, an empty v2 State is returned.
-// Legacy schema_version 1 files are losslessly migrated in-memory to schema_version 2.
+// Legacy v1/v2 fields are migrated in-memory to canonical v2 structures.
+// Non-object JSON payloads (including `"null"`, arrays, scalars, and empty files) fail with
+// ErrCorruptState. Future schema versions (> CurrentSchemaVersion) fail closed with
+// *FutureSchemaError (unwrapping to ErrFutureSchemaVersion, NEVER ErrCorruptState).
 func Load(home, toolVersion string) (*State, error) {
+	st, err := LoadReadOnly(home, toolVersion)
+	if err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// LoadReadOnly parses state.json without modifying disk. When state.json has a future
+// schema_version (> CurrentSchemaVersion), LoadReadOnly returns BOTH the best-effort
+// read-only *State AND *FutureSchemaError (wrapping ErrFutureSchemaVersion) so read-only
+// flows such as `doctor` can inspect known metadata safely.
+func LoadReadOnly(home, toolVersion string) (*State, error) {
 	path := filepath.Join(home, stateFileName)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -110,10 +166,31 @@ func Load(home, toolVersion string) (*State, error) {
 		}
 		return nil, fmt.Errorf("读取状态文件失败：%w", err)
 	}
+	return parseStateBytes(home, data)
+}
+
+func parseStateBytes(home string, data []byte) (*State, error) {
+	if len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)) {
+		return nil, fmt.Errorf("%w: 检测到 UTF-16 编码，状态文件必须为 UTF-8 编码的 JSON 对象", ErrCorruptState)
+	}
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("%w: 状态文件不是有效的 JSON 对象", ErrCorruptState)
+	}
+
 	var s State
-	if err := json.Unmarshal(data, &s); err != nil {
+	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorruptState, err)
+	}
+	if s.SchemaVersion > CurrentSchemaVersion {
+		s.normalizeMapsAndSlices()
+		return &s, &FutureSchemaError{
+			SchemaVersion: s.SchemaVersion,
+			ToolVersion:   s.ToolVersion,
+			AppHome:       home,
+			ReadOnlyState: &s,
+		}
 	}
 	s.normalizeAndMigrate()
 	return &s, nil
@@ -143,6 +220,13 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 		s.AddSelfPathEntry(binDir)
 	}
 
+	npmPathEntryFor := func(installDir string) string {
+		if runtime.GOOS != "windows" && !isWindowsDrivePath(installDir) {
+			return filepath.Join(installDir, "bin")
+		}
+		return installDir
+	}
+
 	registerNpmAgent := func(agentID, installDir string) {
 		ag := s.EnsureAgent(agentID)
 		if ag == nil {
@@ -150,12 +234,10 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 		}
 		ag.InstallKind = InstallKindNpm
 		ag.ManagedInstall = true
-		ag.InstallDir = installDir
-		pathEntry := installDir
-		if runtime.GOOS != "windows" {
-			pathEntry = filepath.Join(installDir, "bin")
+		if ag.InstallDir == "" {
+			ag.InstallDir = installDir
 		}
-		s.AddAgentPathEntry(agentID, pathEntry)
+		s.AddAgentPathEntry(agentID, npmPathEntryFor(installDir))
 		if hasNode {
 			s.AddRuntimeUser("node", agentID)
 		}
@@ -178,11 +260,11 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 			continue
 		}
 		seen[id] = struct{}{}
-		if id == "codex" && s.Agents["codex"] != nil {
-			continue
-		}
 		agentNpmDir := filepath.Join(appHome, "agents", id, "npm")
 		if dirExists(agentNpmDir) {
+			// If codex has both legacy npm-global and agents/codex/npm on disk,
+			// registerNpmAgent preserves npm-global as primary InstallDir while also
+			// tracking agents/codex/npm's PATH entry so uninstall leaves no orphan PATH.
 			registerNpmAgent(id, agentNpmDir)
 		}
 	}
@@ -206,11 +288,26 @@ func (s *State) normalizeAndMigrate() {
 		s.Agents = map[string]*ManagedAgent{}
 	}
 
-	if s.SchemaVersion < CurrentSchemaVersion {
-		s.migrateV1ToV2()
+	// UCI-7: Run legacy ManagedNodeDir / ManagedNpmDir / ManagedCodex migration
+	// unconditionally for all SchemaVersion <= CurrentSchemaVersion (v1 and v2).
+	if s.SchemaVersion <= CurrentSchemaVersion {
+		s.migrateLegacyFields()
 	}
 
-	// Ensure map keys match struct IDs and deduplicate slice fields.
+	s.normalizeMapsAndSlices()
+}
+
+func (s *State) normalizeMapsAndSlices() {
+	if s.ConfigBackups == nil {
+		s.ConfigBackups = map[string]string{}
+	}
+	if s.Runtimes == nil {
+		s.Runtimes = map[string]*ManagedRuntime{}
+	}
+	if s.Agents == nil {
+		s.Agents = map[string]*ManagedAgent{}
+	}
+
 	for id, rt := range s.Runtimes {
 		if rt == nil {
 			delete(s.Runtimes, id)
@@ -238,7 +335,8 @@ func (s *State) normalizeAndMigrate() {
 	s.AddedPathEntries = dedupePaths(s.AddedPathEntries)
 }
 
-func (s *State) migrateV1ToV2() {
+func (s *State) migrateLegacyFields() {
+	wasV1 := s.SchemaVersion < CurrentSchemaVersion
 	nodeDir := cleanNonEmptyPath(s.ManagedNodeDir)
 	npmDir := cleanNonEmptyPath(s.ManagedNpmDir)
 	binDir := cleanNonEmptyPath(s.ManagedBinDir)
@@ -256,6 +354,7 @@ func (s *State) migrateV1ToV2() {
 
 	hasLegacyCodex := s.ManagedCodex || npmDir != "" || strings.TrimSpace(s.ConfigBackups["codex"]) != ""
 	if hasLegacyCodex {
+		hadCodexRecord := s.Agents["codex"] != nil
 		ag := s.EnsureAgent("codex")
 		if ag.InstallKind == "" {
 			ag.InstallKind = InstallKindNpm
@@ -270,17 +369,31 @@ func (s *State) migrateV1ToV2() {
 			ag.BackupDir = strings.TrimSpace(s.ConfigBackups["codex"])
 		}
 		if npmDir != "" {
-			ag.PathEntries = appendUniquePath(ag.PathEntries, npmDir)
 			npmBin := filepath.Join(npmDir, "bin")
-			if containsPathFold(s.AddedPathEntries, npmBin) {
-				ag.PathEntries = appendUniquePath(ag.PathEntries, npmBin)
+			hasRawInAdded := containsPathEntry(s.AddedPathEntries, npmDir)
+			hasBinInAdded := containsPathEntry(s.AddedPathEntries, npmBin)
+			switch {
+			case hasRawInAdded || hasBinInAdded:
+				if hasRawInAdded {
+					ag.PathEntries = appendUniquePath(ag.PathEntries, npmDir)
+				}
+				if hasBinInAdded {
+					ag.PathEntries = appendUniquePath(ag.PathEntries, npmBin)
+				}
+			case wasV1 || !hadCodexRecord:
+				if runtime.GOOS != "windows" && !isWindowsDrivePath(npmDir) {
+					ag.PathEntries = appendUniquePath(ag.PathEntries, npmBin)
+				} else {
+					ag.PathEntries = appendUniquePath(ag.PathEntries, npmDir)
+				}
 			}
 		}
-		for _, step := range s.CompletedSteps {
-			ag.CompletedSteps = appendUniqueString(ag.CompletedSteps, step)
+		if wasV1 || (!hadCodexRecord && len(ag.CompletedSteps) == 0) {
+			for _, step := range s.CompletedSteps {
+				ag.CompletedSteps = appendUniqueString(ag.CompletedSteps, step)
+			}
 		}
-		if nodeDir != "" {
-			ag.RequiredRuntimes = appendUniqueString(ag.RequiredRuntimes, "node")
+		if nodeDir != "" && (wasV1 || s.ManagedCodex || npmDir != "") {
 			s.AddRuntimeUser("node", "codex")
 		}
 	}
@@ -293,10 +406,28 @@ func (s *State) migrateV1ToV2() {
 }
 
 // Save atomically persists s to home/state.json.
+// Fails closed with *FutureSchemaError if s.SchemaVersion > CurrentSchemaVersion OR if
+// an existing state.json on disk already has schema_version > CurrentSchemaVersion.
 func Save(home string, s *State) error {
 	if s == nil {
 		return errors.New("state cannot be nil")
 	}
+	if s.SchemaVersion > CurrentSchemaVersion {
+		return &FutureSchemaError{
+			SchemaVersion: s.SchemaVersion,
+			ToolVersion:   s.ToolVersion,
+			AppHome:       home,
+			ReadOnlyState: s,
+		}
+	}
+
+	statePath := filepath.Join(home, stateFileName)
+	if existingRaw, err := os.ReadFile(statePath); err == nil {
+		if _, parseErr := parseStateBytes(home, existingRaw); errors.Is(parseErr, ErrFutureSchemaVersion) {
+			return parseErr
+		}
+	}
+
 	s.UpdatedAt = time.Now().UTC()
 	if s.SchemaVersion < CurrentSchemaVersion {
 		s.SchemaVersion = CurrentSchemaVersion
@@ -306,7 +437,7 @@ func Save(home string, s *State) error {
 		return fmt.Errorf("序列化状态失败：%w", err)
 	}
 	data = append(data, '\n')
-	return AtomicWriteFile(filepath.Join(home, stateFileName), data, 0o600)
+	return fsutil.AtomicWriteFile(statePath, data, 0o600)
 }
 
 // MarkStep records step as completed if not already present.
@@ -364,7 +495,8 @@ func (s *State) EnsureRuntime(id string) *ManagedRuntime {
 	return rt
 }
 
-// AddRuntimeUser idempotently registers agentID as a user of runtimeID.
+// AddRuntimeUser idempotently registers agentID as a user of runtimeID on both
+// Runtimes[runtimeID].UsedBy and Agents[agentID].RequiredRuntimes.
 func (s *State) AddRuntimeUser(runtimeID, agentID string) {
 	runtimeID = strings.TrimSpace(runtimeID)
 	agentID = strings.TrimSpace(agentID)
@@ -378,11 +510,20 @@ func (s *State) AddRuntimeUser(runtimeID, agentID string) {
 	}
 }
 
-// RemoveRuntimeUser removes agentID from runtimeID's UsedBy set and returns the
-// remaining user count (0 means the runtime is safe to garbage-collect).
+// RemoveRuntimeUser symmetrically removes agentID from runtimeID's UsedBy set and
+// removes runtimeID from agentID's RequiredRuntimes list, returning the remaining
+// runtime user count (0 means the runtime is safe to garbage-collect).
 func (s *State) RemoveRuntimeUser(runtimeID, agentID string) int {
 	runtimeID = strings.TrimSpace(runtimeID)
 	agentID = strings.TrimSpace(agentID)
+	if runtimeID == "" || agentID == "" {
+		return 0
+	}
+	if s.Agents != nil {
+		if ag := s.Agents[agentID]; ag != nil {
+			ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
+		}
+	}
 	if s.Runtimes == nil {
 		return 0
 	}
@@ -390,13 +531,7 @@ func (s *State) RemoveRuntimeUser(runtimeID, agentID string) int {
 	if !ok || rt == nil {
 		return 0
 	}
-	filtered := make([]string, 0, len(rt.UsedBy))
-	for _, u := range rt.UsedBy {
-		if u != agentID {
-			filtered = append(filtered, u)
-		}
-	}
-	rt.UsedBy = filtered
+	rt.UsedBy = removeString(rt.UsedBy, agentID)
 	return len(rt.UsedBy)
 }
 
@@ -447,9 +582,18 @@ func (s *State) HasAgentStep(agentID, step string) bool {
 	return containsString(ag.CompletedSteps, step)
 }
 
-// RemoveAgent removes agentID from Agents and ConfigBackups (and legacy codex fields when id=="codex").
+// RemoveAgent removes agentID from Agents, ConfigBackups, every runtime's UsedBy list,
+// and legacy codex fields when agentID == "codex".
 func (s *State) RemoveAgent(agentID string) {
 	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return
+	}
+	for _, rt := range s.Runtimes {
+		if rt != nil {
+			rt.UsedBy = removeString(rt.UsedBy, agentID)
+		}
+	}
 	if s.Agents != nil {
 		delete(s.Agents, agentID)
 	}
@@ -462,9 +606,18 @@ func (s *State) RemoveAgent(agentID string) {
 	}
 }
 
-// RemoveRuntime removes runtimeID from Runtimes (and legacy node fields when id=="node").
+// RemoveRuntime removes runtimeID from Runtimes, every agent's RequiredRuntimes list,
+// and legacy node fields when runtimeID == "node".
 func (s *State) RemoveRuntime(runtimeID string) {
 	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return
+	}
+	for _, ag := range s.Agents {
+		if ag != nil {
+			ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
+		}
+	}
 	if s.Runtimes != nil {
 		delete(s.Runtimes, runtimeID)
 	}
@@ -506,7 +659,7 @@ func (s *State) ExclusivePathEntriesForAgent(agentID string) []string {
 
 	var exclusive []string
 	for _, p := range target.PathEntries {
-		if !containsPathFold(kept, p) {
+		if !containsPathEntry(kept, p) {
 			exclusive = appendUniquePath(exclusive, p)
 		}
 	}
@@ -545,7 +698,7 @@ func (s *State) ExclusivePathEntriesForRuntime(runtimeID string) []string {
 
 	var exclusive []string
 	for _, p := range target.PathEntries {
-		if !containsPathFold(kept, p) {
+		if !containsPathEntry(kept, p) {
 			exclusive = appendUniquePath(exclusive, p)
 		}
 	}
@@ -591,7 +744,7 @@ func (s *State) RemoveTrackedPathEntries(entries []string) {
 	}
 	filtered := make([]string, 0, len(s.AddedPathEntries))
 	for _, existing := range s.AddedPathEntries {
-		if !containsPathFold(entries, existing) {
+		if !containsPathEntry(entries, existing) {
 			filtered = append(filtered, existing)
 		}
 	}
@@ -610,24 +763,42 @@ func cleanNonEmptyPath(p string) string {
 	return clean
 }
 
+func isWindowsDrivePath(p string) bool {
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
+}
+
+func samePathEntry(a, b string) bool {
+	ca := cleanNonEmptyPath(a)
+	cb := cleanNonEmptyPath(b)
+	if ca == "" || cb == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" || isWindowsDrivePath(ca) || isWindowsDrivePath(cb) {
+		na := strings.TrimRight(strings.ReplaceAll(ca, "/", `\`), `\`)
+		nb := strings.TrimRight(strings.ReplaceAll(cb, "/", `\`), `\`)
+		return strings.EqualFold(na, nb)
+	}
+	return ca == cb
+}
+
 func appendUniquePath(list []string, entry string) []string {
 	clean := cleanNonEmptyPath(entry)
 	if clean == "" {
 		return list
 	}
-	if containsPathFold(list, clean) {
+	if containsPathEntry(list, clean) {
 		return list
 	}
 	return append(list, clean)
 }
 
-func containsPathFold(list []string, target string) bool {
+func containsPathEntry(list []string, target string) bool {
 	cleanTarget := cleanNonEmptyPath(target)
 	if cleanTarget == "" {
 		return false
 	}
 	for _, existing := range list {
-		if strings.EqualFold(cleanNonEmptyPath(existing), cleanTarget) {
+		if samePathEntry(existing, cleanTarget) {
 			return true
 		}
 	}
@@ -651,6 +822,22 @@ func appendUniqueString(list []string, item string) []string {
 		return list
 	}
 	return append(list, item)
+}
+
+func removeString(list []string, target string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, existing := range list {
+		if existing != target {
+			out = append(out, existing)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func containsString(list []string, item string) bool {

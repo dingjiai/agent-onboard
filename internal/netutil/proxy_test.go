@@ -874,4 +874,260 @@ func TestClassifyNetworkErrorDNSHostWithCertificateSubstring(t *testing.T) {
 	if cat != "dns" || !strings.Contains(hint, "DNS") {
 		t.Fatalf("DNSError for hostname containing 'certificate' misclassified as cat=%q hint=%q", cat, hint)
 	}
+
+	// Timeout on a URL containing "certificate" must also classify as timeout, not tls.
+	timeoutErr := fmt.Errorf("Get https://certificate.example.com/v1: %w", context.DeadlineExceeded)
+	cat2, _ := ClassifyNetworkError(timeoutErr, direct)
+	if cat2 != "timeout" {
+		t.Fatalf("Timeout on URL containing 'certificate' misclassified as %q, want timeout", cat2)
+	}
+}
+
+func TestStripProxyCredentialsSlashQueryHashAndNumericPortPasswords(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		want      string
+		forbidden []string
+	}{
+		{
+			name:      "slash_in_password_pac",
+			raw:       "http://user:pa/ss@proxy:8080/pac",
+			want:      "http://proxy:8080/pac",
+			forbidden: []string{"user", "pa/ss", ":pa", "ss@"},
+		},
+		{
+			name:      "question_and_hash_in_password",
+			raw:       "http://user:p/a?s#s@127.0.0.1:7890",
+			want:      "http://127.0.0.1:7890",
+			forbidden: []string{"user", "p/a", "s#s"},
+		},
+		{
+			name:      "numeric_port_prefix_in_password_url_parse_trap",
+			raw:       "http://user:123/secret@proxy:8080",
+			want:      "http://proxy:8080",
+			forbidden: []string{"user", "123", "secret"},
+		},
+		{
+			name:      "domain_slash_in_username_url_parse_trap",
+			raw:       "http://DOMAIN/user:secret@proxy:8080",
+			want:      "http://proxy:8080",
+			forbidden: []string{"DOMAIN", "user", "secret"},
+		},
+		{
+			name:      "clean_pac_url_with_query_email_preserved",
+			raw:       "http://proxy:8080/pac?id=u@corp.com",
+			want:      "http://proxy:8080/pac",
+			forbidden: []string{"u@corp.com", "id="},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stripProxyCredentials(tc.raw)
+			if got != tc.want {
+				t.Fatalf("stripProxyCredentials(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			for _, secret := range tc.forbidden {
+				if strings.Contains(got, secret) {
+					t.Fatalf("stripProxyCredentials(%q) leaked %q in %q", tc.raw, secret, got)
+				}
+			}
+		})
+	}
+}
+
+func TestEnvProxyFuncDynamicGetenvSocks4RejectionAndNoProxyNetIP(t *testing.T) {
+	// 1. Dynamic injected getenv (never frozen by stdlib envProxyOnce).
+	currentEnv := map[string]string{
+		"HTTP_PROXY":  "http://127.0.0.1:7001",
+		"HTTPS_PROXY": "http://127.0.0.1:7002",
+	}
+	pf := EnvProxyFunc(func(k string) string { return currentEnv[k] })
+
+	reqHTTPS, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1/models", nil)
+	u1, err := pf(reqHTTPS)
+	if err != nil || u1 == nil || u1.String() != "http://127.0.0.1:7002" {
+		t.Fatalf("first dynamic call = %v err=%v, want http://127.0.0.1:7002", u1, err)
+	}
+
+	// Mutate injected map without touching process env -> immediately takes effect!
+	currentEnv["HTTPS_PROXY"] = "socks5://127.0.0.1:9050"
+	u2, err := pf(reqHTTPS)
+	if err != nil || u2 == nil || u2.String() != "socks5://127.0.0.1:9050" {
+		t.Fatalf("second dynamic call = %v err=%v, want socks5://127.0.0.1:9050", u2, err)
+	}
+
+	// Verify two separate ResolveProxyWith configs use their own injected getenv.
+	cfgA := ResolveProxyWith(
+		context.Background(),
+		func(k string) string {
+			if k == "HTTPS_PROXY" {
+				return "http://127.0.0.1:8001"
+			}
+			return ""
+		},
+		nil,
+		nil,
+	)
+	cfgB := ResolveProxyWith(
+		context.Background(),
+		func(k string) string {
+			if k == "HTTPS_PROXY" {
+				return "http://127.0.0.1:8002"
+			}
+			return ""
+		},
+		nil,
+		nil,
+	)
+	uA, errA := cfgA.ProxyFunc()(reqHTTPS)
+	uB, errB := cfgB.ProxyFunc()(reqHTTPS)
+	if errA != nil || uA == nil || uA.String() != "http://127.0.0.1:8001" {
+		t.Fatalf("cfgA proxy = %v err=%v", uA, errA)
+	}
+	if errB != nil || uB == nil || uB.String() != "http://127.0.0.1:8002" {
+		t.Fatalf("cfgB proxy = %v err=%v", uB, errB)
+	}
+
+	// 2. Reject unsupported socks4:// and socks4a:// clearly (never false-live direct fallback!).
+	for _, scheme := range []string{"socks4", "socks4a"} {
+		badProxy := scheme + "://alice:topsecret@127.0.0.1:1080"
+		badCfg := ResolveProxyWith(
+			context.Background(),
+			func(k string) string {
+				if k == "ALL_PROXY" {
+					return badProxy
+				}
+				return ""
+			},
+			nil,
+			nil,
+		)
+		if badCfg.Alive {
+			t.Fatalf("expected Alive=false for unsupported %s, got %+v", scheme, badCfg)
+		}
+		if badCfg.Warning == "" || strings.Contains(badCfg.Warning, "topsecret") || strings.Contains(badCfg.Warning, "alice") {
+			t.Fatalf("expected redacted warning for %s, got %q", scheme, badCfg.Warning)
+		}
+		gotU, gotErr := badCfg.ProxyFunc()(reqHTTPS)
+		if gotErr == nil || gotU != nil {
+			t.Fatalf("expected error from ProxyFunc for unsupported %s, got u=%v err=%v", scheme, gotU, gotErr)
+		}
+		if strings.Contains(gotErr.Error(), "topsecret") || strings.Contains(gotErr.Error(), "alice") {
+			t.Fatalf("ProxyFunc error leaked credentials for %s: %v", scheme, gotErr)
+		}
+	}
+
+	// 3. NO_PROXY :port, leading-dot .domain subdomain-only, bare domain, CIDR, and IPv6 zone IDs.
+	noProxyEnv := map[string]string{
+		"ALL_PROXY": "http://127.0.0.1:7890",
+		"NO_PROXY":  "port.example:8080,tls.example:443,.subonly.local,bare.local,10.0.0.0/8,fd00::/8,fe80::1,[2001:db8::1]:8443",
+	}
+	noProxyPF := EnvProxyFunc(func(k string) string { return noProxyEnv[k] })
+
+	cases := []struct {
+		rawURL     string
+		wantBypass bool
+	}{
+		{"http://port.example:8080/api", true},
+		{"http://port.example/api", false},
+		{"https://port.example/api", false},
+		{"https://tls.example/api", true},
+		{"http://tls.example/api", false},
+		{"https://api.subonly.local/v1", true},
+		{"https://subonly.local/v1", false}, // leading-dot .subonly.local is subdomain-only!
+		{"https://bare.local/v1", true},
+		{"https://api.bare.local/v1", true},
+		{"http://10.25.30.40:9000/v1", true},
+		{"http://11.0.0.1:9000/v1", false},
+		{"http://[fd12:3456::9]:8000/v1", true},
+		{"http://[fe80::1%25eth0]:11434/v1", true},
+		{"https://[2001:0db8:0:0::1]:8443/v1", true},
+		{"https://[2001:0db8:0:0::1]:443/v1", false},
+	}
+	for _, tc := range cases {
+		req, err := http.NewRequest(http.MethodGet, tc.rawURL, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", tc.rawURL, err)
+		}
+		got, err := noProxyPF(req)
+		if err != nil {
+			t.Fatalf("noProxyPF(%q) unexpected err: %v", tc.rawURL, err)
+		}
+		bypassed := got == nil
+		if bypassed != tc.wantBypass {
+			t.Errorf("noProxyPF(%q) bypassed=%v (proxy=%v), want %v", tc.rawURL, bypassed, got, tc.wantBypass)
+		}
+	}
+}
+
+func TestWinINETMixedHTTPAndSocksFallbackAndCIDRShouldBypass(t *testing.T) {
+	// 1. WinINET "http=...;socks=..." routes HTTP via http= and HTTPS via socks= when https= is absent.
+	cfg := ResolveProxyWith(
+		context.Background(),
+		func(string) string { return "" },
+		func() (WinINETSettings, error) {
+			return WinINETSettings{
+				Enabled:  true,
+				Server:   "http=127.0.0.1:7890;socks=127.0.0.1:1080",
+				Override: "10.0.0.0/8;192.168.1.0/24;fc00::/7;<local>",
+			}, nil
+		},
+		func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	)
+	if cfg.Mode != ProxyModeWinINET || !cfg.Alive {
+		t.Fatalf("expected live ProxyModeWinINET, got %+v", cfg)
+	}
+	if cfg.HTTPProxy != "http://127.0.0.1:7890" {
+		t.Fatalf("HTTPProxy = %q, want http://127.0.0.1:7890", cfg.HTTPProxy)
+	}
+	if cfg.HTTPSProxy != "socks5://127.0.0.1:1080" {
+		t.Fatalf("HTTPSProxy = %q, want socks5://127.0.0.1:1080", cfg.HTTPSProxy)
+	}
+
+	pf := cfg.ProxyFunc()
+	httpReq, _ := http.NewRequest(http.MethodGet, "http://example.com/file", nil)
+	httpsReq, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1/models", nil)
+	if u, err := pf(httpReq); err != nil || u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("WinINET mixed HTTP = %v err=%v, want http://127.0.0.1:7890", u, err)
+	}
+	if u, err := pf(httpsReq); err != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("WinINET mixed HTTPS = %v err=%v, want socks5://127.0.0.1:1080", u, err)
+	}
+
+	// 2. ShouldBypass CIDR ranges must NOT truncate "/8" or "/7" as URL paths!
+	cidrOverride := "10.0.0.0/8;192.168.1.0/24;fc00::/7;fe80::/10"
+	cidrCases := []struct {
+		host string
+		want bool
+	}{
+		{"10.1.2.3", true},
+		{"10.255.255.254:8080", true},
+		{"11.0.0.1", false},
+		{"192.168.1.55", true},
+		{"192.168.2.55", false},
+		{"[fd00::1234]:8080", true},
+		{"[fe80::1%eth0]:11434", true},
+		{"[2001:4860:4860::8888]", false},
+	}
+	for _, tc := range cidrCases {
+		if got := ShouldBypass(tc.host, cidrOverride); got != tc.want {
+			t.Errorf("ShouldBypass(%q, %q) = %v, want %v", tc.host, cidrOverride, got, tc.want)
+		}
+	}
+
+	// 3. Same-origin redirect normalizing implicit default port (host vs host:443) succeeds.
+	client := NewHTTPClient(5*time.Second, ProxyConfig{Mode: ProxyModeDirect, Alive: true})
+	prev, _ := http.NewRequest(http.MethodPost, "https://api.example.com/v1/responses", nil)
+	prev.Header.Set("Authorization", "Bearer sk-test-12345678")
+	nextExplicit443, _ := http.NewRequest(http.MethodPost, "https://api.example.com:443/v2/responses", nil)
+	nextExplicit443.Header.Set("Authorization", "Bearer sk-test-12345678")
+	if err := client.CheckRedirect(nextExplicit443, []*http.Request{prev}); err != nil {
+		t.Fatalf("expected same-origin redirect with explicit :443 to succeed, got: %v", err)
+	}
 }

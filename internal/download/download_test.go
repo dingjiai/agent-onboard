@@ -5,13 +5,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -916,5 +921,372 @@ func TestFetchFileFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
 		if count := strings.Count(ue.Err.Error(), prefix); count != 1 {
 			t.Fatalf("expected %q once in UserError.Err, got %d:\n%s", prefix, count, ue.Err.Error())
 		}
+	}
+}
+
+func TestPreDownloadSHA256FormatValidationRejectsBeforeHTTP(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("should-never-be-fetched"))
+	}))
+	defer srv.Close()
+
+	malformed := []string{
+		"",
+		"   ",
+		"abc123",
+		strings.Repeat("a", 63),
+		strings.Repeat("a", 65),
+		strings.Repeat("g", 64),
+		strings.Repeat("a", 63) + "!",
+	}
+
+	dest := filepath.Join(t.TempDir(), "no-fetch.bin")
+	for _, bad := range malformed {
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/payload.bin",
+			DestPath:       dest,
+			ExpectedSHA256: bad,
+			HTTPClient:     srv.Client(),
+		}); err == nil {
+			t.Fatalf("FetchFile accepted invalid ExpectedSHA256 %q", bad)
+		}
+		if err := FetchFileFromMirrors(
+			context.Background(),
+			srv.Client(),
+			[]string{srv.URL + "/m1", srv.URL + "/m2"},
+			dest,
+			bad,
+			nil,
+		); err == nil {
+			t.Fatalf("FetchFileFromMirrors accepted invalid ExpectedSHA256 %q", bad)
+		}
+	}
+
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("expected 0 HTTP requests on malformed ExpectedSHA256, got %d", got)
+	}
+}
+
+func TestResume206RightBoundaryAndTruncatedBodyShortReadRecovery(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	sum := sha256.Sum256(payload)
+	validHash := hex.EncodeToString(sum[:])
+
+	t.Run("resumed 206 partial slice bytes 10-19/62 resets part and recovers cleanly", func(t *testing.T) {
+		var hits atomic.Int32
+		var secondRange string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			if n == 1 {
+				w.Header().Set("Content-Range", "bytes 10-19/62")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[10:20])
+				return
+			}
+			secondRange = r.Header.Get("Range")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "slice206.bin")
+		if err := os.WriteFile(dest+".part", payload[:10], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/slice206.bin",
+			DestPath:       dest,
+			ExpectedSHA256: validHash,
+			HTTPClient:     srv.Client(),
+			MaxRetries:     2,
+		}); err != nil {
+			t.Fatalf("FetchFile recovery after partial-slice 206 failed: %v", err)
+		}
+		if hits.Load() != 2 || secondRange != "" {
+			t.Fatalf("expected 2 hits and clean non-Range retry, got hits=%d secondRange=%q", hits.Load(), secondRange)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("recovered payload mismatch: err=%v got=%q", err, string(got))
+		}
+	})
+
+	t.Run("truncated HTTP 200 short-read preserves .part and resumes remaining bytes", func(t *testing.T) {
+		var hits atomic.Int32
+		var secondRange string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			if n == 1 {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Errorf("ResponseWriter does not support Hijacker")
+					return
+				}
+				conn, rw, err := hj.Hijack()
+				if err != nil {
+					t.Errorf("Hijack: %v", err)
+					return
+				}
+				_, _ = fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(payload))
+				_, _ = rw.Write(payload[:25])
+				_ = rw.Flush()
+				_ = conn.Close()
+				return
+			}
+			secondRange = r.Header.Get("Range")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 25-%d/%d", len(payload)-1, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[25:])
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(t.TempDir(), "shortread.bin")
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/shortread.bin",
+			DestPath:       dest,
+			ExpectedSHA256: validHash,
+			HTTPClient:     srv.Client(),
+			MaxRetries:     2,
+		}); err != nil {
+			t.Fatalf("FetchFile short-read resume failed: %v", err)
+		}
+		if hits.Load() != 2 || secondRange != "bytes=25-" {
+			t.Fatalf("expected 2 hits with Range='bytes=25-', got hits=%d secondRange=%q", hits.Load(), secondRange)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("resumed payload mismatch: err=%v got=%q", err, string(got))
+		}
+	})
+}
+
+func TestIsRetryableErrorExplicitTransientAllowlist(t *testing.T) {
+	nonRetryable := []struct {
+		name string
+		err  error
+	}{
+		{"x509_unknown_authority", x509.UnknownAuthorityError{}},
+		{"x509_expired", x509.CertificateInvalidError{Reason: x509.Expired}},
+		{"x509_hostname", x509.HostnameError{Host: "evil.example"}},
+		{"tls_record_header", tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}},
+		{"tls_cert_verify", &tls.CertificateVerificationError{Err: errors.New("bad cert")}},
+		{"wrapped_x509_string", errors.New("Get https://example.com: x509: certificate signed by unknown authority")},
+		{"os_path_error_disk_full", &os.PathError{Op: "write", Path: "a.part", Err: errors.New("no space left on device")}},
+		{"os_permission", fmt.Errorf("open dest: %w", os.ErrPermission)},
+		{"invalid_sha256", &InvalidSHA256Error{Raw: "bad", Reason: "invalid"}},
+		{"redirect_downgrade_refused", errors.New("Get http://example.com: refusing redirect downgrade from https to http")},
+		{"cross_host_auth_redirect", errors.New("refusing cross-host redirect with credentials")},
+		{"permanent_dns_nxdomain", &net.DNSError{Err: "no such host", Name: "missing.invalid", IsNotFound: true}},
+		{"http_501_not_implemented", &HTTPStatusError{StatusCode: http.StatusNotImplemented}},
+		{"unknown_bug_error", errors.New("unexpected json syntax error at offset 12")},
+	}
+	for _, tc := range nonRetryable {
+		if IsRetryableError(tc.err) {
+			t.Errorf("IsRetryableError(%s: %v) = true, want false", tc.name, tc.err)
+		}
+	}
+
+	retryable := []struct {
+		name string
+		err  error
+	}{
+		{"unexpected_eof", io.ErrUnexpectedEOF},
+		{"eof", io.EOF},
+		{"temp_dns", &net.DNSError{Err: "server misbehaving", Name: "example.com", IsTemporary: true}},
+		{"timeout_dns", &net.DNSError{Err: "i/o timeout", Name: "example.com", IsTimeout: true}},
+		{"net_op_dial_refused", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}},
+		{"tls_handshake_timeout", errors.New("net/http: TLS handshake timeout")},
+		{"part_reset_206", &partResetRetryError{msg: "bad 206"}},
+		{"http2_goaway", errors.New("http2: server sent GOAWAY and closed the connection")},
+	}
+	for _, tc := range retryable {
+		if !IsRetryableError(tc.err) {
+			t.Errorf("IsRetryableError(%s: %v) = false, want true", tc.name, tc.err)
+		}
+	}
+
+	// Verify FetchFile makes strictly 1 attempt (zero retries) when transport returns an x509 error.
+	var tlsHits atomic.Int32
+	tlsFailClient := &http.Client{
+		Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			tlsHits.Add(1)
+			return nil, x509.UnknownAuthorityError{}
+		}),
+	}
+	err := FetchFile(context.Background(), Options{
+		URL:            "https://bad-cert.example.invalid/node.zip",
+		DestPath:       filepath.Join(t.TempDir(), "node.zip"),
+		ExpectedSHA256: strings.Repeat("a", 64),
+		HTTPClient:     tlsFailClient,
+		MaxRetries:     3,
+	})
+	if err == nil {
+		t.Fatalf("expected TLS failure")
+	}
+	if tlsHits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without retry on x509 error, got %d", tlsHits.Load())
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestExtractZipQuotasSymlinkAndContainmentHardening(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Reject symlink entry in archive.
+	t.Run("rejects_symlink_entry", func(t *testing.T) {
+		zipPath := filepath.Join(dir, "symlink.zip")
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		fh := &zip.FileHeader{Name: "pkg/evil-link", Method: zip.Store}
+		fh.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(fh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("/etc/passwd"))
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(zipPath, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := ExtractZip(zipPath, filepath.Join(dir, "out-sym"), true); err == nil {
+			t.Fatalf("expected symlink zip entry to be rejected")
+		}
+	})
+
+	// 2. Reject "../dir/evil.txt" BEFORE StripTopDir can strip "../".
+	t.Run("rejects_dotdot_even_with_stripTopDir", func(t *testing.T) {
+		zipPath := filepath.Join(dir, "dotdot-strip.zip")
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, _ := zw.Create("../dir/evil.txt")
+		_, _ = w.Write([]byte("escape"))
+		_ = zw.Close()
+		if err := os.WriteFile(zipPath, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := ExtractZip(zipPath, filepath.Join(dir, "out-dotdot"), true); err == nil {
+			t.Fatalf("expected ../dir/evil.txt to be rejected even when stripTopDir=true")
+		}
+	})
+
+	// 3. Enforce MaxEntries, MaxFileBytes, and MaxTotalBytes quotas.
+	t.Run("enforces_entry_file_and_total_quotas", func(t *testing.T) {
+		zipPath := filepath.Join(dir, "quota.zip")
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for i, content := range []string{
+			strings.Repeat("A", 120),
+			strings.Repeat("B", 120),
+			strings.Repeat("C", 120),
+		} {
+			w, err := zw.Create(fmt.Sprintf("pkg/f%d.txt", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = w.Write([]byte(content))
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(zipPath, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// MaxEntries = 2 -> rejected (archive has 3 entries).
+		if err := ExtractZipWithOptions(zipPath, filepath.Join(dir, "q-entries"), ExtractOptions{
+			StripTopDir: true,
+			MaxEntries:  2,
+		}); err == nil {
+			t.Fatalf("expected MaxEntries violation error")
+		}
+
+		// MaxFileBytes = 100 -> rejected (each entry is 120 bytes).
+		if err := ExtractZipWithOptions(zipPath, filepath.Join(dir, "q-file"), ExtractOptions{
+			StripTopDir:  true,
+			MaxFileBytes: 100,
+		}); err == nil {
+			t.Fatalf("expected MaxFileBytes violation error")
+		}
+
+		// MaxTotalBytes = 250 -> rejected on 3rd file (total 360 > 250).
+		if err := ExtractZipWithOptions(zipPath, filepath.Join(dir, "q-total"), ExtractOptions{
+			StripTopDir:   true,
+			MaxFileBytes:  200,
+			MaxTotalBytes: 250,
+		}); err == nil {
+			t.Fatalf("expected MaxTotalBytes violation error")
+		}
+
+		// Within quotas (MaxEntries=5, MaxFileBytes=200, MaxTotalBytes=400) -> succeeds.
+		okOut := filepath.Join(dir, "q-ok")
+		if err := ExtractZipWithOptions(zipPath, okOut, ExtractOptions{
+			StripTopDir:   true,
+			MaxEntries:    5,
+			MaxFileBytes:  200,
+			MaxTotalBytes: 400,
+		}); err != nil {
+			t.Fatalf("expected extraction within quotas to succeed, got: %v", err)
+		}
+	})
+
+	// 4. filepath.Rel containment helper handles drive roots (`C:\` / `/`) cleanly while blocking escapes.
+	t.Run("isWithinDestDir_drive_root_and_escapes", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			if !isWithinDestDir(`C:\`, `C:\node\node.exe`) {
+				t.Fatalf("expected C:\\node\\node.exe to be within C:\\")
+			}
+			if isWithinDestDir(`C:\ao`, `C:\ao-evil\node.exe`) {
+				t.Fatalf("expected sibling prefix C:\\ao-evil to be rejected")
+			}
+			if isWithinDestDir(`C:\ao`, `D:\ao\node.exe`) {
+				t.Fatalf("expected cross-drive D:\\ao to be rejected")
+			}
+		} else {
+			if !isWithinDestDir(`/`, `/node/node`) {
+				t.Fatalf("expected /node/node to be within /")
+			}
+			if isWithinDestDir(`/tmp/ao`, `/tmp/ao-evil/node`) {
+				t.Fatalf("expected sibling prefix /tmp/ao-evil to be rejected")
+			}
+		}
+	})
+}
+
+func TestParseSHASUMS256SpacesLongLinesAndExactPriority(t *testing.T) {
+	h1 := strings.Repeat("1", 64)
+	h2 := strings.Repeat("2", 64)
+	h3 := strings.Repeat("3", 64)
+	longComment := "# " + strings.Repeat("x", 80*1024)
+
+	content := strings.Join([]string{
+		longComment,
+		h1 + " *subA/node archive.zip",
+		h2 + "  subB/node archive.zip",
+		h3 + " *win-x64/agent onboard setup.exe",
+	}, "\n")
+
+	// Filename with spaces + binary '*' prefix + >64KiB line before it.
+	got3, err := ParseSHASUMS256(content, "agent onboard setup.exe")
+	if err != nil || got3 != h3 {
+		t.Fatalf("ParseSHASUMS256 space filename = %q err=%v, want %q", got3, err, h3)
+	}
+
+	// Exact path match wins over earlier basename collision!
+	got2, err := ParseSHASUMS256(content, "subB/node archive.zip")
+	if err != nil || got2 != h2 {
+		t.Fatalf("ParseSHASUMS256 exact path = %q err=%v, want %q", got2, err, h2)
 	}
 }

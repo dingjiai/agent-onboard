@@ -242,3 +242,129 @@ func TestVerifyReadErrorsLargeBodyAndProxyConfig(t *testing.T) {
 		t.Fatalf("ProbeAnthropicMessages >128KB failed: res=%+v err=%v", res2, err)
 	}
 }
+
+func TestVerifyRejectsHTTP200ErrorPayloadsAndScrubsRequestID(t *testing.T) {
+	const secret = "my-custom-non-sk-token-987654321"
+
+	http200ErrorBodies := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "error_object_with_id",
+			body: `{"id":"err_001","error":{"code":"invalid_api_key","message":"invalid token ` + secret + `"}}`,
+		},
+		{
+			name: "error_string_with_id",
+			body: `{"id":"err_002","error":"upstream relay rejected key ` + secret + `"}`,
+		},
+		{
+			name: "type_error_envelope",
+			body: `{"id":"msg_err","type":"error","message":"authentication failed for ` + secret + `"}`,
+		},
+		{
+			name: "anthropic_type_error_with_nested_error",
+			body: `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key ` + secret + `"}}`,
+		},
+	}
+
+	for _, tc := range http200ErrorBodies {
+		t.Run("openai_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Request-Id", "req-echo-"+secret+"-"+strings.Repeat("z", 160))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			res, err := ProbeResponses(context.Background(), srv.Client(), "  "+srv.URL+"/v1/  ", secret, "gpt-5-codex")
+			if err == nil || res != nil {
+				t.Fatalf("expected ProbeResponses to reject HTTP 200 error payload %s, got res=%+v", tc.name, res)
+			}
+			rendered := err.Error()
+			if strings.Contains(rendered, secret) {
+				t.Fatalf("error leaked secret %q:\n%s", secret, rendered)
+			}
+			if !strings.Contains(rendered, "HTTP 200") || !strings.Contains(rendered, "Request-ID:") {
+				t.Fatalf("expected HTTP 200 diagnosis and sanitized Request-ID in error output:\n%s", rendered)
+			}
+		})
+
+		t.Run("anthropic_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Request-Id", "req-echo-"+secret+"-"+strings.Repeat("z", 160))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			res, err := ProbeAnthropicMessages(context.Background(), srv.Client(), "  "+srv.URL+"/V1/  ", secret, "claude-sonnet-4-5")
+			if err == nil || res != nil {
+				t.Fatalf("expected ProbeAnthropicMessages to reject HTTP 200 error payload %s, got res=%+v", tc.name, res)
+			}
+			rendered := err.Error()
+			if strings.Contains(rendered, secret) {
+				t.Fatalf("error leaked secret %q:\n%s", secret, rendered)
+			}
+			if !strings.Contains(rendered, "HTTP 200") || !strings.Contains(rendered, "Request-ID:") {
+				t.Fatalf("expected HTTP 200 diagnosis and sanitized Request-ID in error output:\n%s", rendered)
+			}
+		})
+	}
+
+	// Verify ANSI escape sequences & secrets inside HTTP/2 Request-Id headers AND transport errors are stripped.
+	t.Run("ansi_and_secret_scrubbed_in_request_id_and_transport_error", func(t *testing.T) {
+		ansiHeaderClient := &http.Client{
+			Transport: verifyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				hdr := make(http.Header)
+				hdr.Set("Request-Id", "req-\x1b[31minjected\x1b[0m-\x1b]0;pwn\x07-"+secret)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     hdr,
+					Body:       io.NopCloser(strings.NewReader(`{"id":"err_ansi","error":{"message":"bad ` + secret + `\x1b[31m"}}`)),
+				}, nil
+			}),
+		}
+		_, err := ProbeResponses(context.Background(), ansiHeaderClient, "https://api.example.com/v1", secret, "gpt-5-codex")
+		if err == nil {
+			t.Fatalf("expected error")
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "\x1b") || strings.Contains(err.Error(), "\x07") {
+			t.Fatalf("Request-Id / body leaked secret or ANSI sequence: %q", err.Error())
+		}
+
+		ansiTransportClient := &http.Client{
+			Transport: verifyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("malformed MIME header: X-Request-Id: \x1b[31mpwn\x1b[0m " + secret)
+			}),
+		}
+		_, tErr := ProbeAnthropicMessages(context.Background(), ansiTransportClient, "https://api.anthropic.com", secret, "claude-sonnet-4-5")
+		if tErr == nil {
+			t.Fatalf("expected transport error")
+		}
+		if strings.Contains(tErr.Error(), secret) || strings.Contains(tErr.Error(), "\x1b") {
+			t.Fatalf("transport error leaked secret or ANSI sequence: %q", tErr.Error())
+		}
+	})
+
+	// Verify HTTP 200 with explicit `"error": null` (standard OpenAI Responses field) STILL succeeds!
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp_null_err","object":"response","error":null,"output_text":"你好"}`))
+	}))
+	defer okSrv.Close()
+
+	okRes, err := ProbeResponses(context.Background(), okSrv.Client(), "  "+okSrv.URL+"/v1/  ", secret, "gpt-5-codex")
+	if err != nil || okRes == nil || okRes.ReplyText != "你好" {
+		t.Fatalf("expected HTTP 200 with error:null to succeed, got res=%+v err=%v", okRes, err)
+	}
+
+	// Verify embedded credentials in baseURL are rejected before any HTTP call.
+	if _, err := ProbeResponses(context.Background(), okSrv.Client(), "https://alice:secretpw@api.example.com/v1", secret, "gpt-5-codex"); err == nil {
+		t.Fatalf("expected ProbeResponses to reject baseURL with embedded credentials")
+	} else if strings.Contains(err.Error(), "secretpw") {
+		t.Fatalf("ProbeResponses leaked embedded URL password: %v", err)
+	}
+}

@@ -1,14 +1,13 @@
 package download
 
 import (
-	"archive/zip"
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,8 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
-	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -41,9 +41,20 @@ func (e *HTTPStatusError) Error() string {
 }
 
 // IsRetryableHTTPStatus reports whether an HTTP status code represents a
-// transient error worth retrying (408, 429, or 5xx).
+// transient upstream/gateway error worth retrying (408, 429, 500, 502, 503, 504, or 520-524).
 func IsRetryableHTTPStatus(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
+	switch status {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		520, 521, 522, 523, 524:
+		return true
+	default:
+		return false
+	}
 }
 
 type idleTimeoutError struct {
@@ -53,25 +64,165 @@ type idleTimeoutError struct {
 func (e *idleTimeoutError) Error() string { return e.msg }
 func (e *idleTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
+// partResetRetryError indicates a malformed or inconsistent HTTP 206 partial response
+// where the stale .part file has been deleted and a clean non-Range retry should run.
+type partResetRetryError struct {
+	msg string
+}
+
+func (e *partResetRetryError) Error() string { return e.msg }
+
 // IsRetryableError reports whether an error from an HTTP/download attempt is
-// worth retrying on the same URL. Context cancellation/deadline and
-// deterministic non-retryable HTTP 4xx responses return false.
+// worth retrying on the same URL using an explicit transient allowlist (`NS-P1-2`).
+//
+// Deterministic failures — including x509/TLS certificate errors, context
+// cancellation/deadline, local disk/permission PathErrors, malformed SHA-256,
+// redirect-policy refusals, and HTTP 400/401/403/404/410/416 — NEVER retry.
 func IsRetryableError(err error) bool {
 	if err == nil {
 		return false
 	}
+
+	// 1. Internal per-attempt stall watchdog and .part reset errors are explicitly retryable.
 	var idleErr *idleTimeoutError
 	if errors.As(err, &idleErr) {
 		return true
 	}
+	var resetErr *partResetRetryError
+	if errors.As(err, &resetErr) {
+		return true
+	}
+
+	// 2. Hard non-retryable guards (caller context abort, malformed SHA, HTTP status, TLS, local FS).
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var shaErr *InvalidSHA256Error
+	if errors.As(err, &shaErr) {
 		return false
 	}
 	var se *HTTPStatusError
 	if errors.As(err, &se) {
 		return IsRetryableHTTPStatus(se.StatusCode)
 	}
-	return true
+	if isDeterministicTLSError(err) {
+		return false
+	}
+	if isLocalFilesystemError(err) {
+		return false
+	}
+	if isDeterministicURLOrRedirectError(err) {
+		return false
+	}
+
+	// 3. Explicit transient transport allowlist.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsTimeout || dnsErr.IsTemporary
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return true
+	}
+
+	lower := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"connection reset",
+		"connection refused",
+		"connection aborted",
+		"forcibly closed",
+		"broken pipe",
+		"unexpected eof",
+		"i/o timeout",
+		"timed out",
+		"tls handshake timeout",
+		"temporary failure",
+		"server misbehaving",
+		"try again",
+		"network is unreachable",
+		"no route to host",
+		"host is down",
+		"server sent goaway",
+		"stream error:",
+		"transport is closing",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isDeterministicTLSError(err error) bool {
+	var (
+		unknownAuth   x509.UnknownAuthorityError
+		certInvalid   x509.CertificateInvalidError
+		hostErr       x509.HostnameError
+		sysRootsErr   x509.SystemRootsError
+		constraintErr x509.ConstraintViolationError
+		insecureAlg   x509.InsecureAlgorithmError
+		recordHdrErr  tls.RecordHeaderError
+		certVerifyErr *tls.CertificateVerificationError
+	)
+	if errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRootsErr) ||
+		errors.As(err, &constraintErr) ||
+		errors.As(err, &insecureAlg) ||
+		errors.As(err, &recordHdrErr) ||
+		errors.As(err, &certVerifyErr) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "tls handshake timeout") {
+		return false
+	}
+	return strings.Contains(lower, "x509:") ||
+		strings.Contains(lower, "tls:") ||
+		strings.Contains(lower, "certificate has expired") ||
+		strings.Contains(lower, "certificate is not yet valid") ||
+		strings.Contains(lower, "unknown authority")
+}
+
+func isLocalFilesystemError(err error) bool {
+	var (
+		pathErr *os.PathError
+		linkErr *os.LinkError
+	)
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
+		return true
+	}
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrInvalid) || errors.Is(err, os.ErrExist)
+}
+
+func isDeterministicURLOrRedirectError(err error) bool {
+	lower := strings.ToLower(err.Error())
+	for _, pat := range []string{
+		"refusing redirect",
+		"refusing cross-host redirect",
+		"stopped after ",
+		"unsupported protocol scheme",
+		"missing protocol scheme",
+		"invalid control character in url",
+		"first path segment in url cannot contain colon",
+	} {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 // ProgressFunc receives downloaded bytes and total bytes (-1 if unknown).
@@ -101,15 +252,19 @@ func NewHTTPClient(cfg netutil.ProxyConfig) *http.Client {
 	return netutil.NewHTTPClient(0, cfg)
 }
 
-// FetchFile downloads URL to DestPath with resume/retry, idle-stall protection,
-// corrupted .part self-healing, and mandatory SHA-256 verification.
+// FetchFile downloads URL to DestPath with pre-download SHA-256 format validation,
+// resume/retry, idle-stall protection, corrupted .part self-healing, and mandatory
+// SHA-256 verification.
 func FetchFile(ctx context.Context, opts Options) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(opts.URL) == "" || strings.TrimSpace(opts.DestPath) == "" {
 		return errors.New("下载地址和目标路径不能为空")
 	}
-	expected := strings.ToLower(strings.TrimSpace(opts.ExpectedSHA256))
-	if expected == "" {
-		return errors.New("安全红线：下载必须提供 SHA-256 校验值")
+	expected, err := ValidateSHA256Hex(opts.ExpectedSHA256)
+	if err != nil {
+		return err
 	}
 
 	// If destination already exists and matches SHA-256, reuse it idempotently.
@@ -123,7 +278,10 @@ func FetchFile(ctx context.Context, opts Options) error {
 
 	client := opts.HTTPClient
 	if client == nil {
-		client = DefaultHTTPClient()
+		client = NewHTTPClient(netutil.ResolveProxy(ctx))
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
 	}
 	retries := opts.MaxRetries
 	if retries <= 0 {
@@ -136,13 +294,14 @@ func FetchFile(ctx context.Context, opts Options) error {
 
 	partPath := opts.DestPath + ".part"
 	healedOnce := false
+	safeURL := redact.StripURLCredentials(opts.URL)
 
 	for {
 		resumed, err := downloadWithRetries(ctx, client, opts.URL, partPath, retries, idleTimeout, opts.Progress)
 		if err != nil {
 			return &ui.UserError{
 				Title: "文件下载失败",
-				Cause: fmt.Sprintf("下载 %s 失败：%v", opts.URL, err),
+				Cause: fmt.Sprintf("下载 %s 失败：%v", safeURL, redact.ScrubText(err.Error())),
 				Fix: []string{
 					"检查本机网络连接是否稳定后重试。",
 					"如网络受限，可稍后再试或更换网络环境。",
@@ -152,7 +311,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 		}
 
 		if err := VerifySHA256(partPath, expected); err != nil {
-			_ = state.RemoveAllWithRetry(partPath)
+			_ = fsutil.RemoveAllWithRetry(partPath)
 			if resumed && !healedOnce {
 				// Resumed .part was corrupted or stale: delete it and perform
 				// ONE clean full-file redownload from scratch before failing.
@@ -170,7 +329,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 			}
 		}
 
-		if err := state.ReplaceFile(partPath, opts.DestPath); err != nil {
+		if err := fsutil.ReplaceFile(partPath, opts.DestPath); err != nil {
 			return fmt.Errorf("保存下载文件失败：%w", err)
 		}
 		return nil
@@ -181,12 +340,15 @@ func FetchFile(ctx context.Context, opts Options) error {
 // returning immediately when any mirror succeeds. If all mirrors fail, it returns
 // a concise combined error listing each mirror's failure.
 func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []string, destPath, expectedSHA256 string, progress ProgressFunc) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(destPath) == "" {
 		return errors.New("目标路径不能为空")
 	}
-	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
-	if expected == "" {
-		return errors.New("安全红线：下载必须提供 SHA-256 校验值")
+	expected, err := ValidateSHA256Hex(expectedSHA256)
+	if err != nil {
+		return err
 	}
 	var cleanURLs []string
 	for _, u := range urls {
@@ -202,6 +364,13 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		return nil
 	}
 
+	if client == nil {
+		client = NewHTTPClient(netutil.ResolveProxy(ctx))
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
+
 	partPath := destPath + ".part"
 	var rawErrs []error
 	for i, u := range cleanURLs {
@@ -215,9 +384,10 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		if err == nil {
 			return nil
 		}
-		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, u, err))
+		safeURL := redact.StripURLCredentials(u)
+		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, safeURL, err))
 		// Clean any partial bytes from the failed mirror before trying the next mirror.
-		_ = state.RemoveAllWithRetry(partPath)
+		_ = fsutil.RemoveAllWithRetry(partPath)
 		if ctx.Err() != nil {
 			break
 		}
@@ -308,42 +478,50 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	}
 
 	var (
-		fileFlags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-		offset    int64
-		total     int64 = -1
-		resumed   bool
+		fileFlags         = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		offset            int64
+		total             int64 = -1
+		expectedFinalSize int64 = -1
+		resumed           bool
 	)
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		start, end, crTotal, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		sliceLen := end - start + 1
+		contentLenMatches := resp.ContentLength < 0 || resp.ContentLength == sliceLen
 		switch {
-		case ok && existingSize > 0 && start == existingSize:
+		case ok && existingSize > 0 && start == existingSize && (crTotal < 0 || end+1 == crTotal) && contentLenMatches:
 			fileFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 			offset = existingSize
 			resumed = true
+			expectedFinalSize = end + 1
 			if crTotal >= 0 {
 				total = crTotal
-			} else if resp.ContentLength >= 0 {
-				total = existingSize + resp.ContentLength
+			} else {
+				total = expectedFinalSize
 			}
-		case ok && start == 0 && (crTotal < 0 || end+1 == crTotal):
+		case ok && start == 0 && (crTotal < 0 || end+1 == crTotal) && contentLenMatches:
 			fileFlags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 			offset = 0
 			resumed = false
+			expectedFinalSize = end + 1
 			if crTotal >= 0 {
 				total = crTotal
-			} else if resp.ContentLength >= 0 {
-				total = resp.ContentLength
+			} else {
+				total = expectedFinalSize
 			}
 		default:
-			_ = state.RemoveAllWithRetry(partPath)
-			return false, fmt.Errorf("HTTP 206 Content-Range 校验失败：%q（期望起始偏移 %d）", resp.Header.Get("Content-Range"), existingSize)
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, &partResetRetryError{
+				msg: fmt.Sprintf("HTTP 206 Content-Range 校验失败：%q（期望起始偏移 %d）", resp.Header.Get("Content-Range"), existingSize),
+			}
 		}
 	case http.StatusOK:
 		offset = 0
 		resumed = false
 		if resp.ContentLength >= 0 {
 			total = resp.ContentLength
+			expectedFinalSize = resp.ContentLength
 		}
 	case http.StatusRequestedRangeNotSatisfiable:
 		if existingSize > 0 {
@@ -378,6 +556,14 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 				return resumed, wErr
 			}
 			downloaded += int64(n)
+			if expectedFinalSize >= 0 && downloaded > expectedFinalSize {
+				closed = true
+				_ = f.Close()
+				_ = fsutil.RemoveAllWithRetry(partPath)
+				return false, &partResetRetryError{
+					msg: fmt.Sprintf("下载响应字节数超出预期（已接收 %d > 预期 %d 字节）", downloaded, expectedFinalSize),
+				}
+			}
 			if progress != nil {
 				progress(downloaded, total)
 			}
@@ -400,6 +586,9 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	closed = true
 	if err := f.Close(); err != nil {
 		return resumed, err
+	}
+	if expectedFinalSize >= 0 && downloaded < expectedFinalSize {
+		return resumed, fmt.Errorf("下载数据流提前结束（已接收 %d / %d 字节）: %w", downloaded, expectedFinalSize, io.ErrUnexpectedEOF)
 	}
 	return resumed, nil
 }
@@ -452,135 +641,4 @@ func parseNonNegInt64(s string) (int64, bool) {
 		return 0, false
 	}
 	return v, true
-}
-
-// VerifySHA256 verifies a file on disk matches expectedHex (case-insensitive).
-func VerifySHA256(path, expectedHex string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	want := strings.ToLower(strings.TrimSpace(expectedHex))
-	if got != want {
-		return fmt.Errorf("期望 %s，实际 %s", want, got)
-	}
-	return nil
-}
-
-// ParseSHASUMS256 extracts the SHA-256 hex digest for filename from a standard SHASUMS256.txt file.
-func ParseSHASUMS256(content, filename string) (string, error) {
-	content = strings.TrimPrefix(content, "\xef\xbb\xbf")
-	scanner := bufio.NewScanner(strings.NewReader(content))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 {
-			continue
-		}
-		digest := strings.ToLower(strings.TrimSpace(fields[0]))
-		name := strings.TrimPrefix(strings.TrimSpace(fields[1]), "*")
-		if name == filename || filepath.Base(name) == filename {
-			if len(digest) != 64 {
-				return "", fmt.Errorf("SHASUMS256 条目格式异常：%q", digest)
-			}
-			if _, err := hex.DecodeString(digest); err != nil {
-				return "", fmt.Errorf("SHASUMS256 条目格式异常：%q", digest)
-			}
-			return digest, nil
-		}
-	}
-	return "", fmt.Errorf("在 SHASUMS256.txt 中未找到 %s 的校验值", filename)
-}
-
-// ExtractZip safely extracts zipPath into destDir with Zip Slip protection.
-// When stripTopDir is true, a single shared top-level directory inside the zip is stripped.
-func ExtractZip(zipPath, destDir string, stripTopDir bool) error {
-	r, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return fmt.Errorf("打开压缩包失败：%w", err)
-	}
-	defer r.Close()
-
-	if err := state.RetryFileOp(func() error {
-		return os.MkdirAll(destDir, 0o755)
-	}); err != nil {
-		return err
-	}
-	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
-
-	for _, f := range r.File {
-		relName := filepath.ToSlash(f.Name)
-		if stripTopDir {
-			if _, after, ok := strings.Cut(relName, "/"); ok {
-				relName = after
-			}
-		}
-		relName = strings.TrimPrefix(relName, "/")
-		if relName == "" {
-			continue
-		}
-
-		targetPath := filepath.Join(destDir, filepath.FromSlash(relName))
-		cleanTarget := filepath.Clean(targetPath)
-		if !strings.HasPrefix(cleanTarget, cleanDest) && cleanTarget != filepath.Clean(destDir) {
-			return fmt.Errorf("压缩包包含非法路径：%s", f.Name)
-		}
-
-		if f.FileInfo().IsDir() {
-			if err := state.RetryFileOp(func() error {
-				return os.MkdirAll(cleanTarget, 0o755)
-			}); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := state.RetryFileOp(func() error {
-			return os.MkdirAll(filepath.Dir(cleanTarget), 0o755)
-		}); err != nil {
-			return err
-		}
-		if err := state.RetryFileOp(func() error {
-			return extractZipFile(f, cleanTarget)
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func extractZipFile(f *zip.File, targetPath string) error {
-	rc, err := f.Open()
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-
-	mode := f.Mode().Perm()
-	if mode == 0 {
-		mode = 0o644
-	}
-	mode |= 0o200
-
-	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = out.Close()
-		}
-	}()
-
-	if _, err := io.Copy(out, rc); err != nil {
-		return err
-	}
-	closed = true
-	return out.Close()
 }
