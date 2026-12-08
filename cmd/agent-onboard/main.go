@@ -2,20 +2,31 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/term"
+)
+
+const (
+	exitInterrupted           = 130
+	defaultCommitGuardTimeout = 2 * time.Second
 )
 
 var (
@@ -25,37 +36,77 @@ var (
 )
 
 type runDeps struct {
-	stdin            io.Reader
-	stdout           io.Writer
-	stderr           io.Writer
-	stdoutIsTTY      func() bool
-	enableUTF8       func() func()
-	disableQuickEdit func() func()
-	pauseBeforeExit  func(io.Reader, io.Writer)
-	notifySignals    func(chan<- os.Signal)
-	stopSignals      func(chan<- os.Signal)
-	forceExit        func(int)
-	initPrinter      func(args []string) (*ui.Printer, func())
-	runApp           func(ctx context.Context, printer *ui.Printer, args []string) error
+	stdin                 io.Reader
+	stdout                io.Writer
+	stderr                io.Writer
+	stdoutIsTTY           func() bool
+	enableUTF8            func() func()
+	disableQuickEdit      func() func()
+	pauseBeforeExit       func(io.Reader, io.Writer)
+	notifySignals         func(chan<- os.Signal)
+	stopSignals           func(chan<- os.Signal)
+	forceExit             func(int)
+	commitGuardTimeout    time.Duration
+	parseInvocation       func(args []string) (cli.Invocation, error)
+	setDeferredExitHook   func(register func(fn func()))
+	takePendingSelfDelete func() func()
+	initPrinter           func(args []string) (*ui.Printer, func())
+	runApp                func(ctx context.Context, printer *ui.Printer, args []string) error
+}
+
+// newDefaultRegistry wires all concrete AI coding agent adapters at the Composition Root
+// (Codex CLI first as default, followed by Claude Code).
+func newDefaultRegistry() *agent.Registry {
+	return agent.NewRegistry(codex.New(), claude.New())
 }
 
 func defaultRunDeps() runDeps {
+	var (
+		parseMu    sync.Mutex
+		hasCached  bool
+		cachedArgs []string
+		cachedInv  cli.Invocation
+		cachedErr  error
+	)
+	parseOnce := func(args []string) (cli.Invocation, error) {
+		parseMu.Lock()
+		defer parseMu.Unlock()
+		if hasCached && slices.Equal(cachedArgs, args) {
+			return cachedInv, cachedErr
+		}
+		inv, err := cli.Parse(args)
+		if !hasCached {
+			hasCached = true
+			if args != nil {
+				cachedArgs = slices.Clone(args)
+			}
+			cachedInv = inv
+			cachedErr = err
+		}
+		return inv, err
+	}
+
 	return runDeps{
-		stdin:            os.Stdin,
-		stdout:           os.Stdout,
-		stderr:           os.Stderr,
-		stdoutIsTTY:      func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
-		enableUTF8:       ui.EnableUTF8Console,
-		disableQuickEdit: ui.DisableQuickEdit,
-		pauseBeforeExit:  ui.PauseBeforeExit,
-		notifySignals:    func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
-		stopSignals:      signal.Stop,
-		forceExit:        os.Exit,
+		stdin:                 os.Stdin,
+		stdout:                os.Stdout,
+		stderr:                os.Stderr,
+		stdoutIsTTY:           func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
+		enableUTF8:            ui.EnableUTF8Console,
+		disableQuickEdit:      ui.DisableQuickEdit,
+		pauseBeforeExit:       ui.PauseBeforeExit,
+		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
+		stopSignals:           signal.Stop,
+		forceExit:             os.Exit,
+		commitGuardTimeout:    defaultCommitGuardTimeout,
+		parseInvocation:       parseOnce,
+		setDeferredExitHook:   install.SetDeferredExitHook,
+		takePendingSelfDelete: install.TakePendingSelfDelete,
 		initPrinter: func(args []string) (*ui.Printer, func()) {
 			appHome, appHomeErr := state.AppHome()
+			inv, _ := parseOnce(args)
 
 			printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
-			if shouldEnableDiagLog(args) && appHomeErr == nil {
+			if inv.EnableDiagLog && appHomeErr == nil {
 				if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
 					printer.Logger = logger
 					logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(args)))
@@ -64,15 +115,20 @@ func defaultRunDeps() runDeps {
 			return printer, printer.CloseLogger
 		},
 		runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			inv, err := parseOnce(args)
+			if err != nil {
+				return err
+			}
 			app := &cli.App{
 				Engine: &engine.Engine{
-					Version: version,
-					UI:      printer,
+					Version:  version,
+					UI:       printer,
+					Registry: newDefaultRegistry(),
 				},
 				Commit: commit,
 				Date:   date,
 			}
-			return app.Run(ctx, args)
+			return app.RunInvocation(ctx, inv)
 		},
 	}
 }
@@ -86,7 +142,51 @@ func run(args []string) int {
 }
 
 func runWithDeps(args []string, deps runDeps) int {
-	jsonMode := isJSONOutputMode(args)
+	parseFn := deps.parseInvocation
+	if parseFn == nil {
+		parseFn = cli.Parse
+	}
+	inv, _ := parseFn(args)
+
+	setHook := deps.setDeferredExitHook
+	if setHook == nil {
+		setHook = install.SetDeferredExitHook
+	}
+	takePending := deps.takePendingSelfDelete
+	if takePending == nil {
+		takePending = install.TakePendingSelfDelete
+	}
+
+	// Register the post-PauseBeforeExit self-delete collector as the OUTERMOST defer so any
+	// detached Windows `.exe` reaper scheduled during Quick Menu `[4] 卸载` is strictly held
+	// until AFTER `PauseBeforeExit("按回车键退出...")` and `restoreUTF8` complete (`RT-NEW-1`, `UCI-8`).
+	var (
+		deferredMu  sync.Mutex
+		deferredFns []func()
+	)
+	setHook(func(fn func()) {
+		if fn == nil {
+			return
+		}
+		deferredMu.Lock()
+		deferredFns = append(deferredFns, fn)
+		deferredMu.Unlock()
+	})
+	runDeferredSelfDelete := sync.OnceFunc(func() {
+		pending := takePending()
+		setHook(nil)
+		deferredMu.Lock()
+		fns := deferredFns
+		deferredFns = nil
+		deferredMu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
+		if pending != nil {
+			pending()
+		}
+	})
+	defer runDeferredSelfDelete()
 
 	restoreUTF8 := func() {}
 	if deps.stdoutIsTTY != nil && deps.stdoutIsTTY() && deps.enableUTF8 != nil {
@@ -97,7 +197,7 @@ func runWithDeps(args []string, deps runDeps) int {
 	defer restoreUTF8()
 
 	restoreConsole := func() {}
-	if !jsonMode && deps.disableQuickEdit != nil {
+	if !inv.JSONMode && deps.disableQuickEdit != nil {
 		if fn := deps.disableQuickEdit(); fn != nil {
 			restoreConsole = sync.OnceFunc(fn)
 		}
@@ -126,6 +226,11 @@ func runWithDeps(args []string, deps runDeps) int {
 		defer deps.stopSignals(sigCh)
 	}
 
+	guardTimeout := deps.commitGuardTimeout
+	if guardTimeout <= 0 {
+		guardTimeout = defaultCommitGuardTimeout
+	}
+
 	done := make(chan struct{})
 	defer close(done)
 
@@ -136,21 +241,27 @@ func runWithDeps(args []string, deps runDeps) int {
 		case <-done:
 			return
 		}
-		// Second interrupt: force-restore console, codepage, and diag log before immediate exit.
+		// Second interrupt: allow any in-flight atomic manifest/config commit up to guardTimeout (2s)
+		// to finish cleanly (`UCI-3`), then restore console, codepage, and diag log before immediate exit.
 		select {
 		case <-sigCh:
+			cli.WaitForCommitGuard(guardTimeout)
 			restoreConsole()
 			restoreUTF8()
 			closeLogger()
+			runDeferredSelfDelete()
 			if deps.forceExit != nil {
-				deps.forceExit(130)
+				deps.forceExit(exitInterrupted)
 			}
 		case <-done:
 			return
 		}
 	}()
 
-	err := deps.runApp(ctx, printer, args)
+	var err error
+	if deps.runApp != nil {
+		err = deps.runApp(ctx, printer, args)
+	}
 	if err != nil {
 		var secrets []string
 		if printer != nil {
@@ -165,135 +276,22 @@ func runWithDeps(args []string, deps runDeps) int {
 				fmt.Fprintf(deps.stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
 			}
 		}
-		if shouldShowBundleHint(args) {
+		if inv.ShowBundleHint && !errors.Is(err, context.Canceled) {
 			fmt.Fprintln(deps.stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
 		}
 	}
 
 	closeLogger()
 	restoreConsole()
-	if !jsonMode && ctx.Err() == nil && deps.pauseBeforeExit != nil {
+	if !inv.JSONMode && ctx.Err() == nil && deps.pauseBeforeExit != nil {
 		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}
+
+	if err != nil {
+		var ue *ui.UserError
+		if (!errors.As(err, &ue) || ue.ExitCode == 0) && errors.Is(err, context.Canceled) {
+			return exitInterrupted
+		}
+	}
 	return ui.ErrorExitCode(err)
-}
-
-// isJSONOutputMode reports whether args invoke `doctor --json` (not `--help`),
-// in which case stdout must stay strictly pure JSON without pause prompts or log files.
-func isJSONOutputMode(args []string) bool {
-	_, rest, err := cli.ExtractLeadingAgentFlag(args)
-	if err != nil {
-		return false
-	}
-	if len(rest) < 2 || rest[0] != "doctor" {
-		return false
-	}
-	jsonFlag := false
-	for i := 1; i < len(rest); i++ {
-		a := rest[i]
-		if a == "-h" || a == "--help" {
-			return false
-		}
-		lower := strings.ToLower(strings.TrimSpace(a))
-		switch lower {
-		case "--bundle-out", "-bundle-out", "--agent", "-agent":
-			i++
-		case "--json", "-json", "--json=true", "-json=true", "--json=1", "-json=1":
-			jsonFlag = true
-		case "--json=false", "-json=false", "--json=0", "-json=0":
-			jsonFlag = false
-		}
-	}
-	return jsonFlag
-}
-
-// isDoctorBundleMode reports whether args invoke `doctor` with `--bundle` or `--bundle-out`
-// (and not `--help`).
-func isDoctorBundleMode(args []string) bool {
-	_, rest, err := cli.ExtractLeadingAgentFlag(args)
-	if err != nil {
-		return false
-	}
-	if len(rest) < 2 || rest[0] != "doctor" {
-		return false
-	}
-	bundleFlag := false
-	for i := 1; i < len(rest); i++ {
-		a := rest[i]
-		if a == "-h" || a == "--help" {
-			return false
-		}
-		lower := strings.ToLower(strings.TrimSpace(a))
-		switch {
-		case lower == "--agent" || lower == "-agent":
-			i++
-		case lower == "--bundle" || lower == "-bundle" ||
-			lower == "--bundle=true" || lower == "-bundle=true" ||
-			lower == "--bundle=1" || lower == "-bundle=1":
-			bundleFlag = true
-		case lower == "--bundle=false" || lower == "-bundle=false" ||
-			lower == "--bundle=0" || lower == "-bundle=0":
-			bundleFlag = false
-		case lower == "--bundle-out" || lower == "-bundle-out":
-			if i+1 < len(rest) && strings.TrimSpace(rest[i+1]) != "" {
-				bundleFlag = true
-				i++
-			}
-		case strings.HasPrefix(lower, "--bundle-out=") || strings.HasPrefix(lower, "-bundle-out="):
-			if idx := strings.IndexByte(a, '='); idx >= 0 && strings.TrimSpace(a[idx+1:]) != "" {
-				bundleFlag = true
-			}
-		}
-	}
-	return bundleFlag
-}
-
-// shouldShowBundleHint reports whether fatal error output should include the concise
-// one-line diagnostic bundle hint. Skips machine-readable JSON mode, help/version
-// invocations, and commands that already requested a diagnostic bundle.
-func shouldShowBundleHint(args []string) bool {
-	if isJSONOutputMode(args) || isDoctorBundleMode(args) {
-		return false
-	}
-	_, rest, err := cli.ExtractLeadingAgentFlag(args)
-	if err != nil {
-		return true
-	}
-	if len(rest) > 0 {
-		switch rest[0] {
-		case "-h", "--help", "help", "-v", "-V", "--version", "version":
-			return false
-		}
-		for _, a := range rest[1:] {
-			if a == "-h" || a == "--help" {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// shouldEnableDiagLog skips creating log files for trivial read-only help/version
-// queries, machine-readable JSON output, or explicit uninstall invocations.
-func shouldEnableDiagLog(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	if isJSONOutputMode(args) {
-		return false
-	}
-	_, rest, err := cli.ExtractLeadingAgentFlag(args)
-	if err != nil || len(rest) == 0 {
-		return true
-	}
-	switch rest[0] {
-	case "-h", "--help", "help", "-v", "-V", "--version", "version", "uninstall":
-		return false
-	}
-	for _, a := range rest[1:] {
-		if a == "-h" || a == "--help" {
-			return false
-		}
-	}
-	return true
 }

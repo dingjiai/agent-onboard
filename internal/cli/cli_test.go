@@ -99,15 +99,35 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 }
 
 func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
+	rawKeySecret := "myNonSkPlaintextSecretValue_987654321"
 	cases := [][]string{
-		{"configure", "--api-key", "sk-never-allowed"},
-		{"configure", "-api-key", "sk-never-allowed"},
-		{"configure", "-API-KEY=sk-never-allowed"},
-		{"configure", "--API-KEY=sk-never-allowed"},
-		{"configure", "-k", "sk-never-allowed"},
-		{"configure", "--k", "sk-never-allowed"},
-		{"configure", "-K=sk-never-allowed"},
-		{"configure", "--K=sk-never-allowed"},
+		{"configure", "--api-key", rawKeySecret},
+		{"configure", "-api-key", rawKeySecret},
+		{"configure", "-API-KEY=" + rawKeySecret},
+		{"configure", "--API-KEY=" + rawKeySecret},
+		{"configure", "-k", rawKeySecret},
+		{"configure", "--k", rawKeySecret},
+		{"configure", "-K=" + rawKeySecret},
+		{"configure", "--K=" + rawKeySecret},
+		{"configure", "--apikey", rawKeySecret},
+		{"configure", "--apikey=" + rawKeySecret},
+		{"configure", "-apikey=" + rawKeySecret},
+		{"configure", "--api_key", rawKeySecret},
+		{"configure", "--api_key=" + rawKeySecret},
+		{"configure", "--key", rawKeySecret},
+		{"configure", "--key=" + rawKeySecret},
+		{"configure", "-key=" + rawKeySecret},
+		{"configure", "--token", rawKeySecret},
+		{"configure", "--token=" + rawKeySecret},
+		{"configure", "--auth-token", rawKeySecret},
+		{"configure", "--auth-token=" + rawKeySecret},
+		{"configure", "--auth_token=" + rawKeySecret},
+		{"configure", "--secret", rawKeySecret},
+		{"configure", "--secret=" + rawKeySecret},
+		{"configure", "--api-secret=" + rawKeySecret},
+		{"configure", "--bearer-token=" + rawKeySecret},
+		{"configure", "--password=" + rawKeySecret},
+		{"--apikey=" + rawKeySecret},
 	}
 	for _, args := range cases {
 		var out, errOut bytes.Buffer
@@ -120,6 +140,9 @@ func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "禁止通过命令行参数传入 API Key") {
 			t.Fatalf("args %v: unexpected error: %v", args, err)
+		}
+		if strings.Contains(err.Error(), rawKeySecret) || strings.Contains(out.String(), rawKeySecret) || strings.Contains(errOut.String(), rawKeySecret) {
+			t.Fatalf("args %v: leaked secret flag value in error/output: %v", args, err)
 		}
 	}
 }
@@ -140,7 +163,10 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(origCodex), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cw := config.NewCodexWriter(codexHome)
+	cw, err := codex.New().Config(agent.RuntimeDeps{ConfigHomeOverride: codexHome})
+	if err != nil {
+		t.Fatalf("resolve codex config writer: %v", err)
+	}
 	if _, err := cw.Write(config.WriteOptions{
 		BaseURL: "https://api.example.com/v1",
 		APIKey:  "sk-restore-test-123456",
@@ -246,9 +272,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Protect process PATH.
-	origPath := os.Getenv("PATH")
-	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+	// Protect process PATH via t.Setenv.
+	t.Setenv("PATH", os.Getenv("PATH"))
 
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
@@ -773,8 +798,7 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origPath := os.Getenv("PATH")
-	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+	t.Setenv("PATH", os.Getenv("PATH"))
 
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
@@ -883,5 +907,185 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 				t.Fatalf("%v help missing %q:\n%s", tc.args, w, hOut.String())
 			}
 		}
+	}
+}
+
+func TestCLINeverEchoesNonSKPositionalOrUnknownAgentSecrets(t *testing.T) {
+	// Deliberately uses a non-`sk-` custom relay token format so `reSKOrRKToken` alone would NOT catch it:
+	// CLI parsing & validation itself must never echo arbitrary positional or unknown `--agent` tokens (`RT-NEW-5`).
+	rawSecret := "customRelayCredential_NoSkPrefix_9988776655"
+
+	cases := []struct {
+		name     string
+		envAgent string
+		args     []string
+	}{
+		{name: "root_unknown_subcommand", args: []string{rawSecret}},
+		{name: "configure_positional", args: []string{"configure", rawSecret}},
+		{name: "install_positional", args: []string{"install", rawSecret}},
+		{name: "verify_positional", args: []string{"verify", rawSecret}},
+		{name: "doctor_positional", args: []string{"doctor", rawSecret}},
+		{name: "uninstall_positional", args: []string{"uninstall", rawSecret}},
+		{name: "update_positional", args: []string{"update", rawSecret}},
+		{name: "root_flag_mode_positional", args: []string{"--yes", rawSecret}},
+		{name: "leading_unknown_agent_equals", args: []string{"--agent=" + rawSecret, "verify"}},
+		{name: "trailing_unknown_agent", args: []string{"verify", "--agent", rawSecret}},
+		{name: "doctor_unknown_agent", args: []string{"doctor", "--agent=" + rawSecret}},
+		{name: "leading_duplicate_agent_conflict", args: []string{"--agent", "codex", "--agent", rawSecret, "verify"}},
+		{name: "trailing_duplicate_agent_conflict", args: []string{"configure", "--agent", "codex", "--agent", rawSecret}},
+		{name: "cross_position_agent_conflict", args: []string{"--agent", "codex", "configure", "--agent", rawSecret}},
+		{name: "env_unknown_agent", envAgent: rawSecret, args: []string{"verify"}},
+		{name: "malformed_bool_flag_value", args: []string{"doctor", "--json=" + rawSecret}},
+		{name: "long_unknown_flag_name", args: []string{"--" + rawSecret}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENT_ONBOARD_AGENT", tc.envAgent)
+
+			logDir := filepath.Join(t.TempDir(), "logs")
+			logger, err := ui.NewDiagLogger(logDir, 3)
+			if err != nil {
+				t.Fatalf("NewDiagLogger: %v", err)
+			}
+			defer logger.Close()
+
+			var out, errOut bytes.Buffer
+			printer := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			printer.Logger = logger
+
+			app := &App{
+				Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
+					e.UI = printer
+				}),
+			}
+
+			runErr := app.Run(context.Background(), tc.args)
+			if runErr == nil {
+				t.Fatalf("expected validation error for %v, got nil", tc.args)
+			}
+
+			logger.Log("error", runErr.Error())
+			ui.RenderError(&errOut, runErr)
+			_ = logger.Close()
+
+			if strings.Contains(runErr.Error(), rawSecret) {
+				t.Fatalf("runErr.Error() echoed raw secret token: %q", runErr.Error())
+			}
+			if strings.Contains(out.String(), rawSecret) || strings.Contains(errOut.String(), rawSecret) {
+				t.Fatalf("stdout/stderr echoed raw secret token:\nstdout=%s\nstderr=%s", out.String(), errOut.String())
+			}
+
+			rawLog, err := os.ReadFile(logger.Path())
+			if err != nil {
+				t.Fatalf("read diag log: %v", err)
+			}
+			if strings.Contains(string(rawLog), rawSecret) {
+				t.Fatalf("logs/run-*.jsonl leaked raw secret token:\n%s", string(rawLog))
+			}
+		})
+	}
+}
+
+type spyEngineRunner struct {
+	called           string
+	gotConfigureOpts engine.ConfigureOptions
+	gotDoctorOpts    engine.DoctorOptions
+	gotInstallOpts   engine.InstallOptions
+	gotVerifyOpts    engine.VerifyOptions
+	gotUninstallOpts engine.UninstallOptions
+	gotUpdateOpts    engine.UpdateOptions
+}
+
+func (s *spyEngineRunner) RunDefault(context.Context) error {
+	s.called = "default"
+	return nil
+}
+
+func (s *spyEngineRunner) RunOnboarding(_ context.Context, opts engine.ConfigureOptions) error {
+	s.called = "onboarding"
+	s.gotConfigureOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunDoctor(_ context.Context, opts engine.DoctorOptions) error {
+	s.called = "doctor"
+	s.gotDoctorOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunInstall(_ context.Context, opts engine.InstallOptions) error {
+	s.called = "install"
+	s.gotInstallOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunConfigure(_ context.Context, opts engine.ConfigureOptions) error {
+	s.called = "configure"
+	s.gotConfigureOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunVerify(_ context.Context, opts engine.VerifyOptions) error {
+	s.called = "verify"
+	s.gotVerifyOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunUninstall(_ context.Context, opts engine.UninstallOptions) error {
+	s.called = "uninstall"
+	s.gotUninstallOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunUpdate(_ context.Context, opts engine.UpdateOptions) error {
+	s.called = "update"
+	s.gotUpdateOpts = opts
+	return nil
+}
+
+func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
+	// 1. `--agent claude update --help` must reject `--agent` rather than bypassing validation via --help (`[P2-2]`).
+	if _, err := Parse([]string{"--agent", "claude", "update", "--help"}); err == nil {
+		t.Fatal("expected `--agent claude update --help` to reject unsupported --agent on update")
+	}
+
+	// 2. Trailing duplicate conflicting `--agent` flags must be rejected (`[P2-2]`).
+	if _, err := Parse([]string{"configure", "--agent", "codex", "--agent", "claude"}); err == nil {
+		t.Fatal("expected conflicting trailing --agent flags to fail")
+	}
+	// Identical repeated `--agent` remains idempotent.
+	invSame, err := Parse([]string{"--agent", "claude", "verify", "--agent", "claude"})
+	if err != nil || invSame.Agent != "claude" {
+		t.Fatalf("expected identical repeated --agent to succeed, got inv=%+v err=%v", invSame, err)
+	}
+
+	// 3. Single-dash `-help`, `--help=true`, and `--` / positional terminators never drift (`ENG-P1-5`).
+	invHelp, err := Parse([]string{"doctor", "--json", "-help"})
+	if err != nil || !invHelp.ShowHelp || invHelp.JSONMode || invHelp.EnableDiagLog || invHelp.ShowBundleHint {
+		t.Fatalf("unexpected `doctor --json -help` invocation: %+v err=%v", invHelp, err)
+	}
+	if invTerm := InspectInvocation([]string{"doctor", "--", "--json"}); invTerm.JSONMode {
+		t.Fatalf("`doctor -- --json` must not set JSONMode=true: %+v", invTerm)
+	}
+	invBundleDashH, err := Parse([]string{"doctor", "--bundle-out", "-h"})
+	if err != nil || invBundleDashH.ShowHelp || !invBundleDashH.BundleMode || invBundleDashH.Doctor.BundleOut != "-h" {
+		t.Fatalf("`doctor --bundle-out -h` must treat `-h` as bundle-out path, got %+v err=%v", invBundleDashH, err)
+	}
+
+	// 4. `configure --allow-insecure-http` parses cleanly and dispatches through narrow EngineRunner.
+	invInsecure, err := Parse([]string{"configure", "--agent", "codex", "--base-url", "http://example.com/v1", "--yes", "--allow-insecure-http"})
+	if err != nil || !invInsecure.AllowInsecureHTTP {
+		t.Fatalf("expected --allow-insecure-http parsed cleanly, got %+v err=%v", invInsecure, err)
+	}
+
+	spy := &spyEngineRunner{}
+	var out bytes.Buffer
+	app := &App{Runner: spy, Out: &out}
+	if err := app.RunInvocation(context.Background(), invInsecure); err != nil {
+		t.Fatalf("RunInvocation configure failed: %v", err)
+	}
+	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "codex" || !spy.gotConfigureOpts.Yes {
+		t.Fatalf("unexpected spy state: %+v", spy)
 	}
 }
