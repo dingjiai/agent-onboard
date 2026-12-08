@@ -14,6 +14,8 @@ import (
 
 const DefaultMaxDiagLogFiles = 5
 
+var diagNowFn = time.Now
+
 const sensitiveKeyPattern = `[A-Za-z0-9_-]*(?:api[_-]?key|apikey|password|passwd|secret|token|private[_-]?key|session[_-]?id)|(?:proxy[_-])?authorization|(?:set[_-])?cookie`
 
 var (
@@ -68,13 +70,13 @@ func NewDiagLogger(logDir string, maxFiles int) (*DiagLogger, error) {
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("run-%s-%d.jsonl", time.Now().UTC().Format("20060102-150405"), os.Getpid())
+	name := fmt.Sprintf("run-%s-%d.jsonl", diagNowFn().Format("20060102-150405"), os.Getpid())
 	fullPath := filepath.Join(logDir, name)
 	f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	pruneOldDiagLogs(logDir, maxFiles)
+	pruneOldDiagLogs(logDir, maxFiles, name)
 	return &DiagLogger{path: fullPath, file: f}, nil
 }
 
@@ -100,7 +102,7 @@ func (l *DiagLogger) Log(level, msg string, secrets ...string) {
 	}
 	safe := ScrubLogText(msg, secrets...)
 	entry := diagEntry{
-		Time:  time.Now().UTC().Format(time.RFC3339),
+		Time:  diagNowFn().UTC().Format(time.RFC3339),
 		Level: level,
 		Msg:   strings.TrimSpace(safe),
 	}
@@ -247,26 +249,49 @@ func replaceUnquotedKV(re *regexp.Regexp, s string) string {
 	})
 }
 
-func pruneOldDiagLogs(logDir string, maxFiles int) {
+func pruneOldDiagLogs(logDir string, maxFiles int, keepName string) {
 	entries, err := os.ReadDir(logDir)
 	if err != nil {
 		return
 	}
-	var names []string
+	type logFile struct {
+		name    string
+		modTime time.Time
+	}
+	var candidates []logFile
+	total := 0
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		n := e.Name()
-		if strings.HasPrefix(n, "run-") && strings.HasSuffix(n, ".jsonl") {
-			names = append(names, n)
+		if !strings.HasPrefix(n, "run-") || !strings.HasSuffix(n, ".jsonl") {
+			continue
 		}
+		total++
+		if n == keepName {
+			continue
+		}
+		var modTime time.Time
+		if info, err := e.Info(); err == nil {
+			modTime = info.ModTime()
+		}
+		candidates = append(candidates, logFile{name: n, modTime: modTime})
 	}
-	if len(names) <= maxFiles {
+	excess := total - maxFiles
+	if excess <= 0 {
 		return
 	}
-	sort.Strings(names)
-	for _, old := range names[:len(names)-maxFiles] {
-		_ = os.Remove(filepath.Join(logDir, old))
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].modTime.Equal(candidates[j].modTime) {
+			return candidates[i].modTime.Before(candidates[j].modTime)
+		}
+		return candidates[i].name < candidates[j].name
+	})
+	if excess > len(candidates) {
+		excess = len(candidates)
+	}
+	for _, old := range candidates[:excess] {
+		_ = os.Remove(filepath.Join(logDir, old.name))
 	}
 }

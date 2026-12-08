@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestNewHTTPClientUsesProxyConfig(t *testing.T) {
@@ -854,5 +855,66 @@ func TestFetchFileFromMirrors4xxImmediateFailoverVsRetryable(t *testing.T) {
 				t.Fatalf("payload mismatch")
 			}
 		})
+	}
+}
+
+func TestFetchFileFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 0
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m1":
+			w.WriteHeader(http.StatusNotFound)
+		case "/m2":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u1 := srv.URL + "/m1"
+	u2 := srv.URL + "/m2"
+	dest := filepath.Join(t.TempDir(), "fail.bin")
+	err := FetchFileFromMirrors(
+		context.Background(),
+		srv.Client(),
+		[]string{u1, u2},
+		dest,
+		strings.Repeat("a", 64),
+		nil,
+	)
+	if err == nil {
+		t.Fatalf("expected error when all mirrors fail")
+	}
+
+	var httpErr *HTTPStatusError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected errors.As(*HTTPStatusError) to succeed, got: %v", err)
+	}
+
+	var buf bytes.Buffer
+	ui.RenderError(&buf, err)
+	rendered := buf.String()
+	for _, u := range []string{u1, u2} {
+		// Each mirror URL appears in [i] <url>: ... and inside FetchFile's Cause ("下载 <url> 失败"),
+		// never duplicated via an outer parenthetical "(<url>: ...)" wrapper.
+		if strings.Contains(rendered, " ("+u) {
+			t.Fatalf("unexpected duplicate parenthetical wrap for %s:\n%s", u, rendered)
+		}
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T", err)
+	}
+	if strings.Contains(ue.Err.Error(), " (") {
+		t.Fatalf("expected no parenthetical duplicate wrap in UserError.Err, got:\n%s", ue.Err.Error())
+	}
+	for _, prefix := range []string{"[1] " + u1 + ":", "[2] " + u2 + ":"} {
+		if count := strings.Count(ue.Err.Error(), prefix); count != 1 {
+			t.Fatalf("expected %q once in UserError.Err, got %d:\n%s", prefix, count, ue.Err.Error())
+		}
 	}
 }

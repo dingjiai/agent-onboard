@@ -886,7 +886,11 @@ func (e *Engine) runOnboardingForAgent(ctx context.Context, adapter agent.Adapte
 		}
 
 		// Step 3: Configure
-		e.UI.Step(3, 4, "配置接口地址与 API Key（免费 /models 校验，不消耗额度）")
+		step3Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
+		if meta.Protocol == provider.ProtocolAnthropicMessages {
+			step3Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
+		}
+		e.UI.Step(3, 4, step3Title)
 		cfgOpts := opts
 		cfgOpts.Agent = meta.ID
 		writeRes, cancelled, err := e.runConfigureInternal(ctx, adapter, cfgOpts)
@@ -1678,7 +1682,11 @@ func (e *Engine) runConfigureInternal(
 	e.emitProxyNoticeOnce(proxyCfg)
 
 	e.UI.Info(fmt.Sprintf("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 %s 配置目录，绝不上传。", meta.DisplayName))
-	e.UI.Info("本工具默认只调用免费模型列表接口校验 Key 并自动选模，不会主动产生对话费用。")
+	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		e.UI.Info("本工具默认只调用免费 /v1/messages/count_tokens 接口校验 Key，不会主动产生对话费用。")
+	} else {
+		e.UI.Info("本工具默认只调用免费模型列表接口校验 Key 并自动选模，不会主动产生对话费用。")
+	}
 
 	rawBase := strings.TrimSpace(opts.BaseURL)
 	if rawBase == "" {
@@ -1714,10 +1722,10 @@ func (e *Engine) runConfigureInternal(
 
 		normKey, kErr := provider.NormalizeKey(rawKey)
 		if kErr != nil {
-			ui.RenderError(e.UI.Err, kErr)
 			if !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, kErr
 			}
+			ui.RenderError(e.UI.Err, kErr)
 			rawKey = ""
 			continue
 		}
@@ -1745,10 +1753,10 @@ func (e *Engine) runConfigureInternal(
 			ProxyConfig:   &proxyCfg,
 		})
 		if pErr != nil {
-			ui.RenderError(e.UI.Err, pErr, apiKey)
 			if !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, pErr
 			}
+			ui.RenderError(e.UI.Err, pErr, apiKey)
 			e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
 			rawBase = ""
 			rawKey = ""
@@ -1876,6 +1884,7 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 		return err
 	}
 	e.UI.RegisterSecret(cfg.APIKey)
+	e.emitProxyNoticeOnce(proxyCfg)
 
 	e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话请求（会产生极少正常调用费用）...", cfg.BaseURL, cfg.Model))
 	res, err := adapter.Verify(ctx, deps, cfg)
@@ -2270,10 +2279,7 @@ func validateArtifactURL(rawURL string, allowLocalHTTP bool) error {
 
 func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string) (*releaseManifest, error) {
 	const maxAttempts = 3
-	var (
-		summaries []string
-		rawErrs   []error
-	)
+	var rawErrs []error
 
 	for i, manifestURL := range manifestURLs {
 		var lastErr error
@@ -2299,8 +2305,7 @@ func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifest
 				}
 			}
 		}
-		summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, manifestURL, lastErr))
-		rawErrs = append(rawErrs, fmt.Errorf("%s: %w", manifestURL, lastErr))
+		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, manifestURL, lastErr))
 		if ctx.Err() != nil {
 			break
 		}
@@ -2308,9 +2313,9 @@ func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifest
 
 	return nil, &ui.UserError{
 		Title: "检查更新失败",
-		Cause: fmt.Sprintf("尝试 %d 个更新清单源均未成功。", len(summaries)),
+		Cause: fmt.Sprintf("尝试 %d 个更新清单源均未成功。", len(rawErrs)),
 		Fix:   []string{"请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。"},
-		Err:   fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
+		Err:   errors.Join(rawErrs...),
 	}
 }
 

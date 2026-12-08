@@ -1199,3 +1199,188 @@ func TestCodexWriterFirstTouchFailureCleansUpOrphanBackupDir(t *testing.T) {
 		t.Fatalf("repeat Write failure must preserve existing backup manifest: %v", err)
 	}
 }
+
+func TestMergeConfigTOMLPreservesTrailingCommentsAfterManagedSection(t *testing.T) {
+	t.Run("BetweenManagedAndNextSectionAndIdempotent", func(t *testing.T) {
+		orig := strings.Join([]string{
+			`model = "old-model"`,
+			`model_provider = "custom"`,
+			"",
+			"[model_providers.custom]",
+			`name = "custom"`,
+			`base_url = "https://old.example.com/v1"`,
+			`wire_api = "responses"`,
+			"requires_openai_auth = true",
+			"",
+			"# 尾部中文注释",
+			"[tui]",
+			`theme = "dark"`,
+			"",
+		}, "\n")
+
+		opts := WriteOptions{
+			BaseURL:  "https://new.example.com/v1",
+			APIKey:   "sk-trailing-comment-1234",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "linux",
+		}
+		first, err := MergeConfigTOML([]byte(orig), opts)
+		if err != nil {
+			t.Fatalf("first MergeConfigTOML: %v", err)
+		}
+		if strings.Count(first, "# 尾部中文注释") != 1 {
+			t.Fatalf("expected # 尾部中文注释 preserved once, got:\n%s", first)
+		}
+		if idxC, idxT := strings.Index(first, "# 尾部中文注释"), strings.Index(first, "[tui]"); idxC < 0 || idxT < 0 || idxC > idxT {
+			t.Fatalf("expected # 尾部中文注释 immediately before [tui], got:\n%s", first)
+		}
+
+		// Repeated Write() must be byte-for-byte idempotent.
+		second, err := MergeConfigTOML([]byte(first), opts)
+		if err != nil {
+			t.Fatalf("second MergeConfigTOML: %v", err)
+		}
+		if second != first {
+			t.Fatalf("MergeConfigTOML not idempotent:\nfirst:\n%s\nsecond:\n%s", first, second)
+		}
+	})
+
+	t.Run("EOFTrailingCommentLinuxAndWindows", func(t *testing.T) {
+		orig := strings.Join([]string{
+			`model = "old-model"`,
+			`model_provider = "custom"`,
+			"",
+			"[model_providers.custom]",
+			`name = "custom"`,
+			`base_url = "https://old.example.com/v1"`,
+			"",
+			"# 尾部中文注释",
+			"",
+		}, "\n")
+
+		for _, targetOS := range []string{"linux", "windows"} {
+			opts := WriteOptions{
+				BaseURL:  "https://new.example.com/v1",
+				APIKey:   "sk-eof-comment-123456",
+				Model:    "gpt-5.4-codex",
+				TargetOS: targetOS,
+			}
+			first, err := MergeConfigTOML([]byte(orig), opts)
+			if err != nil {
+				t.Fatalf("targetOS=%s first MergeConfigTOML: %v", targetOS, err)
+			}
+			if strings.Count(first, "# 尾部中文注释") != 1 {
+				t.Fatalf("targetOS=%s expected # 尾部中文注释 preserved once, got:\n%s", targetOS, first)
+			}
+			if targetOS == "windows" && !strings.Contains(first, `sandbox = "unelevated"`) {
+				t.Fatalf("targetOS=windows missing sandbox default:\n%s", first)
+			}
+			second, err := MergeConfigTOML([]byte(first), opts)
+			if err != nil {
+				t.Fatalf("targetOS=%s second MergeConfigTOML: %v", targetOS, err)
+			}
+			if second != first {
+				t.Fatalf("targetOS=%s not idempotent:\nfirst:\n%s\nsecond:\n%s", targetOS, first, second)
+			}
+		}
+	})
+
+	t.Run("WindowsBeforeManagedSectionInsertsSandboxAboveTrailingComment", func(t *testing.T) {
+		orig := strings.Join([]string{
+			"[windows]",
+			"wsl = true",
+			"",
+			"[model_providers.custom]",
+			`name = "custom"`,
+			`base_url = "https://old.example.com/v1"`,
+			"",
+			"# 尾部中文注释",
+			"[tui]",
+			`theme = "dark"`,
+			"",
+		}, "\n")
+
+		merged, err := MergeConfigTOML([]byte(orig), WriteOptions{
+			BaseURL:  "https://new.example.com/v1",
+			APIKey:   "sk-win-before-123456",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "windows",
+		})
+		if err != nil {
+			t.Fatalf("MergeConfigTOML: %v", err)
+		}
+		if strings.Count(merged, "# 尾部中文注释") != 1 {
+			t.Fatalf("expected # 尾部中文注释 preserved once, got:\n%s", merged)
+		}
+		idxSandbox := strings.Index(merged, `sandbox = "unelevated"`)
+		idxComment := strings.Index(merged, "# 尾部中文注释")
+		idxTui := strings.Index(merged, "[tui]")
+		if idxSandbox < 0 || idxComment < 0 || idxTui < 0 || !(idxSandbox < idxComment && idxComment < idxTui) {
+			t.Fatalf("expected sandbox before # 尾部中文注释 before [tui], got:\n%s", merged)
+		}
+	})
+
+	t.Run("PreExistedSurgicalRestoreNoDuplicateCommentAndMultilineSafe", func(t *testing.T) {
+		dir := t.TempDir()
+		orig := strings.Join([]string{
+			`model = "orig-model"`,
+			`model_provider = "custom"`,
+			"",
+			"[model_providers.custom]",
+			`name = "custom"`,
+			`base_url = "https://orig.example.com/v1"`,
+			`note = """`,
+			"# not a trailing comment",
+			`"""`,
+			"",
+			"# 尾部中文注释",
+			"[tui]",
+			`theme = "dark"`,
+			"",
+		}, "\n")
+		cfgPath := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(WriteOptions{
+			BaseURL:  "https://new.example.com/v1",
+			APIKey:   "sk-surgical-comment-1234",
+			Model:    "gpt-5.4-codex",
+			TargetOS: "linux",
+		}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		written, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(written), "# 尾部中文注释") != 1 {
+			t.Fatalf("Write lost or duplicated # 尾部中文注释:\n%s", string(written))
+		}
+
+		// Append unmanaged section to trigger manifest-v2 surgical Restore (PreExisted == true).
+		unmanaged := "\n[projects.\"/repo\"]\ntrust_level = \"trusted\"\n"
+		if err := os.WriteFile(cfgPath, append(written, []byte(unmanaged)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("surgical Restore: %v", err)
+		}
+		afterBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := string(afterBytes)
+		if count := strings.Count(after, "# 尾部中文注释"); count != 1 {
+			t.Fatalf("expected # 尾部中文注释 count=1 after surgical Restore, got %d:\n%s", count, after)
+		}
+		if !strings.Contains(after, `base_url = "https://orig.example.com/v1"`) || !strings.Contains(after, "# not a trailing comment") {
+			t.Fatalf("expected original custom section & multiline content restored:\n%s", after)
+		}
+		if !strings.Contains(after, `trust_level = "trusted"`) {
+			t.Fatalf("expected unmanaged [projects] section preserved:\n%s", after)
+		}
+	})
+}

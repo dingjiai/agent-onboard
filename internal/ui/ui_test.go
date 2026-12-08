@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -917,5 +918,82 @@ func TestScrubJSONBytesPreservesNumbersAndPaths(t *testing.T) {
 	}
 	if _, ok, err := ScrubJSONBytes([]byte(`not-json`), false); err == nil || ok {
 		t.Fatalf("expected error for invalid JSON, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestDiagLoggerLocalFilenameAndUTCRFC3339Timestamp(t *testing.T) {
+	origNow := diagNowFn
+	t.Cleanup(func() { diagNowFn = origNow })
+
+	cst := time.FixedZone("CST", 8*3600)
+	diagNowFn = func() time.Time {
+		return time.Date(2026, 12, 8, 16, 54, 0, 0, cst)
+	}
+
+	logDir := t.TempDir()
+	// Pre-seed older files whose filenames sort lexicographically LATER than the new local-time file
+	// (simulating a UTC-5 user upgrading from old UTC-named logs to local-time logs).
+	baseMod := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	preSeeded := []string{
+		"run-20261208-215000-1.jsonl",
+		"run-20261208-215100-1.jsonl",
+		"run-20261208-215200-1.jsonl",
+		"run-20261208-215300-1.jsonl",
+		"run-20261208-215400-1.jsonl",
+	}
+	for i, name := range preSeeded {
+		p := filepath.Join(logDir, name)
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mt := baseMod.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	logger, err := NewDiagLogger(logDir, 3)
+	if err != nil {
+		t.Fatalf("NewDiagLogger: %v", err)
+	}
+	logger.Log("info", "timezone check")
+	if err := logger.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	base := filepath.Base(logger.Path())
+	if !strings.HasPrefix(base, "run-20261208-165400-") || !strings.HasSuffix(base, ".jsonl") {
+		t.Fatalf("expected local-time filename run-20261208-165400-<pid>.jsonl, got %q", base)
+	}
+
+	// Active log must never be pruned despite lexicographically earlier filename.
+	raw, err := os.ReadFile(logger.Path())
+	if err != nil {
+		t.Fatalf("active log was pruned or unreadable: %v", err)
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &parsed); err != nil {
+		t.Fatalf("invalid JSONL: %v\n%s", err, string(raw))
+	}
+	if parsed["ts"] != "2026-12-08T08:54:00Z" {
+		t.Fatalf("JSONL ts = %q, want %q", parsed["ts"], "2026-12-08T08:54:00Z")
+	}
+
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 remaining log files, got %d", len(entries))
+	}
+	kept := map[string]bool{}
+	for _, e := range entries {
+		kept[e.Name()] = true
+	}
+	// Active log + two newest ModTime pre-seeded logs should remain.
+	for _, want := range []string{base, preSeeded[3], preSeeded[4]} {
+		if !kept[want] {
+			t.Fatalf("expected %q to be kept, kept=%v", want, kept)
+		}
 	}
 }

@@ -1434,6 +1434,73 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 	if !strings.Contains(outUpd.String(), "[提示]") || !strings.Contains(outUpd.String(), "127.0.0.1:7890") {
 		t.Fatalf("expected dead WinINET proxy warn notice in RunUpdate, got:\n%s", outUpd.String())
 	}
+
+	// 3. RunVerifyWithOptions emits WinINET proxy info/warn notices after reading valid config,
+	//    and does not emit a spurious proxy notice when local config is missing.
+	verifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}`))
+	}))
+	defer verifySrv.Close()
+
+	verifyCodexHome := t.TempDir()
+	if _, err := config.NewCodexWriter(verifyCodexHome).Write(config.WriteOptions{
+		BaseURL: verifySrv.URL + "/v1",
+		APIKey:  "sk-verify-proxy-notice-1234",
+		Model:   "gpt-5.4-codex",
+	}); err != nil {
+		t.Fatalf("seed codex config for verify: %v", err)
+	}
+
+	var outVerAlive, errVerAlive bytes.Buffer
+	engVerAlive := &Engine{
+		Version:       "0.1.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &outVerAlive, &errVerAlive),
+		AppHome:       t.TempDir(),
+		CodexHome:     verifyCodexHome,
+		ClaudeHome:    t.TempDir(),
+		HTTPClient:    verifySrv.Client(),
+		ProxyOverride: &aliveProxy,
+	}
+	if err := engVerAlive.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("RunVerifyWithOptions (alive proxy): %v", err)
+	}
+	if !strings.Contains(outVerAlive.String(), "已自动识别并复用 Windows 系统代理") {
+		t.Fatalf("expected WinINET proxy info notice in RunVerifyWithOptions, got:\n%s", outVerAlive.String())
+	}
+
+	var outVerDead, errVerDead bytes.Buffer
+	engVerDead := &Engine{
+		Version:       "0.1.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &outVerDead, &errVerDead),
+		AppHome:       t.TempDir(),
+		CodexHome:     verifyCodexHome,
+		ClaudeHome:    t.TempDir(),
+		HTTPClient:    verifySrv.Client(),
+		ProxyOverride: &deadProxy,
+	}
+	if err := engVerDead.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("RunVerifyWithOptions (dead proxy): %v", err)
+	}
+	if !strings.Contains(outVerDead.String(), "[提示]") || !strings.Contains(outVerDead.String(), "127.0.0.1:7890") {
+		t.Fatalf("expected dead WinINET proxy warn notice in RunVerifyWithOptions, got:\n%s", outVerDead.String())
+	}
+
+	var outVerMissing, errVerMissing bytes.Buffer
+	engVerMissing := &Engine{
+		Version:       "0.1.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &outVerMissing, &errVerMissing),
+		AppHome:       t.TempDir(),
+		CodexHome:     t.TempDir(),
+		ClaudeHome:    t.TempDir(),
+		HTTPClient:    verifySrv.Client(),
+		ProxyOverride: &aliveProxy,
+	}
+	if err := engVerMissing.RunVerifyWithOptions(context.Background(), VerifyOptions{Agent: "codex"}); err == nil {
+		t.Fatalf("expected error when config is missing")
+	}
+	if strings.Contains(outVerMissing.String(), "代理") {
+		t.Fatalf("missing local config must not emit proxy notice, got:\n%s", outVerMissing.String())
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -3680,5 +3747,216 @@ func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
 	}
 	if binHits.Load() != 0 {
 		t.Fatalf("expected 0 binary download hits, got %d", binHits.Load())
+	}
+}
+
+func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+	}))
+	defer srv.Close()
+
+	// (a1) Non-TTY invalid key format -> returns error with zero inline RenderError output.
+	t.Run("NonTTYInvalidKeyDefersRenderToMain", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "bad")
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		p.IsTTYFunc = func() bool { return false }
+		eng := &Engine{
+			Version:    "0.1.0-test",
+			UI:         p,
+			AppHome:    t.TempDir(),
+			CodexHome:  t.TempDir(),
+			ClaudeHome: t.TempDir(),
+			HTTPClient: srv.Client(),
+		}
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
+			t.Fatalf("expected error for invalid key")
+		}
+		if errOut.Len() != 0 {
+			t.Fatalf("non-TTY terminal key failure must not render error inline (would duplicate main.go), got:\n%s", errOut.String())
+		}
+	})
+
+	// (a2) Non-TTY 401 probe failure -> returns error with zero inline RenderError output.
+	t.Run("NonTTY401ProbeDefersRenderToMain", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-non-tty-401-test-1234")
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		p.IsTTYFunc = func() bool { return false }
+		eng := &Engine{
+			Version:    "0.1.0-test",
+			UI:         p,
+			AppHome:    t.TempDir(),
+			CodexHome:  t.TempDir(),
+			ClaudeHome: t.TempDir(),
+			HTTPClient: srv.Client(),
+		}
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
+			t.Fatalf("expected 401 probe error")
+		}
+		if errOut.Len() != 0 {
+			t.Fatalf("non-TTY terminal probe failure must not render error inline (would duplicate main.go), got:\n%s", errOut.String())
+		}
+	})
+
+	// (b) TTY 3 failed attempts -> renders inline only on attempts 1 & 2 (count == 2); attempt 3 deferred to main.go.
+	t.Run("TTYThreeFailedAttemptsRenderTwiceInline", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_API_KEY", "")
+		t.Setenv("AGENT_ONBOARD_BASE_URL", "")
+		in := strings.NewReader(srv.URL + "\n" + srv.URL + "\n" + srv.URL + "\n")
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(in, &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ReadSecretFn = func(string) (string, error) { return "sk-tty-401-retry-1234", nil }
+		eng := &Engine{
+			Version:    "0.1.0-test",
+			UI:         p,
+			AppHome:    t.TempDir(),
+			CodexHome:  t.TempDir(),
+			ClaudeHome: t.TempDir(),
+			HTTPClient: srv.Client(),
+		}
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Yes: true}); err == nil {
+			t.Fatalf("expected 401 probe error after 3 attempts")
+		}
+		if got := strings.Count(errOut.String(), "[失败]"); got != 2 {
+			t.Fatalf("expected exactly 2 inline [失败] renders (attempts 1 & 2), got %d:\n%s", got, errOut.String())
+		}
+	})
+}
+
+func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/messages/count_tokens":
+			_, _ = w.Write([]byte(`{"input_tokens":1}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-wording-check-12345678")
+	goodOS := detect.OSInfo{GOOS: "linux", GOARCH: "amd64", Display: "Ubuntu 24.04", Supported: true}
+	newEng := func(out, errOut *bytes.Buffer) *Engine {
+		appHome := t.TempDir()
+		toolDir := t.TempDir()
+		return &Engine{
+			Version:    "0.1.0-test",
+			UI:         ui.NewPrinter(strings.NewReader(""), out, errOut),
+			AppHome:    appHome,
+			CodexHome:  t.TempDir(),
+			ClaudeHome: t.TempDir(),
+			HTTPClient: srv.Client(),
+			PathStore:  &memPathStore{},
+			DetectOpts: &detect.Options{
+				AppHome:        appHome,
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &goodOS,
+				FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					switch name {
+					case "node":
+						return filepath.Join(toolDir, "node"), "v22.14.0", true
+					case "claude":
+						return filepath.Join(toolDir, "claude"), "2.1.0", true
+					default:
+						return filepath.Join(toolDir, "codex"), "0.174.0", true
+					}
+				},
+				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
+			},
+		}
+	}
+
+	// Claude RunConfigure & RunOnboarding: must mention /v1/messages/count_tokens, never /models wording.
+	for _, mode := range []string{"configure", "onboarding"} {
+		var out, errOut bytes.Buffer
+		eng := newEng(&out, &errOut)
+		var err error
+		if mode == "configure" {
+			err = eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL, Yes: true})
+		} else {
+			err = eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL, Yes: true})
+		}
+		if err != nil {
+			t.Fatalf("claude %s: %v", mode, err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "/v1/messages/count_tokens") {
+			t.Fatalf("claude %s expected /v1/messages/count_tokens wording, got:\n%s", mode, got)
+		}
+		if strings.Contains(got, "免费模型列表接口") || strings.Contains(got, "免费 /models") {
+			t.Fatalf("claude %s must not contain stale /models wording, got:\n%s", mode, got)
+		}
+	}
+
+	// Codex RunConfigure & RunOnboarding: must preserve existing /models wording.
+	for _, mode := range []string{"configure", "onboarding"} {
+		var out, errOut bytes.Buffer
+		eng := newEng(&out, &errOut)
+		var err error
+		if mode == "configure" {
+			err = eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL, Yes: true})
+		} else {
+			err = eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL, Yes: true})
+		}
+		if err != nil {
+			t.Fatalf("codex %s: %v", mode, err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "免费模型列表接口") {
+			t.Fatalf("codex %s expected 免费模型列表接口 wording, got:\n%s", mode, got)
+		}
+		if mode == "onboarding" && !strings.Contains(got, "免费 /models") {
+			t.Fatalf("codex onboarding expected 免费 /models step title, got:\n%s", got)
+		}
+	}
+}
+
+func TestFetchManifestFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
+	origDelay := updateRetryBaseDelay
+	updateRetryBaseDelay = 0
+	t.Cleanup(func() { updateRetryBaseDelay = origDelay })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m1/manifest.json":
+			w.WriteHeader(http.StatusNotFound)
+		case "/m2/manifest.json":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u1 := srv.URL + "/m1/manifest.json"
+	u2 := srv.URL + "/m2/manifest.json"
+	_, err := fetchManifestFromMirrors(context.Background(), srv.Client(), []string{u1, u2})
+	if err == nil {
+		t.Fatalf("expected error when all manifest mirrors fail")
+	}
+
+	var httpErr *download.HTTPStatusError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected errors.As(*download.HTTPStatusError) to succeed, got: %v", err)
+	}
+
+	var buf bytes.Buffer
+	ui.RenderError(&buf, err)
+	rendered := buf.String()
+	for _, u := range []string{u1, u2} {
+		if count := strings.Count(rendered, u); count != 1 {
+			t.Fatalf("expected mirror URL %s once in rendered error, got %d:\n%s", u, count, rendered)
+		}
+	}
+	if strings.Contains(rendered, " (") {
+		t.Fatalf("expected no duplicate parenthetical wrap in rendered error, got:\n%s", rendered)
 	}
 }

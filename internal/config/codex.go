@@ -543,6 +543,28 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 	}
 
 	var root, rest []string
+	var managedTrailing []string
+	flushManagedTrailing := func() {
+		hasComment := false
+		for _, tl := range managedTrailing {
+			if strings.HasPrefix(strings.TrimSpace(tl), "#") {
+				hasComment = true
+				break
+			}
+		}
+		if hasComment {
+			start := 0
+			for start < len(managedTrailing) && strings.TrimSpace(managedTrailing[start]) == "" {
+				start++
+			}
+			trailing := managedTrailing[start:]
+			if len(rest) > 0 && strings.TrimSpace(rest[len(rest)-1]) != "" {
+				rest = append(rest, "")
+			}
+			rest = append(rest, trailing...)
+		}
+		managedTrailing = nil
+	}
 	section := ""
 	seenSection := false
 	inMultiline := "" // `"""` or `'''` when inside a multiline string value
@@ -571,8 +593,10 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 				section = "[[" + headerName + "]]"
 			}
 			if !isArray && isManagedSection(section) {
+				managedTrailing = nil
 				continue
 			}
+			flushManagedTrailing()
 			seenSection = true
 			if !isArray && section == "windows" {
 				foundWindowsHeader = true
@@ -584,7 +608,10 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 
 		if isManagedSection(section) {
 			if _, rawVal, ok := parseTOMLKeyValue(line); ok {
+				managedTrailing = nil
 				inMultiline = detectOpenMultiline(rawVal)
+			} else {
+				managedTrailing = append(managedTrailing, line)
 			}
 			continue
 		}
@@ -628,6 +655,7 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 			root = append(root, line)
 		}
 	}
+	flushManagedTrailing()
 
 	// If Windows Set-if-Absent needs to insert sandbox into an existing `windows` table:
 	// - Explicit `[windows]` header present: insert in-place at section end.
@@ -798,10 +826,12 @@ func mergeCodexTOML(original []byte, opts WriteOptions, prevRecord *FileBackupRe
 // right before any trailing blank lines and before the next section header.
 func insertKeyIntoSection(rest []string, sectionHeaderIdx int, keyLine string) []string {
 	endIdx := len(rest)
+	lastContentEnd := sectionHeaderIdx + 1
 	inMultiline := ""
 	for i := sectionHeaderIdx + 1; i < len(rest); i++ {
 		if inMultiline != "" {
 			inMultiline = advanceMultilineState(rest[i], inMultiline)
+			lastContentEnd = i + 1
 			continue
 		}
 		if _, _, isHeader := parseTOMLHeader(rest[i]); isHeader {
@@ -811,10 +841,18 @@ func insertKeyIntoSection(rest []string, sectionHeaderIdx int, keyLine string) [
 		if _, rawVal, ok := parseTOMLKeyValue(rest[i]); ok {
 			inMultiline = detectOpenMultiline(rawVal)
 		}
+		trimmed := strings.TrimSpace(rest[i])
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			lastContentEnd = i + 1
+		}
 	}
 	insertAt := endIdx
-	for insertAt > sectionHeaderIdx+1 && strings.TrimSpace(rest[insertAt-1]) == "" {
-		insertAt--
+	if endIdx < len(rest) {
+		insertAt = lastContentEnd
+	} else {
+		for insertAt > sectionHeaderIdx+1 && strings.TrimSpace(rest[insertAt-1]) == "" {
+			insertAt--
+		}
 	}
 	updated := make([]string, 0, len(rest)+1)
 	updated = append(updated, rest[:insertAt]...)
@@ -1109,11 +1147,13 @@ func extractTOMLElements(raw []byte) extractedTOMLElements {
 	section := ""
 	inMultiline := ""
 	collectingCustom := false
+	lastCustomContentLen := 0
 
 	for _, line := range lines {
 		if inMultiline != "" {
 			if collectingCustom {
 				res.customSection = append(res.customSection, line)
+				lastCustomContentLen = len(res.customSection)
 			}
 			inMultiline = advanceMultilineState(line, inMultiline)
 			continue
@@ -1131,6 +1171,7 @@ func extractTOMLElements(raw []byte) extractedTOMLElements {
 				res.hasCustomSection = true
 				collectingCustom = true
 				res.customSection = append(res.customSection, line)
+				lastCustomContentLen = len(res.customSection)
 			}
 			continue
 		}
@@ -1139,6 +1180,7 @@ func extractTOMLElements(raw []byte) extractedTOMLElements {
 			res.customSection = append(res.customSection, line)
 			if _, rawVal, ok := parseTOMLKeyValue(line); ok {
 				inMultiline = detectOpenMultiline(rawVal)
+				lastCustomContentLen = len(res.customSection)
 			}
 			continue
 		}
@@ -1172,9 +1214,7 @@ func extractTOMLElements(raw []byte) extractedTOMLElements {
 		inMultiline = detectOpenMultiline(rawVal)
 	}
 
-	for len(res.customSection) > 0 && strings.TrimSpace(res.customSection[len(res.customSection)-1]) == "" {
-		res.customSection = res.customSection[:len(res.customSection)-1]
-	}
+	res.customSection = res.customSection[:lastCustomContentLen]
 	return res
 }
 

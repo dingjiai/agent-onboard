@@ -203,10 +203,7 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 	}
 
 	partPath := destPath + ".part"
-	var (
-		summaries []string
-		rawErrs   []error
-	)
+	var rawErrs []error
 	for i, u := range cleanURLs {
 		err := FetchFile(ctx, Options{
 			URL:            u,
@@ -218,8 +215,7 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		if err == nil {
 			return nil
 		}
-		summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, u, err))
-		rawErrs = append(rawErrs, fmt.Errorf("%s: %w", u, err))
+		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, u, err))
 		// Clean any partial bytes from the failed mirror before trying the next mirror.
 		_ = state.RemoveAllWithRetry(partPath)
 		if ctx.Err() != nil {
@@ -227,15 +223,14 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		}
 	}
 
-	joined := errors.Join(rawErrs...)
 	return &ui.UserError{
 		Title: "所有镜像源均下载失败",
-		Cause: fmt.Sprintf("共尝试 %d 个镜像源均未成功。", len(summaries)),
+		Cause: fmt.Sprintf("共尝试 %d 个镜像源均未成功。", len(rawErrs)),
 		Fix: []string{
 			"检查本机网络连接是否正常，或稍后重试。",
 			"如处于企业代理/防火墙环境，请确认已正确配置系统代理。",
 		},
-		Err: fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), joined),
+		Err: errors.Join(rawErrs...),
 	}
 }
 
