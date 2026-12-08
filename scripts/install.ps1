@@ -1,7 +1,7 @@
 # agent-onboard Windows bootstrap script (detect arch -> download -> verify SHA-256 -> launch)
 # Kept strictly 7-bit ASCII (no BOM) so both `irm ... | iex` and `powershell -File`
 # work reliably on all Windows 10/11 locales and PowerShell 5.1/7+.
-$isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
+$isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPath -and $PSCommandPath -ne '') -and ($null -ne $MyInvocation.MyCommand.Path -and $MyInvocation.MyCommand.Path -eq $PSCommandPath)
 
 & {
     Set-StrictMode -Off
@@ -26,7 +26,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $lastErr = $null
         for ($r = 1; $r -le $MaxAttempts; $r++) {
             try {
-                Move-Item -LiteralPath $Src -Destination $Dst -Force
+                Move-Item -LiteralPath $Src -Destination $Dst -Force -ErrorAction Stop
                 return
             } catch {
                 $lastErr = $_
@@ -37,6 +37,179 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         $msg = if ($lastErr -and $lastErr.Exception -and $lastErr.Exception.Message) { $lastErr.Exception.Message } else { "$lastErr" }
         throw "Could not replace '$Dst' (file may be in use or locked by antivirus): $msg"
+    }
+
+    function Test-LoopbackHttpUrl {
+        param([string]$Url)
+        if (-not $Url) { return $false }
+        if ($Url -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(/|$)') {
+            return $false
+        }
+        if ($Matches[2]) {
+            $p = [int]$Matches[2]
+            if ($p -lt 1 -or $p -gt 65535) { return $false }
+        }
+        return $true
+    }
+
+    function Assert-SafeResponseUri {
+        param([string]$RequestedUrl, $WebResponse, [bool]$AllowLocalHttp)
+        $finalUri = ''
+        if ($null -ne $WebResponse) {
+            $br = Get-Prop $WebResponse 'BaseResponse'
+            if ($null -ne $br) {
+                $ru = Get-Prop $br 'ResponseUri'
+                if ($null -ne $ru) {
+                    $finalUri = "$ru"
+                } else {
+                    $rm = Get-Prop $br 'RequestMessage'
+                    if ($null -ne $rm) {
+                        $rmUri = Get-Prop $rm 'RequestUri'
+                        if ($null -ne $rmUri) { $finalUri = "$rmUri" }
+                    }
+                }
+            }
+        }
+        if (-not $finalUri) { return }
+        if ($RequestedUrl -match '^https://') {
+            if ($finalUri -notmatch '^https://') {
+                throw "Blocked insecure HTTPS->HTTP redirect downgrade ($RequestedUrl -> $finalUri)."
+            }
+            return
+        }
+        if ($finalUri -match '^https://') { return }
+        if ($AllowLocalHttp -and (Test-LoopbackHttpUrl $finalUri)) { return }
+        throw "Blocked insecure redirect target ($RequestedUrl -> $finalUri)."
+    }
+
+    function Compare-AsciiOrdinal {
+        param([string]$Left, [string]$Right)
+        $lenL = if ($null -ne $Left) { $Left.Length } else { 0 }
+        $lenR = if ($null -ne $Right) { $Right.Length } else { 0 }
+        $min = if ($lenL -lt $lenR) { $lenL } else { $lenR }
+        for ($i = 0; $i -lt $min; $i++) {
+            $cL = [int][char]$Left[$i]
+            $cR = [int][char]$Right[$i]
+            if ($cL -lt $cR) { return -1 }
+            if ($cL -gt $cR) { return 1 }
+        }
+        if ($lenL -lt $lenR) { return -1 }
+        if ($lenL -gt $lenR) { return 1 }
+        return 0
+    }
+
+    function Parse-SemVer2 {
+        param([string]$Raw)
+        if (-not $Raw) { return $null }
+        $s = "$Raw" -replace '^\s+|\s+$', ''
+        if (-not $s -or ($s -match '[\r\n]')) { return $null }
+        if ($s -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$') {
+            return $null
+        }
+        $majStr = "$($Matches[1])"
+        $minStr = "$($Matches[2])"
+        $patStr = "$($Matches[3])"
+        $pre = if ($Matches[4]) { "$($Matches[4])" } else { '' }
+        $bld = if ($Matches[5]) { "$($Matches[5])" } else { '' }
+
+        $preParts = @()
+        if ($pre) {
+            $preParts = @($pre -split '\.')
+            foreach ($id in $preParts) {
+                if (-not $id) { return $null }
+                if ($id -cnotmatch '^[0-9A-Za-z-]+$') { return $null }
+                if ($id -cmatch '^[0-9]+$' -and $id.Length -gt 1 -and $id -cmatch '^0') {
+                    return $null
+                }
+            }
+        }
+        if ($bld) {
+            $bldParts = @($bld -split '\.')
+            foreach ($bid in $bldParts) {
+                if (-not $bid) { return $null }
+                if ($bid -cnotmatch '^[0-9A-Za-z-]+$') { return $null }
+            }
+        }
+        return @{
+            Major    = $majStr
+            Minor    = $minStr
+            Patch    = $patStr
+            Pre      = $pre
+            PreParts = $preParts
+        }
+    }
+
+    function Compare-NumericToken {
+        param([string]$A, [string]$B)
+        if ($A.Length -lt $B.Length) { return -1 }
+        if ($A.Length -gt $B.Length) { return 1 }
+        return (Compare-AsciiOrdinal -Left $A -Right $B)
+    }
+
+    function Compare-SemVer2 {
+        param([string]$A, [string]$B)
+        $pa = Parse-SemVer2 $A
+        $pb = Parse-SemVer2 $B
+        if ($null -eq $pa -or $null -eq $pb) { return $null }
+
+        foreach ($seg in @('Major', 'Minor', 'Patch')) {
+            $c = Compare-NumericToken -A $pa[$seg] -B $pb[$seg]
+            if ($c -ne 0) { return $c }
+        }
+
+        if ($pa['Pre'] -ceq $pb['Pre']) { return 0 }
+        if (-not $pa['Pre']) { return 1 }
+        if (-not $pb['Pre']) { return -1 }
+
+        $sa = @($pa['PreParts'])
+        $sb = @($pb['PreParts'])
+        $minCount = if ($sa.Count -lt $sb.Count) { $sa.Count } else { $sb.Count }
+        for ($i = 0; $i -lt $minCount; $i++) {
+            $ia = $sa[$i]
+            $ib = $sb[$i]
+            if ($ia -ceq $ib) { continue }
+            $numA = ($ia -cmatch '^[0-9]+$')
+            $numB = ($ib -cmatch '^[0-9]+$')
+            if ($numA -and $numB) {
+                return (Compare-NumericToken -A $ia -B $ib)
+            }
+            if ($numA) { return -1 }
+            if ($numB) { return 1 }
+            return (Compare-AsciiOrdinal -Left $ia -Right $ib)
+        }
+        if ($sa.Count -lt $sb.Count) { return -1 }
+        if ($sa.Count -gt $sb.Count) { return 1 }
+        return 0
+    }
+
+    function Get-InstalledBinaryVersion {
+        param([string]$ExePath)
+        if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return '' }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $outLines = @()
+        $rc = -1
+        try {
+            if ($PSVersionTable.PSVersion.Major -ge 7) {
+                $PSNativeCommandUseErrorActionPreference = $false
+            }
+            $outLines = & $ExePath --version 2>&1
+            if (Test-Path Variable:LASTEXITCODE) {
+                $rc = $LASTEXITCODE
+            }
+        } catch {
+            $rc = -1
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($rc -ne 0) { return '' }
+        foreach ($ln in @($outLines)) {
+            $text = "$ln" -replace '^\s+|\s+$', ''
+            if ($text -match '^agent-onboard\s+([^\s\(]+)') {
+                return "$($Matches[1])"
+            }
+        }
+        return ''
     }
 
     function Parse-ProxyEndpoint {
@@ -124,9 +297,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $waitHandle = $null
         try {
             if ($TargetHost -like '*:*') {
-                $client = New-Object System.Net.Sockets.TcpClient([Net.Sockets.AddressFamily]::InterNetworkV6)
+                $client = [System.Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)
             } else {
-                $client = New-Object System.Net.Sockets.TcpClient
+                $client = [System.Net.Sockets.TcpClient]::new()
             }
             $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
             $waitHandle = $iar.AsyncWaitHandle
@@ -142,14 +315,16 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     }
 
     function Try-EnableDirectFallback {
-        param($ErrRecord, [int]$Attempt, [string]$LangMode)
+        param($ErrRecord, [int]$Attempt, [string]$LangMode, $RegProps = $null)
         if ($null -ne (Get-Prop (Get-Prop $ErrRecord 'Exception') 'Response')) { return $null }
         foreach ($ev in @($env:HTTPS_PROXY, $env:HTTP_PROXY, $env:ALL_PROXY)) {
             if ($ev -and (("$ev" -replace '^\s+|\s+$', '') -ne '')) { return $null }
         }
         if ($LangMode -ne 'FullLanguage' -and $Attempt -lt 2) { return $null }
-        $regProps = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-        $ep = Resolve-WinInetProxyTarget $regProps
+        if ($null -eq $RegProps) {
+            $RegProps = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+        }
+        $ep = Resolve-WinInetProxyTarget $RegProps
         if ($null -eq $ep) { return $null }
         if ($LangMode -eq 'FullLanguage') {
             if (Test-TcpEndpoint -TargetHost $ep['Host'] -Port $ep['Port'] -TimeoutMs 500) { return $null }
@@ -180,14 +355,20 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
 
     function Invoke-CurlDirect {
         param([string]$CurlPath, [string]$Url, [int]$MaxTime, [string]$OutFile = '')
+        $curlArgs = @('-g', '-fsSL', '--noproxy', '*', '--connect-timeout', '15', '--max-time', "$MaxTime")
+        if ($Url -match '^https://') {
+            $curlArgs += @('--proto', '=https', '--proto-redir', '=https')
+        } else {
+            $curlArgs += @('--proto', '=http,https', '--proto-redir', '=http,https')
+        }
+        if ($OutFile) {
+            $curlArgs += @('-o', $OutFile)
+        }
+        $curlArgs += @('--', $Url)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            if ($OutFile) {
-                $out = & $CurlPath -fsSL --noproxy '*' --connect-timeout 15 --max-time $MaxTime -o $OutFile $Url 2>&1
-            } else {
-                $out = & $CurlPath -fsSL --noproxy '*' --connect-timeout 15 --max-time $MaxTime $Url 2>&1
-            }
+            $out = & $CurlPath @curlArgs 2>&1
             $rc = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap
@@ -223,7 +404,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         param([string]$Path, [string]$LangMode, [string]$CertutilPath = '')
         $firstErr = ''
         try {
-            $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+            $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
             if ($h) { return @{ Ok = $true; Hash = $h; Fatal = $false; Err = '' } }
         } catch {
             $firstErr = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
@@ -263,6 +444,25 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         return @{ Ok = $false; Hash = ''; Fatal = $false; Err = "SHA-256 computation failed: $firstErr" }
     }
 
+    $forceBootstrap = $false
+    if ($env:AGENT_ONBOARD_FORCE) {
+        $rawForceEnv = "$($env:AGENT_ONBOARD_FORCE)" -replace '^\s+|\s+$', ''
+        if ($rawForceEnv -match '^(1|true|yes)$') {
+            $forceBootstrap = $true
+        }
+    }
+    $forwardArgs = @()
+    foreach ($a in @($args)) {
+        $aStr = "$a"
+        if ($aStr -cmatch '^-[Ff][Oo][Rr][Cc][Ee](:(\$?[Tt][Rr][Uu][Ee]|1))?$') {
+            $forceBootstrap = $true
+        } elseif ($aStr -cmatch '^-[Ff][Oo][Rr][Cc][Ee]:(\$?[Ff][Aa][Ll][Ss][Ee]|0)$') {
+            $forceBootstrap = $false
+        } else {
+            $forwardArgs += $a
+        }
+    }
+
     Write-Host ""
     Write-Host "Starting agent-onboard (AI coding agent onboarding tool)..." -ForegroundColor Cyan
     Write-Host "No admin rights, no system changes, no VPN required." -ForegroundColor Gray
@@ -280,23 +480,15 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
     }
 
+    $channel = 'stable'
+    $repo = 'dingjiai/agent-onboard'
     $primaryBase = 'https://get.dingjiai.com'
     $customMirror = ''
     if ($env:AGENT_ONBOARD_MIRROR) {
         $customMirror = ("$($env:AGENT_ONBOARD_MIRROR)" -replace '^\s+|\s+$', '') -replace '/+$', ''
     }
     $allowLocalHttp = $false
-    if ($customMirror) {
-        $manifestBases = @($customMirror)
-        if ($customMirror -match '^http://') {
-            $allowLocalHttp = $true
-        }
-    } else {
-        $manifestBases = @($primaryBase)
-        if ($primaryBase -eq "https://get.dingjiai.com") {
-            $manifestBases += 'https://github.com/dingjiai/agent-onboard/releases/latest/download'
-        }
-    }
+    $manifestBases = @()
 
     $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
     $origSecProto = $null
@@ -311,6 +503,28 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $failed = $false
 
     try {
+        if ($customMirror) {
+            if ($customMirror -match '^https://') {
+                $manifestBases = @($customMirror)
+            } elseif (Test-LoopbackHttpUrl $customMirror) {
+                $manifestBases = @($customMirror)
+                $allowLocalHttp = $true
+            } else {
+                throw "Rejected insecure AGENT_ONBOARD_MIRROR '$customMirror': must use https:// (http:// is allowed only for loopback 127.0.0.1, localhost, or [::1])."
+            }
+        } else {
+            if ($primaryBase -notmatch '^https://') {
+                throw "Rejected insecure primary mirror '$primaryBase': must use https://."
+            }
+            $manifestBases = @($primaryBase)
+            if ($channel -eq 'stable') {
+                $ghFallback = "https://github.com/$repo/releases/latest/download"
+                if ($manifestBases -notcontains $ghFallback) {
+                    $manifestBases += $ghFallback
+                }
+            }
+        }
+
         if ($langMode -eq 'FullLanguage') {
             try {
                 $origSecProto = [Net.ServicePointManager]::SecurityProtocol
@@ -344,14 +558,33 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         $inNetCall = $false
                         $manifest = ($rawLines -join "`n") | ConvertFrom-Json
                     } else {
-                        $reqParams = @{ Uri = $manifestUrl; UseBasicParsing = $true; TimeoutSec = 15 }
+                        $reqParams = @{ Uri = $manifestUrl; TimeoutSec = 15 }
+                        if ($PSVersionTable.PSVersion.Major -lt 6) { $reqParams['UseBasicParsing'] = $true }
                         if ($directMode -eq 'noproxy') { $reqParams['NoProxy'] = $true }
                         $inNetCall = $true
-                        $manifest = Invoke-RestMethod @reqParams
+                        $manifestResp = Invoke-WebRequest @reqParams
                         $inNetCall = $false
-                        if ($manifest -is [string]) {
-                            $manifest = $manifest | ConvertFrom-Json
+                        Assert-SafeResponseUri -RequestedUrl $manifestUrl -WebResponse $manifestResp -AllowLocalHttp $allowLocalHttp
+                        $rawContent = $manifestResp.Content
+                        $manifestText = ''
+                        if ($rawContent -is [byte[]] -or ($rawContent -is [array] -and $rawContent.Count -gt 0 -and $rawContent[0] -is [byte])) {
+                            $byteArr = [byte[]]$rawContent
+                            $startIdx = 0
+                            if ($byteArr.Length -ge 3 -and $byteArr[0] -eq 0xEF -and $byteArr[1] -eq 0xBB -and $byteArr[2] -eq 0xBF) {
+                                $startIdx = 3
+                            }
+                            if ($startIdx -lt $byteArr.Length) {
+                                $slice = if ($startIdx -eq 0) { $byteArr } else { $byteArr[$startIdx..($byteArr.Length - 1)] }
+                                $manifestText = ([char[]]$slice) -join ''
+                            }
+                        } else {
+                            $manifestText = "$rawContent"
+                            $bomChar = [string][char]0xFEFF
+                            if ($manifestText -like "$bomChar*") {
+                                $manifestText = $manifestText -replace "^$bomChar", ''
+                            }
                         }
+                        $manifest = $manifestText | ConvertFrom-Json
                     }
                     if ($manifest -and (Get-Prop $manifest 'artifacts')) {
                         break
@@ -391,6 +624,13 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             throw "Failed to fetch manifest.json from all mirrors: $($manifestErrors -join '; ')"
         }
 
+        $manifestVersion = Get-Prop $manifest 'version'
+        $manifestVerStr = if ($null -ne $manifestVersion) { "$manifestVersion" -replace '^\s+|\s+$', '' } else { '' }
+        $parsedRemoteVer = Parse-SemVer2 $manifestVerStr
+        if (-not $forceBootstrap -and $null -eq $parsedRemoteVer) {
+            throw "Refusing invalid or non-SemVer 2.0.0 manifest version '$manifestVerStr'. Pass -Force to override."
+        }
+
         $artifacts = Get-Prop $manifest 'artifacts'
         $art = Get-Prop $artifacts "windows/$arch"
         $rawSha256 = Get-Prop $art 'sha256'
@@ -400,6 +640,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if (-not $art -or -not $expectedSha256) {
             throw "No release artifact found for windows/$arch in manifest."
+        }
+        if ($expectedSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "Invalid SHA-256 digest '$expectedSha256' for windows/$arch in manifest (expected 64 hex characters)."
         }
 
         $rawUrls = @()
@@ -426,7 +669,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $rejectedUrls = @()
         foreach ($u in $rawUrls) {
             $isHttps = ($u -match '^https://')
-            $isAllowedLocal = ($allowLocalHttp -and ($u -match '^http://(127\.0\.0\.1|localhost)(:|/|$)'))
+            $isAllowedLocal = ($allowLocalHttp -and (Test-LoopbackHttpUrl $u))
             if ($isHttps -or $isAllowedLocal) {
                 $candidateUrls += $u
             } else {
@@ -446,13 +689,28 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $tmpPath = "$exePath.part"
         $oldPath = "$exePath.old"
 
-        $manifestVersion = Get-Prop $manifest 'version'
         $needDownload = $true
         if (Test-Path -LiteralPath $exePath) {
+            if (-not $forceBootstrap) {
+                $installedVerStr = Get-InstalledBinaryVersion -ExePath $exePath
+                if ($installedVerStr) {
+                    $isLocalDev = ($installedVerStr -ceq 'dev') -or ($installedVerStr -cmatch '-dev$')
+                    if (-not $isLocalDev) {
+                        if ($null -eq (Parse-SemVer2 $installedVerStr)) {
+                            throw "Installed agent-onboard reported unrecognized version '$installedVerStr'; refusing overwrite without -Force."
+                        }
+                        $verCmp = Compare-SemVer2 -A $manifestVerStr -B $installedVerStr
+                        if ($null -eq $verCmp -or $verCmp -lt 0) {
+                            throw "Refusing to downgrade installed agent-onboard ($installedVerStr) to older manifest version '$manifestVerStr'. Pass -Force to override."
+                        }
+                    }
+                }
+            }
+
             try {
                 $cachedRes = Get-FileSha256 -Path $exePath -LangMode $langMode
                 if ($cachedRes['Ok'] -and $cachedRes['Hash'] -and ($cachedRes['Hash'] -eq $expectedSha256)) {
-                    Write-Host "Using cached agent-onboard $manifestVersion (windows/$arch)."
+                    Write-Host "Using cached agent-onboard $manifestVerStr (windows/$arch)."
                     $needDownload = $false
                 }
             } catch {
@@ -461,7 +719,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
 
         if ($needDownload) {
-            Write-Host "Downloading agent-onboard $manifestVersion (windows/$arch)..."
+            Write-Host "Downloading agent-onboard $manifestVerStr (windows/$arch)..."
             $downloaded = $false
             $hashFatal = $false
             $downloadErrors = @()
@@ -474,20 +732,25 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
                         }
                         Push-Location -LiteralPath $destDir
+                        $dlResp = $null
                         try {
                             if ($directMode -eq 'curl') {
                                 $inNetCall = $true
                                 $null = Invoke-CurlDirect -CurlPath $curlExe -Url $url -MaxTime 300 -OutFile 'agent-onboard.exe.part'
                                 $inNetCall = $false
                             } else {
-                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; UseBasicParsing = $true; TimeoutSec = 300 }
+                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; PassThru = $true; TimeoutSec = 300 }
+                                if ($PSVersionTable.PSVersion.Major -lt 6) { $dlParams['UseBasicParsing'] = $true }
                                 if ($directMode -eq 'noproxy') { $dlParams['NoProxy'] = $true }
                                 $inNetCall = $true
-                                Invoke-WebRequest @dlParams
+                                $dlResp = Invoke-WebRequest @dlParams
                                 $inNetCall = $false
                             }
                         } finally {
                             Pop-Location
+                        }
+                        if ($directMode -ne 'curl') {
+                            Assert-SafeResponseUri -RequestedUrl $url -WebResponse $dlResp -AllowLocalHttp $allowLocalHttp
                         }
                         $hashRes = Get-FileSha256 -Path $tmpPath -LangMode $langMode
                         if (-not $hashRes['Ok']) {
@@ -563,7 +826,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             }
 
             if (-not (Test-Path -LiteralPath $exePath)) {
-                throw "Downloaded binary disappeared immediately after install ($exePath). Antivirus or Windows Defender may have quarantined it. Please allowlist '$destDir' or download manually from https://github.com/dingjiai/agent-onboard/releases"
+                throw "Downloaded binary disappeared immediately after install ($exePath). Antivirus or Windows Defender may have quarantined it. Please allowlist '$destDir' or download manually from https://github.com/$repo/releases"
             }
         }
     } catch {
@@ -578,11 +841,11 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if ($langMode -ne 'FullLanguage') {
             Write-Host "[Restricted Shell] PowerShell is in $langMode mode (caused by __PSLockdownPolicy, WDAC, or AppLocker), which can block scripted downloads or SHA-256 hashing." -ForegroundColor Yellow
-            Write-Host "  Fix: If __PSLockdownPolicy is set, unset it and reopen PowerShell; on WDAC/AppLocker-managed PCs, download the standalone .zip directly from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
+            Write-Host "  Fix: If __PSLockdownPolicy is set, unset it and reopen PowerShell; on WDAC/AppLocker-managed PCs, download the standalone .zip directly from https://github.com/$repo/releases" -ForegroundColor Yellow
         }
         Write-Host "If DNS is blocked or intercepted, try Windows built-in curl with DoH (Windows 11 / curl 7.62+):" -ForegroundColor Yellow
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
-        Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
+        Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/$repo/releases" -ForegroundColor Yellow
     } finally {
         if ($changedWebProxy) {
             try {
@@ -609,7 +872,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         if ($PSVersionTable.PSVersion.Major -ge 7) {
             $PSNativeCommandUseErrorActionPreference = $false
         }
-        & $exePath @args
+        & $exePath @forwardArgs
         if (Test-Path Variable:LASTEXITCODE) {
             $launchExit = $LASTEXITCODE
         }
@@ -622,7 +885,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             Write-Host "[Active Antivirus] Detected: $($activeAvs -join ', '). If download or launch was blocked/quarantined, allowlist '$destDir' in your security software." -ForegroundColor Yellow
         }
         Write-Host "Antivirus, Windows Defender, or Smart App Control may have blocked or quarantined the binary." -ForegroundColor Yellow
-        Write-Host "Please allowlist '$destDir' or download manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
+        Write-Host "Please allowlist '$destDir' or download manually from https://github.com/$repo/releases" -ForegroundColor Yellow
         if ($isFileInvoke) { exit 1 }
         return
     }

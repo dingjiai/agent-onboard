@@ -27,6 +27,9 @@ param(
 
     [string]$ExpectedSignerSubject = 'SignPath Foundation',
 
+    [switch]$StampExpectedSigner,
+
+    [ValidateSet('amd64', 'arm64')]
     [string[]]$Arches = @('amd64', 'arm64')
 )
 
@@ -49,15 +52,28 @@ $Version = $Version.Trim()
 if ([string]::IsNullOrWhiteSpace($Version)) {
     throw "Version must not be empty."
 }
-$cleanVer = $Version.TrimStart('v', 'V')
-if ($cleanVer -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?') {
-    $fourth = if ($Matches[4]) { $Matches[4] } else { '0' }
-    $numVer = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$fourth"
+$semver2Regex = '\Av?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+if (-not [regex]::IsMatch($Version, $semver2Regex)) {
+    throw "Version '$Version' must be strict SemVer 2.0.0 (e.g. v1.0.0 or v0.1.5-rc.1; no leading zeros or malformed prerelease)."
+}
+$Repo = $Repo.Trim()
+if (-not [regex]::IsMatch($Repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
+    throw "Invalid Repo '$Repo': expected 'owner/name'."
+}
+if (-not [string]::IsNullOrWhiteSpace($PublicBaseUrl)) {
+    $trimmedBase = $PublicBaseUrl.Trim().TrimEnd('/')
+    if (-not [regex]::IsMatch($trimmedBase, '\Ahttps://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\z')) {
+        throw "Invalid PublicBaseUrl '$PublicBaseUrl': must be a clean https:// base URL."
+    }
+}
+$cleanVer = if ($Version.StartsWith('v', [System.StringComparison]::Ordinal)) { $Version.Substring(1) } else { $Version }
+if ($cleanVer -match '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)') {
+    $numVer = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 } else {
-    throw "Version '$Version' must start with semantic version X.Y.Z (e.g. v1.0.0 or v0.1.0-rc.1)."
+    throw "Version '$Version' failed numeric core extraction."
 }
 
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
 function Assert-PEEmbeddedMetadata {
     param(
@@ -126,8 +142,12 @@ function Assert-AuthenticodeGate {
         if ($null -eq $sig.TimeStamperCertificate) {
             throw "Strict Authenticode gate failed for ${ExePath}: TimeStamperCertificate (RFC 3161 timestamp) is missing."
         }
-        if ([string]::IsNullOrWhiteSpace($SignerSubject) -or ($sig.SignerCertificate.Subject -notlike "*$SignerSubject*")) {
-            throw "Strict Authenticode gate failed for ${ExePath}: Signer subject '$signerSubj' does not match expected '*$SignerSubject*'."
+        $expectedSubj = if ($null -ne $SignerSubject) { $SignerSubject.Trim() } else { '' }
+        if ([string]::IsNullOrWhiteSpace($expectedSubj) -or ($expectedSubj -notmatch '[A-Za-z0-9]')) {
+            throw "Strict Authenticode gate failed for ${ExePath}: ExpectedSignerSubject '$SignerSubject' must contain literal alphanumeric subject text."
+        }
+        if ($sig.SignerCertificate.Subject.IndexOf($expectedSubj, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            throw "Strict Authenticode gate failed for ${ExePath}: Signer subject '$signerSubj' does not contain literal expected subject '$expectedSubj'."
         }
         Write-Host "Verified strict Authenticode ($ExePath): Status=$($sig.Status), Signer=$signerSubj, Timestamp=$tsSubj"
         return
@@ -199,7 +219,18 @@ function Invoke-BuildPhase {
             $commit = 'none'
         }
         $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $ldflags = "-s -w -X main.version=$Version -X main.commit=$commit -X main.date=$buildDate"
+        $ldflags = "-s -w -X 'main.version=$Version' -X 'main.commit=$commit' -X 'main.date=$buildDate'"
+        if ($StampExpectedSigner -or ($VerifySignedMode -eq 'strict')) {
+            $signerToStamp = if ($null -ne $ExpectedSignerSubject) { $ExpectedSignerSubject.Trim() } else { '' }
+            if ([string]::IsNullOrWhiteSpace($signerToStamp) -or ($signerToStamp -notmatch '[A-Za-z0-9]')) {
+                throw "ExpectedSignerSubject must not be empty when strict signer stamping is active."
+            }
+            if ($signerToStamp -match "['\r\n]") {
+                throw "ExpectedSignerSubject contains disallowed quote or newline characters."
+            }
+            $ldflags += " -X 'github.com/dingjiai/agent-onboard/internal/selfupdate.ExpectedSignerSubject=$signerToStamp'"
+            Write-Host "Stamping strict Authenticode ExpectedSignerSubject into binary ldflags: '$signerToStamp'"
+        }
 
         foreach ($arch in $Arches) {
             $env:CGO_ENABLED = '0'

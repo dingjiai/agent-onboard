@@ -8,26 +8,55 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $vmDir = Join-Path $repoRoot '.vm'
-$composeFile = Join-Path $vmDir 'docker-compose.yml'
 $storageDir = Join-Path $vmDir 'storage'
 $snapshotsDir = Join-Path $vmDir 'snapshots'
 $sshKey = Join-Path $vmDir 'ssh\id_ed25519'
+$nullKnownHosts = if ($env:OS -eq 'Windows_NT') { 'NUL' } else { '/dev/null' }
 $sshBaseArgs = @(
     '-i', $sshKey,
     '-p', '2222',
+    '-o', 'IdentitiesOnly=yes',
     '-o', 'StrictHostKeyChecking=no',
-    '-o', 'UserKnownHostsFile=/dev/null',
+    '-o', "UserKnownHostsFile=$nullKnownHosts",
     '-o', 'ConnectTimeout=5',
     '-o', 'BatchMode=yes'
 )
 $scpBaseArgs = @(
     '-i', $sshKey,
     '-P', '2222',
+    '-o', 'IdentitiesOnly=yes',
     '-o', 'StrictHostKeyChecking=no',
-    '-o', 'UserKnownHostsFile=/dev/null',
+    '-o', "UserKnownHostsFile=$nullKnownHosts",
     '-o', 'ConnectTimeout=5',
     '-o', 'BatchMode=yes'
 )
+
+function Invoke-IsolatedGoBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$OutputPath,
+        [Parameter(Mandatory = $true)][string]$VersionValue,
+        [string]$Goos = 'windows',
+        [string]$Goarch = 'amd64'
+    )
+    $origCgo = [System.Environment]::GetEnvironmentVariable('CGO_ENABLED', 'Process')
+    $origGoos = [System.Environment]::GetEnvironmentVariable('GOOS', 'Process')
+    $origGoarch = [System.Environment]::GetEnvironmentVariable('GOARCH', 'Process')
+    Push-Location -LiteralPath $repoRoot
+    try {
+        $env:CGO_ENABLED = '0'
+        $env:GOOS = $Goos
+        $env:GOARCH = $Goarch
+        & go build -ldflags "-s -w -X 'main.version=$VersionValue'" -o $OutputPath ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) {
+            throw "go build ($VersionValue -> $OutputPath) 失败（退出码 $LASTEXITCODE）"
+        }
+    } finally {
+        [System.Environment]::SetEnvironmentVariable('CGO_ENABLED', $origCgo, 'Process')
+        [System.Environment]::SetEnvironmentVariable('GOOS', $origGoos, 'Process')
+        [System.Environment]::SetEnvironmentVariable('GOARCH', $origGoarch, 'Process')
+        Pop-Location
+    }
+}
 
 function Convert-ToWslPath([string]$WinPath) {
     $drive = $WinPath.Substring(0, 1).ToLowerInvariant()
@@ -84,6 +113,9 @@ switch ($Action) {
     'snapshot' {
         Write-Host "正在优雅关闭虚拟机以保存一致性稀疏快照 '$SnapshotName'..." -ForegroundColor Cyan
         docker stop -t 60 agent-onboard-win10 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker stop agent-onboard-win10 失败（退出码 $LASTEXITCODE），已中止快照以防磁盘镜像损坏。"
+        }
         $disk = Find-VmDisk
         $snapDir = Join-Path $snapshotsDir $SnapshotName
         New-Item -ItemType Directory -Force -Path $snapDir | Out-Null
@@ -95,6 +127,9 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { Copy-Item -Path $disk.FullName -Destination $dest -Force }
         Write-Host "快照 '$SnapshotName' 保存完成，正在重新启动虚拟机..." -ForegroundColor Green
         docker start agent-onboard-win10 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker start agent-onboard-win10 失败（退出码 $LASTEXITCODE）。"
+        }
         if (Wait-VmSsh -User 'novice' -TimeoutSec 180) {
             Write-Host "[OK] 虚拟机已启动且 novice SSH 就绪。" -ForegroundColor Green
         } else {
@@ -113,12 +148,18 @@ switch ($Action) {
         }
         Write-Host "正在停止虚拟机并恢复稀疏快照 '$SnapshotName'..." -ForegroundColor Cyan
         docker stop -t 60 agent-onboard-win10 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker stop agent-onboard-win10 失败（退出码 $LASTEXITCODE），已中止恢复以防挂载磁盘损坏。"
+        }
         $targetDisk = Join-Path $storageDir $snapDisk.Name
         $srcWsl = Convert-ToWslPath $snapDisk.FullName
         $dstWsl = Convert-ToWslPath $targetDisk
         wsl -e cp --sparse=always "$srcWsl" "$dstWsl"
         if ($LASTEXITCODE -ne 0) { Copy-Item -Path $snapDisk.FullName -Destination $targetDisk -Force }
         docker start agent-onboard-win10 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker start agent-onboard-win10 失败（退出码 $LASTEXITCODE）。"
+        }
         if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 180)) {
             throw "恢复快照后等待 novice SSH 就绪超时。"
         }
@@ -127,25 +168,22 @@ switch ($Action) {
 
     'test-novice' {
         Write-Host "=== 1. 构建最新 Windows amd64 二进制 ===" -ForegroundColor Cyan
-        $exePath = Join-Path $repoRoot 'agent-onboard.exe'
-        $env:CGO_ENABLED = '0'
-        $env:GOOS = 'windows'
-        $env:GOARCH = 'amd64'
-        go build -ldflags "-s -w -X main.version=0.1.0-vmtest" -o $exePath ./cmd/agent-onboard
-        if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
+        $exePath = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-onboard-vmnovice-" + [System.Guid]::NewGuid().ToString('N') + ".exe")
+        try {
+            Invoke-IsolatedGoBuild -OutputPath $exePath -VersionValue '0.1.0-vmtest'
 
-        Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
-        if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
-            throw "无法连接 novice@127.0.0.1:2222，请先运行 status 确认虚拟机就绪。"
-        }
+            Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
+            if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
+                throw "无法连接 novice@127.0.0.1:2222，请先运行 status 确认虚拟机就绪。"
+            }
 
-        Write-Host "=== 3. 上传 agent-onboard.exe 到虚拟机 ===" -ForegroundColor Cyan
-        & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\ao-test" | Out-Null'
-        & scp.exe @scpBaseArgs $exePath 'novice@127.0.0.1:ao-test/agent-onboard.exe'
-        if ($LASTEXITCODE -ne 0) { throw "scp 上传失败" }
+            Write-Host "=== 3. 上传 agent-onboard.exe 到虚拟机 ===" -ForegroundColor Cyan
+            & ssh.exe @sshBaseArgs 'novice@127.0.0.1' 'New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\ao-test" | Out-Null'
+            & scp.exe @scpBaseArgs $exePath 'novice@127.0.0.1:ao-test/agent-onboard.exe'
+            if ($LASTEXITCODE -ne 0) { throw "scp 上传失败" }
 
-        Write-Host "=== 4. 在虚拟机内执行真实非管理员端到端验收 ===" -ForegroundColor Cyan
-        $remoteScript = @'
+            Write-Host "=== 4. 在虚拟机内执行真实非管理员端到端验收 ===" -ForegroundColor Cyan
+            $remoteScript = @'
 $ErrorActionPreference = 'Stop'
 $env:AGENT_ONBOARD_NO_PAUSE = '1'
 $exe = "$env:USERPROFILE\ao-test\agent-onboard.exe"
@@ -156,31 +194,35 @@ Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
 if ($isAdmin) { throw "测试账号不应该是管理员！" }
 
 $origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
+[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "OrigUserPath=$origUserPath"
 
-Write-Output ">>> STEP 1: DOCTOR (CLEAN WINDOWS)"
-& $exe doctor
-
-Write-Output ">>> STEP 2: INSTALL (PORTABLE NODE + CODEX CLI FROM NPMMIRROR)"
-& $exe install
-if ($LASTEXITCODE -ne 0) { throw "install 失败: $LASTEXITCODE" }
-
-Write-Output ">>> STEP 3: VERIFY USER PATH + NODE + CODEX"
-$newUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-Write-Output "NewUserPath=$newUserPath"
-$env:PATH = $newUserPath + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-node -v
-codex --version
-
-Write-Output ">>> STEP 4: CONFIGURE, REAL CODEX EXEC & VERIFY (MOCK LOCAL GATEWAY)"
-$spyJs = 'const http=require("http");const fs=require("fs");const logFile=process.argv[2];http.createServer((req,res)=>{let b="";req.on("data",c=>b+=c);req.on("end",()=>{const auth=(req.headers["authorization"]||"(missing)").replace("sk-win-vm-test-key-1234567890","MATCHED_KEY");fs.appendFileSync(logFile,"[SPY] "+req.method+" "+req.url+" auth="+auth+"\n");if(req.url==="/v1/models"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({data:[{id:"gpt-5.4-codex"}]}));}if(req.url==="/v1/responses"){let p={};try{p=JSON.parse(b);}catch{}if(p.stream){res.writeHead(200,{"Content-Type":"text/event-stream"});res.write("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n");res.write("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n");res.write("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"WIN_VM_OK\"}\n\n");res.write("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}}\n\n");res.write("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}]}}\n\n");return res.end();}res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({id:"resp_win_vm",object:"response",output_text:"你好"}));}res.writeHead(404);res.end();});}).listen(18999,"127.0.0.1");'
-$testWork = "$env:USERPROFILE\ao-test\work"
-New-Item -ItemType Directory -Force -Path $testWork | Out-Null
-$spyLog = "$env:USERPROFILE\ao-test\spy.log"
-Set-Content -Path "$env:USERPROFILE\ao-test\spy.js" -Value $spyJs -Encoding UTF8
-$spyProc = Start-Process -FilePath "node.exe" -ArgumentList "`"$env:USERPROFILE\ao-test\spy.js`" `"$spyLog`"" -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 2
+$spyProc = $null
 try {
+    Write-Output ">>> STEP 1: DOCTOR (CLEAN WINDOWS)"
+    & $exe doctor
+
+    Write-Output ">>> STEP 2: INSTALL (PORTABLE NODE + CODEX CLI FROM NPMMIRROR)"
+    & $exe install
+    if ($LASTEXITCODE -ne 0) { throw "install 失败: $LASTEXITCODE" }
+
+    Write-Output ">>> STEP 3: VERIFY USER PATH + NODE + CODEX"
+    $newUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    Write-Output "NewUserPath=$newUserPath"
+    $env:PATH = $newUserPath + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    node -v
+    codex --version
+
+    Write-Output ">>> STEP 4: CONFIGURE, REAL CODEX EXEC & VERIFY (MOCK LOCAL GATEWAY)"
+    $spyJs = 'const http=require("http");const fs=require("fs");const logFile=process.argv[2];http.createServer((req,res)=>{let b="";req.on("data",c=>b+=c);req.on("end",()=>{const auth=(req.headers["authorization"]||"(missing)").replace("sk-win-vm-test-key-1234567890","MATCHED_KEY");fs.appendFileSync(logFile,"[SPY] "+req.method+" "+req.url+" auth="+auth+"\n");if(req.url==="/v1/models"){res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({data:[{id:"gpt-5.4-codex"}]}));}if(req.url==="/v1/responses"){let p={};try{p=JSON.parse(b);}catch{}if(p.stream){res.writeHead(200,{"Content-Type":"text/event-stream"});res.write("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n");res.write("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n");res.write("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"WIN_VM_OK\"}\n\n");res.write("event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}}\n\n");res.write("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_w1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"WIN_VM_OK\"}]}]}}\n\n");return res.end();}res.writeHead(200,{"Content-Type":"application/json"});return res.end(JSON.stringify({id:"resp_win_vm",object:"response",output_text:"你好"}));}res.writeHead(404);res.end();});}).listen(18999,"127.0.0.1");'
+    $testWork = "$env:USERPROFILE\ao-test\work"
+    New-Item -ItemType Directory -Force -Path $testWork | Out-Null
+    $spyLog = "$env:USERPROFILE\ao-test\spy.log"
+    Set-Content -Path "$env:USERPROFILE\ao-test\spy.js" -Value $spyJs -Encoding UTF8
+    $spyProc = Start-Process -FilePath "node.exe" -ArgumentList "`"$env:USERPROFILE\ao-test\spy.js`" `"$spyLog`"" -PassThru -WindowStyle Hidden
+    Start-Sleep -Seconds 2
+
     $env:AGENT_ONBOARD_API_KEY = 'sk-win-vm-test-key-1234567890'
     & $exe configure --base-url http://127.0.0.1:18999 --yes
     if ($LASTEXITCODE -ne 0) { throw "configure 失败" }
@@ -195,48 +237,75 @@ try {
 
     Write-Output ">>> SPY LOG"
     Get-Content $spyLog
-} finally {
-    Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
-}
 
-Write-Output ">>> STEP 5: CLEAN UNINSTALL & ZERO-TRACE CLEANUP"
-& $exe uninstall --yes
-if ($LASTEXITCODE -ne 0) { throw "uninstall 失败" }
-$finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
-$normOrigPath = ($origUserPath -replace ';+$', '')
-Write-Output "FinalUserPath=$finalUserPath"
-if ($finalUserPath -ne $normOrigPath) {
-    throw "卸载后用户 PATH 未完全还原！期望=$normOrigPath 实际=$finalUserPath"
+    if ($spyProc) {
+        Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
+        $spyProc = $null
+        Start-Sleep -Milliseconds 500
+    }
+
+    Write-Output ">>> STEP 5: CLEAN UNINSTALL & ZERO-TRACE ASSERTIONS"
+    & $exe uninstall --yes
+    if ($LASTEXITCODE -ne 0) { throw "uninstall 失败" }
+    $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
+    $normOrigPath = ($origUserPath -replace ';+$', '')
+    Write-Output "FinalUserPath=$finalUserPath"
+    if ($finalUserPath -ne $normOrigPath) {
+        throw "卸载后用户 PATH 未完全还原！期望=$normOrigPath 实际=$finalUserPath"
+    }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
+        throw "卸载后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
+    }
+    if (Test-Path "$env:USERPROFILE\.codex") {
+        throw "卸载后新建的 %USERPROFILE%\.codex 未彻底移除！"
+    }
+    if (Test-Path "$env:USERPROFILE\.claude") {
+        throw "卸载后 %USERPROFILE%\.claude 存在意外残留！"
+    }
+    if (Test-Path "$env:USERPROFILE\.claude.json") {
+        throw "卸载后 %USERPROFILE%\.claude.json 存在意外残留！"
+    }
+    Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED & ZERO TRACES LEFT!"
+} finally {
+    if ($spyProc) { Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue }
+    Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
+    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test" -ErrorAction SilentlyContinue
+    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
-if (Test-Path "$env:LOCALAPPDATA\agent-onboard\node") {
-    throw "卸载后托管 Node 目录仍存在！"
-}
-if (Test-Path "$env:LOCALAPPDATA\agent-onboard\npm-global") {
-    throw "卸载后托管 npm-global 目录仍存在！"
-}
-Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test" -ErrorAction SilentlyContinue
-Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED & ZERO TRACES LEFT!"
 '@
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($remoteScript))
-        try {
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($remoteScript))
             & ssh.exe @sshBaseArgs 'novice@127.0.0.1' "powershell -NoProfile -EncodedCommand $encoded"
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows 虚拟机 E2E 测试失败（退出码 $LASTEXITCODE）"
             }
             Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收全部通过且零残留！" -ForegroundColor Green
         } finally {
-            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --all --yes --force 2>$null }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --all --yes --force 2>$null }; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
             Remove-Item -Force $exePath -ErrorAction SilentlyContinue
         }
     }
 
     'test-no-vpn' {
-        Write-Host "=== 注入断外网规则（封锁 github.com / nodejs.org / registry.npmjs.org / api.openai.com）===" -ForegroundColor Cyan
+        Write-Host "=== 注入断外网规则（封锁 github.com / objects.githubusercontent.com / nodejs.org / registry.npmjs.org / api.openai.com / api.anthropic.com）===" -ForegroundColor Cyan
         $blockCmd = @'
 $ErrorActionPreference = 'Stop'
-$hosts = @('github.com','nodejs.org','registry.npmjs.org','api.openai.com')
+Get-NetFirewallRule -DisplayName 'agent-onboard-test-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+$hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
+if (Test-Path -LiteralPath "$hostsPath.ao-bak") {
+    Write-Output "[RECOVERY] Detected leftover hosts.ao-bak from an interrupted run; restoring clean baseline before re-backing up."
+    Copy-Item -LiteralPath "$hostsPath.ao-bak" -Destination $hostsPath -Force
+    Remove-Item -LiteralPath "$hostsPath.ao-bak" -Force
+}
+$existingLines = @(Get-Content -LiteralPath $hostsPath -ErrorAction Stop | Where-Object { $_ -notmatch '# agent-onboard-test$' })
+[System.IO.File]::WriteAllLines($hostsPath, $existingLines, [System.Text.Encoding]::ASCII)
+
+$hosts = @('github.com','objects.githubusercontent.com','nodejs.org','registry.npmjs.org','api.openai.com','api.anthropic.com')
 $ips = @()
 foreach ($h in $hosts) {
     try {
@@ -244,52 +313,71 @@ foreach ($h in $hosts) {
         $ips += $resolved
     } catch {}
 }
-$ips = $ips | Sort-Object -Unique
+$ips = @($ips | Sort-Object -Unique)
 if ($ips.Count -gt 0) {
     New-NetFirewallRule -DisplayName 'agent-onboard-test-block-overseas' -Direction Outbound -Action Block -RemoteAddress $ips -Profile Any | Out-Null
     Write-Output ("Blocked overseas IPs (" + $ips.Count + "): " + ($ips -join ', '))
 }
-$hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
-Copy-Item $hostsPath "$hostsPath.ao-bak" -Force
+Copy-Item -LiteralPath $hostsPath -Destination "$hostsPath.ao-bak" -Force
 $addLines = $hosts | ForEach-Object { "0.0.0.0 $_ # agent-onboard-test" }
 Add-Content -Path $hostsPath -Value ($addLines -join "`r`n")
 ipconfig /flushdns | Out-Null
 '@
         $unblockCmd = @'
-Get-NetFirewallRule -DisplayName 'agent-onboard-test-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+$ErrorActionPreference = 'Stop'
+Get-NetFirewallRule -DisplayName 'agent-onboard-test-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+$remainingFw = @(Get-NetFirewallRule -DisplayName 'agent-onboard-test-*' -ErrorAction SilentlyContinue)
+if ($remainingFw.Count -gt 0) {
+    throw "未能彻底清理防火墙规则 agent-onboard-test-*！"
+}
 $hostsPath = 'C:\Windows\System32\drivers\etc\hosts'
-if (Test-Path "$hostsPath.ao-bak") {
-    Move-Item "$hostsPath.ao-bak" $hostsPath -Force
+if (Test-Path -LiteralPath "$hostsPath.ao-bak") {
+    Copy-Item -LiteralPath "$hostsPath.ao-bak" -Destination $hostsPath -Force
+    Remove-Item -LiteralPath "$hostsPath.ao-bak" -Force
+} else {
+    $cleanLines = @(Get-Content -LiteralPath $hostsPath -ErrorAction Stop | Where-Object { $_ -notmatch '# agent-onboard-test$' })
+    [System.IO.File]::WriteAllLines($hostsPath, $cleanLines, [System.Text.Encoding]::ASCII)
+}
+if ((Get-Content -LiteralPath $hostsPath -Raw) -match '# agent-onboard-test') {
+    throw "hosts 文件仍残留 # agent-onboard-test 注入项！"
 }
 ipconfig /flushdns | Out-Null
-Write-Output "[CLEANUP] Overseas firewall & hosts blocks removed."
+Write-Output "[CLEANUP] Overseas firewall & hosts blocks removed and verified."
 '@
         $encBlock = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($blockCmd))
         $encUnblock = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($unblockCmd))
+        $mainErr = $null
         try {
             & ssh.exe @sshBaseArgs 'tester@127.0.0.1' "powershell -NoProfile -EncodedCommand $encBlock"
             if ($LASTEXITCODE -ne 0) { throw "设置断外网规则失败" }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Action test-novice
             if ($LASTEXITCODE -ne 0) { throw "断外网环境下 test-novice 失败" }
             Write-Host "`n[PASS] 真·断外网（封外网源 + 仅国内镜像）全链路验收通过且零残留！" -ForegroundColor Green
+        } catch {
+            $mainErr = $_
         } finally {
-            $null = Test-VmSshOnce -User 'tester' -Command "powershell -NoProfile -EncodedCommand $encUnblock"
+            $unblockRes = Test-VmSshOnce -User 'tester' -Command "powershell -NoProfile -EncodedCommand $encUnblock"
+            if (-not $unblockRes.OK) {
+                $restoreMsg = "恢复虚拟机 hosts.ao-bak / 防火墙规则失败：$($unblockRes.Output)"
+                if ($null -ne $mainErr) {
+                    throw "$($mainErr.Exception.Message)；且清理失败：$restoreMsg"
+                }
+                throw $restoreMsg
+            }
+        }
+        if ($null -ne $mainErr) {
+            throw $mainErr
         }
     }
 
     'test-regression' {
         Write-Host "=== 1. 构建 v1 (0.1.0-vmold) 与 v2 (0.2.0-vmnew) Windows amd64 二进制 ===" -ForegroundColor Cyan
-        $exeV1 = Join-Path $repoRoot 'agent-onboard.exe'
-        $exeV2 = Join-Path $env:TEMP 'agent-onboard-v2-vmtest.exe'
+        $exeV1 = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-onboard-v1-vmtest-" + [System.Guid]::NewGuid().ToString('N') + ".exe")
+        $exeV2 = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-onboard-v2-vmtest-" + [System.Guid]::NewGuid().ToString('N') + ".exe")
         $installScript = Join-Path $repoRoot 'scripts\install.ps1'
         try {
-            $env:CGO_ENABLED = '0'
-            $env:GOOS = 'windows'
-            $env:GOARCH = 'amd64'
-            go build -ldflags "-s -w -X main.version=0.1.0-vmold" -o $exeV1 ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { throw "go build v1 失败" }
-            go build -ldflags "-s -w -X main.version=0.2.0-vmnew" -o $exeV2 ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { throw "go build v2 失败" }
+            Invoke-IsolatedGoBuild -OutputPath $exeV1 -VersionValue '0.1.0-vmold'
+            Invoke-IsolatedGoBuild -OutputPath $exeV2 -VersionValue '0.2.0-vmnew'
 
             Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
             if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
@@ -403,6 +491,8 @@ $exeV2 = "$aoDir\agent-onboard-v2.exe"
 $installPs1 = "$aoDir\install.ps1"
 
 $origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
+[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "OrigUserPath=$origUserPath"
 
 $mockScriptPath = "$aoDir\mock-http.ps1"
@@ -592,16 +682,28 @@ exit /b 0
     if ($afterUninstPath -ne $expectedPathWithNode16) {
         throw "卸载后用户 PATH 恢复异常：期望=$expectedPathWithNode16 实际=$afterUninstPath"
     }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
+        throw "卸载后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
+    }
+    if (Test-Path "$env:USERPROFILE\.claude") {
+        throw "卸载后 %USERPROFILE%\.claude 存在意外残留！"
+    }
+    if (Test-Path "$env:USERPROFILE\.claude.json") {
+        throw "卸载后 %USERPROFILE%\.claude.json 存在意外残留！"
+    }
 
     Write-Output ">>> ALL 4 WINDOWS VM REGRESSION SCENARIOS PASSED!"
 } finally {
-    Stop-Process -Id $mockProc.Id -Force -ErrorAction SilentlyContinue
+    if ($mockProc) { Stop-Process -Id $mockProc.Id -Force -ErrorAction SilentlyContinue }
     [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
     Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
     Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
+    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
+    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
 '@
             $remoteScript = $remoteScript.Replace('__MOCK_B64__', $mockB64)
@@ -617,7 +719,7 @@ exit /b 0
                 Write-Host "`n[PASS] Windows 虚拟机 4 大回归场景全部通过且零残留！" -ForegroundColor Green
             } finally {
                 Remove-Item -Force $tmpRemotePs1 -ErrorAction SilentlyContinue
-                $null = Test-VmSshOnce -User 'novice' -Command 'Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
+                $null = Test-VmSshOnce -User 'novice' -Command 'Get-CimInstance Win32_Process -Filter "Name=''powershell.exe''" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*mock-http.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
             }
         } finally {
             Remove-Item -Force $exeV1 -ErrorAction SilentlyContinue
@@ -627,14 +729,10 @@ exit /b 0
 
     'test-multi-agent' {
         Write-Host "=== 1. 构建最新 Windows amd64 二进制 ===" -ForegroundColor Cyan
-        $exePath = Join-Path $repoRoot 'agent-onboard.exe'
+        $exePath = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-onboard-vmmulti-" + [System.Guid]::NewGuid().ToString('N') + ".exe")
         $tmpRemotePs1 = Join-Path $env:TEMP 'ao-run-multi-agent.ps1'
         try {
-            $env:CGO_ENABLED = '0'
-            $env:GOOS = 'windows'
-            $env:GOARCH = 'amd64'
-            go build -ldflags "-s -w -X main.version=0.2.0-vmmulti" -o $exePath ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
+            Invoke-IsolatedGoBuild -OutputPath $exePath -VersionValue '0.2.0-vmmulti'
 
             Write-Host "=== 2. 检查虚拟机非管理员账号 novice SSH ===" -ForegroundColor Cyan
             if (-not (Wait-VmSsh -User 'novice' -TimeoutSec 30)) {
@@ -741,23 +839,23 @@ function Assert-PrivateAcl([string]$FilePath) {
     if (-not $acl.AreAccessRulesProtected) {
         throw "NTFS ACL 校验失败：$FilePath 未禁用权限继承！"
     }
-    $forbidden = @('BUILTIN\Users', 'Everyone', 'NT AUTHORITY\Authenticated Users')
+    # Check locale-independent Well-Known SIDs (BUILTIN\Users, Everyone, NT AUTHORITY\Authenticated Users).
+    $forbiddenSids = @('S-1-5-32-545', 'S-1-1-0', 'S-1-5-11')
+    $currentUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $hasCurrentUser = $false
     foreach ($rule in $acl.Access) {
-        $id = $rule.IdentityReference.Value
-        foreach ($f in $forbidden) {
-            if ($id -ieq $f) {
-                throw "NTFS ACL 校验失败：$FilePath 包含过度宽松主体 $id！"
-            }
+        $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($forbiddenSids -contains $sid) {
+            throw "NTFS ACL 校验失败：$FilePath 包含过度宽松主体 $($rule.IdentityReference.Value) ($sid)！"
         }
-        if ($id -match ('(^|\\)' + [regex]::Escape($env:USERNAME) + '$')) {
+        if ($sid -eq $currentUserSid) {
             $hasCurrentUser = $true
         }
     }
     if (-not $hasCurrentUser) {
-        throw "NTFS ACL 校验失败：$FilePath 缺少当前用户 ($env:USERNAME) 显式访问规则！"
+        throw "NTFS ACL 校验失败：$FilePath 缺少当前用户 ($env:USERNAME / $currentUserSid) 显式访问规则！"
     }
-    Write-Output "[ACL-OK] $FilePath (Protected=$($acl.AreAccessRulesProtected), Rules=$($acl.Access.Count))"
+    Write-Output "[ACL-OK] $FilePath (Protected=$($acl.AreAccessRulesProtected), Rules=$($acl.Access.Count), UserSID=$currentUserSid)"
 }
 
 function Assert-CleanBundle([string]$ZipPath, [string[]]$ForbiddenSubstrings) {
@@ -795,6 +893,8 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
 if ($isAdmin) { throw "测试账号不应该是管理员！" }
 $origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
+[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "OrigUserPath=$origUserPath"
 $normOrigPath = ($origUserPath -replace ';+$', '')
 
@@ -1037,6 +1137,15 @@ try {
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
         throw "卸载全部 Agent 后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
     }
+    if (Test-Path "$env:USERPROFILE\.codex\backup-agent-onboard") {
+        throw "卸载全部 Agent 后 ~/.codex/backup-agent-onboard 备份目录仍有残留！"
+    }
+    if (Test-Path "$env:USERPROFILE\.claude") {
+        throw "卸载新建的 Claude 配置后 ~/.claude 目录仍有残留！"
+    }
+    if (-not (Test-Path $claudeStatePath)) {
+        throw "卸载全部 Agent 后含用户 numStartups 自改写的 ~/.claude.json 被误删！"
+    }
     $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     Write-Output "FinalUserPath=$finalUserPath"
     if ($finalUserPath -ne $normOrigPath) {
@@ -1056,6 +1165,7 @@ try {
     Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
+    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
 '@
             $remoteScript = $remoteScript.Replace('__SPY_JS_B64__', $spyJsB64)
@@ -1070,7 +1180,7 @@ try {
         } finally {
             Remove-Item -Force $tmpRemotePs1 -ErrorAction SilentlyContinue
             Remove-Item -Force $exePath -ErrorAction SilentlyContinue
-            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue'
+            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
         }
     }
 }

@@ -6,58 +6,30 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 jobs:
-  release-windows:
-    name: Build, Sign, Gate & Publish Windows Release
+  build-and-package:
+    name: Build, Sign, Gate & Stage Windows Release
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
+      should_sign: ${{ steps.release_meta.outputs.should_sign }}
+      verify_signed_mode: ${{ steps.release_meta.outputs.verify_signed_mode }}
+      r2_enabled: ${{ steps.r2_validate.outputs.r2_enabled }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.23"
-
-      - name: Run unit and integration tests
-        run: |
-          go vet ./...
-          go test ./...
-
-      - name: Verify bootstrap script (ASCII, no BOM, PS 5.1 syntax)
-        shell: powershell
-        run: |
-          $scriptPath = Join-Path (Get-Location) "scripts\install.ps1"
-          $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
-          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-            throw "scripts/install.ps1 must not contain a UTF-8 BOM."
-          }
-          $nonAscii = @()
-          for ($i = 0; $i -lt $bytes.Length; $i++) {
-            if ($bytes[$i] -gt 0x7F) {
-              $nonAscii += "offset $i (0x$($bytes[$i].ToString('X2')))"
-            }
-          }
-          if ($nonAscii.Count -gt 0) {
-            $sample = $nonAscii[0..([Math]::Min(4, $nonAscii.Count - 1))] -join ", "
-            throw "scripts/install.ps1 contains non-ASCII byte(s): $sample"
-          }
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
-          if ($errors -and $errors.Count -gt 0) {
-            $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
-            throw "PowerShell syntax error(s) in scripts/install.ps1:`n$($msgs -join "`n")"
-          }
-          Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
-
-      - name: Determine signing and release mode
+      - name: Validate SemVer 2.0.0 tag & determine signing policy
         id: release_meta
         shell: pwsh
         env:
+          REF_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
@@ -68,8 +40,22 @@ jobs:
           SIGNPATH_TEST_POLICY_SLUG: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
           EXPECTED_SIGNER_SUBJECT: ${{ vars.EXPECTED_SIGNER_SUBJECT }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $isPrerelease = $tag -match '-'
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $tag = if ($null -ne $env:REF_NAME) { $env:REF_NAME } else { '' }
+          $semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+          if (-not [regex]::IsMatch($tag, $semverTagRegex)) {
+            throw "Rejected invalid release tag '$tag': must strictly match SemVer 2.0.0 vX.Y.Z[-prerelease][+build] without leading zeros."
+          }
+
+          $repo = if ($null -ne $env:REPO_NAME) { $env:REPO_NAME } else { '' }
+          if (-not [regex]::IsMatch($repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
+            throw "Rejected invalid repository identifier '$repo'."
+          }
+
+          $tagWithoutBuild = $tag -replace '\+.*$', ''
+          $isPrerelease = ($tagWithoutBuild -match '-')
           $signPrerelease = ("$($env:SIGNPATH_SIGN_PRERELEASE)".Trim().ToLowerInvariant() -eq 'true')
           $requireSigning = ("$($env:REQUIRE_WINDOWS_SIGNING)".Trim().ToLowerInvariant() -eq 'true')
 
@@ -110,29 +96,81 @@ jobs:
           }
           $expectedSigner = if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SIGNER_SUBJECT)) { $env:EXPECTED_SIGNER_SUBJECT.Trim() } else { 'SignPath Foundation' }
 
-          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "should_sign=$($shouldSign.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "verify_signed_mode=$verifyMode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "project_slug=$projectSlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "artifact_config_slug=$artifactConfigSlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "signing_policy_slug=$signingPolicySlug" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "expected_signer_subject=$expectedSigner" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $outputs = [ordered]@{
+            is_prerelease           = $isPrerelease.ToString().ToLowerInvariant()
+            should_sign             = $shouldSign.ToString().ToLowerInvariant()
+            verify_signed_mode      = $verifyMode
+            project_slug            = $projectSlug
+            artifact_config_slug    = $artifactConfigSlug
+            signing_policy_slug     = $signingPolicySlug
+            expected_signer_subject = $expectedSigner
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          foreach ($k in $outputs.Keys) {
+            $v = "$($outputs[$k])"
+            if ($v -match '[\r\n]') {
+              throw "Refusing newline in release_meta output '$k'."
+            }
+            [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "${k}=${v}`n", $utf8NoBom)
+          }
 
           Write-Host "Release mode: tag=$tag, prerelease=$isPrerelease, shouldSign=$shouldSign, verifyMode=$verifyMode, requireSigning=$requireSigning, policy=$signingPolicySlug, signer=$expectedSigner"
 
-      - name: Build unsigned Windows binaries
+      - name: Validate Cloudflare R2 secret atomicity
+        id: r2_validate
+        shell: pwsh
+        env:
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          & .\scripts\publish-r2.ps1 -Mode validate
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run Go formatting, vet, and unit tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -gt 0) {
+            throw "Unformatted Go files:`n$($unformatted -join "`n")"
+          }
+          & go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify delivery scripts & workflows (ASCII, no BOM, PS 5.1 AST)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-delivery.ps1 -CheckStaticOnly
+
+      - name: Build unsigned Windows binaries
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          VERIFY_SIGNED_MODE: ${{ steps.release_meta.outputs.verify_signed_mode }}
+          EXPECTED_SIGNER_SUBJECT: ${{ steps.release_meta.outputs.expected_signer_subject }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stampStrictSigner = ($env:VERIFY_SIGNED_MODE -eq 'strict')
           & .\scripts\build-release.ps1 `
             -Phase build `
-            -Version "${{ github.ref_name }}" `
+            -Version $env:REF_NAME `
             -OutputDir dist/unsigned `
-            -VerifySignedMode none
+            -VerifySignedMode none `
+            -StampExpectedSigner:$stampStrictSigner `
+            -ExpectedSignerSubject $env:EXPECTED_SIGNER_SUBJECT
 
       - name: Upload unsigned binaries for SignPath
         id: upload-unsigned
         if: steps.release_meta.outputs.should_sign == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-windows-binaries
           path: dist/unsigned/agent-onboard_*_windows_*.exe
@@ -140,7 +178,7 @@ jobs:
 
       - name: Submit signing request to SignPath Foundation
         if: steps.release_meta.outputs.should_sign == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -155,9 +193,11 @@ jobs:
       - name: Stage signed binaries & verify SHA-256 changed vs unsigned
         if: steps.release_meta.outputs.should_sign == 'true'
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $ver = "${{ github.ref_name }}"
+          $ver = $env:REF_NAME
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           $extractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-signed-extract-" + [System.Guid]::NewGuid().ToString('N'))
@@ -173,15 +213,19 @@ jobs:
               $unsignedPath = Join-Path 'dist/unsigned' $exeName
               $destPath = Join-Path 'dist' $exeName
 
-              $candidates = @(
+              $rawCandidates = @(
                 Get-ChildItem -Path dist/signed-raw -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
                 Get-ChildItem -Path $extractDir -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
               )
-              if ($candidates.Count -eq 0) {
+              if ($rawCandidates.Count -eq 0) {
                 throw "Signed binary '$exeName' was not found in SignPath output (dist/signed-raw)."
               }
+              $uniqueHashes = @($rawCandidates | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } | Select-Object -Unique)
+              if ($uniqueHashes.Count -ne 1) {
+                throw "Ambiguous signed binary candidates ($($rawCandidates.Count) files with $($uniqueHashes.Count) distinct hashes) found for '$exeName'."
+              }
 
-              Copy-Item -LiteralPath $candidates[0].FullName -Destination $destPath -Force
+              Copy-Item -LiteralPath $rawCandidates[0].FullName -Destination $destPath -Force
 
               $unsignedHash = (Get-FileHash -LiteralPath $unsignedPath -Algorithm SHA256).Hash.ToLowerInvariant()
               $signedHash = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -207,112 +251,82 @@ jobs:
       - name: Verify signatures & package release (.zip, checksums.txt, manifest.json)
         shell: pwsh
         env:
-          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
-        run: |
-          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/') } else { '' }
-          & .\scripts\build-release.ps1 `
-            -Phase package `
-            -Version "${{ github.ref_name }}" `
-            -OutputDir dist `
-            -Repo "${{ github.repository }}" `
-            -PublicBaseUrl "$publicBase" `
-            -VerifySignedMode "${{ steps.release_meta.outputs.verify_signed_mode }}" `
-            -ExpectedSignerSubject "${{ steps.release_meta.outputs.expected_signer_subject }}"
-          Write-Host "Generated dist/manifest.json:"
-          Get-Content dist/manifest.json
-
-      - name: Build Polyglot landing page & verify in Windows PowerShell 5.1
-        shell: powershell
-        env:
-          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+          R2_ENABLED: ${{ steps.r2_validate.outputs.r2_enabled }}
+          R2_PUBLIC_BASE_URL: ${{ steps.r2_validate.outputs.r2_public_base_url }}
+          VERIFY_SIGNED_MODE: ${{ steps.release_meta.outputs.verify_signed_mode }}
+          EXPECTED_SIGNER_SUBJECT: ${{ steps.release_meta.outputs.expected_signer_subject }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $ver = "${{ github.ref_name }}"
-          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
-          $publicBase = if (-not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) { $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/') } else { 'https://get.dingjiai.com' }
-          $marker = "'https://get.dingjiai.com'"
-          $scriptText = ([System.IO.File]::ReadAllText((Join-Path (Get-Location) 'scripts\install.ps1'), [System.Text.Encoding]::UTF8) -replace "`r`n", "`n" -replace "`r", "`n")
-          if ($scriptText.IndexOf($marker, [System.StringComparison]::Ordinal) -lt 0) {
-            throw "Expected primary base marker $marker not found in scripts/install.ps1."
+          $publicBase = if ($env:R2_ENABLED -eq 'true' -and -not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) {
+            $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/')
+          } else {
+            ''
           }
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          & .\scripts\build-release.ps1 `
+            -Phase package `
+            -Version $env:REF_NAME `
+            -OutputDir dist `
+            -Repo $env:REPO_NAME `
+            -PublicBaseUrl $publicBase `
+            -VerifySignedMode $env:VERIFY_SIGNED_MODE `
+            -ExpectedSignerSubject $env:EXPECTED_SIGNER_SUBJECT
+          Write-Host "Generated dist/manifest.json:"
+          Get-Content -LiteralPath dist/manifest.json
+
+      - name: Build Polyglot landing page & bootstrap script in Windows PowerShell 5.1
+        shell: powershell
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+          IS_PRERELEASE: ${{ steps.release_meta.outputs.is_prerelease }}
+          R2_ENABLED: ${{ steps.r2_validate.outputs.r2_enabled }}
+          R2_PUBLIC_BASE_URL: ${{ steps.r2_validate.outputs.r2_public_base_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:REF_NAME
+          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
+          $publicBase = if ($env:R2_ENABLED -eq 'true' -and -not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) {
+            $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/')
+          } else {
+            'https://get.dingjiai.com'
+          }
 
           if ($isPrerelease) {
-            $betaScript = $scriptText.Replace($marker, "'$publicBase/beta'")
-            $betaScriptPath = Join-Path (Get-Location) 'dist\beta-install.ps1'
-            [System.IO.File]::WriteAllText($betaScriptPath, $betaScript, $utf8NoBom)
-
             & .\scripts\build-polyglot.ps1 `
-              -InstallScriptPath $betaScriptPath `
               -OutputPath dist\beta-index.html `
+              -ScriptOutputPath dist\beta-install.ps1 `
               -PublicBaseUrl $publicBase `
-              -Repo "${{ github.repository }}" `
+              -Repo $env:REPO_NAME `
               -Version $ver `
               -Beta
           } else {
-            $stableScript = if ($publicBase -ne 'https://get.dingjiai.com') {
-              $scriptText.Replace($marker, "'$publicBase'")
-            } else {
-              $scriptText
-            }
-            $stableScriptPath = Join-Path (Get-Location) 'dist\install.ps1'
-            [System.IO.File]::WriteAllText($stableScriptPath, $stableScript, $utf8NoBom)
-
             & .\scripts\build-polyglot.ps1 `
-              -InstallScriptPath $stableScriptPath `
               -OutputPath dist\index.html `
+              -ScriptOutputPath dist\install.ps1 `
               -PublicBaseUrl $publicBase `
-              -Repo "${{ github.repository }}" `
+              -Repo $env:REPO_NAME `
               -Version $ver
           }
 
       - name: Upload versioned release artifacts to Cloudflare R2
         shell: pwsh
         env:
+          REF_NAME: ${{ github.ref_name }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:R2_ACCOUNT_ID) -or
-              [string]::IsNullOrWhiteSpace($env:R2_ACCESS_KEY_ID) -or
-              [string]::IsNullOrWhiteSpace($env:R2_SECRET_ACCESS_KEY) -or
-              [string]::IsNullOrWhiteSpace($env:R2_BUCKET)) {
-            Write-Host "Cloudflare R2 secrets not configured; skipping R2 versioned upload."
-            exit 0
-          }
-          $ver = "${{ github.ref_name }}"
-          $bucket = $env:R2_BUCKET.Trim()
-          $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
-
-          $env:AWS_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID.Trim()
-          $env:AWS_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY.Trim()
-          $env:AWS_DEFAULT_REGION = "auto"
-
-          function Upload-R2([string]$LocalPath, [string]$Key, [string]$ContentType, [string]$CacheControl) {
-            Write-Host "Uploading $LocalPath -> s3://$bucket/$Key ($ContentType | $CacheControl)"
-            & aws s3 cp $LocalPath "s3://$bucket/$Key" `
-              --endpoint-url $endpoint `
-              --content-type $ContentType `
-              --cache-control $CacheControl
-            if ($LASTEXITCODE -ne 0) {
-              throw "R2 upload failed for $Key (exit $LASTEXITCODE)"
-            }
-          }
-
-          # 1. Upload immutable versioned artifacts FIRST (prevents 404 races when manifest updates).
-          foreach ($arch in @('amd64', 'arm64')) {
-            $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
-            $zipName = "agent-onboard_${ver}_windows_${arch}.zip"
-            Upload-R2 "dist/$exeName" "releases/$ver/$exeName" "application/octet-stream" "public, max-age=31536000, immutable"
-            Upload-R2 "dist/$zipName" "releases/$ver/$zipName" "application/zip" "public, max-age=31536000, immutable"
-          }
-          Upload-R2 "dist/checksums.txt" "releases/$ver/checksums.txt" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
-          Upload-R2 "dist/manifest.json" "releases/$ver/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
+          & .\scripts\publish-r2.ps1 `
+            -Mode upload-versioned `
+            -Version $env:REF_NAME `
+            -DistDir dist
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-onboard-windows-dist
           path: |
@@ -322,14 +336,70 @@ jobs:
             dist/manifest.json
             dist/*index.html
             dist/*install.ps1
+          if-no-files-found: error
 
-      - name: Publish GitHub Release
+  publish-github-release:
+    name: Publish GitHub Release
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: agent-onboard-windows-dist
+          path: dist
+
+      - name: Verify artifact checksums & publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
         run: |
-          $ver = "${{ github.ref_name }}"
-          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $ver = $env:REF_NAME
+          $semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+          if (-not [regex]::IsMatch($ver, $semverTagRegex)) {
+            throw "Invalid release tag '$ver'."
+          }
+          $repo = $env:REPO_NAME
+          if (-not [regex]::IsMatch($repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
+            throw "Invalid repository '$repo'."
+          }
+          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
+
+          $checksumMap = @{}
+          foreach ($line in (Get-Content -LiteralPath 'dist/checksums.txt')) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed) { continue }
+            if ($trimmed -match '\A([0-9a-fA-F]{64})\s\s+(.+)\z') {
+              $checksumMap[$Matches[2]] = $Matches[1].ToLowerInvariant()
+            } else {
+              throw "Malformed line in dist/checksums.txt: '$trimmed'"
+            }
+          }
+
+          foreach ($name in @(
+            "agent-onboard_${ver}_windows_amd64.exe",
+            "agent-onboard_${ver}_windows_arm64.exe",
+            "agent-onboard_${ver}_windows_amd64.zip",
+            "agent-onboard_${ver}_windows_arm64.zip"
+          )) {
+            $filePath = Join-Path 'dist' $name
+            if (-not (Test-Path -LiteralPath $filePath)) {
+              throw "Missing release file: $filePath"
+            }
+            $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (-not $checksumMap.ContainsKey($name) -or ($checksumMap[$name] -ne $actual)) {
+              throw "Checksum mismatch on '$name': expected '$($checksumMap[$name])', got '$actual'."
+            }
+          }
+
           $files = @(
             "dist/agent-onboard_${ver}_windows_amd64.exe",
             "dist/agent-onboard_${ver}_windows_arm64.exe",
@@ -338,70 +408,55 @@ jobs:
             "dist/checksums.txt",
             "dist/manifest.json"
           )
+
           $exists = $false
-          & gh release view $ver 2>$null
+          & gh release view $ver --repo $repo 2>$null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
+
           if ($exists) {
-            & gh release upload $ver @files --clobber
+            & gh release upload $ver @files --clobber --repo $repo
           } else {
-            $argsList = @("release", "create", $ver) + $files + @("--title", "agent-onboard $ver", "--generate-notes")
-            if ($isPrerelease) { $argsList += "--prerelease" }
+            $argsList = @('release', 'create', $ver) + $files + @('--repo', $repo, '--title', "agent-onboard $ver", '--generate-notes')
+            if ($isPrerelease) { $argsList += '--prerelease' }
             & gh @argsList
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  promote-r2-channel:
+    name: Promote Live Cloudflare R2 Channel Pointers
+    needs:
+      - build-and-package
+      - publish-github-release
+    if: needs.build-and-package.outputs.r2_enabled == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: agent-onboard-windows-dist
+          path: dist
+
       - name: Promote live Cloudflare R2 channel pointers
         shell: pwsh
         env:
+          REF_NAME: ${{ github.ref_name }}
+          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
+          SHOULD_SIGN: ${{ needs.build-and-package.outputs.should_sign }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:R2_ACCOUNT_ID) -or
-              [string]::IsNullOrWhiteSpace($env:R2_ACCESS_KEY_ID) -or
-              [string]::IsNullOrWhiteSpace($env:R2_SECRET_ACCESS_KEY) -or
-              [string]::IsNullOrWhiteSpace($env:R2_BUCKET)) {
-            Write-Host "Cloudflare R2 secrets not configured; skipping R2 channel promotion."
-            exit 0
-          }
-          $ver = "${{ github.ref_name }}"
-          $isPrerelease = ("${{ steps.release_meta.outputs.is_prerelease }}" -eq 'true')
-          $isSigned = ("${{ steps.release_meta.outputs.should_sign }}" -eq 'true')
-          $bucket = $env:R2_BUCKET.Trim()
-          $endpoint = "https://$($env:R2_ACCOUNT_ID.Trim()).r2.cloudflarestorage.com"
-
-          $env:AWS_ACCESS_KEY_ID = $env:R2_ACCESS_KEY_ID.Trim()
-          $env:AWS_SECRET_ACCESS_KEY = $env:R2_SECRET_ACCESS_KEY.Trim()
-          $env:AWS_DEFAULT_REGION = "auto"
-
-          function Upload-R2([string]$LocalPath, [string]$Key, [string]$ContentType, [string]$CacheControl) {
-            Write-Host "Uploading $LocalPath -> s3://$bucket/$Key ($ContentType | $CacheControl)"
-            & aws s3 cp $LocalPath "s3://$bucket/$Key" `
-              --endpoint-url $endpoint `
-              --content-type $ContentType `
-              --cache-control $CacheControl
-            if ($LASTEXITCODE -ne 0) {
-              throw "R2 upload failed for $Key (exit $LASTEXITCODE)"
-            }
-          }
-
-          # 2. Promote live channel pointers ONLY after both versioned R2 artifacts and GitHub Release exist:
-          #    - Prereleases (tags with '-') ONLY update /beta/manifest.json, /beta/install.ps1, /beta/index.html.
-          #    - Stable releases promote to root /manifest.json, /install.ps1, /index.html.
-          if ($isPrerelease) {
-            Upload-R2 "dist/manifest.json" "beta/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/beta-install.ps1" "beta/install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/beta-index.html" "beta/index.html" "text/html; charset=utf-8" "public, max-age=300"
-            Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
-          } else {
-            Upload-R2 "dist/manifest.json" "manifest.json" "application/json; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/install.ps1" "install.ps1" "text/plain; charset=utf-8" "public, max-age=300"
-            Upload-R2 "dist/index.html" "index.html" "text/html; charset=utf-8" "public, max-age=300"
-            if ($isSigned) {
-              Write-Host "Stable signed release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
-            } else {
-              Write-Host "Stable unsigned community release promoted to R2 root /manifest.json, /install.ps1, and /index.html."
-            }
-          }
+          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
+          $isSigned = ($env:SHOULD_SIGN -eq 'true')
+          & .\scripts\publish-r2.ps1 `
+            -Mode promote-channel `
+            -Version $env:REF_NAME `
+            -DistDir dist `
+            -IsPrerelease:$isPrerelease `
+            -IsSigned:$isSigned

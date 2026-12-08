@@ -1,8 +1,9 @@
 # agent-onboard HTML+PowerShell Polyglot builder & verifier.
-# Combines web/index.template.html with scripts/install.ps1 (verbatim for stable,
+# Combines web/index.template.html with scripts/install.ps1 (verbatim/channel-rewritten for stable,
 # or beta-channel rewritten when -Beta is set) into a single 7-bit ASCII, no-BOM
 # document that renders as a clean landing page in browsers AND executes directly
 # via `irm https://get.dingjiai.com | iex` in Windows PowerShell 5.1 and PowerShell 7+.
+# Optionally emits the standalone channel-rewritten `install.ps1` via -ScriptOutputPath.
 
 [CmdletBinding()]
 param(
@@ -12,6 +13,8 @@ param(
 
     [Parameter(Mandatory = $true)]
     [string]$OutputPath,
+
+    [string]$ScriptOutputPath = '',
 
     [string]$PublicBaseUrl = 'https://get.dingjiai.com',
 
@@ -46,6 +49,15 @@ $outAbs = if ([System.IO.Path]::IsPathRooted($OutputPath)) {
     Join-Path $repoRoot $OutputPath
 }
 
+$scriptOutAbs = ''
+if (-not [string]::IsNullOrWhiteSpace($ScriptOutputPath)) {
+    $scriptOutAbs = if ([System.IO.Path]::IsPathRooted($ScriptOutputPath)) {
+        $ScriptOutputPath
+    } else {
+        Join-Path $repoRoot $ScriptOutputPath
+    }
+}
+
 function Assert-AsciiNoBomBytes {
     param(
         [Parameter(Mandatory = $true)][byte[]]$Bytes,
@@ -67,6 +79,55 @@ function Assert-AsciiNoBomBytes {
     }
 }
 
+function ConvertTo-HtmlAsciiEncoded {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return '' }
+    $sb = [System.Text.StringBuilder]::new($Value.Length + 16)
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        $code = [int][char]$ch
+        switch ($code) {
+            38 { [void]$sb.Append('&amp;') }
+            60 { [void]$sb.Append('&lt;') }
+            62 { [void]$sb.Append('&gt;') }
+            34 { [void]$sb.Append('&quot;') }
+            39 { [void]$sb.Append('&#39;') }
+            default {
+                if ($code -lt 32 -and $code -ne 9 -and $code -ne 10) {
+                    throw "Control character 0x$($code.ToString('X2')) is not allowed in polyglot template value."
+                } elseif ($code -gt 126) {
+                    [void]$sb.AppendFormat('&#x{0:X4};', $code)
+                } else {
+                    [void]$sb.Append($ch)
+                }
+            }
+        }
+    }
+    return $sb.ToString()
+}
+
+# Strict input validation for Repo, PublicBaseUrl, and Version (DL-P1-4).
+$Repo = $Repo.Trim()
+if (-not [regex]::IsMatch($Repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
+    throw "Invalid -Repo '$Repo': expected 'owner/name' with alphanumeric, '.', '_', or '-' characters."
+}
+
+$base = $PublicBaseUrl.Trim().TrimEnd('/')
+if ([string]::IsNullOrWhiteSpace($base)) {
+    $base = 'https://get.dingjiai.com'
+}
+if (-not [regex]::IsMatch($base, '\Ahttps://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\z')) {
+    throw "Invalid -PublicBaseUrl '$PublicBaseUrl': must be a clean https:// URL without quotes, spaces, query, or fragment."
+}
+
+$verTrimmed = $Version.Trim()
+$semver2Regex = '\Av?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+if (-not [string]::IsNullOrWhiteSpace($verTrimmed)) {
+    if (-not [regex]::IsMatch($verTrimmed, $semver2Regex)) {
+        throw "Invalid -Version '$Version': must match strict SemVer 2.0.0 (e.g. v0.1.5 or v0.1.5-rc.1)."
+    }
+}
+
 if (-not (Test-Path -LiteralPath $TemplatePath)) {
     throw "HTML template not found: $TemplatePath"
 }
@@ -83,21 +144,30 @@ Assert-AsciiNoBomBytes -Bytes $installBytes -Label $InstallScriptPath
 $templateText = ([System.Text.Encoding]::ASCII.GetString($templateBytes) -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n")
 $psBody = ([System.Text.Encoding]::ASCII.GetString($installBytes) -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n")
 
-$base = $PublicBaseUrl.Trim().TrimEnd('/')
-if ([string]::IsNullOrWhiteSpace($base)) {
-    $base = 'https://get.dingjiai.com'
+$repoMarker = "`$repo = 'dingjiai/agent-onboard'"
+if ($Repo -ne 'dingjiai/agent-onboard' -and $psBody.IndexOf($repoMarker, [System.StringComparison]::Ordinal) -ge 0) {
+    $psBody = $psBody.Replace($repoMarker, "`$repo = '$Repo'")
 }
 
+$channelStableMarker = "`$channel = 'stable'"
+$channelBetaMarker = "`$channel = 'beta'"
+$defaultBaseLiteral = "'https://get.dingjiai.com'"
+
 if ($Beta) {
+    if ($psBody.IndexOf($channelStableMarker, [System.StringComparison]::Ordinal) -ge 0) {
+        $psBody = $psBody.Replace($channelStableMarker, $channelBetaMarker)
+    }
     $betaTarget = "'$base/beta'"
-    if ($psBody.IndexOf("'https://get.dingjiai.com'", [System.StringComparison]::Ordinal) -ge 0) {
-        $psBody = $psBody.Replace("'https://get.dingjiai.com'", $betaTarget)
+    if ($psBody.IndexOf($defaultBaseLiteral, [System.StringComparison]::Ordinal) -ge 0) {
+        $psBody = $psBody.Replace($defaultBaseLiteral, $betaTarget)
     } elseif ($psBody.IndexOf($betaTarget, [System.StringComparison]::Ordinal) -lt 0) {
-        throw "Beta rewrite failed: install script does not contain 'https://get.dingjiai.com' or $betaTarget."
+        throw "Beta rewrite failed: install script does not contain $defaultBaseLiteral or $betaTarget."
     }
 } elseif ($base -ne 'https://get.dingjiai.com') {
-    if ($psBody.IndexOf("'https://get.dingjiai.com'", [System.StringComparison]::Ordinal) -ge 0) {
-        $psBody = $psBody.Replace("'https://get.dingjiai.com'", "'$base'")
+    if ($psBody.IndexOf($defaultBaseLiteral, [System.StringComparison]::Ordinal) -ge 0) {
+        $psBody = $psBody.Replace($defaultBaseLiteral, "'$base'")
+    } elseif ($psBody.IndexOf("'$base'", [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Custom base rewrite failed: install script does not contain $defaultBaseLiteral or '$base'."
     }
 }
 
@@ -122,7 +192,26 @@ if ($psErrors -and $psErrors.Count -gt 0) {
     throw "PowerShell syntax error(s) in install script body:`n$($msgs -join "`n")"
 }
 
-$verTrimmed = $Version.Trim()
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+if (-not [string]::IsNullOrWhiteSpace($scriptOutAbs)) {
+    $scriptOutDir = Split-Path -Parent $scriptOutAbs
+    if (-not [string]::IsNullOrWhiteSpace($scriptOutDir)) {
+        New-Item -ItemType Directory -Force -Path $scriptOutDir | Out-Null
+    }
+    [System.IO.File]::WriteAllText($scriptOutAbs, $psBody + "`n", $utf8NoBom)
+    $scriptOutBytes = [System.IO.File]::ReadAllBytes($scriptOutAbs)
+    Assert-AsciiNoBomBytes -Bytes $scriptOutBytes -Label $scriptOutAbs
+    $sTokens = $null
+    $sErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($scriptOutAbs, [ref]$sTokens, [ref]$sErrors)
+    if ($sErrors -and $sErrors.Count -gt 0) {
+        $msgs = $sErrors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
+        throw "PowerShell syntax error(s) in generated script ${scriptOutAbs}:`n$($msgs -join "`n")"
+    }
+    Write-Host "Built & verified channel bootstrap script: $scriptOutAbs ($($scriptOutBytes.Length) bytes, 7-bit ASCII, no BOM, 0 AST errors)."
+}
+
 $versionDisplay = if ([string]::IsNullOrWhiteSpace($verTrimmed)) { 'latest' } else { $verTrimmed }
 $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
     "https://github.com/$Repo/releases"
@@ -130,6 +219,11 @@ $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
     "https://github.com/$Repo/releases/tag/$verTrimmed"
 }
 $repoUrl = "https://github.com/$Repo"
+
+if (-not $releasesUrl.StartsWith('https://', [System.StringComparison]::Ordinal) -or
+    -not $repoUrl.StartsWith('https://', [System.StringComparison]::Ordinal)) {
+    throw "Template URLs must strictly use https:// scheme."
+}
 
 if ($Beta) {
     $channelBadge = 'Beta Pre-release'
@@ -150,16 +244,16 @@ if ($Beta) {
 }
 
 $replacements = [ordered]@{
-    '{{CHANNEL_BADGE}}'      = $channelBadge
-    '{{CHANNEL_CLASS}}'      = $channelClass
-    '{{CHANNEL_NOTE_CLASS}}' = $channelNoteClass
+    '{{CHANNEL_BADGE}}'      = (ConvertTo-HtmlAsciiEncoded $channelBadge)
+    '{{CHANNEL_CLASS}}'      = (ConvertTo-HtmlAsciiEncoded $channelClass)
+    '{{CHANNEL_NOTE_CLASS}}' = (ConvertTo-HtmlAsciiEncoded $channelNoteClass)
     '{{CHANNEL_NOTE}}'       = $channelNote
-    '{{VERSION_DISPLAY}}'    = $versionDisplay
-    '{{INSTALL_CMD}}'        = $installCmd
-    '{{FALLBACK_CMD}}'       = $fallbackCmd
-    '{{DOH_CMD}}'            = $dohCmd
-    '{{RELEASES_URL}}'       = $releasesUrl
-    '{{REPO_URL}}'           = $repoUrl
+    '{{VERSION_DISPLAY}}'    = (ConvertTo-HtmlAsciiEncoded $versionDisplay)
+    '{{INSTALL_CMD}}'        = (ConvertTo-HtmlAsciiEncoded $installCmd)
+    '{{FALLBACK_CMD}}'       = (ConvertTo-HtmlAsciiEncoded $fallbackCmd)
+    '{{DOH_CMD}}'            = (ConvertTo-HtmlAsciiEncoded $dohCmd)
+    '{{RELEASES_URL}}'       = (ConvertTo-HtmlAsciiEncoded $releasesUrl)
+    '{{REPO_URL}}'           = (ConvertTo-HtmlAsciiEncoded $repoUrl)
 }
 
 $renderedHtml = $templateText
@@ -197,7 +291,6 @@ if (-not [string]::IsNullOrWhiteSpace($outDir)) {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 }
 
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($outAbs, $polyglot, $utf8NoBom)
 
 # Self-verify written artifact on disk.
@@ -222,7 +315,7 @@ if (-not $outTokens -or $outTokens.Count -lt 20) {
 # Confirm XML parser rejects the polyglot (prevents PS 5.1 irm TryConvertToXml coercion to XmlDocument).
 $xmlParsed = $false
 try {
-    $xmlDoc = New-Object System.Xml.XmlDocument
+    $xmlDoc = [System.Xml.XmlDocument]::new()
     $xmlDoc.LoadXml($polyglot)
     $xmlParsed = $true
 } catch {

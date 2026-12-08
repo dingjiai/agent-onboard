@@ -1,0 +1,300 @@
+# agent-onboard Cloudflare R2 atomic secret validator, versioned artifact uploader,
+# and live channel pointer promoter with transient retry/backoff.
+# Compatible with Windows PowerShell 5.1 and PowerShell 7+ (pwsh).
+# Kept strictly 7-bit ASCII (no BOM).
+#
+# Modes:
+#   -Mode validate         : Atomically validate the 5 R2 secrets from env vars
+#                            (0/5 = clean skip; 1..4/5 = fail fast; 5/5 = enabled).
+#   -Mode upload-versioned : Upload immutable versioned artifacts under releases/<Version>/.
+#   -Mode promote-channel  : Promote live channel pointers (/manifest.json, /install.ps1, /index.html
+#                            for stable, or /beta/* for prereleases) after GitHub Release succeeds.
+
+[CmdletBinding()]
+param(
+    [ValidateSet('validate', 'upload-versioned', 'promote-channel')]
+    [string]$Mode = 'validate',
+
+    [string]$Version = '',
+
+    [string]$DistDir = 'dist',
+
+    [switch]$IsPrerelease,
+
+    [switch]$IsSigned,
+
+    [string]$AwsCliPath = 'aws',
+
+    [ValidateRange(1, 10)]
+    [int]$MaxAttempts = 3,
+
+    [ValidateRange(0, 60000)]
+    [int]$BaseDelayMs = 1000,
+
+    [ValidateSet('amd64', 'arm64')]
+    [string[]]$Arches = @('amd64', 'arm64'),
+
+    [string]$GithubOutputPath = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Set-StrictMode -Version Latest
+
+$semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+
+$secretNames = @(
+    'R2_PUBLIC_BASE_URL',
+    'R2_ACCOUNT_ID',
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+    'R2_BUCKET'
+)
+
+$present = @()
+$missing = @()
+$values = @{}
+
+foreach ($name in $secretNames) {
+    $raw = [System.Environment]::GetEnvironmentVariable($name)
+    $trimmed = if ($null -ne $raw) { $raw.Trim() } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
+        $present += $name
+        $values[$name] = $trimmed
+    } else {
+        $missing += $name
+    }
+}
+
+$ghOut = if (-not [string]::IsNullOrWhiteSpace($GithubOutputPath)) {
+    $GithubOutputPath
+} elseif (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
+    $env:GITHUB_OUTPUT
+} else {
+    ''
+}
+
+function Write-GithubOutputLine {
+    param([string]$Key, [string]$Val)
+    if ([string]::IsNullOrWhiteSpace($ghOut)) { return }
+    if ($Key -match '[\r\n=]' -or $Val -match '[\r\n]') {
+        throw "Refusing to write newline/control character into GITHUB_OUTPUT for key '$Key'."
+    }
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::AppendAllText($ghOut, "${Key}=${Val}`n", $utf8NoBom)
+}
+
+if ($present.Count -eq 0) {
+    Write-GithubOutputLine -Key 'r2_enabled' -Val 'false'
+    Write-GithubOutputLine -Key 'r2_public_base_url' -Val ''
+    Write-Host "Cloudflare R2 secrets not configured (0/5); skipping R2 ($Mode)."
+    exit 0
+}
+
+if ($present.Count -lt $secretNames.Count) {
+    throw "Partial Cloudflare R2 configuration detected ($($present.Count)/5 secrets configured; missing: $($missing -join ', ')). Configure all 5 R2 secrets (R2_PUBLIC_BASE_URL, R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET) or leave all 5 unset."
+}
+
+$publicBase = $values['R2_PUBLIC_BASE_URL'].TrimEnd('/')
+if (-not [regex]::IsMatch($publicBase, '\Ahttps://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\z')) {
+    throw "Invalid R2_PUBLIC_BASE_URL '$publicBase': must be a valid https:// base URL without query, fragment, quotes, or spaces."
+}
+
+$accountId = $values['R2_ACCOUNT_ID']
+if (-not [regex]::IsMatch($accountId, '\A[A-Za-z0-9-]+\z')) {
+    throw "Invalid R2_ACCOUNT_ID format (expected alphanumeric/hyphen identifier)."
+}
+
+$bucket = $values['R2_BUCKET']
+if (-not [regex]::IsMatch($bucket, '\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z')) {
+    throw "Invalid R2_BUCKET '$bucket': must be a valid S3/R2 bucket name."
+}
+
+Write-GithubOutputLine -Key 'r2_enabled' -Val 'true'
+Write-GithubOutputLine -Key 'r2_public_base_url' -Val $publicBase
+
+if ($Mode -eq 'validate') {
+    Write-Host "Verified Cloudflare R2 configuration (5/5 secrets present, bucket=$bucket, publicBase=$publicBase)."
+    exit 0
+}
+
+$ver = $Version.Trim()
+if (-not [regex]::IsMatch($ver, $semverTagRegex)) {
+    throw "Invalid -Version '$Version' for R2 publish: must match strict SemVer 2.0.0 vX.Y.Z tag."
+}
+
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$distAbs = if ([System.IO.Path]::IsPathRooted($DistDir)) {
+    $DistDir
+} else {
+    Join-Path $repoRoot $DistDir
+}
+if (-not (Test-Path -LiteralPath $distAbs)) {
+    throw "DistDir not found: $distAbs"
+}
+
+$endpoint = "https://$accountId.r2.cloudflarestorage.com"
+
+function Invoke-R2UploadWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string]$LocalPath,
+        [Parameter(Mandatory = $true)][string]$Key,
+        [Parameter(Mandatory = $true)][string]$ContentType,
+        [Parameter(Mandatory = $true)][string]$CacheControl
+    )
+
+    if (-not (Test-Path -LiteralPath $LocalPath)) {
+        throw "Local artifact missing before R2 upload: $LocalPath"
+    }
+
+    $lastExit = -1
+    $lastErr = ''
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        Write-Host "Uploading $LocalPath -> s3://$bucket/$Key ($ContentType | $CacheControl) [attempt $attempt/$MaxAttempts]"
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $outLines = @()
+        try {
+            $outLines = & $AwsCliPath s3 cp $LocalPath "s3://$bucket/$Key" `
+                --endpoint-url $endpoint `
+                --content-type $ContentType `
+                --cache-control $CacheControl 2>&1
+            $lastExit = $LASTEXITCODE
+            $lastErr = ($outLines | ForEach-Object { "$_" }) -join "`n"
+        } catch {
+            $lastExit = 1
+            $lastErr = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+
+        if ($lastExit -eq 0) {
+            if (-not [string]::IsNullOrWhiteSpace($lastErr)) {
+                Write-Host $lastErr
+            }
+            return
+        }
+
+        if ($attempt -lt $MaxAttempts) {
+            $delayMs = [int]($BaseDelayMs * [Math]::Pow(2, $attempt - 1))
+            Write-Host "Transient R2 upload failure for '$Key' (exit $lastExit); retrying in ${delayMs}ms..." -ForegroundColor Yellow
+            if ($delayMs -gt 0) {
+                Start-Sleep -Milliseconds $delayMs
+            }
+        }
+    }
+
+    throw "R2 upload failed for '$Key' after $MaxAttempts attempt(s) (last exit $lastExit): $lastErr"
+}
+
+$uploadPlan = @()
+if ($Mode -eq 'upload-versioned') {
+    foreach ($arch in $Arches) {
+        $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
+        $zipName = "agent-onboard_${ver}_windows_${arch}.zip"
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs $exeName)
+            Key          = "releases/$ver/$exeName"
+            ContentType  = 'application/octet-stream'
+            CacheControl = 'public, max-age=31536000, immutable'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs $zipName)
+            Key          = "releases/$ver/$zipName"
+            ContentType  = 'application/zip'
+            CacheControl = 'public, max-age=31536000, immutable'
+        }
+    }
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'checksums.txt')
+        Key          = "releases/$ver/checksums.txt"
+        ContentType  = 'text/plain; charset=utf-8'
+        CacheControl = 'public, max-age=31536000, immutable'
+    }
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'manifest.json')
+        Key          = "releases/$ver/manifest.json"
+        ContentType  = 'application/json; charset=utf-8'
+        CacheControl = 'public, max-age=300'
+    }
+} elseif ($Mode -eq 'promote-channel') {
+    # Upload bootstrap script & landing page first, then flip manifest.json pointer last.
+    if ($IsPrerelease) {
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'beta-install.ps1')
+            Key          = 'beta/install.ps1'
+            ContentType  = 'text/plain; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'beta-index.html')
+            Key          = 'beta/index.html'
+            ContentType  = 'text/html; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'manifest.json')
+            Key          = 'beta/manifest.json'
+            ContentType  = 'application/json; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+    } else {
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'install.ps1')
+            Key          = 'install.ps1'
+            ContentType  = 'text/plain; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'index.html')
+            Key          = 'index.html'
+            ContentType  = 'text/html; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'manifest.json')
+            Key          = 'manifest.json'
+            ContentType  = 'application/json; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+    }
+}
+
+# Pre-validate all local files exist before touching remote bucket.
+foreach ($item in $uploadPlan) {
+    if (-not (Test-Path -LiteralPath $item['LocalPath'])) {
+        throw "Required local release file missing before R2 '$Mode': $($item['LocalPath'])"
+    }
+}
+
+$origAwsKeyId = [System.Environment]::GetEnvironmentVariable('AWS_ACCESS_KEY_ID', 'Process')
+$origAwsSecret = [System.Environment]::GetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', 'Process')
+$origAwsRegion = [System.Environment]::GetEnvironmentVariable('AWS_DEFAULT_REGION', 'Process')
+
+try {
+    $env:AWS_ACCESS_KEY_ID = $values['R2_ACCESS_KEY_ID']
+    $env:AWS_SECRET_ACCESS_KEY = $values['R2_SECRET_ACCESS_KEY']
+    $env:AWS_DEFAULT_REGION = 'auto'
+
+    foreach ($item in $uploadPlan) {
+        Invoke-R2UploadWithRetry `
+            -LocalPath $item['LocalPath'] `
+            -Key $item['Key'] `
+            -ContentType $item['ContentType'] `
+            -CacheControl $item['CacheControl']
+    }
+
+    if ($Mode -eq 'upload-versioned') {
+        Write-Host "Uploaded $($uploadPlan.Count) versioned release artifact(s) to R2 /releases/$ver/."
+    } elseif ($IsPrerelease) {
+        Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
+    } elseif ($IsSigned) {
+        Write-Host "Stable signed release promoted to R2 root /install.ps1, /index.html, and /manifest.json."
+    } else {
+        Write-Host "Stable unsigned community release promoted to R2 root /install.ps1, /index.html, and /manifest.json."
+    }
+} finally {
+    [System.Environment]::SetEnvironmentVariable('AWS_ACCESS_KEY_ID', $origAwsKeyId, 'Process')
+    [System.Environment]::SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', $origAwsSecret, 'Process')
+    [System.Environment]::SetEnvironmentVariable('AWS_DEFAULT_REGION', $origAwsRegion, 'Process')
+}

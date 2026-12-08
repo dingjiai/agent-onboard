@@ -5,716 +5,80 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: "1.23"
-      - run: go vet ./...
-      - run: go test ./...
-      - run: go build -o agent-onboard ./cmd/agent-onboard
-      - name: Verify bootstrap script (ASCII, no BOM, PS 5.1 syntax)
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $scriptPath = Join-Path (Get-Location) "scripts\install.ps1"
-          $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
-          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-            throw "scripts/install.ps1 must not contain a UTF-8 BOM."
-          }
-          $nonAscii = @()
-          for ($i = 0; $i -lt $bytes.Length; $i++) {
-            if ($bytes[$i] -gt 0x7F) {
-              $nonAscii += "offset $i (0x$($bytes[$i].ToString('X2')))"
-            }
-          }
-          if ($nonAscii.Count -gt 0) {
-            $sample = $nonAscii[0..([Math]::Min(4, $nonAscii.Count - 1))] -join ", "
-            throw "scripts/install.ps1 contains non-ASCII byte(s): $sample"
-          }
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
-          if ($errors -and $errors.Count -gt 0) {
-            $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
-            throw "PowerShell syntax error(s) in scripts/install.ps1:`n$($msgs -join "`n")"
-          }
-          $scriptText = [System.Text.Encoding]::ASCII.GetString($bytes)
-          if ($scriptText -match 'Codex CLI') {
-            throw "scripts/install.ps1 must not contain stale 'Codex CLI' branding."
-          }
-          Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors, agent-agnostic banner."
+          go-version-file: go.mod
 
-      - name: Verify bootstrap script runtime (StrictMode, TLS, CLM, proxy, AV, lock retry)
-        if: runner.os == 'Windows'
-        shell: powershell
+      - name: Check Go formatting (gofmt)
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $scriptPath = Join-Path (Get-Location) 'scripts\install.ps1'
-          $scriptText = [System.IO.File]::ReadAllText($scriptPath)
-          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-bootstrap-" + [System.Guid]::NewGuid().ToString('N'))
-          $tmpLocal = Join-Path $tmpDir 'localappdata'
-          New-Item -ItemType Directory -Force -Path $tmpLocal | Out-Null
+          $unformatted = @(gofmt -l .)
+          if ($unformatted.Count -gt 0) {
+            Write-Error ("Unformatted Go files (run 'gofmt -w .'):`n" + ($unformatted -join "`n"))
+            exit 1
+          }
 
-          $origLocalAppData = $env:LOCALAPPDATA
-          $origMirror = $env:AGENT_ONBOARD_MIRROR
-          $origNoPause = $env:AGENT_ONBOARD_NO_PAUSE
-          $origSecProto = [Net.ServicePointManager]::SecurityProtocol
-          $listener = $null
-          $srvPs = $null
-          $srvAsync = $null
+      - name: Run go vet
+        shell: pwsh
+        run: |
+          & go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Go tests with race detector (Unix)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: |
+          & go test -race -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Go tests with race detector (Windows CGO_ENABLED=1)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          & go test -race -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify release-mode static binary build (CGO_ENABLED=0)
+        if: runner.os != 'Windows'
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $outBin = Join-Path ([System.IO.Path]::GetTempPath()) 'agent-onboard-ci'
           try {
-            $mockExe = Join-Path $tmpDir 'agent-onboard.exe'
-            & go build -o $mockExe ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { throw "go build mock binary failed with exit $LASTEXITCODE" }
-            $exeBytes = [System.IO.File]::ReadAllBytes($mockExe)
-            $exeSha = (Get-FileHash -LiteralPath $mockExe -Algorithm SHA256).Hash
-
-            $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-            $arch = if ($rawArch -eq 'ARM64') { 'arm64' } else { 'amd64' }
-
-            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-            $tcp.Start()
-            $port = $tcp.LocalEndpoint.Port
-            $tcp.Stop()
-
-            # Manifest intentionally has ONLY 'url' (no 'urls') to exercise StrictMode + Get-Prop.
-            $manifestJson = "{`"version`":`"v0.0.0-ci`",`"artifacts`":{`"windows/$arch`":{`"url`":`"http://127.0.0.1:$port/agent-onboard.exe`",`"sha256`":`"$exeSha`"}}}"
-            $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes($manifestJson)
-
-            $listener = New-Object System.Net.HttpListener
-            $listener.Prefixes.Add("http://127.0.0.1:$port/")
-            $listener.Start()
-
-            # Expect 3 requests: manifest + exe (run 1: SystemDefault=0), manifest (run 2: legacy 240, cached exe).
-            $srvPs = [powershell]::Create()
-            [void]$srvPs.AddScript({
-              param($Listener, $ManifestBytes, $ExeBytes)
-              for ($i = 0; $i -lt 3; $i++) {
-                $ctx = $Listener.GetContext()
-                $resp = $ctx.Response
-                if ($ctx.Request.Url.AbsolutePath -eq '/manifest.json') {
-                  $resp.ContentType = 'application/json'
-                  $payload = $ManifestBytes
-                } else {
-                  $resp.ContentType = 'application/octet-stream'
-                  $payload = $ExeBytes
-                }
-                $resp.ContentLength64 = $payload.Length
-                $resp.OutputStream.Write($payload, 0, $payload.Length)
-                $resp.OutputStream.Close()
-              }
-            }).AddArgument($listener).AddArgument($manifestBytes).AddArgument($exeBytes)
-            $srvAsync = $srvPs.BeginInvoke()
-
-            $env:LOCALAPPDATA = $tmpLocal
-            $env:AGENT_ONBOARD_MIRROR = "http://127.0.0.1:$port"
-            $env:AGENT_ONBOARD_NO_PAUSE = '1'
-
-            # 1. StrictMode -Version Latest + url-only manifest + SecurityProtocol preserved (0 -> 0, and 240 -> 240).
-            foreach ($protoInt in @(0, 240)) {
-              $rs = [runspacefactory]::CreateRunspace()
-              $rs.Open()
-              $ps = $null
-              try {
-                $ps = [powershell]::Create()
-                $ps.Runspace = $rs
-                [void]$ps.AddScript({
-                  param($Code, $ProtoInt)
-                  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]$ProtoInt
-                  Set-StrictMode -Version Latest
-                  & ([scriptblock]::Create($Code)) '--version'
-                }).AddArgument($scriptText).AddArgument($protoInt)
-                [void]$ps.Invoke()
-                if ($ps.HadErrors -or $ps.Streams.Error.Count -gt 0) {
-                  $errs = ($ps.Streams.Error | ForEach-Object { "$_" }) -join '; '
-                  throw "install.ps1 under StrictMode (proto=$protoInt) failed: $errs"
-                }
-              } finally {
-                if ($ps) { $ps.Dispose() }
-                $rs.Close()
-                $rs.Dispose()
-              }
-              $afterInt = [int][Net.ServicePointManager]::SecurityProtocol
-              if ($afterInt -ne $protoInt) {
-                throw "SecurityProtocol mutated: expected $protoInt, got $afterInt"
-              }
-            }
-            [void]$srvPs.EndInvoke($srvAsync)
-
-            $installedExe = Join-Path $tmpLocal 'agent-onboard\bin\agent-onboard.exe'
-            if (-not (Test-Path -LiteralPath $installedExe)) {
-              throw "Expected installed binary at $installedExe"
-            }
-            Write-Host "Verified PS 5.1 StrictMode + url-only manifest + SecurityProtocol preservation (0 and 240)."
-
-            # Extract helper ASTs directly from scripts/install.ps1 so CI tests the real functions.
-            $tokens = $null
-            $parseErrors = $null
-            $ast = [System.Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$tokens, [ref]$parseErrors)
-            $fnMap = @{}
-            foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-              $fnMap[$fn.Name] = $fn.Extent.Text
-            }
-            foreach ($reqFn in @('Get-Prop', 'Move-FileWithRetry', 'Parse-ProxyEndpoint', 'Resolve-WinInetProxyTarget', 'Test-TcpEndpoint', 'Try-EnableDirectFallback', 'Get-ActiveAntivirusNames', 'Get-FileSha256')) {
-              if (-not $fnMap.ContainsKey($reqFn)) {
-                throw "scripts/install.ps1 missing expected function '$reqFn'."
-              }
-            }
-
-            $shaTestDir = Join-Path $tmpDir ("$([char]0x6D4B)$([char]0x8BD5) [1] dir")
-            New-Item -ItemType Directory -Force -Path $shaTestDir | Out-Null
-            $shaSampleFile = Join-Path $shaTestDir 'sample [1].bin'
-            [System.IO.File]::WriteAllBytes($shaSampleFile, [System.Text.Encoding]::ASCII.GetBytes('agent-onboard-sha256-test'))
-            $shaSampleExpected = (Get-FileHash -LiteralPath $shaSampleFile -Algorithm SHA256).Hash
-            $shaEmptyFile = Join-Path $shaTestDir 'empty [1].bin'
-            [System.IO.File]::WriteAllBytes($shaEmptyFile, [byte[]]@())
-            $shaMissingFile = Join-Path $shaTestDir 'missing [1].bin'
-
-            # 2. Helper verification in BOTH FullLanguage and ConstrainedLanguageMode runspaces:
-            #    PSCommandPath guard, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Get-ActiveAntivirusNames, Get-FileSha256.
-            $helperSuiteCode = @"
-          param([string]`$Mode, [string]`$SampleFile, [string]`$SampleExpected, [string]`$EmptyFile, [string]`$MissingFile)
-          Set-StrictMode -Version Latest
-          `$isFile = (Test-Path Variable:PSCommandPath) -and (`$null -ne `$PSCommandPath -and `$PSCommandPath -ne '')
-          Set-StrictMode -Off
-          $($fnMap['Get-Prop'])
-          $($fnMap['Parse-ProxyEndpoint'])
-          $($fnMap['Resolve-WinInetProxyTarget'])
-          $($fnMap['Try-EnableDirectFallback'])
-          $($fnMap['Get-ActiveAntivirusNames'])
-          $($fnMap['Get-FileSha256'])
-
-          `$obj = '{"url":"https://example.test/bin.exe"}' | ConvertFrom-Json
-          if (`$isFile -or (`$null -ne (Get-Prop `$obj 'urls')) -or ((Get-Prop `$obj 'url') -ne 'https://example.test/bin.exe')) {
-            throw 'Get-Prop / PSCommandPath check failed.'
-          }
-
-          `$epCases = @(
-            @{ In = '127.0.0.1:7890'; Def = 80; H = '127.0.0.1'; P = 7890; D = '127.0.0.1:7890' },
-            @{ In = 'http://user:p@ss@127.0.0.1:7890/path?x=1#y'; Def = 80; H = '127.0.0.1'; P = 7890; D = '127.0.0.1:7890' },
-            @{ In = 'http://pac.local:8080/a/@b.pac'; Def = 80; H = 'pac.local'; P = 8080; D = 'pac.local:8080' },
-            @{ In = 'https://proxy.local/wpad.dat'; Def = 80; H = 'proxy.local'; P = 443; D = 'proxy.local:443' },
-            @{ In = 'socks5://127.0.0.1'; Def = 80; H = '127.0.0.1'; P = 1080; D = '127.0.0.1:1080' },
-            @{ In = '[::1]:7890'; Def = 80; H = '::1'; P = 7890; D = '[::1]:7890' },
-            @{ In = 'https://[::1]/proxy.pac'; Def = 80; H = '::1'; P = 443; D = '[::1]:443' },
-            @{ In = 'http://u:p@w@[::1]:8080/a/@b'; Def = 80; H = '::1'; P = 8080; D = '[::1]:8080' }
-          )
-          foreach (`$c in `$epCases) {
-            `$r = Parse-ProxyEndpoint -Raw `$c['In'] -DefaultPort `$c['Def']
-            if (`$null -eq `$r -or `$r['Host'] -ne `$c['H'] -or `$r['Port'] -ne `$c['P'] -or `$r['Display'] -ne `$c['D']) {
-              throw "Parse-ProxyEndpoint mismatch for '`$(`$c['In'])'"
-            }
-          }
-          foreach (`$bad in @('', '   ', '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:999999', '[::1]:abc', '[]:8080')) {
-            if (`$null -ne (Parse-ProxyEndpoint -Raw `$bad -DefaultPort 80)) {
-              throw "Parse-ProxyEndpoint should reject '`$bad'"
-            }
-          }
-
-          `$regCases = @(
-            @{ Json = '{"ProxyEnable":1,"ProxyServer":"127.0.0.1:7890"}'; D = '127.0.0.1:7890' },
-            @{ Json = '{"ProxyEnable":1,"ProxyServer":"http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080"}'; D = '127.0.0.1:8443' },
-            @{ Json = '{"ProxyEnable":1,"ProxyServer":"http=127.0.0.1:8080;socks=127.0.0.1:1080"}'; D = '127.0.0.1:8080' },
-            @{ Json = '{"ProxyEnable":1,"ProxyServer":"socks=127.0.0.1"}'; D = '127.0.0.1:1080' },
-            @{ Json = '{"ProxyEnable":0,"ProxyServer":"127.0.0.1:7890","AutoConfigURL":"http://pac.local:8080/a/@b.pac"}'; D = 'pac.local:8080' },
-            @{ Json = '{"ProxyEnable":0,"AutoConfigURL":"https://pac.local/wpad.dat"}'; D = 'pac.local:443' },
-            @{ Json = '{"ProxyEnable":0,"AutoConfigURL":"file:///C:/proxy.pac"}'; D = `$null },
-            @{ Json = '{"ProxyEnable":0,"ProxyServer":""}'; D = `$null }
-          )
-          foreach (`$rc in `$regCases) {
-            `$rp = `$rc['Json'] | ConvertFrom-Json
-            `$res = Resolve-WinInetProxyTarget `$rp
-            if (`$null -eq `$rc['D']) {
-              if (`$null -ne `$res) { throw "Expected null for `$(`$rc['Json'])" }
-            } elseif (`$null -eq `$res -or `$res['Display'] -ne `$rc['D']) {
-              throw "Resolve-WinInetProxyTarget mismatch for `$(`$rc['Json'])"
-            }
-          }
-
-          # Try-EnableDirectFallback guardrails (no HKCU mutation): HTTP Response present or CLM attempt 1 must return null.
-          `$httpErr = '{"Exception":{"Response":{"StatusCode":500}}}' | ConvertFrom-Json
-          if (`$null -ne (Try-EnableDirectFallback -ErrRecord `$httpErr -Attempt 1 -LangMode 'FullLanguage')) {
-            throw 'Try-EnableDirectFallback must not trigger when Exception.Response is non-null.'
-          }
-          `$netErr = '{"Exception":{"Message":"refused"}}' | ConvertFrom-Json
-          if (`$null -ne (Try-EnableDirectFallback -ErrRecord `$netErr -Attempt 1 -LangMode 'ConstrainedLanguage')) {
-            throw 'Try-EnableDirectFallback must wait until attempt 2 in ConstrainedLanguage.'
-          }
-
-          # Get-ActiveAntivirusNames: real CIM call must not throw, and 0xF000 bitmask must isolate 0x1000 only.
-          `$null = @(Get-ActiveAntivirusNames)
-          `$mockAvs = '[
-            {"displayName":"AV-Active1","productState":397312},
-            {"displayName":"  AV-Active2  ","productState":266240},
-            {"displayName":"AV-Active1","productState":397328},
-            {"displayName":"AV-Off","productState":393472},
-            {"displayName":"AV-Snoozed","productState":401408},
-            {"displayName":"AV-Unknown","productState":405504},
-            {"displayName":"AV-Null","productState":null}
-          ]' | ConvertFrom-Json
-          `$activeNames = @(Get-ActiveAntivirusNames -Products `$mockAvs)
-          if (`$activeNames.Count -ne 2 -or `$activeNames[0] -ne 'AV-Active1' -or `$activeNames[1] -ne 'AV-Active2') {
-            throw "Get-ActiveAntivirusNames bitmask filter mismatch: `$(`$activeNames -join ', ')"
-          }
-
-          # Get-FileSha256: valid file in CJK+[1] path, 0-byte file, missing file, and blocked -CertutilPath under StrictMode.
-          Set-StrictMode -Version Latest
-          `$hOk = Get-FileSha256 -Path `$SampleFile -LangMode `$Mode
-          if (-not `$hOk['Ok'] -or `$hOk['Fatal'] -or (`$hOk['Hash'] -ne `$SampleExpected)) {
-            throw "Get-FileSha256 valid file check failed (`$Mode): Ok=`$(`$hOk['Ok']) Fatal=`$(`$hOk['Fatal']) Hash=`$(`$hOk['Hash']) Err=`$(`$hOk['Err'])"
-          }
-          `$hEmpty = Get-FileSha256 -Path `$EmptyFile -LangMode `$Mode
-          if (-not `$hEmpty['Ok'] -or `$hEmpty['Fatal'] -or (`$hEmpty['Hash'] -ne 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855')) {
-            throw "Get-FileSha256 0-byte file check failed (`$Mode): Ok=`$(`$hEmpty['Ok']) Fatal=`$(`$hEmpty['Fatal']) Hash=`$(`$hEmpty['Hash']) Err=`$(`$hEmpty['Err'])"
-          }
-          `$hMiss = Get-FileSha256 -Path `$MissingFile -LangMode `$Mode
-          if (`$hMiss['Ok'] -or `$hMiss['Fatal']) {
-            throw "Get-FileSha256 missing file check failed (`$Mode): Ok=`$(`$hMiss['Ok']) Fatal=`$(`$hMiss['Fatal']) Err=`$(`$hMiss['Err'])"
-          }
-          if (`$Mode -ne 'FullLanguage') {
-            `$hBlk = Get-FileSha256 -Path `$SampleFile -LangMode `$Mode -CertutilPath 'C:\nonexistent-certutil.exe'
-            if (`$hBlk['Ok'] -or (-not `$hBlk['Fatal'])) {
-              throw "Get-FileSha256 blocked certutil check failed (`$Mode): Ok=`$(`$hBlk['Ok']) Fatal=`$(`$hBlk['Fatal']) Err=`$(`$hBlk['Err'])"
-            }
-          }
-          'OK'
-          "@
-
-            foreach ($mode in @('FullLanguage', 'ConstrainedLanguage')) {
-              $mRs = [runspacefactory]::CreateRunspace()
-              $mRs.Open()
-              $mPs = $null
-              try {
-                if ($mode -eq 'ConstrainedLanguage') {
-                  $mRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
-                }
-                $mPs = [powershell]::Create()
-                $mPs.Runspace = $mRs
-                [void]$mPs.AddScript($helperSuiteCode).AddArgument($mode).AddArgument($shaSampleFile).AddArgument($shaSampleExpected).AddArgument($shaEmptyFile).AddArgument($shaMissingFile)
-                $mRes = $mPs.Invoke()
-                if ($mPs.HadErrors -or $mPs.Streams.Error.Count -gt 0) {
-                  $errs = ($mPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
-                  throw "$mode helper verification failed: $errs"
-                }
-                if ($mRes.Count -lt 1 -or $mRes[0] -ne 'OK') {
-                  throw "Unexpected $mode helper output: $($mRes | Out-String)"
-                }
-                Write-Host "Verified $mode helpers (PSCommandPath, Get-Prop, Parse-ProxyEndpoint, Resolve-WinInetProxyTarget, Try-EnableDirectFallback guards, Get-ActiveAntivirusNames, Get-FileSha256)."
-              } finally {
-                if ($mPs) { $mPs.Dispose() }
-                $mRs.Close()
-                $mRs.Dispose()
-              }
-            }
-
-            # 3. Test-TcpEndpoint against live & closed loopback listeners (IPv4 + IPv6).
-            Invoke-Expression $fnMap['Test-TcpEndpoint']
-            $v4Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-            $v6Listener = $null
-            try {
-              $v4Listener.Start()
-              $v4Port = $v4Listener.LocalEndpoint.Port
-              if (-not (Test-TcpEndpoint -TargetHost '127.0.0.1' -Port $v4Port -TimeoutMs 500)) {
-                throw "Test-TcpEndpoint returned false for live IPv4 listener 127.0.0.1:$v4Port"
-              }
-              $v4Listener.Stop()
-              $sw = [System.Diagnostics.Stopwatch]::StartNew()
-              $v4Closed = Test-TcpEndpoint -TargetHost '127.0.0.1' -Port $v4Port -TimeoutMs 500
-              $sw.Stop()
-              if ($v4Closed) {
-                throw "Test-TcpEndpoint returned true for closed IPv4 port $v4Port"
-              }
-              if ($sw.ElapsedMilliseconds -gt 1500) {
-                throw "Test-TcpEndpoint on closed IPv4 port took too long ($($sw.ElapsedMilliseconds) ms)"
-              }
-
-              if ($fnMap['Test-TcpEndpoint'] -notmatch 'InterNetworkV6') {
-                throw "Test-TcpEndpoint must handle IPv6 via InterNetworkV6."
-              }
-              if ([System.Net.Sockets.Socket]::OSSupportsIPv6) {
-                $v6Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::IPv6Loopback, 0)
-                $v6Listener.Start()
-                $v6Port = $v6Listener.LocalEndpoint.Port
-                $v6BlockedByFirewall = $false
-                $v6Probe = New-Object System.Net.Sockets.TcpClient([Net.Sockets.AddressFamily]::InterNetworkV6)
-                try {
-                  $v6Probe.Connect([System.Net.IPAddress]::IPv6Loopback, $v6Port)
-                } catch {
-                  $inner = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
-                  if ($inner -is [System.Net.Sockets.SocketException] -and $inner.SocketErrorCode -eq [System.Net.Sockets.SocketError]::AccessDenied) {
-                    $v6BlockedByFirewall = $true
-                  } else {
-                    throw
-                  }
-                } finally {
-                  try { $v6Probe.Close() } catch {}
-                }
-                if (-not $v6BlockedByFirewall) {
-                  if (-not (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500)) {
-                    throw "Test-TcpEndpoint returned false for live IPv6 listener [::1]:$v6Port"
-                  }
-                  $v6Listener.Stop()
-                  if (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500) {
-                    throw "Test-TcpEndpoint returned true for closed IPv6 port $v6Port"
-                  }
-                  Write-Host "Verified Test-TcpEndpoint (IPv4 + IPv6 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms)."
-                } else {
-                  $v6Listener.Stop()
-                  if (Test-TcpEndpoint -TargetHost '::1' -Port $v6Port -TimeoutMs 500) {
-                    throw "Test-TcpEndpoint returned true for closed IPv6 port $v6Port"
-                  }
-                  Write-Host "Verified Test-TcpEndpoint (IPv4 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms; IPv6 loopback AccessDenied by host firewall, verified InterNetworkV6 + closed path)."
-                }
-              } else {
-                Write-Host "Verified Test-TcpEndpoint (IPv4 live/closed, closed elapsed=$($sw.ElapsedMilliseconds)ms; IPv6 not supported)."
-              }
-            } finally {
-              try { $v4Listener.Stop() } catch {}
-              if ($v6Listener) { try { $v6Listener.Stop() } catch {} }
-            }
-
-            # 4. PS 5.1 [Net.WebRequest]::DefaultWebProxy save/restore (non-null sentinel AND $null initial value).
-            $trueOrigProxy = [Net.WebRequest]::DefaultWebProxy
-            try {
-              $sentinel = New-Object System.Net.WebProxy('http://127.0.0.1:9')
-              foreach ($initProxy in @($sentinel, $null)) {
-                [Net.WebRequest]::DefaultWebProxy = $initProxy
-                $saved = [Net.WebRequest]::DefaultWebProxy
-                $changed = $false
-                try {
-                  [Net.WebRequest]::DefaultWebProxy = [Net.GlobalProxySelection]::GetEmptyWebProxy()
-                  $changed = $true
-                  if ($null -eq [Net.WebRequest]::DefaultWebProxy) {
-                    throw "Expected non-null empty web proxy after switch."
-                  }
-                } finally {
-                  if ($changed) {
-                    [Net.WebRequest]::DefaultWebProxy = $saved
-                  }
-                }
-                if ($null -eq $initProxy) {
-                  if ($null -ne [Net.WebRequest]::DefaultWebProxy) {
-                    throw "DefaultWebProxy failed to restore null initial value."
-                  }
-                } elseif (-not [object]::ReferenceEquals([Net.WebRequest]::DefaultWebProxy, $initProxy)) {
-                  throw "DefaultWebProxy failed to restore original sentinel object."
-                }
-              }
-              Write-Host "Verified PS 5.1 DefaultWebProxy save/restore (sentinel and null initial value)."
-            } finally {
-              [Net.WebRequest]::DefaultWebProxy = $trueOrigProxy
-            }
-
-            # 5. Move-FileWithRetry Defender-style lock test (FileShare.ReadWrite without Delete, released after 400ms).
-            $lockSrc = Join-Path $tmpDir 'locked.part'
-            $lockDst = Join-Path $tmpDir 'target.exe'
-            [System.IO.File]::WriteAllText($lockSrc, 'payload')
-            $fsLock = [System.IO.File]::Open($lockSrc, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-            $unlockPs = [powershell]::Create()
-            $unlockAsync = $null
-            try {
-              [void]$unlockPs.AddScript({
-                param($Stream)
-                Start-Sleep -Milliseconds 400
-                $Stream.Dispose()
-              }).AddArgument($fsLock)
-              $unlockAsync = $unlockPs.BeginInvoke()
-
-              Invoke-Expression $fnMap['Move-FileWithRetry']
-              Move-FileWithRetry -Src $lockSrc -Dst $lockDst -MaxAttempts 5 -BaseDelayMs 300
-              [void]$unlockPs.EndInvoke($unlockAsync)
-              if (-not (Test-Path -LiteralPath $lockDst) -or (Test-Path -LiteralPath $lockSrc)) {
-                throw "Move-FileWithRetry did not move locked file to destination."
-              }
-              Write-Host "Verified Move-FileWithRetry under transient Defender-style file lock."
-            } finally {
-              try { $fsLock.Dispose() } catch {}
-              try { $unlockPs.Dispose() } catch {}
-            }
-
-            # 6. Loopback ConstrainedLanguageMode end-to-end sub-checks (CJK+[1] LOCALAPPDATA):
-            #    (a) Download + cache hit = 1 binary download; (b) blocked certutil fast-fail = 1 binary download + [Restricted Shell].
-            $clmTcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-            $clmTcp.Start()
-            $clmPort = $clmTcp.LocalEndpoint.Port
-            $clmTcp.Stop()
-
-            $clmManifestJson = "{`"version`":`"v0.0.0-ci`",`"artifacts`":{`"windows/$arch`":{`"urls`":[`"http://127.0.0.1:$clmPort/m1/agent-onboard.exe`",`"http://127.0.0.1:$clmPort/m2/agent-onboard.exe`"],`"sha256`":`"$exeSha`"}}}"
-            $clmManifestBytes = [System.Text.Encoding]::UTF8.GetBytes($clmManifestJson)
-
-            $clmListener = New-Object System.Net.HttpListener
-            $clmListener.Prefixes.Add("http://127.0.0.1:$clmPort/")
-            $clmListener.Start()
-            $clmReqLog = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
-            $clmSrvPs = [powershell]::Create()
-            $clmSrvAsync = $null
-            try {
-              [void]$clmSrvPs.AddScript({
-                param($Listener, $ManifestBytes, $ExeBytes, $ReqLog)
-                while ($Listener.IsListening) {
-                  try {
-                    $ctx = $Listener.GetContext()
-                  } catch {
-                    break
-                  }
-                  $path = $ctx.Request.Url.AbsolutePath
-                  [void]$ReqLog.Add($path)
-                  $resp = $ctx.Response
-                  if ($path -eq '/manifest.json') {
-                    $resp.ContentType = 'application/json'
-                    $payload = $ManifestBytes
-                  } else {
-                    $resp.ContentType = 'application/octet-stream'
-                    $payload = $ExeBytes
-                  }
-                  $resp.ContentLength64 = $payload.Length
-                  $resp.OutputStream.Write($payload, 0, $payload.Length)
-                  $resp.OutputStream.Close()
-                }
-              }).AddArgument($clmListener).AddArgument($clmManifestBytes).AddArgument($exeBytes).AddArgument($clmReqLog)
-              $clmSrvAsync = $clmSrvPs.BeginInvoke()
-
-              $env:AGENT_ONBOARD_MIRROR = "http://127.0.0.1:$clmPort"
-
-              # (a) CLM download + cache hit (2 runs with --version)
-              $clmLocalOk = Join-Path $tmpDir ("clm-ok-$([char]0x6D4B)$([char]0x8BD5) [1] dir")
-              New-Item -ItemType Directory -Force -Path $clmLocalOk | Out-Null
-              $env:LOCALAPPDATA = $clmLocalOk
-              $clmReqLog.Clear()
-              for ($run = 1; $run -le 2; $run++) {
-                $cRs = [runspacefactory]::CreateRunspace()
-                $cRs.Open()
-                $cPs = $null
-                try {
-                  $cRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
-                  $cPs = [powershell]::Create()
-                  $cPs.Runspace = $cRs
-                  [void]$cPs.AddScript($scriptText).AddArgument('--version')
-                  $cOut = ($cPs.Invoke() | ForEach-Object { "$_" }) -join "`n"
-                  if ($cPs.HadErrors -or $cPs.Streams.Error.Count -gt 0) {
-                    $errs = ($cPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
-                    throw "CLM e2e run $run failed: $errs"
-                  }
-                  if ($cOut -notmatch 'agent-onboard') {
-                    throw "CLM e2e run $run missing expected --version output: $cOut"
-                  }
-                } finally {
-                  if ($cPs) { $cPs.Dispose() }
-                  $cRs.Close()
-                  $cRs.Dispose()
-                }
-              }
-              $okBinReqs = @($clmReqLog | Where-Object { $_ -ne '/manifest.json' })
-              $clmExeOk = Join-Path $clmLocalOk 'agent-onboard\bin\agent-onboard.exe'
-              if ($okBinReqs.Count -ne 1) {
-                throw "CLM download+cache hit expected 1 binary download, got $($okBinReqs.Count): $($clmReqLog -join ', ')"
-              }
-              if (-not (Test-Path -LiteralPath $clmExeOk)) {
-                throw "CLM download+cache hit missing installed binary: $clmExeOk"
-              }
-              if (Test-Path -LiteralPath "$clmExeOk.part") {
-                throw "CLM download+cache hit left .part file behind."
-              }
-
-              # (b) CLM blocked certutil fast-fail (2-mirror manifest -> exact 1 download, PartLeftover=False, [Restricted Shell])
-              $blockedScript = $scriptText.Replace('System32\certutil.exe', 'System32\nonexistent-certutil.exe')
-              if ($blockedScript -eq $scriptText) {
-                throw "Failed to inject nonexistent certutil.exe path for CLM fast-fail test."
-              }
-              $clmLocalFail = Join-Path $tmpDir ("clm-fail-$([char]0x6D4B)$([char]0x8BD5) [1] dir")
-              New-Item -ItemType Directory -Force -Path $clmLocalFail | Out-Null
-              $env:LOCALAPPDATA = $clmLocalFail
-              $clmReqLog.Clear()
-              $fRs = [runspacefactory]::CreateRunspace()
-              $fRs.Open()
-              $fPs = $null
-              try {
-                $fRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
-                $fPs = [powershell]::Create()
-                $fPs.Runspace = $fRs
-                [void]$fPs.AddScript($blockedScript).AddArgument('--version')
-                [void]$fPs.Invoke()
-                $infoText = ($fPs.Streams.Information | ForEach-Object { "$_" }) -join "`n"
-              } finally {
-                if ($fPs) { $fPs.Dispose() }
-                $fRs.Close()
-                $fRs.Dispose()
-              }
-              $failBinReqs = @($clmReqLog | Where-Object { $_ -ne '/manifest.json' })
-              $clmExeFail = Join-Path $clmLocalFail 'agent-onboard\bin\agent-onboard.exe'
-              if ($failBinReqs.Count -ne 1) {
-                throw "CLM blocked-certutil fast-fail expected 1 binary download (not 6), got $($failBinReqs.Count): $($clmReqLog -join ', ')"
-              }
-              if (Test-Path -LiteralPath "$clmExeFail.part") {
-                throw "CLM blocked-certutil fast-fail left .part file behind."
-              }
-              if (Test-Path -LiteralPath $clmExeFail) {
-                throw "CLM blocked-certutil fast-fail should not have installed binary."
-              }
-              if ($infoText -notmatch '\[Restricted Shell\]') {
-                throw "CLM blocked-certutil fast-fail missing [Restricted Shell] message. Info: $infoText"
-              }
-              Write-Host "Verified loopback CLM e2e: download+cache hit (1 binary download, CJK+[1] path) and blocked-certutil fast-fail (1 binary download, PartLeftover=False, [Restricted Shell])."
-            } finally {
-              try { $clmListener.Stop() } catch {}
-              try { $clmListener.Close() } catch {}
-              if ($clmSrvAsync) { try { [void]$clmSrvPs.EndInvoke($clmSrvAsync) } catch {} }
-              try { $clmSrvPs.Dispose() } catch {}
-            }
+            & go build -trimpath -o $outBin ./cmd/agent-onboard
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
-            [Net.ServicePointManager]::SecurityProtocol = $origSecProto
-            $env:LOCALAPPDATA = $origLocalAppData
-            $env:AGENT_ONBOARD_MIRROR = $origMirror
-            $env:AGENT_ONBOARD_NO_PAUSE = $origNoPause
-            if ($listener) {
-              try { $listener.Stop() } catch {}
-              try { $listener.Close() } catch {}
-            }
-            if ($srvPs) {
-              try { $srvPs.Dispose() } catch {}
-            }
-            if (Test-Path -LiteralPath $tmpDir) {
-              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $outBin) {
+              Remove-Item -LiteralPath $outBin -Force -ErrorAction SilentlyContinue
             }
           }
 
-      - name: Dry-run release build & package (Windows)
+      - name: Run delivery & bootstrap suite (Windows PowerShell 5.1)
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-release-" + [System.Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-          try {
-            & .\scripts\build-release.ps1 `
-              -Phase all `
-              -Version v0.0.0-ci `
-              -OutputDir $tmpDir `
-              -PublicBaseUrl https://get.dingjiai.com `
-              -VerifySignedMode none
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-delivery.ps1
 
-            $leftoverSyso = @(Get-ChildItem -Path 'cmd\agent-onboard' -Filter '*.syso' -ErrorAction SilentlyContinue)
-            if ($leftoverSyso.Count -gt 0) {
-              throw "Unexpected leftover .syso file(s): $($leftoverSyso.Name -join ', ')"
-            }
-
-            foreach ($arch in @('amd64', 'arm64')) {
-              $zipPath = Join-Path $tmpDir "agent-onboard_v0.0.0-ci_windows_${arch}.zip"
-              if (-not (Test-Path -LiteralPath $zipPath)) { throw "Missing zip: $zipPath" }
-              $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-              try {
-                $entries = @($zip.Entries | ForEach-Object { $_.FullName })
-              } finally {
-                $zip.Dispose()
-              }
-              foreach ($req in @('agent-onboard.exe', 'LICENSE', 'README.md', 'README.zh-CN.md')) {
-                if ($entries -notcontains $req) {
-                  throw "Zip $zipPath missing required entry '$req' (found: $($entries -join ', '))"
-                }
-              }
-            }
-
-            $manifest = Get-Content -LiteralPath (Join-Path $tmpDir 'manifest.json') -Raw | ConvertFrom-Json
-            if ($manifest.version -ne 'v0.0.0-ci') { throw "Unexpected manifest version: $($manifest.version)" }
-            foreach ($arch in @('amd64', 'arm64')) {
-              $art = $manifest.artifacts."windows/$arch"
-              if (-not $art.url -or -not $art.sha256 -or -not $art.zip.url -or -not $art.zip.sha256) {
-                throw "Incomplete manifest artifact entry for windows/$arch"
-              }
-            }
-            Write-Host "Release dry-run passed (PE metadata, .zip layout, checksums.txt, manifest.json, zero .syso leftovers)."
-          } finally {
-            if (Test-Path -LiteralPath $tmpDir) {
-              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-
-      - name: Verify Polyglot landing page via loopback PS 5.1 irm
+      - name: Run delivery & bootstrap suite (PowerShell 7+)
         if: runner.os == 'Windows'
-        shell: powershell
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-polyglot-" + [System.Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-          $listener = $null
-          $ps = $null
-          $async = $null
-          try {
-            $stablePath = Join-Path $tmpDir 'index.html'
-            $betaPath = Join-Path $tmpDir 'beta\index.html'
-            & .\scripts\build-polyglot.ps1 -OutputPath $stablePath -Version v0.0.0-ci
-            & .\scripts\build-polyglot.ps1 -OutputPath $betaPath -Version v0.0.0-ci -Beta
-
-            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-            $tcp.Start()
-            $port = $tcp.LocalEndpoint.Port
-            $tcp.Stop()
-
-            $listener = New-Object System.Net.HttpListener
-            $listener.Prefixes.Add("http://127.0.0.1:$port/")
-            $listener.Start()
-
-            $stableBytes = [System.IO.File]::ReadAllBytes($stablePath)
-            $betaBytes = [System.IO.File]::ReadAllBytes($betaPath)
-
-            $ps = [powershell]::Create()
-            [void]$ps.AddScript({
-              param($Listener, $StableBytes, $BetaBytes)
-              for ($i = 0; $i -lt 2; $i++) {
-                $ctx = $Listener.GetContext()
-                $resp = $ctx.Response
-                $resp.ContentType = 'text/html; charset=utf-8'
-                $payload = if ($ctx.Request.Url.AbsolutePath -like '/beta*') { $BetaBytes } else { $StableBytes }
-                $resp.ContentLength64 = $payload.Length
-                $resp.OutputStream.Write($payload, 0, $payload.Length)
-                $resp.OutputStream.Close()
-              }
-            }).AddArgument($listener).AddArgument($stableBytes).AddArgument($betaBytes)
-            $async = $ps.BeginInvoke()
-
-            # Intentionally call bare Invoke-RestMethod WITHOUT -UseBasicParsing in Windows PowerShell 5.1!
-            $stableResp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/" -TimeoutSec 10
-            $betaResp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/beta" -TimeoutSec 10
-
-            foreach ($pair in @(
-              @{ Name = 'stable'; Body = $stableResp; MustContain = "'https://get.dingjiai.com'" },
-              @{ Name = 'beta';   Body = $betaResp;   MustContain = "'https://get.dingjiai.com/beta'" }
-            )) {
-              if ($pair.Body -isnot [System.String]) {
-                throw "PS 5.1 bare irm for $($pair.Name) returned $($pair.Body.GetType().FullName) instead of [System.String]."
-              }
-              $tokens = $null
-              $errors = $null
-              [void][System.Management.Automation.Language.Parser]::ParseInput($pair.Body, [ref]$tokens, [ref]$errors)
-              if ($errors -and $errors.Count -gt 0) {
-                $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
-                throw "PS 5.1 AST parse error(s) in $($pair.Name) irm response:`n$($msgs -join "`n")"
-              }
-              if ($pair.Body.IndexOf($pair.MustContain, [System.StringComparison]::Ordinal) -lt 0) {
-                throw "PS 5.1 irm $($pair.Name) response missing expected channel marker $($pair.MustContain)."
-              }
-              Write-Host "Verified PS 5.1 bare irm ($($pair.Name)): [System.String], $($pair.Body.Length) chars, $($tokens.Count) tokens, 0 parse errors."
-            }
-
-            [void]$ps.EndInvoke($async)
-          } finally {
-            if ($listener) {
-              try { $listener.Stop() } catch {}
-              try { $listener.Close() } catch {}
-            }
-            if ($ps) {
-              try { $ps.Dispose() } catch {}
-            }
-            if (Test-Path -LiteralPath $tmpDir) {
-              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
+          pwsh -NoProfile -File .\scripts\test-delivery.ps1
