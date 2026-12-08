@@ -4,8 +4,12 @@ import "strings"
 
 // shouldPauseForConsole decides whether the current Windows console window was
 // launched by double-clicking the executable (and would otherwise vanish on
-// exit) based on the attached console process count and parent executable name.
-func shouldPauseForConsole(procCount uint32, parentExe string) bool {
+// exit) based on the attached console process count, parent executable name,
+// and whether both stdin and stdout are attached to an interactive terminal.
+func shouldPauseForConsole(procCount uint32, parentExe string, stdinTTY, stdoutTTY bool) bool {
+	if !stdinTTY || !stdoutTTY {
+		return false
+	}
 	if procCount == 0 {
 		return false
 	}

@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/dingjiai/agent-onboard/internal/cli"
@@ -14,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
+	"golang.org/x/term"
 )
 
 var (
@@ -22,62 +25,161 @@ var (
 	date    = "unknown"
 )
 
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+type runDeps struct {
+	stdin            io.Reader
+	stdout           io.Writer
+	stderr           io.Writer
+	stdoutIsTTY      func() bool
+	enableUTF8       func() func()
+	disableQuickEdit func() func()
+	pauseBeforeExit  func(io.Reader, io.Writer)
+	notifySignals    func(chan<- os.Signal)
+	stopSignals      func(chan<- os.Signal)
+	forceExit        func(int)
+	initPrinter      func(args []string) (*ui.Printer, func())
+	runApp           func(ctx context.Context, printer *ui.Printer, args []string) error
+}
 
-	restoreConsole := ui.DisableQuickEdit()
-	defer restoreConsole()
-	restoreUTF8 := ui.EnableUTF8Console()
+func defaultRunDeps() runDeps {
+	return runDeps{
+		stdin:            os.Stdin,
+		stdout:           os.Stdout,
+		stderr:           os.Stderr,
+		stdoutIsTTY:      func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
+		enableUTF8:       ui.EnableUTF8Console,
+		disableQuickEdit: ui.DisableQuickEdit,
+		pauseBeforeExit:  ui.PauseBeforeExit,
+		notifySignals:    func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
+		stopSignals:      signal.Stop,
+		forceExit:        os.Exit,
+		initPrinter: func(args []string) (*ui.Printer, func()) {
+			appHome, appHomeErr := state.AppHome()
+			if curExe, exeErr := os.Executable(); exeErr == nil || appHomeErr == nil {
+				install.CleanupStaleOldBinaries(appHome, curExe)
+			}
+
+			printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
+			if shouldEnableDiagLog(args) && appHomeErr == nil {
+				if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
+					printer.Logger = logger
+					logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(args)))
+				}
+			}
+			return printer, printer.CloseLogger
+		},
+		runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			app := &cli.App{
+				Engine: &engine.Engine{
+					Version: version,
+					UI:      printer,
+				},
+				Commit: commit,
+				Date:   date,
+			}
+			return app.Run(ctx, args)
+		},
+	}
+}
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	return runWithDeps(args, defaultRunDeps())
+}
+
+func runWithDeps(args []string, deps runDeps) int {
+	jsonMode := isJSONOutputMode(args)
+
+	restoreUTF8 := func() {}
+	if deps.stdoutIsTTY != nil && deps.stdoutIsTTY() && deps.enableUTF8 != nil {
+		if fn := deps.enableUTF8(); fn != nil {
+			restoreUTF8 = sync.OnceFunc(fn)
+		}
+	}
 	defer restoreUTF8()
 
-	jsonMode := isJSONOutputMode(os.Args[1:])
+	restoreConsole := func() {}
+	if !jsonMode && deps.disableQuickEdit != nil {
+		if fn := deps.disableQuickEdit(); fn != nil {
+			restoreConsole = sync.OnceFunc(fn)
+		}
+	}
+	defer restoreConsole()
 
-	appHome, appHomeErr := state.AppHome()
-	if curExe, exeErr := os.Executable(); exeErr == nil || appHomeErr == nil {
-		install.CleanupStaleOldBinaries(appHome, curExe)
+	var printer *ui.Printer
+	closeLogger := func() {}
+	if deps.initPrinter != nil {
+		var closeFn func()
+		printer, closeFn = deps.initPrinter(args)
+		if closeFn != nil {
+			closeLogger = sync.OnceFunc(closeFn)
+		}
+	}
+	defer closeLogger()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 2)
+	if deps.notifySignals != nil {
+		deps.notifySignals(sigCh)
+	}
+	if deps.stopSignals != nil {
+		defer deps.stopSignals(sigCh)
 	}
 
-	printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
-	if shouldEnableDiagLog(os.Args[1:]) {
-		if appHomeErr == nil {
-			if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
-				printer.Logger = logger
-				logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(os.Args)-1))
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-done:
+			return
+		}
+		// Second interrupt: force-restore console, codepage, and diag log before immediate exit.
+		select {
+		case <-sigCh:
+			restoreConsole()
+			restoreUTF8()
+			closeLogger()
+			if deps.forceExit != nil {
+				deps.forceExit(130)
+			}
+		case <-done:
+			return
+		}
+	}()
+
+	err := deps.runApp(ctx, printer, args)
+	if err != nil {
+		var secrets []string
+		if printer != nil {
+			secrets = printer.Secrets()
+			if printer.Logger != nil {
+				printer.Logger.Log("error", err.Error(), secrets...)
 			}
 		}
-	}
-	defer printer.CloseLogger()
-
-	app := &cli.App{
-		Engine: &engine.Engine{
-			Version: version,
-			UI:      printer,
-		},
-		Commit: commit,
-		Date:   date,
-	}
-
-	err := app.Run(ctx, os.Args[1:])
-	if err != nil {
-		if printer.Logger != nil {
-			printer.Logger.Log("error", err.Error(), printer.Secrets()...)
-		}
-		ui.RenderError(os.Stderr, err, printer.Secrets()...)
+		ui.RenderError(deps.stderr, err, secrets...)
 		if logPath := printer.LogPath(); logPath != "" {
 			if _, statErr := os.Stat(logPath); statErr == nil {
-				fmt.Fprintf(os.Stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
+				fmt.Fprintf(deps.stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
 			}
 		}
-		if shouldShowBundleHint(os.Args[1:]) {
-			fmt.Fprintln(os.Stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
+		if shouldShowBundleHint(args) {
+			fmt.Fprintln(deps.stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
 		}
 	}
-	printer.CloseLogger()
-	if !jsonMode {
-		ui.PauseBeforeExit(os.Stdin, os.Stdout)
+
+	closeLogger()
+	restoreConsole()
+	if !jsonMode && ctx.Err() == nil && deps.pauseBeforeExit != nil {
+		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}
-	os.Exit(ui.ErrorExitCode(err))
+	return ui.ErrorExitCode(err)
 }
 
 // isJSONOutputMode reports whether args invoke `doctor --json` (not `--help`),

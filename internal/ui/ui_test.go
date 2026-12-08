@@ -212,28 +212,35 @@ func TestShouldPauseForConsole(t *testing.T) {
 		name      string
 		procCount uint32
 		parentExe string
+		stdinTTY  bool
+		stdoutTTY bool
 		want      bool
 	}{
-		{name: "no console attached", procCount: 0, parentExe: "", want: false},
-		{name: "no console attached even with explorer parent", procCount: 0, parentExe: "explorer.exe", want: false},
-		{name: "classic conhost single process", procCount: 1, parentExe: "", want: true},
-		{name: "dedicated console single process", procCount: 1, parentExe: "cmd.exe", want: true},
-		{name: "win11 wt double-click explorer.exe", procCount: 2, parentExe: "explorer.exe", want: true},
-		{name: "win11 wt double-click full path", procCount: 2, parentExe: `C:\Windows\explorer.exe`, want: true},
-		{name: "win11 wt double-click uppercase", procCount: 2, parentExe: "EXPLORER.EXE", want: true},
-		{name: "shared console from cmd.exe", procCount: 2, parentExe: "cmd.exe", want: false},
-		{name: "shared console from powershell.exe", procCount: 2, parentExe: "powershell.exe", want: false},
-		{name: "shared console from pwsh.exe", procCount: 2, parentExe: "pwsh.exe", want: false},
-		{name: "shared console from bash.exe", procCount: 2, parentExe: "bash.exe", want: false},
-		{name: "shared console from wsl.exe", procCount: 2, parentExe: "wsl.exe", want: false},
-		{name: "shared console from wt.exe", procCount: 2, parentExe: "wt.exe", want: false},
-		{name: "shared console unknown parent", procCount: 2, parentExe: "", want: false},
+		{name: "no console attached", procCount: 0, parentExe: "", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "no console attached even with explorer parent", procCount: 0, parentExe: "explorer.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "classic conhost single process", procCount: 1, parentExe: "", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "dedicated console single process", procCount: 1, parentExe: "cmd.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt double-click explorer.exe", procCount: 2, parentExe: "explorer.exe", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt double-click full path", procCount: 2, parentExe: `C:\Windows\explorer.exe`, stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "win11 wt double-click uppercase", procCount: 2, parentExe: "EXPLORER.EXE", stdinTTY: true, stdoutTTY: true, want: true},
+		{name: "redirected stdout never pauses on single process", procCount: 1, parentExe: "", stdinTTY: true, stdoutTTY: false, want: false},
+		{name: "redirected stdin never pauses on single process", procCount: 1, parentExe: "", stdinTTY: false, stdoutTTY: true, want: false},
+		{name: "redirected stdout never pauses on explorer double-click", procCount: 2, parentExe: "explorer.exe", stdinTTY: true, stdoutTTY: false, want: false},
+		{name: "redirected stdin never pauses on explorer double-click", procCount: 2, parentExe: "explorer.exe", stdinTTY: false, stdoutTTY: true, want: false},
+		{name: "both stdin and stdout piped", procCount: 1, parentExe: "explorer.exe", stdinTTY: false, stdoutTTY: false, want: false},
+		{name: "shared console from cmd.exe", procCount: 2, parentExe: "cmd.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console from powershell.exe", procCount: 2, parentExe: "powershell.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console from pwsh.exe", procCount: 2, parentExe: "pwsh.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console from bash.exe", procCount: 2, parentExe: "bash.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console from wsl.exe", procCount: 2, parentExe: "wsl.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console from wt.exe", procCount: 2, parentExe: "wt.exe", stdinTTY: true, stdoutTTY: true, want: false},
+		{name: "shared console unknown parent", procCount: 2, parentExe: "", stdinTTY: true, stdoutTTY: true, want: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldPauseForConsole(tc.procCount, tc.parentExe); got != tc.want {
-				t.Fatalf("shouldPauseForConsole(%d, %q) = %v, want %v", tc.procCount, tc.parentExe, got, tc.want)
+			if got := shouldPauseForConsole(tc.procCount, tc.parentExe, tc.stdinTTY, tc.stdoutTTY); got != tc.want {
+				t.Fatalf("shouldPauseForConsole(%d, %q, stdinTTY=%v, stdoutTTY=%v) = %v, want %v", tc.procCount, tc.parentExe, tc.stdinTTY, tc.stdoutTTY, got, tc.want)
 			}
 		})
 	}

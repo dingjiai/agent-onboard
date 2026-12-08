@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/term"
 )
 
 const utf8CodePage = 65001
@@ -29,9 +30,21 @@ var (
 	quickEditHandle         windows.Handle
 )
 
+func computeDisableQuickEditMode(orig uint32) (newMode uint32, shouldChange bool) {
+	if (orig & windows.ENABLE_QUICK_EDIT_MODE) == 0 {
+		return orig, false
+	}
+	return (orig &^ windows.ENABLE_QUICK_EDIT_MODE) | windows.ENABLE_EXTENDED_FLAGS, true
+}
+
+func computeRestoreQuickEditMode(orig uint32) uint32 {
+	return orig | windows.ENABLE_EXTENDED_FLAGS
+}
+
 // DisableQuickEdit turns off Windows console QuickEdit mode so an accidental
 // mouse click inside the terminal window does not freeze ongoing downloads or
-// npm installs. The returned function restores the original console mode.
+// npm installs. The returned function restores the original console mode
+// (including stdin echo if interrupted during password input).
 func DisableQuickEdit() func() {
 	h, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
 	if err != nil || h == 0 || h == windows.InvalidHandle {
@@ -41,18 +54,27 @@ func DisableQuickEdit() func() {
 	if err := windows.GetConsoleMode(h, &origMode); err != nil {
 		return func() {}
 	}
-	newMode := (origMode &^ windows.ENABLE_QUICK_EDIT_MODE) | windows.ENABLE_EXTENDED_FLAGS
-	if newMode == origMode {
-		return func() {}
+	newMode, shouldChange := computeDisableQuickEditMode(origMode)
+	if !shouldChange {
+		// QuickEdit is already off: skip SetConsoleMode now, but retain origMode so
+		// forced exit during ReadPassword still restores echo and input flags.
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				var curMode uint32
+				if err := windows.GetConsoleMode(h, &curMode); err == nil && curMode != origMode {
+					_ = windows.SetConsoleMode(h, computeRestoreQuickEditMode(origMode))
+				}
+			})
+		}
 	}
 	if err := windows.SetConsoleMode(h, newMode); err != nil {
 		return func() {}
 	}
 
-	origEnabled := (origMode & windows.ENABLE_QUICK_EDIT_MODE) != 0
 	quickEditMu.Lock()
 	quickEditDisabledActive = true
-	quickEditOrigEnabled = origEnabled
+	quickEditOrigEnabled = true
 	quickEditTempDepth = 0
 	quickEditHandle = h
 	quickEditMu.Unlock()
@@ -66,7 +88,7 @@ func DisableQuickEdit() func() {
 			quickEditTempDepth = 0
 			quickEditHandle = 0
 			quickEditMu.Unlock()
-			_ = windows.SetConsoleMode(h, origMode)
+			_ = windows.SetConsoleMode(h, computeRestoreQuickEditMode(origMode))
 		})
 	}
 }
@@ -147,6 +169,11 @@ func ShouldPauseOnExit() bool {
 	if os.Getenv("AGENT_ONBOARD_NO_PAUSE") == "1" {
 		return false
 	}
+	stdinTTY := term.IsTerminal(int(os.Stdin.Fd()))
+	stdoutTTY := term.IsTerminal(int(os.Stdout.Fd()))
+	if !stdinTTY || !stdoutTTY {
+		return false
+	}
 	var pids [4]uint32
 	count, _, _ := procGetConsoleProcList.Call(
 		uintptr(unsafe.Pointer(&pids[0])),
@@ -154,9 +181,9 @@ func ShouldPauseOnExit() bool {
 	)
 	procCount := uint32(count)
 	if procCount <= 1 {
-		return shouldPauseForConsole(procCount, "")
+		return shouldPauseForConsole(procCount, "", stdinTTY, stdoutTTY)
 	}
-	return shouldPauseForConsole(procCount, parentProcessExeName(uint32(os.Getpid())))
+	return shouldPauseForConsole(procCount, parentProcessExeName(uint32(os.Getpid())), stdinTTY, stdoutTTY)
 }
 
 func parentProcessExeName(pid uint32) string {
@@ -196,6 +223,7 @@ func PauseBeforeExit(in io.Reader, out io.Writer) {
 	if !ShouldPauseOnExit() {
 		return
 	}
+	defer TemporarilyRestoreQuickEdit()()
 	fmt.Fprint(out, "\n按回车键退出...")
 	_, _ = bufio.NewReader(in).ReadString('\n')
 }

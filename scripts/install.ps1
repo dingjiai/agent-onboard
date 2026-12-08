@@ -1,17 +1,42 @@
 # agent-onboard Windows bootstrap script (detect arch -> download -> verify SHA-256 -> launch)
 # Kept strictly 7-bit ASCII (no BOM) so both `irm ... | iex` and `powershell -File`
 # work reliably on all Windows 10/11 locales and PowerShell 5.1/7+.
-$isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
+$isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
 
 & {
+    Set-StrictMode -Off
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
-    $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
-    if ($langMode -eq 'FullLanguage') {
-        try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        } catch {}
+    function Get-Prop {
+        param($Obj, [string]$Name)
+        if ($null -eq $Obj) { return $null }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $p) { return $p.Value }
+        return $null
+    }
+
+    function Move-FileWithRetry {
+        param(
+            [string]$Src,
+            [string]$Dst,
+            [int]$MaxAttempts = 5,
+            [int]$BaseDelayMs = 300
+        )
+        $lastErr = $null
+        for ($r = 1; $r -le $MaxAttempts; $r++) {
+            try {
+                Move-Item -LiteralPath $Src -Destination $Dst -Force
+                return
+            } catch {
+                $lastErr = $_
+                if ($r -lt $MaxAttempts) {
+                    Start-Sleep -Milliseconds ($BaseDelayMs * $r)
+                }
+            }
+        }
+        $msg = if ($lastErr -and $lastErr.Exception -and $lastErr.Exception.Message) { $lastErr.Exception.Message } else { "$lastErr" }
+        throw "Could not replace '$Dst' (file may be in use or locked by antivirus): $msg"
     }
 
     Write-Host ""
@@ -49,11 +74,26 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         }
     }
 
+    $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
+    $origSecProto = $null
+    $changedSecProto = $false
     $exePath = $null
     $tmpPath = $null
+    $destDir = $null
     $failed = $false
 
     try {
+        if ($langMode -eq 'FullLanguage') {
+            try {
+                $origSecProto = [Net.ServicePointManager]::SecurityProtocol
+                $origInt = [int]$origSecProto
+                if ($origInt -ne 0 -and (($origInt -band 3072) -eq 0)) {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]($origInt -bor 3072)
+                    $changedSecProto = $true
+                }
+            } catch {}
+        }
+
         $localAppData = $env:LOCALAPPDATA
         if (-not $localAppData -and $env:USERPROFILE) {
             $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
@@ -73,7 +113,7 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
                     if ($manifest -is [string]) {
                         $manifest = $manifest | ConvertFrom-Json
                     }
-                    if ($manifest -and $manifest.artifacts) {
+                    if ($manifest -and (Get-Prop $manifest 'artifacts')) {
                         break
                     }
                     throw "Manifest from $manifestUrl is missing artifacts."
@@ -97,18 +137,21 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
             throw "Failed to fetch manifest.json from all mirrors: $($manifestErrors -join '; ')"
         }
 
-        $art = $manifest.artifacts."windows/$arch"
+        $artifacts = Get-Prop $manifest 'artifacts'
+        $art = Get-Prop $artifacts "windows/$arch"
+        $rawSha256 = Get-Prop $art 'sha256'
         $expectedSha256 = ''
-        if ($art -and $art.sha256) {
-            $expectedSha256 = "$($art.sha256)" -replace '\s+', ''
+        if ($rawSha256) {
+            $expectedSha256 = "$rawSha256" -replace '\s+', ''
         }
         if (-not $art -or -not $expectedSha256) {
             throw "No release artifact found for windows/$arch in manifest."
         }
 
         $rawUrls = @()
-        if ($art.urls) {
-            foreach ($u in @($art.urls)) {
+        $artUrls = Get-Prop $art 'urls'
+        if ($artUrls) {
+            foreach ($u in @($artUrls)) {
                 if ($u) {
                     $cleanU = "$u" -replace '^\s+|\s+$', ''
                     if ($cleanU -and ($rawUrls -notcontains $cleanU)) {
@@ -117,8 +160,9 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
                 }
             }
         }
-        if ($art.url) {
-            $cleanUrl = "$($art.url)" -replace '^\s+|\s+$', ''
+        $artUrl = Get-Prop $art 'url'
+        if ($artUrl) {
+            $cleanUrl = "$artUrl" -replace '^\s+|\s+$', ''
             if ($cleanUrl -and ($rawUrls -notcontains $cleanUrl)) {
                 $rawUrls += $cleanUrl
             }
@@ -148,12 +192,13 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         $tmpPath = "$exePath.part"
         $oldPath = "$exePath.old"
 
+        $manifestVersion = Get-Prop $manifest 'version'
         $needDownload = $true
         if (Test-Path -LiteralPath $exePath) {
             try {
                 $cachedHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
                 if ($cachedHash -and ($cachedHash -eq $expectedSha256)) {
-                    Write-Host "Using cached agent-onboard $($manifest.version) (windows/$arch)."
+                    Write-Host "Using cached agent-onboard $manifestVersion (windows/$arch)."
                     $needDownload = $false
                 }
             } catch {
@@ -162,7 +207,7 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         }
 
         if ($needDownload) {
-            Write-Host "Downloading agent-onboard $($manifest.version) (windows/$arch)..."
+            Write-Host "Downloading agent-onboard $manifestVersion (windows/$arch)..."
             $downloaded = $false
             $downloadErrors = @()
             for ($uIdx = 0; $uIdx -lt $candidateUrls.Count; $uIdx++) {
@@ -210,36 +255,20 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
             }
 
             $movedOld = $false
-            $lastMoveErr = $null
             if (Test-Path -LiteralPath $exePath) {
                 if (Test-Path -LiteralPath $oldPath) {
                     Remove-Item -LiteralPath $oldPath -Force -ErrorAction SilentlyContinue
                 }
-                for ($r = 1; $r -le 5; $r++) {
-                    try {
-                        Move-Item -LiteralPath $exePath -Destination $oldPath -Force
-                        $movedOld = $true
-                        break
-                    } catch {
-                        $lastMoveErr = $_
-                        if ($r -lt 5) {
-                            Start-Sleep -Milliseconds 300
-                        }
-                    }
-                }
-                if (-not $movedOld) {
-                    $moveErrMsg = $lastMoveErr.Exception.Message
-                    if (-not $moveErrMsg) { $moveErrMsg = "$lastMoveErr" }
-                    throw "Could not replace existing $exePath (file may be in use or locked by antivirus): $moveErrMsg"
-                }
+                Move-FileWithRetry -Src $exePath -Dst $oldPath -MaxAttempts 5 -BaseDelayMs 300
+                $movedOld = $true
             }
 
             try {
-                Move-Item -LiteralPath $tmpPath -Destination $exePath -Force
+                Move-FileWithRetry -Src $tmpPath -Dst $exePath -MaxAttempts 5 -BaseDelayMs 300
             } catch {
                 if ($movedOld -and (Test-Path -LiteralPath $oldPath) -and (-not (Test-Path -LiteralPath $exePath))) {
                     try {
-                        Move-Item -LiteralPath $oldPath -Destination $exePath -Force
+                        Move-FileWithRetry -Src $oldPath -Dst $exePath -MaxAttempts 3 -BaseDelayMs 300
                     } catch {}
                 }
                 throw
@@ -264,6 +293,11 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
     } finally {
+        if ($changedSecProto -and $null -ne $origSecProto) {
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = $origSecProto
+            } catch {}
+        }
         if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
         }
@@ -274,6 +308,23 @@ $isFileInvoke = ($null -ne $PSCommandPath -and $PSCommandPath -ne '')
         return
     }
 
-    & $exePath @args
-    if ($isFileInvoke) { exit $LASTEXITCODE }
+    $launchExit = 0
+    try {
+        if ($PSVersionTable.PSVersion.Major -ge 7) {
+            $PSNativeCommandUseErrorActionPreference = $false
+        }
+        & $exePath @args
+        if (Test-Path Variable:LASTEXITCODE) {
+            $launchExit = $LASTEXITCODE
+        }
+    } catch {
+        $launchErr = $_.Exception.Message
+        if (-not $launchErr) { $launchErr = "$_" }
+        Write-Host "`n[Launch Failed] Could not start ${exePath}: $launchErr" -ForegroundColor Red
+        Write-Host "Antivirus, Windows Defender, or Smart App Control may have blocked or quarantined the binary." -ForegroundColor Yellow
+        Write-Host "Please allowlist '$destDir' or download manually from https://github.com/dingjiai/agent-onboard/releases" -ForegroundColor Yellow
+        if ($isFileInvoke) { exit 1 }
+        return
+    }
+    if ($isFileInvoke) { exit $launchExit }
 } @args

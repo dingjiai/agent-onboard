@@ -48,6 +48,200 @@ jobs:
           }
           Write-Host "Verified scripts/install.ps1: no UTF-8 BOM, strictly 7-bit ASCII ($($bytes.Length) bytes), zero parse errors."
 
+      - name: Verify bootstrap script runtime (StrictMode, TLS, CLM, lock retry)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptPath = Join-Path (Get-Location) 'scripts\install.ps1'
+          $scriptText = [System.IO.File]::ReadAllText($scriptPath)
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-ci-bootstrap-" + [System.Guid]::NewGuid().ToString('N'))
+          $tmpLocal = Join-Path $tmpDir 'localappdata'
+          New-Item -ItemType Directory -Force -Path $tmpLocal | Out-Null
+
+          $origLocalAppData = $env:LOCALAPPDATA
+          $origMirror = $env:AGENT_ONBOARD_MIRROR
+          $origNoPause = $env:AGENT_ONBOARD_NO_PAUSE
+          $origSecProto = [Net.ServicePointManager]::SecurityProtocol
+          $listener = $null
+          $srvPs = $null
+          $srvAsync = $null
+          try {
+            $mockExe = Join-Path $tmpDir 'agent-onboard.exe'
+            & go build -o $mockExe ./cmd/agent-onboard
+            if ($LASTEXITCODE -ne 0) { throw "go build mock binary failed with exit $LASTEXITCODE" }
+            $exeBytes = [System.IO.File]::ReadAllBytes($mockExe)
+            $exeSha = (Get-FileHash -LiteralPath $mockExe -Algorithm SHA256).Hash
+
+            $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+            $arch = if ($rawArch -eq 'ARM64') { 'arm64' } else { 'amd64' }
+
+            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+            $tcp.Start()
+            $port = $tcp.LocalEndpoint.Port
+            $tcp.Stop()
+
+            # Manifest intentionally has ONLY 'url' (no 'urls') to exercise StrictMode + Get-Prop.
+            $manifestJson = "{`"version`":`"v0.0.0-ci`",`"artifacts`":{`"windows/$arch`":{`"url`":`"http://127.0.0.1:$port/agent-onboard.exe`",`"sha256`":`"$exeSha`"}}}"
+            $manifestBytes = [System.Text.Encoding]::UTF8.GetBytes($manifestJson)
+
+            $listener = New-Object System.Net.HttpListener
+            $listener.Prefixes.Add("http://127.0.0.1:$port/")
+            $listener.Start()
+
+            # Expect 3 requests: manifest + exe (run 1: SystemDefault=0), manifest (run 2: legacy 240, cached exe).
+            $srvPs = [powershell]::Create()
+            [void]$srvPs.AddScript({
+              param($Listener, $ManifestBytes, $ExeBytes)
+              for ($i = 0; $i -lt 3; $i++) {
+                $ctx = $Listener.GetContext()
+                $resp = $ctx.Response
+                if ($ctx.Request.Url.AbsolutePath -eq '/manifest.json') {
+                  $resp.ContentType = 'application/json'
+                  $payload = $ManifestBytes
+                } else {
+                  $resp.ContentType = 'application/octet-stream'
+                  $payload = $ExeBytes
+                }
+                $resp.ContentLength64 = $payload.Length
+                $resp.OutputStream.Write($payload, 0, $payload.Length)
+                $resp.OutputStream.Close()
+              }
+            }).AddArgument($listener).AddArgument($manifestBytes).AddArgument($exeBytes)
+            $srvAsync = $srvPs.BeginInvoke()
+
+            $env:LOCALAPPDATA = $tmpLocal
+            $env:AGENT_ONBOARD_MIRROR = "http://127.0.0.1:$port"
+            $env:AGENT_ONBOARD_NO_PAUSE = '1'
+
+            # 1. StrictMode -Version Latest + url-only manifest + SecurityProtocol preserved (0 -> 0, and 240 -> 240).
+            foreach ($protoInt in @(0, 240)) {
+              $rs = [runspacefactory]::CreateRunspace()
+              $rs.Open()
+              $ps = $null
+              try {
+                $ps = [powershell]::Create()
+                $ps.Runspace = $rs
+                [void]$ps.AddScript({
+                  param($Code, $ProtoInt)
+                  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]$ProtoInt
+                  Set-StrictMode -Version Latest
+                  & ([scriptblock]::Create($Code)) '--version'
+                }).AddArgument($scriptText).AddArgument($protoInt)
+                [void]$ps.Invoke()
+                if ($ps.HadErrors -or $ps.Streams.Error.Count -gt 0) {
+                  $errs = ($ps.Streams.Error | ForEach-Object { "$_" }) -join '; '
+                  throw "install.ps1 under StrictMode (proto=$protoInt) failed: $errs"
+                }
+              } finally {
+                if ($ps) { $ps.Dispose() }
+                $rs.Close()
+                $rs.Dispose()
+              }
+              $afterInt = [int][Net.ServicePointManager]::SecurityProtocol
+              if ($afterInt -ne $protoInt) {
+                throw "SecurityProtocol mutated: expected $protoInt, got $afterInt"
+              }
+            }
+            [void]$srvPs.EndInvoke($srvAsync)
+
+            $installedExe = Join-Path $tmpLocal 'agent-onboard\bin\agent-onboard.exe'
+            if (-not (Test-Path -LiteralPath $installedExe)) {
+              throw "Expected installed binary at $installedExe"
+            }
+            Write-Host "Verified PS 5.1 StrictMode + url-only manifest + SecurityProtocol preservation (0 and 240)."
+
+            # Extract helper ASTs directly from scripts/install.ps1 so CI tests the real functions.
+            $tokens = $null
+            $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$tokens, [ref]$parseErrors)
+            $fnMap = @{}
+            foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+              $fnMap[$fn.Name] = $fn.Extent.Text
+            }
+            if (-not $fnMap.ContainsKey('Get-Prop') -or -not $fnMap.ContainsKey('Move-FileWithRetry')) {
+              throw "scripts/install.ps1 missing expected Get-Prop or Move-FileWithRetry function."
+            }
+
+            # 2. ConstrainedLanguageMode smoke check (line 4 guard + Set-StrictMode -Off + Get-Prop).
+            $clmRs = [runspacefactory]::CreateRunspace()
+            $clmRs.Open()
+            $clmPs = $null
+            try {
+              $clmRs.SessionStateProxy.LanguageMode = 'ConstrainedLanguage'
+              $clmPs = [powershell]::Create()
+              $clmPs.Runspace = $clmRs
+              $clmCode = @"
+          Set-StrictMode -Version Latest
+          `$isFile = (Test-Path Variable:PSCommandPath) -and (`$null -ne `$PSCommandPath -and `$PSCommandPath -ne '')
+          Set-StrictMode -Off
+          $($fnMap['Get-Prop'])
+          `$obj = '{"url":"https://example.test/bin.exe"}' | ConvertFrom-Json
+          @{
+            IsFile = `$isFile
+            UrlsNull = (`$null -eq (Get-Prop `$obj 'urls'))
+            Url = (Get-Prop `$obj 'url')
+          }
+          "@
+              [void]$clmPs.AddScript($clmCode)
+              $clmRes = $clmPs.Invoke()
+              if ($clmPs.HadErrors -or $clmPs.Streams.Error.Count -gt 0) {
+                $errs = ($clmPs.Streams.Error | ForEach-Object { "$_" }) -join '; '
+                throw "ConstrainedLanguageMode smoke test failed: $errs"
+              }
+              if ($clmRes.Count -lt 1 -or $clmRes[0].IsFile -or (-not $clmRes[0].UrlsNull) -or ($clmRes[0].Url -ne 'https://example.test/bin.exe')) {
+                throw "Unexpected CLM smoke test output: $($clmRes | Out-String)"
+              }
+              Write-Host "Verified ConstrainedLanguageMode smoke test (PSCommandPath guard, Set-StrictMode -Off, Get-Prop)."
+            } finally {
+              if ($clmPs) { $clmPs.Dispose() }
+              $clmRs.Close()
+              $clmRs.Dispose()
+            }
+
+            # 3. Move-FileWithRetry Defender-style lock test (FileShare.ReadWrite without Delete, released after 400ms).
+            $lockSrc = Join-Path $tmpDir 'locked.part'
+            $lockDst = Join-Path $tmpDir 'target.exe'
+            [System.IO.File]::WriteAllText($lockSrc, 'payload')
+            $fsLock = [System.IO.File]::Open($lockSrc, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            $unlockPs = [powershell]::Create()
+            $unlockAsync = $null
+            try {
+              [void]$unlockPs.AddScript({
+                param($Stream)
+                Start-Sleep -Milliseconds 400
+                $Stream.Dispose()
+              }).AddArgument($fsLock)
+              $unlockAsync = $unlockPs.BeginInvoke()
+
+              Invoke-Expression $fnMap['Move-FileWithRetry']
+              Move-FileWithRetry -Src $lockSrc -Dst $lockDst -MaxAttempts 5 -BaseDelayMs 300
+              [void]$unlockPs.EndInvoke($unlockAsync)
+              if (-not (Test-Path -LiteralPath $lockDst) -or (Test-Path -LiteralPath $lockSrc)) {
+                throw "Move-FileWithRetry did not move locked file to destination."
+              }
+              Write-Host "Verified Move-FileWithRetry under transient Defender-style file lock."
+            } finally {
+              try { $fsLock.Dispose() } catch {}
+              try { $unlockPs.Dispose() } catch {}
+            }
+          } finally {
+            [Net.ServicePointManager]::SecurityProtocol = $origSecProto
+            $env:LOCALAPPDATA = $origLocalAppData
+            $env:AGENT_ONBOARD_MIRROR = $origMirror
+            $env:AGENT_ONBOARD_NO_PAUSE = $origNoPause
+            if ($listener) {
+              try { $listener.Stop() } catch {}
+              try { $listener.Close() } catch {}
+            }
+            if ($srvPs) {
+              try { $srvPs.Dispose() } catch {}
+            }
+            if (Test-Path -LiteralPath $tmpDir) {
+              Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Dry-run release build & package (Windows)
         if: runner.os == 'Windows'
         shell: powershell
