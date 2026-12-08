@@ -1,0 +1,125 @@
+//go:build windows
+
+package fsutil
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/windows"
+)
+
+const winLongPathThreshold = 248
+
+func isTransientFileLockErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		switch errno {
+		case windows.ERROR_ACCESS_DENIED,
+			windows.ERROR_SHARING_VIOLATION,
+			windows.ERROR_LOCK_VIOLATION,
+			windows.ERROR_DIR_NOT_EMPTY,
+			windows.ERROR_DELETE_PENDING,
+			windows.ERROR_USER_MAPPED_FILE:
+			return true
+		}
+	}
+	return false
+}
+
+// toExtendedWinPath converts a Windows path into extended-length \\?\ form
+// (or \\?\UNC\ for UNC paths), cleaning relative segments and slashes first.
+// Paths already starting with \\?\ or \\.\ are returned unchanged.
+func toExtendedWinPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
+		return path
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	} else {
+		abs = filepath.Clean(abs)
+	}
+	if strings.HasPrefix(abs, `\\?\`) || strings.HasPrefix(abs, `\\.\`) {
+		return abs
+	}
+	if strings.HasPrefix(abs, `\\`) {
+		return `\\?\UNC\` + strings.TrimPrefix(abs, `\\`)
+	}
+	if len(abs) >= 2 && abs[1] == ':' {
+		return `\\?\` + abs
+	}
+	return abs
+}
+
+// fixLongWinPath converts path to extended-length \\?\ form when its length
+// reaches or exceeds 248 characters (matching Go stdlib os.fixLongPath).
+func fixLongWinPath(path string) string {
+	if path == "" || strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
+		return path
+	}
+	clean := filepath.Clean(path)
+	if len(path) >= winLongPathThreshold || len(clean) >= winLongPathThreshold {
+		return toExtendedWinPath(clean)
+	}
+	if !filepath.IsAbs(clean) {
+		if abs, err := filepath.Abs(clean); err == nil && len(abs) >= winLongPathThreshold {
+			return toExtendedWinPath(abs)
+		}
+	}
+	return path
+}
+
+func fixLongPlatformPath(path string) string {
+	return fixLongWinPath(path)
+}
+
+func clearReadOnlyAttr(pathPtr *uint16) {
+	attrs, err := windows.GetFileAttributes(pathPtr)
+	if err != nil || attrs == windows.INVALID_FILE_ATTRIBUTES {
+		return
+	}
+	if (attrs & windows.FILE_ATTRIBUTE_READONLY) != 0 {
+		newAttrs := attrs &^ windows.FILE_ATTRIBUTE_READONLY
+		if newAttrs == 0 {
+			newAttrs = windows.FILE_ATTRIBUTE_NORMAL
+		}
+		_ = windows.SetFileAttributes(pathPtr, newAttrs)
+	}
+}
+
+func clearReadOnlyPath(path string) {
+	if ptr, err := windows.UTF16PtrFromString(fixLongWinPath(path)); err == nil {
+		clearReadOnlyAttr(ptr)
+	}
+}
+
+// ReplaceFile atomically replaces target with source on Windows using
+// golang.org/x/sys/windows.MoveFileEx, retrying transient AV/indexer sharing
+// or access-denied errors.
+func ReplaceFile(source, target string) error {
+	fromPtr, err := windows.UTF16PtrFromString(fixLongWinPath(source))
+	if err != nil {
+		return err
+	}
+	toPtr, err := windows.UTF16PtrFromString(fixLongWinPath(target))
+	if err != nil {
+		return err
+	}
+	return RetryFileOp(func() error {
+		clearReadOnlyAttr(toPtr)
+		return windows.MoveFileEx(
+			fromPtr,
+			toPtr,
+			windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH,
+		)
+	})
+}
