@@ -404,7 +404,7 @@ func TestCodexWriterWindowsSandboxSixBoundaries(t *testing.T) {
 				if err := toml.Unmarshal(raw, &doc); err != nil {
 					t.Fatalf("invalid TOML: %v", err)
 				}
-				gotVal, found, err := getTOMLPath(doc, CodexWindowsSandboxDefaultKey)
+				gotVal, found, err := GetTOMLPath(doc, CodexWindowsSandboxDefaultKey)
 				if err != nil || !found || gotVal != tc.wantVal {
 					t.Fatalf("sandbox mutated: got=%v want=%s", gotVal, tc.wantVal)
 				}
@@ -455,10 +455,10 @@ func TestCodexWriterWindowsSandboxSixBoundaries(t *testing.T) {
 		if err := toml.Unmarshal(after, &doc); err != nil {
 			t.Fatalf("invalid restored TOML: %v\n%s", err, string(after))
 		}
-		if v, ok, _ := getTOMLPath(doc, CodexWindowsSandboxDefaultKey); !ok || v != "elevated" {
+		if v, ok, _ := GetTOMLPath(doc, CodexWindowsSandboxDefaultKey); !ok || v != "elevated" {
 			t.Fatalf("expected upgraded sandbox=elevated preserved, got %v\n%s", v, string(after))
 		}
-		if _, found, _ := getTOMLPath(doc, "model"); found {
+		if _, found, _ := GetTOMLPath(doc, "model"); found {
 			t.Fatalf("expected managed model removed:\n%s", string(after))
 		}
 		if _, err := os.Stat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) {
@@ -474,7 +474,7 @@ func TestCodexWriterWindowsSandboxSixBoundaries(t *testing.T) {
 		}{
 			{"inline_windows_missing_sandbox", "windows = { foo = \"bar\" }\n", "windows"},
 			{"dotted_windows_missing_sandbox", "windows.foo = \"bar\"\n", "windows"},
-			{"multiline_model", "model = \"\"\"\ngpt-4\n\"\"\"\n", ""},
+			{"inline_table_model", "model = { id = \"gpt-4\" }\n", ""},
 			{"inline_model_providers", "model_providers = { custom = { base_url = \"https://old\" } }\n", ""},
 			{"corrupt_toml_syntax", "[broken\nmodel = \"x\"\n", "windows"},
 		}
@@ -732,7 +732,8 @@ func TestCodexWriterRejectsCorruptAuthJSONWithoutMutatingConfigTOML(t *testing.T
 func TestCodexConfigStripsUTF8BOMOnMergeAndRead(t *testing.T) {
 	bom := []byte{0xEF, 0xBB, 0xBF}
 
-	// 1. Direct MergeConfigTOML on BOM-prefixed Windows CRLF file (model = on line 1).
+	// 1. Direct MergeConfigTOML on BOM-prefixed Windows CRLF file (model = on line 1)
+	// preserves leading UTF-8 BOM and dominant CRLF line endings without duplicating keys (UCI-4).
 	bomTOML := append(append([]byte(nil), bom...), []byte("model = \"old-model\"\r\nmodel_provider = \"legacy\"\r\napproval_policy = \"on-request\"\r\n\r\n[tui]\r\ntheme = \"light\"\r\n")...)
 	merged, err := MergeConfigTOML(bomTOML, WriteOptions{
 		BaseURL: "https://api.example.com/v1",
@@ -742,8 +743,14 @@ func TestCodexConfigStripsUTF8BOMOnMergeAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MergeConfigTOML with BOM: %v", err)
 	}
-	if bytes.HasPrefix([]byte(merged), bom) || strings.HasPrefix(merged, "\uFEFF") {
-		t.Fatalf("merged config.toml must not contain leading UTF-8 BOM")
+	if !bytes.HasPrefix([]byte(merged), bom) {
+		t.Fatalf("merged BOM-prefixed config.toml must preserve leading UTF-8 BOM (UCI-4)")
+	}
+	if !strings.Contains(merged, "\r\n") {
+		t.Fatalf("merged CRLF config.toml must preserve CRLF line endings (UCI-4)")
+	}
+	if err := ValidateTOML([]byte(merged)); err != nil {
+		t.Fatalf("ValidateTOML on BOM+CRLF merged output: %v", err)
 	}
 	if count := strings.Count(merged, "model = "); count != 1 {
 		t.Fatalf("expected exactly 1 top-level 'model = ', got %d:\n%s", count, merged)
@@ -801,8 +808,11 @@ func TestCodexConfigStripsUTF8BOMOnMergeAndRead(t *testing.T) {
 	}
 	writtenTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
 	writtenAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
-	if bytes.HasPrefix(writtenTOML, bom) || bytes.HasPrefix(writtenAuth, bom) {
-		t.Fatalf("written files must never contain UTF-8 BOM")
+	if !bytes.HasPrefix(writtenTOML, bom) {
+		t.Fatalf("written BOM-prefixed config.toml must preserve leading UTF-8 BOM (UCI-4)")
+	}
+	if bytes.HasPrefix(writtenAuth, bom) {
+		t.Fatalf("written auth.json must never contain UTF-8 BOM")
 	}
 	if strings.Count(string(writtenTOML), "model = ") != 1 || strings.Count(string(writtenTOML), "model_provider = ") != 1 {
 		t.Fatalf("duplicate keys after Write over BOM config.toml:\n%s", string(writtenTOML))

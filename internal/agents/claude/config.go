@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
-	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -22,17 +20,35 @@ const (
 	settingsFileName = "settings.json"
 	stateFileName    = ".claude.json"
 
-	pathEnvBaseURL = "env.ANTHROPIC_BASE_URL"
-	pathEnvAPIKey  = "env.ANTHROPIC_API_KEY"
-	pathEnvModel   = "env.ANTHROPIC_MODEL"
-	pathTopModel   = "model"
+	pathEnvBaseURL   = "env.ANTHROPIC_BASE_URL"
+	pathEnvAPIKey    = "env.ANTHROPIC_API_KEY"
+	pathEnvAuthToken = "env.ANTHROPIC_AUTH_TOKEN"
+	pathEnvModel     = "env.ANTHROPIC_MODEL"
+	pathTopModel     = "model"
 
 	// DefaultKeyOnboarding is the Tier 1 Set-if-Absent key applied to .claude.json.
 	DefaultKeyOnboarding = "hasCompletedOnboarding"
 
 	onboardingPreviewApplyLabel = "跳过首次英文引导（hasCompletedOnboarding=true，避免首次打开弹出英文登录向导；卸载时自动撤回）"
 	onboardingPreviewKeptLabel  = "检测到你已配置过首启引导状态，将保持原样不修改"
+
+	authTokenConflictWarning = "检测到 settings.json 的 env 中已存在 ANTHROPIC_AUTH_TOKEN，可能与本次写入的 ANTHROPIC_API_KEY 产生双凭证冲突；如连接异常请移除旧的 ANTHROPIC_AUTH_TOKEN"
 )
+
+// ClaudeDefaultRules declaratively specifies Claude Code's out-of-box Set-if-Absent defaults.
+var ClaudeDefaultRules = []config.DefaultRule{
+	{
+		Key:        DefaultKeyOnboarding,
+		FileKey:    stateFileName,
+		Path:       []string{DefaultKeyOnboarding},
+		Value:      true,
+		Tier:       1,
+		TargetOS:   "",
+		ApplyLabel: onboardingPreviewApplyLabel,
+		KeptLabel:  onboardingPreviewKeptLabel,
+		WrapUpNote: "已为你跳过首次英文登录引导，打开后可直接开始中文对话",
+	},
+}
 
 // userHomeDirFn is a package-level seam defaulting to os.UserHomeDir so unit tests
 // can verify default ~/.claude + ~/.claude.json resolution without touching the host.
@@ -71,20 +87,12 @@ func ResolveClaudeStateFile(configDir string) string {
 	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) == "" {
 		if uh, err := userHomeDirFn(); err == nil && strings.TrimSpace(uh) != "" {
 			defaultDir := filepath.Clean(filepath.Join(uh, ".claude"))
-			if sameCleanPath(cleanDir, defaultDir) {
+			if fsutil.SamePath(cleanDir, defaultDir) {
 				return filepath.Join(filepath.Clean(uh), stateFileName)
 			}
 		}
 	}
 	return filepath.Join(cleanDir, stateFileName)
-}
-
-func sameCleanPath(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
-	}
-	return ca == cb
 }
 
 // ClaudeWriter manages Claude Code's settings.json and .claude.json files
@@ -103,86 +111,116 @@ func NewClaudeWriter(home string) *ClaudeWriter {
 	return &ClaudeWriter{Home: trimmed}
 }
 
+func (w *ClaudeWriter) homeDir() (string, error) {
+	if w == nil || strings.TrimSpace(w.Home) == "" {
+		return "", errors.New("Claude Code 配置目录未指定")
+	}
+	return filepath.Clean(strings.TrimSpace(w.Home)), nil
+}
+
 func (w *ClaudeWriter) ClientID() string { return AgentID }
 
 func (w *ClaudeWriter) BackupDir() string {
-	return filepath.Join(w.Home, config.BackupDirName)
+	home, err := w.homeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, config.BackupDirName)
 }
 
 func (w *ClaudeWriter) settingsPath() string {
-	return filepath.Join(w.Home, settingsFileName)
+	home, err := w.homeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, settingsFileName)
 }
 
 func (w *ClaudeWriter) stateFilePath() string {
 	if p := strings.TrimSpace(w.StatePath); p != "" {
 		return filepath.Clean(p)
 	}
-	return ResolveClaudeStateFile(w.Home)
+	home, err := w.homeDir()
+	if err != nil {
+		return ""
+	}
+	return ResolveClaudeStateFile(home)
+}
+
+func (w *ClaudeWriter) stateScope(home, statePath string) config.TargetScope {
+	stateParent := filepath.Dir(statePath)
+	if fsutil.SamePath(stateParent, home) {
+		return config.ScopeConfigHome
+	}
+	if uh, err := userHomeDirFn(); err == nil && strings.TrimSpace(uh) != "" {
+		if fsutil.SamePath(stateParent, filepath.Clean(uh)) {
+			return config.ScopeUserHome
+		}
+	}
+	return config.ScopeConfigHome
 }
 
 func (w *ClaudeWriter) TargetPaths() []string {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil
+	}
 	return []string{
-		w.settingsPath(),
+		filepath.Join(home, settingsFileName),
 		w.stateFilePath(),
 	}
 }
 
 // PreviewDefaults reports whether Tier 1 hasCompletedOnboarding will be applied
-// to .claude.json or kept as-is, sharing the exact same detection logic as Write.
-func (w *ClaudeWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) {
-	if strings.TrimSpace(w.Home) == "" {
-		return nil, errors.New("Claude Code 配置目录未指定")
+// to .claude.json or kept as-is, sharing the exact same declarative DefaultRule table as Write.
+func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview, error) {
+	if _, err := w.homeDir(); err != nil {
+		return nil, err
 	}
 	statePath := w.stateFilePath()
-	raw, exists, err := config.ReadOptional(statePath)
-	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
-	}
-	alreadySet := false
-	if exists {
-		obj, err := config.ParseJSONObject(raw, stateFileName)
-		if err != nil {
-			return nil, err
+	var cachedObj map[string]any
+	loaded := false
+
+	return config.PreviewDefaultRules(ClaudeDefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
+		if !loaded {
+			raw, exists, err := config.ReadOptional(statePath)
+			if err != nil {
+				return false, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
+			}
+			if exists {
+				cachedObj, err = config.ParseJSONObject(raw, stateFileName)
+				if err != nil {
+					return false, err
+				}
+			} else {
+				cachedObj = map[string]any{}
+			}
+			loaded = true
 		}
-		_, alreadySet, err = config.GetJSONPath(obj, DefaultKeyOnboarding)
-		if err != nil {
-			return nil, err
-		}
-	}
-	label := onboardingPreviewApplyLabel
-	if alreadySet {
-		label = onboardingPreviewKeptLabel
-	}
-	return []config.DefaultPreview{
-		{
-			Key:        DefaultKeyOnboarding,
-			Label:      label,
-			AlreadySet: alreadySet,
-			Tier:       1,
-		},
-	}, nil
+		_, alreadySet, err := config.GetJSONPath(cachedObj, rule.DotPath())
+		return alreadySet, err
+	})
 }
 
 // Write backs up original files on first touch, atomically writes settings.json
-// (with normalized Anthropic BaseURL, auth token/key, and model) and .claude.json
-// (Tier 1 Set-if-Absent hasCompletedOnboarding=true only), and updates manifest v2.
+// (with normalized Anthropic BaseURL, API key, and model) and .claude.json
+// (Tier 1 Set-if-Absent hasCompletedOnboarding=true only), and updates scoped manifest v2.
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
-	if strings.TrimSpace(w.Home) == "" {
-		return nil, errors.New("Claude Code 配置目录未指定")
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
 	}
-	rawBase := strings.TrimSpace(opts.BaseURL)
-	apiKey := strings.TrimSpace(opts.APIKey)
-	model := strings.TrimSpace(opts.Model)
-	if rawBase == "" || apiKey == "" || model == "" {
-		return nil, errors.New("BaseURL、APIKey 和 Model 均不能为空")
-	}
-
-	normalizedBase, err := provider.NormalizeAnthropicBaseURL(rawBase)
+	opts, err = config.NormalizeWriteOptions(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	settingsPath := w.settingsPath()
+	normalizedBase, err := provider.NormalizeAnthropicBaseURL(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	settingsPath := filepath.Join(home, settingsFileName)
 	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 失败：%w", settingsFileName, err)
@@ -194,50 +232,38 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
 	}
 
-	backupDir := w.BackupDir()
-	existingManifest, err := config.ReadManifest(backupDir)
+	backupDir := filepath.Join(home, config.BackupDirName)
+	existingManifest, err := config.ReadExistingManifest(backupDir, "Claude Code")
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, &ui.UserError{
-				Title: "读取 Claude Code 备份清单失败，已停止写入配置",
-				Cause: fmt.Sprintf("目录 %s 中的恢复清单无法读取或已损坏：%v", backupDir, err),
-				Fix: []string{
-					"为避免覆盖你首次修改前的原始配置备份，已安全中止本次写入。",
-					"请检查备份目录权限或 manifest.json 内容后重试。",
-				},
-				Err: err,
-			}
-		}
-		existingManifest = nil
+		return nil, err
 	}
 
-	var prevSettingsRec *config.FileBackupRecord
-	var prevStateRec *config.FileBackupRecord
-	if existingManifest != nil {
-		if rec, ok := existingManifest.Files[settingsFileName]; ok {
-			recCopy := rec
-			prevSettingsRec = &recCopy
-		}
-		if rec, ok := existingManifest.Files[stateFileName]; ok {
-			recCopy := rec
-			prevStateRec = &recCopy
+	prevSettingsRec := resolvePrevClaudeSettingsRecord(backupDir, existingManifest)
+	prevStateRec := resolvePrevClaudeStateRecord(backupDir, existingManifest)
+
+	// Pre-check existing settings.json for residual conflicting env.ANTHROPIC_AUTH_TOKEN (CFG-P1-6).
+	hasConflictingAuthToken := false
+	if settingsExisted {
+		if origObj, parseErr := config.ParseJSONObject(origSettings, settingsFileName); parseErr == nil {
+			if rawTok, found, getErr := config.GetJSONPath(origObj, pathEnvAuthToken); getErr == nil && found && rawTok != nil {
+				if s, ok := rawTok.(string); !ok || strings.TrimSpace(s) != "" {
+					hasConflictingAuthToken = true
+				}
+			}
 		}
 	}
 
 	settingsOps := []config.JSONPatchOp{
 		{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, Value: normalizedBase},
-		{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, Value: apiKey},
-		{Path: pathEnvModel, Policy: config.PolicyOverwrite, Value: model},
+		{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, Value: opts.APIKey},
+		{Path: pathEnvModel, Policy: config.PolicyOverwrite, Value: opts.Model},
 	}
 	resSettings, err := config.ApplyJSONPatch(origSettings, settingsFileName, settingsOps, prevSettingsRec)
 	if err != nil {
 		return nil, err
 	}
 
-	// Prepare .claude.json patch (Tier 1 Set-if-Absent only; never touches Tier 3 trust/permission keys).
-	stateOps := []config.JSONPatchOp{
-		{Path: DefaultKeyOnboarding, Policy: config.PolicySetIfAbsent, Value: true},
-	}
+	stateOps := config.BuildDefaultJSONOps(ClaudeDefaultRules, stateFileName, opts.TargetOS)
 	resState, err := config.ApplyJSONPatch(origState, stateFileName, stateOps, prevStateRec)
 	if err != nil {
 		return nil, err
@@ -246,164 +272,72 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	writeStateFile := len(resState.AppliedPaths) > 0
 	keepStateManaged := len(resState.ManagedEntries) > 0
 
-	if err := os.MkdirAll(w.Home, 0o700); err != nil {
-		return nil, fmt.Errorf("创建 Claude Code 配置目录失败：%w", err)
-	}
-	if writeStateFile {
-		if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
-			return nil, fmt.Errorf("创建 %s 所在目录失败：%w", stateFileName, err)
-		}
-	}
-
-	_, backupStatErr := os.Stat(backupDir)
-	cleanupBackupDir := existingManifest == nil && errors.Is(backupStatErr, os.ErrNotExist)
-	defer func() {
-		if cleanupBackupDir {
-			_ = state.RemoveAllWithRetry(backupDir)
-		}
-	}()
-
-	var warnings []string
-	if warn, err := config.EnsureFileBackup(backupDir, existingManifest, settingsFileName, origSettings, settingsExisted, true); err != nil {
+	txRes, err := config.CommitMultiFileTx(config.MultiFileTxRequest{
+		ConfigHome:       home,
+		BackupDir:        backupDir,
+		ExistingManifest: existingManifest,
+		Files: []config.StagedFileWrite{
+			{
+				BackupKey:      settingsFileName,
+				TargetPath:     settingsPath,
+				Scope:          config.ScopeConfigHome,
+				Private:        true,
+				OrigData:       origSettings,
+				OrigExisted:    settingsExisted,
+				NewData:        resSettings.Data,
+				ManagedEntries: resSettings.ManagedEntries,
+				KeepInManifest: true,
+			},
+			{
+				BackupKey:      stateFileName,
+				TargetPath:     statePath,
+				Scope:          w.stateScope(home, statePath),
+				Private:        true,
+				OrigData:       origState,
+				OrigExisted:    stateExisted,
+				NewData:        resState.Data,
+				ManagedEntries: resState.ManagedEntries,
+				SkipWrite:      !writeStateFile,
+				KeepInManifest: keepStateManaged,
+			},
+		},
+	})
+	if err != nil {
 		return nil, err
-	} else {
-		warnings = config.AppendUniqueWarning(warnings, warn)
-	}
-	if writeStateFile {
-		if warn, err := config.EnsureFileBackup(backupDir, existingManifest, stateFileName, origState, stateExisted, true); err != nil {
-			return nil, err
-		} else {
-			warnings = config.AppendUniqueWarning(warnings, warn)
-		}
 	}
 
-	// Write file 1: settings.json (private: true -> 0600 + Windows NTFS Protected DACL).
-	if _, warn, err := config.WritePrivateFile(settingsPath, resSettings.Data, 0o600); err != nil {
-		return nil, fmt.Errorf("写入 %s 失败：%w", settingsFileName, err)
-	} else {
-		warnings = config.AppendUniqueWarning(warnings, warn)
+	if hasConflictingAuthToken {
+		txRes.Warnings = config.AppendUniqueWarning(txRes.Warnings, authTokenConflictWarning)
 	}
-	writtenPaths := []string{settingsPath}
-
-	// Write file 2: .claude.json (private: true); roll back settings.json on failure.
-	if writeStateFile {
-		if _, warn, err := config.WritePrivateFile(statePath, resState.Data, 0o600); err != nil {
-			config.RollbackFile(settingsPath, origSettings, settingsExisted, true)
-			return nil, fmt.Errorf("写入 %s 失败：%w", stateFileName, err)
-		} else {
-			warnings = config.AppendUniqueWarning(warnings, warn)
-		}
-		writtenPaths = append(writtenPaths, statePath)
-	}
-
-	manifest := &config.BackupManifest{
-		SchemaVersion: config.ManifestSchemaV2,
-		Files:         map[string]config.FileBackupRecord{},
-	}
-	if existingManifest != nil {
-		for k, v := range existingManifest.Files {
-			manifest.Files[k] = v
-		}
-	}
-
-	origSettingsFlag := settingsExisted
-	if prevSettingsRec != nil {
-		origSettingsFlag = prevSettingsRec.OriginalExisted
-	}
-	manifest.Files[settingsFileName] = config.FileBackupRecord{
-		TargetPath:      settingsPath,
-		Private:         true,
-		OriginalExisted: origSettingsFlag,
-		ManagedSHA256:   config.SHA256Hex(resSettings.Data),
-		ManagedEntries:  resSettings.ManagedEntries,
-	}
-
-	if keepStateManaged || prevStateRec != nil {
-		origStateFlag := stateExisted
-		stateSHA := config.SHA256Hex(resState.Data)
-		if prevStateRec != nil {
-			origStateFlag = prevStateRec.OriginalExisted
-			if !writeStateFile {
-				// Preserve last written hash when .claude.json was not rewritten on repeat configure.
-				stateSHA = prevStateRec.ManagedSHA256
-			}
-		}
-		manifest.Files[stateFileName] = config.FileBackupRecord{
-			TargetPath:      statePath,
-			Private:         true,
-			OriginalExisted: origStateFlag,
-			ManagedSHA256:   stateSHA,
-			ManagedEntries:  resState.ManagedEntries,
-		}
-	}
-
-	if err := config.WriteManifest(backupDir, manifest); err != nil {
-		config.RollbackFile(settingsPath, origSettings, settingsExisted, true)
-		if writeStateFile {
-			config.RollbackFile(statePath, origState, stateExisted, true)
-		}
-		return nil, fmt.Errorf("写入恢复清单失败：%w", err)
-	}
-	cleanupBackupDir = false
-
-	var appliedDefaults []string
-	for _, p := range resState.AppliedPaths {
-		if p == DefaultKeyOnboarding {
-			appliedDefaults = append(appliedDefaults, DefaultKeyOnboarding)
-		}
-	}
-
-	return &config.WriteResult{
-		WrittenPaths:    writtenPaths,
-		BackupDir:       backupDir,
-		Warnings:        warnings,
-		AppliedDefaults: appliedDefaults,
-	}, nil
+	txRes.AppliedDefaults = resState.AppliedDefaults
+	return txRes, nil
 }
 
 // PlanRestore executes Phase 1 (read-only validation & restore planning) for all managed
 // Claude Code files without mutating disk, returning an executable Phase 2 commit closure.
 func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
-	if strings.TrimSpace(w.Home) == "" {
-		return nil, errors.New("Claude Code 配置目录未指定")
-	}
-	backupDir := w.BackupDir()
-	m, err := config.ReadManifest(backupDir)
+	home, err := w.homeDir()
 	if err != nil {
-		return nil, &ui.UserError{
-			Title: "未找到可还原的 Claude Code 配置备份",
-			Cause: fmt.Sprintf("目录 %s 中不存在有效的恢复清单。", backupDir),
-			Fix:   []string{"如果你此前未通过 agent-onboard 写入过 Claude Code 配置，无需还原。"},
-			Err:   err,
-		}
+		return nil, err
 	}
-
-	names := make([]string, 0, len(m.Files))
-	for name := range m.Files {
-		names = append(names, name)
+	var userHome string
+	if uh, uhErr := userHomeDirFn(); uhErr == nil && strings.TrimSpace(uh) != "" {
+		userHome = filepath.Clean(strings.TrimSpace(uh))
 	}
-	sort.Strings(names)
-
-	// Phase 1: pre-check and build restore plans for all files without mutating disk.
-	plans := make([]*config.JSONRestorePlan, 0, len(names))
-	for _, name := range names {
-		plan, err := config.PlanJSONRestore(backupDir, w.Home, name, m.Files[name], m.SchemaVersion, opts.Force)
-		if err != nil {
-			return nil, err
-		}
-		plans = append(plans, plan)
+	var overrides map[string]string
+	if sp := strings.TrimSpace(w.StatePath); sp != "" {
+		overrides = map[string]string{stateFileName: filepath.Clean(sp)}
 	}
-
-	execFn := func() error {
-		for _, plan := range plans {
-			if err := config.ExecuteJSONRestorePlan(plan); err != nil {
-				return err
-			}
-		}
-		_ = state.RemoveAllWithRetry(backupDir)
-		return nil
-	}
-	return execFn, nil
+	return config.PlanMultiFileRestore(config.MultiFileRestoreRequest{
+		ClientDisplayName:     "Claude Code",
+		ConfigHome:            home,
+		UserHome:              userHome,
+		BackupDir:             filepath.Join(home, config.BackupDirName),
+		Force:                 opts.Force,
+		FormatForKey:          func(_ string) config.FileFormat { return config.FormatJSON },
+		DefaultPrivate:        func(_ string) bool { return true },
+		ExplicitPathOverrides: overrides,
+	})
 }
 
 // Restore surgically reverts managed Claude Code fields (or restores full original snapshots
@@ -417,12 +351,14 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 }
 
 // ReadCurrent reads active Claude Code connection settings from settings.json
-// (env.ANTHROPIC_BASE_URL, env.ANTHROPIC_API_KEY, and env.ANTHROPIC_MODEL / top-level model).
+// (env.ANTHROPIC_BASE_URL, env.ANTHROPIC_API_KEY with fallback to env.ANTHROPIC_AUTH_TOKEN,
+// and env.ANTHROPIC_MODEL with fallback to top-level model).
 func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	if strings.TrimSpace(w.Home) == "" {
-		return nil, errors.New("Claude Code 配置目录未指定")
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
 	}
-	settingsPath := w.settingsPath()
+	settingsPath := filepath.Join(home, settingsFileName)
 	raw, exists, err := config.ReadOptional(settingsPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 失败：%w", settingsFileName, err)
@@ -449,6 +385,12 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	if apiKey == "" {
+		apiKey, err = readStringJSONPath(obj, pathEnvAuthToken)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	model, err := readStringJSONPath(obj, pathEnvModel)
 	if err != nil {
@@ -470,11 +412,79 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: "Claude Code 配置不完整，无法执行验活",
-			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（ANTHROPIC_MODEL / model）和凭证（ANTHROPIC_API_KEY）。",
+			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（ANTHROPIC_MODEL / model）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
 			Fix:   []string{"请重新运行 agent-onboard configure --agent claude 补齐配置。"},
 		}
 	}
 	return cfg, nil
+}
+
+func resolvePrevClaudeSettingsRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
+	if existing != nil {
+		if rec, ok := existing.Files[settingsFileName]; ok {
+			recCopy := rec
+			return &recCopy
+		}
+	}
+	backupPath := filepath.Join(backupDir, settingsFileName)
+	if _, err := os.Lstat(backupPath); err != nil {
+		return nil
+	}
+	// Crash-recovery synthesis (RT-NEW-8): recover PreExisted/SectionCreated from pre-crash backup snapshot.
+	var origObj map[string]any
+	if raw, err := os.ReadFile(backupPath); err == nil {
+		origObj, _ = config.ParseJSONObject(raw, settingsFileName+"（备份）")
+	}
+	if origObj == nil {
+		origObj = map[string]any{}
+	}
+	_, hasEnv, _ := config.GetJSONPath(origObj, "env")
+	_, basePre, _ := config.GetJSONPath(origObj, pathEnvBaseURL)
+	_, keyPre, _ := config.GetJSONPath(origObj, pathEnvAPIKey)
+	_, modelPre, _ := config.GetJSONPath(origObj, pathEnvModel)
+	return &config.FileBackupRecord{
+		Private:         true,
+		OriginalExisted: true,
+		ManagedEntries: []config.ManagedEntry{
+			{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, PreExisted: basePre, SectionCreated: !hasEnv},
+			{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, PreExisted: keyPre, SectionCreated: !hasEnv},
+			{Path: pathEnvModel, Policy: config.PolicyOverwrite, PreExisted: modelPre, SectionCreated: !hasEnv},
+		},
+	}
+}
+
+func resolvePrevClaudeStateRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
+	if existing != nil {
+		if rec, ok := existing.Files[stateFileName]; ok {
+			recCopy := rec
+			return &recCopy
+		}
+	}
+	backupPath := filepath.Join(backupDir, stateFileName)
+	if _, err := os.Lstat(backupPath); err != nil {
+		return nil
+	}
+	var origObj map[string]any
+	if raw, err := os.ReadFile(backupPath); err == nil {
+		origObj, _ = config.ParseJSONObject(raw, stateFileName+"（备份）")
+	}
+	if origObj == nil {
+		origObj = map[string]any{}
+	}
+	_, onboardPre, _ := config.GetJSONPath(origObj, DefaultKeyOnboarding)
+	var entries []config.ManagedEntry
+	if !onboardPre {
+		entries = append(entries, config.ManagedEntry{
+			Path:       DefaultKeyOnboarding,
+			Policy:     config.PolicySetIfAbsent,
+			PreExisted: false,
+		})
+	}
+	return &config.FileBackupRecord{
+		Private:         true,
+		OriginalExisted: true,
+		ManagedEntries:  entries,
+	}
 }
 
 func readStringJSONPath(obj map[string]any, dotPath string) (string, error) {

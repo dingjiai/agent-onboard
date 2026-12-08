@@ -15,17 +15,26 @@ import (
 
 // JSONPatchOp describes a single dotted-path JSON mutation.
 type JSONPatchOp struct {
-	Path   string
-	Policy string // PolicyOverwrite or PolicySetIfAbsent
-	Value  any
+	Path       string
+	DefaultKey string // Optional logical DefaultRule key when Policy == PolicySetIfAbsent
+	Policy     string // PolicyOverwrite or PolicySetIfAbsent
+	Value      any
+}
+
+func (op JSONPatchOp) defaultKey() string {
+	if strings.TrimSpace(op.DefaultKey) != "" {
+		return op.DefaultKey
+	}
+	return op.Path
 }
 
 // JSONPatchResult captures the merged JSON output and its managed-entry metadata.
 type JSONPatchResult struct {
-	Data           []byte
-	ManagedEntries []ManagedEntry
-	AppliedPaths   []string
-	SkippedPaths   []string
+	Data            []byte
+	ManagedEntries  []ManagedEntry
+	AppliedPaths    []string
+	AppliedDefaults []string
+	SkippedPaths    []string
 }
 
 // JSONRestoreAction describes the planned action for one JSON file during two-phase restore.
@@ -49,9 +58,12 @@ type JSONRestorePlan struct {
 	SkippedEntries   []string
 }
 
-// ParseJSONObject strips UTF-8 BOM and parses raw as a single JSON object.
+// ParseJSONObject checks for UTF-16 BOM, strips UTF-8 BOM, and parses raw as a single JSON object.
 // Empty or whitespace-only input returns an empty map. Non-object or corrupt JSON fails closed.
 func ParseJSONObject(raw []byte, displayName string) (map[string]any, error) {
+	if err := CheckUTF16BOM(raw, displayName); err != nil {
+		return nil, err
+	}
 	cleaned := bytes.TrimSpace(StripUTF8BOM(raw))
 	if len(cleaned) == 0 {
 		return map[string]any{}, nil
@@ -152,12 +164,17 @@ func GetJSONPath(obj map[string]any, dotPath string) (any, bool, error) {
 // SetJSONPath writes val at dotPath inside obj, creating missing parent objects as needed.
 // Fails closed if any existing ancestor is not a JSON object.
 func SetJSONPath(obj map[string]any, dotPath string, val any) (preExisted bool, sectionCreated bool, err error) {
+	pre, createdPrefixes, err := setJSONPathTrackingCreated(obj, dotPath, val)
+	return pre, len(createdPrefixes) > 0, err
+}
+
+func setJSONPathTrackingCreated(obj map[string]any, dotPath string, val any) (preExisted bool, createdPrefixes []string, err error) {
 	parts, err := splitJSONPath(dotPath)
 	if err != nil {
-		return false, false, err
+		return false, nil, err
 	}
 	if obj == nil {
-		return false, false, errors.New("目标 JSON 对象不能为空")
+		return false, nil, errors.New("目标 JSON 对象不能为空")
 	}
 	// Pre-validate all existing ancestors before mutating obj.
 	cur := obj
@@ -168,7 +185,7 @@ func SetJSONPath(obj map[string]any, dotPath string, val any) (preExisted bool, 
 		}
 		nextMap, ok := next.(map[string]any)
 		if !ok || nextMap == nil {
-			return false, false, &ui.UserError{
+			return false, nil, &ui.UserError{
 				Title: fmt.Sprintf("配置节点 %s 类型冲突，已停止自动修改", strings.Join(parts[:i+1], ".")),
 				Cause: fmt.Sprintf("现有配置中的 %s 不是 JSON 对象，无法安全写入 %s。", strings.Join(parts[:i+1], "."), dotPath),
 				Fix:   []string{"请检查现有 JSON 配置文件结构后重试，或备份后移除异常节点。"},
@@ -184,7 +201,7 @@ func SetJSONPath(obj map[string]any, dotPath string, val any) (preExisted bool, 
 			child := map[string]any{}
 			cur[parts[i]] = child
 			cur = child
-			sectionCreated = true
+			createdPrefixes = append(createdPrefixes, strings.Join(parts[:i+1], "."))
 			continue
 		}
 		cur = next.(map[string]any)
@@ -192,7 +209,7 @@ func SetJSONPath(obj map[string]any, dotPath string, val any) (preExisted bool, 
 	leaf := parts[len(parts)-1]
 	_, preExisted = cur[leaf]
 	cur[leaf] = val
-	return preExisted, sectionCreated, nil
+	return preExisted, createdPrefixes, nil
 }
 
 // DeleteJSONPath removes dotPath from obj. If pruneEmptyParents is true, empty parent
@@ -230,20 +247,89 @@ func DeleteJSONPath(obj map[string]any, dotPath string, pruneEmptyParents bool) 
 	delete(cur, leaf)
 
 	if pruneEmptyParents {
-		child := cur
-		for i := len(parents) - 1; i >= 0; i-- {
-			if len(child) > 0 {
-				break
-			}
-			delete(parents[i], parts[i])
-			child = parents[i]
-		}
+		pruneEmptyParentChain(parents, parts, cur)
 	}
 	return true, nil
 }
 
+func pruneEmptyParentChain(parents []map[string]any, parts []string, leafContainer map[string]any) {
+	child := leafContainer
+	for i := len(parents) - 1; i >= 0; i-- {
+		if len(child) > 0 {
+			break
+		}
+		delete(parents[i], parts[i])
+		child = parents[i]
+	}
+}
+
+// pruneEmptyAncestorsForPath walks dotPath's existing ancestor objects bottom-up and deletes any
+// empty intermediate maps ({}) that did not pre-exist as objects in origBaseline (when provided).
+func pruneEmptyAncestorsForPath(obj map[string]any, dotPath string, origBaseline map[string]any) {
+	parts, err := splitJSONPath(dotPath)
+	if err != nil || len(parts) <= 1 || obj == nil {
+		return
+	}
+	parents := make([]map[string]any, 0, len(parts)-1)
+	cur := obj
+	depth := 0
+	for i := 0; i < len(parts)-1; i++ {
+		next, exists := cur[parts[i]]
+		if !exists {
+			break
+		}
+		nextMap, ok := next.(map[string]any)
+		if !ok || nextMap == nil {
+			return
+		}
+		parents = append(parents, cur)
+		cur = nextMap
+		depth = i + 1
+	}
+	if depth == 0 {
+		return
+	}
+
+	child := cur
+	for i := depth - 1; i >= 0; i-- {
+		if len(child) > 0 {
+			break
+		}
+		prefix := strings.Join(parts[:i+1], ".")
+		if origBaseline != nil {
+			if _, existedInOrig, err := GetJSONPath(origBaseline, prefix); err == nil && existedInOrig {
+				break
+			}
+		}
+		delete(parents[i], parts[i])
+		child = parents[i]
+	}
+}
+
+func ancestorPrefixesOf(dotPath string) []string {
+	parts := strings.Split(dotPath, ".")
+	if len(parts) <= 1 {
+		return nil
+	}
+	prefixes := make([]string, 0, len(parts)-1)
+	for i := 1; i < len(parts); i++ {
+		prefixes = append(prefixes, strings.Join(parts[:i], "."))
+	}
+	return prefixes
+}
+
+func hasAnyCreatedAncestor(dotPath string, createdSections map[string]bool) bool {
+	for _, p := range ancestorPrefixesOf(dotPath) {
+		if createdSections[p] {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyJSONPatch applies ops to original JSON bytes, computes canonical managed-entry
-// SHA-256 hashes (zero plaintext secrets), and preserves first-touch metadata on repeat writes.
+// SHA-256 hashes (zero plaintext secrets), and preserves first-touch & created-section
+// metadata across multi-run / multi-version upgrades (CFG-P1-1).
 func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prevRecord *FileBackupRecord) (*JSONPatchResult, error) {
 	obj, err := ParseJSONObject(original, displayName)
 	if err != nil {
@@ -261,23 +347,31 @@ func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prev
 	}
 
 	prevByPath := map[string]ManagedEntry{}
+	// Seed createdSections from previous managed entries so new sibling keys added in
+	// later runs/versions under a previously-created parent (e.g. "env") inherit SectionCreated=true!
+	createdSections := map[string]bool{}
 	if prevRecord != nil {
 		for _, e := range prevRecord.ManagedEntries {
 			prevByPath[e.Path] = e
+			if e.SectionCreated {
+				if !prevRecord.OriginalExisted {
+					for _, anc := range ancestorPrefixesOf(e.Path) {
+						createdSections[anc] = true
+					}
+				} else if p := parentPathOf(e.Path); p != "" {
+					createdSections[p] = true
+				}
+			}
 		}
 	}
 
 	res := &JSONPatchResult{}
-	// Track parent sections newly created during THIS patch call so sibling ops
-	// under the same newly-created parent (e.g. env.A and env.B) both record SectionCreated=true.
-	createdSections := map[string]bool{}
 	for _, op := range ops {
 		curVal, exists, err := GetJSONPath(obj, op.Path)
 		if err != nil {
 			return nil, err
 		}
 		prevEntry, hadPrev := prevByPath[op.Path]
-		parentPrefix := parentPathOf(op.Path)
 
 		switch op.Policy {
 		case PolicySetIfAbsent:
@@ -288,20 +382,18 @@ func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prev
 					if err != nil {
 						return nil, err
 					}
-					// Keep managing only if value is still untouched since our write;
-					// if user/CLI changed it, automatically release management.
 					if curHash == prevEntry.WrittenSHA256 {
 						res.ManagedEntries = append(res.ManagedEntries, prevEntry)
 					}
 				}
 				continue
 			}
-			_, created, err := SetJSONPath(obj, op.Path, op.Value)
+			_, createdPrefs, err := setJSONPathTrackingCreated(obj, op.Path, op.Value)
 			if err != nil {
 				return nil, err
 			}
-			if created && parentPrefix != "" {
-				createdSections[parentPrefix] = true
+			for _, cp := range createdPrefs {
+				createdSections[cp] = true
 			}
 			writtenHash, err := CanonicalJSONSHA256(op.Path, op.Value)
 			if err != nil {
@@ -311,7 +403,7 @@ func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prev
 				Path:           op.Path,
 				Policy:         PolicySetIfAbsent,
 				PreExisted:     false,
-				SectionCreated: created || createdSections[parentPrefix],
+				SectionCreated: len(createdPrefs) > 0 || hasAnyCreatedAncestor(op.Path, createdSections),
 				WrittenSHA256:  writtenHash,
 			}
 			if hadPrev {
@@ -320,14 +412,15 @@ func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prev
 			}
 			res.ManagedEntries = append(res.ManagedEntries, entry)
 			res.AppliedPaths = append(res.AppliedPaths, op.Path)
+			res.AppliedDefaults = append(res.AppliedDefaults, op.defaultKey())
 
 		case PolicyOverwrite:
-			preExisted, created, err := SetJSONPath(obj, op.Path, op.Value)
+			preExisted, createdPrefs, err := setJSONPathTrackingCreated(obj, op.Path, op.Value)
 			if err != nil {
 				return nil, err
 			}
-			if created && parentPrefix != "" {
-				createdSections[parentPrefix] = true
+			for _, cp := range createdPrefs {
+				createdSections[cp] = true
 			}
 			writtenHash, err := CanonicalJSONSHA256(op.Path, op.Value)
 			if err != nil {
@@ -337,12 +430,12 @@ func ApplyJSONPatch(original []byte, displayName string, ops []JSONPatchOp, prev
 				Path:           op.Path,
 				Policy:         PolicyOverwrite,
 				PreExisted:     preExisted,
-				SectionCreated: created || createdSections[parentPrefix],
+				SectionCreated: len(createdPrefs) > 0 || hasAnyCreatedAncestor(op.Path, createdSections),
 				WrittenSHA256:  writtenHash,
 			}
 			if hadPrev {
 				entry.PreExisted = prevEntry.PreExisted
-				entry.SectionCreated = prevEntry.SectionCreated
+				entry.SectionCreated = prevEntry.SectionCreated || hasAnyCreatedAncestor(op.Path, createdSections)
 			}
 			res.ManagedEntries = append(res.ManagedEntries, entry)
 			res.AppliedPaths = append(res.AppliedPaths, op.Path)
@@ -368,7 +461,12 @@ func parentPathOf(dotPath string) string {
 // PlanJSONRestore executes Phase 1 (read-only pre-check & surgical revert planning)
 // for a single JSON file recorded in BackupManifest. No disk mutations are performed.
 func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, schemaVersion int, force bool) (*JSONRestorePlan, error) {
-	targetPath, err := ResolveTargetPath(home, backupKey, rec)
+	return PlanJSONRestoreWithScope(backupDir, home, "", backupKey, rec, schemaVersion, force)
+}
+
+// PlanJSONRestoreWithScope executes Phase 1 restore planning for a JSON file using explicit configHome and userHome scopes.
+func PlanJSONRestoreWithScope(backupDir, configHome, userHome, backupKey string, rec FileBackupRecord, schemaVersion int, force bool) (*JSONRestorePlan, error) {
+	targetPath, err := ResolveScopedTargetPath(configHome, userHome, backupKey, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -437,19 +535,9 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 
 	// File changed since our last write.
 	if len(rec.ManagedEntries) == 0 {
-		// Legacy manifest v1 (no managed_entries) strictly blocks without --force.
 		if schemaVersion < ManifestSchemaV2 {
-			return nil, &ui.UserError{
-				Title: fmt.Sprintf("检测到 %s 已被手动修改，已停止还原", backupKey),
-				Cause: "当前文件内容与 agent-onboard 写入时的校验值不一致，为避免覆盖你的手工改动已中止操作。",
-				Fix: []string{
-					"如需保留手动修改，无需继续操作。",
-					"如确定要强制覆盖还原，请附加 --force 参数重试。",
-				},
-			}
+			return nil, legacyV1TamperError(backupKey)
 		}
-		// Manifest v2 with zero remaining managed entries (e.g., set_if_absent released
-		// after user customization): preserve the file cleanly without error.
 		plan.Action = JSONRestoreNoop
 		return plan, nil
 	}
@@ -457,6 +545,10 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 	// Manifest v2 surgical rollback: parse current JSON and verify every managed entry.
 	curObj, err := ParseJSONObject(current, backupKey)
 	if err != nil {
+		var ue *ui.UserError
+		if errors.As(err, &ue) && strings.Contains(ue.Title, "UTF-16") {
+			return nil, err
+		}
 		return nil, &ui.UserError{
 			Title: fmt.Sprintf("检测到 %s 格式已损坏或被外部修改，已停止还原", backupKey),
 			Cause: err.Error(),
@@ -487,6 +579,8 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 		return origObj, nil
 	}
 
+	var postPruneCandidates []string
+
 	for _, entry := range rec.ManagedEntries {
 		curVal, found, err := GetJSONPath(curObj, entry.Path)
 		if err != nil {
@@ -507,6 +601,10 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 			if err != nil {
 				return nil, err
 			}
+		}
+
+		if entry.SectionCreated || !rec.OriginalExisted {
+			postPruneCandidates = append(postPruneCandidates, entry.Path)
 		}
 
 		switch entry.Policy {
@@ -550,7 +648,6 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 				continue
 			}
 			if curHash != entry.WrittenSHA256 {
-				// User/CLI changed a set-if-absent default: preserve their value.
 				plan.SkippedEntries = append(plan.SkippedEntries, entry.Path)
 				continue
 			}
@@ -580,6 +677,21 @@ func PlanJSONRestore(backupDir, home, backupKey string, rec FileBackupRecord, sc
 
 		default:
 			return nil, fmt.Errorf("未知的托管策略 %q（文件 %s，路径 %s）", entry.Policy, backupKey, entry.Path)
+		}
+	}
+
+	// Post-loop empty-parent pruning pass (CFG-P1-1): clean up any empty parent objects
+	// (such as {"env":{}}) created by agent-onboard across multi-run / multi-version writes,
+	// even if a later-added sibling key had SectionCreated=false in an older v0.1.4 manifest.
+	if len(postPruneCandidates) > 0 {
+		var baseline map[string]any
+		if rec.OriginalExisted {
+			if orig, err := ensureOrigObj(); err == nil {
+				baseline = orig
+			}
+		}
+		for _, p := range postPruneCandidates {
+			pruneEmptyAncestorsForPath(curObj, p, baseline)
 		}
 	}
 

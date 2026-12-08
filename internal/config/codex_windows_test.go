@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -150,10 +150,16 @@ func TestCodexWriterHardensAuthJSONAndBackupAndRestoresCleanly(t *testing.T) {
 		t.Fatalf("expected zero ACL warnings on NTFS, got %v", res1.Warnings)
 	}
 
+	configPath := filepath.Join(home, "config.toml")
+	backupConfigPath := filepath.Join(w.BackupDir(), "config.toml")
 	authPath := filepath.Join(home, "auth.json")
 	backupAuthPath := filepath.Join(w.BackupDir(), "auth.json")
+	manifestPath := filepath.Join(w.BackupDir(), ManifestFile)
+	assertPrivateAuthACL(t, configPath)
+	assertPrivateAuthACL(t, backupConfigPath)
 	assertPrivateAuthACL(t, authPath)
 	assertPrivateAuthACL(t, backupAuthPath)
+	assertPrivateAuthACL(t, manifestPath)
 
 	// Repeated overwrite must succeed cleanly as a normal user and maintain protected DACLs.
 	res2, err := w.Write(WriteOptions{
@@ -167,10 +173,13 @@ func TestCodexWriterHardensAuthJSONAndBackupAndRestoresCleanly(t *testing.T) {
 	if len(res2.Warnings) != 0 {
 		t.Fatalf("expected zero ACL warnings on repeat NTFS write, got %v", res2.Warnings)
 	}
+	assertPrivateAuthACL(t, configPath)
+	assertPrivateAuthACL(t, backupConfigPath)
 	assertPrivateAuthACL(t, authPath)
 	assertPrivateAuthACL(t, backupAuthPath)
+	assertPrivateAuthACL(t, manifestPath)
 
-	// Restore reverts auth.json to original content with protected DACL and deletes backup dir cleanly.
+	// Restore reverts config.toml and auth.json to original content with protected DACL and deletes backup dir cleanly.
 	if err := w.Restore(RestoreOptions{}); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -181,6 +190,7 @@ func TestCodexWriterHardensAuthJSONAndBackupAndRestoresCleanly(t *testing.T) {
 	if string(restoredAuth) != origAuth {
 		t.Fatalf("restored auth.json mismatch:\ngot: %s\nwant: %s", string(restoredAuth), origAuth)
 	}
+	assertPrivateAuthACL(t, configPath)
 	assertPrivateAuthACL(t, authPath)
 
 	if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
@@ -208,7 +218,9 @@ func TestCodexWriterFreshInstallHardensAuthJSONAndRestoreDeletes(t *testing.T) {
 	if len(res.Warnings) != 0 {
 		t.Fatalf("expected zero ACL warnings on fresh NTFS write, got %v", res.Warnings)
 	}
+	assertPrivateAuthACL(t, filepath.Join(home, "config.toml"))
 	assertPrivateAuthACL(t, filepath.Join(home, "auth.json"))
+	assertPrivateAuthACL(t, filepath.Join(w.BackupDir(), ManifestFile))
 
 	if err := w.Restore(RestoreOptions{}); err != nil {
 		t.Fatalf("Restore fresh: %v", err)
@@ -233,7 +245,7 @@ func TestCodexWriterCollectsACLDegradationWarningsAndRollbackUsesPrivateWriter(t
 	const degradedWarn = "目标卷文件系统（FAT32）不支持 NTFS 权限保护，已跳过 auth.json 的访问控制加固"
 	writePrivateFileWithReport = func(path string, data []byte, perm os.FileMode) (bool, string, error) {
 		privatePaths = append(privatePaths, path)
-		if err := state.AtomicWriteFile(path, data, perm); err != nil {
+		if err := fsutil.AtomicWriteFile(path, data, perm); err != nil {
 			return false, "", err
 		}
 		return false, degradedWarn, nil
@@ -251,14 +263,21 @@ func TestCodexWriterCollectsACLDegradationWarningsAndRollbackUsesPrivateWriter(t
 	if len(res.Warnings) != 1 || res.Warnings[0] != degradedWarn {
 		t.Fatalf("expected deduplicated warning %q, got %v", degradedWarn, res.Warnings)
 	}
-	if len(privatePaths) != 2 {
-		t.Fatalf("expected both backup and live auth.json to use private writer, got %v", privatePaths)
+	// backup/auth.json + live config.toml + live auth.json + backup/manifest.json all use private writer.
+	if len(privatePaths) != 4 {
+		t.Fatalf("expected backup auth.json, config.toml, auth.json, and manifest.json to use private writer, got %v", privatePaths)
 	}
 	if !strings.HasSuffix(strings.ToLower(privatePaths[0]), strings.ToLower(filepath.Join(backupDirName, "auth.json"))) {
 		t.Fatalf("expected first private write to target backup auth.json, got %s", privatePaths[0])
 	}
-	if privatePaths[1] != authPath {
-		t.Fatalf("expected second private write to target live auth.json, got %s", privatePaths[1])
+	if privatePaths[1] != filepath.Join(home, "config.toml") {
+		t.Fatalf("expected second private write to target live config.toml, got %s", privatePaths[1])
+	}
+	if privatePaths[2] != authPath {
+		t.Fatalf("expected third private write to target live auth.json, got %s", privatePaths[2])
+	}
+	if !strings.HasSuffix(strings.ToLower(privatePaths[3]), strings.ToLower(filepath.Join(backupDirName, ManifestFile))) {
+		t.Fatalf("expected fourth private write to target manifest.json, got %s", privatePaths[3])
 	}
 
 	// Verify rollbackFile on auth.json also uses writePrivateFileWithReport.

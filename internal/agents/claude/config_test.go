@@ -695,3 +695,104 @@ func TestClaudeWriterReadManifestCorruptFailsClosedWithoutOverwritingBackup(t *t
 		t.Fatalf("live settings.json was mutated despite corrupt manifest!")
 	}
 }
+
+func TestClaudeWriterAuthTokenConflictWarningAndReadCurrentFallback(t *testing.T) {
+	home := t.TempDir()
+	settingsPath := filepath.Join(home, "settings.json")
+	origSettings := "{\n  \"model\": \"claude-3-7-sonnet-20250219\",\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://relay.example.com\",\n    \"ANTHROPIC_AUTH_TOKEN\": \"sk-legacy-auth-token-8888\"\n  }\n}\n"
+	if err := os.WriteFile(settingsPath, []byte(origSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewClaudeWriter(home)
+
+	// 1. ReadCurrent falls back to env.ANTHROPIC_AUTH_TOKEN when env.ANTHROPIC_API_KEY is absent (CFG-P1-6).
+	curBefore, err := w.ReadCurrent()
+	if err != nil {
+		t.Fatalf("ReadCurrent with ANTHROPIC_AUTH_TOKEN: %v", err)
+	}
+	if curBefore.APIKey != "sk-legacy-auth-token-8888" || curBefore.BaseURL != "https://relay.example.com" {
+		t.Fatalf("unexpected ReadCurrent fallback: %+v", curBefore)
+	}
+
+	// 2. Write surfaces a clear non-fatal warning when residual ANTHROPIC_AUTH_TOKEN exists, without losing user backup.
+	res, err := w.Write(config.WriteOptions{
+		BaseURL: "https://new-gw.example.com/v1",
+		APIKey:  "sk-new-api-key-9999",
+		Model:   "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("Write with pre-existing ANTHROPIC_AUTH_TOKEN: %v", err)
+	}
+	foundWarn := false
+	for _, warn := range res.Warnings {
+		if strings.Contains(warn, "ANTHROPIC_AUTH_TOKEN") && strings.Contains(warn, "ANTHROPIC_API_KEY") {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected ANTHROPIC_AUTH_TOKEN conflict warning in res.Warnings, got %v", res.Warnings)
+	}
+
+	// 3. Restore reverts settings.json back to exact original with ANTHROPIC_AUTH_TOKEN intact.
+	if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if got := string(mustReadFile(t, settingsPath)); got != origSettings {
+		t.Fatalf("restored settings.json mismatch:\ngot:\n%s\nwant:\n%s", got, origSettings)
+	}
+}
+
+func TestClaudeWriterLegacyTargetPathSurvivesClaudeConfigDirToggleAndNewManifestUsesScope(t *testing.T) {
+	fakeHome := t.TempDir()
+	withFakeUserHome(t, fakeHome)
+
+	// 1. User configures Claude with CLAUDE_CONFIG_DIR unset (~/.claude and sibling ~/.claude.json).
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	cfgDir, err := ClaudeConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingState := filepath.Join(fakeHome, ".claude.json")
+
+	w := NewClaudeWriter(cfgDir)
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL: "https://gw.example.com/v1",
+		APIKey:  "sk-toggle-test-1234",
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	// Assert new v2 manifest emits target_scope="user_home" for sibling .claude.json and OMITS target_path!
+	rawManifest := string(mustReadFile(t, filepath.Join(w.BackupDir(), config.ManifestFile)))
+	if strings.Contains(rawManifest, `"target_path"`) {
+		t.Fatalf("new Claude v2 manifest must omit target_path:\n%s", rawManifest)
+	}
+	if !strings.Contains(rawManifest, `"target_scope": "user_home"`) {
+		t.Fatalf("expected target_scope=user_home for sibling .claude.json:\n%s", rawManifest)
+	}
+
+	// Now rewrite manifest.json into a frozen legacy v0.1.4 manifest with explicit target_path
+	// AND toggle CLAUDE_CONFIG_DIR=~/.claude (which shifts ResolveClaudeStateFile to ~/.claude/.claude.json!).
+	m, err := config.ReadManifest(w.BackupDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stRec := m.Files[".claude.json"]
+	stRec.TargetScope = ""
+	stRec.TargetPath = siblingState
+	m.Files[".claude.json"] = stRec
+	if err := config.WriteManifest(w.BackupDir(), m); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
+	if err := NewClaudeWriter(cfgDir).Restore(config.RestoreOptions{Force: false}); err != nil {
+		t.Fatalf("Restore after CLAUDE_CONFIG_DIR toggle with legacy target_path failed (UCI-2): %v", err)
+	}
+	if _, err := os.Stat(siblingState); !os.IsNotExist(err) {
+		t.Fatalf("expected sibling .claude.json cleaned up on Restore")
+	}
+}

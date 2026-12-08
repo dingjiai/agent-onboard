@@ -1,5 +1,10 @@
 package config
 
+import (
+	"errors"
+	"strings"
+)
+
 // DefaultPreview describes a single out-of-box default that a Writer will apply
 // (or leave untouched if already configured by the user).
 type DefaultPreview struct {
@@ -16,6 +21,19 @@ type WriteOptions struct {
 	APIKey   string
 	Model    string
 	TargetOS string
+}
+
+// NormalizeWriteOptions trims leading/trailing whitespace from all WriteOptions
+// fields and validates that BaseURL, APIKey, and Model are non-empty.
+func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
+	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
+	opts.APIKey = strings.TrimSpace(opts.APIKey)
+	opts.Model = strings.TrimSpace(opts.Model)
+	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
+	if opts.BaseURL == "" || opts.APIKey == "" || opts.Model == "" {
+		return opts, errors.New("BaseURL、APIKey 和 Model 均不能为空")
+	}
+	return opts, nil
 }
 
 // WriteResult describes what paths were written and where the backup lives.
