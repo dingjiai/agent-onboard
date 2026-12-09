@@ -28,10 +28,7 @@ const (
 	CommandUpdate     CommandKind = "update"
 )
 
-// Invocation is the single-pass parsed representation of CLI arguments (`ENG-P1-5`).
-// Both cmd/agent-onboard/main.go (for JSON output purity, diagnostic log gating, and
-// fatal bundle-hint gating) and internal/cli/dispatch.go consume Invocation directly
-// so pre-execution console/logger lifecycle and subcommand flag parsing can never drift.
+// Invocation is the single-pass parsed representation of CLI arguments.
 type Invocation struct {
 	Command           CommandKind
 	HelpTopic         CommandKind
@@ -60,45 +57,35 @@ const (
 	excessArgsFlagError
 )
 
-// InspectInvocation parses args in a single pass and returns its lifecycle metadata
-// (JSONMode, BundleMode, EnableDiagLog, ShowBundleHint, Command, etc.).
+// InspectInvocation parses args in a single pass and returns its lifecycle metadata.
 func InspectInvocation(args []string) Invocation {
 	inv, _ := Parse(args)
 	return inv
 }
 
+func helpInvocation(cmd, topic CommandKind) Invocation {
+	return Invocation{Command: cmd, HelpTopic: topic, ShowHelp: true}
+}
+
+func errInvocation(cmd CommandKind, diagLog, bundleHint bool) Invocation {
+	return Invocation{Command: cmd, EnableDiagLog: diagLog, ShowBundleHint: bundleHint}
+}
+
 // Parse resolves leading `--agent`, security red-line secret flags, top-level help/version
 // shortcuts, subcommands, and per-command FlagSets in a single deterministic pass.
 func Parse(args []string) (Invocation, error) {
-	// 1. Reject plaintext API key / token / secret flags globally without echoing any value (RT-NEW-5).
 	for _, arg := range args {
 		trimmed := strings.TrimSpace(arg)
-		if trimmed == "--" {
-			// Even after `--`, reject obvious secret flags below? No, keep scanning all `-` tokens
-			// so accidental `configure -- --api-key=...` is also caught safely.
-			continue
-		}
-		if !strings.HasPrefix(trimmed, "-") {
-			continue
-		}
-		if isForbiddenSecretFlagToken(trimmed) {
-			return Invocation{
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, newForbiddenSecretFlagError()
+		if trimmed != "--" && strings.HasPrefix(trimmed, "-") && isForbiddenSecretFlagToken(trimmed) {
+			return Invocation{}, newForbiddenSecretFlagError()
 		}
 	}
 
-	// 2. Extract leading `--agent` once (called 1x total instead of up to 7x).
 	leadingAgent, rest, err := ExtractLeadingAgentFlag(args)
 	if err != nil {
-		return Invocation{
-			EnableDiagLog:  true,
-			ShowBundleHint: true,
-		}, flagError("agent-onboard", err)
+		return errInvocation("", true, true), flagError("agent-onboard", err)
 	}
 
-	// 3. Zero remaining args: default onboarding/quick-menu or explicit `--agent` onboarding.
 	if len(rest) == 0 {
 		if leadingAgent != "" {
 			return Invocation{
@@ -109,298 +96,163 @@ func Parse(args []string) (Invocation, error) {
 				Configure:      engine.ConfigureOptions{Agent: leadingAgent},
 			}, nil
 		}
-		return Invocation{
-			Command:        CommandDefault,
-			EnableDiagLog:  true,
-			ShowBundleHint: true,
-		}, nil
+		return Invocation{Command: CommandDefault, EnableDiagLog: true, ShowBundleHint: true}, nil
 	}
 
 	first := strings.TrimSpace(rest[0])
-	switch {
-	case isRootHelpToken(first):
-		return Invocation{
-			Command:        CommandHelp,
-			HelpTopic:      CommandDefault,
-			ShowHelp:       true,
-			EnableDiagLog:  false,
-			ShowBundleHint: false,
-		}, nil
-
-	case isRootVersionToken(first):
-		return Invocation{
-			Command:        CommandVersion,
-			ShowVersion:    true,
-			EnableDiagLog:  false,
-			ShowBundleHint: false,
-		}, nil
+	if isRootSwitchToken(first, "help", "h") {
+		return helpInvocation(CommandHelp, CommandDefault), nil
+	}
+	if isRootSwitchToken(first, "version", "v", "V") {
+		return Invocation{Command: CommandVersion, ShowVersion: true}, nil
 	}
 
-	switch first {
-	case "doctor":
-		opts, showHelp, err := parseDoctorFlags(rest[1:])
+	type subcmdSpec struct {
+		kind      CommandKind
+		diagOnErr bool
+		excess    excessArgsStyle
+		noAgent   bool
+		bind      func(fs *flag.FlagSet, inv *Invocation)
+		finalize  func(inv *Invocation)
+	}
+
+	specs := map[string]subcmdSpec{
+		"doctor": {
+			kind: CommandDoctor, diagOnErr: true, excess: excessArgsSubcommand,
+			bind: func(fs *flag.FlagSet, inv *Invocation) {
+				fs.BoolVar(&inv.Doctor.JSON, "json", false, "")
+				fs.BoolVar(&inv.Doctor.Bundle, "bundle", false, "")
+				fs.StringVar(&inv.Doctor.BundleOut, "bundle-out", "", "")
+			},
+			finalize: func(inv *Invocation) {
+				inv.Doctor.Agent = inv.Agent
+				inv.Doctor.BundleOut = strings.TrimSpace(inv.Doctor.BundleOut)
+				if inv.Doctor.BundleOut != "" {
+					inv.Doctor.Bundle = true
+				}
+				inv.JSONMode = inv.Doctor.JSON
+				inv.BundleMode = inv.Doctor.Bundle
+				inv.EnableDiagLog = !inv.Doctor.JSON
+				inv.ShowBundleHint = !inv.Doctor.JSON && !inv.Doctor.Bundle
+			},
+		},
+		"install": {
+			kind: CommandInstall, diagOnErr: true, excess: excessArgsSubcommand,
+			finalize: func(inv *Invocation) { inv.Install.Agent = inv.Agent },
+		},
+		"configure": {
+			kind: CommandConfigure, diagOnErr: true, excess: excessArgsConfigure,
+			bind: bindConfigureFlags,
+			finalize: func(inv *Invocation) {
+				inv.Configure.Agent = inv.Agent
+				inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
+			},
+		},
+		"verify": {
+			kind: CommandVerify, diagOnErr: true, excess: excessArgsSubcommand,
+			finalize: func(inv *Invocation) { inv.Verify.Agent = inv.Agent },
+		},
+		"uninstall": {
+			kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,
+			bind: func(fs *flag.FlagSet, inv *Invocation) {
+				fs.BoolVar(&inv.Uninstall.All, "all", false, "")
+				fs.BoolVar(&inv.Uninstall.Yes, "yes", false, "")
+				fs.BoolVar(&inv.Uninstall.Force, "force", false, "")
+			},
+			finalize: func(inv *Invocation) {
+				inv.Uninstall.Agent = inv.Agent
+				inv.EnableDiagLog = false
+			},
+		},
+		"update": {
+			kind: CommandUpdate, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
+			bind: func(fs *flag.FlagSet, inv *Invocation) {
+				fs.BoolVar(&inv.Update.CheckOnly, "check", false, "")
+				fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
+			},
+		},
+	}
+
+	if spec, ok := specs[first]; ok {
+		var (
+			inv       = Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr, ShowBundleHint: true}
+			agentFlag agentFlagValue
+		)
+		showHelp, err := runSubcommandFlagSet(first, rest[1:], spec.excess, func(fs *flag.FlagSet) {
+			if !spec.noAgent {
+				fs.Var(&agentFlag, "agent", "")
+			}
+			if spec.bind != nil {
+				spec.bind(fs, &inv)
+			}
+		})
 		if err != nil {
-			return Invocation{
-				Command:        CommandDoctor,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
+			return errInvocation(spec.kind, spec.diagOnErr, true), err
+		}
+		if spec.noAgent && leadingAgent != "" {
+			return errInvocation(spec.kind, spec.diagOnErr, true), flagError(first, fmt.Errorf("%s 命令不支持 --agent 参数", first))
 		}
 		if showHelp {
-			return Invocation{
-				Command:        CommandDoctor,
-				HelpTopic:      CommandDoctor,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
+			return helpInvocation(spec.kind, spec.kind), nil
 		}
-		opts.Agent, err = mergeAgentFlag("doctor", leadingAgent, opts.Agent)
-		if err != nil {
-			return Invocation{
-				Command:        CommandDoctor,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		return Invocation{
-			Command:        CommandDoctor,
-			Agent:          opts.Agent,
-			JSONMode:       opts.JSON,
-			BundleMode:     opts.Bundle,
-			EnableDiagLog:  !opts.JSON,
-			ShowBundleHint: !opts.JSON && !opts.Bundle,
-			Doctor:         opts,
-		}, nil
-
-	case "install":
-		opts, showHelp, err := parseInstallFlags(rest[1:])
-		if err != nil {
-			return Invocation{
-				Command:        CommandInstall,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		if showHelp {
-			return Invocation{
-				Command:        CommandInstall,
-				HelpTopic:      CommandInstall,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
-		}
-		opts.Agent, err = mergeAgentFlag("install", leadingAgent, opts.Agent)
-		if err != nil {
-			return Invocation{
-				Command:        CommandInstall,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		return Invocation{
-			Command:        CommandInstall,
-			Agent:          opts.Agent,
-			EnableDiagLog:  true,
-			ShowBundleHint: true,
-			Install:        opts,
-		}, nil
-
-	case "configure":
-		opts, showHelp, err := parseConfigureFlags("configure", rest[1:])
-		if err != nil {
-			return Invocation{
-				Command:        CommandConfigure,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		if showHelp {
-			return Invocation{
-				Command:        CommandConfigure,
-				HelpTopic:      CommandConfigure,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
-		}
-		opts.Agent, err = mergeAgentFlag("configure", leadingAgent, opts.Agent)
-		if err != nil {
-			return Invocation{
-				Command:        CommandConfigure,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		return Invocation{
-			Command:           CommandConfigure,
-			Agent:             opts.Agent,
-			AllowInsecureHTTP: opts.AllowInsecureHTTP,
-			EnableDiagLog:     true,
-			ShowBundleHint:    true,
-			Configure:         opts,
-		}, nil
-
-	case "verify":
-		opts, showHelp, err := parseVerifyFlags(rest[1:])
-		if err != nil {
-			return Invocation{
-				Command:        CommandVerify,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		if showHelp {
-			return Invocation{
-				Command:        CommandVerify,
-				HelpTopic:      CommandVerify,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
-		}
-		opts.Agent, err = mergeAgentFlag("verify", leadingAgent, opts.Agent)
-		if err != nil {
-			return Invocation{
-				Command:        CommandVerify,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		return Invocation{
-			Command:        CommandVerify,
-			Agent:          opts.Agent,
-			EnableDiagLog:  true,
-			ShowBundleHint: true,
-			Verify:         opts,
-		}, nil
-
-	case "uninstall":
-		opts, showHelp, err := parseUninstallFlags(rest[1:])
-		if err != nil {
-			return Invocation{
-				Command:        CommandUninstall,
-				EnableDiagLog:  false,
-				ShowBundleHint: true,
-			}, err
-		}
-		if showHelp {
-			return Invocation{
-				Command:        CommandUninstall,
-				HelpTopic:      CommandUninstall,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
-		}
-		opts.Agent, err = mergeAgentFlag("uninstall", leadingAgent, opts.Agent)
-		if err != nil {
-			return Invocation{
-				Command:        CommandUninstall,
-				EnableDiagLog:  false,
-				ShowBundleHint: true,
-			}, err
-		}
-		return Invocation{
-			Command:        CommandUninstall,
-			Agent:          opts.Agent,
-			EnableDiagLog:  false,
-			ShowBundleHint: true,
-			Uninstall:      opts,
-		}, nil
-
-	case "update":
-		opts, showHelp, err := parseUpdateFlags(rest[1:])
-		if err != nil {
-			return Invocation{
-				Command:        CommandUpdate,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, err
-		}
-		if leadingAgent != "" {
-			return Invocation{
-				Command:        CommandUpdate,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, flagError("update", errors.New("update 命令不支持 --agent 参数"))
-		}
-		if showHelp {
-			return Invocation{
-				Command:        CommandUpdate,
-				HelpTopic:      CommandUpdate,
-				ShowHelp:       true,
-				EnableDiagLog:  false,
-				ShowBundleHint: false,
-			}, nil
-		}
-		return Invocation{
-			Command:        CommandUpdate,
-			EnableDiagLog:  true,
-			ShowBundleHint: true,
-			Update:         opts,
-		}, nil
-
-	default:
-		if strings.HasPrefix(first, "-") {
-			opts, showHelp, err := parseConfigureFlags("agent-onboard", rest)
+		if !spec.noAgent {
+			inv.Agent, err = mergeAgentFlag(first, leadingAgent, agentFlag.val)
 			if err != nil {
-				return Invocation{
-					Command:        CommandOnboarding,
-					EnableDiagLog:  true,
-					ShowBundleHint: true,
-				}, err
+				return errInvocation(spec.kind, spec.diagOnErr, true), err
 			}
-			if showHelp {
-				return Invocation{
-					Command:        CommandHelp,
-					HelpTopic:      CommandDefault,
-					ShowHelp:       true,
-					EnableDiagLog:  false,
-					ShowBundleHint: false,
-				}, nil
-			}
-			opts.Agent, err = mergeAgentFlag("agent-onboard", leadingAgent, opts.Agent)
-			if err != nil {
-				return Invocation{
-					Command:        CommandOnboarding,
-					EnableDiagLog:  true,
-					ShowBundleHint: true,
-				}, err
-			}
-			cmdKind := CommandOnboarding
-			if opts.Restore {
-				cmdKind = CommandConfigure
-			}
-			return Invocation{
-				Command:           cmdKind,
-				Agent:             opts.Agent,
-				AllowInsecureHTTP: opts.AllowInsecureHTTP,
-				EnableDiagLog:     true,
-				ShowBundleHint:    true,
-				Configure:         opts,
-			}, nil
 		}
+		if spec.finalize != nil {
+			spec.finalize(&inv)
+		}
+		return inv, nil
+	}
 
-		// Never echo unknown root positional tokens verbatim: a user who mistakenly pastes
-		// `agent-onboard <non-sk-api-secret>` must never have `<secret>` written to logs/run-*.jsonl (RT-NEW-5).
-		return Invocation{
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-			}, &ui.UserError{
-				Title: "检测到未知子命令",
-				Cause: "请检查命令拼写（为保护潜在敏感输入，已隐藏原始参数回显）。",
-				Fix:   []string{"运行 agent-onboard --help 查看所有可用命令。"},
-			}
+	if strings.HasPrefix(first, "-") {
+		var (
+			inv       = Invocation{Command: CommandOnboarding, EnableDiagLog: true, ShowBundleHint: true}
+			agentFlag agentFlagValue
+		)
+		showHelp, err := runSubcommandFlagSet("agent-onboard", rest, excessArgsConfigure, func(fs *flag.FlagSet) {
+			fs.Var(&agentFlag, "agent", "")
+			bindConfigureFlags(fs, &inv)
+		})
+		if err != nil {
+			return errInvocation(CommandOnboarding, true, true), err
+		}
+		if showHelp {
+			return helpInvocation(CommandHelp, CommandDefault), nil
+		}
+		inv.Agent, err = mergeAgentFlag("agent-onboard", leadingAgent, agentFlag.val)
+		if err != nil {
+			return errInvocation(CommandOnboarding, true, true), err
+		}
+		inv.Configure.Agent = inv.Agent
+		inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
+		if inv.Configure.Restore {
+			inv.Command = CommandConfigure
+		}
+		return inv, nil
+	}
+
+	return errInvocation("", true, true), &ui.UserError{
+		Title: "检测到未知子命令",
+		Cause: "请检查命令拼写（为保护潜在敏感输入，已隐藏原始参数回显）。",
+		Fix:   []string{"运行 agent-onboard --help 查看所有可用命令。"},
 	}
 }
 
-// ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--agent=<id>`
-// (also accepting single-dash `-agent`) placed before any subcommand.
+func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
+	fs.StringVar(&inv.Configure.BaseURL, "base-url", "", "")
+	fs.StringVar(&inv.Configure.Model, "model", "", "")
+	fs.BoolVar(&inv.Configure.Yes, "yes", false, "")
+	fs.BoolVar(&inv.Configure.Restore, "restore", false, "")
+	fs.BoolVar(&inv.Configure.Force, "force", false, "")
+	fs.BoolVar(&inv.Configure.AllowInsecureHTTP, "allow-insecure-http", false, "")
+}
+
+// ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--agent=<id>` placed before any subcommand.
 func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err error) {
-	i := 0
-	for i < len(args) {
+	for i := 0; i < len(args); {
 		a := strings.TrimSpace(args[i])
 		lower := strings.ToLower(a)
 		switch {
@@ -418,8 +270,7 @@ func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err 
 			agentID = strings.ToLower(val)
 			i += 2
 		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent="):
-			idx := strings.IndexByte(a, '=')
-			val := strings.TrimSpace(a[idx+1:])
+			val := strings.TrimSpace(a[strings.IndexByte(a, '=')+1:])
 			if val == "" || strings.HasPrefix(val, "-") {
 				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent=codex 或 --agent=claude）")
 			}
@@ -447,9 +298,7 @@ func mergeAgentFlag(cmd, leading, trailing string) (string, error) {
 	return l, nil
 }
 
-type agentFlagValue struct {
-	val string
-}
+type agentFlagValue struct{ val string }
 
 func (a *agentFlagValue) String() string {
 	if a == nil {
@@ -471,14 +320,9 @@ func (a *agentFlagValue) Set(raw string) error {
 	return nil
 }
 
-func newFlagSet(name string) *flag.FlagSet {
+func runSubcommandFlagSet(name string, args []string, excessStyle excessArgsStyle, register func(fs *flag.FlagSet)) (bool, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	return fs
-}
-
-func runSubcommandFlagSet(name string, args []string, excessStyle excessArgsStyle, register func(fs *flag.FlagSet)) (showHelp bool, err error) {
-	fs := newFlagSet(name)
 	var help bool
 	if register != nil {
 		register(fs)
@@ -524,96 +368,8 @@ func newExcessPositionalArgsError(cmd string, count int, style excessArgsStyle) 
 	}
 }
 
-func parseInstallFlags(args []string) (engine.InstallOptions, bool, error) {
-	var (
-		opts      engine.InstallOptions
-		agentFlag agentFlagValue
-	)
-	showHelp, err := runSubcommandFlagSet("install", args, excessArgsSubcommand, func(fs *flag.FlagSet) {
-		fs.Var(&agentFlag, "agent", "")
-	})
-	opts.Agent = agentFlag.val
-	return opts, showHelp, err
-}
-
-func parseVerifyFlags(args []string) (engine.VerifyOptions, bool, error) {
-	var (
-		opts      engine.VerifyOptions
-		agentFlag agentFlagValue
-	)
-	showHelp, err := runSubcommandFlagSet("verify", args, excessArgsSubcommand, func(fs *flag.FlagSet) {
-		fs.Var(&agentFlag, "agent", "")
-	})
-	opts.Agent = agentFlag.val
-	return opts, showHelp, err
-}
-
-func parseDoctorFlags(args []string) (engine.DoctorOptions, bool, error) {
-	var (
-		opts      engine.DoctorOptions
-		agentFlag agentFlagValue
-	)
-	showHelp, err := runSubcommandFlagSet("doctor", args, excessArgsSubcommand, func(fs *flag.FlagSet) {
-		fs.Var(&agentFlag, "agent", "")
-		fs.BoolVar(&opts.JSON, "json", false, "")
-		fs.BoolVar(&opts.Bundle, "bundle", false, "")
-		fs.StringVar(&opts.BundleOut, "bundle-out", "", "")
-	})
-	if err != nil || showHelp {
-		return opts, showHelp, err
-	}
-	opts.Agent = agentFlag.val
-	opts.BundleOut = strings.TrimSpace(opts.BundleOut)
-	if opts.BundleOut != "" {
-		opts.Bundle = true
-	}
-	return opts, false, nil
-}
-
-func parseConfigureFlags(name string, args []string) (engine.ConfigureOptions, bool, error) {
-	var (
-		opts      engine.ConfigureOptions
-		agentFlag agentFlagValue
-	)
-	showHelp, err := runSubcommandFlagSet(name, args, excessArgsConfigure, func(fs *flag.FlagSet) {
-		fs.Var(&agentFlag, "agent", "")
-		fs.StringVar(&opts.BaseURL, "base-url", "", "")
-		fs.StringVar(&opts.Model, "model", "", "")
-		fs.BoolVar(&opts.Yes, "yes", false, "")
-		fs.BoolVar(&opts.Restore, "restore", false, "")
-		fs.BoolVar(&opts.Force, "force", false, "")
-		fs.BoolVar(&opts.AllowInsecureHTTP, "allow-insecure-http", false, "")
-	})
-	opts.Agent = agentFlag.val
-	return opts, showHelp, err
-}
-
-func parseUninstallFlags(args []string) (engine.UninstallOptions, bool, error) {
-	var (
-		opts      engine.UninstallOptions
-		agentFlag agentFlagValue
-	)
-	showHelp, err := runSubcommandFlagSet("uninstall", args, excessArgsFlagError, func(fs *flag.FlagSet) {
-		fs.Var(&agentFlag, "agent", "")
-		fs.BoolVar(&opts.All, "all", false, "")
-		fs.BoolVar(&opts.Yes, "yes", false, "")
-		fs.BoolVar(&opts.Force, "force", false, "")
-	})
-	opts.Agent = agentFlag.val
-	return opts, showHelp, err
-}
-
-func parseUpdateFlags(args []string) (engine.UpdateOptions, bool, error) {
-	var opts engine.UpdateOptions
-	showHelp, err := runSubcommandFlagSet("update", args, excessArgsFlagError, func(fs *flag.FlagSet) {
-		fs.BoolVar(&opts.CheckOnly, "check", false, "")
-		fs.StringVar(&opts.ManifestURL, "manifest", "", "")
-	})
-	return opts, showHelp, err
-}
-
-func isRootHelpToken(tok string) bool {
-	if tok == "help" {
+func isRootSwitchToken(tok, word string, shortAliases ...string) bool {
+	if tok == word {
 		return true
 	}
 	if !strings.HasPrefix(tok, "-") {
@@ -621,7 +377,19 @@ func isRootHelpToken(tok string) bool {
 	}
 	body := strings.TrimPrefix(strings.TrimPrefix(tok, "-"), "-")
 	name, val, hasEq := strings.Cut(body, "=")
-	if !strings.EqualFold(name, "h") && !strings.EqualFold(name, "help") {
+	matched := strings.EqualFold(name, word)
+	if !matched {
+		for _, alias := range shortAliases {
+			if (len(alias) == 1 && name == alias) || (len(alias) > 1 && strings.EqualFold(name, alias)) {
+				matched = true
+				break
+			}
+		}
+		if !matched && len(shortAliases) == 1 && strings.EqualFold(name, shortAliases[0]) {
+			matched = true
+		}
+	}
+	if !matched {
 		return false
 	}
 	if !hasEq {
@@ -635,27 +403,15 @@ func isRootHelpToken(tok string) bool {
 	}
 }
 
-func isRootVersionToken(tok string) bool {
-	if tok == "version" {
-		return true
-	}
-	if !strings.HasPrefix(tok, "-") {
-		return false
-	}
-	body := strings.TrimPrefix(strings.TrimPrefix(tok, "-"), "-")
-	name, val, hasEq := strings.Cut(body, "=")
-	if name != "v" && name != "V" && !strings.EqualFold(name, "version") {
-		return false
-	}
-	if !hasEq {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(val)) {
-	case "1", "t", "true":
-		return true
-	default:
-		return false
-	}
+var forbiddenSecretFlags = map[string]struct{}{
+	"k": {}, "key": {}, "token": {}, "bearer": {}, "secret": {}, "password": {}, "passwd": {},
+	"api-key": {}, "apikey": {}, "api_key": {},
+	"auth-token": {}, "auth_token": {}, "authtoken": {},
+	"access-token": {}, "access_token": {}, "accesstoken": {},
+	"bearer-token": {}, "bearer_token": {},
+	"api-secret": {}, "api_secret": {},
+	"openai-api-key": {}, "openai_api_key": {},
+	"anthropic-api-key": {}, "anthropic_api_key": {},
 }
 
 func isForbiddenSecretFlagToken(arg string) bool {
@@ -669,22 +425,8 @@ func isForbiddenSecretFlagToken(arg string) bool {
 	}
 	name, _, _ := strings.Cut(stripped, "=")
 	name, _, _ = strings.Cut(name, ":")
-	switch name {
-	case "k",
-		"api-key", "apikey", "api_key",
-		"key",
-		"token",
-		"auth-token", "auth_token", "authtoken",
-		"access-token", "access_token", "accesstoken",
-		"bearer", "bearer-token", "bearer_token",
-		"secret", "api-secret", "api_secret",
-		"password", "passwd",
-		"openai-api-key", "openai_api_key",
-		"anthropic-api-key", "anthropic_api_key":
-		return true
-	default:
-		return false
-	}
+	_, forbidden := forbiddenSecretFlags[name]
+	return forbidden
 }
 
 func newForbiddenSecretFlagError() error {
@@ -698,67 +440,46 @@ func newForbiddenSecretFlagError() error {
 	}
 }
 
-// sanitizeFlagSetError strips any `%q` raw user value echoed by Go stdlib `flag.FlagSet`
-// (`invalid boolean value %q for -flag` or `invalid value %q for flag -flag: detail`)
-// and scrubs flag names through `internal/redact` so mistyped values never reach logs.
 func sanitizeFlagSetError(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := strings.TrimSpace(err.Error())
-
-	if strings.HasPrefix(msg, "invalid boolean value ") {
+	switch {
+	case strings.HasPrefix(msg, "invalid boolean value "):
 		if idx := strings.LastIndex(msg, " for -"); idx >= 0 {
-			rest := msg[idx+len(" for -"):]
-			flagName, _, _ := strings.Cut(rest, ":")
+			flagName, _, _ := strings.Cut(msg[idx+len(" for -"):], ":")
 			return fmt.Errorf("布尔选项 -%s 的取值无效（仅支持 true 或 false）", safeFlagLabel(flagName))
 		}
 		return errors.New("布尔选项取值无效（仅支持 true 或 false）")
-	}
-
-	if strings.HasPrefix(msg, "invalid value ") {
+	case strings.HasPrefix(msg, "invalid value "):
 		if idx := strings.Index(msg, " for flag -"); idx >= 0 {
-			rest := msg[idx+len(" for flag -"):]
-			_, detail, hasColon := strings.Cut(rest, ": ")
-			if hasColon && strings.TrimSpace(detail) != "" {
+			if _, detail, ok := strings.Cut(msg[idx+len(" for flag -"):], ": "); ok && strings.TrimSpace(detail) != "" {
 				return errors.New(redact.ScrubText(strings.TrimSpace(detail)))
 			}
 		}
 		return errors.New("选项参数取值无效")
-	}
-
-	if strings.HasPrefix(msg, "flag needs an argument: -") {
-		flagName := strings.TrimPrefix(msg, "flag needs an argument: -")
-		return fmt.Errorf("选项 -%s 缺少参数值", safeFlagLabel(flagName))
-	}
-
-	if strings.HasPrefix(msg, "flag provided but not defined: -") {
-		flagName := strings.TrimPrefix(msg, "flag provided but not defined: -")
-		label := safeFlagLabel(flagName)
+	case strings.HasPrefix(msg, "flag needs an argument: -"):
+		return fmt.Errorf("选项 -%s 缺少参数值", safeFlagLabel(strings.TrimPrefix(msg, "flag needs an argument: -")))
+	case strings.HasPrefix(msg, "flag provided but not defined: -"):
+		label := safeFlagLabel(strings.TrimPrefix(msg, "flag provided but not defined: -"))
 		if label == redact.RedactedPlaceholder {
 			return errors.New("检测到未定义的命令行选项（参数名已隐藏）")
 		}
 		return fmt.Errorf("未定义的命令行选项：-%s", label)
+	default:
+		return errors.New(redact.ScrubText(msg))
 	}
-
-	return errors.New(redact.ScrubText(msg))
 }
 
 func safeFlagLabel(raw string) string {
 	name := strings.TrimSpace(raw)
-	if name == "" || len(name) > 32 {
-		return redact.RedactedPlaceholder
-	}
-	scrubbed := redact.ScrubText("-" + name)
-	if strings.Contains(scrubbed, redact.RedactedPlaceholder) {
+	if name == "" || len(name) > 32 || strings.Contains(redact.ScrubText("-"+name), redact.RedactedPlaceholder) {
 		return redact.RedactedPlaceholder
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
-		isLower := c >= 'a' && c <= 'z'
-		isUpper := c >= 'A' && c <= 'Z'
-		isDigit := c >= '0' && c <= '9'
-		if !isLower && !isUpper && !isDigit && c != '-' && c != '_' {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return redact.RedactedPlaceholder
 		}
 	}

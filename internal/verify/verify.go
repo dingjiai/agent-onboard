@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -43,17 +44,31 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
 }
 
-// ProbeAnthropicMessages sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages.
+// ProbeAnthropicMessages sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages using x-api-key.
 func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
+	return ProbeAnthropicMessagesWithAuth(ctx, httpClient, baseURL, apiKey, model, config.AuthModeXAPIKey, proxy...)
+}
+
+// ProbeAnthropicMessagesWithAuth sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages
+// honoring either x-api-key (official) or Authorization: Bearer (OneAPI / NewAPI relays).
+func ProbeAnthropicMessagesWithAuth(
+	ctx context.Context,
+	httpClient *http.Client,
+	baseURL, apiKey, model string,
+	authMode config.AuthMode,
+	proxy ...netutil.ProxyConfig,
+) (*ProbeResult, error) {
 	normalizedBase, err := provider.NormalizeAnthropicBaseURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
 	spec := provider.ProtocolMeta[provider.ProtocolAnthropicMessages]
 	endpoint := strings.TrimRight(normalizedBase, "/") + spec.VerifyPath
-	headers := map[string]string{
-		"x-api-key":         apiKey,
-		"anthropic-version": provider.AnthropicVersion,
+	headers := map[string]string{"anthropic-version": provider.AnthropicVersion}
+	if authMode == config.AuthModeBearer {
+		headers["Authorization"] = "Bearer " + apiKey
+	} else {
+		headers["x-api-key"] = apiKey
 	}
 	payload := map[string]any{
 		"model":      model,

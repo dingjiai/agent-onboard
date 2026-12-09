@@ -24,6 +24,9 @@ type Protocol string
 const (
 	ProtocolOpenAIResponses   Protocol = "openai_responses"
 	ProtocolAnthropicMessages Protocol = "anthropic_messages"
+
+	AuthModeXAPIKey = "x_api_key"
+	AuthModeBearer  = "bearer"
 )
 
 // BaseURLTransport classifies the transport security posture of a BaseURL.
@@ -41,24 +44,59 @@ const (
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
-// ProbeModelsOptions configures protocol-aware free API validation probing.
+// ProbeModelsOptions configures protocol-aware zero-billing API validation probing.
 type ProbeModelsOptions struct {
 	Protocol       Protocol
 	BaseURL        string
 	APIKey         string
 	RequestedModel string
+	AuthModeHint   string // Optional locked auth mode ("x_api_key" or "bearer") for model re-probes
 	SelectModel    func(models []string) string
 	FallbackModel  string
 	ProxyConfig    *netutil.ProxyConfig
 }
 
-// ModelsResult captures the result of validating an API key via a zero-billing probe.
+// ModelsResult captures the result of validating an API key, auth mode, and model selection.
 type ModelsResult struct {
 	ResolvedBaseURL         string
+	AuthMode                string
 	Models                  []string
 	SelectedModel           string
 	ModelsEndpointAvailable bool
+	ResponsesVerified       bool
 }
+
+// UnsupportedModelError indicates that the endpoint and API key authenticated cleanly,
+// but the default or requested model name was rejected by the upstream service.
+// Interactive callers can prompt for a custom model ID in-place without re-asking BaseURL/Key.
+type UnsupportedModelError struct {
+	Protocol        Protocol
+	ResolvedBaseURL string
+	AuthMode        string
+	RejectedModel   string
+	Models          []string
+	StatusCode      int
+	Endpoint        string
+	Suffix          string
+}
+
+func (e *UnsupportedModelError) userErr() *ui.UserError {
+	agentFlag := ""
+	if e.Protocol == ProtocolAnthropicMessages {
+		agentFlag = " --agent claude"
+	}
+	return &ui.UserError{
+		Title: "服务商不支持当前模型名称",
+		Cause: fmt.Sprintf("请求 %s 返回 HTTP %d（当前校验模型：%s）%s", e.Endpoint, e.StatusCode, e.RejectedModel, e.Suffix),
+		Fix: []string{
+			"该服务商可能不支持当前默认模型名称，请附加 --model <模型ID> 指定接口支持的模型后重试。",
+			fmt.Sprintf("例如：agent-onboard configure%s --model deepseek-chat（或 glm-4.7 / kimi-k2）", agentFlag),
+		},
+	}
+}
+
+func (e *UnsupportedModelError) Error() string { return e.userErr().Error() }
+func (e *UnsupportedModelError) Unwrap() error { return e.userErr() }
 
 // NormalizeKey trims whitespace and verifies the key is structurally safe.
 func NormalizeKey(raw string) (string, error) {
@@ -167,8 +205,7 @@ func embeddedCredentialsError(withScheme string) error {
 	}
 }
 
-// ClassifyBaseURLTransport classifies rawURL's transport security posture into
-// https, loopback_http, private_http (RFC1918, ULA, link-local, Tailscale CGNAT), or public_plaintext_http.
+// ClassifyBaseURLTransport classifies rawURL's transport security posture.
 func ClassifyBaseURLTransport(rawURL string) BaseURLTransport {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -248,7 +285,7 @@ func CandidateBaseURLs(normalizedBase string) []string {
 	return []string{base, base + "/v1"}
 }
 
-// ProbeModels validates an API key via free GET /models on an OpenAI-compatible endpoint.
+// ProbeModels validates an API key via free GET /models and /responses preflight on an OpenAI endpoint.
 func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
 	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
 		Protocol: ProtocolOpenAIResponses,
@@ -257,7 +294,10 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 	})
 }
 
-// ProbeModelsWithOptions validates an API key using the protocol's zero-billing probe endpoint.
+// ProbeModelsWithOptions validates an API key using zero-billing protocol probes:
+//   - ProtocolOpenAIResponses: GET <base>/models + zero-token POST <base>/responses preflight
+//   - ProtocolAnthropicMessages: adaptive x-api-key -> Bearer dual-auth across GET <base>/v1/models
+//     and POST <base>/v1/messages/count_tokens.
 func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions) (*ModelsResult, error) {
 	proto := opts.Protocol
 	if proto == "" {
@@ -269,15 +309,15 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 	}
 	switch proto {
 	case ProtocolAnthropicMessages:
-		return probeAnthropicCountTokens(ctx, httpClient, opts, key)
+		return probeAnthropicDualAuth(ctx, httpClient, opts, key)
 	case ProtocolOpenAIResponses:
-		return probeOpenAIModels(ctx, httpClient, opts, key)
+		return probeOpenAIModelsAndResponses(ctx, httpClient, opts, key)
 	default:
 		return nil, fmt.Errorf("不支持的接口协议：%q", proto)
 	}
 }
 
-func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
+func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
 	base, err := NormalizeBaseURL(opts.BaseURL)
 	if err != nil {
 		return nil, err
@@ -293,8 +333,14 @@ func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 	}
 
 	candidates := CandidateBaseURLs(base)
-	var lastNotFound bool
-	var lastInvalidErr error
+	var (
+		resolvedBase  string
+		models        []string
+		selected      string
+		modelsAvail   bool
+		lastNotFound  bool
+		lastBadSchema error
+	)
 
 	for _, candidate := range candidates {
 		endpoint := strings.TrimRight(candidate, "/") + meta.ModelsProbePath
@@ -314,10 +360,10 @@ func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 		status := probeRes.StatusCode
 		switch {
 		case status >= 200 && status < 300:
-			models, ok := parseOpenAIModelsPayload(probeRes)
+			parsed, ok := parseModelsListPayload(probeRes)
 			if !ok {
 				suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
-				lastInvalidErr = &ui.UserError{
+				lastBadSchema = &ui.UserError{
 					Title: "服务商接口返回异常",
 					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不是有效的 OpenAI 模型列表 JSON%s。", endpoint, status, suffix),
 					Fix: []string{
@@ -327,20 +373,21 @@ func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 				}
 				continue
 			}
-			selected := selectFn(models)
+			resolvedBase = candidate
+			models = parsed
+			modelsAvail = true
+			selected = strings.TrimSpace(opts.RequestedModel)
+			if selected == "" {
+				selected = selectFn(models)
+			}
 			if selected == "" {
 				selected = fallback
 			}
-			return &ModelsResult{
-				ResolvedBaseURL:         candidate,
-				Models:                  models,
-				SelectedModel:           selected,
-				ModelsEndpointAvailable: true,
-			}, nil
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			return nil, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 			lastNotFound = true
+			continue
 		default:
 			suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
 			return nil, &ui.UserError{
@@ -349,17 +396,156 @@ func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。"},
 			}
 		}
+		if resolvedBase != "" {
+			break
+		}
 	}
-	if lastInvalidErr != nil {
-		return nil, lastInvalidErr
+
+	if resolvedBase == "" {
+		if lastBadSchema != nil {
+			return nil, lastBadSchema
+		}
+		if !lastNotFound {
+			return nil, errors.New("模型列表探测未返回有效结果")
+		}
+		resolvedBase = candidates[0]
+		selected = strings.TrimSpace(opts.RequestedModel)
+		if selected == "" {
+			selected = fallback
+		}
 	}
-	if lastNotFound {
-		return &ModelsResult{ResolvedBaseURL: candidates[0], SelectedModel: fallback, ModelsEndpointAvailable: false}, nil
+
+	// Zero-billing POST <resolvedBase>/responses structural preflight:
+	// Omitting required "input" guarantees 0 tokens billed while verifying both
+	// (1) the relay actually exposes /v1/responses (not Chat-Completions-only 404/405), and
+	// (2) the Bearer API key passes auth even when GET /v1/models was unauthenticated on NewAPI.
+	respVerified, respErr := preflightOpenAIResponses(ctx, httpClient, opts.ProxyConfig, resolvedBase, key, selected, models)
+	if respErr != nil {
+		return nil, respErr
 	}
-	return nil, errors.New("模型列表探测未返回有效结果")
+
+	return &ModelsResult{
+		ResolvedBaseURL:         resolvedBase,
+		AuthMode:                AuthModeBearer,
+		Models:                  models,
+		SelectedModel:           selected,
+		ModelsEndpointAvailable: modelsAvail,
+		ResponsesVerified:       respVerified,
+	}, nil
 }
 
-func parseOpenAIModelsPayload(probeRes *JSONProbeResponse) ([]string, bool) {
+func preflightOpenAIResponses(
+	ctx context.Context,
+	httpClient *http.Client,
+	proxyOverride *netutil.ProxyConfig,
+	resolvedBase, key, selectedModel string,
+	models []string,
+) (bool, error) {
+	endpoint := strings.TrimRight(resolvedBase, "/") + ProtocolMeta[ProtocolOpenAIResponses].VerifyPath
+	bodyBytes, _ := json.Marshal(map[string]any{"model": selectedModel})
+
+	probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+		HTTPClient:   httpClient,
+		ProxyConfig:  proxyOverride,
+		Timeout:      defaultHTTPTimeout,
+		MaxBodyBytes: 64 << 10,
+		Method:       http.MethodPost,
+		Endpoint:     endpoint,
+		Headers:      map[string]string{"Authorization": "Bearer " + key},
+		Body:         bodyBytes,
+		Secrets:      []string{key},
+	})
+	if reqErr != nil {
+		return false, buildConnectError(endpoint, reqErr, key, proxyCfg)
+	}
+
+	status := probeRes.StatusCode
+	suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
+	lowerMsg := strings.ToLower(probeRes.ErrorMessage)
+
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return false, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
+
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+		if isModelNotFoundMessage(lowerMsg) {
+			return false, &UnsupportedModelError{
+				Protocol:        ProtocolOpenAIResponses,
+				ResolvedBaseURL: resolvedBase,
+				AuthMode:        AuthModeBearer,
+				RejectedModel:   selectedModel,
+				Models:          models,
+				StatusCode:      status,
+				Endpoint:        endpoint,
+				Suffix:          suffix,
+			}
+		}
+		return false, buildResponsesUnsupportedError(endpoint, status, suffix)
+
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		if isModelNotFoundMessage(lowerMsg) {
+			return false, &UnsupportedModelError{
+				Protocol:        ProtocolOpenAIResponses,
+				ResolvedBaseURL: resolvedBase,
+				AuthMode:        AuthModeBearer,
+				RejectedModel:   selectedModel,
+				Models:          models,
+				StatusCode:      status,
+				Endpoint:        endpoint,
+				Suffix:          suffix,
+			}
+		}
+		// Missing "input" schema rejection proves /responses exists and auth passed with 0 tokens billed!
+		return true, nil
+
+	case status >= 200 && status < 300:
+		if probeRes.HasErrorPayload {
+			if strings.Contains(lowerMsg, "invalid url") || strings.Contains(lowerMsg, "not implemented") || strings.Contains(lowerMsg, "unsupported path") {
+				return false, buildResponsesUnsupportedError(endpoint, status, suffix)
+			}
+			if strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "incorrect api key") {
+				return false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+			}
+		}
+		return true, nil
+
+	case status == http.StatusTooManyRequests:
+		// 429 confirms route exists and auth was not 401/403/404.
+		return true, nil
+
+	default:
+		return false, &ui.UserError{
+			Title: "服务商 Responses 接口返回异常",
+			Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", endpoint, status, suffix),
+			Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
+		}
+	}
+}
+
+func buildResponsesUnsupportedError(endpoint string, status int, suffix string) error {
+	return &ui.UserError{
+		Title: "该服务商未开放 Codex CLI 必需的 Responses 接口",
+		Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s（该中转接口可能仅支持旧版 /v1/chat/completions，未开放 /v1/responses）。", endpoint, status, suffix),
+		Fix: []string{
+			"请联系服务商确认或升级中转网关（如最新版 NewAPI）以开启 OpenAI Responses API（/v1/responses）。",
+			"也可更换支持 Responses 协议的服务商，或改用 Claude Code 助手（agent-onboard --agent claude）。",
+		},
+	}
+}
+
+func isModelNotFoundMessage(lowerMsg string) bool {
+	if lowerMsg == "" || !strings.Contains(lowerMsg, "model") {
+		return false
+	}
+	for _, pat := range []string{"not found", "does not exist", "not support", "unsupported", "invalid model", "unknown model", "无可用渠道", "模型不存在", "不支持"} {
+		if strings.Contains(lowerMsg, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseModelsListPayload(probeRes *JSONProbeResponse) ([]string, bool) {
 	if probeRes == nil || probeRes.HasErrorPayload {
 		return nil, false
 	}
@@ -386,21 +572,86 @@ func parseOpenAIModelsPayload(probeRes *JSONProbeResponse) ([]string, bool) {
 	return models, true
 }
 
-func probeAnthropicCountTokens(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
+func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
 	base, err := NormalizeAnthropicBaseURL(opts.BaseURL)
 	if err != nil {
 		return nil, err
 	}
 	meta := ProtocolMeta[ProtocolAnthropicMessages]
-	probeModel := strings.TrimSpace(opts.RequestedModel)
-	if probeModel == "" {
-		probeModel = strings.TrimSpace(opts.FallbackModel)
-	}
-	if probeModel == "" {
-		probeModel = meta.DefaultModel
+	fallback := strings.TrimSpace(opts.FallbackModel)
+	if fallback == "" {
+		fallback = meta.DefaultModel
 	}
 
-	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
+	authOrder := []string{AuthModeXAPIKey, AuthModeBearer}
+	if opts.AuthModeHint == AuthModeBearer {
+		authOrder = []string{AuthModeBearer, AuthModeXAPIKey}
+	} else if opts.AuthModeHint == AuthModeXAPIKey {
+		authOrder = []string{AuthModeXAPIKey}
+	}
+
+	makeHeaders := func(mode string) map[string]string {
+		h := map[string]string{"anthropic-version": AnthropicVersion}
+		if mode == AuthModeBearer {
+			h["Authorization"] = "Bearer " + key
+		} else {
+			h["x-api-key"] = key
+		}
+		return h
+	}
+
+	// Step 1: Attempt GET <base>/v1/models with adaptive x-api-key -> Bearer fallback
+	// so OneAPI/NewAPI & official Anthropic endpoints expose real available models!
+	var (
+		discoveredModels []string
+		lockedAuthMode   string
+		modelsListOK     bool
+	)
+	modelsEndpoint := strings.TrimRight(base, "/") + "/v1/models"
+	for _, mode := range authOrder {
+		res, _, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+			HTTPClient:   httpClient,
+			ProxyConfig:  opts.ProxyConfig,
+			Timeout:      defaultHTTPTimeout,
+			MaxBodyBytes: 2 << 20,
+			Method:       http.MethodGet,
+			Endpoint:     modelsEndpoint,
+			Headers:      makeHeaders(mode),
+			Secrets:      []string{key},
+		})
+		if reqErr != nil {
+			// Defer connection error reporting to Step 2 count_tokens so behavior is unified.
+			break
+		}
+		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			if parsed, ok := parseModelsListPayload(res); ok && len(parsed) > 0 {
+				discoveredModels = parsed
+				lockedAuthMode = mode
+				modelsListOK = true
+			}
+			break
+		}
+		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+			continue
+		}
+		break
+	}
+
+	probeModel := strings.TrimSpace(opts.RequestedModel)
+	if probeModel == "" && len(discoveredModels) > 0 && opts.SelectModel != nil {
+		probeModel = strings.TrimSpace(opts.SelectModel(discoveredModels))
+	}
+	if probeModel == "" {
+		probeModel = fallback
+	}
+
+	// Step 2: Verify Anthropic Messages protocol via POST <base>/v1/messages/count_tokens
+	// with x-api-key -> Bearer dual-auth fallback.
+	ctAuthOrder := authOrder
+	if lockedAuthMode != "" {
+		ctAuthOrder = []string{lockedAuthMode}
+	}
+	ctEndpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
 	bodyBytes, err := json.Marshal(map[string]any{
 		"model":    probeModel,
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
@@ -409,57 +660,112 @@ func probeAnthropicCountTokens(ctx context.Context, httpClient *http.Client, opt
 		return nil, err
 	}
 
-	probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
-		HTTPClient:   httpClient,
-		ProxyConfig:  opts.ProxyConfig,
-		Timeout:      defaultHTTPTimeout,
-		MaxBodyBytes: 64 << 10,
-		Method:       http.MethodPost,
-		Endpoint:     endpoint,
-		Headers:      map[string]string{"x-api-key": key, "anthropic-version": AnthropicVersion},
-		Body:         bodyBytes,
-		Secrets:      []string{key},
-	})
-	if reqErr != nil {
-		return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
-	}
+	var lastUnauthStatus int
+	var lastUnauthMsg, lastUnauthReqID string
 
-	status := probeRes.StatusCode
-	suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
-	switch {
-	case status >= 200 && status < 300:
-		var obj map[string]json.RawMessage
-		if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || !hasNonNullField(obj, "input_tokens") {
+	for _, mode := range ctAuthOrder {
+		probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+			HTTPClient:   httpClient,
+			ProxyConfig:  opts.ProxyConfig,
+			Timeout:      defaultHTTPTimeout,
+			MaxBodyBytes: 64 << 10,
+			Method:       http.MethodPost,
+			Endpoint:     ctEndpoint,
+			Headers:      makeHeaders(mode),
+			Body:         bodyBytes,
+			Secrets:      []string{key},
+		})
+		if reqErr != nil {
+			return nil, buildConnectError(ctEndpoint, reqErr, key, proxyCfg)
+		}
+
+		status := probeRes.StatusCode
+		suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
+		switch {
+		case status >= 200 && status < 300:
+			var obj map[string]json.RawMessage
+			if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || !hasNonNullField(obj, "input_tokens") {
+				if modelsListOK {
+					// Relay supports /v1/models and /v1/messages but returned non-standard stub on count_tokens.
+					if !probeRes.HasErrorPayload {
+						return &ModelsResult{
+							ResolvedBaseURL:         base,
+							AuthMode:                mode,
+							Models:                  discoveredModels,
+							SelectedModel:           probeModel,
+							ModelsEndpointAvailable: true,
+						}, nil
+					}
+				}
+				return nil, &ui.UserError{
+					Title: "服务商接口返回异常",
+					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不符合 Anthropic count_tokens JSON 格式%s。", ctEndpoint, status, suffix),
+					Fix: []string{
+						"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
+						"检查 API Key 是否有效，或稍后重试。",
+					},
+				}
+			}
+			return &ModelsResult{
+				ResolvedBaseURL:         base,
+				AuthMode:                mode,
+				Models:                  discoveredModels,
+				SelectedModel:           probeModel,
+				ModelsEndpointAvailable: true,
+			}, nil
+
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+			lastUnauthStatus = status
+			lastUnauthMsg = probeRes.ErrorMessage
+			lastUnauthReqID = probeRes.RequestID
+			continue
+
+		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+			if isModelNotFoundMessage(strings.ToLower(probeRes.ErrorMessage)) {
+				return nil, &UnsupportedModelError{
+					Protocol:        ProtocolAnthropicMessages,
+					ResolvedBaseURL: base,
+					AuthMode:        mode,
+					RejectedModel:   probeModel,
+					Models:          discoveredModels,
+					StatusCode:      status,
+					Endpoint:        ctEndpoint,
+					Suffix:          suffix,
+				}
+			}
+			return &ModelsResult{
+				ResolvedBaseURL:         base,
+				AuthMode:                mode,
+				Models:                  discoveredModels,
+				SelectedModel:           probeModel,
+				ModelsEndpointAvailable: modelsListOK,
+			}, nil
+
+		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+			return nil, &UnsupportedModelError{
+				Protocol:        ProtocolAnthropicMessages,
+				ResolvedBaseURL: base,
+				AuthMode:        mode,
+				RejectedModel:   probeModel,
+				Models:          discoveredModels,
+				StatusCode:      status,
+				Endpoint:        ctEndpoint,
+				Suffix:          suffix,
+			}
+
+		default:
 			return nil, &ui.UserError{
 				Title: "服务商接口返回异常",
-				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不符合 Anthropic count_tokens JSON 格式%s。", endpoint, status, suffix),
-				Fix: []string{
-					"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
-					"检查 API Key 是否有效，或稍后重试。",
-				},
+				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", ctEndpoint, status, suffix),
+				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
 			}
 		}
-		return &ModelsResult{ResolvedBaseURL: base, SelectedModel: probeModel, ModelsEndpointAvailable: true}, nil
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return nil, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
-	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
-		return &ModelsResult{ResolvedBaseURL: base, SelectedModel: probeModel, ModelsEndpointAvailable: false}, nil
-	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-		return nil, &ui.UserError{
-			Title: "服务商拒绝了默认模型校验请求",
-			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d（当前校验模型：%s）%s", endpoint, status, probeModel, suffix),
-			Fix: []string{
-				"该服务商可能不支持当前默认模型名称，请附加 --model <模型ID> 指定接口支持的模型后重试。",
-				"例如：agent-onboard configure --agent claude --model <你的模型ID>",
-			},
-		}
-	default:
-		return nil, &ui.UserError{
-			Title: "服务商接口返回异常",
-			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", endpoint, status, suffix),
-			Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
-		}
 	}
+
+	if lastUnauthStatus != 0 {
+		return nil, buildUnauthorizedError(lastUnauthStatus, lastUnauthMsg, lastUnauthReqID)
+	}
+	return nil, errors.New("Anthropic 接口校验未返回有效结果")
 }
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {

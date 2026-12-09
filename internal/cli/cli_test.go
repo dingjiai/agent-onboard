@@ -76,19 +76,23 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 				},
 			},
 		),
-		AppHome:             filepath.Join(root, "app-home"),
-		CodexHome:           filepath.Join(root, "codex-home"),
-		ClaudeHome:          filepath.Join(root, "claude-home"),
-		PathStore:           &memPathStore{},
-		MachinePathStore:    &memPathStore{},
-		ProxyOverride:       &direct,
-		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		ExePathFn:           func() (string, error) { return fakeExe, nil },
-		DesktopDirFn:        func() (string, error) { return filepath.Join(root, "desktop"), nil },
-		BundleUserHomeDirFn: func() (string, error) { return filepath.Join(root, "user-home"), nil },
-		BundleCwdFn:         func() (string, error) { return filepath.Join(root, "cwd"), nil },
-		BundleTempDirFn:     func() string { return filepath.Join(root, "temp") },
-		DoubleClickCheckFn:  func() bool { return false },
+		AppHome: filepath.Join(root, "app-home"),
+		AgentHomes: map[string]string{
+			"codex":  filepath.Join(root, "codex-home"),
+			"claude": filepath.Join(root, "claude-home"),
+		},
+		PathStore:        &memPathStore{},
+		MachinePathStore: &memPathStore{},
+		ProxyOverride:    &direct,
+		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		ExePathFn:        func() (string, error) { return fakeExe, nil },
+		BundlePaths: &engine.BundlePathHooks{
+			DesktopDirFn:  func() (string, error) { return filepath.Join(root, "desktop"), nil },
+			UserHomeDirFn: func() (string, error) { return filepath.Join(root, "user-home"), nil },
+			CwdFn:         func() (string, error) { return filepath.Join(root, "cwd"), nil },
+			TempDirFn:     func() string { return filepath.Join(root, "temp") },
+		},
+		DoubleClickCheckFn: func() bool { return false },
 	}
 	for _, fn := range opts {
 		if fn != nil {
@@ -191,8 +195,8 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 			e.Version = "0.2.0-test"
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 			e.AppHome = appHome
-			e.CodexHome = codexHome
-			e.ClaudeHome = claudeHome
+			e.SetAgentHome("codex", codexHome)
+			e.SetAgentHome("claude", claudeHome)
 			e.HTTPClient = srv.Client()
 			e.NodeMirrorBase = srv.URL + "/node"
 			e.NpmRegistry = srv.URL + "/npm/"
@@ -260,11 +264,19 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4-codex"}]}`))
 		case "/v1/responses":
-			responsesHitCount++
 			if r.Header.Get("Authorization") != "Bearer "+secret {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			var reqObj map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqObj)
+			if _, hasInput := reqObj["input"]; !hasInput {
+				// Wave 4 zero-billing preflight omits "input" -> 400 missing input (0 tokens billed)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			responsesHitCount++
 			_, _ = w.Write([]byte(`{"id":"resp_e2e","object":"response","output_text":"你好"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -283,7 +295,7 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 
 	// Interactive input: agent choice 1 (Codex CLI) + BaseURL + confirm y (API key comes via ReadSecretFn).
 	var out, errOut bytes.Buffer
-	printer := ui.NewPrinter(strings.NewReader("1\n"+srv.URL+"\ny\n"), &out, &errOut)
+	printer := ui.NewPrinter(strings.NewReader("1\n"+srv.URL+"\n\ny\n"), &out, &errOut)
 	printer.IsTTYFunc = func() bool { return true }
 	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
 
@@ -292,8 +304,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 		e.Version = "0.1.0-test"
 		e.UI = printer
 		e.AppHome = appHome
-		e.CodexHome = codexHome
-		e.ClaudeHome = claudeHome
+		e.SetAgentHome("codex", codexHome)
+		e.SetAgentHome("claude", claudeHome)
 		e.HTTPClient = srv.Client()
 		e.NodeMirrorBase = srv.URL + "/node"
 		e.NpmRegistry = srv.URL + "/npm/"
@@ -600,7 +612,7 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 				e.NpmRegistry = srv.URL
 				e.ProxyOverride = &direct
 				e.NowFn = fixedNow
-				e.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+				e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 				e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
 				e.DetectOpts = &detect.Options{
 					MirrorCheckURL: srv.URL,
@@ -776,6 +788,13 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
 		case "/v1/messages/count_tokens":
 			if r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" || r.Header.Get("anthropic-version") != "2023-06-01" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -810,8 +829,8 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		e.Version = "0.3.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.AppHome = appHome
-		e.CodexHome = codexHome
-		e.ClaudeHome = claudeHome
+		e.SetAgentHome("codex", codexHome)
+		e.SetAgentHome("claude", claudeHome)
 		e.HTTPClient = srv.Client()
 		e.NpmRegistry = srv.URL + "/npm/"
 		e.ProxyOverride = &direct

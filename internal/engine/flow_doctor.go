@@ -31,8 +31,7 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 }
 
 // RunDoctorWithOptions executes strictly read-only environment diagnostics in human-readable
-// or pure v0.2 JSON mode (`schema_version: 2`, zero legacy top-level codex_* fields),
-// optionally exporting a redacted diagnostic ZIP bundle before returning.
+// or pure v0.2 JSON mode (`schema_version: 2`), optionally exporting a redacted diagnostic ZIP bundle.
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
 	rep, _, err := e.runDoctorInternal(ctx, opts)
 	return rep, err
@@ -79,7 +78,6 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		mirrorCheckURL = install.DefaultNpmRegistry
 	}
 	primaryTargetHome := e.resolvePrimaryDoctorTargetHome(targetAdapter)
-	exePathFn := e.exePathFunc()
 	dOpts := detect.Options{
 		AppHome:        e.AppHome,
 		TargetHome:     primaryTargetHome,
@@ -88,7 +86,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		ProxyOverride:  e.ProxyOverride,
 		EnvAuditFn:     e.EnvAuditFn,
 		NowFn:          e.NowFn,
-		ExePathFn:      exePathFn,
+		ExePathFn:      e.ExePathFn,
 	}
 	if e.DetectOpts != nil {
 		dOpts = *e.DetectOpts
@@ -114,7 +112,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 			dOpts.NowFn = e.NowFn
 		}
 		if dOpts.ExePathFn == nil {
-			dOpts.ExePathFn = exePathFn
+			dOpts.ExePathFn = e.ExePathFn
 		}
 	}
 
@@ -238,7 +236,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	}
 
 	env := doctorJSONEnvelope{
-		SchemaVersion: state.CurrentSchemaVersion, // v0.2 unified schema_version: 2
+		SchemaVersion: state.CurrentSchemaVersion,
 		Version:       e.Version,
 		Report:        rep,
 	}
@@ -278,6 +276,10 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 			_ = e.UI.Logger.Sync()
 		}
 		agentHomes, deniedFiles, excludedDirs := e.collectBundleSecurityRules(targetAdapter)
+		var hooks BundlePathHooks
+		if e.BundlePaths != nil {
+			hooks = *e.BundlePaths
+		}
 		bundleRes, bundleErr := diagbundle.Create(diagbundle.Options{
 			AppHome:           e.AppHome,
 			CodexHome:         e.configHomeOverrideFor("codex"),
@@ -289,10 +291,10 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 			OutputPath:        bundleOut,
 			Secrets:           e.UI.Secrets(),
 			NowFn:             e.NowFn,
-			DesktopDirFn:      e.DesktopDirFn,
-			UserHomeDirFn:     e.BundleUserHomeDirFn,
-			CwdFn:             e.BundleCwdFn,
-			TempDirFn:         e.BundleTempDirFn,
+			DesktopDirFn:      hooks.DesktopDirFn,
+			UserHomeDirFn:     hooks.UserHomeDirFn,
+			CwdFn:             hooks.CwdFn,
+			TempDirFn:         hooks.TempDirFn,
 		})
 		if bundleErr != nil {
 			var ue *ui.UserError

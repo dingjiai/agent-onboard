@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,16 +18,30 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+type preparedConfig struct {
+	deps      agent.RuntimeDeps
+	writer    config.Writer
+	writeOpts config.WriteOptions
+}
+
 // RunConfigure prompts for BaseURL & API Key (no echo), enforces transport security
-// policy, verifies via free model/token probe, auto-selects the model,
-// backs up existing agent config, previews safe out-of-box defaults, and writes merged files.
+// policy, verifies via dual-auth / zero-billing protocol probes, supports interactive
+// model selection, previews defaults, and writes merged files with immutable .bak backups.
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	return e.withInstanceLock(func() error {
 		adapter, err := e.resolveTargetAgent(opts.Agent, true)
 		if err != nil {
 			return err
 		}
-		_, _, err = e.runConfigureInternal(ctx, adapter, opts)
+		if opts.Restore {
+			_, err := e.runRestoreInternal(adapter, opts)
+			return err
+		}
+		prep, cancelled, err := e.prepareConfiguration(ctx, adapter, opts)
+		if err != nil || cancelled {
+			return err
+		}
+		_, err = e.commitConfiguration(adapter, prep)
 		return err
 	})
 }
@@ -37,11 +53,55 @@ func normalizeBaseURLForProtocol(protocol provider.Protocol, raw string) (string
 	return provider.NormalizeBaseURL(raw)
 }
 
-func (e *Engine) runConfigureInternal(
+func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions) (bool, error) {
+	meta := adapter.Meta()
+	deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
+	writer, err := adapter.Config(deps)
+	if err != nil {
+		return false, err
+	}
+	if !opts.Yes {
+		ok, err := e.UI.Confirm(fmt.Sprintf("确认将 %s 配置还原到首次写入前的备份？(y/N): ", meta.DisplayName))
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			e.UI.Info("已取消还原。")
+			return true, nil
+		}
+	}
+	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
+		return false, err
+	}
+	st, stErr := e.loadOrRecoverState()
+	if stErr != nil {
+		return false, fmt.Errorf("配置已还原，但读取托管状态文件失败：%w", stErr)
+	}
+	changed := false
+	if ag := st.Agents[meta.ID]; ag != nil {
+		if ag.BackupDir != "" {
+			ag.BackupDir = ""
+			changed = true
+		}
+		if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
+			delete(st.Agents, meta.ID)
+			changed = true
+		}
+	}
+	if changed {
+		if saveErr := state.Save(e.AppHome, st); saveErr != nil {
+			return false, fmt.Errorf("配置已还原，但更新托管状态文件失败：%w", saveErr)
+		}
+	}
+	e.UI.OK(fmt.Sprintf("%s 配置已成功还原至备份版本。", meta.DisplayName))
+	return false, nil
+}
+
+func (e *Engine) prepareConfiguration(
 	ctx context.Context,
 	adapter agent.Adapter,
 	opts ConfigureOptions,
-) (writeRes *config.WriteResult, cancelled bool, err error) {
+) (*preparedConfig, bool, error) {
 	meta := adapter.Meta()
 	targetOS := e.resolvedTargetOS(nil)
 
@@ -59,44 +119,6 @@ func (e *Engine) runConfigureInternal(
 		return nil, false, err
 	}
 
-	if opts.Restore {
-		if !opts.Yes {
-			ok, err := e.UI.Confirm(fmt.Sprintf("确认将 %s 配置还原到首次写入前的备份？(y/N): ", meta.DisplayName))
-			if err != nil {
-				return nil, false, err
-			}
-			if !ok {
-				e.UI.Info("已取消还原。")
-				return nil, true, nil
-			}
-		}
-		if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
-			return nil, false, err
-		}
-		st, stErr := e.loadOrRecoverState()
-		if stErr != nil {
-			return nil, false, fmt.Errorf("配置已还原，但读取托管状态文件失败：%w", stErr)
-		}
-		changed := false
-		if ag := st.Agents[meta.ID]; ag != nil {
-			if ag.BackupDir != "" {
-				ag.BackupDir = ""
-				changed = true
-			}
-			if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
-				delete(st.Agents, meta.ID)
-				changed = true
-			}
-		}
-		if changed {
-			if saveErr := state.Save(e.AppHome, st); saveErr != nil {
-				return nil, false, fmt.Errorf("配置已还原，但更新托管状态文件失败：%w", saveErr)
-			}
-		}
-		e.UI.OK(fmt.Sprintf("%s 配置已成功还原至备份版本。", meta.DisplayName))
-		return nil, false, nil
-	}
-
 	e.emitProxyNoticeOnce(proxyCfg)
 
 	for _, envVar := range meta.ConflictEnvVars {
@@ -107,9 +129,9 @@ func (e *Engine) runConfigureInternal(
 
 	e.UI.Info(fmt.Sprintf("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 %s 配置目录，绝不上传。", meta.DisplayName))
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		e.UI.Info("本工具默认只调用免费 /v1/messages/count_tokens 接口校验 Key，不会主动产生对话费用。")
+		e.UI.Info("本工具默认只调用免费 /v1/messages/count_tokens 接口校验 Key（自动兼容官方与第三方中转双鉴权），不会主动产生对话费用。")
 	} else {
-		e.UI.Info("本工具默认只调用免费模型列表接口校验 Key 并自动选模，不会主动产生对话费用。")
+		e.UI.Info("本工具默认只调用免费模型列表接口与零扣费 /responses 预检校验 Key，不会主动产生对话费用。")
 	}
 
 	rawBase := strings.TrimSpace(opts.BaseURL)
@@ -117,6 +139,8 @@ func (e *Engine) runConfigureInternal(
 		rawBase = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_BASE_URL"))
 	}
 	rawKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
+	requestedModel := strings.TrimSpace(opts.Model)
+	authHint := ""
 
 	basePrompt := "请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）："
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
@@ -130,6 +154,7 @@ func (e *Engine) runConfigureInternal(
 		notifiedPrivateBase   string
 		confirmedInsecureBase string
 	)
+
 	for attempt := 1; attempt <= 3; attempt++ {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
@@ -218,11 +243,13 @@ func (e *Engine) runConfigureInternal(
 		} else {
 			e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
 		}
+
 		res, pErr := provider.ProbeModelsWithOptions(ctx, probeClient, provider.ProbeModelsOptions{
 			Protocol:       meta.Protocol,
 			BaseURL:        rawBase,
 			APIKey:         apiKey,
-			RequestedModel: strings.TrimSpace(opts.Model),
+			RequestedModel: requestedModel,
+			AuthModeHint:   authHint,
 			SelectModel: func(models []string) string {
 				picked, isFallback := adapter.SelectModel(models)
 				if isFallback {
@@ -237,6 +264,19 @@ func (e *Engine) runConfigureInternal(
 			if ctx.Err() != nil || errors.Is(pErr, context.Canceled) {
 				return nil, false, pErr
 			}
+			var unsupportedErr *provider.UnsupportedModelError
+			if errors.As(pErr, &unsupportedErr) && e.UI.IsTTY() && !opts.Yes && attempt < 3 {
+				e.UI.Warn(fmt.Sprintf("接口连接与 API Key 均已连通，但该服务商不支持模型 %q。", unsupportedErr.RejectedModel))
+				customModel, mErr := e.promptCustomModelID(unsupportedErr.Models, meta.Protocol)
+				if mErr != nil {
+					return nil, false, mErr
+				}
+				if customModel != "" {
+					requestedModel = customModel
+					authHint = unsupportedErr.AuthMode
+					continue
+				}
+			}
 			if !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, pErr
 			}
@@ -244,6 +284,7 @@ func (e *Engine) runConfigureInternal(
 			e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
 			rawBase = ""
 			rawKey = ""
+			authHint = ""
 			continue
 		}
 		if ctx.Err() != nil {
@@ -253,31 +294,41 @@ func (e *Engine) runConfigureInternal(
 		break
 	}
 
-	explicitModel := strings.TrimSpace(opts.Model)
-	selectedModel := explicitModel
+	selectedModel := requestedModel
 	if selectedModel == "" {
 		selectedModel = probeRes.SelectedModel
 	}
+
 	verifyCmd := "agent-onboard verify"
 	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
 		verifyCmd = "agent-onboard verify --agent " + meta.ID
 	}
-	modelLabel := "已为你使用默认模型"
-	autoModelLabel := "已自动为你选择默认模型"
-	if explicitModel != "" {
-		modelLabel = "已按你的指定设置默认模型"
-		autoModelLabel = "已按你的指定设置默认模型"
-	}
+
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		authLabel := "x-api-key"
+		if probeRes.AuthMode == provider.AuthModeBearer {
+			authLabel = "Bearer Token（中转兼容模式）"
+		}
 		if probeRes.ModelsEndpointAvailable {
-			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验），%s：%s（后续随时可改）。", modelLabel, selectedModel))
+			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验，鉴权方式：%s），推荐模型：%s（后续随时可改）。", authLabel, selectedModel))
 		} else {
-			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），%s %s；配置完成后可运行 %s 实测。", modelLabel, selectedModel, verifyCmd))
+			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），暂选默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
 		}
 	} else if probeRes.ModelsEndpointAvailable {
-		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），%s：%s（后续随时可改）。", len(probeRes.Models), autoModelLabel, selectedModel))
+		e.UI.OK(fmt.Sprintf("Key 与 /responses 协议预检通过（共检测到 %d 个可用模型），已自动为你推荐默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
 	} else {
-		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），/responses 预检已通过，暂选默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+	}
+
+	// Interactive model picker when --model was not explicitly pinned on CLI.
+	if strings.TrimSpace(opts.Model) == "" && requestedModel == "" && e.UI.IsTTY() && !opts.Yes {
+		picked, pickErr := e.promptInteractiveModelChoice(probeRes.Models, selectedModel, meta.Protocol)
+		if pickErr != nil {
+			return nil, false, pickErr
+		}
+		if picked != "" {
+			selectedModel = picked
+		}
 	}
 
 	previews, pErr := writer.PreviewDefaults(targetOS)
@@ -289,6 +340,13 @@ func (e *Engine) runConfigureInternal(
 	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
 	e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
 	e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
+	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		if probeRes.AuthMode == provider.AuthModeBearer {
+			e.UI.Println("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer 中转兼容）")
+		} else {
+			e.UI.Println("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key 标准模式）")
+		}
+	}
 	e.UI.Printf("  • 默认模型：%s\n", selectedModel)
 	for _, p := range previews {
 		if label := strings.TrimSpace(p.Label); label != "" {
@@ -307,14 +365,24 @@ func (e *Engine) runConfigureInternal(
 		}
 	}
 
-	writeRes, err = writer.Write(config.WriteOptions{
-		BaseURL:  probeRes.ResolvedBaseURL,
-		APIKey:   apiKey,
-		Model:    selectedModel,
-		TargetOS: targetOS,
-	})
+	return &preparedConfig{
+		deps:   deps,
+		writer: writer,
+		writeOpts: config.WriteOptions{
+			BaseURL:  probeRes.ResolvedBaseURL,
+			APIKey:   apiKey,
+			Model:    selectedModel,
+			TargetOS: targetOS,
+			AuthMode: config.AuthMode(probeRes.AuthMode),
+		},
+	}, false, nil
+}
+
+func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig) (*config.WriteResult, error) {
+	meta := adapter.Meta()
+	writeRes, err := prep.writer.Write(prep.writeOpts)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for _, w := range writeRes.Warnings {
 		if trimmed := strings.TrimSpace(w); trimmed != "" {
@@ -324,10 +392,10 @@ func (e *Engine) runConfigureInternal(
 
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
-		return nil, false, fmt.Errorf("配置已写入，但加载托管状态文件失败：%w", stErr)
+		return nil, fmt.Errorf("配置已写入，但加载托管状态文件失败：%w", stErr)
 	}
 	ag := st.EnsureAgent(meta.ID)
-	if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+	if cfgHome, hErr := adapter.ConfigHome(prep.deps); hErr == nil && cfgHome != "" {
 		ag.ConfigHome = cfgHome
 	}
 	if writeRes.BackupDir != "" {
@@ -336,9 +404,127 @@ func (e *Engine) runConfigureInternal(
 	st.MarkAgentStep(meta.ID, "configure")
 	st.MarkStep("configure")
 	if saveErr := state.Save(e.AppHome, st); saveErr != nil {
-		return nil, false, fmt.Errorf("配置已写入，但保存托管状态文件失败：%w", saveErr)
+		return nil, fmt.Errorf("配置已写入，但保存托管状态文件失败：%w", saveErr)
 	}
 
 	e.UI.OK("配置写入完成！备份保存在：" + writeRes.BackupDir)
-	return writeRes, false, nil
+	return writeRes, nil
+}
+
+func (e *Engine) promptCustomModelID(discovered []string, proto provider.Protocol) (string, error) {
+	examples := "deepseek-chat / glm-4.7 / kimi-k2 / claude-sonnet-4-5"
+	if proto == provider.ProtocolOpenAIResponses {
+		examples = "gpt-5.4-codex / gpt-4o / o3"
+	}
+	if len(discovered) > 0 {
+		limit := min(5, len(discovered))
+		examples = strings.Join(discovered[:limit], " / ")
+	}
+	line, err := e.UI.PromptLine(fmt.Sprintf("请输入你的服务商支持的模型 ID（例如 %s）：", examples))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func (e *Engine) promptInteractiveModelChoice(models []string, recommended string, proto provider.Protocol) (string, error) {
+	var choices []string
+	if recommended != "" {
+		choices = append(choices, recommended)
+	}
+	for _, m := range models {
+		m = strings.TrimSpace(m)
+		if m != "" && !slices.Contains(choices, m) {
+			choices = append(choices, m)
+			if len(choices) >= 5 {
+				break
+			}
+		}
+	}
+
+	if len(choices) <= 1 {
+		for tries := 0; tries < 3; tries++ {
+			raw, err := e.UI.PromptLine(fmt.Sprintf("模型确认：直接按回车使用 %s，或输入 M 手动填写自定义模型 ID：", recommended))
+			if err != nil {
+				return "", err
+			}
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || trimmed == "1" {
+				return recommended, nil
+			}
+			if strings.EqualFold(trimmed, "m") {
+				custom, cErr := e.promptCustomModelID(models, proto)
+				if cErr != nil || custom == "" {
+					return recommended, cErr
+				}
+				return custom, nil
+			}
+			if looksLikeModelID(trimmed) {
+				return trimmed, nil
+			}
+			e.UI.Warn("无效输入：请直接按回车采用推荐模型，或输入 M 手动填写模型 ID。")
+		}
+		return recommended, nil
+	}
+
+	e.UI.Println("\n请选择默认使用的模型（直接按回车采用第 1 项推荐模型）：")
+	for i, m := range choices {
+		if i == 0 {
+			e.UI.Printf("  [%d] %s（推荐）\n", i+1, m)
+		} else {
+			e.UI.Printf("  [%d] %s\n", i+1, m)
+		}
+	}
+	e.UI.Println("  [M] 手动输入其他模型 ID（如 deepseek-chat / glm-4.7 / kimi-k2）")
+
+	for tries := 0; tries < 3; tries++ {
+		raw, err := e.UI.PromptLine(fmt.Sprintf("请输入编号 1-%d、输入 M 手填，或直接回车（默认 1）：", len(choices)))
+		if err != nil {
+			return "", err
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || trimmed == "1" {
+			return choices[0], nil
+		}
+		if strings.EqualFold(trimmed, "m") {
+			custom, cErr := e.promptCustomModelID(models, proto)
+			if cErr != nil || custom == "" {
+				return choices[0], cErr
+			}
+			return custom, nil
+		}
+		if idx, convErr := strconv.Atoi(trimmed); convErr == nil {
+			if idx >= 1 && idx <= len(choices) {
+				return choices[idx-1], nil
+			}
+			e.UI.Warn(fmt.Sprintf("编号超出范围，请输入 1-%d 之间的数字、输入 M 手填，或直接回车。", len(choices)))
+			continue
+		}
+		if slices.Contains(models, trimmed) || looksLikeModelID(trimmed) {
+			return trimmed, nil
+		}
+		e.UI.Warn(fmt.Sprintf("无效输入：请输入 1-%d 之间的编号、直接回车采用推荐模型，或输入 M 手填模型 ID。", len(choices)))
+	}
+	return choices[0], nil
+}
+
+func looksLikeModelID(s string) bool {
+	if len(s) < 3 || strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	switch strings.ToLower(s) {
+	case "y", "n", "yes", "no", "true", "false", "quit", "exit":
+		return false
+	}
+	hasAlpha := false
+	hasSepOrDigit := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasAlpha = true
+		}
+		if (r >= '0' && r <= '9') || r == '-' || r == '.' || r == '_' || r == '/' || r == ':' {
+			hasSepOrDigit = true
+		}
+	}
+	return hasAlpha && hasSepOrDigit
 }

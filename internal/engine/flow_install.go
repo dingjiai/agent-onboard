@@ -16,7 +16,8 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// RunOnboarding executes the novice onboarding wizard for the selected AI coding agent.
+// RunOnboarding executes the novice onboarding wizard with fail-fast upfront key/protocol
+// validation BEFORE any lengthy runtime/CLI downloads.
 func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error {
 	return e.withInstanceLock(func() error {
 		var (
@@ -62,9 +63,9 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	if !selectorShown {
 		e.UI.Banner(fmt.Sprintf("agent-onboard — %s 一键上手工具", meta.DisplayName), "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
 		if meta.MinNodeMajor > 0 {
-			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 安装 Node.js / %s → 写入配置。", meta.DisplayName))
+			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 Node.js / %s 并写入配置。", meta.DisplayName))
 		} else {
-			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 安装 %s → 写入配置。", meta.DisplayName))
+			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 %s 并写入配置。", meta.DisplayName))
 		}
 		e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
 	} else {
@@ -77,25 +78,26 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		return err
 	}
 
-	e.UI.Step(2, 4, fmt.Sprintf("准备运行环境与 %s（国内镜像直连）", meta.DisplayName))
+	step2Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
+	if meta.Protocol == provider.ProtocolAnthropicMessages {
+		step2Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
+	}
+	e.UI.Step(2, 4, step2Title)
+	cfgOpts := opts
+	cfgOpts.Agent = meta.ID
+	prep, cancelled, err := e.prepareConfiguration(ctx, adapter, cfgOpts)
+	if err != nil || cancelled {
+		return err
+	}
+
+	e.UI.Step(3, 4, fmt.Sprintf("准备运行环境、安装 %s 并写入配置（国内镜像直连）", meta.DisplayName))
 	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
 	if err != nil {
 		return err
 	}
-
-	step3Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
-	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		step3Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
-	}
-	e.UI.Step(3, 4, step3Title)
-	cfgOpts := opts
-	cfgOpts.Agent = meta.ID
-	writeRes, cancelled, err := e.runConfigureInternal(ctx, adapter, cfgOpts)
+	writeRes, err := e.commitConfiguration(adapter, prep)
 	if err != nil {
 		return err
-	}
-	if cancelled {
-		return nil
 	}
 
 	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
@@ -153,19 +155,14 @@ func (e *Engine) runInstallForAgent(
 	dlClient := e.httpClientFor(0, proxyCfg)
 
 	targetOS := e.resolvedTargetOS(rep)
-
 	if targetOS == "windows" {
-		var selfErr error
-		if explicitExe := strings.TrimSpace(e.SelfExePath); explicitExe != "" {
-			selfErr = install.EnsureSelfInstalledExplicit(e.AppHome, explicitExe, st, userStore)
-		} else if curExe := e.resolveCurrentExe(); curExe != "" {
-			selfErr = install.EnsureSelfInstalledWithVersion(e.AppHome, curExe, e.Version, st, userStore)
-		}
-		if selfErr != nil {
-			return rep, det, selfErr
-		}
-		if err := state.Save(e.AppHome, st); err != nil {
-			return rep, det, err
+		if curExe := e.resolveCurrentExe(); curExe != "" {
+			if err := install.EnsureSelfInstalledWithVersion(e.AppHome, curExe, e.Version, st, userStore); err != nil {
+				return rep, det, err
+			}
+			if err := state.Save(e.AppHome, st); err != nil {
+				return rep, det, err
+			}
 		}
 	}
 

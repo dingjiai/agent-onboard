@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -13,14 +14,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// userHomeDirFn is a package-level seam defaulting to os.UserHomeDir for isolated unit tests.
+// userHomeDirFn defaults to os.UserHomeDir and allows isolated unit testing.
 var userHomeDirFn = os.UserHomeDir
 
-// Compile-time interface check.
 var _ config.Writer = (*ClaudeWriter)(nil)
 
-// ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR
-// first and defaulting to ~/.claude.
+// ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
 func ClaudeConfigDir() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
 		return filepath.Clean(v), nil
@@ -33,8 +32,6 @@ func ClaudeConfigDir() (string, error) {
 }
 
 // ResolveClaudeStateFile resolves the .claude.json state file path for configDir.
-// When CLAUDE_CONFIG_DIR is unset AND configDir matches the default ~/.claude directory,
-// Claude Code stores its state at the sibling ~/.claude.json.
 func ResolveClaudeStateFile(configDir string) string {
 	cleanDir := filepath.Clean(strings.TrimSpace(configDir))
 	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) == "" {
@@ -48,11 +45,10 @@ func ResolveClaudeStateFile(configDir string) string {
 	return filepath.Join(cleanDir, stateFileName)
 }
 
-// ClaudeWriter manages Claude Code's settings.json and .claude.json files
-// using standard encoding/json and immutable first-touch .bak snapshots.
+// ClaudeWriter manages Claude Code's settings.json and .claude.json files.
 type ClaudeWriter struct {
 	Home      string
-	StatePath string // Optional override; resolved via ResolveClaudeStateFile(Home) when empty.
+	StatePath string
 }
 
 // NewClaudeWriter constructs a ClaudeWriter targeting home.
@@ -110,10 +106,7 @@ func (w *ClaudeWriter) TargetPaths() []string {
 	if err != nil {
 		return nil
 	}
-	return []string{
-		filepath.Join(home, settingsFileName),
-		w.stateFilePath(),
-	}
+	return []string{filepath.Join(home, settingsFileName), w.stateFilePath()}
 }
 
 // PreviewDefaults reports whether Tier 1 hasCompletedOnboarding will be applied to .claude.json.
@@ -147,7 +140,9 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 }
 
 // Write backs up original files on first touch (.bak), atomically writes settings.json
-// and .claude.json (Set-if-Absent hasCompletedOnboarding=true), and updates the backup index.
+// (exclusively persisting ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN + both env.ANTHROPIC_MODEL
+// and top-level "model") and .claude.json (hasCompletedOnboarding=true + customApiKeyResponses.approved
+// tail-20 fingerprint when using ANTHROPIC_API_KEY to eliminate first-launch English confirmation popups).
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -157,7 +152,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-
 	normalizedBase, err := provider.NormalizeAnthropicBaseURL(opts.BaseURL)
 	if err != nil {
 		return nil, err
@@ -168,7 +162,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 失败：%w", settingsFileName, err)
 	}
-
 	statePath := w.stateFilePath()
 	origState, stateExisted, err := config.ReadOptional(statePath)
 	if err != nil {
@@ -179,20 +172,33 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	hasConflictingAuthToken := false
-	if rawTok, found, getErr := config.GetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); getErr == nil && found && rawTok != nil {
-		if s, ok := rawTok.(string); !ok || strings.TrimSpace(s) != "" {
-			hasConflictingAuthToken = true
-		}
-	}
-
 	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, normalizedBase); err != nil {
 		return nil, err
 	}
-	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
+
+	var warnings []string
+	if opts.AuthMode == config.AuthModeBearer {
+		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
+			warnings = append(warnings, "已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY（原值已保存在备份中），避免与 Bearer 鉴权冲突。")
+		}
+		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}, opts.APIKey); err != nil {
+			return nil, err
+		}
+		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"})
+	} else {
+		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
+			warnings = append(warnings, "已自动清理 settings.json 中冲突的旧 ANTHROPIC_AUTH_TOKEN（原值已保存在备份中），避免与 ANTHROPIC_API_KEY 鉴权冲突。")
+		}
+		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
+			return nil, err
+		}
+		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
+	}
+
+	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
 		return nil, err
 	}
-	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
+	if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 		return nil, err
 	}
 	newSettings, err := config.MarshalJSONObject(settingsObj)
@@ -208,9 +214,19 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	writeStateFile := len(appliedDefaults) > 0
+	stateModified := len(appliedDefaults) > 0
+	if opts.AuthMode != config.AuthModeBearer {
+		addedTopKey, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
+		if changed {
+			stateModified = true
+		}
+		if addedTopKey && !slices.Contains(createdKeys, customAPIKeyResponsesKey) {
+			createdKeys = append(createdKeys, customAPIKeyResponsesKey)
+		}
+	}
+
 	var newState []byte
-	if writeStateFile {
+	if stateModified {
 		newState, err = config.MarshalJSONObject(stateObj)
 		if err != nil {
 			return nil, err
@@ -236,7 +252,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 				OrigData:    origState,
 				OrigExisted: stateExisted,
 				NewData:     newState,
-				SkipWrite:   !writeStateFile,
+				SkipWrite:   !stateModified,
 				CreatedKeys: createdKeys,
 			},
 		},
@@ -244,16 +260,57 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-
-	if hasConflictingAuthToken {
-		res.Warnings = config.AppendUniqueWarning(res.Warnings, authTokenConflictWarning)
-	}
 	res.AppliedDefaults = appliedDefaults
+	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
 }
 
-// Restore restores settings.json and .claude.json from their initial .bak snapshots
-// (or cleans newly created keys/files).
+// approveCustomAPIKeyTail20 records the last 20 characters of apiKey in
+// stateObj["customApiKeyResponses"]["approved"] (matching Claude Code's slice(-20) key fingerprint)
+// so first launch never interrupts the user with an English custom-key confirmation screen.
+func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (createdTopKey bool, modified bool) {
+	fp := apiKeyTail20(apiKey)
+	if fp == "" || stateObj == nil {
+		return false, false
+	}
+	rawContainer, hadTop := stateObj[customAPIKeyResponsesKey]
+	container, ok := rawContainer.(map[string]any)
+	if !hadTop || !ok || container == nil {
+		container = map[string]any{}
+		stateObj[customAPIKeyResponsesKey] = container
+		createdTopKey = !hadTop
+	}
+
+	var approved []string
+	if rawList, exists := container["approved"]; exists {
+		switch list := rawList.(type) {
+		case []string:
+			approved = append(approved, list...)
+		case []any:
+			for _, item := range list {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					approved = append(approved, s)
+				}
+			}
+		}
+	}
+	if slices.Contains(approved, fp) {
+		return createdTopKey, createdTopKey
+	}
+	approved = append(approved, fp)
+	container["approved"] = approved
+	return createdTopKey, true
+}
+
+func apiKeyTail20(key string) string {
+	s := strings.TrimSpace(key)
+	if len(s) > 20 {
+		return s[len(s)-20:]
+	}
+	return s
+}
+
+// Restore restores settings.json and .claude.json from their initial .bak snapshots.
 func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	home, err := w.homeDir()
 	if err != nil {
@@ -277,7 +334,7 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	})
 }
 
-// ReadCurrent reads active Claude Code connection settings from settings.json.
+// ReadCurrent reads active Claude Code connection settings and AuthMode from settings.json.
 func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -300,43 +357,41 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	baseURL, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_BASE_URL"})
 	if err != nil {
 		return nil, err
 	}
-
 	apiKey, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"})
 	if err != nil {
 		return nil, err
 	}
+	authMode := config.AuthModeXAPIKey
 	if apiKey == "" {
 		apiKey, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 		if err != nil {
 			return nil, err
 		}
+		if apiKey != "" {
+			authMode = config.AuthModeBearer
+		}
 	}
 
-	model, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"})
+	model, err := readStringMapPath(obj, []string{"model"})
 	if err != nil {
 		return nil, err
 	}
 	if model == "" {
-		model, err = readStringMapPath(obj, []string{"model"})
+		model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"})
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	cfg := &config.CurrentConfig{
-		BaseURL: baseURL,
-		APIKey:  apiKey,
-		Model:   model,
-	}
+	cfg := &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: model, AuthMode: authMode}
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: "Claude Code 配置不完整，无法执行验活",
-			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（ANTHROPIC_MODEL / model）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
+			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（model / ANTHROPIC_MODEL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
 			Fix:   []string{"请重新运行 agent-onboard configure --agent claude 补齐配置。"},
 		}
 	}
@@ -345,11 +400,8 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 
 func readStringMapPath(obj map[string]any, path []string) (string, error) {
 	val, exists, err := config.GetMapPath(obj, path)
-	if err != nil {
+	if err != nil || !exists || val == nil {
 		return "", err
-	}
-	if !exists || val == nil {
-		return "", nil
 	}
 	s, ok := val.(string)
 	if !ok {

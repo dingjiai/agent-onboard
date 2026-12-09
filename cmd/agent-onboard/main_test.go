@@ -131,7 +131,6 @@ func TestCompositionRootDefaultRegistryAndSinglePassParse(t *testing.T) {
 		t.Fatalf("expected default adapter codex, got %v", def)
 	}
 
-	// Verify runWithDeps + defaultRunDeps executes cli.Parse only once across lifecycle + dispatch.
 	appHome := t.TempDir()
 	t.Setenv("AGENT_ONBOARD_HOME", appHome)
 	t.Setenv("AGENT_ONBOARD_NO_PAUSE", "1")
@@ -152,8 +151,7 @@ func TestCompositionRootDefaultRegistryAndSinglePassParse(t *testing.T) {
 		parseCalls.Add(1)
 		return origParse(args)
 	}
-	deps.initPrinter = func(args []string) (*ui.Printer, func()) {
-		inv, _ := origParse(args)
+	deps.initPrinter = func(inv cli.Invocation, _ []string) (*ui.Printer, func()) {
 		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		if inv.EnableDiagLog {
 			t.Fatalf("expected EnableDiagLog=false for --version")
@@ -196,8 +194,6 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed a managed Codex configuration and state.json so Explorer double-click (`args == nil`)
-	// enters the Quick Menu and selects `[4] 还原配置并彻底卸载`.
 	cw, err := codex.New().Config(agent.RuntimeDeps{ConfigHomeOverride: codexHome})
 	if err != nil {
 		t.Fatalf("codex writer: %v", err)
@@ -210,7 +206,7 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 		t.Fatalf("seed codex config: %v", err)
 	}
 
-	st := state.New("0.1.5-test")
+	st := state.New("0.2.0-test")
 	st.SelfBinDir = binDir
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatalf("save state: %v", err)
@@ -228,7 +224,6 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	// Input "4\ny\n" drives Quick Menu `[4] 卸载` + confirmation `y`.
 	menuInput := strings.NewReader("4\ny\n")
 	pauseInput := strings.NewReader("\n")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
@@ -248,13 +243,12 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 			install.SetDeferredExitHook(register)
 		},
 		takePendingSelfDelete: install.TakePendingSelfDelete,
-		initPrinter: func(args []string) (*ui.Printer, func()) {
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 			p := ui.NewPrinter(menuInput, &out, &errOut)
 			p.IsTTYFunc = func() bool { return true }
 			return p, p.CloseLogger
 		},
-		pauseBeforeExit: func(in io.Reader, w io.Writer) {
-			// Verify self-delete reaper has NOT fired while blocked at "按回车键退出..."!
+		pauseBeforeExit: func(in io.Reader, _ io.Writer) {
 			mu.Lock()
 			for _, ev := range events {
 				if ev == "3_DeferredSelfDeleteExecuted" {
@@ -265,15 +259,20 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 			_, _ = io.ReadAll(in)
 			record("2_PauseBeforeExitReturned")
 		},
-		runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+		runApp: func(ctx context.Context, printer *ui.Printer, inv cli.Invocation, parseErr error) error {
+			if parseErr != nil {
+				return parseErr
+			}
 			app := &cli.App{
 				Engine: &engine.Engine{
-					Version:            "0.1.5-test",
-					UI:                 printer,
-					Registry:           newDefaultRegistry(),
-					AppHome:            appHome,
-					CodexHome:          codexHome,
-					ClaudeHome:         claudeHome,
+					Version:  "0.2.0-test",
+					UI:       printer,
+					Registry: newDefaultRegistry(),
+					AppHome:  appHome,
+					AgentHomes: map[string]string{
+						"codex":  codexHome,
+						"claude": claudeHome,
+					},
 					PathStore:          &mainMemPathStore{val: binDir},
 					MachinePathStore:   &mainMemPathStore{},
 					ProxyOverride:      &direct,
@@ -291,7 +290,7 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 					},
 				},
 			}
-			runErr := app.Run(ctx, args)
+			runErr := app.RunInvocation(ctx, inv)
 			if runErr == nil {
 				record("1_UninstallCompleted")
 			}
@@ -299,7 +298,6 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 		},
 	}
 
-	// Explorer double-click passes zero CLI arguments (`args == nil`).
 	if code := runWithDeps(nil, deps); code != 0 {
 		t.Fatalf("runWithDeps(nil) exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
 	}
@@ -344,7 +342,7 @@ func TestRunCleanupOrderAndGating(t *testing.T) {
 				record("disableQuickEdit")
 				return func() { record("restoreConsole") }
 			},
-			initPrinter: func(args []string) (*ui.Printer, func()) {
+			initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() { record("closeLogger") }
 			},
 			pauseBeforeExit: func(_ io.Reader, _ io.Writer) {
@@ -353,7 +351,7 @@ func TestRunCleanupOrderAndGating(t *testing.T) {
 			notifySignals: func(chan<- os.Signal) {},
 			stopSignals:   func(chan<- os.Signal) {},
 			forceExit:     func(int) { t.Errorf("unexpected forceExit") },
-			runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
 				record("runApp")
 				return nil
 			},
@@ -393,7 +391,7 @@ func TestRunCleanupOrderAndGating(t *testing.T) {
 				events = append(events, "disableQuickEdit")
 				return func() { events = append(events, "restoreConsole") }
 			},
-			initPrinter: func(args []string) (*ui.Printer, func()) {
+			initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() { events = append(events, "closeLogger") }
 			},
 			pauseBeforeExit: func(_ io.Reader, _ io.Writer) {
@@ -401,7 +399,7 @@ func TestRunCleanupOrderAndGating(t *testing.T) {
 			},
 			notifySignals: func(chan<- os.Signal) {},
 			stopSignals:   func(chan<- os.Signal) {},
-			runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
 				events = append(events, "runApp")
 				return nil
 			},
@@ -430,13 +428,13 @@ func TestRunCleanupOrderAndGating(t *testing.T) {
 				return func() {}
 			},
 			disableQuickEdit: func() func() { return func() {} },
-			initPrinter: func(args []string) (*ui.Printer, func()) {
+			initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
 			},
 			pauseBeforeExit: func(_ io.Reader, _ io.Writer) {},
 			notifySignals:   func(chan<- os.Signal) {},
 			stopSignals:     func(chan<- os.Signal) {},
-			runApp:          func(ctx context.Context, printer *ui.Printer, args []string) error { return nil },
+			runApp:          func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error { return nil },
 		}
 
 		if code := runWithDeps([]string{"doctor"}, deps); code != 0 {
@@ -462,7 +460,7 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			stdoutIsTTY:      func() bool { return true },
 			enableUTF8:       func() func() { return func() {} },
 			disableQuickEdit: func() func() { return func() {} },
-			initPrinter: func(args []string) (*ui.Printer, func()) {
+			initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
 			},
 			pauseBeforeExit: func(_ io.Reader, _ io.Writer) { paused = true },
@@ -472,7 +470,7 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			},
 			stopSignals: func(chan<- os.Signal) {},
 			forceExit:   func(int) { t.Errorf("unexpected forceExit on single interrupt") },
-			runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			runApp: func(ctx context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
 				<-sigReady
 				sigCh <- os.Interrupt
 				select {
@@ -518,7 +516,7 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			disableQuickEdit: func() func() {
 				return func() { record("restoreConsole") }
 			},
-			initPrinter: func(args []string) (*ui.Printer, func()) {
+			initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 				return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() { record("closeLogger") }
 			},
 			pauseBeforeExit: func(_ io.Reader, _ io.Writer) {
@@ -534,16 +532,14 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 				forced <- code
 				close(unblockApp)
 			},
-			runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+			runApp: func(ctx context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
 				<-sigReady
-				// 1st Ctrl+C cancels ctx, but app simulates being stuck in a blocking syscall/read.
 				sigCh <- os.Interrupt
 				select {
 				case <-ctx.Done():
 				case <-time.After(2 * time.Second):
 					return errors.New("timed out waiting for 1st interrupt")
 				}
-				// 2nd Ctrl+C must still be caught because 2nd select waits on <-done, not <-ctx.Done().
 				sigCh <- os.Interrupt
 				select {
 				case <-unblockApp:
@@ -573,7 +569,6 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 			t.Fatalf("2nd-interrupt cleanup order = %v, want %v", got, want)
 		}
 	})
-
 }
 
 func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) {
@@ -592,7 +587,7 @@ func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) 
 		pauseBeforeExit:  func(io.Reader, io.Writer) {},
 		notifySignals:    func(chan<- os.Signal) {},
 		stopSignals:      func(chan<- os.Signal) {},
-		initPrinter: func(args []string) (*ui.Printer, func()) {
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
 			p := ui.NewPrinter(&bytes.Buffer{}, &out, &errOut)
 			logger, err := ui.NewDiagLogger(logDir, 3)
 			if err != nil {
@@ -602,7 +597,7 @@ func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) 
 			logPath = logger.Path()
 			return p, p.CloseLogger
 		},
-		runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
+		runApp: func(_ context.Context, printer *ui.Printer, _ cli.Invocation, _ error) error {
 			printer.RegisterSecret(secret)
 			return &ui.UserError{
 				Title:    "模拟网关鉴权失败",
@@ -648,7 +643,9 @@ func TestDefaultInitPrinterDoesNotDeleteStaleOldBinaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, closeFn := defaultRunDeps().initPrinter([]string{"doctor", "--json"})
+	args := []string{"doctor", "--json"}
+	inv := cli.InspectInvocation(args)
+	_, closeFn := defaultRunDeps().initPrinter(inv, args)
 	if closeFn != nil {
 		closeFn()
 	}

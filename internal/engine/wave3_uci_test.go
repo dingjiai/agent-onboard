@@ -192,8 +192,8 @@ func TestWave3_UCI7_And_ENG_P1_8_ReadOnlyDoctorFutureSchemaAndDetectErrors(t *te
 		e.Version = "0.2.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.AppHome = appHome
-		e.CodexHome = codexHome
-		e.ClaudeHome = claudeHome
+		e.SetAgentHome("codex", codexHome)
+		e.SetAgentHome("claude", claudeHome)
 		e.EnvAuditFn = nil // Exercise real read-only directory inspection (ENG-P1-8)!
 		e.Registry = agent.NewRegistry(
 			codex.New(),
@@ -289,9 +289,12 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "0.2.0-test"
 		e.AppHome = appHome
-		e.CodexHome = codexHome
+		e.SetAgentHome("codex", codexHome)
 		e.ExePathFn = nil
-		e.SelfExePath = filepath.Join(t.TempDir(), "external-agent-onboard.exe")
+		{
+			exeVal := filepath.Join(t.TempDir(), "external-agent-onboard.exe")
+			e.ExePathFn = func() (string, error) { return exeVal, nil }
+		}
 	})
 
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
@@ -477,8 +480,8 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 		e.Version = "0.2.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.AppHome = appHome
-		e.CodexHome = codexHome
-		e.ClaudeHome = claudeHome
+		e.SetAgentHome("codex", codexHome)
+		e.SetAgentHome("claude", claudeHome)
 		e.Registry = agent.NewRegistry(
 			codex.New(),
 			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
@@ -599,7 +602,7 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 		var out, errOut bytes.Buffer
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-			e.CodexHome = codexHome
+			e.SetAgentHome("codex", codexHome)
 			e.HTTPClient = mockClient
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
@@ -650,7 +653,7 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 		p.IsTTYFunc = func() bool { return true }
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.UI = p
-			e.CodexHome = codexHome
+			e.SetAgentHome("codex", codexHome)
 			e.HTTPClient = mockClient
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
@@ -673,7 +676,7 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 	t.Run("PublicHTTPInteractiveConfirmProceeds", func(t *testing.T) {
 		networkHits.Store(0)
 		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("y\ny\n"), &out, &errOut)
+		p := ui.NewPrinter(strings.NewReader("y\n\ny\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.UI = p
@@ -785,10 +788,13 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 
 		engSingle := testEngineBuilder(t, func(e *Engine) {
 			e.AppHome = appHome
-			e.CodexHome = codexHome
-			e.ClaudeHome = claudeHome
+			e.SetAgentHome("codex", codexHome)
+			e.SetAgentHome("claude", claudeHome)
 			e.ExePathFn = nil
-			e.SelfExePath = filepath.Join(t.TempDir(), "external.exe")
+			{
+				exeVal := filepath.Join(t.TempDir(), "external.exe")
+				e.ExePathFn = func() (string, error) { return exeVal, nil }
+			}
 		})
 		if err := engSingle.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", Yes: true}); err != nil {
 			t.Fatalf("single-agent RunUninstall(codex) failed: %v", err)
@@ -853,10 +859,13 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.AppHome = appHome
-			e.CodexHome = codexHome
-			e.ClaudeHome = claudeHome
+			e.SetAgentHome("codex", codexHome)
+			e.SetAgentHome("claude", claudeHome)
 			e.ExePathFn = nil
-			e.SelfExePath = filepath.Join(t.TempDir(), "external.exe")
+			{
+				exeVal := filepath.Join(t.TempDir(), "external.exe")
+				e.ExePathFn = func() (string, error) { return exeVal, nil }
+			}
 		})
 
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
@@ -911,12 +920,10 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 	t.Run("ENG_P1_6_ExePathPriorityAnd_A_NEW_4_ClaudeNeverResolvesCodexHome", func(t *testing.T) {
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.ExePathFn = func() (string, error) { return "/prio1/exe", nil }
-			e.ExecutablePathFn = func() (string, error) { return "/prio2/exe", nil }
-			e.SelfExePath = "/prio3/exe"
 		})
-		p1, err := eng.exePathFunc()()
+		p1, err := eng.ExePathFn()
 		if err != nil || p1 != "/prio1/exe" || eng.resolveCurrentExe() != "/prio1/exe" {
-			t.Fatalf("ENG-P1-6 violated: exePathFunc=%q resolveCurrentExe=%q", p1, eng.resolveCurrentExe())
+			t.Fatalf("ENG-P1-6 violated: ExePathFn=%q resolveCurrentExe=%q", p1, eng.resolveCurrentExe())
 		}
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -925,8 +932,8 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		defer srv.Close()
 		engClaude := testEngineBuilder(t, func(e *Engine) {
 			e.HTTPClient = srv.Client()
-			e.CodexHome = ""
-			e.ClaudeHome = t.TempDir()
+			e.SetAgentHome("codex", "")
+			e.SetAgentHome("claude", t.TempDir())
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-claude-only-no-codex-home-12345")
 		if err := engClaude.RunConfigure(context.Background(), ConfigureOptions{
@@ -936,8 +943,8 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("RunConfigure(claude) failed: %v", err)
 		}
-		if engClaude.CodexHome != "" {
-			t.Fatalf("A-NEW-4 violated: running --agent claude eagerly populated CodexHome=%q", engClaude.CodexHome)
+		if engClaude.AgentHomes["codex"] != "" {
+			t.Fatalf("A-NEW-4 violated: running --agent claude eagerly populated CodexHome=%q", engClaude.AgentHomes["codex"])
 		}
 	})
 }

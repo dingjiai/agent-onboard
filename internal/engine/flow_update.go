@@ -34,7 +34,7 @@ func (e *Engine) buildSelfUpdateConfig(opts UpdateOptions, client *http.Client) 
 		AllowLoopbackHTTP:   e.AllowLoopbackHTTP,
 		HTTPClient:          client,
 		AppHome:             e.AppHome,
-		ExePathFunc:         e.exePathFunc(),
+		ExePathFunc:         e.ExePathFn,
 		OnNewVersion: func(cur, rem string) {
 			e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", rem, cur))
 		},
@@ -58,10 +58,6 @@ func withSyncedManifestRetryDelay[T any](fn func() (T, error)) (T, error) {
 }
 
 // RunUpdate delegates self-update checking and binary replacement to internal/selfupdate.
-// When opts.CheckOnly is true, it executes unlocked and strictly read-only (acquiring
-// zero instance locks, deleting zero .old binaries, and imposing zero zip-preview blocks
-// per ENG-P1-7 & A-NEW-1). Full updates run under withInstanceLock with strict SemVer 2.0.0,
-// HTTPS/loopback per-hop redirect validation, pre-download 64-hex SHA-256 gate, and Authenticode verification.
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	if opts.CheckOnly {
 		if err := e.ensureDefaults(); err != nil {
@@ -103,10 +99,7 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			return nil
 		}
 
-		// ENG-P1-7: If an installed copy already exists under <AppHome>/bin/agent-onboard[.exe]
-		// and differs from the updated running binary, synchronize it best-effort without touching PATH.
 		e.syncInstalledSelfBinaryBestEffort(res.TargetPath)
-
 		e.UI.OK("更新完成！下次运行将使用新版本 " + res.RemoteVersion + "。")
 		return nil
 	})

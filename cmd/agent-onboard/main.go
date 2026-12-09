@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -45,8 +45,8 @@ type runDeps struct {
 	parseInvocation       func(args []string) (cli.Invocation, error)
 	setDeferredExitHook   func(register func(fn func()))
 	takePendingSelfDelete func() func()
-	initPrinter           func(args []string) (*ui.Printer, func())
-	runApp                func(ctx context.Context, printer *ui.Printer, args []string) error
+	initPrinter           func(inv cli.Invocation, args []string) (*ui.Printer, func())
+	runApp                func(ctx context.Context, printer *ui.Printer, inv cli.Invocation, parseErr error) error
 }
 
 // newDefaultRegistry wires all concrete AI coding agent adapters at the Composition Root.
@@ -55,31 +55,6 @@ func newDefaultRegistry() *agent.Registry {
 }
 
 func defaultRunDeps() runDeps {
-	var (
-		parseMu    sync.Mutex
-		hasCached  bool
-		cachedArgs []string
-		cachedInv  cli.Invocation
-		cachedErr  error
-	)
-	parseOnce := func(args []string) (cli.Invocation, error) {
-		parseMu.Lock()
-		defer parseMu.Unlock()
-		if hasCached && slices.Equal(cachedArgs, args) {
-			return cachedInv, cachedErr
-		}
-		inv, err := cli.Parse(args)
-		if !hasCached {
-			hasCached = true
-			if args != nil {
-				cachedArgs = slices.Clone(args)
-			}
-			cachedInv = inv
-			cachedErr = err
-		}
-		return inv, err
-	}
-
 	return runDeps{
 		stdin:                 os.Stdin,
 		stdout:                os.Stdout,
@@ -91,26 +66,24 @@ func defaultRunDeps() runDeps {
 		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
 		stopSignals:           signal.Stop,
 		forceExit:             os.Exit,
-		parseInvocation:       parseOnce,
+		parseInvocation:       cli.Parse,
 		setDeferredExitHook:   install.SetDeferredExitHook,
 		takePendingSelfDelete: install.TakePendingSelfDelete,
-		initPrinter: func(args []string) (*ui.Printer, func()) {
-			appHome, appHomeErr := state.AppHome()
-			inv, _ := parseOnce(args)
-
+		initPrinter: func(inv cli.Invocation, args []string) (*ui.Printer, func()) {
 			printer := ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
-			if inv.EnableDiagLog && appHomeErr == nil {
-				if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
-					printer.Logger = logger
-					logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(args)))
+			if inv.EnableDiagLog {
+				if appHome, err := state.AppHome(); err == nil {
+					if logger, lErr := ui.NewDiagLogger(filepath.Join(appHome, "logs"), ui.DefaultMaxDiagLogFiles); lErr == nil {
+						printer.Logger = logger
+						logger.Log("start", fmt.Sprintf("agent-onboard %s args=%d", version, len(args)))
+					}
 				}
 			}
 			return printer, printer.CloseLogger
 		},
-		runApp: func(ctx context.Context, printer *ui.Printer, args []string) error {
-			inv, err := parseOnce(args)
-			if err != nil {
-				return err
+		runApp: func(ctx context.Context, printer *ui.Printer, inv cli.Invocation, parseErr error) error {
+			if parseErr != nil {
+				return parseErr
 			}
 			app := &cli.App{
 				Engine: &engine.Engine{
@@ -139,7 +112,7 @@ func runWithDeps(args []string, deps runDeps) int {
 	if parseFn == nil {
 		parseFn = cli.Parse
 	}
-	inv, _ := parseFn(args)
+	inv, parseErr := parseFn(args)
 
 	setHook := deps.setDeferredExitHook
 	if setHook == nil {
@@ -150,27 +123,18 @@ func runWithDeps(args []string, deps runDeps) int {
 		takePending = install.TakePendingSelfDelete
 	}
 
-	var (
-		deferredMu  sync.Mutex
-		deferredFns []func()
-	)
+	var deferredHookFn atomic.Pointer[func()]
 	setHook(func(fn func()) {
-		if fn == nil {
-			return
+		if fn != nil {
+			f := fn
+			deferredHookFn.Store(&f)
 		}
-		deferredMu.Lock()
-		deferredFns = append(deferredFns, fn)
-		deferredMu.Unlock()
 	})
 	runDeferredSelfDelete := sync.OnceFunc(func() {
 		pending := takePending()
 		setHook(nil)
-		deferredMu.Lock()
-		fns := deferredFns
-		deferredFns = nil
-		deferredMu.Unlock()
-		for _, fn := range fns {
-			fn()
+		if fnPtr := deferredHookFn.Swap(nil); fnPtr != nil && *fnPtr != nil {
+			(*fnPtr)()
 		}
 		if pending != nil {
 			pending()
@@ -198,7 +162,7 @@ func runWithDeps(args []string, deps runDeps) int {
 	closeLogger := func() {}
 	if deps.initPrinter != nil {
 		var closeFn func()
-		printer, closeFn = deps.initPrinter(args)
+		printer, closeFn = deps.initPrinter(inv, args)
 		if closeFn != nil {
 			closeLogger = sync.OnceFunc(closeFn)
 		}
@@ -242,7 +206,7 @@ func runWithDeps(args []string, deps runDeps) int {
 
 	var err error
 	if deps.runApp != nil {
-		err = deps.runApp(ctx, printer, args)
+		err = deps.runApp(ctx, printer, inv, parseErr)
 	}
 	if err != nil {
 		var secrets []string

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -64,12 +65,20 @@ func TestProbeModelsOpenAIAndAnthropicCountTokens(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
-			if r.Header.Get("Authorization") != "Bearer "+key {
+			if r.Header.Get("Authorization") != "Bearer "+key && r.Header.Get("x-api-key") != key {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"error":{"message":"bad key ` + key + `"}}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"},{"id":"gpt-4o"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"},{"id":"gpt-4o"},{"id":"claude-sonnet-4-5"}]}`))
+		case "/v1/responses", "/nomodels/responses", "/nomodels/v1/responses":
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid bearer key"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Missing required parameter: 'input'."}}`))
 		case "/err200/v1/models":
 			_, _ = w.Write([]byte(`{"error":{"message":"upstream quota exceeded"}}`))
 		case "/nomodels/v1/models", "/nomodels/models":
@@ -101,7 +110,7 @@ func TestProbeModelsOpenAIAndAnthropicCountTokens(t *testing.T) {
 
 	fb, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/nomodels", key)
 	if err != nil || fb.ModelsEndpointAvailable {
-		t.Fatalf("expected 404 graceful fallback, got res=%+v err=%v", fb, err)
+		t.Fatalf("expected 404 /models graceful fallback when /responses works, got res=%+v err=%v", fb, err)
 	}
 
 	ares, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
@@ -109,7 +118,7 @@ func TestProbeModelsOpenAIAndAnthropicCountTokens(t *testing.T) {
 		BaseURL:  srv.URL + "/v1",
 		APIKey:   key,
 	})
-	if err != nil || !ares.ModelsEndpointAvailable || ares.ResolvedBaseURL != srv.URL {
+	if err != nil || !ares.ModelsEndpointAvailable || ares.ResolvedBaseURL != srv.URL || ares.AuthMode != AuthModeXAPIKey {
 		t.Fatalf("Anthropic count_tokens failed: res=%+v err=%v", ares, err)
 	}
 
@@ -123,5 +132,155 @@ func TestProbeModelsOpenAIAndAnthropicCountTokens(t *testing.T) {
 	var ue *ui.UserError
 	if !errors.As(connErr, &ue) || !strings.Contains(strings.Join(ue.Fix, " "), "127.0.0.1:7890") {
 		t.Fatalf("expected dead WinINET proxy hint in UserError.Fix, got %+v", connErr)
+	}
+}
+
+func TestWave4ClaudeBearerFallbackAndUnsupportedModelError(t *testing.T) {
+	bearerToken := "zhipu-or-newapi-bearer-secret-8899"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bearer-relay/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+bearerToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"Bearer token required"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-chat"},{"id":"glm-4.7"}]}`))
+		case "/bearer-relay/v1/messages/count_tokens":
+			if r.Header.Get("Authorization") != "Bearer "+bearerToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				Model string `json:"model"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Model != "glm-4.7" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"model not supported"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"input_tokens":8}`))
+
+		case "/domestic-nomodels/v1/models":
+			w.WriteHeader(http.StatusNotFound)
+		case "/domestic-nomodels/v1/messages/count_tokens":
+			if r.Header.Get("Authorization") != "Bearer "+bearerToken {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			var body struct {
+				Model string `json:"model"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Model == "claude-sonnet-4-5" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"message":"model claude-sonnet-4-5 does not exist"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"input_tokens":6}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages,
+		BaseURL:  srv.URL + "/bearer-relay",
+		APIKey:   bearerToken,
+		SelectModel: func(_ []string) string {
+			return "glm-4.7"
+		},
+	})
+	if err != nil {
+		t.Fatalf("Bearer relay probe failed: %v", err)
+	}
+	if res.AuthMode != AuthModeBearer || res.SelectedModel != "glm-4.7" || len(res.Models) != 2 {
+		t.Fatalf("unexpected Bearer relay probe result: %+v", res)
+	}
+
+	_, err = ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages,
+		BaseURL:  srv.URL + "/domestic-nomodels",
+		APIKey:   bearerToken,
+	})
+	var unsupported *UnsupportedModelError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("expected *UnsupportedModelError on 422 model rejection, got %T (%v)", err, err)
+	}
+	if unsupported.AuthMode != AuthModeBearer || unsupported.RejectedModel != "claude-sonnet-4-5" {
+		t.Fatalf("unexpected UnsupportedModelError metadata: %+v", unsupported)
+	}
+}
+
+func TestWave4CodexResponsesPreflightCatchesChatOnlyAndPublicModelsFakeKey(t *testing.T) {
+	realKey := "sk-real-codex-key-123456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chatonly/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/chatonly/v1/responses":
+			w.WriteHeader(http.StatusNotFound)
+
+		case "/publicmodels/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/publicmodels/v1/responses":
+			if r.Header.Get("Authorization") != "Bearer "+realKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+				return
+			}
+			var body struct {
+				Model string `json:"model"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Model == "bad-model" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"model bad-model not found"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"input is required"}}`))
+		case "/badgateway/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/badgateway/v1/responses":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream gateway error"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	_, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/chatonly", realKey)
+	if err == nil || !strings.Contains(err.Error(), "Responses 接口") {
+		t.Fatalf("expected clear /responses 404 error on chat-only relay, got %v", err)
+	}
+
+	_, err = ProbeModels(context.Background(), srv.Client(), srv.URL+"/publicmodels", "sk-fake-key-000000")
+	if err == nil || !strings.Contains(err.Error(), "认证失败") {
+		t.Fatalf("expected fake key caught on /v1/responses preflight, got %v", err)
+	}
+
+	_, err = ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol:       ProtocolOpenAIResponses,
+		BaseURL:        srv.URL + "/publicmodels",
+		APIKey:         realKey,
+		RequestedModel: "bad-model",
+	})
+	var unsupported *UnsupportedModelError
+	if !errors.As(err, &unsupported) || unsupported.RejectedModel != "bad-model" {
+		t.Fatalf("expected *UnsupportedModelError for bad-model even when /models succeeded, got %v", err)
+	}
+
+	_, err = ProbeModels(context.Background(), srv.Client(), srv.URL+"/badgateway", realKey)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("expected 502 Bad Gateway to fail preflight, got %v", err)
+	}
+
+	okRes, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/publicmodels", realKey)
+	if err != nil || okRes.SelectedModel != "gpt-5.4-codex" {
+		t.Fatalf("expected valid key to pass zero-billing preflight, got res=%+v err=%v", okRes, err)
 	}
 }

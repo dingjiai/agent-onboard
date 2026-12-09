@@ -30,27 +30,12 @@ func (e *Engine) configHomeOverrideFor(agentID string) string {
 	if norm == "" {
 		return ""
 	}
-	if len(e.AgentHomes) > 0 {
-		if v := strings.TrimSpace(e.AgentHomes[norm]); v != "" {
-			return filepath.Clean(v)
-		}
-		for k, v := range e.AgentHomes {
-			if strings.EqualFold(strings.TrimSpace(k), norm) && strings.TrimSpace(v) != "" {
-				return filepath.Clean(strings.TrimSpace(v))
-			}
+	for k, v := range e.AgentHomes {
+		if strings.EqualFold(strings.TrimSpace(k), norm) && strings.TrimSpace(v) != "" {
+			return filepath.Clean(strings.TrimSpace(v))
 		}
 	}
-	switch norm {
-	case "codex":
-		if v := strings.TrimSpace(e.CodexHome); v != "" {
-			return filepath.Clean(v)
-		}
-	case "claude":
-		if v := strings.TrimSpace(e.ClaudeHome); v != "" {
-			return filepath.Clean(v)
-		}
-	}
-	if root := strings.TrimSpace(e.DefaultAgentHomeRoot); root != "" {
+	if root := strings.TrimSpace(e.AgentHomeRoot); root != "" {
 		return filepath.Join(filepath.Clean(root), norm)
 	}
 	return ""
@@ -148,10 +133,9 @@ func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {
 	a, ok := e.registry().Get(norm)
 	if !ok || a == nil {
 		ids := e.registry().IDs()
-		supported := strings.Join(ids, "、")
 		return nil, &ui.UserError{
 			Title: fmt.Sprintf("不支持的 AI 助手：%s", strings.TrimSpace(id)),
-			Cause: fmt.Sprintf("当前支持的助手为：%s。", supported),
+			Cause: fmt.Sprintf("当前支持的助手为：%s。", strings.Join(ids, "、")),
 			Fix: []string{
 				fmt.Sprintf("请使用 --agent 指定目标助手（可选：%s）。", strings.Join(ids, " / ")),
 				"运行 agent-onboard --help 查看完整用法。",
@@ -186,10 +170,7 @@ func (e *Engine) isAgentConfigured(a agent.Adapter) bool {
 		return false
 	}
 	cfg, err := w.ReadCurrent()
-	if err != nil || cfg == nil {
-		return false
-	}
-	return strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != ""
+	return err == nil && cfg != nil && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != ""
 }
 
 func (e *Engine) configuredAgents() []agent.Adapter {

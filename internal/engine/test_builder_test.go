@@ -92,7 +92,7 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 	fakeGitBash := filepath.Join(root, "git", "bin", "bash.exe")
 
 	e := &Engine{
-		Version: "0.1.0-test",
+		Version: "0.2.0-test",
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
 			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
@@ -102,19 +102,23 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 				},
 			},
 		),
-		AppHome:             appHome,
-		CodexHome:           codexHome,
-		ClaudeHome:          claudeHome,
-		PathStore:           &memPathStore{},
-		MachinePathStore:    &memPathStore{},
-		ProxyOverride:       &direct,
-		EnvAuditFn:          func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		ExePathFn:           func() (string, error) { return fakeExe, nil },
-		DesktopDirFn:        func() (string, error) { return desktopDir, nil },
-		BundleUserHomeDirFn: func() (string, error) { return userHomeDir, nil },
-		BundleCwdFn:         func() (string, error) { return cwdDir, nil },
-		BundleTempDirFn:     func() string { return tempDir },
-		DoubleClickCheckFn:  func() bool { return false },
+		AppHome: appHome,
+		AgentHomes: map[string]string{
+			"codex":  codexHome,
+			"claude": claudeHome,
+		},
+		PathStore:        &memPathStore{},
+		MachinePathStore: &memPathStore{},
+		ProxyOverride:    &direct,
+		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		ExePathFn:        func() (string, error) { return fakeExe, nil },
+		BundlePaths: &BundlePathHooks{
+			DesktopDirFn:  func() (string, error) { return desktopDir, nil },
+			UserHomeDirFn: func() (string, error) { return userHomeDir, nil },
+			CwdFn:         func() (string, error) { return cwdDir, nil },
+			TempDirFn:     func() string { return tempDir },
+		},
+		DoubleClickCheckFn: func() bool { return false },
 	}
 
 	for _, fn := range opts {
@@ -123,9 +127,10 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		}
 	}
 
-	if strings.TrimSpace(e.DefaultAgentHomeRoot) != "" && e.CodexHome == codexHome && e.ClaudeHome == claudeHome {
-		e.CodexHome = ""
-		e.ClaudeHome = ""
+	if strings.TrimSpace(e.AgentHomeRoot) != "" &&
+		e.AgentHomes["codex"] == codexHome &&
+		e.AgentHomes["claude"] == claudeHome {
+		e.AgentHomes = nil
 	}
 
 	return e
@@ -148,13 +153,13 @@ func TestIsolatedEngineBuilderDefaults(t *testing.T) {
 			t.Fatalf("expected %s cleared by testEngineBuilder, got %q", k, got)
 		}
 	}
-	if eng.AppHome == "" || eng.CodexHome == "" || eng.ClaudeHome == "" {
-		t.Fatalf("expected isolated homes populated: app=%q codex=%q claude=%q", eng.AppHome, eng.CodexHome, eng.ClaudeHome)
+	if eng.AppHome == "" || eng.AgentHomes["codex"] == "" || eng.AgentHomes["claude"] == "" {
+		t.Fatalf("expected isolated homes populated: app=%q agents=%+v", eng.AppHome, eng.AgentHomes)
 	}
 	if eng.ProxyOverride == nil || eng.ProxyOverride.Mode != netutil.ProxyModeDirect {
 		t.Fatalf("expected direct ProxyOverride, got %+v", eng.ProxyOverride)
 	}
-	if eng.EnvAuditFn == nil || !eng.EnvAuditFn(eng.AppHome, eng.CodexHome).System32InPath {
+	if eng.EnvAuditFn == nil || !eng.EnvAuditFn(eng.AppHome, eng.AgentHomes["codex"]).System32InPath {
 		t.Fatalf("expected stubbed EnvAuditFn")
 	}
 	if eng.ExePathFn == nil {

@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+// AuthMode specifies how an API key/token is sent and persisted for an agent.
+type AuthMode string
+
+const (
+	AuthModeDefault AuthMode = ""
+	AuthModeXAPIKey AuthMode = "x_api_key"
+	AuthModeBearer  AuthMode = "bearer"
+)
+
 // DefaultPreview describes a single out-of-box default that a Writer will apply
 // (or leave untouched if already configured by the user).
 type DefaultPreview struct {
@@ -14,22 +23,24 @@ type DefaultPreview struct {
 	Tier       int
 }
 
-// WriteOptions holds the connection elements and generic platform facts
+// WriteOptions holds the connection elements, authentication mode, and platform facts
 // to apply to a client configuration.
 type WriteOptions struct {
 	BaseURL  string
 	APIKey   string
 	Model    string
 	TargetOS string
+	AuthMode AuthMode
 }
 
-// NormalizeWriteOptions trims leading/trailing whitespace from all WriteOptions
-// fields and validates that BaseURL, APIKey, and Model are non-empty.
+// NormalizeWriteOptions trims whitespace from all WriteOptions fields and validates
+// that BaseURL, APIKey, and Model are non-empty.
 func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
 	opts.APIKey = strings.TrimSpace(opts.APIKey)
 	opts.Model = strings.TrimSpace(opts.Model)
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
+	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
 	if opts.BaseURL == "" || opts.APIKey == "" || opts.Model == "" {
 		return opts, errors.New("BaseURL、APIKey 和 Model 均不能为空")
 	}
@@ -51,9 +62,10 @@ type RestoreOptions struct {
 
 // CurrentConfig captures the currently configured connection details read back from disk.
 type CurrentConfig struct {
-	BaseURL string
-	APIKey  string
-	Model   string
+	BaseURL  string
+	APIKey   string
+	Model    string
+	AuthMode AuthMode
 }
 
 // Writer is the unified 7-method configuration contract implemented per AI coding client.

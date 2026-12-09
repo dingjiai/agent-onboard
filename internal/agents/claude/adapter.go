@@ -238,8 +238,8 @@ func (a *Adapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 	return NewClaudeWriter(home), nil
 }
 
-// SelectModel picks the best available Claude model from models, falling back to
-// FallbackModel when none match.
+// SelectModel picks the best available Claude or domestic coding model from models,
+// falling back to FallbackModel when none match.
 func (a *Adapter) SelectModel(models []string) (string, bool) {
 	if selected := SelectDefaultClaudeModel(models); selected != "" {
 		return selected, false
@@ -247,19 +247,18 @@ func (a *Adapter) SelectModel(models []string) (string, bool) {
 	return FallbackModel, true
 }
 
-// Verify runs a minimal live Anthropic Messages probe against the configured endpoint.
+// Verify runs a minimal live Anthropic Messages probe honoring cfg.AuthMode (x-api-key or Bearer).
 func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *config.CurrentConfig) (*verify.ProbeResult, error) {
 	if cfg == nil {
 		return nil, errors.New("Claude Code 配置为空，无法执行验活")
 	}
 	if deps.ProxyConfig != nil {
-		return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, *deps.ProxyConfig)
+		return verify.ProbeAnthropicMessagesWithAuth(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.AuthMode, *deps.ProxyConfig)
 	}
-	return verify.ProbeAnthropicMessages(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model)
+	return verify.ProbeAnthropicMessagesWithAuth(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.AuthMode)
 }
 
-// WrapUpHints returns post-onboarding launch instructions and conditional warnings
-// strictly aligned with the Chinese UX copy contract.
+// WrapUpHints returns post-onboarding launch instructions and conditional warnings.
 func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteResult) agent.WrapUpInfo {
 	var applied []string
 	if writeRes != nil {

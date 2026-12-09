@@ -26,9 +26,16 @@ import (
 // DefaultManifestURL is the primary HTTPS manifest endpoint for self-update.
 const DefaultManifestURL = selfupdate.DefaultManifestURL
 
-// DefaultUpdateBases lists the ordered manifest mirror bases used by self-update
-// when no explicit UpdateBaseURL / UpdateManifestURL / --manifest override is provided.
+// DefaultUpdateBases lists the ordered manifest mirror bases used by self-update.
 var DefaultUpdateBases = selfupdate.DefaultUpdateBases
+
+// BundlePathHooks groups optional diagnostic-bundle directory overrides for isolated unit tests.
+type BundlePathHooks struct {
+	DesktopDirFn  func() (string, error)
+	UserHomeDirFn func() (string, error)
+	CwdFn         func() (string, error)
+	TempDirFn     func() string
+}
 
 // Engine coordinates doctor, install, configure, verify, update, and uninstall flows.
 type Engine struct {
@@ -37,9 +44,7 @@ type Engine struct {
 	Registry             *agent.Registry
 	AppHome              string
 	AgentHomes           map[string]string
-	DefaultAgentHomeRoot string
-	CodexHome            string
-	ClaudeHome           string
+	AgentHomeRoot        string
 	HTTPClient           *http.Client
 	NodeMirrorBase       string
 	NpmRegistry          string
@@ -55,12 +60,7 @@ type Engine struct {
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit
 	NowFn                func() time.Time
 	ExePathFn            func() (string, error)
-	ExecutablePathFn     func() (string, error)
-	SelfExePath          string
-	DesktopDirFn         func() (string, error)
-	BundleUserHomeDirFn  func() (string, error)
-	BundleCwdFn          func() (string, error)
-	BundleTempDirFn      func() string
+	BundlePaths          *BundlePathHooks
 	ConfigWriterFn       func(home string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	DoubleClickCheckFn   func() bool
@@ -68,6 +68,22 @@ type Engine struct {
 	lockMu       sync.Mutex
 	cleanedOld   bool
 	proxyNoticed bool
+}
+
+// SetAgentHome records a per-agent config home override on e.AgentHomes.
+func (e *Engine) SetAgentHome(agentID, dir string) {
+	id := strings.ToLower(strings.TrimSpace(agentID))
+	if id == "" {
+		return
+	}
+	if e.AgentHomes == nil {
+		e.AgentHomes = map[string]string{}
+	}
+	if strings.TrimSpace(dir) == "" {
+		delete(e.AgentHomes, id)
+		return
+	}
+	e.AgentHomes[id] = dir
 }
 
 // DoctorOptions controls doctor output formatting and diagnostic bundle export.
@@ -118,7 +134,7 @@ func (e *Engine) ensureDefaults() error {
 		e.UI = ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
 	}
 	if e.Version == "" {
-		e.Version = "0.1.0-dev"
+		e.Version = "0.2.0-dev"
 	}
 	if e.AppHome == "" {
 		h, err := state.AppHome()
@@ -130,26 +146,9 @@ func (e *Engine) ensureDefaults() error {
 	return nil
 }
 
-// exePathFunc returns an injectable executable-path resolver using a single
-// canonical precedence order: ExePathFn > ExecutablePathFn > SelfExePath (ENG-P1-6).
-func (e *Engine) exePathFunc() func() (string, error) {
-	if e.ExePathFn != nil {
-		return e.ExePathFn
-	}
-	if e.ExecutablePathFn != nil {
-		return e.ExecutablePathFn
-	}
-	if s := strings.TrimSpace(e.SelfExePath); s != "" {
-		return func() (string, error) { return s, nil }
-	}
-	return nil
-}
-
-// resolveCurrentExe resolves the current executable path using the exact same
-// precedence order as exePathFunc(): ExePathFn > ExecutablePathFn > SelfExePath > os.Executable (ENG-P1-6).
 func (e *Engine) resolveCurrentExe() string {
-	if fn := e.exePathFunc(); fn != nil {
-		if p, err := fn(); err == nil {
+	if e.ExePathFn != nil {
+		if p, err := e.ExePathFn(); err == nil {
 			return strings.TrimSpace(p)
 		}
 		return ""
@@ -228,8 +227,7 @@ func (e *Engine) loadOrRecoverState() (*state.State, error) {
 	return st, nil
 }
 
-// withInstanceLock serializes mutating engine operations per AppHome across
-// processes and goroutines via fsutil.AcquireInstanceLock (non-reentrant per ENG-P1-1).
+// withInstanceLock serializes mutating engine operations per AppHome across processes and goroutines.
 func (e *Engine) withInstanceLock(fn func() error) error {
 	return e.withInstanceLockExt(func(_ func()) error {
 		return fn()

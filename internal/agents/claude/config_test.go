@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,10 +26,13 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 		t.Fatalf("ResolveClaudeStateFile = %q", siblingStatePath)
 	}
 
+	fullKey := "sk-ant-api03-1234567890ABCDEFGHIJ"
+	wantTail20 := "1234567890ABCDEFGHIJ"
+
 	w := NewClaudeWriter(defaultDir)
 	res1, err := w.Write(config.WriteOptions{
 		BaseURL:  "https://api.anthropic-relay.com/v1",
-		APIKey:   "sk-ant-first",
+		APIKey:   fullKey,
 		Model:    "claude-sonnet-4-5",
 		TargetOS: "windows",
 	})
@@ -39,20 +43,54 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 		t.Fatalf("AppliedDefaults = %v", res1.AppliedDefaults)
 	}
 
+	// Verify settings.json persisted both top-level "model" and env.ANTHROPIC_MODEL,
+	// and .claude.json persisted customApiKeyResponses.approved tail-20 fingerprint.
+	rawSettings, err := os.ReadFile(filepath.Join(defaultDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsObj, err := config.ParseJSONObject(rawSettings, "settings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settingsObj["model"] != "claude-sonnet-4-5" {
+		t.Fatalf("expected top-level model=claude-sonnet-4-5, got %v", settingsObj["model"])
+	}
+	envMap, _ := settingsObj["env"].(map[string]any)
+	if envMap["ANTHROPIC_MODEL"] != "claude-sonnet-4-5" || envMap["ANTHROPIC_API_KEY"] != fullKey {
+		t.Fatalf("unexpected settings.json env: %+v", envMap)
+	}
+
+	rawState, err := os.ReadFile(siblingStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateObj, err := config.ParseJSONObject(rawState, ".claude.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, ok, err := config.GetMapPath(stateObj, []string{"customApiKeyResponses", "approved"})
+	if err != nil || !ok {
+		t.Fatalf("expected customApiKeyResponses.approved in .claude.json: %+v", stateObj)
+	}
+	if arr, _ := approved.([]any); len(arr) != 1 || arr[0] != wantTail20 {
+		t.Fatalf("customApiKeyResponses.approved = %v, want [%q]", approved, wantTail20)
+	}
+
 	cur, err := w.ReadCurrent()
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
-	if cur.BaseURL != "https://api.anthropic-relay.com" || cur.APIKey != "sk-ant-first" || cur.Model != "claude-sonnet-4-5" {
+	if cur.BaseURL != "https://api.anthropic-relay.com" || cur.APIKey != fullKey || cur.Model != "claude-sonnet-4-5" || cur.AuthMode != config.AuthModeXAPIKey {
 		t.Fatalf("ReadCurrent = %+v", cur)
 	}
 
 	// Simulate Claude Code subsequently writing runtime session data into newly created ~/.claude.json.
-	if err := os.WriteFile(siblingStatePath, []byte(`{"hasCompletedOnboarding":true,"numStartups":3,"userID":"u-1"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(siblingStatePath, []byte(`{"hasCompletedOnboarding":true,"customApiKeyResponses":{"approved":["`+wantTail20+`"]},"numStartups":3,"userID":"u-1"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Restore removes only hasCompletedOnboarding from newly-created ~/.claude.json while keeping userID/numStartups!
+	// Restore removes both hasCompletedOnboarding and customApiKeyResponses while keeping userID/numStartups!
 	if err := w.Restore(config.RestoreOptions{}); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
@@ -69,6 +107,9 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 	}
 	if _, exists := afterState[DefaultKeyOnboarding]; exists {
 		t.Fatalf("expected hasCompletedOnboarding removed on Restore: %+v", afterState)
+	}
+	if _, exists := afterState["customApiKeyResponses"]; exists {
+		t.Fatalf("expected customApiKeyResponses removed on Restore: %+v", afterState)
 	}
 	if afterState["userID"] != "u-1" {
 		t.Fatalf("expected userID preserved: %+v", afterState)
@@ -104,16 +145,37 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 		t.Fatalf("must not overwrite pre-existing hasCompletedOnboarding=false: %v", res.AppliedDefaults)
 	}
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "ANTHROPIC_AUTH_TOKEN") {
-		t.Fatalf("expected conflicting ANTHROPIC_AUTH_TOKEN warning, got %v", res.Warnings)
+		t.Fatalf("expected conflicting ANTHROPIC_AUTH_TOKEN cleanup warning, got %v", res.Warnings)
 	}
 
-	// Repeat Write must not overwrite initial settings.json.bak.
+	// Verify old ANTHROPIC_AUTH_TOKEN was deleted when writing ANTHROPIC_API_KEY.
+	rawAfterXKey, _ := os.ReadFile(filepath.Join(home, "settings.json"))
+	objAfterXKey, _ := config.ParseJSONObject(rawAfterXKey, "settings.json")
+	if _, hasOldBearer, _ := config.GetMapPath(objAfterXKey, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); hasOldBearer {
+		t.Fatalf("expected conflicting ANTHROPIC_AUTH_TOKEN removed from settings.json: %s", string(rawAfterXKey))
+	}
+
+	// Repeat Write in Bearer mode: must write ANTHROPIC_AUTH_TOKEN, delete ANTHROPIC_API_KEY,
+	// and preserve initial settings.json.bak.
 	if _, err := w.Write(config.WriteOptions{
-		BaseURL: "https://relay2.example.com",
-		APIKey:  "sk-ant-second",
-		Model:   "claude-opus-4-1",
+		BaseURL:  "https://open.bigmodel.cn/api/anthropic",
+		APIKey:   "zhipu-bearer-token-123456",
+		Model:    "glm-4.7",
+		AuthMode: config.AuthModeBearer,
 	}); err != nil {
-		t.Fatalf("second Write: %v", err)
+		t.Fatalf("second Write (Bearer): %v", err)
+	}
+	curBearer, err := w.ReadCurrent()
+	if err != nil {
+		t.Fatalf("ReadCurrent after Bearer write: %v", err)
+	}
+	if curBearer.AuthMode != config.AuthModeBearer || curBearer.APIKey != "zhipu-bearer-token-123456" || curBearer.Model != "glm-4.7" {
+		t.Fatalf("ReadCurrent Bearer = %+v", curBearer)
+	}
+	rawAfterBearer, _ := os.ReadFile(filepath.Join(home, "settings.json"))
+	objAfterBearer, _ := config.ParseJSONObject(rawAfterBearer, "settings.json")
+	if _, hasXKey, _ := config.GetMapPath(objAfterBearer, []string{"env", "ANTHROPIC_API_KEY"}); hasXKey {
+		t.Fatalf("expected ANTHROPIC_API_KEY removed in AuthModeBearer: %s", string(rawAfterBearer))
 	}
 
 	if err := w.Restore(config.RestoreOptions{}); err != nil {
@@ -122,5 +184,34 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 	restoredSettings, _ := os.ReadFile(filepath.Join(home, "settings.json"))
 	if string(restoredSettings) != origSettings {
 		t.Fatalf("restored settings.json = %q, want %q", string(restoredSettings), origSettings)
+	}
+}
+
+func TestDomesticCodingModelRankingAndOpenAIExclusion(t *testing.T) {
+	ranked := RankClaudeModels([]string{
+		"gpt-5.4-codex",
+		"o3-mini",
+		"text-embedding-3-large",
+		"minimax-m1",
+		"qwen3-coder-plus",
+		"kimi-k2-0711-preview",
+		"deepseek-chat",
+		"glm-4.7",
+	})
+	want := []string{
+		"glm-4.7",
+		"deepseek-chat",
+		"kimi-k2-0711-preview",
+		"qwen3-coder-plus",
+		"minimax-m1",
+	}
+	if !reflect.DeepEqual(ranked, want) {
+		t.Fatalf("RankClaudeModels domestic ranking = %v, want %v", ranked, want)
+	}
+
+	// Native Claude coding models always outrank domestic models on mixed relays.
+	best := SelectDefaultClaudeModel([]string{"glm-5", "deepseek-chat", "claude-sonnet-4-5-20250929"})
+	if best != "claude-sonnet-4-5-20250929" {
+		t.Fatalf("SelectDefaultClaudeModel mixed relay = %q, want claude-sonnet-4-5-20250929", best)
 	}
 }
