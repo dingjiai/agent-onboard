@@ -17,11 +17,6 @@ import (
 // LaunchAppWindow opens targetURL in a standalone Microsoft Edge app window (--app=...)
 // with an isolated temporary profile that is automatically reaped and deleted when Edge exits.
 func LaunchAppWindow(targetURL string) (func(), error) {
-	_, cleanup, err := launchAppWindowWithProfile(targetURL)
-	return cleanup, err
-}
-
-func launchAppWindowWithProfile(targetURL string) (string, func(), error) {
 	sweepStaleGUIProfiles(os.TempDir(), 24*time.Hour)
 	if edgePath := findMicrosoftEdge(); edgePath != "" {
 		if tmpProfile, err := os.MkdirTemp("", "agent-onboard-gui-*"); err == nil {
@@ -39,7 +34,7 @@ func launchAppWindowWithProfile(targetURL string) (string, func(), error) {
 					_ = cmd.Wait()
 					removeDirBestEffort(tmpProfile)
 				}()
-				return tmpProfile, func() { removeDirBestEffort(tmpProfile) }, nil
+				return func() { removeDirBestEffort(tmpProfile) }, nil
 			}
 			removeDirBestEffort(tmpProfile)
 		}
@@ -47,21 +42,18 @@ func launchAppWindowWithProfile(targetURL string) (string, func(), error) {
 
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
 	if err := cmd.Start(); err != nil {
-		return "", nil, fmt.Errorf("无法打开浏览器窗口（%w），请手动访问：%s", err, targetURL)
+		return nil, fmt.Errorf("无法打开浏览器窗口（%w），请手动访问：%s", err, targetURL)
 	}
 	go func() { _ = cmd.Wait() }()
-	return "", func() {}, nil
+	return func() {}, nil
 }
 
-func spawnRestartedGUIWorker(exePath, addr, token, profileDir string) error {
+func spawnRestartedGUIWorker(exePath string, x, y int, hasPos bool) error {
 	extraEnv := []string{
 		"AGENT_ONBOARD_GUI_WORKER=1",
-		envGUIAddr + "=" + addr,
-		envGUIToken + "=" + token,
-		envGUIReattach + "=1",
 	}
-	if strings.TrimSpace(profileDir) != "" {
-		extraEnv = append(extraEnv, envGUIProfileDir+"="+profileDir)
+	if hasPos {
+		extraEnv = append(extraEnv, fmt.Sprintf("%s=%d,%d", envGUIPos, x, y))
 	}
 	cmd := exec.Command(exePath, "gui")
 	cmd.Stdin = nil

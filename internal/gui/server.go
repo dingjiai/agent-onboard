@@ -35,15 +35,10 @@ const (
 	sessionHeaderName      = "X-Session-Token"
 	defaultShutdownTimeout = 8 * time.Second
 	defaultAutoUpdateDelay = 1500 * time.Millisecond
-	rebindRetryTimeout     = 1500 * time.Millisecond
 	maxLogHistoryLines     = 200
 
-	envGUIAddr       = "AGENT_ONBOARD_GUI_ADDR"
-	envGUIToken      = "AGENT_ONBOARD_GUI_TOKEN"
-	envGUIReattach   = "AGENT_ONBOARD_GUI_NO_OPEN"
-	envGUIProfileDir = "AGENT_ONBOARD_GUI_PROFILE_DIR"
-	envGUIPos        = "AGENT_ONBOARD_GUI_POS"
-	envNoAutoUpdate  = "AGENT_ONBOARD_NO_AUTO_UPDATE"
+	envGUIPos       = "AGENT_ONBOARD_GUI_POS"
+	envNoAutoUpdate = "AGENT_ONBOARD_NO_AUTO_UPDATE"
 )
 
 type nativeWindow interface {
@@ -58,38 +53,32 @@ type Options struct {
 	OpenBrowser         func(url string) (cleanup func(), err error)
 	IdleShutdownTimeout time.Duration
 	NoOpen              bool
-	ReattachWindow      bool
-	ProfileDir          string
 	EnableAutoUpdate    *bool
 	AutoUpdateDelay     time.Duration
-	RestartSpawner      func(exePath, addr, token, profileDir string) error
+	RestartSpawner      func(exePath string, x, y int, hasPos bool) error
 }
 
 type Server struct {
-	eng                  *engine.Engine
-	token                string
-	listenAddr           string
-	boundAddr            string
-	openFn               func(url string) (func(), error)
-	idleTimeout          time.Duration
-	noOpen               bool
-	reattachWindow       bool
-	profileDir           string
-	enableAutoUpdate     bool
-	autoUpdateDelay      time.Duration
-	restartSpawner       func(exePath, addr, token, profileDir string) error
-	customRestartSpawner bool
-	httpServer           *http.Server
-	listener             net.Listener
-	browserClean         func()
-	nativeMode           bool
-	nativeMu             sync.Mutex
-	nativeWin            nativeWindow
-	nativeDone           chan struct{}
-	shutdownOnce         sync.Once
-	shutdownCh           chan struct{}
-	cancelRun            context.CancelFunc
-	restarting           atomic.Bool
+	eng              *engine.Engine
+	token            string
+	listenAddr       string
+	boundAddr        string
+	openFn           func(url string) (func(), error)
+	idleTimeout      time.Duration
+	noOpen           bool
+	enableAutoUpdate bool
+	autoUpdateDelay  time.Duration
+	restartSpawner   func(exePath string, x, y int, hasPos bool) error
+	httpServer       *http.Server
+	listener         net.Listener
+	browserClean     func()
+	nativeMode       bool
+	nativeMu         sync.Mutex
+	nativeWin        nativeWindow
+	nativeDone       chan struct{}
+	shutdownOnce     sync.Once
+	shutdownCh       chan struct{}
+	cancelRun        context.CancelFunc
 
 	opMu   sync.Mutex
 	opBusy atomic.Bool
@@ -108,48 +97,11 @@ type Server struct {
 }
 
 func Run(ctx context.Context, opts Options) error {
-	if addr := strings.TrimSpace(os.Getenv(envGUIAddr)); addr != "" {
-		if strings.TrimSpace(opts.ListenAddr) == "" {
-			opts.ListenAddr = addr
-		}
-		_ = os.Unsetenv(envGUIAddr)
-	}
-	if tok := strings.TrimSpace(os.Getenv(envGUIToken)); tok != "" {
-		if strings.TrimSpace(opts.Token) == "" {
-			opts.Token = tok
-		}
-		_ = os.Unsetenv(envGUIToken)
-	}
-	if os.Getenv(envGUIReattach) == "1" {
-		opts.ReattachWindow = true
-		_ = os.Unsetenv(envGUIReattach)
-	}
-	if prof := strings.TrimSpace(os.Getenv(envGUIProfileDir)); prof != "" {
-		if strings.TrimSpace(opts.ProfileDir) == "" {
-			opts.ProfileDir = prof
-		}
-		_ = os.Unsetenv(envGUIProfileDir)
-	}
 	srv, err := NewServer(opts)
 	if err != nil {
 		return err
 	}
 	return srv.Serve(ctx)
-}
-
-func listenLoopback(addr string, allowRetry bool) (net.Listener, error) {
-	ln, err := net.Listen("tcp", addr)
-	if err == nil || !allowRetry {
-		return ln, err
-	}
-	deadline := time.Now().Add(rebindRetryTimeout)
-	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-		if ln, err = net.Listen("tcp", addr); err == nil {
-			return ln, nil
-		}
-	}
-	return nil, err
 }
 
 func NewServer(opts Options) (*Server, error) {
@@ -168,8 +120,7 @@ func NewServer(opts Options) (*Server, error) {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	allowRetry := opts.ReattachWindow || (!strings.HasSuffix(addr, ":0") && addr != "")
-	ln, err := listenLoopback(addr, allowRetry)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("监听本地回环端口失败：%w", err)
 	}
@@ -192,52 +143,41 @@ func NewServer(opts Options) (*Server, error) {
 		autoUpdateDelay = 0
 	}
 
-	customRestartSpawner := opts.RestartSpawner != nil
 	restartSpawner := opts.RestartSpawner
 	if restartSpawner == nil {
 		restartSpawner = spawnRestartedGUIWorker
 	}
 
 	s := &Server{
-		eng:                  opts.Engine,
-		token:                token,
-		listenAddr:           addr,
-		boundAddr:            ln.Addr().String(),
-		openFn:               opts.OpenBrowser,
-		idleTimeout:          idleTimeout,
-		noOpen:               opts.NoOpen,
-		reattachWindow:       opts.ReattachWindow,
-		profileDir:           strings.TrimSpace(opts.ProfileDir),
-		enableAutoUpdate:     enableAutoUpdate,
-		autoUpdateDelay:      autoUpdateDelay,
-		restartSpawner:       restartSpawner,
-		customRestartSpawner: customRestartSpawner,
-		listener:             ln,
-		shutdownCh:           make(chan struct{}),
-		hub:                  newLogHub(maxLogHistoryLines),
-		startedAt:            time.Now(),
-	}
-	if s.profileDir != "" {
-		prof := s.profileDir
-		s.browserClean = func() { removeDirBestEffort(prof) }
+		eng:              opts.Engine,
+		token:            token,
+		listenAddr:       addr,
+		boundAddr:        ln.Addr().String(),
+		openFn:           opts.OpenBrowser,
+		idleTimeout:      idleTimeout,
+		noOpen:           opts.NoOpen,
+		enableAutoUpdate: enableAutoUpdate,
+		autoUpdateDelay:  autoUpdateDelay,
+		restartSpawner:   restartSpawner,
+		listener:         ln,
+		shutdownCh:       make(chan struct{}),
+		hub:              newLogHub(maxLogHistoryLines),
+		startedAt:        time.Now(),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/assets/basecoat.min.css", s.handleBasecoatCSS)
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
-	mux.HandleFunc("/api/components", s.withAuth(http.MethodGet, s.handleComponents))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
-	mux.HandleFunc("/api/verify", s.withAuth(http.MethodPost, s.handleVerify))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
 	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
 	mux.HandleFunc("/api/uninstall", s.withAuth(http.MethodPost, s.handleUninstall))
-	mux.HandleFunc("/api/onboard", s.withAuth(http.MethodPost, s.handleOnboard))
 	mux.HandleFunc("/api/events", s.withAuth(http.MethodGet, s.handleEvents))
 	mux.HandleFunc("/api/heartbeat", s.withAuth(http.MethodPost, s.handleHeartbeat))
 	mux.HandleFunc("/api/shutdown", s.withAuth(http.MethodPost, s.handleShutdown))
@@ -303,7 +243,7 @@ func (s *Server) Close() error {
 		}
 		s.stageMu.Unlock()
 
-		if s.browserClean != nil && !s.restarting.Load() {
+		if s.browserClean != nil {
 			s.browserClean()
 		}
 
@@ -333,7 +273,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		errCh <- nil
 	}()
 
-	useNative := !s.noOpen && !s.reattachWindow && s.openFn == nil && canRunNativeWebView()
+	useNative := !s.noOpen && s.openFn == nil && canRunNativeWebView()
 	if useNative {
 		s.nativeMode = true
 		s.nativeDone = make(chan struct{})
@@ -388,7 +328,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return nil
 	}
 
-	if !s.noOpen && !s.reattachWindow {
+	if !s.noOpen {
 		if s.openFn != nil {
 			cleanup, err := s.openFn(s.URL())
 			if err != nil {
@@ -396,11 +336,10 @@ func (s *Server) Serve(ctx context.Context) error {
 			}
 			s.browserClean = cleanup
 		} else {
-			profDir, cleanup, err := launchAppWindowWithProfile(s.URL())
+			cleanup, err := LaunchAppWindow(s.URL())
 			if err != nil {
 				return fmt.Errorf("启动图形界面窗口失败：%w", err)
 			}
-			s.profileDir = profDir
 			s.browserClean = cleanup
 		}
 	}
@@ -654,11 +593,6 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleComponents(w http.ResponseWriter, r *http.Request) {
-	s.touchClient()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "components": s.eng.ListInstallableComponents(r.Context())})
-}
-
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Components []string `json:"components"`
@@ -678,10 +612,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		engine.DirectConfigureOptions
-		Verify bool `json:"verify"`
-	}
+	var req engine.DirectConfigureOptions
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
@@ -689,29 +620,9 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	s.withExclusiveOp(w, func() {
-		res, err := s.eng.ConfigureDirect(r.Context(), req.DirectConfigureOptions)
+		res, err := s.eng.ConfigureDirect(r.Context(), req)
 		if err != nil {
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
-		if req.Verify {
-			if vErr := s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}); vErr != nil {
-				resp := errJSONPayload(vErr, s.eng.UI.Secrets())
-				resp["saved"] = true
-				resp["written_paths"] = res.WrittenPaths
-				resp["backup_dir"] = res.BackupDir
-				resp["warnings"] = res.Warnings
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":            true,
-				"saved":         true,
-				"verified":      true,
-				"written_paths": res.WrittenPaths,
-				"backup_dir":    res.BackupDir,
-				"warnings":      res.Warnings,
-			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "written_paths": res.WrittenPaths, "backup_dir": res.BackupDir, "warnings": res.Warnings})
@@ -756,18 +667,6 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	s.withExclusiveOp(w, func() {
 		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: req.Agent, Restore: true, Force: req.Force, Yes: true})
 		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-	})
-}
-
-func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent string `json:"agent"`
-	}
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	s.withExclusiveOp(w, func() {
-		writeErrJSON(w, http.StatusOK, s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}), s.eng.UI.Secrets())
 	})
 }
 
@@ -884,59 +783,6 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent             string   `json:"agent"`
-		Components        []string `json:"components"`
-		BaseURL           string   `json:"base_url"`
-		APIKey            string   `json:"api_key"`
-		Model             string   `json:"model"`
-		AllowInsecureHTTP bool     `json:"allow_insecure_http"`
-	}
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.APIKey) != "" {
-		s.eng.UI.RegisterSecret(req.APIKey)
-	}
-	s.withExclusiveOp(w, func() {
-		targetAgent := strings.TrimSpace(req.Agent)
-		wantsConfig := strings.TrimSpace(req.BaseURL) != "" && strings.TrimSpace(req.APIKey) != ""
-		if wantsConfig && targetAgent == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先选择要配置的 AI 助手（codex 或 claude）"})
-			return
-		}
-		var prepared *engine.PreparedDirectConfig
-		if wantsConfig {
-			var err error
-			prepared, err = s.eng.PrepareConfigureDirect(r.Context(), engine.DirectConfigureOptions{
-				Agent: targetAgent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model, AllowInsecureHTTP: req.AllowInsecureHTTP,
-			})
-			if err != nil {
-				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-				return
-			}
-		}
-		comps := req.Components
-		if len(comps) == 0 && targetAgent != "" {
-			comps = []string{targetAgent}
-		}
-		if len(comps) > 0 {
-			if _, err := s.eng.RunInstallComponents(r.Context(), comps); err != nil {
-				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-				return
-			}
-		}
-		if prepared != nil {
-			if _, err := s.eng.CommitConfigureDirect(prepared); err != nil {
-				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-				return
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-}
-
 func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 	s.withExclusiveOp(w, func() {
 		s.stageMu.Lock()
@@ -957,22 +803,11 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		}
 
 		targetExe := res.TargetPath
-		addr := s.boundAddr
-		tok := s.token
-		prof := s.profileDir
 		spawner := s.restartSpawner
-
-		s.restarting.Store(true)
-		if s.nativeMode && !s.customRestartSpawner {
-			// Capture current screen position BEFORE destroying the native HWND
-			// (IsIconic returns hasPos=false so minimized windows reopen centered).
-			x, y, hasPos := s.captureNativeWindowPos()
+		x, y, hasPos := s.captureNativeWindowPos()
+		if spawner != nil {
 			s.stageMu.Lock()
-			s.pendingRestartFn = func() { _ = spawnRestartedNativeGUIWorker(targetExe, x, y, hasPos) }
-			s.stageMu.Unlock()
-		} else if spawner != nil {
-			s.stageMu.Lock()
-			s.pendingRestartFn = func() { _ = spawner(targetExe, addr, tok, prof) }
+			s.pendingRestartFn = func() { _ = spawner(targetExe, x, y, hasPos) }
 			s.stageMu.Unlock()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})

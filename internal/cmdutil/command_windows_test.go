@@ -90,3 +90,48 @@ func TestPrepareCommandExecutesBatchScriptsWithSpacesAndArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareCommandHidesWindowOnlyInGUIWorker(t *testing.T) {
+	dir := t.TempDir()
+	cmdScript := filepath.Join(dir, "codex.cmd")
+	if err := os.WriteFile(cmdScript, []byte("@echo ok\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Normal CLI mode (env unset): must NOT set CREATE_NO_WINDOW.
+	t.Setenv("AGENT_ONBOARD_GUI_WORKER", "")
+	exeCmdCLI, err := PrepareCommand(context.Background(), "cmd.exe", []string{"/c", "echo", "hi"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommand(.exe, CLI): %v", err)
+	}
+	if exeCmdCLI.SysProcAttr != nil && exeCmdCLI.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
+		t.Fatalf("normal CLI mode must not set CREATE_NO_WINDOW on .exe: %+v", exeCmdCLI.SysProcAttr)
+	}
+	batCmdCLI, err := PrepareCommand(context.Background(), cmdScript, []string{"--version"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommand(.cmd, CLI): %v", err)
+	}
+	if batCmdCLI.SysProcAttr == nil || batCmdCLI.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
+		t.Fatalf("normal CLI mode must not set CREATE_NO_WINDOW on .cmd: %+v", batCmdCLI.SysProcAttr)
+	}
+
+	// 2. GUI Worker mode (AGENT_ONBOARD_GUI_WORKER=1): MUST set CREATE_NO_WINDOW on both .exe and .cmd.
+	t.Setenv("AGENT_ONBOARD_GUI_WORKER", "1")
+	exeCmdGUI, err := PrepareCommand(context.Background(), "cmd.exe", []string{"/c", "echo", "hi"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommand(.exe, GUI): %v", err)
+	}
+	if exeCmdGUI.SysProcAttr == nil || exeCmdGUI.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("GUI worker mode must set CREATE_NO_WINDOW on .exe: %+v", exeCmdGUI.SysProcAttr)
+	}
+	batCmdGUI, err := PrepareCommand(context.Background(), cmdScript, []string{"--version"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareCommand(.cmd, GUI): %v", err)
+	}
+	if batCmdGUI.SysProcAttr == nil || batCmdGUI.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("GUI worker mode must set CREATE_NO_WINDOW on .cmd: %+v", batCmdGUI.SysProcAttr)
+	}
+	if !strings.Contains(strings.ToLower(batCmdGUI.SysProcAttr.CmdLine), strings.ToLower(cmdScript)) {
+		t.Fatalf("GUI worker .cmd branch must preserve CmdLine, got %q", batCmdGUI.SysProcAttr.CmdLine)
+	}
+}

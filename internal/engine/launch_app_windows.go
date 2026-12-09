@@ -75,9 +75,14 @@ func resolveStoreAUMIDFromRegistry(pkgFullName string) (string, bool) {
 		return "", false
 	}
 	defer k.Close()
-	rootFolder, _, err := k.GetStringValue("PackageRootFolder")
+	rootFolder, valType, err := k.GetStringValue("PackageRootFolder")
 	if err != nil || strings.TrimSpace(rootFolder) == "" {
 		return "", false
+	}
+	if valType == registry.EXPAND_SZ {
+		if expanded, expErr := registry.ExpandString(rootFolder); expErr == nil {
+			rootFolder = expanded
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(strings.TrimSpace(rootFolder), "AppxManifest.xml"))
 	if err != nil {
@@ -102,7 +107,11 @@ func resolveStoreAUMIDViaStartApps(ctx context.Context, pkgFullName string) (str
 		"Get-StartApps | Where-Object { $_.AppID -like '%s!*' } | Select-Object -First 1 -ExpandProperty AppID",
 		safePFN,
 	)
-	cmd := exec.CommandContext(qCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
+	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
+	cmd, err := cmdutil.PrepareCommand(qCtx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", psScript}, nil)
+	if err != nil {
+		return "", false
+	}
 	out, err := cmdutil.Output(cmd)
 	if err != nil {
 		return "", false

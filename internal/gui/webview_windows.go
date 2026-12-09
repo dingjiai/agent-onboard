@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -504,27 +503,5 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
-	return nil
-}
-
-func spawnRestartedNativeGUIWorker(exePath string, x, y int, hasPos bool) error {
-	extraEnv := []string{
-		"AGENT_ONBOARD_GUI_WORKER=1",
-	}
-	if hasPos {
-		extraEnv = append(extraEnv, fmt.Sprintf("%s=%d,%d", envGUIPos, x, y))
-	}
-	cmd := exec.Command(exePath, "gui")
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	cmd.Env = append(os.Environ(), extraEnv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.CREATE_NO_WINDOW,
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	_ = cmd.Process.Release()
 	return nil
 }

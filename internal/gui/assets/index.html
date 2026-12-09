@@ -750,18 +750,6 @@ input, textarea, [data-allow-copy] { user-select: text; }
         state.restarting = false;
         showDrawer(res.title || res.error || '热重启更新失败', 'err', true);
         setBusy(false);
-        return;
-      }
-      if (!isNative) {
-        const poll = setInterval(async () => {
-          try {
-            const hb = await apiPost('/api/heartbeat', {});
-            if (hb.ok && hb.version && hb.version !== state.summary?.version) {
-              clearInterval(poll);
-              location.reload();
-            }
-          } catch (_) {}
-        }, 350);
       }
     } catch (e) {
       state.restarting = false;

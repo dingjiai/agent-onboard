@@ -39,6 +39,7 @@ func PrepareCommandWithBaseEnv(ctx context.Context, name string, args, baseEnv, 
 	env = ensureWindowsBaseEnv(env, cmdExe)
 	resolved := resolveTargetWindows(unquoteTrim(name), env)
 
+	hideWindow := os.Getenv("AGENT_ONBOARD_GUI_WORKER") == "1"
 	if ext := filepath.Ext(resolved); strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat") {
 		parts := make([]string, 0, len(args)+1)
 		parts = append(parts, quoteBatchArg(resolved))
@@ -48,13 +49,20 @@ func PrepareCommandWithBaseEnv(ctx context.Context, name string, args, baseEnv, 
 		cmd := exec.CommandContext(ctx, cmdExe)
 		cmd.Env = env
 		cmd.WaitDelay = defaultCommandWaitDelay
-		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: fmt.Sprintf(`"%s" /d /s /c "%s"`, cmdExe, strings.Join(parts, " "))}
+		attr := &syscall.SysProcAttr{CmdLine: fmt.Sprintf(`"%s" /d /s /c "%s"`, cmdExe, strings.Join(parts, " "))}
+		if hideWindow {
+			attr.CreationFlags = windows.CREATE_NO_WINDOW
+		}
+		cmd.SysProcAttr = attr
 		return cmd, nil
 	}
 
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = env
 	cmd.WaitDelay = defaultCommandWaitDelay
+	if hideWindow {
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	}
 	return cmd, nil
 }
 

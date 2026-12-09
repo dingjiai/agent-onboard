@@ -64,47 +64,42 @@ type Meta struct {
 	ConflictEnvVars    []string
 	SupportsLiveVerify bool
 	Companion          *CompanionMeta
-	Clients            []ClientVariantMeta
 }
 
 // EffectiveClients returns the platform-filtered client variants for this agent,
-// deriving directly from Meta and Meta.Companion when Clients is not explicitly populated
-// so every surface shares a single source of truth.
+// derived strictly from Meta and Meta.Companion as the single source of truth.
 func (m Meta) EffectiveClients(targetOS string) []ClientVariantMeta {
-	raw := m.Clients
-	if len(raw) == 0 {
-		cliName := strings.TrimSpace(m.DisplayName)
-		if cliName == "" {
-			cliName = m.ID
+	cliName := strings.TrimSpace(m.DisplayName)
+	if cliName == "" {
+		cliName = m.ID
+	}
+	raw := []ClientVariantMeta{{
+		ID:              m.ID,
+		Kind:            "cli",
+		Name:            cliName,
+		LaunchLabel:     "打开 " + cliName,
+		SupportsUpdate:  strings.TrimSpace(m.NpmPackage) != "",
+		RequiresNode:    m.MinNodeMajor > 0,
+		RequiresGitBash: m.NeedsGitBash,
+	}}
+	if comp := m.Companion; comp != nil {
+		compName := strings.TrimSpace(comp.Name)
+		if compName == "" {
+			compName = comp.DisplayName
+		}
+		plats := comp.Platforms
+		if len(plats) == 0 {
+			plats = []string{"windows"}
 		}
 		raw = append(raw, ClientVariantMeta{
-			ID:              m.ID,
-			Kind:            "cli",
-			Name:            cliName,
-			LaunchLabel:     "打开 " + cliName,
-			SupportsUpdate:  strings.TrimSpace(m.NpmPackage) != "",
-			RequiresNode:    m.MinNodeMajor > 0,
-			RequiresGitBash: m.NeedsGitBash,
+			ID:               comp.ID,
+			Kind:             "app",
+			Name:             compName,
+			LaunchLabel:      "打开 " + compName,
+			SupportsUpdate:   false,
+			SharedConfigNote: comp.SharedConfigNote,
+			Platforms:        plats,
 		})
-		if comp := m.Companion; comp != nil {
-			compName := strings.TrimSpace(comp.Name)
-			if compName == "" {
-				compName = comp.DisplayName
-			}
-			plats := comp.Platforms
-			if len(plats) == 0 {
-				plats = []string{"windows"}
-			}
-			raw = append(raw, ClientVariantMeta{
-				ID:               comp.ID,
-				Kind:             "app",
-				Name:             compName,
-				LaunchLabel:      "打开 " + compName,
-				SupportsUpdate:   false,
-				SharedConfigNote: comp.SharedConfigNote,
-				Platforms:        plats,
-			})
-		}
 	}
 
 	normOS := strings.ToLower(strings.TrimSpace(targetOS))

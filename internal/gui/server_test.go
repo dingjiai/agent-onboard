@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,7 +207,7 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	}
 }
 
-func TestOnboardRejectsEmptyAgentAndValidatesKeyBeforeInstall(t *testing.T) {
+func TestConfigureAndTestRejectPublicInsecureHTTP(t *testing.T) {
 	eng := &engine.Engine{
 		Version:  "0.2.0-test",
 		AppHome:  t.TempDir(),
@@ -221,24 +220,15 @@ func TestOnboardRejectsEmptyAgentAndValidatesKeyBeforeInstall(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. Empty agent with base_url + api_key must return 400 (never silently default to codex).
-	req := httptest.NewRequest(http.MethodPost, "/api/onboard", strings.NewReader(`{"base_url":"https://api.example.com/v1","api_key":"sk-1234567890"}`))
-	req.Header.Set(sessionHeaderName, srv.Token())
-	req.Host = srv.boundAddr
-	rec := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("empty agent status = %d, want 400; body=%s", rec.Code, rec.Body.String())
-	}
-
-	// 2. Public plaintext HTTP returns structured code="insecure_http_required" before installing.
-	req2 := httptest.NewRequest(http.MethodPost, "/api/onboard", strings.NewReader(`{"agent":"codex","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
-	req2.Header.Set(sessionHeaderName, srv.Token())
-	req2.Host = srv.boundAddr
-	rec2 := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rec2, req2)
-	if !strings.Contains(rec2.Body.String(), `"insecure_http_required"`) {
-		t.Fatalf("expected insecure_http_required code, got %s", rec2.Body.String())
+	for _, endpoint := range []string{"/api/configure", "/api/test"} {
+		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"agent":"codex","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Host = srv.boundAddr
+		rec := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rec, req)
+		if !strings.Contains(rec.Body.String(), `"insecure_http_required"`) {
+			t.Fatalf("%s expected insecure_http_required code, got %s", endpoint, rec.Body.String())
+		}
 	}
 }
 
@@ -312,10 +302,6 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 	if err := os.WriteFile(fakeExe, []byte("old-exe-v0.1.8"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeProfileDir := filepath.Join(root, "edge-profile")
-	if err := os.MkdirAll(fakeProfileDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 
 	newPayload := []byte("new-exe-v0.2.0")
 	sum := sha256.Sum256(newPayload)
@@ -374,27 +360,26 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 
 	enableAuto := true
 	type spawnCall struct {
-		exe, addr, token, profile string
+		exe    string
+		x, y   int
+		hasPos bool
 	}
 	spawnCh := make(chan spawnCall, 1)
-	var browserCleaned atomic.Bool
 
 	srv, err := NewServer(Options{
 		Engine:              eng,
 		NoOpen:              true,
 		IdleShutdownTimeout: 0,
-		ProfileDir:          fakeProfileDir,
 		EnableAutoUpdate:    &enableAuto,
 		AutoUpdateDelay:     -1,
-		RestartSpawner: func(exePath, addr, token, profileDir string) error {
-			spawnCh <- spawnCall{exe: exePath, addr: addr, token: token, profile: profileDir}
+		RestartSpawner: func(exePath string, x, y int, hasPos bool) error {
+			spawnCh <- spawnCall{exe: exePath, x: x, y: y, hasPos: hasPos}
 			return nil
 		},
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	srv.browserClean = func() { browserCleaned.Store(true) }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
@@ -458,50 +443,19 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 
 	select {
 	case sc := <-spawnCh:
-		if sc.addr != srv.boundAddr || sc.token != srv.Token() || sc.profile != fakeProfileDir {
-			t.Fatalf("unexpected restart spawn handoff: %+v (want addr=%s tok=%s prof=%s)", sc, srv.boundAddr, srv.Token(), fakeProfileDir)
+		if sc.exe != fakeExe || sc.hasPos {
+			t.Fatalf("unexpected restart spawn handoff: %+v (want exe=%s hasPos=false)", sc, fakeExe)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for RestartSpawner")
 	}
 
-	if browserCleaned.Load() {
-		t.Fatal("hot restart must NOT clean up Edge profile directory")
-	}
 	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) {
 		t.Fatalf("expected fakeExe replaced with new payload, got %q", got)
 	}
 }
 
-func TestReattachWindowPreservesIdleShutdownAndAutoUpdate(t *testing.T) {
-	eng := &engine.Engine{
-		Version:  "0.2.0",
-		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(),
-		AppHome:  t.TempDir(),
-	}
-	srv, err := NewServer(Options{
-		Engine:         eng,
-		ReattachWindow: true,
-		ProfileDir:     filepath.Join(t.TempDir(), "edge-prof"),
-	})
-	if err != nil {
-		t.Fatalf("NewServer(ReattachWindow): %v", err)
-	}
-	defer srv.Close()
-	if srv.idleTimeout <= 0 {
-		t.Fatalf("ReattachWindow must keep idleTimeout > 0, got %v", srv.idleTimeout)
-	}
-	if !srv.enableAutoUpdate {
-		t.Fatal("ReattachWindow must keep enableAutoUpdate = true")
-	}
-	if srv.browserClean == nil {
-		t.Fatal("ReattachWindow with ProfileDir must wire browserClean for eventual exit")
-	}
-}
-
-func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
-	verifyFail := atomic.Bool{}
+func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
@@ -511,11 +465,6 @@ func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
 			if !strings.Contains(string(raw), `"input"`) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
-				return
-			}
-			if verifyFail.Load() {
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":{"message":"upstream busy"}}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"id":"resp_ok","object":"response","output_text":"pong"}`))
@@ -605,20 +554,13 @@ func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
 		t.Fatalf("POST /api/test must NOT create codexHome on disk: %v", statErr)
 	}
 
-	// 2. POST /api/configure with verify:true succeeds end-to-end.
-	cfgOK := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456","verify":true}`)
-	if cfgOK["ok"] != true || cfgOK["saved"] != true || cfgOK["verified"] != true {
-		t.Fatalf("expected ok/saved/verified=true, got %+v", cfgOK)
+	// 2. POST /api/configure saves configuration atomically.
+	cfgOK := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456"}`)
+	if cfgOK["ok"] != true {
+		t.Fatalf("expected /api/configure ok=true, got %+v", cfgOK)
 	}
 
-	// 3. POST /api/configure with verify:true where live verify fails returns ok:false, saved:true.
-	verifyFail.Store(true)
-	cfgPartial := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","model":"gpt-5-codex","verify":true}`)
-	if cfgPartial["ok"] != false || cfgPartial["saved"] != true {
-		t.Fatalf("expected ok=false saved=true when verify fails after save, got %+v", cfgPartial)
-	}
-
-	// 4. GET /assets/basecoat.min.css is served offline without requiring session cookie.
+	// 3. GET /assets/basecoat.min.css is served offline without requiring session cookie.
 	cssResp, err := http.Get(srv.BaseURL() + "/assets/basecoat.min.css")
 	if err != nil {
 		t.Fatalf("GET /assets/basecoat.min.css: %v", err)
