@@ -576,7 +576,6 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.HTTPClient = srv.Client()
 		e.UpdateManifestURL = srv.URL + "/manifest.json"
-		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng1.RunDefault(context.Background()); err != nil {
 		t.Fatalf("modular menu choice 4 (verify) failed: %v", err)
@@ -595,7 +594,6 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.HTTPClient = srv.Client()
 		e.UpdateManifestURL = srv.URL + "/manifest.json"
-		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng3.RunDefault(context.Background()); err != nil {
 		t.Fatalf("modular menu choice 5->2 (update) failed: %v", err)
@@ -612,7 +610,6 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.Version = "v0.1.0-test"
 		e.UI = p0
 		e.SetAgentHome("codex", codexHome)
-		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng0.RunDefault(context.Background()); err != nil {
 		t.Fatalf("quick menu choice 0 failed: %v", err)
@@ -1672,7 +1669,6 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 		e.HTTPClient = srv.Client()
 		e.NpmRegistry = srv.URL
 		e.ProxyOverride = &direct
-		e.DoubleClickCheckFn = func() bool { return true }
 		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
 		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
@@ -2506,7 +2502,6 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
 		e.HTTPClient = srv.Client()
-		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := engMenu.RunDefault(context.Background()); err != nil {
 		t.Fatalf("multi-agent modular menu verify claude failed: %v", err)
@@ -2998,7 +2993,6 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 		e.Version = "v0.3.0-test"
 		e.UI = p
 		e.AgentHomeRoot = homeRoot
-		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng.RunDefault(context.Background()); err != nil {
 		t.Fatalf("RunDefault failed: %v", err)

@@ -273,12 +273,11 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 						"codex":  codexHome,
 						"claude": claudeHome,
 					},
-					PathStore:          &mainMemPathStore{val: binDir},
-					MachinePathStore:   &mainMemPathStore{},
-					ProxyOverride:      &direct,
-					EnvAuditFn:         func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-					ExePathFn:          func() (string, error) { return installedExe, nil },
-					DoubleClickCheckFn: func() bool { return true },
+					PathStore:        &mainMemPathStore{val: binDir},
+					MachinePathStore: &mainMemPathStore{},
+					ProxyOverride:    &direct,
+					EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+					ExePathFn:        func() (string, error) { return installedExe, nil },
 					DeferredSelfDeleteFn: func(_, _, _ string) error {
 						if registeredHook == nil {
 							return errors.New("expected SetDeferredExitHook registered before runApp")

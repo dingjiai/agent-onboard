@@ -118,7 +118,6 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 			CwdFn:         func() (string, error) { return cwdDir, nil },
 			TempDirFn:     func() string { return tempDir },
 		},
-		DoubleClickCheckFn: func() bool { return false },
 	}
 
 	for _, fn := range opts {

@@ -92,7 +92,6 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 			CwdFn:         func() (string, error) { return filepath.Join(root, "cwd"), nil },
 			TempDirFn:     func() string { return filepath.Join(root, "temp") },
 		},
-		DoubleClickCheckFn: func() bool { return false },
 	}
 	for _, fn := range opts {
 		if fn != nil {
