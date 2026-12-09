@@ -771,7 +771,7 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 			t.Fatalf("index.html should not contain legacy element %s", forbidden)
 		}
 	}
-	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallBody"`, `id="btnUninstallAll"`} {
+	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallNotice"`, `id="uninstallBody"`, `id="btnUninstallAll"`} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("index.html missing expected element %s", required)
 		}

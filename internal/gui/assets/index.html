@@ -33,6 +33,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .uninstall-name-line { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 500; }
 .uninstall-ver { font-size: 11.5px; font-weight: 400; color: var(--muted-foreground); font-family: Consolas, "Cascadia Mono", monospace; }
 .uninstall-empty { padding: 14px 8px; text-align: center; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: var(--radius); }
+.uninstall-notice { font-size: 12px; line-height: 1.4; padding: 6px 9px; border-radius: var(--radius); border: 1px solid transparent; word-break: break-word; }
+.uninstall-notice.ok { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+.uninstall-notice.err { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); border-color: color-mix(in oklab, var(--destructive) 35%, transparent); }
 /* High-contrast pill segment controls */
 .seg-track { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
 .seg-pill { height: 30px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .12s, color .12s; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px; }
@@ -275,6 +278,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       <h2 style="font-size:15px">卸载与环境管理</h2>
       <p class="muted-xs" style="margin:2px 0 0">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
     </header>
+    <div class="uninstall-notice" id="uninstallNotice" hidden></div>
     <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto"></section>
     <footer class="row-between" style="padding-top:8px">
       <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall">关闭</button>
@@ -995,9 +999,24 @@ input, textarea, [data-allow-copy] { user-select: text; }
     $('btnCancelUninstall').disabled = state.busy;
   };
 
+  const setUninstallNotice = (text, kind = 'ok') => {
+    const el = $('uninstallNotice');
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'uninstall-notice';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : 'ok');
+    el.hidden = false;
+  };
+
   $('btnOpenUninstall').addEventListener('click', () => {
     if (state.busy) return;
     resetUninstallAllConfirm();
+    setUninstallNotice('');
     renderUninstallDialog();
     dlg.showModal();
   });
@@ -1017,13 +1036,25 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const runUninstallTarget = async (item) => {
     if (!item || !item.can_uninstall || state.busy) return;
     resetUninstallAllConfirm();
+    setUninstallNotice('');
     await runLocalOp(`正在卸载 ${item.name}...`, async () => {
       try {
         const res = await apiPost('/api/uninstall', { target: item.id });
         state.dirty = false;
         await refresh(false);
-        setStatus(res.ok ? `已卸载 ${item.name}` : (res.title || res.error || `卸载 ${item.name} 失败`), res.ok ? 'ok' : 'err', !res.ok);
-      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+        if (res.ok) {
+          setStatus(`已卸载 ${item.name}`, 'ok', false);
+          setUninstallNotice(`✓ 已卸载 ${item.name}`, 'ok');
+        } else {
+          const errMsg = res.title || res.error || `卸载 ${item.name} 失败`;
+          setStatus(errMsg, 'err', true);
+          setUninstallNotice(errMsg, 'err');
+        }
+      } catch (e) {
+        const errMsg = '请求失败：' + e.message;
+        setStatus(errMsg, 'err', true);
+        setUninstallNotice(errMsg, 'err');
+      }
     });
   };
 
