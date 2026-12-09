@@ -7,18 +7,16 @@ main = "web/worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = false
 
-# Bind to custom domain get.dingjiai.com (Cloudflare automatically provisions DNS + TLS certificate).
-# Replace zone/domain below only if deploying to a staging domain.
+# Bind to Worker route get.dingjiai.com/* (matching live Cloudflare zone routing).
 routes = [
-  { pattern = "get.dingjiai.com", custom_domain = true }
+  { pattern = "get.dingjiai.com/*", zone_name = "dingjiai.com" }
 ]
 
 # Bind Cloudflare R2 bucket storing index.html, install.ps1, manifest.json, beta/*, and releases/*.
 # Ensure bucket_name matches the R2_BUCKET secret configured in GitHub Actions (scripts/publish-r2.ps1).
 [[r2_buckets]]
 binding = "R2_BUCKET"
-bucket_name = "agent-onboard-dist"
-preview_bucket_name = "agent-onboard-dist-preview"
+bucket_name = "agent-onboard-releases"
 
 [observability]
 enabled = true
