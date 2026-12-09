@@ -463,7 +463,11 @@ func (e *Engine) prepareConfigurationWithSecret(
 
 func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig) (*config.WriteResult, error) {
 	meta := adapter.Meta()
-	writeRes, err := prep.writer.Write(prep.writeOpts)
+	writeOpts := prep.writeOpts
+	if writeOpts.GitBashPath == "" {
+		writeOpts.GitBashPath = e.managedGitBashForWrite(writeOpts.TargetOS, meta.NeedsGitBash)
+	}
+	writeRes, err := prep.writer.Write(writeOpts)
 	if err != nil {
 		return nil, err
 	}

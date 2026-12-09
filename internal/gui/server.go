@@ -452,12 +452,19 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withExclusiveOp(w, func() {
-		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{Agent: req.Agent, All: req.All, Force: req.Force, Yes: true})
+		var fullTeardown bool
+		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
+			Agent:        req.Agent,
+			All:          req.All,
+			Force:        req.Force,
+			Yes:          true,
+			FullTeardown: &fullTeardown,
+		})
 		if err != nil {
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		if req.All {
+		if req.All || fullTeardown {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "self_exit": true})
 			go func() {
 				time.Sleep(300 * time.Millisecond)

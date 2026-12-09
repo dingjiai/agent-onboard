@@ -848,7 +848,7 @@ $('btnUninstall').onclick = async () => {
     const res = await apiFetch('/api/uninstall', 'POST', isAll ? { all: true } : { agent: val });
     if (res.ok && res.self_exit) {
       window.close();
-      document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#475569;">已还原全部配置并彻底卸载，agent-onboard 正在安全退出并自清理，你可以关闭此窗口。</div>';
+      document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#475569;">卸载与还原已完成，托管环境已彻底清理，agent-onboard 正在安全退出并自清理，你可以关闭此窗口。</div>';
       return;
     }
     showAlert(res.ok ? '卸载与还原完成。' : (res.error || '卸载失败'), !res.ok);

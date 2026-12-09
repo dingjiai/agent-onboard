@@ -18,6 +18,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -232,5 +233,60 @@ func TestOnboardRejectsEmptyAgentAndValidatesKeyBeforeInstall(t *testing.T) {
 	srv.httpServer.Handler.ServeHTTP(rec2, req2)
 	if !strings.Contains(rec2.Body.String(), `"insecure_http_required"`) {
 		t.Fatalf("expected insecure_http_required code, got %s", rec2.Body.String())
+	}
+}
+
+type testMemPathStore struct{ val string }
+
+func (m *testMemPathStore) Get() (string, error)    { return m.val, nil }
+func (m *testMemPathStore) Set(newVal string) error { m.val = newVal; return nil }
+
+func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
+	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
+
+	// Seed state with two managed agents (codex + claude).
+	st := state.New("0.5.0-test")
+	st.EnsureAgent("codex").ManagedInstall = true
+	st.EnsureAgent("claude").ManagedInstall = true
+	if err := state.Save(srv.eng.AppHome, st); err != nil {
+		t.Fatalf("state.Save: %v", err)
+	}
+
+	client := &http.Client{}
+	postUninstall := func(body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", strings.NewReader(body))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/uninstall (%s): %v", body, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode uninstall response: %v", err)
+		}
+		return out
+	}
+
+	// 1. Uninstalling one of two managed agents must NOT trigger self_exit.
+	res1 := postUninstall(`{"agent":"codex"}`)
+	if res1["ok"] != true {
+		t.Fatalf("first uninstall failed: %+v", res1)
+	}
+	if res1["self_exit"] == true {
+		t.Fatalf("unexpected self_exit=true when another managed agent remains: %+v", res1)
+	}
+
+	// 2. Uninstalling the last remaining managed agent (with all=false) triggers fullTeardown and MUST return self_exit=true.
+	res2 := postUninstall(`{"agent":"claude"}`)
+	if res2["ok"] != true {
+		t.Fatalf("second uninstall failed: %+v", res2)
+	}
+	if res2["self_exit"] != true {
+		t.Fatalf("expected self_exit=true when removing the last managed agent, got %+v", res2)
 	}
 }

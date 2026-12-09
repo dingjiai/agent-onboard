@@ -122,10 +122,11 @@ type ConfigureOptions struct {
 
 // UninstallOptions controls uninstall behavior.
 type UninstallOptions struct {
-	Agent string
-	All   bool
-	Yes   bool
-	Force bool
+	Agent        string
+	All          bool
+	Yes          bool
+	Force        bool
+	FullTeardown *bool
 }
 
 // UpdateOptions controls self-update behavior.

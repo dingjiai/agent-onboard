@@ -290,3 +290,66 @@ console.log("WORKER_ROUTES_OK");
 		t.Fatalf("web/worker.js routing contract failed: err=%v\nout:\n%s", runErr, string(out))
 	}
 }
+
+func TestCommitConfigureDirectRefreshesManagedGitBashAfterPrepare(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/anthropic/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		case "/anthropic/v1/messages/count_tokens":
+			_, _ = w.Write([]byte(`{"input_tokens":8}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	appHome := filepath.Join(t.TempDir(), "agent-onboard")
+	claudeHome := t.TempDir()
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.AppHome = appHome
+		e.SetAgentHome("claude", claudeHome)
+		e.HTTPClient = srv.Client()
+		e.DetectOpts = &detect.Options{
+			AppHome:    appHome,
+			HTTPClient: srv.Client(),
+			OSOverride: &winOS,
+		}
+	})
+
+	// 1. Prepare before PortableGit is installed: managed bash.exe does not exist yet.
+	prepared, err := eng.PrepareConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "claude",
+		BaseURL: srv.URL + "/anthropic",
+		APIKey:  "sk-ant-prepare-then-install-1234567890",
+	})
+	if err != nil {
+		t.Fatalf("PrepareConfigureDirect failed: %v", err)
+	}
+	if prepared.prep.writeOpts.GitBashPath != "" {
+		t.Fatalf("expected empty GitBashPath at prepare time, got %q", prepared.prep.writeOpts.GitBashPath)
+	}
+
+	// 2. Simulate PortableGit landing between Prepare and Commit (as in GUI handleOnboard).
+	wantBash := install.GitBashPath(appHome)
+	if err := os.MkdirAll(filepath.Dir(wantBash), 0o755); err != nil {
+		t.Fatalf("mkdir git bin: %v", err)
+	}
+	if err := os.WriteFile(wantBash, []byte("exe"), 0o755); err != nil {
+		t.Fatalf("write fake bash.exe: %v", err)
+	}
+
+	// 3. Commit must re-resolve managedGitBashForWrite and persist CLAUDE_CODE_GIT_BASH_PATH.
+	if _, err := eng.CommitConfigureDirect(prepared); err != nil {
+		t.Fatalf("CommitConfigureDirect failed: %v", err)
+	}
+	curCfg, err := claude.NewClaudeWriter(claudeHome).ReadCurrent()
+	if err != nil {
+		t.Fatalf("ReadCurrent: %v", err)
+	}
+	if curCfg.GitBashPath != wantBash {
+		t.Fatalf("expected settings.json env.CLAUDE_CODE_GIT_BASH_PATH = %q, got %q", wantBash, curCfg.GitBashPath)
+	}
+}

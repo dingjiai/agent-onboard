@@ -191,6 +191,9 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				return err
 			}
 			markUnlinkLock()
+			if opts.FullTeardown != nil {
+				*opts.FullTeardown = true
+			}
 			e.UI.OK("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。")
 			return nil
 		}
@@ -205,6 +208,9 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 		if fullTeardown {
 			markUnlinkLock()
+			if opts.FullTeardown != nil {
+				*opts.FullTeardown = true
+			}
 			e.UI.OK("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。")
 			return nil
 		}
