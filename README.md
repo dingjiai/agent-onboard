@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/logo-badge-dark.svg" alt="agent-onboard" width="84" height="84">
+
 # agent-onboard
 
 **Onboard any AI coding agent in one command.**

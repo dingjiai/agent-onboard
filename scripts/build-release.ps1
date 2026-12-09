@@ -183,6 +183,20 @@ function Invoke-BuildPhase {
     $winresObj.RT_VERSION.'#1'.'0000'.info.'0409'.FileVersion = $numVer
     $winresObj.RT_VERSION.'#1'.'0000'.info.'0409'.ProductVersion = $cleanVer
 
+    # Resolve RT_GROUP_ICON relative paths against winres/ before writing to %TEMP%.
+    if ($winresObj.PSObject.Properties['RT_GROUP_ICON'] -and
+        $winresObj.RT_GROUP_ICON.PSObject.Properties['#1'] -and
+        $winresObj.RT_GROUP_ICON.'#1'.PSObject.Properties['0000']) {
+        $iconRel = "$($winresObj.RT_GROUP_ICON.'#1'.'0000')"
+        if (-not [string]::IsNullOrWhiteSpace($iconRel) -and -not [System.IO.Path]::IsPathRooted($iconRel)) {
+            $iconAbs = Join-Path (Join-Path $repoRoot 'winres') $iconRel
+            if (-not (Test-Path -LiteralPath $iconAbs)) {
+                throw "winres icon file not found: $iconAbs"
+            }
+            $winresObj.RT_GROUP_ICON.'#1'.'0000' = $iconAbs
+        }
+    }
+
     $tempWinresJson = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-winres-" + [System.Guid]::NewGuid().ToString('N') + ".json")
     $stampedJson = ($winresObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"
     [System.IO.File]::WriteAllText($tempWinresJson, $stampedJson + "`n", $utf8NoBom)

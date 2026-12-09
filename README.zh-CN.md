@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/logo-badge-dark.svg" alt="agent-onboard" width="84" height="84">
+
 # agent-onboard
 
 **一条命令，零门槛配置 AI 编程助手。**
