@@ -255,7 +255,7 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 		t.Fatalf("save state: %v", err)
 	}
 
-	pathStore := &targetMemPathStore{val: strings.Join([]string{managedCodexDir, managedNodeDir, `C:\Windows\System32`}, ";")}
+	pathStore := &targetMemPathStore{val: strings.Join([]string{managedCodexDir, managedNodeDir, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
 	codexAppInstalled := true
 	var removedAppxCmd string
 	runner := func(_ context.Context, _ string, args []string, _ []string) (string, error) {
@@ -366,7 +366,7 @@ func TestUninstallTargetRuntimeDiskFallbackAndNonCodexSafety(t *testing.T) {
 	if err := os.MkdirAll(managedGitCmd, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pathStore := &targetMemPathStore{val: managedGitCmd + `;C:\Windows\System32`}
+	pathStore := &targetMemPathStore{val: strings.Join([]string{managedGitCmd, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
 
 	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, nil, "", nil, nil, nil, pathStore)
 
