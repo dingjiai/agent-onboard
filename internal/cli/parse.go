@@ -35,6 +35,7 @@ type Invocation struct {
 	Command           CommandKind
 	HelpTopic         CommandKind
 	Agent             string
+	WorkspaceClient   string
 	ShowHelp          bool
 	ShowVersion       bool
 	ForceCLI          bool
@@ -109,6 +110,12 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 	"workspace": {
 		kind: CommandWorkspace, diagOnErr: true, excess: excessArgsSubcommand,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.StringVar(&inv.WorkspaceClient, "client", "", "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.WorkspaceClient = strings.ToLower(strings.TrimSpace(inv.WorkspaceClient))
+		},
 	},
 	"uninstall": {
 		kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,

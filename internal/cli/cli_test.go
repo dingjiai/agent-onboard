@@ -1002,14 +1002,15 @@ func TestCLINeverEchoesNonSKPositionalOrUnknownAgentSecrets(t *testing.T) {
 }
 
 type spyEngineRunner struct {
-	called           string
-	gotConfigureOpts engine.ConfigureOptions
-	gotDoctorOpts    engine.DoctorOptions
-	gotInstallOpts   engine.InstallOptions
-	gotVerifyOpts    engine.VerifyOptions
-	gotWorkspace     string
-	gotUninstallOpts engine.UninstallOptions
-	gotUpdateOpts    engine.UpdateOptions
+	called             string
+	gotConfigureOpts   engine.ConfigureOptions
+	gotDoctorOpts      engine.DoctorOptions
+	gotInstallOpts     engine.InstallOptions
+	gotVerifyOpts      engine.VerifyOptions
+	gotWorkspace       string
+	gotWorkspaceClient string
+	gotUninstallOpts   engine.UninstallOptions
+	gotUpdateOpts      engine.UpdateOptions
 }
 
 func (s *spyEngineRunner) RunDefault(context.Context) error {
@@ -1047,9 +1048,10 @@ func (s *spyEngineRunner) RunVerify(_ context.Context, opts engine.VerifyOptions
 	return nil
 }
 
-func (s *spyEngineRunner) RunWorkspace(_ context.Context, agentID string) error {
+func (s *spyEngineRunner) RunWorkspace(_ context.Context, agentID, clientID string) error {
 	s.called = "workspace"
 	s.gotWorkspace = agentID
+	s.gotWorkspaceClient = clientID
 	return nil
 }
 
@@ -1110,15 +1112,15 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected spy state: %+v", spy)
 	}
 
-	// 5. `workspace --agent claude` parses and dispatches to EngineRunner.RunWorkspace.
-	invWS, err := Parse([]string{"workspace", "--agent", "claude"})
-	if err != nil || invWS.Command != CommandWorkspace || invWS.Agent != "claude" {
-		t.Fatalf("expected workspace --agent claude parsed cleanly, got inv=%+v err=%v", invWS, err)
+	// 5. `workspace --agent codex --client codex-app` parses and dispatches to EngineRunner.RunWorkspace.
+	invWS, err := Parse([]string{"workspace", "--agent", "codex", "--client", "codex-app"})
+	if err != nil || invWS.Command != CommandWorkspace || invWS.Agent != "codex" || invWS.WorkspaceClient != "codex-app" {
+		t.Fatalf("expected workspace --agent codex --client codex-app parsed cleanly, got inv=%+v err=%v", invWS, err)
 	}
 	if err := app.RunInvocation(context.Background(), invWS); err != nil {
 		t.Fatalf("RunInvocation workspace failed: %v", err)
 	}
-	if spy.called != "workspace" || spy.gotWorkspace != "claude" {
+	if spy.called != "workspace" || spy.gotWorkspace != "codex" || spy.gotWorkspaceClient != "codex-app" {
 		t.Fatalf("unexpected spy state for workspace: %+v", spy)
 	}
 }

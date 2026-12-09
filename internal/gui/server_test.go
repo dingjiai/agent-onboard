@@ -596,6 +596,15 @@ func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
 		t.Fatalf("unexpected workspace launches: %+v", launched)
 	}
 
+	// 1b. POST /api/test runs pure in-memory connectivity + live chat check without writing files.
+	testOut := postJSON("/api/test", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-mem-only-123456"}`)
+	if testOut["ok"] != true || testOut["reply"] != "pong" {
+		t.Fatalf("unexpected /api/test response: %+v", testOut)
+	}
+	if _, statErr := os.Stat(codexHome); !os.IsNotExist(statErr) {
+		t.Fatalf("POST /api/test must NOT create codexHome on disk: %v", statErr)
+	}
+
 	// 2. POST /api/configure with verify:true succeeds end-to-end.
 	cfgOK := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456","verify":true}`)
 	if cfgOK["ok"] != true || cfgOK["saved"] != true || cfgOK["verified"] != true {

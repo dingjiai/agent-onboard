@@ -262,6 +262,60 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 	return e.launchWorkspaceWithAdapter(adapter, nil, det)
 }
 
+// LaunchClient launches either the CLI workspace terminal (default) or a companion
+// desktop application (e.g. clientID="codex-app") for the specified agent.
+func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (string, error) {
+	if err := e.ensureDefaults(); err != nil {
+		return "", err
+	}
+	normClient := strings.ToLower(strings.TrimSpace(clientID))
+	normAgent := strings.ToLower(strings.TrimSpace(agentID))
+	if normClient == "" || normClient == normAgent {
+		return e.LaunchWorkspace(ctx, agentID)
+	}
+
+	// Check if clientID matches a registered companion desktop app.
+	if adapter, comp, ok := e.lookupCompanion(normClient); ok {
+		if normAgent != "" && !strings.EqualFold(adapter.Meta().ID, normAgent) {
+			return "", &ui.UserError{
+				Title: fmt.Sprintf("客户端 %s 不属于助手 %s", clientID, agentID),
+				Cause: fmt.Sprintf("%s 是 %s 的桌面端应用。", comp.Name, adapter.Meta().DisplayName),
+				Fix:   []string{fmt.Sprintf("请使用 --agent %s --client %s 启动。", adapter.Meta().ID, comp.ID)},
+			}
+		}
+		found, loc := detectCompanionForAdapter(ctx, adapter)
+		if !found || strings.TrimSpace(loc) == "" {
+			return "", &ui.UserError{
+				Title: fmt.Sprintf("尚未安装 %s", comp.Name),
+				Cause: fmt.Sprintf("未在本机检测到已安装的 %s 桌面应用。", comp.Name),
+				Fix:   []string{fmt.Sprintf("请先安装 %s 后再打开。", comp.Name)},
+			}
+		}
+		launchApp := e.LaunchAppFn
+		if launchApp == nil {
+			launchApp = defaultLaunchDesktopApp
+		}
+		if err := launchApp(ctx, loc); err != nil {
+			return "", &ui.UserError{
+				Title: fmt.Sprintf("启动 %s 失败", comp.Name),
+				Cause: err.Error(),
+				Fix:   []string{fmt.Sprintf("请尝试从开始菜单手动打开 %s。", comp.Name)},
+			}
+		}
+		return loc, nil
+	}
+
+	// Fallback: treat clientID as explicit agent CLI ID if it matches a registered adapter.
+	if _, ok := e.registry().Get(normClient); ok {
+		return e.LaunchWorkspace(ctx, normClient)
+	}
+	return "", &ui.UserError{
+		Title: fmt.Sprintf("不支持的客户端类型：%s", strings.TrimSpace(clientID)),
+		Cause: "未找到对应的 CLI 或桌面应用客户端。",
+		Fix:   []string{"请检查 --client 参数（例如 codex、codex-app 或 claude）。"},
+	}
+}
+
 func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) (string, error) {
 	workspaceDir, err := e.resolveDefaultWorkspaceDir()
 	if err != nil || strings.TrimSpace(workspaceDir) == "" {

@@ -63,11 +63,13 @@ func (a *Adapter) Meta() agent.Meta {
 		SecretEnvVars:      []string{codexEnvKey},
 		SupportsLiveVerify: true,
 		Companion: &agent.CompanionMeta{
-			ID:          CompanionAppID,
-			Name:        "Codex App",
-			DisplayName: "Codex App（桌面端）",
-			Description: "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
-			ManualGuide: CodexAppManualGuide(),
+			ID:               CompanionAppID,
+			Name:             "Codex App",
+			DisplayName:      "Codex App（桌面端）",
+			Description:      "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
+			SharedConfigNote: "CLI 与 App 共用 ~/.codex 配置，此处修改两边同时生效",
+			Platforms:        []string{"windows"},
+			ManualGuide:      CodexAppManualGuide(),
 		},
 	}
 }

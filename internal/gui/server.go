@@ -229,6 +229,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/components", s.withAuth(http.MethodGet, s.handleComponents))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
+	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/verify", s.withAuth(http.MethodPost, s.handleVerify))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
@@ -717,6 +718,33 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
+	var req engine.DirectConfigureOptions
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.APIKey) != "" {
+		s.eng.UI.RegisterSecret(req.APIKey)
+	}
+	s.withExclusiveOp(w, func() {
+		res, err := s.eng.TestConfigDirect(r.Context(), req)
+		if err != nil {
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		secrets := s.eng.UI.Secrets()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"agent_id":   res.AgentID,
+			"base_url":   ui.ScrubLogText(res.BaseURL, secrets...),
+			"model":      res.Model,
+			"auth_mode":  res.AuthMode,
+			"reply":      ui.ScrubLogText(res.ReplyText, secrets...),
+			"latency_ms": res.LatencyMs,
+		})
+	})
+}
+
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Agent string `json:"agent"`
@@ -745,18 +773,19 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent string `json:"agent"`
+		Agent  string `json:"agent"`
+		Client string `json:"client"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	s.withExclusiveOp(w, func() {
-		dir, err := s.eng.LaunchWorkspace(r.Context(), req.Agent)
+		target, err := s.eng.LaunchClient(r.Context(), req.Agent, req.Client)
 		if err != nil {
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace_dir": dir})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace_dir": target, "target": target})
 	})
 }
 

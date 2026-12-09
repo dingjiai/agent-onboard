@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -255,5 +258,106 @@ func TestLaunchWorkspaceAndModularMenuChoice5(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "打开终端") {
 		t.Fatalf("expected menu output to contain 打开终端:\n%s", out.String())
+	}
+}
+
+func TestTestConfigDirectInMemoryPreservesAuthModeAndNeverWritesDisk(t *testing.T) {
+	claudeKey := "sk-ant-bearer-relay-99887766"
+	var gotMessagesAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/messages/count_tokens":
+			// Simulate Bearer-only third-party relay: reject x-api-key, accept Authorization: Bearer.
+			if r.Header.Get("Authorization") == "Bearer "+claudeKey {
+				_, _ = w.Write([]byte(`{"input_tokens":5}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/v1/messages":
+			gotMessagesAuth = r.Header.Get("Authorization")
+			if gotMessagesAuth != "Bearer "+claudeKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","content":[{"type":"text","text":"你好"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	claudeHome := filepath.Join(root, "claude")
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.5.0-test"
+		e.UI = p
+		e.AppHome = filepath.Join(root, "app")
+		e.SetAgentHome("claude", claudeHome)
+		e.HTTPClient = srv.Client()
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+	})
+
+	res, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "claude",
+		BaseURL: srv.URL,
+		APIKey:  claudeKey,
+		Model:   "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("TestConfigDirect failed: %v", err)
+	}
+	if res.AuthMode != "bearer" || gotMessagesAuth != "Bearer "+claudeKey {
+		t.Fatalf("expected Bearer auth_mode propagated to live verify, got mode=%q header=%q", res.AuthMode, gotMessagesAuth)
+	}
+	if res.ReplyText != "你好" {
+		t.Fatalf("expected ReplyText=你好, got %q", res.ReplyText)
+	}
+	// Must NEVER create claudeHome or write any config/backup files.
+	if _, statErr := os.Stat(claudeHome); !os.IsNotExist(statErr) {
+		t.Fatalf("TestConfigDirect must not write config directory: %v", statErr)
+	}
+	// Must NEVER print misleading "即将写入以下 ... 配置" preview or leak plaintext key.
+	combined := out.String() + errOut.String()
+	if strings.Contains(combined, "即将写入以下") {
+		t.Fatalf("TestConfigDirect must suppress write-preview output:\n%s", combined)
+	}
+	if strings.Contains(combined, claudeKey) {
+		t.Fatalf("TestConfigDirect leaked plaintext key")
+	}
+}
+
+func TestLaunchClientDispatchesDesktopApp(t *testing.T) {
+	var launchedLoc string
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.5.0-test"
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+		e.LaunchAppFn = func(_ context.Context, loc string) error {
+			launchedLoc = loc
+			return nil
+		}
+	})
+	// Default testEngineBuilder uses DetectAppFn returning false -> uninstalled error.
+	if _, err := eng.LaunchClient(context.Background(), "codex", ComponentIDCodexApp); err == nil || !strings.Contains(err.Error(), "尚未安装") {
+		t.Fatalf("expected uninstalled error for codex-app, got %v", err)
+	}
+	// Inject installed Codex App location and verify LaunchClient dispatches LaunchAppFn.
+	wantLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
+	eng.Registry = agent.NewRegistry(
+		&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return true, wantLoc }},
+		claude.New(),
+	)
+	gotTarget, err := eng.LaunchClient(context.Background(), "codex", ComponentIDCodexApp)
+	if err != nil {
+		t.Fatalf("LaunchClient(codex, codex-app) failed: %v", err)
+	}
+	if gotTarget != wantLoc || launchedLoc != wantLoc {
+		t.Fatalf("LaunchClient target=%q launched=%q, want %q", gotTarget, launchedLoc, wantLoc)
 	}
 }

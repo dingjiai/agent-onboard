@@ -6,31 +6,58 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+// ClientDepStatus summarizes a single runtime dependency required by a client variant.
+type ClientDepStatus struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Ready  bool   `json:"ready"`
+	Warn   bool   `json:"warn,omitempty"`
+	Detail string `json:"detail"`
+}
+
+// AgentClientStatus summarizes a user-selectable client variant (CLI or desktop App)
+// along with its runtime dependencies and install/launch metadata.
+type AgentClientStatus struct {
+	ID               string            `json:"id"`
+	Kind             string            `json:"kind"` // "cli" or "app"
+	Name             string            `json:"name"`
+	LaunchLabel      string            `json:"launch_label"`
+	Installed        bool              `json:"installed"`
+	Version          string            `json:"version,omitempty"`
+	Location         string            `json:"location,omitempty"`
+	SupportsUpdate   bool              `json:"supports_update"`
+	SharedConfigNote string            `json:"shared_config_note,omitempty"`
+	Dependencies     []ClientDepStatus `json:"dependencies"`
+}
+
 // AgentConfigStatus summarizes read-only installation, configuration, and key presence
 // for a single AI coding agent. Plaintext API keys are NEVER populated or emitted.
 type AgentConfigStatus struct {
-	AgentID        string   `json:"agent_id"`
-	DisplayName    string   `json:"display_name"`
-	ShortDesc      string   `json:"short_desc"`
-	Installed      bool     `json:"installed"`
-	Version        string   `json:"version,omitempty"`
-	BinaryPath     string   `json:"binary_path,omitempty"`
-	CompanionName  string   `json:"companion_name,omitempty"`
-	CompanionFound bool     `json:"companion_found"`
-	CompanionPath  string   `json:"companion_path,omitempty"`
-	ConfigDir      string   `json:"config_dir,omitempty"`
-	ConfigPaths    []string `json:"config_paths,omitempty"`
-	ConfigExists   bool     `json:"config_exists"`
-	Configured     bool     `json:"configured"`
-	BaseURL        string   `json:"base_url,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	KeyConfigured  bool     `json:"key_configured"`
-	EnvKeyVars     []string `json:"env_key_vars,omitempty"`
-	HasBackup      bool     `json:"has_backup"`
+	AgentID        string              `json:"agent_id"`
+	ShortName      string              `json:"short_name"`
+	DisplayName    string              `json:"display_name"`
+	ShortDesc      string              `json:"short_desc"`
+	Installed      bool                `json:"installed"`
+	Version        string              `json:"version,omitempty"`
+	BinaryPath     string              `json:"binary_path,omitempty"`
+	CompanionName  string              `json:"companion_name,omitempty"`
+	CompanionFound bool                `json:"companion_found"`
+	CompanionPath  string              `json:"companion_path,omitempty"`
+	ConfigDir      string              `json:"config_dir,omitempty"`
+	ConfigPaths    []string            `json:"config_paths,omitempty"`
+	ConfigExists   bool                `json:"config_exists"`
+	Configured     bool                `json:"configured"`
+	BaseURL        string              `json:"base_url,omitempty"`
+	Model          string              `json:"model,omitempty"`
+	KeyConfigured  bool                `json:"key_configured"`
+	EnvKeyVars     []string            `json:"env_key_vars,omitempty"`
+	HasBackup      bool                `json:"has_backup"`
+	Clients        []AgentClientStatus `json:"clients,omitempty"`
 }
 
 // SummaryItem is one row in the concise 6-item read-only device overview.
@@ -105,6 +132,7 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 
 		st := AgentConfigStatus{
 			AgentID:     meta.ID,
+			ShortName:   strings.TrimSpace(strings.TrimSuffix(meta.DisplayName, " CLI")),
 			DisplayName: meta.DisplayName,
 			ShortDesc:   meta.ShortDesc,
 		}
@@ -153,6 +181,7 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 			}
 		}
 
+		st.Clients = buildAgentClientStatuses(meta, targetOS, rep, st)
 		summary.Agents = append(summary.Agents, st)
 		summary.Components = appendAgentComponents(summary.Components, meta, st.Installed, st.Version, st.BinaryPath, st.CompanionFound, st.CompanionPath)
 
@@ -242,6 +271,62 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	summary.PrimaryFix, summary.OtherFixes = selectDoctorFixes(summary.AdvancedItems)
 
 	return summary, nil
+}
+
+func buildAgentClientStatuses(meta agent.Meta, targetOS string, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
+	variants := meta.EffectiveClients(targetOS)
+	out := make([]AgentClientStatus, 0, len(variants))
+	isWin := strings.EqualFold(strings.TrimSpace(targetOS), "windows")
+
+	for _, v := range variants {
+		cs := AgentClientStatus{
+			ID:               v.ID,
+			Kind:             v.Kind,
+			Name:             v.Name,
+			LaunchLabel:      v.LaunchLabel,
+			SupportsUpdate:   v.SupportsUpdate,
+			SharedConfigNote: v.SharedConfigNote,
+			Dependencies:     []ClientDepStatus{},
+		}
+		if v.Kind == "app" {
+			cs.Installed = st.CompanionFound
+			cs.Location = st.CompanionPath
+		} else {
+			cs.Installed = st.Installed
+			cs.Version = st.Version
+			cs.Location = st.BinaryPath
+		}
+		if v.RequiresNode {
+			dep := ClientDepStatus{ID: "node", Label: "Node.js"}
+			if rep != nil && rep.NodeFound {
+				if rep.NodeMajor >= meta.MinNodeMajor || meta.MinNodeMajor == 0 {
+					dep.Ready = true
+					dep.Detail = strings.TrimSpace(rep.NodeVersion)
+					if dep.Detail == "" {
+						dep.Detail = "已就绪"
+					}
+				} else {
+					dep.Warn = true
+					dep.Detail = fmt.Sprintf("%s（需 ≥v%d）", strings.TrimSpace(rep.NodeVersion), meta.MinNodeMajor)
+				}
+			} else {
+				dep.Detail = "未安装"
+			}
+			cs.Dependencies = append(cs.Dependencies, dep)
+		}
+		if v.RequiresGitBash && isWin {
+			dep := ClientDepStatus{ID: "git-bash", Label: "Git Bash"}
+			if st.CompanionFound {
+				dep.Ready = true
+				dep.Detail = "已就绪"
+			} else {
+				dep.Detail = "未安装"
+			}
+			cs.Dependencies = append(cs.Dependencies, dep)
+		}
+		out = append(out, cs)
+	}
+	return out
 }
 
 func formatInstalledVersion(ver string) string {

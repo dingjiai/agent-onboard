@@ -59,6 +59,7 @@ type Engine struct {
 	Runner               install.CommandRunner
 	GitExtractFn         func(ctx context.Context, sfxExe, stageDir string) error
 	LaunchWorkspaceFn    func(req WorkspaceLaunchRequest) error
+	LaunchAppFn          func(ctx context.Context, location string) error
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit

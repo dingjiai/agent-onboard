@@ -40,9 +40,24 @@ type PreparedDirectConfig struct {
 	prep    *preparedConfig
 }
 
+// TestConfigResult summarizes a pure in-memory connectivity & live chat probe
+// performed by TestConfigDirect without touching any local config files or backups.
+type TestConfigResult struct {
+	AgentID   string `json:"agent_id"`
+	BaseURL   string `json:"base_url"`
+	Model     string `json:"model"`
+	AuthMode  string `json:"auth_mode,omitempty"`
+	ReplyText string `json:"reply_text"`
+	LatencyMs int64  `json:"latency_ms"`
+}
+
 // PrepareConfigureDirect validates BaseURL, transport policy, API Key, and model WITHOUT
 // writing any files to disk, so callers (e.g. GUI onboarding) can fail fast before downloading runtimes.
 func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*PreparedDirectConfig, error) {
+	return e.prepareConfigureDirectInternal(ctx, req, false)
+}
+
+func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectConfigureOptions, dryRun bool) (*PreparedDirectConfig, error) {
 	adapter, err := e.resolveTargetAgent(req.Agent, true)
 	if err != nil {
 		return nil, err
@@ -68,7 +83,7 @@ func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigure
 						return nil, &ui.UserError{
 							Title: "更换接口地址时请重新输入对应的 API Key",
 							Cause: "出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。",
-							Fix:   []string{"请填写新接口地址对应的 API Key 后再保存。"},
+							Fix:   []string{"请填写新接口地址对应的 API Key 后再保存或检测。"},
 						}
 					}
 					apiKey = strings.TrimSpace(cur.APIKey)
@@ -86,11 +101,64 @@ func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigure
 		Model:             req.Model,
 		Yes:               true,
 		AllowInsecureHTTP: req.AllowInsecureHTTP,
-	}, apiKey)
+	}, apiKey, dryRun)
 	if err != nil || cancelled {
 		return nil, err
 	}
 	return &PreparedDirectConfig{adapter: adapter, prep: prep}, nil
+}
+
+// TestConfigDirect performs a pure in-memory protocol preflight followed by a minimal
+// live chat verification without writing any local configuration files or backups.
+func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOptions) (*TestConfigResult, error) {
+	if err := e.ensureDefaults(); err != nil {
+		return nil, err
+	}
+	if e.UI != nil {
+		e.UI.Info("正在执行纯内存连通性检测（不修改本地配置文件）...")
+	}
+	prepared, err := e.prepareConfigureDirectInternal(ctx, req, true)
+	if err != nil {
+		return nil, err
+	}
+	if prepared == nil || prepared.adapter == nil || prepared.prep == nil {
+		return nil, errors.New("未生成有效的检测配置")
+	}
+
+	wo := prepared.prep.writeOpts
+	tempCfg := &config.CurrentConfig{
+		BaseURL:  wo.BaseURL,
+		APIKey:   wo.APIKey,
+		Model:    wo.Model,
+		AuthMode: wo.AuthMode,
+	}
+	if e.UI != nil {
+		e.UI.RegisterSecret(tempCfg.APIKey)
+	}
+
+	proxyCfg := e.resolveProxy(ctx)
+	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
+	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), e.resolvedTargetOS(nil), nil)
+
+	if e.UI != nil {
+		e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...", tempCfg.BaseURL, tempCfg.Model))
+	}
+	res, err := prepared.adapter.Verify(ctx, verifyDeps, tempCfg)
+	if err != nil {
+		return nil, err
+	}
+	if e.UI != nil {
+		e.UI.OK(fmt.Sprintf("纯内存连通性检测通过！（耗时 %dms）", res.Latency.Milliseconds()))
+		e.UI.Printf("  模型回复：%s\n", res.ReplyText)
+	}
+	return &TestConfigResult{
+		AgentID:   prepared.adapter.Meta().ID,
+		BaseURL:   tempCfg.BaseURL,
+		Model:     tempCfg.Model,
+		AuthMode:  string(tempCfg.AuthMode),
+		ReplyText: res.ReplyText,
+		LatencyMs: res.Latency.Milliseconds(),
+	}, nil
 }
 
 // CommitConfigureDirect atomically writes and backs up a configuration previously validated by PrepareConfigureDirect.
@@ -200,7 +268,7 @@ func (e *Engine) prepareConfiguration(
 	adapter agent.Adapter,
 	opts ConfigureOptions,
 ) (*preparedConfig, bool, error) {
-	return e.prepareConfigurationWithSecret(ctx, adapter, opts, "")
+	return e.prepareConfigurationWithSecret(ctx, adapter, opts, "", false)
 }
 
 func (e *Engine) prepareConfigurationWithSecret(
@@ -208,6 +276,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 	adapter agent.Adapter,
 	opts ConfigureOptions,
 	secretOverride string,
+	dryRun bool,
 ) (*preparedConfig, bool, error) {
 	meta := adapter.Meta()
 	targetOS := e.resolvedTargetOS(nil)
@@ -440,37 +509,39 @@ func (e *Engine) prepareConfigurationWithSecret(
 		}
 	}
 
-	previews, pErr := writer.PreviewDefaults(targetOS)
-	if pErr != nil {
-		return nil, false, pErr
-	}
+	if !dryRun {
+		previews, pErr := writer.PreviewDefaults(targetOS)
+		if pErr != nil {
+			return nil, false, pErr
+		}
 
-	e.UI.Printf("\n即将写入以下 %s 配置（写前自动备份原配置）：\n", meta.DisplayName)
-	e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
-	e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
-	e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
-	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		if probeRes.AuthMode == provider.AuthModeBearer {
-			e.UI.Println("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer 中转兼容）")
-		} else {
-			e.UI.Println("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key 标准模式）")
+		e.UI.Printf("\n即将写入以下 %s 配置（写前自动备份原配置）：\n", meta.DisplayName)
+		e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
+		e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
+		e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
+		if meta.Protocol == provider.ProtocolAnthropicMessages {
+			if probeRes.AuthMode == provider.AuthModeBearer {
+				e.UI.Println("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer 中转兼容）")
+			} else {
+				e.UI.Println("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key 标准模式）")
+			}
 		}
-	}
-	e.UI.Printf("  • 默认模型：%s\n", selectedModel)
-	for _, p := range previews {
-		if label := strings.TrimSpace(p.Label); label != "" {
-			e.UI.Printf("  • 开箱优化：%s\n", label)
+		e.UI.Printf("  • 默认模型：%s\n", selectedModel)
+		for _, p := range previews {
+			if label := strings.TrimSpace(p.Label); label != "" {
+				e.UI.Printf("  • 开箱优化：%s\n", label)
+			}
 		}
-	}
 
-	if !opts.Yes {
-		ok, cErr := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
-		if cErr != nil {
-			return nil, false, cErr
-		}
-		if !ok {
-			e.UI.Info("已取消写入，未对本机配置做任何修改。")
-			return nil, true, nil
+		if !opts.Yes {
+			ok, cErr := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
+			if cErr != nil {
+				return nil, false, cErr
+			}
+			if !ok {
+				e.UI.Info("已取消写入，未对本机配置做任何修改。")
+				return nil, true, nil
+			}
 		}
 	}
 

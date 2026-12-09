@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -16,11 +17,27 @@ import (
 // CompanionMeta describes an optional companion desktop application paired with an agent
 // (for example, Codex App alongside Codex CLI).
 type CompanionMeta struct {
-	ID          string   // Component ID, e.g. "codex-app"
-	Name        string   // Short label for summary rows, e.g. "Codex App"
-	DisplayName string   // Full UI label, e.g. "Codex App（桌面端）"
-	Description string   // User-facing description in component lists
-	ManualGuide []string // Fallback manual installation instructions
+	ID               string   // Component ID, e.g. "codex-app"
+	Name             string   // Short label for summary rows & sub-tabs, e.g. "Codex App"
+	DisplayName      string   // Full UI label, e.g. "Codex App（桌面端）"
+	Description      string   // User-facing description in component lists
+	SharedConfigNote string   // Subtle hint when companion shares config with CLI
+	Platforms        []string // Supported GOOS values (e.g. ["windows"]); empty means all
+	ManualGuide      []string // Fallback manual installation instructions
+}
+
+// ClientVariantMeta describes a user-selectable client form offered by an agent
+// (e.g. Codex CLI / Codex App under Codex, or Claude Code under Claude).
+type ClientVariantMeta struct {
+	ID               string
+	Kind             string // "cli" or "app"
+	Name             string
+	LaunchLabel      string
+	SupportsUpdate   bool
+	RequiresNode     bool
+	RequiresGitBash  bool
+	SharedConfigNote string
+	Platforms        []string
 }
 
 // CompanionDetector is an optional interface implemented by adapters that declare
@@ -47,6 +64,67 @@ type Meta struct {
 	ConflictEnvVars    []string
 	SupportsLiveVerify bool
 	Companion          *CompanionMeta
+	Clients            []ClientVariantMeta
+}
+
+// EffectiveClients returns the platform-filtered client variants for this agent,
+// deriving directly from Meta and Meta.Companion when Clients is not explicitly populated
+// so every surface shares a single source of truth.
+func (m Meta) EffectiveClients(targetOS string) []ClientVariantMeta {
+	raw := m.Clients
+	if len(raw) == 0 {
+		cliName := strings.TrimSpace(m.DisplayName)
+		if cliName == "" {
+			cliName = m.ID
+		}
+		raw = append(raw, ClientVariantMeta{
+			ID:              m.ID,
+			Kind:            "cli",
+			Name:            cliName,
+			LaunchLabel:     "打开 " + cliName,
+			SupportsUpdate:  strings.TrimSpace(m.NpmPackage) != "",
+			RequiresNode:    m.MinNodeMajor > 0,
+			RequiresGitBash: m.NeedsGitBash,
+		})
+		if comp := m.Companion; comp != nil {
+			compName := strings.TrimSpace(comp.Name)
+			if compName == "" {
+				compName = comp.DisplayName
+			}
+			plats := comp.Platforms
+			if len(plats) == 0 {
+				plats = []string{"windows"}
+			}
+			raw = append(raw, ClientVariantMeta{
+				ID:               comp.ID,
+				Kind:             "app",
+				Name:             compName,
+				LaunchLabel:      "打开 " + compName,
+				SupportsUpdate:   false,
+				SharedConfigNote: comp.SharedConfigNote,
+				Platforms:        plats,
+			})
+		}
+	}
+
+	normOS := strings.ToLower(strings.TrimSpace(targetOS))
+	out := make([]ClientVariantMeta, 0, len(raw))
+	for _, c := range raw {
+		if len(c.Platforms) > 0 && normOS != "" {
+			matched := false
+			for _, p := range c.Platforms {
+				if strings.EqualFold(strings.TrimSpace(p), normOS) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // RuntimeDeps carries injectable runtime dependencies from Engine into Adapter methods

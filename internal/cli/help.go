@@ -131,10 +131,11 @@ func printVerifyHelp(w io.Writer) {
 func printWorkspaceHelp(w io.Writer) {
 	fmt.Fprintln(w, `用法：agent-onboard workspace [选项]
 
-在桌面创建/打开 AI-Workspace 工作文件夹，并新开带最新托管 PATH 与环境变量的终端窗口启动指定 AI 助手。
+在桌面创建/打开 AI-Workspace 工作文件夹，并新开带最新托管 PATH 与环境变量的终端窗口启动指定 AI 助手（或直接拉起配套桌面应用）。
 
 选项：
-  --agent <名称>       指定目标助手：codex 或 claude（仅安装一个助手时可省略自动选用）`)
+  --agent <名称>       指定目标助手：codex 或 claude（仅安装一个助手时可省略自动选用）
+  --client <形态>      可选，指定具体客户端形态（如 codex-app 直接启动桌面端）`)
 }
 
 func printUninstallHelp(w io.Writer) {

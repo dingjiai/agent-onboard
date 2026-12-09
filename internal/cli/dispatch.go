@@ -20,7 +20,7 @@ type EngineRunner interface {
 	RunInstall(ctx context.Context, opts engine.InstallOptions) error
 	RunConfigure(ctx context.Context, opts engine.ConfigureOptions) error
 	RunVerify(ctx context.Context, opts engine.VerifyOptions) error
-	RunWorkspace(ctx context.Context, agentID string) error
+	RunWorkspace(ctx context.Context, agentID, clientID string) error
 	RunUninstall(ctx context.Context, opts engine.UninstallOptions) error
 	RunUpdate(ctx context.Context, opts engine.UpdateOptions) error
 }
@@ -55,13 +55,17 @@ func (r engineRunnerAdapter) RunVerify(ctx context.Context, opts engine.VerifyOp
 	return r.eng.RunVerifyWithOptions(ctx, opts)
 }
 
-func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID string) error {
-	dir, err := r.eng.LaunchWorkspace(ctx, agentID)
+func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID, clientID string) error {
+	target, err := r.eng.LaunchClient(ctx, agentID, clientID)
 	if err != nil {
 		return err
 	}
 	if r.eng.UI != nil {
-		r.eng.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", dir))
+		if strings.TrimSpace(clientID) != "" && !strings.EqualFold(strings.TrimSpace(clientID), strings.TrimSpace(agentID)) {
+			r.eng.UI.OK(fmt.Sprintf("已为你启动客户端：%s", target))
+		} else {
+			r.eng.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", target))
+		}
 		r.eng.UI.SkipExitPause = true
 	}
 	return nil
@@ -136,7 +140,7 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		if err := a.validateResolvedAgent(inv.Agent); err != nil {
 			return err
 		}
-		return runner.RunWorkspace(ctx, inv.Agent)
+		return runner.RunWorkspace(ctx, inv.Agent, inv.WorkspaceClient)
 
 	case CommandUninstall:
 		if !inv.Uninstall.All {
