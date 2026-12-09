@@ -61,13 +61,13 @@ func newDefaultRegistry() *agent.Registry {
 
 func defaultRunDeps() runDeps {
 	return runDeps{
-		stdin:                 os.Stdin,
-		stdout:                os.Stdout,
-		stderr:                os.Stderr,
-		stdoutIsTTY:           func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
-		enableUTF8:            ui.EnableUTF8Console,
-		enableVT:              ui.EnableVirtualTerminal,
-		disableQuickEdit:      ui.DisableQuickEdit,
+		stdin:            os.Stdin,
+		stdout:           os.Stdout,
+		stderr:           os.Stderr,
+		stdoutIsTTY:      func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
+		enableUTF8:       ui.EnableUTF8Console,
+		enableVT:         ui.EnableVirtualTerminal,
+		disableQuickEdit: ui.DisableQuickEdit,
 		shouldAutoGUI: func() bool {
 			if os.Getenv("AGENT_ONBOARD_CLI") == "1" {
 				return false

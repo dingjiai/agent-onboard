@@ -44,10 +44,10 @@ const (
 
 // InstallResult describes the outcome of the cascading Codex App installer.
 type InstallResult struct {
-	Channel    Channel
-	Detail     string
+	Channel     Channel
+	Detail      string
 	StoreOpened bool
-	Attempts   []string
+	Attempts    []string
 }
 
 // CodexAppInstaller implements the 4-tier cascading Windows installer for Codex App
@@ -133,11 +133,11 @@ func (c *CodexAppInstaller) openStore() func(string) error {
 }
 
 // Install runs the cascading pipeline:
-//   0. Optional custom mirror MSIX URL (if configured via CustomMSIXURL / env)
-//   1. Microsoft Store DisplayCatalog (market=US) + FE3 -> Microsoft CDN MSIX + Add-AppxPackage
-//   2. Official winget msstore install
-//   3. OpenAI static MSIX CDN (proxy-aware) + Add-AppxPackage
-//   4. Launch Microsoft Store product page fallback
+//  0. Optional custom mirror MSIX URL (if configured via CustomMSIXURL / env)
+//  1. Microsoft Store DisplayCatalog (market=US) + FE3 -> Microsoft CDN MSIX + Add-AppxPackage
+//  2. Official winget msstore install
+//  3. OpenAI static MSIX CDN (proxy-aware) + Add-AppxPackage
+//  4. Launch Microsoft Store product page fallback
 func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
 	if c.targetOS() != "windows" {
 		return nil, fmt.Errorf("Codex App 自动安装目前仅支持 Windows 10/11（当前系统：%s）", c.targetOS())

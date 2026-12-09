@@ -46,29 +46,29 @@ type Options struct {
 // Server hosts the embedded lightweight 4-tab web UI over a loopback-only HTTP
 // server protected by a per-process cryptographic session token and Host/Origin checks.
 type Server struct {
-	eng           *engine.Engine
-	token         string
-	listenAddr    string
-	boundAddr     string
-	openFn        func(url string) (func(), error)
-	idleTimeout   time.Duration
-	noOpen        bool
-	httpServer    *http.Server
-	listener      net.Listener
-	browserClean  func()
-	shutdownOnce  sync.Once
-	shutdownCh    chan struct{}
-	cancelRun     context.CancelFunc
+	eng          *engine.Engine
+	token        string
+	listenAddr   string
+	boundAddr    string
+	openFn       func(url string) (func(), error)
+	idleTimeout  time.Duration
+	noOpen       bool
+	httpServer   *http.Server
+	listener     net.Listener
+	browserClean func()
+	shutdownOnce sync.Once
+	shutdownCh   chan struct{}
+	cancelRun    context.CancelFunc
 
 	opMu   sync.Mutex
 	opBusy atomic.Bool
 
 	hub *logHub
 
-	clientMu       sync.Mutex
-	everConnected  bool
-	sseClients     int
-	lastHeartbeat  time.Time
+	clientMu      sync.Mutex
+	everConnected bool
+	sseClients    int
+	lastHeartbeat time.Time
 }
 
 // Run starts the local loopback GUI server, launches Edge --app (or fallback browser),

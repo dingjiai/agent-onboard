@@ -1,4 +1,4 @@
-﻿package diagbundle
+package diagbundle
 
 import (
 	"archive/zip"
