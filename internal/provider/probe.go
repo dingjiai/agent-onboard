@@ -318,6 +318,67 @@ type HTTPErrorOptions struct {
 	DefaultFixes  []string
 }
 
+// APIError wraps a user-facing HTTP/JSON probe failure with structured status
+// and scrubbed upstream error metadata while preserving errors.As -> *ui.UserError.
+type APIError struct {
+	StatusCode      int
+	UpstreamMessage string
+	RequestID       string
+	UserErr         *ui.UserError
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.UserErr != nil {
+		return e.UserErr.Error()
+	}
+	if e.UpstreamMessage != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.UpstreamMessage)
+	}
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+func (e *APIError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.UserErr
+}
+
+// IsQuotaLikelyError reports whether an upstream HTTP status code or scrubbed
+// error message indicates zero balance, exhausted quota, or billing arrears.
+func IsQuotaLikelyError(statusCode int, upstreamMsg string) bool {
+	if statusCode == http.StatusPaymentRequired {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(upstreamMsg))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"insufficient_quota", "quota", "balance", "credit", "billing", "arrears",
+		"余额", "额度", "欠费", "预扣费", "充值",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyHTTPAPIError maps an upstream HTTP status code and scrubbed error payload
+// into a structured APIError whose Unwrap() returns the corresponding *ui.UserError.
+func ClassifyHTTPAPIError(status int, errMsg, reqID string, opts HTTPErrorOptions) *APIError {
+	return &APIError{
+		StatusCode:      status,
+		UpstreamMessage: strings.TrimSpace(errMsg),
+		RequestID:       strings.TrimSpace(reqID),
+		UserErr:         ClassifyHTTPError(status, errMsg, reqID, opts),
+	}
+}
+
 // ClassifyHTTPError maps an upstream HTTP status code and scrubbed error payload into a UserError.
 func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) *ui.UserError {
 	suffix := FormatAPIErrorSuffix(errMsg, reqID)

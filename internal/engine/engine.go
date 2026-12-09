@@ -106,7 +106,10 @@ type InstallOptions struct {
 
 // VerifyOptions controls live verification probe behavior.
 type VerifyOptions struct {
-	Agent string
+	Agent             string
+	BaseURL           string
+	Model             string
+	AllowInsecureHTTP bool
 }
 
 // ConfigureOptions controls configure and onboarding behavior.

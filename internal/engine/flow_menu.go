@@ -80,7 +80,7 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 		{Key: "1", Title: "检测设备", Desc: "纯只读查看系统 / Node / Codex / Claude / 配置与密钥", Badge: "只读", BadgeStatus: ui.StatusOK},
 		{Key: "2", Title: "安装组件", Desc: "按需勾选 Codex CLI / Codex App / Claude Code"},
 		{Key: "3", Title: "配置密钥", Desc: "工具代配（URL + Key）或自行配置 / 还原备份"},
-		{Key: "4", Title: "对话验活", Desc: "发一条轻量消息实测对话是否通畅"},
+		{Key: "4", Title: "检测连通", Desc: "测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）"},
 		{Key: "5", Title: "打开终端", Desc: "在桌面 AI-Workspace 目录新开终端并启动已装助手"},
 		{Key: "6", Title: "维护工具", Desc: "导出脱敏诊断包 / 检查更新 / 还原并卸载"},
 		{Key: "7", Title: "一键向导", Desc: "新手全自动流程（体检 → 安装 → 配置）", Badge: "可选", BadgeStatus: ui.StatusMuted},
@@ -139,21 +139,22 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		case "4":
 			invalidAttempts = 0
-			configured := e.configuredAgents()
-			if len(configured) == 0 {
-				e.UI.Warn("当前尚未检测到已配置的 AI 助手，请先在主菜单选择 [3] 配置密钥。")
-				e.printModularMenuReturnHint()
-				continue
-			}
-			target, ok, eof := e.pickQuickMenuActionTarget(configured)
+			eof, err := e.runMenuVerify(ctx, false)
 			if eof {
 				return nil
 			}
-			if !ok {
-				e.printModularMenuReturnHint()
-				continue
+			if err != nil {
+				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
 			}
-			if err := e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: target.Meta().ID}); err != nil {
+			e.printModularMenuReturnHint()
+
+		case "4t", "4T":
+			invalidAttempts = 0
+			eof, err := e.runMenuVerify(ctx, true)
+			if eof {
+				return nil
+			}
+			if err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
 			}
 			e.printModularMenuReturnHint()
@@ -225,7 +226,7 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 }
 
 func (e *Engine) runMenuInspect(ctx context.Context) error {
-	summary, err := e.InspectDevice(ctx)
+	summary, err := e.InspectDeviceWithOptions(ctx, InspectOptions{CheckUpdates: true})
 	if err != nil {
 		return err
 	}
@@ -243,33 +244,166 @@ func (e *Engine) runMenuInspect(ctx context.Context) error {
 	return nil
 }
 
+func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, err error) {
+	if !forceTemp {
+		configured := e.configuredAgents()
+		if len(configured) == 1 {
+			err := e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: configured[0].Meta().ID})
+			e.UI.Muted("提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单输入 4t 或运行 agent-onboard verify --base-url <URL>。")
+			return false, err
+		}
+		if len(configured) >= 2 {
+			var parts []string
+			for i, a := range configured {
+				parts = append(parts, fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName))
+			}
+			parts = append(parts, "[T] 检测临时 URL+Key", "[0] 返回")
+			e.UI.Println("\n请选择要操作的助手：" + strings.Join(parts, "   "))
+			for attempt := 1; attempt <= 3; attempt++ {
+				raw, pErr := e.UI.PromptLine(fmt.Sprintf("请输入数字编号（0-%d）或 T：", len(configured)))
+				if pErr != nil {
+					return true, nil
+				}
+				trimmed := strings.TrimSpace(raw)
+				if trimmed == "" || trimmed == "0" {
+					return false, nil
+				}
+				if strings.EqualFold(trimmed, "t") {
+					forceTemp = true
+					break
+				}
+				if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= len(configured) {
+					return false, e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: configured[idx-1].Meta().ID})
+				}
+				e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号，或输入 T 检测临时 URL+Key。", len(configured)))
+			}
+			if !forceTemp {
+				return false, nil
+			}
+		}
+	}
+
+	allAgents := e.registry().List()
+	if len(allAgents) == 0 {
+		return false, errors.New("未注册任何 AI 助手适配器")
+	}
+	var target agent.Adapter
+	if len(allAgents) == 1 {
+		target = allAgents[0]
+	} else {
+		var items []ui.MenuItem
+		for i, a := range allAgents {
+			items = append(items, ui.MenuItem{
+				Key:   strconv.Itoa(i + 1),
+				Title: a.Meta().DisplayName,
+				Desc:  a.Meta().ShortDesc,
+			})
+		}
+		items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
+		e.UI.Menu("纯内存临时检测 — 请选择助手协议", "", items)
+		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(allAgents)), len(allAgents))
+		if isEOF {
+			return true, nil
+		}
+		if idx == 0 {
+			return false, nil
+		}
+		target = allAgents[idx-1]
+	}
+
+	rawBase, bErr := e.UI.PromptLine("请输入待测接口地址（BaseURL，纯内存检测不落盘）：")
+	if bErr != nil {
+		return true, nil
+	}
+	rawBase = strings.TrimSpace(rawBase)
+	if rawBase == "" {
+		e.UI.Info("已取消检测。")
+		return false, nil
+	}
+	rawKey, kErr := e.UI.PromptSecret("请输入待测 API Key（输入已关闭回显，回车确认）：")
+	if kErr != nil {
+		return true, nil
+	}
+	rawKey = strings.TrimSpace(rawKey)
+	if rawKey == "" {
+		e.UI.Info("已取消检测。")
+		return false, nil
+	}
+	e.UI.RegisterSecret(rawKey)
+	rawModel, mErr := e.UI.PromptLine("可选：指定模型 ID（直接回车自动挑选）：")
+	if mErr != nil {
+		return true, nil
+	}
+	res, err := e.TestConfigDirect(ctx, DirectConfigureOptions{
+		Agent:   target.Meta().ID,
+		BaseURL: rawBase,
+		APIKey:  rawKey,
+		Model:   strings.TrimSpace(rawModel),
+	})
+	if err != nil {
+		return false, err
+	}
+	e.RenderTestConfigResult(res)
+	return false, nil
+}
+
 func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err error) {
-	components := e.ListInstallableComponents(ctx)
+	summary, sErr := e.InspectDeviceWithOptions(ctx, InspectOptions{CheckUpdates: true})
+	var components []InstallComponentInfo
+	var items []ui.MenuItem
+
+	if sErr == nil && summary != nil && len(summary.Agents) > 0 {
+		rich := e.UI.RichStyle()
+		idx := 0
+		for _, ag := range summary.Agents {
+			for _, cl := range ag.Clients {
+				idx++
+				components = append(components, InstallComponentInfo{
+					ID:          cl.ID,
+					Kind:        cl.Kind,
+					AgentID:     ag.AgentID,
+					DisplayName: cl.Name,
+					Installed:   cl.Installed,
+					Version:     cl.Version,
+					Location:    cl.Location,
+				})
+				badge, badgeSt := clientMenuBadge(cl)
+				items = append(items, ui.MenuItem{
+					Key:         strconv.Itoa(idx),
+					Title:       cl.Name,
+					Desc:        formatClientDepsSummary(cl.Dependencies, rich),
+					Badge:       badge,
+					BadgeStatus: badgeSt,
+				})
+			}
+		}
+	} else {
+		components = e.ListInstallableComponents(ctx)
+		for i, c := range components {
+			badge := "未安装"
+			badgeSt := ui.StatusMuted
+			if c.Installed {
+				badge = "已安装"
+				if c.Version != "" {
+					badge = "已安装 " + c.Version
+				}
+				badgeSt = ui.StatusOK
+			}
+			items = append(items, ui.MenuItem{
+				Key:         strconv.Itoa(i + 1),
+				Title:       c.DisplayName,
+				Desc:        c.Description,
+				Badge:       badge,
+				BadgeStatus: badgeSt,
+			})
+		}
+	}
 	if len(components) == 0 {
 		return false, false, errors.New("当前没有可安装的组件")
 	}
 
-	items := make([]ui.MenuItem, 0, len(components)+1)
-	for i, c := range components {
-		badge := "未安装"
-		badgeSt := ui.StatusMuted
-		if c.Installed {
-			badge = "已安装"
-			if c.Version != "" {
-				badge = "已安装 " + c.Version
-			}
-			badgeSt = ui.StatusOK
-		}
-		items = append(items, ui.MenuItem{
-			Key:         strconv.Itoa(i + 1),
-			Title:       c.DisplayName,
-			Desc:        c.Description,
-			Badge:       badge,
-			BadgeStatus: badgeSt,
-		})
-	}
 	items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
-	e.UI.Menu("安装组件（支持多选，用逗号或空格分隔）", "仅安装你勾选的组件；CLI 所需的便携 Node.js 会自动按需补齐与复用", items)
+	e.UI.Menu("安装或更新组件（支持多选，用逗号或空格分隔）", "仅处理你勾选的组件；CLI 所需的便携运行依赖会自动按需补齐与复用", items)
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		raw, pErr := e.UI.PromptLine(fmt.Sprintf("\n请输入要安装的编号（如 1 或 1,2，输入 0 返回）："))
@@ -298,6 +432,36 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 		return true, false, runErr
 	}
 	return false, false, nil
+}
+
+func clientMenuBadge(cl AgentClientStatus) (string, ui.StatusKind) {
+	ver := strings.TrimSpace(cl.Version)
+	switch cl.EnvState {
+	case EnvStateOutdated:
+		if cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
+			return "↑ 可更新至 " + cl.LatestVersion, ui.StatusWarn
+		}
+		if ver != "" {
+			return ver + " · 依赖需升级", ui.StatusWarn
+		}
+		return "依赖需升级", ui.StatusWarn
+	case EnvStateLatest:
+		if !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
+			if ver != "" {
+				return ver + "（新版 " + cl.LatestVersion + "）", ui.StatusWarn
+			}
+			return "新版 " + cl.LatestVersion, ui.StatusWarn
+		}
+		if ver != "" {
+			return "已安装 " + ver, ui.StatusOK
+		}
+		return "已安装", ui.StatusOK
+	default:
+		if cl.Installed {
+			return "缺必需依赖", ui.StatusWarn
+		}
+		return "未安装", ui.StatusMuted
+	}
 }
 
 func parseComponentSelection(raw string, components []InstallComponentInfo) ([]string, bool) {

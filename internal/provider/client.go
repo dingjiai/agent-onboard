@@ -59,6 +59,7 @@ type ProbeModelsOptions struct {
 // ModelsResult captures the result of validating an API key, auth mode, and model selection.
 type ModelsResult struct {
 	ResolvedBaseURL         string
+	URLCorrected            bool
 	AuthMode                string
 	Models                  []string
 	SelectedModel           string
@@ -127,19 +128,158 @@ func NormalizeKey(raw string) (string, error) {
 	return key, nil
 }
 
-// NormalizeBaseURL trims spaces and trailing slashes, rejects embedded userinfo
-// credentials, canonicalizes trailing "/V1" -> "/v1", and validates scheme/host.
+var knownEndpointSuffixes = []struct {
+	suffix      string
+	replacement string
+}{
+	{"/v1/messages/count_tokens", "/v1"},
+	{"/v1/chat/completions", "/v1"},
+	{"/v1/responses", "/v1"},
+	{"/v1/messages", "/v1"},
+	{"/v1/models", "/v1"},
+	{"/chat/completions", ""},
+	{"/responses", ""},
+	{"/messages", ""},
+	{"/models", ""},
+}
+
+// SanitizeRawBaseURL repairs common copy/paste typos in a user-provided BaseURL:
+// trims surrounding whitespace and quotes, replaces backslashes and fullwidth colons,
+// fixes malformed http/https scheme prefixes, defaults missing scheme to https://,
+// collapses duplicate slashes and "/v1/v1", and strips accidentally pasted endpoint
+// suffixes (such as /v1/chat/completions, /v1/responses, /v1/messages, /v1/models).
+// Embedded credentials, query strings, and fragments are preserved so NormalizeBaseURL
+// can still reject them explicitly.
+func SanitizeRawBaseURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	for len(s) >= 2 {
+		trimmed := trimSurroundingQuotes(s)
+		if trimmed == s {
+			break
+		}
+		s = strings.TrimSpace(trimmed)
+	}
+	if s == "" {
+		return ""
+	}
+
+	s = strings.ReplaceAll(s, `\`, "/")
+	s = strings.ReplaceAll(s, "：", ":")
+	s = strings.ReplaceAll(s, "；", ";")
+
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		s = "https://" + s[len("https://"):]
+	case strings.HasPrefix(lower, "http://"):
+		s = "http://" + s[len("http://"):]
+	case strings.HasPrefix(lower, "https;//"):
+		s = "https://" + s[len("https;//"):]
+	case strings.HasPrefix(lower, "http;//"):
+		s = "http://" + s[len("http;//"):]
+	case strings.HasPrefix(lower, "https//"):
+		s = "https://" + s[len("https//"):]
+	case strings.HasPrefix(lower, "http//"):
+		s = "http://" + s[len("http//"):]
+	case strings.HasPrefix(lower, "https:/"):
+		s = "https://" + strings.TrimLeft(s[len("https:/"):], "/")
+	case strings.HasPrefix(lower, "http:/"):
+		s = "http://" + strings.TrimLeft(s[len("http:/"):], "/")
+	case !strings.Contains(s, "://"):
+		s = "https://" + strings.TrimLeft(s, "/")
+	}
+
+	scheme, rest, ok := strings.Cut(s, "://")
+	if !ok {
+		return s
+	}
+	if hasEmbeddedCredentials(s) {
+		return s
+	}
+
+	// Preserve query/fragment untouched so NormalizeBaseURL rejects them explicitly.
+	suffixIdx := strings.IndexAny(rest, "?#")
+	mainPart := rest
+	tailPart := ""
+	if suffixIdx >= 0 {
+		mainPart = rest[:suffixIdx]
+		tailPart = rest[suffixIdx:]
+	}
+
+	slashIdx := strings.IndexByte(mainPart, '/')
+	if slashIdx < 0 {
+		return scheme + "://" + mainPart + tailPart
+	}
+	authority := mainPart[:slashIdx]
+	pathPart := mainPart[slashIdx:]
+
+	for strings.Contains(pathPart, "//") {
+		pathPart = strings.ReplaceAll(pathPart, "//", "/")
+	}
+	pathPart = strings.TrimRight(pathPart, "/")
+
+	for {
+		lp := strings.ToLower(pathPart)
+		idx := strings.Index(lp, "/v1/v1")
+		if idx < 0 {
+			break
+		}
+		after := idx + len("/v1/v1")
+		if after == len(pathPart) || pathPart[after] == '/' {
+			pathPart = pathPart[:idx] + "/v1" + pathPart[after:]
+			continue
+		}
+		break
+	}
+
+	lp := strings.ToLower(pathPart)
+	for _, ep := range knownEndpointSuffixes {
+		if strings.HasSuffix(lp, ep.suffix) {
+			pathPart = pathPart[:len(pathPart)-len(ep.suffix)] + ep.replacement
+			break
+		}
+	}
+	pathPart = strings.TrimRight(pathPart, "/")
+	if strings.HasSuffix(strings.ToLower(pathPart), "/v1") {
+		pathPart = pathPart[:len(pathPart)-3] + "/v1"
+	}
+
+	return scheme + "://" + authority + pathPart + tailPart
+}
+
+func trimSurroundingQuotes(s string) string {
+	pairs := [][2]string{
+		{`"`, `"`},
+		{`'`, `'`},
+		{"`", "`"},
+		{"“", "”"},
+		{"‘", "’"},
+	}
+	for _, p := range pairs {
+		if strings.HasPrefix(s, p[0]) && strings.HasSuffix(s, p[1]) && len(s) >= len(p[0])+len(p[1]) {
+			return s[len(p[0]) : len(s)-len(p[1])]
+		}
+	}
+	return s
+}
+
+func isBaseURLCorrected(rawInput, resolved string) bool {
+	rawTrim := strings.TrimRight(strings.TrimSpace(rawInput), "/")
+	resTrim := strings.TrimRight(strings.TrimSpace(resolved), "/")
+	return rawTrim != "" && resTrim != "" && rawTrim != resTrim
+}
+
+// NormalizeBaseURL sanitizes common typos, trims spaces and trailing slashes,
+// rejects embedded userinfo credentials, canonicalizes trailing "/V1" -> "/v1",
+// and validates scheme/host.
 func NormalizeBaseURL(raw string) (string, error) {
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	trimmed := strings.TrimRight(SanitizeRawBaseURL(raw), "/")
 	if trimmed == "" {
 		return "", &ui.UserError{
 			Title: "接口地址（BaseURL）不能为空",
 			Cause: "未输入 API 接口地址。",
 			Fix:   []string{"请输入以 https:// 开头的接口地址，例如 https://api.example.com/v1。"},
 		}
-	}
-	if !strings.Contains(trimmed, "://") {
-		trimmed = "https://" + trimmed
 	}
 	if hasEmbeddedCredentials(trimmed) {
 		return "", embeddedCredentialsError(trimmed)
@@ -207,12 +347,9 @@ func embeddedCredentialsError(withScheme string) error {
 
 // ClassifyBaseURLTransport classifies rawURL's transport security posture.
 func ClassifyBaseURLTransport(rawURL string) BaseURLTransport {
-	trimmed := strings.TrimSpace(rawURL)
+	trimmed := SanitizeRawBaseURL(rawURL)
 	if trimmed == "" {
 		return TransportPublicPlaintextHTTP
-	}
-	if !strings.Contains(trimmed, "://") {
-		trimmed = "https://" + trimmed
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
@@ -268,7 +405,10 @@ func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	return base, nil
 }
 
-// CandidateBaseURLs returns ordered candidate URLs so users omitting "/v1" still succeed.
+// CandidateBaseURLs returns ordered candidate URLs for OpenAI-compatible endpoints:
+//   - Bare domain (no path): tries "<base>/v1" first (standard OpenAI/NewAPI), then "<base>".
+//   - Path ending with "/v1": tries "<base>" first, then falls back to stripping "/v1".
+//   - Custom subpath: tries "<base>" first, then falls back to appending "/v1".
 func CandidateBaseURLs(normalizedBase string) []string {
 	base := strings.TrimRight(normalizedBase, "/")
 	u, err := url.Parse(base)
@@ -280,6 +420,12 @@ func CandidateBaseURLs(normalizedBase string) []string {
 		return []string{base + "/v1", base}
 	}
 	if strings.HasSuffix(strings.ToLower(p), "/v1") {
+		u2 := *u
+		u2.Path = strings.TrimRight(p[:len(p)-3], "/")
+		withoutV1 := strings.TrimRight(u2.String(), "/")
+		if withoutV1 != "" && withoutV1 != base {
+			return []string{base, withoutV1}
+		}
 		return []string{base}
 	}
 	return []string{base, base + "/v1"}
@@ -334,12 +480,13 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 
 	candidates := CandidateBaseURLs(base)
 	var (
-		resolvedBase  string
-		models        []string
-		selected      string
-		modelsAvail   bool
-		lastNotFound  bool
-		lastBadSchema error
+		resolvedBase    string
+		models          []string
+		selected        string
+		modelsAvail     bool
+		lastNotFound    bool
+		lastBadSchema   error
+		hadExplicitJSON bool
 	)
 
 	for _, candidate := range candidates {
@@ -363,6 +510,9 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 			parsed, ok := parseModelsListPayload(probeRes)
 			if !ok {
 				suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
+				if probeRes.HasErrorPayload {
+					hadExplicitJSON = true
+				}
 				lastBadSchema = &ui.UserError{
 					Title: "服务商接口返回异常",
 					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不是有效的 OpenAI 模型列表 JSON%s。", endpoint, status, suffix),
@@ -399,37 +549,66 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 		}
 	}
 
-	if resolvedBase == "" {
-		if lastBadSchema != nil {
-			return nil, lastBadSchema
+	if resolvedBase != "" {
+		// Zero-billing POST <resolvedBase>/responses structural preflight:
+		// Omitting required "input" guarantees 0 tokens billed while verifying both
+		// (1) the relay actually exposes /v1/responses (not Chat-Completions-only 404/405), and
+		// (2) the Bearer API key passes auth even when GET /v1/models was unauthenticated on NewAPI.
+		respVerified, _, respErr := preflightOpenAIResponses(ctx, httpClient, opts.ProxyConfig, resolvedBase, key, selected, models)
+		if respErr != nil {
+			return nil, respErr
 		}
-		if !lastNotFound {
-			return nil, errors.New("模型列表探测未返回有效结果")
-		}
-		resolvedBase = candidates[0]
-		selected = strings.TrimSpace(opts.RequestedModel)
-		if selected == "" {
-			selected = fallback
-		}
+		return &ModelsResult{
+			ResolvedBaseURL:         resolvedBase,
+			URLCorrected:            isBaseURLCorrected(opts.BaseURL, resolvedBase),
+			AuthMode:                AuthModeBearer,
+			Models:                  models,
+			SelectedModel:           selected,
+			ModelsEndpointAvailable: modelsAvail,
+			ResponsesVerified:       respVerified,
+		}, nil
 	}
 
-	// Zero-billing POST <resolvedBase>/responses structural preflight:
-	// Omitting required "input" guarantees 0 tokens billed while verifying both
-	// (1) the relay actually exposes /v1/responses (not Chat-Completions-only 404/405), and
-	// (2) the Bearer API key passes auth even when GET /v1/models was unauthenticated on NewAPI.
-	respVerified, respErr := preflightOpenAIResponses(ctx, httpClient, opts.ProxyConfig, resolvedBase, key, selected, models)
-	if respErr != nil {
+	if hadExplicitJSON && lastBadSchema != nil {
+		return nil, lastBadSchema
+	}
+	if !lastNotFound && lastBadSchema == nil {
+		return nil, errors.New("模型列表探测未返回有效结果")
+	}
+
+	selected = strings.TrimSpace(opts.RequestedModel)
+	if selected == "" {
+		selected = fallback
+	}
+	var firstRespErr error
+	for _, candidate := range candidates {
+		respVerified, routeMissing, respErr := preflightOpenAIResponses(ctx, httpClient, opts.ProxyConfig, candidate, key, selected, models)
+		if respErr == nil {
+			return &ModelsResult{
+				ResolvedBaseURL:         candidate,
+				URLCorrected:            isBaseURLCorrected(opts.BaseURL, candidate),
+				AuthMode:                AuthModeBearer,
+				Models:                  models,
+				SelectedModel:           selected,
+				ModelsEndpointAvailable: false,
+				ResponsesVerified:       respVerified,
+			}, nil
+		}
+		if firstRespErr == nil {
+			firstRespErr = respErr
+		}
+		if routeMissing {
+			continue
+		}
 		return nil, respErr
 	}
-
-	return &ModelsResult{
-		ResolvedBaseURL:         resolvedBase,
-		AuthMode:                AuthModeBearer,
-		Models:                  models,
-		SelectedModel:           selected,
-		ModelsEndpointAvailable: modelsAvail,
-		ResponsesVerified:       respVerified,
-	}, nil
+	if lastBadSchema != nil && !lastNotFound {
+		return nil, lastBadSchema
+	}
+	if firstRespErr != nil {
+		return nil, firstRespErr
+	}
+	return nil, errors.New("模型列表探测未返回有效结果")
 }
 
 func preflightOpenAIResponses(
@@ -438,7 +617,7 @@ func preflightOpenAIResponses(
 	proxyOverride *netutil.ProxyConfig,
 	resolvedBase, key, selectedModel string,
 	models []string,
-) (bool, error) {
+) (verified bool, routeMissing bool, err error) {
 	endpoint := strings.TrimRight(resolvedBase, "/") + ProtocolMeta[ProtocolOpenAIResponses].VerifyPath
 	bodyBytes, _ := json.Marshal(map[string]any{"model": selectedModel})
 
@@ -454,7 +633,7 @@ func preflightOpenAIResponses(
 		Secrets:      []string{key},
 	})
 	if reqErr != nil {
-		return false, buildConnectError(endpoint, reqErr, key, proxyCfg)
+		return false, false, buildConnectError(endpoint, reqErr, key, proxyCfg)
 	}
 
 	status := probeRes.StatusCode
@@ -463,38 +642,44 @@ func preflightOpenAIResponses(
 
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return false, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
+		return false, false, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
 
 	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 		if isModelNotFoundMessage(lowerMsg) {
-			return false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
+			return false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
-		return false, buildResponsesUnsupportedError(endpoint, status, suffix)
+		return false, true, buildResponsesUnsupportedError(endpoint, status, suffix)
 
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		if isModelNotFoundMessage(lowerMsg) {
-			return false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
+			return false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
 		// Missing "input" schema rejection proves /responses exists and auth passed with 0 tokens billed!
-		return true, nil
+		return true, false, nil
 
 	case status >= 200 && status < 300:
 		if probeRes.HasErrorPayload {
 			if strings.Contains(lowerMsg, "invalid url") || strings.Contains(lowerMsg, "not implemented") || strings.Contains(lowerMsg, "unsupported path") {
-				return false, buildResponsesUnsupportedError(endpoint, status, suffix)
+				return false, true, buildResponsesUnsupportedError(endpoint, status, suffix)
 			}
 			if strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "incorrect api key") {
-				return false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+				return false, false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
 			}
 		}
-		return true, nil
+		if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+				return false, true, buildResponsesUnsupportedError(endpoint, status, suffix)
+			}
+		}
+		return true, false, nil
 
 	case status == http.StatusTooManyRequests:
 		// 429 confirms route exists and auth was not 401/403/404.
-		return true, nil
+		return true, false, nil
 
 	default:
-		return false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+		return false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
 			Endpoint:     endpoint,
 			DefaultTitle: "服务商 Responses 接口返回异常",
 			DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
@@ -675,11 +860,17 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				if modelsListOK && !probeRes.HasErrorPayload {
 					return &ModelsResult{
 						ResolvedBaseURL:         base,
+						URLCorrected:            isBaseURLCorrected(opts.BaseURL, base),
 						AuthMode:                mode,
 						Models:                  discoveredModels,
 						SelectedModel:           probeModel,
 						ModelsEndpointAvailable: true,
 					}, nil
+				}
+				if !probeRes.HasErrorPayload {
+					// Relay returned 2xx without count_tokens schema (e.g. empty 200); fall through to /v1/messages preflight.
+					countTokensUnsupported = true
+					break
 				}
 				return nil, &ui.UserError{
 					Title: "服务商接口返回异常",
@@ -692,6 +883,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			}
 			return &ModelsResult{
 				ResolvedBaseURL:         base,
+				URLCorrected:            isBaseURLCorrected(opts.BaseURL, base),
 				AuthMode:                mode,
 				Models:                  discoveredModels,
 				SelectedModel:           probeModel,
@@ -755,7 +947,8 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
 				}
 				return &ModelsResult{
-					ResolvedBaseURL: base, AuthMode: mode, Models: discoveredModels,
+					ResolvedBaseURL: base, URLCorrected: isBaseURLCorrected(opts.BaseURL, base),
+					AuthMode: mode, Models: discoveredModels,
 					SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
 				}, nil
 			case status == http.StatusTooManyRequests || (status >= 200 && status < 300):
@@ -763,8 +956,21 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
 					continue
 				}
+				if status >= 200 && status < 300 {
+					if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {
+						var obj map[string]json.RawMessage
+						if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+							return nil, &ui.UserError{
+								Title: "服务商接口返回异常",
+								Cause: fmt.Sprintf("预检 %s 返回 HTTP %d，但响应内容不是有效的 JSON%s。", msgEndpoint, status, suffix),
+								Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。"},
+							}
+						}
+					}
+				}
 				return &ModelsResult{
-					ResolvedBaseURL: base, AuthMode: mode, Models: discoveredModels,
+					ResolvedBaseURL: base, URLCorrected: isBaseURLCorrected(opts.BaseURL, base),
+					AuthMode: mode, Models: discoveredModels,
 					SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
 				}, nil
 			case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:

@@ -1124,3 +1124,72 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected spy state for workspace: %+v", spy)
 	}
 }
+
+func TestCLIVerifyInMemoryFlagsAndSecretRedline(t *testing.T) {
+	// 1. Security red-line MUST still forbid --api-key on verify!
+	if _, err := Parse([]string{"verify", "--base-url", "https://api.example.com/v1", "--api-key", "sk-leak-12345678"}); err == nil || !strings.Contains(err.Error(), "禁止通过命令行参数传入") {
+		t.Fatalf("verify --api-key must be rejected by security red-line, got %v", err)
+	}
+
+	// 2. verify --base-url --model --allow-insecure-http parses cleanly into VerifyOptions.
+	inv, err := Parse([]string{"verify", "--agent", "codex", "--base-url", "http://127.0.0.1:8080/v1", "--model", "gpt-5.4", "--allow-insecure-http"})
+	if err != nil {
+		t.Fatalf("Parse verify flags failed: %v", err)
+	}
+	if inv.Command != CommandVerify || inv.Verify.BaseURL != "http://127.0.0.1:8080/v1" || inv.Verify.Model != "gpt-5.4" || !inv.Verify.AllowInsecureHTTP {
+		t.Fatalf("unexpected verify invocation: %+v", inv)
+	}
+
+	// 3. End-to-end pure in-memory verify using AGENT_ONBOARD_API_KEY:
+	//    - does NOT write local config directory
+	//    - returns non-zero error on HTTP 402 after rendering full half-pass diagnostic card.
+	secret := "sk-cli-verify-env-secret-9988"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"},{"id":"gpt-4o"}]}`))
+		case "/v1/responses":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasInput := body["input"]; !hasInput {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient_quota: 余额不足"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.HTTPClient = srv.Client()
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", secret)
+
+	app := &App{Engine: eng, Out: &out}
+	runErr := app.Run(context.Background(), []string{"verify", "--agent", "codex", "--base-url", srv.URL + "/v1/chat/completions"})
+	if runErr == nil {
+		t.Fatalf("expected non-zero error when chat probe returns HTTP 402")
+	}
+	rendered := out.String()
+	for _, want := range []string{"连通性诊断结果", "HTTP 402", "余额", "已自动补全接口地址", "gpt-5.4-codex"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in verify diagnostic card:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, secret) || strings.Contains(runErr.Error(), secret) {
+		t.Fatalf("verify leaked secret")
+	}
+	if _, statErr := os.Stat(eng.AgentHomes["codex"]); !os.IsNotExist(statErr) {
+		t.Fatalf("pure in-memory verify must not create codex config dir: %v", statErr)
+	}
+}

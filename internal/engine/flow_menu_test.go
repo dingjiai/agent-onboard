@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -359,5 +361,141 @@ func TestLaunchClientDispatchesDesktopApp(t *testing.T) {
 	}
 	if gotTarget != wantLoc || launchedLoc != wantLoc {
 		t.Fatalf("LaunchClient target=%q launched=%q, want %q", gotTarget, launchedLoc, wantLoc)
+	}
+}
+
+func TestTestConfigDirectTwoPhaseZeroBalanceAndModelScope(t *testing.T) {
+	oldKey := "sk-old-relay-secret-11112222"
+	newKey := "sk-new-relay-secret-33334444"
+
+	// Relay 1: saved provider whose /models lists 35 models, /responses preflight passes,
+	// and live chat returns HTTP 402 insufficient_quota (zero balance).
+	relay1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+oldKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			var b strings.Builder
+			b.WriteString(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4"},{"id":"text-embedding-3-large"}`)
+			for i := 1; i <= 32; i++ {
+				b.WriteString(`,"dummy"`)
+			}
+			// Build valid JSON with 35 model objects.
+			b.Reset()
+			b.WriteString(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4"},{"id":"text-embedding-3-large"}`)
+			for i := 1; i <= 32; i++ {
+				b.WriteString(`,{"id":"custom-model-` + string(rune('a'+(i%26))) + `-` + string(rune('0'+(i%10))) + `"}`)
+			}
+			b.WriteString(`]}`)
+			_, _ = w.Write([]byte(b.String()))
+		case "/v1/responses":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasInput := body["input"]; !hasInput {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient_quota: account balance is 0 ` + oldKey + `"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer relay1.Close()
+
+	// Relay 2: brand new provider that ONLY supports "gpt-5.4-codex" (rejects saved "custom-saved-model").
+	var relay2TestedModel string
+	relay2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+newKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			m, _ := body["model"].(string)
+			if m != "gpt-5.4-codex" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"model not found: ` + m + `"}}`))
+				return
+			}
+			if _, hasInput := body["input"]; !hasInput {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			relay2TestedModel = m
+			_, _ = w.Write([]byte(`{"id":"resp_ok","output_text":"你好"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer relay2.Close()
+
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex")
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: relay1.URL + "/v1",
+		APIKey:  oldKey,
+		Model:   "custom-saved-model",
+	}); err != nil {
+		t.Fatalf("seed saved codex config: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.5.0-test"
+		e.UI = p
+		e.AppHome = filepath.Join(root, "app")
+		e.SetAgentHome("codex", codexHome)
+		e.HTTPClient = relay1.Client()
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+	})
+
+	// 1. Reusing saved config (empty BaseURL & APIKey): inherits saved cur.Model, returns
+	//    two-phase half-pass diagnosis on 402 with ranked models capped at 30 and scrubbed error.
+	res1, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{Agent: "codex"})
+	if err != nil {
+		t.Fatalf("TestConfigDirect (saved 402) returned error instead of half-pass result: %v", err)
+	}
+	if !res1.GatewayOK || res1.ChatOK || res1.ChatStatusCode != http.StatusPaymentRequired || !res1.QuotaLikely {
+		t.Fatalf("unexpected 402 half-pass result: %+v", res1)
+	}
+	if res1.TestedModel != "custom-saved-model" {
+		t.Fatalf("expected saved cur.Model reused when testing saved config, got %q", res1.TestedModel)
+	}
+	if res1.ModelCount != 35 || len(res1.Models) != 30 || res1.Models[0] != "gpt-5.4" {
+		t.Fatalf("expected ranked models capped at 30 with gpt-5.4 first and ModelCount=35, got count=%d len=%d first=%q", res1.ModelCount, len(res1.Models), res1.Models[0])
+	}
+	if strings.Contains(res1.ChatError, oldKey) || strings.Contains(out.String(), oldKey) {
+		t.Fatalf("secret leaked in half-pass ChatError or output")
+	}
+
+	// 2. Switching to a brand-new BaseURL (with typo endpoint tail) + new APIKey and empty Model:
+	//    MUST NOT inherit old "custom-saved-model", auto-picks "gpt-5.4-codex", and marks URLCorrected=true.
+	res2, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: relay2.URL + "/v1/chat/completions",
+		APIKey:  newKey,
+	})
+	if err != nil {
+		t.Fatalf("TestConfigDirect (new provider) failed: %v", err)
+	}
+	if !res2.GatewayOK || !res2.ChatOK || !res2.URLCorrected || res2.BaseURL != relay2.URL+"/v1" {
+		t.Fatalf("unexpected new-provider result: %+v", res2)
+	}
+	if relay2TestedModel != "gpt-5.4-codex" || res2.TestedModel != "gpt-5.4-codex" {
+		t.Fatalf("expected new provider to auto-pick gpt-5.4-codex (not inherit old model), got %q", relay2TestedModel)
 	}
 }

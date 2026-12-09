@@ -46,6 +46,12 @@ type CompanionDetector interface {
 	DetectCompanion(ctx context.Context) (found bool, location string)
 }
 
+// ModelRanker is an optional interface implemented by adapters to rank available
+// provider model IDs from most to least recommended for diagnostic & picker UIs.
+type ModelRanker interface {
+	RankModels(models []string) []string
+}
+
 // Meta describes static capabilities and security metadata for an AI coding agent adapter.
 type Meta struct {
 	ID                 string
@@ -144,17 +150,18 @@ type RuntimeDeps struct {
 
 // DetectResult summarizes per-agent environment detection findings.
 type DetectResult struct {
-	AgentID        string
-	Installed      bool
-	Version        string
-	BinaryPath     string
-	CompanionFound bool
-	CompanionPath  string
-	Configured     bool
-	NeedsInstall   bool
-	InstallNotice  *detect.CheckItem
-	CheckItems     []detect.CheckItem
-	ExtraNotes     []string
+	AgentID          string
+	Installed        bool
+	Version          string
+	BinaryPath       string
+	CompanionFound   bool
+	CompanionPath    string
+	CompanionVersion string
+	Configured       bool
+	NeedsInstall     bool
+	InstallNotice    *detect.CheckItem
+	CheckItems       []detect.CheckItem
+	ExtraNotes       []string
 }
 
 // WrapUpInfo provides agent-specific post-onboarding launch instructions and warnings.

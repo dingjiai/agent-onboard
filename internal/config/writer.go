@@ -55,6 +55,8 @@ type WriteResult struct {
 	BackupDir       string
 	Warnings        []string
 	AppliedDefaults []string
+	BaseURL         string
+	URLCorrected    bool
 }
 
 // RestoreOptions controls configuration rollback behavior.

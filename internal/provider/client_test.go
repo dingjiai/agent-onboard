@@ -18,7 +18,7 @@ func TestNormalizeBaseURLCandidatesAndTransportClassification(t *testing.T) {
 	if err != nil || got != "https://api.example.com/v1" {
 		t.Fatalf("NormalizeBaseURL = %q, err=%v", got, err)
 	}
-	if cands := CandidateBaseURLs(got); len(cands) != 1 || cands[0] != "https://api.example.com/v1" {
+	if cands := CandidateBaseURLs(got); len(cands) != 2 || cands[0] != "https://api.example.com/v1" || cands[1] != "https://api.example.com" {
 		t.Fatalf("unexpected CandidateBaseURLs: %v", cands)
 	}
 	anth, err := NormalizeAnthropicBaseURL("https://relay.example.com/V1/")
@@ -351,4 +351,92 @@ func TestProbeAnthropicPublicModelsAndMessagesPreflight(t *testing.T) {
 			t.Fatalf("AuthMode = %q, want %q", res.AuthMode, AuthModeBearer)
 		}
 	})
+}
+
+func TestSanitizeRawBaseURLAllTypoClasses(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`  "https://api.example.com/v1/"  `, "https://api.example.com/v1"},
+		{`'https://api.example.com/v1'`, "https://api.example.com/v1"},
+		{`“https：//api.example.com\v1\chat\completions”`, "https://api.example.com/v1"},
+		{"https;//api.example.com/v1/responses", "https://api.example.com/v1"},
+		{"https//api.example.com//v1//v1/models", "https://api.example.com/v1"},
+		{"http;//192.168.1.5:8080/v1/v1/v1/", "http://192.168.1.5:8080/v1"},
+		{"http//127.0.0.1:8080/chat/completions", "http://127.0.0.1:8080"},
+		{"api.example.com/responses", "https://api.example.com"},
+		{"https://relay.example.com/claude/v1/messages/count_tokens", "https://relay.example.com/claude/v1"},
+		{"https://relay.example.com/claude/v1/messages", "https://relay.example.com/claude/v1"},
+		{"https://relay.example.com/claude/messages", "https://relay.example.com/claude"},
+		{"https://relay.example.com/openai/models", "https://relay.example.com/openai"},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeBaseURL(tc.raw)
+		if err != nil {
+			t.Fatalf("NormalizeBaseURL(%q) unexpected error: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeBaseURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	// Anthropic normalization strips trailing /v1 after endpoint-tail stripping.
+	anth, err := NormalizeAnthropicBaseURL(`"https;//relay.example.com/claude/v1/messages/count_tokens"`)
+	if err != nil || anth != "https://relay.example.com/claude" {
+		t.Fatalf("NormalizeAnthropicBaseURL = %q, err=%v", anth, err)
+	}
+}
+
+func TestOpenAIResponsesFallbackAcrossCandidatesAndURLCorrected(t *testing.T) {
+	key := "sk-candidate-fallback-123456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/custom/v1/models", "/custom/models":
+			w.WriteHeader(http.StatusNotFound)
+		case "/custom/v1/responses":
+			// First candidate (/custom/v1) returns 404, forcing fallback to /custom.
+			w.WriteHeader(http.StatusNotFound)
+		case "/custom/responses":
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/custom/v1", key)
+	if err != nil {
+		t.Fatalf("ProbeModels fallback failed: %v", err)
+	}
+	if res.ResolvedBaseURL != srv.URL+"/custom" || !res.URLCorrected || !res.ResponsesVerified {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+}
+
+func TestAPIErrorUnwrapAndQuotaLikelyDetection(t *testing.T) {
+	apiErr := ClassifyHTTPAPIError(http.StatusPaymentRequired, "insufficient_quota: 余额不足", "req_402", HTTPErrorOptions{
+		Endpoint:      "/responses",
+		Model:         "gpt-5.4-codex",
+		ProtocolLabel: "OpenAI Responses API",
+		LiveProbe:     true,
+	})
+	var ue *ui.UserError
+	if !errors.As(apiErr, &ue) || ue == nil {
+		t.Fatalf("expected APIError to unwrap to *ui.UserError")
+	}
+	if apiErr.StatusCode != http.StatusPaymentRequired || !IsQuotaLikelyError(apiErr.StatusCode, apiErr.UpstreamMessage) {
+		t.Fatalf("expected 402 quota detection, got %+v", apiErr)
+	}
+	if !IsQuotaLikelyError(http.StatusInternalServerError, "预扣费失败：账户欠费请充值") {
+		t.Fatalf("expected Chinese billing keywords to trigger QuotaLikely on 500")
+	}
+	if IsQuotaLikelyError(http.StatusInternalServerError, "internal upstream timeout") {
+		t.Fatalf("unexpected QuotaLikely for non-billing 500 error")
+	}
 }

@@ -116,7 +116,7 @@ func runVerifyProbe(
 		)
 	}
 	if probeRes.StatusCode < 200 || probeRes.StatusCode >= 300 {
-		return nil, provider.ClassifyHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, provider.HTTPErrorOptions{
+		return nil, provider.ClassifyHTTPAPIError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, provider.HTTPErrorOptions{
 			Endpoint:      spec.VerifyPath,
 			Model:         model,
 			ProtocolLabel: spec.DisplayName,
@@ -125,12 +125,17 @@ func runVerifyProbe(
 	}
 	if probeRes.HasErrorPayload {
 		suffix := provider.FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
-		return nil, &ui.UserError{
-			Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
-			Cause: fmt.Sprintf("服务商返回 HTTP %d，但响应体包含错误信息%s", probeRes.StatusCode, suffix),
-			Fix: []string{
-				"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
-				fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", spec.DisplayName),
+		return nil, &provider.APIError{
+			StatusCode:      probeRes.StatusCode,
+			UpstreamMessage: strings.TrimSpace(probeRes.ErrorMessage),
+			RequestID:       strings.TrimSpace(probeRes.RequestID),
+			UserErr: &ui.UserError{
+				Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
+				Cause: fmt.Sprintf("服务商返回 HTTP %d，但响应体包含错误信息%s", probeRes.StatusCode, suffix),
+				Fix: []string{
+					"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
+					fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", spec.DisplayName),
+				},
 			},
 		}
 	}

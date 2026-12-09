@@ -19,7 +19,10 @@ import (
 )
 
 // Compile-time check that Adapter satisfies agent.Adapter.
-var _ agent.Adapter = (*Adapter)(nil)
+var (
+	_ agent.Adapter     = (*Adapter)(nil)
+	_ agent.ModelRanker = (*Adapter)(nil)
+)
 
 // Adapter implements agent.Adapter for Claude Code (@anthropic-ai/claude-code).
 type Adapter struct {
@@ -116,10 +119,15 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 		if found {
 			res.CompanionFound = true
 			res.CompanionPath = bashPath
+			res.CompanionVersion = ProbeGitBashVersion(ctx, deps.AppHome, bashPath)
+			detail := fmt.Sprintf("已检测到 Git Bash（%s）", bashPath)
+			if res.CompanionVersion != "" {
+				detail = fmt.Sprintf("已检测到 Git Bash %s（%s）", res.CompanionVersion, bashPath)
+			}
 			res.CheckItems = append(res.CheckItems, detect.CheckItem{
 				Name:   gitBashCheckName,
 				Status: detect.StatusPass,
-				Detail: fmt.Sprintf("已检测到 Git Bash（%s）", bashPath),
+				Detail: detail,
 			})
 		} else {
 			res.CompanionFound = false
@@ -165,6 +173,11 @@ func (a *Adapter) SelectModel(models []string) (string, bool) {
 		return selected, false
 	}
 	return FallbackModel, true
+}
+
+// RankModels sorts candidate provider models from most to least recommended for Claude Code.
+func (a *Adapter) RankModels(models []string) []string {
+	return RankClaudeModels(models)
 }
 
 // Verify runs a minimal live Anthropic Messages probe honoring cfg.AuthMode (x-api-key or Bearer).

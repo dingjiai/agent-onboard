@@ -22,13 +22,30 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .view[hidden], [hidden] { display: none !important; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.seg-list { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
-.sub-seg { display: inline-flex; gap: 6px; }
+/* High-contrast pill segment controls */
+.seg-track { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
+.seg-pill { height: 30px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .12s, color .12s; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px; }
+.seg-pill:hover:not([aria-selected="true"]):not(:disabled) { color: var(--foreground); background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+.seg-pill[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.seg-pill:disabled { opacity: .6; cursor: default; }
+.sub-seg { display: inline-flex; align-self: flex-start; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
+.sub-pill { height: 24px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; cursor: pointer; padding: 0 10px; transition: background .12s, color .12s; }
+.sub-pill:hover:not(.is-active):not(:disabled) { color: var(--foreground); }
+.sub-pill.is-active { background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
+.sub-pill:disabled { opacity: .6; cursor: default; }
+/* Restrained semantic badges (Forest Green + Amber) */
+.badge-ok { background: #ecfdf5 !important; border: 1px solid #a7f3d0 !important; color: #047857 !important; font-weight: 500; }
+.badge-update { background: #fffbeb !important; border: 1px solid #fde68a !important; color: #b45309 !important; font-weight: 500; }
+.btn-update-accent { border-color: #f59e0b !important; color: #b45309 !important; background: #fffbeb !important; font-weight: 600; }
+.btn-update-accent:hover:not(:disabled) { background: #fef3c7 !important; }
+.btn-installed { border-color: #a7f3d0 !important; color: #047857 !important; background: #ecfdf5 !important; opacity: .9 !important; cursor: default !important; }
 .compact-card { gap: 8px; padding: 11px 13px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
 .env-line { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .env-k { font-size: 12px; color: var(--muted-foreground); width: 52px; flex-shrink: 0; }
 .muted-xs { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; }
+.key-row { display: flex; align-items: center; gap: 6px; }
+.key-row .input { flex: 1; min-width: 0; }
 .adv-details { border-top: 1px solid var(--border); padding-top: 7px; }
 .adv-details > summary { cursor: pointer; font-size: 12px; color: var(--muted-foreground); list-style: none; display: flex; align-items: center; gap: 4px; }
 .adv-details > summary::-webkit-details-marker { display: none; }
@@ -36,12 +53,30 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .maint-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
 .maint-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .maint-row:first-child { padding-top: 0; }
-.ao-status-bar { flex-shrink: 0; border-top: 1px solid var(--border); background: var(--card); padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex-shrink: 0; }
-.status-dot.busy { animation: pulse 1s infinite; }
+/* Persistent 28px bottom status & log bar */
+.ao-status-bar { flex-shrink: 0; border-top: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; }
+.ao-status-head { min-height: 28px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ao-status-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
+.status-dot.busy { background: var(--primary); animation: pulse 1s infinite; }
+.status-dot.warn { background: #d97706; }
 .status-dot.err { background: var(--destructive); }
-.log-box { margin: 0; max-height: 118px; overflow-y: auto; padding: 8px 10px; border-radius: var(--radius); background: var(--muted); color: var(--foreground); font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.log-toggle-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; cursor: pointer; flex-shrink: 0; }
+.log-toggle-btn:hover { background: var(--accent); color: var(--foreground); }
+.log-box { margin: 0 10px 8px; height: 120px; overflow-y: auto; padding: 7px 9px; border-radius: var(--radius); background: var(--muted); color: var(--foreground); font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 .insecure-hl { padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); }
+/* Diagnostic result dialog */
+.diag-banner { padding: 9px 11px; border-radius: var(--radius); font-size: 12.5px; line-height: 1.45; }
+.diag-banner.ok { background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; }
+.diag-banner.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
+.diag-kv { display: flex; flex-direction: column; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.diag-kv:last-child { border-bottom: 0; padding-bottom: 0; }
+.diag-k { font-size: 11px; color: var(--muted-foreground); }
+.diag-v { font-size: 12.5px; color: var(--foreground); word-break: break-all; }
+.model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 104px; overflow-y: auto; padding-top: 2px; }
+.model-chip { border: 1px solid var(--border); background: var(--background); color: var(--foreground); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; font-family: Consolas, "Cascadia Mono", monospace; cursor: pointer; transition: background .12s, border-color .12s; }
+.model-chip:hover { border-color: var(--primary); background: var(--accent); }
+.model-chip.is-current { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 </style>
 </head>
@@ -63,16 +98,14 @@ input, textarea, [data-allow-copy] { user-select: text; }
 
   <main class="workspace">
     <section class="view" id="mainView">
-      <div class="tabs">
-        <div role="tablist" class="seg-list" id="agentTabs"></div>
-      </div>
+      <div role="tablist" class="seg-track" id="agentTabs"></div>
 
       <div class="sub-seg" id="clientRow" hidden></div>
 
       <div class="card compact-card" data-size="sm">
         <header class="row-between">
           <h2 class="card-title" style="font-size:13.5px;margin:0">运行环境</h2>
-          <button class="btn" data-size="sm" id="btnEnvAction">安装</button>
+          <button class="btn" data-size="sm" id="btnEnvAction">点击安装</button>
         </header>
         <section style="display:flex;flex-direction:column;gap:6px">
           <div class="env-line">
@@ -101,14 +134,17 @@ input, textarea, [data-allow-copy] { user-select: text; }
           </div>
           <div class="field" style="gap:3px">
             <label class="label" for="inpAPIKey" style="font-size:12px">API Key</label>
-            <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key">
+            <div class="key-row">
+              <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key">
+              <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex-shrink:0" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）">⚡ 检测</button>
+            </div>
           </div>
           <details class="adv-details" id="advDetails">
             <summary>▸ 高级选项（模型与传输策略）</summary>
             <div class="adv-body">
               <div class="field" style="gap:3px">
                 <label class="label" for="inpModel" style="font-size:12px">Model（可选，留空自动挑选）</label>
-                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5-codex 或 claude-sonnet-4-5">
+                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5.4-codex 或 claude-sonnet-4-5">
               </div>
               <label class="row-wrap muted-xs" id="insecureWrap" style="cursor:pointer">
                 <input class="input" type="checkbox" id="chkInsecure">
@@ -118,7 +154,6 @@ input, textarea, [data-allow-copy] { user-select: text; }
           </details>
         </section>
         <footer class="row-between" style="padding-top:2px">
-          <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn">检测连通</button>
           <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1">保存配置</button>
           <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient">打开 Codex CLI</button>
         </footer>
@@ -178,20 +213,48 @@ input, textarea, [data-allow-copy] { user-select: text; }
     </section>
   </main>
 
-  <section class="ao-status-bar" id="drawer" hidden>
-    <div class="row-between">
-      <div class="row-wrap" style="min-width:0;flex:1">
+  <section class="ao-status-bar" id="statusBar">
+    <div class="ao-status-head">
+      <div class="ao-status-left">
         <span class="status-dot" id="drawerDot"></span>
-        <span id="drawerText" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+        <span id="drawerText" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">就绪</span>
       </div>
-      <div class="row-wrap" style="flex-shrink:0">
-        <button class="btn" data-variant="ghost" data-size="xs" id="btnToggleLog">日志</button>
-        <button class="btn" data-variant="ghost" data-size="xs" id="btnHideDrawer">收起</button>
-      </div>
+      <button class="log-toggle-btn" id="btnToggleLog">查看日志 ▴</button>
     </div>
     <pre class="log-box" id="logBox" data-allow-copy hidden></pre>
   </section>
 </div>
+
+<dialog class="dialog" id="diagDialog">
+  <div style="max-width:440px;width:92vw">
+    <header style="padding-bottom:6px">
+      <h2 style="font-size:15px">连通性诊断结果</h2>
+      <p class="muted-xs" style="margin:2px 0 0">纯内存检测 · 未修改本地配置文件</p>
+    </header>
+    <section style="display:flex;flex-direction:column;gap:6px">
+      <div class="diag-banner ok" id="diagBanner"></div>
+      <div>
+        <div class="diag-kv">
+          <div class="diag-k">生效接口地址与延迟</div>
+          <div class="diag-v" id="diagAddr" data-allow-copy></div>
+          <div class="muted-xs" id="diagAddrSub"></div>
+        </div>
+        <div class="diag-kv">
+          <div class="diag-k" id="diagReplyLabel">大模型实测回复</div>
+          <div class="diag-v" id="diagReply" data-allow-copy></div>
+          <div class="muted-xs" id="diagReplySub"></div>
+        </div>
+        <div class="diag-kv">
+          <div class="diag-k" id="diagModelsLabel">可用模型列表</div>
+          <div class="model-chips" id="diagModels"></div>
+        </div>
+      </div>
+    </section>
+    <footer>
+      <button class="btn" data-size="sm" id="btnCloseDiag">关闭</button>
+    </footer>
+  </div>
+</dialog>
 
 <dialog class="dialog" id="uninstallDialog">
   <div>
@@ -226,6 +289,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     logs: [],
     updateReady: '',
     restarting: false,
+    inspectSeq: 0,
   };
 
   if (isNative) $('btnMinimize').hidden = false;
@@ -272,6 +336,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
         launch_label: '打开 ' + ag.display_name,
         installed: ag.installed,
         version: ag.version,
+        env_state: ag.installed ? 'latest' : 'missing',
         supports_update: true,
         dependencies: [],
       };
@@ -282,30 +347,27 @@ input, textarea, [data-allow-copy] { user-select: text; }
 
   const agentLabel = (ag) => ag?.short_name || ag?.display_name || ag?.agent_id || '';
 
-  const showDrawer = (text, kind = 'info', openLog = false) => {
-    $('drawer').hidden = false;
-    $('drawerText').textContent = text;
+  const updateLogToggleLabel = () => {
+    $('btnToggleLog').textContent = state.logOpen ? '收起日志 ▾' : '查看日志 ▴';
+  };
+
+  const setStatus = (text, kind = 'ok', openLog = false) => {
+    $('drawerText').textContent = text || '就绪';
     const dot = $('drawerDot');
-    dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'err' ? ' err' : '');
+    dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
     if (openLog) {
       state.logOpen = true;
       $('logBox').hidden = false;
+      $('logBox').scrollTop = $('logBox').scrollHeight;
     }
-    $('btnToggleLog').textContent = state.logOpen ? '隐藏日志' : '日志';
+    updateLogToggleLabel();
   };
 
   $('btnToggleLog').addEventListener('click', () => {
     state.logOpen = !state.logOpen;
     $('logBox').hidden = !state.logOpen;
-    $('btnToggleLog').textContent = state.logOpen ? '隐藏日志' : '日志';
+    updateLogToggleLabel();
     if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
-  });
-
-  $('btnHideDrawer').addEventListener('click', () => {
-    if (state.busy) return;
-    $('drawer').hidden = true;
-    state.logOpen = false;
-    $('logBox').hidden = true;
   });
 
   const appendLog = (line) => {
@@ -321,12 +383,11 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const setBusy = (busy, label) => {
     state.busy = busy;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnToggleMaint', 'btnBackMain'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnToggleMaint', 'btnBackMain', 'btnCloseDiag'].includes(b.id)) return;
       b.disabled = busy;
     });
-    $('btnHideDrawer').disabled = busy;
     if (busy) {
-      showDrawer(label || '正在执行任务，请稍候...', 'busy', false);
+      setStatus(label || '正在执行任务，请稍候...', 'busy', false);
     } else {
       $('drawerDot').classList.remove('busy');
       render();
@@ -354,9 +415,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
     }
   };
 
-  const makeBadge = (text, variant) => {
+  const makeBadge = (text, variant, extraClass = '') => {
     const span = document.createElement('span');
-    span.className = 'badge';
+    span.className = 'badge' + (extraClass ? ' ' + extraClass : '');
     if (variant) span.dataset.variant = variant;
     span.textContent = text;
     return span;
@@ -376,11 +437,12 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const cl = currentClientObj(ag);
     state.clientByAgent[ag.agent_id] = cl.id;
 
-    // Row 1: Dynamic Agent Tabs
+    // Row 1: High-contrast Agent Tabs
     const tabList = $('agentTabs');
     tabList.innerHTML = '';
     for (const a of agents) {
       const btn = document.createElement('button');
+      btn.className = 'seg-pill';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', a.agent_id === ag.agent_id ? 'true' : 'false');
       btn.textContent = agentLabel(a);
@@ -395,7 +457,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       tabList.appendChild(btn);
     }
 
-    // Row 2: Optional Client Variant Switcher (only shown when agent offers >= 2 variants)
+    // Row 2: High-contrast Client Variant Switcher (only shown when agent offers >= 2 variants)
     const clients = ag.clients || [];
     const clientRow = $('clientRow');
     if (clients.length >= 2) {
@@ -403,9 +465,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       clientRow.innerHTML = '';
       for (const c of clients) {
         const b = document.createElement('button');
-        b.className = 'btn';
-        b.dataset.size = 'xs';
-        b.dataset.variant = c.id === cl.id ? 'secondary' : 'ghost';
+        b.className = 'sub-pill' + (c.id === cl.id ? ' is-active' : '');
         b.textContent = c.name;
         b.disabled = state.busy;
         b.addEventListener('click', () => {
@@ -420,7 +480,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       clientRow.innerHTML = '';
     }
 
-    // Card 1: Runtime Environment (Dependencies row + Main Program row)
+    // Card 1: Runtime Environment (Dependencies row + Main Program row + Core EnvState button)
     const depBox = $('depBadges');
     depBox.innerHTML = '';
     const deps = cl.dependencies || [];
@@ -428,42 +488,61 @@ input, textarea, [data-allow-copy] { user-select: text; }
       depBox.appendChild(makeBadge('免额外依赖', 'outline'));
     } else {
       for (const d of deps) {
-        const variant = d.ready ? 'secondary' : d.warn ? 'destructive' : 'outline';
-        depBox.appendChild(makeBadge(`${d.label} ${d.detail}`, variant));
+        if (d.ready) {
+          depBox.appendChild(makeBadge(`✓ ${d.label} ${d.detail}`, 'outline', 'badge-ok'));
+        } else if (d.warn) {
+          depBox.appendChild(makeBadge(`↑ ${d.label} ${d.detail}`, 'outline', 'badge-update'));
+        } else {
+          depBox.appendChild(makeBadge(`${d.label} ${d.detail}`, 'outline'));
+        }
       }
     }
 
     const cliBox = $('clientBadges');
     cliBox.innerHTML = '';
     if (cl.installed) {
-      cliBox.appendChild(makeBadge(cl.name + (cl.version ? ' ' + cl.version : ' 已安装'), 'secondary'));
+      if (cl.update_available && cl.latest_version) {
+        const verStr = cl.version ? `${cl.version} → ${cl.latest_version}` : `可更新至 ${cl.latest_version}`;
+        const extNote = cl.managed ? '' : '（外部）';
+        cliBox.appendChild(makeBadge(`↑ ${cl.name} ${verStr}${extNote}`, 'outline', 'badge-update'));
+      } else {
+        const verStr = cl.version ? ' ' + cl.version : ' 已安装';
+        cliBox.appendChild(makeBadge(`✓ ${cl.name}${verStr}`, 'outline', 'badge-ok'));
+      }
     } else {
-      cliBox.appendChild(makeBadge(cl.name + ' 未安装', 'outline'));
+      cliBox.appendChild(makeBadge(`${cl.name} 未安装`, 'outline'));
     }
 
     const envBtn = $('btnEnvAction');
-    if (!cl.installed) {
-      envBtn.textContent = '安装 ' + cl.name;
-      delete envBtn.dataset.variant;
+    envBtn.className = 'btn';
+    delete envBtn.dataset.variant;
+    const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
+    if (envState === 'missing') {
+      envBtn.textContent = '点击安装';
       envBtn.disabled = state.busy;
-    } else if (cl.supports_update) {
-      envBtn.textContent = '更新';
+    } else if (envState === 'outdated') {
+      envBtn.textContent = '点击更新';
       envBtn.dataset.variant = 'outline';
+      envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      envBtn.textContent = '已安装';
+      envBtn.textContent = '✓ 已安装';
       envBtn.dataset.variant = 'outline';
+      envBtn.classList.add('btn-installed');
       envBtn.disabled = true;
     }
 
     // Card 2: Config & Key
     const cfgBadge = $('cfgBadge');
+    cfgBadge.className = 'badge';
     if (ag.configured && ag.key_configured) {
-      cfgBadge.textContent = '已配置';
-      cfgBadge.dataset.variant = 'secondary';
+      cfgBadge.textContent = '✓ 已配置';
+      cfgBadge.dataset.variant = 'outline';
+      cfgBadge.classList.add('badge-ok');
     } else if (ag.config_exists) {
       cfgBadge.textContent = '待完善';
       cfgBadge.dataset.variant = 'outline';
+      cfgBadge.classList.add('badge-update');
     } else {
       cfgBadge.textContent = '未配置';
       cfgBadge.dataset.variant = 'outline';
@@ -539,9 +618,12 @@ input, textarea, [data-allow-copy] { user-select: text; }
     body: JSON.stringify(body || {}),
   })).json();
 
-  const refresh = async () => {
+  const refresh = async (checkUpdates = false) => {
+    const seq = ++state.inspectSeq;
     try {
-      const data = await apiGet('/api/inspect');
+      const url = checkUpdates ? '/api/inspect?check_updates=1' : '/api/inspect';
+      const data = await apiGet(url);
+      if (seq !== state.inspectSeq) return;
       if (data.ok && data.summary) {
         state.summary = data.summary;
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
@@ -558,99 +640,182 @@ input, textarea, [data-allow-copy] { user-select: text; }
     allow_insecure_http: $('chkInsecure').checked,
   });
 
-  // Card 1: Install or update the selected client variant (auto-provisions required dependencies)
+  // Diagnostic result dialog
+  const diagDlg = $('diagDialog');
+  $('btnCloseDiag').addEventListener('click', () => diagDlg.close());
+
+  const showDiagDialog = (res) => {
+    const banner = $('diagBanner');
+    if (res.chat_ok) {
+      banner.className = 'diag-banner ok';
+      banner.textContent = '✓ 连通通过 · 接口鉴权与大模型对话均正常';
+    } else {
+      banner.className = 'diag-banner warn';
+      const statusText = res.chat_status_code > 0
+        ? `⚠ 接口与密钥连通正常，但大模型返回 HTTP ${res.chat_status_code}`
+        : '⚠ 接口与密钥连通正常，但大模型对话未通过';
+      banner.textContent = res.quota_likely
+        ? `${statusText}。提示：疑似账户余额不足 / 0 元欠费或预扣费受限，请前往服务商后台核对余额。`
+        : statusText;
+    }
+
+    $('diagAddr').textContent = res.base_url || '';
+    const authLabel = res.auth_mode === 'bearer' ? 'Bearer' : (res.auth_mode || '');
+    const parts = [`延迟 ${res.latency_ms ?? 0} ms`];
+    if (authLabel) parts.push(`鉴权 ${authLabel}`);
+    if (res.url_corrected) parts.push('已自动补全并回填规范地址');
+    $('diagAddrSub').textContent = parts.join(' · ');
+
+    const testedModel = res.tested_model || res.model || '';
+    if (res.chat_ok) {
+      $('diagReplyLabel').textContent = '大模型实测回复';
+      $('diagReply').textContent = `“${res.reply_text || res.reply || ''}”`;
+    } else {
+      $('diagReplyLabel').textContent = '对话报错详情';
+      $('diagReply').textContent = res.chat_error || '上游未返回具体错误详情';
+    }
+    $('diagReplySub').textContent = testedModel ? `测试模型：${testedModel}` : '';
+
+    const models = res.models || [];
+    const total = res.model_count || models.length;
+    const chipsBox = $('diagModels');
+    chipsBox.innerHTML = '';
+    if (models.length > 0) {
+      $('diagModelsLabel').textContent = `可用模型（共 ${total} 个，点击可填入高级选项 Model）`;
+      for (const m of models) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'model-chip' + (m === testedModel ? ' is-current' : '');
+        chip.textContent = m;
+        chip.addEventListener('click', () => {
+          $('inpModel').value = m;
+          $('advDetails').open = true;
+          state.dirty = true;
+          diagDlg.close();
+          setStatus(`已填入模型：${m}（点击「保存配置」后生效）`, 'ok', false);
+        });
+        chipsBox.appendChild(chip);
+      }
+    } else {
+      $('diagModelsLabel').textContent = '可用模型列表';
+      const empty = document.createElement('span');
+      empty.className = 'muted-xs';
+      empty.textContent = testedModel ? `接口未开放 /models 列表（已测模型：${testedModel}）` : '接口未开放 /models 列表';
+      chipsBox.appendChild(empty);
+    }
+    diagDlg.showModal();
+  };
+
+  // Card 1: Install or update the selected client variant (bound to Core EnvState)
   $('btnEnvAction').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const cl = currentClientObj(ag);
-    if (cl.installed && !cl.supports_update) return;
-    await runLocalOp(cl.installed ? `正在更新 ${cl.name}...` : `正在安装 ${cl.name}...`, async () => {
+    const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
+    if (envState === 'latest') return;
+    await runLocalOp(envState === 'outdated' ? `正在更新 ${cl.name}...` : `正在安装 ${cl.name}...`, async () => {
       try {
         const res = await apiPost('/api/install', { components: [cl.id] });
-        await refresh();
+        await refresh(true);
         if (res.ok) {
           const detail = (res.results || []).map((r) => `${r.display_name}：${r.detail}`).join('；');
-          showDrawer(detail || `${cl.name} 操作完成`, 'info', false);
+          setStatus(detail || `${cl.name} 操作完成`, 'ok', false);
         } else {
-          showDrawer(res.error || `${cl.name} 安装失败，请查看日志`, 'err', true);
+          setStatus(res.error || `${cl.name} 安装失败，请查看日志`, 'err', true);
         }
       } catch (e) {
-        showDrawer('请求失败：' + e.message, 'err', true);
+        setStatus('请求失败：' + e.message, 'err', true);
       }
     });
   });
 
-  // Card 2 [检测连通]: Pure in-memory preflight + live chat verification (NEVER writes config)
+  // Card 2 [⚡ 检测]: Pure in-memory two-phase diagnosis + structured dialog (NEVER writes config)
   $('btnTestConn').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const form = readConfigForm(ag);
-    if (!form.base_url) {
-      showDrawer('请先填写 Base URL', 'err', false);
+    if (!form.base_url && !ag.configured) {
+      setStatus('请先填写 Base URL', 'err', false);
       $('inpBaseURL').focus();
       return;
     }
     if (!ag.key_configured && !form.api_key) {
-      showDrawer('请先填写待测 API Key', 'err', false);
+      setStatus('请先填写待测 API Key', 'err', false);
       $('inpAPIKey').focus();
       return;
     }
-    await runLocalOp(`正在纯内存检测 ${agentLabel(ag)} 连通性（不修改本地配置）...`, async () => {
+    await runLocalOp(`正在检测 ${agentLabel(ag)} 连通性（纯内存，不改本地配置）...`, async () => {
       try {
         const res = await apiPost('/api/test', form);
         if (res.code === 'insecure_http_required') {
           $('advDetails').open = true;
           $('insecureWrap').classList.add('insecure-hl');
-          showDrawer(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
+          setStatus(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
           return;
         }
         $('insecureWrap').classList.remove('insecure-hl');
         if (res.ok) {
-          const reply = res.reply ? `，回复：${res.reply}` : '';
-          showDrawer(`连通通过（${res.model || ''}，${res.latency_ms}ms${reply}，未改本地配置）`, 'info', false);
+          if (res.url_corrected && res.base_url) {
+            $('inpBaseURL').value = res.base_url;
+            state.dirty = true;
+          }
+          if (res.chat_ok) {
+            const reply = res.reply_text || res.reply ? `，回复：${res.reply_text || res.reply}` : '';
+            setStatus(`连通通过（${res.tested_model || res.model || ''}，${res.latency_ms}ms${reply}）`, 'ok', false);
+          } else {
+            const codeHint = res.chat_status_code > 0 ? `HTTP ${res.chat_status_code}` : '对话失败';
+            setStatus(`网关已通但大模型 ${codeHint}${res.quota_likely ? '（请检查账户余额）' : ''}`, 'warn', false);
+          }
+          showDiagDialog(res);
         } else {
-          showDrawer(res.title || res.error || '连通性检测未通过', 'err', true);
+          setStatus(res.title || res.error || '连通性检测未通过', 'err', true);
         }
       } catch (e) {
-        showDrawer('请求失败：' + e.message, 'err', true);
+        setStatus('请求失败：' + e.message, 'err', true);
       }
     });
   });
 
-  // Card 2 [保存配置]: Free protocol preflight + atomic backup & write (verify: false)
+  // Card 2 [保存配置]: Free protocol preflight + atomic backup & write
   $('btnSaveCfg').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const form = readConfigForm(ag);
     if (!form.base_url) {
-      showDrawer('请先填写 Base URL', 'err', false);
+      setStatus('请先填写 Base URL', 'err', false);
       $('inpBaseURL').focus();
       return;
     }
     if (!ag.key_configured && !form.api_key) {
-      showDrawer('请先填写 API Key', 'err', false);
+      setStatus('请先填写 API Key', 'err', false);
       $('inpAPIKey').focus();
       return;
     }
     await runLocalOp(`正在校验并保存 ${agentLabel(ag)} 配置...`, async () => {
       try {
-        const res = await apiPost('/api/configure', { ...form, verify: false });
+        const res = await apiPost('/api/configure', form);
         if (res.code === 'insecure_http_required') {
           $('advDetails').open = true;
           $('insecureWrap').classList.add('insecure-hl');
-          showDrawer(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
+          setStatus(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
           return;
         }
         $('insecureWrap').classList.remove('insecure-hl');
         if (res.ok) {
           state.dirty = false;
-          await refresh();
-          showDrawer(`${agentLabel(ag)} 配置已校验并安全保存`, 'info', false);
+          if (res.url_corrected && res.base_url) {
+            $('inpBaseURL').value = res.base_url;
+          }
+          await refresh(false);
+          const msg = res.url_corrected && res.base_url
+            ? `${agentLabel(ag)} 已保存（地址已自动补全为 ${res.base_url}）`
+            : `${agentLabel(ag)} 配置已校验并安全保存`;
+          setStatus(msg, 'ok', false);
         } else {
-          showDrawer(res.title || res.error || '保存配置失败', 'err', true);
+          setStatus(res.title || res.error || '保存配置失败', 'err', true);
         }
       } catch (e) {
-        showDrawer('请求失败：' + e.message, 'err', true);
+        setStatus('请求失败：' + e.message, 'err', true);
       }
     });
   });
@@ -665,12 +830,12 @@ input, textarea, [data-allow-copy] { user-select: text; }
       try {
         const res = await apiPost('/api/workspace', { agent: ag.agent_id, client: cl.id });
         if (res.ok) {
-          showDrawer(`已${cl.launch_label || '打开 ' + cl.name}`, 'info', false);
+          setStatus(`已${cl.launch_label || '打开 ' + cl.name}`, 'ok', false);
         } else {
-          showDrawer(res.title || res.error || '启动失败', 'err', true);
+          setStatus(res.title || res.error || '启动失败', 'err', true);
         }
       } catch (e) {
-        showDrawer('请求失败：' + e.message, 'err', true);
+        setStatus('请求失败：' + e.message, 'err', true);
       }
     });
   });
@@ -681,9 +846,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
     await runLocalOp('正在执行深度体检并导出脱敏诊断包...', async () => {
       try {
         const res = await apiPost('/api/bundle', {});
-        await refresh();
-        showDrawer(res.ok ? '脱敏诊断包已导出至桌面' : (res.title || res.error || '导出诊断包失败'), res.ok ? 'info' : 'err', !res.ok);
-      } catch (e) { showDrawer('请求失败：' + e.message, 'err', true); }
+        await refresh(false);
+        setStatus(res.ok ? '脱敏诊断包已导出至桌面' : (res.title || res.error || '导出诊断包失败'), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
   });
 
@@ -694,9 +859,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
       try {
         const res = await apiPost('/api/restore', { agent: ag.agent_id });
         state.dirty = false;
-        await refresh();
-        showDrawer(res.ok ? `${agentLabel(ag)} 已还原初始配置备份` : (res.title || res.error || '还原备份失败'), res.ok ? 'info' : 'err', !res.ok);
-      } catch (e) { showDrawer('请求失败：' + e.message, 'err', true); }
+        await refresh(false);
+        setStatus(res.ok ? `${agentLabel(ag)} 已还原初始配置备份` : (res.title || res.error || '还原备份失败'), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
   });
 
@@ -706,13 +871,13 @@ input, textarea, [data-allow-copy] { user-select: text; }
       try {
         const res = await apiPost('/api/update', {});
         if (res.self_update_ready) setUpdateReady(res.self_update_ready);
-        await refresh();
+        await refresh(true);
         if (res.ok) {
-          showDrawer(res.self_update_ready ? `新版本 ${res.self_update_ready} 已就绪，请点击顶部重启更新` : '已检查并完成最新组件同步', 'info', false);
+          setStatus(res.self_update_ready ? `新版本 ${res.self_update_ready} 已就绪，请点击顶部重启更新` : '已检查并完成最新组件同步', 'ok', false);
         } else {
-          showDrawer(res.title || res.error || '检查更新时出现异常', 'err', true);
+          setStatus(res.title || res.error || '检查更新时出现异常', 'err', true);
         }
-      } catch (e) { showDrawer('请求失败：' + e.message, 'err', true); }
+      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
   });
 
@@ -727,14 +892,14 @@ input, textarea, [data-allow-copy] { user-select: text; }
       try {
         const res = await apiPost('/api/uninstall', all ? { all: true } : { agent: ag.agent_id });
         if (res.ok && res.self_exit) {
-          showDrawer('已彻底卸载，窗口即将自动关闭...', 'info', false);
+          setStatus('已彻底卸载，窗口即将自动关闭...', 'ok', false);
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
           return;
         }
         state.dirty = false;
-        await refresh();
-        showDrawer(res.ok ? `${agentLabel(ag)} 已卸载并还原配置` : (res.title || res.error || '卸载失败'), res.ok ? 'info' : 'err', !res.ok);
-      } catch (e) { showDrawer('请求失败：' + e.message, 'err', true); }
+        await refresh(false);
+        setStatus(res.ok ? `${agentLabel(ag)} 已卸载并还原配置` : (res.title || res.error || '卸载失败'), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
   };
   $('btnUninstallOne').addEventListener('click', () => runUninstall(false));
@@ -748,12 +913,12 @@ input, textarea, [data-allow-copy] { user-select: text; }
       const res = await apiPost('/api/update/restart', {});
       if (!res.ok) {
         state.restarting = false;
-        showDrawer(res.title || res.error || '热重启更新失败', 'err', true);
+        setStatus(res.title || res.error || '热重启更新失败', 'err', true);
         setBusy(false);
       }
     } catch (e) {
       state.restarting = false;
-      showDrawer('热重启请求失败：' + e.message, 'err', true);
+      setStatus('热重启请求失败：' + e.message, 'err', true);
       setBusy(false);
     }
   });
@@ -785,7 +950,10 @@ input, textarea, [data-allow-copy] { user-select: text; }
   }
 
   connectSSE();
-  refresh();
+  // Instant first paint from local inspection, then silent background update check.
+  refresh(false).then(() => {
+    if (!state.busy) refresh(true);
+  });
 })();
 </script>
 </body>

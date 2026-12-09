@@ -5,11 +5,95 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/state"
 )
+
+var reSimpleSemVer = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)
+
+// ProbeGitBashVersion extracts a concise SemVer version (e.g. "2.56.1") for a detected
+// Windows Git Bash installation:
+//  1. Zero-process fast path: reads persisted runtime version from state.json for managed PortableGit.
+//  2. Companion git.exe --version (preferred, reflects Git for Windows release) with 1.5s timeout.
+//  3. Fallback bash.exe --version first line with 1.5s timeout.
+func ProbeGitBashVersion(ctx context.Context, appHome, bashPath string) string {
+	cleanBash := filepath.Clean(strings.TrimSpace(bashPath))
+	if cleanBash == "" {
+		return ""
+	}
+	if managedDir := install.RuntimeDir(strings.TrimSpace(appHome), "git"); managedDir != "" && fsutil.IsSameOrDescendant(managedDir, cleanBash) {
+		if st, err := state.LoadReadOnly(appHome, ""); err == nil && st != nil {
+			if rt := st.Runtimes["git"]; rt != nil {
+				if v := extractFirstSemVer(rt.Version); v != "" {
+					return v
+				}
+			}
+		}
+	}
+
+	// Locate sibling git.exe relative to <gitRoot>\bin\bash.exe or <gitRoot>\usr\bin\bash.exe.
+	bashDir := filepath.Dir(cleanBash)
+	parent := filepath.Dir(bashDir)
+	grandParent := filepath.Dir(parent)
+	gitCandidates := []string{
+		filepath.Join(parent, "cmd", "git.exe"),
+		filepath.Join(parent, "bin", "git.exe"),
+		filepath.Join(grandParent, "cmd", "git.exe"),
+		filepath.Join(grandParent, "bin", "git.exe"),
+		filepath.Join(bashDir, "git.exe"),
+	}
+	for _, cand := range gitCandidates {
+		if isRealExecutableFile(cand) {
+			if v := runVersionProbeSemVer(ctx, cand, "--version"); v != "" {
+				return v
+			}
+			break
+		}
+	}
+	if isRealExecutableFile(cleanBash) {
+		return runVersionProbeSemVer(ctx, cleanBash, "--version")
+	}
+	return ""
+}
+
+func isRealExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	// Real Windows .exe binaries exceed 1 KiB; skipping tiny placeholder files keeps unit tests fast & clean.
+	return err == nil && !info.IsDir() && info.Size() > 1024
+}
+
+func runVersionProbeSemVer(ctx context.Context, exePath, arg string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	cmd, err := cmdutil.PrepareCommand(pCtx, exePath, []string{arg}, nil)
+	if err != nil {
+		return ""
+	}
+	out, err := cmdutil.Output(cmd)
+	if err != nil {
+		return ""
+	}
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return extractFirstSemVer(firstLine)
+}
+
+func extractFirstSemVer(raw string) string {
+	m := reSimpleSemVer.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
 
 func (a *Adapter) findGitBash(ctx context.Context, deps agent.RuntimeDeps) (string, bool) {
 	if a.FindGitBashFn != nil {

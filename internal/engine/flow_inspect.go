@@ -5,30 +5,57 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+const (
+	EnvStateMissing  = "missing"
+	EnvStateOutdated = "outdated"
+	EnvStateLatest   = "latest"
+
+	inspectUpdateCheckTimeout = 4 * time.Second
+)
+
+// InspectOptions configures read-only device inspection behavior.
+type InspectOptions struct {
+	// CheckUpdates enables a bounded (4s), silent-fallback concurrent check for newer
+	// npm versions of installed AI assistant CLIs.
+	CheckUpdates bool
+}
+
 // ClientDepStatus summarizes a single runtime dependency required by a client variant.
 type ClientDepStatus struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Ready  bool   `json:"ready"`
-	Warn   bool   `json:"warn,omitempty"`
-	Detail string `json:"detail"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Ready           bool   `json:"ready"`
+	Warn            bool   `json:"warn,omitempty"`
+	Version         string `json:"version,omitempty"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available,omitempty"`
+	Detail          string `json:"detail"`
 }
 
 // AgentClientStatus summarizes a user-selectable client variant (CLI or desktop App)
-// along with its runtime dependencies and install/launch metadata.
+// along with its runtime dependencies, version/update state, and launch metadata.
 type AgentClientStatus struct {
 	ID               string            `json:"id"`
 	Kind             string            `json:"kind"` // "cli" or "app"
 	Name             string            `json:"name"`
 	LaunchLabel      string            `json:"launch_label"`
 	Installed        bool              `json:"installed"`
+	Managed          bool              `json:"managed,omitempty"`
 	Version          string            `json:"version,omitempty"`
+	LatestVersion    string            `json:"latest_version,omitempty"`
+	UpdateAvailable  bool              `json:"update_available,omitempty"`
+	EnvState         string            `json:"env_state"` // "missing", "outdated", or "latest"
 	Location         string            `json:"location,omitempty"`
 	SupportsUpdate   bool              `json:"supports_update"`
 	SharedConfigNote string            `json:"shared_config_note,omitempty"`
@@ -38,26 +65,27 @@ type AgentClientStatus struct {
 // AgentConfigStatus summarizes read-only installation, configuration, and key presence
 // for a single AI coding agent. Plaintext API keys are NEVER populated or emitted.
 type AgentConfigStatus struct {
-	AgentID        string              `json:"agent_id"`
-	ShortName      string              `json:"short_name"`
-	DisplayName    string              `json:"display_name"`
-	ShortDesc      string              `json:"short_desc"`
-	Installed      bool                `json:"installed"`
-	Version        string              `json:"version,omitempty"`
-	BinaryPath     string              `json:"binary_path,omitempty"`
-	CompanionName  string              `json:"companion_name,omitempty"`
-	CompanionFound bool                `json:"companion_found"`
-	CompanionPath  string              `json:"companion_path,omitempty"`
-	ConfigDir      string              `json:"config_dir,omitempty"`
-	ConfigPaths    []string            `json:"config_paths,omitempty"`
-	ConfigExists   bool                `json:"config_exists"`
-	Configured     bool                `json:"configured"`
-	BaseURL        string              `json:"base_url,omitempty"`
-	Model          string              `json:"model,omitempty"`
-	KeyConfigured  bool                `json:"key_configured"`
-	EnvKeyVars     []string            `json:"env_key_vars,omitempty"`
-	HasBackup      bool                `json:"has_backup"`
-	Clients        []AgentClientStatus `json:"clients,omitempty"`
+	AgentID          string              `json:"agent_id"`
+	ShortName        string              `json:"short_name"`
+	DisplayName      string              `json:"display_name"`
+	ShortDesc        string              `json:"short_desc"`
+	Installed        bool                `json:"installed"`
+	Version          string              `json:"version,omitempty"`
+	BinaryPath       string              `json:"binary_path,omitempty"`
+	CompanionName    string              `json:"companion_name,omitempty"`
+	CompanionFound   bool                `json:"companion_found"`
+	CompanionPath    string              `json:"companion_path,omitempty"`
+	CompanionVersion string              `json:"companion_version,omitempty"`
+	ConfigDir        string              `json:"config_dir,omitempty"`
+	ConfigPaths      []string            `json:"config_paths,omitempty"`
+	ConfigExists     bool                `json:"config_exists"`
+	Configured       bool                `json:"configured"`
+	BaseURL          string              `json:"base_url,omitempty"`
+	Model            string              `json:"model,omitempty"`
+	KeyConfigured    bool                `json:"key_configured"`
+	EnvKeyVars       []string            `json:"env_key_vars,omitempty"`
+	HasBackup        bool                `json:"has_backup"`
+	Clients          []AgentClientStatus `json:"clients,omitempty"`
 }
 
 // SummaryItem is one row in the concise 6-item read-only device overview.
@@ -92,11 +120,17 @@ type DeviceSummary struct {
 	OtherFixes        []string               `json:"other_fixes,omitempty"`
 }
 
-// InspectDevice performs a strictly read-only inspection of the current machine:
-// OS, Node.js, registered AI agents (Codex CLI, Codex App, Claude Code),
-// existing configuration files, key presence (never plaintext), and collapsible
-// advanced diagnostics. It never modifies files and never fails on missing tools.
+// InspectDevice performs a fast, strictly read-only inspection of the current machine
+// without querying remote package registries for updates.
 func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
+	return e.InspectDeviceWithOptions(ctx, InspectOptions{})
+}
+
+// InspectDeviceWithOptions performs a strictly read-only inspection of the current machine:
+// OS, Node.js, registered AI agents (Codex CLI, Codex App, Claude Code), versions,
+// existing configuration files, key presence (never plaintext), optional bounded update checks
+// for installed npm CLIs, and collapsible advanced diagnostics.
+func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptions) (*DeviceSummary, error) {
 	rep, agentDets, _, err := e.collectDoctor(ctx, DoctorOptions{})
 	if err != nil {
 		return nil, err
@@ -145,7 +179,11 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 			st.BinaryPath = det.BinaryPath
 			st.CompanionFound = det.CompanionFound
 			st.CompanionPath = det.CompanionPath
+			st.CompanionVersion = det.CompanionVersion
 			st.Configured = det.Configured
+		}
+		if st.CompanionFound && st.CompanionVersion == "" {
+			st.CompanionVersion = extractStorePackageVersion(st.CompanionPath)
 		}
 
 		if cfgHome, hErr := a.ConfigHome(deps); hErr == nil {
@@ -181,7 +219,8 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 			}
 		}
 
-		st.Clients = buildAgentClientStatuses(meta, targetOS, rep, st)
+		managedDir := e.managedInstallDirForAdapter(a)
+		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, rep, st)
 		summary.Agents = append(summary.Agents, st)
 		summary.Components = appendAgentComponents(summary.Components, meta, st.Installed, st.Version, st.BinaryPath, st.CompanionFound, st.CompanionPath)
 
@@ -209,7 +248,11 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 			}
 			if st.CompanionFound {
 				compItem.Status = string(ui.StatusOK)
-				compItem.Value = "已安装（桌面端）"
+				if st.CompanionVersion != "" {
+					compItem.Value = "已安装 " + st.CompanionVersion + "（桌面端）"
+				} else {
+					compItem.Value = "已安装（桌面端）"
+				}
 				compItem.Subtext = st.CompanionPath
 			} else {
 				compItem.Status = string(ui.StatusMuted)
@@ -270,10 +313,137 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	}
 	summary.PrimaryFix, summary.OtherFixes = selectDoctorFixes(summary.AdvancedItems)
 
+	if opts.CheckUpdates {
+		e.populateCLIUpdateStates(ctx, summary, rep)
+	}
+
 	return summary, nil
 }
 
-func buildAgentClientStatuses(meta agent.Meta, targetOS string, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
+func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {
+	if summary == nil || len(summary.Agents) == 0 {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+	defer cancel()
+
+	var proxyCfg = e.resolveProxy(checkCtx)
+	if rep != nil && rep.Proxy.Mode != "" {
+		proxyCfg = rep.Proxy
+	}
+	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
+	registries := e.resolvedNpmRegistries()
+
+	type targetRef struct {
+		agentIdx  int
+		clientIdx int
+		pkg       string
+		curVer    string
+	}
+	var targets []targetRef
+	for ai := range summary.Agents {
+		ag := &summary.Agents[ai]
+		a, ok := e.registry().Get(ag.AgentID)
+		if !ok || a == nil {
+			continue
+		}
+		pkg := strings.TrimSpace(a.Meta().NpmPackage)
+		if pkg == "" {
+			continue
+		}
+		for ci := range ag.Clients {
+			cl := &ag.Clients[ci]
+			if cl.Kind == "cli" && cl.Installed && cl.SupportsUpdate {
+				targets = append(targets, targetRef{
+					agentIdx:  ai,
+					clientIdx: ci,
+					pkg:       pkg,
+					curVer:    cl.Version,
+				})
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, t := range targets {
+		wg.Add(1)
+		go func(tr targetRef) {
+			defer wg.Done()
+			remoteVer, _, err := install.FetchLatestNpmVersion(checkCtx, client, registries, tr.pkg)
+			if err != nil || strings.TrimSpace(remoteVer) == "" {
+				return
+			}
+			curSemVer, hasSemVer := selfupdate.ExtractSemVer(tr.curVer)
+			avail := false
+			if hasSemVer {
+				if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
+					avail = upd
+				} else {
+					avail = strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
+				}
+			} else if strings.TrimSpace(tr.curVer) != "" {
+				avail = strings.TrimSpace(remoteVer) != strings.TrimSpace(tr.curVer)
+			}
+
+			mu.Lock()
+			cl := &summary.Agents[tr.agentIdx].Clients[tr.clientIdx]
+			cl.LatestVersion = remoteVer
+			cl.UpdateAvailable = avail
+			cl.EnvState = computeClientEnvState(*cl)
+			mu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+}
+
+func extractStorePackageVersion(location string) string {
+	s := strings.TrimSpace(location)
+	if !strings.HasPrefix(s, "Microsoft Store (") || !strings.HasSuffix(s, ")") {
+		return ""
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "Microsoft Store ("), ")"))
+	parts := strings.Split(inner, "_")
+	if len(parts) < 2 {
+		return ""
+	}
+	ver := strings.TrimSpace(parts[1])
+	if ver == "" || ver[0] < '0' || ver[0] > '9' || !strings.Contains(ver, ".") {
+		return ""
+	}
+	return ver
+}
+
+func computeClientEnvState(cs AgentClientStatus) string {
+	if !cs.Installed {
+		return EnvStateMissing
+	}
+	hasDepWarn := false
+	for _, d := range cs.Dependencies {
+		if d.Warn {
+			hasDepWarn = true
+			continue
+		}
+		if !d.Ready {
+			return EnvStateMissing
+		}
+	}
+	if hasDepWarn {
+		return EnvStateOutdated
+	}
+	// Only managed CLIs can be upgraded in-place by agent-onboard; external global
+	// installs surface UpdateAvailable/LatestVersion as informational badges without
+	// lighting up an ineffectual "点击更新" action button.
+	if cs.Managed && cs.UpdateAvailable {
+		return EnvStateOutdated
+	}
+	return EnvStateLatest
+}
+
+func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
 	variants := meta.EffectiveClients(targetOS)
 	out := make([]AgentClientStatus, 0, len(variants))
 	isWin := strings.EqualFold(strings.TrimSpace(targetOS), "windows")
@@ -290,24 +460,27 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS string, rep *detect.Repo
 		}
 		if v.Kind == "app" {
 			cs.Installed = st.CompanionFound
+			cs.Version = st.CompanionVersion
 			cs.Location = st.CompanionPath
 		} else {
 			cs.Installed = st.Installed
 			cs.Version = st.Version
 			cs.Location = st.BinaryPath
+			cs.Managed = st.Installed && managedDir != "" && fsutil.IsSameOrDescendant(managedDir, st.BinaryPath)
 		}
 		if v.RequiresNode {
 			dep := ClientDepStatus{ID: "node", Label: "Node.js"}
 			if rep != nil && rep.NodeFound {
+				dep.Version = strings.TrimSpace(rep.NodeVersion)
 				if rep.NodeMajor >= meta.MinNodeMajor || meta.MinNodeMajor == 0 {
 					dep.Ready = true
-					dep.Detail = strings.TrimSpace(rep.NodeVersion)
+					dep.Detail = dep.Version
 					if dep.Detail == "" {
 						dep.Detail = "已就绪"
 					}
 				} else {
 					dep.Warn = true
-					dep.Detail = fmt.Sprintf("%s（需 ≥v%d）", strings.TrimSpace(rep.NodeVersion), meta.MinNodeMajor)
+					dep.Detail = fmt.Sprintf("%s（需 ≥v%d）", dep.Version, meta.MinNodeMajor)
 				}
 			} else {
 				dep.Detail = "未安装"
@@ -318,12 +491,18 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS string, rep *detect.Repo
 			dep := ClientDepStatus{ID: "git-bash", Label: "Git Bash"}
 			if st.CompanionFound {
 				dep.Ready = true
-				dep.Detail = "已就绪"
+				dep.Version = strings.TrimSpace(st.CompanionVersion)
+				if dep.Version != "" {
+					dep.Detail = dep.Version
+				} else {
+					dep.Detail = "已就绪"
+				}
 			} else {
 				dep.Detail = "未安装"
 			}
 			cs.Dependencies = append(cs.Dependencies, dep)
 		}
+		cs.EnvState = computeClientEnvState(cs)
 		out = append(out, cs)
 	}
 	return out
@@ -389,20 +568,57 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 	return item
 }
 
-// RenderDeviceSummary renders the concise 6-item read-only device card in the CLI,
-// with optional expansion of advanced host/network/security details.
+// RenderDeviceSummary renders the concise read-only device card in the CLI,
+// symmetrically consuming Agents[].Clients[] and EnvState (runtime dependencies +
+// main program versions & update state) alongside optional advanced diagnostics.
 func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) {
 	if summary == nil || e.UI == nil {
 		return
 	}
-	rows := make([]ui.CardRow, 0, len(summary.CoreItems))
+
+	var rows []ui.CardRow
 	for _, it := range summary.CoreItems {
-		rows = append(rows, ui.CardRow{
-			Label:   it.Label,
-			Value:   it.Value,
-			Status:  ui.StatusKind(it.Status),
-			Subtext: it.Subtext,
-		})
+		if it.Key == "os" {
+			rows = append(rows, ui.CardRow{
+				Label:   it.Label,
+				Value:   it.Value,
+				Status:  ui.StatusKind(it.Status),
+				Subtext: it.Subtext,
+			})
+			break
+		}
+	}
+
+	if len(summary.Agents) > 0 {
+		for _, ag := range summary.Agents {
+			for _, cl := range ag.Clients {
+				rows = append(rows, buildClientSummaryCardRow(cl, e.UI.RichStyle()))
+			}
+		}
+	} else {
+		for _, it := range summary.CoreItems {
+			if it.Key == "os" || it.Key == "config_key" {
+				continue
+			}
+			rows = append(rows, ui.CardRow{
+				Label:   it.Label,
+				Value:   it.Value,
+				Status:  ui.StatusKind(it.Status),
+				Subtext: it.Subtext,
+			})
+		}
+	}
+
+	for _, it := range summary.CoreItems {
+		if it.Key == "config_key" {
+			rows = append(rows, ui.CardRow{
+				Label:   it.Label,
+				Value:   it.Value,
+				Status:  ui.StatusKind(it.Status),
+				Subtext: it.Subtext,
+			})
+			break
+		}
 	}
 
 	e.UI.CardStart("设备环境检测（纯只读）")
@@ -445,4 +661,82 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 			e.UI.Muted("  • " + fix)
 		}
 	}
+}
+
+func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
+	var val string
+	st := ui.StatusMuted
+
+	if !cl.Installed {
+		val = "未安装"
+		st = ui.StatusMuted
+	} else {
+		ver := strings.TrimSpace(cl.Version)
+		baseLabel := "已安装"
+		if ver != "" {
+			baseLabel = ver + " [已安装]"
+		}
+		switch {
+		case cl.EnvState == EnvStateOutdated && cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
+			if ver != "" {
+				val = fmt.Sprintf("%s  ↑ 可更新至 %s", ver, cl.LatestVersion)
+			} else {
+				val = fmt.Sprintf("已安装  ↑ 可更新至 %s", cl.LatestVersion)
+			}
+			st = ui.StatusWarn
+		case cl.EnvState == EnvStateOutdated:
+			val = baseLabel + "（运行依赖需升级）"
+			st = ui.StatusWarn
+		case cl.EnvState == EnvStateMissing:
+			val = baseLabel + "（缺少必需运行依赖）"
+			st = ui.StatusWarn
+		case !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
+			val = fmt.Sprintf("%s（外部安装，新版 %s）", baseLabel, cl.LatestVersion)
+			st = ui.StatusWarn
+		default:
+			val = baseLabel
+			st = ui.StatusOK
+		}
+	}
+
+	return ui.CardRow{
+		Label:   cl.Name,
+		Value:   val,
+		Status:  st,
+		Subtext: formatClientDepsSummary(cl.Dependencies, rich),
+	}
+}
+
+func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
+	if len(deps) == 0 {
+		return "运行依赖：免额外依赖"
+	}
+	parts := make([]string, 0, len(deps))
+	for _, d := range deps {
+		icon := "○"
+		if !rich {
+			icon = "[未装]"
+		}
+		switch {
+		case d.Ready:
+			if rich {
+				icon = "✓"
+			} else {
+				icon = "[就绪]"
+			}
+		case d.Warn:
+			if rich {
+				icon = "⚠"
+			} else {
+				icon = "[偏低]"
+			}
+		}
+		detail := strings.TrimSpace(d.Detail)
+		if detail != "" {
+			parts = append(parts, fmt.Sprintf("%s %s %s", icon, d.Label, detail))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s", icon, d.Label))
+		}
+	}
+	return "运行依赖：" + strings.Join(parts, " · ")
 }

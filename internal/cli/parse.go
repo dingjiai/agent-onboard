@@ -106,7 +106,15 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 	"verify": {
 		kind: CommandVerify, diagOnErr: true, excess: excessArgsSubcommand,
-		finalize: func(inv *Invocation) { inv.Verify.Agent = inv.Agent },
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.StringVar(&inv.Verify.BaseURL, "base-url", "", "")
+			fs.StringVar(&inv.Verify.Model, "model", "", "")
+			fs.BoolVar(&inv.Verify.AllowInsecureHTTP, "allow-insecure-http", false, "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.Verify.Agent = inv.Agent
+			inv.AllowInsecureHTTP = inv.Verify.AllowInsecureHTTP
+		},
 	},
 	"workspace": {
 		kind: CommandWorkspace, diagOnErr: true, excess: excessArgsSubcommand,

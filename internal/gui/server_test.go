@@ -660,3 +660,104 @@ func TestSlowBackgroundAutoUpdateNeverBlocksInspectOrClose(t *testing.T) {
 		t.Fatal("srv.Close() deadlocked on in-flight background auto-update")
 	}
 }
+
+func TestGUITestConfigTwoPhaseHalfPassAndURLCorrected(t *testing.T) {
+	secret := "sk-gui-halfpass-secret-778899"
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"},{"id":"gpt-4o"}]}`))
+		case "/v1/responses":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasInput := body["input"]; !hasInput {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient_quota: balance 0"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer apiSrv.Close()
+
+	root := t.TempDir()
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	ok := true
+	eng := &engine.Engine{
+		Version:  "0.2.0-test",
+		UI:       ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
+		Registry: agent.NewRegistry(codex.New(), claude.New()),
+		AppHome:  filepath.Join(root, "app"),
+		AgentHomes: map[string]string{
+			"codex":  filepath.Join(root, "codex"),
+			"claude": filepath.Join(root, "claude"),
+		},
+		HTTPClient:    apiSrv.Client(),
+		ProxyOverride: &direct,
+		DetectOpts: &detect.Options{
+			AppHome:        filepath.Join(root, "app"),
+			TargetHome:     filepath.Join(root, "codex"),
+			MirrorCheckURL: apiSrv.URL,
+			HTTPClient:     apiSrv.Client(),
+			OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride:  &direct,
+			FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+	}
+
+	disableAuto := false
+	srv, err := NewServer(Options{
+		Engine:           eng,
+		NoOpen:           true,
+		EnableAutoUpdate: &disableAuto,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = srv.Close()
+	}()
+	go func() { _ = srv.Serve(ctx) }()
+
+	payload, _ := json.Marshal(map[string]any{
+		"agent":    "codex",
+		"base_url": apiSrv.URL + "/v1/chat/completions",
+		"api_key":  secret,
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/test", bytes.NewReader(payload))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Header.Set("Origin", srv.BaseURL())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/test: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /api/test response: %v", err)
+	}
+	if body["ok"] != true || body["gateway_ok"] != true || body["chat_ok"] != false {
+		t.Fatalf("expected half-pass JSON, got %+v", body)
+	}
+	if body["url_corrected"] != true || body["base_url"] != apiSrv.URL+"/v1" {
+		t.Fatalf("expected url_corrected=true & canonical base_url, got %+v", body)
+	}
+	if body["chat_status_code"] != float64(http.StatusPaymentRequired) || body["quota_likely"] != true {
+		t.Fatalf("expected 402 quota_likely=true, got %+v", body)
+	}
+}

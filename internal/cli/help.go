@@ -122,10 +122,16 @@ func printConfigureHelp(w io.Writer) {
 func printVerifyHelp(w io.Writer) {
 	fmt.Fprintln(w, `用法：agent-onboard verify [选项]
 
-读取当前已保存的助手配置并显式发送一次极小额真实对话探针以验证连通性（会产生极少正常调用费用）。
+执行纯内存两阶段连通性诊断（网关/鉴权/模型列表 + 极小额真实对话探针，不修改本地配置或备份）。
+不传 --base-url 时自动读取当前助手已保存配置；传入 --base-url 时按临时配置做纯内存检测。
 
 选项：
-  --agent <名称>       指定目标助手：codex（默认）或 claude`)
+  --agent <名称>         指定目标助手：codex（默认）或 claude
+  --base-url <URL>       指定临时待测接口地址（纯内存检测，不写入本地文件）
+  --model <ID>           指定待测模型（留空自动挑选）
+  --allow-insecure-http  允许公网明文 http:// 接口地址进行检测
+
+安全：禁止通过命令行参数传入 API Key；临时检测请通过环境变量 AGENT_ONBOARD_API_KEY 或交互无回显输入提供密钥。`)
 }
 
 func printWorkspaceHelp(w io.Writer) {

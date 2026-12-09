@@ -252,3 +252,122 @@ func TestInspectAndComponentsSupportDynamicThirdAgentCompanion(t *testing.T) {
 		t.Fatalf("unexpected ListInstallableComponents: %+v", comps)
 	}
 }
+
+func TestInspectDeviceEnvStateAndVersions(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+
+	// Seed managed portable Git version in state.json so Git Bash version resolves with zero subprocesses.
+	st := state.New("0.2.0-test")
+	st.Runtimes["git"] = &state.ManagedRuntime{
+		Version:    "git version 2.56.1.windows.2",
+		InstallDir: filepath.Join(appHome, "runtimes", "git"),
+	}
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	managedCodexBin := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
+	managedGitBash := filepath.Join(appHome, "runtimes", "git", "bin", "bash.exe")
+
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@openai/codex/latest":
+			_, _ = w.Write([]byte(`{"version":"0.115.0"}`))
+		case "/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"2.5.0"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer npmSrv.Close()
+
+	var out, errOut bytes.Buffer
+	ok := true
+	eng := &Engine{
+		Version:     "0.2.0-test",
+		UI:          ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		AppHome:     appHome,
+		NpmRegistry: npmSrv.URL,
+		HTTPClient:  npmSrv.Client(),
+		Registry: agent.NewRegistry(
+			&codex.Adapter{
+				DetectAppFn: func(context.Context) (bool, string) {
+					return true, "Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)"
+				},
+			},
+			&claude.Adapter{
+				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
+					return managedGitBash, true
+				},
+			},
+		),
+		AgentHomes: map[string]string{
+			"codex":  filepath.Join(root, "codex"),
+			"claude": filepath.Join(root, "claude"),
+		},
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			TargetHome:     filepath.Join(root, "codex"),
+			MirrorCheckURL: npmSrv.URL,
+			HTTPClient:     npmSrv.Client(),
+			OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride:  &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				switch name {
+				case "node":
+					return `C:\node\node.exe`, "v22.15.0", true
+				case "codex":
+					// Managed Codex CLI with older version -> EnvStateOutdated
+					return managedCodexBin, "0.114.0", true
+				case "claude":
+					// External non-managed Claude CLI with older version -> UpdateAvailable=true but EnvStateLatest
+					return `C:\global-npm\claude.cmd`, "2.1.0", true
+				default:
+					return "", "", false
+				}
+			},
+			FreeDiskFn: func(string) (uint64, error) { return 50 << 30, nil },
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+	}
+
+	summary, err := eng.InspectDeviceWithOptions(context.Background(), InspectOptions{CheckUpdates: true})
+	if err != nil {
+		t.Fatalf("InspectDeviceWithOptions failed: %v", err)
+	}
+
+	var codexCLI, codexApp, claudeCLI *AgentClientStatus
+	for ai := range summary.Agents {
+		for ci := range summary.Agents[ai].Clients {
+			cl := &summary.Agents[ai].Clients[ci]
+			switch cl.ID {
+			case "codex":
+				codexCLI = cl
+			case ComponentIDCodexApp:
+				codexApp = cl
+			case "claude":
+				claudeCLI = cl
+			}
+		}
+	}
+	if codexCLI == nil || !codexCLI.Managed || !codexCLI.UpdateAvailable || codexCLI.LatestVersion != "0.115.0" || codexCLI.EnvState != EnvStateOutdated {
+		t.Fatalf("expected managed outdated codex CLI, got %+v", codexCLI)
+	}
+	if codexApp == nil || codexApp.Version != "1.2.3.0" || codexApp.EnvState != EnvStateLatest {
+		t.Fatalf("expected Codex App version 1.2.3.0 & latest, got %+v", codexApp)
+	}
+	if claudeCLI == nil || claudeCLI.Managed || !claudeCLI.UpdateAvailable || claudeCLI.LatestVersion != "2.5.0" || claudeCLI.EnvState != EnvStateLatest {
+		t.Fatalf("expected external claude CLI to flag UpdateAvailable without EnvStateOutdated, got %+v", claudeCLI)
+	}
+	var gitDep *ClientDepStatus
+	for i := range claudeCLI.Dependencies {
+		if claudeCLI.Dependencies[i].ID == "git-bash" {
+			gitDep = &claudeCLI.Dependencies[i]
+		}
+	}
+	if gitDep == nil || !gitDep.Ready || gitDep.Version != "2.56.1" || gitDep.Detail != "2.56.1" {
+		t.Fatalf("expected Git Bash version 2.56.1 from managed state, got %+v", gitDep)
+	}
+}

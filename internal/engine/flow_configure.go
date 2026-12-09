@@ -19,9 +19,11 @@ import (
 )
 
 type preparedConfig struct {
-	deps      agent.RuntimeDeps
-	writer    config.Writer
-	writeOpts config.WriteOptions
+	deps         agent.RuntimeDeps
+	writer       config.Writer
+	writeOpts    config.WriteOptions
+	urlCorrected bool
+	models       []string
 }
 
 // DirectConfigureOptions supplies explicit connection values from trusted local
@@ -40,16 +42,30 @@ type PreparedDirectConfig struct {
 	prep    *preparedConfig
 }
 
-// TestConfigResult summarizes a pure in-memory connectivity & live chat probe
+// TestConfigResult summarizes a two-phase pure in-memory connectivity & live chat probe
 // performed by TestConfigDirect without touching any local config files or backups.
+// When Phase A (gateway + auth + model list) succeeds and Phase B (live chat) fails
+// (e.g. zero balance / HTTP 402 / quota exceeded), TestConfigDirect returns (*TestConfigResult, nil)
+// with GatewayOK=true, ChatOK=false, and structured failure metadata preserved.
 type TestConfigResult struct {
-	AgentID   string `json:"agent_id"`
-	BaseURL   string `json:"base_url"`
-	Model     string `json:"model"`
-	AuthMode  string `json:"auth_mode,omitempty"`
-	ReplyText string `json:"reply_text"`
-	LatencyMs int64  `json:"latency_ms"`
+	AgentID        string   `json:"agent_id"`
+	GatewayOK      bool     `json:"gateway_ok"`
+	ChatOK         bool     `json:"chat_ok"`
+	BaseURL        string   `json:"base_url"`
+	URLCorrected   bool     `json:"url_corrected,omitempty"`
+	AuthMode       string   `json:"auth_mode,omitempty"`
+	Models         []string `json:"models,omitempty"`
+	ModelCount     int      `json:"model_count"`
+	TestedModel    string   `json:"tested_model"`
+	Model          string   `json:"model"`
+	ReplyText      string   `json:"reply_text,omitempty"`
+	LatencyMs      int64    `json:"latency_ms"`
+	ChatStatusCode int      `json:"chat_status_code,omitempty"`
+	QuotaLikely    bool     `json:"quota_likely,omitempty"`
+	ChatError      string   `json:"chat_error,omitempty"`
 }
+
+const maxDiagnosticModels = 30
 
 // PrepareConfigureDirect validates BaseURL, transport policy, API Key, and model WITHOUT
 // writing any files to disk, so callers (e.g. GUI onboarding) can fail fast before downloading runtimes.
@@ -64,15 +80,29 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 	}
 	baseURL := strings.TrimSpace(req.BaseURL)
 	apiKey := strings.TrimSpace(req.APIKey)
+	model := strings.TrimSpace(req.Model)
+	authHint := ""
+	reusingSaved := false
 
 	if apiKey == "" {
 		deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
-		if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
-			if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil && strings.TrimSpace(cur.APIKey) != "" {
+		w, wErr := adapter.Config(deps)
+		if wErr != nil {
+			if baseURL == "" {
+				return nil, wErr
+			}
+		} else if w != nil {
+			cur, rErr := w.ReadCurrent()
+			if rErr != nil {
+				if baseURL == "" {
+					return nil, rErr
+				}
+			} else if cur != nil && strings.TrimSpace(cur.APIKey) != "" {
 				savedBase := strings.TrimSpace(cur.BaseURL)
 				if baseURL == "" {
 					baseURL = savedBase
 					apiKey = strings.TrimSpace(cur.APIKey)
+					reusingSaved = true
 				} else {
 					curNorm, curErr := normalizeBaseURLForProtocol(adapter.Meta().Protocol, savedBase)
 					newNorm, newErr := normalizeBaseURLForProtocol(adapter.Meta().Protocol, baseURL)
@@ -87,6 +117,15 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 						}
 					}
 					apiKey = strings.TrimSpace(cur.APIKey)
+					reusingSaved = true
+				}
+				if reusingSaved {
+					if model == "" && strings.TrimSpace(cur.Model) != "" {
+						model = strings.TrimSpace(cur.Model)
+					}
+					if cur.AuthMode != "" {
+						authHint = string(cur.AuthMode)
+					}
 				}
 				if apiKey != "" && e.UI != nil {
 					e.UI.RegisterSecret(apiKey)
@@ -98,18 +137,21 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 	prep, cancelled, err := e.prepareConfigurationWithSecret(ctx, adapter, ConfigureOptions{
 		Agent:             adapter.Meta().ID,
 		BaseURL:           baseURL,
-		Model:             req.Model,
+		Model:             model,
 		Yes:               true,
 		AllowInsecureHTTP: req.AllowInsecureHTTP,
-	}, apiKey, dryRun)
+	}, apiKey, authHint, dryRun)
 	if err != nil || cancelled {
 		return nil, err
 	}
 	return &PreparedDirectConfig{adapter: adapter, prep: prep}, nil
 }
 
-// TestConfigDirect performs a pure in-memory protocol preflight followed by a minimal
-// live chat verification without writing any local configuration files or backups.
+// TestConfigDirect performs a unified two-phase pure in-memory connectivity & live chat probe
+// without writing any local configuration files or backups:
+//   - Phase A: gateway reachability, API key auth, URL correction, and available models probe.
+//   - Phase B: minimal live chat probe ("请只回复：你好"). If Phase A passes and Phase B fails,
+//     returns (*TestConfigResult{GatewayOK: true, ChatOK: false, ...}, nil) with full Phase A data.
 func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOptions) (*TestConfigResult, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
@@ -136,6 +178,8 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		e.UI.RegisterSecret(tempCfg.APIKey)
 	}
 
+	rankedModels, modelCount := rankAndCapModels(prepared.adapter, prepared.prep.models, maxDiagnosticModels)
+
 	proxyCfg := e.resolveProxy(ctx)
 	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
 	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), e.resolvedTargetOS(nil), nil)
@@ -143,22 +187,126 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 	if e.UI != nil {
 		e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...", tempCfg.BaseURL, tempCfg.Model))
 	}
+	stageBStart := time.Now()
 	res, err := prepared.adapter.Verify(ctx, verifyDeps, tempCfg)
 	if err != nil {
-		return nil, err
+		latencyMs := time.Since(stageBStart).Milliseconds()
+		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, e.secretList())
+		if e.UI != nil {
+			if statusCode > 0 {
+				e.UI.Warn(fmt.Sprintf("接口与密钥连通正常，但大模型对话返回 HTTP %d：%s", statusCode, chatErrMsg))
+			} else {
+				e.UI.Warn(fmt.Sprintf("接口与密钥连通正常，但大模型对话检测失败：%s", chatErrMsg))
+			}
+		}
+		return &TestConfigResult{
+			AgentID:        prepared.adapter.Meta().ID,
+			GatewayOK:      true,
+			ChatOK:         false,
+			BaseURL:        tempCfg.BaseURL,
+			URLCorrected:   prepared.prep.urlCorrected,
+			AuthMode:       string(tempCfg.AuthMode),
+			Models:         rankedModels,
+			ModelCount:     modelCount,
+			TestedModel:    tempCfg.Model,
+			Model:          tempCfg.Model,
+			LatencyMs:      latencyMs,
+			ChatStatusCode: statusCode,
+			QuotaLikely:    quotaLikely,
+			ChatError:      chatErrMsg,
+		}, nil
 	}
 	if e.UI != nil {
 		e.UI.OK(fmt.Sprintf("纯内存连通性检测通过！（耗时 %dms）", res.Latency.Milliseconds()))
 		e.UI.Printf("  模型回复：%s\n", res.ReplyText)
 	}
 	return &TestConfigResult{
-		AgentID:   prepared.adapter.Meta().ID,
-		BaseURL:   tempCfg.BaseURL,
-		Model:     tempCfg.Model,
-		AuthMode:  string(tempCfg.AuthMode),
-		ReplyText: res.ReplyText,
-		LatencyMs: res.Latency.Milliseconds(),
+		AgentID:      prepared.adapter.Meta().ID,
+		GatewayOK:    true,
+		ChatOK:       true,
+		BaseURL:      tempCfg.BaseURL,
+		URLCorrected: prepared.prep.urlCorrected,
+		AuthMode:     string(tempCfg.AuthMode),
+		Models:       rankedModels,
+		ModelCount:   modelCount,
+		TestedModel:  tempCfg.Model,
+		Model:        tempCfg.Model,
+		ReplyText:    res.ReplyText,
+		LatencyMs:    res.Latency.Milliseconds(),
 	}, nil
+}
+
+func (e *Engine) secretList() []string {
+	if e == nil || e.UI == nil {
+		return nil
+	}
+	return e.UI.Secrets()
+}
+
+func rankAndCapModels(adapter agent.Adapter, raw []string, limit int) (models []string, total int) {
+	if len(raw) == 0 {
+		return nil, 0
+	}
+	dedup := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, m := range raw {
+		id := strings.TrimSpace(m)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	total = len(dedup)
+	if total == 0 {
+		return nil, 0
+	}
+
+	var ordered []string
+	if ranker, ok := adapter.(agent.ModelRanker); ok && ranker != nil {
+		ordered = ranker.RankModels(dedup)
+	}
+	if len(ordered) == 0 {
+		ordered = dedup
+	}
+	if limit > 0 && len(ordered) > limit {
+		ordered = ordered[:limit]
+	}
+	return ordered, total
+}
+
+func classifyStageBError(err error, secrets []string) (statusCode int, summary string, quotaLikely bool) {
+	var apiErr *provider.APIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		statusCode = apiErr.StatusCode
+		upstream := strings.TrimSpace(apiErr.UpstreamMessage)
+		quotaLikely = provider.IsQuotaLikelyError(statusCode, upstream)
+		switch {
+		case upstream != "":
+			summary = upstream
+		case apiErr.UserErr != nil && strings.TrimSpace(apiErr.UserErr.Cause) != "":
+			summary = strings.TrimSpace(apiErr.UserErr.Cause)
+		case apiErr.UserErr != nil && strings.TrimSpace(apiErr.UserErr.Title) != "":
+			summary = strings.TrimSpace(apiErr.UserErr.Title)
+		default:
+			summary = err.Error()
+		}
+		return statusCode, ui.ScrubLogText(summary, secrets...), quotaLikely
+	}
+	var ue *ui.UserError
+	if errors.As(err, &ue) && ue != nil {
+		msg := strings.TrimSpace(ue.Cause)
+		if msg == "" {
+			msg = strings.TrimSpace(ue.Title)
+		}
+		scrubbed := ui.ScrubLogText(msg, secrets...)
+		return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
+	}
+	scrubbed := ui.ScrubLogText(strings.TrimSpace(err.Error()), secrets...)
+	return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
 }
 
 // CommitConfigureDirect atomically writes and backs up a configuration previously validated by PrepareConfigureDirect.
@@ -268,7 +416,7 @@ func (e *Engine) prepareConfiguration(
 	adapter agent.Adapter,
 	opts ConfigureOptions,
 ) (*preparedConfig, bool, error) {
-	return e.prepareConfigurationWithSecret(ctx, adapter, opts, "", false)
+	return e.prepareConfigurationWithSecret(ctx, adapter, opts, "", "", false)
 }
 
 func (e *Engine) prepareConfigurationWithSecret(
@@ -276,6 +424,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 	adapter agent.Adapter,
 	opts ConfigureOptions,
 	secretOverride string,
+	authHintOverride string,
 	dryRun bool,
 ) (*preparedConfig, bool, error) {
 	meta := adapter.Meta()
@@ -317,7 +466,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 		e.UI.RegisterSecret(rawKey)
 	}
 	requestedModel := strings.TrimSpace(opts.Model)
-	authHint := ""
+	authHint := strings.TrimSpace(authHintOverride)
 
 	basePrompt := "请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）："
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
@@ -349,7 +498,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
 			}
-			if !e.UI.IsTTY() || attempt == 3 {
+			if dryRun || !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, bErr
 			}
 			ui.RenderError(e.UI.Err, bErr, e.UI.Secrets()...)
@@ -406,7 +555,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
 			}
-			if !e.UI.IsTTY() || attempt == 3 {
+			if dryRun || !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, kErr
 			}
 			ui.RenderError(e.UI.Err, kErr, e.UI.Secrets()...)
@@ -443,7 +592,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 				return nil, false, pErr
 			}
 			var unsupportedErr *provider.UnsupportedModelError
-			if errors.As(pErr, &unsupportedErr) && e.UI.IsTTY() && !opts.Yes && attempt < 3 {
+			if !dryRun && errors.As(pErr, &unsupportedErr) && e.UI.IsTTY() && !opts.Yes && attempt < 3 {
 				e.UI.Warn(fmt.Sprintf("接口连接与 API Key 均已连通，但该服务商不支持模型 %q。", unsupportedErr.RejectedModel))
 				customModel, mErr := e.promptCustomModelID(unsupportedErr.Models, meta.Protocol)
 				if mErr != nil {
@@ -455,7 +604,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 					continue
 				}
 			}
-			if !e.UI.IsTTY() || attempt == 3 {
+			if dryRun || !e.UI.IsTTY() || attempt == 3 {
 				return nil, false, pErr
 			}
 			ui.RenderError(e.UI.Err, pErr, e.UI.Secrets()...)
@@ -480,6 +629,10 @@ func (e *Engine) prepareConfigurationWithSecret(
 	verifyCmd := "agent-onboard verify"
 	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
 		verifyCmd = "agent-onboard verify --agent " + meta.ID
+	}
+
+	if probeRes.URLCorrected && !dryRun {
+		e.UI.OK("已自动补全规范接口地址：" + probeRes.ResolvedBaseURL)
 	}
 
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
@@ -546,8 +699,10 @@ func (e *Engine) prepareConfigurationWithSecret(
 	}
 
 	return &preparedConfig{
-		deps:   deps,
-		writer: writer,
+		deps:         deps,
+		writer:       writer,
+		urlCorrected: probeRes.URLCorrected,
+		models:       probeRes.Models,
 		writeOpts: config.WriteOptions{
 			BaseURL:     probeRes.ResolvedBaseURL,
 			APIKey:      apiKey,
@@ -569,6 +724,8 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 	if err != nil {
 		return nil, err
 	}
+	writeRes.BaseURL = writeOpts.BaseURL
+	writeRes.URLCorrected = prep.urlCorrected
 	for _, w := range writeRes.Warnings {
 		if trimmed := strings.TrimSpace(w); trimmed != "" {
 			e.UI.Warn(trimmed)

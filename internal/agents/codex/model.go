@@ -13,6 +13,11 @@ func SelectDefaultCodexModel(models []string) string {
 	return agent.SelectBestModel(models, codexModelTier)
 }
 
+// RankCodexModels returns valid Codex / OpenAI coding models sorted from best to least preferred.
+func RankCodexModels(models []string) []string {
+	return agent.RankModels(models, codexModelTier)
+}
+
 func codexModelTier(lower string, major, minor, _ int) int {
 	switch {
 	case strings.HasPrefix(lower, "gpt-") && !strings.Contains(lower, "codex") && !strings.Contains(lower, "mini") && !strings.Contains(lower, "nano") && (major > 5 || (major == 5 && minor >= 4)):

@@ -17,6 +17,7 @@ import (
 var (
 	_ agent.Adapter           = (*Adapter)(nil)
 	_ agent.CompanionDetector = (*Adapter)(nil)
+	_ agent.ModelRanker       = (*Adapter)(nil)
 )
 
 // Adapter implements internal/agent.Adapter for Codex CLI (@openai/codex).
@@ -159,6 +160,11 @@ func (a *Adapter) SelectModel(models []string) (selected string, isFallback bool
 		return picked, false
 	}
 	return FallbackModel, true
+}
+
+// RankModels sorts candidate provider models from most to least recommended for Codex.
+func (a *Adapter) RankModels(models []string) []string {
+	return RankCodexModels(models)
 }
 
 // Verify performs a minimal live OpenAI Responses API probe against the saved Codex config.

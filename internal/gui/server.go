@@ -581,7 +581,11 @@ func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
-	summary, err := s.eng.InspectDevice(r.Context())
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("check_updates")))
+	checkUpdates := q == "1" || q == "true"
+	summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{
+		CheckUpdates: checkUpdates,
+	})
 	if err != nil {
 		writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
 		return
@@ -625,7 +629,15 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "written_paths": res.WrittenPaths, "backup_dir": res.BackupDir, "warnings": res.Warnings})
+		secrets := s.eng.UI.Secrets()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"written_paths": res.WrittenPaths,
+			"backup_dir":    res.BackupDir,
+			"warnings":      res.Warnings,
+			"base_url":      ui.ScrubLogText(res.BaseURL, secrets...),
+			"url_corrected": res.URLCorrected,
+		})
 	})
 }
 
@@ -644,14 +656,26 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
+		reply := ui.ScrubLogText(res.ReplyText, secrets...)
+		chatErr := ui.ScrubLogText(res.ChatError, secrets...)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"agent_id":   res.AgentID,
-			"base_url":   ui.ScrubLogText(res.BaseURL, secrets...),
-			"model":      res.Model,
-			"auth_mode":  res.AuthMode,
-			"reply":      ui.ScrubLogText(res.ReplyText, secrets...),
-			"latency_ms": res.LatencyMs,
+			"ok":               true,
+			"agent_id":         res.AgentID,
+			"gateway_ok":       res.GatewayOK,
+			"chat_ok":          res.ChatOK,
+			"base_url":         ui.ScrubLogText(res.BaseURL, secrets...),
+			"url_corrected":    res.URLCorrected,
+			"auth_mode":        res.AuthMode,
+			"models":           res.Models,
+			"model_count":      res.ModelCount,
+			"tested_model":     res.TestedModel,
+			"model":            res.Model,
+			"reply":            reply,
+			"reply_text":       reply,
+			"latency_ms":       res.LatencyMs,
+			"chat_status_code": res.ChatStatusCode,
+			"quota_likely":     res.QuotaLikely,
+			"chat_error":       chatErr,
 		})
 	})
 }

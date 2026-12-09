@@ -249,7 +249,8 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 						continue
 					}
 					missingCompanion := strings.EqualFold(e.resolvedTargetOS(rep), "windows") && adapter.Meta().NeedsGitBash && !det.CompanionFound
-					if !item.Available && item.Error == nil && !missingCompanion {
+					missingNode := adapter.Meta().MinNodeMajor > 0 && (!rep.NodeFound || rep.NodeMajor < adapter.Meta().MinNodeMajor)
+					if !item.Available && item.Error == nil && !missingCompanion && !missingNode {
 						ver := strings.TrimSpace(item.CurrentVersion)
 						if ver == "" {
 							ver = strings.TrimSpace(det.Version)
