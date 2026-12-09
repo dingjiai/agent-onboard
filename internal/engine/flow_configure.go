@@ -25,6 +25,41 @@ type preparedConfig struct {
 	writeOpts config.WriteOptions
 }
 
+// DirectConfigureOptions supplies explicit connection values from trusted local
+// interactive surfaces (such as the loopback GUI) without CLI secret flags.
+type DirectConfigureOptions struct {
+	Agent             string
+	BaseURL           string
+	APIKey            string
+	Model             string
+	AllowInsecureHTTP bool
+}
+
+// ConfigureDirect validates, probes, backs up, and writes agent configuration using
+// the exact same internal pipeline as RunConfigure without interactive TTY prompts.
+func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*config.WriteResult, error) {
+	var res *config.WriteResult
+	err := e.withInstanceLock(func() error {
+		adapter, err := e.resolveTargetAgent(req.Agent, true)
+		if err != nil {
+			return err
+		}
+		prep, cancelled, err := e.prepareConfigurationWithSecret(ctx, adapter, ConfigureOptions{
+			Agent:             adapter.Meta().ID,
+			BaseURL:           req.BaseURL,
+			Model:             req.Model,
+			Yes:               true,
+			AllowInsecureHTTP: req.AllowInsecureHTTP,
+		}, strings.TrimSpace(req.APIKey))
+		if err != nil || cancelled {
+			return err
+		}
+		res, err = e.commitConfiguration(adapter, prep)
+		return err
+	})
+	return res, err
+}
+
 // RunConfigure prompts for BaseURL & API Key (no echo), enforces transport security
 // policy, verifies via dual-auth / zero-billing protocol probes, supports interactive
 // model selection, previews defaults, and writes merged files with immutable .bak backups.
@@ -103,6 +138,15 @@ func (e *Engine) prepareConfiguration(
 	adapter agent.Adapter,
 	opts ConfigureOptions,
 ) (*preparedConfig, bool, error) {
+	return e.prepareConfigurationWithSecret(ctx, adapter, opts, "")
+}
+
+func (e *Engine) prepareConfigurationWithSecret(
+	ctx context.Context,
+	adapter agent.Adapter,
+	opts ConfigureOptions,
+	secretOverride string,
+) (*preparedConfig, bool, error) {
 	meta := adapter.Meta()
 	targetOS := e.resolvedTargetOS(nil)
 
@@ -139,7 +183,13 @@ func (e *Engine) prepareConfiguration(
 	if rawBase == "" {
 		rawBase = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_BASE_URL"))
 	}
-	rawKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
+	rawKey := strings.TrimSpace(secretOverride)
+	if rawKey == "" {
+		rawKey = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
+	}
+	if rawKey != "" {
+		e.UI.RegisterSecret(rawKey)
+	}
 	requestedModel := strings.TrimSpace(opts.Model)
 	authHint := ""
 

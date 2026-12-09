@@ -293,9 +293,9 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 	pathStore := &memPathStore{val: existingPath}
 
-	// Interactive input: agent choice 1 (Codex CLI) + BaseURL + confirm y (API key comes via ReadSecretFn).
+	// Interactive input: modular menu [6] One-Click Onboarding + agent choice 1 (Codex CLI) + BaseURL + model picker + confirm y + menu [0] exit.
 	var out, errOut bytes.Buffer
-	printer := ui.NewPrinter(strings.NewReader("1\n"+srv.URL+"\n\ny\n"), &out, &errOut)
+	printer := ui.NewPrinter(strings.NewReader("6\n1\n"+srv.URL+"\n\ny\n0\n"), &out, &errOut)
 	printer.IsTTYFunc = func() bool { return true }
 	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
 

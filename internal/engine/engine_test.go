@@ -566,9 +566,9 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		t.Fatalf("seed config: %v", err)
 	}
 
-	// Choice 1: verify via quick menu
+	// Choice 4: verify via modular main menu
 	var out1, errOut1 bytes.Buffer
-	p1 := ui.NewPrinter(strings.NewReader("1\n"), &out1, &errOut1)
+	p1 := ui.NewPrinter(strings.NewReader("4\n0\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return true }
 	eng1 := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.1.0-test"
@@ -579,15 +579,15 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng1.RunDefault(context.Background()); err != nil {
-		t.Fatalf("quick menu choice 1 failed: %v", err)
+		t.Fatalf("modular menu choice 4 (verify) failed: %v", err)
 	}
-	if !strings.Contains(out1.String(), "快捷管理菜单") || !strings.Contains(out1.String(), "菜单验活通过") {
-		t.Fatalf("unexpected menu choice 1 output:\n%s", out1.String())
+	if !strings.Contains(out1.String(), "AI 编程助手工作台") || !strings.Contains(out1.String(), "菜单验活通过") {
+		t.Fatalf("unexpected menu choice 4 output:\n%s", out1.String())
 	}
 
-	// Choice 3: update check via quick menu
+	// Choice 5 -> 2: update check via maintenance submenu
 	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader("3\n"), &out3, &errOut3)
+	p3 := ui.NewPrinter(strings.NewReader("5\n2\n0\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
 	eng3 := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.1.0-test"
@@ -598,10 +598,10 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := eng3.RunDefault(context.Background()); err != nil {
-		t.Fatalf("quick menu choice 3 failed: %v", err)
+		t.Fatalf("modular menu choice 5->2 (update) failed: %v", err)
 	}
 	if !strings.Contains(out3.String(), "已是最新版本") {
-		t.Fatalf("unexpected menu choice 3 output:\n%s", out3.String())
+		t.Fatalf("unexpected menu choice 5->2 output:\n%s", out3.String())
 	}
 
 	// Choice 0: exit cleanly
@@ -1662,7 +1662,7 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("6\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("5\n1\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := testEngineBuilder(t, func(e *Engine) {
@@ -1686,14 +1686,14 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	})
 
 	if err := eng.RunDefault(context.Background()); err != nil {
-		t.Fatalf("quick menu choice 6 failed: %v", err)
+		t.Fatalf("modular menu maintenance choice 1 (bundle) failed: %v", err)
 	}
 	wantZip := filepath.Join(desktopDir, "agent-onboard-diag-20261207-160000.zip")
 	if _, err := os.Stat(wantZip); err != nil {
 		t.Fatalf("expected bundle created at %s: %v", wantZip, err)
 	}
-	if !strings.Contains(out.String(), "[6] 导出脱敏诊断包") || !strings.Contains(out.String(), wantZip) {
-		t.Fatalf("unexpected quick menu [6] output:\n%s", out.String())
+	if !strings.Contains(out.String(), "导出脱敏诊断包") || !strings.Contains(out.String(), wantZip) {
+		t.Fatalf("unexpected maintenance bundle output:\n%s", out.String())
 	}
 }
 
@@ -2495,9 +2495,9 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	// Seed extra Claude sensitive files that must NEVER enter the diagnostic ZIP.
 	_ = os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"token":"`+claudeSecret+`"}`), 0o600)
 
-	// 1. Double-click quick menu shows both configured agents and [7], and choice 1 -> 2 verifies Claude.
+	// 1. Modular main menu shows both configured agents, and choice 4 -> 2 verifies Claude.
 	var outMenu, errMenu bytes.Buffer
-	pMenu := ui.NewPrinter(strings.NewReader("1\n2\n"), &outMenu, &errMenu)
+	pMenu := ui.NewPrinter(strings.NewReader("4\n2\n0\n"), &outMenu, &errMenu)
 	pMenu.IsTTYFunc = func() bool { return true }
 	engMenu := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.3.0-test"
@@ -2509,18 +2509,18 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		e.DoubleClickCheckFn = func() bool { return true }
 	})
 	if err := engMenu.RunDefault(context.Background()); err != nil {
-		t.Fatalf("multi-agent quick menu verify claude failed: %v", err)
+		t.Fatalf("multi-agent modular menu verify claude failed: %v", err)
 	}
 	menuOut := outMenu.String()
 	for _, want := range []string{
-		"快捷管理菜单",
+		"AI 编程助手工作台",
 		"已配置：Codex、Claude Code",
-		"[7] 安装或配置其他 AI 助手",
+		"安装组件",
 		"请选择要操作的助手：",
 		"Claude快捷验活成功",
 	} {
 		if !strings.Contains(menuOut, want) {
-			t.Fatalf("expected %q in quick menu output:\n%s", want, menuOut)
+			t.Fatalf("expected %q in modular menu output:\n%s", want, menuOut)
 		}
 	}
 
@@ -2992,7 +2992,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 
 	// Return from submenu 4 times (exceeds 3 invalidAttempts limit if wrongly counted!), then exit cleanly via 0.
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("1\n0\n1\n0\n1\n0\n1\n0\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("4\n0\n4\n0\n4\n0\n4\n0\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.3.0-test"
@@ -3007,7 +3007,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if strings.Contains(got, "多次输入无效") {
 		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
 	}
-	if !strings.Contains(got, "已返回快捷管理菜单（1验活 2改配置 3更新 4卸载 5体检 6诊断包 7装新助手 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5维护 6一键向导 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {

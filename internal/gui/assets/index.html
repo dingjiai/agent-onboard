@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-onboard — AI 编程助手工作台</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #64748b;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-soft: #eff6ff;
+  --ok: #059669;
+  --ok-bg: #ecfdf5;
+  --warn: #d97706;
+  --warn-bg: #fffbeb;
+  --fail: #dc2626;
+  --fail-bg: #fef2f2;
+  --radius: 12px;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 16px 18px 12px 18px;
+  gap: 12px;
+}
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+.brand-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.brand-dot {
+  width: 28px; height: 28px; border-radius: 8px;
+  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 14px;
+}
+.brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+.pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: #f1f5f9; color: #475569;
+}
+.pill-ok { background: var(--ok-bg); color: var(--ok); }
+.pill-warn { background: var(--warn-bg); color: var(--warn); }
+.pill-fail { background: var(--fail-bg); color: var(--fail); }
+.pill-primary { background: var(--primary-soft); color: var(--primary); }
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px;
+}
+.tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13.5px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.tab-btn:hover { background: var(--surface-2); color: var(--text); }
+.tab-btn.active { background: var(--primary); color: #fff; }
+
+.main {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+.panel { display: none; flex-direction: column; gap: 12px; }
+.panel.active { display: flex; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+}
+.card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 12px;
+}
+.card-title { font-size: 15px; font-weight: 700; margin: 0; }
+.card-sub { font-size: 12.5px; color: var(--muted); margin: 2px 0 0 0; }
+
+.grid-6 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 640px) { .grid-6 { grid-template-columns: 1fr; } }
+
+.stat-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px 13px;
+  background: var(--surface-2);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.stat-icon {
+  width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+  display: grid; place-items: center; font-weight: 700; font-size: 13px; margin-top: 1px;
+}
+.stat-ok .stat-icon { background: var(--ok-bg); color: var(--ok); }
+.stat-warn .stat-icon { background: var(--warn-bg); color: var(--warn); }
+.stat-fail .stat-icon { background: var(--fail-bg); color: var(--fail); }
+.stat-muted .stat-icon { background: #e2e8f0; color: #64748b; }
+.stat-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.stat-val { font-size: 14px; font-weight: 600; color: var(--text); word-break: break-word; }
+.stat-sub { font-size: 11.5px; color: var(--muted); word-break: break-all; margin-top: 2px; }
+
+details.adv-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 10px 14px;
+}
+details.adv-box summary {
+  cursor: pointer; font-weight: 600; font-size: 13px;
+  display: flex; align-items: center; justify-content: space-between; list-style: none;
+}
+details.adv-box summary::-webkit-details-marker { display: none; }
+.adv-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.adv-row { display: flex; gap: 8px; font-size: 12.5px; align-items: baseline; }
+.adv-row .adv-name { min-width: 130px; color: var(--muted); font-weight: 600; flex-shrink: 0; }
+
+.comp-list { display: flex; flex-direction: column; gap: 10px; }
+.comp-card {
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  cursor: pointer; transition: border-color 0.15s, background 0.15s;
+}
+.comp-card:hover { border-color: #93c5fd; }
+.comp-card.checked { border-color: var(--primary); background: var(--primary-soft); }
+.comp-left { display: flex; align-items: center; gap: 12px; }
+.comp-left input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); cursor: pointer; }
+.comp-name { font-weight: 700; font-size: 14px; }
+.comp-desc { font-size: 12.5px; color: var(--muted); }
+
+.seg-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.seg-btn {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+}
+.seg-btn.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+
+.form-grid { display: flex; flex-direction: column; gap: 11px; }
+.field label { display: block; font-size: 12.5px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+.field input[type="text"], .field input[type="password"] {
+  width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px;
+  font-size: 13.5px; outline: none; background: #fff;
+}
+.field input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
+.path-box {
+  background: #0f172a; color: #e2e8f0; border-radius: 8px;
+  padding: 10px 12px; font-family: Consolas, monospace; font-size: 12.5px;
+  display: flex; flex-direction: column; gap: 4px; word-break: break-all;
+}
+
+.maint-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .maint-grid { grid-template-columns: 1fr; } }
+.maint-card {
+  border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+  display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+}
+
+.btn {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s;
+}
+.btn:hover:not(:disabled) { background: var(--surface-2); border-color: #cbd5e1; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.btn-danger { background: var(--fail); border-color: var(--fail); color: #fff; }
+.btn-danger:hover:not(:disabled) { background: #b91c1c; }
+.btn-sm { padding: 5px 11px; font-size: 12.5px; }
+
+.banner-msg {
+  padding: 10px 13px; border-radius: 8px; font-size: 13px; display: none;
+}
+.banner-msg.show { display: block; }
+.banner-ok { background: var(--ok-bg); color: #065f46; border: 1px solid #a7f3d0; }
+.banner-err { background: var(--fail-bg); color: #991b1b; border: 1px solid #fecaca; }
+
+.footer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 14px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.footer-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.status-ind { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.busy { background: var(--primary); animation: pulse 1s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.log-drawer {
+  display: none;
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  height: 150px;
+  overflow-y: auto;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-drawer.open { display: block; }
+
+.modal-mask {
+  position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+  display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+}
+.modal-mask.open { display: flex; }
+.modal {
+  width: 100%; max-width: 480px; background: var(--surface);
+  border-radius: 14px; padding: 20px; box-shadow: 0 20px 50px rgba(15,23,42,0.2);
+}
+.row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand-wrap">
+      <div class="brand-dot">A</div>
+      <span class="brand-title">agent-onboard</span>
+      <span class="pill" id="verPill">加载中...</span>
+      <span class="pill pill-primary">纯开源 · 免管理员 · 本机运行</span>
+    </div>
+    <button class="btn btn-sm" id="btnShutdown" title="关闭工作台并退出本地服务">退出</button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="inspect">1. 设备检测</button>
+    <button class="tab-btn" data-tab="install">2. 安装组件</button>
+    <button class="tab-btn" data-tab="configure">3. 配置密钥</button>
+    <button class="tab-btn" data-tab="maint">4. 验活与维护</button>
+  </nav>
+
+  <main class="main">
+    <div id="globalAlert" class="banner-msg"></div>
+
+    <!-- Tab 1: 设备检测（只读） -->
+    <section class="panel active" id="tab-inspect">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">设备环境检测（纯只读）</h2>
+            <p class="card-sub">仅读取当前系统、已装软件及配置文件状态，绝不改动任何系统设置或泄露明文密钥。</p>
+          </div>
+          <button class="btn btn-sm" id="btnReinspect">重新检测</button>
+        </div>
+        <div class="grid-6" id="coreGrid">
+          <div class="stat-item stat-muted"><div class="stat-icon">…</div><div><div class="stat-label">正在检测</div><div class="stat-val">读取本机环境信息...</div></div></div>
+        </div>
+      </div>
+
+      <details class="adv-box" id="advDetails">
+        <summary>
+          <span>高级详情（网络镜像、代理、磁盘空间、目录权限与 Windows 安全审计）</span>
+          <span class="pill" id="advBadge">检测中</span>
+        </summary>
+        <div class="adv-list" id="advList"></div>
+      </details>
+    </section>
+
+    <!-- Tab 2: 安装组件（多选） -->
+    <section class="panel" id="tab-install">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">按需勾选安装组件</h2>
+            <p class="card-sub">选择哪个安装哪个，不捆绑强制配置；CLI 所需的便携版 Node.js 会自动按需补齐并复用。</p>
+          </div>
+          <button class="btn btn-sm" id="btnRefreshComps">刷新状态</button>
+        </div>
+        <div class="comp-list" id="compList"></div>
+        <div class="row-actions" style="margin-top: 14px;">
+          <button class="btn btn-primary" id="btnRunInstall">安装所选组件</button>
+          <button class="btn" id="btnGotoConfigure" style="display:none;">前往配置密钥 →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 配置密钥（解耦） -->
+    <section class="panel" id="tab-configure">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">配置接口地址与 API Key</h2>
+            <p class="card-sub">可由工具代配（免费接口校验 + 写前自动备份），也可选择自行配置（跳过写入）。</p>
+          </div>
+        </div>
+
+        <div class="seg-row" id="cfgAgentPills"></div>
+        <div class="seg-row">
+          <button class="seg-btn active" id="modeAssistBtn">工具帮我配置（推荐）</button>
+          <button class="seg-btn" id="modeManualBtn">自行配置（跳过）</button>
+        </div>
+
+        <div id="cfgAssistPane" class="form-grid">
+          <div class="field">
+            <label for="cfgBaseURL">API 接口地址（BaseURL）</label>
+            <input type="text" id="cfgBaseURL" placeholder="例如 https://api.example.com/v1">
+          </div>
+          <div class="field">
+            <label for="cfgAPIKey">API Key（仅写入本机配置文件，绝不上传或记录日志）</label>
+            <input type="password" id="cfgAPIKey" placeholder="粘贴你的 API Key" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="cfgModel">默认模型（留空则免费自动挑选推荐模型）</label>
+            <input type="text" id="cfgModel" placeholder="留空自动选模">
+          </div>
+          <div class="row-actions" style="margin-top: 4px;">
+            <button class="btn btn-primary" id="btnSaveConfig">校验并写入配置</button>
+            <button class="btn" id="btnRestoreConfig" style="display:none;">还原到首次写入前备份</button>
+          </div>
+        </div>
+
+        <div id="cfgManualPane" style="display:none;">
+          <p class="card-sub" style="margin-bottom: 8px;">已选择自行配置，本工具不会写入任何文件。对应配置文件路径如下：</p>
+          <div class="path-box" id="manualPathsBox"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: 验活与维护 -->
+    <section class="panel" id="tab-maint">
+      <div class="maint-grid">
+        <div class="maint-card">
+          <div>
+            <h3 class="card-title">对话验活</h3>
+            <p class="card-sub">读取当前已保存配置，发送极小消息实测对话链路是否通畅。</p>
+          </div>
+          <div class="row-actions">
+            <select id="verifyAgentSel" class="btn btn-sm"></select>
+            <button class="btn btn-primary btn-sm" id="btnVerify">立即验活</button>
+          </div>
+        </div>
+
+        <div class="maint-card">
+          <div>
+            <h3 class="card-title">导出脱敏诊断包</h3>
+            <p class="card-sub">在桌面生成不含 API Key 与敏感凭证的 ZIP 排障包。</p>
+          </div>
+          <div><button class="btn btn-sm" id="btnBundle">导出到桌面</button></div>
+        </div>
+
+        <div class="maint-card">
+          <div>
+            <h3 class="card-title">检查工具更新</h3>
+            <p class="card-sub">检查并升级 agent-onboard 到最新官方发布版本。</p>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-sm" id="btnUpdateCheck">仅检查新版本</button>
+            <button class="btn btn-sm" id="btnUpdateNow">立即更新</button>
+          </div>
+        </div>
+
+        <div class="maint-card">
+          <div>
+            <h3 class="card-title">还原配置并卸载</h3>
+            <p class="card-sub">安全还原备份并清理本工具托管的运行环境与 PATH。</p>
+          </div>
+          <div class="row-actions">
+            <select id="uninstallScopeSel" class="btn btn-sm"></select>
+            <button class="btn btn-danger btn-sm" id="btnUninstall">执行卸载</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-bar">
+      <div class="status-ind">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">就绪</span>
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-sm" id="btnToggleLog">展开运行日志</button>
+        <button class="btn btn-sm" id="btnOpenOnboard">一键新手向导</button>
+      </div>
+    </div>
+    <div class="log-drawer" id="logDrawer"></div>
+  </footer>
+</div>
+
+<!-- 一键新手向导弹窗（可选） -->
+<div class="modal-mask" id="onboardModal">
+  <div class="modal">
+    <div class="card-head">
+      <div>
+        <h3 class="card-title">一键新手向导（可选）</h3>
+        <p class="card-sub">一次性完成所选助手的安装与 API 配置，省去逐步切换。</p>
+      </div>
+      <button class="btn btn-sm" id="btnCloseOnboard">关闭</button>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>选择 AI 助手</label>
+        <div class="seg-row" id="obAgentPills" style="margin-bottom:0;"></div>
+      </div>
+      <div class="field">
+        <label for="obBaseURL">API 接口地址（BaseURL）</label>
+        <input type="text" id="obBaseURL" placeholder="例如 https://api.example.com/v1">
+      </div>
+      <div class="field">
+        <label for="obAPIKey">API Key</label>
+        <input type="password" id="obAPIKey" placeholder="粘贴你的 API Key" autocomplete="off">
+      </div>
+      <div class="row-actions" style="justify-content:flex-end;margin-top:6px;">
+        <button class="btn" id="btnCancelOnboard">取消</button>
+        <button class="btn btn-primary" id="btnRunOnboard">开始一键安装并配置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  summary: null,
+  components: [],
+  selectedComps: new Set(),
+  cfgAgent: 'codex',
+  cfgMode: 'assist',
+  obAgent: 'codex',
+  busy: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showAlert(msg, isErr) {
+  const el = $('globalAlert');
+  if (!msg) { el.className = 'banner-msg'; el.textContent = ''; return; }
+  el.textContent = msg;
+  el.className = 'banner-msg show ' + (isErr ? 'banner-err' : 'banner-ok');
+}
+
+function setBusy(busy, label) {
+  state.busy = busy;
+  $('statusDot').className = 'dot' + (busy ? ' busy' : '');
+  $('statusText').textContent = label || (busy ? '正在执行任务...' : '就绪');
+  document.querySelectorAll('button.btn-primary, button.btn-danger, #btnReinspect, #btnRefreshComps, #btnBundle, #btnUpdateCheck, #btnUpdateNow')
+    .forEach(b => b.disabled = busy);
+}
+
+function appendLog(line) {
+  const d = $('logDrawer');
+  d.textContent += (d.textContent ? '\n' : '') + line;
+  d.scrollTop = d.scrollHeight;
+}
+
+function openLogDrawer() {
+  const d = $('logDrawer');
+  if (!d.classList.contains('open')) {
+    d.classList.add('open');
+    $('btnToggleLog').textContent = '收起运行日志';
+  }
+}
+
+async function apiFetch(path, method = 'GET', body = null) {
+  const opts = { method, credentials: 'same-origin', headers: {} };
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(() => ({ ok: false, error: '响应解析失败' }));
+  if (!resp.ok && data.ok !== false) {
+    return { ok: false, error: data.error || ('HTTP ' + resp.status) };
+  }
+  return data;
+}
+
+function iconFor(st) {
+  if (st === 'ok' || st === 'pass') return '✓';
+  if (st === 'warn') return '⚠';
+  if (st === 'fail') return '✗';
+  return '○';
+}
+
+function renderInspect(summary) {
+  state.summary = summary;
+  $('verPill').textContent = 'v' + String(summary.version || '').replace(/^v/, '');
+
+  const grid = $('coreGrid');
+  grid.innerHTML = '';
+  (summary.core_items || []).forEach(item => {
+    const st = item.status || 'muted';
+    const card = document.createElement('div');
+    card.className = 'stat-item stat-' + st;
+    card.innerHTML = `<div class="stat-icon">${iconFor(st)}</div>
+      <div style="min-width:0;flex:1;">
+        <div class="stat-label"></div>
+        <div class="stat-val"></div>
+        ${item.subtext ? '<div class="stat-sub"></div>' : ''}
+      </div>`;
+    card.querySelector('.stat-label').textContent = item.label;
+    card.querySelector('.stat-val').textContent = item.value;
+    if (item.subtext) card.querySelector('.stat-sub').textContent = item.subtext;
+    grid.appendChild(card);
+  });
+
+  const advBadge = $('advBadge');
+  const fails = summary.advanced_fail_count || 0;
+  const warns = summary.advanced_warn_count || 0;
+  if (fails > 0) {
+    advBadge.className = 'pill pill-fail';
+    advBadge.textContent = `${fails} 项异常 · ${warns} 项提醒`;
+  } else if (warns > 0) {
+    advBadge.className = 'pill pill-warn';
+    advBadge.textContent = `${warns} 项提醒`;
+  } else {
+    advBadge.className = 'pill pill-ok';
+    advBadge.textContent = '全部正常';
+  }
+
+  const advList = $('advList');
+  advList.innerHTML = '';
+  (summary.advanced_items || []).forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'adv-row';
+    const badgeClass = it.status === 'pass' ? 'pill-ok' : (it.status === 'fail' ? 'pill-fail' : 'pill-warn');
+    row.innerHTML = `<span class="adv-name"></span><span class="pill ${badgeClass}">${iconFor(it.status)}</span><span class="adv-detail"></span>`;
+    row.querySelector('.adv-name').textContent = it.name;
+    row.querySelector('.adv-detail').textContent = it.detail;
+    advList.appendChild(row);
+  });
+
+  renderAgentSelectors(summary.agents || []);
+}
+
+function renderAgentSelectors(agents) {
+  if (!agents.length) return;
+  if (!agents.some(a => a.agent_id === state.cfgAgent)) state.cfgAgent = agents[0].agent_id;
+  if (!agents.some(a => a.agent_id === state.obAgent)) state.obAgent = agents[0].agent_id;
+
+  const cfgPills = $('cfgAgentPills');
+  cfgPills.innerHTML = '';
+  const obPills = $('obAgentPills');
+  obPills.innerHTML = '';
+
+  const verifySel = $('verifyAgentSel');
+  verifySel.innerHTML = '';
+  const unSel = $('uninstallScopeSel');
+  unSel.innerHTML = '';
+
+  agents.forEach(a => {
+    const b1 = document.createElement('button');
+    b1.className = 'seg-btn' + (a.agent_id === state.cfgAgent ? ' active' : '');
+    b1.textContent = a.display_name + (a.configured ? ' (已配置)' : '');
+    b1.onclick = () => { state.cfgAgent = a.agent_id; renderAgentSelectors(agents); syncConfigurePane(); };
+    cfgPills.appendChild(b1);
+
+    const b2 = document.createElement('button');
+    b2.className = 'seg-btn' + (a.agent_id === state.obAgent ? ' active' : '');
+    b2.textContent = a.display_name;
+    b2.onclick = () => { state.obAgent = a.agent_id; renderAgentSelectors(agents); };
+    obPills.appendChild(b2);
+
+    const optV = document.createElement('option');
+    optV.value = a.agent_id;
+    optV.textContent = a.display_name;
+    verifySel.appendChild(optV);
+
+    const optU = document.createElement('option');
+    optU.value = a.agent_id;
+    optU.textContent = '仅卸载 ' + a.display_name;
+    unSel.appendChild(optU);
+  });
+
+  const optAll = document.createElement('option');
+  optAll.value = '__all__';
+  optAll.textContent = '全部还原并彻底卸载';
+  unSel.appendChild(optAll);
+
+  syncConfigurePane();
+}
+
+function syncConfigurePane() {
+  const agents = (state.summary && state.summary.agents) || [];
+  const cur = agents.find(a => a.agent_id === state.cfgAgent);
+  $('cfgBaseURL').placeholder = state.cfgAgent === 'claude' ? '例如 https://api.example.com' : '例如 https://api.example.com/v1';
+  if (cur && cur.base_url && !$('cfgBaseURL').value) {
+    $('cfgBaseURL').value = cur.base_url;
+  }
+  $('btnRestoreConfig').style.display = (cur && cur.has_backup) ? 'inline-block' : 'none';
+
+  const box = $('manualPathsBox');
+  box.innerHTML = '';
+  const paths = (cur && cur.config_paths && cur.config_paths.length) ? cur.config_paths : (cur && cur.config_dir ? [cur.config_dir] : []);
+  paths.forEach(p => {
+    const div = document.createElement('div');
+    div.textContent = p;
+    box.appendChild(div);
+  });
+}
+
+function renderComponents(list) {
+  state.components = list || [];
+  const el = $('compList');
+  el.innerHTML = '';
+  state.components.forEach(c => {
+    const checked = state.selectedComps.has(c.id);
+    const card = document.createElement('label');
+    card.className = 'comp-card' + (checked ? ' checked' : '');
+    const badgeClass = c.installed ? 'pill-ok' : '';
+    const badgeText = c.installed ? ('已安装' + (c.version ? ' ' + c.version : '')) : '未安装';
+    card.innerHTML = `<div class="comp-left">
+        <input type="checkbox" ${checked ? 'checked' : ''}>
+        <div>
+          <div class="comp-name"></div>
+          <div class="comp-desc"></div>
+        </div>
+      </div>
+      <span class="pill ${badgeClass}"></span>`;
+    card.querySelector('.comp-name').textContent = c.display_name;
+    card.querySelector('.comp-desc').textContent = c.description;
+    card.querySelector('.pill').textContent = badgeText;
+    const cb = card.querySelector('input');
+    cb.onchange = () => {
+      if (cb.checked) state.selectedComps.add(c.id);
+      else state.selectedComps.delete(c.id);
+      card.classList.toggle('checked', cb.checked);
+    };
+    el.appendChild(card);
+  });
+}
+
+async function loadInspect() {
+  showAlert('');
+  const res = await apiFetch('/api/inspect');
+  if (res.ok && res.summary) {
+    renderInspect(res.summary);
+  } else {
+    showAlert(res.error || '设备检测失败', true);
+  }
+}
+
+async function loadComponents() {
+  const res = await apiFetch('/api/components');
+  if (res.ok) renderComponents(res.components);
+}
+
+// Tab switching
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('tab-' + btn.dataset.tab).classList.add('active');
+    showAlert('');
+    if (btn.dataset.tab === 'install') loadComponents();
+  };
+});
+
+$('btnReinspect').onclick = loadInspect;
+$('btnRefreshComps').onclick = loadComponents;
+
+$('btnRunInstall').onclick = async () => {
+  const selected = Array.from(state.selectedComps);
+  if (!selected.length) { showAlert('请先勾选至少一个要安装的组件。', true); return; }
+  showAlert('');
+  openLogDrawer();
+  setBusy(true, '正在安装所选组件...');
+  try {
+    const res = await apiFetch('/api/install', 'POST', { components: selected });
+    if (res.ok) {
+      showAlert('所选组件安装完成！如需配置接口与密钥，可切换到「配置密钥」标签页。', false);
+      $('btnGotoConfigure').style.display = 'inline-block';
+    } else {
+      showAlert(res.error || '部分组件安装未完成，请展开运行日志查看详情。', true);
+    }
+    await Promise.all([loadComponents(), loadInspect()]);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnGotoConfigure').onclick = () => {
+  document.querySelector('.tab-btn[data-tab="configure"]').click();
+};
+
+$('modeAssistBtn').onclick = () => {
+  state.cfgMode = 'assist';
+  $('modeAssistBtn').classList.add('active');
+  $('modeManualBtn').classList.remove('active');
+  $('cfgAssistPane').style.display = 'flex';
+  $('cfgManualPane').style.display = 'none';
+};
+
+$('modeManualBtn').onclick = () => {
+  state.cfgMode = 'manual';
+  $('modeManualBtn').classList.add('active');
+  $('modeAssistBtn').classList.remove('active');
+  $('cfgAssistPane').style.display = 'none';
+  $('cfgManualPane').style.display = 'block';
+  syncConfigurePane();
+};
+
+$('btnSaveConfig').onclick = async () => {
+  const baseURL = $('cfgBaseURL').value.trim();
+  const apiKey = $('cfgAPIKey').value.trim();
+  const model = $('cfgModel').value.trim();
+  if (!baseURL || !apiKey) { showAlert('请填写接口地址（BaseURL）和 API Key。', true); return; }
+  showAlert('');
+  openLogDrawer();
+  setBusy(true, '正在校验并写入配置...');
+  try {
+    const res = await apiFetch('/api/configure', 'POST', {
+      agent: state.cfgAgent, base_url: baseURL, api_key: apiKey, model
+    });
+    if (res.ok) {
+      $('cfgAPIKey').value = '';
+      showAlert('配置校验并写入成功！原配置已自动备份。', false);
+      await loadInspect();
+    } else {
+      showAlert(res.error || '配置写入失败', true);
+    }
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnRestoreConfig').onclick = async () => {
+  if (!confirm('确认将配置还原到首次写入前的备份吗？')) return;
+  openLogDrawer();
+  setBusy(true, '正在还原配置...');
+  try {
+    const res = await apiFetch('/api/restore', 'POST', { agent: state.cfgAgent });
+    showAlert(res.ok ? '已成功还原配置备份。' : (res.error || '还原失败'), !res.ok);
+    await loadInspect();
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnVerify').onclick = async () => {
+  openLogDrawer();
+  setBusy(true, '正在发送验活测试消息...');
+  try {
+    const res = await apiFetch('/api/verify', 'POST', { agent: $('verifyAgentSel').value });
+    showAlert(res.ok ? '对话验活通过！' : (res.error || '验活未通过'), !res.ok);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnBundle').onclick = async () => {
+  openLogDrawer();
+  setBusy(true, '正在生成脱敏诊断包...');
+  try {
+    const res = await apiFetch('/api/bundle', 'POST', {});
+    showAlert(res.ok ? '脱敏诊断包已导出到桌面（详见下方日志路径）。' : (res.error || '导出失败'), !res.ok);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnUpdateCheck').onclick = async () => {
+  openLogDrawer();
+  setBusy(true, '正在检查新版本...');
+  try {
+    const res = await apiFetch('/api/update', 'POST', { check_only: true });
+    showAlert(res.ok ? '版本检查完成，请查看运行日志。' : (res.error || '检查更新失败'), !res.ok);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnUpdateNow').onclick = async () => {
+  openLogDrawer();
+  setBusy(true, '正在检查并更新工具...');
+  try {
+    const res = await apiFetch('/api/update', 'POST', { check_only: false });
+    showAlert(res.ok ? '更新流程已完成，请查看运行日志。' : (res.error || '更新失败'), !res.ok);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnUninstall').onclick = async () => {
+  const val = $('uninstallScopeSel').value;
+  const isAll = val === '__all__';
+  if (!confirm(isAll ? '确认还原全部配置并彻底卸载托管环境吗？' : '确认还原该助手配置并卸载其托管环境吗？')) return;
+  openLogDrawer();
+  setBusy(true, '正在卸载与还原...');
+  try {
+    const res = await apiFetch('/api/uninstall', 'POST', isAll ? { all: true } : { agent: val });
+    showAlert(res.ok ? '卸载与还原完成。' : (res.error || '卸载失败'), !res.ok);
+    await Promise.all([loadInspect(), loadComponents()]);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnToggleLog').onclick = () => {
+  const d = $('logDrawer');
+  const open = d.classList.toggle('open');
+  $('btnToggleLog').textContent = open ? '收起运行日志' : '展开运行日志';
+};
+
+$('btnOpenOnboard').onclick = () => $('onboardModal').classList.add('open');
+$('btnCloseOnboard').onclick = () => $('onboardModal').classList.remove('open');
+$('btnCancelOnboard').onclick = () => $('onboardModal').classList.remove('open');
+
+$('btnRunOnboard').onclick = async () => {
+  const baseURL = $('obBaseURL').value.trim();
+  const apiKey = $('obAPIKey').value.trim();
+  if (!baseURL || !apiKey) { alert('请填写接口地址（BaseURL）和 API Key。'); return; }
+  $('onboardModal').classList.remove('open');
+  openLogDrawer();
+  setBusy(true, '正在执行一键安装与配置...');
+  try {
+    const res = await apiFetch('/api/onboard', 'POST', {
+      agent: state.obAgent, components: [state.obAgent], base_url: baseURL, api_key: apiKey
+    });
+    if (res.ok) {
+      $('obAPIKey').value = '';
+      showAlert('一键安装与配置已全部完成！', false);
+    } else {
+      showAlert(res.error || '一键向导未完成，请查看日志。', true);
+    }
+    await Promise.all([loadInspect(), loadComponents()]);
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('btnShutdown').onclick = async () => {
+  await apiFetch('/api/shutdown', 'POST', {});
+  window.close();
+  document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#475569;">agent-onboard 本地服务已安全退出，你可以关闭此窗口。</div>';
+};
+
+// Connect SSE stream + periodic heartbeat
+function startEvents() {
+  const es = new EventSource('/api/events');
+  es.addEventListener('log', (e) => {
+    try { appendLog(JSON.parse(e.data)); } catch (_) { appendLog(e.data); }
+  });
+  es.addEventListener('status', (e) => {
+    try {
+      const st = JSON.parse(e.data);
+      if (typeof st.busy === 'boolean') setBusy(st.busy);
+    } catch (_) {}
+  });
+}
+
+setInterval(() => { apiFetch('/api/heartbeat', 'POST', {}).catch(() => {}); }, 3000);
+
+startEvents();
+loadInspect();
+loadComponents();
+</script>
+</body>
+</html>

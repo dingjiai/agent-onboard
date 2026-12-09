@@ -83,15 +83,51 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 	if err == nil || w == nil {
 		return
 	}
+	rich := isWriterTTY(w) && !isNoColorEnv()
 	var ue *UserError
 	if !errors.As(err, &ue) {
 		msg := ScrubLogText(err.Error(), secrets...)
-		fmt.Fprintf(w, "\n[错误] %s\n", msg)
+		if rich {
+			fmt.Fprintf(w, "\n%s %s\n", ansiBoldRed+"✗ 错误"+ansiReset, msg)
+		} else {
+			fmt.Fprintf(w, "\n[错误] %s\n", msg)
+		}
 		return
 	}
 
 	title := ScrubLogText(ue.Title, secrets...)
 	cause := ScrubLogText(ue.Cause, secrets...)
+	if rich {
+		fmt.Fprintf(w, "\n%s %s\n", ansiRed+"╭─ ✗"+ansiReset, ansiBoldRed+title+ansiReset)
+		if cause != "" {
+			fmt.Fprintf(w, "%s  %s%s\n", ansiRed+"│"+ansiReset, ansiDim+"原因："+ansiReset, cause)
+		}
+		if ue.Err != nil {
+			detail := compactErrorDetail(ue.Err.Error(), maxRenderDetailRunes, secrets...)
+			if detail != "" && !strings.Contains(cause, detail) {
+				fmt.Fprintf(w, "%s  %s%s\n", ansiRed+"│"+ansiReset, ansiDim+"详情：", detail+ansiReset)
+			}
+		}
+		if len(ue.Fix) > 0 {
+			fmt.Fprintf(w, "%s  %s\n", ansiRed+"│"+ansiReset, ansiBold+"建议处理："+ansiReset)
+			for i, step := range ue.Fix {
+				fmt.Fprintf(w, "%s    %d. %s\n", ansiRed+"│"+ansiReset, i+1, ScrubLogText(step, secrets...))
+			}
+		}
+		if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
+			fmt.Fprintf(w, "%s  %s%s\n", ansiRed+"│"+ansiReset, ansiDim+"参考文档："+ansiReset, ScrubLogText(docURL, secrets...))
+		}
+		fallback := strings.TrimSpace(ue.FallbackURL)
+		if fallback == "" {
+			fallback = strings.TrimSpace(FallbackWebURL)
+		}
+		if fallback != "" {
+			fmt.Fprintf(w, "%s  %s%s\n", ansiRed+"│"+ansiReset, ansiDim+"备用入口："+ansiReset, ScrubLogText(fallback, secrets...))
+		}
+		fmt.Fprintf(w, "%s\n", ansiRed+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
+		return
+	}
+
 	fmt.Fprintf(w, "\n[失败] %s\n", title)
 	if cause != "" {
 		fmt.Fprintf(w, "  原因：%s\n", cause)

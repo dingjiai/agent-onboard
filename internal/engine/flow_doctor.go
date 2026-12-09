@@ -59,16 +59,16 @@ func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) str
 	return ""
 }
 
-func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, error) {
+func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, agent.Adapter, error) {
 	if err := e.ensureDefaults(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	var targetAdapter agent.Adapter
 	if trimmedAgent := strings.TrimSpace(opts.Agent); trimmedAgent != "" {
 		a, err := e.lookupAgent(trimmedAgent)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		targetAdapter = a
 	}
@@ -233,6 +233,15 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	}
 	if needsInstall {
 		rep.PromoteMirrorFailureBlocking()
+	}
+
+	return rep, agentDets, targetAdapter, nil
+}
+
+func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, error) {
+	rep, agentDets, targetAdapter, err := e.collectDoctor(ctx, opts)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	env := doctorJSONEnvelope{

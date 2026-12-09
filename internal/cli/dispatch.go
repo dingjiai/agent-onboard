@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -128,6 +129,18 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 
 	case CommandUpdate:
 		return runner.RunUpdate(ctx, inv.Update)
+
+	case CommandGUI:
+		if a.GUILauncher == nil {
+			return errors.New("当前版本未启用图形界面工作台，请使用命令行模式（agent-onboard --cli）。")
+		}
+		if a.Engine == nil {
+			a.Engine = &engine.Engine{}
+		}
+		if a.Engine.UI == nil {
+			a.Engine.UI = ui.NewPrinter(nil, nil, nil)
+		}
+		return a.GUILauncher(ctx, a.Engine)
 
 	default:
 		return runner.RunDefault(ctx)

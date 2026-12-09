@@ -26,6 +26,7 @@ const (
 	CommandVerify     CommandKind = "verify"
 	CommandUninstall  CommandKind = "uninstall"
 	CommandUpdate     CommandKind = "update"
+	CommandGUI        CommandKind = "gui"
 )
 
 // Invocation is the single-pass parsed representation of CLI arguments.
@@ -35,6 +36,7 @@ type Invocation struct {
 	Agent             string
 	ShowHelp          bool
 	ShowVersion       bool
+	ForceCLI          bool
 	JSONMode          bool
 	BundleMode        bool
 	EnableDiagLog     bool
@@ -81,9 +83,21 @@ func Parse(args []string) (Invocation, error) {
 		}
 	}
 
-	leadingAgent, rest, err := ExtractLeadingAgentFlag(args)
+	forceCLI := false
+	cleanedArgs := make([]string, 0, len(args))
+	for i, arg := range args {
+		if strings.TrimSpace(arg) == "--cli" && i == len(cleanedArgs) {
+			forceCLI = true
+			continue
+		}
+		cleanedArgs = append(cleanedArgs, arg)
+	}
+
+	leadingAgent, rest, err := ExtractLeadingAgentFlag(cleanedArgs)
 	if err != nil {
-		return errInvocation("", true, true), flagError("agent-onboard", err)
+		inv := errInvocation("", true, true)
+		inv.ForceCLI = forceCLI
+		return inv, flagError("agent-onboard", err)
 	}
 
 	if len(rest) == 0 {
@@ -91,12 +105,13 @@ func Parse(args []string) (Invocation, error) {
 			return Invocation{
 				Command:        CommandOnboarding,
 				Agent:          leadingAgent,
+				ForceCLI:       forceCLI,
 				EnableDiagLog:  true,
 				ShowBundleHint: true,
 				Configure:      engine.ConfigureOptions{Agent: leadingAgent},
 			}, nil
 		}
-		return Invocation{Command: CommandDefault, EnableDiagLog: true, ShowBundleHint: true}, nil
+		return Invocation{Command: CommandDefault, ForceCLI: forceCLI, EnableDiagLog: true, ShowBundleHint: true}, nil
 	}
 
 	first := strings.TrimSpace(rest[0])
@@ -169,6 +184,12 @@ func Parse(args []string) (Invocation, error) {
 			bind: func(fs *flag.FlagSet, inv *Invocation) {
 				fs.BoolVar(&inv.Update.CheckOnly, "check", false, "")
 				fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
+			},
+		},
+		"gui": {
+			kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
+			finalize: func(inv *Invocation) {
+				inv.ShowBundleHint = false
 			},
 		},
 	}

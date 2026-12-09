@@ -16,13 +16,15 @@ import (
 
 // Printer handles all terminal interaction and structured Chinese output.
 type Printer struct {
-	In            io.Reader
-	Out           io.Writer
-	Err           io.Writer
-	IsTTYFunc     func() bool
-	ReadSecretFn  func(prompt string) (string, error)
-	Logger        *DiagLogger
-	SkipExitPause bool
+	In             io.Reader
+	Out            io.Writer
+	Err            io.Writer
+	IsTTYFunc      func() bool
+	IsOutTTYFunc   func() bool
+	ForceRichStyle *bool
+	SkipExitPause  bool
+	ReadSecretFn   func(prompt string) (string, error)
+	Logger         *DiagLogger
 
 	inputMu   sync.Mutex
 	reader    *bufio.Reader
@@ -61,6 +63,9 @@ func NewPrinter(in io.Reader, out, errOut io.Writer) *Printer {
 			return false
 		}
 		return term.IsTerminal(int(f.Fd()))
+	}
+	p.IsOutTTYFunc = func() bool {
+		return isWriterTTY(p.Out)
 	}
 	return p
 }
@@ -169,45 +174,83 @@ func (p *Printer) Banner(title, subtitle string) {
 	secrets := p.Secrets()
 	safeTitle := ScrubLogText(title, secrets...)
 	safeSubtitle := ScrubLogText(subtitle, secrets...)
-	fmt.Fprintln(p.Out, "============================================================")
-	fmt.Fprintf(p.Out, "  %s\n", safeTitle)
-	if subtitle != "" {
-		fmt.Fprintf(p.Out, "  %s\n", safeSubtitle)
+	if p.RichStyle() {
+		fmt.Fprintf(p.Out, "\n%s\n", ansiCyan+"╭"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
+		fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), ansiBoldCyn+safeTitle+ansiReset)
+		if subtitle != "" {
+			fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), ansiDim+safeSubtitle+ansiReset)
+		}
+		fmt.Fprintf(p.Out, "%s\n", ansiCyan+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
+	} else {
+		fmt.Fprintln(p.Out, "============================================================")
+		fmt.Fprintf(p.Out, "  %s\n", safeTitle)
+		if subtitle != "" {
+			fmt.Fprintf(p.Out, "  %s\n", safeSubtitle)
+		}
+		fmt.Fprintln(p.Out, "============================================================")
 	}
-	fmt.Fprintln(p.Out, "============================================================")
 	p.Logger.logPreScrubbed("banner", safeTitle+" | "+safeSubtitle)
 }
 
 func (p *Printer) Step(index, total int, title string) {
 	safeTitle := ScrubLogText(title, p.Secrets()...)
-	fmt.Fprintf(p.Out, "\n[%d/%d] %s\n", index, total, safeTitle)
+	if p.RichStyle() {
+		header := fmt.Sprintf("[%d/%d] %s", index, total, safeTitle)
+		fill := p.ruleFill(header, defaultCardRuleWidth)
+		fmt.Fprintf(p.Out, "\n%s %s %s\n",
+			ansiCyan+"╭─"+ansiReset,
+			ansiBoldCyn+header+ansiReset,
+			ansiCyan+fill+ansiReset,
+		)
+	} else {
+		fmt.Fprintf(p.Out, "\n[%d/%d] %s\n", index, total, safeTitle)
+	}
 	p.Logger.logPreScrubbed("step", fmt.Sprintf("[%d/%d] %s", index, total, safeTitle))
 }
 
 func (p *Printer) Info(msg string) {
 	redacted := ScrubLogText(msg, p.Secrets()...)
-	fmt.Fprintf(p.Out, "  • %s\n", redacted)
+	if p.RichStyle() {
+		fmt.Fprintf(p.Out, "  %s %s\n", ansiCyan+"•"+ansiReset, redacted)
+	} else {
+		fmt.Fprintf(p.Out, "  • %s\n", redacted)
+	}
 	p.Logger.logPreScrubbed("info", redacted)
 }
 
 func (p *Printer) OK(msg string) {
 	redacted := ScrubLogText(msg, p.Secrets()...)
-	fmt.Fprintf(p.Out, "  [通过] %s\n", redacted)
+	if p.RichStyle() {
+		fmt.Fprintf(p.Out, "  %s %s\n", ansiBoldGrn+"✓"+ansiReset, redacted)
+	} else {
+		fmt.Fprintf(p.Out, "  [通过] %s\n", redacted)
+	}
 	p.Logger.logPreScrubbed("ok", redacted)
 }
 
 func (p *Printer) Warn(msg string) {
 	redacted := ScrubLogText(msg, p.Secrets()...)
-	fmt.Fprintf(p.Out, "  [提示] %s\n", redacted)
+	if p.RichStyle() {
+		fmt.Fprintf(p.Out, "  %s %s\n", ansiBoldYel+"⚠"+ansiReset, redacted)
+	} else {
+		fmt.Fprintf(p.Out, "  [提示] %s\n", redacted)
+	}
 	p.Logger.logPreScrubbed("warn", redacted)
 }
 
 func (p *Printer) Fail(msg string) {
 	redacted := ScrubLogText(msg, p.Secrets()...)
-	fmt.Fprintf(p.Out, "  [不通过] %s\n", redacted)
+	if p.RichStyle() {
+		fmt.Fprintf(p.Out, "  %s %s\n", ansiBoldRed+"✗"+ansiReset, redacted)
+	} else {
+		fmt.Fprintf(p.Out, "  [不通过] %s\n", redacted)
+	}
 	p.Logger.logPreScrubbed("fail", redacted)
 }
 
+// readLineUnbuffered reads a single '\n'-terminated line 1 byte at a time from r
+// so an interactive TTY never pre-reads subsequent pasted lines into a 4 KiB
+// userspace buffer ahead of term.ReadPassword (DU-P1-4).
 func readLineUnbuffered(r io.Reader) (string, error) {
 	var buf []byte
 	var one [1]byte
@@ -258,7 +301,9 @@ func (p *Printer) PromptLine(prompt string) (string, error) {
 	return readLineFromBufio(r)
 }
 
-// PromptSecret reads a secret with terminal echo disabled when stdin is a TTY.
+// PromptSecret reads a secret with terminal echo disabled when stdin is a TTY,
+// draining or consuming any bytes already buffered in p.reader so multi-line
+// paste before PromptSecret never desynchronizes stdin (DU-P1-4).
 func (p *Printer) PromptSecret(prompt string) (string, error) {
 	if p.ReadSecretFn != nil {
 		return p.ReadSecretFn(prompt)
@@ -300,6 +345,7 @@ func (p *Printer) PromptSecret(prompt string) (string, error) {
 }
 
 // Confirm prompts the user for explicit yes/no confirmation.
+// In non-TTY environments, it refuses to confirm unless defaultYes is forced by caller.
 func (p *Printer) Confirm(prompt string) (bool, error) {
 	if !p.IsTTY() {
 		return false, &UserError{

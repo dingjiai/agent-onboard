@@ -68,6 +68,7 @@ type Engine struct {
 	ConfigWriterFn       func(home string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	DoubleClickCheckFn   func() bool
+	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
 
 	lockMu       sync.Mutex
 	cleanedOld   bool

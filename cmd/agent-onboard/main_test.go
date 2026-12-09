@@ -224,7 +224,7 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	menuInput := strings.NewReader("4\ny\n")
+	menuInput := strings.NewReader("5\n3\ny\n")
 	pauseInput := strings.NewReader("\n")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 

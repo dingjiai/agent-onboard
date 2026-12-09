@@ -1,0 +1,178 @@
+package msstore
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCodexAppInstallerTier1MicrosoftCDNWithDependency(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			if r.URL.Query().Get("market") != "US" {
+				t.Errorf("expected market=US query to bypass regional block, got %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>MOCK_COOKIE_TOKEN</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			if strings.Contains(body, "SyncUpdates") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-codex-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_x64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-vclibs-dep" RevisionNumber="2" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+				return
+			}
+		case r.URL.Path == "/fe3/secured":
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>` + srv.URL + `/cdn/codex.msix</Url></FileLocation>
+<FileLocation><Url>` + srv.URL + `/cdn/codex.msix.blockmap</Url></FileLocation>
+<FileLocation><Url>` + srv.URL + `/cdn/vclibs.appx</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case r.URL.Path == "/cdn/codex.msix":
+			_, _ = w.Write([]byte("MOCK_MSIX_BINARY_DATA"))
+		case r.URL.Path == "/cdn/vclibs.appx":
+			_, _ = w.Write([]byte("MOCK_VCLIBS_DEP_DATA"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var ranCmd string
+	var ranArgs []string
+	inst := &CodexAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "amd64",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		HTTPClient:         srv.Client(),
+		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+			ranCmd = name
+			ranArgs = append([]string(nil), args...)
+			return "", nil
+		},
+	}
+
+	res, err := inst.Install(context.Background())
+	if err != nil {
+		t.Fatalf("Tier 1 Install failed: %v", err)
+	}
+	if res.Channel != ChannelMicrosoftCDN {
+		t.Fatalf("Channel = %q, want %q", res.Channel, ChannelMicrosoftCDN)
+	}
+	if ranCmd != "powershell.exe" || !strings.Contains(strings.Join(ranArgs, " "), "Add-AppxPackage") || !strings.Contains(strings.Join(ranArgs, " "), "-DependencyPath") {
+		t.Fatalf("expected Add-AppxPackage with -DependencyPath, got %s %v", ranCmd, ranArgs)
+	}
+}
+
+func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openai/ChatGPT-x64.msix" {
+			_, _ = w.Write([]byte("MOCK_OPENAI_MSIX"))
+			return
+		}
+		if r.URL.Path == "/custom/codex.msix" {
+			_, _ = w.Write([]byte("MOCK_CUSTOM_MSIX"))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+
+	t.Run("Pre-tier custom mirror URL succeeds immediately", func(t *testing.T) {
+		inst := &CodexAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			CustomMSIXURL:      failSrv.URL + "/custom/codex.msix",
+			DisplayCatalogBase: failSrv.URL,
+			FE3Endpoint:        failSrv.URL + "/fe3",
+			HTTPClient:         failSrv.Client(),
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+		}
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelCustomMirror {
+			t.Fatalf("got res=%+v err=%v, want custom-mirror", res, err)
+		}
+	})
+
+	t.Run("Tier 1 failure cascades to Tier 2 winget", func(t *testing.T) {
+		var sawWinget bool
+		inst := &CodexAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: failSrv.URL,
+			FE3Endpoint:        failSrv.URL + "/fe3",
+			OpenAICDNBase:      failSrv.URL + "/openai-disabled",
+			HTTPClient:         failSrv.Client(),
+			LookPath:           func(name string) (string, error) { return `C:\mock\winget.exe`, nil },
+			Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+				if strings.Contains(name, "winget") && strings.Contains(strings.Join(args, " "), CodexProductID) {
+					sawWinget = true
+					return "Successfully installed", nil
+				}
+				return "", errors.New("unexpected command")
+			},
+		}
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelWinget || !sawWinget {
+			t.Fatalf("got res=%+v err=%v sawWinget=%v, want winget", res, err, sawWinget)
+		}
+	})
+
+	t.Run("Tier 1+2 failure cascades to Tier 3 OpenAI CDN", func(t *testing.T) {
+		inst := &CodexAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: failSrv.URL,
+			FE3Endpoint:        failSrv.URL + "/fe3",
+			OpenAICDNBase:      failSrv.URL + "/openai",
+			HTTPClient:         failSrv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+		}
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelOpenAICDN {
+			t.Fatalf("got res=%+v err=%v, want openai-cdn", res, err)
+		}
+	})
+
+	t.Run("Tier 1+2+3 failure cascades to Tier 4 Microsoft Store deep link", func(t *testing.T) {
+		var openedURI string
+		inst := &CodexAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: failSrv.URL,
+			FE3Endpoint:        failSrv.URL + "/fe3",
+			OpenAICDNBase:      failSrv.URL + "/missing",
+			HTTPClient:         failSrv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			OpenStoreFn: func(uri string) error {
+				openedURI = uri
+				return nil
+			},
+		}
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelStoreLaunch || !res.StoreOpened {
+			t.Fatalf("got res=%+v err=%v, want store-launch", res, err)
+		}
+		if openedURI != DefaultStoreDeepLink {
+			t.Fatalf("openedURI = %q, want %q", openedURI, DefaultStoreDeepLink)
+		}
+	})
+}

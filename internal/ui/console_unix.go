@@ -19,6 +19,16 @@ func EnableUTF8Console() func() {
 	return func() {}
 }
 
+// EnableVirtualTerminal is a no-op on non-Windows platforms.
+func EnableVirtualTerminal() func() {
+	return func() {}
+}
+
+// HideConsoleWindow is a no-op on non-Windows platforms.
+func HideConsoleWindow() bool {
+	return false
+}
+
 // ShouldPauseOnExit returns false on non-Windows platforms.
 func ShouldPauseOnExit() bool {
 	return false

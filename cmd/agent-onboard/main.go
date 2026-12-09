@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/gui"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -37,7 +39,10 @@ type runDeps struct {
 	stderr                io.Writer
 	stdoutIsTTY           func() bool
 	enableUTF8            func() func()
+	enableVT              func() func()
 	disableQuickEdit      func() func()
+	shouldAutoGUI         func() bool
+	hideConsole           func() bool
 	pauseBeforeExit       func(io.Reader, io.Writer)
 	notifySignals         func(chan<- os.Signal)
 	stopSignals           func(chan<- os.Signal)
@@ -61,7 +66,18 @@ func defaultRunDeps() runDeps {
 		stderr:                os.Stderr,
 		stdoutIsTTY:           func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
 		enableUTF8:            ui.EnableUTF8Console,
+		enableVT:              ui.EnableVirtualTerminal,
 		disableQuickEdit:      ui.DisableQuickEdit,
+		shouldAutoGUI: func() bool {
+			if os.Getenv("AGENT_ONBOARD_CLI") == "1" {
+				return false
+			}
+			if strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT")) != "" {
+				return false
+			}
+			return ui.ShouldPauseOnExit()
+		},
+		hideConsole:           ui.HideConsoleWindow,
 		pauseBeforeExit:       ui.PauseBeforeExit,
 		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
 		stopSignals:           signal.Stop,
@@ -90,6 +106,9 @@ func defaultRunDeps() runDeps {
 					Version:  version,
 					UI:       printer,
 					Registry: newDefaultRegistry(),
+				},
+				GUILauncher: func(ctx context.Context, eng *engine.Engine) error {
+					return gui.Run(ctx, gui.Options{Engine: eng})
 				},
 				Commit: commit,
 				Date:   date,
@@ -150,6 +169,14 @@ func runWithDeps(args []string, deps runDeps) int {
 	}
 	defer restoreUTF8()
 
+	restoreVT := func() {}
+	if !inv.JSONMode && deps.stdoutIsTTY != nil && deps.stdoutIsTTY() && deps.enableVT != nil {
+		if fn := deps.enableVT(); fn != nil {
+			restoreVT = sync.OnceFunc(fn)
+		}
+	}
+	defer restoreVT()
+
 	restoreConsole := func() {}
 	if !inv.JSONMode && deps.disableQuickEdit != nil {
 		if fn := deps.disableQuickEdit(); fn != nil {
@@ -193,6 +220,7 @@ func runWithDeps(args []string, deps runDeps) int {
 		select {
 		case <-sigCh:
 			restoreConsole()
+			restoreVT()
 			restoreUTF8()
 			closeLogger()
 			runDeferredSelfDelete()
@@ -203,6 +231,16 @@ func runWithDeps(args []string, deps runDeps) int {
 			return
 		}
 	}()
+
+	autoGUI := inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
+	isGUI := inv.Command == cli.CommandGUI || autoGUI
+	if autoGUI {
+		if deps.hideConsole != nil {
+			deps.hideConsole()
+		}
+		inv = cli.Invocation{Command: cli.CommandGUI, EnableDiagLog: inv.EnableDiagLog, ShowBundleHint: false}
+		parseErr = nil
+	}
 
 	var err error
 	if deps.runApp != nil {
@@ -229,7 +267,7 @@ func runWithDeps(args []string, deps runDeps) int {
 
 	closeLogger()
 	restoreConsole()
-	skipPause := err == nil && printer != nil && printer.SkipExitPause
+	skipPause := isGUI || (err == nil && printer != nil && printer.SkipExitPause)
 	if !inv.JSONMode && !skipPause && ctx.Err() == nil && deps.pauseBeforeExit != nil {
 		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}

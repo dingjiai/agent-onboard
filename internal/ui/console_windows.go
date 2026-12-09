@@ -18,12 +18,17 @@ const utf8CodePage = 65001
 
 var (
 	kernel32               = windows.NewLazySystemDLL("kernel32.dll")
+	user32                 = windows.NewLazySystemDLL("user32.dll")
 	procGetConsoleProcList = kernel32.NewProc("GetConsoleProcessList")
 	procGetConsoleOutputCP = kernel32.NewProc("GetConsoleOutputCP")
 	procSetConsoleOutputCP = kernel32.NewProc("SetConsoleOutputCP")
+	procGetConsoleWindow   = kernel32.NewProc("GetConsoleWindow")
+	procShowWindow         = user32.NewProc("ShowWindow")
 
 	consoleHooksMu       sync.RWMutex
 	getStdInputHandleFn  = defaultGetStdInputHandle
+	getStdOutputHandleFn = defaultGetStdOutputHandle
+	getStdErrorHandleFn  = defaultGetStdErrorHandle
 	getConsoleModeFn     = windows.GetConsoleMode
 	setConsoleModeFn     = windows.SetConsoleMode
 	getConsoleOutputCPFn = defaultGetConsoleOutputCP
@@ -39,6 +44,14 @@ var (
 
 func defaultGetStdInputHandle() (windows.Handle, error) {
 	return windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+}
+
+func defaultGetStdOutputHandle() (windows.Handle, error) {
+	return windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
+}
+
+func defaultGetStdErrorHandle() (windows.Handle, error) {
+	return windows.GetStdHandle(windows.STD_ERROR_HANDLE)
 }
 
 func defaultGetConsoleOutputCP() (uint32, bool) {
@@ -60,6 +73,20 @@ func defaultSetConsoleOutputCP(cp uint32) bool {
 func callGetStdInputHandle() (windows.Handle, error) {
 	consoleHooksMu.RLock()
 	fn := getStdInputHandleFn
+	consoleHooksMu.RUnlock()
+	return fn()
+}
+
+func callGetStdOutputHandle() (windows.Handle, error) {
+	consoleHooksMu.RLock()
+	fn := getStdOutputHandleFn
+	consoleHooksMu.RUnlock()
+	return fn()
+}
+
+func callGetStdErrorHandle() (windows.Handle, error) {
+	consoleHooksMu.RLock()
+	fn := getStdErrorHandleFn
 	consoleHooksMu.RUnlock()
 	return fn()
 }
@@ -95,11 +122,17 @@ func callSetConsoleOutputCP(cp uint32) bool {
 // stubConsoleHooksForTest replaces Win32 console mode and output code page syscalls
 // with an isolated in-memory state machine so unit tests never mutate the host console.
 func stubConsoleHooksForTest() func() {
-	const fakeHandle = windows.Handle(0x7ace)
+	const (
+		fakeHandle    = windows.Handle(0x7ace)
+		fakeOutHandle = windows.Handle(0x7acf)
+		fakeErrHandle = windows.Handle(0x7ad0)
+	)
 	var (
-		stateMu sync.Mutex
-		curMode = uint32(windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_ECHO_INPUT | windows.ENABLE_QUICK_EDIT_MODE | windows.ENABLE_EXTENDED_FLAGS)
-		curCP   = uint32(936)
+		stateMu    sync.Mutex
+		curMode    = uint32(windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_ECHO_INPUT | windows.ENABLE_QUICK_EDIT_MODE | windows.ENABLE_EXTENDED_FLAGS)
+		curOutMode = uint32(windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT)
+		curErrMode = uint32(windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT)
+		curCP      = uint32(936)
 	)
 
 	quickEditMu.Lock()
@@ -112,6 +145,8 @@ func stubConsoleHooksForTest() func() {
 
 	consoleHooksMu.Lock()
 	origGetHandle := getStdInputHandleFn
+	origGetOutHandle := getStdOutputHandleFn
+	origGetErrHandle := getStdErrorHandleFn
 	origGetMode := getConsoleModeFn
 	origSetMode := setConsoleModeFn
 	origGetCP := getConsoleOutputCPFn
@@ -120,22 +155,40 @@ func stubConsoleHooksForTest() func() {
 	getStdInputHandleFn = func() (windows.Handle, error) {
 		return fakeHandle, nil
 	}
+	getStdOutputHandleFn = func() (windows.Handle, error) {
+		return fakeOutHandle, nil
+	}
+	getStdErrorHandleFn = func() (windows.Handle, error) {
+		return fakeErrHandle, nil
+	}
 	getConsoleModeFn = func(h windows.Handle, mode *uint32) error {
-		if h != fakeHandle {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		switch h {
+		case fakeHandle:
+			*mode = curMode
+		case fakeOutHandle:
+			*mode = curOutMode
+		case fakeErrHandle:
+			*mode = curErrMode
+		default:
 			return windows.ERROR_INVALID_HANDLE
 		}
-		stateMu.Lock()
-		*mode = curMode
-		stateMu.Unlock()
 		return nil
 	}
 	setConsoleModeFn = func(h windows.Handle, mode uint32) error {
-		if h != fakeHandle {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		switch h {
+		case fakeHandle:
+			curMode = mode
+		case fakeOutHandle:
+			curOutMode = mode
+		case fakeErrHandle:
+			curErrMode = mode
+		default:
 			return windows.ERROR_INVALID_HANDLE
 		}
-		stateMu.Lock()
-		curMode = mode
-		stateMu.Unlock()
 		return nil
 	}
 	getConsoleOutputCPFn = func() (uint32, bool) {
@@ -161,6 +214,8 @@ func stubConsoleHooksForTest() func() {
 
 		consoleHooksMu.Lock()
 		getStdInputHandleFn = origGetHandle
+		getStdOutputHandleFn = origGetOutHandle
+		getStdErrorHandleFn = origGetErrHandle
 		getConsoleModeFn = origGetMode
 		setConsoleModeFn = origSetMode
 		getConsoleOutputCPFn = origGetCP
@@ -318,6 +373,62 @@ func EnableUTF8Console() func() {
 			_ = callSetConsoleOutputCP(origCP)
 		})
 	}
+}
+
+// EnableVirtualTerminal enables ANSI SGR color & cursor processing
+// (ENABLE_VIRTUAL_TERMINAL_PROCESSING) on stdout and stderr handles in Windows
+// conhost / PowerShell 5.1 / Windows Terminal, restoring the original modes on exit.
+func EnableVirtualTerminal() func() {
+	type savedHandle struct {
+		h    windows.Handle
+		mode uint32
+	}
+	var saved []savedHandle
+	enableOne := func(getFn func() (windows.Handle, error)) {
+		h, err := getFn()
+		if err != nil || h == 0 || h == windows.InvalidHandle {
+			return
+		}
+		var mode uint32
+		if err := callGetConsoleMode(h, &mode); err != nil {
+			return
+		}
+		if (mode & windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 {
+			return
+		}
+		if err := callSetConsoleMode(h, mode|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
+			return
+		}
+		saved = append(saved, savedHandle{h: h, mode: mode})
+	}
+	enableOne(callGetStdOutputHandle)
+	enableOne(callGetStdErrorHandle)
+	if len(saved) == 0 {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, s := range saved {
+				_ = callSetConsoleMode(s.h, s.mode)
+			}
+		})
+	}
+}
+
+// HideConsoleWindow hides the dedicated console window created when double-clicking
+// the executable on classic Windows conhost so the user only sees the lightweight GUI.
+func HideConsoleWindow() bool {
+	if procGetConsoleWindow.Find() != nil || procShowWindow.Find() != nil {
+		return false
+	}
+	hwnd, _, _ := procGetConsoleWindow.Call()
+	if hwnd == 0 {
+		return false
+	}
+	const swHide = 0
+	procShowWindow.Call(hwnd, swHide)
+	return true
 }
 
 // ShouldPauseOnExit detects whether the executable was launched in its own

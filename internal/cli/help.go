@@ -40,6 +40,8 @@ func renderHelp(w io.Writer, topic CommandKind) {
 		printUninstallHelp(w)
 	case CommandUpdate:
 		printUpdateHelp(w)
+	case CommandGUI:
+		printGUIHelp(w)
 	default:
 		printRootHelp(w)
 	}
@@ -49,12 +51,14 @@ func printRootHelp(w io.Writer) {
 	fmt.Fprintln(w, `agent-onboard — AI 编程助手一键安装与配置工具（开源 · 免管理员 · 国内镜像直连）
 
 用法：
-  agent-onboard                  默认一键上手（体检 → 装运行环境与所选助手 → 配 Key）
-  agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
-  agent-onboard configure        重新修改接口地址、API Key 或默认模型
-  agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
+  agent-onboard                  在终端打开模块化主菜单；在 Windows 直接双击启动轻量图形界面
+  agent-onboard gui              强制启动轻量图形界面工作台（Edge 独立窗口 / 浏览器）
+  agent-onboard --cli            强制使用命令行模式（即使双击启动）
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
   agent-onboard install          仅安装便携版 Node.js 与指定 AI 助手 CLI
+  agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
+  agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
+  agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
 
@@ -67,6 +71,13 @@ func printRootHelp(w io.Writer) {
 
 提示：运行 "agent-onboard <子命令> --help" 可查看该子命令的详细选项。
 安全：API Key 仅保存在本机对应助手配置目录，支持交互隐藏输入或环境变量 AGENT_ONBOARD_API_KEY。`)
+}
+
+func printGUIHelp(w io.Writer) {
+	fmt.Fprintln(w, `用法：agent-onboard gui
+
+启动轻量图形界面工作台（纯本地 127.0.0.1 回环服务 + 随机一次性会话密钥），
+优先使用系统自带 Microsoft Edge 独立应用窗口打开，关闭窗口后自动退出且零后台残留。`)
 }
 
 func printDoctorHelp(w io.Writer) {
