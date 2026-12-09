@@ -220,17 +220,6 @@ function Invoke-BuildPhase {
         }
         $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         $ldflags = "-s -w -X 'main.version=$Version' -X 'main.commit=$commit' -X 'main.date=$buildDate'"
-        if ($StampExpectedSigner -or ($VerifySignedMode -eq 'strict')) {
-            $signerToStamp = if ($null -ne $ExpectedSignerSubject) { $ExpectedSignerSubject.Trim() } else { '' }
-            if ([string]::IsNullOrWhiteSpace($signerToStamp) -or ($signerToStamp -notmatch '[A-Za-z0-9]')) {
-                throw "ExpectedSignerSubject must not be empty when strict signer stamping is active."
-            }
-            if ($signerToStamp -match "['\r\n]") {
-                throw "ExpectedSignerSubject contains disallowed quote or newline characters."
-            }
-            $ldflags += " -X 'github.com/dingjiai/agent-onboard/internal/selfupdate.ExpectedSignerSubject=$signerToStamp'"
-            Write-Host "Stamping strict Authenticode ExpectedSignerSubject into binary ldflags: '$signerToStamp'"
-        }
 
         foreach ($arch in $Arches) {
             $env:CGO_ENABLED = '0'

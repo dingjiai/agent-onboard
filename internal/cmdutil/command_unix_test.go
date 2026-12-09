@@ -5,6 +5,7 @@ package cmdutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,22 @@ import (
 	"testing"
 	"time"
 )
+
+func isDeadOrZombiePID(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	if data, rErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); rErr == nil {
+		if idx := strings.LastIndexByte(string(data), ')'); idx >= 0 {
+			fields := strings.Fields(string(data)[idx+1:])
+			if len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func TestRunCommand_UnixProcessGroupKillsGrandchildTree(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -47,15 +64,13 @@ func TestRunCommand_UnixProcessGroupKillsGrandchildTree(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(grandPID, syscall.SIGKILL) })
 
-	// Poll briefly for kernel process reaper to finalize SIGKILL delivery.
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for {
-		err := syscall.Kill(grandPID, 0)
-		if errors.Is(err, syscall.ESRCH) {
+		if isDeadOrZombiePID(grandPID) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("grandchild pid %d survived process-group kill (kill(0) err=%v)", grandPID, err)
+			t.Fatalf("grandchild pid %d survived process-group kill", grandPID)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}

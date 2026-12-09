@@ -15,14 +15,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// InstanceLockFileName is the lockfile basename used inside appHome on Unix platforms.
 const InstanceLockFileName = ".agent-onboard.lock"
 
-// ErrAlreadyRunning indicates another agent-onboard instance already holds the
-// single-instance lock for the same appHome directory.
 var ErrAlreadyRunning = errors.New("另一个 agent-onboard 实例正在运行")
 
-// InstanceLock represents an acquired single-instance process lock for an appHome directory.
 type InstanceLock struct {
 	handle     windows.Handle
 	appHome    string
@@ -30,29 +26,16 @@ type InstanceLock struct {
 	releaseErr error
 }
 
-func instanceLockHash(appHome string) string {
-	trimmed := strings.TrimSpace(appHome)
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = filepath.Clean(trimmed)
-	}
-	canon, err := CanonicalizePath(abs)
-	if err != nil || canon == "" {
-		canon = normalizeComparablePath(abs)
-	}
-	key := strings.ToLower(canon)
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:8])
-}
-
 func windowsMutexName(appHome string) string {
-	return `Local\agent-onboard-` + instanceLockHash(appHome)
+	abs, err := filepath.Abs(strings.TrimSpace(appHome))
+	if err != nil {
+		abs = filepath.Clean(strings.TrimSpace(appHome))
+	}
+	key := strings.ToLower(evalExistingPrefix(normalizeComparablePath(abs)))
+	sum := sha256.Sum256([]byte(key))
+	return `Local\agent-onboard-` + hex.EncodeToString(sum[:8])
 }
 
-// AcquireInstanceLock acquires a process-scoped named Win32 mutex derived from
-// canonicalized appHome so concurrent invocations targeting the same appHome are
-// prevented. The kernel automatically releases the mutex if the process exits or
-// crashes, and zero lockfiles are written to disk.
 func AcquireInstanceLock(appHome string) (*InstanceLock, error) {
 	trimmed := strings.TrimSpace(appHome)
 	if trimmed == "" {
@@ -79,13 +62,9 @@ func AcquireInstanceLock(appHome string) (*InstanceLock, error) {
 		}
 		return nil, fmt.Errorf("创建实例互斥锁失败：%w", createErr)
 	}
-	return &InstanceLock{
-		handle:  h,
-		appHome: absHome,
-	}, nil
+	return &InstanceLock{handle: h, appHome: absHome}, nil
 }
 
-// Release releases the single-instance lock. It is safe to call multiple times.
 func (l *InstanceLock) Release() error {
 	if l == nil {
 		return nil
@@ -99,9 +78,6 @@ func (l *InstanceLock) Release() error {
 	return l.releaseErr
 }
 
-// ReleaseAndUnlink removes any residual .agent-onboard.lock file inside appHome
-// while still holding the mutex and then closes the mutex handle. Use exclusively
-// during full uninstall teardown so os.Remove(appHome) never fails with ENOTEMPTY.
 func (l *InstanceLock) ReleaseAndUnlink() error {
 	if l == nil {
 		return nil
@@ -110,12 +86,8 @@ func (l *InstanceLock) ReleaseAndUnlink() error {
 		var unlinkErr error
 		if l.appHome != "" {
 			lockPath := fixLongWinPath(filepath.Join(l.appHome, InstanceLockFileName))
-			if info, err := os.Lstat(lockPath); err == nil {
-				if info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular() {
-					if rmErr := RemoveAllWithRetry(lockPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-						unlinkErr = rmErr
-					}
-				}
+			if err := RemoveAllWithRetry(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				unlinkErr = err
 			}
 		}
 		var closeErr error

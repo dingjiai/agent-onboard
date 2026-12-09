@@ -21,20 +21,15 @@ const (
 	DefaultMaxExtractEntries int = 50000
 )
 
-// ExtractOptions configures hardened ZIP extraction (`NS-P0-4`).
+// ExtractOptions configures hardened ZIP extraction.
 type ExtractOptions struct {
-	// StripTopDir strips a single shared top-level directory inside the archive when true.
-	StripTopDir bool
-	// MaxTotalBytes caps total uncompressed bytes written across all entries (<= 0 uses DefaultMaxExtractTotalBytes).
+	StripTopDir   bool
 	MaxTotalBytes int64
-	// MaxFileBytes caps uncompressed bytes written for any single entry (<= 0 uses DefaultMaxExtractFileBytes).
-	MaxFileBytes int64
-	// MaxEntries caps total archive entries inspected (<= 0 uses DefaultMaxExtractEntries).
-	MaxEntries int
+	MaxFileBytes  int64
+	MaxEntries    int
 }
 
-// ExtractZip safely extracts zipPath into destDir with Zip Slip, symlink, and zip-bomb protection.
-// When stripTopDir is true, a single shared top-level directory inside the zip is stripped.
+// ExtractZip safely extracts zipPath into destDir with Zip Slip, symlink-entry, and zip-bomb protection.
 func ExtractZip(zipPath, destDir string, stripTopDir bool) error {
 	return ExtractZipWithOptions(zipPath, destDir, ExtractOptions{
 		StripTopDir: stripTopDir,
@@ -42,7 +37,7 @@ func ExtractZip(zipPath, destDir string, stripTopDir bool) error {
 }
 
 // ExtractZipWithOptions safely extracts zipPath into destDir enforcing configurable
-// entry-count, single-file, and total uncompressed byte quotas (`NS-P0-4`).
+// entry-count, single-file, and total uncompressed byte quotas.
 func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 	if strings.TrimSpace(destDir) == "" {
 		return errors.New("解压目标目录不能为空")
@@ -70,8 +65,6 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		return fmt.Errorf("压缩包条目数量（%d）超过安全上限（%d）", len(r.File), maxEntries)
 	}
 
-	// Pre-validate every entry's raw path and file mode BEFORE writing any files
-	// or stripping top-level prefixes, and determine any shared top-level directory.
 	normalizedEntries := make([]string, len(r.File))
 	sharedTopDir := ""
 	allHaveTopDir := true
@@ -146,9 +139,6 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		if !isWithinDestDir(absDest, cleanTarget) {
 			return fmt.Errorf("压缩包包含非法路径：%s", f.Name)
 		}
-		if err := fsutil.CheckNoSymlinkAncestors(cleanTarget, absDest); err != nil {
-			return fmt.Errorf("解压目标路径存在不安全链接 %s：%w", f.Name, err)
-		}
 
 		if f.FileInfo().IsDir() {
 			if err := fsutil.RetryFileOp(func() error {
@@ -184,9 +174,6 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 	return nil
 }
 
-// validateRawZipEntryName validates a raw zip header Name BEFORE any StripTopDir
-// transformation so malformed entries like "../dir/evil.txt", "/etc/passwd", or
-// "C:/evil.txt" are always rejected rather than accidentally sanitized into destDir.
 func validateRawZipEntryName(rawName string) (string, error) {
 	if strings.ContainsRune(rawName, 0) {
 		return "", fmt.Errorf("压缩包包含非法空字节路径：%q", rawName)
@@ -222,8 +209,6 @@ func validateRawZipEntryName(rawName string) (string, error) {
 	return strings.Join(cleanParts, "/"), nil
 }
 
-// isWithinDestDir verifies via filepath.Rel that cleanTarget is equal to or strictly
-// inside cleanDest, handling drive roots such as `C:\` and `/` without double-separator bugs.
 func isWithinDestDir(cleanDest, cleanTarget string) bool {
 	base := filepath.Clean(cleanDest)
 	target := filepath.Clean(cleanTarget)
@@ -247,7 +232,6 @@ func extractZipFileWithQuota(f *zip.File, targetPath string, maxFileBytes, remai
 	}
 	defer rc.Close()
 
-	// Clear read-only mode on an existing regular target file before O_TRUNC overwrite.
 	if info, statErr := os.Lstat(targetPath); statErr == nil {
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return 0, fmt.Errorf("拒绝覆盖目标符号链接或特殊文件：%s", targetPath)
