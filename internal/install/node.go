@@ -11,12 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -36,16 +34,6 @@ var fetchTextRetryDelay = time.Second
 var nodeVersionProbeTimeout = 10 * time.Second
 
 var reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-
-// RuntimeDir returns the canonical managed runtime directory (<appHome>/runtimes/<id>).
-func RuntimeDir(appHome, runtimeID string) string {
-	trimmed := strings.TrimSpace(appHome)
-	id := strings.ToLower(strings.TrimSpace(runtimeID))
-	if trimmed == "" || id == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Clean(trimmed), "runtimes", id)
-}
 
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
@@ -85,69 +73,21 @@ func (e nodeIndexEntry) hasFile(tag string) bool {
 	return false
 }
 
-func (n *NodeInstaller) resolvedMirrors() []string {
-	if explicit := strings.TrimRight(strings.TrimSpace(n.MirrorBaseURL), "/"); explicit != "" {
-		return []string{explicit}
-	}
-	source := DefaultNodeMirrors
-	if len(n.Mirrors) > 0 {
-		source = n.Mirrors
-	}
-	out := make([]string, 0, len(source))
-	for _, m := range source {
-		if clean := strings.TrimRight(strings.TrimSpace(m), "/"); clean != "" {
-			out = append(out, clean)
-		}
-	}
-	if len(out) == 0 {
-		return []string{DefaultNodeMirrorBase}
-	}
-	return out
-}
-
 // Install downloads, verifies SHA-256, extracts portable Node LTS into <AppHome>/runtimes/node,
 // updates user PATH, and verifies node -v.
 func (n *NodeInstaller) Install(ctx context.Context) error {
-	goos := n.TargetOS
-	if goos == "" {
-		goos = runtime.GOOS
+	goarch, err := validateWindowsArch(n.TargetOS, n.TargetArch, "便携 Node.js", "请先在本机通过包管理器或 Node 官网安装 Node.js 18+ 后重新运行。")
+	if err != nil {
+		return err
 	}
-	goarch := n.TargetArch
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
-	if goos != "windows" {
-		return &ui.UserError{
-			Title: "当前平台暂不支持自动便携安装 Node.js",
-			Cause: fmt.Sprintf("便携 Node 自动安装面向 Windows；当前平台为 %s/%s。", goos, goarch),
-			Fix:   []string{"请先在本机通过包管理器或 Node 官网安装 Node.js 18+ 后重新运行。"},
-		}
-	}
-
 	archTag := "x64"
 	if goarch == "arm64" {
 		archTag = "arm64"
-	} else if goarch != "amd64" {
-		return &ui.UserError{
-			Title:    "不支持的 CPU 架构",
-			Cause:    fmt.Sprintf("当前架构 %s 不受 Windows 便携 Node 支持。", goarch),
-			Fix:      []string{"请使用 64 位 Windows（x64 或 arm64）。"},
-			ExitCode: ui.ExitEnvBlocked,
-		}
 	}
 
-	appHome := strings.TrimSpace(n.AppHome)
-	if appHome == "" {
-		return errors.New("NodeInstaller: AppHome 不能为空")
-	}
-
-	nodeDir := RuntimeDir(appHome, "node")
-	stageDir := nodeDir + ".staging"
-	if _, err := fsutil.EnsureStrictDescendant(appHome, nodeDir); err != nil {
-		return fmt.Errorf("校验 Node.js 目标目录安全边界失败：%w", err)
-	}
-	if _, err := fsutil.EnsureStrictDescendant(appHome, stageDir); err != nil {
-		return fmt.Errorf("校验 Node.js 暂存目录安全边界失败：%w", err)
+	paths, err := resolveManagedRuntimePaths(n.AppHome, "node", "Node.js")
+	if err != nil {
+		return err
 	}
 
 	client := n.HTTPClient
@@ -155,23 +95,19 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		client = download.DefaultHTTPClient()
 	}
 
-	mirrors := n.resolvedMirrors()
-	cacheDir := filepath.Join(appHome, "cache")
-	if _, err := fsutil.EnsureStrictDescendant(appHome, cacheDir); err != nil {
-		return fmt.Errorf("校验 Node.js 缓存目录安全边界失败：%w", err)
-	}
-	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, cacheDir)
+	mirrors := resolveMirrors(n.MirrorBaseURL, n.Mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
+	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, paths.cacheDir)
 	if err != nil {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(nodeDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.runtimeDir), 0o755); err != nil {
 		return fmt.Errorf("创建运行时根目录失败：%w", err)
 	}
 
-	_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
-	if err := download.ExtractZip(zipPath, stageDir, true); err != nil {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+	_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
+	if err := download.ExtractZip(zipPath, paths.stageDir, true); err != nil {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: "解压 Node.js 压缩包失败",
 			Cause: err.Error(),
@@ -183,28 +119,14 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	// Remove PowerShell .ps1 shims in stageDir so default Restricted ExecutionPolicy on fresh Windows
 	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
 	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
-		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(stageDir, shim))
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, filepath.Join(paths.stageDir, shim))
 	}
 
 	// Verify node.exe in stageDir with a bounded timeout BEFORE swapping into nodeDir or mutating user PATH.
-	stageNodeExe := filepath.Join(stageDir, "node.exe")
-	probeTimeout := nodeVersionProbeTimeout
-	if probeTimeout <= 0 {
-		probeTimeout = 10 * time.Second
-	}
-	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
-	var out string
-	if n.Runner != nil {
-		out, err = n.Runner(probeCtx, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
-		if err == nil {
-			out = cmdutil.FirstVersionLine([]byte(out), nil)
-		}
-	} else {
-		out, err = cmdutil.RunVersionProbe(probeCtx, stageNodeExe, []string{"-v"}, nil)
-	}
-	probeCancel()
+	stageNodeExe := filepath.Join(paths.stageDir, "node.exe")
+	out, err := runBoundedVersionProbe(ctx, n.Runner, nodeVersionProbeTimeout, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
 	if err != nil {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: "Node.js 安装后自检未通过",
 			Cause: fmt.Sprintf("执行 %s -v 失败：%v（%s）", stageNodeExe, err, strings.TrimSpace(out)),
@@ -213,50 +135,22 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(stageDir, nodeDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
 		return fmt.Errorf("部署 Node.js 目录失败：%w", err)
 	}
-	_ = fsutil.RemoveStrictDescendant(appHome, zipPath)
+	_ = fsutil.RemoveStrictDescendant(paths.appHome, zipPath)
 
-	ver := strings.TrimSpace(out)
-	if n.State != nil {
-		rt := n.State.EnsureRuntime("node")
-		rt.InstallDir = nodeDir
-		rt.Version = ver
-		if agentID := strings.TrimSpace(n.UsedByAgent); agentID != "" {
-			n.State.AddRuntimeUser("node", agentID)
-		}
-	}
-
-	pathStore := n.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-	added, err := AddUserPathEntries(pathStore, []string{nodeDir})
-	if err != nil {
-		if n.State != nil && appHome != "" {
-			_ = state.Save(appHome, n.State)
-		}
-		return &ui.UserError{
-			Title: "写入当前用户 PATH 失败",
-			Cause: err.Error(),
-			Fix:   []string{"请检查安全软件是否拦截了当前用户环境变量修改，或手动将 " + nodeDir + " 加入用户 PATH。"},
-			Err:   err,
-		}
-	}
-
-	if n.State != nil {
-		for _, p := range added {
-			n.State.AddRuntimePathEntry("node", p)
-		}
-		n.State.AddRuntimePathEntry("node", nodeDir)
-		if appHome != "" {
-			if err := state.Save(appHome, n.State); err != nil {
-				return fmt.Errorf("保存 Node.js 安装状态失败：%w", err)
-			}
-		}
-	}
-	return nil
+	return recordRuntimeInstallAndPath(runtimeRegistration{
+		AppHome:     paths.appHome,
+		RuntimeID:   "node",
+		Label:       "Node.js",
+		InstallDir:  paths.runtimeDir,
+		PathDir:     paths.runtimeDir,
+		Version:     strings.TrimSpace(out),
+		UsedByAgent: n.UsedByAgent,
+		State:       n.State,
+		PathStore:   n.PathStore,
+	})
 }
 
 func (n *NodeInstaller) downloadPortableNodeArchive(
@@ -345,63 +239,10 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 	return zipPath, nil
 }
 
-// replaceDirectoryAtomically swaps stageDir into targetDir without deleting targetDir first.
-func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpath, newpath string) error) error {
-	if renameFn == nil {
-		renameFn = fsutil.RenameWithRetry
-	}
-	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
-		return err
-	}
-	oldDir := targetDir + ".old"
-	hadExisting := false
-	if _, err := os.Stat(targetDir); err == nil {
-		hadExisting = true
-		_ = fsutil.RemoveAllWithRetry(oldDir)
-		if err := renameFn(targetDir, oldDir); err != nil {
-			_ = fsutil.RemoveAllWithRetry(stageDir)
-			return fmt.Errorf("备份现有目录失败：%w", err)
-		}
-	}
-	if err := renameFn(stageDir, targetDir); err != nil {
-		if hadExisting {
-			if rbErr := renameFn(oldDir, targetDir); rbErr != nil {
-				_ = fsutil.RenameWithRetry(oldDir, targetDir)
-			}
-		}
-		_ = fsutil.RemoveAllWithRetry(stageDir)
-		return err
-	}
-	if hadExisting {
-		_ = fsutil.RemoveAllWithRetry(oldDir)
-	}
-	return nil
-}
-
 // Uninstall removes the managed portable Node directory (and any .old / .staging leftovers)
 // strictly within AppHome.
 func (n *NodeInstaller) Uninstall(_ context.Context) error {
-	appHome := strings.TrimSpace(n.AppHome)
-	nodeDir := RuntimeDir(appHome, "node")
-	if n.State != nil {
-		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
-			nodeDir = strings.TrimSpace(rt.InstallDir)
-		}
-	}
-	if err := fsutil.RemoveStrictDescendant(appHome, nodeDir); err != nil {
-		return fmt.Errorf("删除托管 Node.js 目录失败：%w", err)
-	}
-	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".old")
-	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".staging")
-	if runtimesRoot := filepath.Join(appHome, "runtimes"); runtimesRoot != "" {
-		if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
-			_ = os.Remove(runtimesRoot)
-		}
-	}
-	if n.State != nil {
-		n.State.RemoveRuntime("node")
-	}
-	return nil
+	return uninstallManagedRuntime(n.AppHome, "node", "Node.js", n.State)
 }
 
 type parsedNodeTriplet struct {

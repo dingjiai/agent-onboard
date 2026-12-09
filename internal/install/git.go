@@ -2,12 +2,10 @@ package install
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -77,81 +75,29 @@ type GitInstaller struct {
 func (g *GitInstaller) ID() string          { return "git" }
 func (g *GitInstaller) DisplayName() string { return "Git Bash（便携免管理员版）" }
 
-func (g *GitInstaller) resolvedMirrors() []string {
-	if explicit := strings.TrimRight(strings.TrimSpace(g.MirrorBaseURL), "/"); explicit != "" {
-		return []string{explicit}
+func portableGitAssetForArch(goarch string) (fileName, sha256Hex string) {
+	if goarch == "arm64" {
+		return fmt.Sprintf("PortableGit-%s-arm64.7z.exe", PinnedGitVersion), PinnedGitSHA256ARM64
 	}
-	source := DefaultGitMirrors
-	if len(g.Mirrors) > 0 {
-		source = g.Mirrors
-	}
-	out := make([]string, 0, len(source))
-	for _, m := range source {
-		if clean := strings.TrimRight(strings.TrimSpace(m), "/"); clean != "" {
-			out = append(out, clean)
-		}
-	}
-	if len(out) == 0 {
-		return []string{DefaultGitMirrorBase}
-	}
-	return out
-}
-
-func portableGitAssetForArch(goarch string) (fileName, sha256Hex string, err error) {
-	switch goarch {
-	case "amd64":
-		return fmt.Sprintf("PortableGit-%s-64-bit.7z.exe", PinnedGitVersion), PinnedGitSHA256AMD64, nil
-	case "arm64":
-		return fmt.Sprintf("PortableGit-%s-arm64.7z.exe", PinnedGitVersion), PinnedGitSHA256ARM64, nil
-	default:
-		return "", "", &ui.UserError{
-			Title:    "不支持的 CPU 架构",
-			Cause:    fmt.Sprintf("当前架构 %s 不受 Windows 便携版 Git Bash 支持。", goarch),
-			Fix:      []string{"请使用 64 位 Windows（x64 或 arm64）。"},
-			ExitCode: ui.ExitEnvBlocked,
-		}
-	}
+	return fmt.Sprintf("PortableGit-%s-64-bit.7z.exe", PinnedGitVersion), PinnedGitSHA256AMD64
 }
 
 // Install downloads, SHA-256 verifies, and silently extracts PortableGit into <AppHome>/runtimes/git,
 // registers <AppHome>/runtimes/git/cmd on user PATH, and records reference-counted state.
 func (g *GitInstaller) Install(ctx context.Context) error {
-	goos := strings.TrimSpace(g.TargetOS)
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	goarch := strings.TrimSpace(g.TargetArch)
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
-	if !strings.EqualFold(goos, "windows") {
-		return &ui.UserError{
-			Title: "当前平台无需托管 Windows 便携版 Git Bash",
-			Cause: fmt.Sprintf("便携版 Git Bash 自动托管仅面向 Windows；当前平台为 %s/%s。", goos, goarch),
-			Fix:   []string{"Linux / macOS 默认自带 bash，可直接使用。"},
-		}
-	}
-
-	assetName, expectedHash, err := portableGitAssetForArch(goarch)
+	goarch, err := validateWindowsArch(g.TargetOS, g.TargetArch, "便携版 Git Bash", "Linux / macOS 默认自带 bash，可直接使用。")
 	if err != nil {
 		return err
 	}
+
+	assetName, expectedHash := portableGitAssetForArch(goarch)
 	if customHash := strings.TrimSpace(g.ExpectedSHA256); customHash != "" {
 		expectedHash = customHash
 	}
 
-	appHome := strings.TrimSpace(g.AppHome)
-	if appHome == "" {
-		return errors.New("GitInstaller: AppHome 不能为空")
-	}
-
-	gitDir := RuntimeDir(appHome, "git")
-	stageDir := gitDir + ".staging"
-	cacheDir := filepath.Join(appHome, "cache")
-	for _, dir := range []string{gitDir, stageDir, cacheDir} {
-		if _, bErr := fsutil.EnsureStrictDescendant(appHome, dir); bErr != nil {
-			return fmt.Errorf("校验便携版 Git 目录安全边界失败：%w", bErr)
-		}
+	paths, err := resolveManagedRuntimePaths(g.AppHome, "git", "便携版 Git")
+	if err != nil {
+		return err
 	}
 
 	client := g.HTTPClient
@@ -159,21 +105,22 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		client = download.DefaultHTTPClient()
 	}
 
-	sfxPath, err := g.downloadArchive(ctx, client, g.resolvedMirrors(), assetName, expectedHash, cacheDir)
+	mirrors := resolveMirrors(g.MirrorBaseURL, g.Mirrors, DefaultGitMirrors, DefaultGitMirrorBase)
+	sfxPath, err := g.downloadArchive(ctx, client, mirrors, assetName, expectedHash, paths.cacheDir)
 	if err != nil {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(gitDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.runtimeDir), 0o755); err != nil {
 		return fmt.Errorf("创建运行时根目录失败：%w", err)
 	}
-	_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+	_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
+	if err := os.MkdirAll(paths.stageDir, 0o755); err != nil {
 		return fmt.Errorf("创建便携版 Git 暂存目录失败：%w", err)
 	}
 
-	if err := g.extractPortableGitSFX(ctx, sfxPath, stageDir); err != nil {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+	if err := g.extractPortableGitSFX(ctx, sfxPath, paths.stageDir); err != nil {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: "解压便携版 Git Bash 失败",
 			Cause: err.Error(),
@@ -185,9 +132,9 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	extractedRoot := stageDir
+	extractedRoot := paths.stageDir
 	if _, statErr := os.Stat(filepath.Join(extractedRoot, "bin", "bash.exe")); statErr != nil {
-		nested := filepath.Join(stageDir, "PortableGit")
+		nested := filepath.Join(paths.stageDir, "PortableGit")
 		if info, nErr := os.Stat(filepath.Join(nested, "bin", "bash.exe")); nErr == nil && !info.IsDir() {
 			extractedRoot = nested
 		}
@@ -199,7 +146,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	for _, reqBin := range []string{stageBash, stageUsrBash, stageGit} {
 		info, statErr := os.Stat(reqBin)
 		if statErr != nil || info.IsDir() {
-			_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+			_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 			return &ui.UserError{
 				Title: "便携版 Git Bash 安装后校验未通过",
 				Cause: fmt.Sprintf("解压目录缺少必需组件：%s", reqBin),
@@ -208,9 +155,9 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	gitVer, err := g.probeExtractedBinary(ctx, stageGit, "--version")
+	gitVer, err := runBoundedVersionProbe(ctx, g.Runner, gitVersionProbeTimeout, stageGit, []string{"--version"}, nil)
 	if err != nil {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: "便携版 Git 安装后自检未通过",
 			Cause: fmt.Sprintf("执行 %s --version 失败：%v", stageGit, err),
@@ -218,8 +165,8 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 			Err:   err,
 		}
 	}
-	if _, err := g.probeExtractedBinary(ctx, stageBash, "--version"); err != nil {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+	if _, err := runBoundedVersionProbe(ctx, g.Runner, gitVersionProbeTimeout, stageBash, []string{"--version"}, nil); err != nil {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: "便携版 Git Bash 自检未通过",
 			Cause: fmt.Sprintf("执行 %s --version 失败：%v", stageBash, err),
@@ -228,58 +175,29 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(extractedRoot, gitDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(extractedRoot, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
 		return fmt.Errorf("部署便携版 Git Bash 目录失败：%w", err)
 	}
-	if extractedRoot != stageDir {
-		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+	if extractedRoot != paths.stageDir {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 	}
-	_ = fsutil.RemoveStrictDescendant(appHome, sfxPath)
+	_ = fsutil.RemoveStrictDescendant(paths.appHome, sfxPath)
 
 	ver := strings.TrimSpace(gitVer)
 	if ver == "" {
 		ver = PinnedGitVersion
 	}
-	gitCmdDir := filepath.Join(gitDir, "cmd")
-
-	if g.State != nil {
-		rt := g.State.EnsureRuntime("git")
-		rt.InstallDir = gitDir
-		rt.Version = ver
-		if agentID := strings.TrimSpace(g.UsedByAgent); agentID != "" {
-			g.State.AddRuntimeUser("git", agentID)
-		}
-	}
-
-	pathStore := g.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-	added, err := AddUserPathEntries(pathStore, []string{gitCmdDir})
-	if err != nil {
-		if g.State != nil && appHome != "" {
-			_ = state.Save(appHome, g.State)
-		}
-		return &ui.UserError{
-			Title: "写入便携版 Git 用户 PATH 失败",
-			Cause: err.Error(),
-			Fix:   []string{"请手动将 " + gitCmdDir + " 加入当前用户 PATH。"},
-			Err:   err,
-		}
-	}
-
-	if g.State != nil {
-		for _, p := range added {
-			g.State.AddRuntimePathEntry("git", p)
-		}
-		g.State.AddRuntimePathEntry("git", gitCmdDir)
-		if appHome != "" {
-			if err := state.Save(appHome, g.State); err != nil {
-				return fmt.Errorf("保存便携版 Git 安装状态失败：%w", err)
-			}
-		}
-	}
-	return nil
+	return recordRuntimeInstallAndPath(runtimeRegistration{
+		AppHome:     paths.appHome,
+		RuntimeID:   "git",
+		Label:       "便携版 Git",
+		InstallDir:  paths.runtimeDir,
+		PathDir:     filepath.Join(paths.runtimeDir, "cmd"),
+		Version:     ver,
+		UsedByAgent: g.UsedByAgent,
+		State:       g.State,
+		PathStore:   g.PathStore,
+	})
 }
 
 func (g *GitInstaller) downloadArchive(
@@ -335,45 +253,7 @@ func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageD
 	return nil
 }
 
-func (g *GitInstaller) probeExtractedBinary(ctx context.Context, binPath, flagArg string) (string, error) {
-	timeout := gitVersionProbeTimeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	if g.Runner != nil {
-		out, err := g.Runner(probeCtx, binPath, []string{flagArg}, nil)
-		if err != nil {
-			return "", err
-		}
-		return cmdutil.FirstVersionLine([]byte(out), nil), nil
-	}
-	return cmdutil.RunVersionProbe(probeCtx, binPath, []string{flagArg}, nil)
-}
-
 // Uninstall removes the managed portable Git directory strictly within AppHome.
 func (g *GitInstaller) Uninstall(_ context.Context) error {
-	appHome := strings.TrimSpace(g.AppHome)
-	gitDir := RuntimeDir(appHome, "git")
-	if g.State != nil {
-		if rt := g.State.Runtimes["git"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
-			gitDir = strings.TrimSpace(rt.InstallDir)
-		}
-	}
-	if err := fsutil.RemoveStrictDescendant(appHome, gitDir); err != nil {
-		return fmt.Errorf("删除托管 Git Bash 目录失败：%w", err)
-	}
-	_ = fsutil.RemoveStrictDescendant(appHome, gitDir+".old")
-	_ = fsutil.RemoveStrictDescendant(appHome, gitDir+".staging")
-	if runtimesRoot := filepath.Join(appHome, "runtimes"); runtimesRoot != "" {
-		if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
-			_ = os.Remove(runtimesRoot)
-		}
-	}
-	if g.State != nil {
-		g.State.RemoveRuntime("git")
-	}
-	return nil
+	return uninstallManagedRuntime(g.AppHome, "git", "Git Bash", g.State)
 }
