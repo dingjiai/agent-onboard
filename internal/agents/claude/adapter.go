@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -51,6 +52,7 @@ func (a *Adapter) Meta() agent.Meta {
 		ManagedSubdir:      ManagedSubdir,
 		InstallSourceLabel: "国内 npm 镜像",
 		MinNodeMajor:       MinNodeMajor,
+		NeedsGitBash:       true,
 		Protocol:           provider.ProtocolAnthropicMessages,
 		SensitiveFileNames: []string{
 			"settings.json",
@@ -145,8 +147,8 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 			notice := detect.CheckItem{
 				Name:     gitBashCheckName,
 				Status:   detect.StatusWarn,
-				Detail:   "未检测到 Git for Windows（Git Bash）；Claude Code 在 Windows 上运行依赖它（不阻断本次安装与配置）。",
-				Fix:      "请先前往 https://git-scm.com/downloads/win 安装 Git（一路默认下一步即可），装完后新开终端输入 claude 即可使用。",
+				Detail:   "未检测到 Git for Windows（Git Bash）；安装阶段将自动从国内镜像配置免管理员便携版 Git Bash。",
+				Fix:      "运行 agent-onboard install --agent claude 自动配置便携版 Git Bash，或前往 https://npmmirror.com/mirrors/git-for-windows/（官方 https://git-scm.com/downloads/win）手动安装。",
 				Blocking: false,
 			}
 			res.CheckItems = append(res.CheckItems, notice)
@@ -223,6 +225,11 @@ func (a *Adapter) recordAgentState(deps agent.RuntimeDeps, st *state.State) {
 	if !slices.Contains(ag.RequiredRuntimes, "node") {
 		ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
 	}
+	if managedBash := install.GitBashPath(deps.AppHome); managedBash != "" {
+		if info, err := os.Stat(managedBash); err == nil && !info.IsDir() && !slices.Contains(ag.RequiredRuntimes, "git") {
+			ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
+		}
+	}
 	st.MarkAgentStep(AgentID, "install")
 }
 
@@ -273,7 +280,7 @@ func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteRes
 	if hasMissingGitBashWarning(det) {
 		info.PrereqWarnings = []string{
 			"[提示] 当前未检测到 Git for Windows（Git Bash），Claude Code 在 Windows 上运行依赖它：",
-			" • 请先前往 https://git-scm.com/downloads/win 安装 Git（一路默认下一步即可）",
+			" • 请先前往 https://npmmirror.com/mirrors/git-for-windows/ 或 https://git-scm.com/downloads/win 安装 Git（一路默认下一步即可）",
 			" • 装完后新开终端输入 claude 即可使用，无需重新运行本工具",
 		}
 	}

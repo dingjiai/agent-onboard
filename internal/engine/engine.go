@@ -47,6 +47,8 @@ type Engine struct {
 	AgentHomeRoot        string
 	HTTPClient           *http.Client
 	NodeMirrorBase       string
+	GitMirrorBase        string
+	GitSHA256Override    string
 	NpmRegistry          string
 	UpdateBaseURL        string
 	UpdateBases          []string
@@ -55,6 +57,8 @@ type Engine struct {
 	PathStore            install.PathStore
 	MachinePathStore     install.PathStore
 	Runner               install.CommandRunner
+	GitExtractFn         func(ctx context.Context, sfxExe, stageDir string) error
+	LaunchWorkspaceFn    func(req WorkspaceLaunchRequest) error
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit

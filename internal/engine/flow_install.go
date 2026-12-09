@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -17,7 +18,7 @@ import (
 )
 
 // RunOnboarding executes the novice onboarding wizard with fail-fast upfront key/protocol
-// validation BEFORE any lengthy runtime/CLI downloads.
+// validation BEFORE any lengthy runtime/CLI downloads, followed by one-key workspace launch.
 func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error {
 	return e.withInstanceLock(func() error {
 		var (
@@ -95,6 +96,10 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	if err != nil {
 		return err
 	}
+	if strings.EqualFold(e.resolvedTargetOS(rep), "windows") && meta.NeedsGitBash && det != nil && det.CompanionFound &&
+		isInsideDir(det.CompanionPath, install.RuntimeDir(e.AppHome, "git")) {
+		prep.writeOpts.GitBashPath = det.CompanionPath
+	}
 	writeRes, err := e.commitConfiguration(adapter, prep)
 	if err != nil {
 		return err
@@ -102,6 +107,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 
 	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
 	e.printWrapUpForAgent(adapter, rep, det, writeRes)
+	e.offerWorkspaceLaunch(adapter, rep, det, cfgOpts)
 	return nil
 }
 
@@ -110,7 +116,7 @@ func (e *Engine) RunInstall(ctx context.Context) (*detect.Report, error) {
 	return e.RunInstallWithOptions(ctx, InstallOptions{})
 }
 
-// RunInstallWithOptions detects missing components and installs portable Node LTS (if required) and the selected agent CLI.
+// RunInstallWithOptions detects missing components and installs portable runtimes and the selected agent CLI.
 func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions) (*detect.Report, error) {
 	var rep *detect.Report
 	err := e.withInstanceLock(func() error {
@@ -254,6 +260,87 @@ func (e *Engine) runInstallForAgent(
 		}
 	}
 
+	if det == nil {
+		det = &agent.DetectResult{AgentID: meta.ID, NeedsInstall: true}
+	}
+
+	// Wave 5 (B3): Auto-host domestic-mirror portable Git Bash on Windows when required by agent (e.g. Claude Code).
+	managedGitDir := install.RuntimeDir(e.AppHome, "git")
+	if targetOS == "windows" && meta.NeedsGitBash {
+		if !det.CompanionFound {
+			e.UI.Info("正在从国内镜像下载并配置便携版 Git Bash（免管理员权限）...")
+			lastGitPct := -1
+			targetArch := ""
+			if rep != nil {
+				targetArch = rep.OS.GOARCH
+			}
+			gitInst := &install.GitInstaller{
+				AppHome:        e.AppHome,
+				State:          st,
+				UsedByAgent:    meta.ID,
+				MirrorBaseURL:  e.GitMirrorBase,
+				ExpectedSHA256: e.GitSHA256Override,
+				HTTPClient:     dlClient,
+				PathStore:      userStore,
+				Runner:         e.Runner,
+				ExtractFn:      e.GitExtractFn,
+				TargetOS:       targetOS,
+				TargetArch:     targetArch,
+				Progress: func(done, total int64) {
+					if total <= 0 {
+						return
+					}
+					pct := int(done * 100 / total)
+					if pct/20 != lastGitPct/20 || pct == 100 {
+						lastGitPct = pct
+						e.UI.Printf("  下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+					}
+				},
+			}
+			if err := gitInst.Install(ctx); err != nil {
+				if ctx.Err() != nil {
+					return rep, det, err
+				}
+				e.UI.Warn(fmt.Sprintf("自动配置便携版 Git Bash 未成功（%v），将继续完成 %s 安装；稍后手动安装 Git for Windows 即可使用。", err, meta.DisplayName))
+			} else {
+				bashExe := install.GitBashPath(e.AppHome)
+				det.CompanionFound = true
+				det.CompanionPath = bashExe
+				det.InstallNotice = nil
+				det.ExtraNotes = nil
+				ag := st.EnsureAgent(meta.ID)
+				if !slices.Contains(ag.RequiredRuntimes, "git") {
+					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
+				}
+				if err := state.Save(e.AppHome, st); err != nil {
+					return rep, det, err
+				}
+				e.UI.OK("便携版 Git Bash 安装并校验通过：" + bashExe)
+			}
+		} else if isInsideDir(det.CompanionPath, managedGitDir) {
+			gitCmdDir := install.GitCmdDir(e.AppHome)
+			added, addErr := install.AddUserPathEntries(userStore, []string{gitCmdDir})
+			if addErr == nil {
+				rt := st.EnsureRuntime("git")
+				rt.InstallDir = managedGitDir
+				if rt.Version == "" {
+					rt.Version = install.PinnedGitVersion
+				}
+				for _, p := range added {
+					st.AddRuntimePathEntry("git", p)
+				}
+				st.AddRuntimePathEntry("git", gitCmdDir)
+				st.AddRuntimeUser("git", meta.ID)
+				ag := st.EnsureAgent(meta.ID)
+				if !slices.Contains(ag.RequiredRuntimes, "git") {
+					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
+				}
+				_ = state.Save(e.AppHome, st)
+			}
+			e.UI.OK("复用托管便携版 Git Bash：" + det.CompanionPath)
+		}
+	}
+
 	var proxyPtr *netutil.ProxyConfig
 	if proxyCfg.Mode != "" || proxyCfg.HTTPProxy != "" || proxyCfg.HTTPSProxy != "" {
 		pc := proxyCfg
@@ -261,9 +348,6 @@ func (e *Engine) runInstallForAgent(
 	}
 	deps := e.agentRuntimeDeps(adapter, dlClient, proxyPtr, targetOS, nil)
 	deps.UsingManagedNode = usingManagedNode
-	if det == nil {
-		det = &agent.DetectResult{AgentID: meta.ID, NeedsInstall: true}
-	}
 
 	needInstall := !det.Installed || det.NeedsInstall
 	if needInstall {
@@ -287,6 +371,12 @@ func (e *Engine) runInstallForAgent(
 		}
 		if usingManagedNode {
 			st.AddRuntimeUser("node", meta.ID)
+		}
+		if det.CompanionFound && isInsideDir(det.CompanionPath, managedGitDir) {
+			st.AddRuntimeUser("git", meta.ID)
+			if !slices.Contains(ag.RequiredRuntimes, "git") {
+				ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
+			}
 		}
 		st.MarkAgentStep(meta.ID, "install")
 		if err := state.Save(e.AppHome, st); err != nil {

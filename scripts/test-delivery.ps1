@@ -1,4 +1,4 @@
-# agent-onboard isolated delivery, bootstrap, release, R2, and polyglot verification suite.
+# agent-onboard isolated delivery, bootstrap, release, R2, and Worker User-Agent routing verification suite.
 # Runs identically under Windows PowerShell 5.1 (`powershell`) and PowerShell 7+ (`pwsh`).
 # Strictly obeys .agents/rules/testing-hygiene.md: zero touches to host .codex, .claude,
 # %LOCALAPPDATA%\agent-onboard, go env -w, or HKCU\Environment\Path; all runtime state
@@ -152,7 +152,8 @@ function Invoke-ScriptInRunspace {
 Write-Host "[$psEditionLabel] [1/10] Running static script & workflow hygiene gate..."
 
 $installScriptPath = Join-Path $repoRoot 'scripts\install.ps1'
-$polyglotBuilderPath = Join-Path $repoRoot 'scripts\build-polyglot.ps1'
+$webBuilderPath = Join-Path $repoRoot 'scripts\build-web.ps1'
+$workerJsPath = Join-Path $repoRoot 'web\worker.js'
 $releaseBuilderPath = Join-Path $repoRoot 'scripts\build-release.ps1'
 $publishR2Path = Join-Path $repoRoot 'scripts\publish-r2.ps1'
 $templateHtmlPath = Join-Path $repoRoot 'web\index.template.html'
@@ -160,9 +161,15 @@ $releaseYmlPath = Join-Path $repoRoot '.github\workflows\release.yml'
 $ciYmlPath = Join-Path $repoRoot '.github\workflows\ci.yml'
 
 $installBytes = Assert-AsciiNoBomFile -Path $installScriptPath -Label 'scripts/install.ps1'
-[void](Assert-AsciiNoBomFile -Path $polyglotBuilderPath -Label 'scripts/build-polyglot.ps1')
+[void](Assert-AsciiNoBomFile -Path $webBuilderPath -Label 'scripts/build-web.ps1')
 [void](Assert-AsciiNoBomFile -Path $publishR2Path -Label 'scripts/publish-r2.ps1')
-[void](Assert-AsciiNoBomFile -Path $templateHtmlPath -Label 'web/index.template.html')
+if (-not (Test-Path -LiteralPath $workerJsPath)) {
+    throw "Cloudflare Worker router web/worker.js not found."
+}
+$tmplBytes = [System.IO.File]::ReadAllBytes($templateHtmlPath)
+if ($tmplBytes.Length -ge 3 -and $tmplBytes[0] -eq 0xEF -and $tmplBytes[1] -eq 0xBB -and $tmplBytes[2] -eq 0xBF) {
+    throw "web/index.template.html must not contain a UTF-8 BOM."
+}
 
 $installScriptText = [System.Text.Encoding]::ASCII.GetString($installBytes)
 if ($installScriptText -match 'Codex CLI') {
@@ -689,7 +696,7 @@ if (`$Mode -ne 'FullLanguage') {
     # (4c) Custom R2 primary mirror -> GitHub Releases mirror fallback (DL-P1-3)
     $customR2Html = Join-Path $tmpDir 'r2-custom\index.html'
     $customR2Ps1 = Join-Path $tmpDir 'r2-custom\install.ps1'
-    & $polyglotBuilderPath `
+    & $webBuilderPath `
         -OutputPath $customR2Html `
         -ScriptOutputPath $customR2Ps1 `
         -PublicBaseUrl 'https://r2.custom.example.com' `
@@ -1189,46 +1196,84 @@ exit /b 0
     }
 
     # ========================================================================
-    # 10. Polyglot Dual-Output Builder + Bare Loopback irm AST Verification
+    # 10. Pure Web/Script Dual-Output Builder + Edge User-Agent Routing Verification
     # ========================================================================
-    Write-Host "[$psEditionLabel] [10/10] Testing scripts/build-polyglot.ps1 dual output & bare irm AST validity..."
-    $polyDir = Join-Path $tmpDir 'polyglot'
-    $stableHtml = Join-Path $polyDir 'index.html'
-    $stablePs1 = Join-Path $polyDir 'install.ps1'
-    $betaHtml = Join-Path $polyDir 'beta\index.html'
-    $betaPs1 = Join-Path $polyDir 'beta\install.ps1'
+    Write-Host "[$psEditionLabel] [10/10] Testing scripts/build-web.ps1 pure separation & User-Agent routing..."
+    $webOutDir = Join-Path $tmpDir 'web-dist'
+    $stableHtml = Join-Path $webOutDir 'index.html'
+    $stablePs1 = Join-Path $webOutDir 'install.ps1'
+    $betaHtml = Join-Path $webOutDir 'beta\index.html'
+    $betaPs1 = Join-Path $webOutDir 'beta\install.ps1'
 
-    & $polyglotBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -Version 'v0.0.0-ci'
-    & $polyglotBuilderPath -OutputPath $betaHtml -ScriptOutputPath $betaPs1 -Version 'v0.0.0-ci' -Beta
+    & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -Version 'v0.0.0-ci'
+    & $webBuilderPath -OutputPath $betaHtml -ScriptOutputPath $betaPs1 -Version 'v0.0.0-ci' -Beta
 
-    $polyPort = Get-FreeLoopbackPort
-    $polyListener = [System.Net.HttpListener]::new()
-    $polyListener.Prefixes.Add("http://127.0.0.1:$polyPort/")
-    $polyListener.Start()
-    $stableBytes = [System.IO.File]::ReadAllBytes($stableHtml)
-    $betaBytes = [System.IO.File]::ReadAllBytes($betaHtml)
+    foreach ($htmlFile in @($stableHtml, $betaHtml)) {
+        $htmlText = [System.IO.File]::ReadAllText($htmlFile, [System.Text.Encoding]::UTF8)
+        if (-not $htmlText.StartsWith('<!DOCTYPE html>', [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected clean <!DOCTYPE html> in $htmlFile."
+        }
+        if ($htmlText.IndexOf('<#', [System.StringComparison]::Ordinal) -ge 0) {
+            throw "Landing page $htmlFile must contain zero PowerShell polyglot block comments."
+        }
+    }
+    foreach ($psFile in @($stablePs1, $betaPs1)) {
+        [void](Assert-AsciiNoBomFile -Path $psFile -Label $psFile)
+        [void](Assert-PowerShellSyntaxFile -Path $psFile)
+        $psText = [System.IO.File]::ReadAllText($psFile, [System.Text.Encoding]::ASCII)
+        if ($psText.IndexOf('<html', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "Bootstrap script $psFile must contain zero HTML markup."
+        }
+    }
 
-    $polyPs = [powershell]::Create()
-    $polyAsync = $null
+    $edgePort = Get-FreeLoopbackPort
+    $edgeListener = [System.Net.HttpListener]::new()
+    $edgeListener.Prefixes.Add("http://127.0.0.1:$edgePort/")
+    $edgeListener.Start()
+    $stablePsBytes = [System.IO.File]::ReadAllBytes($stablePs1)
+    $betaPsBytes = [System.IO.File]::ReadAllBytes($betaPs1)
+    $stableHtmlBytes = [System.IO.File]::ReadAllBytes($stableHtml)
+
+    $edgePs = [powershell]::Create()
+    $edgeAsync = $null
     try {
-        [void]$polyPs.AddScript({
-            param($Listener, $StableBytes, $BetaBytes)
-            for ($i = 0; $i -lt 2; $i++) {
+        [void]$edgePs.AddScript({
+            param($Listener, $StablePs, $BetaPs, $StableHtml)
+            for ($i = 0; $i -lt 3; $i++) {
                 $ctx = $Listener.GetContext()
                 $resp = $ctx.Response
-                $resp.ContentType = 'text/html; charset=utf-8'
-                $payload = if ($ctx.Request.Url.AbsolutePath -like '/beta*') { $BetaBytes } else { $StableBytes }
+                $ua = [string]$ctx.Request.UserAgent
+                $isCli = $ua -match '(?i)\b(PowerShell|WindowsPowerShell|curl|Wget)\b'
+                if ($ctx.Request.Url.AbsolutePath -like '/beta*') {
+                    $resp.ContentType = 'text/plain; charset=utf-8'
+                    $payload = $BetaPs
+                } elseif ($isCli) {
+                    $resp.ContentType = 'text/plain; charset=utf-8'
+                    $payload = $StablePs
+                } else {
+                    $resp.ContentType = 'text/html; charset=utf-8'
+                    $payload = $StableHtml
+                }
                 $resp.ContentLength64 = $payload.Length
                 $resp.OutputStream.Write($payload, 0, $payload.Length)
                 $resp.OutputStream.Close()
             }
-        }).AddArgument($polyListener).AddArgument($stableBytes).AddArgument($betaBytes)
-        $polyAsync = $polyPs.BeginInvoke()
+        }).AddArgument($edgeListener).AddArgument($stablePsBytes).AddArgument($betaPsBytes).AddArgument($stableHtmlBytes)
+        $edgeAsync = $edgePs.BeginInvoke()
 
-        # Intentionally call bare Invoke-RestMethod WITHOUT -UseBasicParsing!
-        $stableResp = Invoke-RestMethod -Uri "http://127.0.0.1:$polyPort/" -TimeoutSec 10
-        $betaResp = Invoke-RestMethod -Uri "http://127.0.0.1:$polyPort/beta" -TimeoutSec 10
+        $stableResp = Invoke-RestMethod -Uri "http://127.0.0.1:$edgePort/" -TimeoutSec 10
+        $betaResp = Invoke-RestMethod -Uri "http://127.0.0.1:$edgePort/beta" -TimeoutSec 10
+        $browserReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$edgePort/")
+        $browserReq.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        $browserHttpResp = $browserReq.GetResponse()
+        $browserStream = New-Object System.IO.StreamReader($browserHttpResp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $browserBody = $browserStream.ReadToEnd()
+        $browserStream.Close()
+        $browserHttpResp.Close()
 
+        if (-not $browserBody.StartsWith('<!DOCTYPE html>', [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Browser User-Agent did not receive clean <!DOCTYPE html> landing page."
+        }
         foreach ($pair in @(
             @{ Name = 'stable'; Body = $stableResp; MustContain = "'https://get.dingjiai.com'"; Channel = "`$channel = 'stable'" },
             @{ Name = 'beta';   Body = $betaResp;   MustContain = "'https://get.dingjiai.com/beta'"; Channel = "`$channel = 'beta'" }
@@ -1236,26 +1281,22 @@ exit /b 0
             if ($pair['Body'] -isnot [System.String]) {
                 throw "Bare irm for $($pair['Name']) returned $($pair['Body'].GetType().FullName) instead of [System.String]."
             }
-            if (-not $pair['Body'].StartsWith('<#', [System.StringComparison]::Ordinal)) {
-                throw "Polyglot $($pair['Name']) response does not start with byte-0 '<#'."
-            }
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseInput($pair['Body'], [ref]$tokens, [ref]$errors)
             if ($errors -and $errors.Count -gt 0) {
-                $msgs = $errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }
-                throw "AST parse error(s) in $($pair['Name']) irm response:`n$($msgs -join "`n")"
+                throw "AST parse error(s) in $($pair['Name']) irm response."
             }
             if ($pair['Body'].IndexOf($pair['MustContain'], [System.StringComparison]::Ordinal) -lt 0 -or
                 $pair['Body'].IndexOf($pair['Channel'], [System.StringComparison]::Ordinal) -lt 0) {
                 throw "irm $($pair['Name']) response missing expected channel markers."
             }
         }
-        [void]$polyPs.EndInvoke($polyAsync)
+        [void]$edgePs.EndInvoke($edgeAsync)
     } finally {
-        try { $polyListener.Stop() } catch {}
-        try { $polyListener.Close() } catch {}
-        try { $polyPs.Dispose() } catch {}
+        try { $edgeListener.Stop() } catch {}
+        try { $edgeListener.Close() } catch {}
+        try { $edgePs.Dispose() } catch {}
     }
 
     Write-Host "[$psEditionLabel] ALL 10 DELIVERY & BOOTSTRAP VERIFICATION SUITES PASSED WITH ZERO HOST TRACES!" -ForegroundColor Green

@@ -141,8 +141,7 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 
 // Write backs up original files on first touch (.bak), atomically writes settings.json
 // (exclusively persisting ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN + both env.ANTHROPIC_MODEL
-// and top-level "model") and .claude.json (hasCompletedOnboarding=true + customApiKeyResponses.approved
-// tail-20 fingerprint when using ANTHROPIC_API_KEY to eliminate first-launch English confirmation popups).
+// and top-level "model" + optional env.CLAUDE_CODE_GIT_BASH_PATH) and .claude.json.
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -200,6 +199,11 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	}
 	if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 		return nil, err
+	}
+	if opts.GitBashPath != "" {
+		if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, opts.GitBashPath); err != nil {
+			return nil, err
+		}
 	}
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
@@ -386,8 +390,15 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 			return nil, err
 		}
 	}
+	gitBashPath, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
 
-	cfg := &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: model, AuthMode: authMode}
+	cfg := &config.CurrentConfig{
+		BaseURL:     baseURL,
+		APIKey:      apiKey,
+		Model:       model,
+		AuthMode:    authMode,
+		GitBashPath: gitBashPath,
+	}
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: "Claude Code 配置不完整，无法执行验活",

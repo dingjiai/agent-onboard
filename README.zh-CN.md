@@ -141,7 +141,7 @@ internal/
   download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、带配额保护的 ZIP 解压、WinINET 与 net/netip NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、带双向引用计数迁移的 v2 状态存储
   ui/, fsutil/, redact/    中文终端交互与 UserError、原子写/NTFS DACL/文件锁/目录围栏、全仓唯一脱敏底座
-scripts/, web/, winres/    引导脚本 install.ps1、构建/Polyglot/R2 发布脚本、交付测试 test-delivery.ps1、VM 验收与 PE 资源
+scripts/, web/, winres/    引导脚本 install.ps1、构建/网页与脚本分离/R2 发布脚本、Cloudflare Worker 边缘分流、交付测试 test-delivery.ps1、VM 验收与 PE 资源
 ```
 
 ## 本地开发与测试
@@ -154,7 +154,7 @@ go vet ./...
 go test -count=1 ./...
 
 # 运行包含 10 大套件的隔离交付验证（覆盖 install.ps1 FullLanguage/ConstrainedLanguage、
-# R2 密钥原子性门禁、build-release.ps1 打包校验与 HTML+PS Polyglot 裸 irm AST 验证）：
+# R2 密钥原子性门禁、build-release.ps1 打包校验与 Worker User-Agent 分流与纯洁脚本 AST 验证）：
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 # 可选：在 PowerShell 7+ (pwsh) 下同步验证
 pwsh -NoProfile -File scripts/test-delivery.ps1

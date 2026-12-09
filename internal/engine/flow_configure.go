@@ -12,6 +12,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -369,11 +370,12 @@ func (e *Engine) prepareConfiguration(
 		deps:   deps,
 		writer: writer,
 		writeOpts: config.WriteOptions{
-			BaseURL:  probeRes.ResolvedBaseURL,
-			APIKey:   apiKey,
-			Model:    selectedModel,
-			TargetOS: targetOS,
-			AuthMode: config.AuthMode(probeRes.AuthMode),
+			BaseURL:     probeRes.ResolvedBaseURL,
+			APIKey:      apiKey,
+			Model:       selectedModel,
+			TargetOS:    targetOS,
+			AuthMode:    config.AuthMode(probeRes.AuthMode),
+			GitBashPath: e.managedGitBashForWrite(targetOS, meta.NeedsGitBash),
 		},
 	}, false, nil
 }
@@ -527,4 +529,16 @@ func looksLikeModelID(s string) bool {
 		}
 	}
 	return hasAlpha && hasSepOrDigit
+}
+
+func (e *Engine) managedGitBashForWrite(targetOS string, needsGitBash bool) string {
+	if !needsGitBash || !strings.EqualFold(targetOS, "windows") {
+		return ""
+	}
+	if p := install.GitBashPath(e.AppHome); p != "" {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	return ""
 }

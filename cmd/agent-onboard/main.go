@@ -229,7 +229,8 @@ func runWithDeps(args []string, deps runDeps) int {
 
 	closeLogger()
 	restoreConsole()
-	if !inv.JSONMode && ctx.Err() == nil && deps.pauseBeforeExit != nil {
+	skipPause := err == nil && printer != nil && printer.SkipExitPause
+	if !inv.JSONMode && !skipPause && ctx.Err() == nil && deps.pauseBeforeExit != nil {
 		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}
 

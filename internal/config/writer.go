@@ -26,11 +26,12 @@ type DefaultPreview struct {
 // WriteOptions holds the connection elements, authentication mode, and platform facts
 // to apply to a client configuration.
 type WriteOptions struct {
-	BaseURL  string
-	APIKey   string
-	Model    string
-	TargetOS string
-	AuthMode AuthMode
+	BaseURL     string
+	APIKey      string
+	Model       string
+	TargetOS    string
+	AuthMode    AuthMode
+	GitBashPath string
 }
 
 // NormalizeWriteOptions trims whitespace from all WriteOptions fields and validates
@@ -41,6 +42,7 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.Model = strings.TrimSpace(opts.Model)
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
 	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
+	opts.GitBashPath = strings.TrimSpace(opts.GitBashPath)
 	if opts.BaseURL == "" || opts.APIKey == "" || opts.Model == "" {
 		return opts, errors.New("BaseURL、APIKey 和 Model 均不能为空")
 	}
@@ -62,10 +64,11 @@ type RestoreOptions struct {
 
 // CurrentConfig captures the currently configured connection details read back from disk.
 type CurrentConfig struct {
-	BaseURL  string
-	APIKey   string
-	Model    string
-	AuthMode AuthMode
+	BaseURL     string
+	APIKey      string
+	Model       string
+	AuthMode    AuthMode
+	GitBashPath string
 }
 
 // Writer is the unified 7-method configuration contract implemented per AI coding client.

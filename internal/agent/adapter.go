@@ -22,6 +22,7 @@ type Meta struct {
 	ManagedSubdir      string
 	InstallSourceLabel string
 	MinNodeMajor       int
+	NeedsGitBash       bool
 	Protocol           provider.Protocol
 	SensitiveFileNames []string
 	ExcludedDirNames   []string

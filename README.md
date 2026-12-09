@@ -141,7 +141,7 @@ internal/
   download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, WinINET & net/netip NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, reference-counted v2 state store
   ui/, fsutil/, redact/    Chinese terminal UX & UserError, atomic writes/NTFS DACL/locks/containment, unified redaction
-scripts/, web/, winres/    Bootstrap install.ps1, release/polyglot/R2 builders, test-delivery.ps1, vm-e2e.ps1, PE winres
+scripts/, web/, winres/    Bootstrap install.ps1, release/web/R2 builders, Cloudflare Worker router, test-delivery.ps1, vm-e2e.ps1, PE winres
 ```
 
 ## Development & Testing
@@ -154,7 +154,7 @@ go vet ./...
 go test -count=1 ./...
 
 # Run the 10-suite hermetic delivery, bootstrap (FullLanguage + ConstrainedLanguage),
-# R2 secret-atomicity, release packaging, and HTML+PS polyglot verification suite:
+# R2 secret-atomicity, release packaging, and Worker User-Agent routing verification suite:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 # Optional: also verify under PowerShell 7+ (pwsh)
 pwsh -NoProfile -File scripts/test-delivery.ps1

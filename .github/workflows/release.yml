@@ -275,7 +275,7 @@ jobs:
           Write-Host "Generated dist/manifest.json:"
           Get-Content -LiteralPath dist/manifest.json
 
-      - name: Build Polyglot landing page & bootstrap script in Windows PowerShell 5.1
+      - name: Build UTF-8 landing page & pure bootstrap script in Windows PowerShell 5.1
         shell: powershell
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -294,7 +294,7 @@ jobs:
           }
 
           if ($isPrerelease) {
-            & .\scripts\build-polyglot.ps1 `
+            & .\scripts\build-web.ps1 `
               -OutputPath dist\beta-index.html `
               -ScriptOutputPath dist\beta-install.ps1 `
               -PublicBaseUrl $publicBase `
@@ -302,7 +302,7 @@ jobs:
               -Version $ver `
               -Beta
           } else {
-            & .\scripts\build-polyglot.ps1 `
+            & .\scripts\build-web.ps1 `
               -OutputPath dist\index.html `
               -ScriptOutputPath dist\install.ps1 `
               -PublicBaseUrl $publicBase `
