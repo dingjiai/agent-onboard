@@ -620,3 +620,92 @@ func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
 		t.Fatalf("unexpected basecoat css response: status=%d ct=%q len=%d", cssResp.StatusCode, cssResp.Header.Get("Content-Type"), len(cssBody))
 	}
 }
+
+func TestSlowBackgroundAutoUpdateNeverBlocksInspectOrClose(t *testing.T) {
+	releaseManifest := make(chan struct{})
+	defer close(releaseManifest)
+
+	slowManifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/manifest.json" {
+			select {
+			case <-releaseManifest:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowManifest.Close()
+
+	root := t.TempDir()
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	ok := true
+	fakeExe := filepath.Join(root, "agent-onboard.exe")
+	_ = os.WriteFile(fakeExe, []byte("exe"), 0o755)
+
+	eng := &engine.Engine{
+		Version:           "0.1.12",
+		UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:          agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		AppHome:           filepath.Join(root, "app"),
+		AgentHomes:        map[string]string{"codex": filepath.Join(root, "codex"), "claude": filepath.Join(root, "claude")},
+		HTTPClient:        slowManifest.Client(),
+		ProxyOverride:     &direct,
+		UpdateManifestURL: slowManifest.URL + "/manifest.json",
+		AllowLoopbackHTTP: true,
+		ExePathFn:         func() (string, error) { return fakeExe, nil },
+		DetectOpts: &detect.Options{
+			AppHome:        filepath.Join(root, "app"),
+			TargetHome:     filepath.Join(root, "codex"),
+			MirrorCheckURL: slowManifest.URL,
+			HTTPClient:     slowManifest.Client(),
+			OSOverride:     &win11,
+			ProxyOverride:  &direct,
+			FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+	}
+
+	enable := true
+	srv, err := NewServer(Options{
+		Engine:           eng,
+		NoOpen:           true,
+		EnableAutoUpdate: &enable,
+		AutoUpdateDelay:  10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(ctx) }()
+
+	// Wait until background auto-update is in-flight against the stalled manifest server.
+	time.Sleep(120 * time.Millisecond)
+
+	// 1. GET /api/inspect must NOT block on the in-flight background StageSelfUpdate.
+	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	req.Header.Set(sessionHeaderName, srv.Token())
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/inspect blocked during background auto-update: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inspect status = %d, want 200", resp.StatusCode)
+	}
+
+	// 2. srv.Close() must cancel in-flight auto-update and return promptly without blocking.
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- srv.Close() }()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("srv.Close() deadlocked on in-flight background auto-update")
+	}
+}

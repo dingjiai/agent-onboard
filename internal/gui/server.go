@@ -96,6 +96,7 @@ type Server struct {
 	hub    *logHub
 
 	stageMu          sync.Mutex
+	stageFetchMu     sync.Mutex
 	stagedUpdate     *selfupdate.StagedUpdate
 	pendingRestartFn func()
 
@@ -580,16 +581,37 @@ func (s *Server) stagedVersion() string {
 
 func (s *Server) stageSelfUpdateOnce(ctx context.Context) (*selfupdate.StagedUpdate, error) {
 	s.stageMu.Lock()
-	defer s.stageMu.Unlock()
 	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
-		return s.stagedUpdate, nil
+		staged := s.stagedUpdate
+		s.stageMu.Unlock()
+		return staged, nil
 	}
-	staged, err := s.eng.StageSelfUpdate(ctx, engine.UpdateOptions{})
+	s.stageMu.Unlock()
+
+	s.stageFetchMu.Lock()
+	defer s.stageFetchMu.Unlock()
+
+	s.stageMu.Lock()
+	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
+		staged := s.stagedUpdate
+		s.stageMu.Unlock()
+		return staged, nil
+	}
+	s.stageMu.Unlock()
+
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	staged, err := s.eng.StageSelfUpdate(fetchCtx, engine.UpdateOptions{})
 	if err != nil {
 		return nil, err
 	}
 	if staged != nil && staged.UpdateAvailable {
+		s.stageMu.Lock()
+		if s.stagedUpdate != nil {
+			s.stagedUpdate.Cleanup()
+		}
 		s.stagedUpdate = staged
+		s.stageMu.Unlock()
 		s.hub.BroadcastUpdateReady(staged.RemoteVersion)
 	}
 	return staged, nil
@@ -755,19 +777,21 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeJSONBody(r, &req)
 	s.withExclusiveOp(w, func() {
+		opCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
 		if req.CheckOnly {
-			err := s.eng.RunUpdate(r.Context(), engine.UpdateOptions{CheckOnly: true})
+			err := s.eng.RunUpdate(opCtx, engine.UpdateOptions{CheckOnly: true})
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 
 		var errs []error
-		if _, cliErr := s.eng.UpdateInstalledCLIs(r.Context(), false); cliErr != nil {
+		if _, cliErr := s.eng.UpdateInstalledCLIs(opCtx, false); cliErr != nil {
 			errs = append(errs, cliErr)
 		}
 
 		var selfReady string
-		if staged, selfErr := s.stageSelfUpdateOnce(r.Context()); selfErr != nil {
+		if staged, selfErr := s.stageSelfUpdateOnce(opCtx); selfErr != nil {
 			s.eng.UI.Warn("检查或预下载 agent-onboard 本体更新失败：" + selfErr.Error())
 			errs = append(errs, selfErr)
 		} else if staged != nil && staged.UpdateAvailable {
