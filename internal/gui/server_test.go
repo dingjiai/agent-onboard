@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -443,7 +444,7 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 
 	select {
 	case sc := <-spawnCh:
-		if sc.exe != fakeExe || sc.hasPos {
+		if !fsutil.SamePath(sc.exe, fakeExe) || sc.hasPos {
 			t.Fatalf("unexpected restart spawn handoff: %+v (want exe=%s hasPos=false)", sc, fakeExe)
 		}
 	case <-time.After(3 * time.Second):
