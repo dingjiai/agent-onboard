@@ -69,6 +69,133 @@ type UninstallOptions struct {
 	DeferredSelfDelete func(exePath, binDir, appHome string) error
 }
 
+// UninstallAgentOnly removes only a single managed agent's binary prefix and exclusive PATH entries
+// without garbage-collecting shared runtimes or triggering a full self-deleting teardown.
+func UninstallAgentOnly(appHome, agentID string, st *state.State, opts UninstallOptions) error {
+	if st == nil {
+		return nil
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return fmt.Errorf("未指定要卸载的 Agent ID")
+	}
+
+	if ag := st.Agents[agentID]; ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
+		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
+			return fmt.Errorf("拒绝删除越界托管 %s 目录：%w", agentID, err)
+		}
+	}
+
+	pathStore := opts.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+
+	if ag := st.Agents[agentID]; ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
+		targetDir := strings.TrimSpace(ag.InstallDir)
+		if err := fsutil.RemoveStrictDescendant(appHome, targetDir); err != nil {
+			return fmt.Errorf("删除托管 %s 目录失败：%w", agentID, err)
+		}
+		parentDir := filepath.Dir(targetDir)
+		if _, pErr := fsutil.EnsureStrictDescendant(appHome, parentDir); pErr == nil {
+			_ = os.Remove(parentDir)
+		}
+		agentsRoot := filepath.Join(appHome, "agents")
+		if _, aErr := fsutil.EnsureStrictDescendant(appHome, agentsRoot); aErr == nil {
+			_ = os.Remove(agentsRoot)
+		}
+	}
+
+	exclusiveAgentPaths := st.ExclusivePathEntriesForAgent(agentID)
+	if len(exclusiveAgentPaths) > 0 {
+		if err := RemoveUserPathEntries(pathStore, exclusiveAgentPaths); err != nil {
+			return fmt.Errorf("清理 %s 独占用户级 PATH 失败：%w", agentID, err)
+		}
+	}
+
+	st.RemoveAgent(agentID)
+
+	if err := state.Save(appHome, st); err != nil {
+		return fmt.Errorf("保存卸载后状态失败：%w", err)
+	}
+	return nil
+}
+
+// UninstallRuntimeOnly removes only a single managed runtime directory and its exclusive PATH entries
+// without triggering a full self-deleting teardown. When state lacks a record for runtimeID,
+// fallbackDir and fallbackPathEntries allow idempotent disk/PATH cleanup under appHome.
+func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEntries []string, st *state.State, opts UninstallOptions) error {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return fmt.Errorf("未指定要卸载的运行时 ID")
+	}
+
+	var rtDir string
+	if st != nil {
+		if rt := st.Runtimes[runtimeID]; rt != nil {
+			rtDir = strings.TrimSpace(rt.InstallDir)
+		}
+	}
+	if rtDir == "" {
+		rtDir = strings.TrimSpace(fallbackDir)
+	}
+
+	if rtDir != "" {
+		if _, err := fsutil.EnsureStrictDescendant(appHome, rtDir); err != nil {
+			return fmt.Errorf("拒绝删除越界托管运行时 %s 目录：%w", runtimeID, err)
+		}
+	}
+
+	pathStore := opts.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+
+	if rtDir != "" {
+		if err := fsutil.RemoveStrictDescendant(appHome, rtDir); err != nil {
+			return fmt.Errorf("删除托管运行时 %s 目录失败：%w", runtimeID, err)
+		}
+		_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".old")
+		_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".staging")
+		runtimesRoot := filepath.Join(appHome, "runtimes")
+		if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
+			_ = os.Remove(runtimesRoot)
+		}
+	}
+
+	var exclusivePaths []string
+	if st != nil {
+		exclusivePaths = st.ExclusivePathEntriesForRuntime(runtimeID)
+		if len(exclusivePaths) == 0 && len(fallbackPathEntries) > 0 {
+			for _, fp := range fallbackPathEntries {
+				if fp = strings.TrimSpace(fp); fp != "" && !containsPath(st.AllTrackedPathEntries(), fp) {
+					exclusivePaths = append(exclusivePaths, fp)
+				}
+			}
+		}
+	} else {
+		for _, fp := range fallbackPathEntries {
+			if fp = strings.TrimSpace(fp); fp != "" {
+				exclusivePaths = append(exclusivePaths, fp)
+			}
+		}
+	}
+
+	if len(exclusivePaths) > 0 {
+		if err := RemoveUserPathEntries(pathStore, exclusivePaths); err != nil {
+			return fmt.Errorf("清理运行时 %s 独占用户级 PATH 失败：%w", runtimeID, err)
+		}
+	}
+
+	if st != nil {
+		st.RemoveRuntime(runtimeID)
+		if err := state.Save(appHome, st); err != nil {
+			return fmt.Errorf("保存卸载后状态失败：%w", err)
+		}
+	}
+	return nil
+}
+
 // CleanUninstall removes only managed tools and user PATH entries recorded in st.
 func CleanUninstall(ctx context.Context, appHome string, st *state.State, pathStore PathStore) error {
 	return CleanUninstallWithOptions(ctx, appHome, st, UninstallOptions{

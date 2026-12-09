@@ -762,3 +762,69 @@ func TestGUITestConfigTwoPhaseHalfPassAndURLCorrected(t *testing.T) {
 		t.Fatalf("expected 402 quota_likely=true, got %+v", body)
 	}
 }
+
+func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
+	// 1. Verify HTML layout migration: settings moved out of titlebar, no maintAgentHint, new uninstall dialog present.
+	html := string(indexHTML)
+	for _, forbidden := range []string{`id="btnToggleMaint"`, `id="maintAgentHint"`, `id="btnUninstallOne"`} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("index.html should not contain legacy element %s", forbidden)
+		}
+	}
+	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallBody"`, `id="btnUninstallAll"`} {
+		if !strings.Contains(html, required) {
+			t.Fatalf("index.html missing expected element %s", required)
+		}
+	}
+
+	// 2. Verify POST /api/uninstall with target does NOT return self_exit and keeps server alive.
+	srv, _, _ := newTestGUIServer(t)
+	managedCodexDir := codex.InstallDir(srv.eng.AppHome)
+	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
+		t.Fatalf("mkdir managed codex dir: %v", err)
+	}
+	st := state.New(srv.eng.Version)
+	ag := st.EnsureAgent("codex")
+	ag.ManagedInstall = true
+	ag.InstallDir = managedCodexDir
+	if err := state.Save(srv.eng.AppHome, st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{"target": "codex"})
+	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", bytes.NewReader(payload))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Header.Set("Origin", srv.BaseURL())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/uninstall target: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /api/uninstall response: %v", err)
+	}
+	if body["ok"] != true {
+		t.Fatalf("expected ok=true for target uninstall, got %+v", body)
+	}
+	if body["self_exit"] == true {
+		t.Fatalf("target uninstall must NOT return self_exit=true, got %+v", body)
+	}
+	if _, err := os.Stat(managedCodexDir); !os.IsNotExist(err) {
+		t.Fatalf("expected managed codex dir removed by /api/uninstall target")
+	}
+
+	// Server must still respond to /api/inspect after target uninstall.
+	reqInspect, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqInspect.Header.Set(sessionHeaderName, srv.Token())
+	respInspect, err := (&http.Client{Timeout: 5 * time.Second}).Do(reqInspect)
+	if err != nil {
+		t.Fatalf("GET /api/inspect after target uninstall: %v", err)
+	}
+	defer respInspect.Body.Close()
+	if respInspect.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inspect status = %d, want 200", respInspect.StatusCode)
+	}
+}

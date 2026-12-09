@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -20,6 +24,12 @@ const (
 	EnvStateMissing  = "missing"
 	EnvStateOutdated = "outdated"
 	EnvStateLatest   = "latest"
+
+	EnvCategoryClient     = "client"
+	EnvCategoryDependency = "dependency"
+
+	EnvTierRequired    = "required"
+	EnvTierRecommended = "recommended"
 
 	inspectUpdateCheckTimeout = 4 * time.Second
 )
@@ -97,6 +107,20 @@ type SummaryItem struct {
 	Subtext string `json:"subtext,omitempty"`
 }
 
+// InstalledEnvItem represents one currently installed client or runtime dependency
+// on the machine, including ownership and safe per-component uninstall eligibility.
+type InstalledEnvItem struct {
+	ID           string   `json:"id"`
+	Category     string   `json:"category"`       // "client" or "dependency"
+	Tier         string   `json:"tier,omitempty"` // "", "required", or "recommended"
+	Name         string   `json:"name"`
+	Version      string   `json:"version,omitempty"`
+	Managed      bool     `json:"managed"`
+	UsedBy       []string `json:"used_by,omitempty"`
+	CanUninstall bool     `json:"can_uninstall"`
+	BlockReason  string   `json:"block_reason,omitempty"`
+}
+
 // DeviceSummary is the strictly read-only, secret-free device snapshot shared by
 // both the CLI modular menu and the lightweight GUI workbench.
 type DeviceSummary struct {
@@ -112,6 +136,8 @@ type DeviceSummary struct {
 	ProxyMode         string                 `json:"proxy_mode,omitempty"`
 	Agents            []AgentConfigStatus    `json:"agents"`
 	Components        []InstallComponentInfo `json:"components,omitempty"`
+	InstalledEnv      []InstalledEnvItem     `json:"installed_env,omitempty"`
+	CanFullUninstall  bool                   `json:"can_full_uninstall"`
 	CoreItems         []SummaryItem          `json:"core_items"`
 	AdvancedItems     []detect.CheckItem     `json:"advanced_items"`
 	AdvancedWarnCount int                    `json:"advanced_warn_count"`
@@ -153,6 +179,16 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	targetOS := rep.OS.GOOS
+	var stState *state.State
+	if strings.TrimSpace(e.AppHome) != "" {
+		loaded, stErr := state.LoadReadOnly(e.AppHome, e.Version)
+		if errors.Is(stErr, state.ErrCorruptState) {
+			stState = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+		} else if stErr == nil {
+			stState = loaded
+		}
+	}
+
 	var agentCoreItems []SummaryItem
 	coreDupNames := map[string]struct{}{
 		"操作系统":    {},
@@ -220,7 +256,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 
 		managedDir := e.managedInstallDirForAdapter(a)
-		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, rep, st)
+		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, stState, rep, st)
 		summary.Agents = append(summary.Agents, st)
 		summary.Components = appendAgentComponents(summary.Components, meta, st.Installed, st.Version, st.BinaryPath, st.CompanionFound, st.CompanionPath)
 
@@ -312,6 +348,9 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 	}
 	summary.PrimaryFix, summary.OtherFixes = selectDoctorFixes(summary.AdvancedItems)
+
+	summary.InstalledEnv = buildInstalledEnv(e.AppHome, stState, rep, summary.Agents)
+	summary.CanFullUninstall = computeCanFullUninstall(e.AppHome, stState, summary.Agents, summary.InstalledEnv)
 
 	if opts.CheckUpdates {
 		e.populateCLIUpdateStates(ctx, summary, rep)
@@ -443,7 +482,7 @@ func computeClientEnvState(cs AgentClientStatus) string {
 	return EnvStateLatest
 }
 
-func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
+func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, stState *state.State, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
 	variants := meta.EffectiveClients(targetOS)
 	out := make([]AgentClientStatus, 0, len(variants))
 	isWin := strings.EqualFold(strings.TrimSpace(targetOS), "windows")
@@ -462,6 +501,11 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, rep 
 			cs.Installed = st.CompanionFound
 			cs.Version = st.CompanionVersion
 			cs.Location = st.CompanionPath
+			if cs.Installed && stState != nil && stState.HasManagedCompanion(v.ID) {
+				if pkg := extractStorePackageName(cs.Location); pkg == "" || isSafeCodexAppxPackageName(pkg) {
+					cs.Managed = true
+				}
+			}
 		} else {
 			cs.Installed = st.Installed
 			cs.Version = st.Version
@@ -739,4 +783,125 @@ func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
 		}
 	}
 	return "运行依赖：" + strings.Join(parts, " · ")
+}
+
+func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agents []AgentConfigStatus) []InstalledEnvItem {
+	var clients []InstalledEnvItem
+	var deps []InstalledEnvItem
+	depIndex := map[string]int{}
+
+	managedNodeDir := ""
+	managedGitDir := ""
+	if strings.TrimSpace(appHome) != "" {
+		managedNodeDir = install.RuntimeDir(appHome, "node")
+		managedGitDir = install.RuntimeDir(appHome, "git")
+	}
+
+	for _, ag := range agents {
+		for _, cl := range ag.Clients {
+			if cl.Installed {
+				item := InstalledEnvItem{
+					ID:           cl.ID,
+					Category:     EnvCategoryClient,
+					Name:         cl.Name,
+					Version:      strings.TrimSpace(cl.Version),
+					Managed:      cl.Managed,
+					CanUninstall: cl.Managed,
+				}
+				if !item.Managed {
+					item.BlockReason = "系统已有"
+				}
+				clients = append(clients, item)
+			}
+
+			for _, d := range cl.Dependencies {
+				if !d.Ready && !d.Warn {
+					continue
+				}
+				depID := strings.TrimSpace(d.ID)
+				if depID == "" {
+					continue
+				}
+
+				managed := false
+				switch depID {
+				case "node":
+					managed = rep != nil && rep.NodeFound && managedNodeDir != "" && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath)
+				case "git-bash":
+					managed = ag.CompanionFound && managedGitDir != "" && fsutil.IsSameOrDescendant(managedGitDir, ag.CompanionPath)
+				}
+
+				idx, exists := depIndex[depID]
+				if !exists {
+					idx = len(deps)
+					depIndex[depID] = idx
+					deps = append(deps, InstalledEnvItem{
+						ID:       depID,
+						Category: EnvCategoryDependency,
+						Tier:     EnvTierRequired,
+						Name:     strings.TrimSpace(d.Label),
+						Version:  strings.TrimSpace(d.Version),
+						Managed:  managed,
+					})
+				} else {
+					if managed {
+						deps[idx].Managed = true
+					}
+					if deps[idx].Version == "" && strings.TrimSpace(d.Version) != "" {
+						deps[idx].Version = strings.TrimSpace(d.Version)
+					}
+				}
+
+				if deps[idx].Tier == EnvTierRequired && cl.Installed && cl.Managed && !slices.Contains(deps[idx].UsedBy, cl.Name) {
+					deps[idx].UsedBy = append(deps[idx].UsedBy, cl.Name)
+				}
+			}
+		}
+	}
+
+	for i := range deps {
+		if !deps[i].Managed {
+			deps[i].UsedBy = nil
+			deps[i].CanUninstall = false
+			deps[i].BlockReason = "系统已有"
+			continue
+		}
+		deps[i].CanUninstall = len(deps[i].UsedBy) == 0
+		if len(deps[i].UsedBy) > 0 {
+			deps[i].BlockReason = "供 " + strings.Join(deps[i].UsedBy, " / ") + " 使用中"
+		}
+	}
+
+	out := make([]InstalledEnvItem, 0, len(clients)+len(deps))
+	out = append(out, clients...)
+	out = append(out, deps...)
+	return out
+}
+
+func computeCanFullUninstall(appHome string, st *state.State, agents []AgentConfigStatus, installed []InstalledEnvItem) bool {
+	for _, it := range installed {
+		if it.Managed {
+			return true
+		}
+	}
+	for _, ag := range agents {
+		if ag.HasBackup {
+			return true
+		}
+	}
+	if st != nil {
+		if len(st.Agents) > 0 || len(st.Runtimes) > 0 || len(st.Companions) > 0 ||
+			strings.TrimSpace(st.SelfBinDir) != "" || len(st.SelfPathEntries) > 0 {
+			return true
+		}
+	}
+	if home := strings.TrimSpace(appHome); home != "" {
+		if _, err := os.Stat(filepath.Join(home, "state.json")); err == nil {
+			return true
+		}
+		if info, err := os.Stat(filepath.Join(home, "bin")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }

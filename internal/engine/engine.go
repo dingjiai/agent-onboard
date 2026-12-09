@@ -125,6 +125,7 @@ type ConfigureOptions struct {
 
 // UninstallOptions controls uninstall behavior.
 type UninstallOptions struct {
+	Target       string
 	Agent        string
 	All          bool
 	Yes          bool

@@ -342,6 +342,9 @@ func (e *Engine) installCodexAppComponent(ctx context.Context) (ComponentInstall
 				Detail:      err.Error(),
 			}, err
 		}
+		if !strings.EqualFold(strings.TrimSpace(channel), "store-launch") {
+			e.recordManagedCodexApp(ctx, channel)
+		}
 		return ComponentInstallResult{
 			ID:          ComponentIDCodexApp,
 			DisplayName: displayName,

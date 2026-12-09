@@ -775,9 +775,10 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent string `json:"agent"`
-		All   bool   `json:"all"`
-		Force bool   `json:"force"`
+		Target string `json:"target"`
+		Agent  string `json:"agent"`
+		All    bool   `json:"all"`
+		Force  bool   `json:"force"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
@@ -785,6 +786,7 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	s.withExclusiveOp(w, func() {
 		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
+			Target:       req.Target,
 			Agent:        req.Agent,
 			All:          req.All,
 			Force:        req.Force,

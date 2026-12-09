@@ -150,6 +150,7 @@ func printUninstallHelp(w io.Writer) {
 还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、助手 CLI 与用户级 PATH。
 
 选项：
+  --target <组件>      仅卸载单个受管组件（codex / codex-app / claude / node / git-bash；不自删工具本体）
   --agent <名称>       仅卸载指定助手（codex / claude；共享 Node 仍有引用时自动保留）
   --all                还原并彻底卸载本机所有已托管助手、运行环境与工具本体
   --yes                跳过交互确认

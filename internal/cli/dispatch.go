@@ -143,7 +143,7 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		return runner.RunWorkspace(ctx, inv.Agent, inv.WorkspaceClient)
 
 	case CommandUninstall:
-		if !inv.Uninstall.All {
+		if !inv.Uninstall.All && strings.TrimSpace(inv.Uninstall.Target) == "" {
 			if err := a.validateResolvedAgent(inv.Uninstall.Agent); err != nil {
 				return err
 			}

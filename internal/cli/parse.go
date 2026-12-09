@@ -128,11 +128,13 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"uninstall": {
 		kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.StringVar(&inv.Uninstall.Target, "target", "", "")
 			fs.BoolVar(&inv.Uninstall.All, "all", false, "")
 			fs.BoolVar(&inv.Uninstall.Yes, "yes", false, "")
 			fs.BoolVar(&inv.Uninstall.Force, "force", false, "")
 		},
 		finalize: func(inv *Invocation) {
+			inv.Uninstall.Target = strings.ToLower(strings.TrimSpace(inv.Uninstall.Target))
 			inv.Uninstall.Agent = inv.Agent
 			inv.EnableDiagLog = false
 		},

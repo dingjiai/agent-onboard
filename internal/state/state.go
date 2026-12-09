@@ -73,15 +73,26 @@ type ManagedAgent struct {
 	InstalledAt      time.Time `json:"installed_at,omitempty"`
 }
 
+// ManagedCompanion records an app companion (such as Windows Codex App MSIX)
+// installed by agent-onboard without mixing it into managed filesystem Runtimes.
+type ManagedCompanion struct {
+	ID          string    `json:"id"`
+	AgentID     string    `json:"agent_id,omitempty"`
+	PackageName string    `json:"package_name,omitempty"`
+	Channel     string    `json:"channel,omitempty"`
+	InstalledAt time.Time `json:"installed_at,omitempty"`
+}
+
 type State struct {
-	SchemaVersion   int                        `json:"schema_version"`
-	ToolVersion     string                     `json:"tool_version"`
-	UpdatedAt       time.Time                  `json:"updated_at"`
-	SelfBinDir      string                     `json:"self_bin_dir,omitempty"`
-	SelfPathEntries []string                   `json:"self_path_entries,omitempty"`
-	CompletedSteps  []string                   `json:"completed_steps,omitempty"`
-	Runtimes        map[string]*ManagedRuntime `json:"runtimes,omitempty"`
-	Agents          map[string]*ManagedAgent   `json:"agents,omitempty"`
+	SchemaVersion   int                          `json:"schema_version"`
+	ToolVersion     string                       `json:"tool_version"`
+	UpdatedAt       time.Time                    `json:"updated_at"`
+	SelfBinDir      string                       `json:"self_bin_dir,omitempty"`
+	SelfPathEntries []string                     `json:"self_path_entries,omitempty"`
+	CompletedSteps  []string                     `json:"completed_steps,omitempty"`
+	Runtimes        map[string]*ManagedRuntime   `json:"runtimes,omitempty"`
+	Agents          map[string]*ManagedAgent     `json:"agents,omitempty"`
+	Companions      map[string]*ManagedCompanion `json:"companions,omitempty"`
 }
 
 func AppHome() (string, error) {
@@ -113,6 +124,7 @@ func New(toolVersion string) *State {
 		ToolVersion:   toolVersion,
 		Runtimes:      map[string]*ManagedRuntime{},
 		Agents:        map[string]*ManagedAgent{},
+		Companions:    map[string]*ManagedCompanion{},
 	}
 }
 
@@ -230,6 +242,9 @@ func (s *State) normalize() {
 	if s.Agents == nil {
 		s.Agents = map[string]*ManagedAgent{}
 	}
+	if s.Companions == nil {
+		s.Companions = map[string]*ManagedCompanion{}
+	}
 	s.SelfBinDir = cleanNonEmptyPath(s.SelfBinDir)
 	s.SelfPathEntries = dedupePaths(s.SelfPathEntries)
 	s.CompletedSteps = dedupeStrings(s.CompletedSteps)
@@ -255,6 +270,18 @@ func (s *State) normalize() {
 		ag.RequiredRuntimes = dedupeStrings(ag.RequiredRuntimes)
 		ag.CompletedSteps = dedupeStrings(ag.CompletedSteps)
 		ag.PathEntries = dedupePaths(ag.PathEntries)
+	}
+	for id, comp := range s.Companions {
+		if comp == nil {
+			delete(s.Companions, id)
+			continue
+		}
+		if comp.ID == "" {
+			comp.ID = id
+		}
+		comp.AgentID = strings.TrimSpace(comp.AgentID)
+		comp.PackageName = strings.TrimSpace(comp.PackageName)
+		comp.Channel = strings.TrimSpace(comp.Channel)
 	}
 }
 
@@ -396,6 +423,38 @@ func (s *State) RemoveRuntime(runtimeID string) {
 		}
 	}
 	delete(s.Runtimes, runtimeID)
+}
+
+func (s *State) EnsureCompanion(id string) *ManagedCompanion {
+	if id = strings.TrimSpace(id); id == "" {
+		return nil
+	}
+	if s.Companions == nil {
+		s.Companions = map[string]*ManagedCompanion{}
+	}
+	if comp := s.Companions[id]; comp != nil {
+		if comp.ID == "" {
+			comp.ID = id
+		}
+		return comp
+	}
+	comp := &ManagedCompanion{ID: id}
+	s.Companions[id] = comp
+	return comp
+}
+
+func (s *State) RemoveCompanion(id string) {
+	if id = strings.TrimSpace(id); id == "" {
+		return
+	}
+	delete(s.Companions, id)
+}
+
+func (s *State) HasManagedCompanion(id string) bool {
+	if s == nil {
+		return false
+	}
+	return s.Companions[strings.TrimSpace(id)] != nil
 }
 
 func (s *State) exclusivePaths(target []string, skipAgent, skipRuntime string) []string {

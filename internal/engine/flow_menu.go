@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -605,36 +604,20 @@ func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof b
 	case 2:
 		return false, false, e.RunUpdate(ctx, UpdateOptions{})
 	case 3:
-		st, stErr := state.LoadReadOnly(e.AppHome, e.Version)
-		if errors.Is(stErr, state.ErrCorruptState) {
-			st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+		uOpts, ok, isEOF := e.promptInstalledEnvUninstall(ctx)
+		if isEOF {
+			return false, true, nil
 		}
-		targets := e.discoverManagedAgents(st)
-		if len(targets) == 0 {
-			targets = e.configuredAgents()
+		if !ok {
+			return false, false, nil
 		}
-		var uOpts UninstallOptions
-		if len(targets) <= 1 {
-			if len(targets) == 1 {
-				uOpts.Agent = targets[0].Meta().ID
-			} else {
-				uOpts.All = true
-			}
-		} else {
-			var ok bool
-			uOpts, ok, eof = e.promptUninstallScope(targets)
-			if eof {
-				return false, true, nil
-			}
-			if !ok {
-				return false, false, nil
-			}
-		}
+		var fullTeardown bool
+		uOpts.FullTeardown = &fullTeardown
 		if uErr := e.RunUninstall(ctx, uOpts); uErr != nil {
 			return false, false, uErr
 		}
-		// Exit the menu loop after uninstall so any scheduled Windows self-delete can proceed cleanly.
-		return true, false, nil
+		// Only exit the menu loop after a full teardown so single-component uninstalls stay in menu.
+		return fullTeardown, false, nil
 	default:
 		return false, false, nil
 	}
@@ -683,6 +666,101 @@ func (e *Engine) promptUninstallScope(targets []agent.Adapter) (opts UninstallOp
 		return UninstallOptions{All: true}, true, false
 	}
 	return UninstallOptions{Agent: targets[idx-1].Meta().ID}, true, false
+}
+
+func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {
+	summary, err := e.InspectDevice(ctx)
+	if err != nil {
+		e.UI.Warn("检测本机已装环境失败：" + err.Error())
+		return UninstallOptions{}, false, false
+	}
+
+	var clients []InstalledEnvItem
+	var deps []InstalledEnvItem
+	for _, it := range summary.InstalledEnv {
+		if it.Category == EnvCategoryDependency {
+			deps = append(deps, it)
+		} else {
+			clients = append(clients, it)
+		}
+	}
+
+	if len(clients) == 0 && len(deps) == 0 && !summary.CanFullUninstall {
+		e.UI.Info("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。")
+		return UninstallOptions{}, false, false
+	}
+
+	var actionChoices []UninstallOptions
+	var menuItems []ui.MenuItem
+
+	appendSection := func(sectionTitle string, list []InstalledEnvItem) {
+		if len(list) == 0 {
+			return
+		}
+		for _, it := range list {
+			title := it.Name
+			if ver := strings.TrimSpace(it.Version); ver != "" {
+				title += " " + ver
+			}
+			if it.CanUninstall {
+				actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
+				menuItems = append(menuItems, ui.MenuItem{
+					Key:         strconv.Itoa(len(actionChoices)),
+					Title:       title,
+					Desc:        sectionTitle + " · 本工具托管，可单项卸载（不自删本体）",
+					Badge:       "可卸载",
+					BadgeStatus: ui.StatusOK,
+				})
+			} else {
+				reason := strings.TrimSpace(it.BlockReason)
+				if reason == "" {
+					reason = "不可单卸"
+				}
+				badgeSt := ui.StatusMuted
+				if it.Managed {
+					badgeSt = ui.StatusWarn
+				}
+				menuItems = append(menuItems, ui.MenuItem{
+					Key:         "-",
+					Title:       title,
+					Desc:        sectionTitle + " · " + reason,
+					Badge:       reason,
+					BadgeStatus: badgeSt,
+				})
+			}
+		}
+	}
+
+	appendSection("主程序", clients)
+	appendSection("运行依赖", deps)
+
+	if summary.CanFullUninstall {
+		actionChoices = append(actionChoices, UninstallOptions{All: true})
+		menuItems = append(menuItems, ui.MenuItem{
+			Key:         strconv.Itoa(len(actionChoices)),
+			Title:       "一键卸载全部受管环境并退出",
+			Desc:        "还原全部配置备份，移除全部受管主程序、依赖与工具本体",
+			Badge:       "全量清理",
+			BadgeStatus: ui.StatusFail,
+		})
+	}
+	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: "返回"})
+
+	e.UI.Menu("卸载与环境管理（按组件单项卸载或全量清理）", "仅受管且未被占用的组件可单项卸载；单项卸载不会删除工具本体", menuItems)
+
+	if len(actionChoices) == 0 {
+		e.UI.Info("当前没有可由本工具卸载的托管项。")
+		return UninstallOptions{}, false, false
+	}
+
+	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(actionChoices)), len(actionChoices))
+	if isEOF {
+		return UninstallOptions{}, false, true
+	}
+	if idx == 0 {
+		return UninstallOptions{}, false, false
+	}
+	return actionChoices[idx-1], true, false
 }
 
 func (e *Engine) quickAgentStatusTag(ctx context.Context, a agent.Adapter) string {

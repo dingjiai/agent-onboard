@@ -129,6 +129,7 @@ func detectCodexAppFromAppModel(
 	if err != nil {
 		return "", false, err
 	}
+	var fallbackPkg string
 	for _, rawSubkey := range subkeys {
 		subkey := strings.TrimSpace(rawSubkey)
 		if subkey == "" {
@@ -136,9 +137,10 @@ func detectCodexAppFromAppModel(
 		}
 		pkgName, _, _ := strings.Cut(subkey, "_")
 		lowerPkgName := strings.ToLower(pkgName)
-		if !strings.Contains(lowerPkgName, "openai") &&
-			!strings.Contains(lowerPkgName, "chatgpt") &&
-			!strings.Contains(lowerPkgName, "codex") {
+		isCodex := strings.Contains(lowerPkgName, "codex")
+		if !isCodex &&
+			!strings.Contains(lowerPkgName, "openai") &&
+			!strings.Contains(lowerPkgName, "chatgpt") {
 			continue
 		}
 		if strings.Contains(lowerPkgName, "runtime") {
@@ -153,15 +155,21 @@ func detectCodexAppFromAppModel(
 		}
 		info, statErr := statFn(root)
 		if statErr != nil {
-			if errors.Is(statErr, os.ErrPermission) {
-				return subkey, true, nil
+			if !errors.Is(statErr, os.ErrPermission) {
+				continue
 			}
+		} else if info == nil || !info.IsDir() {
 			continue
 		}
-		if info == nil || !info.IsDir() {
-			continue
+		if isCodex {
+			return subkey, true, nil
 		}
-		return subkey, true, nil
+		if fallbackPkg == "" {
+			fallbackPkg = subkey
+		}
+	}
+	if fallbackPkg != "" {
+		return fallbackPkg, true, nil
 	}
 	return "", false, nil
 }

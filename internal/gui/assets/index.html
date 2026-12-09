@@ -22,6 +22,17 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .view[hidden], [hidden] { display: none !important; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.top-tabs-row { display: flex; align-items: center; gap: 6px; }
+.top-tabs-row .seg-track { flex: 1; min-width: 0; }
+.settings-head { display: flex; align-items: center; gap: 6px; }
+.uninstall-group { display: flex; flex-direction: column; gap: 4px; }
+.uninstall-group-title { font-size: 11.5px; font-weight: 600; color: var(--muted-foreground); padding-bottom: 2px; border-bottom: 1px solid var(--border); }
+.uninstall-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent); }
+.uninstall-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.uninstall-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.uninstall-name-line { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 500; }
+.uninstall-ver { font-size: 11.5px; font-weight: 400; color: var(--muted-foreground); font-family: Consolas, "Cascadia Mono", monospace; }
+.uninstall-empty { padding: 14px 8px; text-align: center; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: var(--radius); }
 /* High-contrast pill segment controls */
 .seg-track { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
 .seg-pill { height: 30px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .12s, color .12s; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px; }
@@ -90,7 +101,6 @@ input, textarea, [data-allow-copy] { user-select: text; }
       <button class="btn" data-size="xs" id="btnRestartUpdate" hidden></button>
     </div>
     <div class="win-ctrls">
-      <button class="win-btn" id="btnToggleMaint" title="维护与诊断" aria-label="维护与诊断">⚙</button>
       <button class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化" hidden>—</button>
       <button class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭">✕</button>
     </div>
@@ -98,7 +108,10 @@ input, textarea, [data-allow-copy] { user-select: text; }
 
   <main class="workspace">
     <section class="view" id="mainView">
-      <div role="tablist" class="seg-track" id="agentTabs"></div>
+      <div class="top-tabs-row">
+        <div role="tablist" class="seg-track" id="agentTabs"></div>
+        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+      </div>
 
       <div class="sub-seg" id="clientRow" hidden></div>
 
@@ -161,9 +174,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
     </section>
 
     <section class="view" id="maintView" hidden>
-      <div class="row-between">
-        <button class="btn" data-variant="ghost" data-size="sm" id="btnBackMain">← 返回主界面</button>
-        <span class="muted-xs" id="maintAgentHint">当前助手：Codex</span>
+      <div class="settings-head">
+        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnBackMain" title="返回" aria-label="返回"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
+        <h2 style="font-size:14px;font-weight:600;margin:0">设置</h2>
       </div>
 
       <div class="card compact-card" data-size="sm">
@@ -179,9 +192,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
           <div class="maint-row">
             <div>
               <div style="font-size:13px;font-weight:600">还原初始配置备份</div>
-              <div class="muted-xs" id="restoreHint">恢复当前助手首次写入前的原始配置</div>
+              <div class="muted-xs">按助手恢复首次写入前的原始配置备份</div>
             </div>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnRestore">还原备份</button>
+            <div class="row-wrap" id="restoreBtns" style="justify-content:flex-end"></div>
           </div>
 
           <div class="maint-row">
@@ -195,7 +208,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
           <div class="maint-row">
             <div>
               <div style="font-size:13px;font-weight:600">卸载与彻底清理</div>
-              <div class="muted-xs">可仅卸载当前助手受管 CLI 并还原配置，或彻底清理退出</div>
+              <div class="muted-xs">按组件单项卸载受管主程序/运行依赖，或一键卸载全部并退出</div>
             </div>
             <button class="btn" data-variant="destructive" data-size="sm" id="btnOpenUninstall">卸载...</button>
           </div>
@@ -257,17 +270,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
 </dialog>
 
 <dialog class="dialog" id="uninstallDialog">
-  <div>
-    <header>
-      <h2>卸载与清理确认</h2>
-      <p>请选择卸载范围。卸载会自动还原首次写入前的配置备份。</p>
+  <div style="max-width:440px;width:92vw">
+    <header style="padding-bottom:6px">
+      <h2 style="font-size:15px">卸载与环境管理</h2>
+      <p class="muted-xs" style="margin:2px 0 0">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
     </header>
-    <section style="display:flex;flex-direction:column;gap:8px">
-      <button class="btn" data-variant="outline" id="btnUninstallOne">仅卸载当前助手受管 CLI 并还原配置</button>
-      <button class="btn" data-variant="destructive" id="btnUninstallAll">彻底卸载全部受管环境并退出</button>
-    </section>
-    <footer>
-      <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall">取消</button>
+    <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto"></section>
+    <footer class="row-between" style="padding-top:8px">
+      <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall">关闭</button>
+      <button class="btn" data-variant="destructive" data-size="sm" id="btnUninstallAll">一键卸载全部</button>
     </footer>
   </div>
 </dialog>
@@ -315,10 +326,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
     state.view = v;
     $('mainView').hidden = v !== 'main';
     $('maintView').hidden = v !== 'maint';
-    $('btnToggleMaint').classList.toggle('is-active', v === 'maint');
   };
-  $('btnToggleMaint').addEventListener('click', () => setView(state.view === 'main' ? 'maint' : 'main'));
+  $('btnOpenSettings').addEventListener('click', () => setView('maint'));
   $('btnBackMain').addEventListener('click', () => setView('main'));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('uninstallDialog').open) {
+      e.preventDefault();
+      setView('main');
+    }
+  });
 
   const currentAgentObj = () => {
     const list = state.summary?.agents || [];
@@ -383,7 +399,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const setBusy = (busy, label) => {
     state.busy = busy;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnToggleMaint', 'btnBackMain', 'btnCloseDiag'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag'].includes(b.id)) return;
       b.disabled = busy;
     });
     if (busy) {
@@ -575,14 +591,24 @@ input, textarea, [data-allow-copy] { user-select: text; }
     launchBtn.disabled = state.busy || !cl.installed;
     launchBtn.title = cl.installed ? launchBtn.textContent : `请先安装 ${cl.name}`;
 
-    // Maintenance view
-    const name = agentLabel(ag);
-    $('maintAgentHint').textContent = '当前助手：' + name;
-    $('restoreHint').textContent = ag.has_backup
-      ? `恢复 ${name} 首次写入前的原始配置备份`
-      : `${name} 当前没有可还原的配置备份`;
-    $('btnRestore').disabled = state.busy || !ag.has_backup;
-    $('btnUninstallOne').textContent = `仅卸载 ${name} 受管 CLI 并还原配置`;
+    // Settings view: per-agent restore backup buttons
+    const restoreBox = $('restoreBtns');
+    restoreBox.innerHTML = '';
+    for (const a of agents) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.dataset.variant = 'outline';
+      btn.dataset.size = 'xs';
+      const lbl = agentLabel(a);
+      btn.textContent = lbl;
+      btn.disabled = state.busy || !a.has_backup;
+      btn.title = a.has_backup ? `还原 ${lbl} 首次写入前的配置备份` : `${lbl} 当前没有可还原的配置备份`;
+      btn.addEventListener('click', () => runRestoreForAgent(a));
+      restoreBox.appendChild(btn);
+    }
+
+    renderUninstallDialog();
 
     const adv = s.advanced_items || [];
     const warns = s.advanced_warn_count || 0;
@@ -852,9 +878,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
     });
   });
 
-  $('btnRestore').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
+  const runRestoreForAgent = async (ag) => {
+    if (!ag || state.busy || !ag.has_backup) return;
     await runLocalOp(`正在还原 ${agentLabel(ag)} 初始配置备份...`, async () => {
       try {
         const res = await apiPost('/api/restore', { agent: ag.agent_id });
@@ -863,7 +888,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
         setStatus(res.ok ? `${agentLabel(ag)} 已还原初始配置备份` : (res.title || res.error || '还原备份失败'), res.ok ? 'ok' : 'err', !res.ok);
       } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
-  });
+  };
 
   $('btnCheckUpdate').addEventListener('click', async () => {
     if (state.busy) return;
@@ -882,15 +907,139 @@ input, textarea, [data-allow-copy] { user-select: text; }
   });
 
   const dlg = $('uninstallDialog');
-  $('btnOpenUninstall').addEventListener('click', () => { if (!state.busy) dlg.showModal(); });
-  $('btnCancelUninstall').addEventListener('click', () => dlg.close());
+  let confirmAllTimer = null;
+  let confirmAllArmed = false;
 
-  const runUninstall = async (all) => {
+  const resetUninstallAllConfirm = () => {
+    confirmAllArmed = false;
+    if (confirmAllTimer) {
+      clearTimeout(confirmAllTimer);
+      confirmAllTimer = null;
+    }
+    const btn = $('btnUninstallAll');
+    if (btn) btn.textContent = '一键卸载全部';
+  };
+
+  const renderUninstallDialog = () => {
+    const body = $('uninstallBody');
+    if (!body) return;
+    body.innerHTML = '';
+    const items = state.summary?.installed_env || [];
+    const clients = items.filter((it) => it.category === 'client');
+    const deps = items.filter((it) => it.category === 'dependency');
+
+    const appendGroup = (title, list) => {
+      if (!list.length) return;
+      const group = document.createElement('div');
+      group.className = 'uninstall-group';
+      const head = document.createElement('div');
+      head.className = 'uninstall-group-title';
+      head.textContent = title;
+      group.appendChild(head);
+
+      for (const it of list) {
+        const row = document.createElement('div');
+        row.className = 'uninstall-row';
+
+        const meta = document.createElement('div');
+        meta.className = 'uninstall-meta';
+        const nameLine = document.createElement('div');
+        nameLine.className = 'uninstall-name-line';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = it.name;
+        nameLine.appendChild(nameSpan);
+        if (it.version) {
+          const verSpan = document.createElement('span');
+          verSpan.className = 'uninstall-ver';
+          verSpan.textContent = it.version;
+          nameLine.appendChild(verSpan);
+        }
+        meta.appendChild(nameLine);
+        if (it.block_reason) {
+          const reason = document.createElement('div');
+          reason.className = 'muted-xs';
+          reason.textContent = it.block_reason;
+          meta.appendChild(reason);
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.dataset.variant = 'outline';
+        btn.dataset.size = 'xs';
+        btn.textContent = '卸载';
+        btn.disabled = state.busy || !it.can_uninstall;
+        if (it.block_reason) btn.title = it.block_reason;
+        btn.addEventListener('click', () => runUninstallTarget(it));
+
+        row.append(meta, btn);
+        group.appendChild(row);
+      }
+      body.appendChild(group);
+    };
+
+    if (!clients.length && !deps.length) {
+      const empty = document.createElement('div');
+      empty.className = 'uninstall-empty';
+      empty.textContent = '本机暂未检测到已安装的主程序或运行依赖';
+      body.appendChild(empty);
+    } else {
+      appendGroup('主程序', clients);
+      appendGroup('运行依赖', deps);
+    }
+
+    const canAll = Boolean(state.summary?.can_full_uninstall);
+    const btnAll = $('btnUninstallAll');
+    btnAll.disabled = state.busy || !canAll;
+    btnAll.title = canAll ? '还原全部备份并彻底卸载本工具及所有受管环境' : '当前没有可清理的受管环境或配置备份';
+    $('btnCancelUninstall').disabled = state.busy;
+  };
+
+  $('btnOpenUninstall').addEventListener('click', () => {
+    if (state.busy) return;
+    resetUninstallAllConfirm();
+    renderUninstallDialog();
+    dlg.showModal();
+  });
+  $('btnCancelUninstall').addEventListener('click', () => {
+    if (state.busy) return;
+    resetUninstallAllConfirm();
     dlg.close();
-    const ag = currentAgentObj();
-    await runLocalOp(all ? '正在彻底卸载全部受管环境...' : `正在卸载 ${agentLabel(ag)} 受管 CLI...`, async () => {
+  });
+  dlg.addEventListener('cancel', (e) => {
+    if (state.busy) {
+      e.preventDefault();
+      return;
+    }
+    resetUninstallAllConfirm();
+  });
+
+  const runUninstallTarget = async (item) => {
+    if (!item || !item.can_uninstall || state.busy) return;
+    resetUninstallAllConfirm();
+    await runLocalOp(`正在卸载 ${item.name}...`, async () => {
       try {
-        const res = await apiPost('/api/uninstall', all ? { all: true } : { agent: ag.agent_id });
+        const res = await apiPost('/api/uninstall', { target: item.id });
+        state.dirty = false;
+        await refresh(false);
+        setStatus(res.ok ? `已卸载 ${item.name}` : (res.title || res.error || `卸载 ${item.name} 失败`), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+    });
+  };
+
+  const runUninstallAll = async () => {
+    if (state.busy || !state.summary?.can_full_uninstall) return;
+    if (!confirmAllArmed) {
+      confirmAllArmed = true;
+      $('btnUninstallAll').textContent = '再次点击确认彻底卸载';
+      confirmAllTimer = setTimeout(resetUninstallAllConfirm, 3000);
+      return;
+    }
+    resetUninstallAllConfirm();
+    dlg.close();
+    await runLocalOp('正在彻底卸载全部受管环境...', async () => {
+      try {
+        const res = await apiPost('/api/uninstall', { all: true });
         if (res.ok && res.self_exit) {
           setStatus('已彻底卸载，窗口即将自动关闭...', 'ok', false);
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
@@ -898,12 +1047,11 @@ input, textarea, [data-allow-copy] { user-select: text; }
         }
         state.dirty = false;
         await refresh(false);
-        setStatus(res.ok ? `${agentLabel(ag)} 已卸载并还原配置` : (res.title || res.error || '卸载失败'), res.ok ? 'ok' : 'err', !res.ok);
+        setStatus(res.ok ? '已彻底卸载全部受管环境' : (res.title || res.error || '卸载失败'), res.ok ? 'ok' : 'err', !res.ok);
       } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
     });
   };
-  $('btnUninstallOne').addEventListener('click', () => runUninstall(false));
-  $('btnUninstallAll').addEventListener('click', () => runUninstall(true));
+  $('btnUninstallAll').addEventListener('click', runUninstallAll);
 
   $('btnRestartUpdate').addEventListener('click', async () => {
     if (state.busy || state.restarting) return;

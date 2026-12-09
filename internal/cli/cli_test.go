@@ -1193,3 +1193,42 @@ func TestCLIVerifyInMemoryFlagsAndSecretRedline(t *testing.T) {
 		t.Fatalf("pure in-memory verify must not create codex config dir: %v", statErr)
 	}
 }
+
+func TestCLIUninstallTargetParsingAndEnvIsolation(t *testing.T) {
+	inv, err := Parse([]string{"uninstall", "--target", "Git-Bash", "--yes"})
+	if err != nil {
+		t.Fatalf("Parse uninstall --target failed: %v", err)
+	}
+	if inv.Command != CommandUninstall || inv.Uninstall.Target != "git-bash" || !inv.Uninstall.Yes {
+		t.Fatalf("unexpected parsed invocation: %+v", inv.Uninstall)
+	}
+
+	// AGENT_ONBOARD_AGENT set to an invalid or unrelated value must NOT interfere with `--target`.
+	t.Setenv("AGENT_ONBOARD_AGENT", "unknown-env-agent")
+	var out, errOut bytes.Buffer
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.DetectOpts = &detect.Options{
+			AppHome:       e.AppHome,
+			OSOverride:    &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			FreeDiskFn:    func(string) (uint64, error) { return 20 << 30, nil },
+			LookToolFn:    func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		}
+	})
+	app := &App{Engine: eng, Out: &out}
+
+	// Idempotent not-installed target succeeds cleanly even with AGENT_ONBOARD_AGENT set.
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--yes"}); err != nil {
+		t.Fatalf("uninstall --target node --yes failed: %v", err)
+	}
+
+	// Conflicting flags must fail with error.
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--all", "--yes"}); err == nil {
+		t.Fatalf("expected error for conflicting --target and --all")
+	}
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--agent", "codex", "--yes"}); err == nil {
+		t.Fatalf("expected error for conflicting --target and --agent")
+	}
+}

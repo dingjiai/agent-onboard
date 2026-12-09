@@ -278,6 +278,30 @@ func TestDetectCodexAppFromAppModel(t *testing.T) {
 		}
 	})
 
+	t.Run("prefers_codex_package_over_chatgpt_when_both_present", func(t *testing.T) {
+		subkeys := []string{
+			"OpenAI.ChatGPT_2.0.0_x64__abc",
+			"OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+		}
+		roots := map[string]string{
+			"OpenAI.ChatGPT_2.0.0_x64__abc":                  `C:\Program Files\WindowsApps\OpenAI.ChatGPT_2.0.0_x64__abc`,
+			"OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0": `C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0`,
+		}
+		pkg, found, err := detectCodexAppFromAppModel(
+			func() ([]string, error) { return subkeys, nil },
+			func(sk string) string { return roots[sk] },
+			func(p string) (os.FileInfo, error) {
+				return fakeAppModelFileInfo{name: filepath.Base(p), isDir: true}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !found || pkg != "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0" {
+			t.Fatalf("got (%q, %v), want Codex package prioritized over ChatGPT", pkg, found)
+		}
+	})
+
 	t.Run("registry_open_or_read_error_returns_err_to_trigger_fallback", func(t *testing.T) {
 		for _, regErr := range []error{registry.ErrNotExist, os.ErrPermission} {
 			pkg, found, err := detectCodexAppFromAppModel(
