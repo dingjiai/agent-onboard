@@ -85,6 +85,7 @@ type Server struct {
 	nativeMode           bool
 	nativeMu             sync.Mutex
 	nativeWin            nativeWindow
+	nativeDone           chan struct{}
 	shutdownOnce         sync.Once
 	shutdownCh           chan struct{}
 	cancelRun            context.CancelFunc
@@ -282,6 +283,12 @@ func (s *Server) Close() error {
 		if win != nil {
 			win.Close()
 		}
+		if s.nativeMode && s.nativeDone != nil {
+			select {
+			case <-s.nativeDone:
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
 		close(s.shutdownCh)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -327,6 +334,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	useNative := !s.noOpen && !s.reattachWindow && s.openFn == nil && canRunNativeWebView()
 	if useNative {
 		s.nativeMode = true
+		s.nativeDone = make(chan struct{})
+		closeNativeDone := sync.OnceFunc(func() { close(s.nativeDone) })
 		if s.enableAutoUpdate {
 			go s.runBackgroundAutoUpdate(runCtx)
 		}
@@ -358,6 +367,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				}
 				s.nativeMu.Unlock()
 			},
+			closeNativeDone,
 			func() {
 				s.nativeMu.Lock()
 				s.nativeWin = nil
@@ -365,6 +375,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				_ = s.Close()
 			},
 		)
+		closeNativeDone()
 		_ = s.Close()
 		if nativeErr != nil {
 			return fmt.Errorf("启动原生图形界面窗口失败：%w", nativeErr)

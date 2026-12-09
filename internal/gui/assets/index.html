@@ -78,7 +78,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
         <section style="display:flex;flex-direction:column;gap:8px">
           <div class="row-wrap" id="envBadges"></div>
           <label class="row-wrap muted-xs" id="codexAppOpt" style="cursor:pointer" hidden>
-            <input type="checkbox" id="chkCodexApp">
+            <input class="input" type="checkbox" id="chkCodexApp">
             <span>附带安装 Codex 桌面端</span>
           </label>
         </section>
@@ -106,7 +106,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
                 <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5-codex 或 claude-sonnet-4-5">
               </div>
               <label class="row-wrap muted-xs" id="insecureWrap" style="cursor:pointer">
-                <input type="checkbox" id="chkInsecure">
+                <input class="input" type="checkbox" id="chkInsecure">
                 <span>允许明文 HTTP 接口（仅限可信内网或确认风险后开启）</span>
               </label>
             </div>
@@ -300,6 +300,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (state.logOpen) box.scrollTop = box.scrollHeight;
   };
 
+  let localOp = false;
   const setBusy = (busy, label) => {
     state.busy = busy;
     document.querySelectorAll('button').forEach((b) => {
@@ -310,7 +311,18 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (busy) {
       showDrawer(label || '正在执行任务，请稍候...', 'busy', false);
     } else {
+      $('drawerDot').classList.remove('busy');
       render();
+    }
+  };
+  const runLocalOp = async (label, fn) => {
+    localOp = true;
+    setBusy(true, label);
+    try {
+      await fn();
+    } finally {
+      localOp = false;
+      setBusy(false);
     }
   };
 
@@ -485,21 +497,20 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (!ag || state.busy) return;
     const comps = [ag.agent_id];
     if (ag.agent_id === 'codex' && $('chkCodexApp').checked) comps.push('codex-app');
-    setBusy(true, ag.installed ? `正在更新 ${agentShortName(ag.agent_id)}...` : `正在安装 ${agentShortName(ag.agent_id)}...`);
-    try {
-      const res = await apiPost('/api/install', { components: comps });
-      await refresh();
-      if (res.ok) {
-        const detail = (res.results || []).map((r) => `${r.display_name}：${r.detail}`).join('；');
-        showDrawer(detail || '组件操作完成', 'info', false);
-      } else {
-        showDrawer(res.error || '组件安装失败，请查看日志', 'err', true);
+    await runLocalOp(ag.installed ? `正在更新 ${agentShortName(ag.agent_id)}...` : `正在安装 ${agentShortName(ag.agent_id)}...`, async () => {
+      try {
+        const res = await apiPost('/api/install', { components: comps });
+        await refresh();
+        if (res.ok) {
+          const detail = (res.results || []).map((r) => `${r.display_name}：${r.detail}`).join('；');
+          showDrawer(detail || '组件操作完成', 'info', false);
+        } else {
+          showDrawer(res.error || '组件安装失败，请查看日志', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   // Card 2 primary action: Save & live verify (or direct verify if unchanged & key configured)
@@ -517,19 +528,18 @@ input, textarea, [data-allow-copy] { user-select: text; }
       && model === (ag.model || '').trim();
 
     if (unchangedConfigured) {
-      setBusy(true, `正在实测 ${agentShortName(ag.agent_id)} 对话连通性...`);
-      try {
-        const res = await apiPost('/api/verify', { agent: ag.agent_id });
-        if (res.ok) {
-          showDrawer(`${agentShortName(ag.agent_id)} 实测对话连通通过`, 'info', false);
-        } else {
-          showDrawer(res.title || res.error || '实测对话未通过', 'err', true);
+      await runLocalOp(`正在实测 ${agentShortName(ag.agent_id)} 对话连通性...`, async () => {
+        try {
+          const res = await apiPost('/api/verify', { agent: ag.agent_id });
+          if (res.ok) {
+            showDrawer(`${agentShortName(ag.agent_id)} 实测对话连通通过`, 'info', false);
+          } else {
+            showDrawer(res.title || res.error || '实测对话未通过', 'err', true);
+          }
+        } catch (e) {
+          showDrawer('请求失败：' + e.message, 'err', true);
         }
-      } catch (e) {
-        showDrawer('请求失败：' + e.message, 'err', true);
-      } finally {
-        setBusy(false);
-      }
+      });
       return;
     }
 
@@ -539,116 +549,111 @@ input, textarea, [data-allow-copy] { user-select: text; }
       return;
     }
 
-    setBusy(true, `正在保存 ${agentShortName(ag.agent_id)} 配置并实测连通...`);
-    try {
-      const res = await apiPost('/api/configure', {
-        agent: ag.agent_id,
-        base_url: baseURL,
-        api_key: apiKey,
-        model: model,
-        allow_insecure_http: allowInsecure,
-        verify: true,
-      });
-      if (res.code === 'insecure_http_required') {
-        $('advDetails').open = true;
-        $('insecureWrap').classList.add('insecure-hl');
-        showDrawer(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
-        return;
+    await runLocalOp(`正在保存 ${agentShortName(ag.agent_id)} 配置并实测连通...`, async () => {
+      try {
+        const res = await apiPost('/api/configure', {
+          agent: ag.agent_id,
+          base_url: baseURL,
+          api_key: apiKey,
+          model: model,
+          allow_insecure_http: allowInsecure,
+          verify: true,
+        });
+        if (res.code === 'insecure_http_required') {
+          $('advDetails').open = true;
+          $('insecureWrap').classList.add('insecure-hl');
+          showDrawer(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
+          return;
+        }
+        $('insecureWrap').classList.remove('insecure-hl');
+        if (res.ok) {
+          state.dirty = false;
+          await refresh();
+          showDrawer(`${agentShortName(ag.agent_id)} 配置已保存且实测对话通过`, 'info', false);
+        } else if (res.saved) {
+          state.dirty = false;
+          await refresh();
+          showDrawer('配置已保存，但实测对话未通过：' + (res.title || res.error || ''), 'err', true);
+        } else {
+          showDrawer(res.title || res.error || '保存配置失败', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-      $('insecureWrap').classList.remove('insecure-hl');
-      if (res.ok) {
-        state.dirty = false;
-        await refresh();
-        showDrawer(`${agentShortName(ag.agent_id)} 配置已保存且实测对话通过`, 'info', false);
-      } else if (res.saved) {
-        state.dirty = false;
-        await refresh();
-        showDrawer('配置已保存，但实测对话未通过：' + (res.title || res.error || ''), 'err', true);
-      } else {
-        showDrawer(res.title || res.error || '保存配置失败', 'err', true);
-      }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   // Card 2 secondary action: Open AI-Workspace terminal
   $('btnOpenTerminal').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
-    setBusy(true, `正在打开 ${agentShortName(ag.agent_id)} 终端工作区...`);
-    try {
-      const res = await apiPost('/api/workspace', { agent: ag.agent_id });
-      if (res.ok) {
-        showDrawer('已打开工作区终端：' + (res.workspace_dir || ''), 'info', false);
-      } else {
-        showDrawer(res.title || res.error || '打开终端失败', 'err', true);
+    await runLocalOp(`正在打开 ${agentShortName(ag.agent_id)} 终端工作区...`, async () => {
+      try {
+        const res = await apiPost('/api/workspace', { agent: ag.agent_id });
+        if (res.ok) {
+          showDrawer('已打开工作区终端：' + (res.workspace_dir || ''), 'info', false);
+        } else {
+          showDrawer(res.title || res.error || '打开终端失败', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   // Maintenance actions
   $('btnBundle').addEventListener('click', async () => {
     if (state.busy) return;
-    setBusy(true, '正在执行深度体检并导出脱敏诊断包...');
-    try {
-      const res = await apiPost('/api/bundle', {});
-      await refresh();
-      if (res.ok) {
-        showDrawer('脱敏诊断包已导出至桌面', 'info', false);
-      } else {
-        showDrawer(res.title || res.error || '导出诊断包失败', 'err', true);
+    await runLocalOp('正在执行深度体检并导出脱敏诊断包...', async () => {
+      try {
+        const res = await apiPost('/api/bundle', {});
+        await refresh();
+        if (res.ok) {
+          showDrawer('脱敏诊断包已导出至桌面', 'info', false);
+        } else {
+          showDrawer(res.title || res.error || '导出诊断包失败', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   $('btnRestore').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
-    setBusy(true, `正在还原 ${agentShortName(ag.agent_id)} 初始配置备份...`);
-    try {
-      const res = await apiPost('/api/restore', { agent: ag.agent_id });
-      state.dirty = false;
-      await refresh();
-      if (res.ok) {
-        showDrawer(`${agentShortName(ag.agent_id)} 已还原初始配置备份`, 'info', false);
-      } else {
-        showDrawer(res.title || res.error || '还原备份失败', 'err', true);
+    await runLocalOp(`正在还原 ${agentShortName(ag.agent_id)} 初始配置备份...`, async () => {
+      try {
+        const res = await apiPost('/api/restore', { agent: ag.agent_id });
+        state.dirty = false;
+        await refresh();
+        if (res.ok) {
+          showDrawer(`${agentShortName(ag.agent_id)} 已还原初始配置备份`, 'info', false);
+        } else {
+          showDrawer(res.title || res.error || '还原备份失败', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   $('btnCheckUpdate').addEventListener('click', async () => {
     if (state.busy) return;
-    setBusy(true, '正在检查组件与客户端更新...');
-    try {
-      const res = await apiPost('/api/update', {});
-      if (res.self_update_ready) setUpdateReady(res.self_update_ready);
-      await refresh();
-      if (res.ok) {
-        showDrawer(res.self_update_ready ? `新版本 ${res.self_update_ready} 已就绪，请点击顶部重启更新` : '已检查并完成最新组件同步', 'info', false);
-      } else {
-        showDrawer(res.title || res.error || '检查更新时出现异常', 'err', true);
+    await runLocalOp('正在检查组件与客户端更新...', async () => {
+      try {
+        const res = await apiPost('/api/update', {});
+        if (res.self_update_ready) setUpdateReady(res.self_update_ready);
+        await refresh();
+        if (res.ok) {
+          showDrawer(res.self_update_ready ? `新版本 ${res.self_update_ready} 已就绪，请点击顶部重启更新` : '已检查并完成最新组件同步', 'info', false);
+        } else {
+          showDrawer(res.title || res.error || '检查更新时出现异常', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   });
 
   // Uninstall native <dialog>
@@ -661,29 +666,28 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const runUninstall = async (all) => {
     dlg.close();
     const ag = currentAgentObj();
-    setBusy(true, all ? '正在彻底卸载全部受管环境...' : `正在卸载 ${agentShortName(ag?.agent_id)}...`);
-    try {
-      const res = await apiPost('/api/uninstall', all ? { all: true } : { agent: ag.agent_id });
-      if (res.ok && res.self_exit) {
-        showDrawer('已彻底卸载，窗口即将自动关闭...', 'info', false);
-        setTimeout(() => {
-          if (isNative) postNative('close');
-          else window.close();
-        }, 400);
-        return;
+    await runLocalOp(all ? '正在彻底卸载全部受管环境...' : `正在卸载 ${agentShortName(ag?.agent_id)}...`, async () => {
+      try {
+        const res = await apiPost('/api/uninstall', all ? { all: true } : { agent: ag.agent_id });
+        if (res.ok && res.self_exit) {
+          showDrawer('已彻底卸载，窗口即将自动关闭...', 'info', false);
+          setTimeout(() => {
+            if (isNative) postNative('close');
+            else window.close();
+          }, 400);
+          return;
+        }
+        state.dirty = false;
+        await refresh();
+        if (res.ok) {
+          showDrawer(`${agentShortName(ag?.agent_id)} 已卸载并还原配置`, 'info', false);
+        } else {
+          showDrawer(res.title || res.error || '卸载失败', 'err', true);
+        }
+      } catch (e) {
+        showDrawer('请求失败：' + e.message, 'err', true);
       }
-      state.dirty = false;
-      await refresh();
-      if (res.ok) {
-        showDrawer(`${agentShortName(ag?.agent_id)} 已卸载并还原配置`, 'info', false);
-      } else {
-        showDrawer(res.title || res.error || '卸载失败', 'err', true);
-      }
-    } catch (e) {
-      showDrawer('请求失败：' + e.message, 'err', true);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   $('btnUninstallOne').addEventListener('click', () => runUninstall(false));
   $('btnUninstallAll').addEventListener('click', () => runUninstall(true));
@@ -730,6 +734,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       try {
         const st = JSON.parse(e.data);
         if (typeof st.busy === 'boolean' && st.busy !== state.busy) {
+          if (!st.busy && localOp) return;
           setBusy(st.busy);
         }
       } catch (_) {}

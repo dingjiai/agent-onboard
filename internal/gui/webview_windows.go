@@ -71,6 +71,10 @@ var (
 	modUser32   = windows.NewLazySystemDLL("user32.dll")
 	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	modDwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
+	modOle32    = windows.NewLazySystemDLL("ole32.dll")
+
+	procCoInitializeEx = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize = modOle32.NewProc("CoUninitialize")
 
 	procSetProcessDpiAwarenessContext = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procGetDpiForSystem               = modUser32.NewProc("GetDpiForSystem")
@@ -87,7 +91,6 @@ var (
 	procTranslateMessage              = modUser32.NewProc("TranslateMessage")
 	procDispatchMessageW              = modUser32.NewProc("DispatchMessageW")
 	procPostMessageW                  = modUser32.NewProc("PostMessageW")
-	procSendMessageW                  = modUser32.NewProc("SendMessageW")
 	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
 	procSetWindowPos                  = modUser32.NewProc("SetWindowPos")
 	procGetWindowRect                 = modUser32.NewProc("GetWindowRect")
@@ -364,9 +367,16 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func runNativeWebView(targetURL string, onReady func(nativeWindow), onClosed func()) error {
+func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed func(), onClosed func()) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	// WebView2 requires STA COM on the UI thread before environment/controller creation.
+	const coinitApartmentThreaded = 0x2
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	if hr == 0 || hr == 1 { // S_OK or S_FALSE
+		defer func() { _, _, _ = procCoUninitialize.Call() }()
+	}
 
 	enablePerMonitorV2DPI()
 	sweepStaleGUIProfiles(os.TempDir(), 24*60*60*1e9)
@@ -419,11 +429,12 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onClosed fun
 	chromium := edge.NewChromium()
 	chromium.DataPath = filepath.Join(os.TempDir(), "agent-onboard-wv2")
 	chromium.Debug = os.Getenv("AGENT_ONBOARD_DEVTOOLS") == "1"
+	chromium.SetErrorCallback(func(error) {})
 	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		switch strings.TrimSpace(message) {
 		case "drag":
 			_, _, _ = procReleaseCapture.Call()
-			_, _, _ = procSendMessageW.Call(hwnd, wmNCLBtnDown, htCaption, 0)
+			_, _, _ = procPostMessageW.Call(hwnd, wmNCLBtnDown, htCaption, 0)
 		case "minimize":
 			_, _, _ = procShowWindow.Call(hwnd, swMinimize)
 		case "close":
@@ -440,10 +451,18 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onClosed fun
 	winHandle.hwnd.Store(hwnd)
 
 	defer func() {
+		chromium.ShuttingDown()
+		if ctrl := chromium.GetController(); ctrl != nil {
+			_ = ctrl.PutIsVisible(false)
+			ctrl.Release()
+		}
 		winHandle.hwnd.Store(0)
 		win32StateMu.Lock()
 		delete(win32States, hwnd)
 		win32StateMu.Unlock()
+		if onDestroyed != nil {
+			onDestroyed()
+		}
 		if onClosed != nil {
 			onClosed()
 		}
@@ -462,12 +481,15 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onClosed fun
 		}
 	}
 	chromium.SetBackgroundColour(255, 255, 255, 255)
-	chromium.Resize()
-	chromium.Navigate(targetURL)
 
 	_, _, _ = procShowWindow.Call(hwnd, swShow)
 	_, _, _ = procUpdateWindow.Call(hwnd)
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
+
+	chromium.Resize()
+	_ = chromium.Show()
+	chromium.Focus()
+	chromium.Navigate(targetURL)
 
 	if onReady != nil {
 		onReady(winHandle)
