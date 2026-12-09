@@ -95,7 +95,7 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		Version: "0.1.0-test",
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
-			codex.New(),
+			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
 			&claude.Adapter{
 				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
 					return fakeGitBash, true

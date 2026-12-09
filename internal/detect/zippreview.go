@@ -2,12 +2,12 @@ package detect
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-// ZipPreviewInfo describes whether the executable appears to be running directly
-// from an archiver's temporary ZIP-preview extraction directory.
+// ZipPreviewInfo describes whether the executable is running inside an archiver's temp preview dir.
 type ZipPreviewInfo struct {
 	Detected bool   `json:"detected"`
 	Archiver string `json:"archiver,omitempty"`
@@ -17,7 +17,6 @@ type ZipPreviewInfo struct {
 const windowsLocalTempAnchor = "/appdata/local/temp/"
 
 var (
-	// Windows 10 & Windows 11 native Explorer archive preview folders (.zip, .7z, .rar, .tar, .tar.gz, .tgz, .xz, etc.).
 	reExplorerZipDir     = regexp.MustCompile(`^temp[0-9]+_.*\.(?:zip|7z|rar|tar|tgz|tbz2|txz|gz|bz2|xz)`)
 	reExplorerGUIDDir    = regexp.MustCompile(`^\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?$`)
 	reArchiveSegmentExt  = regexp.MustCompile(`\.(?:zip|7z|rar|tar|tgz|tbz2|txz|gz|bz2|xz)$`)
@@ -28,36 +27,27 @@ var (
 
 // DefaultTempRoots returns the current process's candidate temporary directory roots.
 func DefaultTempRoots() []string {
-	return []string{
-		os.TempDir(),
-		os.Getenv("TEMP"),
-		os.Getenv("TMP"),
-	}
+	return []string{os.TempDir(), os.Getenv("TEMP"), os.Getenv("TMP")}
 }
 
-// DetectZipPreviewLaunch checks whether exePath is located inside a known archiver
-// temporary preview extraction directory (Windows Explorer on Win10/Win11, 7-Zip /
-// NanaZip including MSIX Store AC\Temp, WinRAR, Bandizip, 360Zip, PeaZip). It is
-// pure and cross-platform testable: callers pass candidate tempRoots (e.g.
-// os.TempDir(), $TEMP, $TMP), and detection additionally anchors to
-// \appdata\local\temp\ and \appdata\local\packages\<pfn>\ac\temp\ to handle
-// Windows 8.3 short %TEMP% and Win11 packaged virtualized temp mismatches (DU-P1-5).
+// DetectZipPreviewLaunch checks whether exePath is inside a known archiver preview directory
+// (Windows Explorer Win10/11, 7-Zip/NanaZip, WinRAR, Bandizip, 360Zip, PeaZip).
 func DetectZipPreviewLaunch(exePath string, tempRoots ...string) ZipPreviewInfo {
 	trimmed := strings.TrimSpace(exePath)
 	if trimmed == "" {
 		return ZipPreviewInfo{}
 	}
-
-	resolved := resolveLongPath(trimmed)
-	displayPath := resolved
-	if displayPath == "" {
-		displayPath = trimmed
+	displayPath := trimmed
+	if eval, err := filepath.EvalSymlinks(trimmed); err == nil && strings.TrimSpace(eval) != "" {
+		displayPath = eval
 	}
 
-	exeCandidates := uniqueNonEmpty(
-		normalizeSlashLower(resolved),
-		normalizeSlashLower(trimmed),
-	)
+	var exeCandidates []string
+	for _, c := range []string{normalizeSlashLower(displayPath), normalizeSlashLower(trimmed)} {
+		if c != "" && (len(exeCandidates) == 0 || exeCandidates[0] != c) {
+			exeCandidates = append(exeCandidates, c)
+		}
+	}
 
 	var rootPrefixes []string
 	seenRoots := map[string]struct{}{}
@@ -69,34 +59,31 @@ func DetectZipPreviewLaunch(exePath string, tempRoots ...string) ZipPreviewInfo 
 		if !strings.HasSuffix(norm, "/") {
 			norm += "/"
 		}
-		if _, dup := seenRoots[norm]; dup {
-			return
+		if _, dup := seenRoots[norm]; !dup {
+			seenRoots[norm] = struct{}{}
+			rootPrefixes = append(rootPrefixes, norm)
 		}
-		seenRoots[norm] = struct{}{}
-		rootPrefixes = append(rootPrefixes, norm)
 	}
 	for _, r := range tempRoots {
 		if strings.TrimSpace(r) == "" {
 			continue
 		}
-		addRoot(resolveLongPath(r))
+		if eval, err := filepath.EvalSymlinks(r); err == nil {
+			addRoot(eval)
+		}
 		addRoot(r)
 	}
 
+	var rels []string
 	seenRel := map[string]struct{}{}
-	var relCandidates []string
 	addRel := func(rel string) {
-		rel = strings.TrimLeft(rel, "/")
-		if rel == "" {
-			return
+		if rel = strings.TrimLeft(rel, "/"); rel != "" {
+			if _, dup := seenRel[rel]; !dup {
+				seenRel[rel] = struct{}{}
+				rels = append(rels, rel)
+			}
 		}
-		if _, dup := seenRel[rel]; dup {
-			return
-		}
-		seenRel[rel] = struct{}{}
-		relCandidates = append(relCandidates, rel)
 	}
-
 	for _, exeNorm := range exeCandidates {
 		for _, prefix := range rootPrefixes {
 			if strings.HasPrefix(exeNorm, prefix) {
@@ -111,16 +98,11 @@ func DetectZipPreviewLaunch(exePath string, tempRoots ...string) ZipPreviewInfo 
 		}
 	}
 
-	for _, rel := range relCandidates {
+	for _, rel := range rels {
 		if archiver := matchZipPreviewArchiver(rel); archiver != "" {
-			return ZipPreviewInfo{
-				Detected: true,
-				Archiver: archiver,
-				ExePath:  displayPath,
-			}
+			return ZipPreviewInfo{Detected: true, Archiver: archiver, ExePath: displayPath}
 		}
 	}
-
 	return ZipPreviewInfo{}
 }
 
@@ -129,30 +111,25 @@ func matchZipPreviewArchiver(rel string) string {
 	if len(parts) < 2 {
 		return ""
 	}
-	// Only inspect directory segments; ignore the trailing executable filename.
-	dirSegments := parts[:len(parts)-1]
-
-	// Check the immediate folder under temp root first (includes Bandizip and
-	// Win11 Explorer `<GUID>/<archive.zip|7z|rar>` preview directories).
-	if archiver := matchArchiverSegment(dirSegments[0], true); archiver != "" {
-		return archiver
+	dirs := parts[:len(parts)-1]
+	if a := matchArchiverSegment(dirs[0], true); a != "" {
+		return a
 	}
-	if len(dirSegments) >= 2 && reExplorerGUIDDir.MatchString(dirSegments[0]) && reArchiveSegmentExt.MatchString(dirSegments[1]) {
+	if len(dirs) >= 2 && reExplorerGUIDDir.MatchString(dirs[0]) && reArchiveSegmentExt.MatchString(dirs[1]) {
 		return "Windows Explorer"
 	}
-	for _, seg := range dirSegments[1:] {
-		if archiver := matchArchiverSegment(seg, false); archiver != "" {
-			return archiver
+	for _, seg := range dirs[1:] {
+		if a := matchArchiverSegment(seg, false); a != "" {
+			return a
 		}
 	}
 	return ""
 }
 
 func matchArchiverSegment(seg string, directUnderTemp bool) string {
-	if seg == "" {
-		return ""
-	}
 	switch {
+	case seg == "":
+		return ""
 	case reExplorerZipDir.MatchString(seg):
 		return "Windows Explorer"
 	case reSevenZipDir.MatchString(seg):
@@ -171,14 +148,11 @@ func matchArchiverSegment(seg string, directUnderTemp bool) string {
 }
 
 func normalizeSlashLower(p string) string {
-	s := strings.TrimSpace(p)
-	s = strings.Trim(s, `"'`)
-	s = strings.TrimSpace(s)
+	s := strings.TrimSpace(strings.Trim(strings.TrimSpace(p), `"'`))
 	if s == "" {
 		return ""
 	}
 	s = strings.ReplaceAll(s, `\`, "/")
-	// Strip Windows extended-length device prefixes (`//?/UNC/...` -> `//...`, `//?/C:/...` -> `C:/...`).
 	if strings.HasPrefix(strings.ToLower(s), "//?/unc/") {
 		s = "//" + s[len("//?/unc/"):]
 	} else if strings.HasPrefix(s, "//?/") && len(s) > 6 && s[5] == ':' {
@@ -197,20 +171,4 @@ func normalizeSlashLower(p string) string {
 		s = strings.TrimRight(s, "/")
 	}
 	return strings.ToLower(s)
-}
-
-func uniqueNonEmpty(vals ...string) []string {
-	var out []string
-	seen := map[string]struct{}{}
-	for _, v := range vals {
-		if v == "" {
-			continue
-		}
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	return out
 }

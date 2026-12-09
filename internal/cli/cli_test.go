@@ -69,7 +69,7 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 		Version: "0.1.0-test",
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
-			codex.New(),
+			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
 			&claude.Adapter{
 				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
 					return fakeGitBash, true
@@ -305,7 +305,6 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 			OSOverride:     &goodOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 		e.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
@@ -527,7 +526,6 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 					}
 					return "", "", false
 				},
-				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 			}
 		}),
 	}
@@ -551,8 +549,8 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
 		t.Fatalf("failed to parse doctor --json output: %v\nraw:\n%s", err, trimmed)
 	}
-	if payload.SchemaVersion != 1 {
-		t.Fatalf("schema_version = %d, want 1", payload.SchemaVersion)
+	if payload.SchemaVersion != 2 {
+		t.Fatalf("schema_version = %d, want 2", payload.SchemaVersion)
 	}
 	if payload.Version != "0.2.0-test" {
 		t.Fatalf("version = %q, want 0.2.0-test", payload.Version)
@@ -610,7 +608,6 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 					OSOverride:     &win11,
 					FreeDiskFn:     func(string) (uint64, error) { return 25 * 1024 * 1024 * 1024, nil },
 					LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-					DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 				}
 			}),
 		}
@@ -827,7 +824,6 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 			OSOverride:     &goodOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 	app := &App{Engine: eng}

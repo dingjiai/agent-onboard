@@ -103,7 +103,6 @@ func (e *Engine) agentRuntimeDeps(
 	}
 	if dOpts != nil {
 		deps.LookToolFn = dOpts.LookToolFn
-		deps.DetectAppFn = dOpts.DetectAppFn
 	}
 	return deps
 }

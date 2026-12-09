@@ -26,7 +26,7 @@ const (
 	ProtocolAnthropicMessages Protocol = "anthropic_messages"
 )
 
-// BaseURLTransport classifies the transport security posture of a BaseURL (`RT-NEW-2`).
+// BaseURLTransport classifies the transport security posture of a BaseURL.
 type BaseURLTransport string
 
 const (
@@ -34,20 +34,12 @@ const (
 	TransportLoopbackHTTP        BaseURLTransport = "loopback_http"
 	TransportPrivateHTTP         BaseURLTransport = "private_http"
 	TransportPublicPlaintextHTTP BaseURLTransport = "public_plaintext_http"
-)
 
-var (
-	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
-	ulaPrefix       = netip.MustParsePrefix("fc00::/7")
-	linkLocalV6Pref = netip.MustParsePrefix("fe80::/10")
-	linkLocalV4Pref = netip.MustParsePrefix("169.254.0.0/16")
-)
-
-const (
-	AnthropicVersion = "2023-06-01"
-
+	AnthropicVersion   = "2023-06-01"
 	defaultHTTPTimeout = 15 * time.Second
 )
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // ProbeModelsOptions configures protocol-aware free API validation probing.
 type ProbeModelsOptions struct {
@@ -60,8 +52,7 @@ type ProbeModelsOptions struct {
 	ProxyConfig    *netutil.ProxyConfig
 }
 
-// ModelsResult captures the result of validating an API key via free GET /models
-// and automatically choosing a default model.
+// ModelsResult captures the result of validating an API key via a zero-billing probe.
 type ModelsResult struct {
 	ResolvedBaseURL         string
 	Models                  []string
@@ -98,12 +89,10 @@ func NormalizeKey(raw string) (string, error) {
 	return key, nil
 }
 
-// NormalizeBaseURL trims spaces and trailing slashes, rejects embedded URL userinfo
-// credentials (`NS-P1-8`), canonicalizes trailing `/V1` -> `/v1` case-insensitively,
-// and validates the URL scheme/host.
+// NormalizeBaseURL trims spaces and trailing slashes, rejects embedded userinfo
+// credentials, canonicalizes trailing "/V1" -> "/v1", and validates scheme/host.
 func NormalizeBaseURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	trimmed = strings.TrimRight(trimmed, "/")
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
 		return "", &ui.UserError{
 			Title: "接口地址（BaseURL）不能为空",
@@ -114,15 +103,11 @@ func NormalizeBaseURL(raw string) (string, error) {
 	if !strings.Contains(trimmed, "://") {
 		trimmed = "https://" + trimmed
 	}
-
-	// Check grammar-based credential boundaries BEFORE url.Parse so passwords containing
-	// '/', '?', '#', or '\' (e.g. "https://user:pa/ss@api.example.com") are caught and
-	// redacted cleanly rather than leaking or mis-parsing as host:port (`NS-P1-8`).
-	if redact.StripURLCredentials(trimmed) != trimmed {
-		return "", buildEmbeddedCredentialsBaseURLError(raw)
+	if hasEmbeddedCredentials(trimmed) {
+		return "", embeddedCredentialsError(trimmed)
 	}
 
-	u, err := url.Parse(escapeIPv6ZoneForURLParse(trimmed))
+	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		safeRaw := redact.ScrubText(redact.StripURLCredentials(raw))
 		return "", &ui.UserError{
@@ -131,8 +116,8 @@ func NormalizeBaseURL(raw string) (string, error) {
 			Fix:   []string{"请填写完整的 http:// 或 https:// 地址，例如 https://api.example.com/v1。"},
 		}
 	}
-	if u.User != nil || hasUnscopedAtInPath(u.Path) {
-		return "", buildEmbeddedCredentialsBaseURLError(raw)
+	if u.User != nil {
+		return "", embeddedCredentialsError(trimmed)
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
 		return "", &ui.UserError{
@@ -149,38 +134,32 @@ func NormalizeBaseURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
-func hasUnscopedAtInPath(p string) bool {
-	for i := 0; i < len(p); i++ {
-		if p[i] == '@' && (i == 0 || p[i-1] != '/') {
-			return true
-		}
+func hasEmbeddedCredentials(withScheme string) bool {
+	if redact.StripURLCredentials(withScheme) != withScheme {
+		return true
 	}
-	return false
+	_, rest, ok := strings.Cut(withScheme, "://")
+	if !ok {
+		return false
+	}
+	at := strings.LastIndexByte(rest, '@')
+	if at < 0 {
+		return false
+	}
+	return strings.Contains(rest[:at], ":") || at == 0 || rest[at-1] != '/'
 }
 
-func redactRawBaseURLForError(raw string) string {
-	s := strings.TrimSpace(raw)
-	stripped := redact.StripURLCredentials(s)
-	if idx := strings.Index(stripped, "://"); idx > 0 {
-		rest := stripped[idx+3:]
-		if at := strings.LastIndexByte(rest, '@'); at >= 0 && rest[:at] != "***" {
-			if at == 0 || rest[at-1] != '/' {
-				stripped = stripped[:idx+3] + "***@" + rest[at+1:]
-			}
-		}
-	} else if at := strings.LastIndexByte(stripped, '@'); at >= 0 && stripped[:at] != "***" {
-		if at == 0 || stripped[at-1] != '/' {
-			stripped = "***@" + stripped[at+1:]
+func embeddedCredentialsError(withScheme string) error {
+	safe := redact.StripURLCredentials(withScheme)
+	if scheme, rest, ok := strings.Cut(safe, "://"); ok {
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 && rest[:at] != "***" && (at == 0 || rest[at-1] != '/') {
+			safe = scheme + "://***@" + rest[at+1:]
 		}
 	}
-	return redact.ScrubText(stripped)
-}
-
-func buildEmbeddedCredentialsBaseURLError(raw string) error {
-	safeRaw := redactRawBaseURLForError(raw)
+	safe = redact.ScrubText(safe)
 	return &ui.UserError{
 		Title: "接口地址不允许包含账号密码",
-		Cause: fmt.Sprintf("检测到接口地址 %q 中内嵌了认证凭据（user:pass@）。", safeRaw),
+		Cause: fmt.Sprintf("检测到接口地址 %q 中内嵌了认证凭据（user:pass@）。", safe),
 		Fix: []string{
 			"为防止凭据以明文写入配置文件，请去掉地址中的 user:pass@ 前缀，仅保留基础地址（如 https://api.example.com/v1）。",
 			"API Key 请通过专属密钥输入项或环境变量单独配置。",
@@ -188,13 +167,8 @@ func buildEmbeddedCredentialsBaseURLError(raw string) error {
 	}
 }
 
-// ClassifyBaseURLTransport classifies rawURL's transport security posture for Wave-3
-// `RT-NEW-2` policy enforcement:
-//   - TransportHTTPS: https:// (or scheme-less input which NormalizeBaseURL defaults to https://)
-//   - TransportLoopbackHTTP: http:// targeting localhost, *.localhost, 127.0.0.0/8, or ::1
-//   - TransportPrivateHTTP: http:// targeting RFC1918 (10/8, 172.16/12, 192.168/16),
-//     RFC6598 CGNAT/Tailscale (100.64.0.0/10), IPv6 ULA (fc00::/7), or link-local (fe80::/10, 169.254/16)
-//   - TransportPublicPlaintextHTTP: http:// targeting any non-loopback, non-private host/IP
+// ClassifyBaseURLTransport classifies rawURL's transport security posture into
+// https, loopback_http, private_http (RFC1918, ULA, link-local, Tailscale CGNAT), or public_plaintext_http.
 func ClassifyBaseURLTransport(rawURL string) BaseURLTransport {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -203,7 +177,7 @@ func ClassifyBaseURLTransport(rawURL string) BaseURLTransport {
 	if !strings.Contains(trimmed, "://") {
 		trimmed = "https://" + trimmed
 	}
-	u, err := url.Parse(escapeIPv6ZoneForURLParse(trimmed))
+	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
 		if strings.HasPrefix(strings.ToLower(trimmed), "https://") {
 			return TransportHTTPS
@@ -225,52 +199,21 @@ func ClassifyBaseURLTransport(rawURL string) BaseURLTransport {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return TransportLoopbackHTTP
 	}
-
-	ipCandidate := host
-	if strings.Contains(ipCandidate, ":") && strings.Contains(ipCandidate, "%25") {
-		ipCandidate = strings.Replace(ipCandidate, "%25", "%", 1)
-	}
-	addr, addrErr := netip.ParseAddr(ipCandidate)
-	if addrErr != nil {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
 		return TransportPublicPlaintextHTTP
 	}
 	unmapped := addr.Unmap().WithZone("")
 	if unmapped.IsLoopback() {
 		return TransportLoopbackHTTP
 	}
-	if unmapped.IsPrivate() ||
-		cgnatPrefix.Contains(unmapped) ||
-		ulaPrefix.Contains(unmapped) ||
-		linkLocalV6Pref.Contains(unmapped) ||
-		linkLocalV4Pref.Contains(unmapped) ||
-		unmapped.IsLinkLocalUnicast() {
+	if unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast() || cgnatPrefix.Contains(unmapped) {
 		return TransportPrivateHTTP
 	}
 	return TransportPublicPlaintextHTTP
 }
 
-// escapeIPv6ZoneForURLParse escapes raw '%' zone separators inside IPv6 host brackets
-// (`http://[fe80::1%eth0]:11434` -> `http://[fe80::1%25eth0]:11434`) so net/url.Parse succeeds.
-func escapeIPv6ZoneForURLParse(s string) string {
-	openIdx := strings.IndexByte(s, '[')
-	if openIdx < 0 {
-		return s
-	}
-	closeRel := strings.IndexByte(s[openIdx:], ']')
-	if closeRel <= 0 {
-		return s
-	}
-	closeIdx := openIdx + closeRel
-	inside := s[openIdx+1 : closeIdx]
-	pct := strings.IndexByte(inside, '%')
-	if pct < 0 || strings.HasPrefix(inside[pct+1:], "25") {
-		return s
-	}
-	return s[:openIdx+1] + inside[:pct] + "%25" + inside[pct+1:] + s[closeIdx:]
-}
-
-// NormalizeAnthropicBaseURL normalizes a BaseURL for Anthropic / Claude Code by stripping
-// any trailing "/v1" ("/V1") path segment case-insensitively.
+// NormalizeAnthropicBaseURL normalizes BaseURL and strips any trailing "/v1".
 func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	base, err := NormalizeBaseURL(raw)
 	if err != nil {
@@ -288,26 +231,24 @@ func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	return base, nil
 }
 
-// CandidateBaseURLs builds ordered candidate base URLs so users who omit /v1 still succeed.
-// Matches trailing "/v1" case-insensitively (`NS-P1-8`) so "/V1" never produces "/V1/v1".
+// CandidateBaseURLs returns ordered candidate URLs so users omitting "/v1" still succeed.
 func CandidateBaseURLs(normalizedBase string) []string {
 	base := strings.TrimRight(normalizedBase, "/")
 	u, err := url.Parse(base)
 	if err != nil {
 		return []string{base}
 	}
-	path := strings.TrimRight(u.Path, "/")
-	if path == "" {
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
 		return []string{base + "/v1", base}
 	}
-	if strings.HasSuffix(strings.ToLower(path), "/v1") {
+	if strings.HasSuffix(strings.ToLower(p), "/v1") {
 		return []string{base}
 	}
 	return []string{base, base + "/v1"}
 }
 
-// ProbeModels validates the API key using free GET /models (zero token billing)
-// against an OpenAI-compatible endpoint.
+// ProbeModels validates an API key via free GET /models on an OpenAI-compatible endpoint.
 func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
 	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
 		Protocol: ProtocolOpenAIResponses,
@@ -316,11 +257,7 @@ func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKe
 	})
 }
 
-// ProbeModelsWithOptions validates an API key using a single free protocol-native endpoint
-// (zero retries, zero auth-header guessing, zero host special-casing):
-//   - ProtocolOpenAIResponses: GET <base>/models with "Authorization: Bearer <key>"
-//   - ProtocolAnthropicMessages: strips trailing "/v1" from ResolvedBaseURL and sends
-//     POST <base>/v1/messages/count_tokens with "x-api-key: <key>" and "anthropic-version: 2023-06-01".
+// ProbeModelsWithOptions validates an API key using the protocol's zero-billing probe endpoint.
 func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions) (*ModelsResult, error) {
 	proto := opts.Protocol
 	if proto == "" {
@@ -330,7 +267,6 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 	if err != nil {
 		return nil, err
 	}
-
 	switch proto {
 	case ProtocolAnthropicMessages:
 		return probeAnthropicCountTokens(ctx, httpClient, opts, key)
@@ -341,12 +277,7 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 	}
 }
 
-func probeOpenAIModels(
-	ctx context.Context,
-	httpClient *http.Client,
-	opts ProbeModelsOptions,
-	key string,
-) (*ModelsResult, error) {
+func probeOpenAIModels(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
 	base, err := NormalizeBaseURL(opts.BaseURL)
 	if err != nil {
 		return nil, err
@@ -374,20 +305,17 @@ func probeOpenAIModels(
 			MaxBodyBytes: 2 << 20,
 			Method:       http.MethodGet,
 			Endpoint:     endpoint,
-			Headers: map[string]string{
-				"Authorization": "Bearer " + key,
-			},
-			Secrets: []string{key},
+			Headers:      map[string]string{"Authorization": "Bearer " + key},
+			Secrets:      []string{key},
 		})
 		if reqErr != nil {
 			return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
 		}
-
 		status := probeRes.StatusCode
 		switch {
 		case status >= 200 && status < 300:
-			models, validPayload := parseOpenAIModelsPayload(probeRes)
-			if !validPayload {
+			models, ok := parseOpenAIModelsPayload(probeRes)
+			if !ok {
 				suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
 				lastInvalidErr = &ui.UserError{
 					Title: "服务商接口返回异常",
@@ -409,39 +337,25 @@ func probeOpenAIModels(
 				SelectedModel:           selected,
 				ModelsEndpointAvailable: true,
 			}, nil
-
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			return nil, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
-
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 			lastNotFound = true
-			continue
-
 		default:
 			suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
 			return nil, &ui.UserError{
 				Title: "服务商接口返回异常",
 				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", endpoint, status, suffix),
-				Fix: []string{
-					"稍后重试，或检查服务商状态页是否正常运行。",
-					"确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。",
-				},
+				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。"},
 			}
 		}
 	}
-
 	if lastInvalidErr != nil {
 		return nil, lastInvalidErr
 	}
 	if lastNotFound {
-		return &ModelsResult{
-			ResolvedBaseURL:         candidates[0],
-			Models:                  nil,
-			SelectedModel:           fallback,
-			ModelsEndpointAvailable: false,
-		}, nil
+		return &ModelsResult{ResolvedBaseURL: candidates[0], SelectedModel: fallback, ModelsEndpointAvailable: false}, nil
 	}
-
 	return nil, errors.New("模型列表探测未返回有效结果")
 }
 
@@ -449,47 +363,30 @@ func parseOpenAIModelsPayload(probeRes *JSONProbeResponse) ([]string, bool) {
 	if probeRes == nil || probeRes.HasErrorPayload {
 		return nil, false
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(probeRes.Body, &obj); err != nil || obj == nil {
-		return nil, false
-	}
-	dataRaw, ok := obj["data"]
-	if !ok {
-		return nil, false
-	}
-	var rawItems []json.RawMessage
-	if err := json.Unmarshal(dataRaw, &rawItems); err != nil || rawItems == nil {
-		return nil, false
-	}
-
-	models := make([]string, 0, len(rawItems))
-	seen := make(map[string]struct{}, len(rawItems))
-	for _, rawItem := range rawItems {
-		var item struct {
+	var payload struct {
+		Data []struct {
 			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(rawItem, &item); err != nil {
-			continue
-		}
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(probeRes.Body, &payload); err != nil || payload.Data == nil {
+		return nil, false
+	}
+	models := make([]string, 0, len(payload.Data))
+	seen := make(map[string]struct{}, len(payload.Data))
+	for _, item := range payload.Data {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			continue
 		}
-		if _, dup := seen[id]; dup {
-			continue
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			models = append(models, id)
 		}
-		seen[id] = struct{}{}
-		models = append(models, id)
 	}
 	return models, true
 }
 
-func probeAnthropicCountTokens(
-	ctx context.Context,
-	httpClient *http.Client,
-	opts ProbeModelsOptions,
-	key string,
-) (*ModelsResult, error) {
+func probeAnthropicCountTokens(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
 	base, err := NormalizeAnthropicBaseURL(opts.BaseURL)
 	if err != nil {
 		return nil, err
@@ -504,13 +401,10 @@ func probeAnthropicCountTokens(
 	}
 
 	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
-	payload := map[string]any{
-		"model": probeModel,
-		"messages": []map[string]string{
-			{"role": "user", "content": "hi"},
-		},
-	}
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := json.Marshal(map[string]any{
+		"model":    probeModel,
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -522,12 +416,9 @@ func probeAnthropicCountTokens(
 		MaxBodyBytes: 64 << 10,
 		Method:       http.MethodPost,
 		Endpoint:     endpoint,
-		Headers: map[string]string{
-			"x-api-key":         key,
-			"anthropic-version": AnthropicVersion,
-		},
-		Body:    bodyBytes,
-		Secrets: []string{key},
+		Headers:      map[string]string{"x-api-key": key, "anthropic-version": AnthropicVersion},
+		Body:         bodyBytes,
+		Secrets:      []string{key},
 	})
 	if reqErr != nil {
 		return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
@@ -535,11 +426,10 @@ func probeAnthropicCountTokens(
 
 	status := probeRes.StatusCode
 	suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
-
 	switch {
 	case status >= 200 && status < 300:
 		var obj map[string]json.RawMessage
-		if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || obj == nil || !hasNonNullJSONField(obj, "input_tokens") {
+		if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || !hasNonNullField(obj, "input_tokens") {
 			return nil, &ui.UserError{
 				Title: "服务商接口返回异常",
 				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不符合 Anthropic count_tokens JSON 格式%s。", endpoint, status, suffix),
@@ -549,22 +439,11 @@ func probeAnthropicCountTokens(
 				},
 			}
 		}
-		return &ModelsResult{
-			ResolvedBaseURL:         base,
-			SelectedModel:           probeModel,
-			ModelsEndpointAvailable: true,
-		}, nil
-
+		return &ModelsResult{ResolvedBaseURL: base, SelectedModel: probeModel, ModelsEndpointAvailable: true}, nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return nil, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
-
 	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
-		return &ModelsResult{
-			ResolvedBaseURL:         base,
-			SelectedModel:           probeModel,
-			ModelsEndpointAvailable: false,
-		}, nil
-
+		return &ModelsResult{ResolvedBaseURL: base, SelectedModel: probeModel, ModelsEndpointAvailable: false}, nil
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		return nil, &ui.UserError{
 			Title: "服务商拒绝了默认模型校验请求",
@@ -574,50 +453,38 @@ func probeAnthropicCountTokens(
 				"例如：agent-onboard configure --agent claude --model <你的模型ID>",
 			},
 		}
-
 	default:
 		return nil, &ui.UserError{
 			Title: "服务商接口返回异常",
 			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", endpoint, status, suffix),
-			Fix: []string{
-				"稍后重试，或检查服务商状态页是否正常运行。",
-				"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
-			},
+			Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
 		}
 	}
 }
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {
-	fix := []string{
-		"检查接口地址（BaseURL）是否拼写正确。",
-		"检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。",
-	}
+	fix := []string{"检查接口地址（BaseURL）是否拼写正确。", "检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。"}
 	if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
 		fix = append([]string{hint}, fix...)
 	}
-	safeEndpoint := redact.StripURLCredentials(endpoint)
 	safeErr := SanitizeTransportError(reqErr, key)
 	return &ui.UserError{
 		Title: "无法连接到接口地址",
-		Cause: fmt.Sprintf("请求 %s 失败：%v", safeEndpoint, safeErr),
+		Cause: fmt.Sprintf("请求 %s 失败：%v", redact.StripURLCredentials(endpoint), safeErr),
 		Fix:   fix,
 		Err:   safeErr,
 	}
 }
 
 func buildUnauthorizedError(status int, errMsg, reqID string) error {
-	suffix := FormatAPIErrorSuffix(errMsg, reqID)
 	return &ui.UserError{
 		Title: "API Key 验证未通过",
-		Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", status, suffix),
-		Fix: []string{
-			"检查 API Key 是否复制完整、是否已过期或被禁用。",
-			"确认该 Key 与你填写的接口地址属于同一家服务商。",
-		},
+		Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", status, FormatAPIErrorSuffix(errMsg, reqID)),
+		Fix:   []string{"检查 API Key 是否复制完整、是否已过期或被禁用。", "确认该 Key 与你填写的接口地址属于同一家服务商。"},
 	}
 }
 
-func hasNonNullJSONField(obj map[string]json.RawMessage, key string) bool {
+func hasNonNullField(obj map[string]json.RawMessage, key string) bool {
 	raw, ok := obj[key]
 	if !ok {
 		return false

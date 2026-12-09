@@ -21,7 +21,9 @@ import (
 var _ agent.Adapter = (*Adapter)(nil)
 
 // Adapter implements internal/agent.Adapter for Codex CLI (@openai/codex).
-type Adapter struct{}
+type Adapter struct {
+	DetectAppFn func(ctx context.Context) (bool, string)
+}
 
 // New constructs the Codex CLI agent adapter.
 func New() *Adapter {
@@ -102,7 +104,10 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 		})
 	}
 
-	appFn := deps.DetectAppFn
+	appFn := a.DetectAppFn
+	if appFn == nil {
+		appFn = deps.DetectAppFn
+	}
 	if appFn == nil {
 		appFn = DetectCodexApp
 	}

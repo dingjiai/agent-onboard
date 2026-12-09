@@ -13,15 +13,12 @@ import (
 )
 
 const (
-	// DefaultMaxExtractTotalBytes bounds total uncompressed output across a zip archive (2 GiB).
-	DefaultMaxExtractTotalBytes int64 = 2 << 30
-	// DefaultMaxExtractFileBytes bounds a single uncompressed entry inside a zip archive (512 MiB).
-	DefaultMaxExtractFileBytes int64 = 512 << 20
-	// DefaultMaxExtractEntries bounds the maximum number of entries permitted in a zip archive.
-	DefaultMaxExtractEntries int = 50000
+	DefaultMaxExtractTotalBytes int64 = 2 << 30   // 2 GiB
+	DefaultMaxExtractFileBytes  int64 = 512 << 20 // 512 MiB
+	DefaultMaxExtractEntries    int   = 50000
 )
 
-// ExtractOptions configures hardened ZIP extraction.
+// ExtractOptions configures quota- and path-guarded ZIP extraction.
 type ExtractOptions struct {
 	StripTopDir   bool
 	MaxTotalBytes int64
@@ -29,28 +26,23 @@ type ExtractOptions struct {
 	MaxEntries    int
 }
 
-// ExtractZip safely extracts zipPath into destDir with Zip Slip, symlink-entry, and zip-bomb protection.
+// ExtractZip safely extracts zipPath into destDir with Zip-Slip, symlink, and quota protection.
 func ExtractZip(zipPath, destDir string, stripTopDir bool) error {
-	return ExtractZipWithOptions(zipPath, destDir, ExtractOptions{
-		StripTopDir: stripTopDir,
-	})
+	return ExtractZipWithOptions(zipPath, destDir, ExtractOptions{StripTopDir: stripTopDir})
 }
 
-// ExtractZipWithOptions safely extracts zipPath into destDir enforcing configurable
-// entry-count, single-file, and total uncompressed byte quotas.
+// ExtractZipWithOptions safely extracts zipPath into destDir enforcing entry and byte quotas.
 func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 	if strings.TrimSpace(destDir) == "" {
 		return errors.New("解压目标目录不能为空")
 	}
-	maxTotal := opts.MaxTotalBytes
+	maxTotal, maxFile, maxEntries := opts.MaxTotalBytes, opts.MaxFileBytes, opts.MaxEntries
 	if maxTotal <= 0 {
 		maxTotal = DefaultMaxExtractTotalBytes
 	}
-	maxFile := opts.MaxFileBytes
 	if maxFile <= 0 {
 		maxFile = DefaultMaxExtractFileBytes
 	}
-	maxEntries := opts.MaxEntries
 	if maxEntries <= 0 {
 		maxEntries = DefaultMaxExtractEntries
 	}
@@ -65,11 +57,8 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		return fmt.Errorf("压缩包条目数量（%d）超过安全上限（%d）", len(r.File), maxEntries)
 	}
 
-	normalizedEntries := make([]string, len(r.File))
-	sharedTopDir := ""
-	allHaveTopDir := true
-	sawAnyEntry := false
-
+	entries := make([]string, len(r.File))
+	sharedTop, allHaveTop, sawAny := "", true, false
 	for i, f := range r.File {
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
@@ -81,31 +70,25 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		if !f.FileInfo().IsDir() && f.UncompressedSize64 > uint64(maxFile) {
 			return fmt.Errorf("压缩包单文件体积超过安全上限（%d 字节）：%s", maxFile, f.Name)
 		}
-
-		cleanRel, err := validateRawZipEntryName(f.Name)
+		rel, err := cleanZipEntryName(f.Name)
 		if err != nil {
 			return err
 		}
-		normalizedEntries[i] = cleanRel
-		if cleanRel == "" {
+		entries[i] = rel
+		if rel == "" {
 			continue
 		}
-		sawAnyEntry = true
+		sawAny = true
 		if opts.StripTopDir {
-			top, _, hasSlash := strings.Cut(cleanRel, "/")
-			if !hasSlash && !f.FileInfo().IsDir() {
-				allHaveTopDir = false
-			} else if top == "" {
-				allHaveTopDir = false
-			} else if sharedTopDir == "" {
-				sharedTopDir = top
-			} else if sharedTopDir != top {
-				allHaveTopDir = false
+			top, _, hasSlash := strings.Cut(rel, "/")
+			if (!hasSlash && !f.FileInfo().IsDir()) || top == "" || (sharedTop != "" && sharedTop != top) {
+				allHaveTop = false
+			} else if sharedTop == "" {
+				sharedTop = top
 			}
 		}
 	}
-
-	if opts.StripTopDir && sawAnyEntry && !allHaveTopDir {
+	if opts.StripTopDir && sawAny && !allHaveTop {
 		return errors.New("压缩包顶层结构不一致：包含多个不同的顶层目录或散落根文件，已拒绝剥离解压")
 	}
 
@@ -121,118 +104,77 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 
 	var totalExtracted int64
 	for i, f := range r.File {
-		relName := normalizedEntries[i]
-		if relName == "" {
+		rel := entries[i]
+		if opts.StripTopDir && sharedTop != "" {
+			if rel == sharedTop {
+				continue
+			}
+			rel = strings.TrimPrefix(rel, sharedTop+"/")
+		}
+		if rel == "" {
 			continue
 		}
-		if opts.StripTopDir && sharedTopDir != "" {
-			if relName == sharedTopDir {
-				continue
-			}
-			relName = strings.TrimPrefix(relName, sharedTopDir+"/")
-			if relName == "" {
-				continue
-			}
-		}
-
-		cleanTarget := filepath.Join(absDest, filepath.FromSlash(relName))
-		if !isWithinDestDir(absDest, cleanTarget) {
+		target := filepath.Join(absDest, filepath.FromSlash(rel))
+		if _, err := fsutil.EnsureStrictDescendant(absDest, target); err != nil {
 			return fmt.Errorf("压缩包包含非法路径：%s", f.Name)
 		}
-
 		if f.FileInfo().IsDir() {
 			if err := fsutil.RetryFileOp(func() error {
-				return os.MkdirAll(cleanTarget, 0o755)
+				return os.MkdirAll(target, 0o755)
 			}); err != nil {
 				return err
 			}
 			continue
 		}
-
 		if err := fsutil.RetryFileOp(func() error {
-			return os.MkdirAll(filepath.Dir(cleanTarget), 0o755)
+			return os.MkdirAll(filepath.Dir(target), 0o755)
 		}); err != nil {
 			return err
 		}
-
-		remainingTotal := maxTotal - totalExtracted
-		if remainingTotal < 0 {
+		if totalExtracted > maxTotal {
 			return fmt.Errorf("压缩包总解压体积超过安全上限（%d 字节）", maxTotal)
 		}
-
-		var written int64
+		var n int64
 		if err := fsutil.RetryFileOp(func() error {
-			n, err := extractZipFileWithQuota(f, cleanTarget, maxFile, remainingTotal)
-			written = n
+			written, err := extractOneFile(f, target, maxFile, maxTotal-totalExtracted)
+			n = written
 			return err
 		}); err != nil {
 			return err
 		}
-		totalExtracted += written
+		totalExtracted += n
 	}
-
 	return nil
 }
 
-func validateRawZipEntryName(rawName string) (string, error) {
-	if strings.ContainsRune(rawName, 0) {
-		return "", fmt.Errorf("压缩包包含非法空字节路径：%q", rawName)
+func cleanZipEntryName(raw string) (string, error) {
+	if strings.ContainsRune(raw, 0) {
+		return "", fmt.Errorf("压缩包包含非法空字节路径：%q", raw)
 	}
-	slashed := strings.ReplaceAll(rawName, `\`, "/")
-	if strings.HasPrefix(slashed, "/") {
-		return "", fmt.Errorf("压缩包包含非法绝对路径：%s", rawName)
+	slashed := strings.ReplaceAll(raw, `\`, "/")
+	if strings.HasPrefix(slashed, "/") || strings.Contains(slashed, ":") {
+		return "", fmt.Errorf("压缩包包含非法路径：%s", raw)
 	}
-	if len(slashed) >= 2 && ((slashed[0] >= 'A' && slashed[0] <= 'Z') || (slashed[0] >= 'a' && slashed[0] <= 'z')) && slashed[1] == ':' {
-		return "", fmt.Errorf("压缩包包含非法盘符路径：%s", rawName)
-	}
-
 	trimmed := strings.TrimSuffix(slashed, "/")
 	if trimmed == "" {
 		return "", nil
 	}
-
-	parts := strings.Split(trimmed, "/")
-	cleanParts := make([]string, 0, len(parts))
-	for _, seg := range parts {
+	var parts []string
+	for _, seg := range strings.Split(trimmed, "/") {
 		switch seg {
 		case "", ".":
 			continue
 		case "..":
-			return "", fmt.Errorf("压缩包包含非法上级跳转路径：%s", rawName)
+			return "", fmt.Errorf("压缩包包含非法上级跳转路径：%s", raw)
 		default:
-			if strings.Contains(seg, ":") {
-				return "", fmt.Errorf("压缩包路径段包含非法冒号字符：%s", rawName)
-			}
-			cleanParts = append(cleanParts, seg)
+			parts = append(parts, seg)
 		}
 	}
-	return strings.Join(cleanParts, "/"), nil
+	return strings.Join(parts, "/"), nil
 }
 
-func isWithinDestDir(cleanDest, cleanTarget string) bool {
-	base := filepath.Clean(cleanDest)
-	target := filepath.Clean(cleanTarget)
-	if !strings.EqualFold(filepath.VolumeName(base), filepath.VolumeName(target)) {
-		return false
-	}
-	rel, err := filepath.Rel(base, target)
-	if err != nil {
-		return false
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return false
-	}
-	return rel != ""
-}
-
-func extractZipFileWithQuota(f *zip.File, targetPath string, maxFileBytes, remainingTotalBytes int64) (int64, error) {
-	rc, err := f.Open()
-	if err != nil {
-		return 0, err
-	}
-	defer rc.Close()
-
-	if info, statErr := os.Lstat(targetPath); statErr == nil {
+func extractOneFile(f *zip.File, targetPath string, maxFile, remainingTotal int64) (int64, error) {
+	if info, err := os.Lstat(targetPath); err == nil {
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return 0, fmt.Errorf("拒绝覆盖目标符号链接或特殊文件：%s", targetPath)
 		}
@@ -240,53 +182,43 @@ func extractZipFileWithQuota(f *zip.File, targetPath string, maxFileBytes, remai
 			_ = os.Chmod(targetPath, 0o644)
 		}
 	}
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close()
 
 	mode := f.Mode().Perm()
 	if mode == 0 {
 		mode = 0o644
 	}
-	mode |= 0o200
-
-	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
 	if err != nil {
 		return 0, err
 	}
-	closed := false
-	cleanupPartial := false
-	defer func() {
-		if !closed {
-			_ = out.Close()
-		}
-		if cleanupPartial {
-			_ = os.Remove(targetPath)
-		}
-	}()
 
-	effectiveCap := maxFileBytes
-	exceededTotal := false
-	if remainingTotalBytes < effectiveCap {
-		effectiveCap = remainingTotalBytes
-		exceededTotal = true
+	limit := maxFile
+	hitTotal := false
+	if remainingTotal < limit {
+		limit = remainingTotal
+		hitTotal = true
 	}
-
-	limited := io.LimitReader(rc, effectiveCap+1)
-	written, copyErr := io.Copy(out, limited)
+	written, copyErr := io.Copy(out, io.LimitReader(rc, limit+1))
+	closeErr := out.Close()
 	if copyErr != nil {
-		cleanupPartial = true
+		_ = os.Remove(targetPath)
 		return 0, copyErr
 	}
-	if written > effectiveCap {
-		cleanupPartial = true
-		if exceededTotal {
+	if written > limit {
+		_ = os.Remove(targetPath)
+		if hitTotal {
 			return 0, fmt.Errorf("压缩包总解压体积超过安全上限：%s", f.Name)
 		}
-		return 0, fmt.Errorf("压缩包单文件解压体积超过安全上限（%d 字节）：%s", maxFileBytes, f.Name)
+		return 0, fmt.Errorf("压缩包单文件解压体积超过安全上限（%d 字节）：%s", maxFile, f.Name)
 	}
-
-	closed = true
-	if err := out.Close(); err != nil {
-		cleanupPartial = true
-		return 0, err
+	if closeErr != nil {
+		_ = os.Remove(targetPath)
+		return 0, closeErr
 	}
 	return written, nil
 }

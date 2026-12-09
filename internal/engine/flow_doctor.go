@@ -17,84 +17,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-type doctorJSONEnvAuditV1 struct {
-	SmartAppControl        string                `json:"smart_app_control,omitempty"`
-	ControlledFolderAccess string                `json:"controlled_folder_access,omitempty"`
-	CmdAutoRun             []string              `json:"cmd_autorun,omitempty"`
-	System32InPath         bool                  `json:"system32_in_path"`
-	AppHomeWritable        *bool                 `json:"app_home_writable,omitempty"`
-	CodexHomeWritable      *bool                 `json:"codex_home_writable,omitempty"`
-	ZipPreview             detect.ZipPreviewInfo `json:"zip_preview"`
-	HomeHasNonASCII        bool                  `json:"home_has_non_ascii,omitempty"`
-	HomeHasSpaces          bool                  `json:"home_has_spaces,omitempty"`
-}
-
-// doctorJSONReportV1 projects detect.Report onto the frozen schema_version: 1
-// doctor --json wire ABI (UCI-10), keeping internal/detect 100% agent-agnostic.
-type doctorJSONReportV1 struct {
-	OS              detect.OSInfo                 `json:"os"`
-	Proxy           netutil.ProxyConfig           `json:"proxy"`
-	EnvAudit        doctorJSONEnvAuditV1          `json:"env_audit"`
-	ClockSkew       detect.ClockSkewInfo          `json:"clock_skew"`
-	FreeDiskBytes   uint64                        `json:"free_disk_bytes"`
-	MirrorReachable bool                          `json:"mirror_reachable"`
-	NodeFound       bool                          `json:"node_found"`
-	NodeVersion     string                        `json:"node_version,omitempty"`
-	NodeMajor       int                           `json:"node_major,omitempty"`
-	NodePath        string                        `json:"node_path,omitempty"`
-	CodexCLIFound   bool                          `json:"codex_cli_found"`
-	CodexCLIVersion string                        `json:"codex_cli_version,omitempty"`
-	CodexCLIPath    string                        `json:"codex_cli_path,omitempty"`
-	CodexAppFound   bool                          `json:"codex_app_found"`
-	CodexAppPath    string                        `json:"codex_app_path,omitempty"`
-	Agents          map[string]detect.AgentReport `json:"agents,omitempty"`
-	Items           []detect.CheckItem            `json:"items"`
-}
-
 type doctorJSONEnvelope struct {
-	SchemaVersion  int                 `json:"schema_version"`
-	Version        string              `json:"version"`
-	Report         *doctorJSONReportV1 `json:"report"`
-	BundlePath     string              `json:"bundle_path,omitempty"`
-	BundleWarnings []string            `json:"bundle_warnings,omitempty"`
-}
-
-func projectDoctorJSONReportV1(rep *detect.Report, codexHomeWritable *bool) *doctorJSONReportV1 {
-	if rep == nil {
-		return nil
-	}
-	proj := &doctorJSONReportV1{
-		OS:    rep.OS,
-		Proxy: rep.Proxy,
-		EnvAudit: doctorJSONEnvAuditV1{
-			SmartAppControl:        rep.EnvAudit.SmartAppControl,
-			ControlledFolderAccess: rep.EnvAudit.ControlledFolderAccess,
-			CmdAutoRun:             rep.EnvAudit.CmdAutoRun,
-			System32InPath:         rep.EnvAudit.System32InPath,
-			AppHomeWritable:        rep.EnvAudit.AppHomeWritable,
-			CodexHomeWritable:      codexHomeWritable,
-			ZipPreview:             rep.EnvAudit.ZipPreview,
-			HomeHasNonASCII:        rep.EnvAudit.HomeHasNonASCII,
-			HomeHasSpaces:          rep.EnvAudit.HomeHasSpaces,
-		},
-		ClockSkew:       rep.ClockSkew,
-		FreeDiskBytes:   rep.FreeDiskBytes,
-		MirrorReachable: rep.MirrorReachable,
-		NodeFound:       rep.NodeFound,
-		NodeVersion:     rep.NodeVersion,
-		NodeMajor:       rep.NodeMajor,
-		NodePath:        rep.NodePath,
-		Agents:          rep.Agents,
-		Items:           rep.Items,
-	}
-	if codexRep, ok := rep.Agents["codex"]; ok {
-		proj.CodexCLIFound = codexRep.Installed
-		proj.CodexCLIVersion = codexRep.Version
-		proj.CodexCLIPath = codexRep.BinaryPath
-		proj.CodexAppFound = codexRep.CompanionFound
-		proj.CodexAppPath = codexRep.CompanionPath
-	}
-	return proj
+	SchemaVersion  int            `json:"schema_version"`
+	Version        string         `json:"version"`
+	Report         *detect.Report `json:"report"`
+	BundlePath     string         `json:"bundle_path,omitempty"`
+	BundleWarnings []string       `json:"bundle_warnings,omitempty"`
 }
 
 // RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
@@ -102,15 +30,15 @@ func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
 	return e.RunDoctorWithOptions(ctx, DoctorOptions{})
 }
 
-// RunDoctorWithOptions executes strictly read-only environment diagnostics in either
-// human-readable (with MAS root-cause fix deduplication) or pure JSON mode,
-// and optionally exports a redacted diagnostic ZIP bundle before returning.
+// RunDoctorWithOptions executes strictly read-only environment diagnostics in human-readable
+// or pure v0.2 JSON mode (`schema_version: 2`, zero legacy top-level codex_* fields),
+// optionally exporting a redacted diagnostic ZIP bundle before returning.
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
 	rep, _, err := e.runDoctorInternal(ctx, opts)
 	return rep, err
 }
 
-func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) (targetHome string, targetIsCodex bool) {
+func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) string {
 	primary := targetAdapter
 	if primary == nil {
 		if codexAdapter, ok := e.registry().Get("codex"); ok && codexAdapter != nil {
@@ -120,18 +48,16 @@ func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) (ta
 		}
 	}
 	if primary == nil {
-		return e.configHomeOverrideFor("codex"), true
+		return e.configHomeOverrideFor("codex")
 	}
-	id := primary.Meta().ID
-	targetIsCodex = id == "codex"
-	if override := e.configHomeOverrideFor(id); override != "" {
-		return override, targetIsCodex
+	if override := e.configHomeOverrideFor(primary.Meta().ID); override != "" {
+		return override
 	}
 	deps := e.agentRuntimeDeps(primary, nil, nil, e.resolvedTargetOS(nil), nil)
 	if home, err := primary.ConfigHome(deps); err == nil {
-		return home, targetIsCodex
+		return home
 	}
-	return "", targetIsCodex
+	return ""
 }
 
 func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, error) {
@@ -152,7 +78,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	if mirrorCheckURL == "" {
 		mirrorCheckURL = install.DefaultNpmRegistry
 	}
-	primaryTargetHome, primaryIsCodex := e.resolvePrimaryDoctorTargetHome(targetAdapter)
+	primaryTargetHome := e.resolvePrimaryDoctorTargetHome(targetAdapter)
 	exePathFn := e.exePathFunc()
 	dOpts := detect.Options{
 		AppHome:        e.AppHome,
@@ -196,8 +122,6 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	rep.Agents = map[string]detect.AgentReport{}
 	agentDets := map[string]*agent.DetectResult{}
 
-	// Read-only state.json inspection (ENG-P1-8, UCI-7): never crashes RunDoctor on
-	// SchemaVersion > 2 or corrupt JSON, and never mutates state.json on disk.
 	if _, stErr := state.LoadReadOnly(e.AppHome, e.Version); stErr != nil {
 		if errors.Is(stErr, state.ErrFutureSchemaVersion) {
 			installedBin := filepath.Join(e.AppHome, "bin", install.SelfBinaryName(rep.OS.GOOS))
@@ -228,11 +152,6 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		proxyPtr = &pc
 	}
 
-	var codexHomeWritable *bool
-	if primaryIsCodex || rep.EnvAudit.TargetHomeWritable != nil {
-		codexHomeWritable = rep.EnvAudit.TargetHomeWritable
-	}
-
 	hasCustomEnvAudit := dOpts.EnvAuditFn != nil
 	anyInstalled := false
 	var extraUnwritable []string
@@ -251,11 +170,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 				key := normalizePathKey(cfgHome)
 				if _, already := seenAuditedDir[key]; !already {
 					seenAuditedDir[key] = struct{}{}
-					writable := detect.InspectDirWritableReadOnly(cfgHome)
-					if a.Meta().ID == "codex" && codexHomeWritable == nil {
-						codexHomeWritable = writable
-					}
-					if writable != nil && !*writable {
+					if writable := detect.InspectDirWritableReadOnly(cfgHome); writable != nil && !*writable {
 						extraUnwritable = append(extraUnwritable, cfgHome)
 					}
 				}
@@ -323,9 +238,9 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	}
 
 	env := doctorJSONEnvelope{
-		SchemaVersion: 1,
+		SchemaVersion: state.CurrentSchemaVersion, // v0.2 unified schema_version: 2
 		Version:       e.Version,
-		Report:        projectDoctorJSONReportV1(rep, codexHomeWritable),
+		Report:        rep,
 	}
 
 	if !opts.JSON {
@@ -421,14 +336,12 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	}
 
 	if rep.HasBlockingFailure() {
-		var fixes []string
-		var causes []string
+		var fixes, causes []string
 		seenFix := map[string]struct{}{}
 		for _, item := range rep.Items {
 			if item.Blocking && item.Status == detect.StatusFail {
 				causes = append(causes, item.Name+"（"+item.Detail+"）")
-				f := strings.TrimSpace(item.Fix)
-				if f != "" {
+				if f := strings.TrimSpace(item.Fix); f != "" {
 					if _, dup := seenFix[f]; !dup {
 						seenFix[f] = struct{}{}
 						fixes = append(fixes, f)
@@ -452,23 +365,16 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 }
 
 func (e *Engine) collectBundleSecurityRules(targetAdapter agent.Adapter) (homes, deniedFiles, excludedDirs []string) {
-	seenHome := map[string]struct{}{}
-	seenDenied := map[string]struct{}{}
-	seenExcluded := map[string]struct{}{}
-
+	seenHome, seenDenied, seenExcluded := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
 	addUnique := func(dst *[]string, seen map[string]struct{}, val string) {
-		trimmed := strings.TrimSpace(val)
-		if trimmed == "" {
-			return
+		if trimmed := strings.TrimSpace(val); trimmed != "" {
+			key := strings.ToLower(trimmed)
+			if _, dup := seen[key]; !dup {
+				seen[key] = struct{}{}
+				*dst = append(*dst, trimmed)
+			}
 		}
-		key := strings.ToLower(trimmed)
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		*dst = append(*dst, trimmed)
 	}
-
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
 		for _, f := range meta.SensitiveFileNames {
@@ -491,9 +397,6 @@ func (e *Engine) collectBundleSecurityRules(targetAdapter agent.Adapter) (homes,
 	return homes, deniedFiles, excludedDirs
 }
 
-// selectDoctorFixes implements MAS showfix-style root-cause deduplication:
-// picks the single highest-priority root-cause fix (Blocking Fail -> Fail -> Warn)
-// as the primary fix, and returns any remaining distinct fixes as compact secondary hints.
 func selectDoctorFixes(items []detect.CheckItem) (primary string, others []string) {
 	var ordered []string
 	seen := map[string]struct{}{}
@@ -502,21 +405,17 @@ func selectDoctorFixes(items []detect.CheckItem) (primary string, others []strin
 			if !match(item) {
 				continue
 			}
-			f := strings.TrimSpace(item.Fix)
-			if f == "" {
-				continue
+			if f := strings.TrimSpace(item.Fix); f != "" {
+				if _, dup := seen[f]; !dup {
+					seen[f] = struct{}{}
+					ordered = append(ordered, f)
+				}
 			}
-			if _, dup := seen[f]; dup {
-				continue
-			}
-			seen[f] = struct{}{}
-			ordered = append(ordered, f)
 		}
 	}
 	addTier(func(it detect.CheckItem) bool { return it.Blocking && it.Status == detect.StatusFail })
 	addTier(func(it detect.CheckItem) bool { return !it.Blocking && it.Status == detect.StatusFail })
 	addTier(func(it detect.CheckItem) bool { return it.Status == detect.StatusWarn })
-
 	if len(ordered) == 0 {
 		return "", nil
 	}

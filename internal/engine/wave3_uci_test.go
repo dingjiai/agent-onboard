@@ -121,7 +121,6 @@ func TestWave3_UCI6_ManagedSubdirFreezeAndIdempotentAdapterRepair(t *testing.T) 
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -214,7 +213,6 @@ func TestWave3_UCI7_And_ENG_P1_8_ReadOnlyDoctorFutureSchemaAndDetectErrors(t *te
 			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) {
 				return `C:\bin\tool`, "v22.14.0", true
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -513,7 +511,11 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return true, `C:\CodexApp\Codex.exe` },
+		}
+		if ca, ok := e.Registry.Get("codex"); ok {
+			if codexAd, ok := ca.(*codex.Adapter); ok {
+				codexAd.DetectAppFn = func(context.Context) (bool, string) { return true, `C:\CodexApp\Codex.exe` }
+			}
 		}
 	})
 
@@ -525,33 +527,29 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &root); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, out.String())
 	}
-	if root["schema_version"] != float64(1) {
-		t.Fatalf("schema_version = %v, want 1", root["schema_version"])
+	if root["schema_version"] != float64(2) {
+		t.Fatalf("schema_version = %v, want 2", root["schema_version"])
 	}
 	repMap, ok := root["report"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing report object: %+v", root)
 	}
-	for key, want := range map[string]any{
-		"codex_cli_found":   true,
-		"codex_cli_version": "0.174.0",
-		"codex_cli_path":    `C:\npm\codex.cmd`,
-		"codex_app_found":   true,
-		"codex_app_path":    `C:\CodexApp\Codex.exe`,
-	} {
-		if got, exists := repMap[key]; !exists || got != want {
-			t.Fatalf("UCI-10 violated: report[%q] = %#v (exists=%v), want %#v", key, got, exists, want)
+	for _, legacyKey := range []string{"codex_cli_found", "codex_cli_version", "codex_cli_path", "codex_app_found", "codex_app_path"} {
+		if _, exists := repMap[legacyKey]; exists {
+			t.Fatalf("legacy v1 top-level field %q must not appear in v0.2 doctor --json", legacyKey)
 		}
 	}
-	envAuditMap, ok := repMap["env_audit"].(map[string]any)
+	agentsMap, ok := repMap["agents"].(map[string]any)
 	if !ok {
-		t.Fatalf("missing report.env_audit object: %+v", repMap)
+		t.Fatalf("missing report.agents object: %+v", repMap)
 	}
-	if got, exists := envAuditMap["codex_home_writable"]; !exists || got != true {
-		t.Fatalf("UCI-10 violated: report.env_audit.codex_home_writable = %#v (exists=%v), want true", got, exists)
+	codexMap, ok := agentsMap["codex"].(map[string]any)
+	if !ok || codexMap["installed"] != true || codexMap["companion_found"] != true || codexMap["companion_path"] != `C:\CodexApp\Codex.exe` {
+		t.Fatalf("unexpected report.agents.codex: %#v", codexMap)
 	}
-	if _, leakedInternal := envAuditMap["target_home_writable"]; leakedInternal {
-		t.Fatalf("UCI-10 violated: internal target_home_writable key leaked onto doctor --json v1 wire")
+	envAuditMap, ok := repMap["env_audit"].(map[string]any)
+	if !ok || envAuditMap["target_home_writable"] != true {
+		t.Fatalf("unexpected report.env_audit: %#v", envAuditMap)
 	}
 }
 

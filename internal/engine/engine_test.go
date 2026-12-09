@@ -83,7 +83,6 @@ func TestRunDoctorBlockingReturnsExitCode60(t *testing.T) {
 			OSOverride:     &badOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 50 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -156,7 +155,6 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return true, "mock-codex-app" },
 		}
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "--version") {
@@ -208,7 +206,6 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
@@ -703,7 +700,6 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 			OSOverride:     &goodOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "-v") {
@@ -799,7 +795,6 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 	if _, err := eng2.RunInstall(context.Background()); err != nil {
@@ -871,7 +866,6 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 				}
 				return filepath.Join(existingUserPath, "codex.cmd"), "0.174.0", true
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -1085,7 +1079,6 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 					}
 					return filepath.Join(t.TempDir(), "codex.cmd"), "0.174.0", true
 				},
-				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 	}
@@ -1188,7 +1181,6 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 		e.ProxyOverride = &deadProxy
 		e.EnvAuditFn = func(string, string) detect.EnvAudit {
 			return detect.EnvAudit{
-				SmartAppControl: "enabled",
 				System32InPath:  false,
 				AppHomeWritable: &falseVal,
 			}
@@ -1199,7 +1191,6 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 			OSOverride:     &emulatedWin11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
-			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
 		}
 	})
 
@@ -1267,7 +1258,6 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.0.0", true },
-			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
 		}
 	})
 
@@ -1280,14 +1270,14 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 		t.Fatalf("JSON mode output must contain zero banners/prose, got:\n%s", raw)
 	}
 	var env struct {
-		SchemaVersion int                `json:"schema_version"`
-		Version       string             `json:"version"`
-		Report        doctorJSONReportV1 `json:"report"`
+		SchemaVersion int           `json:"schema_version"`
+		Version       string        `json:"version"`
+		Report        detect.Report `json:"report"`
 	}
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, raw)
 	}
-	if env.SchemaVersion != 1 || env.Version != "1.2.3-test" {
+	if env.SchemaVersion != 2 || env.Version != "1.2.3-test" {
 		t.Fatalf("unexpected envelope header: schema=%d version=%q", env.SchemaVersion, env.Version)
 	}
 	if env.Report.OS.Display != "Windows 11 (Build 22631, amd64)" || env.Report.Proxy.Mode != netutil.ProxyModeDirect {
@@ -1536,7 +1526,6 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 				OSOverride:     &osInfo,
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-				DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
 			}
 		})
 		return eng, &out, &errOut, desktopDir
@@ -1583,11 +1572,11 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 		t.Fatalf("stdout must be pure JSON, got:\n%s", raw2)
 	}
 	var env2 struct {
-		SchemaVersion  int                `json:"schema_version"`
-		Version        string             `json:"version"`
-		Report         doctorJSONReportV1 `json:"report"`
-		BundlePath     string             `json:"bundle_path"`
-		BundleWarnings []string           `json:"bundle_warnings"`
+		SchemaVersion  int           `json:"schema_version"`
+		Version        string        `json:"version"`
+		Report         detect.Report `json:"report"`
+		BundlePath     string        `json:"bundle_path"`
+		BundleWarnings []string      `json:"bundle_warnings"`
 	}
 	if err := json.Unmarshal([]byte(raw2), &env2); err != nil {
 		t.Fatalf("parse doctor --json --bundle stdout: %v\nraw:\n%s", err, raw2)
@@ -1677,7 +1666,6 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-			DetectAppFn:    func(context.Context) (bool, string) { return true, "mock" },
 		}
 	})
 
@@ -1785,7 +1773,6 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 				}
 				return filepath.Join(existingPath, "codex.cmd"), "0.174.0", true
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -1835,7 +1822,6 @@ func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -2024,7 +2010,6 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
@@ -2325,7 +2310,6 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				OSOverride:     &winOS,
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
@@ -2373,7 +2357,6 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				OSOverride:     &winOS,
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
@@ -2416,7 +2399,6 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 				OSOverride:     &winOS,
 				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-				DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
@@ -2549,7 +2531,11 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return true, `C:\CodexApp` },
+		}
+		if ca, ok := e.Registry.Get("codex"); ok {
+			if codexAd, ok := ca.(*codex.Adapter); ok {
+				codexAd.DetectAppFn = func(context.Context) (bool, string) { return true, `C:\CodexApp` }
+			}
 		}
 	})
 
@@ -2557,14 +2543,14 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		t.Fatalf("doctor --json --bundle failed: %v", err)
 	}
 	var env struct {
-		Report     doctorJSONReportV1 `json:"report"`
-		BundlePath string             `json:"bundle_path"`
+		Report     detect.Report `json:"report"`
+		BundlePath string        `json:"bundle_path"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(outDoc.String())), &env); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, outDoc.String())
 	}
-	if !env.Report.CodexCLIFound || !env.Report.CodexAppFound {
-		t.Fatalf("top-level Codex fields must remain populated for backward compatibility: %+v", env.Report)
+	if !env.Report.Agents["codex"].CompanionFound {
+		t.Fatalf("expected report.agents[codex].companion_found=true: %+v", env.Report.Agents["codex"])
 	}
 	if !env.Report.Agents["codex"].Installed || !env.Report.Agents["codex"].Configured {
 		t.Fatalf("expected report.agents[codex] installed & configured, got %+v", env.Report.Agents["codex"])
@@ -2724,7 +2710,6 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 					}
 					return "", "", false
 				},
-				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 	}
@@ -2933,7 +2918,6 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -3127,7 +3111,6 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 				}
 				return "", "", false
 			},
-			DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -3166,8 +3149,8 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 	if env.Report.NodePath != nodePath {
 		t.Fatalf("expected unmasked local NodePath %q, got %q", nodePath, env.Report.NodePath)
 	}
-	if env.Report.CodexCLIPath != codexPath {
-		t.Fatalf("expected unmasked local CodexCLIPath %q, got %q", codexPath, env.Report.CodexCLIPath)
+	if env.Report.Agents["codex"].BinaryPath != codexPath {
+		t.Fatalf("expected unmasked local BinaryPath %q, got %q", codexPath, env.Report.Agents["codex"].BinaryPath)
 	}
 }
 
@@ -3286,7 +3269,6 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 					}
 					return "", "", false
 				},
-				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 
@@ -3446,7 +3428,6 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 			OSOverride:     &win11,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-			DetectAppFn:    func(context.Context) (bool, string) { return false, "" },
 		}
 	})
 
@@ -3740,7 +3721,6 @@ func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
 						return filepath.Join(toolDir, "codex"), "0.174.0", true
 					}
 				},
-				DetectAppFn: func(context.Context) (bool, string) { return false, "" },
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-wording-check-12345678")

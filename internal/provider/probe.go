@@ -8,18 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 const maxSanitizedAPIErrorRunes = 300
-
-var reProbeANSIEscape = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])`)
 
 // ProtocolSpec describes declarative wire metadata for an upstream LLM API protocol.
 type ProtocolSpec struct {
@@ -30,8 +28,7 @@ type ProtocolSpec struct {
 	ModelsProbePath string
 }
 
-// ProtocolMeta maps supported Protocol identifiers to their wire metadata so
-// provider and verify share a single declarative source of truth.
+// ProtocolMeta maps supported Protocol identifiers to their wire metadata.
 var ProtocolMeta = map[Protocol]ProtocolSpec{
 	ProtocolOpenAIResponses: {
 		Protocol:        ProtocolOpenAIResponses,
@@ -55,8 +52,7 @@ func LookupProtocolMeta(p Protocol) (ProtocolSpec, bool) {
 	return spec, ok
 }
 
-// JSONProbeOptions configures a bounded, proxy-aware HTTP JSON probe request
-// shared between free provider discovery and live agent verification.
+// JSONProbeOptions configures a bounded, proxy-aware HTTP JSON probe request.
 type JSONProbeOptions struct {
 	HTTPClient   *http.Client
 	ProxyConfig  *netutil.ProxyConfig
@@ -69,8 +65,7 @@ type JSONProbeOptions struct {
 	Secrets      []string
 }
 
-// JSONProbeResponse holds the bounded HTTP response, sanitized Request-ID,
-// and parsed JSON error-envelope status from DoJSONProbe.
+// JSONProbeResponse holds the bounded HTTP response and parsed error-envelope metadata.
 type JSONProbeResponse struct {
 	StatusCode      int
 	Body            []byte
@@ -81,9 +76,8 @@ type JSONProbeResponse struct {
 	ErrorMessage    string
 }
 
-// DoJSONProbe executes a single bounded HTTP JSON request, automatically resolving
-// proxy settings when HTTPClient is nil, sanitizing upstream Request-Id / X-Request-Id
-// headers, and detecting HTTP 200 error-envelope payloads (`NS-P1-7`).
+// DoJSONProbe executes a single bounded HTTP JSON request, resolving proxy settings
+// when HTTPClient is nil, scrubbing Request-ID, and catching HTTP 200 error envelopes.
 func DoJSONProbe(ctx context.Context, opts JSONProbeOptions) (*JSONProbeResponse, netutil.ProxyConfig, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -160,66 +154,54 @@ func DoJSONProbe(ctx context.Context, opts JSONProbeOptions) (*JSONProbeResponse
 	}, proxyCfg, nil
 }
 
-// InspectJSONErrorPayload inspects a JSON response body for upstream error payloads
-// (`{"error": ...}` with non-null/non-empty error or `{"type": "error"}`) and extracts
-// a secret-scrubbed, terminal-safe diagnostic message (`NS-P1-7`).
+// InspectJSONErrorPayload detects upstream JSON error envelopes (`{"error": ...}` or
+// `{"type": "error"}`) and extracts a redacted, terminal-safe error message.
 func InspectJSONErrorPayload(body []byte, secrets ...string) (hasError bool, message string) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
 		return false, ""
 	}
-
-	if rawErr, ok := obj["error"]; ok && isTruthyJSONErrorValue(rawErr) {
+	if rawErr, ok := obj["error"]; ok && isTruthyJSONError(rawErr) {
 		hasError = true
 	}
 	if rawType, ok := obj["type"]; ok {
-		var typeStr string
-		if json.Unmarshal(rawType, &typeStr) == nil && strings.EqualFold(strings.TrimSpace(typeStr), "error") {
+		var t string
+		if json.Unmarshal(rawType, &t) == nil && strings.EqualFold(strings.TrimSpace(t), "error") {
 			hasError = true
 		}
 	}
-
-	msg := extractRawErrorMessageFromMap(obj)
-	return hasError, sanitizeAPIErrorMessage(msg, secrets...)
+	return hasError, sanitizeAPIErrorMessage(extractErrorText(obj), secrets...)
 }
 
-func isTruthyJSONErrorValue(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return false
-	}
-	switch string(trimmed) {
-	case "null", "false", `""`, "{}", "[]":
+func isTruthyJSONError(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "", "null", "false", `""`, "{}", "[]":
 		return false
 	default:
 		return true
 	}
 }
 
-func extractRawErrorMessageFromMap(obj map[string]json.RawMessage) string {
+func extractErrorText(obj map[string]json.RawMessage) string {
 	if rawErr, ok := obj["error"]; ok {
-		var errStr string
-		if json.Unmarshal(rawErr, &errStr) == nil && strings.TrimSpace(errStr) != "" {
-			return errStr
+		var s string
+		if json.Unmarshal(rawErr, &s) == nil && strings.TrimSpace(s) != "" {
+			return s
 		}
-		var errObj struct {
+		var nested struct {
 			Message string `json:"message"`
 			Msg     string `json:"msg"`
 			Type    string `json:"type"`
 			Code    any    `json:"code"`
 		}
-		if json.Unmarshal(rawErr, &errObj) == nil {
-			if strings.TrimSpace(errObj.Message) != "" {
-				return errObj.Message
+		if json.Unmarshal(rawErr, &nested) == nil {
+			for _, v := range []string{nested.Message, nested.Msg, nested.Type} {
+				if strings.TrimSpace(v) != "" {
+					return v
+				}
 			}
-			if strings.TrimSpace(errObj.Msg) != "" {
-				return errObj.Msg
-			}
-			if strings.TrimSpace(errObj.Type) != "" {
-				return errObj.Type
-			}
-			if errObj.Code != nil {
-				return fmt.Sprint(errObj.Code)
+			if nested.Code != nil {
+				return fmt.Sprint(nested.Code)
 			}
 		}
 	}
@@ -235,14 +217,38 @@ func extractRawErrorMessageFromMap(obj map[string]json.RawMessage) string {
 }
 
 func sanitizeAPIErrorMessage(raw string, secrets ...string) string {
-	s := strings.TrimSpace(raw)
+	s := stripANSIAndControls(strings.TrimSpace(raw))
 	if s == "" {
 		return ""
 	}
-	noANSI := reProbeANSIEscape.ReplaceAllString(s, "")
+	scrubbed := strings.TrimSpace(redact.ScrubText(s, secrets...))
+	runes := []rune(scrubbed)
+	if len(runes) > maxSanitizedAPIErrorRunes {
+		return string(runes[:maxSanitizedAPIErrorRunes-3]) + "..."
+	}
+	return scrubbed
+}
+
+func stripANSIAndControls(s string) string {
 	var b strings.Builder
-	b.Grow(len(noANSI))
-	for _, r := range noANSI {
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) {
+			if s[i+1] == '[' {
+				i += 2
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+				continue
+			}
+			i += 2
+			continue
+		}
+		r, width := utf8.DecodeRuneInString(s[i:])
+		i += width
 		if unicode.IsControl(r) {
 			if r == '\n' || r == '\r' || r == '\t' {
 				b.WriteByte(' ')
@@ -251,16 +257,7 @@ func sanitizeAPIErrorMessage(raw string, secrets ...string) string {
 		}
 		b.WriteRune(r)
 	}
-	collapsed := strings.Join(strings.Fields(b.String()), " ")
-	if collapsed == "" {
-		return ""
-	}
-	scrubbed := strings.TrimSpace(redact.ScrubText(collapsed, secrets...))
-	runes := []rune(scrubbed)
-	if len(runes) > maxSanitizedAPIErrorRunes {
-		return string(runes[:maxSanitizedAPIErrorRunes-3]) + "..."
-	}
-	return scrubbed
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 type sanitizedTransportErr struct {
@@ -280,20 +277,15 @@ func (e *sanitizedTransportErr) Unwrap() error {
 	return nil
 }
 
-// SanitizeTransportError scrubs caller secrets and strips ANSI / terminal control
-// sequences from a transport or body-read error before attaching it to ui.UserError.Err.
+// SanitizeTransportError scrubs caller secrets and strips terminal escape sequences.
 func SanitizeTransportError(err error, secrets ...string) error {
 	if err == nil {
 		return nil
 	}
-	return &sanitizedTransportErr{
-		msg:   sanitizeAPIErrorMessage(err.Error(), secrets...),
-		inner: err,
-	}
+	return &sanitizedTransportErr{msg: sanitizeAPIErrorMessage(err.Error(), secrets...), inner: err}
 }
 
-// FormatAPIErrorSuffix formats a scrubbed upstream error message and optional
-// sanitized Request-ID into a concise Chinese diagnostic suffix.
+// FormatAPIErrorSuffix formats a scrubbed upstream error message and optional Request-ID.
 func FormatAPIErrorSuffix(message, requestID string) string {
 	var b strings.Builder
 	if msg := strings.TrimSpace(message); msg != "" {
