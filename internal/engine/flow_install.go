@@ -107,7 +107,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 
 	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
 	e.printWrapUpForAgent(adapter, rep, det, writeRes)
-	e.offerWorkspaceLaunch(adapter, rep, det, cfgOpts)
+	e.offerWorkspaceLaunch(ctx, adapter, rep, det, cfgOpts)
 	return nil
 }
 

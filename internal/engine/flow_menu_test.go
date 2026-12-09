@@ -118,3 +118,142 @@ func TestConfigureDirectWritesConfigAndRedactsSecret(t *testing.T) {
 		t.Fatalf("ConfigureDirect leaked plaintext secret in UI output")
 	}
 }
+
+func TestConfigureDirectReusesSavedKeyOnlyForSameBaseURL(t *testing.T) {
+	savedKey := "sk-saved-reuse-secret-77889900"
+	var seenAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"},{"id":"gpt-5.1-codex"}]}`))
+		case "/v1/responses":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex")
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.4.0-test"
+		e.UI = p
+		e.AppHome = filepath.Join(root, "app")
+		e.SetAgentHome("codex", codexHome)
+		e.HTTPClient = srv.Client()
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+	})
+
+	// 1. Initial save with explicit key.
+	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL + "/v1",
+		APIKey:  savedKey,
+		Model:   "gpt-5-codex",
+	}); err != nil {
+		t.Fatalf("initial ConfigureDirect failed: %v", err)
+	}
+
+	// 2. Same BaseURL + new Model + empty APIKey => reuses savedKey cleanly.
+	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL + "/v1",
+		Model:   "gpt-5.1-codex",
+	}); err != nil {
+		t.Fatalf("same-BaseURL empty-key ConfigureDirect failed: %v", err)
+	}
+
+	// 3. Different BaseURL + empty APIKey => MUST reject without probing new URL with old key.
+	beforeCount := len(seenAuth)
+	_, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: "https://other.example.com/v1",
+		Model:   "gpt-5.1-codex",
+	})
+	if err == nil || !strings.Contains(err.Error(), "更换接口地址") {
+		t.Fatalf("expected BaseURL mismatch error when reusing empty key, got %v", err)
+	}
+	if len(seenAuth) != beforeCount {
+		t.Fatalf("must not probe when BaseURL changed with empty key")
+	}
+	if strings.Contains(out.String(), savedKey) || strings.Contains(errOut.String(), savedKey) {
+		t.Fatalf("reused secret leaked in UI output")
+	}
+}
+
+func TestLaunchWorkspaceAndModularMenuChoice5(t *testing.T) {
+	root := t.TempDir()
+	desktopDir := filepath.Join(root, "Desktop")
+	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var launched []WorkspaceLaunchRequest
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	lookOnlyCodex := func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+		if bin == "codex" {
+			return filepath.Join(root, "codex.cmd"), "0.9.0", true
+		}
+		return "", "", false
+	}
+
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader("5\n0\n"), &out, &errOut)
+	p.IsTTYFunc = func() bool { return true }
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.4.0-test"
+		e.UI = p
+		e.AppHome = filepath.Join(root, "app")
+		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: lookOnlyCodex,
+		}
+		e.LaunchWorkspaceFn = func(req WorkspaceLaunchRequest) error {
+			launched = append(launched, req)
+			return nil
+		}
+	})
+
+	// 1. Direct LaunchWorkspace with empty agentID auto-picks the sole installed agent (codex).
+	dir, err := eng.LaunchWorkspace(context.Background(), "")
+	if err != nil {
+		t.Fatalf("LaunchWorkspace('') failed: %v", err)
+	}
+	wantDir := filepath.Join(desktopDir, DefaultWorkspaceFolderName)
+	if dir != wantDir {
+		t.Fatalf("workspaceDir = %q, want %q", dir, wantDir)
+	}
+	if _, statErr := os.Stat(wantDir); statErr != nil {
+		t.Fatalf("expected workspace directory created: %v", statErr)
+	}
+	if len(launched) != 1 || launched[0].BinaryName != "codex" {
+		t.Fatalf("unexpected launch requests: %+v", launched)
+	}
+
+	// 2. Explicit uninstalled agent (claude) returns clear UserError.
+	if _, err := eng.LaunchWorkspace(context.Background(), "claude"); err == nil || !strings.Contains(err.Error(), "尚未安装") {
+		t.Fatalf("expected uninstalled error for claude, got %v", err)
+	}
+
+	// 3. Modular main menu choice [5] launches workspace for installed agent.
+	if err := eng.RunDefault(context.Background()); err != nil {
+		t.Fatalf("RunDefault menu choice 5 failed: %v", err)
+	}
+	if len(launched) != 2 {
+		t.Fatalf("expected menu choice 5 to launch workspace, got %d launches", len(launched))
+	}
+	if !strings.Contains(out.String(), "打开终端") {
+		t.Fatalf("expected menu output to contain 打开终端:\n%s", out.String())
+	}
+}

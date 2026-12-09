@@ -24,6 +24,7 @@ const (
 	CommandInstall    CommandKind = "install"
 	CommandConfigure  CommandKind = "configure"
 	CommandVerify     CommandKind = "verify"
+	CommandWorkspace  CommandKind = "workspace"
 	CommandUninstall  CommandKind = "uninstall"
 	CommandUpdate     CommandKind = "update"
 	CommandGUI        CommandKind = "gui"
@@ -105,6 +106,9 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"verify": {
 		kind: CommandVerify, diagOnErr: true, excess: excessArgsSubcommand,
 		finalize: func(inv *Invocation) { inv.Verify.Agent = inv.Agent },
+	},
+	"workspace": {
+		kind: CommandWorkspace, diagOnErr: true, excess: excessArgsSubcommand,
 	},
 	"uninstall": {
 		kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,

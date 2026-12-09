@@ -1,0 +1,508 @@
+//go:build windows
+
+package gui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"unsafe"
+
+	"github.com/wailsapp/go-webview2/pkg/edge"
+	"github.com/wailsapp/go-webview2/webviewloader"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	nativeLogicalWidth  = 540
+	nativeLogicalHeight = 620
+	nativeWindowClass   = "AgentOnboardWebView2Window"
+	nativeWindowTitle   = "agent-onboard"
+
+	wsOverlapped  = 0x00000000
+	wsCaption     = 0x00C00000
+	wsSysMenu     = 0x00080000
+	wsMinimizeBox = 0x00020000
+	wsStyleFixed  = wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox
+
+	csHRedraw = 0x0002
+	csVRedraw = 0x0001
+
+	wmDestroy    = 0x0002
+	wmMove       = 0x0003
+	wmSize       = 0x0005
+	wmClose      = 0x0010
+	wmNCCalcSize = 0x0083
+	wmNCLBtnDown = 0x00A1
+	wmMoving     = 0x0216
+	wmDPIChanged = 0x02E0
+
+	htCaption = 2
+
+	swShow     = 5
+	swMinimize = 6
+
+	swpNoZOrder   = 0x0004
+	swpNoActivate = 0x0010
+	swpFrameChg   = 0x0020
+
+	spiGetWorkArea    = 0x0030
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
+
+	idcArrow       = 32512
+	idiApplication = 32512
+
+	dwmwaWindowCornerPreference = 33
+	dwmwcpRound                 = 2
+)
+
+var (
+	modUser32   = windows.NewLazySystemDLL("user32.dll")
+	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	modDwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
+
+	procSetProcessDpiAwarenessContext = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procGetDpiForSystem               = modUser32.NewProc("GetDpiForSystem")
+	procGetDpiForWindow               = modUser32.NewProc("GetDpiForWindow")
+	procRegisterClassExW              = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW               = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW                = modUser32.NewProc("DefWindowProcW")
+	procShowWindow                    = modUser32.NewProc("ShowWindow")
+	procUpdateWindow                  = modUser32.NewProc("UpdateWindow")
+	procSetForegroundWindow           = modUser32.NewProc("SetForegroundWindow")
+	procDestroyWindow                 = modUser32.NewProc("DestroyWindow")
+	procPostQuitMessage               = modUser32.NewProc("PostQuitMessage")
+	procGetMessageW                   = modUser32.NewProc("GetMessageW")
+	procTranslateMessage              = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW              = modUser32.NewProc("DispatchMessageW")
+	procPostMessageW                  = modUser32.NewProc("PostMessageW")
+	procSendMessageW                  = modUser32.NewProc("SendMessageW")
+	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
+	procSetWindowPos                  = modUser32.NewProc("SetWindowPos")
+	procGetWindowRect                 = modUser32.NewProc("GetWindowRect")
+	procIsIconic                      = modUser32.NewProc("IsIconic")
+	procSystemParametersInfoW         = modUser32.NewProc("SystemParametersInfoW")
+	procGetSystemMetrics              = modUser32.NewProc("GetSystemMetrics")
+	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
+	procLoadIconW                     = modUser32.NewProc("LoadIconW")
+
+	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
+
+	procDwmSetWindowAttribute        = modDwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea = modDwmapi.NewProc("DwmExtendFrameIntoClientArea")
+)
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type winPoint struct {
+	X int32
+	Y int32
+}
+
+type winMsg struct {
+	Hwnd     uintptr
+	Message  uint32
+	WParam   uintptr
+	LParam   uintptr
+	Time     uint32
+	Pt       winPoint
+	LPrivate uint32
+}
+
+type wndClassExW struct {
+	CbSize        uint32
+	Style         uint32
+	LpfnWndProc   uintptr
+	CbClsExtra    int32
+	CbWndExtra    int32
+	HInstance     uintptr
+	HIcon         uintptr
+	HCursor       uintptr
+	HbrBackground uintptr
+	LpszMenuName  *uint16
+	LpszClassName *uint16
+	HIconSm       uintptr
+}
+
+type dwmMargins struct {
+	Left   int32
+	Right  int32
+	Top    int32
+	Bottom int32
+}
+
+type win32WindowState struct {
+	hwnd     uintptr
+	chromium *edge.Chromium
+}
+
+var (
+	win32StateMu   sync.RWMutex
+	win32States    = map[uintptr]*win32WindowState{}
+	wndClassOnce   sync.Once
+	wndClassRegErr error
+	wndProcPtr     = syscall.NewCallback(nativeWndProc)
+)
+
+type win32NativeWindow struct {
+	hwnd atomic.Uintptr
+}
+
+func (w *win32NativeWindow) Close() {
+	if h := w.hwnd.Load(); h != 0 {
+		_, _, _ = procPostMessageW.Call(h, wmClose, 0, 0)
+	}
+}
+
+func (w *win32NativeWindow) Pos() (int, int, bool) {
+	h := w.hwnd.Load()
+	if h == 0 {
+		return 0, 0, false
+	}
+	if iconic, _, _ := procIsIconic.Call(h); iconic != 0 {
+		return 0, 0, false
+	}
+	var rc winRect
+	if ok, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc))); ok == 0 {
+		return 0, 0, false
+	}
+	return int(rc.Left), int(rc.Top), true
+}
+
+func canRunNativeWebView() bool {
+	ver, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
+	return err == nil && strings.TrimSpace(ver) != ""
+}
+
+func enablePerMonitorV2DPI() {
+	if procSetProcessDpiAwarenessContext.Find() == nil {
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+		_, _, _ = procSetProcessDpiAwarenessContext.Call(^uintptr(3))
+	}
+}
+
+func scaleLogical(px int, dpi uint32) int {
+	if dpi == 0 {
+		dpi = 96
+	}
+	return (px*int(dpi) + 48) / 96
+}
+
+func systemDPI() uint32 {
+	if procGetDpiForSystem.Find() == nil {
+		if d, _, _ := procGetDpiForSystem.Call(); d > 0 {
+			return uint32(d)
+		}
+	}
+	return 96
+}
+
+func windowDPI(hwnd uintptr) uint32 {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 0 {
+			return uint32(d)
+		}
+	}
+	return systemDPI()
+}
+
+func parseSavedWindowPos(raw string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	x, errX := strconv.Atoi(strings.TrimSpace(parts[0]))
+	y, errY := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errX != nil || errY != nil {
+		return 0, 0, false
+	}
+	return x, y, true
+}
+
+func isPosOnVisibleVirtualScreen(x, y, w, h int) bool {
+	vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	left := int(int32(vx))
+	top := int(int32(vy))
+	width := int(int32(vw))
+	height := int(int32(vh))
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	right := left + width
+	bottom := top + height
+	// Require the title bar area to be comfortably reachable inside the virtual desktop.
+	return x+w/2 >= left && x+w/2 <= right && y >= top-16 && y+40 <= bottom
+}
+
+func initialWindowOrigin(w, h int) (int, int) {
+	if raw := strings.TrimSpace(os.Getenv(envGUIPos)); raw != "" {
+		_ = os.Unsetenv(envGUIPos)
+		if x, y, ok := parseSavedWindowPos(raw); ok && isPosOnVisibleVirtualScreen(x, y, w, h) {
+			return x, y
+		}
+	}
+	var work winRect
+	if ok, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
+		workW := int(work.Right - work.Left)
+		workH := int(work.Bottom - work.Top)
+		x := int(work.Left) + (workW-w)/2
+		y := int(work.Top) + (workH-h)/2
+		return x, y
+	}
+	return 120, 80
+}
+
+func registerNativeWindowClass(hInstance uintptr) error {
+	wndClassOnce.Do(func() {
+		className, err := windows.UTF16PtrFromString(nativeWindowClass)
+		if err != nil {
+			wndClassRegErr = err
+			return
+		}
+		hCursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+		hIcon, _, _ := procLoadIconW.Call(hInstance, 1)
+		if hIcon == 0 {
+			hIcon, _, _ = procLoadIconW.Call(0, idiApplication)
+		}
+		wc := wndClassExW{
+			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+			Style:         csHRedraw | csVRedraw,
+			LpfnWndProc:   wndProcPtr,
+			HInstance:     hInstance,
+			HIcon:         hIcon,
+			HIconSm:       hIcon,
+			HCursor:       hCursor,
+			LpszClassName: className,
+		}
+		atom, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		if atom == 0 {
+			wndClassRegErr = fmt.Errorf("RegisterClassExW failed: %w", callErr)
+		}
+	})
+	return wndClassRegErr
+}
+
+func applyWin11FrameEffects(hwnd uintptr) {
+	if procDwmSetWindowAttribute.Find() == nil {
+		pref := uint32(dwmwcpRound)
+		_, _, _ = procDwmSetWindowAttribute.Call(
+			hwnd,
+			dwmwaWindowCornerPreference,
+			uintptr(unsafe.Pointer(&pref)),
+			unsafe.Sizeof(pref),
+		)
+	}
+	if procDwmExtendFrameIntoClientArea.Find() == nil {
+		m := dwmMargins{Left: 0, Right: 0, Top: 1, Bottom: 0}
+		_, _, _ = procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	win32StateMu.RLock()
+	st := win32States[hwnd]
+	win32StateMu.RUnlock()
+
+	switch msg {
+	case wmNCCalcSize:
+		if wParam != 0 {
+			return 0
+		}
+	case wmSize:
+		if st != nil && st.chromium != nil {
+			st.chromium.Resize()
+		}
+		return 0
+	case wmMove, wmMoving:
+		if st != nil && st.chromium != nil {
+			_ = st.chromium.NotifyParentWindowPositionChanged()
+		}
+	case wmDPIChanged:
+		if lParam != 0 {
+			suggested := (*winRect)(*(*unsafe.Pointer)(unsafe.Pointer(&lParam)))
+			_, _, _ = procSetWindowPos.Call(
+				hwnd,
+				0,
+				uintptr(suggested.Left),
+				uintptr(suggested.Top),
+				uintptr(suggested.Right-suggested.Left),
+				uintptr(suggested.Bottom-suggested.Top),
+				swpNoZOrder|swpNoActivate,
+			)
+			if st != nil && st.chromium != nil {
+				st.chromium.Resize()
+			}
+			return 0
+		}
+	case wmClose:
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		_, _, _ = procPostQuitMessage.Call(0)
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return ret
+}
+
+func runNativeWebView(targetURL string, onReady func(nativeWindow), onClosed func()) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	enablePerMonitorV2DPI()
+	sweepStaleGUIProfiles(os.TempDir(), 24*60*60*1e9)
+
+	hInstance, _, _ := procGetModuleHandleW.Call(0)
+	if err := registerNativeWindowClass(hInstance); err != nil {
+		return err
+	}
+
+	dpi := systemDPI()
+	width := scaleLogical(nativeLogicalWidth, dpi)
+	height := scaleLogical(nativeLogicalHeight, dpi)
+	x, y := initialWindowOrigin(width, height)
+
+	className, err := windows.UTF16PtrFromString(nativeWindowClass)
+	if err != nil {
+		return err
+	}
+	titlePtr, err := windows.UTF16PtrFromString(nativeWindowTitle)
+	if err != nil {
+		return err
+	}
+
+	hwnd, _, createErr := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		wsStyleFixed,
+		uintptr(x),
+		uintptr(y),
+		uintptr(width),
+		uintptr(height),
+		0,
+		0,
+		hInstance,
+		0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW failed: %w", createErr)
+	}
+
+	// Adjust size if the target monitor has a different DPI than the primary system DPI.
+	if winDPI := windowDPI(hwnd); winDPI != dpi {
+		width = scaleLogical(nativeLogicalWidth, winDPI)
+		height = scaleLogical(nativeLogicalHeight, winDPI)
+	}
+	_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpFrameChg)
+	applyWin11FrameEffects(hwnd)
+
+	chromium := edge.NewChromium()
+	chromium.DataPath = filepath.Join(os.TempDir(), "agent-onboard-wv2")
+	chromium.Debug = os.Getenv("AGENT_ONBOARD_DEVTOOLS") == "1"
+	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		switch strings.TrimSpace(message) {
+		case "drag":
+			_, _, _ = procReleaseCapture.Call()
+			_, _, _ = procSendMessageW.Call(hwnd, wmNCLBtnDown, htCaption, 0)
+		case "minimize":
+			_, _, _ = procShowWindow.Call(hwnd, swMinimize)
+		case "close":
+			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		}
+	}
+
+	st := &win32WindowState{hwnd: hwnd, chromium: chromium}
+	win32StateMu.Lock()
+	win32States[hwnd] = st
+	win32StateMu.Unlock()
+
+	winHandle := &win32NativeWindow{}
+	winHandle.hwnd.Store(hwnd)
+
+	defer func() {
+		winHandle.hwnd.Store(0)
+		win32StateMu.Lock()
+		delete(win32States, hwnd)
+		win32StateMu.Unlock()
+		if onClosed != nil {
+			onClosed()
+		}
+	}()
+
+	if !chromium.Embed(hwnd) {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return errors.New("WebView2 Embed 初始化失败")
+	}
+
+	if settings, sErr := chromium.GetSettings(); sErr == nil && settings != nil {
+		_ = settings.PutIsStatusBarEnabled(false)
+		_ = settings.PutIsZoomControlEnabled(false)
+		if os.Getenv("AGENT_ONBOARD_DEVTOOLS") != "1" {
+			_ = settings.PutAreDevToolsEnabled(false)
+		}
+	}
+	chromium.SetBackgroundColour(255, 255, 255, 255)
+	chromium.Resize()
+	chromium.Navigate(targetURL)
+
+	_, _, _ = procShowWindow.Call(hwnd, swShow)
+	_, _, _ = procUpdateWindow.Call(hwnd)
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+
+	if onReady != nil {
+		onReady(winHandle)
+	}
+
+	var m winMsg
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+	return nil
+}
+
+func spawnRestartedNativeGUIWorker(exePath string, x, y int, hasPos bool) error {
+	extraEnv := []string{
+		"AGENT_ONBOARD_GUI_WORKER=1",
+	}
+	if hasPos {
+		extraEnv = append(extraEnv, fmt.Sprintf("%s=%d,%d", envGUIPos, x, y))
+	}
+	cmd := exec.Command(exePath, "gui")
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}

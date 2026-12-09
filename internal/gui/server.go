@@ -27,6 +27,9 @@ import (
 //go:embed assets/index.html
 var indexHTML []byte
 
+//go:embed assets/basecoat.min.css
+var basecoatCSS []byte
+
 const (
 	sessionCookieName      = "ao_session"
 	sessionHeaderName      = "X-Session-Token"
@@ -39,8 +42,14 @@ const (
 	envGUIToken      = "AGENT_ONBOARD_GUI_TOKEN"
 	envGUIReattach   = "AGENT_ONBOARD_GUI_NO_OPEN"
 	envGUIProfileDir = "AGENT_ONBOARD_GUI_PROFILE_DIR"
+	envGUIPos        = "AGENT_ONBOARD_GUI_POS"
 	envNoAutoUpdate  = "AGENT_ONBOARD_NO_AUTO_UPDATE"
 )
+
+type nativeWindow interface {
+	Close()
+	Pos() (x, y int, ok bool)
+}
 
 type Options struct {
 	Engine              *engine.Engine
@@ -57,25 +66,29 @@ type Options struct {
 }
 
 type Server struct {
-	eng              *engine.Engine
-	token            string
-	listenAddr       string
-	boundAddr        string
-	openFn           func(url string) (func(), error)
-	idleTimeout      time.Duration
-	noOpen           bool
-	reattachWindow   bool
-	profileDir       string
-	enableAutoUpdate bool
-	autoUpdateDelay  time.Duration
-	restartSpawner   func(exePath, addr, token, profileDir string) error
-	httpServer       *http.Server
-	listener         net.Listener
-	browserClean     func()
-	shutdownOnce     sync.Once
-	shutdownCh       chan struct{}
-	cancelRun        context.CancelFunc
-	restarting       atomic.Bool
+	eng                  *engine.Engine
+	token                string
+	listenAddr           string
+	boundAddr            string
+	openFn               func(url string) (func(), error)
+	idleTimeout          time.Duration
+	noOpen               bool
+	reattachWindow       bool
+	profileDir           string
+	enableAutoUpdate     bool
+	autoUpdateDelay      time.Duration
+	restartSpawner       func(exePath, addr, token, profileDir string) error
+	customRestartSpawner bool
+	httpServer           *http.Server
+	listener             net.Listener
+	browserClean         func()
+	nativeMode           bool
+	nativeMu             sync.Mutex
+	nativeWin            nativeWindow
+	shutdownOnce         sync.Once
+	shutdownCh           chan struct{}
+	cancelRun            context.CancelFunc
+	restarting           atomic.Bool
 
 	opMu   sync.Mutex
 	opBusy atomic.Bool
@@ -177,28 +190,30 @@ func NewServer(opts Options) (*Server, error) {
 		autoUpdateDelay = 0
 	}
 
+	customRestartSpawner := opts.RestartSpawner != nil
 	restartSpawner := opts.RestartSpawner
 	if restartSpawner == nil {
 		restartSpawner = spawnRestartedGUIWorker
 	}
 
 	s := &Server{
-		eng:              opts.Engine,
-		token:            token,
-		listenAddr:       addr,
-		boundAddr:        ln.Addr().String(),
-		openFn:           opts.OpenBrowser,
-		idleTimeout:      idleTimeout,
-		noOpen:           opts.NoOpen,
-		reattachWindow:   opts.ReattachWindow,
-		profileDir:       strings.TrimSpace(opts.ProfileDir),
-		enableAutoUpdate: enableAutoUpdate,
-		autoUpdateDelay:  autoUpdateDelay,
-		restartSpawner:   restartSpawner,
-		listener:         ln,
-		shutdownCh:       make(chan struct{}),
-		hub:              newLogHub(maxLogHistoryLines),
-		startedAt:        time.Now(),
+		eng:                  opts.Engine,
+		token:                token,
+		listenAddr:           addr,
+		boundAddr:            ln.Addr().String(),
+		openFn:               opts.OpenBrowser,
+		idleTimeout:          idleTimeout,
+		noOpen:               opts.NoOpen,
+		reattachWindow:       opts.ReattachWindow,
+		profileDir:           strings.TrimSpace(opts.ProfileDir),
+		enableAutoUpdate:     enableAutoUpdate,
+		autoUpdateDelay:      autoUpdateDelay,
+		restartSpawner:       restartSpawner,
+		customRestartSpawner: customRestartSpawner,
+		listener:             ln,
+		shutdownCh:           make(chan struct{}),
+		hub:                  newLogHub(maxLogHistoryLines),
+		startedAt:            time.Now(),
 	}
 	if s.profileDir != "" {
 		prof := s.profileDir
@@ -207,12 +222,14 @@ func NewServer(opts Options) (*Server, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/assets/basecoat.min.css", s.handleBasecoatCSS)
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
 	mux.HandleFunc("/api/components", s.withAuth(http.MethodGet, s.handleComponents))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/verify", s.withAuth(http.MethodPost, s.handleVerify))
+	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
 	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
@@ -242,11 +259,28 @@ func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?token=%s", s.
 func (s *Server) BaseURL() string { return "http://" + s.boundAddr }
 func (s *Server) Token() string   { return s.token }
 
+func (s *Server) captureNativeWindowPos() (int, int, bool) {
+	s.nativeMu.Lock()
+	win := s.nativeWin
+	s.nativeMu.Unlock()
+	if win == nil {
+		return 0, 0, false
+	}
+	return win.Pos()
+}
+
 func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
 		if s.cancelRun != nil {
 			s.cancelRun()
+		}
+		s.nativeMu.Lock()
+		win := s.nativeWin
+		s.nativeWin = nil
+		s.nativeMu.Unlock()
+		if win != nil {
+			win.Close()
 		}
 		close(s.shutdownCh)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -289,6 +323,57 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		errCh <- nil
 	}()
+
+	useNative := !s.noOpen && !s.reattachWindow && s.openFn == nil && canRunNativeWebView()
+	if useNative {
+		s.nativeMode = true
+		if s.enableAutoUpdate {
+			go s.runBackgroundAutoUpdate(runCtx)
+		}
+		var serveErr atomic.Pointer[error]
+		go func() {
+			select {
+			case <-runCtx.Done():
+				_ = s.Close()
+			case err := <-errCh:
+				if err != nil {
+					serveErr.Store(&err)
+					_ = s.Close()
+				}
+			case <-s.shutdownCh:
+			}
+		}()
+
+		nativeErr := runNativeWebView(
+			s.URL(),
+			func(win nativeWindow) {
+				s.nativeMu.Lock()
+				select {
+				case <-s.shutdownCh:
+					s.nativeMu.Unlock()
+					win.Close()
+					return
+				default:
+					s.nativeWin = win
+				}
+				s.nativeMu.Unlock()
+			},
+			func() {
+				s.nativeMu.Lock()
+				s.nativeWin = nil
+				s.nativeMu.Unlock()
+				_ = s.Close()
+			},
+		)
+		_ = s.Close()
+		if nativeErr != nil {
+			return fmt.Errorf("启动原生图形界面窗口失败：%w", nativeErr)
+		}
+		if p := serveErr.Load(); p != nil {
+			return *p
+		}
+		return nil
+	}
 
 	if !s.noOpen && !s.reattachWindow {
 		if s.openFn != nil {
@@ -437,6 +522,18 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(indexHTML)
 }
 
+func (s *Server) handleBasecoatCSS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(basecoatCSS)
+	}
+}
+
 func (s *Server) touchClient() {
 	s.clientMu.Lock()
 	s.everConnected = true
@@ -547,7 +644,10 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
-	var req engine.DirectConfigureOptions
+	var req struct {
+		engine.DirectConfigureOptions
+		Verify bool `json:"verify"`
+	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
@@ -555,9 +655,29 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	s.withExclusiveOp(w, func() {
-		res, err := s.eng.ConfigureDirect(r.Context(), req)
+		res, err := s.eng.ConfigureDirect(r.Context(), req.DirectConfigureOptions)
 		if err != nil {
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		if req.Verify {
+			if vErr := s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}); vErr != nil {
+				resp := errJSONPayload(vErr, s.eng.UI.Secrets())
+				resp["saved"] = true
+				resp["written_paths"] = res.WrittenPaths
+				resp["backup_dir"] = res.BackupDir
+				resp["warnings"] = res.Warnings
+				writeJSON(w, http.StatusOK, resp)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"saved":         true,
+				"verified":      true,
+				"written_paths": res.WrittenPaths,
+				"backup_dir":    res.BackupDir,
+				"warnings":      res.Warnings,
+			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "written_paths": res.WrittenPaths, "backup_dir": res.BackupDir, "warnings": res.Warnings})
@@ -587,6 +707,23 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	s.withExclusiveOp(w, func() {
 		writeErrJSON(w, http.StatusOK, s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}), s.eng.UI.Secrets())
+	})
+}
+
+func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	s.withExclusiveOp(w, func() {
+		dir, err := s.eng.LaunchWorkspace(r.Context(), req.Agent)
+		if err != nil {
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace_dir": dir})
 	})
 }
 
@@ -762,7 +899,14 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		spawner := s.restartSpawner
 
 		s.restarting.Store(true)
-		if spawner != nil {
+		if s.nativeMode && !s.customRestartSpawner {
+			// Capture current screen position BEFORE destroying the native HWND
+			// (IsIconic returns hasPos=false so minimized windows reopen centered).
+			x, y, hasPos := s.captureNativeWindowPos()
+			s.stageMu.Lock()
+			s.pendingRestartFn = func() { _ = spawnRestartedNativeGUIWorker(targetExe, x, y, hasPos) }
+			s.stageMu.Unlock()
+		} else if spawner != nil {
 			s.stageMu.Lock()
 			s.pendingRestartFn = func() { _ = spawner(targetExe, addr, tok, prof) }
 			s.stageMu.Unlock()
@@ -873,11 +1017,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func writeErrJSON(w http.ResponseWriter, status int, err error, secrets []string) {
-	if err == nil {
-		writeJSON(w, status, map[string]any{"ok": true})
-		return
-	}
+func errJSONPayload(err error, secrets []string) map[string]any {
 	resp := map[string]any{"ok": false, "error": ui.ScrubLogText(err.Error(), secrets...)}
 	var ue *ui.UserError
 	if errors.As(err, &ue) {
@@ -894,7 +1034,15 @@ func writeErrJSON(w http.ResponseWriter, status int, err error, secrets []string
 			resp["fix"] = fixes
 		}
 	}
-	writeJSON(w, status, resp)
+	return resp
+}
+
+func writeErrJSON(w http.ResponseWriter, status int, err error, secrets []string) {
+	if err == nil {
+		writeJSON(w, status, map[string]any{"ok": true})
+		return
+	}
+	writeJSON(w, status, errJSONPayload(err, secrets))
 }
 
 type sseEvent struct {

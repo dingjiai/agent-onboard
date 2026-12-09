@@ -584,9 +584,9 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		t.Fatalf("unexpected menu choice 4 output:\n%s", out1.String())
 	}
 
-	// Choice 5 -> 2: update check via maintenance submenu
+	// Choice 6 -> 2: update check via maintenance submenu
 	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader("5\n2\n0\n"), &out3, &errOut3)
+	p3 := ui.NewPrinter(strings.NewReader("6\n2\n0\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
 	eng3 := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.1.0-test"
@@ -1663,7 +1663,7 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("5\n1\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("6\n1\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := testEngineBuilder(t, func(e *Engine) {
@@ -3005,7 +3005,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if strings.Contains(got, "多次输入无效") {
 		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5维护 6一键向导 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7一键向导 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {

@@ -292,9 +292,9 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 	pathStore := &memPathStore{val: existingPath}
 
-	// Interactive input: modular menu [6] One-Click Onboarding + agent choice 1 (Codex CLI) + BaseURL + model picker + confirm y + menu [0] exit.
+	// Interactive input: modular menu [7] One-Click Onboarding + agent choice 1 (Codex CLI) + BaseURL + model picker + confirm y + menu [0] exit.
 	var out, errOut bytes.Buffer
-	printer := ui.NewPrinter(strings.NewReader("6\n1\n"+srv.URL+"\n\ny\n0\n"), &out, &errOut)
+	printer := ui.NewPrinter(strings.NewReader("7\n1\n"+srv.URL+"\n\ny\n0\n"), &out, &errOut)
 	printer.IsTTYFunc = func() bool { return true }
 	printer.ReadSecretFn = func(_ string) (string, error) { return secret, nil }
 
@@ -1007,6 +1007,7 @@ type spyEngineRunner struct {
 	gotDoctorOpts    engine.DoctorOptions
 	gotInstallOpts   engine.InstallOptions
 	gotVerifyOpts    engine.VerifyOptions
+	gotWorkspace     string
 	gotUninstallOpts engine.UninstallOptions
 	gotUpdateOpts    engine.UpdateOptions
 }
@@ -1043,6 +1044,12 @@ func (s *spyEngineRunner) RunConfigure(_ context.Context, opts engine.ConfigureO
 func (s *spyEngineRunner) RunVerify(_ context.Context, opts engine.VerifyOptions) error {
 	s.called = "verify"
 	s.gotVerifyOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunWorkspace(_ context.Context, agentID string) error {
+	s.called = "workspace"
+	s.gotWorkspace = agentID
 	return nil
 }
 
@@ -1101,5 +1108,17 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	}
 	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "codex" || !spy.gotConfigureOpts.Yes || !spy.gotConfigureOpts.AllowInsecureHTTP {
 		t.Fatalf("unexpected spy state: %+v", spy)
+	}
+
+	// 5. `workspace --agent claude` parses and dispatches to EngineRunner.RunWorkspace.
+	invWS, err := Parse([]string{"workspace", "--agent", "claude"})
+	if err != nil || invWS.Command != CommandWorkspace || invWS.Agent != "claude" {
+		t.Fatalf("expected workspace --agent claude parsed cleanly, got inv=%+v err=%v", invWS, err)
+	}
+	if err := app.RunInvocation(context.Background(), invWS); err != nil {
+		t.Fatalf("RunInvocation workspace failed: %v", err)
+	}
+	if spy.called != "workspace" || spy.gotWorkspace != "claude" {
+		t.Fatalf("unexpected spy state for workspace: %+v", spy)
 	}
 }

@@ -36,6 +36,8 @@ func renderHelp(w io.Writer, topic CommandKind) {
 		printConfigureHelp(w)
 	case CommandVerify:
 		printVerifyHelp(w)
+	case CommandWorkspace:
+		printWorkspaceHelp(w)
 	case CommandUninstall:
 		printUninstallHelp(w)
 	case CommandUpdate:
@@ -58,6 +60,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard install          仅安装便携版 Node.js 与指定 AI 助手 CLI
   agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
+  agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
   agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
@@ -123,6 +126,15 @@ func printVerifyHelp(w io.Writer) {
 
 选项：
   --agent <名称>       指定目标助手：codex（默认）或 claude`)
+}
+
+func printWorkspaceHelp(w io.Writer) {
+	fmt.Fprintln(w, `用法：agent-onboard workspace [选项]
+
+在桌面创建/打开 AI-Workspace 工作文件夹，并新开带最新托管 PATH 与环境变量的终端窗口启动指定 AI 助手。
+
+选项：
+  --agent <名称>       指定目标助手：codex 或 claude（仅安装一个助手时可省略自动选用）`)
 }
 
 func printUninstallHelp(w io.Writer) {

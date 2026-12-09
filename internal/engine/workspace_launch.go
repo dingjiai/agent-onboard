@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 // DefaultWorkspaceFolderName is the dedicated novice coding workspace folder created on Desktop.
@@ -173,7 +175,127 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 	return req
 }
 
+func (e *Engine) detectAgentForWorkspace(ctx context.Context, a agent.Adapter) *agent.DetectResult {
+	if a == nil {
+		return nil
+	}
+	deps := e.agentRuntimeDeps(a, nil, nil, e.resolvedTargetOS(nil), e.DetectOpts)
+	det, err := a.Detect(ctx, deps, nil)
+	if err == nil && det != nil {
+		return det
+	}
+	return &agent.DetectResult{}
+}
+
+func (e *Engine) installedAgentsForWorkspace(ctx context.Context) ([]agent.Adapter, map[string]*agent.DetectResult) {
+	var installed []agent.Adapter
+	dets := make(map[string]*agent.DetectResult)
+	for _, a := range e.registry().List() {
+		det := e.detectAgentForWorkspace(ctx, a)
+		dets[a.Meta().ID] = det
+		if det != nil && det.Installed {
+			installed = append(installed, a)
+		}
+	}
+	return installed, dets
+}
+
+// LaunchWorkspace creates the desktop AI-Workspace directory (if needed) and launches
+// a fresh terminal window running the selected AI coding agent with up-to-date managed PATH
+// and companion environment variables (e.g. CLAUDE_CODE_GIT_BASH_PATH).
+func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, error) {
+	if err := e.ensureDefaults(); err != nil {
+		return "", err
+	}
+
+	var (
+		adapter agent.Adapter
+		det     *agent.DetectResult
+	)
+	if explicit := resolveExplicitAgent(agentID); explicit != "" {
+		a, err := e.lookupAgent(explicit)
+		if err != nil {
+			return "", err
+		}
+		adapter = a
+		det = e.detectAgentForWorkspace(ctx, a)
+		if det == nil || !det.Installed {
+			meta := a.Meta()
+			return "", &ui.UserError{
+				Title: fmt.Sprintf("尚未安装 %s", meta.DisplayName),
+				Cause: fmt.Sprintf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", meta.BinaryName),
+				Fix: []string{
+					fmt.Sprintf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", meta.DisplayName, meta.ID),
+				},
+			}
+		}
+	} else {
+		installed, dets := e.installedAgentsForWorkspace(ctx)
+		switch len(installed) {
+		case 0:
+			return "", &ui.UserError{
+				Title: "尚未检测到已安装的 AI 助手",
+				Cause: "本机未找到可用的 Codex CLI 或 Claude Code 命令。",
+				Fix: []string{
+					"请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。",
+				},
+			}
+		case 1:
+			adapter = installed[0]
+			det = dets[adapter.Meta().ID]
+		default:
+			var names, ids []string
+			for _, a := range installed {
+				names = append(names, a.Meta().DisplayName)
+				ids = append(ids, a.Meta().ID)
+			}
+			return "", &ui.UserError{
+				Title: "检测到多个已安装的 AI 助手，请指定要启动的助手",
+				Cause: fmt.Sprintf("当前本机已安装：%s。", strings.Join(names, "、")),
+				Fix: []string{
+					fmt.Sprintf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", strings.Join(ids, " / "), ids[0]),
+				},
+			}
+		}
+	}
+
+	return e.launchWorkspaceWithAdapter(adapter, nil, det)
+}
+
+func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) (string, error) {
+	workspaceDir, err := e.resolveDefaultWorkspaceDir()
+	if err != nil || strings.TrimSpace(workspaceDir) == "" {
+		return "", &ui.UserError{
+			Title: "无法确定桌面工作区目录",
+			Cause: fmt.Sprintf("解析默认工作文件夹路径失败：%v", err),
+			Fix:   []string{"请手动打开新终端并运行对应 AI 助手命令。"},
+		}
+	}
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		return "", &ui.UserError{
+			Title: fmt.Sprintf("创建工作文件夹失败：%s", workspaceDir),
+			Cause: err.Error(),
+			Fix:   []string{"请检查桌面目录写入权限，或手动打开终端进入目标项目目录。"},
+		}
+	}
+
+	req := e.buildWorkspaceLaunchRequest(adapter, rep, det, workspaceDir)
+	launchFn := e.LaunchWorkspaceFn
+	if launchFn == nil {
+		launchFn = defaultLaunchWorkspace
+	}
+	if err := launchFn(req); err != nil {
+		return "", &ui.UserError{
+			Title: fmt.Sprintf("自动拉起 %s 终端窗口失败", adapter.Meta().DisplayName),
+			Cause: err.Error(),
+			Fix:   []string{fmt.Sprintf("请手动新开终端，切换到 %s 后输入 %s 启动。", workspaceDir, req.BinaryName)},
+		}
+	}
+	return workspaceDir, nil
+}
+
 func (e *Engine) offerWorkspaceLaunch(
+	ctx context.Context,
 	adapter agent.Adapter,
 	rep *detect.Report,
 	det *agent.DetectResult,
@@ -182,8 +304,7 @@ func (e *Engine) offerWorkspaceLaunch(
 	if opts.Yes || !e.UI.IsTTY() {
 		return
 	}
-	workspaceDir, err := e.resolveDefaultWorkspaceDir()
-	if err != nil || strings.TrimSpace(workspaceDir) == "" {
+	if dir, err := e.resolveDefaultWorkspaceDir(); err != nil || strings.TrimSpace(dir) == "" {
 		return
 	}
 
@@ -207,18 +328,17 @@ func (e *Engine) offerWorkspaceLaunch(
 		return
 	}
 
-	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
-		e.UI.Warn(fmt.Sprintf("创建工作文件夹 %s 失败（%v），请稍后手动打开新终端运行 %s。", workspaceDir, err, meta.BinaryName))
-		return
+	var (
+		workspaceDir string
+		err          error
+	)
+	if det != nil && det.Installed {
+		workspaceDir, err = e.launchWorkspaceWithAdapter(adapter, rep, det)
+	} else {
+		workspaceDir, err = e.LaunchWorkspace(ctx, meta.ID)
 	}
-
-	req := e.buildWorkspaceLaunchRequest(adapter, rep, det, workspaceDir)
-	launchFn := e.LaunchWorkspaceFn
-	if launchFn == nil {
-		launchFn = defaultLaunchWorkspace
-	}
-	if err := launchFn(req); err != nil {
-		e.UI.Warn(fmt.Sprintf("自动拉起新终端窗口未成功（%v），请手动新开终端输入 %s 使用。", err, req.BinaryName))
+	if err != nil {
+		e.UI.Warn(fmt.Sprintf("自动拉起新终端窗口未成功（%v），请手动新开终端输入 %s 使用。", err, meta.BinaryName))
 		return
 	}
 

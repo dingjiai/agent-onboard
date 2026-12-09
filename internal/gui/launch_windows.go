@@ -85,11 +85,15 @@ func sweepStaleGUIProfiles(tempDir string, maxAge time.Duration) {
 	}
 	cutoff := time.Now().Add(-maxAge)
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "agent-onboard-gui-") {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "agent-onboard-gui-") && name != "agent-onboard-wv2" {
 			continue
 		}
 		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.RemoveAll(filepath.Join(tempDir, e.Name()))
+			_ = os.RemoveAll(filepath.Join(tempDir, name))
 		}
 	}
 }

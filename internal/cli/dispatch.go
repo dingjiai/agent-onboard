@@ -20,6 +20,7 @@ type EngineRunner interface {
 	RunInstall(ctx context.Context, opts engine.InstallOptions) error
 	RunConfigure(ctx context.Context, opts engine.ConfigureOptions) error
 	RunVerify(ctx context.Context, opts engine.VerifyOptions) error
+	RunWorkspace(ctx context.Context, agentID string) error
 	RunUninstall(ctx context.Context, opts engine.UninstallOptions) error
 	RunUpdate(ctx context.Context, opts engine.UpdateOptions) error
 }
@@ -52,6 +53,18 @@ func (r engineRunnerAdapter) RunConfigure(ctx context.Context, opts engine.Confi
 
 func (r engineRunnerAdapter) RunVerify(ctx context.Context, opts engine.VerifyOptions) error {
 	return r.eng.RunVerifyWithOptions(ctx, opts)
+}
+
+func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID string) error {
+	dir, err := r.eng.LaunchWorkspace(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if r.eng.UI != nil {
+		r.eng.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", dir))
+		r.eng.UI.SkipExitPause = true
+	}
+	return nil
 }
 
 func (r engineRunnerAdapter) RunUninstall(ctx context.Context, opts engine.UninstallOptions) error {
@@ -118,6 +131,12 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 			return err
 		}
 		return runner.RunVerify(ctx, inv.Verify)
+
+	case CommandWorkspace:
+		if err := a.validateResolvedAgent(inv.Agent); err != nil {
+			return err
+		}
+		return runner.RunWorkspace(ctx, inv.Agent)
 
 	case CommandUninstall:
 		if !inv.Uninstall.All {

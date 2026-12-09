@@ -499,3 +499,124 @@ func TestReattachWindowPreservesIdleShutdownAndAutoUpdate(t *testing.T) {
 		t.Fatal("ReattachWindow with ProfileDir must wire browserClean for eventual exit")
 	}
 }
+
+func TestGUIWorkspaceAndConfigureWithVerifyEndpoints(t *testing.T) {
+	verifyFail := atomic.Bool{}
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"}]}`))
+		case "/v1/responses":
+			raw, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(raw), `"input"`) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+				return
+			}
+			if verifyFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"message":"upstream busy"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"resp_ok","object":"response","output_text":"pong"}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer mockAPI.Close()
+
+	root := t.TempDir()
+	desktopDir := filepath.Join(root, "Desktop")
+	_ = os.MkdirAll(desktopDir, 0o755)
+	codexHome := filepath.Join(root, "codex")
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	var launched []engine.WorkspaceLaunchRequest
+
+	eng := &engine.Engine{
+		Version:  "0.5.0-test",
+		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry: agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		AppHome:  filepath.Join(root, "app"),
+		AgentHomes: map[string]string{
+			"codex": codexHome,
+		},
+		HTTPClient:    mockAPI.Client(),
+		ProxyOverride: &direct,
+		BundlePaths: &engine.BundlePathHooks{
+			DesktopDirFn: func() (string, error) { return desktopDir, nil },
+		},
+		DetectOpts: &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+				if bin == "codex" {
+					return filepath.Join(root, "codex.cmd"), "0.9.0", true
+				}
+				return "", "", false
+			},
+		},
+		LaunchWorkspaceFn: func(req engine.WorkspaceLaunchRequest) error {
+			launched = append(launched, req)
+			return nil
+		},
+	}
+
+	srv, err := NewServer(Options{Engine: eng, NoOpen: true})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); _ = srv.Close() }()
+	go func() { _ = srv.Serve(ctx) }()
+	time.Sleep(30 * time.Millisecond)
+
+	postJSON := func(path string, body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+path, strings.NewReader(body))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return out
+	}
+
+	// 1. POST /api/workspace launches desktop AI-Workspace terminal.
+	wsOut := postJSON("/api/workspace", `{"agent":"codex"}`)
+	if wsOut["ok"] != true || wsOut["workspace_dir"] != filepath.Join(desktopDir, engine.DefaultWorkspaceFolderName) {
+		t.Fatalf("unexpected /api/workspace response: %+v", wsOut)
+	}
+	if len(launched) != 1 || launched[0].BinaryName != "codex" {
+		t.Fatalf("unexpected workspace launches: %+v", launched)
+	}
+
+	// 2. POST /api/configure with verify:true succeeds end-to-end.
+	cfgOK := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456","verify":true}`)
+	if cfgOK["ok"] != true || cfgOK["saved"] != true || cfgOK["verified"] != true {
+		t.Fatalf("expected ok/saved/verified=true, got %+v", cfgOK)
+	}
+
+	// 3. POST /api/configure with verify:true where live verify fails returns ok:false, saved:true.
+	verifyFail.Store(true)
+	cfgPartial := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","model":"gpt-5-codex","verify":true}`)
+	if cfgPartial["ok"] != false || cfgPartial["saved"] != true {
+		t.Fatalf("expected ok=false saved=true when verify fails after save, got %+v", cfgPartial)
+	}
+
+	// 4. GET /assets/basecoat.min.css is served offline without requiring session cookie.
+	cssResp, err := http.Get(srv.BaseURL() + "/assets/basecoat.min.css")
+	if err != nil {
+		t.Fatalf("GET /assets/basecoat.min.css: %v", err)
+	}
+	cssBody, _ := io.ReadAll(cssResp.Body)
+	cssResp.Body.Close()
+	if cssResp.StatusCode != http.StatusOK || !strings.Contains(cssResp.Header.Get("Content-Type"), "text/css") || len(cssBody) < 1000 {
+		t.Fatalf("unexpected basecoat css response: status=%d ct=%q len=%d", cssResp.StatusCode, cssResp.Header.Get("Content-Type"), len(cssBody))
+	}
+}

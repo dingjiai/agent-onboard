@@ -81,15 +81,16 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 		{Key: "2", Title: "安装组件", Desc: "按需勾选 Codex CLI / Codex App / Claude Code"},
 		{Key: "3", Title: "配置密钥", Desc: "工具代配（URL + Key）或自行配置 / 还原备份"},
 		{Key: "4", Title: "对话验活", Desc: "发一条轻量消息实测对话是否通畅"},
-		{Key: "5", Title: "维护工具", Desc: "导出脱敏诊断包 / 检查更新 / 还原并卸载"},
-		{Key: "6", Title: "一键向导", Desc: "新手全自动流程（体检 → 安装 → 配置）", Badge: "可选", BadgeStatus: ui.StatusMuted},
+		{Key: "5", Title: "打开终端", Desc: "在桌面 AI-Workspace 目录新开终端并启动已装助手"},
+		{Key: "6", Title: "维护工具", Desc: "导出脱敏诊断包 / 检查更新 / 还原并卸载"},
+		{Key: "7", Title: "一键向导", Desc: "新手全自动流程（体检 → 安装 → 配置）", Badge: "可选", BadgeStatus: ui.StatusMuted},
 		{Key: "0", Title: "退出", Desc: "关闭工具"},
 	}
 	e.UI.Menu("agent-onboard — AI 编程助手工作台", subtitle, items)
 }
 
 func (e *Engine) printModularMenuReturnHint() {
-	e.UI.Info("已返回主菜单（1检测 2安装 3配置 4验活 5维护 6一键向导 0退出）。")
+	e.UI.Info("已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7一键向导 0退出）。")
 }
 
 func (e *Engine) runModularMenu(ctx context.Context) error {
@@ -100,7 +101,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		choice, err := e.UI.PromptLine("\n请输入功能编号并按回车（0-6）：")
+		choice, err := e.UI.PromptLine("\n请输入功能编号并按回车（0-7）：")
 		if err != nil {
 			return nil
 		}
@@ -159,6 +160,17 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		case "5":
 			invalidAttempts = 0
+			eof, err := e.runMenuWorkspace(ctx)
+			if eof {
+				return nil
+			}
+			if err != nil {
+				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
+			}
+			e.printModularMenuReturnHint()
+
+		case "6":
+			invalidAttempts = 0
 			shouldExit, eof, err := e.runMenuMaintenance(ctx)
 			if eof {
 				return nil
@@ -171,7 +183,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			}
 			e.printModularMenuReturnHint()
 
-		case "6":
+		case "7":
 			invalidAttempts = 0
 			if err := e.RunOnboarding(ctx, ConfigureOptions{}); err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
@@ -184,11 +196,32 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		default:
 			invalidAttempts++
-			e.UI.Warn("请输入 0 到 6 之间的数字编号。")
+			e.UI.Warn("请输入 0 到 7 之间的数字编号。")
 		}
 	}
 	e.UI.Info("多次输入无效，已退出。")
 	return nil
+}
+
+func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
+	installed, _ := e.installedAgentsForWorkspace(ctx)
+	if len(installed) == 0 {
+		e.UI.Warn("当前尚未检测到已安装的 AI 助手，请先在主菜单选择 [2] 安装组件。")
+		return false, nil
+	}
+	target, ok, isEOF := e.pickQuickMenuActionTarget(installed)
+	if isEOF {
+		return true, nil
+	}
+	if !ok || target == nil {
+		return false, nil
+	}
+	dir, launchErr := e.LaunchWorkspace(ctx, target.Meta().ID)
+	if launchErr != nil {
+		return false, launchErr
+	}
+	e.UI.OK(fmt.Sprintf("已为你打开 %s 终端并进入工作目录：%s", target.Meta().DisplayName, dir))
+	return false, nil
 }
 
 func (e *Engine) runMenuInspect(ctx context.Context) error {

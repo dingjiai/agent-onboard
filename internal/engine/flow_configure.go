@@ -47,13 +47,46 @@ func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigure
 	if err != nil {
 		return nil, err
 	}
+	baseURL := strings.TrimSpace(req.BaseURL)
+	apiKey := strings.TrimSpace(req.APIKey)
+
+	if apiKey == "" {
+		deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
+		if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
+			if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil && strings.TrimSpace(cur.APIKey) != "" {
+				savedBase := strings.TrimSpace(cur.BaseURL)
+				if baseURL == "" {
+					baseURL = savedBase
+					apiKey = strings.TrimSpace(cur.APIKey)
+				} else {
+					curNorm, curErr := normalizeBaseURLForProtocol(adapter.Meta().Protocol, savedBase)
+					newNorm, newErr := normalizeBaseURLForProtocol(adapter.Meta().Protocol, baseURL)
+					if newErr != nil {
+						return nil, newErr
+					}
+					if curErr != nil || curNorm == "" || !strings.EqualFold(newNorm, curNorm) {
+						return nil, &ui.UserError{
+							Title: "更换接口地址时请重新输入对应的 API Key",
+							Cause: "出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。",
+							Fix:   []string{"请填写新接口地址对应的 API Key 后再保存。"},
+						}
+					}
+					apiKey = strings.TrimSpace(cur.APIKey)
+				}
+				if apiKey != "" && e.UI != nil {
+					e.UI.RegisterSecret(apiKey)
+				}
+			}
+		}
+	}
+
 	prep, cancelled, err := e.prepareConfigurationWithSecret(ctx, adapter, ConfigureOptions{
 		Agent:             adapter.Meta().ID,
-		BaseURL:           req.BaseURL,
+		BaseURL:           baseURL,
 		Model:             req.Model,
 		Yes:               true,
 		AllowInsecureHTTP: req.AllowInsecureHTTP,
-	}, strings.TrimSpace(req.APIKey))
+	}, apiKey)
 	if err != nil || cancelled {
 		return nil, err
 	}

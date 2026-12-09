@@ -248,6 +248,25 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 						})
 						continue
 					}
+					missingCompanion := strings.EqualFold(e.resolvedTargetOS(rep), "windows") && adapter.Meta().NeedsGitBash && !det.CompanionFound
+					if !item.Available && item.Error == nil && !missingCompanion {
+						ver := strings.TrimSpace(item.CurrentVersion)
+						if ver == "" {
+							ver = strings.TrimSpace(det.Version)
+						}
+						detail := "已是最新版本"
+						if ver != "" {
+							detail = "已是最新版本（" + ver + "）"
+						}
+						out.Results = append(out.Results, ComponentInstallResult{
+							ID:          id,
+							DisplayName: adapter.Meta().DisplayName,
+							Success:     true,
+							Skipped:     true,
+							Detail:      detail,
+						})
+						continue
+					}
 				}
 			}
 
