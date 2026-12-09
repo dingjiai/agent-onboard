@@ -62,9 +62,9 @@ func TestProbeResponsesAndAnthropicMessages(t *testing.T) {
 		t.Fatalf("expected HTTP 200 error envelope rejection without secret leak, got %v", err)
 	}
 
-	ares, err := ProbeAnthropicMessages(context.Background(), srv.Client(), srv.URL+"/v1", secret, "claude-sonnet-4-5")
+	ares, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/v1", secret, "claude-sonnet-4-5", config.AuthModeXAPIKey)
 	if err != nil || ares.ResponseID != "msg_456" || ares.ReplyText != "你好" {
-		t.Fatalf("ProbeAnthropicMessages failed: res=%+v err=%v", ares, err)
+		t.Fatalf("ProbeAnthropicMessagesWithAuth (x-api-key) failed: res=%+v err=%v", ares, err)
 	}
 
 	bres, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/bearer", bearerSecret, "glm-4.7", config.AuthModeBearer)

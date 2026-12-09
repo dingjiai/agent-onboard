@@ -389,12 +389,10 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 			lastNotFound = true
 			continue
 		default:
-			suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
-			return nil, &ui.UserError{
-				Title: "服务商接口返回异常",
-				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", endpoint, status, suffix),
-				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。"},
-			}
+			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+				Endpoint:     endpoint,
+				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。"},
+			})
 		}
 		if resolvedBase != "" {
 			break
@@ -469,31 +467,13 @@ func preflightOpenAIResponses(
 
 	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 		if isModelNotFoundMessage(lowerMsg) {
-			return false, &UnsupportedModelError{
-				Protocol:        ProtocolOpenAIResponses,
-				ResolvedBaseURL: resolvedBase,
-				AuthMode:        AuthModeBearer,
-				RejectedModel:   selectedModel,
-				Models:          models,
-				StatusCode:      status,
-				Endpoint:        endpoint,
-				Suffix:          suffix,
-			}
+			return false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
 		return false, buildResponsesUnsupportedError(endpoint, status, suffix)
 
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		if isModelNotFoundMessage(lowerMsg) {
-			return false, &UnsupportedModelError{
-				Protocol:        ProtocolOpenAIResponses,
-				ResolvedBaseURL: resolvedBase,
-				AuthMode:        AuthModeBearer,
-				RejectedModel:   selectedModel,
-				Models:          models,
-				StatusCode:      status,
-				Endpoint:        endpoint,
-				Suffix:          suffix,
-			}
+			return false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
 		// Missing "input" schema rejection proves /responses exists and auth passed with 0 tokens billed!
 		return true, nil
@@ -514,11 +494,11 @@ func preflightOpenAIResponses(
 		return true, nil
 
 	default:
-		return false, &ui.UserError{
-			Title: "服务商 Responses 接口返回异常",
-			Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", endpoint, status, suffix),
-			Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
-		}
+		return false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+			Endpoint:     endpoint,
+			DefaultTitle: "服务商 Responses 接口返回异常",
+			DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
+		})
 	}
 }
 
@@ -724,37 +704,18 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 			if isModelNotFoundMessage(strings.ToLower(probeRes.ErrorMessage)) {
-				return nil, &UnsupportedModelError{
-					Protocol:        ProtocolAnthropicMessages,
-					ResolvedBaseURL: base,
-					AuthMode:        mode,
-					RejectedModel:   probeModel,
-					Models:          discoveredModels,
-					StatusCode:      status,
-					Endpoint:        ctEndpoint,
-					Suffix:          suffix,
-				}
+				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
 			}
 			countTokensUnsupported = true
 
 		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-			return nil, &UnsupportedModelError{
-				Protocol:        ProtocolAnthropicMessages,
-				ResolvedBaseURL: base,
-				AuthMode:        mode,
-				RejectedModel:   probeModel,
-				Models:          discoveredModels,
-				StatusCode:      status,
-				Endpoint:        ctEndpoint,
-				Suffix:          suffix,
-			}
+			return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
 
 		default:
-			return nil, &ui.UserError{
-				Title: "服务商接口返回异常",
-				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", ctEndpoint, status, suffix),
-				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
-			}
+			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+				Endpoint:     ctEndpoint,
+				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+			})
 		}
 		if countTokensUnsupported {
 			break
@@ -791,10 +752,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				continue
 			case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 				if isModelNotFoundMessage(lowerMsg) {
-					return nil, &UnsupportedModelError{
-						Protocol: ProtocolAnthropicMessages, ResolvedBaseURL: base, AuthMode: mode,
-						RejectedModel: probeModel, Models: discoveredModels, StatusCode: status, Endpoint: msgEndpoint, Suffix: suffix,
-					}
+					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
 				}
 				return &ModelsResult{
 					ResolvedBaseURL: base, AuthMode: mode, Models: discoveredModels,
@@ -811,10 +769,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				}, nil
 			case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 				if isModelNotFoundMessage(lowerMsg) {
-					return nil, &UnsupportedModelError{
-						Protocol: ProtocolAnthropicMessages, ResolvedBaseURL: base, AuthMode: mode,
-						RejectedModel: probeModel, Models: discoveredModels, StatusCode: status, Endpoint: msgEndpoint, Suffix: suffix,
-					}
+					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
 				}
 				return nil, &ui.UserError{
 					Title: "该服务商未开放 Anthropic Messages 接口",
@@ -822,11 +777,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
 				}
 			default:
-				return nil, &ui.UserError{
-					Title: "服务商接口返回异常",
-					Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", msgEndpoint, status, suffix),
-					Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。"},
-				}
+				return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{Endpoint: msgEndpoint})
 			}
 		}
 	}
@@ -837,26 +788,32 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 	return nil, errors.New("Anthropic 接口校验未返回有效结果")
 }
 
-func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {
-	fix := []string{"检查接口地址（BaseURL）是否拼写正确。", "检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。"}
-	if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
-		fix = append([]string{hint}, fix...)
-	}
-	safeErr := SanitizeTransportError(reqErr, key)
-	return &ui.UserError{
-		Title: "无法连接到接口地址",
-		Cause: fmt.Sprintf("请求 %s 失败：%v", redact.StripURLCredentials(endpoint), safeErr),
-		Fix:   fix,
-		Err:   safeErr,
+func newUnsupportedModelError(proto Protocol, base, authMode, model string, models []string, status int, endpoint, suffix string) *UnsupportedModelError {
+	return &UnsupportedModelError{
+		Protocol:        proto,
+		ResolvedBaseURL: base,
+		AuthMode:        authMode,
+		RejectedModel:   model,
+		Models:          models,
+		StatusCode:      status,
+		Endpoint:        endpoint,
+		Suffix:          suffix,
 	}
 }
 
+func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {
+	return BuildNetworkUserError(
+		"无法连接到接口地址",
+		endpoint,
+		reqErr,
+		proxyCfg,
+		[]string{"检查接口地址（BaseURL）是否拼写正确。", "检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。"},
+		key,
+	)
+}
+
 func buildUnauthorizedError(status int, errMsg, reqID string) error {
-	return &ui.UserError{
-		Title: "API Key 验证未通过",
-		Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", status, FormatAPIErrorSuffix(errMsg, reqID)),
-		Fix:   []string{"检查 API Key 是否复制完整、是否已过期或被禁用。", "确认该 Key 与你填写的接口地址属于同一家服务商。"},
-	}
+	return ClassifyHTTPError(status, errMsg, reqID, HTTPErrorOptions{})
 }
 
 func hasNonNullField(obj map[string]json.RawMessage, key string) bool {

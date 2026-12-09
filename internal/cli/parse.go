@@ -59,6 +59,127 @@ const (
 	excessArgsFlagError
 )
 
+type subcmdSpec struct {
+	kind      CommandKind
+	helpCmd   CommandKind
+	helpTopic CommandKind
+	diagOnErr bool
+	excess    excessArgsStyle
+	noAgent   bool
+	bind      func(fs *flag.FlagSet, inv *Invocation)
+	finalize  func(inv *Invocation)
+}
+
+var subcmdSpecs = map[string]subcmdSpec{
+	"doctor": {
+		kind: CommandDoctor, diagOnErr: true, excess: excessArgsSubcommand,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.BoolVar(&inv.Doctor.JSON, "json", false, "")
+			fs.BoolVar(&inv.Doctor.Bundle, "bundle", false, "")
+			fs.StringVar(&inv.Doctor.BundleOut, "bundle-out", "", "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.Doctor.Agent = inv.Agent
+			inv.Doctor.BundleOut = strings.TrimSpace(inv.Doctor.BundleOut)
+			if inv.Doctor.BundleOut != "" {
+				inv.Doctor.Bundle = true
+			}
+			inv.JSONMode = inv.Doctor.JSON
+			inv.BundleMode = inv.Doctor.Bundle
+			inv.EnableDiagLog = !inv.Doctor.JSON
+			inv.ShowBundleHint = !inv.Doctor.JSON && !inv.Doctor.Bundle
+		},
+	},
+	"install": {
+		kind: CommandInstall, diagOnErr: true, excess: excessArgsSubcommand,
+		finalize: func(inv *Invocation) { inv.Install.Agent = inv.Agent },
+	},
+	"configure": {
+		kind: CommandConfigure, diagOnErr: true, excess: excessArgsConfigure,
+		bind: bindConfigureFlags,
+		finalize: func(inv *Invocation) {
+			inv.Configure.Agent = inv.Agent
+			inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
+		},
+	},
+	"verify": {
+		kind: CommandVerify, diagOnErr: true, excess: excessArgsSubcommand,
+		finalize: func(inv *Invocation) { inv.Verify.Agent = inv.Agent },
+	},
+	"uninstall": {
+		kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.BoolVar(&inv.Uninstall.All, "all", false, "")
+			fs.BoolVar(&inv.Uninstall.Yes, "yes", false, "")
+			fs.BoolVar(&inv.Uninstall.Force, "force", false, "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.Uninstall.Agent = inv.Agent
+			inv.EnableDiagLog = false
+		},
+	},
+	"update": {
+		kind: CommandUpdate, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.BoolVar(&inv.Update.CheckOnly, "check", false, "")
+			fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
+		},
+	},
+	"gui": {
+		kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
+		finalize: func(inv *Invocation) { inv.ShowBundleHint = false },
+	},
+}
+
+var rootFlagsSpec = subcmdSpec{
+	kind: CommandOnboarding, helpCmd: CommandHelp, helpTopic: CommandDefault,
+	diagOnErr: true, excess: excessArgsConfigure,
+	bind: bindConfigureFlags,
+	finalize: func(inv *Invocation) {
+		inv.Configure.Agent = inv.Agent
+		inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
+		if inv.Configure.Restore {
+			inv.Command = CommandConfigure
+		}
+	},
+}
+
+func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec) (Invocation, error) {
+	inv := Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr, ShowBundleHint: true}
+	var agentFlag agentFlagValue
+	showHelp, err := runSubcommandFlagSet(name, flagArgs, spec.excess, func(fs *flag.FlagSet) {
+		if !spec.noAgent {
+			fs.Var(&agentFlag, "agent", "")
+		}
+		if spec.bind != nil {
+			spec.bind(fs, &inv)
+		}
+	})
+	if err != nil {
+		return errInvocation(spec.kind, spec.diagOnErr, true), err
+	}
+	if spec.noAgent && leadingAgent != "" {
+		return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, fmt.Errorf("%s 命令不支持 --agent 参数", name))
+	}
+	if showHelp {
+		cmd, topic := spec.helpCmd, spec.helpTopic
+		if cmd == "" {
+			cmd, topic = spec.kind, spec.kind
+		}
+		return helpInvocation(cmd, topic), nil
+	}
+	if !spec.noAgent {
+		inv.Agent, err = mergeAgentFlag(name, leadingAgent, agentFlag.val)
+		if err != nil {
+			return errInvocation(spec.kind, spec.diagOnErr, true), err
+		}
+	}
+	if spec.finalize != nil {
+		spec.finalize(&inv)
+	}
+	return inv, nil
+}
+
 // InspectInvocation parses args in a single pass and returns its lifecycle metadata.
 func InspectInvocation(args []string) Invocation {
 	inv, _ := Parse(args)
@@ -122,137 +243,11 @@ func Parse(args []string) (Invocation, error) {
 		return Invocation{Command: CommandVersion, ShowVersion: true}, nil
 	}
 
-	type subcmdSpec struct {
-		kind      CommandKind
-		diagOnErr bool
-		excess    excessArgsStyle
-		noAgent   bool
-		bind      func(fs *flag.FlagSet, inv *Invocation)
-		finalize  func(inv *Invocation)
+	if spec, ok := subcmdSpecs[first]; ok {
+		return parseWithSpec(first, leadingAgent, rest[1:], spec)
 	}
-
-	specs := map[string]subcmdSpec{
-		"doctor": {
-			kind: CommandDoctor, diagOnErr: true, excess: excessArgsSubcommand,
-			bind: func(fs *flag.FlagSet, inv *Invocation) {
-				fs.BoolVar(&inv.Doctor.JSON, "json", false, "")
-				fs.BoolVar(&inv.Doctor.Bundle, "bundle", false, "")
-				fs.StringVar(&inv.Doctor.BundleOut, "bundle-out", "", "")
-			},
-			finalize: func(inv *Invocation) {
-				inv.Doctor.Agent = inv.Agent
-				inv.Doctor.BundleOut = strings.TrimSpace(inv.Doctor.BundleOut)
-				if inv.Doctor.BundleOut != "" {
-					inv.Doctor.Bundle = true
-				}
-				inv.JSONMode = inv.Doctor.JSON
-				inv.BundleMode = inv.Doctor.Bundle
-				inv.EnableDiagLog = !inv.Doctor.JSON
-				inv.ShowBundleHint = !inv.Doctor.JSON && !inv.Doctor.Bundle
-			},
-		},
-		"install": {
-			kind: CommandInstall, diagOnErr: true, excess: excessArgsSubcommand,
-			finalize: func(inv *Invocation) { inv.Install.Agent = inv.Agent },
-		},
-		"configure": {
-			kind: CommandConfigure, diagOnErr: true, excess: excessArgsConfigure,
-			bind: bindConfigureFlags,
-			finalize: func(inv *Invocation) {
-				inv.Configure.Agent = inv.Agent
-				inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
-			},
-		},
-		"verify": {
-			kind: CommandVerify, diagOnErr: true, excess: excessArgsSubcommand,
-			finalize: func(inv *Invocation) { inv.Verify.Agent = inv.Agent },
-		},
-		"uninstall": {
-			kind: CommandUninstall, diagOnErr: false, excess: excessArgsFlagError,
-			bind: func(fs *flag.FlagSet, inv *Invocation) {
-				fs.BoolVar(&inv.Uninstall.All, "all", false, "")
-				fs.BoolVar(&inv.Uninstall.Yes, "yes", false, "")
-				fs.BoolVar(&inv.Uninstall.Force, "force", false, "")
-			},
-			finalize: func(inv *Invocation) {
-				inv.Uninstall.Agent = inv.Agent
-				inv.EnableDiagLog = false
-			},
-		},
-		"update": {
-			kind: CommandUpdate, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
-			bind: func(fs *flag.FlagSet, inv *Invocation) {
-				fs.BoolVar(&inv.Update.CheckOnly, "check", false, "")
-				fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
-			},
-		},
-		"gui": {
-			kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
-			finalize: func(inv *Invocation) {
-				inv.ShowBundleHint = false
-			},
-		},
-	}
-
-	if spec, ok := specs[first]; ok {
-		var (
-			inv       = Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr, ShowBundleHint: true}
-			agentFlag agentFlagValue
-		)
-		showHelp, err := runSubcommandFlagSet(first, rest[1:], spec.excess, func(fs *flag.FlagSet) {
-			if !spec.noAgent {
-				fs.Var(&agentFlag, "agent", "")
-			}
-			if spec.bind != nil {
-				spec.bind(fs, &inv)
-			}
-		})
-		if err != nil {
-			return errInvocation(spec.kind, spec.diagOnErr, true), err
-		}
-		if spec.noAgent && leadingAgent != "" {
-			return errInvocation(spec.kind, spec.diagOnErr, true), flagError(first, fmt.Errorf("%s 命令不支持 --agent 参数", first))
-		}
-		if showHelp {
-			return helpInvocation(spec.kind, spec.kind), nil
-		}
-		if !spec.noAgent {
-			inv.Agent, err = mergeAgentFlag(first, leadingAgent, agentFlag.val)
-			if err != nil {
-				return errInvocation(spec.kind, spec.diagOnErr, true), err
-			}
-		}
-		if spec.finalize != nil {
-			spec.finalize(&inv)
-		}
-		return inv, nil
-	}
-
 	if strings.HasPrefix(first, "-") {
-		var (
-			inv       = Invocation{Command: CommandOnboarding, EnableDiagLog: true, ShowBundleHint: true}
-			agentFlag agentFlagValue
-		)
-		showHelp, err := runSubcommandFlagSet("agent-onboard", rest, excessArgsConfigure, func(fs *flag.FlagSet) {
-			fs.Var(&agentFlag, "agent", "")
-			bindConfigureFlags(fs, &inv)
-		})
-		if err != nil {
-			return errInvocation(CommandOnboarding, true, true), err
-		}
-		if showHelp {
-			return helpInvocation(CommandHelp, CommandDefault), nil
-		}
-		inv.Agent, err = mergeAgentFlag("agent-onboard", leadingAgent, agentFlag.val)
-		if err != nil {
-			return errInvocation(CommandOnboarding, true, true), err
-		}
-		inv.Configure.Agent = inv.Agent
-		inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
-		if inv.Configure.Restore {
-			inv.Command = CommandConfigure
-		}
-		return inv, nil
+		return parseWithSpec("agent-onboard", leadingAgent, rest, rootFlagsSpec)
 	}
 
 	return errInvocation("", true, true), &ui.UserError{
@@ -273,38 +268,30 @@ func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 
 // ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--agent=<id>` placed before any subcommand.
 func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err error) {
+	var agent agentFlagValue
 	for i := 0; i < len(args); {
 		a := strings.TrimSpace(args[i])
 		lower := strings.ToLower(a)
+		var val string
+		var step int
 		switch {
 		case lower == "--agent" || lower == "-agent":
-			if i+1 >= len(args) {
-				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）")
+			if i+1 < len(args) {
+				val = args[i+1]
 			}
-			val := strings.TrimSpace(args[i+1])
-			if val == "" || strings.HasPrefix(val, "-") {
-				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）")
-			}
-			if agentID != "" && !strings.EqualFold(agentID, val) {
-				return "", nil, errors.New("重复指定了不同的 --agent 参数")
-			}
-			agentID = strings.ToLower(val)
-			i += 2
+			step = 2
 		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent="):
-			val := strings.TrimSpace(a[strings.IndexByte(a, '=')+1:])
-			if val == "" || strings.HasPrefix(val, "-") {
-				return "", nil, errors.New("--agent 缺少目标助手名称（例如 --agent=codex 或 --agent=claude）")
-			}
-			if agentID != "" && !strings.EqualFold(agentID, val) {
-				return "", nil, errors.New("重复指定了不同的 --agent 参数")
-			}
-			agentID = strings.ToLower(val)
-			i++
+			_, val, _ = strings.Cut(a, "=")
+			step = 1
 		default:
-			return agentID, args[i:], nil
+			return agent.val, args[i:], nil
 		}
+		if err := agent.Set(val); err != nil {
+			return "", nil, err
+		}
+		i += step
 	}
-	return agentID, nil, nil
+	return agent.val, nil, nil
 }
 
 func mergeAgentFlag(cmd, leading, trailing string) (string, error) {

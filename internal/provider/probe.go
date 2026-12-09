@@ -15,6 +15,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const maxSanitizedAPIErrorRunes = 300
@@ -44,12 +45,6 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 		VerifyPath:      "/v1/messages",
 		ModelsProbePath: "/v1/messages/count_tokens",
 	},
-}
-
-// LookupProtocolMeta returns the ProtocolSpec registered for p.
-func LookupProtocolMeta(p Protocol) (ProtocolSpec, bool) {
-	spec, ok := ProtocolMeta[p]
-	return spec, ok
 }
 
 // JSONProbeOptions configures a bounded, proxy-aware HTTP JSON probe request.
@@ -296,4 +291,86 @@ func FormatAPIErrorSuffix(message, requestID string) string {
 		b.WriteString(fmt.Sprintf("（Request-ID: %s）", reqID))
 	}
 	return b.String()
+}
+
+// BuildNetworkUserError converts a transport error into a redacted, proxy-aware UserError.
+func BuildNetworkUserError(title, endpoint string, reqErr error, proxyCfg netutil.ProxyConfig, fixes []string, secrets ...string) *ui.UserError {
+	fix := append([]string(nil), fixes...)
+	if _, hint := netutil.ClassifyNetworkError(reqErr, proxyCfg); hint != "" {
+		fix = append([]string{hint}, fix...)
+	}
+	safeErr := SanitizeTransportError(reqErr, secrets...)
+	return &ui.UserError{
+		Title: title,
+		Cause: fmt.Sprintf("请求 %s 失败：%v", redact.StripURLCredentials(endpoint), safeErr),
+		Fix:   fix,
+		Err:   safeErr,
+	}
+}
+
+// HTTPErrorOptions configures how ClassifyHTTPError maps an upstream HTTP status into a UserError.
+type HTTPErrorOptions struct {
+	Endpoint      string
+	Model         string
+	ProtocolLabel string
+	LiveProbe     bool
+	DefaultTitle  string
+	DefaultFixes  []string
+}
+
+// ClassifyHTTPError maps an upstream HTTP status code and scrubbed error payload into a UserError.
+func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) *ui.UserError {
+	suffix := FormatAPIErrorSuffix(errMsg, reqID)
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		if opts.LiveProbe {
+			return &ui.UserError{
+				Title: "真实验活失败：API Key 无效或无权限",
+				Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
+				Fix:   []string{"运行 agent-onboard configure 重新核对并填写 API Key。", "确认该 Key 有权调用当前模型。"},
+			}
+		}
+		return &ui.UserError{
+			Title: "API Key 验证未通过",
+			Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", status, suffix),
+			Fix:   []string{"检查 API Key 是否复制完整、是否已过期或被禁用。", "确认该 Key 与你填写的接口地址属于同一家服务商。"},
+		}
+	case http.StatusPaymentRequired, http.StatusTooManyRequests:
+		if opts.LiveProbe {
+			return &ui.UserError{
+				Title: "真实验活失败：账户余额不足或触发限流",
+				Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
+				Fix:   []string{"请登录服务商后台检查账户余额或额度是否充足。", "如为频率限制，请稍等几秒后重新运行 agent-onboard verify。"},
+			}
+		}
+	case http.StatusNotFound:
+		if opts.LiveProbe {
+			return &ui.UserError{
+				Title: fmt.Sprintf("真实验活失败：模型或 %s 接口不可用", opts.Endpoint),
+				Cause: fmt.Sprintf("服务商返回 HTTP 404（当前模型：%s）%s", opts.Model, suffix),
+				Fix:   []string{fmt.Sprintf("确认该服务商支持所需的 %s。", opts.ProtocolLabel), "可使用 agent-onboard configure --model <模型名> 切换其他可用模型。"},
+			}
+		}
+	}
+
+	if opts.LiveProbe {
+		return &ui.UserError{
+			Title: fmt.Sprintf("真实验活失败（HTTP %d）", status),
+			Cause: fmt.Sprintf("上游服务返回异常状态%s", suffix),
+			Fix:   []string{"稍后重新运行 agent-onboard verify，或联系你的 API 服务商确认接口状态。"},
+		}
+	}
+	title := opts.DefaultTitle
+	if title == "" {
+		title = "服务商接口返回异常"
+	}
+	fixes := opts.DefaultFixes
+	if len(fixes) == 0 {
+		fixes = []string{"稍后重试，或检查服务商状态页是否正常运行。"}
+	}
+	return &ui.UserError{
+		Title: title,
+		Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", opts.Endpoint, status, suffix),
+		Fix:   fixes,
+	}
 }

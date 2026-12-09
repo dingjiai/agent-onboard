@@ -44,11 +44,6 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
 }
 
-// ProbeAnthropicMessages sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages using x-api-key.
-func ProbeAnthropicMessages(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
-	return ProbeAnthropicMessagesWithAuth(ctx, httpClient, baseURL, apiKey, model, config.AuthModeXAPIKey, proxy...)
-}
-
 // ProbeAnthropicMessagesWithAuth sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages
 // honoring either x-api-key (official) or Authorization: Bearer (OneAPI / NewAPI relays).
 func ProbeAnthropicMessagesWithAuth(
@@ -111,10 +106,22 @@ func runVerifyProbe(
 		Secrets:      []string{apiKey},
 	})
 	if reqErr != nil {
-		return nil, buildProbeNetworkError(endpoint, reqErr, apiKey, proxyCfg)
+		return nil, provider.BuildNetworkUserError(
+			"真实验活请求失败（网络连接异常）",
+			endpoint,
+			reqErr,
+			proxyCfg,
+			[]string{"检查本机网络是否正常，或服务商接口地址是否可达。", "如配置了代理，请确认代理未拦截该域名。"},
+			apiKey,
+		)
 	}
 	if probeRes.StatusCode < 200 || probeRes.StatusCode >= 300 {
-		return nil, classifyProbeHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, model, spec.VerifyPath, spec.DisplayName)
+		return nil, provider.ClassifyHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, provider.HTTPErrorOptions{
+			Endpoint:      spec.VerifyPath,
+			Model:         model,
+			ProtocolLabel: spec.DisplayName,
+			LiveProbe:     true,
+		})
 	}
 	if probeRes.HasErrorPayload {
 		suffix := provider.FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
@@ -210,48 +217,4 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 		return "", "", badErr
 	}
 	return parsed.ID, reply, nil
-}
-
-func buildProbeNetworkError(endpoint string, err error, apiKey string, proxyCfg netutil.ProxyConfig) error {
-	fix := []string{"检查本机网络是否正常，或服务商接口地址是否可达。", "如配置了代理，请确认代理未拦截该域名。"}
-	if _, hint := netutil.ClassifyNetworkError(err, proxyCfg); hint != "" {
-		fix = append([]string{hint}, fix...)
-	}
-	safeErr := provider.SanitizeTransportError(err, apiKey)
-	return &ui.UserError{
-		Title: "真实验活请求失败（网络连接异常）",
-		Cause: fmt.Sprintf("请求 %s 失败：%v", redact.StripURLCredentials(endpoint), safeErr),
-		Fix:   fix,
-		Err:   safeErr,
-	}
-}
-
-func classifyProbeHTTPError(status int, errMsg, reqID, model, endpointLabel, protocolLabel string) error {
-	suffix := provider.FormatAPIErrorSuffix(errMsg, reqID)
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return &ui.UserError{
-			Title: "真实验活失败：API Key 无效或无权限",
-			Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-			Fix:   []string{"运行 agent-onboard configure 重新核对并填写 API Key。", "确认该 Key 有权调用当前模型。"},
-		}
-	case http.StatusPaymentRequired, http.StatusTooManyRequests:
-		return &ui.UserError{
-			Title: "真实验活失败：账户余额不足或触发限流",
-			Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-			Fix:   []string{"请登录服务商后台检查账户余额或额度是否充足。", "如为频率限制，请稍等几秒后重新运行 agent-onboard verify。"},
-		}
-	case http.StatusNotFound:
-		return &ui.UserError{
-			Title: fmt.Sprintf("真实验活失败：模型或 %s 接口不可用", endpointLabel),
-			Cause: fmt.Sprintf("服务商返回 HTTP 404（当前模型：%s）%s", model, suffix),
-			Fix:   []string{fmt.Sprintf("确认该服务商支持所需的 %s。", protocolLabel), "可使用 agent-onboard configure --model <模型名> 切换其他可用模型。"},
-		}
-	default:
-		return &ui.UserError{
-			Title: fmt.Sprintf("真实验活失败（HTTP %d）", status),
-			Cause: fmt.Sprintf("上游服务返回异常状态%s", suffix),
-			Fix:   []string{"稍后重新运行 agent-onboard verify，或联系你的 API 服务商确认接口状态。"},
-		}
-	}
 }

@@ -112,17 +112,12 @@ func ManifestURLFromBase(base string) string {
 	return trimmed + "/manifest.json"
 }
 
-func ValidateSHA256Hex(raw string) (string, error) {
-	if len(raw) != 64 {
-		return "", fmt.Errorf("SHA-256 校验值长度必须为 64 位十六进制字符（实际长度 %d）", len(raw))
+func policyHTTPClient(cfg Config, allowLoopbackHTTP bool) *http.Client {
+	baseClient := cfg.HTTPClient
+	if baseClient == nil {
+		baseClient = download.DefaultHTTPClient()
 	}
-	for i := 0; i < 64; i++ {
-		c := raw[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return "", fmt.Errorf("SHA-256 校验值包含非十六进制字符")
-		}
-	}
-	return strings.ToLower(raw), nil
+	return CloneHTTPClientWithPolicy(baseClient, allowLoopbackHTTP, cfg.MaxRedirectHops)
 }
 
 func ResolveManifestURLs(cfg Config) (urls []string, allowLoopbackHTTP bool) {
@@ -147,19 +142,17 @@ func ResolveManifestURLs(cfg Config) (urls []string, allowLoopbackHTTP bool) {
 	}
 
 	allowLoopbackHTTP = cfg.AllowLoopbackHTTP
+	customBases := len(cfg.UpdateBases) > 0
 	bases := DefaultUpdateBases
-	if len(cfg.UpdateBases) > 0 {
+	if customBases {
 		bases = cfg.UpdateBases
-		for _, b := range bases {
-			if u := ManifestURLFromBase(b); u != "" && IsStrictLoopbackHTTPURL(u) {
-				allowLoopbackHTTP = true
-				break
-			}
-		}
 	}
 	for _, b := range bases {
 		if u := ManifestURLFromBase(b); u != "" {
 			urls = append(urls, u)
+			if customBases && IsStrictLoopbackHTTPURL(u) {
+				allowLoopbackHTTP = true
+			}
 		}
 	}
 	if len(urls) == 0 {
@@ -175,11 +168,7 @@ func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 			return nil, updateUserErr("更新清单地址不安全，已拒绝检查更新", err.Error(), "请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 查看最新版本。", err)
 		}
 	}
-	baseClient := cfg.HTTPClient
-	if baseClient == nil {
-		baseClient = download.DefaultHTTPClient()
-	}
-	manifest, err := fetchManifestFromMirrors(ctx, CloneHTTPClientWithPolicy(baseClient, allowLoopbackHTTP, cfg.MaxRedirectHops), manifestURLs)
+	manifest, err := fetchManifestFromMirrors(ctx, policyHTTPClient(cfg, allowLoopbackHTTP), manifestURLs)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +211,7 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 	if !ok || len(artifactURLs) == 0 || strings.TrimSpace(art.SHA256) == "" {
 		return nil, updateUserErr("更新清单中未找到当前平台的安装包", fmt.Sprintf("未找到 %s 的下载地址或 SHA-256。", platformKey), "请前往 GitHub Releases 页面手动下载对应版本。", nil)
 	}
-	expectedSHA256, err := ValidateSHA256Hex(art.SHA256)
+	expectedSHA256, err := download.ValidateSHA256Hex(art.SHA256)
 	if err != nil {
 		return nil, updateUserErr("更新清单中的 SHA-256 校验值格式无效，已拒绝更新", err.Error(), "请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", err)
 	}
@@ -232,11 +221,7 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 		}
 	}
 
-	baseClient := cfg.HTTPClient
-	if baseClient == nil {
-		baseClient = download.DefaultHTTPClient()
-	}
-	client := CloneHTTPClientWithPolicy(baseClient, checkRes.AllowLoopbackHTTP, cfg.MaxRedirectHops)
+	client := policyHTTPClient(cfg, checkRes.AllowLoopbackHTTP)
 
 	removeFn, renameFn, replaceFn := cfg.RemoveFunc, cfg.RenameFunc, cfg.ReplaceFunc
 	if removeFn == nil {
@@ -272,11 +257,9 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 		return nil, err
 	}
 
+	// FetchFileFromMirrors already verifies expectedSHA256 before moving the file into stagePath.
 	if fi, statErr := os.Stat(stagePath); statErr != nil || fi.IsDir() || fi.Size() == 0 {
 		return nil, updateUserErr("下载的更新文件无效，已停止更新", "下载结果为空文件或无法读取。", "请检查网络连接或前往 GitHub Releases 手动下载安装包。", statErr)
-	}
-	if err := download.VerifySHA256(stagePath, expectedSHA256); err != nil {
-		return nil, updateUserErr("下载文件 SHA-256 校验未通过，已停止更新", fmt.Sprintf("文件校验不一致：%v", err), "已自动删除校验失败的更新文件，请检查网络后重试。", err)
 	}
 
 	if runtime.GOOS != "windows" {
