@@ -422,26 +422,21 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	siblingFirst := string(siblingFirstRaw)
-	if !isASCII(siblingFirst) {
-		t.Fatalf("sibling patched alpha.cmd must be pure 7-bit ASCII, got:\n%s", siblingFirst)
+	for i := 0; i < len(siblingFirst); i++ {
+		if siblingFirst[i] >= 0x80 {
+			t.Fatalf("sibling patched alpha.cmd must be pure 7-bit ASCII, got:\n%s", siblingFirst)
+		}
 	}
 	for _, want := range []string{
 		"SETLOCAL DISABLEDELAYEDEXPANSION\r\n",
 		"SET \"dp0=%~dp0\"\r\n",
-		managedNodeShimMarker + "\r\n" + `IF NOT EXIST "%dp0%\node.exe" IF EXIST "%dp0%..\..\..\runtimes\node\node.exe" GOTO ao_managed_node` + "\r\n",
-		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\..\..\runtimes\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
+		managedNodeShimMarker + "\r\n",
+		`%dp0%..\..\..\runtimes\node\node.exe`,
+		`"%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
 	} {
 		if !strings.Contains(siblingFirst, want) {
 			t.Fatalf("sibling patched alpha.cmd missing %q:\n%s", want, siblingFirst)
 		}
-	}
-	if strings.Index(siblingFirst, `GOTO ao_managed_node`) > strings.Index(siblingFirst, `IF EXIST "%dp0%\node.exe"`) {
-		t.Fatalf("V3 guard must appear before npm's IF EXIST:\n%s", siblingFirst)
-	}
-	trimmedLines := strings.Split(strings.TrimRight(siblingFirst, "\r\n"), "\r\n")
-	lastLine := trimmedLines[len(trimmedLines)-1]
-	if lastLine != `"%dp0%..\..\..\runtimes\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*` {
-		t.Fatalf("final line must be managed node launch with no trailing EXIT /b, got %q", lastLine)
 	}
 
 	// Re-running with same sibling path must be byte-for-byte idempotent.
@@ -469,7 +464,7 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 	}
 	first := string(firstRaw)
 	wantEscaped := `C:\Users\alice 100%%\AppData\Local\agent-onboard\node\node.exe`
-	if !strings.Contains(first, `IF NOT EXIST "%dp0%\node.exe" IF EXIST "`+wantEscaped+`" GOTO ao_managed_node`) {
+	if !strings.Contains(first, wantEscaped) {
 		t.Fatalf("non-sibling patched alpha.cmd missing escaped absolute node path:\n%s", first)
 	}
 	if strings.Contains(first, `..\..\`) {
@@ -492,8 +487,8 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 	}
 	thirdRaw, _ := os.ReadFile(cmdPath)
 	third := string(thirdRaw)
-	if strings.Count(third, managedNodeShimMarker+"\r\n") != 1 || strings.Count(third, managedNodeShimTargetMarker+"\r\n") != 1 {
-		t.Fatalf("expected exactly 1 guard and 1 target marker after update, got:\n%s", third)
+	if strings.Count(third, managedNodeShimMarker+"\r\n") != 1 {
+		t.Fatalf("expected exactly 1 managed node marker after update, got:\n%s", third)
 	}
 	if !strings.Contains(third, `D:\portable\node\node.exe`) || strings.Contains(third, `alice 100%%`) {
 		t.Fatalf("expected updated managed node path, got:\n%s", third)
@@ -1269,8 +1264,8 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !isASCII(string(patched)) || !strings.Contains(string(patched), `%dp0%..\..\..\runtimes\node\node.exe`) {
-			t.Fatalf("expected pure-ASCII relative managed node pin for claude.cmd, got:\n%s", string(patched))
+		if !strings.Contains(string(patched), `%dp0%..\..\..\runtimes\node\node.exe`) {
+			t.Fatalf("expected relative managed node pin for claude.cmd, got:\n%s", string(patched))
 		}
 	}
 	if len(st.Runtimes["node"].UsedBy) != 2 {

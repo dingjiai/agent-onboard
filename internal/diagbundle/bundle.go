@@ -23,9 +23,9 @@ import (
 
 const (
 	maxLogFiles        = 5
-	maxLogFileBytes    = 1 << 20   // 1 MiB per log file
-	maxStateBytes      = 256 << 10 // 256 KiB for state.json
-	maxTotalBytes      = 8 << 20   // 8 MiB total uncompressed cap
+	maxLogFileBytes    = 1 << 20
+	maxStateBytes      = 256 << 10
+	maxTotalBytes      = 8 << 20
 	readmeReserveBytes = 16 << 10
 )
 
@@ -61,13 +61,7 @@ type bundleEntry struct {
 
 var (
 	replaceFileFn       = fsutil.ReplaceFile
-	bundleSecretEnvVars = []string{
-		"AGENT_ONBOARD_API_KEY",
-		"OPENAI_API_KEY",
-		"ANTHROPIC_API_KEY",
-		"ANTHROPIC_AUTH_TOKEN",
-		"CLAUDE_CODE_OAUTH_TOKEN",
-	}
+	bundleSecretEnvVars = []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
 )
 
 // Create builds a strictly allowlisted, redacted diagnostic zip archive.
@@ -76,7 +70,6 @@ func Create(opts Options) (Result, error) {
 	if opts.NowFn != nil {
 		now = opts.NowFn()
 	}
-
 	masker := newBundlePathMasker(opts)
 	secrets := collectBundleSecrets(opts.Secrets)
 	transform := func(s string) string {
@@ -86,13 +79,10 @@ func Create(opts Options) (Result, error) {
 		return s
 	}
 
-	var (
-		entries       []bundleEntry
-		truncatedLogs []string
-		warnings      []string
-		usedBytes     int
-	)
-	contentBudget := maxTotalBytes - readmeReserveBytes
+	var entries []bundleEntry
+	var truncatedLogs, warnings []string
+	usedBytes := 0
+	budget := maxTotalBytes - readmeReserveBytes
 
 	if opts.Report != nil {
 		var buf bytes.Buffer
@@ -102,7 +92,7 @@ func Create(opts Options) (Result, error) {
 			warnings = append(warnings, fmt.Sprintf("序列化 doctor.json 失败，已跳过：%s", scrubText(err.Error(), masker, secrets)))
 		} else if scrubbed, _, err := redact.ScrubJSONWithTransform(buf.Bytes(), true, transform, secrets...); err != nil {
 			warnings = append(warnings, fmt.Sprintf("脱敏 doctor.json 失败，已跳过：%s", scrubText(err.Error(), masker, secrets)))
-		} else if len(scrubbed) <= contentBudget-usedBytes {
+		} else if len(scrubbed) <= budget-usedBytes {
 			entries = append(entries, bundleEntry{name: "doctor.json", data: scrubbed})
 			usedBytes += len(scrubbed)
 		}
@@ -111,8 +101,7 @@ func Create(opts Options) (Result, error) {
 	if appHome := strings.TrimSpace(opts.AppHome); appHome != "" {
 		cleanHome := filepath.Clean(appHome)
 		if info, err := os.Stat(cleanHome); err == nil && info.IsDir() {
-			statePath := filepath.Join(cleanHome, "state.json")
-			if data, warn, ok := readAndScrubState(statePath, contentBudget-usedBytes, masker, transform, secrets); ok {
+			if data, warn, ok := readAndScrubState(filepath.Join(cleanHome, "state.json"), budget-usedBytes, masker, transform, secrets); ok {
 				entries = append(entries, bundleEntry{name: "state.json", data: data})
 				usedBytes += len(data)
 				if warn != "" {
@@ -121,16 +110,7 @@ func Create(opts Options) (Result, error) {
 			} else if warn != "" {
 				warnings = append(warnings, warn)
 			}
-
-			logEntries, logTrunc, logWarns := collectLogs(
-				filepath.Join(cleanHome, "logs"),
-				contentBudget-usedBytes,
-				masker,
-				transform,
-				secrets,
-				opts.ExtraDeniedFiles,
-				opts.ExtraExcludedDirs,
-			)
+			logEntries, logTrunc, logWarns := collectLogs(filepath.Join(cleanHome, "logs"), budget-usedBytes, masker, transform, secrets, opts.ExtraDeniedFiles, opts.ExtraExcludedDirs)
 			for _, e := range logEntries {
 				entries = append(entries, e)
 				usedBytes += len(e.data)
@@ -140,12 +120,12 @@ func Create(opts Options) (Result, error) {
 		}
 	}
 
-	includedNames := make([]string, 0, len(entries)+1)
-	includedNames = append(includedNames, "README.txt")
+	included := make([]string, 0, len(entries)+1)
+	included = append(included, "README.txt")
 	for _, e := range entries {
-		includedNames = append(includedNames, e.name)
+		included = append(included, e.name)
 	}
-	readme := buildReadme(now, opts.Version, includedNames, truncatedLogs)
+	readme := buildReadme(now, opts.Version, included, truncatedLogs)
 	if rem := maxTotalBytes - usedBytes; len(readme) > rem {
 		cut := max(rem, 0)
 		for cut > 0 && !utf8.RuneStart(readme[cut]) {
@@ -169,7 +149,7 @@ func Create(opts Options) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("写入诊断包失败：%w", err)
 		}
-		return Result{Path: targetPath, FilesIncluded: includedNames, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
+		return Result{Path: targetPath, FilesIncluded: included, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
 	}
 
 	cands, candWarns := resolveOutputCandidates(opts, masker, secrets)
@@ -193,7 +173,7 @@ func Create(opts Options) (Result, error) {
 		targetPath := filepath.Join(c.dir, defaultName)
 		written, err := writeZipAtomic(targetPath, allEntries, now, opts.ExtraDeniedFiles, opts.ExtraExcludedDirs)
 		if err == nil {
-			return Result{Path: targetPath, FilesIncluded: includedNames, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
+			return Result{Path: targetPath, FilesIncluded: included, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
 		}
 		warnings = append(warnings, fmt.Sprintf("无法写入%s（%s），已自动尝试其他输出目录", c.label, scrubText(err.Error(), masker, secrets)))
 		lastErr = err
@@ -259,17 +239,13 @@ func collectLogs(logsDir string, budget int, masker *redact.PathMasker, transfor
 		cands = cands[:maxLogFiles]
 	}
 
-	var (
-		out       []bundleEntry
-		truncated []string
-		warnings  []string
-	)
+	var out []bundleEntry
+	var truncated, warnings []string
 	for _, c := range cands {
 		if budget <= 0 {
 			break
 		}
-		capBytes := min(maxLogFileBytes, budget)
-		data, isTrunc, err := readAndScrubLog(c.path, c.info.Size(), capBytes, transform, secrets)
+		data, isTrunc, err := readAndScrubLog(c.path, c.info.Size(), min(maxLogFileBytes, budget), transform, secrets)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("读取日志 %s 失败，已跳过：%s", c.name, scrubText(err.Error(), masker, secrets)))
 			continue
@@ -291,10 +267,9 @@ func readAndScrubLog(fullPath string, size int64, maxBytes int, transform func(s
 	}
 	defer f.Close()
 
-	truncated := false
+	truncated := size > int64(maxBytes)
 	var raw []byte
-	if size > int64(maxBytes) {
-		truncated = true
+	if truncated {
 		offset := max(size-int64(maxBytes)-1, 0)
 		buf := make([]byte, size-offset)
 		n, rErr := f.ReadAt(buf, offset)
@@ -310,23 +285,18 @@ func readAndScrubLog(fullPath string, size int64, maxBytes int, transform func(s
 			}
 		}
 		raw = buf
-	} else {
-		raw, err = io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
-		if err != nil {
-			return nil, false, err
-		}
+	} else if raw, err = io.ReadAll(io.LimitReader(f, int64(maxBytes)+1)); err != nil {
+		return nil, false, err
 	}
 
 	var lines [][]byte
 	total := 0
 	for _, line := range bytes.Split(raw, []byte("\n")) {
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			outLine := append(redact.ScrubJSONLLine(trimmed, transform, secrets...), '\n')
+			lines = append(lines, outLine)
+			total += len(outLine)
 		}
-		outLine := append(redact.ScrubJSONLLine(trimmed, transform, secrets...), '\n')
-		lines = append(lines, outLine)
-		total += len(outLine)
 	}
 	for total > maxBytes && len(lines) > 0 {
 		total -= len(lines[0])
@@ -372,14 +342,11 @@ type outputCandidate struct {
 }
 
 func resolveOutputCandidates(opts Options, masker *redact.PathMasker, secrets []string) ([]outputCandidate, []string) {
-	var (
-		cands    []outputCandidate
-		warnings []string
-		seen     = map[string]struct{}{}
-	)
+	var cands []outputCandidate
+	var warnings []string
+	seen := map[string]struct{}{}
 	add := func(label, dir string, mustPreExist bool) {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir = strings.TrimSpace(dir); dir == "" {
 			return
 		}
 		clean := filepath.Clean(dir)
@@ -394,19 +361,19 @@ func resolveOutputCandidates(opts Options, masker *redact.PathMasker, secrets []
 	}
 	desktopFn := opts.DesktopDirFn
 	if desktopFn == nil {
-		desktopFn = defaultDesktopDir
+		desktopFn = DefaultDesktopDir
 	}
 	if dir, err := desktopFn(); err == nil && strings.TrimSpace(dir) != "" {
 		add("桌面目录", dir, true)
 	} else if err != nil {
 		warnings = append(warnings, fmt.Sprintf("无法获取桌面目录（%s），将尝试其他输出位置", scrubText(err.Error(), masker, secrets)))
 	}
-	if opts.UserHomeDirFn != nil {
-		if h, err := opts.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
-			add("用户桌面目录", filepath.Join(h, "Desktop"), true)
-		}
-	} else if opts.DesktopDirFn == nil {
-		if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+	homeFn := opts.UserHomeDirFn
+	if homeFn == nil && opts.DesktopDirFn == nil {
+		homeFn = os.UserHomeDir
+	}
+	if homeFn != nil {
+		if h, err := homeFn(); err == nil && strings.TrimSpace(h) != "" {
 			add("用户桌面目录", filepath.Join(h, "Desktop"), true)
 		}
 	}
@@ -499,7 +466,7 @@ func collectBundleSecrets(explicit []string) []string {
 func scrubText(s string, masker *redact.PathMasker, secrets []string) string {
 	out := ui.ScrubLogText(s, secrets...)
 	if masker != nil {
-		out = masker.Mask(out)
+		return masker.Mask(out)
 	}
 	return out
 }
@@ -511,11 +478,9 @@ func newBundlePathMasker(opts Options) *redact.PathMasker {
 	}
 	userHome := ""
 	if opts.UserHomeDirFn != nil {
-		if h, err := opts.UserHomeDirFn(); err == nil {
-			userHome = h
-		}
-	} else if h, err := os.UserHomeDir(); err == nil {
-		userHome = h
+		userHome, _ = opts.UserHomeDirFn()
+	} else {
+		userHome, _ = os.UserHomeDir()
 	}
 	agentHomes := append([]string{}, opts.AgentHomes...)
 	if strings.TrimSpace(opts.CodexHome) != "" {

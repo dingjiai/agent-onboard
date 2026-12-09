@@ -31,7 +31,7 @@ func windowsMutexName(appHome string) string {
 	if err != nil {
 		abs = filepath.Clean(strings.TrimSpace(appHome))
 	}
-	key := strings.ToLower(evalExistingPrefix(normalizeComparablePath(abs)))
+	key := strings.ToLower(evalExistingPrefix(NormalizePath(abs)))
 	sum := sha256.Sum256([]byte(key))
 	return `Local\agent-onboard-` + hex.EncodeToString(sum[:8])
 }

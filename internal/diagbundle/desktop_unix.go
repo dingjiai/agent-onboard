@@ -10,7 +10,7 @@ import (
 )
 
 // defaultDesktopDir resolves the active user's Desktop folder on non-Windows platforms.
-func defaultDesktopDir() (string, error) {
+func DefaultDesktopDir() (string, error) {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DESKTOP_DIR")); xdg != "" {
 		return filepath.Clean(xdg), nil
 	}

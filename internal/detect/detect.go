@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	MinFreeDiskBytes       = 500 * 1024 * 1024 // 500 MiB
+	MinFreeDiskBytes       = 500 * 1024 * 1024
 	MinNodeMajor           = 18
 	DefaultNpmMirror       = "https://registry.npmmirror.com"
 	DefaultNodeMirrorIndex = "https://npmmirror.com/mirrors/node/index.json"
@@ -26,7 +26,6 @@ const (
 	windowsTimeSyncFix     = "请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。"
 )
 
-// Status represents a check outcome.
 type Status string
 
 const (
@@ -35,7 +34,6 @@ const (
 	StatusFail Status = "fail"
 )
 
-// OSInfo describes the operating system check result.
 type OSInfo struct {
 	GOOS      string `json:"goos"`
 	GOARCH    string `json:"goarch"`
@@ -48,7 +46,6 @@ type OSInfo struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// CheckItem is a single human-readable diagnostic entry.
 type CheckItem struct {
 	Name     string `json:"name"`
 	Status   Status `json:"status"`
@@ -57,7 +54,6 @@ type CheckItem struct {
 	Blocking bool   `json:"blocking,omitempty"`
 }
 
-// ClockSkewInfo records passive system clock skew findings derived from mirror probing.
 type ClockSkewInfo struct {
 	Checked       bool   `json:"checked"`
 	Skewed        bool   `json:"skewed"`
@@ -66,7 +62,6 @@ type ClockSkewInfo struct {
 	ServerTime    string `json:"server_time,omitempty"`
 }
 
-// AgentReport captures per-agent detection findings inside Report.Agents.
 type AgentReport struct {
 	AgentID        string `json:"agent_id"`
 	Installed      bool   `json:"installed"`
@@ -77,7 +72,6 @@ type AgentReport struct {
 	Configured     bool   `json:"configured,omitempty"`
 }
 
-// Report aggregates all read-only environment checks.
 type Report struct {
 	OS              OSInfo                 `json:"os"`
 	Proxy           netutil.ProxyConfig    `json:"proxy"`
@@ -93,8 +87,6 @@ type Report struct {
 	Items           []CheckItem            `json:"items"`
 }
 
-// PromoteMirrorFailureBlocking marks mirror reachability (and TLS clock skew) as blocking
-// when an installation requires downloading runtimes or agent CLIs.
 func (r *Report) PromoteMirrorFailureBlocking() {
 	if r == nil || r.MirrorReachable {
 		return
@@ -106,7 +98,6 @@ func (r *Report) PromoteMirrorFailureBlocking() {
 	}
 }
 
-// HasBlockingFailure reports whether any blocking check failed.
 func (r *Report) HasBlockingFailure() bool {
 	for _, item := range r.Items {
 		if item.Blocking && item.Status == StatusFail {
@@ -116,7 +107,6 @@ func (r *Report) HasBlockingFailure() bool {
 	return false
 }
 
-// Options configures host-level environment checks without touching host state in tests.
 type Options struct {
 	AppHome        string
 	TargetHome     string
@@ -131,8 +121,6 @@ type Options struct {
 	ExePathFn      func() (string, error)
 }
 
-// RunHost performs agent-agnostic host environment checks (OS, Windows hygiene,
-// disk space, proxy, domestic mirror/TLS reachability & clock skew, and Node.js).
 func RunHost(ctx context.Context, opts Options) *Report {
 	r := &Report{}
 
@@ -146,23 +134,19 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		r.Items = append(r.Items, CheckItem{Name: "操作系统", Status: StatusPass, Detail: r.OS.Display})
 		if r.OS.Emulated && r.OS.HostArch != "" {
 			r.Items = append(r.Items, CheckItem{
-				Name:   "原生架构提示",
-				Status: StatusWarn,
+				Name: "原生架构提示", Status: StatusWarn,
 				Detail: fmt.Sprintf("当前正在 %s 宿主机上模拟运行 %s 版本，建议改用原生 windows/%s 版本以获得更好兼容性与性能。", r.OS.HostArch, r.OS.GOARCH, r.OS.HostArch),
 				Fix:    fmt.Sprintf("建议下载并运行原生 windows/%s 版本的 agent-onboard。", r.OS.HostArch),
 			})
 		}
 	} else {
 		r.Items = append(r.Items, CheckItem{
-			Name:     "操作系统",
-			Status:   StatusFail,
-			Detail:   r.OS.Reason,
-			Fix:      "请更换至 Windows 10 或 Windows 11（64 位）系统后再使用本工具。",
-			Blocking: true,
+			Name: "操作系统", Status: StatusFail, Detail: r.OS.Reason,
+			Fix: "请更换至 Windows 10 或 Windows 11（64 位）系统后再使用本工具。", Blocking: true,
 		})
 	}
 
-	// 2. Environment Hygiene Audit (ZIP preview, CMD AutoRun, System32 PATH, dir writability)
+	// 2. Environment Hygiene Audit
 	auditFn := opts.EnvAuditFn
 	if auditFn == nil {
 		auditFn = RunEnvAudit
@@ -189,18 +173,16 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		r.Items = append(r.Items, CheckItem{Name: "磁盘空间", Status: StatusWarn, Detail: fmt.Sprintf("未能读取可用空间（%v），将继续尝试。", diskErr)})
 	case free < MinFreeDiskBytes:
 		r.Items = append(r.Items, CheckItem{
-			Name:     "磁盘空间",
-			Status:   StatusFail,
-			Detail:   fmt.Sprintf("可用空间仅 %.0f MB，低于最低要求 500 MB。", float64(free)/(1024*1024)),
-			Fix:      "请清理当前用户目录所在磁盘，至少留出 500 MB 可用空间后重试。",
-			Blocking: true,
+			Name: "磁盘空间", Status: StatusFail,
+			Detail: fmt.Sprintf("可用空间仅 %.0f MB，低于最低要求 500 MB。", float64(free)/(1024*1024)),
+			Fix:    "请清理当前用户目录所在磁盘，至少留出 500 MB 可用空间后重试。", Blocking: true,
 		})
 	default:
 		r.Items = append(r.Items, CheckItem{Name: "磁盘空间", Status: StatusPass, Detail: fmt.Sprintf("可用 %.1f GB", float64(free)/(1024*1024*1024))})
 	}
 
-	// 4. Proxy (Env / WinINET with dead-proxy fallback)
-	var proxyCfg netutil.ProxyConfig
+	// 4. Proxy
+	proxyCfg := netutil.ProxyConfig{}
 	if opts.ProxyOverride != nil {
 		proxyCfg = *opts.ProxyOverride
 	} else {
@@ -209,7 +191,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	r.Proxy = proxyCfg
 	r.Items = append(r.Items, buildProxyCheckItem(proxyCfg))
 
-	// 5. Domestic Mirror Reachability & Passive Clock Skew
+	// 5. Domestic Mirror Reachability & Clock Skew
 	mirrorURL := opts.MirrorCheckURL
 	if mirrorURL == "" {
 		mirrorURL = DefaultNpmMirror
@@ -225,15 +207,9 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	dateHdr, statusCode, reachErr := checkURLReachable(ctx, client, mirrorURL)
 	safeMirror := redact.ScrubText(redact.StripURLCredentials(mirrorURL))
 	if reachErr != nil {
-		r.MirrorReachable = false
 		if netutil.IsClockSkewTLSError(reachErr) {
 			r.ClockSkew = ClockSkewInfo{Checked: true, Skewed: true, Source: "tls_cert"}
-			r.Items = append(r.Items, CheckItem{
-				Name:   "系统时间",
-				Status: StatusFail,
-				Detail: "HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。",
-				Fix:    windowsTimeSyncFix,
-			})
+			r.Items = append(r.Items, CheckItem{Name: "系统时间", Status: StatusFail, Detail: "HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。", Fix: windowsTimeSyncFix})
 		}
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
 		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", safeMirror, reachErr)
@@ -248,16 +224,17 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		r.MirrorReachable = true
 		r.ClockSkew = evaluateClockSkew(dateHdr, statusCode, nowFn())
 		if r.ClockSkew.Skewed {
-			dir := "快"
-			if r.ClockSkew.OffsetSeconds < 0 {
-				dir = "慢"
+			dir, sec := "快", r.ClockSkew.OffsetSeconds
+			if sec < 0 {
+				dir, sec = "慢", -sec
 			}
-			r.Items = append(r.Items, CheckItem{
-				Name:   "系统时间",
-				Status: StatusWarn,
-				Detail: fmt.Sprintf("检测到本机系统时间偏差较大（比服务器时间%s%s），可能导致 HTTPS 证书校验失败或接口鉴权异常。", dir, formatClockOffset(r.ClockSkew.OffsetSeconds)),
-				Fix:    windowsTimeSyncFix,
-			})
+			span := fmt.Sprintf("约 %d 分钟", max(1, sec/60))
+			if sec >= 86400 {
+				span = fmt.Sprintf("约 %d 天", sec/86400)
+			} else if sec >= 3600 {
+				span = fmt.Sprintf("约 %d 小时", sec/3600)
+			}
+			r.Items = append(r.Items, CheckItem{Name: "系统时间", Status: StatusWarn, Detail: fmt.Sprintf("检测到本机系统时间偏差较大（比服务器时间%s%s），可能导致 HTTPS 证书校验失败或接口鉴权异常。", dir, span), Fix: windowsTimeSyncFix})
 		}
 		detail := fmt.Sprintf("国内直连正常（%s）", safeMirror)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
@@ -269,15 +246,14 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	// 6. Node.js Runtime
 	var extraNodeDirs []string
 	if opts.AppHome != "" {
-		extraNodeDirs = append(extraNodeDirs, filepath.Join(opts.AppHome, "runtimes", "node"))
+		extraNodeDirs = []string{filepath.Join(opts.AppHome, "runtimes", "node")}
 	}
 	lookFn := opts.LookToolFn
 	if lookFn == nil {
 		lookFn = LookTool
 	}
 	if nodePath, nodeVer, ok := lookFn(ctx, "node", extraNodeDirs, "-v"); ok {
-		r.NodeFound, r.NodePath, r.NodeVersion = true, nodePath, nodeVer
-		r.NodeMajor = ParseNodeMajor(nodeVer)
+		r.NodeFound, r.NodePath, r.NodeVersion, r.NodeMajor = true, nodePath, nodeVer, ParseNodeMajor(nodeVer)
 		if r.NodeMajor >= MinNodeMajor {
 			r.Items = append(r.Items, CheckItem{Name: "Node.js 环境", Status: StatusPass, Detail: fmt.Sprintf("已安装 %s（%s）", nodeVer, nodePath)})
 		} else {
@@ -297,8 +273,7 @@ func appendEnvAuditItems(r *Report, opts Options) {
 			archiver = "压缩包预览"
 		}
 		r.Items = append(r.Items, CheckItem{
-			Name:   "运行位置",
-			Status: StatusWarn,
+			Name: "运行位置", Status: StatusWarn,
 			Detail: fmt.Sprintf("检测到当前是从压缩包预览临时目录直接运行 agent-onboard.exe（%s），关闭压缩软件后临时目录可能被清理；自动安装时会将工具复制到 %%LOCALAPPDATA%%\\agent-onboard\\bin，但在线更新（update）将拒绝在预览临时目录内执行。", archiver),
 			Fix:    `建议先将压缩包完整解压到普通目录（如桌面或下载文件夹）后再双击运行；若已完成安装，后续可直接运行 %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe。`,
 		})
@@ -306,23 +281,21 @@ func appendEnvAuditItems(r *Report, opts Options) {
 	if len(audit.CmdAutoRun) > 0 {
 		var fixCmds []string
 		for _, entry := range audit.CmdAutoRun {
+			hive := "HKCU"
 			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(entry)), "HKLM:") {
-				fixCmds = append(fixCmds, `reg delete "HKLM\Software\Microsoft\Command Processor" /v AutoRun /f`)
-			} else {
-				fixCmds = append(fixCmds, `reg delete "HKCU\Software\Microsoft\Command Processor" /v AutoRun /f`)
+				hive = "HKLM"
 			}
+			fixCmds = append(fixCmds, fmt.Sprintf(`reg delete "%s\Software\Microsoft\Command Processor" /v AutoRun /f`, hive))
 		}
 		r.Items = append(r.Items, CheckItem{
-			Name:   "CMD AutoRun",
-			Status: StatusWarn,
+			Name: "CMD AutoRun", Status: StatusWarn,
 			Detail: fmt.Sprintf("检测到注册表存在 CMD AutoRun（%s）；agent-onboard 安装时已绕过 cmd.exe，但可能干扰日常执行批处理脚本。", strings.Join(audit.CmdAutoRun, "；")),
 			Fix:    fmt.Sprintf("如遇命令执行异常，可在终端清理 AutoRun 项：%s", strings.Join(fixCmds, " ； ")),
 		})
 	}
 	if r.OS.GOOS == "windows" && !audit.System32InPath {
 		r.Items = append(r.Items, CheckItem{
-			Name:   "系统目录 PATH",
-			Status: StatusWarn,
+			Name: "系统目录 PATH", Status: StatusWarn,
 			Detail: `当前 PATH 环境变量中缺少 %SystemRoot%\System32，可能导致系统自带命令或子进程执行异常。`,
 			Fix:    `请在「系统环境变量 → Path」中补回 %SystemRoot%\System32 后重开终端。`,
 		})
@@ -345,32 +318,25 @@ func appendEnvAuditItems(r *Report, opts Options) {
 	if len(unwritable) > 0 {
 		joined := strings.Join(unwritable, "、")
 		r.Items = append(r.Items, CheckItem{
-			Name:     "目录写入权限",
-			Status:   StatusFail,
-			Detail:   fmt.Sprintf("以下目录无写入权限：%s", joined),
-			Fix:      fmt.Sprintf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", joined),
-			Blocking: true,
+			Name: "目录写入权限", Status: StatusFail,
+			Detail: fmt.Sprintf("以下目录无写入权限：%s", joined),
+			Fix:    fmt.Sprintf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", joined), Blocking: true,
 		})
 	}
 }
 
 func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
+	addr := cfg.HTTPSProxy
+	if addr == "" {
+		addr = cfg.HTTPProxy
+	}
 	switch cfg.Mode {
 	case netutil.ProxyModeEnv:
-		addr := cfg.HTTPSProxy
-		if addr == "" {
-			addr = cfg.HTTPProxy
-		}
-		addr = redact.ScrubText(redact.StripURLCredentials(addr))
-		if addr != "" {
-			return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("已使用环境变量代理（%s）", addr)}
+		if safe := redact.ScrubText(redact.StripURLCredentials(addr)); safe != "" {
+			return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("已使用环境变量代理（%s）", safe)}
 		}
 		return CheckItem{Name: "网络代理", Status: StatusPass, Detail: "已使用环境变量代理"}
 	case netutil.ProxyModeWinINET:
-		addr := cfg.HTTPSProxy
-		if addr == "" {
-			addr = cfg.HTTPProxy
-		}
 		if addr == "" {
 			addr = cfg.ProbeTarget
 		}
@@ -380,12 +346,7 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 		if detail == "" {
 			detail = "检测到 Windows 系统代理但端口无响应，已自动回退直连。"
 		}
-		return CheckItem{
-			Name:   "网络代理",
-			Status: StatusWarn,
-			Detail: detail,
-			Fix:    "请重新启动代理软件，或关闭 Windows 设置中的「使用代理服务器」开关；本工具已自动回退直连。",
-		}
+		return CheckItem{Name: "网络代理", Status: StatusWarn, Detail: detail, Fix: "请重新启动代理软件，或关闭 Windows 设置中的「使用代理服务器」开关；本工具已自动回退直连。"}
 	default:
 		if cfg.AutoConfigURL != "" {
 			return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("未启用系统代理（直连；检测到 PAC：%s）", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
@@ -394,7 +355,7 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 	}
 }
 
-func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) (dateHeader string, statusCode int, err error) {
+func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) (string, int, error) {
 	probe := func(method string) (string, int, error) {
 		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -406,38 +367,35 @@ func checkURLReachable(ctx context.Context, client *http.Client, targetURL strin
 		if err != nil {
 			return "", 0, err
 		}
-		d := resp.Header.Get("Date")
-		code := resp.StatusCode
+		d, code := resp.Header.Get("Date"), resp.StatusCode
 		_ = resp.Body.Close()
 		return d, code, nil
 	}
 
-	dateHeader, statusCode, err = probe(http.MethodHead)
+	dateHdr, code, err := probe(http.MethodHead)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", 0, err
 		}
-		dateHeader, statusCode, err = probe(http.MethodGet)
-		if err != nil {
+		if dateHdr, code, err = probe(http.MethodGet); err != nil {
 			return "", 0, err
 		}
-	} else if ctx.Err() == nil && (statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusNotImplemented ||
-		statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode == http.StatusUnavailableForLegalReasons) {
-		dateHeader, statusCode, err = probe(http.MethodGet)
-		if err != nil {
+	} else if ctx.Err() == nil && (code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented ||
+		code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons) {
+		if dateHdr, code, err = probe(http.MethodGet); err != nil {
 			return "", 0, err
 		}
 	}
 
 	switch {
-	case statusCode == http.StatusProxyAuthRequired:
-		return dateHeader, statusCode, fmt.Errorf("HTTP %d (proxy authentication required)", statusCode)
-	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode == http.StatusUnavailableForLegalReasons:
-		return dateHeader, statusCode, fmt.Errorf("HTTP %d (mirror access denied or blocked by firewall/WAF)", statusCode)
-	case statusCode >= 500:
-		return dateHeader, statusCode, fmt.Errorf("HTTP %d", statusCode)
+	case code == http.StatusProxyAuthRequired:
+		return dateHdr, code, fmt.Errorf("HTTP %d (proxy authentication required)", code)
+	case code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons:
+		return dateHdr, code, fmt.Errorf("HTTP %d (mirror access denied or blocked by firewall/WAF)", code)
+	case code >= 500:
+		return dateHdr, code, fmt.Errorf("HTTP %d", code)
 	default:
-		return dateHeader, statusCode, nil
+		return dateHdr, code, nil
 	}
 }
 
@@ -455,39 +413,20 @@ func evaluateClockSkew(dateHeader string, statusCode int, localNow time.Time) Cl
 		abs = -abs
 	}
 	return ClockSkewInfo{
-		Checked:       true,
-		Skewed:        abs > ClockSkewThreshold,
+		Checked: true, Skewed: abs > ClockSkewThreshold,
 		OffsetSeconds: int64(offset.Round(time.Second) / time.Second),
-		Source:        "http_date",
-		ServerTime:    serverTime.UTC().Format(time.RFC3339),
+		Source:        "http_date", ServerTime: serverTime.UTC().Format(time.RFC3339),
 	}
 }
 
-func formatClockOffset(sec int64) string {
-	if sec < 0 {
-		sec = -sec
-	}
-	switch {
-	case sec >= 86400:
-		return fmt.Sprintf("约 %d 天", sec/86400)
-	case sec >= 3600:
-		return fmt.Sprintf("约 %d 小时", sec/3600)
-	default:
-		return fmt.Sprintf("约 %d 分钟", max(1, sec/60))
-	}
-}
-
-// LookTool searches extraDirs and PATH for name and probes its version via versionArg.
 func LookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
-	var dirs []string
-	dirs = append(dirs, extraDirs...)
+	dirs := append([]string{}, extraDirs...)
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		if d := strings.TrimSpace(strings.Trim(strings.TrimSpace(entry), `"`)); d != "" {
 			dirs = append(dirs, d)
 		}
 	}
-
-	seen := map[string]struct{}{}
+	seen := map[string]bool{}
 	probes := 0
 	for _, bin := range candidateBinaries(name, dirs) {
 		if ctx.Err() != nil {
@@ -498,11 +437,10 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 		if runtime.GOOS == "windows" {
 			key = strings.ToLower(clean)
 		}
-		if _, dup := seen[key]; dup {
+		if seen[key] {
 			continue
 		}
-		seen[key] = struct{}{}
-
+		seen[key] = true
 		info, err := os.Stat(clean)
 		if err != nil || info.IsDir() || (runtime.GOOS != "windows" && info.Mode()&0o111 == 0) {
 			continue
@@ -514,7 +452,6 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 			break
 		}
 		probes++
-
 		var args []string
 		if versionArg != "" {
 			args = []string{versionArg}
@@ -544,8 +481,7 @@ func isWindowsAppsReparseStubForOS(goos, path string, info os.FileInfo) bool {
 }
 
 func candidateBinaries(name string, dirs []string) []string {
-	name = strings.TrimSpace(name)
-	if name == "" {
+	if name = strings.TrimSpace(name); name == "" {
 		return nil
 	}
 	names := []string{name}
@@ -569,10 +505,8 @@ func candidateBinaries(name string, dirs []string) []string {
 	return out
 }
 
-// ParseNodeMajor parses major version number from strings like "v22.14.0" or "20.11.1".
 func ParseNodeMajor(version string) int {
-	s := strings.TrimLeft(strings.TrimSpace(version), "vV")
-	majorStr, _, _ := strings.Cut(s, ".")
+	majorStr, _, _ := strings.Cut(strings.TrimLeft(strings.TrimSpace(version), "vV"), ".")
 	n, _ := strconv.Atoi(majorStr)
 	return n
 }

@@ -28,11 +28,51 @@ type preparedConfig struct {
 // DirectConfigureOptions supplies explicit connection values from trusted local
 // interactive surfaces (such as the loopback GUI) without CLI secret flags.
 type DirectConfigureOptions struct {
-	Agent             string
-	BaseURL           string
-	APIKey            string
-	Model             string
-	AllowInsecureHTTP bool
+	Agent             string `json:"agent"`
+	BaseURL           string `json:"base_url"`
+	APIKey            string `json:"api_key"`
+	Model             string `json:"model"`
+	AllowInsecureHTTP bool   `json:"allow_insecure_http"`
+}
+
+// PreparedDirectConfig holds a validated, ready-to-commit configuration produced by PrepareConfigureDirect.
+type PreparedDirectConfig struct {
+	adapter agent.Adapter
+	prep    *preparedConfig
+}
+
+// PrepareConfigureDirect validates BaseURL, transport policy, API Key, and model WITHOUT
+// writing any files to disk, so callers (e.g. GUI onboarding) can fail fast before downloading runtimes.
+func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*PreparedDirectConfig, error) {
+	adapter, err := e.resolveTargetAgent(req.Agent, true)
+	if err != nil {
+		return nil, err
+	}
+	prep, cancelled, err := e.prepareConfigurationWithSecret(ctx, adapter, ConfigureOptions{
+		Agent:             adapter.Meta().ID,
+		BaseURL:           req.BaseURL,
+		Model:             req.Model,
+		Yes:               true,
+		AllowInsecureHTTP: req.AllowInsecureHTTP,
+	}, strings.TrimSpace(req.APIKey))
+	if err != nil || cancelled {
+		return nil, err
+	}
+	return &PreparedDirectConfig{adapter: adapter, prep: prep}, nil
+}
+
+// CommitConfigureDirect atomically writes and backs up a configuration previously validated by PrepareConfigureDirect.
+func (e *Engine) CommitConfigureDirect(prepared *PreparedDirectConfig) (*config.WriteResult, error) {
+	if prepared == nil || prepared.adapter == nil || prepared.prep == nil {
+		return nil, errors.New("未提供已校验的配置对象")
+	}
+	var res *config.WriteResult
+	err := e.withInstanceLock(func() error {
+		var wErr error
+		res, wErr = e.commitConfiguration(prepared.adapter, prepared.prep)
+		return wErr
+	})
+	return res, err
 }
 
 // ConfigureDirect validates, probes, backs up, and writes agent configuration using
@@ -40,21 +80,11 @@ type DirectConfigureOptions struct {
 func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*config.WriteResult, error) {
 	var res *config.WriteResult
 	err := e.withInstanceLock(func() error {
-		adapter, err := e.resolveTargetAgent(req.Agent, true)
+		prepared, err := e.PrepareConfigureDirect(ctx, req)
 		if err != nil {
 			return err
 		}
-		prep, cancelled, err := e.prepareConfigurationWithSecret(ctx, adapter, ConfigureOptions{
-			Agent:             adapter.Meta().ID,
-			BaseURL:           req.BaseURL,
-			Model:             req.Model,
-			Yes:               true,
-			AllowInsecureHTTP: req.AllowInsecureHTTP,
-		}, strings.TrimSpace(req.APIKey))
-		if err != nil || cancelled {
-			return err
-		}
-		res, err = e.commitConfiguration(adapter, prep)
+		res, err = e.commitConfiguration(prepared.adapter, prepared.prep)
 		return err
 	})
 	return res, err
@@ -243,11 +273,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 			if !opts.AllowInsecureHTTP {
 				if opts.Yes || !e.UI.IsTTY() {
 					return nil, false, &ui.UserError{
+						Code:  "insecure_http_required",
 						Title: "安全红线：已拒绝通过公网明文 HTTP 传输 API Key",
 						Cause: fmt.Sprintf("接口地址 %q 使用未加密的公网 http:// 协议，直接请求会导致 API Key 在公网明文暴露。", normBase),
 						Fix: []string{
 							"请将接口地址改为 https:// 加密地址（推荐）。",
-							"若确需在受控测试环境连接公网明文 HTTP 接口，请移除 --yes 在交互终端中手动确认。",
+							"若确需在受控测试环境连接公网明文 HTTP 接口，请在图形界面弹窗确认或移除 --yes 在交互终端中手动确认。",
 						},
 					}
 				}

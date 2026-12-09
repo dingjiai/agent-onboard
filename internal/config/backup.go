@@ -107,6 +107,9 @@ func ReadBackupIndex(backupDir string) (*BackupIndex, error) {
 	if err := json.Unmarshal(trimmed, &idx); err != nil {
 		return nil, err
 	}
+	if idx.SchemaVersion > BackupSchemaVersion {
+		return nil, fmt.Errorf("%s 版本（v%d）高于当前工具支持上限（v%d），请升级 agent-onboard 后再还原", ManifestFile, idx.SchemaVersion, BackupSchemaVersion)
+	}
 	if idx.Files == nil {
 		return nil, fmt.Errorf("%s 缺少 files 字段", ManifestFile)
 	}

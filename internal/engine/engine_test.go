@@ -824,8 +824,8 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		t.Fatalf("expected recovered codex.ps1 removed")
 	}
 	pinnedCodex, err := os.ReadFile(preCodexCmd)
-	if err != nil || !strings.Contains(string(pinnedCodex), "node.exe") || !strings.Contains(string(pinnedCodex), preNodeDir) {
-		t.Fatalf("expected recovered codex.cmd pinned to managed node dir %q, err=%v content:\n%s", preNodeDir, err, string(pinnedCodex))
+	if err != nil || !strings.Contains(string(pinnedCodex), "node.exe") || !strings.Contains(string(pinnedCodex), `runtimes\node\node.exe`) {
+		t.Fatalf("expected recovered codex.cmd pinned to managed node, err=%v content:\n%s", err, string(pinnedCodex))
 	}
 	if !strings.Contains(out2.String(), "优先级更高的旧版 node") {
 		t.Fatalf("expected node shadowing warning on recovered managed node, got:\n%s", out2.String())

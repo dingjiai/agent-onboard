@@ -43,6 +43,7 @@ type runDeps struct {
 	disableQuickEdit      func() func()
 	shouldAutoGUI         func() bool
 	hideConsole           func() bool
+	showConsole           func() bool
 	pauseBeforeExit       func(io.Reader, io.Writer)
 	notifySignals         func(chan<- os.Signal)
 	stopSignals           func(chan<- os.Signal)
@@ -78,6 +79,7 @@ func defaultRunDeps() runDeps {
 			return ui.ShouldPauseOnExit()
 		},
 		hideConsole:           ui.HideConsoleWindow,
+		showConsole:           ui.ShowConsoleWindow,
 		pauseBeforeExit:       ui.PauseBeforeExit,
 		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
 		stopSignals:           signal.Stop,
@@ -247,6 +249,9 @@ func runWithDeps(args []string, deps runDeps) int {
 		err = deps.runApp(ctx, printer, inv, parseErr)
 	}
 	if err != nil {
+		if autoGUI && deps.showConsole != nil {
+			deps.showConsole()
+		}
 		var secrets []string
 		if printer != nil {
 			secrets = printer.Secrets()
@@ -267,7 +272,7 @@ func runWithDeps(args []string, deps runDeps) int {
 
 	closeLogger()
 	restoreConsole()
-	skipPause := isGUI || (err == nil && printer != nil && printer.SkipExitPause)
+	skipPause := (isGUI && err == nil) || (err == nil && printer != nil && printer.SkipExitPause)
 	if !inv.JSONMode && !skipPause && ctx.Err() == nil && deps.pauseBeforeExit != nil {
 		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}

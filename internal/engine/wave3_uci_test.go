@@ -134,8 +134,8 @@ func TestWave3_UCI6_ManagedSubdirFreezeAndIdempotentAdapterRepair(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(repairedCmd), ":ao_managed_node") || !strings.Contains(string(repairedCmd), "@SETLOCAL DISABLEDELAYEDEXPANSION") {
-		t.Fatalf("expected codex.cmd pinned with :ao_managed_node and @SETLOCAL DISABLEDELAYEDEXPANSION (RT-NEW-10), got:\n%s", string(repairedCmd))
+	if !strings.Contains(string(repairedCmd), `runtimes\node\node.exe`) || !strings.Contains(string(repairedCmd), "SETLOCAL DISABLEDELAYEDEXPANSION") {
+		t.Fatalf("expected codex.cmd pinned to managed node with SETLOCAL DISABLEDELAYEDEXPANSION, got:\n%s", string(repairedCmd))
 	}
 	if !strings.Contains(userStore.val, npmGlobalDir) {
 		t.Fatalf("expected repaired user PATH to contain %s, got %q", npmGlobalDir, userStore.val)

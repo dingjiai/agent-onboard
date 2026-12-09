@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -34,7 +33,6 @@ const (
 	maxLogHistoryLines     = 200
 )
 
-// Options configures the local lightweight GUI server.
 type Options struct {
 	Engine              *engine.Engine
 	ListenAddr          string
@@ -43,8 +41,6 @@ type Options struct {
 	NoOpen              bool
 }
 
-// Server hosts the embedded lightweight 4-tab web UI over a loopback-only HTTP
-// server protected by a per-process cryptographic session token and Host/Origin checks.
 type Server struct {
 	eng          *engine.Engine
 	token        string
@@ -62,17 +58,15 @@ type Server struct {
 
 	opMu   sync.Mutex
 	opBusy atomic.Bool
+	hub    *logHub
 
-	hub *logHub
-
+	startedAt     time.Time
 	clientMu      sync.Mutex
 	everConnected bool
 	sseClients    int
 	lastHeartbeat time.Time
 }
 
-// Run starts the local loopback GUI server, launches Edge --app (or fallback browser),
-// and blocks until the user closes the window, clicks exit, or cancels ctx.
 func Run(ctx context.Context, opts Options) error {
 	srv, err := NewServer(opts)
 	if err != nil {
@@ -81,7 +75,6 @@ func Run(ctx context.Context, opts Options) error {
 	return srv.Serve(ctx)
 }
 
-// NewServer constructs and binds a loopback GUI Server without launching the browser yet.
 func NewServer(opts Options) (*Server, error) {
 	if opts.Engine == nil {
 		return nil, errors.New("GUI 启动失败：Engine 为空")
@@ -105,7 +98,6 @@ func NewServer(opts Options) (*Server, error) {
 	} else if idleTimeout == 0 && !opts.NoOpen {
 		idleTimeout = defaultShutdownTimeout
 	}
-
 	openFn := opts.OpenBrowser
 	if openFn == nil {
 		openFn = LaunchAppWindow
@@ -122,6 +114,7 @@ func NewServer(opts Options) (*Server, error) {
 		listener:    ln,
 		shutdownCh:  make(chan struct{}),
 		hub:         newLogHub(maxLogHistoryLines),
+		startedAt:   time.Now(),
 	}
 
 	mux := http.NewServeMux()
@@ -140,13 +133,8 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/heartbeat", s.withAuth(http.MethodPost, s.handleHeartbeat))
 	mux.HandleFunc("/api/shutdown", s.withAuth(http.MethodPost, s.handleShutdown))
 
-	s.httpServer = &http.Server{
-		Handler:           s.hostGuard(mux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	s.httpServer = &http.Server{Handler: s.hostGuard(mux), ReadHeaderTimeout: 10 * time.Second}
 
-	// Attach a plain-text, secret-scrubbing printer hooked to our SSE logHub
-	// while preserving any existing DiagLogger or registered secrets.
 	falseVal := false
 	p := ui.NewPrinter(strings.NewReader(""), s.hub, s.hub)
 	p.ForceRichStyle = &falseVal
@@ -158,26 +146,13 @@ func NewServer(opts Options) (*Server, error) {
 		}
 	}
 	s.eng.UI = p
-
 	return s, nil
 }
 
-// URL returns the authenticated entry URL for opening the local GUI window.
-func (s *Server) URL() string {
-	return fmt.Sprintf("http://%s/?token=%s", s.boundAddr, s.token)
-}
+func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?token=%s", s.boundAddr, s.token) }
+func (s *Server) BaseURL() string { return "http://" + s.boundAddr }
+func (s *Server) Token() string   { return s.token }
 
-// BaseURL returns the unauthenticated loopback origin (http://127.0.0.1:<port>).
-func (s *Server) BaseURL() string {
-	return "http://" + s.boundAddr
-}
-
-// Token returns the per-process session token (intended for internal launcher/tests).
-func (s *Server) Token() string {
-	return s.token
-}
-
-// Close shuts down the HTTP server and cleans up any temporary browser profile.
 func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
@@ -195,7 +170,6 @@ func (s *Server) Close() error {
 	return closeErr
 }
 
-// Serve runs the HTTP server, opens the GUI window, and waits until exit.
 func (s *Server) Serve(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.cancelRun = cancel
@@ -218,7 +192,6 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		s.browserClean = cleanup
 	}
-
 	if s.idleTimeout > 0 {
 		go s.watchIdleShutdown(runCtx)
 	}
@@ -237,6 +210,7 @@ func (s *Server) Serve(ctx context.Context) error {
 func (s *Server) watchIdleShutdown(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	startupGrace := max(30*time.Second, 3*s.idleTimeout)
 	for {
 		select {
 		case <-ctx.Done():
@@ -248,15 +222,16 @@ func (s *Server) watchIdleShutdown(ctx context.Context) {
 				continue
 			}
 			s.clientMu.Lock()
-			ever := s.everConnected
-			sse := s.sseClients
-			lastHB := s.lastHeartbeat
+			ever, sse, lastHB := s.everConnected, s.sseClients, s.lastHeartbeat
 			s.clientMu.Unlock()
-
-			if !ever || sse > 0 {
+			if !ever {
+				if !s.startedAt.IsZero() && time.Since(s.startedAt) > startupGrace {
+					go func() { _ = s.Close() }()
+					return
+				}
 				continue
 			}
-			if !lastHB.IsZero() && time.Since(lastHB) > s.idleTimeout {
+			if sse == 0 && !lastHB.IsZero() && time.Since(lastHB) > s.idleTimeout {
 				go func() { _ = s.Close() }()
 				return
 			}
@@ -269,8 +244,7 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 		host := strings.ToLower(strings.TrimSpace(r.Host))
 		expected := strings.ToLower(s.boundAddr)
 		_, port, _ := net.SplitHostPort(expected)
-		allowedLocalhost := "localhost:" + port
-		if host != expected && host != allowedLocalhost {
+		if host != expected && host != "localhost:"+port {
 			http.Error(w, "Forbidden host", http.StatusForbidden)
 			return
 		}
@@ -282,32 +256,23 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 }
 
 func (s *Server) validToken(candidate string) bool {
-	if candidate == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
+	return candidate != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
 }
 
 func (s *Server) isAuthenticated(r *http.Request) bool {
 	if c, err := r.Cookie(sessionCookieName); err == nil && s.validToken(c.Value) {
 		return true
 	}
-	if h := strings.TrimSpace(r.Header.Get(sessionHeaderName)); s.validToken(h) {
-		return true
-	}
-	return false
+	return s.validToken(strings.TrimSpace(r.Header.Get(sessionHeaderName)))
 }
 
 func (s *Server) isAllowedOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		// Allow non-browser / same-origin clients that explicitly present the session header.
 		return s.validToken(strings.TrimSpace(r.Header.Get(sessionHeaderName)))
 	}
 	_, port, _ := net.SplitHostPort(s.boundAddr)
-	allowed1 := "http://" + s.boundAddr
-	allowed2 := "http://localhost:" + port
-	return strings.EqualFold(origin, allowed1) || strings.EqualFold(origin, allowed2)
+	return strings.EqualFold(origin, "http://"+s.boundAddr) || strings.EqualFold(origin, "http://localhost:"+port)
 }
 
 func (s *Server) withAuth(method string, h http.HandlerFunc) http.HandlerFunc {
@@ -340,11 +305,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name:     sessionCookieName,
-			Value:    s.token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
+			Name: sessionCookieName, Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
@@ -366,20 +327,21 @@ func (s *Server) touchClient() {
 	s.clientMu.Unlock()
 }
 
-func (s *Server) acquireOp() bool {
+func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func()) {
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	if s.opBusy.Load() {
-		return false
+		s.opMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
+		return
 	}
 	s.opBusy.Store(true)
+	s.opMu.Unlock()
 	s.hub.BroadcastStatus(true)
-	return true
-}
-
-func (s *Server) releaseOp() {
-	s.opBusy.Store(false)
-	s.hub.BroadcastStatus(false)
+	defer func() {
+		s.opBusy.Store(false)
+		s.hub.BroadcastStatus(false)
+	}()
+	fn()
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -389,89 +351,47 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"summary": summary,
-		"busy":    s.opBusy.Load(),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load()})
 }
 
 func (s *Server) handleComponents(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
-	comps := s.eng.ListInstallableComponents(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"components": comps,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "components": s.eng.ListInstallableComponents(r.Context())})
 }
 
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Components []string `json:"components"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	s.hub.EmitInfo("开始安装所选组件：" + strings.Join(req.Components, ", "))
-	res, err := s.eng.RunInstallComponents(r.Context(), req.Components)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      false,
-			"results": res.Results,
-			"error":   ui.ScrubLogText(err.Error(), s.eng.UI.Secrets()...),
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"results": res.Results,
+	s.withExclusiveOp(w, func() {
+		s.hub.EmitInfo("开始安装所选组件：" + strings.Join(req.Components, ", "))
+		res, err := s.eng.RunInstallComponents(r.Context(), req.Components)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "results": res.Results, "error": ui.ScrubLogText(err.Error(), s.eng.UI.Secrets()...)})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": res.Results})
 	})
 }
 
 func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent             string `json:"agent"`
-		BaseURL           string `json:"base_url"`
-		APIKey            string `json:"api_key"`
-		Model             string `json:"model"`
-		AllowInsecureHTTP bool   `json:"allow_insecure_http"`
-	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	var req engine.DirectConfigureOptions
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.APIKey) != "" {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	res, err := s.eng.ConfigureDirect(r.Context(), engine.DirectConfigureOptions{
-		Agent:             req.Agent,
-		BaseURL:           req.BaseURL,
-		APIKey:            req.APIKey,
-		Model:             req.Model,
-		AllowInsecureHTTP: req.AllowInsecureHTTP,
-	})
-	if err != nil {
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"written_paths": res.WrittenPaths,
-		"backup_dir":    res.BackupDir,
-		"warnings":      res.Warnings,
+	s.withExclusiveOp(w, func() {
+		res, err := s.eng.ConfigureDirect(r.Context(), req)
+		if err != nil {
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "written_paths": res.WrittenPaths, "backup_dir": res.BackupDir, "warnings": res.Warnings})
 	})
 }
 
@@ -480,65 +400,36 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		Agent string `json:"agent"`
 		Force bool   `json:"force"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{
-		Agent:   req.Agent,
-		Restore: true,
-		Force:   req.Force,
-		Yes:     true,
-	})
-	if err != nil {
+	s.withExclusiveOp(w, func() {
+		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: req.Agent, Restore: true, Force: req.Force, Yes: true})
 		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
 }
 
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Agent string `json:"agent"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	if err := s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}); err != nil {
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.withExclusiveOp(w, func() {
+		writeErrJSON(w, http.StatusOK, s.eng.RunVerifyWithOptions(r.Context(), engine.VerifyOptions{Agent: req.Agent}), s.eng.UI.Secrets())
+	})
 }
 
 func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	if _, err := s.eng.RunDoctorWithOptions(r.Context(), engine.DoctorOptions{Bundle: true}); err != nil {
+	s.withExclusiveOp(w, func() {
+		_, err := s.eng.RunDoctorWithOptions(r.Context(), engine.DoctorOptions{Bundle: true})
 		var ue *ui.UserError
-		if !(errors.As(err, &ue) && ue.ExitCode == ui.ExitEnvBlocked) {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-			return
+		if errors.As(err, &ue) && ue.ExitCode == ui.ExitEnvBlocked {
+			err = nil
 		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+	})
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -546,17 +437,9 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		CheckOnly bool `json:"check_only"`
 	}
 	_ = decodeJSONBody(r, &req)
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	if err := s.eng.RunUpdate(r.Context(), engine.UpdateOptions{CheckOnly: req.CheckOnly}); err != nil {
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.withExclusiveOp(w, func() {
+		writeErrJSON(w, http.StatusOK, s.eng.RunUpdate(r.Context(), engine.UpdateOptions{CheckOnly: req.CheckOnly}), s.eng.UI.Secrets())
+	})
 }
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
@@ -565,26 +448,25 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		All   bool   `json:"all"`
 		Force bool   `json:"force"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	if err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
-		Agent: req.Agent,
-		All:   req.All,
-		Force: req.Force,
-		Yes:   true,
-	}); err != nil {
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.withExclusiveOp(w, func() {
+		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{Agent: req.Agent, All: req.All, Force: req.Force, Yes: true})
+		if err != nil {
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		if req.All {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "self_exit": true})
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				_ = s.Close()
+			}()
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
 }
 
 func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
@@ -596,46 +478,48 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 		Model             string   `json:"model"`
 		AllowInsecureHTTP bool     `json:"allow_insecure_http"`
 	}
-	if err := decodeJSONBody(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.APIKey) != "" {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
-	if !s.acquireOp() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
-		return
-	}
-	defer s.releaseOp()
-
-	comps := req.Components
-	if len(comps) == 0 && strings.TrimSpace(req.Agent) != "" {
-		comps = []string{req.Agent}
-	}
-	if len(comps) > 0 {
-		if _, err := s.eng.RunInstallComponents(r.Context(), comps); err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
-	}
-	if strings.TrimSpace(req.BaseURL) != "" && strings.TrimSpace(req.APIKey) != "" {
+	s.withExclusiveOp(w, func() {
 		targetAgent := strings.TrimSpace(req.Agent)
-		if targetAgent == "" {
-			targetAgent = "codex"
-		}
-		if _, err := s.eng.ConfigureDirect(r.Context(), engine.DirectConfigureOptions{
-			Agent:             targetAgent,
-			BaseURL:           req.BaseURL,
-			APIKey:            req.APIKey,
-			Model:             req.Model,
-			AllowInsecureHTTP: req.AllowInsecureHTTP,
-		}); err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		wantsConfig := strings.TrimSpace(req.BaseURL) != "" && strings.TrimSpace(req.APIKey) != ""
+		if wantsConfig && targetAgent == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请先选择要配置的 AI 助手（codex 或 claude）"})
 			return
 		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		var prepared *engine.PreparedDirectConfig
+		if wantsConfig {
+			var err error
+			prepared, err = s.eng.PrepareConfigureDirect(r.Context(), engine.DirectConfigureOptions{
+				Agent: targetAgent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model, AllowInsecureHTTP: req.AllowInsecureHTTP,
+			})
+			if err != nil {
+				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+				return
+			}
+		}
+		comps := req.Components
+		if len(comps) == 0 && targetAgent != "" {
+			comps = []string{targetAgent}
+		}
+		if len(comps) > 0 {
+			if _, err := s.eng.RunInstallComponents(r.Context(), comps); err != nil {
+				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+				return
+			}
+		}
+		if prepared != nil {
+			if _, err := s.eng.CommitConfigureDirect(prepared); err != nil {
+				writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
 }
 
 func (s *Server) handleHeartbeat(w http.ResponseWriter, _ *http.Request) {
@@ -677,7 +561,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	ch, history := s.hub.Subscribe()
 	defer s.hub.Unsubscribe(ch)
-
 	for _, line := range history {
 		writeSSE(w, "log", line)
 	}
@@ -686,7 +569,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
-
 	for {
 		select {
 		case <-r.Context().Done():
@@ -707,18 +589,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeSSE(w io.Writer, event string, data any) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return
+	if raw, err := json.Marshal(data); err == nil {
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
 	}
-	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	limited := io.LimitReader(r.Body, 1<<20)
-	dec := json.NewDecoder(limited)
-	return dec.Decode(dst)
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
+}
+
+func decodeOrBadRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := decodeJSONBody(r, dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -732,12 +618,12 @@ func writeErrJSON(w http.ResponseWriter, status int, err error, secrets []string
 		writeJSON(w, status, map[string]any{"ok": true})
 		return
 	}
-	resp := map[string]any{
-		"ok":    false,
-		"error": ui.ScrubLogText(err.Error(), secrets...),
-	}
+	resp := map[string]any{"ok": false, "error": ui.ScrubLogText(err.Error(), secrets...)}
 	var ue *ui.UserError
 	if errors.As(err, &ue) {
+		if ue.Code != "" {
+			resp["code"] = ue.Code
+		}
 		resp["title"] = ui.ScrubLogText(ue.Title, secrets...)
 		resp["cause"] = ui.ScrubLogText(ue.Cause, secrets...)
 		if len(ue.Fix) > 0 {
@@ -751,7 +637,6 @@ func writeErrJSON(w http.ResponseWriter, status int, err error, secrets []string
 	writeJSON(w, status, resp)
 }
 
-// logHub implements io.Writer to capture Engine UI lines and fan them out to SSE listeners.
 type sseEvent struct {
 	Event string
 	Data  any
@@ -766,18 +651,13 @@ type logHub struct {
 }
 
 func newLogHub(maxHist int) *logHub {
-	return &logHub{
-		maxHist: maxHist,
-		subs:    map[chan sseEvent]struct{}{},
-	}
+	return &logHub{maxHist: maxHist, subs: map[chan sseEvent]struct{}{}}
 }
 
 func (h *logHub) Write(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pending.Write(p)
-	scanner := bufio.NewScanner(&h.pending)
-	// Extract complete lines only; keep partial trailing fragment in buffer.
 	data := h.pending.Bytes()
 	lastNL := bytes.LastIndexByte(data, '\n')
 	if lastNL < 0 {
@@ -787,14 +667,10 @@ func (h *logHub) Write(p []byte) (int, error) {
 	rem := append([]byte(nil), data[lastNL+1:]...)
 	h.pending.Reset()
 	h.pending.Write(rem)
-
-	_ = scanner
 	for _, rawLine := range strings.Split(complete, "\n") {
-		line := strings.TrimRight(rawLine, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
+		if line := strings.TrimRight(rawLine, "\r"); strings.TrimSpace(line) != "" {
+			h.appendLocked(line)
 		}
-		h.appendLocked(line)
 	}
 	return len(p), nil
 }
@@ -810,19 +686,16 @@ func (h *logHub) appendLocked(line string) {
 	if len(h.history) > h.maxHist {
 		h.history = h.history[len(h.history)-h.maxHist:]
 	}
-	evt := sseEvent{Event: "log", Data: line}
-	for ch := range h.subs {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	h.broadcastLocked(sseEvent{Event: "log", Data: line})
 }
 
 func (h *logHub) BroadcastStatus(busy bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	evt := sseEvent{Event: "status", Data: map[string]any{"busy": busy}}
+	h.broadcastLocked(sseEvent{Event: "status", Data: map[string]any{"busy": busy}})
+}
+
+func (h *logHub) broadcastLocked(evt sseEvent) {
 	for ch := range h.subs {
 		select {
 		case ch <- evt:
@@ -836,8 +709,7 @@ func (h *logHub) Subscribe() (chan sseEvent, []string) {
 	defer h.mu.Unlock()
 	ch := make(chan sseEvent, 64)
 	h.subs[ch] = struct{}{}
-	hist := append([]string(nil), h.history...)
-	return ch, hist
+	return ch, append([]string(nil), h.history...)
 }
 
 func (h *logHub) Unsubscribe(ch chan sseEvent) {
@@ -854,7 +726,7 @@ func removeDirBestEffort(dir string) {
 		return
 	}
 	for i := 0; i < 4; i++ {
-		if err := os.RemoveAll(dir); err == nil {
+		if os.RemoveAll(dir) == nil {
 			return
 		}
 		time.Sleep(200 * time.Millisecond)

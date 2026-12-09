@@ -654,3 +654,31 @@ func TestDefaultInitPrinterDoesNotDeleteStaleOldBinaries(t *testing.T) {
 		t.Fatalf("initPrinter must not delete stale .old binaries outside instance lock: %v", err)
 	}
 }
+
+func TestAutoGUIFailureRestoresConsoleAndPauses(t *testing.T) {
+	var hid, shown, paused bool
+	var out, errOut bytes.Buffer
+	deps := runDeps{
+		stdin:         &bytes.Buffer{},
+		stdout:        &out,
+		stderr:        &errOut,
+		shouldAutoGUI: func() bool { return true },
+		hideConsole:   func() bool { hid = true; return true },
+		showConsole:   func() bool { shown = true; return true },
+		pauseBeforeExit: func(_ io.Reader, _ io.Writer) {
+			paused = true
+		},
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
+			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
+		},
+		runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
+			return errors.New("mock gui launch failure")
+		},
+	}
+	if code := runWithDeps(nil, deps); code == 0 {
+		t.Fatal("expected non-zero exit code on GUI launch failure")
+	}
+	if !hid || !shown || !paused {
+		t.Fatalf("expected hide=%v show=%v pause=%v all true on autoGUI error", hid, shown, paused)
+	}
+}

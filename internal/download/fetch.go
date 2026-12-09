@@ -128,11 +128,12 @@ func IsRetryableError(err error) bool {
 // ProgressFunc receives downloaded bytes and total bytes (-1 if unknown).
 type ProgressFunc func(downloaded, total int64)
 
-// Options configures a SHA-256 verified file download.
+// Options configures a file download (with mandatory SHA-256 verification unless SkipSHA256 is set).
 type Options struct {
 	URL            string
 	DestPath       string
 	ExpectedSHA256 string
+	SkipSHA256     bool
 	HTTPClient     *http.Client
 	MaxRetries     int
 	IdleTimeout    time.Duration
@@ -158,12 +159,16 @@ func FetchFile(ctx context.Context, opts Options) error {
 	if strings.TrimSpace(opts.URL) == "" || strings.TrimSpace(opts.DestPath) == "" {
 		return errors.New("下载地址和目标路径不能为空")
 	}
-	expected, err := ValidateSHA256Hex(opts.ExpectedSHA256)
-	if err != nil {
-		return err
-	}
-	if VerifySHA256(opts.DestPath, expected) == nil {
-		return nil
+	var expected string
+	if !opts.SkipSHA256 || strings.TrimSpace(opts.ExpectedSHA256) != "" {
+		var err error
+		expected, err = ValidateSHA256Hex(opts.ExpectedSHA256)
+		if err != nil {
+			return err
+		}
+		if VerifySHA256(opts.DestPath, expected) == nil {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(opts.DestPath), 0o755); err != nil {
 		return fmt.Errorf("创建下载目录失败：%w", err)
@@ -199,18 +204,23 @@ func FetchFile(ctx context.Context, opts Options) error {
 				Err:   err,
 			}
 		}
-		if err := VerifySHA256(partPath, expected); err != nil {
+		if expected != "" {
+			if err := VerifySHA256(partPath, expected); err != nil {
+				_ = fsutil.RemoveAllWithRetry(partPath)
+				if resumed && !healedOnce {
+					healedOnce = true
+					continue
+				}
+				return &ui.UserError{
+					Title: "下载文件 SHA-256 校验未通过，已停止运行",
+					Cause: fmt.Sprintf("文件校验不一致：%v", err),
+					Fix:   []string{"为保护电脑安全，已自动删除校验失败的文件。", "请检查网络是否被劫持或缓存损坏后重新运行。"},
+					Err:   err,
+				}
+			}
+		} else if fi, sErr := os.Stat(partPath); sErr != nil || fi.Size() == 0 {
 			_ = fsutil.RemoveAllWithRetry(partPath)
-			if resumed && !healedOnce {
-				healedOnce = true
-				continue
-			}
-			return &ui.UserError{
-				Title: "下载文件 SHA-256 校验未通过，已停止运行",
-				Cause: fmt.Sprintf("文件校验不一致：%v", err),
-				Fix:   []string{"为保护电脑安全，已自动删除校验失败的文件。", "请检查网络是否被劫持或缓存损坏后重新运行。"},
-				Err:   err,
-			}
+			return errors.New("下载文件为空")
 		}
 		if err := fsutil.ReplaceFile(partPath, opts.DestPath); err != nil {
 			return fmt.Errorf("保存下载文件失败：%w", err)

@@ -451,17 +451,17 @@ func TestPinNpmCmdAtSetlocalAndV1V3IdempotencyAndTrimTailUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := string(firstBytes)
-	if !strings.Contains(first, "@SETLOCAL DISABLEDELAYEDEXPANSION") {
-		t.Fatalf("expected @SETLOCAL hardened to @SETLOCAL DISABLEDELAYEDEXPANSION:\n%s", first)
+	if !strings.Contains(first, "SETLOCAL DISABLEDELAYEDEXPANSION") {
+		t.Fatalf("expected SETLOCAL DISABLEDELAYEDEXPANSION:\n%s", first)
 	}
-	if !strings.Contains(first, `@SET "dp0=%~dp0"`) {
-		t.Fatalf("expected @SET dp0 hardened to quoted @SET \"dp0=%%~dp0\":\n%s", first)
+	if !strings.Contains(first, `SET "dp0=%~dp0"`) {
+		t.Fatalf("expected quoted SET \"dp0=%%~dp0\":\n%s", first)
 	}
 	if strings.Contains(first, `C:\old\node.exe`) {
-		t.Fatalf("expected legacy V1 pin line stripped cleanly:\n%s", first)
+		t.Fatalf("expected legacy pin line stripped cleanly:\n%s", first)
 	}
-	if strings.Count(first, managedNodeShimMarker+"\r\n") != 1 || strings.Count(first, managedNodeShimTargetMarker+"\r\n") != 1 {
-		t.Fatalf("expected exactly one V3 guard + target marker:\n%s", first)
+	if strings.Count(first, managedNodeShimMarker+"\r\n") != 1 {
+		t.Fatalf("expected exactly one managed node marker:\n%s", first)
 	}
 
 	// Second run must be strictly byte-idempotent (V3 stripping + rewrite produces identical bytes).

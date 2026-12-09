@@ -3,10 +3,90 @@
 package ui
 
 import (
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+// stubConsoleHooksForTest replaces Win32 console syscalls with an isolated in-memory
+// state machine so unit tests never mutate the host console.
+func stubConsoleHooksForTest() func() {
+	const (
+		fakeHandle    = windows.Handle(0x7ace)
+		fakeOutHandle = windows.Handle(0x7acf)
+		fakeErrHandle = windows.Handle(0x7ad0)
+	)
+	var (
+		stateMu    sync.Mutex
+		curMode    = uint32(windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_ECHO_INPUT | windows.ENABLE_QUICK_EDIT_MODE | windows.ENABLE_EXTENDED_FLAGS)
+		curOutMode = uint32(windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT)
+		curErrMode = uint32(windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_WRAP_AT_EOL_OUTPUT)
+		curCP      = uint32(936)
+	)
+
+	quickEditMu.Lock()
+	quickEditDisabledActive, quickEditOrigEnabled, quickEditDisableDepth, quickEditTempDepth, quickEditHandle = false, false, 0, 0, 0
+	quickEditMu.Unlock()
+
+	origIn, origOut, origErr := getStdInputHandleFn, getStdOutputHandleFn, getStdErrorHandleFn
+	origGetMode, origSetMode := getConsoleModeFn, setConsoleModeFn
+	origGetCP, origSetCP := getConsoleOutputCPFn, setConsoleOutputCPFn
+
+	getStdInputHandleFn = func() (windows.Handle, error) { return fakeHandle, nil }
+	getStdOutputHandleFn = func() (windows.Handle, error) { return fakeOutHandle, nil }
+	getStdErrorHandleFn = func() (windows.Handle, error) { return fakeErrHandle, nil }
+	getConsoleModeFn = func(h windows.Handle, mode *uint32) error {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		switch h {
+		case fakeHandle:
+			*mode = curMode
+		case fakeOutHandle:
+			*mode = curOutMode
+		case fakeErrHandle:
+			*mode = curErrMode
+		default:
+			return windows.ERROR_INVALID_HANDLE
+		}
+		return nil
+	}
+	setConsoleModeFn = func(h windows.Handle, mode uint32) error {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		switch h {
+		case fakeHandle:
+			curMode = mode
+		case fakeOutHandle:
+			curOutMode = mode
+		case fakeErrHandle:
+			curErrMode = mode
+		default:
+			return windows.ERROR_INVALID_HANDLE
+		}
+		return nil
+	}
+	getConsoleOutputCPFn = func() (uint32, bool) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return curCP, true
+	}
+	setConsoleOutputCPFn = func(cp uint32) bool {
+		stateMu.Lock()
+		curCP = cp
+		stateMu.Unlock()
+		return true
+	}
+
+	return func() {
+		quickEditMu.Lock()
+		quickEditDisabledActive, quickEditOrigEnabled, quickEditDisableDepth, quickEditTempDepth, quickEditHandle = false, false, 0, 0, 0
+		quickEditMu.Unlock()
+		getStdInputHandleFn, getStdOutputHandleFn, getStdErrorHandleFn = origIn, origOut, origErr
+		getConsoleModeFn, setConsoleModeFn = origGetMode, origSetMode
+		getConsoleOutputCPFn, setConsoleOutputCPFn = origGetCP, origSetCP
+	}
+}
 
 func TestComputeQuickEditModes(t *testing.T) {
 	baseFlags := uint32(windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_ECHO_INPUT)

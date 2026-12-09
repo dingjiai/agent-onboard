@@ -158,13 +158,11 @@ jobs:
           EXPECTED_SIGNER_SUBJECT: ${{ steps.release_meta.outputs.expected_signer_subject }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $stampStrictSigner = ($env:VERIFY_SIGNED_MODE -eq 'strict')
           & .\scripts\build-release.ps1 `
             -Phase build `
             -Version $env:REF_NAME `
             -OutputDir dist/unsigned `
             -VerifySignedMode none `
-            -StampExpectedSigner:$stampStrictSigner `
             -ExpectedSignerSubject $env:EXPECTED_SIGNER_SUBJECT
 
       - name: Upload unsigned binaries for SignPath

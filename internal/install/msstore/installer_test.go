@@ -72,7 +72,7 @@ func TestCodexAppInstallerTier1MicrosoftCDNWithDependency(t *testing.T) {
 	if res.Channel != ChannelMicrosoftCDN {
 		t.Fatalf("Channel = %q, want %q", res.Channel, ChannelMicrosoftCDN)
 	}
-	if ranCmd != "powershell.exe" || !strings.Contains(strings.Join(ranArgs, " "), "Add-AppxPackage") || !strings.Contains(strings.Join(ranArgs, " "), "-DependencyPath") {
+	if !strings.HasSuffix(strings.ToLower(ranCmd), "powershell.exe") || !strings.Contains(strings.Join(ranArgs, " "), "Add-AppxPackage") || !strings.Contains(strings.Join(ranArgs, " "), "-DependencyPath") {
 		t.Fatalf("expected Add-AppxPackage with -DependencyPath, got %s %v", ranCmd, ranArgs)
 	}
 }
@@ -175,4 +175,80 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 			t.Fatalf("openedURI = %q, want %q", openedURI, DefaultStoreDeepLink)
 		}
 	})
+}
+
+func TestCodexAppInstallerFE3PerRevisionAndARM64(t *testing.T) {
+	var seenARM64Proc bool
+	var securedCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			b, _ := io.ReadAll(r.Body)
+			body := string(b)
+			if strings.Contains(body, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>COOKIE</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			if strings.Contains(body, "SyncUpdates") {
+				if strings.Contains(body, "ProcessorIdentifier=ARM64") {
+					seenARM64Proc = true
+				}
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1201.5006.0_arm64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_arm64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-dep" RevisionNumber="2" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+				return
+			}
+		case r.URL.Path == "/fe3/secured":
+			securedCalls++
+			b, _ := io.ReadAll(r.Body)
+			body := string(b)
+			if strings.Contains(body, "uid-main") {
+				// Return TWO CDN mirrors for main package — second mirror must NOT become a dependency!
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>` + srv.URL + `/cdn/codex-mirror1.msix</Url></FileLocation>
+<FileLocation><Url>` + srv.URL + `/cdn/codex-mirror2.msix</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>` + srv.URL + `/cdn/vclibs.appx</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case strings.HasPrefix(r.URL.Path, "/cdn/"):
+			_, _ = w.Write([]byte("BINARY_PAYLOAD"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var psCmd string
+	inst := &CodexAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "arm64",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		HTTPClient:         srv.Client(),
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			psCmd = strings.Join(args, " ")
+			return "", nil
+		},
+	}
+	res, err := inst.Install(context.Background())
+	if err != nil || res.Channel != ChannelMicrosoftCDN {
+		t.Fatalf("Install failed: res=%+v err=%v", res, err)
+	}
+	if !seenARM64Proc {
+		t.Fatal("expected SyncUpdates to send ProcessorIdentifier=ARM64 on arm64")
+	}
+	if securedCalls != 2 {
+		t.Fatalf("expected 2 separate per-revision GetExtendedUpdateInfo2 calls, got %d", securedCalls)
+	}
+	if strings.Contains(psCmd, "dep-1.appx") {
+		t.Fatalf("main package second mirror must not spill into -DependencyPath: %s", psCmd)
+	}
 }

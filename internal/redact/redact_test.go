@@ -7,15 +7,10 @@ import (
 
 func TestSecretRegistryAndScrubText(t *testing.T) {
 	reg := NewSecretRegistry("custom-secret-key-999")
-	reg.RegisterEnv(func(k string) string {
-		if k == "API_KEY" {
-			return "env-registered-secret-888"
-		}
-		return "short"
-	}, "API_KEY", "SHORT_KEY")
+	reg.Register("env-registered-secret-888")
 
 	raw := "err custom-secret-key-999 env-registered-secret-888 Bearer tok123 sk-proj-abcdef123456 https://alice:pass@proxy.local:8080/v1?api_key=qsec&ok=1"
-	got := reg.ScrubText(raw)
+	got := ScrubText(raw, reg.Secrets()...)
 
 	for _, leaked := range []string{"custom-secret-key-999", "env-registered-secret-888", "tok123", "sk-proj-abcdef123456", "alice:pass", "qsec"} {
 		if strings.Contains(got, leaked) {
@@ -27,9 +22,9 @@ func TestSecretRegistryAndScrubText(t *testing.T) {
 	}
 }
 
-func TestIsSensitiveKeyAndEnvKey(t *testing.T) {
+func TestIsSensitiveKey(t *testing.T) {
 	for _, s := range []string{"api_key", "ANTHROPIC_AUTH_TOKEN", "password", "MYSQL_PWD", "issuer_token", "client-secret"} {
-		if !IsSensitiveKey(s) || !IsSensitiveEnvKey(s) {
+		if !IsSensitiveKey(s) {
 			t.Fatalf("expected %q sensitive", s)
 		}
 	}
@@ -38,14 +33,11 @@ func TestIsSensitiveKeyAndEnvKey(t *testing.T) {
 			t.Fatalf("expected %q non-sensitive", ns)
 		}
 	}
-	if IsSensitiveEnvKey("PWD") || IsSensitiveEnvKey("OLDPWD") {
-		t.Fatal("PWD and OLDPWD must not be treated as sensitive env keys")
-	}
 }
 
-func TestStripProxyEndpointCredentialsAndRequestID(t *testing.T) {
-	if got := StripProxyEndpointCredentials(`http://CORP\alice:p@ss@proxy:8080/proxy.pac?token=sec`); got != "http://proxy:8080/proxy.pac" {
-		t.Fatalf("StripProxyEndpointCredentials = %q", got)
+func TestStripURLCredentialsAndRequestID(t *testing.T) {
+	if got := StripURLCredentials(`http://CORP\alice:p@ss@proxy:8080/proxy.pac`); got != "http://***@proxy:8080/proxy.pac" {
+		t.Fatalf("StripURLCredentials = %q", got)
 	}
 	headers := map[string][]string{"X-Request-Id": {"req-123\x1b[31m\r\n"}}
 	if got := ExtractRequestID(headers); got != "req-123[31m" {

@@ -31,22 +31,16 @@ type PathMaskerOptions struct {
 	CaseSensitive bool
 }
 
-type compiledRule struct {
-	pattern     string
-	placeholder string
-}
-
 type PathMasker struct {
-	rules         []compiledRule
+	rules         []PathRule
 	caseSensitive bool
 }
 
 func NewPathMasker(opts PathMaskerOptions) *PathMasker {
-	var rawRules []PathRule
+	var raw []PathRule
 	add := func(p, ph string) {
-		p = strings.TrimSpace(p)
-		if len(p) >= 3 {
-			rawRules = append(rawRules, PathRule{Path: filepath.Clean(p), Placeholder: ph})
+		if p = strings.TrimSpace(p); len(p) >= 3 {
+			raw = append(raw, PathRule{Path: filepath.Clean(p), Placeholder: ph})
 		}
 	}
 	for _, ah := range opts.AgentHomes {
@@ -61,29 +55,26 @@ func NewPathMasker(opts PathMaskerOptions) *PathMasker {
 		add(er.Path, er.Placeholder)
 	}
 
-	var compiled []compiledRule
+	var compiled []PathRule
 	seen := map[string]struct{}{}
-	for _, r := range rawRules {
-		winSlash := strings.TrimRight(strings.ReplaceAll(r.Path, "/", `\`), `\`)
-		fwdSlash := strings.TrimRight(strings.ReplaceAll(r.Path, `\`, "/"), "/")
-		escapedWin := strings.ReplaceAll(winSlash, `\`, `\\`)
-		for _, variant := range []string{escapedWin, winSlash, fwdSlash} {
-			if len(variant) < 3 {
+	for _, r := range raw {
+		win := strings.TrimRight(strings.ReplaceAll(r.Path, "/", `\`), `\`)
+		fwd := strings.TrimRight(strings.ReplaceAll(r.Path, `\`, "/"), "/")
+		for _, v := range []string{strings.ReplaceAll(win, `\`, `\\`), win, fwd} {
+			if len(v) < 3 {
 				continue
 			}
-			key := variant
+			key := v
 			if !opts.CaseSensitive {
-				key = strings.ToLower(variant)
+				key = strings.ToLower(v)
 			}
 			if _, dup := seen[key]; !dup {
 				seen[key] = struct{}{}
-				compiled = append(compiled, compiledRule{pattern: variant, placeholder: r.Placeholder})
+				compiled = append(compiled, PathRule{Path: v, Placeholder: r.Placeholder})
 			}
 		}
 	}
-	sort.Slice(compiled, func(i, j int) bool {
-		return len(compiled[i].pattern) > len(compiled[j].pattern)
-	})
+	sort.Slice(compiled, func(i, j int) bool { return len(compiled[i].Path) > len(compiled[j].Path) })
 	return &PathMasker{rules: compiled, caseSensitive: opts.CaseSensitive}
 }
 
@@ -94,34 +85,25 @@ func (m *PathMasker) Mask(s string) string {
 	out := s
 	for _, r := range m.rules {
 		if m.caseSensitive {
-			out = strings.ReplaceAll(out, r.pattern, r.placeholder)
-		} else {
-			out = replaceAllFold(out, r.pattern, r.placeholder)
+			out = strings.ReplaceAll(out, r.Path, r.Placeholder)
+			continue
 		}
+		lowerOut, lowerPat := strings.ToLower(out), strings.ToLower(r.Path)
+		if !strings.Contains(lowerOut, lowerPat) {
+			continue
+		}
+		var b strings.Builder
+		for i := 0; ; {
+			idx := strings.Index(lowerOut[i:], lowerPat)
+			if idx < 0 {
+				b.WriteString(out[i:])
+				break
+			}
+			b.WriteString(out[i : i+idx])
+			b.WriteString(r.Placeholder)
+			i += idx + len(r.Path)
+		}
+		out = b.String()
 	}
 	return out
-}
-
-func replaceAllFold(s, oldSub, newSub string) string {
-	if oldSub == "" || len(s) < len(oldSub) {
-		return s
-	}
-	lowerS := strings.ToLower(s)
-	lowerOld := strings.ToLower(oldSub)
-	if !strings.Contains(lowerS, lowerOld) {
-		return s
-	}
-	var b strings.Builder
-	i := 0
-	for {
-		idx := strings.Index(lowerS[i:], lowerOld)
-		if idx < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		b.WriteString(s[i : i+idx])
-		b.WriteString(newSub)
-		i += idx + len(oldSub)
-	}
-	return b.String()
 }

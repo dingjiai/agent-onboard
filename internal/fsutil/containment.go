@@ -45,8 +45,8 @@ func RemoveStrictDescendant(rootDir, targetPath string) error {
 // SamePath reports whether two paths refer to the same location (case-insensitively on Windows,
 // and accounting for OS directory symlinks such as macOS /var -> /private/var when present).
 func SamePath(a, b string) bool {
-	na := normalizeComparablePath(a)
-	nb := normalizeComparablePath(b)
+	na := NormalizePath(a)
+	nb := NormalizePath(b)
 	if na == "" || nb == "" {
 		return false
 	}
@@ -58,9 +58,25 @@ func SamePath(a, b string) bool {
 	if errA == nil && errB == nil && os.SameFile(ia, ib) {
 		return true
 	}
-	ea := evalExistingPrefix(na)
-	eb := evalExistingPrefix(nb)
-	return samePathFold(ea, eb)
+	return samePathFold(evalExistingPrefix(na), evalExistingPrefix(nb))
+}
+
+// NormalizePath trims whitespace, strips Windows extended \\?\ prefixes, and cleans the path.
+func NormalizePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(stripWinExtendedPrefix(trimmed))
+}
+
+// IsSameOrDescendant reports whether targetPath equals rootDir or lies strictly inside it.
+func IsSameOrDescendant(rootDir, targetPath string) bool {
+	if SamePath(rootDir, targetPath) {
+		return true
+	}
+	_, err := validateStrictDescendantPath(rootDir, targetPath)
+	return err == nil
 }
 
 func validateStrictDescendantPath(rootDir, targetPath string) (string, error) {
@@ -70,8 +86,8 @@ func validateStrictDescendantPath(rootDir, targetPath string) (string, error) {
 	if err := validateInputPath(targetPath, "目标路径"); err != nil {
 		return "", err
 	}
-	rootNorm := normalizeComparablePath(rootDir)
-	targetNorm := normalizeComparablePath(targetPath)
+	rootNorm := NormalizePath(rootDir)
+	targetNorm := NormalizePath(targetPath)
 
 	if isStrictRel(rootNorm, targetNorm) {
 		return targetNorm, nil
@@ -115,14 +131,6 @@ func isStrictRel(root, target string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
-}
-
-func normalizeComparablePath(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	return filepath.Clean(stripWinExtendedPrefix(trimmed))
 }
 
 func stripWinExtendedPrefix(p string) string {

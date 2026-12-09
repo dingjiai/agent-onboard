@@ -37,11 +37,23 @@ jobs:
             exit 1
           }
 
-      - name: Run go vet
+      - name: Run go vet (4-platform cross-check)
         shell: pwsh
         run: |
-          & go vet ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          $targets = @(
+            @{ GOOS = 'linux';   GOARCH = 'amd64' },
+            @{ GOOS = 'windows'; GOARCH = 'amd64' },
+            @{ GOOS = 'windows'; GOARCH = 'arm64' },
+            @{ GOOS = 'darwin';  GOARCH = 'arm64' }
+          )
+          foreach ($t in $targets) {
+            Write-Host "Running go vet for $($t.GOOS)/$($t.GOARCH)..."
+            $env:GOOS = $t.GOOS
+            $env:GOARCH = $t.GOARCH
+            & go vet ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run Go tests with race detector (Unix)
         if: runner.os != 'Windows'

@@ -8,18 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 )
 
-// ErrCorruptState indicates that state.json exists on disk but could not be parsed as a valid JSON object.
-var ErrCorruptState = errors.New("状态文件已损坏")
-
-// ErrFutureSchemaVersion indicates that state.json was written by a newer agent-onboard release
-// whose schema_version exceeds CurrentSchemaVersion.
-var ErrFutureSchemaVersion = errors.New("状态文件版本高于当前程序支持的版本")
+var (
+	ErrCorruptState        = errors.New("状态文件已损坏")
+	ErrFutureSchemaVersion = errors.New("状态文件版本高于当前程序支持的版本")
+)
 
 const (
 	stateFileName        = "state.json"
@@ -27,9 +26,6 @@ const (
 	InstallKindNpm       = "npm"
 )
 
-// FutureSchemaError is returned when state.json carries a schema_version newer than
-// CurrentSchemaVersion (v2). ReadOnlyState preserves known fields so read-only diagnostics
-// (such as `doctor`) can inspect metadata without risking destructive overwrites.
 type FutureSchemaError struct {
 	SchemaVersion int
 	ToolVersion   string
@@ -47,23 +43,15 @@ func (e *FutureSchemaError) Error() string {
 		binPath = filepath.Join(cleanHome, "bin", exeName)
 	}
 	if tv := strings.TrimSpace(e.ToolVersion); tv != "" {
-		return fmt.Sprintf(
-			"%s：检测到 state.json 版本为 v%d（由 %s 写入，当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
-			ErrFutureSchemaVersion.Error(), e.SchemaVersion, tv, CurrentSchemaVersion, binPath,
-		)
+		return fmt.Sprintf("%s：检测到 state.json 版本为 v%d（由 %s 写入，当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+			ErrFutureSchemaVersion.Error(), e.SchemaVersion, tv, CurrentSchemaVersion, binPath)
 	}
-	return fmt.Sprintf(
-		"%s：检测到 state.json 版本为 v%d（当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
-		ErrFutureSchemaVersion.Error(), e.SchemaVersion, CurrentSchemaVersion, binPath,
-	)
+	return fmt.Sprintf("%s：检测到 state.json 版本为 v%d（当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+		ErrFutureSchemaVersion.Error(), e.SchemaVersion, CurrentSchemaVersion, binPath)
 }
 
-func (e *FutureSchemaError) Unwrap() error {
-	return ErrFutureSchemaVersion
-}
+func (e *FutureSchemaError) Unwrap() error { return ErrFutureSchemaVersion }
 
-// ManagedRuntime tracks a shared managed runtime (e.g. portable Node.js) and the
-// deduplicated set of agent IDs currently depending on it.
 type ManagedRuntime struct {
 	ID          string   `json:"id"`
 	Version     string   `json:"version,omitempty"`
@@ -72,7 +60,6 @@ type ManagedRuntime struct {
 	UsedBy      []string `json:"used_by,omitempty"`
 }
 
-// ManagedAgent tracks per-agent installation, config backup, and PATH ownership.
 type ManagedAgent struct {
 	ID               string    `json:"id"`
 	InstallKind      string    `json:"install_kind,omitempty"`
@@ -86,8 +73,6 @@ type ManagedAgent struct {
 	InstalledAt      time.Time `json:"installed_at,omitempty"`
 }
 
-// State persists everything agent-onboard installed or modified on the machine
-// using the single clean v0.2 schema (zero v1 legacy fields).
 type State struct {
 	SchemaVersion   int                        `json:"schema_version"`
 	ToolVersion     string                     `json:"tool_version"`
@@ -99,7 +84,6 @@ type State struct {
 	Agents          map[string]*ManagedAgent   `json:"agents,omitempty"`
 }
 
-// AppHome returns the user-scoped directory for agent-onboard data and managed tools.
 func AppHome() (string, error) {
 	var dir string
 	if override := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_HOME")); override != "" {
@@ -123,7 +107,6 @@ func AppHome() (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-// New returns an initialized empty State at CurrentSchemaVersion (v2).
 func New(toolVersion string) *State {
 	return &State{
 		SchemaVersion: CurrentSchemaVersion,
@@ -133,21 +116,12 @@ func New(toolVersion string) *State {
 	}
 }
 
-// Load reads state.json from home. If it does not exist yet, an empty v2 State is returned.
 func Load(home, toolVersion string) (*State, error) {
-	st, err := LoadReadOnly(home, toolVersion)
-	if err != nil {
-		return nil, err
-	}
-	return st, nil
+	return LoadReadOnly(home, toolVersion)
 }
 
-// LoadReadOnly parses state.json without modifying disk. When state.json has a future
-// schema_version (> CurrentSchemaVersion), LoadReadOnly returns both the best-effort
-// read-only *State and *FutureSchemaError.
 func LoadReadOnly(home, toolVersion string) (*State, error) {
-	path := filepath.Join(home, stateFileName)
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(home, stateFileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return New(toolVersion), nil
@@ -161,31 +135,24 @@ func parseStateBytes(home string, data []byte) (*State, error) {
 	if len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)) {
 		return nil, fmt.Errorf("%w: 检测到 UTF-16 编码，状态文件必须为 UTF-8 编码的 JSON 对象", ErrCorruptState)
 	}
-	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
-	trimmed := bytes.TrimSpace(data)
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("%w: 状态文件不是有效的 JSON 对象", ErrCorruptState)
 	}
-
 	var s State
 	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorruptState, err)
 	}
 	s.normalize()
 	if s.SchemaVersion > CurrentSchemaVersion {
-		return &s, &FutureSchemaError{
-			SchemaVersion: s.SchemaVersion,
-			ToolVersion:   s.ToolVersion,
-			AppHome:       home,
-			ReadOnlyState: &s,
-		}
+		return &s, &FutureSchemaError{SchemaVersion: s.SchemaVersion, ToolVersion: s.ToolVersion, AppHome: home, ReadOnlyState: &s}
 	}
 	s.SchemaVersion = CurrentSchemaVersion
 	return &s, nil
 }
 
-// FallbackFromDisk reconstructs a best-effort State by scanning canonical v0.2 managed
-// directories under appHome (bin, runtimes/node, agents/<id>/npm) when state.json is corrupt.
+// FallbackFromDisk reconstructs a best-effort State by scanning managed directories under appHome
+// (bin, runtimes/node, runtimes/git, agents/<id>/npm) when state.json is corrupt.
 func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 	s := New(toolVersion)
 	appHome = cleanNonEmptyPath(appHome)
@@ -201,17 +168,21 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 		s.AddRuntimePathEntry("node", nodeDir)
 	}
 
-	binDir := filepath.Join(appHome, "bin")
-	if dirExists(binDir) {
+	gitDir := filepath.Join(appHome, "runtimes", "git")
+	hasGit := dirExists(gitDir)
+	if hasGit {
+		rt := s.EnsureRuntime("git")
+		rt.InstallDir = gitDir
+		s.AddRuntimePathEntry("git", filepath.Join(gitDir, "cmd"))
+	}
+
+	if binDir := filepath.Join(appHome, "bin"); dirExists(binDir) {
 		s.SelfBinDir = binDir
 		s.AddSelfPathEntry(binDir)
 	}
 
-	npmPathEntryFor := func(installDir string) string {
-		if runtime.GOOS != "windows" && !isWindowsDrivePath(installDir) {
-			return filepath.Join(installDir, "bin")
-		}
-		return installDir
+	isWinPath := func(p string) bool {
+		return runtime.GOOS == "windows" || (len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
 	}
 
 	seen := map[string]struct{}{}
@@ -220,20 +191,28 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 		if id == "" {
 			continue
 		}
-		if _, ok := seen[id]; ok {
+		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
 		agentNpmDir := filepath.Join(appHome, "agents", id, "npm")
-		if dirExists(agentNpmDir) {
-			ag := s.EnsureAgent(id)
-			ag.InstallKind = InstallKindNpm
-			ag.ManagedInstall = true
-			ag.InstallDir = agentNpmDir
-			s.AddAgentPathEntry(id, npmPathEntryFor(agentNpmDir))
-			if hasNode {
-				s.AddRuntimeUser("node", id)
-			}
+		if !dirExists(agentNpmDir) {
+			continue
+		}
+		ag := s.EnsureAgent(id)
+		ag.InstallKind = InstallKindNpm
+		ag.ManagedInstall = true
+		ag.InstallDir = agentNpmDir
+		pathEntry := agentNpmDir
+		if !isWinPath(agentNpmDir) {
+			pathEntry = filepath.Join(agentNpmDir, "bin")
+		}
+		s.AddAgentPathEntry(id, pathEntry)
+		if hasNode {
+			s.AddRuntimeUser("node", id)
+		}
+		if hasGit && id == "claude" {
+			s.AddRuntimeUser("git", id)
 		}
 	}
 	return s
@@ -254,7 +233,6 @@ func (s *State) normalize() {
 	s.SelfBinDir = cleanNonEmptyPath(s.SelfBinDir)
 	s.SelfPathEntries = dedupePaths(s.SelfPathEntries)
 	s.CompletedSteps = dedupeStrings(s.CompletedSteps)
-
 	for id, rt := range s.Runtimes {
 		if rt == nil {
 			delete(s.Runtimes, id)
@@ -280,174 +258,124 @@ func (s *State) normalize() {
 	}
 }
 
-// Save atomically persists s to home/state.json.
 func Save(home string, s *State) error {
 	if s == nil {
 		return errors.New("state cannot be nil")
 	}
 	if s.SchemaVersion > CurrentSchemaVersion {
-		return &FutureSchemaError{
-			SchemaVersion: s.SchemaVersion,
-			ToolVersion:   s.ToolVersion,
-			AppHome:       home,
-			ReadOnlyState: s,
-		}
+		return &FutureSchemaError{SchemaVersion: s.SchemaVersion, ToolVersion: s.ToolVersion, AppHome: home, ReadOnlyState: s}
 	}
-
 	statePath := filepath.Join(home, stateFileName)
 	if existingRaw, err := os.ReadFile(statePath); err == nil {
 		if _, parseErr := parseStateBytes(home, existingRaw); errors.Is(parseErr, ErrFutureSchemaVersion) {
 			return parseErr
 		}
 	}
-
 	s.UpdatedAt = time.Now().UTC()
 	s.SchemaVersion = CurrentSchemaVersion
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化状态失败：%w", err)
 	}
-	data = append(data, '\n')
-	return fsutil.AtomicWriteFile(statePath, data, 0o600)
+	return fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600)
 }
 
-// MarkStep records step as completed if not already present.
-func (s *State) MarkStep(step string) {
-	s.CompletedSteps = appendUniqueString(s.CompletedSteps, step)
+func (s *State) MarkStep(step string)     { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }
+func (s *State) HasStep(step string) bool { return slices.Contains(s.CompletedSteps, step) }
+func (s *State) AddSelfPathEntry(e string) {
+	s.SelfPathEntries = appendUniquePath(s.SelfPathEntries, e)
 }
 
-// HasStep reports whether step is marked completed.
-func (s *State) HasStep(step string) bool {
-	return containsString(s.CompletedSteps, step)
-}
-
-// EnsureAgent returns the ManagedAgent record for id, creating it if absent.
 func (s *State) EnsureAgent(id string) *ManagedAgent {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil
 	}
 	if s.Agents == nil {
 		s.Agents = map[string]*ManagedAgent{}
 	}
-	if existing, ok := s.Agents[id]; ok && existing != nil {
-		if existing.ID == "" {
-			existing.ID = id
+	if ag := s.Agents[id]; ag != nil {
+		if ag.ID == "" {
+			ag.ID = id
 		}
-		return existing
+		return ag
 	}
 	ag := &ManagedAgent{ID: id}
 	s.Agents[id] = ag
 	return ag
 }
 
-// EnsureRuntime returns the ManagedRuntime record for id, creating it if absent.
 func (s *State) EnsureRuntime(id string) *ManagedRuntime {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil
 	}
 	if s.Runtimes == nil {
 		s.Runtimes = map[string]*ManagedRuntime{}
 	}
-	if existing, ok := s.Runtimes[id]; ok && existing != nil {
-		if existing.ID == "" {
-			existing.ID = id
+	if rt := s.Runtimes[id]; rt != nil {
+		if rt.ID == "" {
+			rt.ID = id
 		}
-		return existing
+		return rt
 	}
 	rt := &ManagedRuntime{ID: id}
 	s.Runtimes[id] = rt
 	return rt
 }
 
-// AddRuntimeUser idempotently registers agentID as a user of runtimeID on both
-// Runtimes[runtimeID].UsedBy and Agents[agentID].RequiredRuntimes.
 func (s *State) AddRuntimeUser(runtimeID, agentID string) {
-	runtimeID = strings.TrimSpace(runtimeID)
-	agentID = strings.TrimSpace(agentID)
+	runtimeID, agentID = strings.TrimSpace(runtimeID), strings.TrimSpace(agentID)
 	if runtimeID == "" || agentID == "" {
 		return
 	}
 	rt := s.EnsureRuntime(runtimeID)
 	rt.UsedBy = appendUniqueString(rt.UsedBy, agentID)
-	if ag, ok := s.Agents[agentID]; ok && ag != nil {
+	if ag := s.Agents[agentID]; ag != nil {
 		ag.RequiredRuntimes = appendUniqueString(ag.RequiredRuntimes, runtimeID)
 	}
 }
 
-// RemoveRuntimeUser symmetrically removes agentID from runtimeID's UsedBy set and
-// removes runtimeID from agentID's RequiredRuntimes list, returning the remaining user count.
 func (s *State) RemoveRuntimeUser(runtimeID, agentID string) int {
-	runtimeID = strings.TrimSpace(runtimeID)
-	agentID = strings.TrimSpace(agentID)
+	runtimeID, agentID = strings.TrimSpace(runtimeID), strings.TrimSpace(agentID)
 	if runtimeID == "" || agentID == "" {
 		return 0
 	}
-	if s.Agents != nil {
-		if ag := s.Agents[agentID]; ag != nil {
-			ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
-		}
+	if ag := s.Agents[agentID]; ag != nil {
+		ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
 	}
-	if s.Runtimes == nil {
-		return 0
-	}
-	rt, ok := s.Runtimes[runtimeID]
-	if !ok || rt == nil {
+	rt := s.Runtimes[runtimeID]
+	if rt == nil {
 		return 0
 	}
 	rt.UsedBy = removeString(rt.UsedBy, agentID)
 	return len(rt.UsedBy)
 }
 
-// AddAgentPathEntry idempotently records a PATH entry owned by agentID.
 func (s *State) AddAgentPathEntry(agentID, entry string) {
-	ag := s.EnsureAgent(agentID)
-	if ag == nil {
-		return
+	if ag := s.EnsureAgent(agentID); ag != nil {
+		ag.PathEntries = appendUniquePath(ag.PathEntries, entry)
 	}
-	ag.PathEntries = appendUniquePath(ag.PathEntries, entry)
 }
 
-// AddRuntimePathEntry idempotently records a PATH entry owned by runtimeID.
 func (s *State) AddRuntimePathEntry(runtimeID, entry string) {
-	rt := s.EnsureRuntime(runtimeID)
-	if rt == nil {
-		return
+	if rt := s.EnsureRuntime(runtimeID); rt != nil {
+		rt.PathEntries = appendUniquePath(rt.PathEntries, entry)
 	}
-	rt.PathEntries = appendUniquePath(rt.PathEntries, entry)
 }
 
-// AddSelfPathEntry idempotently records a PATH entry owned by agent-onboard itself.
-func (s *State) AddSelfPathEntry(entry string) {
-	s.SelfPathEntries = appendUniquePath(s.SelfPathEntries, entry)
-}
-
-// MarkAgentStep idempotently records step on both the agent and top-level state.
 func (s *State) MarkAgentStep(agentID, step string) {
-	ag := s.EnsureAgent(agentID)
-	if ag != nil {
+	if ag := s.EnsureAgent(agentID); ag != nil {
 		ag.CompletedSteps = appendUniqueString(ag.CompletedSteps, step)
 	}
 	s.MarkStep(step)
 }
 
-// HasAgentStep reports whether step is recorded on agentID.
 func (s *State) HasAgentStep(agentID, step string) bool {
-	if s.Agents == nil {
-		return false
-	}
 	ag := s.Agents[strings.TrimSpace(agentID)]
-	if ag == nil {
-		return false
-	}
-	return containsString(ag.CompletedSteps, step)
+	return ag != nil && slices.Contains(ag.CompletedSteps, step)
 }
 
-// RemoveAgent removes agentID from Agents and every runtime's UsedBy list.
 func (s *State) RemoveAgent(agentID string) {
-	agentID = strings.TrimSpace(agentID)
-	if agentID == "" {
+	if agentID = strings.TrimSpace(agentID); agentID == "" {
 		return
 	}
 	for _, rt := range s.Runtimes {
@@ -455,15 +383,11 @@ func (s *State) RemoveAgent(agentID string) {
 			rt.UsedBy = removeString(rt.UsedBy, agentID)
 		}
 	}
-	if s.Agents != nil {
-		delete(s.Agents, agentID)
-	}
+	delete(s.Agents, agentID)
 }
 
-// RemoveRuntime removes runtimeID from Runtimes and every agent's RequiredRuntimes list.
 func (s *State) RemoveRuntime(runtimeID string) {
-	runtimeID = strings.TrimSpace(runtimeID)
-	if runtimeID == "" {
+	if runtimeID = strings.TrimSpace(runtimeID); runtimeID == "" {
 		return
 	}
 	for _, ag := range s.Agents {
@@ -471,91 +395,52 @@ func (s *State) RemoveRuntime(runtimeID string) {
 			ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
 		}
 	}
-	if s.Runtimes != nil {
-		delete(s.Runtimes, runtimeID)
-	}
+	delete(s.Runtimes, runtimeID)
 }
 
-// ExclusivePathEntriesForAgent returns PATH entries owned by agentID that are NOT
-// referenced by any other agent, any managed runtime, or agent-onboard itself.
-func (s *State) ExclusivePathEntriesForAgent(agentID string) []string {
-	agentID = strings.TrimSpace(agentID)
-	if s.Agents == nil {
+func (s *State) exclusivePaths(target []string, skipAgent, skipRuntime string) []string {
+	if len(target) == 0 {
 		return nil
 	}
-	target := s.Agents[agentID]
-	if target == nil || len(target.PathEntries) == 0 {
-		return nil
-	}
-
-	var kept []string
-	kept = append(kept, s.SelfPathEntries...)
+	kept := append([]string{}, s.SelfPathEntries...)
 	if bin := cleanNonEmptyPath(s.SelfBinDir); bin != "" {
 		kept = append(kept, bin)
 	}
 	for id, ag := range s.Agents {
-		if id == agentID || ag == nil {
-			continue
+		if ag != nil && id != skipAgent {
+			kept = append(kept, ag.PathEntries...)
 		}
-		kept = append(kept, ag.PathEntries...)
-	}
-	for _, rt := range s.Runtimes {
-		if rt == nil {
-			continue
-		}
-		kept = append(kept, rt.PathEntries...)
-	}
-
-	var exclusive []string
-	for _, p := range target.PathEntries {
-		if !containsPathEntry(kept, p) {
-			exclusive = appendUniquePath(exclusive, p)
-		}
-	}
-	return exclusive
-}
-
-// ExclusivePathEntriesForRuntime returns PATH entries owned by runtimeID that are NOT
-// referenced by any agent, any other runtime, or agent-onboard itself.
-func (s *State) ExclusivePathEntriesForRuntime(runtimeID string) []string {
-	runtimeID = strings.TrimSpace(runtimeID)
-	if s.Runtimes == nil {
-		return nil
-	}
-	target := s.Runtimes[runtimeID]
-	if target == nil || len(target.PathEntries) == 0 {
-		return nil
-	}
-
-	var kept []string
-	kept = append(kept, s.SelfPathEntries...)
-	if bin := cleanNonEmptyPath(s.SelfBinDir); bin != "" {
-		kept = append(kept, bin)
-	}
-	for _, ag := range s.Agents {
-		if ag == nil {
-			continue
-		}
-		kept = append(kept, ag.PathEntries...)
 	}
 	for id, rt := range s.Runtimes {
-		if id == runtimeID || rt == nil {
-			continue
+		if rt != nil && id != skipRuntime {
+			kept = append(kept, rt.PathEntries...)
 		}
-		kept = append(kept, rt.PathEntries...)
 	}
-
-	var exclusive []string
-	for _, p := range target.PathEntries {
+	var out []string
+	for _, p := range target {
 		if !containsPathEntry(kept, p) {
-			exclusive = appendUniquePath(exclusive, p)
+			out = appendUniquePath(out, p)
 		}
 	}
-	return exclusive
+	return out
 }
 
-// AllTrackedPathEntries returns the deduplicated union of all PATH entries tracked
-// across SelfBinDir, SelfPathEntries, Runtimes, and Agents.
+func (s *State) ExclusivePathEntriesForAgent(agentID string) []string {
+	agentID = strings.TrimSpace(agentID)
+	if ag := s.Agents[agentID]; ag != nil {
+		return s.exclusivePaths(ag.PathEntries, agentID, "")
+	}
+	return nil
+}
+
+func (s *State) ExclusivePathEntriesForRuntime(runtimeID string) []string {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if rt := s.Runtimes[runtimeID]; rt != nil {
+		return s.exclusivePaths(rt.PathEntries, "", runtimeID)
+	}
+	return nil
+}
+
 func (s *State) AllTrackedPathEntries() []string {
 	var all []string
 	for _, p := range s.SelfPathEntries {
@@ -565,60 +450,33 @@ func (s *State) AllTrackedPathEntries() []string {
 		all = appendUniquePath(all, bin)
 	}
 	for _, rt := range s.Runtimes {
-		if rt == nil {
-			continue
-		}
-		for _, p := range rt.PathEntries {
-			all = appendUniquePath(all, p)
+		if rt != nil {
+			for _, p := range rt.PathEntries {
+				all = appendUniquePath(all, p)
+			}
 		}
 	}
 	for _, ag := range s.Agents {
-		if ag == nil {
-			continue
-		}
-		for _, p := range ag.PathEntries {
-			all = appendUniquePath(all, p)
+		if ag != nil {
+			for _, p := range ag.PathEntries {
+				all = appendUniquePath(all, p)
+			}
 		}
 	}
 	return all
 }
 
 func cleanNonEmptyPath(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return ""
-	}
-	clean := filepath.Clean(trimmed)
+	clean := fsutil.NormalizePath(p)
 	if clean == "." {
 		return ""
 	}
 	return clean
 }
 
-func isWindowsDrivePath(p string) bool {
-	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
-}
-
-func samePathEntry(a, b string) bool {
-	ca := cleanNonEmptyPath(a)
-	cb := cleanNonEmptyPath(b)
-	if ca == "" || cb == "" {
-		return false
-	}
-	if runtime.GOOS == "windows" || isWindowsDrivePath(ca) || isWindowsDrivePath(cb) {
-		na := strings.TrimRight(strings.ReplaceAll(ca, "/", `\`), `\`)
-		nb := strings.TrimRight(strings.ReplaceAll(cb, "/", `\`), `\`)
-		return strings.EqualFold(na, nb)
-	}
-	return ca == cb
-}
-
 func appendUniquePath(list []string, entry string) []string {
 	clean := cleanNonEmptyPath(entry)
-	if clean == "" {
-		return list
-	}
-	if containsPathEntry(list, clean) {
+	if clean == "" || containsPathEntry(list, clean) {
 		return list
 	}
 	return append(list, clean)
@@ -630,7 +488,7 @@ func containsPathEntry(list []string, target string) bool {
 		return false
 	}
 	for _, existing := range list {
-		if samePathEntry(existing, cleanTarget) {
+		if fsutil.SamePath(existing, cleanTarget) {
 			return true
 		}
 	}
@@ -649,36 +507,18 @@ func dedupePaths(list []string) []string {
 }
 
 func appendUniqueString(list []string, item string) []string {
-	item = strings.TrimSpace(item)
-	if item == "" || containsString(list, item) {
+	if item = strings.TrimSpace(item); item == "" || slices.Contains(list, item) {
 		return list
 	}
 	return append(list, item)
 }
 
 func removeString(list []string, target string) []string {
-	if len(list) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(list))
-	for _, existing := range list {
-		if existing != target {
-			out = append(out, existing)
-		}
-	}
+	out := slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == target })
 	if len(out) == 0 {
 		return nil
 	}
 	return out
-}
-
-func containsString(list []string, item string) bool {
-	for _, existing := range list {
-		if existing == item {
-			return true
-		}
-	}
-	return false
 }
 
 func dedupeStrings(list []string) []string {

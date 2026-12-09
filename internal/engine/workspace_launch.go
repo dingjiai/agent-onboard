@@ -11,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/install"
 )
 
@@ -41,6 +42,11 @@ func (e *Engine) resolveDefaultWorkspaceDir() (string, error) {
 			return filepath.Join(filepath.Clean(strings.TrimSpace(h)), "Desktop", DefaultWorkspaceFolderName), nil
 		}
 	}
+	if desktop, err := diagbundle.DefaultDesktopDir(); err == nil && strings.TrimSpace(desktop) != "" {
+		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
+			return filepath.Join(filepath.Clean(desktop), DefaultWorkspaceFolderName), nil
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", errors.New("无法解析当前用户主目录")
@@ -68,6 +74,9 @@ func (e *Engine) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 				trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(part), `"`))
 				if trimmed == "" {
 					continue
+				}
+				if strings.EqualFold(req.TargetOS, "windows") && strings.ContainsRune(trimmed, '%') {
+					trimmed = expandWindowsEnvVars(trimmed)
 				}
 				clean := filepath.Clean(trimmed)
 				key := clean
@@ -215,4 +224,24 @@ func (e *Engine) offerWorkspaceLaunch(
 
 	e.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", workspaceDir))
 	e.UI.SkipExitPause = true
+}
+
+func expandWindowsEnvVars(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '%' {
+			if end := strings.IndexByte(s[i+1:], '%'); end > 0 {
+				name := s[i+1 : i+1+end]
+				if val, ok := os.LookupEnv(name); ok {
+					b.WriteString(val)
+					i += end + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }

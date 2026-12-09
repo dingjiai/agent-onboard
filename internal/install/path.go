@@ -1,11 +1,12 @@
 package install
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 )
 
 // PathStore abstracts persistent user-level PATH storage (Windows HKCU\Environment).
@@ -304,63 +305,7 @@ func commandFileCandidates(cmdName string) []string {
 	return []string{cmdName}
 }
 
-func normalizeDirPath(dir string) string {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		return ""
-	}
-	clean := filepath.Clean(trimmed)
-	if runtime.GOOS == "windows" {
-		if vol := filepath.VolumeName(clean); vol != "" && clean == vol+string(os.PathSeparator) {
-			return clean
-		}
-	}
-	if len(clean) > 1 {
-		clean = strings.TrimRight(clean, string(os.PathSeparator))
-	}
-	return clean
-}
-
-func samePath(a, b string) bool {
-	ta := strings.TrimSpace(a)
-	tb := strings.TrimSpace(b)
-	if ta == "" || tb == "" {
-		return false
-	}
-	ca := filepath.Clean(ta)
-	cb := filepath.Clean(tb)
-	if sameCleanedPathString(ca, cb) {
-		return true
-	}
-
-	infoA, errA := os.Stat(ca)
-	infoB, errB := os.Stat(cb)
-	if errA == nil && errB == nil && os.SameFile(infoA, infoB) {
-		return true
-	}
-	if (errA != nil && errors.Is(errA, os.ErrNotExist)) || (errB != nil && errors.Is(errB, os.ErrNotExist)) {
-		return false
-	}
-
-	evalA, evalErrA := filepath.EvalSymlinks(ca)
-	evalB, evalErrB := filepath.EvalSymlinks(cb)
-	if evalErrA == nil && evalErrB == nil {
-		return sameCleanedPathString(filepath.Clean(evalA), filepath.Clean(evalB))
-	}
-	return false
-}
-
-func sameCleanedPathString(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
-}
-
-func sameDirPath(a, b string) bool {
-	return samePath(a, b)
-}
-
-func sameFilePath(a, b string) bool {
-	return samePath(a, b)
-}
+func normalizeDirPath(dir string) string { return fsutil.NormalizePath(dir) }
+func samePath(a, b string) bool          { return fsutil.SamePath(a, b) }
+func sameDirPath(a, b string) bool       { return fsutil.SamePath(a, b) }
+func sameFilePath(a, b string) bool      { return fsutil.SamePath(a, b) }

@@ -601,11 +601,11 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 	}
 
 	// Step 1: Attempt GET <base>/v1/models with adaptive x-api-key -> Bearer fallback
-	// so OneAPI/NewAPI & official Anthropic endpoints expose real available models!
+	// so OneAPI/NewAPI & official Anthropic endpoints expose real available models.
 	var (
-		discoveredModels []string
-		lockedAuthMode   string
-		modelsListOK     bool
+		discoveredModels  []string
+		preferredAuthMode string
+		modelsListOK      bool
 	)
 	modelsEndpoint := strings.TrimRight(base, "/") + "/v1/models"
 	for _, mode := range authOrder {
@@ -620,13 +620,12 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			Secrets:      []string{key},
 		})
 		if reqErr != nil {
-			// Defer connection error reporting to Step 2 count_tokens so behavior is unified.
 			break
 		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			if parsed, ok := parseModelsListPayload(res); ok && len(parsed) > 0 {
 				discoveredModels = parsed
-				lockedAuthMode = mode
+				preferredAuthMode = mode
 				modelsListOK = true
 			}
 			break
@@ -645,12 +644,19 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 		probeModel = fallback
 	}
 
-	// Step 2: Verify Anthropic Messages protocol via POST <base>/v1/messages/count_tokens
-	// with x-api-key -> Bearer dual-auth fallback.
-	ctAuthOrder := authOrder
-	if lockedAuthMode != "" {
-		ctAuthOrder = []string{lockedAuthMode}
+	// Order auth modes putting preferredAuthMode first WITHOUT dropping fallback,
+	// because public unauthenticated /v1/models relays may still require Bearer on /v1/messages.
+	ctAuthOrder := make([]string, 0, len(authOrder))
+	if preferredAuthMode != "" {
+		ctAuthOrder = append(ctAuthOrder, preferredAuthMode)
 	}
+	for _, m := range authOrder {
+		if m != preferredAuthMode {
+			ctAuthOrder = append(ctAuthOrder, m)
+		}
+	}
+
+	// Step 2: Verify via POST <base>/v1/messages/count_tokens with dual-auth fallback.
 	ctEndpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
 	bodyBytes, err := json.Marshal(map[string]any{
 		"model":    probeModel,
@@ -662,6 +668,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 
 	var lastUnauthStatus int
 	var lastUnauthMsg, lastUnauthReqID string
+	countTokensUnsupported := false
 
 	for _, mode := range ctAuthOrder {
 		probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
@@ -685,17 +692,14 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 		case status >= 200 && status < 300:
 			var obj map[string]json.RawMessage
 			if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || !hasNonNullField(obj, "input_tokens") {
-				if modelsListOK {
-					// Relay supports /v1/models and /v1/messages but returned non-standard stub on count_tokens.
-					if !probeRes.HasErrorPayload {
-						return &ModelsResult{
-							ResolvedBaseURL:         base,
-							AuthMode:                mode,
-							Models:                  discoveredModels,
-							SelectedModel:           probeModel,
-							ModelsEndpointAvailable: true,
-						}, nil
-					}
+				if modelsListOK && !probeRes.HasErrorPayload {
+					return &ModelsResult{
+						ResolvedBaseURL:         base,
+						AuthMode:                mode,
+						Models:                  discoveredModels,
+						SelectedModel:           probeModel,
+						ModelsEndpointAvailable: true,
+					}, nil
 				}
 				return nil, &ui.UserError{
 					Title: "服务商接口返回异常",
@@ -715,9 +719,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			}, nil
 
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			lastUnauthStatus = status
-			lastUnauthMsg = probeRes.ErrorMessage
-			lastUnauthReqID = probeRes.RequestID
+			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, probeRes.ErrorMessage, probeRes.RequestID
 			continue
 
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
@@ -733,13 +735,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					Suffix:          suffix,
 				}
 			}
-			return &ModelsResult{
-				ResolvedBaseURL:         base,
-				AuthMode:                mode,
-				Models:                  discoveredModels,
-				SelectedModel:           probeModel,
-				ModelsEndpointAvailable: modelsListOK,
-			}, nil
+			countTokensUnsupported = true
 
 		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 			return nil, &UnsupportedModelError{
@@ -758,6 +754,79 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				Title: "服务商接口返回异常",
 				Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", ctEndpoint, status, suffix),
 				Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+			}
+		}
+		if countTokensUnsupported {
+			break
+		}
+	}
+
+	// Step 3: When /v1/messages/count_tokens is not implemented (404/405, e.g. Zhipu GLM /
+	// DeepSeek / MiniMax), run a zero-billing preflight on POST /v1/messages omitting the
+	// required "messages" field to verify both API key validity and x-api-key vs Bearer auth.
+	if countTokensUnsupported {
+		msgEndpoint := strings.TrimRight(base, "/") + meta.VerifyPath
+		preflightBody, _ := json.Marshal(map[string]any{"model": probeModel, "max_tokens": 1})
+		for _, mode := range ctAuthOrder {
+			probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+				HTTPClient:   httpClient,
+				ProxyConfig:  opts.ProxyConfig,
+				Timeout:      defaultHTTPTimeout,
+				MaxBodyBytes: 64 << 10,
+				Method:       http.MethodPost,
+				Endpoint:     msgEndpoint,
+				Headers:      makeHeaders(mode),
+				Body:         preflightBody,
+				Secrets:      []string{key},
+			})
+			if reqErr != nil {
+				return nil, buildConnectError(msgEndpoint, reqErr, key, proxyCfg)
+			}
+			status := probeRes.StatusCode
+			suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
+			lowerMsg := strings.ToLower(probeRes.ErrorMessage)
+			switch {
+			case status == http.StatusUnauthorized || status == http.StatusForbidden:
+				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, probeRes.ErrorMessage, probeRes.RequestID
+				continue
+			case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+				if isModelNotFoundMessage(lowerMsg) {
+					return nil, &UnsupportedModelError{
+						Protocol: ProtocolAnthropicMessages, ResolvedBaseURL: base, AuthMode: mode,
+						RejectedModel: probeModel, Models: discoveredModels, StatusCode: status, Endpoint: msgEndpoint, Suffix: suffix,
+					}
+				}
+				return &ModelsResult{
+					ResolvedBaseURL: base, AuthMode: mode, Models: discoveredModels,
+					SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
+				}, nil
+			case status == http.StatusTooManyRequests || (status >= 200 && status < 300):
+				if probeRes.HasErrorPayload && (strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "authentication")) {
+					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+					continue
+				}
+				return &ModelsResult{
+					ResolvedBaseURL: base, AuthMode: mode, Models: discoveredModels,
+					SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
+				}, nil
+			case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+				if isModelNotFoundMessage(lowerMsg) {
+					return nil, &UnsupportedModelError{
+						Protocol: ProtocolAnthropicMessages, ResolvedBaseURL: base, AuthMode: mode,
+						RejectedModel: probeModel, Models: discoveredModels, StatusCode: status, Endpoint: msgEndpoint, Suffix: suffix,
+					}
+				}
+				return nil, &ui.UserError{
+					Title: "该服务商未开放 Anthropic Messages 接口",
+					Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", msgEndpoint, status, suffix),
+					Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+				}
+			default:
+				return nil, &ui.UserError{
+					Title: "服务商接口返回异常",
+					Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", msgEndpoint, status, suffix),
+					Fix:   []string{"稍后重试，或检查服务商状态页是否正常运行。"},
+				}
 			}
 		}
 	}

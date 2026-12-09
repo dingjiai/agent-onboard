@@ -284,3 +284,71 @@ func TestWave4CodexResponsesPreflightCatchesChatOnlyAndPublicModelsFakeKey(t *te
 		t.Fatalf("expected valid key to pass zero-billing preflight, got res=%+v err=%v", okRes, err)
 	}
 }
+
+func TestProbeAnthropicPublicModelsAndMessagesPreflight(t *testing.T) {
+	t.Run("public /v1/models does not lock out Bearer fallback on count_tokens", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/models":
+				_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+			case "/v1/messages/count_tokens":
+				if r.Header.Get("Authorization") == "Bearer sk-valid-bearer" {
+					_, _ = w.Write([]byte(`{"input_tokens":5}`))
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+			Protocol: ProtocolAnthropicMessages, BaseURL: srv.URL, APIKey: "sk-valid-bearer",
+		})
+		if err != nil {
+			t.Fatalf("expected Bearer fallback to succeed, got %v", err)
+		}
+		if res.AuthMode != AuthModeBearer {
+			t.Fatalf("AuthMode = %q, want %q", res.AuthMode, AuthModeBearer)
+		}
+	})
+
+	t.Run("count_tokens 404 falls back to zero-billing /v1/messages preflight", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/v1/messages" {
+				if r.Header.Get("Authorization") != "Bearer sk-glm-valid" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":{"message":"unauthorized"}}`))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"messages: field required"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		// Fake key must be rejected instead of passing on count_tokens 404.
+		if _, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+			Protocol: ProtocolAnthropicMessages, BaseURL: srv.URL, APIKey: "sk-fake-invalid-key",
+		}); err == nil {
+			t.Fatal("expected fake key to fail when count_tokens returns 404")
+		}
+
+		// Valid Bearer key must pass and lock AuthModeBearer.
+		res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+			Protocol: ProtocolAnthropicMessages, BaseURL: srv.URL, APIKey: "sk-glm-valid",
+		})
+		if err != nil {
+			t.Fatalf("expected valid Bearer key to pass /v1/messages preflight, got %v", err)
+		}
+		if res.AuthMode != AuthModeBearer {
+			t.Fatalf("AuthMode = %q, want %q", res.AuthMode, AuthModeBearer)
+		}
+	})
+}

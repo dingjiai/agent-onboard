@@ -19,13 +19,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const (
-	managedNodeShimMarker       = "REM agent-onboard:managed-node"
-	managedNodeShimTargetMarker = "REM agent-onboard:managed-node-target"
-)
+const managedNodeShimMarker = "REM agent-onboard:managed-node"
 
-// NpmPackageInstaller installs any npm-based agent CLI package into an isolated
-// user-level npm prefix (<AppHome>/agents/<id>/npm) via domestic/official npm registries.
+// NpmPackageInstaller installs an npm-based agent CLI into an isolated user-level prefix.
 type NpmPackageInstaller struct {
 	AppHome        string
 	InstallDir     string
@@ -53,22 +49,19 @@ func (n *NpmPackageInstaller) ID() string {
 }
 
 func (n *NpmPackageInstaller) DisplayName() string {
-	if d := strings.TrimSpace(n.DisplayNameStr); d != "" {
-		return d
-	}
-	if pkg := strings.TrimSpace(n.PackageName); pkg != "" {
-		return pkg
+	for _, s := range []string{n.DisplayNameStr, n.PackageName} {
+		if t := strings.TrimSpace(s); t != "" {
+			return t
+		}
 	}
 	return "npm CLI"
 }
 
-// ManagedInstallDir joins appHome with an adapter's declarative ManagedSubdir.
 func ManagedInstallDir(appHome, managedSubdir string) string {
-	sub := strings.TrimSpace(managedSubdir)
-	if sub == "" {
-		sub = "agents/default/npm"
+	if sub := strings.TrimSpace(managedSubdir); sub != "" {
+		return filepath.Join(filepath.Clean(appHome), filepath.FromSlash(sub))
 	}
-	return filepath.Join(filepath.Clean(appHome), filepath.FromSlash(sub))
+	return filepath.Join(filepath.Clean(appHome), "agents", "default", "npm")
 }
 
 func (n *NpmPackageInstaller) resolvedInstallDir() string {
@@ -86,12 +79,12 @@ func (n *NpmPackageInstaller) resolvedRegistries() []string {
 	if explicit := strings.TrimSpace(n.NpmRegistry); explicit != "" {
 		return []string{explicit}
 	}
-	source := DefaultNpmRegistries
+	src := DefaultNpmRegistries
 	if len(n.NpmRegistries) > 0 {
-		source = n.NpmRegistries
+		src = n.NpmRegistries
 	}
-	out := make([]string, 0, len(source))
-	for _, r := range source {
+	var out []string
+	for _, r := range src {
 		if clean := strings.TrimSpace(r); clean != "" {
 			out = append(out, clean)
 		}
@@ -104,7 +97,7 @@ func (n *NpmPackageInstaller) resolvedRegistries() []string {
 
 func (n *NpmPackageInstaller) managedNodeDir() string {
 	if n.State != nil {
-		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
+		if rt := n.State.Runtimes["node"]; rt != nil {
 			return strings.TrimSpace(rt.InstallDir)
 		}
 	}
@@ -115,21 +108,15 @@ func ensureEmptyFile(path string) error {
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
 		return nil
 	}
-	return os.WriteFile(path, []byte{}, 0o600)
+	return os.WriteFile(path, nil, 0o600)
 }
 
-// Install runs npm install -g <PackageName> with multi-registry failover, isolated npmrc/cache,
-// direct node.exe <npm-cli.js> invocation (bypassing cmd.exe), and managed-Node pinning on Windows.
 func (n *NpmPackageInstaller) Install(ctx context.Context) error {
-	pkgName := strings.TrimSpace(n.PackageName)
-	binName := strings.TrimSpace(n.BinaryName)
+	pkgName, binName := strings.TrimSpace(n.PackageName), strings.TrimSpace(n.BinaryName)
 	if pkgName == "" || binName == "" {
 		return errors.New("npm 安装参数不完整：PackageName 和 BinaryName 均不能为空")
 	}
-	label := n.DisplayName()
-
-	appHome := strings.TrimSpace(n.AppHome)
-	installDir := n.resolvedInstallDir()
+	label, appHome, installDir := n.DisplayName(), strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
 	if appHome != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, installDir); err != nil {
 			return fmt.Errorf("校验 %s 安装目录安全边界失败：%w", label, err)
@@ -145,10 +132,10 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		return fmt.Errorf("创建 npm 隔离缓存目录失败：%w", err)
 	}
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
+	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
 	if err := ensureEmptyFile(emptyNpmrc); err != nil {
 		return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
 	}
-	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
 	if err := ensureEmptyFile(emptyGlobalNpmrc); err != nil {
 		return fmt.Errorf("创建隔离全局 npmrc 文件失败：%w", err)
 	}
@@ -158,21 +145,15 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
-	var proxyCfg netutil.ProxyConfig
+	proxyCfg := netutil.ProxyConfig{}
 	if n.ProxyConfig != nil {
 		proxyCfg = *n.ProxyConfig
 	} else {
 		proxyCfg = netutil.ResolveProxy(ctx)
 	}
-
 	extraEnv := []string{
-		"CI=1",
-		"FORCE_COLOR=0",
-		"npm_config_yes=true",
-		"npm_config_update_notifier=false",
-		"npm_config_userconfig=" + emptyNpmrc,
-		"npm_config_globalconfig=" + emptyGlobalNpmrc,
-		"npm_config_cache=" + npmCacheDir,
+		"CI=1", "FORCE_COLOR=0", "npm_config_yes=true", "npm_config_update_notifier=false",
+		"npm_config_userconfig=" + emptyNpmrc, "npm_config_globalconfig=" + emptyGlobalNpmrc, "npm_config_cache=" + npmCacheDir,
 	}
 	if _, ok := os.LookupEnv("NODE_USE_SYSTEM_CA"); !ok {
 		extraEnv = append(extraEnv, "NODE_USE_SYSTEM_CA=1")
@@ -180,27 +161,15 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
 
 	registries := n.resolvedRegistries()
-	var (
-		summaries []string
-		rawErrs   []error
-		installed bool
-	)
+	var summaries []string
+	var rawErrs []error
+	installed := false
 	for i, registry := range registries {
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		args := make([]string, 0, len(prefixArgs)+8)
-		args = append(args, prefixArgs...)
-		args = append(args,
-			"install", "-g", pkgName,
-			"--registry="+registry,
-			"--prefix", installDir,
-			"--include=optional",
-			"--no-audit",
-			"--no-fund",
-		)
-		var (
-			out    string
-			runErr error
-		)
+		args := append(append([]string{}, prefixArgs...),
+			"install", "-g", pkgName, "--registry="+registry, "--prefix", installDir, "--include=optional", "--no-audit", "--no-fund")
+		var out string
+		var runErr error
 		if n.Runner != nil {
 			out, runErr = n.Runner(installCtx, cmdBin, args, extraEnv)
 		} else {
@@ -211,10 +180,10 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			installed = true
 			break
 		}
-		redactedTail := trimTail(ui.ScrubLogText(out), 300)
-		if redactedTail != "" {
-			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, redactedTail))
-			rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, redactedTail))
+		tail := trimTail(ui.ScrubLogText(out), 300)
+		if tail != "" {
+			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, tail))
+			rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, tail))
 		} else {
 			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, registry, runErr))
 			rawErrs = append(rawErrs, fmt.Errorf("%s: %w", registry, runErr))
@@ -223,7 +192,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			break
 		}
 	}
-
 	if !installed {
 		return &ui.UserError{
 			Title: fmt.Sprintf("安装 %s 失败", label),
@@ -237,17 +205,12 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	agentID := strings.TrimSpace(n.AgentID)
-	managedNode := n.managedNodeDir()
-
-	// Record disk installation immediately so uninstall cleans installDir if post-install verification fails.
+	agentID, managedNode := strings.TrimSpace(n.AgentID), n.managedNodeDir()
 	if n.State != nil && agentID != "" {
 		ag := n.State.EnsureAgent(agentID)
-		ag.InstallKind = state.InstallKindNpm
-		ag.ManagedInstall = true
-		ag.InstallDir = installDir
+		ag.InstallKind, ag.ManagedInstall, ag.InstallDir = state.InstallKindNpm, true, installDir
 	}
-	saveStateBestEffort := func() {
+	saveBestEffort := func() {
 		if n.State != nil && appHome != "" {
 			_ = state.Save(appHome, n.State)
 		}
@@ -256,49 +219,36 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	binDir := installDir
 	if runtime.GOOS != "windows" {
 		binDir = filepath.Join(installDir, "bin")
-	} else {
-		ps1Shim := filepath.Join(installDir, binName+".ps1")
-		if appHome != "" {
-			_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
-		} else {
-			_ = fsutil.RemoveAllWithRetry(ps1Shim)
-		}
-		if managedNode != "" {
-			if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
-				saveStateBestEffort()
-				return &ui.UserError{
-					Title: fmt.Sprintf("加固 %s 启动脚本失败", label),
-					Cause: err.Error(),
-					Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
-					Err:   err,
-				}
-			}
+	} else if err := n.fixWindowsShims(appHome, installDir, binName, managedNode); err != nil {
+		saveBestEffort()
+		return &ui.UserError{
+			Title: fmt.Sprintf("加固 %s 启动脚本失败", label),
+			Cause: err.Error(),
+			Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
+			Err:   err,
 		}
 	}
 
 	installedBin := n.resolveInstalledBinary(binDir)
 	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer verCancel()
-	var (
-		verOut string
-		verErr error
-	)
+	var verOut string
+	var verErr error
 	if n.Runner != nil {
 		verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
 	} else {
-		var probeExtraEnv []string
+		var probeEnv []string
 		if managedNode != "" {
-			curPath := os.Getenv("PATH")
-			if curPath != "" {
-				probeExtraEnv = []string{"PATH=" + managedNode + string(os.PathListSeparator) + curPath}
+			if cur := os.Getenv("PATH"); cur != "" {
+				probeEnv = []string{"PATH=" + managedNode + string(os.PathListSeparator) + cur}
 			} else {
-				probeExtraEnv = []string{"PATH=" + managedNode}
+				probeEnv = []string{"PATH=" + managedNode}
 			}
 		}
-		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeExtraEnv)
+		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeEnv)
 	}
 	if verErr != nil {
-		saveStateBestEffort()
+		saveBestEffort()
 		return &ui.UserError{
 			Title: fmt.Sprintf("%s 安装后验证失败", label),
 			Cause: fmt.Sprintf("执行 %s --version 失败：%v（%s）", installedBin, verErr, strings.TrimSpace(verOut)),
@@ -313,7 +263,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	}
 	added, err := AddUserPathEntries(pathStore, []string{binDir})
 	if err != nil {
-		saveStateBestEffort()
+		saveBestEffort()
 		return &ui.UserError{
 			Title: fmt.Sprintf("将 %s 加入用户 PATH 失败", label),
 			Cause: err.Error(),
@@ -321,7 +271,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			Err:   err,
 		}
 	}
-
 	if n.State != nil {
 		if agentID != "" {
 			ag := n.State.EnsureAgent(agentID)
@@ -343,38 +292,38 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	return nil
 }
 
-// ReconcileManagedInstall idempotently repairs Windows PowerShell/.cmd shims,
-// user PATH entries, and state tracking when an already-installed binary resides
-// inside this installer's managed prefix directory.
-func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPath string, usingManagedNode bool) (binDir string, reconciled bool, err error) {
+func (n *NpmPackageInstaller) fixWindowsShims(appHome, installDir, binName, managedNode string) error {
+	ps1Shim := filepath.Join(installDir, binName+".ps1")
+	if appHome != "" {
+		_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
+	} else {
+		_ = fsutil.RemoveAllWithRetry(ps1Shim)
+	}
+	if managedNode != "" {
+		return PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode)
+	}
+	return nil
+}
+
+func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPath string, usingManagedNode bool) (string, bool, error) {
 	installDir := n.resolvedInstallDir()
-	if strings.TrimSpace(installDir) == "" || !isInsideManagedDir(detectedBinaryPath, installDir, targetOS) {
+	if strings.TrimSpace(installDir) == "" || !fsutil.IsSameOrDescendant(installDir, detectedBinaryPath) {
 		return "", false, nil
 	}
 	goos := strings.TrimSpace(targetOS)
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	appHome := strings.TrimSpace(n.AppHome)
-	binName := strings.TrimSpace(n.BinaryName)
-	binDir = installDir
+	binDir := installDir
 	if !strings.EqualFold(goos, "windows") {
 		binDir = filepath.Join(installDir, "bin")
-	} else if binName != "" {
-		ps1Shim := filepath.Join(installDir, binName+".ps1")
-		if appHome != "" {
-			_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
-		} else {
-			_ = fsutil.RemoveAllWithRetry(ps1Shim)
-		}
-		if managedNode := n.managedNodeDir(); managedNode != "" {
-			if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
-				return "", false, &ui.UserError{
-					Title: fmt.Sprintf("加固 %s 启动脚本失败", n.DisplayName()),
-					Cause: err.Error(),
-					Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
-					Err:   err,
-				}
+	} else if binName := strings.TrimSpace(n.BinaryName); binName != "" {
+		if err := n.fixWindowsShims(strings.TrimSpace(n.AppHome), installDir, binName, n.managedNodeDir()); err != nil {
+			return "", false, &ui.UserError{
+				Title: fmt.Sprintf("加固 %s 启动脚本失败", n.DisplayName()),
+				Cause: err.Error(),
+				Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
+				Err:   err,
 			}
 		}
 	}
@@ -383,17 +332,14 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	added, addErr := AddUserPathEntries(pathStore, []string{binDir})
-	if addErr != nil {
-		return "", false, addErr
+	added, err := AddUserPathEntries(pathStore, []string{binDir})
+	if err != nil {
+		return "", false, err
 	}
-
 	if n.State != nil {
 		if agentID := strings.TrimSpace(n.AgentID); agentID != "" {
 			ag := n.State.EnsureAgent(agentID)
-			ag.InstallKind = state.InstallKindNpm
-			ag.ManagedInstall = true
-			ag.InstallDir = installDir
+			ag.InstallKind, ag.ManagedInstall, ag.InstallDir = state.InstallKindNpm, true, installDir
 			for _, p := range added {
 				n.State.AddAgentPathEntry(agentID, p)
 			}
@@ -406,59 +352,31 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	return binDir, true, nil
 }
 
-func isInsideManagedDir(filePath, dirPath, targetOS string) bool {
-	if strings.TrimSpace(filePath) == "" || strings.TrimSpace(dirPath) == "" {
-		return false
-	}
-	fp := filepath.Clean(filePath)
-	dp := filepath.Clean(dirPath)
-	if runtime.GOOS == "windows" || strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
-		fp = strings.ToLower(fp)
-		dp = strings.ToLower(dp)
-	}
-	rel, err := filepath.Rel(dp, fp)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// Uninstall removes the managed npm install directory strictly within AppHome
-// and clears agent install state.
 func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
-	appHome := strings.TrimSpace(n.AppHome)
-	installDir := n.resolvedInstallDir()
+	appHome, installDir := strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
 	if n.State != nil {
-		if id := strings.TrimSpace(n.AgentID); id != "" {
-			if ag := n.State.Agents[id]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
-				installDir = strings.TrimSpace(ag.InstallDir)
-			}
+		if ag := n.State.Agents[strings.TrimSpace(n.AgentID)]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
+			installDir = strings.TrimSpace(ag.InstallDir)
 		}
 	}
 	if err := fsutil.RemoveStrictDescendant(appHome, installDir); err != nil {
 		return fmt.Errorf("删除托管 %s 目录失败：%w", n.DisplayName(), err)
 	}
 	if n.State != nil {
-		if id := strings.TrimSpace(n.AgentID); id != "" {
-			if ag := n.State.Agents[id]; ag != nil {
-				ag.ManagedInstall = false
-				ag.InstallDir = ""
-			}
+		if ag := n.State.Agents[strings.TrimSpace(n.AgentID)]; ag != nil {
+			ag.ManagedInstall, ag.InstallDir = false, ""
 		}
 	}
 	return nil
 }
 
-// PinNpmCmdToManagedNode idempotently patches an npm-generated *.cmd shim on Windows
-// so it invokes managed <nodeDir>\node.exe directly before falling back to bare `node` on PATH,
-// staying safe across Chinese CP936/CP65001, DelayedExpansion (/v:on), and exit codes.
+// PinNpmCmdToManagedNode idempotently rewrites an npm-generated *.cmd shim on Windows
+// into a clean deterministic launcher that prefers managed <nodeDir>\node.exe before PATH.
 func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
-	cmdPath = strings.TrimSpace(cmdPath)
-	managedNodeDir = strings.TrimSpace(managedNodeDir)
+	cmdPath, managedNodeDir = strings.TrimSpace(cmdPath), strings.TrimSpace(managedNodeDir)
 	if cmdPath == "" || managedNodeDir == "" {
 		return nil
 	}
-
 	raw, err := os.ReadFile(cmdPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -466,147 +384,43 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		}
 		return err
 	}
-
 	content := string(raw)
-	lowerContent := strings.ToLower(content)
-	if !strings.Contains(lowerContent, `set "_prog=node"`) &&
-		!strings.Contains(content, managedNodeShimMarker) &&
-		!strings.Contains(content, managedNodeShimTargetMarker) {
+	lower := strings.ToLower(content)
+	if !strings.Contains(lower, `set "_prog=node"`) && !strings.Contains(content, managedNodeShimMarker) {
+		return nil
+	}
+	launchTail := extractNpmLaunchTail(content)
+	if launchTail == "" {
 		return nil
 	}
 
-	hasDP0 := strings.Contains(lowerContent, "dp0=%~dp0")
-	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir, hasDP0)
-
-	lines := stripManagedNodePinBlocks(strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n"))
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-		switch strings.ToLower(trimmed) {
-		case "setlocal":
-			lines[i] = prefix + "SETLOCAL DISABLEDELAYEDEXPANSION"
-		case "@setlocal":
-			lines[i] = prefix + "@SETLOCAL DISABLEDELAYEDEXPANSION"
-		case "set dp0=%~dp0":
-			lines[i] = prefix + `SET "dp0=%~dp0"`
-		case "@set dp0=%~dp0":
-			lines[i] = prefix + `@SET "dp0=%~dp0"`
-		}
-	}
-
-	ifExistIdx := findNpmIfExistLine(lines)
-	launchTail := extractNpmLaunchTail(lines)
-	var outLines []string
-	if ifExistIdx >= 0 && launchTail != "" {
-		hasTrailingNL := len(lines) > 0 && lines[len(lines)-1] == ""
-		for len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		guardLines := []string{
-			managedNodeShimMarker,
-			fmt.Sprintf(`IF NOT EXIST "%%dp0%%\node.exe" IF EXIST "%s" GOTO ao_managed_node`, nodeRef),
-		}
-		targetLines := []string{
-			managedNodeShimTargetMarker,
-			"GOTO :EOF",
-			":ao_managed_node",
-			fmt.Sprintf(`"%s"  %s`, nodeRef, launchTail),
-		}
-		outLines = make([]string, 0, len(lines)+len(guardLines)+len(targetLines)+1)
-		outLines = append(outLines, lines[:ifExistIdx]...)
-		outLines = append(outLines, guardLines...)
-		outLines = append(outLines, lines[ifExistIdx:]...)
-		outLines = append(outLines, targetLines...)
-		if hasTrailingNL {
-			outLines = append(outLines, "")
-		}
-	} else {
-		insertIdx := -1
-		for i, line := range lines {
-			l := strings.TrimSpace(strings.ToLower(line))
-			if strings.HasPrefix(l, "endlocal") || strings.HasPrefix(l, "@endlocal") {
-				insertIdx = i
-				break
-			}
-		}
-		if insertIdx < 0 {
-			for i, line := range lines {
-				if strings.Contains(strings.ToLower(line), `set "_prog=node"`) {
-					insertIdx = i + 1
-					break
-				}
-			}
-		}
-		if insertIdx < 0 {
-			return nil
-		}
-		pinLines := []string{
-			managedNodeShimMarker,
-			fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
-		}
-		outLines = make([]string, 0, len(lines)+len(pinLines))
-		outLines = append(outLines, lines[:insertIdx]...)
-		outLines = append(outLines, pinLines...)
-		outLines = append(outLines, lines[insertIdx:]...)
-	}
-
-	patched := strings.Join(outLines, "\r\n")
+	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir)
+	patched := strings.Join([]string{
+		"@ECHO off",
+		"SETLOCAL DISABLEDELAYEDEXPANSION",
+		`SET "dp0=%~dp0"`,
+		managedNodeShimMarker,
+		`SET "_prog=node"`,
+		fmt.Sprintf(`IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
+		`IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`,
+		`"%_prog%"  ` + launchTail,
+		"",
+	}, "\r\n")
 	if patched == content {
 		return nil
 	}
 	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
 }
 
-func stripManagedNodePinBlocks(lines []string) []string {
-	cleaned := make([]string, 0, len(lines))
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == managedNodeShimMarker {
-			if i+1 < len(lines) && strings.Contains(strings.ToUpper(lines[i+1]), `IF EXIST "`) {
-				i++
-			}
-			continue
-		}
-		if trimmed == managedNodeShimTargetMarker {
-			i++
-			for i < len(lines) {
-				t := strings.TrimSpace(strings.ToLower(lines[i]))
-				if t == "goto :eof" {
-					i++
-					continue
-				}
-				if t == ":ao_managed_node" {
-					i += 2
-				}
-				break
-			}
-			i--
-			continue
-		}
-		cleaned = append(cleaned, lines[i])
-	}
-	return cleaned
-}
-
-func findNpmIfExistLine(lines []string) int {
-	for i, line := range lines {
-		trimmed := strings.TrimLeft(strings.TrimSpace(strings.ToLower(line)), "@")
-		if strings.HasPrefix(trimmed, "if exist") && strings.Contains(trimmed, `%dp0%\node.exe`) {
-			return i
-		}
-	}
-	return -1
-}
-
-func extractNpmLaunchTail(lines []string) string {
+func extractNpmLaunchTail(content string) string {
 	const progToken = `"%_prog%"`
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		trimmed := strings.TrimLeft(strings.TrimSpace(lower), "@")
-		if !strings.HasPrefix(trimmed, "endlocal") {
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		low := strings.ToLower(line)
+		trimmed := strings.TrimLeft(strings.TrimSpace(low), "@")
+		if !strings.HasPrefix(trimmed, "endlocal") && !strings.HasPrefix(trimmed, progToken) {
 			continue
 		}
-		if idx := strings.Index(lower, progToken); idx >= 0 {
+		if idx := strings.Index(low, progToken); idx >= 0 {
 			if tail := strings.TrimSpace(line[idx+len(progToken):]); tail != "" {
 				return tail
 			}
@@ -615,140 +429,73 @@ func extractNpmLaunchTail(lines []string) string {
 	return ""
 }
 
-func resolveAppHomeFromManagedNodeDir(cleanNodeDir string) string {
-	parent := normalizeDirPath(filepath.Dir(cleanNodeDir))
-	if parent == "" || parent == cleanNodeDir {
-		return ""
+func resolveBatchNodeRef(cmdPath, managedNodeDir string) string {
+	trimmed := strings.TrimSpace(managedNodeDir)
+	nodeExe := filepath.Join(filepath.Clean(trimmed), "node.exe")
+	if strings.Contains(trimmed, `\`) {
+		nodeExe = strings.TrimRight(trimmed, `\`) + `\node.exe`
 	}
-	if strings.EqualFold(filepath.Base(parent), "runtimes") {
-		grandParent := normalizeDirPath(filepath.Dir(parent))
-		if grandParent != "" && grandParent != parent {
-			return grandParent
-		}
-	}
-	return parent
-}
-
-func resolveBatchNodeRef(cmdPath, managedNodeDir string, allowRelativeDP0 bool) string {
-	managedNodeExe := joinWindowsNodeExe(managedNodeDir)
-
-	if allowRelativeDP0 {
-		cleanCmdDir := normalizeDirPath(filepath.Dir(cmdPath))
-		cleanNodeDir := normalizeDirPath(managedNodeDir)
-		appHome := resolveAppHomeFromManagedNodeDir(cleanNodeDir)
-		if appHome != "" {
-			insideAgents := isDescendantOf(cleanCmdDir, normalizeDirPath(filepath.Join(appHome, "agents")))
-			sameAppHomeChild := sameDirPath(normalizeDirPath(filepath.Dir(cleanCmdDir)), appHome)
-			if insideAgents || sameAppHomeChild {
-				if rel, err := filepath.Rel(cleanCmdDir, managedNodeExe); err == nil && rel != "" && isASCII(rel) {
-					rel = strings.ReplaceAll(rel, "/", `\`)
-					return "%dp0%" + escapeBatchPercent(rel)
-				}
+	escape := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+	isASCII := func(s string) bool {
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				return false
 			}
 		}
+		return true
 	}
-
-	if !isASCII(managedNodeExe) {
-		if shortExe, ok := tryWindowsShortPath(managedNodeExe); ok && shortExe != "" && isASCII(shortExe) {
-			return escapeBatchPercent(shortExe)
+	if rel, err := filepath.Rel(filepath.Dir(cmdPath), nodeExe); err == nil && rel != "" && isASCII(rel) && !filepath.IsAbs(rel) && strings.Count(rel, "..") <= 3 {
+		return "%dp0%" + escape(strings.ReplaceAll(rel, "/", `\`))
+	}
+	if !isASCII(nodeExe) {
+		if shortExe, ok := tryWindowsShortPath(nodeExe); ok && shortExe != "" && isASCII(shortExe) {
+			return escape(shortExe)
 		}
 		if shortDir, ok := tryWindowsShortPath(managedNodeDir); ok && shortDir != "" && isASCII(shortDir) {
-			return escapeBatchPercent(joinWindowsNodeExe(shortDir))
+			return escape(strings.TrimRight(shortDir, `\`) + `\node.exe`)
 		}
 	}
-	return escapeBatchPercent(managedNodeExe)
+	return escape(nodeExe)
 }
 
-func isDescendantOf(childDir, parentDir string) bool {
-	if childDir == "" || parentDir == "" || sameDirPath(childDir, parentDir) {
-		return false
-	}
-	rel, err := filepath.Rel(parentDir, childDir)
-	if err != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
-		return false
-	}
-	return true
-}
-
-func escapeBatchPercent(s string) string {
-	return strings.ReplaceAll(s, "%", "%%")
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-func joinWindowsNodeExe(managedNodeDir string) string {
-	trimmed := strings.TrimSpace(managedNodeDir)
-	if strings.Contains(trimmed, `\`) {
-		return strings.TrimRight(trimmed, `\`) + `\node.exe`
-	}
-	return filepath.Join(filepath.Clean(trimmed), "node.exe")
-}
-
-// findNpmCommand prefers invoking node.exe directly with npm-cli.js (bypassing cmd.exe),
-// falling back to npm.cmd / npm only when npm-cli.js cannot be located.
 func (n *NpmPackageInstaller) findNpmCommand() (string, []string, error) {
 	lookPath := n.LookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-
 	managedNode := RuntimeDir(n.AppHome, "node")
 	if fromState := n.managedNodeDir(); fromState != "" {
 		managedNode = fromState
 	}
-
 	if managedNode != "" {
-		managedDirect := [][2]string{
-			{
-				filepath.Join(managedNode, "node.exe"),
-				filepath.Join(managedNode, "node_modules", "npm", "bin", "npm-cli.js"),
-			},
-			{
-				filepath.Join(managedNode, "bin", "node"),
-				filepath.Join(managedNode, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-			},
-		}
-		for _, pair := range managedDirect {
+		for _, pair := range [][2]string{
+			{filepath.Join(managedNode, "node.exe"), filepath.Join(managedNode, "node_modules", "npm", "bin", "npm-cli.js")},
+			{filepath.Join(managedNode, "bin", "node"), filepath.Join(managedNode, "lib", "node_modules", "npm", "bin", "npm-cli.js")},
+		} {
 			if fileExists(pair[0]) && fileExists(pair[1]) {
 				return pair[0], []string{pair[1]}, nil
 			}
 		}
-
-		for _, p := range []string{
-			filepath.Join(managedNode, "npm.cmd"),
-			filepath.Join(managedNode, "npm.exe"),
-			filepath.Join(managedNode, "npm"),
-			filepath.Join(managedNode, "bin", "npm"),
-		} {
+		for _, p := range []string{filepath.Join(managedNode, "npm.cmd"), filepath.Join(managedNode, "npm.exe"), filepath.Join(managedNode, "npm"), filepath.Join(managedNode, "bin", "npm")} {
 			if fileExists(p) {
 				return p, nil, nil
 			}
 		}
 	}
-
 	if nodePath, err := lookPath("node"); err == nil && nodePath != "" {
-		sysNodeDir := filepath.Dir(nodePath)
+		sysDir := filepath.Dir(nodePath)
 		for _, cliJS := range []string{
-			filepath.Join(sysNodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
-			filepath.Join(filepath.Dir(sysNodeDir), "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+			filepath.Join(sysDir, "node_modules", "npm", "bin", "npm-cli.js"),
+			filepath.Join(filepath.Dir(sysDir), "lib", "node_modules", "npm", "bin", "npm-cli.js"),
 		} {
 			if fileExists(cliJS) {
 				return nodePath, []string{cliJS}, nil
 			}
 		}
 	}
-
 	if p, err := lookPath("npm"); err == nil && p != "" {
 		return p, nil, nil
 	}
-
 	return "", nil, &ui.UserError{
 		Title: "未找到可用的 npm 命令",
 		Cause: "在托管 Node 目录和系统 PATH 中均未检测到 npm。",
@@ -760,8 +507,7 @@ func (n *NpmPackageInstaller) resolveInstalledBinary(binDir string) string {
 	binName := strings.TrimSpace(n.BinaryName)
 	if runtime.GOOS == "windows" {
 		for _, name := range []string{binName + ".exe", binName + ".cmd", binName} {
-			p := filepath.Join(binDir, name)
-			if fileExists(p) {
+			if p := filepath.Join(binDir, name); fileExists(p) {
 				return p
 			}
 		}
@@ -771,11 +517,10 @@ func (n *NpmPackageInstaller) resolveInstalledBinary(binDir string) string {
 }
 
 func sanitizeNpmBaseEnv(base []string) []string {
-	scrubbed := cmdutil.ScrubEnvPrefixExcept(base, "npm_config_", "npm_config_cafile", "npm_config_ca")
-	return cmdutil.UnsetEnv(scrubbed, "NODE_OPTIONS", "NODE_ENV")
+	return cmdutil.UnsetEnv(cmdutil.ScrubEnvPrefixExcept(base, "npm_config_", "npm_config_cafile", "npm_config_ca"), "NODE_OPTIONS", "NODE_ENV")
 }
 
-func runNpmInstallCommand(ctx context.Context, workDir, name string, args []string, extraEnv []string) (string, error) {
+func runNpmInstallCommand(ctx context.Context, workDir, name string, args, extraEnv []string) (string, error) {
 	cmd, err := cmdutil.PrepareCommandWithBaseEnv(ctx, name, args, sanitizeNpmBaseEnv(os.Environ()), extraEnv)
 	if err != nil {
 		return "", err
@@ -794,10 +539,10 @@ func fileExists(path string) bool {
 
 func trimTail(s string, maxLen int) string {
 	t := strings.TrimSpace(s)
-	if maxLen <= 0 {
-		return ""
-	}
-	if len(t) <= maxLen {
+	if maxLen <= 0 || len(t) <= maxLen {
+		if maxLen <= 0 {
+			return ""
+		}
 		return t
 	}
 	idx := len(t) - maxLen

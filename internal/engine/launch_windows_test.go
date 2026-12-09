@@ -3,20 +3,22 @@
 package engine
 
 import (
-	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestBuildCmdStartArgsUsesExplicitEmptyTitle(t *testing.T) {
-	psArgs := buildCmdStartArgs(`C:\Users\Alice\Desktop\AI-Workspace`, `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, `C:\Windows\System32\cmd.exe`, "codex")
-	wantPS := []string{"/c", "start", "", "/D", `C:\Users\Alice\Desktop\AI-Workspace`, `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", "codex"}
-	if !reflect.DeepEqual(psArgs, wantPS) {
-		t.Fatalf("buildCmdStartArgs(ps) = %v, want %v", psArgs, wantPS)
+func TestExpandWindowsEnvVarsInBuildWorkspaceEnv(t *testing.T) {
+	t.Setenv("AO_TEST_ROOT", `C:\Users\TestUser`)
+	got := expandWindowsEnvVars(`%AO_TEST_ROOT%\AppData\Local\agent-onboard\bin`)
+	want := `C:\Users\TestUser\AppData\Local\agent-onboard\bin`
+	if got != want {
+		t.Fatalf("expandWindowsEnvVars = %q, want %q", got, want)
 	}
-
-	cmdArgs := buildCmdStartArgs(`C:\Users\Alice\Desktop\AI-Workspace`, "", `C:\Windows\System32\cmd.exe`, "claude")
-	wantCmd := []string{"/c", "start", "", "/D", `C:\Users\Alice\Desktop\AI-Workspace`, `C:\Windows\System32\cmd.exe`, "/k", "claude"}
-	if !reflect.DeepEqual(cmdArgs, wantCmd) {
-		t.Fatalf("buildCmdStartArgs(cmd) = %v, want %v", cmdArgs, wantCmd)
+	// Literal single '%' or unknown var stays intact.
+	if same := expandWindowsEnvVars(`C:\Users\100%dev\bin`); same != `C:\Users\100%dev\bin` {
+		t.Fatalf("literal percent mangled: %q", same)
+	}
+	if !strings.Contains(expandWindowsEnvVars(`%AO_TEST_ROOT%\node`), `TestUser\node`) {
+		t.Fatal("expected expanded path")
 	}
 }

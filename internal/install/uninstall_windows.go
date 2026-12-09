@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -31,24 +32,7 @@ func resolveSystemExe(name string) string {
 	return cmdutil.ResolveSystemExe(nil, name)
 }
 
-func isSameOrSubDir(candidate, base string) bool {
-	cleanCand := filepath.Clean(strings.TrimSpace(candidate))
-	cleanBase := filepath.Clean(strings.TrimSpace(base))
-	if cleanCand == "" || cleanCand == "." || cleanBase == "" || cleanBase == "." {
-		return false
-	}
-	if absCand, err := filepath.Abs(cleanCand); err == nil {
-		cleanCand = absCand
-	}
-	if absBase, err := filepath.Abs(cleanBase); err == nil {
-		cleanBase = absBase
-	}
-	rel, err := filepath.Rel(strings.ToLower(cleanBase), strings.ToLower(cleanCand))
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
-}
+func isSameOrSubDir(candidate, base string) bool { return fsutil.IsSameOrDescendant(base, candidate) }
 
 func resolveDeferredWorkDir(appHome, binDir string) string {
 	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))

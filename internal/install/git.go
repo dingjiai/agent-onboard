@@ -289,45 +289,14 @@ func (g *GitInstaller) downloadArchive(
 	assetName, expectedHash, cacheDir string,
 ) (string, error) {
 	sfxPath := filepath.Join(cacheDir, assetName)
-	var (
-		summaries []string
-		rawErrs   []error
-		lastErr   error
-	)
-
-	for i, mirror := range mirrors {
-		archiveURL := fmt.Sprintf("%s/%s/%s", mirror, PinnedGitTag, assetName)
-		err := download.FetchFile(ctx, download.Options{
-			URL:            archiveURL,
-			DestPath:       sfxPath,
-			ExpectedSHA256: expectedHash,
-			HTTPClient:     client,
-			Progress:       g.Progress,
-		})
-		if err == nil {
-			return sfxPath, nil
-		}
-		_ = fsutil.RemoveAllWithRetry(sfxPath + ".part")
-		lastErr = err
-		summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, mirror, err))
-		rawErrs = append(rawErrs, fmt.Errorf("%s: %w", mirror, err))
-		if ctx.Err() != nil {
-			break
-		}
+	urls := make([]string, 0, len(mirrors))
+	for _, mirror := range mirrors {
+		urls = append(urls, fmt.Sprintf("%s/%s/%s", mirror, PinnedGitTag, assetName))
 	}
-
-	if len(mirrors) == 1 && lastErr != nil {
-		return "", lastErr
+	if err := download.FetchFileFromMirrors(ctx, client, urls, sfxPath, expectedHash, g.Progress); err != nil {
+		return "", err
 	}
-	return "", &ui.UserError{
-		Title: "从所有镜像源下载便携版 Git Bash 均失败",
-		Cause: fmt.Sprintf("已依次尝试 %d 个 Git 镜像源均未成功。", len(summaries)),
-		Fix: []string{
-			"请检查本机网络连接是否通畅，或稍后重试。",
-			"也可手动前往 https://npmmirror.com/mirrors/git-for-windows/ 下载安装 Git for Windows 后重新运行。",
-		},
-		Err: fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
-	}
+	return sfxPath, nil
 }
 
 // BuildPortableGitSFXArgs constructs the silent 7z SFX CLI arguments (-y -o.)

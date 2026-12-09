@@ -15,7 +15,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
-// ProxyMode describes how outbound HTTP requests are routed.
 type ProxyMode string
 
 const (
@@ -27,8 +26,6 @@ const (
 	proxyProbeTimeout = 500 * time.Millisecond
 )
 
-// ProxyConfig describes the effective proxy configuration discovered for this process.
-// Exported URL fields always have userinfo credentials stripped for safe display/JSON output.
 type ProxyConfig struct {
 	Mode          ProxyMode `json:"mode"`
 	Source        string    `json:"source"`
@@ -45,7 +42,6 @@ type ProxyConfig struct {
 	rawAllProxy   string
 }
 
-// WinINETSettings holds read-only Windows Internet Settings proxy values.
 type WinINETSettings struct {
 	Enabled       bool
 	Server        string
@@ -53,14 +49,11 @@ type WinINETSettings struct {
 	AutoConfigURL string
 }
 
-// ResolveProxy inspects environment variables and Windows WinINET system proxy
-// settings (with a fast 500ms TCP liveness probe) to determine the effective ProxyConfig.
 func ResolveProxy(ctx context.Context) ProxyConfig {
 	dialer := &net.Dialer{Timeout: proxyProbeTimeout}
 	return ResolveProxyWith(ctx, os.Getenv, readWinINETSettings, dialer.DialContext)
 }
 
-// ResolveProxyWith is the dependency-injected version of ResolveProxy for unit testing.
 func ResolveProxyWith(
 	ctx context.Context,
 	getenv func(string) string,
@@ -77,53 +70,42 @@ func ResolveProxyWith(
 		readWinINET = func() (WinINETSettings, error) { return WinINETSettings{}, nil }
 	}
 	if dialFn == nil {
-		dialer := &net.Dialer{Timeout: proxyProbeTimeout}
-		dialFn = dialer.DialContext
+		dialFn = (&net.Dialer{Timeout: proxyProbeTimeout}).DialContext
 	}
 
-	// 1. Explicit proxy environment variables take precedence over system settings.
-	envHTTP := firstNonEmptyEnv(getenv, "HTTP_PROXY", "http_proxy")
-	envHTTPS := firstNonEmptyEnv(getenv, "HTTPS_PROXY", "https_proxy")
-	envAll := firstNonEmptyEnv(getenv, "ALL_PROXY", "all_proxy")
+	envHTTP := firstNonEmpty(getenv("HTTP_PROXY"), getenv("http_proxy"))
+	envHTTPS := firstNonEmpty(getenv("HTTPS_PROXY"), getenv("https_proxy"))
+	envAll := firstNonEmpty(getenv("ALL_PROXY"), getenv("all_proxy"))
 	if envHTTP != "" || envHTTPS != "" || envAll != "" {
-		dispHTTP := firstNonEmpty(envHTTP, envAll)
-		dispHTTPS := firstNonEmpty(envHTTPS, envAll)
 		alive, warning := true, ""
 		for _, cand := range []string{envHTTP, envHTTPS, envAll} {
-			if cand == "" {
-				continue
-			}
-			if _, err := parseProxyURL(cand); err != nil {
-				alive = false
-				warning = redact.ScrubText(fmt.Sprintf("环境变量代理配置无效或协议不受支持（%v）。", err))
-				break
+			if cand != "" {
+				if _, err := parseProxyURL(cand); err != nil {
+					alive = false
+					warning = redact.ScrubText(fmt.Sprintf("环境变量代理配置无效或协议不受支持（%v）。", err))
+					break
+				}
 			}
 		}
 		return ProxyConfig{
-			Mode:          ProxyModeEnv,
-			Source:        "env",
-			HTTPProxy:     redact.StripURLCredentials(dispHTTP),
-			HTTPSProxy:    redact.StripURLCredentials(dispHTTPS),
-			Bypass:        firstNonEmptyEnv(getenv, "NO_PROXY", "no_proxy"),
-			Alive:         alive,
-			Warning:       warning,
-			rawHTTPProxy:  envHTTP,
-			rawHTTPSProxy: envHTTPS,
-			rawAllProxy:   envAll,
+			Mode: ProxyModeEnv, Source: "env",
+			HTTPProxy:  redact.StripURLCredentials(firstNonEmpty(envHTTP, envAll)),
+			HTTPSProxy: redact.StripURLCredentials(firstNonEmpty(envHTTPS, envAll)),
+			Bypass:     firstNonEmpty(getenv("NO_PROXY"), getenv("no_proxy")),
+			Alive:      alive, Warning: warning,
+			rawHTTPProxy: envHTTP, rawHTTPSProxy: envHTTPS, rawAllProxy: envAll,
 		}
 	}
 
-	// 2. Windows WinINET system proxy settings with 500ms dead-proxy direct fallback.
 	if settings, err := readWinINET(); err == nil {
 		rawHTTP, rawHTTPS := parseWinINETProxyServer(settings.Server)
-		safeHTTP := redact.StripURLCredentials(rawHTTP)
-		safeHTTPS := redact.StripURLCredentials(rawHTTPS)
+		safeHTTP, safeHTTPS := redact.StripURLCredentials(rawHTTP), redact.StripURLCredentials(rawHTTPS)
 		safePAC := redact.StripURLCredentials(strings.TrimSpace(settings.AutoConfigURL))
 		bypass := strings.TrimSpace(settings.Override)
 
 		if settings.Enabled && (rawHTTP != "" || rawHTTPS != "") {
 			if hostPort := extractProxyHostPort(firstNonEmpty(rawHTTPS, rawHTTP)); hostPort != "" {
-				safeHostPort := redact.ScrubText(hostPort)
+				safeHP := redact.ScrubText(hostPort)
 				probeCtx, cancel := context.WithTimeout(ctx, proxyProbeTimeout)
 				conn, dialErr := dialFn(probeCtx, "tcp", hostPort)
 				cancel()
@@ -132,104 +114,75 @@ func ResolveProxyWith(
 						_ = conn.Close()
 					}
 					return ProxyConfig{
-						Mode:          ProxyModeWinINET,
-						Source:        "wininet",
-						HTTPProxy:     safeHTTP,
-						HTTPSProxy:    safeHTTPS,
-						Bypass:        bypass,
-						AutoConfigURL: safePAC,
-						Alive:         true,
-						ProbeTarget:   safeHostPort,
-						rawHTTPProxy:  rawHTTP,
-						rawHTTPSProxy: rawHTTPS,
+						Mode: ProxyModeWinINET, Source: "wininet",
+						HTTPProxy: safeHTTP, HTTPSProxy: safeHTTPS, Bypass: bypass, AutoConfigURL: safePAC,
+						Alive: true, ProbeTarget: safeHP, rawHTTPProxy: rawHTTP, rawHTTPSProxy: rawHTTPS,
 					}
 				}
 				return ProxyConfig{
-					Mode:          ProxyModeWinINETDead,
-					Source:        "direct",
-					HTTPProxy:     safeHTTP,
-					HTTPSProxy:    safeHTTPS,
-					Bypass:        bypass,
-					AutoConfigURL: safePAC,
-					Alive:         false,
-					ProbeTarget:   safeHostPort,
-					Warning:       redact.ScrubText(fmt.Sprintf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", safeHostPort)),
+					Mode: ProxyModeWinINETDead, Source: "direct",
+					HTTPProxy: safeHTTP, HTTPSProxy: safeHTTPS, Bypass: bypass, AutoConfigURL: safePAC,
+					Alive: false, ProbeTarget: safeHP,
+					Warning: redact.ScrubText(fmt.Sprintf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", safeHP)),
 				}
 			}
 		}
-
 		if safePAC != "" {
 			return ProxyConfig{
-				Mode:          ProxyModeDirect,
-				Source:        "direct",
-				AutoConfigURL: safePAC,
-				Alive:         true,
-				Warning:       redact.ScrubText(fmt.Sprintf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", safePAC)),
+				Mode: ProxyModeDirect, Source: "direct", AutoConfigURL: safePAC, Alive: true,
+				Warning: redact.ScrubText(fmt.Sprintf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", safePAC)),
 			}
 		}
 	}
-
 	return ProxyConfig{Mode: ProxyModeDirect, Source: "direct", Alive: true}
 }
 
-// ProxyFunc returns an http.Transport Proxy function matching c.
 func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
+	direct := func(*http.Request) (*url.URL, error) { return nil, nil }
 	switch c.Mode {
 	case ProxyModeEnv:
 		rawHTTP, rawHTTPS, rawAll := c.rawHTTPProxy, c.rawHTTPSProxy, c.rawAllProxy
 		if rawHTTP == "" && rawHTTPS == "" && rawAll == "" {
 			rawHTTP, rawHTTPS = c.HTTPProxy, c.HTTPSProxy
 		}
-		bypass := c.Bypass
 		return func(req *http.Request) (*url.URL, error) {
-			if req == nil || req.URL == nil || ShouldBypass(urlHostWithPort(req.URL), bypass) {
+			if req == nil || req.URL == nil || ShouldBypass(urlHostWithPort(req.URL), c.Bypass) {
 				return nil, nil
 			}
-			var sel string
-			if isSecureScheme(req.URL.Scheme) {
+			sel := firstNonEmpty(rawHTTP, rawAll)
+			if strings.EqualFold(req.URL.Scheme, "https") || strings.EqualFold(req.URL.Scheme, "wss") {
 				sel = firstNonEmpty(rawHTTPS, rawAll)
-			} else {
-				sel = firstNonEmpty(rawHTTP, rawAll)
-			}
-			if sel == "" {
-				return nil, nil
 			}
 			return parseProxyURL(sel)
 		}
 	case ProxyModeWinINET:
 		if !c.Alive {
-			return directProxyFunc
+			return direct
 		}
 		httpURL, _ := parseProxyURL(firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy))
 		httpsURL, _ := parseProxyURL(firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy))
 		if httpURL == nil && httpsURL == nil {
-			return directProxyFunc
+			return direct
 		}
-		bypass := c.Bypass
 		return func(req *http.Request) (*url.URL, error) {
-			if req == nil || req.URL == nil || ShouldBypass(urlHostWithPort(req.URL), bypass) {
+			if req == nil || req.URL == nil || ShouldBypass(urlHostWithPort(req.URL), c.Bypass) {
 				return nil, nil
 			}
-			if isSecureScheme(req.URL.Scheme) {
+			if strings.EqualFold(req.URL.Scheme, "https") || strings.EqualFold(req.URL.Scheme, "wss") {
 				return httpsURL, nil
 			}
 			return httpURL, nil
 		}
 	default:
-		return directProxyFunc
+		return direct
 	}
 }
 
-func directProxyFunc(*http.Request) (*url.URL, error) { return nil, nil }
-
-// ChildProxyEnv returns HTTP_PROXY/HTTPS_PROXY/NO_PROXY for child processes (e.g. npm)
-// ONLY when an alive Windows WinINET proxy is active.
 func (c ProxyConfig) ChildProxyEnv() []string {
 	if c.Mode != ProxyModeWinINET || !c.Alive {
 		return nil
 	}
-	httpVal := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy)
-	httpsVal := firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
+	httpVal, httpsVal := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy), firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
 	if httpVal == "" && httpsVal == "" {
 		return nil
 	}
@@ -240,16 +193,13 @@ func (c ProxyConfig) ChildProxyEnv() []string {
 	if httpsVal != "" {
 		env = append(env, "HTTPS_PROXY="+httpsVal)
 	}
-	env = append(env, "NO_PROXY="+buildChildNoProxy(c.Bypass))
-	return env
+	return append(env, "NO_PROXY="+buildChildNoProxy(c.Bypass))
 }
 
-// NewTransport constructs an http.Transport configured with cfg and resilient timeouts.
 func NewTransport(cfg ProxyConfig) *http.Transport {
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		Proxy:                 cfg.ProxyFunc(),
-		DialContext:           dialer.DialContext,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          10,
 		IdleConnTimeout:       60 * time.Second,
@@ -259,13 +209,8 @@ func NewTransport(cfg ProxyConfig) *http.Transport {
 	}
 }
 
-// NewHTTPClient constructs an http.Client using NewTransport(cfg), timeout, and safe redirects.
 func NewHTTPClient(timeout time.Duration, cfg ProxyConfig) *http.Client {
-	return &http.Client{
-		Transport:     NewTransport(cfg),
-		Timeout:       timeout,
-		CheckRedirect: defaultCheckRedirect,
-	}
+	return &http.Client{Transport: NewTransport(cfg), Timeout: timeout, CheckRedirect: defaultCheckRedirect}
 }
 
 func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
@@ -282,25 +227,20 @@ func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
 	if strings.EqualFold(prev.Method, http.MethodPost) && !strings.EqualFold(req.Method, http.MethodPost) {
 		return fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)
 	}
-	if canonicalAuthority(req.URL) != canonicalAuthority(prev.URL) {
+	if !strings.EqualFold(urlHostWithPort(req.URL), urlHostWithPort(prev.URL)) {
 		for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
 			req.Header.Del(h)
 		}
-		if hasAuthHeader(prev) || hasAuthHeader(via[0]) {
-			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s",
-				redact.ScrubText(prev.URL.Host), redact.ScrubText(req.URL.Host))
+		hasAuth := func(r *http.Request) bool {
+			return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "")
+		}
+		if hasAuth(prev) || hasAuth(via[0]) {
+			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", redact.ScrubText(prev.URL.Host), redact.ScrubText(req.URL.Host))
 		}
 	}
 	return nil
 }
 
-func hasAuthHeader(r *http.Request) bool {
-	return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "")
-}
-
-// ShouldBypass evaluates unified NO_PROXY (comma-separated) and WinINET ProxyOverride
-// (semicolon-separated) bypass rules, supporting loopback, '*', '<local>', CIDR ranges,
-// optional ':port' scoping, domain suffixes, and '*'/'?' wildcards.
 func ShouldBypass(hostOrHostPort, bypassList string) bool {
 	host, port := splitHostOptionalPort(hostOrHostPort)
 	if host == "" {
@@ -319,7 +259,7 @@ func ShouldBypass(hostOrHostPort, bypassList string) bool {
 			return true
 		}
 		if tok == "<local>" {
-			if !isIP && !strings.Contains(host, ".") && !strings.Contains(host, ":") {
+			if !isIP && !strings.ContainsAny(host, ".:") {
 				return true
 			}
 			continue
@@ -349,8 +289,7 @@ func ShouldBypass(hostOrHostPort, bypassList string) bool {
 			continue
 		}
 		if strings.HasPrefix(ruleHost, ".") {
-			dom := strings.TrimPrefix(ruleHost, ".")
-			if dom != "" && (host == dom || strings.HasSuffix(host, ruleHost)) {
+			if dom := strings.TrimPrefix(ruleHost, "."); dom != "" && (host == dom || strings.HasSuffix(host, ruleHost)) {
 				return true
 			}
 			continue
@@ -375,8 +314,7 @@ func parseProxyURL(raw string) (*url.URL, error) {
 	}
 	safeDisp := redact.StripURLCredentials(s)
 	if idx := strings.Index(s, "://"); idx > 0 {
-		scheme := strings.ToLower(strings.TrimSpace(s[:idx]))
-		if scheme == "socks" {
+		if strings.EqualFold(strings.TrimSpace(s[:idx]), "socks") {
 			s = "socks5://" + s[idx+3:]
 		}
 	} else {
@@ -401,7 +339,7 @@ func parseWinINETProxyServer(server string) (httpProxy, httpsProxy string) {
 		return "", ""
 	}
 	if eq := strings.IndexByte(raw, '='); eq >= 0 && !strings.Contains(raw[:eq], "://") && !strings.Contains(raw[:eq], "/") {
-		var socksProxy string
+		var socks string
 		for _, part := range strings.Split(raw, ";") {
 			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
 			if !ok || strings.TrimSpace(v) == "" {
@@ -417,22 +355,16 @@ func parseWinINETProxyServer(server string) (httpProxy, httpsProxy string) {
 					httpsProxy = u.String()
 				}
 			case "socks", "socks5", "socks5h":
-				rawV := strings.TrimSpace(v)
-				if !strings.Contains(rawV, "://") {
-					rawV = "socks5://" + rawV
+				rv := strings.TrimSpace(v)
+				if !strings.Contains(rv, "://") {
+					rv = "socks5://" + rv
 				}
-				if u, err := parseProxyURL(rawV); err == nil && u != nil {
-					socksProxy = u.String()
+				if u, err := parseProxyURL(rv); err == nil && u != nil {
+					socks = u.String()
 				}
 			}
 		}
-		if httpProxy == "" {
-			httpProxy = socksProxy
-		}
-		if httpsProxy == "" {
-			httpsProxy = socksProxy
-		}
-		return httpProxy, httpsProxy
+		return firstNonEmpty(httpProxy, socks), firstNonEmpty(httpsProxy, socks)
 	}
 	if u, err := parseProxyURL(strings.Trim(raw, "; \t\r\n")); err == nil && u != nil {
 		return u.String(), u.String()
@@ -461,7 +393,7 @@ func extractProxyHostPort(rawProxyURL string) string {
 
 func buildChildNoProxy(override string) string {
 	entries := []string{"localhost", "127.0.0.1", "::1"}
-	seen := map[string]struct{}{"localhost": {}, "127.0.0.1": {}, "::1": {}}
+	seen := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
 	for _, tok := range strings.FieldsFunc(override, func(r rune) bool { return r == ';' || r == ',' }) {
 		item := strings.TrimSpace(tok)
 		if item == "" || strings.EqualFold(item, "<local>") {
@@ -471,38 +403,28 @@ func buildChildNoProxy(override string) string {
 			item = item[idx+3:]
 		}
 		item = strings.TrimSuffix(strings.TrimSpace(item), "/")
-		if item == "" {
-			continue
-		}
 		if strings.HasPrefix(item, "*.") {
 			item = "." + item[2:]
 		}
-		key := strings.ToLower(item)
-		if _, dup := seen[key]; !dup {
-			seen[key] = struct{}{}
+		if key := strings.ToLower(item); item != "" && !seen[key] {
+			seen[key] = true
 			entries = append(entries, item)
 		}
 	}
 	return strings.Join(entries, ",")
 }
 
-func splitHostOptionalPort(raw string) (host, port string) {
+func splitHostOptionalPort(raw string) (string, string) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return "", ""
 	}
-	if strings.HasPrefix(s, "[") {
-		if h, p, err := net.SplitHostPort(s); err == nil {
-			return strings.TrimSuffix(h, "."), p
-		}
-		return strings.TrimSuffix(strings.Trim(s, "[]"), "."), ""
-	}
-	if strings.Count(s, ":") == 1 {
+	if strings.HasPrefix(s, "[") || strings.Count(s, ":") == 1 {
 		if h, p, err := net.SplitHostPort(s); err == nil {
 			return strings.TrimSuffix(h, "."), p
 		}
 	}
-	return strings.TrimSuffix(s, "."), ""
+	return strings.TrimSuffix(strings.Trim(s, "[]"), "."), ""
 }
 
 func parsePlainIP(host string) (netip.Addr, bool) {
@@ -519,44 +441,17 @@ func urlHostWithPort(u *url.URL) string {
 	}
 	port := u.Port()
 	if port == "" {
-		port = defaultPort(u.Scheme)
+		switch strings.ToLower(u.Scheme) {
+		case "https", "wss":
+			port = "443"
+		case "http", "ws":
+			port = "80"
+		}
 	}
 	if port == "" {
 		return u.Hostname()
 	}
 	return net.JoinHostPort(u.Hostname(), port)
-}
-
-func canonicalAuthority(u *url.URL) string {
-	host, port := splitHostOptionalPort(urlHostWithPort(u))
-	if port == "" {
-		return host
-	}
-	return net.JoinHostPort(host, port)
-}
-
-func isSecureScheme(scheme string) bool {
-	return strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "wss")
-}
-
-func defaultPort(scheme string) string {
-	switch strings.ToLower(strings.TrimSpace(scheme)) {
-	case "https", "wss":
-		return "443"
-	case "http", "ws":
-		return "80"
-	default:
-		return ""
-	}
-}
-
-func firstNonEmptyEnv(getenv func(string) string, keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(getenv(k)); v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func firstNonEmpty(values ...string) string {

@@ -27,7 +27,6 @@ const (
 	defaultCardRuleWidth = 58
 )
 
-// StatusKind represents a semantic status badge for structured CLI cards and rows.
 type StatusKind string
 
 const (
@@ -38,7 +37,6 @@ const (
 	StatusMuted StatusKind = "muted"
 )
 
-// CardRow represents a single aligned key-value status item inside a rounded CLI card.
 type CardRow struct {
 	Label   string
 	Value   string
@@ -46,7 +44,6 @@ type CardRow struct {
 	Subtext string
 }
 
-// MenuItem represents a selectable option inside a modular CLI menu card.
 type MenuItem struct {
 	Key         string
 	Title       string
@@ -59,25 +56,14 @@ func isNoColorEnv() bool {
 	if _, ok := os.LookupEnv("NO_COLOR"); ok {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
-		return true
-	}
-	return false
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
 }
 
 func isWriterTTY(w io.Writer) bool {
-	if w == nil {
-		return false
-	}
 	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	return term.IsTerminal(int(f.Fd()))
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
-// RichStyle reports whether this Printer should emit ANSI colors and Unicode
-// left-accent rounded cards instead of plain ASCII fallback text.
 func (p *Printer) RichStyle() bool {
 	if p == nil {
 		return false
@@ -92,13 +78,6 @@ func (p *Printer) RichStyle() bool {
 		return p.IsOutTTYFunc()
 	}
 	return isWriterTTY(p.Out)
-}
-
-func (p *Printer) colorize(code, text string) string {
-	if !p.RichStyle() || text == "" {
-		return text
-	}
-	return code + text + ansiReset
 }
 
 func (p *Printer) statusIcon(kind StatusKind) string {
@@ -137,18 +116,18 @@ func (p *Printer) badgeText(badge string, kind StatusKind) string {
 	if !p.RichStyle() {
 		return "[" + badge + "]"
 	}
+	color := ansiCyan
 	switch kind {
 	case StatusOK:
-		return ansiGreen + "[" + badge + "]" + ansiReset
+		color = ansiGreen
 	case StatusWarn:
-		return ansiYellow + "[" + badge + "]" + ansiReset
+		color = ansiYellow
 	case StatusFail:
-		return ansiRed + "[" + badge + "]" + ansiReset
+		color = ansiRed
 	case StatusMuted:
-		return ansiDim + "[" + badge + "]" + ansiReset
-	default:
-		return ansiCyan + "[" + badge + "]" + ansiReset
+		color = ansiDim
 	}
+	return color + "[" + badge + "]" + ansiReset
 }
 
 func (p *Printer) cardBar() string {
@@ -162,33 +141,19 @@ func (p *Printer) ruleFill(title string, totalWidth int) string {
 	if totalWidth <= 0 {
 		totalWidth = defaultCardRuleWidth
 	}
-	used := displayWidth(title)
-	rem := totalWidth - used - 4
-	if rem < 6 {
-		rem = 6
-	}
-	return strings.Repeat("─", rem)
+	return strings.Repeat("─", max(totalWidth-displayWidth(title)-4, 6))
 }
 
-// CardStart opens a left-accent rounded card section (╭─ title ────).
-// Because there is no right-hand closing border, CJK and icon glyphs never misalign
-// on any Windows PowerShell / conhost / Windows Terminal font.
 func (p *Printer) CardStart(title string) {
 	safeTitle := ScrubLogText(title, p.Secrets()...)
 	if p.RichStyle() {
-		fill := p.ruleFill(safeTitle, defaultCardRuleWidth)
-		fmt.Fprintf(p.Out, "\n%s %s %s\n",
-			ansiCyan+"╭─"+ansiReset,
-			ansiBoldCyn+safeTitle+ansiReset,
-			ansiCyan+fill+ansiReset,
-		)
+		fmt.Fprintf(p.Out, "\n%s %s %s\n", ansiCyan+"╭─"+ansiReset, ansiBoldCyn+safeTitle+ansiReset, ansiCyan+p.ruleFill(safeTitle, defaultCardRuleWidth)+ansiReset)
 	} else {
 		fmt.Fprintf(p.Out, "\n--- %s ---\n", safeTitle)
 	}
 	p.Logger.logPreScrubbed("card", safeTitle)
 }
 
-// CardLine writes a single scrubbed text line inside an open card section.
 func (p *Printer) CardLine(msg string) {
 	safe := ScrubLogText(msg, p.Secrets()...)
 	if safe == "" {
@@ -202,7 +167,6 @@ func (p *Printer) CardLine(msg string) {
 	fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), safe)
 }
 
-// CardMuted writes a dimmed secondary note inside an open card section.
 func (p *Printer) CardMuted(msg string) {
 	safe := ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
@@ -212,21 +176,14 @@ func (p *Printer) CardMuted(msg string) {
 	}
 }
 
-// CardRows renders aligned key-value status rows inside an open card section.
 func (p *Printer) CardRows(rows []CardRow) {
 	if len(rows) == 0 {
 		return
 	}
 	secrets := p.Secrets()
-	maxLabel := 0
+	maxLabel := 10
 	for _, r := range rows {
-		w := displayWidth(r.Label)
-		if w > maxLabel {
-			maxLabel = w
-		}
-	}
-	if maxLabel < 10 {
-		maxLabel = 10
+		maxLabel = max(maxLabel, displayWidth(r.Label))
 	}
 	for _, r := range rows {
 		safeLabel := ScrubLogText(r.Label, secrets...)
@@ -263,7 +220,6 @@ func (p *Printer) CardRows(rows []CardRow) {
 	}
 }
 
-// CardEnd closes an open left-accent rounded card section (╰────────).
 func (p *Printer) CardEnd() {
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "%s\n", ansiCyan+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
@@ -272,7 +228,6 @@ func (p *Printer) CardEnd() {
 	}
 }
 
-// Menu renders a clean modular menu inside a left-accent rounded card.
 func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 	p.CardStart(title)
 	if strings.TrimSpace(subtitle) != "" {
@@ -282,37 +237,25 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 	secrets := p.Secrets()
 	maxTitle := 0
 	for _, it := range items {
-		if w := displayWidth(it.Title); w > maxTitle {
-			maxTitle = w
-		}
+		maxTitle = max(maxTitle, displayWidth(it.Title))
 	}
 	for _, it := range items {
-		safeKey := ScrubLogText(it.Key, secrets...)
-		safeTitle := ScrubLogText(it.Title, secrets...)
-		safeDesc := ScrubLogText(it.Desc, secrets...)
-		safeBadge := ScrubLogText(it.Badge, secrets...)
-
-		keyPart := "[" + safeKey + "]"
+		keyPart := "[" + ScrubLogText(it.Key, secrets...) + "]"
+		titlePart := padRightDisplay(ScrubLogText(it.Title, secrets...), maxTitle)
 		if p.RichStyle() {
 			keyPart = ansiBoldCyn + keyPart + ansiReset
-		}
-		titlePart := padRightDisplay(safeTitle, maxTitle)
-		if p.RichStyle() {
 			titlePart = ansiBoldWht + titlePart + ansiReset
 		}
-
 		var extras []string
-		if safeBadge != "" {
-			extras = append(extras, p.badgeText(safeBadge, it.BadgeStatus))
+		if badge := ScrubLogText(it.Badge, secrets...); badge != "" {
+			extras = append(extras, p.badgeText(badge, it.BadgeStatus))
 		}
-		if safeDesc != "" {
+		if desc := ScrubLogText(it.Desc, secrets...); desc != "" {
 			if p.RichStyle() {
-				extras = append(extras, ansiDim+safeDesc+ansiReset)
-			} else {
-				extras = append(extras, safeDesc)
+				desc = ansiDim + desc + ansiReset
 			}
+			extras = append(extras, desc)
 		}
-
 		if len(extras) > 0 {
 			fmt.Fprintf(p.Out, "%s%s %s  %s\n", p.cardBar(), keyPart, titlePart, strings.Join(extras, "  "))
 		} else {
@@ -322,7 +265,6 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 	p.CardEnd()
 }
 
-// Muted prints a dimmed secondary hint line outside a card.
 func (p *Printer) Muted(msg string) {
 	redacted := ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
@@ -333,7 +275,6 @@ func (p *Printer) Muted(msg string) {
 	p.Logger.logPreScrubbed("info", redacted)
 }
 
-// Divider prints a subtle horizontal rule with an optional label.
 func (p *Printer) Divider(label string) {
 	safe := ScrubLogText(strings.TrimSpace(label), p.Secrets()...)
 	if p.RichStyle() {
@@ -341,8 +282,7 @@ func (p *Printer) Divider(label string) {
 			fmt.Fprintf(p.Out, "  %s\n", ansiDim+strings.Repeat("─", 52)+ansiReset)
 			return
 		}
-		fill := p.ruleFill(safe, 52)
-		fmt.Fprintf(p.Out, "\n  %s %s %s\n", ansiDim+"──"+ansiReset, ansiBold+safe+ansiReset, ansiDim+fill+ansiReset)
+		fmt.Fprintf(p.Out, "\n  %s %s %s\n", ansiDim+"──"+ansiReset, ansiBold+safe+ansiReset, ansiDim+p.ruleFill(safe, 52)+ansiReset)
 		return
 	}
 	if safe == "" {
@@ -352,46 +292,31 @@ func (p *Printer) Divider(label string) {
 	fmt.Fprintf(p.Out, "\n  -- %s --\n", safe)
 }
 
-// displayWidth estimates terminal cell width for ASCII + CJK/fullwidth runes.
 func displayWidth(s string) int {
 	w := 0
 	for _, r := range s {
-		w += runeDisplayWidth(r)
+		if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		switch {
+		case (r >= 0x1100 && r <= 0x115F) || (r >= 0x2E80 && r <= 0x303E) ||
+			(r >= 0x3041 && r <= 0x33FF) || (r >= 0x3400 && r <= 0x4DBF) ||
+			(r >= 0x4E00 && r <= 0x9FFF) || (r >= 0xA000 && r <= 0xA4CF) ||
+			(r >= 0xAC00 && r <= 0xD7A3) || (r >= 0xF900 && r <= 0xFAFF) ||
+			(r >= 0xFE10 && r <= 0xFE19) || (r >= 0xFE30 && r <= 0xFE6F) ||
+			(r >= 0xFF01 && r <= 0xFF60) || (r >= 0xFFE0 && r <= 0xFFE6) ||
+			(r >= 0x20000 && r <= 0x2FFFD) || (r >= 0x30000 && r <= 0x3FFFD):
+			w += 2
+		default:
+			w++
+		}
 	}
 	return w
 }
 
-func runeDisplayWidth(r rune) int {
-	if r == 0 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	// East Asian Wide / Fullwidth ranges covering CJK Unified Ideographs, punctuation,
-	// fullwidth ASCII, and common Chinese UI glyphs.
-	switch {
-	case r >= 0x1100 && r <= 0x115F,
-		r >= 0x2E80 && r <= 0x303E,
-		r >= 0x3041 && r <= 0x33FF,
-		r >= 0x3400 && r <= 0x4DBF,
-		r >= 0x4E00 && r <= 0x9FFF,
-		r >= 0xA000 && r <= 0xA4CF,
-		r >= 0xAC00 && r <= 0xD7A3,
-		r >= 0xF900 && r <= 0xFAFF,
-		r >= 0xFE10 && r <= 0xFE19,
-		r >= 0xFE30 && r <= 0xFE6F,
-		r >= 0xFF01 && r <= 0xFF60,
-		r >= 0xFFE0 && r <= 0xFFE6,
-		r >= 0x20000 && r <= 0x2FFFD,
-		r >= 0x30000 && r <= 0x3FFFD:
-		return 2
-	default:
-		return 1
-	}
-}
-
 func padRightDisplay(s string, targetWidth int) string {
-	w := displayWidth(s)
-	if w >= targetWidth {
-		return s
+	if w := displayWidth(s); w < targetWidth {
+		return s + strings.Repeat(" ", targetWidth-w)
 	}
-	return s + strings.Repeat(" ", targetWidth-w)
+	return s
 }

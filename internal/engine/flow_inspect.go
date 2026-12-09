@@ -45,23 +45,24 @@ type SummaryItem struct {
 // DeviceSummary is the strictly read-only, secret-free device snapshot shared by
 // both the CLI modular menu and the lightweight GUI workbench.
 type DeviceSummary struct {
-	Version           string              `json:"version"`
-	OSName            string              `json:"os_name"`
-	GOOS              string              `json:"goos"`
-	GOARCH            string              `json:"goarch"`
-	NodeFound         bool                `json:"node_found"`
-	NodeVersion       string              `json:"node_version,omitempty"`
-	NodeMajor         int                 `json:"node_major,omitempty"`
-	NodePath          string              `json:"node_path,omitempty"`
-	MirrorReachable   bool                `json:"mirror_reachable"`
-	ProxyMode         string              `json:"proxy_mode,omitempty"`
-	Agents            []AgentConfigStatus `json:"agents"`
-	CoreItems         []SummaryItem       `json:"core_items"`
-	AdvancedItems     []detect.CheckItem  `json:"advanced_items"`
-	AdvancedWarnCount int                 `json:"advanced_warn_count"`
-	AdvancedFailCount int                 `json:"advanced_fail_count"`
-	PrimaryFix        string              `json:"primary_fix,omitempty"`
-	OtherFixes        []string            `json:"other_fixes,omitempty"`
+	Version           string                 `json:"version"`
+	OSName            string                 `json:"os_name"`
+	GOOS              string                 `json:"goos"`
+	GOARCH            string                 `json:"goarch"`
+	NodeFound         bool                   `json:"node_found"`
+	NodeVersion       string                 `json:"node_version,omitempty"`
+	NodeMajor         int                    `json:"node_major,omitempty"`
+	NodePath          string                 `json:"node_path,omitempty"`
+	MirrorReachable   bool                   `json:"mirror_reachable"`
+	ProxyMode         string                 `json:"proxy_mode,omitempty"`
+	Agents            []AgentConfigStatus    `json:"agents"`
+	Components        []InstallComponentInfo `json:"components,omitempty"`
+	CoreItems         []SummaryItem          `json:"core_items"`
+	AdvancedItems     []detect.CheckItem     `json:"advanced_items"`
+	AdvancedWarnCount int                    `json:"advanced_warn_count"`
+	AdvancedFailCount int                    `json:"advanced_fail_count"`
+	PrimaryFix        string                 `json:"primary_fix,omitempty"`
+	OtherFixes        []string               `json:"other_fixes,omitempty"`
 }
 
 // InspectDevice performs a strictly read-only inspection of the current machine:
@@ -149,6 +150,18 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 		}
 
 		summary.Agents = append(summary.Agents, st)
+		summary.Components = append(summary.Components, InstallComponentInfo{
+			ID: meta.ID, Kind: "cli", AgentID: meta.ID, DisplayName: meta.DisplayName,
+			Description: meta.ShortDesc, Installed: st.Installed, Version: st.Version,
+			Location: st.BinaryPath, RequiresNode: meta.MinNodeMajor > 0,
+		})
+		if meta.ID == "codex" {
+			summary.Components = append(summary.Components, InstallComponentInfo{
+				ID: ComponentIDCodexApp, Kind: "app", AgentID: meta.ID, DisplayName: "Codex App（桌面端）",
+				Description: "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
+				Installed:   st.CompanionFound, Location: st.CompanionPath,
+			})
+		}
 		lastIdx := len(summary.Agents) - 1
 		switch meta.ID {
 		case "codex":

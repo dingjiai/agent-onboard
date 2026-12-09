@@ -1160,7 +1160,6 @@ exit /b 0
         -OutputDir $relDir `
         -PublicBaseUrl 'https://get.dingjiai.com' `
         -VerifySignedMode none `
-        -StampExpectedSigner `
         -ExpectedSignerSubject 'SignPath Foundation'
 
     $leftoverSyso = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'cmd\agent-onboard') -Filter '*.syso' -ErrorAction SilentlyContinue)

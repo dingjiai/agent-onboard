@@ -28,7 +28,6 @@ type diagEntry struct {
 	Msg   string `json:"msg"`
 }
 
-// NewDiagLogger opens a new per-run JSONL log in logDir and prunes old logs beyond maxFiles.
 func NewDiagLogger(logDir string, maxFiles int) (*DiagLogger, error) {
 	if strings.TrimSpace(logDir) == "" {
 		return nil, fmt.Errorf("log directory is empty")
@@ -49,7 +48,6 @@ func NewDiagLogger(logDir string, maxFiles int) (*DiagLogger, error) {
 	return &DiagLogger{path: fullPath, file: f}, nil
 }
 
-// Path returns the full filesystem path to the active JSONL diagnostic log.
 func (l *DiagLogger) Path() string {
 	if l == nil {
 		return ""
@@ -59,21 +57,15 @@ func (l *DiagLogger) Path() string {
 	return l.path
 }
 
-// Log writes one strictly redacted JSONL entry.
 func (l *DiagLogger) Log(level, msg string, secrets ...string) {
-	if l == nil {
-		return
+	if l != nil {
+		l.logPreScrubbed(level, ScrubLogText(msg, secrets...))
 	}
-	safe := ScrubLogText(msg, secrets...)
-	l.logPreScrubbed(level, safe)
 }
 
 func (l *DiagLogger) logPreScrubbed(level, scrubbedMsg string) {
-	if l == nil {
-		return
-	}
 	trimmed := strings.TrimSpace(scrubbedMsg)
-	if trimmed == "" {
+	if l == nil || trimmed == "" {
 		return
 	}
 	l.mu.Lock()
@@ -81,19 +73,11 @@ func (l *DiagLogger) logPreScrubbed(level, scrubbedMsg string) {
 	if l.file == nil {
 		return
 	}
-	entry := diagEntry{
-		Time:  diagNowFn().UTC().Format(time.RFC3339),
-		Level: level,
-		Msg:   trimmed,
+	if b, err := json.Marshal(diagEntry{Time: diagNowFn().UTC().Format(time.RFC3339), Level: level, Msg: trimmed}); err == nil {
+		_, _ = l.file.Write(append(b, '\n'))
 	}
-	b, err := json.Marshal(entry)
-	if err != nil {
-		return
-	}
-	_, _ = l.file.Write(append(b, '\n'))
 }
 
-// Sync flushes the underlying log file to disk. It is a no-op if l is nil or closed.
 func (l *DiagLogger) Sync() error {
 	if l == nil {
 		return nil
@@ -106,7 +90,6 @@ func (l *DiagLogger) Sync() error {
 	return l.file.Sync()
 }
 
-// Close flushes and closes the underlying log file handle.
 func (l *DiagLogger) Close() error {
 	if l == nil {
 		return nil
@@ -131,40 +114,34 @@ func pruneOldDiagLogs(logDir string, maxFiles int, keepName string) {
 		name    string
 		modTime time.Time
 	}
-	var candidates []logFile
+	var cands []logFile
 	total := 0
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
 		n := e.Name()
-		if !strings.HasPrefix(n, "run-") || !strings.HasSuffix(n, ".jsonl") {
+		if e.IsDir() || !strings.HasPrefix(n, "run-") || !strings.HasSuffix(n, ".jsonl") {
 			continue
 		}
 		total++
 		if n == keepName {
 			continue
 		}
-		var modTime time.Time
+		var mt time.Time
 		if info, err := e.Info(); err == nil {
-			modTime = info.ModTime()
+			mt = info.ModTime()
 		}
-		candidates = append(candidates, logFile{name: n, modTime: modTime})
+		cands = append(cands, logFile{name: n, modTime: mt})
 	}
-	excess := total - maxFiles
+	excess := min(total-maxFiles, len(cands))
 	if excess <= 0 {
 		return
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if !candidates[i].modTime.Equal(candidates[j].modTime) {
-			return candidates[i].modTime.Before(candidates[j].modTime)
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].modTime.Equal(cands[j].modTime) {
+			return cands[i].modTime.Before(cands[j].modTime)
 		}
-		return candidates[i].name < candidates[j].name
+		return cands[i].name < cands[j].name
 	})
-	if excess > len(candidates) {
-		excess = len(candidates)
-	}
-	for _, old := range candidates[:excess] {
+	for _, old := range cands[:excess] {
 		_ = os.Remove(filepath.Join(logDir, old.name))
 	}
 }

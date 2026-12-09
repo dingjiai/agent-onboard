@@ -27,8 +27,6 @@ param(
 
     [string]$ExpectedSignerSubject = 'SignPath Foundation',
 
-    [switch]$StampExpectedSigner,
-
     [ValidateSet('amd64', 'arm64')]
     [string[]]$Arches = @('amd64', 'arm64')
 )

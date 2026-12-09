@@ -8,16 +8,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-// LaunchAppWindow opens targetURL in a standalone borderless Microsoft Edge
-// app window (--app=...) using an isolated temporary profile so window size and
-// lifecycle stay completely independent of the user's normal Edge browser.
-// If Edge is not installed, it falls back cleanly to the system default browser.
+// LaunchAppWindow opens targetURL in a standalone Microsoft Edge app window (--app=...)
+// with an isolated temporary profile that is automatically reaped and deleted when Edge exits.
 func LaunchAppWindow(targetURL string) (func(), error) {
+	sweepStaleGUIProfiles(os.TempDir(), 24*time.Hour)
 	if edgePath := findMicrosoftEdge(); edgePath != "" {
-		tmpProfile, err := os.MkdirTemp("", "agent-onboard-gui-*")
-		if err == nil {
+		if tmpProfile, err := os.MkdirTemp("", "agent-onboard-gui-*"); err == nil {
 			args := []string{
 				"--app=" + targetURL,
 				"--window-size=880,680",
@@ -28,32 +27,47 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 			}
 			cmd := exec.Command(edgePath, args...)
 			if startErr := cmd.Start(); startErr == nil {
-				return func() {
+				go func() {
+					_ = cmd.Wait()
 					removeDirBestEffort(tmpProfile)
-				}, nil
+				}()
+				return func() { removeDirBestEffort(tmpProfile) }, nil
 			}
 			removeDirBestEffort(tmpProfile)
 		}
 	}
 
-	// Fallback: open in system default browser via rundll32.
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("无法打开浏览器窗口（%w），请手动访问：%s", err, targetURL)
 	}
+	go func() { _ = cmd.Wait() }()
 	return func() {}, nil
 }
 
-func findMicrosoftEdge() string {
-	candidates := []string{}
-	for _, envName := range []string{"ProgramFiles(x86)", "ProgramFiles", "LocalAppData"} {
-		if base := strings.TrimSpace(os.Getenv(envName)); base != "" {
-			candidates = append(candidates, filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+func sweepStaleGUIProfiles(tempDir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "agent-onboard-gui-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(tempDir, e.Name()))
 		}
 	}
-	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
+}
+
+func findMicrosoftEdge() string {
+	for _, envName := range []string{"ProgramFiles(x86)", "ProgramFiles", "LocalAppData"} {
+		if base := strings.TrimSpace(os.Getenv(envName)); base != "" {
+			p := filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe")
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				return p
+			}
 		}
 	}
 	if p, err := exec.LookPath("msedge.exe"); err == nil {

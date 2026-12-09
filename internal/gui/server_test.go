@@ -200,3 +200,37 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 		}
 	}
 }
+
+func TestOnboardRejectsEmptyAgentAndValidatesKeyBeforeInstall(t *testing.T) {
+	eng := &engine.Engine{
+		Version:  "0.2.0-test",
+		AppHome:  t.TempDir(),
+		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry: agent.NewRegistry(codex.New(), claude.New()),
+	}
+	srv, err := NewServer(Options{Engine: eng, NoOpen: true})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Empty agent with base_url + api_key must return 400 (never silently default to codex).
+	req := httptest.NewRequest(http.MethodPost, "/api/onboard", strings.NewReader(`{"base_url":"https://api.example.com/v1","api_key":"sk-1234567890"}`))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Host = srv.boundAddr
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty agent status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Public plaintext HTTP returns structured code="insecure_http_required" before installing.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/onboard", strings.NewReader(`{"agent":"codex","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
+	req2.Header.Set(sessionHeaderName, srv.Token())
+	req2.Host = srv.boundAddr
+	rec2 := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec2, req2)
+	if !strings.Contains(rec2.Body.String(), `"insecure_http_required"`) {
+		t.Fatalf("expected insecure_http_required code, got %s", rec2.Body.String())
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -90,20 +91,20 @@ func TestRuntimeExclusivePathsAndRemovalSymmetry(t *testing.T) {
 
 	// RemoveAgent cleans UsedBy reference automatically.
 	s.RemoveAgent("codex")
-	if s.Agents["codex"] != nil || containsString(s.Runtimes["node"].UsedBy, "codex") {
+	if s.Agents["codex"] != nil || slices.Contains(s.Runtimes["node"].UsedBy, "codex") {
 		t.Fatalf("RemoveAgent(codex) left residue: %+v", s.Runtimes["node"])
 	}
 
 	if rem := s.RemoveRuntimeUser("node", "claude"); rem != 0 {
 		t.Fatalf("RemoveRuntimeUser remaining = %d, want 0", rem)
 	}
-	if containsString(s.Agents["claude"].RequiredRuntimes, "node") {
+	if slices.Contains(s.Agents["claude"].RequiredRuntimes, "node") {
 		t.Fatalf("RequiredRuntimes still contains node: %v", s.Agents["claude"].RequiredRuntimes)
 	}
 
 	s.AddRuntimeUser("node", "claude")
 	s.RemoveRuntime("node")
-	if s.Runtimes["node"] != nil || containsString(s.Agents["claude"].RequiredRuntimes, "node") {
+	if s.Runtimes["node"] != nil || slices.Contains(s.Agents["claude"].RequiredRuntimes, "node") {
 		t.Fatalf("RemoveRuntime(node) left residue")
 	}
 }
@@ -199,5 +200,25 @@ func TestFallbackFromDiskScansSymmetricV2Layout(t *testing.T) {
 		if len(ag.PathEntries) != 1 || !strings.EqualFold(ag.PathEntries[0], wantPath) {
 			t.Fatalf("agent %s PathEntries = %v, want [%s]", id, ag.PathEntries, wantPath)
 		}
+	}
+}
+
+func TestFallbackFromDiskIncludesGitRuntime(t *testing.T) {
+	home := t.TempDir()
+	for _, rel := range []string{"runtimes/node", "runtimes/git/cmd", "agents/claude/npm"} {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := FallbackFromDisk(home, "0.2.0", []string{"codex", "claude"})
+	gitRT := st.Runtimes["git"]
+	if gitRT == nil || gitRT.InstallDir != filepath.Join(home, "runtimes", "git") {
+		t.Fatalf("missing git runtime in fallback state: %+v", gitRT)
+	}
+	if !slices.Contains(gitRT.UsedBy, "claude") {
+		t.Fatalf("expected git runtime UsedBy to include claude, got %v", gitRT.UsedBy)
+	}
+	if !containsPathEntry(gitRT.PathEntries, filepath.Join(home, "runtimes", "git", "cmd")) {
+		t.Fatalf("expected git/cmd PATH entry, got %v", gitRT.PathEntries)
 	}
 }

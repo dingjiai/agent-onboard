@@ -456,6 +456,10 @@ details.adv-box summary::-webkit-details-marker { display: none; }
         <label for="obAPIKey">API Key</label>
         <input type="password" id="obAPIKey" placeholder="粘贴你的 API Key" autocomplete="off">
       </div>
+      <div class="field">
+        <label for="obModel">指定模型 ID（可选，留空自动推荐）</label>
+        <input type="text" id="obModel" placeholder="例如 deepseek-chat / glm-4.7 / claude-sonnet-4-5">
+      </div>
       <div class="row-actions" style="justify-content:flex-end;margin-top:6px;">
         <button class="btn" id="btnCancelOnboard">取消</button>
         <button class="btn btn-primary" id="btnRunOnboard">开始一键安装并配置</button>
@@ -576,6 +580,9 @@ function renderInspect(summary) {
   });
 
   renderAgentSelectors(summary.agents || []);
+  if (Array.isArray(summary.components) && summary.components.length) {
+    renderComponents(summary.components);
+  }
 }
 
 function renderAgentSelectors(agents) {
@@ -755,9 +762,13 @@ $('btnSaveConfig').onclick = async () => {
   openLogDrawer();
   setBusy(true, '正在校验并写入配置...');
   try {
-    const res = await apiFetch('/api/configure', 'POST', {
-      agent: state.cfgAgent, base_url: baseURL, api_key: apiKey, model
-    });
+    let payload = { agent: state.cfgAgent, base_url: baseURL, api_key: apiKey, model };
+    let res = await apiFetch('/api/configure', 'POST', payload);
+    if (!res.ok && res.code === 'insecure_http_required') {
+      if (confirm('安全警告：该接口使用未加密的公网明文 http:// 协议，继续将导致 API Key 明文传输。\n\n确认仍要继续连接该地址吗？')) {
+        res = await apiFetch('/api/configure', 'POST', { ...payload, allow_insecure_http: true });
+      }
+    }
     if (res.ok) {
       $('cfgAPIKey').value = '';
       showAlert('配置校验并写入成功！原配置已自动备份。', false);
@@ -835,6 +846,11 @@ $('btnUninstall').onclick = async () => {
   setBusy(true, '正在卸载与还原...');
   try {
     const res = await apiFetch('/api/uninstall', 'POST', isAll ? { all: true } : { agent: val });
+    if (res.ok && res.self_exit) {
+      window.close();
+      document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#475569;">已还原全部配置并彻底卸载，agent-onboard 正在安全退出并自清理，你可以关闭此窗口。</div>';
+      return;
+    }
     showAlert(res.ok ? '卸载与还原完成。' : (res.error || '卸载失败'), !res.ok);
     await Promise.all([loadInspect(), loadComponents()]);
   } finally {
@@ -855,21 +871,26 @@ $('btnCancelOnboard').onclick = () => $('onboardModal').classList.remove('open')
 $('btnRunOnboard').onclick = async () => {
   const baseURL = $('obBaseURL').value.trim();
   const apiKey = $('obAPIKey').value.trim();
+  const model = $('obModel').value.trim();
   if (!baseURL || !apiKey) { alert('请填写接口地址（BaseURL）和 API Key。'); return; }
   $('onboardModal').classList.remove('open');
   openLogDrawer();
-  setBusy(true, '正在执行一键安装与配置...');
+  setBusy(true, '正在校验密钥并执行一键安装与配置...');
   try {
-    const res = await apiFetch('/api/onboard', 'POST', {
-      agent: state.obAgent, components: [state.obAgent], base_url: baseURL, api_key: apiKey
-    });
+    let payload = { agent: state.obAgent, components: [state.obAgent], base_url: baseURL, api_key: apiKey, model };
+    let res = await apiFetch('/api/onboard', 'POST', payload);
+    if (!res.ok && res.code === 'insecure_http_required') {
+      if (confirm('安全警告：该接口使用未加密的公网明文 http:// 协议，继续将导致 API Key 明文传输。\n\n确认仍要继续连接该地址吗？')) {
+        res = await apiFetch('/api/onboard', 'POST', { ...payload, allow_insecure_http: true });
+      }
+    }
     if (res.ok) {
       $('obAPIKey').value = '';
       showAlert('一键安装与配置已全部完成！', false);
     } else {
       showAlert(res.error || '一键向导未完成，请查看日志。', true);
     }
-    await Promise.all([loadInspect(), loadComponents()]);
+    await loadInspect();
   } finally {
     setBusy(false);
   }
@@ -894,8 +915,6 @@ function startEvents() {
     } catch (_) {}
   });
 }
-
-setInterval(() => { apiFetch('/api/heartbeat', 'POST', {}).catch(() => {}); }, 3000);
 
 startEvents();
 loadInspect();
