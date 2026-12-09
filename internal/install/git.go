@@ -185,9 +185,17 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	stageBash := filepath.Join(stageDir, "bin", "bash.exe")
-	stageUsrBash := filepath.Join(stageDir, "usr", "bin", "bash.exe")
-	stageGit := filepath.Join(stageDir, "cmd", "git.exe")
+	extractedRoot := stageDir
+	if _, statErr := os.Stat(filepath.Join(extractedRoot, "bin", "bash.exe")); statErr != nil {
+		nested := filepath.Join(stageDir, "PortableGit")
+		if info, nErr := os.Stat(filepath.Join(nested, "bin", "bash.exe")); nErr == nil && !info.IsDir() {
+			extractedRoot = nested
+		}
+	}
+
+	stageBash := filepath.Join(extractedRoot, "bin", "bash.exe")
+	stageUsrBash := filepath.Join(extractedRoot, "usr", "bin", "bash.exe")
+	stageGit := filepath.Join(extractedRoot, "cmd", "git.exe")
 	for _, reqBin := range []string{stageBash, stageUsrBash, stageGit} {
 		info, statErr := os.Stat(reqBin)
 		if statErr != nil || info.IsDir() {
@@ -220,8 +228,11 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	if err := replaceDirectoryAtomically(stageDir, gitDir, fsutil.RenameWithRetry); err != nil {
+	if err := replaceDirectoryAtomically(extractedRoot, gitDir, fsutil.RenameWithRetry); err != nil {
 		return fmt.Errorf("部署便携版 Git Bash 目录失败：%w", err)
+	}
+	if extractedRoot != stageDir {
+		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
 	}
 	_ = fsutil.RemoveStrictDescendant(appHome, sfxPath)
 
@@ -319,10 +330,10 @@ func (g *GitInstaller) downloadArchive(
 	}
 }
 
-// BuildPortableGitSFXArgs constructs the silent 7zsfx CLI arguments (-y -gm2 -InstallPath=...).
-func BuildPortableGitSFXArgs(stageDir string) []string {
-	escapedDir := strings.ReplaceAll(filepath.Clean(stageDir), `\`, `\\`)
-	return []string{"-y", "-gm2", "-InstallPath=" + escapedDir}
+// BuildPortableGitSFXArgs constructs the silent 7z SFX CLI arguments (-y -o.)
+// executed with cmd.Dir set to stageDir.
+func BuildPortableGitSFXArgs(_ string) []string {
+	return []string{"-y", "-o."}
 }
 
 func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageDir string) error {
@@ -333,13 +344,24 @@ func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageD
 	extractCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
-	runner := g.Runner
-	if runner == nil {
-		runner = DefaultCommandRunner
+	if g.Runner != nil {
+		out, err := g.Runner(extractCtx, sfxExe, args, nil)
+		if err != nil {
+			return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(out))
+		}
+		return nil
 	}
-	out, err := runner(extractCtx, sfxExe, args, nil)
+
+	// Run 7z SFX with cmd.Dir = stageDir so SFX packages that ignore -InstallPath=
+	// and extract to .\PortableGit never pollute the caller's working directory.
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(extractCtx, sfxExe, args, cmdutil.UnsetEnv(os.Environ(), "NODE_OPTIONS"), nil)
 	if err != nil {
-		return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(out))
+		return fmt.Errorf("准备静默自解压命令失败：%w", err)
+	}
+	cmd.Dir = stageDir
+	out, err := cmdutil.CombinedOutput(cmd)
+	if err != nil {
+		return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

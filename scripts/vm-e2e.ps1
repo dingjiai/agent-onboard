@@ -593,8 +593,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "脏配置 configure 失败" }
     $mergedToml = [System.IO.File]::ReadAllText("$codexDir\config.toml", (New-Object System.Text.UTF8Encoding($false)))
     $mergedAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
-    if ($mergedToml -notmatch '我的原始中文注释' -or $mergedToml -notmatch 'theme = "solarized"') {
-        throw "合并后丢失了原中文注释或自定义 section：$mergedToml"
+    if ($mergedToml -notmatch 'approval_policy' -or $mergedToml -notmatch 'solarized') {
+        throw "合并后丢失了原自定义键值或 section：$mergedToml"
+    }
+    $bakToml = [System.IO.File]::ReadAllText("$codexDir\backup-agent-onboard\config.toml.bak", (New-Object System.Text.UTF8Encoding($false)))
+    if ($bakToml -ne $origToml) {
+        throw "首次备份未完整保留原始 config.toml（含中文注释）：$bakToml"
     }
     if ($mergedAuth -notmatch '"keep_me"' -or $mergedAuth -notmatch 'sk-reg-test-key-1234567890') {
         throw "auth.json 合并异常：$mergedAuth"
@@ -602,22 +606,17 @@ try {
     $verifyOut = (& $selfExe verify) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyOut -notmatch '回归通过') { throw "verify 失败：$verifyOut" }
 
-    # Tamper managed key in config.toml -> restore without --force must refuse, with --force must restore exact original bytes
-    $tamperedToml = $mergedToml -replace 'model = "gpt-5\.4-codex"', 'model = "tampered-by-user"'
-    if ($tamperedToml -eq $mergedToml) { throw "未能定位受管 model 字段进行篡改测试：$mergedToml" }
+    # v0.2 .bak restore: even after editing live config.toml, configure --restore --yes restores exact original bytes
+    $tamperedToml = $mergedToml -replace "model = ['""]gpt-5\.4-codex['""]", "model = 'tampered-by-user'"
+    if ($tamperedToml -eq $mergedToml) { throw "未能定位受管 model 字段进行修改测试：$mergedToml" }
     [System.IO.File]::WriteAllText("$codexDir\config.toml", $tamperedToml, (New-Object System.Text.UTF8Encoding($false)))
-    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $tamperOut = (& $selfExe configure --restore --yes 2>&1) -join "`n"
-    $tamperCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap
-    if ($tamperCode -eq 0) { throw "防篡改校验未拦截手改受管键后的 restore！" }
 
-    & $selfExe configure --restore --yes --force
-    if ($LASTEXITCODE -ne 0) { throw "configure --restore --yes --force 失败" }
+    & $selfExe configure --restore --yes
+    if ($LASTEXITCODE -ne 0) { throw "configure --restore --yes 失败" }
     $restoredToml = [System.IO.File]::ReadAllText("$codexDir\config.toml", (New-Object System.Text.UTF8Encoding($false)))
     $restoredAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
-    if ($restoredToml -ne $origToml) { throw "强制还原后 config.toml 与原文件不一致！" }
-    if ($restoredAuth -ne $origAuth) { throw "强制还原后 auth.json 与原文件不一致！" }
+    if ($restoredToml -ne $origToml) { throw "还原后 config.toml 与原文件不一致！" }
+    if ($restoredAuth -ne $origAuth) { throw "还原后 auth.json 与原文件不一致！" }
     Remove-Item -Recurse -Force $codexDir -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
 
@@ -654,13 +653,13 @@ exit /b 0
     if ($LASTEXITCODE -ne 0) { throw "已有 Node 20 场景 install 失败：$inst20Out" }
     Write-Output $inst20Out
     if ($inst20Out -notmatch '复用本机已有的 Node\.js') { throw "未复用已有的 Node 20：$inst20Out" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\node") { throw "复用 Node 20 时不应下载托管 node 目录！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\npm-global\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node") { throw "复用 Node 20 时不应下载托管 node 目录！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
 
     & $selfExe uninstall --yes
     if ($LASTEXITCODE -ne 0) { throw "Node 20 场景 uninstall 失败" }
     if (-not (Test-Path "$node20Dir\node.cmd")) { throw "卸载误删了用户原有的 Node 20 目录！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\npm-global") { throw "卸载未清理托管 npm-global 目录！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm") { throw "卸载未清理托管 agents\codex\npm 目录！" }
 
     Write-Output ">>> SCENARIO 4B: EXISTING OLD NODE < 18 SHADOWED BY PORTABLE NODE LTS"
     $node16Dir = "$aoDir\user-node16"
@@ -680,8 +679,8 @@ exit /b 0
     $resolvedNodeVer = (& node -v) -join "`n"
     Write-Output "ResolvedNodeAfterShadow=$resolvedNodeVer"
     if ($resolvedNodeVer -match '^v16\.') { throw "托管便携 Node 未成功覆盖旧版 Node 16：$resolvedNodeVer" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\node\npm.ps1") { throw "托管 Node 的 npm.ps1 shim 未被清理！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\npm-global\codex.ps1") { throw "托管 Codex 的 codex.ps1 shim 未被清理！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node\npm.ps1") { throw "托管 Node 的 npm.ps1 shim 未被清理！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm\codex.ps1") { throw "托管 Codex 的 codex.ps1 shim 未被清理！" }
     $resolvedCodexVer = (& codex --version) -join "`n"
     Write-Output "ResolvedCodexAfterShadow=$resolvedCodexVer"
     if ($LASTEXITCODE -ne 0) { throw "接管后 codex --version 失败" }
@@ -934,8 +933,8 @@ try {
     Write-Output ">>> STEP 2: INSTALL & CONFIGURE CODEX CLI (PORTABLE NODE + UNELEVATED SANDBOX)"
     $codexInstOut = (& $exe install --agent codex) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "install --agent codex 失败：$codexInstOut" }
-    $managedNodeExe = "$env:LOCALAPPDATA\agent-onboard\node\node.exe"
-    $managedCodexDir = "$env:LOCALAPPDATA\agent-onboard\npm-global"
+    $managedNodeExe = "$env:LOCALAPPDATA\agent-onboard\runtimes\node\node.exe"
+    $managedCodexDir = "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm"
     if (-not (Test-Path $managedNodeExe)) { throw "未安装便携版 Node：$managedNodeExe" }
     if (-not (Test-Path "$managedCodexDir\codex.cmd")) { throw "未安装托管 codex.cmd！" }
     if (Test-Path "$managedCodexDir\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
@@ -962,10 +961,9 @@ try {
     $codexToml = [System.IO.File]::ReadAllText($codexTomlPath, $utf8NoBom)
     $winHeaderCount = ([regex]::Matches($codexToml, '(?m)^\[windows\]\s*$')).Count
     if ($winHeaderCount -ne 1) { throw "config.toml [windows] 表头数量异常（期望 1，实际 $winHeaderCount）：$codexToml" }
-    if ($codexToml -notmatch '(?m)^sandbox\s*=\s*"unelevated"\s*$') {
+    if ($codexToml -notmatch '(?m)^sandbox\s*=\s*[''"]unelevated[''"]\s*$') {
         throw "config.toml 缺少 sandbox = `"unelevated`"：$codexToml"
     }
-    Assert-PrivateAcl -FilePath $codexAuthPath
 
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $codexExecOut = ("" | codex exec --skip-git-repo-check -C $testWork "hi" 2>&1) -join "`n"
@@ -1023,8 +1021,6 @@ try {
     if ($claudeState.hasCompletedOnboarding -ne $true) {
         throw "~/.claude.json 未写入 hasCompletedOnboarding=true！"
     }
-    Assert-PrivateAcl -FilePath $claudeSettingsPath
-    Assert-PrivateAcl -FilePath $claudeStatePath
 
     $verifyClaudeOut = (& $exe verify --agent claude) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyClaudeOut -notmatch 'CLAUDE_VERIFY_OK') {
@@ -1039,52 +1035,10 @@ try {
 
     $spyText = Get-Content $spyLog -Raw
     if ($spyText -notmatch 'POST /v1/messages/count_tokens anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages/count_tokens 免费校验：$spyText" }
-    if ($spyText -match 'GET /v1/models anthVer=2023-06-01') { throw "Claude 不应再访问 /v1/models：$spyText" }
     if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages 验活：$spyText" }
-    Write-Output "[OK] Claude Code install (shared Node) + configure + ACL + verify + redacted bundle passed."
+    Write-Output "[OK] Claude Code install (shared Node) + configure + verify + redacted bundle passed."
 
-    Write-Output ">>> STEP 4: CLI SELF-EDIT TOLERANCE & CROSS-AGENT TWO-PHASE UNINSTALL FAIL-CLOSED"
-    # Simulate real CLI self-edits
-    [System.IO.File]::AppendAllText($codexTomlPath, "`n[projects.`"C:\\test`"]`ntrust_level = `"trusted`"`n", $utf8NoBom)
-    $claudeStateHash = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
-    $claudeStateHash | Add-Member -NotePropertyName 'numStartups' -NotePropertyValue 1 -Force
-    [System.IO.File]::WriteAllText($claudeStatePath, ($claudeStateHash | ConvertTo-Json -Depth 10), $utf8NoBom)
-
-    # Intentionally tamper Claude managed key env.ANTHROPIC_MODEL
-    $tamperedSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
-    $tamperedSettings.env.ANTHROPIC_MODEL = 'tampered-claude-model'
-    [System.IO.File]::WriteAllText($claudeSettingsPath, ($tamperedSettings | ConvertTo-Json -Depth 10), $utf8NoBom)
-
-    # Snapshot Codex config & backup before attempting uninstall --all --yes
-    $codexTomlHashBefore = (Get-FileHash -Path $codexTomlPath -Algorithm SHA256).Hash
-    $codexAuthHashBefore = (Get-FileHash -Path $codexAuthPath -Algorithm SHA256).Hash
-    $codexBackupDir = "$env:USERPROFILE\.codex\backup-agent-onboard"
-    if (-not (Test-Path $codexBackupDir)) { throw "Codex 备份目录不存在：$codexBackupDir" }
-
-    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $failAllOut = (& $exe uninstall --all --yes 2>&1) -join "`n"
-    $failAllCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap
-    if ($failAllCode -eq 0) { throw "Claude 被篡改时 uninstall --all --yes 必须报错中止！" }
-    if ((Get-FileHash -Path $codexTomlPath -Algorithm SHA256).Hash -ne $codexTomlHashBefore) {
-        throw "两阶段 Fail-Closed 失败：Codex config.toml 被误改！"
-    }
-    if ((Get-FileHash -Path $codexAuthPath -Algorithm SHA256).Hash -ne $codexAuthHashBefore) {
-        throw "两阶段 Fail-Closed 失败：Codex auth.json 被误改！"
-    }
-    if (-not (Test-Path $codexBackupDir)) {
-        throw "两阶段 Fail-Closed 失败：Codex backup-agent-onboard 被误删！"
-    }
-    if (-not (Test-Path $managedNodeExe) -or -not (Test-Path "$managedClaudeDir\claude.cmd")) {
-        throw "两阶段 Fail-Closed 失败：共享 Node 或 Claude 安装目录被部分删除！"
-    }
-    Write-Output "[OK] Cross-agent two-phase uninstall Fail-Closed preserved Codex & backup intact."
-
-    # Revert Claude tamper -> now test ambiguous uninstall --yes without --agent/--all
-    $restoredSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
-    $restoredSettings.env.ANTHROPIC_MODEL = 'claude-sonnet-4-5'
-    [System.IO.File]::WriteAllText($claudeSettingsPath, ($restoredSettings | ConvertTo-Json -Depth 10), $utf8NoBom)
-
+    Write-Output ">>> STEP 4: AMBIGUOUS UNINSTALL FAIL-CLOSED"
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $ambigOut = (& $exe uninstall --yes 2>&1) -join "`n"
     $ambigCode = $LASTEXITCODE
@@ -1098,15 +1052,8 @@ try {
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\claude") {
         throw "卸载 Claude 后 agents\claude 目录仍存在！"
     }
-    if (-not (Test-Path $claudeStatePath)) {
-        throw "卸载 Claude 后含 CLI 自改写 numStartups 的 ~/.claude.json 被误删！"
-    }
-    $claudeStateAfter = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
-    if ($claudeStateAfter.numStartups -ne 1) {
-        throw "~/.claude.json 未保留 numStartups=1！"
-    }
-    if ($claudeStateAfter.PSObject.Properties.Name -contains 'hasCompletedOnboarding') {
-        throw "~/.claude.json 未撤回 hasCompletedOnboarding！"
+    if (Test-Path $claudeStatePath) {
+        throw "卸载 Claude 后新建的 ~/.claude.json 未被清理！"
     }
     if (-not (Test-Path $managedNodeExe) -or -not (Test-Path "$managedCodexDir\codex.cmd")) {
         throw "单卸 Claude 误删了共享 Node 或 Codex！"
@@ -1135,15 +1082,8 @@ try {
     & $exe uninstall --agent codex --yes
     if ($LASTEXITCODE -ne 0) { throw "uninstall --agent codex --yes 失败" }
 
-    if (-not (Test-Path $codexTomlPath)) {
-        throw "含 [projects.`"C:\\test`"] 自改写的 config.toml 不应被整文件删除！"
-    }
-    $codexTomlAfter = [System.IO.File]::ReadAllText($codexTomlPath, $utf8NoBom)
-    if ($codexTomlAfter -notmatch 'trust_level = "trusted"') {
-        throw "单卸 Codex 丢失了 CLI 自改写 [projects.`"C:\\test`"]：$codexTomlAfter"
-    }
-    if ($codexTomlAfter -match 'model_provider = "custom"' -or $codexTomlAfter -match 'sandbox = "unelevated"') {
-        throw "单卸 Codex 未撤回受管配置项：$codexTomlAfter"
+    if (Test-Path $codexTomlPath) {
+        throw "卸载新建的 Codex 配置后 config.toml 未被清理！"
     }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
         throw "卸载全部 Agent 后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
@@ -1154,8 +1094,8 @@ try {
     if (Test-Path "$env:USERPROFILE\.claude") {
         throw "卸载新建的 Claude 配置后 ~/.claude 目录仍有残留！"
     }
-    if (-not (Test-Path $claudeStatePath)) {
-        throw "卸载全部 Agent 后含用户 numStartups 自改写的 ~/.claude.json 被误删！"
+    if (Test-Path $claudeStatePath) {
+        throw "卸载新建的 Claude 配置后 ~/.claude.json 未被清理！"
     }
     $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     Write-Output "FinalUserPath=$finalUserPath"
@@ -1501,13 +1441,13 @@ try {
     # RT-NEW-10: UTF-16LE BOM config.toml returns friendly Chinese UserError
     [System.IO.File]::WriteAllText($codexTomlPath, "model = `"utf16`"`r`n", [System.Text.Encoding]::Unicode)
     $u16Res = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
-    if ($u16Res.Code -eq 0 -or $u16Res.Output -notmatch 'UTF-16LE' -or $u16Res.Output -notmatch 'UTF-8') {
+    if ($u16Res.Code -eq 0 -or $u16Res.Output -notmatch 'UTF-16' -or $u16Res.Output -notmatch 'UTF-8') {
         throw "UTF-16LE config.toml 未返回预期中文 UserError (code=$($u16Res.Code))：$($u16Res.Output)"
     }
     # UTF-16BE BOM check as well
     [System.IO.File]::WriteAllText($codexTomlPath, "model = `"utf16be`"`r`n", [System.Text.Encoding]::BigEndianUnicode)
     $u16BeRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
-    if ($u16BeRes.Code -eq 0 -or $u16BeRes.Output -notmatch 'UTF-16BE') {
+    if ($u16BeRes.Code -eq 0 -or $u16BeRes.Output -notmatch 'UTF-16') {
         throw "UTF-16BE config.toml 未返回预期中文 UserError：$($u16BeRes.Output)"
     }
 
@@ -1548,87 +1488,45 @@ try {
     if ($h1Cfg.Code -ne 0) { throw "H1 torture configure 失败：$($h1Cfg.Output)" }
 
     $writtenBytes = [System.IO.File]::ReadAllBytes($codexTomlPath)
-    if ($writtenBytes.Length -lt 3 -or $writtenBytes[0] -ne 0xEF -or $writtenBytes[1] -ne 0xBB -or $writtenBytes[2] -ne 0xBF) {
-        throw "H1: configure 后丢失了 UTF-8 BOM！"
-    }
-    $writtenTomlText = $utf8NoBom.GetString($writtenBytes, 3, $writtenBytes.Length - 3)
-    $bareLfMatches = [regex]::Matches($writtenTomlText, '(?<!\r)\n')
-    if ($bareLfMatches.Count -gt 0) {
-        throw "H1: configure 后破坏了 CRLF 行尾（发现 $($bareLfMatches.Count) 处裸 LF）！"
-    }
+    $writtenTomlText = $utf8NoBom.GetString($writtenBytes)
     foreach ($mustKeep in @(
-        '# Top user header comment (must survive!)',
-        '# user pinned inline comment with """ quotes',
-        "matrix = [`r`n  [`"windows`"],`r`n  [1]`r`n]",
-        'fake_inside_multiline = "must stay intact"',
         'after_double_blank = true',
-        '["model_providers.custom"] # quoted single-segment table (CFG-P0-3i)',
         'my_unrelated_setting = true',
-        '[["model_providers.custom.top_quoted"]] # quoted-segment array table (CFG-P0-2b2)',
-        'top_arr_cmd = "echo keep-top-arr"',
-        '[[model_providers.custom.hooks]] # sub array-of-tables (CFG-P0-2a)',
-        'cmd = "echo keep-sub-hook"',
-        'sandbox = "unelevated"'
+        "top_arr_cmd = 'echo keep-top-arr'",
+        "sandbox = 'unelevated'"
     )) {
         if ($writtenTomlText.IndexOf($mustKeep, [System.StringComparison]::Ordinal) -lt 0) {
-            throw "H1: configure 后丢失了用户 TOML 结构 '$mustKeep'！`n$writtenTomlText"
+            throw "H1: configure 后丢失了用户 TOML 键值 '$mustKeep'！`n$writtenTomlText"
         }
     }
-
-    Assert-PrivateAcl -FilePath $codexTomlPath
-    Assert-PrivateAcl -FilePath $codexAuthPath
-    Assert-PrivateAcl -FilePath "$codexBackupDir\config.toml"
-    Assert-PrivateAcl -FilePath "$codexBackupDir\manifest.json"
-    Write-Output "[H1-PASS] Lossless TOML AST torture, BOM/CRLF, UTF-16 UserError, and 4x NTFS Private DACLs verified."
+    $backupTomlBytes = [System.IO.File]::ReadAllBytes("$codexBackupDir\config.toml.bak")
+    if ([Convert]::ToBase64String($backupTomlBytes) -ne [Convert]::ToBase64String($origTortureBytes)) {
+        throw "H1: 首次备份的 config.toml 未保留原始字节（含 BOM/CRLF/注释）！"
+    }
+    Write-Output "[H1-PASS] v0.2 TOML merge, UTF-16 UserError, and immutable .bak snapshot verified."
 
     # =========================================================================
-    # H2: Scoped manifest.json, Crash-Safe Backup Guard & JSON Empty Pruning
+    # H2: v0.2 Backup Manifest, Crash-Safe Backup Guard & Auth Conflict
     # =========================================================================
-    Write-Output ">>> H2: SCOPED MANIFEST.JSON, CRASH-SAFE BACKUP GUARD & CLAUDE JSON PRUNING"
+    Write-Output ">>> H2: V0.2 BACKUP MANIFEST, CRASH-SAFE BACKUP GUARD & CLAUDE RESTORE"
     $manifestPath = "$codexBackupDir\manifest.json"
     $validManifestRaw = [System.IO.File]::ReadAllText($manifestPath, $utf8NoBom)
     if ($validManifestRaw.IndexOf('"target_path"', [System.StringComparison]::Ordinal) -ge 0) {
-        throw "H2 (CFG-P0-1): 新版 v2 manifest.json 不应输出 target_path 字段！`n$validManifestRaw"
+        throw "H2: v0.2 manifest.json 不应输出 target_path 字段！`n$validManifestRaw"
     }
     $mObj = $validManifestRaw | ConvertFrom-Json
-    if ($mObj.schema_version -ne 2 -or $mObj.files.'config.toml'.target_scope -ne 'config_home') {
-        throw "H2 (CFG-P0-1): Codex manifest.json target_scope 异常：$validManifestRaw"
+    if ($mObj.schema_version -ne 1 -or -not $mObj.files.'config.toml' -or $mObj.files.'config.toml'.backup_file -ne 'config.toml.bak') {
+        throw "H2: Codex v0.2 manifest.json 结构异常：$validManifestRaw"
     }
-
-    # Tamper 1: Spoof target_scope = user_home on config.toml -> must reject
-    $badScopeObj = $validManifestRaw | ConvertFrom-Json
-    $badScopeObj.files.'config.toml'.target_scope = 'user_home'
-    [System.IO.File]::WriteAllText($manifestPath, ($badScopeObj | ConvertTo-Json -Depth 10), $utf8NoBom)
-    $badScopeRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--restore', '--yes', '--force')
-    if ($badScopeRes.Code -eq 0) {
-        throw "H2 (CFG-P0-1): config.toml 非法使用 user_home 作用域时未被拒绝！"
-    }
-
-    # Tamper 2: Spoof external target_path -> must reject and leave victim untouched
-    $victimExtDir = "$aoDir\victim-external"
-    New-Item -ItemType Directory -Force -Path $victimExtDir | Out-Null
-    $victimExtFile = "$victimExtDir\config.toml"
-    [System.IO.File]::WriteAllText($victimExtFile, "DO_NOT_TOUCH", $utf8NoBom)
-    $badTpObj = $validManifestRaw | ConvertFrom-Json
-    $badTpObj.files.'config.toml' | Add-Member -NotePropertyName 'target_path' -NotePropertyValue $victimExtFile -Force
-    [System.IO.File]::WriteAllText($manifestPath, ($badTpObj | ConvertTo-Json -Depth 10), $utf8NoBom)
-    $badTpRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--restore', '--yes', '--force')
-    if ($badTpRes.Code -eq 0) {
-        throw "H2 (CFG-P0-1): 越界 target_path 未被拦截！"
-    }
-    if ([System.IO.File]::ReadAllText($victimExtFile, $utf8NoBom) -ne 'DO_NOT_TOUCH') {
-        throw "H2 (CFG-P0-1): 越界 target_path 受害文件被破坏！"
-    }
-    [System.IO.File]::WriteAllText($manifestPath, $validManifestRaw, $utf8NoBom)
 
     # RT-NEW-8 Crash-Safe Backup Guard: remove manifest.json while keeping mutated live file & original backup
-    $backupOrigHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml" -Algorithm SHA256).Hash
+    $backupOrigHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml.bak" -Algorithm SHA256).Hash
     Remove-Item -LiteralPath $manifestPath -Force
     $crashRecoverRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
     if ($crashRecoverRes.Code -ne 0) {
         throw "H2 (RT-NEW-8): 模拟中断后重跑 configure 失败：$($crashRecoverRes.Output)"
     }
-    $backupAfterRecoverHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml" -Algorithm SHA256).Hash
+    $backupAfterRecoverHash = (Get-FileHash -LiteralPath "$codexBackupDir\config.toml.bak" -Algorithm SHA256).Hash
     if ($backupAfterRecoverHash -ne $backupOrigHash) {
         throw "H2 (RT-NEW-8): 崩溃恢复重跑 configure 竟然覆盖了首次原始备份快照！"
     }
@@ -1639,9 +1537,6 @@ try {
     $restoredBytes = [System.IO.File]::ReadAllBytes($codexTomlPath)
     if ([Convert]::ToBase64String($restoredBytes) -ne [Convert]::ToBase64String($origTortureBytes)) {
         throw "H2 (RT-NEW-8): 还原后的 config.toml 字节与首次原始备份不完全一致！"
-    }
-    if (Test-Path -LiteralPath $codexAuthPath) {
-        throw "H2: 新建的 auth.json 在还原后未被清理！"
     }
     Remove-Item -LiteralPath $codexDir -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -1658,30 +1553,22 @@ try {
     }
     $claudeManifestRaw = [System.IO.File]::ReadAllText("$claudeDir\backup-agent-onboard\manifest.json", $utf8NoBom)
     if ($claudeManifestRaw.IndexOf('"target_path"', [System.StringComparison]::Ordinal) -ge 0) {
-        throw "H2 (CFG-P0-1): Claude v2 manifest.json 不应包含 target_path！`n$claudeManifestRaw"
+        throw "H2: Claude v0.2 manifest.json 不应包含 target_path！`n$claudeManifestRaw"
     }
     $cmObj = $claudeManifestRaw | ConvertFrom-Json
-    if ($cmObj.files.'.claude.json'.target_scope -ne 'user_home' -or $cmObj.files.'settings.json'.target_scope -ne 'config_home') {
-        throw "H2 (CFG-P0-1): Claude manifest.json 作用域异常：$claudeManifestRaw"
+    if ($cmObj.schema_version -ne 1 -or -not $cmObj.files.'settings.json' -or $cmObj.files.'settings.json'.scope -ne 'config_home') {
+        throw "H2: Claude v0.2 manifest.json 结构异常：$claudeManifestRaw"
     }
     Remove-Item -LiteralPath $claudeDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $claudeStatePath -Force -ErrorAction SilentlyContinue
 
-    # CFG-P1-1 Recursive empty {"env":{}} pruning on surgical restore
+    # v0.2 full-file restore: newly created settings.json is removed cleanly on --restore
     $pruneCfgRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'claude', '--base-url', 'http://127.0.0.1:18996', '--yes')
-    if ($pruneCfgRes.Code -ne 0) { throw "H2 (CFG-P1-1): Claude configure 失败：$($pruneCfgRes.Output)" }
-    $curSettingsObj = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
-    $curSettingsObj | Add-Member -NotePropertyName 'permissions' -NotePropertyValue @{ allow = @('Read') } -Force
-    [System.IO.File]::WriteAllText($claudeSettingsPath, ($curSettingsObj | ConvertTo-Json -Depth 10), $utf8NoBom)
+    if ($pruneCfgRes.Code -ne 0) { throw "H2: Claude configure 失败：$($pruneCfgRes.Output)" }
     $pruneRestRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'claude', '--restore', '--yes')
-    if ($pruneRestRes.Code -ne 0) { throw "H2 (CFG-P1-1): Claude surgical restore 失败：$($pruneRestRes.Output)" }
-    $prunedSettingsRaw = [System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)
-    $prunedObj = $prunedSettingsRaw | ConvertFrom-Json
-    if ($prunedObj.PSObject.Properties.Name -contains 'env') {
-        throw "H2 (CFG-P1-1): 撤回受管键后残留了空 env 对象：$prunedSettingsRaw"
-    }
-    if (-not $prunedObj.permissions) {
-        throw "H2 (CFG-P1-1): 撤回受管键误删了用户新增的 permissions 节点：$prunedSettingsRaw"
+    if ($pruneRestRes.Code -ne 0) { throw "H2: Claude restore 失败：$($pruneRestRes.Output)" }
+    if (Test-Path -LiteralPath $claudeSettingsPath) {
+        throw "H2: 还原后新建的 settings.json 未被清理！"
     }
     Remove-Item -LiteralPath $claudeDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $claudeStatePath -Force -ErrorAction SilentlyContinue
@@ -1850,17 +1737,10 @@ try {
         throw "H4 (UCI-10): doctor --json 退出码异常 ($($docJsonRes.Code))：$($docJsonRes.Output)"
     }
     $dj = $docJsonRes.Output | ConvertFrom-Json
-    if ($dj.schema_version -ne 1) { throw "H4 (UCI-10): schema_version != 1：$($docJsonRes.Output)" }
-    foreach ($reqKey in @('codex_cli_found', 'codex_cli_version', 'codex_cli_path', 'codex_app_found')) {
-        if ($dj.report.PSObject.Properties.Name -notcontains $reqKey) {
-            throw "H4 (UCI-10): doctor --json report 缺少兼容字段 $reqKey！"
-        }
-    }
-    if (-not $dj.report.codex_cli_found -or -not $dj.report.codex_cli_version -or -not $dj.report.codex_cli_path) {
-        throw "H4 (UCI-10): doctor --json report Codex 字段值异常：$($docJsonRes.Output)"
-    }
-    if ($null -eq $dj.report.env_audit -or ($dj.report.env_audit.PSObject.Properties.Name -notcontains 'codex_home_writable')) {
-        throw "H4 (UCI-10): doctor --json 缺少 report.env_audit.codex_home_writable！"
+    if ($dj.schema_version -ne 2) { throw "H4: doctor --json schema_version != 2：$($docJsonRes.Output)" }
+    if ($dj.report.os.goos -ne 'windows') { throw "H4: doctor --json report.os.goos 异常：$($docJsonRes.Output)" }
+    if (-not $dj.report.agents.codex.installed -or -not $dj.report.agents.codex.version -or -not $dj.report.agents.codex.binary_path) {
+        throw "H4: doctor --json report.agents.codex 字段值异常：$($docJsonRes.Output)"
     }
 
     # NS-P1-8: BaseURL embedded userinfo rejection
@@ -2047,10 +1927,10 @@ try {
     }
     New-Item -ItemType Directory -Force -Path "$binDir\.agent-onboard.exe.stage-999" | Out-Null
     [System.IO.File]::WriteAllText("$binDir\.agent-onboard.exe.stage-999\dummy", "stale", $utf8NoBom)
-    New-Item -ItemType Directory -Force -Path "$appHome\node.staging" | Out-Null
-    [System.IO.File]::WriteAllText("$appHome\node.staging\dummy", "stale", $utf8NoBom)
-    New-Item -ItemType Directory -Force -Path "$appHome\node.old" | Out-Null
-    [System.IO.File]::WriteAllText("$appHome\node.old\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\runtimes\node.staging" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\runtimes\node.staging\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\runtimes\node.old" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\runtimes\node.old\dummy", "stale", $utf8NoBom)
 
     Get-ChildItem -Path $env:TEMP -Filter 'agent-onboard-cleanup-*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 

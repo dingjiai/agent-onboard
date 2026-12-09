@@ -456,5 +456,8 @@ func RestoreFiles(req RestoreRequest) error {
 	if err := fsutil.RemoveAllWithRetry(backupDir); err != nil {
 		return fmt.Errorf("清理备份目录 %s 失败：%w", backupDir, err)
 	}
+	if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(backupDir)) == filepath.Clean(cfgHome) {
+		_ = os.Remove(cfgHome) // only removes if empty, ensuring zero-trace when created by onboarding
+	}
 	return nil
 }

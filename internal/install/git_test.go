@@ -15,13 +15,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
-func TestBuildPortableGitSFXArgsEscapesBackslashes(t *testing.T) {
+func TestBuildPortableGitSFXArgs(t *testing.T) {
 	args := BuildPortableGitSFXArgs(`C:\Users\Alice\AppData\Local\agent-onboard\runtimes\git.staging`)
-	if len(args) != 3 || args[0] != "-y" || args[1] != "-gm2" {
+	if len(args) != 2 || args[0] != "-y" || args[1] != "-o." {
 		t.Fatalf("unexpected SFX flags: %v", args)
-	}
-	if !strings.HasPrefix(args[2], "-InstallPath=") {
-		t.Fatalf("missing -InstallPath= prefix: %v", args)
 	}
 }
 
@@ -101,7 +98,7 @@ func TestGitInstallerMirrorFailoverSHA256AndUninstallGC(t *testing.T) {
 		TargetOS:       "windows",
 		TargetArch:     "amd64",
 		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
-			if len(args) == 3 && args[0] == "-y" && args[1] == "-gm2" {
+			if len(args) == 2 && args[0] == "-y" && args[1] == "-o." {
 				seenSFXArgs = append([]string(nil), args...)
 				if err := populateStage(RuntimeDir(appHome, "git") + ".staging"); err != nil {
 					return "", err
@@ -121,7 +118,7 @@ func TestGitInstallerMirrorFailoverSHA256AndUninstallGC(t *testing.T) {
 	if deadHits.Load() == 0 || liveHits.Load() != 1 {
 		t.Fatalf("expected failover from dead mirror to live mirror, got dead=%d live=%d", deadHits.Load(), liveHits.Load())
 	}
-	if len(seenSFXArgs) != 3 || seenSFXArgs[0] != "-y" || seenSFXArgs[1] != "-gm2" {
+	if len(seenSFXArgs) != 2 || seenSFXArgs[0] != "-y" || seenSFXArgs[1] != "-o." {
 		t.Fatalf("expected silent 7zsfx flags, got %v", seenSFXArgs)
 	}
 	bashPath := GitBashPath(appHome)
