@@ -952,6 +952,7 @@ $('btnRestartUpdate').onclick = async () => {
       $('btnRestartUpdate').disabled = false;
       return;
     }
+    const wantVer = normVer(res.version || state.updateReadyVersion);
     const deadline = Date.now() + 15000;
     let sawDisconnect = false;
     while (Date.now() < deadline) {
@@ -962,7 +963,7 @@ $('btnRestartUpdate').onclick = async () => {
           const data = await hb.json().catch(() => null);
           if (data && data.ok) {
             const curVer = normVer(data.version);
-            if ((oldVer && curVer && curVer !== oldVer) || sawDisconnect) {
+            if ((wantVer && curVer === wantVer) || (oldVer && curVer && curVer !== oldVer) || sawDisconnect) {
               window.location.reload();
               return;
             }

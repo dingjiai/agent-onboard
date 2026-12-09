@@ -81,8 +81,9 @@ type Server struct {
 	opBusy atomic.Bool
 	hub    *logHub
 
-	stageMu      sync.Mutex
-	stagedUpdate *selfupdate.StagedUpdate
+	stageMu          sync.Mutex
+	stagedUpdate     *selfupdate.StagedUpdate
+	pendingRestartFn func()
 
 	startedAt     time.Time
 	clientMu      sync.Mutex
@@ -261,6 +262,14 @@ func (s *Server) Close() error {
 
 		if s.browserClean != nil && !s.restarting.Load() {
 			s.browserClean()
+		}
+
+		s.stageMu.Lock()
+		restartFn := s.pendingRestartFn
+		s.pendingRestartFn = nil
+		s.stageMu.Unlock()
+		if restartFn != nil {
+			restartFn()
 		}
 	})
 	return closeErr
@@ -741,14 +750,9 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 
 		res, err := s.eng.CommitSelfUpdate(staged)
 		if err != nil {
+			staged.Cleanup()
 			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
 			return
-		}
-
-		s.restarting.Store(true)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
 		}
 
 		targetExe := res.TargetPath
@@ -756,12 +760,21 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		tok := s.token
 		prof := s.profileDir
 		spawner := s.restartSpawner
+
+		s.restarting.Store(true)
+		if spawner != nil {
+			s.stageMu.Lock()
+			s.pendingRestartFn = func() { _ = spawner(targetExe, addr, tok, prof) }
+			s.stageMu.Unlock()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
 		go func() {
 			time.Sleep(100 * time.Millisecond)
 			_ = s.Close()
-			if spawner != nil {
-				_ = spawner(targetExe, addr, tok, prof)
-			}
 		}()
 	})
 }
