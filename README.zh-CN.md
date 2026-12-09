@@ -111,8 +111,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 - **先校验后执行（SHA-256 + 严格 SemVer 2.0.0 + 逐跳 HTTPS 校验）**：运行时归档、`scripts/install.ps1` 与 `agent-onboard update` 均强制校验 SHA-256 与防降级门禁。
 - **最小权限原则**：内嵌 `asInvoker` 清单不请求 UAC 提权，所有托管文件受 `fsutil.EnsureStrictDescendant` 目录围栏保护。
 
-如需报告安全漏洞或查看完整安全架构声明，请参阅 [SECURITY.md](SECURITY.md)。
-
 ## 架构与目录结构
 
 `agent-onboard` 采用严格无环的分层 Go 包结构（`go.mod` 锁定仅 3 个极简直接依赖）：

@@ -111,8 +111,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 - **Checksum, SemVer 2.0.0 & redirect verification before run**: Runtime archives, `scripts/install.ps1`, and `agent-onboard update` validate 64-hex SHA-256 digests before extraction or execution, enforce strict SemVer 2.0.0 anti-downgrade rules, and block `https://` → `http://` redirect downgrades.
 - **No admin rights**: Embedded `asInvoker` manifest; everything lives under `%LOCALAPPDATA%\agent-onboard` (fenced by `fsutil.EnsureStrictDescendant`) and user-level `HKCU\Environment\Path`.
 
-For vulnerability reporting and full security architecture details, see [SECURITY.md](SECURITY.md).
-
 ## Architecture & Package Layout
 
 `agent-onboard` follows a layered, acyclic Go package layout (pinned to 3 direct dependencies in `go.mod`):
