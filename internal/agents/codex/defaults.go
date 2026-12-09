@@ -7,6 +7,8 @@ import (
 const (
 	// AgentID is the canonical identifier for the Codex CLI adapter and writer.
 	AgentID = "codex"
+	// CompanionAppID is the component identifier for the Codex Desktop companion app.
+	CompanionAppID = "codex-app"
 	// BinaryName is the CLI executable name for Codex CLI.
 	BinaryName = "codex"
 	// CodexProviderID is the custom model provider table ID written in config.toml.

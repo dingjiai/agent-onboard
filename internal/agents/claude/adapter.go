@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -35,11 +34,26 @@ func New() *Adapter {
 
 // InstallDir returns the isolated managed npm prefix for Claude Code under appHome.
 func InstallDir(appHome string) string {
-	trimmed := strings.TrimSpace(appHome)
-	if trimmed == "" {
-		return ""
+	return agent.ManagedInstallDir(appHome, ManagedSubdir)
+}
+
+func (a *Adapter) npmSpec() agent.NpmAgentSpec {
+	return agent.NpmAgentSpec{
+		AgentID:       AgentID,
+		DisplayName:   "Claude Code",
+		CLILabel:      "Claude Code CLI",
+		BinaryName:    BinaryName,
+		NpmPackage:    NpmPackage,
+		ManagedSubdir: ManagedSubdir,
+		ConfigHome:    a.ConfigHome,
+		AfterRecord: func(deps agent.RuntimeDeps, ag *state.ManagedAgent) {
+			if managedBash := install.GitBashPath(deps.AppHome); managedBash != "" {
+				if info, err := os.Stat(managedBash); err == nil && !info.IsDir() && !slices.Contains(ag.RequiredRuntimes, "git") {
+					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
+				}
+			}
+		},
 	}
-	return install.ManagedInstallDir(filepath.Clean(trimmed), ManagedSubdir)
 }
 
 // Meta returns static capabilities and security metadata for Claude Code.
@@ -78,49 +92,13 @@ func (a *Adapter) Meta() agent.Meta {
 
 // ConfigHome returns the active Claude Code config directory.
 func (a *Adapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
-	if override := strings.TrimSpace(deps.ConfigHomeOverride); override != "" {
-		return filepath.Clean(override), nil
-	}
-	return ClaudeConfigDir()
+	return agent.ResolveConfigHome(deps, ClaudeConfigDir)
 }
 
 // Detect performs read-only checks for Claude Code CLI, existing configuration,
 // and (on Windows) the non-blocking Git Bash prerequisite.
 func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *detect.Report) (*agent.DetectResult, error) {
-	res := &agent.DetectResult{
-		AgentID: AgentID,
-	}
-
-	var extraDirs []string
-	if dir := InstallDir(deps.AppHome); dir != "" {
-		extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
-	}
-
-	lookTool := deps.LookToolFn
-	if lookTool == nil {
-		lookTool = detect.LookTool
-	}
-
-	binPath, binVer, ok := lookTool(ctx, BinaryName, extraDirs, "--version")
-	if ok {
-		res.Installed = true
-		res.Version = binVer
-		res.BinaryPath = binPath
-		res.NeedsInstall = false
-		res.CheckItems = append(res.CheckItems, detect.CheckItem{
-			Name:   "Claude Code CLI",
-			Status: detect.StatusPass,
-			Detail: fmt.Sprintf("已安装 %s（%s）", binVer, binPath),
-		})
-	} else {
-		res.Installed = false
-		res.NeedsInstall = true
-		res.CheckItems = append(res.CheckItems, detect.CheckItem{
-			Name:   "Claude Code CLI",
-			Status: detect.StatusWarn,
-			Detail: fmt.Sprintf("未检测到 Claude Code CLI，将自动从国内 npm 镜像安装 %s。", NpmPackage),
-		})
-	}
+	res := a.npmSpec().DetectCLI(ctx, deps)
 
 	// Read-only check whether Claude Code already has usable configuration.
 	if w, err := a.Config(deps); err == nil && w != nil {
@@ -164,73 +142,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 // using the shared NpmPackageInstaller, or idempotently repairs shims/PATH when
 // already installed inside the managed prefix.
 func (a *Adapter) Install(ctx context.Context, deps agent.RuntimeDeps, det *agent.DetectResult, st *state.State) error {
-	appHome := strings.TrimSpace(deps.AppHome)
-	installDir := InstallDir(appHome)
-
-	installer := &install.NpmPackageInstaller{
-		AppHome:        appHome,
-		InstallDir:     installDir,
-		PackageName:    NpmPackage,
-		BinaryName:     BinaryName,
-		DisplayNameStr: "Claude Code",
-		AgentID:        AgentID,
-		State:          st,
-		NpmRegistry:    deps.NpmRegistry,
-		NpmRegistries:  deps.NpmRegistries,
-		ProxyConfig:    deps.ProxyConfig,
-		PathStore:      deps.PathStore,
-		Runner:         deps.Runner,
-		LookPath:       deps.LookPath,
-	}
-
-	if det != nil && det.Installed && !det.NeedsInstall {
-		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.BinaryPath, deps.UsingManagedNode)
-		if err != nil {
-			return err
-		}
-		if reconciled && st != nil {
-			a.recordAgentState(deps, st)
-			if appHome != "" {
-				if err := state.Save(appHome, st); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	if appHome == "" {
-		return errors.New("未指定应用数据目录（AppHome），无法安装 Claude Code CLI")
-	}
-	if err := installer.Install(ctx); err != nil {
-		return err
-	}
-
-	if st != nil {
-		a.recordAgentState(deps, st)
-		if err := state.Save(appHome, st); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (a *Adapter) recordAgentState(deps agent.RuntimeDeps, st *state.State) {
-	ag := st.EnsureAgent(AgentID)
-	if ag.ConfigHome == "" {
-		if cfgHome, err := a.ConfigHome(deps); err == nil && cfgHome != "" {
-			ag.ConfigHome = cfgHome
-		}
-	}
-	if !slices.Contains(ag.RequiredRuntimes, "node") {
-		ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
-	}
-	if managedBash := install.GitBashPath(deps.AppHome); managedBash != "" {
-		if info, err := os.Stat(managedBash); err == nil && !info.IsDir() && !slices.Contains(ag.RequiredRuntimes, "git") {
-			ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
-		}
-	}
-	st.MarkAgentStep(AgentID, "install")
+	return a.npmSpec().InstallCLI(ctx, deps, det, st)
 }
 
 // Config returns the config.Writer for Claude Code.

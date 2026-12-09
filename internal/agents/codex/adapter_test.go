@@ -52,6 +52,16 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	if !meta.SupportsLiveVerify {
 		t.Fatalf("expected SupportsLiveVerify=true")
 	}
+	if meta.Companion == nil || meta.Companion.ID != CompanionAppID || meta.Companion.Name != "Codex App" || len(meta.Companion.ManualGuide) == 0 {
+		t.Fatalf("unexpected Meta.Companion: %+v", meta.Companion)
+	}
+
+	aWithStub := &Adapter{
+		DetectAppFn: func(context.Context) (bool, string) { return true, `C:\Apps\Codex.exe` },
+	}
+	if found, loc := aWithStub.DetectCompanion(context.Background()); !found || loc != `C:\Apps\Codex.exe` {
+		t.Fatalf("DetectCompanion = (%v, %q), want (true, C:\\Apps\\Codex.exe)", found, loc)
+	}
 
 	overrideDir := filepath.Join(t.TempDir(), "custom-codex")
 	got, err := a.ConfigHome(agent.RuntimeDeps{ConfigHomeOverride: overrideDir})

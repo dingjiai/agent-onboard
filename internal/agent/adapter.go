@@ -13,6 +13,22 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
+// CompanionMeta describes an optional companion desktop application paired with an agent
+// (for example, Codex App alongside Codex CLI).
+type CompanionMeta struct {
+	ID          string   // Component ID, e.g. "codex-app"
+	Name        string   // Short label for summary rows, e.g. "Codex App"
+	DisplayName string   // Full UI label, e.g. "Codex App（桌面端）"
+	Description string   // User-facing description in component lists
+	ManualGuide []string // Fallback manual installation instructions
+}
+
+// CompanionDetector is an optional interface implemented by adapters that declare
+// Meta().Companion and support read-only detection of that companion desktop app.
+type CompanionDetector interface {
+	DetectCompanion(ctx context.Context) (found bool, location string)
+}
+
 // Meta describes static capabilities and security metadata for an AI coding agent adapter.
 type Meta struct {
 	ID                 string
@@ -29,6 +45,7 @@ type Meta struct {
 	SecretEnvVars      []string
 	ConflictEnvVars    []string
 	SupportsLiveVerify bool
+	Companion          *CompanionMeta
 }
 
 // RuntimeDeps carries injectable runtime dependencies from Engine into Adapter methods

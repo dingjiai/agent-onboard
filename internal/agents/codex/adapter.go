@@ -4,21 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
-// Compile-time interface assertion.
-var _ agent.Adapter = (*Adapter)(nil)
+// Compile-time interface assertions.
+var (
+	_ agent.Adapter           = (*Adapter)(nil)
+	_ agent.CompanionDetector = (*Adapter)(nil)
+)
 
 // Adapter implements internal/agent.Adapter for Codex CLI (@openai/codex).
 type Adapter struct {
@@ -32,11 +31,19 @@ func New() *Adapter {
 
 // InstallDir returns the isolated managed npm prefix (<appHome>/agents/codex/npm) for Codex CLI.
 func InstallDir(appHome string) string {
-	trimmed := strings.TrimSpace(appHome)
-	if trimmed == "" {
-		return ""
+	return agent.ManagedInstallDir(appHome, ManagedSubdir)
+}
+
+func (a *Adapter) npmSpec() agent.NpmAgentSpec {
+	return agent.NpmAgentSpec{
+		AgentID:       AgentID,
+		DisplayName:   "Codex CLI",
+		CLILabel:      "Codex CLI",
+		BinaryName:    BinaryName,
+		NpmPackage:    NpmPackage,
+		ManagedSubdir: ManagedSubdir,
+		ConfigHome:    a.ConfigHome,
 	}
-	return install.ManagedInstallDir(filepath.Clean(trimmed), ManagedSubdir)
 }
 
 // Meta returns static metadata and security boundaries for Codex CLI.
@@ -54,55 +61,33 @@ func (a *Adapter) Meta() agent.Meta {
 		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{codexEnvKey},
 		SupportsLiveVerify: true,
+		Companion: &agent.CompanionMeta{
+			ID:          CompanionAppID,
+			Name:        "Codex App",
+			DisplayName: "Codex App（桌面端）",
+			Description: "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
+			ManualGuide: CodexAppManualGuide(),
+		},
 	}
+}
+
+// DetectCompanion checks whether the Codex / ChatGPT Desktop companion app is installed.
+func (a *Adapter) DetectCompanion(ctx context.Context) (bool, string) {
+	if a != nil && a.DetectAppFn != nil {
+		return a.DetectAppFn(ctx)
+	}
+	return DetectCodexApp(ctx)
 }
 
 // ConfigHome resolves the Codex config directory, honoring deps.ConfigHomeOverride first.
 func (a *Adapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
-	if override := strings.TrimSpace(deps.ConfigHomeOverride); override != "" {
-		return filepath.Clean(override), nil
-	}
-	return CodexHome()
+	return agent.ResolveConfigHome(deps, CodexHome)
 }
 
 // Detect inspects Codex CLI installation, Codex Desktop App companion presence, and
 // whether a valid Codex configuration is already present.
 func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
-	res := &agent.DetectResult{
-		AgentID: AgentID,
-	}
-
-	var extraDirs []string
-	if installDir := InstallDir(deps.AppHome); installDir != "" {
-		extraDirs = append(extraDirs,
-			installDir,
-			filepath.Join(installDir, "bin"),
-		)
-	}
-
-	lookFn := deps.LookToolFn
-	if lookFn == nil {
-		lookFn = detect.LookTool
-	}
-	if binPath, ver, ok := lookFn(ctx, BinaryName, extraDirs, "--version"); ok {
-		res.Installed = true
-		res.BinaryPath = binPath
-		res.Version = ver
-		res.NeedsInstall = false
-		res.CheckItems = append(res.CheckItems, detect.CheckItem{
-			Name:   "Codex CLI",
-			Status: detect.StatusPass,
-			Detail: fmt.Sprintf("已安装 %s（%s）", ver, binPath),
-		})
-	} else {
-		res.Installed = false
-		res.NeedsInstall = true
-		res.CheckItems = append(res.CheckItems, detect.CheckItem{
-			Name:   "Codex CLI",
-			Status: detect.StatusWarn,
-			Detail: fmt.Sprintf("未检测到 Codex CLI，将自动从国内 npm 镜像安装 %s。", NpmPackage),
-		})
-	}
+	res := a.npmSpec().DetectCLI(ctx, deps)
 
 	appFn := a.DetectAppFn
 	if appFn == nil {
@@ -149,68 +134,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 // Install installs @openai/codex into <AppHome>/agents/codex/npm using NpmPackageInstaller,
 // or idempotently repairs shims/PATH when already installed inside the managed prefix.
 func (a *Adapter) Install(ctx context.Context, deps agent.RuntimeDeps, det *agent.DetectResult, st *state.State) error {
-	appHome := strings.TrimSpace(deps.AppHome)
-	installDir := InstallDir(appHome)
-
-	installer := &install.NpmPackageInstaller{
-		AppHome:        appHome,
-		InstallDir:     installDir,
-		PackageName:    NpmPackage,
-		BinaryName:     BinaryName,
-		DisplayNameStr: "Codex CLI",
-		AgentID:        AgentID,
-		State:          st,
-		NpmRegistry:    deps.NpmRegistry,
-		NpmRegistries:  deps.NpmRegistries,
-		ProxyConfig:    deps.ProxyConfig,
-		PathStore:      deps.PathStore,
-		Runner:         deps.Runner,
-		LookPath:       deps.LookPath,
-	}
-
-	if det != nil && det.Installed && !det.NeedsInstall {
-		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.BinaryPath, deps.UsingManagedNode)
-		if err != nil {
-			return err
-		}
-		if reconciled && st != nil {
-			a.recordAgentState(deps, st)
-			if appHome != "" {
-				if err := state.Save(appHome, st); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	if appHome == "" {
-		return errors.New("未指定应用数据目录（AppHome），无法安装 Codex CLI")
-	}
-	if err := installer.Install(ctx); err != nil {
-		return err
-	}
-
-	if st != nil {
-		a.recordAgentState(deps, st)
-		if err := state.Save(appHome, st); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (a *Adapter) recordAgentState(deps agent.RuntimeDeps, st *state.State) {
-	ag := st.EnsureAgent(AgentID)
-	if ag.ConfigHome == "" {
-		if cfgHome, err := a.ConfigHome(deps); err == nil && cfgHome != "" {
-			ag.ConfigHome = cfgHome
-		}
-	}
-	if !slices.Contains(ag.RequiredRuntimes, "node") {
-		ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
-	}
-	st.MarkAgentStep(AgentID, "install")
+	return a.npmSpec().InstallCLI(ctx, deps, det, st)
 }
 
 // Config constructs the Codex configuration Writer (honoring deps.ConfigWriterOverride).

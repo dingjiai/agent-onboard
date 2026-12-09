@@ -1,0 +1,164 @@
+package agent
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+)
+
+var nonCodingModelKeywords = []string{
+	"embedding", "whisper", "tts", "dall-e", "moderation",
+	"audio", "image", "realtime", "video", "rerank", "transcribe",
+	"speech", "flux", "sora", "midjourney",
+}
+
+// IsNonCodingModel reports whether a lowercased model ID belongs to a non-coding
+// modality (embeddings, speech/audio, image/video generation, moderation, rerank).
+func IsNonCodingModel(lower string) bool {
+	for _, blocked := range nonCodingModelKeywords {
+		if strings.Contains(lower, blocked) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseModelVersion extracts (major, minor, date) version numbers from a lowercased model ID.
+// Provider prefixes (e.g. "anthropic/") are ignored; 8-digit dates (>= 20200000) populate date,
+// and the "latest" token maps to date 99999999 when no explicit date is present.
+func ParseModelVersion(lower string) (major, minor, date int) {
+	name := lower
+	if slash := strings.LastIndex(lower, "/"); slash >= 0 {
+		name = lower[slash+1:]
+	}
+	tokens := strings.FieldsFunc(name, func(r rune) bool {
+		return r == '-' || r == '_' || r == ':'
+	})
+
+	hasLatest := false
+	var nums []int
+	for _, tok := range tokens {
+		if tok == "latest" {
+			hasLatest = true
+			continue
+		}
+		trimmed := strings.TrimLeft(tok, "gptov")
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) == 8 {
+			if n, err := strconv.Atoi(trimmed); err == nil && n >= 20200000 {
+				if n > date {
+					date = n
+				}
+				continue
+			}
+		}
+		parts := strings.Split(trimmed, ".")
+		if len(parts) > 2 {
+			continue
+		}
+		n1, err1 := strconv.Atoi(parts[0])
+		if err1 != nil || n1 < 0 || n1 >= 100 {
+			continue
+		}
+		if len(nums) == 0 && n1 == 0 {
+			continue
+		}
+		nums = append(nums, n1)
+		if len(parts) == 2 {
+			if n2, err2 := strconv.Atoi(parts[1]); err2 == nil && n2 >= 0 && n2 < 100 {
+				nums = append(nums, n2)
+			}
+		}
+	}
+
+	if len(nums) >= 1 {
+		major = nums[0]
+	}
+	if len(nums) >= 2 {
+		minor = nums[1]
+	}
+	if hasLatest && date == 0 {
+		date = 99999999
+	}
+	return major, minor, date
+}
+
+// RankModels deduplicates and stably ranks candidate model IDs from best to least preferred.
+// Non-coding models and models for which tierFn returns <= 0 are excluded.
+func RankModels(models []string, tierFn func(lower string, major, minor, date int) int) []string {
+	if len(models) == 0 || tierFn == nil {
+		return nil
+	}
+	type scored struct {
+		id    string
+		tier  int
+		major int
+		minor int
+		date  int
+		idx   int
+	}
+	seen := make(map[string]struct{}, len(models))
+	candidates := make([]scored, 0, len(models))
+	for idx, raw := range models {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		lower := strings.ToLower(id)
+		if IsNonCodingModel(lower) {
+			continue
+		}
+		major, minor, date := ParseModelVersion(lower)
+		tier := tierFn(lower, major, minor, date)
+		if tier <= 0 {
+			continue
+		}
+		candidates = append(candidates, scored{
+			id:    id,
+			tier:  tier,
+			major: major,
+			minor: minor,
+			date:  date,
+			idx:   idx,
+		})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.tier != b.tier {
+			return a.tier > b.tier
+		}
+		if a.major != b.major {
+			return a.major > b.major
+		}
+		if a.minor != b.minor {
+			return a.minor > b.minor
+		}
+		if a.date != b.date {
+			return a.date > b.date
+		}
+		return a.idx < b.idx
+	})
+	out := make([]string, len(candidates))
+	for i, c := range candidates {
+		out[i] = c.id
+	}
+	return out
+}
+
+// SelectBestModel returns the top-ranked model from RankModels, or "" when none qualify.
+func SelectBestModel(models []string, tierFn func(lower string, major, minor, date int) int) string {
+	ranked := RankModels(models, tierFn)
+	if len(ranked) == 0 {
+		return ""
+	}
+	return ranked[0]
+}

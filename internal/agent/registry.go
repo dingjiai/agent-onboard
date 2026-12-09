@@ -40,6 +40,25 @@ func (r *Registry) Get(id string) (Adapter, bool) {
 	return a, ok
 }
 
+// FindByCompanionID returns the first registered adapter whose Meta().Companion
+// declares a matching component ID (case-insensitive).
+func (r *Registry) FindByCompanionID(id string) (Adapter, bool) {
+	if r == nil {
+		return nil, false
+	}
+	want := normalizeAgentID(id)
+	if want == "" {
+		return nil, false
+	}
+	for _, agentID := range r.order {
+		a := r.byID[agentID]
+		if comp := a.Meta().Companion; comp != nil && normalizeAgentID(comp.ID) == want {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
 // List returns all registered adapters in registration order.
 func (r *Registry) List() []Adapter {
 	if r == nil || len(r.order) == 0 {
