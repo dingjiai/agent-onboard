@@ -5,15 +5,34 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
+
+// promptNumberChoice prompts the user up to 3 times for an integer in [1, maxChoice].
+// Empty input or "0" cancels (choice=0, exhausted=false, eof=false);
+// 3 invalid attempts return (0, true, false); read errors/EOF return (0, false, true).
+func (e *Engine) promptNumberChoice(prompt string, maxChoice int) (choice int, exhausted bool, eof bool) {
+	for attempt := 1; attempt <= 3; attempt++ {
+		raw, err := e.UI.PromptLine(prompt)
+		if err != nil {
+			return 0, false, true
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || trimmed == "0" {
+			return 0, false, false
+		}
+		if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= maxChoice {
+			return idx, false, false
+		}
+		e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", maxChoice))
+	}
+	return 0, true, false
+}
 
 func quickMenuAgentLabel(a agent.Adapter) string {
 	if a == nil {
@@ -307,28 +326,14 @@ func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, er
 		}
 		items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
 		e.UI.Menu("配置接口与密钥 — 请选择助手", "", items)
-
-		picked := false
-		for attempt := 1; attempt <= 3; attempt++ {
-			raw, pErr := e.UI.PromptLine(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(allAgents)))
-			if pErr != nil {
-				return false, true, nil
-			}
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || trimmed == "0" {
-				return false, false, nil
-			}
-			idx, aErr := strconv.Atoi(trimmed)
-			if aErr == nil && idx >= 1 && idx <= len(allAgents) {
-				target = allAgents[idx-1]
-				picked = true
-				break
-			}
-			e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", len(allAgents)))
+		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(allAgents)), len(allAgents))
+		if isEOF {
+			return false, true, nil
 		}
-		if !picked {
+		if idx == 0 {
 			return false, false, nil
 		}
+		target = allAgents[idx-1]
 	}
 
 	meta := target.Meta()
@@ -340,26 +345,21 @@ func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, er
 	}
 	e.UI.Menu(fmt.Sprintf("配置 %s — 选择方式", meta.DisplayName), "", modeItems)
 
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, pErr := e.UI.PromptLine("\n请输入数字编号（0-3）：")
-		if pErr != nil {
-			return false, true, nil
-		}
-		switch strings.TrimSpace(raw) {
-		case "1":
-			return true, false, e.RunConfigure(ctx, ConfigureOptions{Agent: meta.ID})
-		case "2":
-			e.PrintManualConfigPaths(target)
-			return true, false, nil
-		case "3":
-			return true, false, e.RunConfigure(ctx, ConfigureOptions{Agent: meta.ID, Restore: true})
-		case "0", "":
-			return false, false, nil
-		default:
-			e.UI.Warn("请输入 0 到 3 之间的数字编号。")
-		}
+	mode, _, isEOF := e.promptNumberChoice("\n请输入数字编号（0-3）：", 3)
+	if isEOF {
+		return false, true, nil
 	}
-	return false, false, nil
+	switch mode {
+	case 1:
+		return true, false, e.RunConfigure(ctx, ConfigureOptions{Agent: meta.ID})
+	case 2:
+		e.PrintManualConfigPaths(target)
+		return true, false, nil
+	case 3:
+		return true, false, e.RunConfigure(ctx, ConfigureOptions{Agent: meta.ID, Restore: true})
+	default:
+		return false, false, nil
+	}
 }
 
 // PrintManualConfigPaths prints the read-only configuration file paths for the
@@ -397,56 +397,50 @@ func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof b
 	}
 	e.UI.Menu("维护工具箱", "", items)
 
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, pErr := e.UI.PromptLine("\n请输入数字编号（0-3）：")
-		if pErr != nil {
-			return false, true, nil
-		}
-		switch strings.TrimSpace(raw) {
-		case "1":
-			_, bErr := e.RunDoctorWithOptions(ctx, DoctorOptions{Bundle: true})
-			return false, false, bErr
-		case "2":
-			return false, false, e.RunUpdate(ctx, UpdateOptions{})
-		case "3":
-			st, stErr := state.LoadReadOnly(e.AppHome, e.Version)
-			if errors.Is(stErr, state.ErrCorruptState) {
-				st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-			}
-			targets := e.discoverManagedAgents(st)
-			if len(targets) == 0 {
-				targets = e.configuredAgents()
-			}
-			var uOpts UninstallOptions
-			if len(targets) <= 1 {
-				if len(targets) == 1 {
-					uOpts.Agent = targets[0].Meta().ID
-				} else {
-					uOpts.All = true
-				}
-			} else {
-				var ok bool
-				uOpts, ok, eof = e.promptUninstallScope(targets)
-				if eof {
-					return false, true, nil
-				}
-				if !ok {
-					return false, false, nil
-				}
-			}
-			uErr := e.RunUninstall(ctx, uOpts)
-			if uErr != nil {
-				return false, false, uErr
-			}
-			// Exit the menu loop after uninstall so any scheduled Windows self-delete can proceed cleanly.
-			return true, false, nil
-		case "0", "":
-			return false, false, nil
-		default:
-			e.UI.Warn("请输入 0 到 3 之间的数字编号。")
-		}
+	choice, _, isEOF := e.promptNumberChoice("\n请输入数字编号（0-3）：", 3)
+	if isEOF {
+		return false, true, nil
 	}
-	return false, false, nil
+	switch choice {
+	case 1:
+		_, bErr := e.RunDoctorWithOptions(ctx, DoctorOptions{Bundle: true})
+		return false, false, bErr
+	case 2:
+		return false, false, e.RunUpdate(ctx, UpdateOptions{})
+	case 3:
+		st, stErr := state.LoadReadOnly(e.AppHome, e.Version)
+		if errors.Is(stErr, state.ErrCorruptState) {
+			st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+		}
+		targets := e.discoverManagedAgents(st)
+		if len(targets) == 0 {
+			targets = e.configuredAgents()
+		}
+		var uOpts UninstallOptions
+		if len(targets) <= 1 {
+			if len(targets) == 1 {
+				uOpts.Agent = targets[0].Meta().ID
+			} else {
+				uOpts.All = true
+			}
+		} else {
+			var ok bool
+			uOpts, ok, eof = e.promptUninstallScope(targets)
+			if eof {
+				return false, true, nil
+			}
+			if !ok {
+				return false, false, nil
+			}
+		}
+		if uErr := e.RunUninstall(ctx, uOpts); uErr != nil {
+			return false, false, uErr
+		}
+		// Exit the menu loop after uninstall so any scheduled Windows self-delete can proceed cleanly.
+		return true, false, nil
+	default:
+		return false, false, nil
+	}
 }
 
 func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target agent.Adapter, ok bool, eof bool) {
@@ -462,22 +456,14 @@ func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target a
 	}
 	parts = append(parts, "[0] 返回")
 	e.UI.Println("\n请选择要操作的助手：" + strings.Join(parts, "   "))
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, err := e.UI.PromptLine(fmt.Sprintf("请输入数字编号（0-%d）：", len(configured)))
-		if err != nil {
-			return nil, false, true
-		}
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "0" || trimmed == "" {
-			return nil, false, false
-		}
-		idx, err := strconv.Atoi(trimmed)
-		if err == nil && idx >= 1 && idx <= len(configured) {
-			return configured[idx-1], true, false
-		}
-		e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", len(configured)))
+	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", len(configured)), len(configured))
+	if isEOF {
+		return nil, false, true
 	}
-	return nil, false, false
+	if idx == 0 {
+		return nil, false, false
+	}
+	return configured[idx-1], true, false
 }
 
 func (e *Engine) promptUninstallScope(targets []agent.Adapter) (opts UninstallOptions, ok bool, eof bool) {
@@ -489,42 +475,24 @@ func (e *Engine) promptUninstallScope(targets []agent.Adapter) (opts UninstallOp
 	parts = append(parts, fmt.Sprintf("[%d] 全部还原并彻底卸载", allChoice))
 	parts = append(parts, "[0] 返回")
 	e.UI.Println("\n请选择要卸载的助手：" + strings.Join(parts, "   "))
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, err := e.UI.PromptLine(fmt.Sprintf("请输入数字编号（0-%d）：", allChoice))
-		if err != nil {
-			return UninstallOptions{}, false, true
-		}
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "0" || trimmed == "" {
-			return UninstallOptions{}, false, false
-		}
-		idx, err := strconv.Atoi(trimmed)
-		if err == nil {
-			if idx >= 1 && idx <= len(targets) {
-				return UninstallOptions{Agent: targets[idx-1].Meta().ID}, true, false
-			}
-			if idx == allChoice {
-				return UninstallOptions{All: true}, true, false
-			}
-		}
-		e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", allChoice))
+	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", allChoice), allChoice)
+	if isEOF {
+		return UninstallOptions{}, false, true
 	}
-	return UninstallOptions{}, false, false
+	if idx == 0 {
+		return UninstallOptions{}, false, false
+	}
+	if idx == allChoice {
+		return UninstallOptions{All: true}, true, false
+	}
+	return UninstallOptions{Agent: targets[idx-1].Meta().ID}, true, false
 }
 
 func (e *Engine) quickAgentStatusTag(ctx context.Context, a agent.Adapter) string {
 	if e.isAgentConfigured(a) {
 		return "已配置"
 	}
-	lookFn := detect.LookTool
-	if e.DetectOpts != nil && e.DetectOpts.LookToolFn != nil {
-		lookFn = e.DetectOpts.LookToolFn
-	}
-	var extraDirs []string
-	if dir := e.managedInstallDirForAdapter(a); dir != "" {
-		extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
-	}
-	if _, _, ok := lookFn(ctx, a.Meta().BinaryName, extraDirs, "--version"); ok {
+	if _, _, ok := e.probeAgentBinary(ctx, a); ok {
 		return "已安装"
 	}
 	return "未安装"
@@ -563,22 +531,17 @@ func (e *Engine) selectAgentForOnboarding(ctx context.Context, showBanner bool) 
 	items = append(items, ui.MenuItem{Key: "0", Title: "返回"})
 	e.UI.Menu("请选择本次要安装或配置的 AI 助手", "便携 Node.js 会自动复用", items)
 
-	for attempt := 1; attempt <= 3; attempt++ {
-		raw, promptErr := e.UI.PromptLine(fmt.Sprintf("\n请输入数字编号并按回车（0-%d）：", len(adapters)))
-		if promptErr != nil {
-			return nil, true, nil
-		}
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "0" || trimmed == "" {
-			e.UI.Info("已退出。")
-			return nil, true, nil
-		}
-		idx, parseErr := strconv.Atoi(trimmed)
-		if parseErr == nil && idx >= 1 && idx <= len(adapters) {
-			return adapters[idx-1], false, nil
-		}
-		e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", len(adapters)))
+	idx, exhausted, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号并按回车（0-%d）：", len(adapters)), len(adapters))
+	if isEOF {
+		return nil, true, nil
 	}
-	e.UI.Info("多次输入无效，已退出。")
-	return nil, true, nil
+	if idx == 0 {
+		if exhausted {
+			e.UI.Info("多次输入无效，已退出。")
+		} else {
+			e.UI.Info("已退出。")
+		}
+		return nil, true, nil
+	}
+	return adapters[idx-1], false, nil
 }

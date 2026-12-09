@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -42,58 +41,85 @@ type InstallComponentsResult struct {
 	Results []ComponentInstallResult `json:"results"`
 }
 
-func (e *Engine) codexAppDetectFn() func(context.Context) (bool, string) {
-	if a, ok := e.registry().Get(codex.AgentID); ok && a != nil {
-		if ca, ok := a.(*codex.Adapter); ok && ca != nil && ca.DetectAppFn != nil {
-			return ca.DetectAppFn
-		}
+func detectCompanionForAdapter(ctx context.Context, a agent.Adapter) (bool, string) {
+	if d, ok := a.(agent.CompanionDetector); ok && d != nil {
+		return d.DetectCompanion(ctx)
 	}
-	return codex.DetectCodexApp
+	return false, ""
+}
+
+func (e *Engine) lookupCompanion(id string) (agent.Adapter, *agent.CompanionMeta, bool) {
+	a, ok := e.registry().FindByCompanionID(id)
+	if !ok || a == nil {
+		return nil, nil, false
+	}
+	comp := a.Meta().Companion
+	if comp == nil {
+		return nil, nil, false
+	}
+	return a, comp, true
+}
+
+func (e *Engine) probeAgentBinary(ctx context.Context, a agent.Adapter) (binPath, version string, ok bool) {
+	lookFn := detect.LookTool
+	if e.DetectOpts != nil && e.DetectOpts.LookToolFn != nil {
+		lookFn = e.DetectOpts.LookToolFn
+	}
+	var extraDirs []string
+	if dir := e.managedInstallDirForAdapter(a); dir != "" {
+		extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
+	}
+	return lookFn(ctx, a.Meta().BinaryName, extraDirs, "--version")
+}
+
+func appendAgentComponents(
+	dst []InstallComponentInfo,
+	meta agent.Meta,
+	installed bool,
+	version, binPath string,
+	compFound bool,
+	compPath string,
+) []InstallComponentInfo {
+	dst = append(dst, InstallComponentInfo{
+		ID:           meta.ID,
+		Kind:         "cli",
+		AgentID:      meta.ID,
+		DisplayName:  meta.DisplayName,
+		Description:  meta.ShortDesc,
+		Installed:    installed,
+		Version:      version,
+		Location:     binPath,
+		RequiresNode: meta.MinNodeMajor > 0,
+	})
+	if comp := meta.Companion; comp != nil {
+		dst = append(dst, InstallComponentInfo{
+			ID:           comp.ID,
+			Kind:         "app",
+			AgentID:      meta.ID,
+			DisplayName:  comp.DisplayName,
+			Description:  comp.Description,
+			Installed:    compFound,
+			Location:     compPath,
+			RequiresNode: false,
+		})
+	}
+	return dst
 }
 
 // ListInstallableComponents returns the ordered list of selectable components
 // (CLI adapters and companion desktop apps like Codex App) along with read-only status.
 func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {
 	_ = e.ensureDefaults()
-	lookFn := detect.LookTool
-	if e.DetectOpts != nil && e.DetectOpts.LookToolFn != nil {
-		lookFn = e.DetectOpts.LookToolFn
-	}
-	detectAppFn := e.codexAppDetectFn()
-
 	var list []InstallComponentInfo
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
-		var extraDirs []string
-		if dir := e.managedInstallDirForAdapter(a); dir != "" {
-			extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
+		binPath, ver, ok := e.probeAgentBinary(ctx, a)
+		var compFound bool
+		var compLoc string
+		if meta.Companion != nil {
+			compFound, compLoc = detectCompanionForAdapter(ctx, a)
 		}
-		binPath, ver, ok := lookFn(ctx, meta.BinaryName, extraDirs, "--version")
-		list = append(list, InstallComponentInfo{
-			ID:           meta.ID,
-			Kind:         "cli",
-			AgentID:      meta.ID,
-			DisplayName:  meta.DisplayName,
-			Description:  meta.ShortDesc,
-			Installed:    ok,
-			Version:      ver,
-			Location:     binPath,
-			RequiresNode: meta.MinNodeMajor > 0,
-		})
-
-		if meta.ID == codex.AgentID {
-			appFound, appLoc := detectAppFn(ctx)
-			list = append(list, InstallComponentInfo{
-				ID:           ComponentIDCodexApp,
-				Kind:         "app",
-				AgentID:      codex.AgentID,
-				DisplayName:  "Codex App（桌面端）",
-				Description:  "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
-				Installed:    appFound,
-				Location:     appLoc,
-				RequiresNode: false,
-			})
-		}
+		list = appendAgentComponents(list, meta, ok, ver, binPath, compFound, compLoc)
 	}
 	return list
 }
@@ -233,16 +259,21 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 // installCodexAppComponent invokes the pluggable Codex App installer (implemented in
 // Phase 3 with the 4-tier cascading Microsoft Store CDN / winget / OpenAI / Store pipeline).
 func (e *Engine) installCodexAppComponent(ctx context.Context) (ComponentInstallResult, error) {
-	detectAppFn := e.codexAppDetectFn()
-	if found, loc := detectAppFn(ctx); found {
-		e.UI.OK("本机已安装 Codex App 桌面端：" + loc)
-		return ComponentInstallResult{
-			ID:          ComponentIDCodexApp,
-			DisplayName: "Codex App（桌面端）",
-			Success:     true,
-			Skipped:     true,
-			Detail:      "已安装（" + loc + "）",
-		}, nil
+	displayName := "Codex App（桌面端）"
+	if a, comp, ok := e.lookupCompanion(ComponentIDCodexApp); ok {
+		if comp.DisplayName != "" {
+			displayName = comp.DisplayName
+		}
+		if found, loc := detectCompanionForAdapter(ctx, a); found {
+			e.UI.OK("本机已安装 " + displayName + "：" + loc)
+			return ComponentInstallResult{
+				ID:          ComponentIDCodexApp,
+				DisplayName: displayName,
+				Success:     true,
+				Skipped:     true,
+				Detail:      "已安装（" + loc + "）",
+			}, nil
+		}
 	}
 
 	if e.CodexAppInstallerFn != nil {
@@ -250,7 +281,7 @@ func (e *Engine) installCodexAppComponent(ctx context.Context) (ComponentInstall
 		if err != nil {
 			return ComponentInstallResult{
 				ID:          ComponentIDCodexApp,
-				DisplayName: "Codex App（桌面端）",
+				DisplayName: displayName,
 				Success:     false,
 				Channel:     channel,
 				Detail:      err.Error(),
@@ -258,7 +289,7 @@ func (e *Engine) installCodexAppComponent(ctx context.Context) (ComponentInstall
 		}
 		return ComponentInstallResult{
 			ID:          ComponentIDCodexApp,
-			DisplayName: "Codex App（桌面端）",
+			DisplayName: displayName,
 			Success:     true,
 			Channel:     channel,
 			Detail:      detail,

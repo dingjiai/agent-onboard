@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -22,7 +21,15 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 		targetArch = e.DetectOpts.OSOverride.GOARCH
 	}
 
-	lastPct := -1
+	displayName := "Codex App（桌面端）"
+	var manualGuide []string
+	if _, comp, ok := e.lookupCompanion(ComponentIDCodexApp); ok {
+		if comp.DisplayName != "" {
+			displayName = comp.DisplayName
+		}
+		manualGuide = comp.ManualGuide
+	}
+
 	inst := &msstore.CodexAppInstaller{
 		AppHome:       e.AppHome,
 		ProductID:     msstore.CodexProductID,
@@ -31,18 +38,9 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 		CustomMSIXURL: strings.TrimSpace(os.Getenv("AGENT_ONBOARD_CODEX_APP_URL")),
 		HTTPClient:    dlClient,
 		Runner:        e.Runner,
-		Progress: func(done, total int64) {
-			if total <= 0 {
-				return
-			}
-			pct := int(done * 100 / total)
-			if pct/20 != lastPct/20 || pct == 100 {
-				lastPct = pct
-				e.UI.Printf("  Codex App 下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
-			}
-		},
-		LogInfo: func(msg string) { e.UI.Info(msg) },
-		LogWarn: func(msg string) { e.UI.Warn(msg) },
+		Progress:      e.progressLogger("Codex App 下载进度"),
+		LogInfo:       func(msg string) { e.UI.Info(msg) },
+		LogWarn:       func(msg string) { e.UI.Warn(msg) },
 	}
 
 	res, err := inst.Install(ctx)
@@ -50,12 +48,12 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 		ue := &ui.UserError{
 			Title: "安装 Codex App 桌面端未完成",
 			Cause: err.Error(),
-			Fix:   codex.CodexAppManualGuide(),
+			Fix:   manualGuide,
 			Err:   err,
 		}
 		return ComponentInstallResult{
 			ID:          ComponentIDCodexApp,
-			DisplayName: "Codex App（桌面端）",
+			DisplayName: displayName,
 			Success:     false,
 			Detail:      ue.Error(),
 		}, ue
@@ -68,7 +66,7 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 	}
 	return ComponentInstallResult{
 		ID:          ComponentIDCodexApp,
-		DisplayName: "Codex App（桌面端）",
+		DisplayName: displayName,
 		Success:     true,
 		Channel:     string(res.Channel),
 		Detail:      res.Detail,

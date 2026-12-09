@@ -135,6 +135,46 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 	return rep, err
 }
 
+func (e *Engine) progressLogger(label string) func(done, total int64) {
+	lastPct := -1
+	return func(done, total int64) {
+		if total <= 0 {
+			return
+		}
+		pct := int(done * 100 / total)
+		if pct/20 != lastPct/20 || pct == 100 {
+			lastPct = pct
+			e.UI.Printf("  %s：%d%% (%.1f / %.1f MB)\n", label, pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+		}
+	}
+}
+
+func (e *Engine) recordManagedRuntimePath(
+	st *state.State,
+	runtimeName, installDir, pathDir, version, agentID string,
+	added []string,
+) error {
+	rt := st.EnsureRuntime(runtimeName)
+	rt.InstallDir = installDir
+	if rt.Version == "" {
+		rt.Version = version
+	}
+	for _, p := range added {
+		st.AddRuntimePathEntry(runtimeName, p)
+	}
+	st.AddRuntimePathEntry(runtimeName, pathDir)
+	st.AddRuntimeUser(runtimeName, agentID)
+	return state.Save(e.AppHome, st)
+}
+
+func proxyConfigPtr(cfg netutil.ProxyConfig) *netutil.ProxyConfig {
+	if cfg.Mode != "" || cfg.HTTPProxy != "" || cfg.HTTPSProxy != "" {
+		pc := cfg
+		return &pc
+	}
+	return nil
+}
+
 func (e *Engine) runInstallForAgent(
 	ctx context.Context,
 	adapter agent.Adapter,
@@ -180,7 +220,6 @@ func (e *Engine) runInstallForAgent(
 	if minNode > 0 {
 		if !rep.NodeFound || rep.NodeMajor < minNode {
 			e.UI.Info("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...")
-			lastPct := -1
 			nodeInst := &install.NodeInstaller{
 				AppHome:       e.AppHome,
 				State:         st,
@@ -191,16 +230,7 @@ func (e *Engine) runInstallForAgent(
 				Runner:        e.Runner,
 				TargetOS:      rep.OS.GOOS,
 				TargetArch:    rep.OS.GOARCH,
-				Progress: func(done, total int64) {
-					if total <= 0 {
-						return
-					}
-					pct := int(done * 100 / total)
-					if pct/20 != lastPct/20 || pct == 100 {
-						lastPct = pct
-						e.UI.Printf("  下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
-					}
-				},
+				Progress:      e.progressLogger("下载进度"),
 			}
 			if err := nodeInst.Install(ctx); err != nil {
 				return rep, det, err
@@ -239,17 +269,7 @@ func (e *Engine) runInstallForAgent(
 						Err:   addErr,
 					}
 				}
-				rt := st.EnsureRuntime("node")
-				rt.InstallDir = managedNodeDir
-				if rt.Version == "" {
-					rt.Version = rep.NodeVersion
-				}
-				for _, p := range added {
-					st.AddRuntimePathEntry("node", p)
-				}
-				st.AddRuntimePathEntry("node", managedNodeDir)
-				st.AddRuntimeUser("node", meta.ID)
-				if err := state.Save(e.AppHome, st); err != nil {
+				if err := e.recordManagedRuntimePath(st, "node", managedNodeDir, managedNodeDir, rep.NodeVersion, meta.ID, added); err != nil {
 					return rep, det, err
 				}
 				if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
@@ -269,7 +289,6 @@ func (e *Engine) runInstallForAgent(
 	if targetOS == "windows" && meta.NeedsGitBash {
 		if !det.CompanionFound {
 			e.UI.Info("正在从国内镜像下载并配置便携版 Git Bash（免管理员权限）...")
-			lastGitPct := -1
 			targetArch := ""
 			if rep != nil {
 				targetArch = rep.OS.GOARCH
@@ -286,16 +305,7 @@ func (e *Engine) runInstallForAgent(
 				ExtractFn:      e.GitExtractFn,
 				TargetOS:       targetOS,
 				TargetArch:     targetArch,
-				Progress: func(done, total int64) {
-					if total <= 0 {
-						return
-					}
-					pct := int(done * 100 / total)
-					if pct/20 != lastGitPct/20 || pct == 100 {
-						lastGitPct = pct
-						e.UI.Printf("  下载进度：%d%% (%.1f / %.1f MB)\n", pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
-					}
-				},
+				Progress:       e.progressLogger("下载进度"),
 			}
 			if err := gitInst.Install(ctx); err != nil {
 				if ctx.Err() != nil {
@@ -319,34 +329,18 @@ func (e *Engine) runInstallForAgent(
 			}
 		} else if isInsideDir(det.CompanionPath, managedGitDir) {
 			gitCmdDir := install.GitCmdDir(e.AppHome)
-			added, addErr := install.AddUserPathEntries(userStore, []string{gitCmdDir})
-			if addErr == nil {
-				rt := st.EnsureRuntime("git")
-				rt.InstallDir = managedGitDir
-				if rt.Version == "" {
-					rt.Version = install.PinnedGitVersion
-				}
-				for _, p := range added {
-					st.AddRuntimePathEntry("git", p)
-				}
-				st.AddRuntimePathEntry("git", gitCmdDir)
-				st.AddRuntimeUser("git", meta.ID)
+			if added, addErr := install.AddUserPathEntries(userStore, []string{gitCmdDir}); addErr == nil {
 				ag := st.EnsureAgent(meta.ID)
 				if !slices.Contains(ag.RequiredRuntimes, "git") {
 					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
 				}
-				_ = state.Save(e.AppHome, st)
+				_ = e.recordManagedRuntimePath(st, "git", managedGitDir, gitCmdDir, install.PinnedGitVersion, meta.ID, added)
 			}
 			e.UI.OK("复用托管便携版 Git Bash：" + det.CompanionPath)
 		}
 	}
 
-	var proxyPtr *netutil.ProxyConfig
-	if proxyCfg.Mode != "" || proxyCfg.HTTPProxy != "" || proxyCfg.HTTPSProxy != "" {
-		pc := proxyCfg
-		proxyPtr = &pc
-	}
-	deps := e.agentRuntimeDeps(adapter, dlClient, proxyPtr, targetOS, nil)
+	deps := e.agentRuntimeDeps(adapter, dlClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 	deps.UsingManagedNode = usingManagedNode
 
 	needInstall := !det.Installed || det.NeedsInstall

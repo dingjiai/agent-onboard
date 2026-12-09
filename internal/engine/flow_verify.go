@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 // RunVerify explicitly sends a minimal live probe using the default agent's saved configuration.
@@ -37,12 +36,7 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 
 	proxyCfg := e.resolveProxy(ctx)
 	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
-	var proxyPtr *netutil.ProxyConfig
-	if proxyCfg.Mode != "" || proxyCfg.HTTPProxy != "" || proxyCfg.HTTPSProxy != "" {
-		pc := proxyCfg
-		proxyPtr = &pc
-	}
-	deps := e.agentRuntimeDeps(adapter, verifyClient, proxyPtr, e.resolvedTargetOS(nil), nil)
+	deps := e.agentRuntimeDeps(adapter, verifyClient, proxyConfigPtr(proxyCfg), e.resolvedTargetOS(nil), nil)
 
 	writer, err := adapter.Config(deps)
 	if err != nil {

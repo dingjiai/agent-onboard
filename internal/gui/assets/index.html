@@ -580,7 +580,7 @@ function renderInspect(summary) {
   });
 
   renderAgentSelectors(summary.agents || []);
-  if (Array.isArray(summary.components) && summary.components.length) {
+  if (Array.isArray(summary.components)) {
     renderComponents(summary.components);
   }
 }
@@ -705,7 +705,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.classList.add('active');
     $('tab-' + btn.dataset.tab).classList.add('active');
     showAlert('');
-    if (btn.dataset.tab === 'install') loadComponents();
+    if (btn.dataset.tab === 'install' && !state.components.length) loadComponents();
   };
 });
 
@@ -726,7 +726,7 @@ $('btnRunInstall').onclick = async () => {
     } else {
       showAlert(res.error || '部分组件安装未完成，请展开运行日志查看详情。', true);
     }
-    await Promise.all([loadComponents(), loadInspect()]);
+    await loadInspect();
   } finally {
     setBusy(false);
   }
@@ -852,7 +852,7 @@ $('btnUninstall').onclick = async () => {
       return;
     }
     showAlert(res.ok ? '卸载与还原完成。' : (res.error || '卸载失败'), !res.ok);
-    await Promise.all([loadInspect(), loadComponents()]);
+    await loadInspect();
   } finally {
     setBusy(false);
   }
@@ -918,7 +918,6 @@ function startEvents() {
 
 startEvents();
 loadInspect();
-loadComponents();
 </script>
 </body>
 </html>

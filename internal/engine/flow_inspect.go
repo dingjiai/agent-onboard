@@ -92,7 +92,11 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	}
 
 	targetOS := rep.OS.GOOS
-	var codexStatus, claudeStatus *AgentConfigStatus
+	var agentCoreItems []SummaryItem
+	coreDupNames := map[string]struct{}{
+		"操作系统":    {},
+		"Node.js": {},
+	}
 
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
@@ -104,8 +108,8 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 			DisplayName: meta.DisplayName,
 			ShortDesc:   meta.ShortDesc,
 		}
-		if meta.ID == "codex" {
-			st.CompanionName = "Codex App"
+		if meta.Companion != nil {
+			st.CompanionName = meta.Companion.Name
 		}
 		if det != nil {
 			st.Installed = det.Installed
@@ -150,29 +154,44 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 		}
 
 		summary.Agents = append(summary.Agents, st)
-		summary.Components = append(summary.Components, InstallComponentInfo{
-			ID: meta.ID, Kind: "cli", AgentID: meta.ID, DisplayName: meta.DisplayName,
-			Description: meta.ShortDesc, Installed: st.Installed, Version: st.Version,
-			Location: st.BinaryPath, RequiresNode: meta.MinNodeMajor > 0,
-		})
-		if meta.ID == "codex" {
-			summary.Components = append(summary.Components, InstallComponentInfo{
-				ID: ComponentIDCodexApp, Kind: "app", AgentID: meta.ID, DisplayName: "Codex App（桌面端）",
-				Description: "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
-				Installed:   st.CompanionFound, Location: st.CompanionPath,
-			})
+		summary.Components = appendAgentComponents(summary.Components, meta, st.Installed, st.Version, st.BinaryPath, st.CompanionFound, st.CompanionPath)
+
+		coreDupNames[meta.DisplayName] = struct{}{}
+		if !strings.HasSuffix(meta.DisplayName, " CLI") {
+			coreDupNames[meta.DisplayName+" CLI"] = struct{}{}
 		}
-		lastIdx := len(summary.Agents) - 1
-		switch meta.ID {
-		case "codex":
-			codexStatus = &summary.Agents[lastIdx]
-		case "claude":
-			claudeStatus = &summary.Agents[lastIdx]
+		cliItem := SummaryItem{Key: meta.ID + "_cli", Label: meta.DisplayName}
+		if st.Installed {
+			cliItem.Status = string(ui.StatusOK)
+			cliItem.Value = formatInstalledVersion(st.Version)
+			cliItem.Subtext = st.BinaryPath
+		} else {
+			cliItem.Status = string(ui.StatusMuted)
+			cliItem.Value = "未安装"
+		}
+		agentCoreItems = append(agentCoreItems, cliItem)
+
+		if comp := meta.Companion; comp != nil {
+			coreDupNames[comp.DisplayName] = struct{}{}
+			coreDupNames[comp.Name] = struct{}{}
+			compItem := SummaryItem{
+				Key:   strings.ReplaceAll(comp.ID, "-", "_"),
+				Label: comp.Name,
+			}
+			if st.CompanionFound {
+				compItem.Status = string(ui.StatusOK)
+				compItem.Value = "已安装（桌面端）"
+				compItem.Subtext = st.CompanionPath
+			} else {
+				compItem.Status = string(ui.StatusMuted)
+				compItem.Value = "未安装"
+			}
+			agentCoreItems = append(agentCoreItems, compItem)
 		}
 	}
 
-	// Build the concise 6-item core summary table:
-	// 1. OS  2. Node.js  3. Codex CLI  4. Codex App  5. Claude Code  6. Config & API Key
+	// Build the concise core summary table:
+	// OS, Node.js, each registered agent (+ optional companion app), Config & API Key.
 	osStatus := string(ui.StatusOK)
 	osValue := summary.OSName
 	if summary.GOARCH != "" && !strings.Contains(strings.ToLower(osValue), strings.ToLower(summary.GOARCH)) {
@@ -204,45 +223,12 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 		nodeItem.Subtext = "安装 CLI 时会自动补齐便携版"
 	}
 	summary.CoreItems = append(summary.CoreItems, nodeItem)
-
-	codexCLIItem := SummaryItem{Key: "codex_cli", Label: "Codex CLI"}
-	if codexStatus != nil && codexStatus.Installed {
-		codexCLIItem.Status = string(ui.StatusOK)
-		codexCLIItem.Value = formatInstalledVersion(codexStatus.Version)
-		codexCLIItem.Subtext = codexStatus.BinaryPath
-	} else {
-		codexCLIItem.Status = string(ui.StatusMuted)
-		codexCLIItem.Value = "未安装"
-	}
-	summary.CoreItems = append(summary.CoreItems, codexCLIItem)
-
-	codexAppItem := SummaryItem{Key: "codex_app", Label: "Codex App"}
-	if codexStatus != nil && codexStatus.CompanionFound {
-		codexAppItem.Status = string(ui.StatusOK)
-		codexAppItem.Value = "已安装（桌面端）"
-		codexAppItem.Subtext = codexStatus.CompanionPath
-	} else {
-		codexAppItem.Status = string(ui.StatusMuted)
-		codexAppItem.Value = "未安装"
-	}
-	summary.CoreItems = append(summary.CoreItems, codexAppItem)
-
-	claudeItem := SummaryItem{Key: "claude_cli", Label: "Claude Code"}
-	if claudeStatus != nil && claudeStatus.Installed {
-		claudeItem.Status = string(ui.StatusOK)
-		claudeItem.Value = formatInstalledVersion(claudeStatus.Version)
-		claudeItem.Subtext = claudeStatus.BinaryPath
-	} else {
-		claudeItem.Status = string(ui.StatusMuted)
-		claudeItem.Value = "未安装"
-	}
-	summary.CoreItems = append(summary.CoreItems, claudeItem)
-
+	summary.CoreItems = append(summary.CoreItems, agentCoreItems...)
 	summary.CoreItems = append(summary.CoreItems, buildConfigKeySummaryItem(summary.Agents))
 
 	// Collect collapsible advanced details (disk, clock, proxy, mirror, permissions, Windows security, Git Bash, etc.)
 	for _, item := range rep.Items {
-		if isCoreSummaryDuplicateItem(item.Name) {
+		if _, dup := coreDupNames[strings.TrimSpace(item.Name)]; dup {
 			continue
 		}
 		summary.AdvancedItems = append(summary.AdvancedItems, item)
@@ -316,16 +302,6 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 		item.Subtext = strings.Join(subParts, " | ")
 	}
 	return item
-}
-
-func isCoreSummaryDuplicateItem(name string) bool {
-	trimmed := strings.TrimSpace(name)
-	switch trimmed {
-	case "操作系统", "Node.js", "Codex CLI", "Codex App（桌面端）", "Claude Code CLI":
-		return true
-	default:
-		return false
-	}
 }
 
 // RenderDeviceSummary renders the concise 6-item read-only device card in the CLI,

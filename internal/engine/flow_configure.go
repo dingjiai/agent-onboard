@@ -13,7 +13,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -182,12 +181,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 
 	proxyCfg := e.resolveProxy(ctx)
 	probeClient := e.httpClientFor(15*time.Second, proxyCfg)
-	var proxyPtr *netutil.ProxyConfig
-	if proxyCfg.Mode != "" || proxyCfg.HTTPProxy != "" || proxyCfg.HTTPSProxy != "" {
-		pc := proxyCfg
-		proxyPtr = &pc
-	}
-	deps := e.agentRuntimeDeps(adapter, probeClient, proxyPtr, targetOS, nil)
+	deps := e.agentRuntimeDeps(adapter, probeClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 
 	writer, err := adapter.Config(deps)
 	if err != nil {
@@ -529,70 +523,58 @@ func (e *Engine) promptInteractiveModelChoice(models []string, recommended strin
 		}
 	}
 
-	if len(choices) <= 1 {
-		for tries := 0; tries < 3; tries++ {
-			raw, err := e.UI.PromptLine(fmt.Sprintf("模型确认：直接按回车使用 %s，或输入 M 手动填写自定义模型 ID：", recommended))
-			if err != nil {
-				return "", err
-			}
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || trimmed == "1" {
-				return recommended, nil
-			}
-			if strings.EqualFold(trimmed, "m") {
-				custom, cErr := e.promptCustomModelID(models, proto)
-				if cErr != nil || custom == "" {
-					return recommended, cErr
-				}
-				return custom, nil
-			}
-			if looksLikeModelID(trimmed) {
-				return trimmed, nil
-			}
-			e.UI.Warn("无效输入：请直接按回车采用推荐模型，或输入 M 手动填写模型 ID。")
-		}
-		return recommended, nil
+	defaultModel := recommended
+	if len(choices) > 0 {
+		defaultModel = choices[0]
 	}
 
-	e.UI.Println("\n请选择默认使用的模型（直接按回车采用第 1 项推荐模型）：")
-	for i, m := range choices {
-		if i == 0 {
-			e.UI.Printf("  [%d] %s（推荐）\n", i+1, m)
-		} else {
-			e.UI.Printf("  [%d] %s\n", i+1, m)
+	prompt := fmt.Sprintf("模型确认：直接按回车使用 %s，或输入 M 手动填写自定义模型 ID：", defaultModel)
+	warnMsg := "无效输入：请直接按回车采用推荐模型，或输入 M 手动填写模型 ID。"
+	if len(choices) > 1 {
+		e.UI.Println("\n请选择默认使用的模型（直接按回车采用第 1 项推荐模型）：")
+		for i, m := range choices {
+			if i == 0 {
+				e.UI.Printf("  [%d] %s（推荐）\n", i+1, m)
+			} else {
+				e.UI.Printf("  [%d] %s\n", i+1, m)
+			}
 		}
+		e.UI.Println("  [M] 手动输入其他模型 ID（如 deepseek-chat / glm-4.7 / kimi-k2）")
+		prompt = fmt.Sprintf("请输入编号 1-%d、输入 M 手填，或直接回车（默认 1）：", len(choices))
+		warnMsg = fmt.Sprintf("无效输入：请输入 1-%d 之间的编号、直接回车采用推荐模型，或输入 M 手填模型 ID。", len(choices))
 	}
-	e.UI.Println("  [M] 手动输入其他模型 ID（如 deepseek-chat / glm-4.7 / kimi-k2）")
 
 	for tries := 0; tries < 3; tries++ {
-		raw, err := e.UI.PromptLine(fmt.Sprintf("请输入编号 1-%d、输入 M 手填，或直接回车（默认 1）：", len(choices)))
+		raw, err := e.UI.PromptLine(prompt)
 		if err != nil {
 			return "", err
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || trimmed == "1" {
-			return choices[0], nil
+			return defaultModel, nil
 		}
 		if strings.EqualFold(trimmed, "m") {
 			custom, cErr := e.promptCustomModelID(models, proto)
 			if cErr != nil || custom == "" {
-				return choices[0], cErr
+				return defaultModel, cErr
 			}
 			return custom, nil
 		}
-		if idx, convErr := strconv.Atoi(trimmed); convErr == nil {
-			if idx >= 1 && idx <= len(choices) {
-				return choices[idx-1], nil
+		if len(choices) > 1 {
+			if idx, convErr := strconv.Atoi(trimmed); convErr == nil {
+				if idx >= 1 && idx <= len(choices) {
+					return choices[idx-1], nil
+				}
+				e.UI.Warn(fmt.Sprintf("编号超出范围，请输入 1-%d 之间的数字、输入 M 手填，或直接回车。", len(choices)))
+				continue
 			}
-			e.UI.Warn(fmt.Sprintf("编号超出范围，请输入 1-%d 之间的数字、输入 M 手填，或直接回车。", len(choices)))
-			continue
 		}
 		if slices.Contains(models, trimmed) || looksLikeModelID(trimmed) {
 			return trimmed, nil
 		}
-		e.UI.Warn(fmt.Sprintf("无效输入：请输入 1-%d 之间的编号、直接回车采用推荐模型，或输入 M 手填模型 ID。", len(choices)))
+		e.UI.Warn(warnMsg)
 	}
-	return choices[0], nil
+	return defaultModel, nil
 }
 
 func looksLikeModelID(s string) bool {

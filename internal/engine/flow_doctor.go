@@ -78,42 +78,33 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		mirrorCheckURL = install.DefaultNpmRegistry
 	}
 	primaryTargetHome := e.resolvePrimaryDoctorTargetHome(targetAdapter)
-	dOpts := detect.Options{
-		AppHome:        e.AppHome,
-		TargetHome:     primaryTargetHome,
-		MirrorCheckURL: mirrorCheckURL,
-		HTTPClient:     e.HTTPClient,
-		ProxyOverride:  e.ProxyOverride,
-		EnvAuditFn:     e.EnvAuditFn,
-		NowFn:          e.NowFn,
-		ExePathFn:      e.ExePathFn,
-	}
+	var dOpts detect.Options
 	if e.DetectOpts != nil {
 		dOpts = *e.DetectOpts
-		if dOpts.AppHome == "" {
-			dOpts.AppHome = e.AppHome
-		}
-		if dOpts.TargetHome == "" {
-			dOpts.TargetHome = primaryTargetHome
-		}
-		if dOpts.HTTPClient == nil {
-			dOpts.HTTPClient = e.HTTPClient
-		}
-		if dOpts.MirrorCheckURL == "" {
-			dOpts.MirrorCheckURL = mirrorCheckURL
-		}
-		if dOpts.ProxyOverride == nil {
-			dOpts.ProxyOverride = e.ProxyOverride
-		}
-		if dOpts.EnvAuditFn == nil {
-			dOpts.EnvAuditFn = e.EnvAuditFn
-		}
-		if dOpts.NowFn == nil {
-			dOpts.NowFn = e.NowFn
-		}
-		if dOpts.ExePathFn == nil {
-			dOpts.ExePathFn = e.ExePathFn
-		}
+	}
+	if dOpts.AppHome == "" {
+		dOpts.AppHome = e.AppHome
+	}
+	if dOpts.TargetHome == "" {
+		dOpts.TargetHome = primaryTargetHome
+	}
+	if dOpts.MirrorCheckURL == "" {
+		dOpts.MirrorCheckURL = mirrorCheckURL
+	}
+	if dOpts.HTTPClient == nil {
+		dOpts.HTTPClient = e.HTTPClient
+	}
+	if dOpts.ProxyOverride == nil {
+		dOpts.ProxyOverride = e.ProxyOverride
+	}
+	if dOpts.EnvAuditFn == nil {
+		dOpts.EnvAuditFn = e.EnvAuditFn
+	}
+	if dOpts.NowFn == nil {
+		dOpts.NowFn = e.NowFn
+	}
+	if dOpts.ExePathFn == nil {
+		dOpts.ExePathFn = e.ExePathFn
 	}
 
 	rep := detect.RunHost(ctx, dOpts)

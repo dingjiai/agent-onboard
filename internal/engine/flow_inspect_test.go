@@ -17,7 +17,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
+	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
 func TestInspectDeviceReadOnlySixCoreItemsAndZeroSecretLeak(t *testing.T) {
@@ -131,5 +133,122 @@ func TestInspectDeviceReadOnlySixCoreItemsAndZeroSecretLeak(t *testing.T) {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered output missing %q:\n%s", want, rendered)
 		}
+	}
+}
+
+type fakeThirdAgentAdapter struct{}
+
+func (fakeThirdAgentAdapter) Meta() agent.Meta {
+	return agent.Meta{
+		ID:          "aider",
+		DisplayName: "Aider CLI",
+		ShortDesc:   "第三方测试助手",
+		BinaryName:  "aider",
+		Companion: &agent.CompanionMeta{
+			ID:          "aider-desk",
+			Name:        "Aider Desk",
+			DisplayName: "Aider Desk（桌面端）",
+			Description: "Aider 桌面端伴侣应用",
+		},
+	}
+}
+
+func (fakeThirdAgentAdapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
+	return deps.ConfigHomeOverride, nil
+}
+
+func (fakeThirdAgentAdapter) Detect(_ context.Context, _ agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
+	return &agent.DetectResult{
+		AgentID:        "aider",
+		Installed:      true,
+		Version:        "0.99.0",
+		BinaryPath:     `C:\tools\aider.exe`,
+		CompanionFound: true,
+		CompanionPath:  `C:\Apps\AiderDesk.exe`,
+		CheckItems: []detect.CheckItem{
+			{Name: "Aider CLI", Status: detect.StatusPass, Detail: "ok"},
+			{Name: "Aider Desk（桌面端）", Status: detect.StatusPass, Detail: "ok"},
+		},
+	}, nil
+}
+
+func (fakeThirdAgentAdapter) DetectCompanion(_ context.Context) (bool, string) {
+	return true, `C:\Apps\AiderDesk.exe`
+}
+
+func (fakeThirdAgentAdapter) Install(context.Context, agent.RuntimeDeps, *agent.DetectResult, *state.State) error {
+	return nil
+}
+
+func (fakeThirdAgentAdapter) Config(agent.RuntimeDeps) (config.Writer, error) { return nil, nil }
+func (fakeThirdAgentAdapter) SelectModel([]string) (string, bool)             { return "model-x", false }
+func (fakeThirdAgentAdapter) Verify(context.Context, agent.RuntimeDeps, *config.CurrentConfig) (*verify.ProbeResult, error) {
+	return nil, nil
+}
+func (fakeThirdAgentAdapter) WrapUpHints(*agent.DetectResult, *config.WriteResult) agent.WrapUpInfo {
+	return agent.WrapUpInfo{}
+}
+
+func TestInspectAndComponentsSupportDynamicThirdAgentCompanion(t *testing.T) {
+	root := t.TempDir()
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mirrorSrv.Close()
+
+	var out, errOut bytes.Buffer
+	ok := true
+	eng := &Engine{
+		Version:    "0.5.0-test",
+		UI:         ui.NewPrinter(strings.NewReader(""), &out, &errOut),
+		Registry:   agent.NewRegistry(fakeThirdAgentAdapter{}),
+		AppHome:    filepath.Join(root, "app"),
+		AgentHomes: map[string]string{"aider": filepath.Join(root, "aider")},
+		HTTPClient: mirrorSrv.Client(),
+		DetectOpts: &detect.Options{
+			AppHome:        filepath.Join(root, "app"),
+			TargetHome:     filepath.Join(root, "aider"),
+			MirrorCheckURL: mirrorSrv.URL,
+			HTTPClient:     mirrorSrv.Client(),
+			OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride:  &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "aider" {
+					return `C:\tools\aider.exe`, "0.99.0", true
+				}
+				return "", "", false
+			},
+			FreeDiskFn: func(string) (uint64, error) { return 50 << 30, nil },
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+	}
+
+	summary, err := eng.InspectDevice(context.Background())
+	if err != nil {
+		t.Fatalf("InspectDevice failed: %v", err)
+	}
+	wantKeys := []string{"os", "node", "aider_cli", "aider_desk", "config_key"}
+	if len(summary.CoreItems) != len(wantKeys) {
+		t.Fatalf("CoreItems len = %d, want %d: %+v", len(summary.CoreItems), len(wantKeys), summary.CoreItems)
+	}
+	for i, wk := range wantKeys {
+		if summary.CoreItems[i].Key != wk {
+			t.Fatalf("CoreItems[%d].Key = %q, want %q", i, summary.CoreItems[i].Key, wk)
+		}
+	}
+	if len(summary.Components) != 2 || summary.Components[0].ID != "aider" || summary.Components[1].ID != "aider-desk" || !summary.Components[1].Installed {
+		t.Fatalf("unexpected summary.Components: %+v", summary.Components)
+	}
+	for _, adv := range summary.AdvancedItems {
+		if adv.Name == "Aider CLI" || adv.Name == "Aider Desk（桌面端）" {
+			t.Fatalf("expected core item %q to be deduplicated from AdvancedItems", adv.Name)
+		}
+	}
+
+	comps := eng.ListInstallableComponents(context.Background())
+	if len(comps) != 2 || comps[0].ID != "aider" || comps[1].ID != "aider-desk" || !comps[1].Installed || comps[1].Location != `C:\Apps\AiderDesk.exe` {
+		t.Fatalf("unexpected ListInstallableComponents: %+v", comps)
 	}
 }
