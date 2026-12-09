@@ -3,12 +3,17 @@ package gui
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +23,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -288,5 +294,208 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	}
 	if res2["self_exit"] != true {
 		t.Fatalf("expected self_exit=true when removing the last managed agent, got %+v", res2)
+	}
+}
+
+func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	exeDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(exeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exeName := "agent-onboard"
+	if runtime.GOOS == "windows" {
+		exeName = "agent-onboard.exe"
+	}
+	fakeExe := filepath.Join(exeDir, exeName)
+	if err := os.WriteFile(fakeExe, []byte("old-exe-v0.1.8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeProfileDir := filepath.Join(root, "edge-profile")
+	if err := os.MkdirAll(fakeProfileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	newPayload := []byte("new-exe-v0.2.0")
+	sum := sha256.Sum256(newPayload)
+	newSHA := hex.EncodeToString(sum[:])
+
+	var updateSrvURL string
+	updateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(selfupdate.Manifest{
+				Version: "v0.2.0",
+				Artifacts: map[string]selfupdate.Artifact{
+					runtime.GOOS + "/" + runtime.GOARCH: {
+						URL:    updateSrvURL + "/new.bin",
+						SHA256: newSHA,
+					},
+				},
+			})
+		case "/new.bin":
+			_, _ = w.Write(newPayload)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer updateSrv.Close()
+	updateSrvURL = updateSrv.URL
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	ok := true
+
+	eng := &engine.Engine{
+		Version:           "0.1.8",
+		UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:          agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		AppHome:           appHome,
+		UpdateManifestURL: updateSrv.URL + "/manifest.json",
+		AllowLoopbackHTTP: true,
+		HTTPClient:        updateSrv.Client(),
+		ProxyOverride:     &direct,
+		ExePathFn:         func() (string, error) { return fakeExe, nil },
+		DetectOpts: &detect.Options{
+			AppHome:        appHome,
+			TargetHome:     filepath.Join(root, "codex"),
+			MirrorCheckURL: updateSrv.URL,
+			HTTPClient:     updateSrv.Client(),
+			OSOverride:     &win11,
+			ProxyOverride:  &direct,
+			FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+	}
+
+	enableAuto := true
+	type spawnCall struct {
+		exe, addr, token, profile string
+	}
+	spawnCh := make(chan spawnCall, 1)
+	var browserCleaned atomic.Bool
+
+	srv, err := NewServer(Options{
+		Engine:              eng,
+		NoOpen:              true,
+		IdleShutdownTimeout: 0,
+		ProfileDir:          fakeProfileDir,
+		EnableAutoUpdate:    &enableAuto,
+		AutoUpdateDelay:     -1,
+		RestartSpawner: func(exePath, addr, token, profileDir string) error {
+			spawnCh <- spawnCall{exe: exePath, addr: addr, token: token, profile: profileDir}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.browserClean = func() { browserCleaned.Store(true) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = srv.Close()
+	}()
+	go func() { _ = srv.Serve(ctx) }()
+
+	// Wait for background auto-update staging to finish and reflect in /api/inspect.
+	client := &http.Client{}
+	var readyVer string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err == nil {
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			_ = resp.Body.Close()
+			if v, _ := out["update_ready_version"].(string); v != "" {
+				readyVer = v
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if readyVer != "v0.2.0" {
+		t.Fatalf("expected update_ready_version=v0.2.0 in /api/inspect, got %q", readyVer)
+	}
+
+	// Verify /api/heartbeat returns current version.
+	hbReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/heartbeat", nil)
+	hbReq.Header.Set(sessionHeaderName, srv.Token())
+	hbReq.Header.Set("Origin", srv.BaseURL())
+	hbResp, err := client.Do(hbReq)
+	if err != nil {
+		t.Fatalf("POST /api/heartbeat: %v", err)
+	}
+	var hbOut map[string]any
+	_ = json.NewDecoder(hbResp.Body).Decode(&hbOut)
+	_ = hbResp.Body.Close()
+	if hbOut["version"] != "0.1.8" {
+		t.Fatalf("expected heartbeat version=0.1.8, got %+v", hbOut)
+	}
+
+	// Trigger POST /api/update/restart and verify binary swap + spawner handoff + profile preserved.
+	rstReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update/restart", strings.NewReader(`{}`))
+	rstReq.Header.Set(sessionHeaderName, srv.Token())
+	rstReq.Header.Set("Origin", srv.BaseURL())
+	rstResp, err := client.Do(rstReq)
+	if err != nil {
+		t.Fatalf("POST /api/update/restart: %v", err)
+	}
+	var rstOut map[string]any
+	_ = json.NewDecoder(rstResp.Body).Decode(&rstOut)
+	_ = rstResp.Body.Close()
+	if rstOut["ok"] != true || rstOut["reloading"] != true {
+		t.Fatalf("expected ok=true reloading=true, got %+v", rstOut)
+	}
+
+	select {
+	case sc := <-spawnCh:
+		if sc.addr != srv.boundAddr || sc.token != srv.Token() || sc.profile != fakeProfileDir {
+			t.Fatalf("unexpected restart spawn handoff: %+v (want addr=%s tok=%s prof=%s)", sc, srv.boundAddr, srv.Token(), fakeProfileDir)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RestartSpawner")
+	}
+
+	if browserCleaned.Load() {
+		t.Fatal("hot restart must NOT clean up Edge profile directory")
+	}
+	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) {
+		t.Fatalf("expected fakeExe replaced with new payload, got %q", got)
+	}
+}
+
+func TestReattachWindowPreservesIdleShutdownAndAutoUpdate(t *testing.T) {
+	eng := &engine.Engine{
+		Version:  "0.2.0",
+		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry: agent.NewRegistry(),
+		AppHome:  t.TempDir(),
+	}
+	srv, err := NewServer(Options{
+		Engine:         eng,
+		ReattachWindow: true,
+		ProfileDir:     filepath.Join(t.TempDir(), "edge-prof"),
+	})
+	if err != nil {
+		t.Fatalf("NewServer(ReattachWindow): %v", err)
+	}
+	defer srv.Close()
+	if srv.idleTimeout <= 0 {
+		t.Fatalf("ReattachWindow must keep idleTimeout > 0, got %v", srv.idleTimeout)
+	}
+	if !srv.enableAutoUpdate {
+		t.Fatal("ReattachWindow must keep enableAutoUpdate = true")
+	}
+	if srv.browserClean == nil {
+		t.Fatal("ReattachWindow with ProfileDir must wire browserClean for eventual exit")
 	}
 }

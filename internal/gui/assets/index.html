@@ -213,6 +213,18 @@ details.adv-box summary::-webkit-details-marker { display: none; }
 .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
 .btn-danger { background: var(--fail); border-color: var(--fail); color: #fff; }
 .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+.btn-update-ready {
+  display: none;
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.btn-update-ready:hover:not(:disabled) { background: #047857; border-color: #047857; }
+.btn-update-ready.show { display: inline-flex; align-items: center; gap: 4px; }
 .btn-sm { padding: 5px 11px; font-size: 12.5px; }
 
 .banner-msg {
@@ -272,6 +284,7 @@ details.adv-box summary::-webkit-details-marker { display: none; }
       <div class="brand-dot">A</div>
       <span class="brand-title">agent-onboard</span>
       <span class="pill" id="verPill">加载中...</span>
+      <button class="btn btn-update-ready" id="btnRestartUpdate" title="点击原地热切换至新版本，无需重新打开窗口"></button>
       <span class="pill pill-primary">纯开源 · 免管理员 · 本机运行</span>
     </div>
     <button class="btn btn-sm" id="btnShutdown" title="关闭工作台并退出本地服务">退出</button>
@@ -395,8 +408,8 @@ details.adv-box summary::-webkit-details-marker { display: none; }
 
         <div class="maint-card">
           <div>
-            <h3 class="card-title">检查工具更新</h3>
-            <p class="card-sub">检查并升级 agent-onboard 到最新官方发布版本。</p>
+            <h3 class="card-title">检查与热更新</h3>
+            <p class="card-sub">检查并增量热更 agent-onboard 本体与已安装的 AI 助手 CLI（复用缓存，不重下 Node/Git）。</p>
           </div>
           <div class="row-actions">
             <button class="btn btn-sm" id="btnUpdateCheck">仅检查新版本</button>
@@ -477,9 +490,23 @@ const state = {
   cfgMode: 'assist',
   obAgent: 'codex',
   busy: false,
+  updateReadyVersion: '',
 };
 
 const $ = (id) => document.getElementById(id);
+
+function normVer(v) {
+  return String(v || '').trim().replace(/^v/, '');
+}
+
+function showUpdateReady(ver) {
+  const clean = normVer(ver);
+  if (!clean) return;
+  state.updateReadyVersion = clean;
+  const btn = $('btnRestartUpdate');
+  btn.textContent = `↑ 新版本 v${clean} 已就绪 · 重启更新`;
+  btn.classList.add('show');
+}
 
 function showAlert(msg, isErr) {
   const el = $('globalAlert');
@@ -687,6 +714,9 @@ async function loadInspect() {
   const res = await apiFetch('/api/inspect');
   if (res.ok && res.summary) {
     renderInspect(res.summary);
+    if (res.update_ready_version) {
+      showUpdateReady(res.update_ready_version);
+    }
   } else {
     showAlert(res.error || '设备检测失败', true);
   }
@@ -829,10 +859,22 @@ $('btnUpdateCheck').onclick = async () => {
 
 $('btnUpdateNow').onclick = async () => {
   openLogDrawer();
-  setBusy(true, '正在检查并更新工具...');
+  setBusy(true, '正在检查并增量更新工具与已装助手...');
   try {
     const res = await apiFetch('/api/update', 'POST', { check_only: false });
-    showAlert(res.ok ? '更新流程已完成，请查看运行日志。' : (res.error || '更新失败'), !res.ok);
+    if (res.self_update_ready) {
+      showUpdateReady(res.self_update_ready);
+    }
+    if (res.ok) {
+      if (res.self_update_ready) {
+        showAlert(`组件已更新；工具本体新版本 v${normVer(res.self_update_ready)} 已就绪，请点击顶部绿色「重启更新」按钮原地生效。`, false);
+      } else {
+        showAlert('增量更新流程已完成，请查看运行日志。', false);
+      }
+    } else {
+      showAlert(res.error || '更新失败', true);
+    }
+    await loadInspect();
   } finally {
     setBusy(false);
   }
@@ -896,6 +938,48 @@ $('btnRunOnboard').onclick = async () => {
   }
 };
 
+$('btnRestartUpdate').onclick = async () => {
+  const targetVer = state.updateReadyVersion || '新版';
+  const oldVer = normVer(state.summary && state.summary.version);
+  showAlert(`正在热更新至 v${targetVer}，完成后将自动刷新页面...`, false);
+  setBusy(true, `正在热更新至 v${targetVer}...`);
+  $('btnRestartUpdate').disabled = true;
+  try {
+    const res = await apiFetch('/api/update/restart', 'POST', {});
+    if (!res.ok || !res.reloading) {
+      showAlert(res.error || '重启更新失败', true);
+      setBusy(false);
+      $('btnRestartUpdate').disabled = false;
+      return;
+    }
+    const deadline = Date.now() + 15000;
+    let sawDisconnect = false;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 200));
+      try {
+        const hb = await fetch('/api/heartbeat', { method: 'POST', credentials: 'same-origin' });
+        if (hb.ok) {
+          const data = await hb.json().catch(() => null);
+          if (data && data.ok) {
+            const curVer = normVer(data.version);
+            if ((oldVer && curVer && curVer !== oldVer) || sawDisconnect) {
+              window.location.reload();
+              return;
+            }
+          }
+        }
+      } catch (_) {
+        sawDisconnect = true;
+      }
+    }
+    window.location.reload();
+  } catch (e) {
+    showAlert('热更新过程出现异常，请手动重新打开工具。', true);
+    setBusy(false);
+    $('btnRestartUpdate').disabled = false;
+  }
+};
+
 $('btnShutdown').onclick = async () => {
   await apiFetch('/api/shutdown', 'POST', {});
   window.close();
@@ -912,6 +996,12 @@ function startEvents() {
     try {
       const st = JSON.parse(e.data);
       if (typeof st.busy === 'boolean') setBusy(st.busy);
+    } catch (_) {}
+  });
+  es.addEventListener('update_ready', (e) => {
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev && ev.version) showUpdateReady(ev.version);
     } catch (_) {}
   });
 }

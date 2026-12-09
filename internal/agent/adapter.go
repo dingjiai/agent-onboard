@@ -35,6 +35,7 @@ type Meta struct {
 	DisplayName        string
 	ShortDesc          string
 	BinaryName         string
+	NpmPackage         string
 	ManagedSubdir      string
 	InstallSourceLabel string
 	MinNodeMajor       int

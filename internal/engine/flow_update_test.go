@@ -1,0 +1,193 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+type updateTestPathStore struct{ val string }
+
+func (m *updateTestPathStore) Get() (string, error) { return m.val, nil }
+func (m *updateTestPathStore) Set(v string) error   { m.val = v; return nil }
+
+func TestUpdateInstalledCLIsIncrementalAndSkipAndExternal(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	nodeDir := filepath.Join(appHome, "runtimes", "node")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "npm"), []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	managedCodexBin := filepath.Join(appHome, "agents", "codex", "npm", "codex")
+	externalClaudeBin := filepath.Join(root, "external-bin", "claude")
+
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@openai/codex/latest":
+			_, _ = w.Write([]byte(`{"version":"0.175.0"}`))
+		case "/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"2.1.400"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer npmSrv.Close()
+
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	t.Run("upgrades managed outdated CLI and only warns for external CLI", func(t *testing.T) {
+		var out bytes.Buffer
+		var npmCalls atomic.Int32
+		var lastInstallArgs string
+
+		eng := &Engine{
+			Version:       "0.2.0",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:      agent.NewRegistry(codex.New(), claude.New()),
+			AppHome:       appHome,
+			NpmRegistry:   npmSrv.URL,
+			HTTPClient:    npmSrv.Client(),
+			ProxyOverride: &direct,
+			PathStore:     &updateTestPathStore{},
+			DetectOpts: &detect.Options{
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					switch name {
+					case "codex":
+						return managedCodexBin, "codex-cli 0.170.0", true
+					case "claude":
+						return externalClaudeBin, "2.1.337 (Claude Code)", true
+					default:
+						return "", "", false
+					}
+				},
+			},
+			Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+				if len(args) > 0 && args[0] == "--version" {
+					return "codex-cli 0.175.0", nil
+				}
+				npmCalls.Add(1)
+				lastInstallArgs = strings.Join(args, " ")
+				return "ok", nil
+			},
+		}
+
+		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		if err != nil {
+			t.Fatalf("UpdateInstalledCLIs failed: %v", err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("expected 2 installed CLI items, got %d", len(items))
+		}
+		if npmCalls.Load() != 1 {
+			t.Fatalf("expected exactly 1 npm upgrade call (for managed codex only), got %d", npmCalls.Load())
+		}
+		if !strings.Contains(lastInstallArgs, "@openai/codex@0.175.0") {
+			t.Fatalf("expected pinned upgrade spec @openai/codex@0.175.0, got %q", lastInstallArgs)
+		}
+		if !strings.Contains(out.String(), "npm install -g @anthropic-ai/claude-code@latest") {
+			t.Fatalf("expected manual upgrade hint for external claude CLI, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("skips managed CLI when already at latest version", func(t *testing.T) {
+		var out bytes.Buffer
+		var npmCalls atomic.Int32
+
+		eng := &Engine{
+			Version:       "0.2.0",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:      agent.NewRegistry(codex.New()),
+			AppHome:       appHome,
+			NpmRegistry:   npmSrv.URL,
+			HTTPClient:    npmSrv.Client(),
+			ProxyOverride: &direct,
+			PathStore:     &updateTestPathStore{},
+			DetectOpts: &detect.Options{
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "codex" {
+						return managedCodexBin, "codex-cli 0.175.0", true
+					}
+					return "", "", false
+				},
+			},
+			Runner: func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+				npmCalls.Add(1)
+				return "ok", nil
+			},
+		}
+
+		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		if err != nil {
+			t.Fatalf("UpdateInstalledCLIs failed: %v", err)
+		}
+		if len(items) != 1 || items[0].Available || items[0].Updated {
+			t.Fatalf("expected no-op latest item, got %+v", items)
+		}
+		if npmCalls.Load() != 0 {
+			t.Fatalf("expected 0 npm calls when already latest, got %d", npmCalls.Load())
+		}
+	})
+
+	t.Run("RunUpdate continues upgrading CLI even when self-update manifest fails", func(t *testing.T) {
+		var out bytes.Buffer
+		var npmCalls atomic.Int32
+
+		badManifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer badManifestSrv.Close()
+
+		eng := &Engine{
+			Version:           "0.2.0",
+			UI:                ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:          agent.NewRegistry(codex.New()),
+			AppHome:           appHome,
+			UpdateManifestURL: badManifestSrv.URL + "/manifest.json",
+			AllowLoopbackHTTP: true,
+			NpmRegistry:       npmSrv.URL,
+			HTTPClient:        npmSrv.Client(),
+			ProxyOverride:     &direct,
+			PathStore:         &updateTestPathStore{},
+			DetectOpts: &detect.Options{
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "codex" {
+						return managedCodexBin, "codex-cli 0.170.0", true
+					}
+					return "", "", false
+				},
+			},
+			Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+				if len(args) > 0 && args[0] == "--version" {
+					return "codex-cli 0.175.0", nil
+				}
+				npmCalls.Add(1)
+				return "ok", nil
+			},
+		}
+
+		err := eng.RunUpdate(context.Background(), UpdateOptions{})
+		if err == nil {
+			t.Fatal("expected RunUpdate to return self-update error")
+		}
+		if npmCalls.Load() != 1 {
+			t.Fatalf("expected RunUpdate to still upgrade managed CLI despite self-update failure, got npmCalls=%d", npmCalls.Load())
+		}
+	})
+}

@@ -13,8 +13,8 @@ import (
 )
 
 func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
-	t.Run("double-click zero-arg launches GUI, hides console, and skips PauseBeforeExit", func(t *testing.T) {
-		var hidden, paused bool
+	t.Run("double-click zero-arg launches GUI, skips detach when non-detached, and skips PauseBeforeExit", func(t *testing.T) {
+		var detachCalled, paused bool
 		var gotCmd cli.CommandKind
 		deps := runDeps{
 			stdin:         strings.NewReader(""),
@@ -22,7 +22,7 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 			stderr:        io.Discard,
 			stdoutIsTTY:   func() bool { return true },
 			shouldAutoGUI: func() bool { return true },
-			hideConsole:   func() bool { hidden = true; return true },
+			detachGUI:     func() (bool, error) { detachCalled = true; return false, nil },
 			pauseBeforeExit: func(io.Reader, io.Writer) {
 				paused = true
 			},
@@ -42,8 +42,8 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
-		if !hidden {
-			t.Fatalf("expected hideConsole() called on double-click auto-GUI")
+		if !detachCalled {
+			t.Fatalf("expected detachGUI() called on double-click auto-GUI")
 		}
 		if paused {
 			t.Fatalf("expected pauseBeforeExit skipped in GUI mode")
@@ -54,7 +54,7 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 	})
 
 	t.Run("--cli forces CLI mode even when double-clicked", func(t *testing.T) {
-		var hidden, paused bool
+		var detachCalled, paused bool
 		var gotInv cli.Invocation
 		deps := runDeps{
 			stdin:         strings.NewReader(""),
@@ -62,7 +62,7 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 			stderr:        io.Discard,
 			stdoutIsTTY:   func() bool { return true },
 			shouldAutoGUI: func() bool { return true },
-			hideConsole:   func() bool { hidden = true; return true },
+			detachGUI:     func() (bool, error) { detachCalled = true; return true, nil },
 			pauseBeforeExit: func(io.Reader, io.Writer) {
 				paused = true
 			},
@@ -82,8 +82,8 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
-		if hidden {
-			t.Fatalf("expected hideConsole() NOT called when --cli is passed")
+		if detachCalled {
+			t.Fatalf("expected detachGUI() NOT called when --cli is passed")
 		}
 		if !paused {
 			t.Fatalf("expected pauseBeforeExit still runs in CLI mode")

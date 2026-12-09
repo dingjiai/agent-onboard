@@ -63,6 +63,7 @@ func (a *Adapter) Meta() agent.Meta {
 		DisplayName:        "Claude Code",
 		ShortDesc:          "Anthropic 协议 · 长上下文编程助手",
 		BinaryName:         BinaryName,
+		NpmPackage:         NpmPackage,
 		ManagedSubdir:      ManagedSubdir,
 		InstallSourceLabel: "国内 npm 镜像",
 		MinNodeMajor:       MinNodeMajor,

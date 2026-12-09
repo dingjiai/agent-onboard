@@ -5,9 +5,42 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 )
+
+// EnvOrigExe carries the original executable path when a zip-preview launcher
+// copies itself to os.TempDir() before spawning a detached GUI worker.
+const EnvOrigExe = "AGENT_ONBOARD_ORIG_EXE"
+
+var (
+	origExeMu       sync.RWMutex
+	capturedOrigExe string
+)
+
+// CaptureOrigExeFromEnv snapshots AGENT_ONBOARD_ORIG_EXE into process memory and
+// unsets it from the environment so unrelated child processes do not inherit it.
+func CaptureOrigExeFromEnv() string {
+	val := strings.TrimSpace(os.Getenv(EnvOrigExe))
+	if val != "" {
+		origExeMu.Lock()
+		capturedOrigExe = val
+		origExeMu.Unlock()
+		_ = os.Unsetenv(EnvOrigExe)
+	}
+	return val
+}
+
+func currentOrigExe() string {
+	origExeMu.RLock()
+	val := capturedOrigExe
+	origExeMu.RUnlock()
+	if val != "" {
+		return val
+	}
+	return strings.TrimSpace(os.Getenv(EnvOrigExe))
+}
 
 type ZipPreviewInfo struct {
 	Detected bool   `json:"detected"`
@@ -29,6 +62,20 @@ var (
 func DefaultTempRoots() []string { return []string{os.TempDir(), os.Getenv("TEMP"), os.Getenv("TMP")} }
 
 func DetectZipPreviewLaunch(exePath string, tempRoots ...string) ZipPreviewInfo {
+	if info := detectZipPreviewPath(exePath, tempRoots...); info.Detected {
+		return info
+	}
+	if origExe := currentOrigExe(); origExe != "" {
+		if curExe, err := os.Executable(); err == nil && strings.TrimSpace(curExe) != "" && fsutil.SamePath(exePath, curExe) {
+			if info := detectZipPreviewPath(origExe, tempRoots...); info.Detected {
+				return info
+			}
+		}
+	}
+	return ZipPreviewInfo{}
+}
+
+func detectZipPreviewPath(exePath string, tempRoots ...string) ZipPreviewInfo {
 	trimmed := strings.TrimSpace(exePath)
 	if trimmed == "" {
 		return ZipPreviewInfo{}

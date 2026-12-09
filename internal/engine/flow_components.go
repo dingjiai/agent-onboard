@@ -8,6 +8,8 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -214,6 +216,39 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 					firstErr = dErr
 				}
 				continue
+			}
+
+			// If the user explicitly selected an already-installed managed npm CLI,
+			// attempt an incremental hot-update before falling back to idempotent reconciliation.
+			if det != nil && det.Installed && !det.NeedsInstall && strings.TrimSpace(adapter.Meta().NpmPackage) != "" {
+				if managedDir := e.managedInstallDirForAdapter(adapter); managedDir != "" && fsutil.IsSameOrDescendant(managedDir, det.BinaryPath) {
+					proxyCfg := e.resolveProxy(ctx)
+					client := e.httpClientFor(0, proxyCfg)
+					st, _ := state.Load(e.AppHome, e.Version)
+					item, _ := e.updateSingleInstalledCLI(ctx, adapter, client, proxyCfg, st, false)
+					if item.Error != nil {
+						out.Results = append(out.Results, ComponentInstallResult{
+							ID:          id,
+							DisplayName: adapter.Meta().DisplayName,
+							Success:     false,
+							Detail:      item.Error.Error(),
+						})
+						if firstErr == nil {
+							firstErr = item.Error
+						}
+						continue
+					}
+					if item.Updated {
+						det.Version = item.RemoteVersion
+						out.Results = append(out.Results, ComponentInstallResult{
+							ID:          id,
+							DisplayName: adapter.Meta().DisplayName,
+							Success:     true,
+							Detail:      "已增量更新至 " + item.RemoteVersion,
+						})
+						continue
+					}
+				}
 			}
 
 			updatedRep, updatedDet, iErr := e.runInstallForAgent(ctx, adapter, rep, det)

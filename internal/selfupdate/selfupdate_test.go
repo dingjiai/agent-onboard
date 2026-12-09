@@ -1,6 +1,7 @@
 package selfupdate
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -239,5 +240,148 @@ func TestLoopbackRedirectGuardZipPreviewAndSwapRollback(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) {
 		t.Fatalf("updated binary mismatch: %q", got)
+	}
+}
+
+func buildTestZipBytes(t *testing.T, name string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatalf("zip create: %v", err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("zip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestStagePrefersZipAndCommitVerifiesTOCTOU(t *testing.T) {
+	fastTimers(t)
+
+	newPayload := []byte("new-zipped-binary-v0.3.0")
+	binSum := sha256.Sum256(newPayload)
+	binSHA := hex.EncodeToString(binSum[:])
+
+	zipEntryName := "agent-onboard"
+	if runtime.GOOS == "windows" {
+		zipEntryName = "agent-onboard.exe"
+	}
+	zipBytes := buildTestZipBytes(t, zipEntryName, newPayload)
+	zipSum := sha256.Sum256(zipBytes)
+	zipSHA := hex.EncodeToString(zipSum[:])
+
+	var rawHits, zipHits atomic.Int32
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(Manifest{
+				Version: "v0.3.0",
+				Artifacts: map[string]Artifact{
+					runtime.GOOS + "/" + runtime.GOARCH: {
+						URL:    srvURL + "/raw.bin",
+						SHA256: binSHA,
+						Zip: &Artifact{
+							URL:    srvURL + "/update.zip",
+							SHA256: zipSHA,
+						},
+					},
+				},
+			})
+		case "/update.zip":
+			zipHits.Add(1)
+			_, _ = w.Write(zipBytes)
+		case "/raw.bin":
+			rawHits.Add(1)
+			_, _ = w.Write(newPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	exeDir := t.TempDir()
+	fakeExe := filepath.Join(exeDir, zipEntryName)
+	origPayload := []byte("original-v0.2.0")
+	if err := os.WriteFile(fakeExe, origPayload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if !IsExecutableDirWritable(fakeExe) {
+		t.Fatalf("expected temp exe dir to be writable")
+	}
+
+	cfg := Config{
+		CurrentVersion:      "0.2.0",
+		ExplicitManifestURL: srv.URL + "/manifest.json",
+		HTTPClient:          srv.Client(),
+		ExePathFunc:         func() (string, error) { return fakeExe, nil },
+		TempRoots:           []string{t.TempDir()},
+		Getenv:              emptyGetenv,
+		ForceBackupSwap:     true,
+	}
+
+	// 1. Stage prefers art.Zip and does NOT hit raw binary URL.
+	staged, err := Stage(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Stage failed: %v", err)
+	}
+	if !staged.UpdateAvailable || staged.RemoteVersion != "v0.3.0" {
+		t.Fatalf("unexpected staged result: %+v", staged)
+	}
+	if zipHits.Load() != 1 || rawHits.Load() != 0 {
+		t.Fatalf("expected zipHits=1 rawHits=0, got zip=%d raw=%d", zipHits.Load(), rawHits.Load())
+	}
+
+	// 2. Simulate %TEMP% TOCTOU tampering between Stage and Commit: Commit MUST fail closed.
+	if err := os.WriteFile(staged.StagedBinaryPath, []byte("tampered-evil-payload"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Commit(staged, cfg); err == nil {
+		t.Fatal("expected Commit to reject tampered staged binary")
+	}
+	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, origPayload) {
+		t.Fatalf("expected original binary untouched after TOCTOU rejection, got %q", got)
+	}
+
+	// 3. Clean Stage -> Commit succeeds and replaces executable.
+	staged2, err := Stage(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Stage #2 failed: %v", err)
+	}
+	res, err := Commit(staged2, cfg)
+	if err != nil || !res.Applied {
+		t.Fatalf("Commit #2 failed: res=%+v err=%v", res, err)
+	}
+	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) {
+		t.Fatalf("expected committed binary %q, got %q", newPayload, got)
+	}
+	if _, err := os.Stat(staged2.CleanupDir); staged2.CleanupDir != "" && err == nil {
+		t.Fatalf("expected staged cleanup dir to be removed after Commit")
+	}
+}
+
+func TestExtractSemVer(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"2.1.337 (Claude Code)", "2.1.337", true},
+		{"codex-cli 0.175.0", "0.175.0", true},
+		{"v1.2.3-rc.1 (build)", "1.2.3-rc.1", true},
+		{"no version here", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := ExtractSemVer(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("ExtractSemVer(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
 	}
 }

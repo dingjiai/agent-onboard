@@ -256,3 +256,28 @@ func TestDetectZipPreviewLaunchRealTempDir(t *testing.T) {
 		t.Fatalf("expected Windows Explorer detection on real temp dir, got %+v", got)
 	}
 }
+
+func TestDetectZipPreviewLaunchFallsBackToOrigExeEnv(t *testing.T) {
+	tmpRoot := t.TempDir()
+	origExe := filepath.Join(tmpRoot, "7zO1234", "agent-onboard.exe")
+	curExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv(EnvOrigExe, origExe)
+	t.Cleanup(func() {
+		origExeMu.Lock()
+		capturedOrigExe = ""
+		origExeMu.Unlock()
+	})
+
+	CaptureOrigExeFromEnv()
+	if os.Getenv(EnvOrigExe) != "" {
+		t.Fatalf("expected %s to be unset after CaptureOrigExeFromEnv", EnvOrigExe)
+	}
+
+	got := DetectZipPreviewLaunch(curExe, tmpRoot)
+	if !got.Detected || got.Archiver != "7-Zip / NanaZip" {
+		t.Fatalf("expected 7-Zip detection via captured orig exe, got %+v", got)
+	}
+}

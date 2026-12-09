@@ -22,8 +22,7 @@ var (
 	procGetConsoleProcList = kernel32.NewProc("GetConsoleProcessList")
 	procGetConsoleOutputCP = kernel32.NewProc("GetConsoleOutputCP")
 	procSetConsoleOutputCP = kernel32.NewProc("SetConsoleOutputCP")
-	procGetConsoleWindow   = kernel32.NewProc("GetConsoleWindow")
-	procShowWindow         = user32.NewProc("ShowWindow")
+	procMessageBoxW        = user32.NewProc("MessageBoxW")
 
 	getStdInputHandleFn  = func() (windows.Handle, error) { return windows.GetStdHandle(windows.STD_INPUT_HANDLE) }
 	getStdOutputHandleFn = func() (windows.Handle, error) { return windows.GetStdHandle(windows.STD_OUTPUT_HANDLE) }
@@ -207,23 +206,20 @@ func EnableVirtualTerminal() func() {
 	})
 }
 
-func setConsoleWindowVisibility(cmd uintptr) bool {
-	if procGetConsoleWindow.Find() != nil || procShowWindow.Find() != nil {
-		return false
+// ShowErrorMessageBox displays a native Windows modal error dialog (MB_OK | MB_ICONERROR).
+// Used by the console-less GUI worker when startup fails before the browser window opens.
+func ShowErrorMessageBox(title, message string) {
+	if procMessageBoxW.Find() != nil {
+		return
 	}
-	hwnd, _, _ := procGetConsoleWindow.Call()
-	if hwnd == 0 {
-		return false
+	titlePtr, err1 := windows.UTF16PtrFromString(title)
+	msgPtr, err2 := windows.UTF16PtrFromString(message)
+	if err1 != nil || err2 != nil {
+		return
 	}
-	procShowWindow.Call(hwnd, cmd)
-	return true
+	const mbOKIconError = 0x00000010 // MB_OK | MB_ICONERROR
+	_, _, _ = procMessageBoxW.Call(0, uintptr(unsafe.Pointer(msgPtr)), uintptr(unsafe.Pointer(titlePtr)), mbOKIconError)
 }
-
-// HideConsoleWindow hides the dedicated console window created when double-clicking the executable.
-func HideConsoleWindow() bool { return setConsoleWindowVisibility(0) } // SW_HIDE
-
-// ShowConsoleWindow restores a previously hidden console window (e.g. if GUI startup fails).
-func ShowConsoleWindow() bool { return setConsoleWindowVisibility(5) } // SW_SHOW
 
 // ShouldPauseOnExit detects whether the executable was launched in its own dedicated console window.
 func ShouldPauseOnExit() bool {

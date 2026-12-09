@@ -654,16 +654,55 @@ func TestDefaultInitPrinterDoesNotDeleteStaleOldBinaries(t *testing.T) {
 	}
 }
 
-func TestAutoGUIFailureRestoresConsoleAndPauses(t *testing.T) {
-	var hid, shown, paused bool
+func TestAutoGUIDetachExitsBeforePrinterAndConsoleSetup(t *testing.T) {
+	var detachedCalled, printerCalled, utf8Called, runAppCalled bool
 	var out, errOut bytes.Buffer
 	deps := runDeps{
 		stdin:         &bytes.Buffer{},
 		stdout:        &out,
 		stderr:        &errOut,
+		stdoutIsTTY:   func() bool { return true },
 		shouldAutoGUI: func() bool { return true },
-		hideConsole:   func() bool { hid = true; return true },
-		showConsole:   func() bool { shown = true; return true },
+		detachGUI: func() (bool, error) {
+			detachedCalled = true
+			return true, nil
+		},
+		enableUTF8: func() func() {
+			utf8Called = true
+			return func() {}
+		},
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
+			printerCalled = true
+			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
+		},
+		runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
+			runAppCalled = true
+			return nil
+		},
+	}
+	if code := runWithDeps(nil, deps); code != 0 {
+		t.Fatalf("expected exit code 0 on successful GUI detach, got %d", code)
+	}
+	if !detachedCalled {
+		t.Fatal("expected detachGUI to be called")
+	}
+	if printerCalled || utf8Called || runAppCalled {
+		t.Fatalf("expected detach early return before initPrinter=%v enableUTF8=%v runApp=%v", printerCalled, utf8Called, runAppCalled)
+	}
+}
+
+func TestGUIWorkerFailureShowsMessageBoxAndSkipsPause(t *testing.T) {
+	var msgTitle, msgBody string
+	var paused bool
+	var out, errOut bytes.Buffer
+	deps := runDeps{
+		stdin:       &bytes.Buffer{},
+		stdout:      &out,
+		stderr:      &errOut,
+		isGUIWorker: func() bool { return true },
+		showErrorBox: func(title, message string) {
+			msgTitle, msgBody = title, message
+		},
 		pauseBeforeExit: func(_ io.Reader, _ io.Writer) {
 			paused = true
 		},
@@ -671,13 +710,16 @@ func TestAutoGUIFailureRestoresConsoleAndPauses(t *testing.T) {
 			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
 		},
 		runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
-			return errors.New("mock gui launch failure")
+			return errors.New("mock gui worker bind failure")
 		},
 	}
-	if code := runWithDeps(nil, deps); code == 0 {
-		t.Fatal("expected non-zero exit code on GUI launch failure")
+	if code := runWithDeps([]string{"gui"}, deps); code == 0 {
+		t.Fatal("expected non-zero exit code on GUI worker failure")
 	}
-	if !hid || !shown || !paused {
-		t.Fatalf("expected hide=%v show=%v pause=%v all true on autoGUI error", hid, shown, paused)
+	if msgTitle == "" || !strings.Contains(msgBody, "mock gui worker bind failure") {
+		t.Fatalf("expected showErrorBox with error message, got title=%q body=%q", msgTitle, msgBody)
+	}
+	if paused {
+		t.Fatal("GUI worker must never pause on console exit")
 	}
 }

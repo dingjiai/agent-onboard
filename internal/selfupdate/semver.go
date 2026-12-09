@@ -3,9 +3,25 @@ package selfupdate
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var reSemVerToken = regexp.MustCompile(`v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`)
+
+// ExtractSemVer extracts the first valid SemVer 2.0.0 substring from noisy CLI
+// version output (e.g. "2.1.337 (Claude Code)" or "codex-cli 0.175.0").
+func ExtractSemVer(raw string) (string, bool) {
+	for _, m := range reSemVerToken.FindAllStringSubmatch(strings.TrimSpace(raw), -1) {
+		if len(m) >= 2 {
+			if sv, err := ParseSemVer(m[1]); err == nil {
+				return sv.String(), true
+			}
+		}
+	}
+	return "", false
+}
 
 // SemVer represents a strictly validated 3-part Semantic Version 2.0.0 value.
 type SemVer struct {

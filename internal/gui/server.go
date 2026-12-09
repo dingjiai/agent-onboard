@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -30,35 +31,58 @@ const (
 	sessionCookieName      = "ao_session"
 	sessionHeaderName      = "X-Session-Token"
 	defaultShutdownTimeout = 8 * time.Second
+	defaultAutoUpdateDelay = 1500 * time.Millisecond
+	rebindRetryTimeout     = 1500 * time.Millisecond
 	maxLogHistoryLines     = 200
+
+	envGUIAddr       = "AGENT_ONBOARD_GUI_ADDR"
+	envGUIToken      = "AGENT_ONBOARD_GUI_TOKEN"
+	envGUIReattach   = "AGENT_ONBOARD_GUI_NO_OPEN"
+	envGUIProfileDir = "AGENT_ONBOARD_GUI_PROFILE_DIR"
+	envNoAutoUpdate  = "AGENT_ONBOARD_NO_AUTO_UPDATE"
 )
 
 type Options struct {
 	Engine              *engine.Engine
 	ListenAddr          string
+	Token               string
 	OpenBrowser         func(url string) (cleanup func(), err error)
 	IdleShutdownTimeout time.Duration
 	NoOpen              bool
+	ReattachWindow      bool
+	ProfileDir          string
+	EnableAutoUpdate    *bool
+	AutoUpdateDelay     time.Duration
+	RestartSpawner      func(exePath, addr, token, profileDir string) error
 }
 
 type Server struct {
-	eng          *engine.Engine
-	token        string
-	listenAddr   string
-	boundAddr    string
-	openFn       func(url string) (func(), error)
-	idleTimeout  time.Duration
-	noOpen       bool
-	httpServer   *http.Server
-	listener     net.Listener
-	browserClean func()
-	shutdownOnce sync.Once
-	shutdownCh   chan struct{}
-	cancelRun    context.CancelFunc
+	eng              *engine.Engine
+	token            string
+	listenAddr       string
+	boundAddr        string
+	openFn           func(url string) (func(), error)
+	idleTimeout      time.Duration
+	noOpen           bool
+	reattachWindow   bool
+	profileDir       string
+	enableAutoUpdate bool
+	autoUpdateDelay  time.Duration
+	restartSpawner   func(exePath, addr, token, profileDir string) error
+	httpServer       *http.Server
+	listener         net.Listener
+	browserClean     func()
+	shutdownOnce     sync.Once
+	shutdownCh       chan struct{}
+	cancelRun        context.CancelFunc
+	restarting       atomic.Bool
 
 	opMu   sync.Mutex
 	opBusy atomic.Bool
 	hub    *logHub
+
+	stageMu      sync.Mutex
+	stagedUpdate *selfupdate.StagedUpdate
 
 	startedAt     time.Time
 	clientMu      sync.Mutex
@@ -68,6 +92,28 @@ type Server struct {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if addr := strings.TrimSpace(os.Getenv(envGUIAddr)); addr != "" {
+		if strings.TrimSpace(opts.ListenAddr) == "" {
+			opts.ListenAddr = addr
+		}
+		_ = os.Unsetenv(envGUIAddr)
+	}
+	if tok := strings.TrimSpace(os.Getenv(envGUIToken)); tok != "" {
+		if strings.TrimSpace(opts.Token) == "" {
+			opts.Token = tok
+		}
+		_ = os.Unsetenv(envGUIToken)
+	}
+	if os.Getenv(envGUIReattach) == "1" {
+		opts.ReattachWindow = true
+		_ = os.Unsetenv(envGUIReattach)
+	}
+	if prof := strings.TrimSpace(os.Getenv(envGUIProfileDir)); prof != "" {
+		if strings.TrimSpace(opts.ProfileDir) == "" {
+			opts.ProfileDir = prof
+		}
+		_ = os.Unsetenv(envGUIProfileDir)
+	}
 	srv, err := NewServer(opts)
 	if err != nil {
 		return err
@@ -75,19 +121,39 @@ func Run(ctx context.Context, opts Options) error {
 	return srv.Serve(ctx)
 }
 
+func listenLoopback(addr string, allowRetry bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil || !allowRetry {
+		return ln, err
+	}
+	deadline := time.Now().Add(rebindRetryTimeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
 func NewServer(opts Options) (*Server, error) {
 	if opts.Engine == nil {
 		return nil, errors.New("GUI 启动失败：Engine 为空")
 	}
-	tokBytes := make([]byte, 32)
-	if _, err := rand.Read(tokBytes); err != nil {
-		return nil, fmt.Errorf("生成会话密钥失败：%w", err)
+	token := strings.TrimSpace(opts.Token)
+	if token == "" {
+		tokBytes := make([]byte, 32)
+		if _, err := rand.Read(tokBytes); err != nil {
+			return nil, fmt.Errorf("生成会话密钥失败：%w", err)
+		}
+		token = hex.EncodeToString(tokBytes)
 	}
 	addr := strings.TrimSpace(opts.ListenAddr)
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	ln, err := net.Listen("tcp", addr)
+	allowRetry := opts.ReattachWindow || (!strings.HasSuffix(addr, ":0") && addr != "")
+	ln, err := listenLoopback(addr, allowRetry)
 	if err != nil {
 		return nil, fmt.Errorf("监听本地回环端口失败：%w", err)
 	}
@@ -98,23 +164,44 @@ func NewServer(opts Options) (*Server, error) {
 	} else if idleTimeout == 0 && !opts.NoOpen {
 		idleTimeout = defaultShutdownTimeout
 	}
-	openFn := opts.OpenBrowser
-	if openFn == nil {
-		openFn = LaunchAppWindow
+
+	enableAutoUpdate := !opts.NoOpen
+	if opts.EnableAutoUpdate != nil {
+		enableAutoUpdate = *opts.EnableAutoUpdate
+	}
+	autoUpdateDelay := opts.AutoUpdateDelay
+	if autoUpdateDelay == 0 {
+		autoUpdateDelay = defaultAutoUpdateDelay
+	} else if autoUpdateDelay < 0 {
+		autoUpdateDelay = 0
+	}
+
+	restartSpawner := opts.RestartSpawner
+	if restartSpawner == nil {
+		restartSpawner = spawnRestartedGUIWorker
 	}
 
 	s := &Server{
-		eng:         opts.Engine,
-		token:       hex.EncodeToString(tokBytes),
-		listenAddr:  addr,
-		boundAddr:   ln.Addr().String(),
-		openFn:      openFn,
-		idleTimeout: idleTimeout,
-		noOpen:      opts.NoOpen,
-		listener:    ln,
-		shutdownCh:  make(chan struct{}),
-		hub:         newLogHub(maxLogHistoryLines),
-		startedAt:   time.Now(),
+		eng:              opts.Engine,
+		token:            token,
+		listenAddr:       addr,
+		boundAddr:        ln.Addr().String(),
+		openFn:           opts.OpenBrowser,
+		idleTimeout:      idleTimeout,
+		noOpen:           opts.NoOpen,
+		reattachWindow:   opts.ReattachWindow,
+		profileDir:       strings.TrimSpace(opts.ProfileDir),
+		enableAutoUpdate: enableAutoUpdate,
+		autoUpdateDelay:  autoUpdateDelay,
+		restartSpawner:   restartSpawner,
+		listener:         ln,
+		shutdownCh:       make(chan struct{}),
+		hub:              newLogHub(maxLogHistoryLines),
+		startedAt:        time.Now(),
+	}
+	if s.profileDir != "" {
+		prof := s.profileDir
+		s.browserClean = func() { removeDirBestEffort(prof) }
 	}
 
 	mux := http.NewServeMux()
@@ -127,6 +214,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/verify", s.withAuth(http.MethodPost, s.handleVerify))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
+	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
 	mux.HandleFunc("/api/uninstall", s.withAuth(http.MethodPost, s.handleUninstall))
 	mux.HandleFunc("/api/onboard", s.withAuth(http.MethodPost, s.handleOnboard))
 	mux.HandleFunc("/api/events", s.withAuth(http.MethodGet, s.handleEvents))
@@ -163,7 +251,15 @@ func (s *Server) Close() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		closeErr = s.httpServer.Shutdown(ctx)
-		if s.browserClean != nil {
+
+		s.stageMu.Lock()
+		if s.stagedUpdate != nil {
+			s.stagedUpdate.Cleanup()
+			s.stagedUpdate = nil
+		}
+		s.stageMu.Unlock()
+
+		if s.browserClean != nil && !s.restarting.Load() {
 			s.browserClean()
 		}
 	})
@@ -185,15 +281,27 @@ func (s *Server) Serve(ctx context.Context) error {
 		errCh <- nil
 	}()
 
-	if !s.noOpen && s.openFn != nil {
-		cleanup, err := s.openFn(s.URL())
-		if err != nil {
-			return fmt.Errorf("启动图形界面窗口失败：%w", err)
+	if !s.noOpen && !s.reattachWindow {
+		if s.openFn != nil {
+			cleanup, err := s.openFn(s.URL())
+			if err != nil {
+				return fmt.Errorf("启动图形界面窗口失败：%w", err)
+			}
+			s.browserClean = cleanup
+		} else {
+			profDir, cleanup, err := launchAppWindowWithProfile(s.URL())
+			if err != nil {
+				return fmt.Errorf("启动图形界面窗口失败：%w", err)
+			}
+			s.profileDir = profDir
+			s.browserClean = cleanup
 		}
-		s.browserClean = cleanup
 	}
 	if s.idleTimeout > 0 {
 		go s.watchIdleShutdown(runCtx)
+	}
+	if s.enableAutoUpdate {
+		go s.runBackgroundAutoUpdate(runCtx)
 	}
 
 	select {
@@ -344,6 +452,54 @@ func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func()) {
 	fn()
 }
 
+func (s *Server) stagedVersion() string {
+	s.stageMu.Lock()
+	defer s.stageMu.Unlock()
+	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
+		return s.stagedUpdate.RemoteVersion
+	}
+	return ""
+}
+
+func (s *Server) stageSelfUpdateOnce(ctx context.Context) (*selfupdate.StagedUpdate, error) {
+	s.stageMu.Lock()
+	defer s.stageMu.Unlock()
+	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
+		return s.stagedUpdate, nil
+	}
+	staged, err := s.eng.StageSelfUpdate(ctx, engine.UpdateOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if staged != nil && staged.UpdateAvailable {
+		s.stagedUpdate = staged
+		s.hub.BroadcastUpdateReady(staged.RemoteVersion)
+	}
+	return staged, nil
+}
+
+func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
+	if os.Getenv(envNoAutoUpdate) == "1" {
+		return
+	}
+	if s.autoUpdateDelay > 0 {
+		timer := time.NewTimer(s.autoUpdateDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-s.shutdownCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	if !s.eng.CanBackgroundSelfUpdate() {
+		return
+	}
+	_, _ = s.stageSelfUpdateOnce(ctx)
+}
+
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
 	summary, err := s.eng.InspectDevice(r.Context())
@@ -351,7 +507,11 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load()})
+	resp := map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load()}
+	if ver := s.stagedVersion(); ver != "" {
+		resp["update_ready_version"] = ver
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleComponents(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +598,45 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeJSONBody(r, &req)
 	s.withExclusiveOp(w, func() {
-		writeErrJSON(w, http.StatusOK, s.eng.RunUpdate(r.Context(), engine.UpdateOptions{CheckOnly: req.CheckOnly}), s.eng.UI.Secrets())
+		if req.CheckOnly {
+			err := s.eng.RunUpdate(r.Context(), engine.UpdateOptions{CheckOnly: true})
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+
+		var errs []error
+		if _, cliErr := s.eng.UpdateInstalledCLIs(r.Context(), false); cliErr != nil {
+			errs = append(errs, cliErr)
+		}
+
+		var selfReady string
+		if staged, selfErr := s.stageSelfUpdateOnce(r.Context()); selfErr != nil {
+			s.eng.UI.Warn("检查或预下载 agent-onboard 本体更新失败：" + selfErr.Error())
+			errs = append(errs, selfErr)
+		} else if staged != nil && staged.UpdateAvailable {
+			selfReady = staged.RemoteVersion
+			s.eng.UI.OK(fmt.Sprintf("agent-onboard 新版本 %s 已预下载就绪，请点击顶部「重启更新」原地切换。", staged.RemoteVersion))
+		} else {
+			s.eng.UI.OK("agent-onboard 本体已是最新版本：" + s.eng.Version)
+		}
+
+		if len(errs) > 0 {
+			joined := errs[0]
+			if len(errs) > 1 {
+				joined = errors.Join(errs...)
+			}
+			resp := map[string]any{"ok": false, "error": ui.ScrubLogText(joined.Error(), s.eng.UI.Secrets()...)}
+			if selfReady != "" {
+				resp["self_update_ready"] = selfReady
+			}
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		resp := map[string]any{"ok": true}
+		if selfReady != "" {
+			resp["self_update_ready"] = selfReady
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})
 }
 
@@ -529,9 +727,48 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
+	s.withExclusiveOp(w, func() {
+		s.stageMu.Lock()
+		staged := s.stagedUpdate
+		s.stagedUpdate = nil
+		s.stageMu.Unlock()
+
+		if staged == nil || !staged.UpdateAvailable {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前没有已就绪的更新包，请先检查更新"})
+			return
+		}
+
+		res, err := s.eng.CommitSelfUpdate(staged)
+		if err != nil {
+			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+
+		s.restarting.Store(true)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
+		targetExe := res.TargetPath
+		addr := s.boundAddr
+		tok := s.token
+		prof := s.profileDir
+		spawner := s.restartSpawner
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			_ = s.Close()
+			if spawner != nil {
+				_ = spawner(targetExe, addr, tok, prof)
+			}
+		}()
+	})
+}
+
 func (s *Server) handleHeartbeat(w http.ResponseWriter, _ *http.Request) {
 	s.touchClient()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "busy": s.opBusy.Load()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "busy": s.opBusy.Load(), "version": s.eng.Version})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
@@ -572,6 +809,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeSSE(w, "log", line)
 	}
 	writeSSE(w, "status", map[string]any{"busy": s.opBusy.Load()})
+	if ver := s.stagedVersion(); ver != "" {
+		writeSSE(w, "update_ready", map[string]any{"version": ver})
+	}
 	flusher.Flush()
 
 	ping := time.NewTicker(15 * time.Second)
@@ -700,6 +940,15 @@ func (h *logHub) BroadcastStatus(busy bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(sseEvent{Event: "status", Data: map[string]any{"busy": busy}})
+}
+
+func (h *logHub) BroadcastUpdateReady(version string) {
+	if strings.TrimSpace(version) == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(sseEvent{Event: "update_ready", Data: map[string]any{"version": version}})
 }
 
 func (h *logHub) broadcastLocked(evt sseEvent) {

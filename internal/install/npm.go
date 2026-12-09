@@ -2,8 +2,11 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +22,82 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const managedNodeShimMarker = "REM agent-onboard:managed-node"
+const (
+	managedNodeShimMarker     = "REM agent-onboard:managed-node"
+	npmLatestProbeTimeout     = 8 * time.Second
+	maxNpmLatestMetadataBytes = 128 << 10
+)
+
+// FetchLatestNpmVersion queries /<pkgName>/latest (keeping literal "/" for scoped
+// packages such as /@openai/codex/latest) across registries in priority order and
+// returns the remote version string and the registry that succeeded.
+func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries []string, pkgName string) (string, string, error) {
+	pkg := strings.TrimLeft(strings.TrimSpace(pkgName), "/")
+	if pkg == "" {
+		return "", "", errors.New("npm 包名不能为空")
+	}
+	if len(registries) == 0 {
+		registries = DefaultNpmRegistries
+	}
+	if client == nil {
+		client = &http.Client{Timeout: npmLatestProbeTimeout}
+	}
+	var errs []error
+	for _, rawReg := range registries {
+		reg := strings.TrimRight(strings.TrimSpace(rawReg), "/")
+		if reg == "" {
+			continue
+		}
+		endpoint := reg + "/" + pkg + "/latest"
+		ver, err := fetchNpmLatestOnce(ctx, client, endpoint)
+		if err == nil && ver != "" {
+			return ver, reg, nil
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", reg, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return "", "", fmt.Errorf("未配置可用的 npm 镜像源以查询 %s", pkg)
+	}
+	return "", "", fmt.Errorf("查询 %s 最新版本失败：%w", pkg, errors.Join(errs...))
+}
+
+func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint string) (string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, npmLatestProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNpmLatestMetadataBytes+1))
+	if err != nil || len(body) > maxNpmLatestMetadataBytes {
+		return "", errors.New("读取 npm 版本元数据失败或超出大小上限")
+	}
+	var meta struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return "", fmt.Errorf("解析 npm 版本元数据失败：%w", err)
+	}
+	ver := strings.TrimSpace(meta.Version)
+	if ver == "" {
+		return "", errors.New("npm 元数据缺少 version 字段")
+	}
+	return ver, nil
+}
 
 // NpmPackageInstaller installs an npm-based agent CLI into an isolated user-level prefix.
 type NpmPackageInstaller struct {
@@ -112,9 +190,24 @@ func ensureEmptyFile(path string) error {
 }
 
 func (n *NpmPackageInstaller) Install(ctx context.Context) error {
+	return n.installPackage(ctx, "")
+}
+
+// InstallVersion incrementally installs or upgrades the npm package to targetVersion
+// (e.g. "0.175.0") inside the isolated managed prefix, reusing npm-cache and refreshing
+// Windows .cmd shims without touching Node.js, Git, or user config files.
+func (n *NpmPackageInstaller) InstallVersion(ctx context.Context, targetVersion string) error {
+	return n.installPackage(ctx, strings.TrimSpace(targetVersion))
+}
+
+func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion string) error {
 	pkgName, binName := strings.TrimSpace(n.PackageName), strings.TrimSpace(n.BinaryName)
 	if pkgName == "" || binName == "" {
 		return errors.New("npm 安装参数不完整：PackageName 和 BinaryName 均不能为空")
+	}
+	pkgSpec := pkgName
+	if targetVersion != "" {
+		pkgSpec = pkgName + "@" + targetVersion
 	}
 	label, appHome, installDir := n.DisplayName(), strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
 	if appHome != "" {
@@ -167,7 +260,7 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	for i, registry := range registries {
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
-			"install", "-g", pkgName, "--registry="+registry, "--prefix", installDir, "--include=optional", "--no-audit", "--no-fund")
+			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", installDir, "--include=optional", "--no-audit", "--no-fund")
 		var out string
 		var runErr error
 		if n.Runner != nil {

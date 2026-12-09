@@ -100,6 +100,36 @@ type ApplyResult struct {
 	BackupPath string
 }
 
+// StagedUpdate holds a pre-downloaded, SHA-256 verified update binary staged in a
+// private temporary directory, ready for atomic Commit into TargetPath.
+type StagedUpdate struct {
+	CheckResult
+	TargetPath           string
+	StagedBinaryPath     string
+	ExpectedBinarySHA256 string
+	CleanupDir           string
+}
+
+// Cleanup removes the temporary staging directory created by Stage.
+func (s *StagedUpdate) Cleanup() {
+	if s == nil || strings.TrimSpace(s.CleanupDir) == "" {
+		return
+	}
+	_ = fsutil.RemoveAllWithRetry(s.CleanupDir)
+	s.CleanupDir = ""
+}
+
+// IsExecutableDirWritable performs a read-only check of whether the directory
+// containing exePath is writable by the current process.
+func IsExecutableDirWritable(exePath string) bool {
+	trimmed := strings.TrimSpace(exePath)
+	if trimmed == "" {
+		return false
+	}
+	res := detect.InspectDirWritableReadOnly(filepath.Dir(trimmed))
+	return res != nil && *res
+}
+
 func updateUserErr(title, cause, fix string, err error) *ui.UserError {
 	return &ui.UserError{Title: title, Cause: cause, Fix: []string{fix}, Err: err}
 }
@@ -186,7 +216,10 @@ func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 	}, nil
 }
 
-func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
+// Stage checks manifest.json and, when a newer version is available, downloads
+// and verifies the new binary into a temporary directory (preferring art.Zip
+// when available and falling back to the raw binary).
+func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 	exePath, err := resolveAndGuardExecutablePath(cfg)
 	if err != nil {
 		return nil, err
@@ -196,7 +229,7 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 		return nil, err
 	}
 	if !checkRes.UpdateAvailable {
-		return &ApplyResult{CheckResult: *checkRes, Applied: false, TargetPath: exePath}, nil
+		return &StagedUpdate{CheckResult: *checkRes, TargetPath: exePath}, nil
 	}
 	if cfg.OnNewVersion != nil {
 		cfg.OnNewVersion(cfg.CurrentVersion, checkRes.RemoteVersion)
@@ -207,21 +240,152 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 		platformKey = runtime.GOOS + "/" + runtime.GOARCH
 	}
 	art, ok := checkRes.Manifest.Artifacts[platformKey]
-	artifactURLs := art.CandidateURLs()
-	if !ok || len(artifactURLs) == 0 || strings.TrimSpace(art.SHA256) == "" {
+	if !ok || strings.TrimSpace(art.SHA256) == "" {
 		return nil, updateUserErr("更新清单中未找到当前平台的安装包", fmt.Sprintf("未找到 %s 的下载地址或 SHA-256。", platformKey), "请前往 GitHub Releases 页面手动下载对应版本。", nil)
 	}
-	expectedSHA256, err := download.ValidateSHA256Hex(art.SHA256)
+	expectedBinSHA256, err := download.ValidateSHA256Hex(art.SHA256)
 	if err != nil {
 		return nil, updateUserErr("更新清单中的 SHA-256 校验值格式无效，已拒绝更新", err.Error(), "请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", err)
 	}
-	for _, u := range artifactURLs {
-		if _, err := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); err != nil {
-			return nil, updateUserErr("更新清单包含不安全的下载地址，已拒绝更新", err.Error(), "请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", err)
+
+	var (
+		useZip            bool
+		zipURLs           []string
+		expectedZipSHA256 string
+	)
+	if art.Zip != nil && len(art.Zip.CandidateURLs()) > 0 && strings.TrimSpace(art.Zip.SHA256) != "" {
+		zSHA, zErr := download.ValidateSHA256Hex(art.Zip.SHA256)
+		if zErr != nil {
+			return nil, updateUserErr("更新清单中的压缩包 SHA-256 格式无效，已拒绝更新", zErr.Error(), "请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", zErr)
+		}
+		zURLs := art.Zip.CandidateURLs()
+		for _, u := range zURLs {
+			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
+				return nil, updateUserErr("更新清单包含不安全的压缩包下载地址，已拒绝更新", uErr.Error(), "请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", uErr)
+			}
+		}
+		useZip = true
+		zipURLs = zURLs
+		expectedZipSHA256 = zSHA
+	}
+
+	artifactURLs := art.CandidateURLs()
+	if !useZip {
+		if len(artifactURLs) == 0 {
+			return nil, updateUserErr("更新清单中未找到当前平台的安装包", fmt.Sprintf("未找到 %s 的下载地址。", platformKey), "请前往 GitHub Releases 页面手动下载对应版本。", nil)
+		}
+		for _, u := range artifactURLs {
+			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
+				return nil, updateUserErr("更新清单包含不安全的下载地址，已拒绝更新", uErr.Error(), "请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", uErr)
+			}
 		}
 	}
 
 	client := policyHTTPClient(cfg, checkRes.AllowLoopbackHTTP)
+	tmpDir, err := os.MkdirTemp("", "agent-onboard-update-*")
+	if err != nil {
+		return nil, fmt.Errorf("创建更新临时目录失败：%w", err)
+	}
+	keepTmpDir := false
+	defer func() {
+		if !keepTmpDir {
+			_ = fsutil.RemoveAllWithRetry(tmpDir)
+		}
+	}()
+
+	var stagedBinPath string
+	if useZip {
+		zipPath := filepath.Join(tmpDir, "update.zip")
+		if err := download.FetchFileFromMirrors(ctx, client, zipURLs, zipPath, expectedZipSHA256, cfg.Progress); err != nil {
+			var policyErr *URLPolicyError
+			if errors.As(err, &policyErr) {
+				return nil, updateUserErr("更新下载重定向违反安全策略，已拒绝更新", policyErr.Error(), "请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", err)
+			}
+			return nil, err
+		}
+		extractDir := filepath.Join(tmpDir, "extracted")
+		if err := download.ExtractZip(zipPath, extractDir, false); err != nil {
+			return nil, updateUserErr("解压更新安装包失败，已停止更新", err.Error(), "请检查磁盘空间或前往 GitHub Releases 手动下载安装包。", err)
+		}
+		_ = os.Remove(zipPath)
+
+		extractedBin, findErr := findExtractedBinary(extractDir, platformKey, filepath.Base(exePath))
+		if findErr != nil {
+			return nil, updateUserErr("更新压缩包中未找到可执行程序", findErr.Error(), "请前往 GitHub Releases 页面手动下载对应版本。", findErr)
+		}
+		if err := download.VerifySHA256(extractedBin, expectedBinSHA256); err != nil {
+			return nil, updateUserErr("解压后的程序 SHA-256 校验未通过，已拒绝更新", err.Error(), "请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", err)
+		}
+		stagedBinPath = extractedBin
+	} else {
+		stagedBinPath = filepath.Join(tmpDir, filepath.Base(exePath)+".new")
+		if err := download.FetchFileFromMirrors(ctx, client, artifactURLs, stagedBinPath, expectedBinSHA256, cfg.Progress); err != nil {
+			var policyErr *URLPolicyError
+			if errors.As(err, &policyErr) {
+				return nil, updateUserErr("更新下载重定向违反安全策略，已拒绝更新", policyErr.Error(), "请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", err)
+			}
+			return nil, err
+		}
+	}
+
+	if fi, statErr := os.Stat(stagedBinPath); statErr != nil || fi.IsDir() || fi.Size() == 0 {
+		return nil, updateUserErr("下载的更新文件无效，已停止更新", "下载结果为空文件或无法读取。", "请检查网络连接或前往 GitHub Releases 手动下载安装包。", statErr)
+	}
+
+	keepTmpDir = true
+	return &StagedUpdate{
+		CheckResult:          *checkRes,
+		TargetPath:           exePath,
+		StagedBinaryPath:     stagedBinPath,
+		ExpectedBinarySHA256: expectedBinSHA256,
+		CleanupDir:           tmpDir,
+	}, nil
+}
+
+func findExtractedBinary(extractDir, platformKey, currentExeBase string) (string, error) {
+	candidates := []string{}
+	if strings.HasPrefix(strings.ToLower(platformKey), "windows/") {
+		candidates = append(candidates, "agent-onboard.exe")
+	} else {
+		candidates = append(candidates, "agent-onboard")
+	}
+	if currentExeBase != "" && !strings.EqualFold(currentExeBase, candidates[0]) {
+		candidates = append(candidates, currentExeBase)
+	}
+	for _, name := range candidates {
+		p := filepath.Join(extractDir, name)
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return p, nil
+		}
+	}
+	entries, err := os.ReadDir(extractDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			low := strings.ToLower(e.Name())
+			if strings.HasPrefix(low, "agent-onboard") && (strings.HasSuffix(low, ".exe") || !strings.Contains(low, ".")) {
+				return filepath.Join(extractDir, e.Name()), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("在解压目录 %s 中未找到 agent-onboard 可执行文件", extractDir)
+}
+
+// Commit copies a previously staged binary into a private staging directory
+// next to TargetPath, re-verifies its SHA-256 to eliminate %TEMP% TOCTOU risks,
+// and atomically swaps it into place.
+func Commit(staged *StagedUpdate, cfg Config) (*ApplyResult, error) {
+	if staged == nil || !staged.UpdateAvailable {
+		return nil, errors.New("没有已就绪的待提交更新")
+	}
+	defer staged.Cleanup()
+
+	exePath := strings.TrimSpace(staged.TargetPath)
+	if exePath == "" || strings.TrimSpace(staged.StagedBinaryPath) == "" || strings.TrimSpace(staged.ExpectedBinarySHA256) == "" {
+		return nil, errors.New("暂存更新元数据不完整，无法提交替换")
+	}
 
 	removeFn, renameFn, replaceFn := cfg.RemoveFunc, cfg.RenameFunc, cfg.ReplaceFunc
 	if removeFn == nil {
@@ -249,17 +413,13 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 		}
 	}()
 
-	if err := download.FetchFileFromMirrors(ctx, client, artifactURLs, stagePath, expectedSHA256, cfg.Progress); err != nil {
-		var policyErr *URLPolicyError
-		if errors.As(err, &policyErr) {
-			return nil, updateUserErr("更新下载重定向违反安全策略，已拒绝更新", policyErr.Error(), "请确认更新源及下载跳转全程为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", err)
-		}
-		return nil, err
+	if err := copyFileSynced(staged.StagedBinaryPath, stagePath); err != nil {
+		return nil, fmt.Errorf("复制暂存更新文件失败：%w", err)
 	}
 
-	// FetchFileFromMirrors already verifies expectedSHA256 before moving the file into stagePath.
-	if fi, statErr := os.Stat(stagePath); statErr != nil || fi.IsDir() || fi.Size() == 0 {
-		return nil, updateUserErr("下载的更新文件无效，已停止更新", "下载结果为空文件或无法读取。", "请检查网络连接或前往 GitHub Releases 手动下载安装包。", statErr)
+	// Re-verify SHA-256 on the private copy inside exeDir to prevent %TEMP% TOCTOU tampering.
+	if err := download.VerifySHA256(stagePath, staged.ExpectedBinarySHA256); err != nil {
+		return nil, updateUserErr("更新文件二次 SHA-256 校验未通过，已拒绝替换", err.Error(), "临时目录中的更新文件可能已被修改，请重新检查更新。", err)
 	}
 
 	if runtime.GOOS != "windows" {
@@ -274,7 +434,40 @@ func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ApplyResult{CheckResult: *checkRes, Applied: true, TargetPath: exePath, BackupPath: backupPath}, nil
+	return &ApplyResult{CheckResult: staged.CheckResult, Applied: true, TargetPath: exePath, BackupPath: backupPath}, nil
+}
+
+func copyFileSynced(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return err
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		return err
+	}
+	return dst.Close()
+}
+
+func Apply(ctx context.Context, cfg Config) (*ApplyResult, error) {
+	staged, err := Stage(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if !staged.UpdateAvailable {
+		return &ApplyResult{CheckResult: staged.CheckResult, Applied: false, TargetPath: staged.TargetPath}, nil
+	}
+	return Commit(staged, cfg)
 }
 
 func resolveAndGuardExecutablePath(cfg Config) (string, error) {

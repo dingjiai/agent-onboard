@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/cli"
+	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/gui"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -25,7 +26,10 @@ import (
 	"golang.org/x/term"
 )
 
-const exitInterrupted = 130
+const (
+	exitInterrupted = 130
+	envGUIWorker    = "AGENT_ONBOARD_GUI_WORKER"
+)
 
 var (
 	version = "0.2.0-dev"
@@ -42,8 +46,9 @@ type runDeps struct {
 	enableVT              func() func()
 	disableQuickEdit      func() func()
 	shouldAutoGUI         func() bool
-	hideConsole           func() bool
-	showConsole           func() bool
+	detachGUI             func() (bool, error)
+	isGUIWorker           func() bool
+	showErrorBox          func(title, message string)
 	pauseBeforeExit       func(io.Reader, io.Writer)
 	notifySignals         func(chan<- os.Signal)
 	stopSignals           func(chan<- os.Signal)
@@ -78,8 +83,9 @@ func defaultRunDeps() runDeps {
 			}
 			return ui.ShouldPauseOnExit()
 		},
-		hideConsole:           ui.HideConsoleWindow,
-		showConsole:           ui.ShowConsoleWindow,
+		detachGUI:             detachGUIWorker,
+		isGUIWorker:           func() bool { return os.Getenv(envGUIWorker) == "1" },
+		showErrorBox:          ui.ShowErrorMessageBox,
 		pauseBeforeExit:       ui.PauseBeforeExit,
 		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
 		stopSignals:           signal.Stop,
@@ -134,6 +140,23 @@ func runWithDeps(args []string, deps runDeps) int {
 		parseFn = cli.Parse
 	}
 	inv, parseErr := parseFn(args)
+
+	autoGUI := inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
+	isGUI := inv.Command == cli.CommandGUI || autoGUI
+	guiWorker := deps.isGUIWorker != nil && deps.isGUIWorker()
+	if isGUI && !guiWorker && deps.detachGUI != nil {
+		if detached, detachErr := deps.detachGUI(); detachErr == nil && detached {
+			return 0
+		}
+	}
+	if autoGUI {
+		inv = cli.Invocation{Command: cli.CommandGUI, EnableDiagLog: inv.EnableDiagLog, ShowBundleHint: false}
+		parseErr = nil
+	}
+	if guiWorker {
+		detect.CaptureOrigExeFromEnv()
+		cleanupStaleOldBinary()
+	}
 
 	setHook := deps.setDeferredExitHook
 	if setHook == nil {
@@ -234,24 +257,11 @@ func runWithDeps(args []string, deps runDeps) int {
 		}
 	}()
 
-	autoGUI := inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
-	isGUI := inv.Command == cli.CommandGUI || autoGUI
-	if autoGUI {
-		if deps.hideConsole != nil {
-			deps.hideConsole()
-		}
-		inv = cli.Invocation{Command: cli.CommandGUI, EnableDiagLog: inv.EnableDiagLog, ShowBundleHint: false}
-		parseErr = nil
-	}
-
 	var err error
 	if deps.runApp != nil {
 		err = deps.runApp(ctx, printer, inv, parseErr)
 	}
 	if err != nil {
-		if autoGUI && deps.showConsole != nil {
-			deps.showConsole()
-		}
 		var secrets []string
 		if printer != nil {
 			secrets = printer.Secrets()
@@ -259,20 +269,24 @@ func runWithDeps(args []string, deps runDeps) int {
 				printer.Logger.Log("error", err.Error(), secrets...)
 			}
 		}
-		ui.RenderError(deps.stderr, err, secrets...)
-		if logPath := printer.LogPath(); logPath != "" {
-			if _, statErr := os.Stat(logPath); statErr == nil {
-				fmt.Fprintf(deps.stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
+		if guiWorker && deps.showErrorBox != nil {
+			deps.showErrorBox("agent-onboard 启动失败", ui.ScrubLogText(err.Error(), secrets...))
+		} else {
+			ui.RenderError(deps.stderr, err, secrets...)
+			if logPath := printer.LogPath(); logPath != "" {
+				if _, statErr := os.Stat(logPath); statErr == nil {
+					fmt.Fprintf(deps.stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
+				}
 			}
-		}
-		if inv.ShowBundleHint && !errors.Is(err, context.Canceled) {
-			fmt.Fprintln(deps.stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
+			if inv.ShowBundleHint && !errors.Is(err, context.Canceled) {
+				fmt.Fprintln(deps.stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
+			}
 		}
 	}
 
 	closeLogger()
 	restoreConsole()
-	skipPause := (isGUI && err == nil) || (err == nil && printer != nil && printer.SkipExitPause)
+	skipPause := guiWorker || (isGUI && err == nil) || (err == nil && printer != nil && printer.SkipExitPause)
 	if !inv.JSONMode && !skipPause && ctx.Err() == nil && deps.pauseBeforeExit != nil {
 		deps.pauseBeforeExit(deps.stdin, deps.stdout)
 	}

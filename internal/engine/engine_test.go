@@ -1055,6 +1055,8 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"resp_lock","object":"response","output_text":"ok"}`))
 		case "/manifest.json":
 			_, _ = w.Write([]byte(`{"version":"0.1.0-test","artifacts":{}}`))
+		case "/@openai/codex/latest", "/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"0.174.0"}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -1305,6 +1307,8 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
 		case "/manifest.json":
 			_, _ = w.Write([]byte(`{"version":"0.1.0-test","artifacts":{}}`))
+		case "/@openai/codex/latest", "/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"0.174.0"}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -3406,6 +3410,8 @@ func TestReadOnlyDoctorAndVerifyDoNotCleanupStaleOldBinaries(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"resp_ro","object":"response","output_text":"ok"}`))
 		case "/manifest.json":
 			_, _ = w.Write([]byte(`{"version":"0.2.0","artifacts":{}}`))
+		case "/npm/@openai/codex/latest", "/npm/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"22.14.0"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

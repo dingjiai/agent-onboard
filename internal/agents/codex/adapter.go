@@ -53,6 +53,7 @@ func (a *Adapter) Meta() agent.Meta {
 		DisplayName:        "Codex CLI",
 		ShortDesc:          "OpenAI 协议 · 代码生成与编辑",
 		BinaryName:         BinaryName,
+		NpmPackage:         NpmPackage,
 		ManagedSubdir:      ManagedSubdir,
 		InstallSourceLabel: "国内 npm 镜像",
 		MinNodeMajor:       MinNodeMajor,
