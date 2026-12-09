@@ -16,10 +16,6 @@ import (
 )
 
 // RunUninstall restores agent configuration backups and cleans up managed Node/CLI/PATH/bin entries.
-// Supports single-agent uninstall (--agent <id>) with shared runtime reference-count GC and
-// full zero-trace teardown (--all). Fails closed when >=2 agents are managed and neither
-// --agent nor --all is specified in non-interactive or --yes mode, and runs two-phase
-// cross-agent restore pre-checks before mutating any configuration file or binary.
 func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
 	return e.withInstanceLockExt(func(markUnlinkLock func()) error {
 		if opts.All && strings.TrimSpace(opts.Agent) != "" {
@@ -57,9 +53,6 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
-		// ENG-P1-3 + A-NEW-3: Hydrate any on-disk managed backups / install dirs for
-		// registered adapters into st so single-agent uninstall never falsely assumes
-		// 0 agents remain and wipes shared runtimes/bin/state.json.
 		e.syncDiscoveredAgentsIntoState(st)
 
 		managed := e.discoverManagedAgents(st)
@@ -143,15 +136,12 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
-		// Phase 1 (ENG-P1-2, A-NEW-2): Fail-closed cross-agent restore planning BEFORE
-		// mutating any config file, backup directory, binary, runtime, PATH entry, or state.json.
-		type plannedRestore struct {
+		// Pre-validate backup indices across all target adapters BEFORE mutating disk.
+		type restoreTarget struct {
 			adapter agent.Adapter
-			staged  *config.StagedRestorePlan
-			execFn  func() error
+			writer  config.Writer
 		}
-		var planned []plannedRestore
-		restoreOpts := config.RestoreOptions{Force: opts.Force}
+		var toRestore []restoreTarget
 		for _, a := range targetAdapters {
 			deps := e.agentRuntimeDeps(a, nil, nil, e.resolvedTargetOS(nil), nil)
 			w, wErr := a.Config(deps)
@@ -175,79 +165,18 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				}
 				return fmt.Errorf("读取 %s 配置备份清单失败：%w", a.Meta().DisplayName, statErr)
 			}
-			if sr, ok := w.(config.StagedRestorer); ok {
-				sp, pErr := sr.PlanStagedRestore(restoreOpts)
-				if pErr != nil {
-					return pErr
-				}
-				planned = append(planned, plannedRestore{
-					adapter: a,
-					staged:  sp,
-				})
-				continue
-			}
-			execFn, pErr := w.PlanRestore(restoreOpts)
-			if pErr != nil {
-				return pErr
-			}
-			planned = append(planned, plannedRestore{
-				adapter: a,
-				execFn:  execFn,
-			})
-		}
-
-		// Phase 2A (A-NEW-2, UCI-3): Two-step cross-agent config restoration under a continuous commit guard.
-		// Step 1 restores target files across all agents while keeping every backupDir intact;
-		// if any agent fails mid-write, all earlier agents roll back their target files cleanly.
-		if len(planned) > 0 {
-			if err := func() error {
-				releaseGuard := config.EnterCommitGuard()
-				defer releaseGuard()
-
-				var appliedRollbacks []func()
-				rollbackAllApplied := func() {
-					for i := len(appliedRollbacks) - 1; i >= 0; i-- {
-						if appliedRollbacks[i] != nil {
-							appliedRollbacks[i]()
-						}
-					}
-				}
-				for _, item := range planned {
-					if item.staged != nil {
-						rb, rErr := item.staged.ApplyFiles()
-						if rErr != nil {
-							rollbackAllApplied()
-							return rErr
-						}
-						appliedRollbacks = append(appliedRollbacks, rb)
-					} else if item.execFn != nil {
-						if rErr := item.execFn(); rErr != nil {
-							rollbackAllApplied()
-							return rErr
-						}
-					}
-				}
-				// Step 2 finalizes manifest unlink & backupDir cleanup across all agents.
-				unlinkedAny := false
-				for _, item := range planned {
-					if item.staged != nil {
-						if uErr := item.staged.UnlinkManifest(); uErr != nil {
-							if !unlinkedAny {
-								rollbackAllApplied()
-							}
-							return uErr
-						}
-						unlinkedAny = true
-						if rmErr := item.staged.RemoveBackupDir(); rmErr != nil {
-							return rmErr
-						}
-					}
-					e.UI.OK(fmt.Sprintf("已还原 %s 配置文件至安装前状态。", item.adapter.Meta().DisplayName))
-				}
-				return nil
-			}(); err != nil {
+			if err := config.ValidateBackupDir(bdir, a.Meta().DisplayName); err != nil {
 				return err
 			}
+			toRestore = append(toRestore, restoreTarget{adapter: a, writer: w})
+		}
+
+		restoreOpts := config.RestoreOptions{Force: opts.Force}
+		for _, item := range toRestore {
+			if err := item.writer.Restore(restoreOpts); err != nil {
+				return err
+			}
+			e.UI.OK(fmt.Sprintf("已还原 %s 配置文件至安装前状态。", item.adapter.Meta().DisplayName))
 		}
 
 		installOpts := install.UninstallOptions{
@@ -256,7 +185,6 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			DeferredSelfDelete: e.DeferredSelfDeleteFn,
 		}
 
-		// Phase 2B: Clean up binaries, shared runtimes (with UsedBy GC), user PATH, and state.
 		if uninstallAll {
 			e.UI.CloseLogger()
 			if err := install.CleanUninstallWithOptions(ctx, e.AppHome, st, installOpts); err != nil {
@@ -302,9 +230,6 @@ func hasOtherAgentInState(st *state.State, removingID string) bool {
 		if ag != nil && id != removingID {
 			return true
 		}
-	}
-	if removingID != "codex" && (st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "") {
-		return true
 	}
 	return false
 }

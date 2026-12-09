@@ -11,13 +11,11 @@ import (
 	"slices"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/cli"
-	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -25,13 +23,10 @@ import (
 	"golang.org/x/term"
 )
 
-const (
-	exitInterrupted           = 130
-	defaultCommitGuardTimeout = 2 * time.Second
-)
+const exitInterrupted = 130
 
 var (
-	version = "0.1.0-dev"
+	version = "0.2.0-dev"
 	commit  = "none"
 	date    = "unknown"
 )
@@ -47,8 +42,6 @@ type runDeps struct {
 	notifySignals         func(chan<- os.Signal)
 	stopSignals           func(chan<- os.Signal)
 	forceExit             func(int)
-	commitGuardTimeout    time.Duration
-	setCommitGuardHooks   func(enter, exit func())
 	parseInvocation       func(args []string) (cli.Invocation, error)
 	setDeferredExitHook   func(register func(fn func()))
 	takePendingSelfDelete func() func()
@@ -56,8 +49,7 @@ type runDeps struct {
 	runApp                func(ctx context.Context, printer *ui.Printer, args []string) error
 }
 
-// newDefaultRegistry wires all concrete AI coding agent adapters at the Composition Root
-// (Codex CLI first as default, followed by Claude Code).
+// newDefaultRegistry wires all concrete AI coding agent adapters at the Composition Root.
 func newDefaultRegistry() *agent.Registry {
 	return agent.NewRegistry(codex.New(), claude.New())
 }
@@ -99,8 +91,6 @@ func defaultRunDeps() runDeps {
 		notifySignals:         func(ch chan<- os.Signal) { signal.Notify(ch, os.Interrupt, syscall.SIGTERM) },
 		stopSignals:           signal.Stop,
 		forceExit:             os.Exit,
-		commitGuardTimeout:    defaultCommitGuardTimeout,
-		setCommitGuardHooks:   config.SetCommitGuardHooks,
 		parseInvocation:       parseOnce,
 		setDeferredExitHook:   install.SetDeferredExitHook,
 		takePendingSelfDelete: install.TakePendingSelfDelete,
@@ -151,13 +141,6 @@ func runWithDeps(args []string, deps runDeps) int {
 	}
 	inv, _ := parseFn(args)
 
-	setCommitHooks := deps.setCommitGuardHooks
-	if setCommitHooks == nil {
-		setCommitHooks = config.SetCommitGuardHooks
-	}
-	setCommitHooks(cli.AcquireCommitGuard, cli.ReleaseCommitGuard)
-	defer setCommitHooks(nil, nil)
-
 	setHook := deps.setDeferredExitHook
 	if setHook == nil {
 		setHook = install.SetDeferredExitHook
@@ -167,9 +150,6 @@ func runWithDeps(args []string, deps runDeps) int {
 		takePending = install.TakePendingSelfDelete
 	}
 
-	// Register the post-PauseBeforeExit self-delete collector as the OUTERMOST defer so any
-	// detached Windows `.exe` reaper scheduled during Quick Menu `[4] 卸载` is strictly held
-	// until AFTER `PauseBeforeExit("按回车键退出...")` and `restoreUTF8` complete (`RT-NEW-1`, `UCI-8`).
 	var (
 		deferredMu  sync.Mutex
 		deferredFns []func()
@@ -236,11 +216,6 @@ func runWithDeps(args []string, deps runDeps) int {
 		defer deps.stopSignals(sigCh)
 	}
 
-	guardTimeout := deps.commitGuardTimeout
-	if guardTimeout <= 0 {
-		guardTimeout = defaultCommitGuardTimeout
-	}
-
 	done := make(chan struct{})
 	defer close(done)
 
@@ -251,11 +226,8 @@ func runWithDeps(args []string, deps runDeps) int {
 		case <-done:
 			return
 		}
-		// Second interrupt: allow any in-flight atomic manifest/config commit up to guardTimeout (2s)
-		// to finish cleanly (`UCI-3`), then restore console, codepage, and diag log before immediate exit.
 		select {
 		case <-sigCh:
-			cli.WaitForCommitGuard(guardTimeout)
 			restoreConsole()
 			restoreUTF8()
 			closeLogger()

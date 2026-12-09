@@ -9,454 +9,195 @@ import (
 	"testing"
 )
 
-func TestLoadSaveAndHelpers(t *testing.T) {
+func TestStateRoundTripAndRuntimeRefCounting(t *testing.T) {
 	dir := t.TempDir()
-	s, err := Load(dir, "0.1.0")
-	if err != nil {
-		t.Fatalf("Load empty: %v", err)
-	}
-	if s.ToolVersion != "0.1.0" {
-		t.Fatalf("ToolVersion = %q", s.ToolVersion)
-	}
+	s := New("0.2.0")
+	binDir := filepath.Join(dir, "bin")
+	nodeDir := filepath.Join(dir, "runtimes", "node")
+	codexDir := filepath.Join(dir, "agents", "codex", "npm")
+	claudeDir := filepath.Join(dir, "agents", "claude", "npm")
 
-	s.MarkStep("doctor")
-	s.MarkStep("doctor")
-	s.ManagedNodeDir = filepath.Join(dir, "node")
-	s.ManagedBinDir = filepath.Join(dir, "bin")
-	s.AddPathEntry(filepath.Join(dir, "node"))
-	s.AddPathEntry(filepath.Join(dir, "node"))
-	s.ConfigBackups["codex"] = filepath.Join(dir, "backup")
+	s.SelfBinDir = binDir
+	s.AddSelfPathEntry(binDir)
+	s.AddSelfPathEntry(binDir) // idempotent
+
+	rt := s.EnsureRuntime("node")
+	rt.Version = "v22.14.0"
+	rt.InstallDir = nodeDir
+	s.AddRuntimePathEntry("node", nodeDir)
+
+	agCodex := s.EnsureAgent("codex")
+	agCodex.InstallKind = InstallKindNpm
+	agCodex.ManagedInstall = true
+	agCodex.InstallDir = codexDir
+	agCodex.BackupDir = filepath.Join(dir, "codex-backup")
+	s.AddAgentPathEntry("codex", codexDir)
+	s.AddRuntimeUser("node", "codex")
+	s.MarkAgentStep("codex", "install")
+
+	agClaude := s.EnsureAgent("claude")
+	agClaude.InstallKind = InstallKindNpm
+	agClaude.ManagedInstall = true
+	agClaude.InstallDir = claudeDir
+	s.AddAgentPathEntry("claude", claudeDir)
+	s.AddRuntimeUser("node", "claude")
+	s.AddRuntimeUser("node", "claude") // idempotent
 
 	if err := Save(dir, s); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
-	loaded, err := Load(dir, "0.1.0")
+	loaded, err := Load(dir, "0.2.0")
 	if err != nil {
-		t.Fatalf("Load saved: %v", err)
+		t.Fatalf("Load: %v", err)
 	}
-	if !loaded.HasStep("doctor") || len(loaded.CompletedSteps) != 1 {
-		t.Fatalf("CompletedSteps = %v", loaded.CompletedSteps)
+	if loaded.SchemaVersion != CurrentSchemaVersion || loaded.SelfBinDir != binDir {
+		t.Fatalf("unexpected loaded state: %+v", loaded)
 	}
-	if loaded.ManagedBinDir != filepath.Join(dir, "bin") {
-		t.Fatalf("ManagedBinDir = %q, want %q", loaded.ManagedBinDir, filepath.Join(dir, "bin"))
+	if len(loaded.SelfPathEntries) != 1 || loaded.SelfPathEntries[0] != binDir {
+		t.Fatalf("SelfPathEntries = %v", loaded.SelfPathEntries)
 	}
-	if len(loaded.AddedPathEntries) != 1 {
-		t.Fatalf("AddedPathEntries = %v", loaded.AddedPathEntries)
+	if !loaded.HasAgentStep("codex", "install") || !loaded.HasStep("install") {
+		t.Fatalf("expected agent step recorded")
 	}
-	if loaded.ConfigBackups["codex"] == "" {
-		t.Fatalf("ConfigBackups missing codex")
+	if len(loaded.Runtimes["node"].UsedBy) != 2 {
+		t.Fatalf("UsedBy = %v, want 2 users", loaded.Runtimes["node"].UsedBy)
 	}
 
-	// Backward-compatibility: legacy state.json without managed_bin_dir loads cleanly.
-	legacyDir := t.TempDir()
-	legacyJSON := `{"schema_version":1,"tool_version":"0.1.0","managed_node_dir":"C:\\node"}` + "\n"
-	if err := os.WriteFile(filepath.Join(legacyDir, stateFileName), []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
+	codexExcl := loaded.ExclusivePathEntriesForAgent("codex")
+	if len(codexExcl) != 1 || codexExcl[0] != codexDir {
+		t.Fatalf("ExclusivePathEntriesForAgent(codex) = %v, want [%s]", codexExcl, codexDir)
 	}
-	legacy, err := Load(legacyDir, "0.2.0")
-	if err != nil {
-		t.Fatalf("Load legacy state: %v", err)
-	}
-	if legacy.ManagedBinDir != "" || legacy.ManagedNodeDir != `C:\node` {
-		t.Fatalf("unexpected legacy load: %+v", legacy)
+	if nodeExcl := loaded.ExclusivePathEntriesForRuntime("node"); len(nodeExcl) != 1 || nodeExcl[0] != nodeDir {
+		t.Fatalf("ExclusivePathEntriesForRuntime(node) = %v, want [%s]", nodeExcl, nodeDir)
 	}
 }
 
-func TestStateV1ToV2LosslessMigrationAndExclusivePathDiff(t *testing.T) {
-	dir := t.TempDir()
-	v1JSON := `{
-  "schema_version": 1,
-  "tool_version": "0.1.0",
-  "completed_steps": ["doctor", "install", "configure"],
-  "managed_node_dir": "C:\\app\\node",
-  "managed_node_version": "v22.14.0",
-  "managed_npm_dir": "C:\\app\\npm-global",
-  "managed_bin_dir": "C:\\app\\bin",
-  "managed_codex": true,
-  "added_path_entries": ["C:\\app\\node", "C:\\app\\npm-global", "C:\\app\\bin"],
-  "config_backups": {"codex": "C:\\Users\\u\\.codex\\backup-agent-onboard"}
-}`
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), []byte(v1JSON), 0o600); err != nil {
-		t.Fatal(err)
+func TestRuntimeExclusivePathsAndRemovalSymmetry(t *testing.T) {
+	s := New("0.2.0")
+	s.SelfBinDir = `C:\ao\bin`
+	s.AddSelfPathEntry(`C:\ao\bin`)
+	s.EnsureRuntime("node").InstallDir = `C:\ao\runtimes\node`
+	s.AddRuntimePathEntry("node", `C:\ao\runtimes\node`)
+
+	s.EnsureAgent("codex").InstallDir = `C:\ao\agents\codex\npm`
+	s.AddAgentPathEntry("codex", `C:\ao\agents\codex\npm`)
+	s.AddRuntimeUser("node", "codex")
+
+	s.EnsureAgent("claude").InstallDir = `C:\ao\agents\claude\npm`
+	s.AddAgentPathEntry("claude", `C:\ao\agents\claude\npm`)
+	s.AddRuntimeUser("node", "claude")
+
+	// RemoveAgent cleans UsedBy reference automatically.
+	s.RemoveAgent("codex")
+	if s.Agents["codex"] != nil || containsString(s.Runtimes["node"].UsedBy, "codex") {
+		t.Fatalf("RemoveAgent(codex) left residue: %+v", s.Runtimes["node"])
 	}
 
-	st, err := Load(dir, "0.2.0")
-	if err != nil {
-		t.Fatalf("Load v1: %v", err)
-	}
-	if st.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("SchemaVersion = %d, want %d", st.SchemaVersion, CurrentSchemaVersion)
-	}
-	nodeRT := st.Runtimes["node"]
-	if nodeRT == nil || nodeRT.InstallDir != `C:\app\node` || nodeRT.Version != "v22.14.0" {
-		t.Fatalf("migrated node runtime = %+v", nodeRT)
-	}
-	if len(nodeRT.UsedBy) != 1 || nodeRT.UsedBy[0] != "codex" {
-		t.Fatalf("node UsedBy = %v, want [codex]", nodeRT.UsedBy)
-	}
-	codexAg := st.Agents["codex"]
-	if codexAg == nil || !codexAg.ManagedInstall || codexAg.InstallDir != `C:\app\npm-global` || codexAg.BackupDir == "" {
-		t.Fatalf("migrated codex agent = %+v", codexAg)
-	}
-	if len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != `C:\app\bin` {
-		t.Fatalf("SelfPathEntries = %v, want [C:\\app\\bin]", st.SelfPathEntries)
-	}
-
-	// Add second agent "claude" sharing node runtime and having its own npm dir.
-	claudeAg := st.EnsureAgent("claude")
-	claudeAg.InstallKind = "npm"
-	claudeAg.ManagedInstall = true
-	claudeAg.InstallDir = `C:\app\agents\claude\npm`
-	st.AddAgentPathEntry("claude", `C:\app\agents\claude\npm`)
-	st.AddAgentPathEntry("claude", `C:\app\agents\claude\npm`) // idempotent
-	st.AddRuntimeUser("node", "claude")
-	st.AddRuntimeUser("node", "claude") // idempotent
-	st.MarkAgentStep("claude", "install")
-	st.MarkAgentStep("claude", "install")
-
-	if len(st.Runtimes["node"].UsedBy) != 2 {
-		t.Fatalf("node UsedBy = %v, want 2 unique users", st.Runtimes["node"].UsedBy)
-	}
-	if !st.HasAgentStep("claude", "install") {
-		t.Fatalf("expected claude install step recorded")
-	}
-
-	// Exclusive PATH for codex must only contain C:\app\npm-global (NOT node, NOT bin, NOT claude).
-	codexExcl := st.ExclusivePathEntriesForAgent("codex")
-	if len(codexExcl) != 1 || codexExcl[0] != `C:\app\npm-global` {
-		t.Fatalf("ExclusivePathEntriesForAgent(codex) = %v, want [C:\\app\\npm-global]", codexExcl)
-	}
-	// If claude also shared a path with codex, it must not appear in exclusive list.
-	st.AddAgentPathEntry("claude", `C:\app\node`)
-	if nodeExcl := st.ExclusivePathEntriesForRuntime("node"); len(nodeExcl) != 0 {
-		t.Fatalf("node path still referenced by claude, expected empty exclusive list, got %v", nodeExcl)
-	}
-
-	// Remove codex from node UsedBy -> 1 user ("claude") remains, and codex.RequiredRuntimes cleaned.
-	if rem := st.RemoveRuntimeUser("node", "codex"); rem != 1 {
-		t.Fatalf("remaining node users = %d, want 1", rem)
-	}
-	if containsString(st.Agents["codex"].RequiredRuntimes, "node") {
-		t.Fatalf("expected RemoveRuntimeUser to clean RequiredRuntimes, got %v", st.Agents["codex"].RequiredRuntimes)
-	}
-	st.RemoveAgent("codex")
-	if st.Agents["codex"] != nil || st.ManagedCodex {
-		t.Fatalf("expected codex removed from state")
-	}
-
-	// Save & reload v2 state cleanly.
-	if err := Save(dir, st); err != nil {
-		t.Fatalf("Save v2: %v", err)
-	}
-	reloaded, err := Load(dir, "0.2.0")
-	if err != nil {
-		t.Fatalf("Reload v2: %v", err)
-	}
-	if reloaded.Agents["claude"] == nil || len(reloaded.Runtimes["node"].UsedBy) != 1 || reloaded.Runtimes["node"].UsedBy[0] != "claude" {
-		t.Fatalf("reloaded v2 state mismatch: agents=%+v runtimes=%+v", reloaded.Agents, reloaded.Runtimes)
-	}
-}
-
-func TestUCI7GoldenV2LegacyFieldsMigratedUnconditionally(t *testing.T) {
-	// Golden v0.1.3/v0.1.4 state.json where schema_version is ALREADY 2, yet legacy
-	// managed_node_dir / managed_npm_dir / managed_codex were written without populating
-	// Agents["codex"] or Runtimes["node"].
-	dir := t.TempDir()
-	goldenV2WithLegacyOnly := `{
-  "schema_version": 2,
-  "tool_version": "0.1.4",
-  "completed_steps": ["doctor", "install"],
-  "managed_node_dir": "C:\\ao\\node",
-  "managed_node_version": "v22.14.0",
-  "managed_npm_dir": "C:\\ao\\npm-global",
-  "managed_bin_dir": "C:\\ao\\bin",
-  "managed_codex": true,
-  "added_path_entries": ["C:\\ao\\node", "C:\\ao\\npm-global", "C:\\ao\\bin"],
-  "config_backups": {"codex": "C:\\Users\\alice\\.codex\\backup-agent-onboard"}
-}`
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), []byte(goldenV2WithLegacyOnly), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := Load(dir, "0.2.0")
-	if err != nil {
-		t.Fatalf("Load golden v2 with legacy fields: %v", err)
-	}
-	codexAg := st.Agents["codex"]
-	if codexAg == nil || !codexAg.ManagedInstall || codexAg.InstallDir != `C:\ao\npm-global` {
-		t.Fatalf("expected codex agent migrated in v2 state, got %+v", codexAg)
-	}
-	if codexAg.BackupDir != `C:\Users\alice\.codex\backup-agent-onboard` {
-		t.Fatalf("BackupDir = %q", codexAg.BackupDir)
-	}
-	if !containsString(codexAg.RequiredRuntimes, "node") {
-		t.Fatalf("codex RequiredRuntimes = %v, want [node]", codexAg.RequiredRuntimes)
-	}
-	nodeRT := st.Runtimes["node"]
-	if nodeRT == nil || nodeRT.InstallDir != `C:\ao\node` || nodeRT.Version != "v22.14.0" {
-		t.Fatalf("expected node runtime migrated in v2 state, got %+v", nodeRT)
-	}
-	if !containsString(nodeRT.UsedBy, "codex") {
-		t.Fatalf("node UsedBy = %v, want [codex]", nodeRT.UsedBy)
-	}
-	if len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != `C:\ao\bin` {
-		t.Fatalf("SelfPathEntries = %v, want [C:\\ao\\bin]", st.SelfPathEntries)
-	}
-}
-
-func TestSymmetricBidirectionalAgentAndRuntimeCleanup(t *testing.T) {
-	st := New("0.2.0")
-	st.EnsureAgent("codex")
-	st.EnsureAgent("claude")
-	st.AddRuntimeUser("node", "codex")
-	st.AddRuntimeUser("node", "claude")
-
-	// 1. Removing an agent directly (without calling RemoveRuntimeUser first) MUST still
-	// clean its ID out of every runtime's UsedBy list so shared Node can be GC'd!
-	st.RemoveAgent("codex")
-	if containsString(st.Runtimes["node"].UsedBy, "codex") {
-		t.Fatalf("RemoveAgent(codex) left dangling reference in Runtimes[node].UsedBy: %v", st.Runtimes["node"].UsedBy)
-	}
-	if len(st.Runtimes["node"].UsedBy) != 1 || st.Runtimes["node"].UsedBy[0] != "claude" {
-		t.Fatalf("Runtimes[node].UsedBy = %v, want [claude]", st.Runtimes["node"].UsedBy)
-	}
-
-	// 2. RemoveRuntimeUser cleans BOTH UsedBy and RequiredRuntimes symmetrically.
-	rem := st.RemoveRuntimeUser("node", "claude")
-	if rem != 0 {
+	if rem := s.RemoveRuntimeUser("node", "claude"); rem != 0 {
 		t.Fatalf("RemoveRuntimeUser remaining = %d, want 0", rem)
 	}
-	if len(st.Runtimes["node"].UsedBy) != 0 {
-		t.Fatalf("Runtimes[node].UsedBy = %v, want empty", st.Runtimes["node"].UsedBy)
-	}
-	if containsString(st.Agents["claude"].RequiredRuntimes, "node") {
-		t.Fatalf("RemoveRuntimeUser left dangling runtime in Agents[claude].RequiredRuntimes: %v", st.Agents["claude"].RequiredRuntimes)
+	if containsString(s.Agents["claude"].RequiredRuntimes, "node") {
+		t.Fatalf("RequiredRuntimes still contains node: %v", s.Agents["claude"].RequiredRuntimes)
 	}
 
-	// 3. RemoveRuntime also cleans RequiredRuntimes on any still-registered agents.
-	st.AddRuntimeUser("node", "claude")
-	st.RemoveRuntime("node")
-	if st.Runtimes["node"] != nil {
-		t.Fatalf("expected node runtime deleted")
-	}
-	if containsString(st.Agents["claude"].RequiredRuntimes, "node") {
-		t.Fatalf("RemoveRuntime(node) left dangling RequiredRuntimes: %v", st.Agents["claude"].RequiredRuntimes)
+	s.AddRuntimeUser("node", "claude")
+	s.RemoveRuntime("node")
+	if s.Runtimes["node"] != nil || containsString(s.Agents["claude"].RequiredRuntimes, "node") {
+		t.Fatalf("RemoveRuntime(node) left residue")
 	}
 }
 
-func TestLoadFutureSchemaFailsClosedWhileLoadReadOnlyExposesMetadata(t *testing.T) {
+func TestFutureSchemaFailClosedAndCorruptDetection(t *testing.T) {
 	dir := t.TempDir()
-	v3Payload := `{
-  "schema_version": 3,
+	futureJSON := `{
+  "schema_version": 99,
   "tool_version": "0.9.0",
-  "managed_bin_dir": "C:\\ao\\bin",
-  "future_v3_exclusive_field": {"keep": true},
   "agents": {
-    "codex": {
-      "id": "codex",
-      "managed_install": true,
-      "install_dir": "C:\\ao\\npm-global"
-    }
+    "codex": {"id": "codex", "install_dir": "C:\\ao\\agents\\codex\\npm"}
   }
-}` + "\n"
-	statePath := filepath.Join(dir, stateFileName)
-	if err := os.WriteFile(statePath, []byte(v3Payload), 0o600); err != nil {
+}`
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(futureJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Load must fail closed with ErrFutureSchemaVersion (and NEVER ErrCorruptState!).
-	st, err := Load(dir, "0.1.5")
-	if st != nil {
-		t.Fatalf("expected nil state from Load on future schema, got %+v", st)
-	}
-	if !errors.Is(err, ErrFutureSchemaVersion) {
-		t.Fatalf("Load err = %v, want errors.Is(_, ErrFutureSchemaVersion)", err)
-	}
-	if errors.Is(err, ErrCorruptState) {
-		t.Fatalf("future schema error MUST NOT match ErrCorruptState (would trigger quarantine/overwrite!)")
-	}
-	if !strings.Contains(err.Error(), filepath.Join(dir, "bin")) || !strings.Contains(err.Error(), "0.9.0") {
-		t.Fatalf("expected guidance pointing to installed bin & tool version, got: %v", err)
-	}
-	var fe *FutureSchemaError
-	if !errors.As(err, &fe) || fe.SchemaVersion != 3 || fe.ReadOnlyState == nil || fe.ReadOnlyState.Agents["codex"] == nil {
-		t.Fatalf("expected *FutureSchemaError carrying ReadOnlyState metadata, got %+v", fe)
+	if _, err := Load(dir, "0.2.0"); !errors.Is(err, ErrFutureSchemaVersion) {
+		t.Fatalf("Load on v99 = %v, want ErrFutureSchemaVersion", err)
 	}
 
-	// 2. LoadReadOnly returns both the parsed read-only *State AND ErrFutureSchemaVersion.
-	ro, roErr := LoadReadOnly(dir, "0.1.5")
-	if !errors.Is(roErr, ErrFutureSchemaVersion) {
-		t.Fatalf("LoadReadOnly err = %v, want ErrFutureSchemaVersion", roErr)
-	}
-	if ro == nil || ro.SchemaVersion != 3 || ro.Agents["codex"] == nil || ro.Agents["codex"].InstallDir != `C:\ao\npm-global` {
-		t.Fatalf("LoadReadOnly state = %+v, want preserved v3 metadata", ro)
+	ro, err := LoadReadOnly(dir, "0.2.0")
+	if !errors.Is(err, ErrFutureSchemaVersion) || ro == nil || ro.Agents["codex"] == nil {
+		t.Fatalf("LoadReadOnly = (%+v, %v)", ro, err)
 	}
 
-	// 3. Save must refuse BOTH saving a State{SchemaVersion: 3} AND overwriting an on-disk v3 file with a v2 State!
-	if saveErr := Save(dir, ro); !errors.Is(saveErr, ErrFutureSchemaVersion) {
-		t.Fatalf("Save(v3 struct) err = %v, want ErrFutureSchemaVersion", saveErr)
-	}
-	if saveErr := Save(dir, New("0.1.5")); !errors.Is(saveErr, ErrFutureSchemaVersion) {
-		t.Fatalf("Save(v2 struct over on-disk v3 file) err = %v, want ErrFutureSchemaVersion", saveErr)
+	if err := Save(dir, New("0.2.0")); !errors.Is(err, ErrFutureSchemaVersion) {
+		t.Fatalf("Save over future schema on disk = %v, want ErrFutureSchemaVersion", err)
 	}
 
-	// Verify the original v3 file (including future_v3_exclusive_field) was NEVER modified!
-	afterRaw, err := os.ReadFile(statePath)
-	if err != nil {
+	for name, payload := range map[string][]byte{
+		"empty":   {},
+		"null":    []byte("null"),
+		"array":   []byte("[]"),
+		"invalid": []byte("{bad"),
+		"utf16le": {0xFF, 0xFE, '{', 0x00, '}', 0x00},
+	} {
+		sub := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sub, "state.json"), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(sub, "0.2.0"); !errors.Is(err, ErrCorruptState) {
+			t.Fatalf("case %s: Load err = %v, want ErrCorruptState", name, err)
+		}
+	}
+
+	// UTF-8 BOM is accepted cleanly.
+	bomDir := t.TempDir()
+	bomPayload := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"schema_version":2,"tool_version":"0.2.0","self_bin_dir":"C:\\ao\\bin"}`)...)
+	if err := os.WriteFile(filepath.Join(bomDir, "state.json"), bomPayload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if string(afterRaw) != v3Payload {
-		t.Fatalf("v3 state.json was mutated on disk:\ngot:  %s\nwant: %s", string(afterRaw), v3Payload)
+	st, err := Load(bomDir, "0.2.0")
+	if err != nil || st.SelfBinDir != `C:\ao\bin` {
+		t.Fatalf("UTF-8 BOM Load: st=%+v err=%v", st, err)
 	}
 }
 
-func TestLoadStripsUTF8BOM(t *testing.T) {
+func TestFallbackFromDiskScansSymmetricV2Layout(t *testing.T) {
 	dir := t.TempDir()
-	bomJSON := append(
-		[]byte{0xEF, 0xBB, 0xBF},
-		[]byte(`{"schema_version":2,"tool_version":"0.2.0","managed_bin_dir":"C:\\ao\\bin"}`+"\n")...,
-	)
-	if err := os.WriteFile(filepath.Join(dir, stateFileName), bomJSON, 0o600); err != nil {
-		t.Fatal(err)
+	empty := FallbackFromDisk(dir, "0.2.0", []string{"codex", "claude"})
+	if empty.SelfBinDir != "" || len(empty.Agents) != 0 || len(empty.Runtimes) != 0 {
+		t.Fatalf("expected empty fallback state, got %+v", empty)
 	}
 
-	st, err := Load(dir, "0.2.0")
-	if err != nil {
-		t.Fatalf("Load with UTF-8 BOM failed: %v", err)
-	}
-	if st.ToolVersion != "0.2.0" || st.ManagedBinDir != `C:\ao\bin` {
-		t.Fatalf("unexpected BOM-loaded state: %+v", st)
-	}
-}
-
-func TestLoadCorruptAndNonObjectReturnsErrCorruptState(t *testing.T) {
-	cases := []struct {
-		name string
-		data []byte
-	}{
-		{name: "truncated_json", data: []byte(`{"schema_version":2,`)},
-		{name: "bom_plus_garbage", data: append([]byte{0xEF, 0xBB, 0xBF}, []byte("not-json")...)},
-		{name: "empty_file", data: []byte{}},
-		{name: "whitespace_only", data: []byte("   \r\n\t ")},
-		{name: "json_null", data: []byte("null")},
-		{name: "bom_plus_json_null", data: append([]byte{0xEF, 0xBB, 0xBF}, []byte("  null \n")...)},
-		{name: "json_array", data: []byte(`[{"schema_version":2}]`)},
-		{name: "json_string", data: []byte(`"corrupt"`)},
-		{name: "json_number", data: []byte(`42`)},
-		{name: "utf16le_bom", data: []byte{0xFF, 0xFE, '{', 0x00, '}', 0x00}},
-		{name: "utf16be_bom", data: []byte{0xFE, 0xFF, 0x00, '{', 0x00, '}'}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, stateFileName), tc.data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			st, err := Load(dir, "0.2.0")
-			if st != nil {
-				t.Fatalf("Load(%s) returned non-nil state: %+v", tc.name, st)
-			}
-			if !errors.Is(err, ErrCorruptState) {
-				t.Fatalf("Load(%s) err = %v, want errors.Is(_, ErrCorruptState)", tc.name, err)
-			}
-		})
-	}
-}
-
-func TestAppHomeResolvesRelativeOverrideToAbs(t *testing.T) {
-	rel := filepath.Join(".", "rel-ao-parent", "..", "rel-ao-home")
-	t.Setenv("AGENT_ONBOARD_HOME", rel)
-
-	got, err := AppHome()
-	if err != nil {
-		t.Fatalf("AppHome: %v", err)
-	}
-	if !filepath.IsAbs(got) {
-		t.Fatalf("AppHome() = %q, want absolute path", got)
-	}
-	want, err := filepath.Abs(rel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want = filepath.Clean(want)
-	if got != want {
-		t.Fatalf("AppHome() = %q, want %q", got, want)
-	}
-}
-
-func TestFallbackFromDiskReconstructsManagedDirsIncludingDualCodexDirs(t *testing.T) {
-	// Empty dir produces an empty State with no fabricated entries.
-	emptyDir := t.TempDir()
-	emptyState := FallbackFromDisk(emptyDir, "0.2.0", []string{"codex", "claude"})
-	if emptyState.ManagedNodeDir != "" || emptyState.ManagedBinDir != "" || len(emptyState.Agents) != 0 || len(emptyState.Runtimes) != 0 || len(emptyState.AllTrackedPathEntries()) != 0 {
-		t.Fatalf("expected empty fallback state for empty dir, got %+v", emptyState)
-	}
-
-	dir := t.TempDir()
-	nodeDir := filepath.Join(dir, "node")
 	binDir := filepath.Join(dir, "bin")
-	npmGlobalDir := filepath.Join(dir, "npm-global")
-	codexScopedNpmDir := filepath.Join(dir, "agents", "codex", "npm")
-	claudeNpmDir := filepath.Join(dir, "agents", "claude", "npm")
-	for _, d := range []string{nodeDir, binDir, npmGlobalDir, codexScopedNpmDir, claudeNpmDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+	nodeDir := filepath.Join(dir, "runtimes", "node")
+	codexDir := filepath.Join(dir, "agents", "codex", "npm")
+	claudeDir := filepath.Join(dir, "agents", "claude", "npm")
+	for _, d := range []string{binDir, nodeDir, codexDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	st := FallbackFromDisk(dir, "0.2.0", []string{"codex", "claude", "missing"})
-	if st.ToolVersion != "0.2.0" || st.SchemaVersion != CurrentSchemaVersion {
-		t.Fatalf("header mismatch: %+v", st)
+	st := FallbackFromDisk(dir, "0.2.0", []string{"codex", "claude"})
+	if st.SelfBinDir != binDir || len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != binDir {
+		t.Fatalf("bin mismatch: %+v", st)
 	}
-	if st.ManagedNodeDir != nodeDir {
-		t.Fatalf("ManagedNodeDir = %q, want %q", st.ManagedNodeDir, nodeDir)
+	if rt := st.Runtimes["node"]; rt == nil || rt.InstallDir != nodeDir || len(rt.UsedBy) != 2 {
+		t.Fatalf("node runtime mismatch: %+v", rt)
 	}
-	nodeRT := st.Runtimes["node"]
-	if nodeRT == nil || nodeRT.InstallDir != nodeDir {
-		t.Fatalf("Runtimes[node] = %+v, want InstallDir=%q", nodeRT, nodeDir)
-	}
-	if len(nodeRT.UsedBy) != 2 || !containsString(nodeRT.UsedBy, "codex") || !containsString(nodeRT.UsedBy, "claude") {
-		t.Fatalf("node UsedBy = %v, want [codex claude]", nodeRT.UsedBy)
-	}
-	if st.ManagedBinDir != binDir || len(st.SelfPathEntries) != 1 || st.SelfPathEntries[0] != binDir {
-		t.Fatalf("bin mismatch: ManagedBinDir=%q SelfPathEntries=%v", st.ManagedBinDir, st.SelfPathEntries)
-	}
-
-	expectedPathFor := func(installDir string) string {
-		if runtime.GOOS != "windows" {
-			return filepath.Join(installDir, "bin")
+	for _, id := range []string{"codex", "claude"} {
+		ag := st.Agents[id]
+		wantDir := filepath.Join(dir, "agents", id, "npm")
+		if ag == nil || !ag.ManagedInstall || ag.InstallDir != wantDir {
+			t.Fatalf("agent %s mismatch: %+v", id, ag)
 		}
-		return installDir
-	}
-
-	codexAg := st.Agents["codex"]
-	if codexAg == nil || !codexAg.ManagedInstall || codexAg.InstallDir != npmGlobalDir || !st.ManagedCodex || st.ManagedNpmDir != npmGlobalDir {
-		t.Fatalf("codex mismatch: ag=%+v ManagedCodex=%v ManagedNpmDir=%q", codexAg, st.ManagedCodex, st.ManagedNpmDir)
-	}
-	wantCodexPrimary := expectedPathFor(npmGlobalDir)
-	wantCodexScoped := expectedPathFor(codexScopedNpmDir)
-	if !containsPathEntry(codexAg.PathEntries, wantCodexPrimary) || !containsPathEntry(codexAg.PathEntries, wantCodexScoped) {
-		t.Fatalf("codex PathEntries = %v, want both %q and %q", codexAg.PathEntries, wantCodexPrimary, wantCodexScoped)
-	}
-
-	claudeAg := st.Agents["claude"]
-	if claudeAg == nil || !claudeAg.ManagedInstall || claudeAg.InstallDir != claudeNpmDir {
-		t.Fatalf("claude mismatch: %+v", claudeAg)
-	}
-	wantClaudePath := expectedPathFor(claudeNpmDir)
-	if len(claudeAg.PathEntries) != 1 || claudeAg.PathEntries[0] != wantClaudePath {
-		t.Fatalf("claude PathEntries = %v, want [%q]", claudeAg.PathEntries, wantClaudePath)
-	}
-
-	if st.Agents["missing"] != nil {
-		t.Fatalf("missing agent should not be populated: %+v", st.Agents["missing"])
-	}
-
-	allPaths := st.AllTrackedPathEntries()
-	for _, want := range []string{nodeDir, binDir, wantCodexPrimary, wantCodexScoped, wantClaudePath} {
-		if !containsPathEntry(allPaths, want) {
-			t.Fatalf("AllTrackedPathEntries = %v, missing %q", allPaths, want)
+		wantPath := wantDir
+		if runtime.GOOS != "windows" {
+			wantPath = filepath.Join(wantDir, "bin")
+		}
+		if len(ag.PathEntries) != 1 || !strings.EqualFold(ag.PathEntries[0], wantPath) {
+			t.Fatalf("agent %s PathEntries = %v, want [%s]", id, ag.PathEntries, wantPath)
 		}
 	}
 }

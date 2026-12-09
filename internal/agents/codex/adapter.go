@@ -28,7 +28,7 @@ func New() *Adapter {
 	return &Adapter{}
 }
 
-// InstallDir returns the v1-compatible managed npm prefix (<appHome>/npm-global) for Codex CLI.
+// InstallDir returns the isolated managed npm prefix (<appHome>/agents/codex/npm) for Codex CLI.
 func InstallDir(appHome string) string {
 	trimmed := strings.TrimSpace(appHome)
 	if trimmed == "" {
@@ -141,28 +141,26 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 	return res, nil
 }
 
-// Install installs @openai/codex into the v1-compatible <AppHome>/npm-global prefix
-// using NpmPackageInstaller, or idempotently repairs shims/PATH when already installed
-// inside the managed prefix.
+// Install installs @openai/codex into <AppHome>/agents/codex/npm using NpmPackageInstaller,
+// or idempotently repairs shims/PATH when already installed inside the managed prefix.
 func (a *Adapter) Install(ctx context.Context, deps agent.RuntimeDeps, det *agent.DetectResult, st *state.State) error {
 	appHome := strings.TrimSpace(deps.AppHome)
 	installDir := InstallDir(appHome)
 
 	installer := &install.NpmPackageInstaller{
-		AppHome:            appHome,
-		InstallDir:         installDir,
-		PackageName:        NpmPackage,
-		BinaryName:         BinaryName,
-		DisplayNameStr:     "Codex CLI",
-		AgentID:            AgentID,
-		LegacyCompatFields: true,
-		State:              st,
-		NpmRegistry:        deps.NpmRegistry,
-		NpmRegistries:      deps.NpmRegistries,
-		ProxyConfig:        deps.ProxyConfig,
-		PathStore:          deps.PathStore,
-		Runner:             deps.Runner,
-		LookPath:           deps.LookPath,
+		AppHome:        appHome,
+		InstallDir:     installDir,
+		PackageName:    NpmPackage,
+		BinaryName:     BinaryName,
+		DisplayNameStr: "Codex CLI",
+		AgentID:        AgentID,
+		State:          st,
+		NpmRegistry:    deps.NpmRegistry,
+		NpmRegistries:  deps.NpmRegistries,
+		ProxyConfig:    deps.ProxyConfig,
+		PathStore:      deps.PathStore,
+		Runner:         deps.Runner,
+		LookPath:       deps.LookPath,
 	}
 
 	if det != nil && det.Installed && !det.NeedsInstall {
@@ -243,7 +241,6 @@ func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *confi
 }
 
 // WrapUpHints returns post-onboarding launch instructions and companion guidance for Codex.
-// Out-of-box default hints are populated directly from DefaultRules via CollectWrapUpNotes.
 func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteResult) agent.WrapUpInfo {
 	var applied []string
 	if writeRes != nil {

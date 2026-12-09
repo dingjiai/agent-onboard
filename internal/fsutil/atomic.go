@@ -5,12 +5,6 @@ import (
 	"path/filepath"
 )
 
-// PrivateWriteReport is a lightweight transitional report retained until Wave 2 replaces internal/config.
-type PrivateWriteReport struct {
-	Hardened bool
-	Warning  string
-}
-
 // AtomicWriteFile writes data to a temporary sibling file, syncs it, and atomically replaces path.
 // If mode is 0, it defaults to 0o600.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
@@ -53,17 +47,4 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	cleanup = false
 	return nil
-}
-
-// AtomicWritePrivateFile atomically writes a user-private file with 0600 permissions.
-func AtomicWritePrivateFile(path string, data []byte, _ os.FileMode) error {
-	return AtomicWriteFile(path, data, 0o600)
-}
-
-// AtomicWritePrivateFileWithReport delegates to AtomicWriteFile with 0600 permissions.
-func AtomicWritePrivateFileWithReport(path string, data []byte, _ os.FileMode) (PrivateWriteReport, error) {
-	if err := AtomicWriteFile(path, data, 0o600); err != nil {
-		return PrivateWriteReport{}, err
-	}
-	return PrivateWriteReport{Hardened: true}, nil
 }

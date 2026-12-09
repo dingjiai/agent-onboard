@@ -34,8 +34,8 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	if meta.ID != "codex" || meta.DisplayName != "Codex CLI" || meta.BinaryName != "codex" {
 		t.Fatalf("unexpected meta identity: %+v", meta)
 	}
-	if meta.ManagedSubdir != "npm-global" {
-		t.Fatalf("ManagedSubdir = %q, want npm-global", meta.ManagedSubdir)
+	if meta.ManagedSubdir != "agents/codex/npm" {
+		t.Fatalf("ManagedSubdir = %q, want agents/codex/npm", meta.ManagedSubdir)
 	}
 	if meta.MinNodeMajor != 18 {
 		t.Fatalf("MinNodeMajor = %d, want 18", meta.MinNodeMajor)
@@ -79,6 +79,7 @@ func TestCodexAdapterDetect(t *testing.T) {
 	a := New()
 	appHome := t.TempDir()
 	cfgHome := t.TempDir()
+	wantPrefix := filepath.Join(appHome, "agents", "codex", "npm")
 
 	// Case 1: Missing CLI, missing desktop app, unconfigured.
 	det1, err := a.Detect(context.Background(), agent.RuntimeDeps{
@@ -88,8 +89,8 @@ func TestCodexAdapterDetect(t *testing.T) {
 			if name != "codex" || versionArg != "--version" {
 				t.Errorf("unexpected LookTool call: %q %q", name, versionArg)
 			}
-			if !slices.Contains(extraDirs, filepath.Join(appHome, "npm-global")) {
-				t.Errorf("expected <AppHome>/npm-global in extraDirs, got %v", extraDirs)
+			if !slices.Contains(extraDirs, wantPrefix) {
+				t.Errorf("expected %s in extraDirs, got %v", wantPrefix, extraDirs)
 			}
 			return "", "", false
 		},
@@ -125,7 +126,7 @@ func TestCodexAdapterDetect(t *testing.T) {
 		AppHome:            appHome,
 		ConfigHomeOverride: cfgHome,
 		LookToolFn: func(_ context.Context, _ string, _ []string, _ string) (string, string, bool) {
-			return filepath.Join(appHome, "npm-global", "codex.cmd"), "0.99.0", true
+			return filepath.Join(wantPrefix, "codex.cmd"), "0.99.0", true
 		},
 		DetectAppFn: func(_ context.Context) (bool, string) {
 			return true, `C:\Apps\Codex.exe`
@@ -168,8 +169,8 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		t.Fatalf("Install must not invoke runner when already installed")
 	}
 
-	// 2. Install into v1-compatible <AppHome>/npm-global using managed node + mock runner.
-	managedNodeDir := filepath.Join(appHome, "node")
+	// 2. Install into symmetric <AppHome>/agents/codex/npm using managed node + mock runner.
+	managedNodeDir := filepath.Join(appHome, "runtimes", "node")
 	npmCliJS := filepath.Join(managedNodeDir, "node_modules", "npm", "bin", "npm-cli.js")
 	if err := os.MkdirAll(filepath.Dir(npmCliJS), 0o755); err != nil {
 		t.Fatal(err)
@@ -184,7 +185,6 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 	st := state.New("0.2.0-test")
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = managedNodeDir
-	st.ManagedNodeDir = managedNodeDir
 
 	ps := &memPathStore{}
 	var seenArgs [][]string
@@ -203,7 +203,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 
-	expectedDir := filepath.Join(appHome, "npm-global")
+	expectedDir := filepath.Join(appHome, "agents", "codex", "npm")
 	if len(seenArgs) < 2 {
 		t.Fatalf("expected npm install + --version calls, got %v", seenArgs)
 	}
@@ -215,9 +215,6 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 	ag := st.Agents["codex"]
 	if ag == nil || !ag.ManagedInstall || ag.InstallDir != expectedDir || ag.ConfigHome != filepath.Clean(cfgHome) {
 		t.Fatalf("unexpected state.Agents[codex]: %+v", ag)
-	}
-	if !st.ManagedCodex || st.ManagedNpmDir != expectedDir {
-		t.Fatalf("expected v1 compat fields set: ManagedCodex=%v ManagedNpmDir=%q", st.ManagedCodex, st.ManagedNpmDir)
 	}
 	if !slices.Contains(st.Runtimes["node"].UsedBy, "codex") {
 		t.Fatalf("expected codex registered in node runtime UsedBy: %v", st.Runtimes["node"].UsedBy)
@@ -232,7 +229,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(expectedDir, "codex.cmd"), []byte("@echo off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"), 0o755)
 		repairPS := &memPathStore{}
 		repairSt := state.New("0.2.0-test")
-		repairSt.ManagedNodeDir = managedNodeDir
+		repairSt.EnsureRuntime("node").InstallDir = managedNodeDir
 		ranRepair := false
 		if err := a.Install(context.Background(), agent.RuntimeDeps{
 			AppHome:            appHome,
@@ -311,7 +308,6 @@ func TestCodexAdapterSelectModelAndVerify(t *testing.T) {
 func TestCodexAdapterWrapUpHints(t *testing.T) {
 	a := New()
 
-	// 1. Sandbox applied + no desktop companion -> shows exact 1-line sandbox hint + manual guide.
 	info1 := a.WrapUpHints(
 		&agent.DetectResult{CompanionFound: false},
 		&config.WriteResult{AppliedDefaults: []string{WindowsSandboxDefaultKey}},
@@ -329,7 +325,6 @@ func TestCodexAdapterWrapUpHints(t *testing.T) {
 		t.Fatalf("expected CodexAppManualGuide lines, got %v", info1.CompanionLines)
 	}
 
-	// 2. Sandbox NOT applied + desktop companion found -> no sandbox hint + desktop launch note.
 	info2 := a.WrapUpHints(
 		&agent.DetectResult{CompanionFound: true, CompanionPath: `C:\Apps\Codex.exe`},
 		&config.WriteResult{AppliedDefaults: nil},

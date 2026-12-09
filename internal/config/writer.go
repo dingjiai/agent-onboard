@@ -56,29 +56,13 @@ type CurrentConfig struct {
 	Model   string
 }
 
-// Writer is the unified 8-method configuration contract implemented per AI coding client.
+// Writer is the unified 7-method configuration contract implemented per AI coding client.
 type Writer interface {
 	ClientID() string
 	TargetPaths() []string
 	BackupDir() string
 	PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 	Write(opts WriteOptions) (*WriteResult, error)
-	PlanRestore(opts RestoreOptions) (func() error, error)
 	Restore(opts RestoreOptions) error
 	ReadCurrent() (*CurrentConfig, error)
-}
-
-// StagedRestorePlan splits Phase 2 execution into file restoration (with rollback),
-// manifest unlinking, and backup directory removal so multi-agent uninstalls can roll back
-// earlier agents if a later agent's file write fails (A-NEW-2).
-type StagedRestorePlan struct {
-	ApplyFiles      func() (rollback func(), err error)
-	UnlinkManifest  func() error
-	RemoveBackupDir func() error
-}
-
-// StagedRestorer may be implemented by a Writer to participate in cross-agent
-// atomic Phase-2 rollback during `uninstall --all`.
-type StagedRestorer interface {
-	PlanStagedRestore(opts RestoreOptions) (*StagedRestorePlan, error)
 }

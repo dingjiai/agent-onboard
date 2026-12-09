@@ -26,6 +26,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -227,7 +228,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 	if nodeDownloadHits != 1 {
 		t.Fatalf("expected portable node download for old Node v16, got hits=%d", nodeDownloadHits)
 	}
-	if _, err := os.Stat(filepath.Join(appHome2, "node", "node.exe")); err != nil {
+	if _, err := os.Stat(filepath.Join(install.RuntimeDir(appHome2, "node"), "node.exe")); err != nil {
 		t.Fatalf("expected managed portable node.exe installed: %v", err)
 	}
 }
@@ -327,55 +328,17 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("expected --model override gpt-4.1, got %q", cur.Model)
 	}
 
-	// 4a. Manifest v2 surgical restore: appending unmanaged comments/sections is preserved
-	// on non-force restore while agent-onboard managed keys are removed cleanly.
+	// 4. Clean first-touch .bak restore: even after user edits config.toml, restore cleanly reverts to pre-write state.
 	cfgPath := filepath.Join(codexHome3, "config.toml")
 	rawCfg, _ := os.ReadFile(cfgPath)
-	unmanagedTail := "\n# user edited\n[projects.\"D:\\\\work\"]\ntrust_level = \"trusted\"\n"
-	if err := os.WriteFile(cfgPath, append(rawCfg, []byte(unmanagedTail)...), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, append(rawCfg, []byte("\nmodel = \"user-edited\"\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err != nil {
-		t.Fatalf("expected surgical restore to succeed when only unmanaged content was added: %v", err)
-	}
-	afterSurgical, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatalf("expected config.toml preserved with unmanaged section: %v", err)
-	}
-	if !strings.Contains(string(afterSurgical), "# user edited") || !strings.Contains(string(afterSurgical), `trust_level = "trusted"`) {
-		t.Fatalf("expected unmanaged comments/section preserved, got:\n%s", string(afterSurgical))
-	}
-	if strings.Contains(string(afterSurgical), "agent_onboard") || strings.Contains(string(afterSurgical), "gpt-4.1") {
-		t.Fatalf("expected managed keys removed after surgical restore, got:\n%s", string(afterSurgical))
-	}
-	// Clean up before contract 4b so fresh-install backup semantics are exercised cleanly.
-	_ = os.Remove(cfgPath)
-
-	// 4b. Tamper protection: modifying a managed key MUST be blocked without --force,
-	// and --force MUST restore completely to pre-write state.
-	t.Setenv("AGENT_ONBOARD_API_KEY", goodSecret)
-	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Model: "gpt-4.1", Yes: true}); err != nil {
-		t.Fatalf("re-configure for tamper test failed: %v", err)
-	}
-	rawCfg2, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tampered := strings.Replace(string(rawCfg2), `model = "gpt-4.1"`, `model = "user-manual-model"`, 1)
-	if tampered == string(rawCfg2) {
-		t.Fatalf("failed to tamper managed model line in:\n%s", string(rawCfg2))
-	}
-	if err := os.WriteFile(cfgPath, []byte(tampered), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err == nil {
-		t.Fatalf("expected tamper protection refusal on restore when managed key was modified")
-	}
-	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true, Force: true}); err != nil {
-		t.Fatalf("expected forced restore to succeed: %v", err)
+		t.Fatalf("expected restore to succeed cleanly: %v", err)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("expected config.toml removed after forced restore")
+		t.Fatalf("expected freshly created config.toml removed after restore")
 	}
 
 	// 5. /models 404 fallback uses default model gracefully.
@@ -762,11 +725,12 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.Load after partial failure: %v", err)
 	}
-	if savedSt.ManagedNodeDir != filepath.Join(appHome, "node") || savedSt.ManagedBinDir != filepath.Join(appHome, "bin") {
-		t.Fatalf("expected checkpointed ManagedNodeDir & ManagedBinDir, got %+v", savedSt)
+	wantNodeDir := install.RuntimeDir(appHome, "node")
+	if savedSt.Runtimes["node"] == nil || savedSt.Runtimes["node"].InstallDir != wantNodeDir || savedSt.SelfBinDir != filepath.Join(appHome, "bin") {
+		t.Fatalf("expected checkpointed Runtimes[node] & SelfBinDir, got %+v", savedSt)
 	}
-	if len(savedSt.AddedPathEntries) == 0 {
-		t.Fatalf("expected checkpointed AddedPathEntries, got empty")
+	if len(savedSt.AllTrackedPathEntries()) == 0 {
+		t.Fatalf("expected checkpointed tracked PATH entries, got empty")
 	}
 
 	// Uninstall after partial failure must cleanly remove node, bin, and restore user PATH.
@@ -776,7 +740,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	if userStore.val != existingUserPath {
 		t.Fatalf("expected user PATH restored to %q, got %q", existingUserPath, userStore.val)
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
+	if _, err := os.Stat(install.RuntimeDir(appHome, "node")); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node removed on uninstall")
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "bin")); !os.IsNotExist(err) {
@@ -788,13 +752,13 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	// rep.NodePath / rep.CodexCLIPath, add them to userStore, pin codex.cmd to managed node.exe,
 	// remove codex.ps1, checkpoint state.json, and emit shadowing warnings when HKLM shadows them.
 	appHome2 := filepath.Join(t.TempDir(), "agent-onboard-recover")
-	preNodeDir := filepath.Join(appHome2, "node")
+	preNodeDir := install.RuntimeDir(appHome2, "node")
 	preNodeExe := filepath.Join(preNodeDir, "node.exe")
 	_ = os.MkdirAll(preNodeDir, 0o755)
 	_ = os.WriteFile(preNodeExe, []byte("pre-existing-node"), 0o755)
 	_ = os.WriteFile(filepath.Join(preNodeDir, "npm.cmd"), []byte("pre-existing-npm"), 0o755)
 
-	preNpmDir := filepath.Join(appHome2, "npm-global")
+	preNpmDir := filepath.Join(appHome2, "agents", "codex", "npm")
 	preCodexCmd := filepath.Join(preNpmDir, "codex.cmd")
 	preCodexPS1 := filepath.Join(preNpmDir, "codex.ps1")
 	_ = os.MkdirAll(preNpmDir, 0o755)
@@ -848,8 +812,8 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.Load after recovery: %v", err)
 	}
-	if recSt.ManagedNodeDir != preNodeDir || !recSt.ManagedCodex {
-		t.Fatalf("expected recovered ManagedNodeDir=%q and ManagedCodex=true, got %+v", preNodeDir, recSt)
+	if recSt.Runtimes["node"] == nil || recSt.Runtimes["node"].InstallDir != preNodeDir || recSt.Agents["codex"] == nil || !recSt.Agents["codex"].ManagedInstall {
+		t.Fatalf("expected recovered Runtimes[node] and Agents[codex], got %+v", recSt)
 	}
 	if _, err := os.Stat(preCodexPS1); !os.IsNotExist(err) {
 		t.Fatalf("expected recovered codex.ps1 removed")
@@ -1480,9 +1444,6 @@ func (s *stubWarningWriter) BackupDir() string {
 func (s *stubWarningWriter) PreviewDefaults(string) ([]config.DefaultPreview, error) {
 	return nil, nil
 }
-func (s *stubWarningWriter) PlanRestore(config.RestoreOptions) (func() error, error) {
-	return func() error { return nil }, nil
-}
 func (s *stubWarningWriter) Restore(config.RestoreOptions) error { return nil }
 func (s *stubWarningWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	return nil, errors.New("unused")
@@ -2046,12 +2007,12 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 				switch name {
 				case "node":
-					p := filepath.Join(appHome, "node", "node.exe")
+					p := filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")
 					if _, err := os.Stat(p); err == nil {
 						return p, "v22.14.0", true
 					}
 				case "codex":
-					p := filepath.Join(appHome, "npm-global", "codex.cmd")
+					p := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
 					if _, err := os.Stat(p); err == nil {
 						return p, "0.174.0", true
 					}
@@ -2068,8 +2029,9 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "@openai/codex") {
-				_ = os.MkdirAll(filepath.Join(appHome, "npm-global"), 0o755)
-				_ = os.WriteFile(filepath.Join(appHome, "npm-global", "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
+				dir := filepath.Join(appHome, "agents", "codex", "npm")
+				_ = os.MkdirAll(dir, 0o755)
+				_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "installed codex", nil
 			}
 			if strings.Contains(joined, "@anthropic-ai/claude-code") {
@@ -2142,10 +2104,10 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(appHome, "agents", "claude", "npm")); !os.IsNotExist(err) {
 		t.Fatalf("expected Claude npm dir removed after single uninstall")
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node", "node.exe")); err != nil {
+	if _, err := os.Stat(filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")); err != nil {
 		t.Fatalf("shared portable Node MUST remain while Codex is still managed: %v", err)
 	}
-	if !strings.Contains(userStore.val, filepath.Join(appHome, "node")) {
+	if !strings.Contains(userStore.val, install.RuntimeDir(appHome, "node")) {
 		t.Fatalf("shared Node PATH entry must remain in user PATH, got %q", userStore.val)
 	}
 	if strings.Contains(userStore.val, filepath.Join(appHome, "agents", "claude", "npm")) {
@@ -2170,8 +2132,8 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	for _, p := range []string{
 		filepath.Join(codexHome, "config.toml"),
 		filepath.Join(codexHome, "auth.json"),
-		filepath.Join(appHome, "npm-global"),
-		filepath.Join(appHome, "node"),
+		filepath.Join(appHome, "agents", "codex", "npm"),
+		install.RuntimeDir(appHome, "node"),
 		filepath.Join(appHome, "state.json"),
 	} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -2189,8 +2151,8 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	claudeHome := t.TempDir()
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 
-	nodeDir := filepath.Join(appHome, "node")
-	codexDir := filepath.Join(appHome, "npm-global")
+	nodeDir := install.RuntimeDir(appHome, "node")
+	codexDir := filepath.Join(appHome, "agents", "codex", "npm")
 	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
 	for _, d := range []string{nodeDir, codexDir, claudeDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -2224,7 +2186,6 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	st := state.New("0.3.0-test")
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = nodeDir
-	st.ManagedNodeDir = nodeDir
 	st.AddRuntimePathEntry("node", nodeDir)
 	st.AddRuntimeUser("node", "codex")
 	st.AddRuntimeUser("node", "claude")
@@ -2234,9 +2195,6 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	agCodex.InstallDir = codexDir
 	agCodex.ConfigHome = codexHome
 	agCodex.BackupDir = codexRes.BackupDir
-	st.ManagedCodex = true
-	st.ManagedNpmDir = codexDir
-	st.ConfigBackups["codex"] = codexRes.BackupDir
 	st.AddAgentPathEntry("codex", codexDir)
 
 	agClaude := st.EnsureAgent("claude")
@@ -2244,7 +2202,6 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	agClaude.InstallDir = claudeDir
 	agClaude.ConfigHome = claudeHome
 	agClaude.BackupDir = claudeRes.BackupDir
-	st.ConfigBackups["claude"] = claudeRes.BackupDir
 	st.AddAgentPathEntry("claude", claudeDir)
 
 	if err := state.Save(appHome, st); err != nil {
@@ -2285,25 +2242,27 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 		t.Fatalf("expected conflict error when both --agent and --all are set")
 	}
 
-	// 3. Config pre-check BEFORE binary deletion: tamper Codex managed key -> --all --yes (without --force)
+	// 3. Config backup pre-check BEFORE binary deletion: corrupt Codex manifest.json -> --all --yes
 	// MUST abort before deleting any binary or PATH!
-	cfgPath := filepath.Join(codexHome, "config.toml")
-	rawCfg, _ := os.ReadFile(cfgPath)
-	tampered := strings.Replace(string(rawCfg), `model = "gpt-5.4-codex"`, `model = "tampered-model"`, 1)
-	if err := os.WriteFile(cfgPath, []byte(tampered), 0o600); err != nil {
+	codexManifest := filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)
+	goodCodexManifest, _ := os.ReadFile(codexManifest)
+	if err := os.WriteFile(codexManifest, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
-		t.Fatalf("expected tamper failure on --all --yes without --force")
+		t.Fatalf("expected corrupt manifest failure on --all --yes")
 	}
 	if _, statErr := os.Stat(nodeDir); statErr != nil {
-		t.Fatalf("must NOT delete node dir when config restore failed: %v", statErr)
+		t.Fatalf("must NOT delete node dir when config restore pre-check failed: %v", statErr)
 	}
 	if _, statErr := os.Stat(claudeDir); statErr != nil {
-		t.Fatalf("must NOT delete claude dir when config restore failed: %v", statErr)
+		t.Fatalf("must NOT delete claude dir when config restore pre-check failed: %v", statErr)
+	}
+	if err := os.WriteFile(codexManifest, goodCodexManifest, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// 4. --all --yes --force MUST cleanly wipe both agents, shared Node, state.json, and PATH!
+	// 4. --all --yes MUST cleanly wipe both agents, shared Node, state.json, and PATH!
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true, Force: true}); err != nil {
 		t.Fatalf("uninstall --all --yes --force failed: %v", err)
 	}
@@ -2377,7 +2336,7 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(rawCfg), `sandbox = "unelevated"`) {
+		if !strings.Contains(string(rawCfg), `sandbox = "unelevated"`) && !strings.Contains(string(rawCfg), "sandbox = 'unelevated'") {
 			t.Fatalf("expected unelevated sandbox written on Windows, got:\n%s", string(rawCfg))
 		}
 		got := out.String()
@@ -2422,7 +2381,7 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 			t.Fatalf("RunOnboarding codex existing sandbox failed: %v", err)
 		}
 		rawCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-		if !strings.Contains(string(rawCfg), `sandbox = "elevated"`) {
+		if !strings.Contains(string(rawCfg), `sandbox = "elevated"`) && !strings.Contains(string(rawCfg), "sandbox = 'elevated'") {
 			t.Fatalf("existing elevated sandbox must NOT be downgraded, got:\n%s", string(rawCfg))
 		}
 		got := out.String()
@@ -2634,8 +2593,8 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	claudeHome := t.TempDir()
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 
-	nodeDir := filepath.Join(appHome, "node")
-	codexDir := filepath.Join(appHome, "npm-global")
+	nodeDir := install.RuntimeDir(appHome, "node")
+	codexDir := filepath.Join(appHome, "agents", "codex", "npm")
 	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
 	for _, d := range []string{nodeDir, codexDir, claudeDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -2662,24 +2621,16 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 		t.Fatal(err)
 	}
 
-	// Tamper ONLY the second agent (Claude settings.json) while keeping Codex 100% intact.
+	// Corrupt ONLY the second agent's backup manifest (Claude) while keeping Codex 100% intact.
 	claudeSettingsPath := filepath.Join(claudeHome, "settings.json")
-	rawClaude, err := os.ReadFile(claudeSettingsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tamperedClaude := strings.Replace(string(rawClaude), `"claude-sonnet-4-5"`, `"claude-user-tampered"`, 1)
-	if tamperedClaude == string(rawClaude) {
-		t.Fatalf("failed to tamper Claude settings.json:\n%s", string(rawClaude))
-	}
-	if err := os.WriteFile(claudeSettingsPath, []byte(tamperedClaude), 0o600); err != nil {
+	claudeManifestPath := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
+	if err := os.WriteFile(claudeManifestPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	st := state.New("0.3.0-test")
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = nodeDir
-	st.ManagedNodeDir = nodeDir
 	st.AddRuntimePathEntry("node", nodeDir)
 	st.AddRuntimeUser("node", "codex")
 	st.AddRuntimeUser("node", "claude")
@@ -2689,7 +2640,6 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	agCodex.InstallDir = codexDir
 	agCodex.ConfigHome = codexHome
 	agCodex.BackupDir = codexRes.BackupDir
-	st.ConfigBackups["codex"] = codexRes.BackupDir
 	st.AddAgentPathEntry("codex", codexDir)
 
 	agClaude := st.EnsureAgent("claude")
@@ -2697,7 +2647,6 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	agClaude.InstallDir = claudeDir
 	agClaude.ConfigHome = claudeHome
 	agClaude.BackupDir = claudeRes.BackupDir
-	st.ConfigBackups["claude"] = claudeRes.BackupDir
 	st.AddAgentPathEntry("claude", claudeDir)
 
 	if err := state.Save(appHome, st); err != nil {
@@ -2947,7 +2896,7 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 	defer srv.Close()
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	managedNodeDir := filepath.Join(appHome, "node")
+	managedNodeDir := install.RuntimeDir(appHome, "node")
 	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2991,19 +2940,19 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
 		t.Fatalf("RunInstallWithOptions(codex) failed: %v", err)
 	}
-	npmGlobalDir := filepath.Join(appHome, "npm-global")
-	if _, err := os.Stat(npmGlobalDir); !os.IsNotExist(err) {
-		t.Fatalf("must NOT create empty npm-global when reusing system Codex outside appHome")
+	managedCodexDir := filepath.Join(appHome, "agents", "codex", "npm")
+	if _, err := os.Stat(managedCodexDir); !os.IsNotExist(err) {
+		t.Fatalf("must NOT create empty managed codex dir when reusing system Codex outside appHome")
 	}
-	if strings.Contains(userStore.val, npmGlobalDir) {
-		t.Fatalf("must NOT add unused npm-global to user PATH, got %q", userStore.val)
+	if strings.Contains(userStore.val, managedCodexDir) {
+		t.Fatalf("must NOT add unused managed codex dir to user PATH, got %q", userStore.val)
 	}
 	st, err := state.Load(appHome, eng.Version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ManagedNpmDir != "" {
-		t.Fatalf("expected ManagedNpmDir empty, got %q", st.ManagedNpmDir)
+	if ag := st.Agents["codex"]; ag != nil && ag.InstallDir != "" {
+		t.Fatalf("expected Agents[codex].InstallDir empty, got %q", ag.InstallDir)
 	}
 }
 
@@ -3116,9 +3065,6 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, exists := st.ConfigBackups["claude"]; exists {
-			t.Fatalf("expected ConfigBackups[claude] cleared after configure --restore")
-		}
 		if _, exists := st.Agents["claude"]; exists {
 			t.Fatalf("expected config-only Agents[claude] cleared after configure --restore")
 		}
@@ -3132,8 +3078,8 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 	defer srv.Close()
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	nodePath := filepath.Join(appHome, "node", "node.exe")
-	codexPath := filepath.Join(appHome, "npm-global", "codex.cmd")
+	nodePath := filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")
+	codexPath := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
 	const exactFreeBytes uint64 = 9007199254740993 // 2^53 + 1: loses precision if decoded as float64
 
 	registeredSecret := "custom-registered-secret-token-xyz"
@@ -3231,8 +3177,8 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 
 	t.Run("RunUninstall recovers cleanly from corrupt state.json via FallbackFromDisk", func(t *testing.T) {
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
-		nodeDir := filepath.Join(appHome, "node")
-		npmDir := filepath.Join(appHome, "npm-global")
+		nodeDir := install.RuntimeDir(appHome, "node")
+		npmDir := filepath.Join(appHome, "agents", "codex", "npm")
 		binDir := filepath.Join(appHome, "bin")
 		for _, dir := range []string{nodeDir, npmDir, binDir} {
 			if err := os.MkdirAll(dir, 0o755); err != nil {

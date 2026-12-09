@@ -72,11 +72,13 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		}
 	}
 
-	t.Run("CleanUninstallRejectsOutsideManagedNodeDir", func(t *testing.T) {
-		st := state.New("0.1.5")
-		st.ManagedNodeDir = outsideVictim
-		st.AddedPathEntries = []string{filepath.Join(appHome, "node")}
-		store := &spyPathStore{val: st.AddedPathEntries[0]}
+	t.Run("CleanUninstallRejectsOutsideRuntimeDir", func(t *testing.T) {
+		st := state.New("0.2.0")
+		rt := st.EnsureRuntime("node")
+		rt.InstallDir = outsideVictim
+		validNodePath := RuntimeDir(appHome, "node")
+		st.AddRuntimePathEntry("node", validNodePath)
+		store := &spyPathStore{val: validNodePath}
 
 		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
@@ -85,9 +87,11 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		assertUntouched(t, store)
 	})
 
-	t.Run("CleanUninstallRejectsAppHomeItselfAsManagedNpmDir", func(t *testing.T) {
-		st := state.New("0.1.5")
-		st.ManagedNpmDir = appHome
+	t.Run("CleanUninstallRejectsAppHomeItselfAsAgentInstallDir", func(t *testing.T) {
+		st := state.New("0.2.0")
+		ag := st.EnsureAgent("codex")
+		ag.ManagedInstall = true
+		ag.InstallDir = appHome
 		store := &spyPathStore{val: appHome}
 
 		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
@@ -97,9 +101,9 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		assertUntouched(t, store)
 	})
 
-	t.Run("CleanUninstallRejectsSiblingPrefixManagedBinDir", func(t *testing.T) {
-		st := state.New("0.1.5")
-		st.ManagedBinDir = siblingPrefix
+	t.Run("CleanUninstallRejectsSiblingPrefixSelfBinDir", func(t *testing.T) {
+		st := state.New("0.2.0")
+		st.SelfBinDir = siblingPrefix
 		store := &spyPathStore{val: siblingPrefix}
 
 		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
@@ -127,20 +131,21 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 	})
 
 	t.Run("NodeAndNpmUninstallRejectOutOfBoundsState", func(t *testing.T) {
-		stNode := state.New("0.1.5")
-		stNode.ManagedNodeDir = outsideVictim
+		stNode := state.New("0.2.0")
+		stNode.EnsureRuntime("node").InstallDir = outsideVictim
 		nodeInst := &NodeInstaller{AppHome: appHome, State: stNode}
 		if err := nodeInst.Uninstall(context.Background()); !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("NodeInstaller.Uninstall expected ErrContainmentViolation, got %v", err)
 		}
 
-		stNpm := state.New("0.1.5")
-		stNpm.ManagedNpmDir = siblingPrefix
+		stNpm := state.New("0.2.0")
+		ag := stNpm.EnsureAgent("alpha")
+		ag.ManagedInstall = true
+		ag.InstallDir = siblingPrefix
 		npmInst := &NpmPackageInstaller{
-			AgentID:            "alpha",
-			LegacyCompatFields: true,
-			AppHome:            appHome,
-			State:              stNpm,
+			AgentID: "alpha",
+			AppHome: appHome,
+			State:   stNpm,
 		}
 		if err := npmInst.Uninstall(context.Background()); !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("NpmPackageInstaller.Uninstall expected ErrContainmentViolation, got %v", err)
@@ -220,7 +225,7 @@ func TestNodeInstallerBoundedVersionProbeTimeoutAndHighestModernLTS(t *testing.T
 	if elapsed > 3*time.Second {
 		t.Fatalf("expected bounded node -v probe timeout (~60ms), took %v", elapsed)
 	}
-	if _, statErr := os.Stat(filepath.Join(appHome, "node.staging")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(RuntimeDir(appHome, "node") + ".staging"); !os.IsNotExist(statErr) {
 		t.Fatalf("expected node.staging cleaned up after failed probe, statErr=%v", statErr)
 	}
 
@@ -287,7 +292,7 @@ func TestCleanupStaleOldBinariesAndCleanUninstallSweepAllStaleArtifacts(t *testi
 	}
 
 	for _, dirName := range []string{"node.old", "node.staging"} {
-		d := filepath.Join(appHome, dirName)
+		d := filepath.Join(appHome, "runtimes", dirName)
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +314,7 @@ func TestCleanupStaleOldBinariesAndCleanUninstallSweepAllStaleArtifacts(t *testi
 		}
 	}
 	for _, dirName := range []string{"node.old", "node.staging"} {
-		if _, err := os.Stat(filepath.Join(appHome, dirName)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(appHome, "runtimes", dirName)); !os.IsNotExist(err) {
 			t.Fatalf("expected %q removed by CleanupStaleOldBinaries, err=%v", dirName, err)
 		}
 	}
@@ -403,8 +408,8 @@ func TestEnsureSelfInstalledSemVerAntiDowngrade(t *testing.T) {
 
 func TestPinNpmCmdAtSetlocalAndV1V3IdempotencyAndTrimTailUTF8(t *testing.T) {
 	dir := t.TempDir()
-	nodeDir := filepath.Join(dir, "node")
-	npmDir := filepath.Join(dir, "npm-global")
+	nodeDir := RuntimeDir(dir, "node")
+	npmDir := ManagedInstallDir(dir, "agents/claude/npm")
 	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

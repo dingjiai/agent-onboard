@@ -6,8 +6,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -63,76 +61,6 @@ func (r engineRunnerAdapter) RunUpdate(ctx context.Context, opts engine.UpdateOp
 	return r.eng.RunUpdate(ctx, opts)
 }
 
-var (
-	commitGuardMu     sync.Mutex
-	commitGuardActive int
-	commitGuardIdleCh chan struct{}
-)
-
-// AcquireCommitGuard increments the active atomic config/manifest commit counter (`UCI-3` / `RT-NEW-8`).
-// Every call must be paired with ReleaseCommitGuard (prefer EnterCommitGuard for an idempotent closure).
-func AcquireCommitGuard() {
-	commitGuardMu.Lock()
-	if commitGuardActive == 0 {
-		commitGuardIdleCh = make(chan struct{})
-	}
-	commitGuardActive++
-	commitGuardMu.Unlock()
-}
-
-// ReleaseCommitGuard decrements the active atomic config/manifest commit counter and unblocks
-// any 2nd-`Ctrl+C` WaitForCommitGuard waiter once all active commits complete.
-func ReleaseCommitGuard() {
-	commitGuardMu.Lock()
-	if commitGuardActive > 0 {
-		commitGuardActive--
-		if commitGuardActive == 0 && commitGuardIdleCh != nil {
-			close(commitGuardIdleCh)
-			commitGuardIdleCh = nil
-		}
-	}
-	commitGuardMu.Unlock()
-}
-
-// EnterCommitGuard marks the start of a short atomic configuration/manifest commit critical
-// section (`UCI-3` / `RT-NEW-8`). While active, `cmd/agent-onboard/main.go`'s 2nd-`Ctrl+C`
-// handler waits up to a bounded grace window (`WaitForCommitGuard`) before calling `os.Exit(130)`.
-func EnterCommitGuard() (release func()) {
-	AcquireCommitGuard()
-	return sync.OnceFunc(ReleaseCommitGuard)
-}
-
-// WaitForCommitGuard waits up to timeout for any active commit critical sections to complete.
-// Returns true immediately (0ns) when no commit section is active, true if all active commits
-// complete before timeout, or false if the grace timeout expires.
-func WaitForCommitGuard(timeout time.Duration) bool {
-	commitGuardMu.Lock()
-	if commitGuardActive == 0 || commitGuardIdleCh == nil {
-		commitGuardMu.Unlock()
-		return true
-	}
-	waitCh := commitGuardIdleCh
-	commitGuardMu.Unlock()
-
-	if timeout <= 0 {
-		select {
-		case <-waitCh:
-			return true
-		default:
-			return false
-		}
-	}
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-waitCh:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
-
 // RunInvocation dispatches a pre-parsed Invocation without re-parsing argv.
 func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 	runner, out, ver := a.resolveRuntime()
@@ -165,7 +93,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		return runner.RunOnboarding(ctx, inv.Configure)
 
 	case CommandDoctor:
-		// `doctor` without `--agent` diagnoses all agents; only validate when `--agent` is explicitly given.
 		if strings.TrimSpace(inv.Doctor.Agent) != "" {
 			if err := a.validateExplicitAgent(inv.Doctor.Agent); err != nil {
 				return err
@@ -192,7 +119,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		return runner.RunVerify(ctx, inv.Verify)
 
 	case CommandUninstall:
-		// Preserve Engine's `--all` vs `--agent` conflict check before validating `--agent`.
 		if !inv.Uninstall.All {
 			if err := a.validateResolvedAgent(inv.Uninstall.Agent); err != nil {
 				return err
@@ -247,9 +173,6 @@ func (a *App) validateResolvedAgent(flagVal string) error {
 	return a.validateExplicitAgent(candidate)
 }
 
-// validateExplicitAgent checks explicit `--agent` / `AGENT_ONBOARD_AGENT` values against the
-// active Registry BEFORE delegating to Engine so unknown values (such as a mistakenly pasted
-// secret in `--agent=<secret>`) are never echoed verbatim into UserError or diagnostic logs (RT-NEW-5).
 func (a *App) validateExplicitAgent(candidate string) error {
 	norm := strings.ToLower(strings.TrimSpace(candidate))
 	if norm == "" {
@@ -263,10 +186,8 @@ func (a *App) validateExplicitAgent(candidate string) error {
 		}
 		supportedIDs = a.Engine.Registry.IDs()
 	} else if a.Runner != nil {
-		// Custom mock EngineRunner without an attached Engine.Registry manages its own validation.
 		return nil
 	} else {
-		// Fallback default adapter IDs when Engine.Registry has not yet been initialized.
 		if norm == "codex" || norm == "claude" {
 			return nil
 		}

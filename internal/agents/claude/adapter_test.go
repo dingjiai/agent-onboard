@@ -171,7 +171,6 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 	localRoot := filepath.Join(root, "local")
 	localBash := mkFile("local/Programs/Git/bin/bash.exe")
 
-	// 1. CLAUDE_CODE_GIT_BASH_PATH has highest priority (even when quoted with outer spaces).
 	got, ok := detectGitBashWith(
 		func(k string) string {
 			if k == "CLAUDE_CODE_GIT_BASH_PATH" {
@@ -189,7 +188,6 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 		t.Fatalf("step 1 env override = (%q, %v), want (%q, true)", got, ok, envBash)
 	}
 
-	// 2. PATH git.exe -> ..\bin\bash.exe beats ProgramFiles.
 	got, ok = detectGitBashWith(
 		func(k string) string {
 			if k == "ProgramFiles" {
@@ -209,7 +207,6 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 		t.Fatalf("step 2 PATH git.exe = (%q, %v), want (%q, true)", got, ok, pathBash)
 	}
 
-	// 2b. PATH git.exe -> ..\usr\bin\bash.exe when ..\bin\bash.exe absent.
 	usrGitExe := mkFile("usr-git/cmd/git.exe")
 	usrBash := mkFile("usr-git/usr/bin/bash.exe")
 	got, ok = detectGitBashWith(
@@ -221,7 +218,6 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 		t.Fatalf("step 2b PATH usr/bin/bash.exe = (%q, %v), want (%q, true)", got, ok, usrBash)
 	}
 
-	// 3. Common path fallback: ProgramFiles then LOCALAPPDATA.
 	got, ok = detectGitBashWith(
 		func(k string) string {
 			if k == "ProgramFiles" {
@@ -253,7 +249,6 @@ func TestDetectGitBashProbeOrder(t *testing.T) {
 		t.Fatalf("step 3 LOCALAPPDATA = (%q, %v), want (%q, true)", got, ok, localBash)
 	}
 
-	// 4. Not found anywhere.
 	got, ok = detectGitBashWith(
 		func(string) string { return "" },
 		func(string) (string, error) { return "", errors.New("not found") },
@@ -269,7 +264,6 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	appHome := t.TempDir()
 	cfgHome := t.TempDir()
 
-	// Case 1: Windows, CLI missing, Git Bash missing -> non-blocking StatusWarn + WrapUp PrereqWarnings.
 	aMissing := &Adapter{
 		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
 			return "", false
@@ -318,7 +312,6 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 		t.Fatalf("PrereqWarnings = %v", hintsApplied.PrereqWarnings)
 	}
 
-	// WrapUpHints must rely on stable ExtraNotes tag rather than CheckItems display name.
 	hintsTagOnly := aMissing.WrapUpHints(&agent.DetectResult{ExtraNotes: []string{noteWindowsMissingGitBash}}, nil)
 	if len(hintsTagOnly.PrereqWarnings) == 0 {
 		t.Fatalf("expected PrereqWarnings from ExtraNotes tag alone")
@@ -330,13 +323,11 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 		t.Fatalf("expected WrapUpHints not to match CheckItems by Chinese name, got %v", hintsItemOnly.PrereqWarnings)
 	}
 
-	// ExtraLaunchNotes MUST be omitted when hasCompletedOnboarding was not newly applied.
 	hintsSkipped := aMissing.WrapUpHints(det, &config.WriteResult{})
 	if len(hintsSkipped.ExtraLaunchNotes) != 0 {
 		t.Fatalf("expected empty ExtraLaunchNotes when default not applied, got %v", hintsSkipped.ExtraLaunchNotes)
 	}
 
-	// Case 2: Windows, CLI installed, configured, Git Bash found -> StatusPass, no PrereqWarnings.
 	if _, err := NewClaudeWriter(cfgHome).Write(config.WriteOptions{
 		BaseURL: "https://gw.example.com",
 		APIKey:  "sk-ant-detect-1234",
@@ -367,7 +358,6 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 		t.Fatalf("expected no PrereqWarnings when Git Bash found, got %v", hints.PrereqWarnings)
 	}
 
-	// Case 3: Linux -> Git Bash check MUST NOT run and NO PrereqWarnings or InstallNotice.
 	gitBashCalled := false
 	aLinux := &Adapter{
 		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
@@ -394,7 +384,6 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	ctx := context.Background()
 	a := New()
 
-	// Skip when already installed.
 	ran := false
 	err := a.Install(ctx, agent.RuntimeDeps{
 		Runner: func(context.Context, string, []string, []string) (string, error) {
@@ -406,9 +395,8 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("expected Install no-op when already installed, err=%v ran=%v", err, ran)
 	}
 
-	// Full isolated install into <appHome>/agents/claude/npm with managed Node in state.
 	appHome := t.TempDir()
-	managedNodeDir := filepath.Join(appHome, "node")
+	managedNodeDir := filepath.Join(appHome, "runtimes", "node")
 	if err := os.MkdirAll(filepath.Join(managedNodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +410,6 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	}
 
 	st := state.New("test")
-	st.ManagedNodeDir = managedNodeDir
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = managedNodeDir
 	pathStore := &memPathStore{}
@@ -430,7 +417,6 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	var calls [][]string
 	runner := func(_ context.Context, name string, args []string, _ []string) (string, error) {
 		calls = append(calls, append([]string{name}, args...))
-		// Create stub installed claude shim on npm install call.
 		if len(args) > 0 && (args[0] == npmCliJS || args[0] == "install") {
 			prefix := InstallDir(appHome)
 			binDir := prefix
@@ -459,7 +445,6 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 
-	// Verify npm install invoked with @anthropic-ai/claude-code and isolated prefix.
 	if len(calls) < 2 {
 		t.Fatalf("expected at least 2 runner calls (install + --version), got %d: %v", len(calls), calls)
 	}
@@ -468,7 +453,6 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("unexpected npm install command: %s", installCmd)
 	}
 
-	// Verify state.json v2 tracking for claude, ConfigHome, install step, and shared node runtime.
 	ag := st.Agents[AgentID]
 	if ag == nil || !ag.ManagedInstall || ag.InstallDir != InstallDir(appHome) || ag.ConfigHome != deps.ConfigHomeOverride {
 		t.Fatalf("unexpected st.Agents[claude]: %+v", ag)
@@ -514,7 +498,6 @@ func TestClaudeAdapterVerifyAnthropicMessages(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Fixed native x-api-key scheme (with trailing /v1 stripped automatically by ProbeAnthropicMessages).
 	res, err := a.Verify(context.Background(), agent.RuntimeDeps{HTTPClient: srv.Client()}, &config.CurrentConfig{
 		BaseURL: srv.URL + "/v1",
 		APIKey:  "sk-ant-xkey-test",

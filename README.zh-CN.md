@@ -133,7 +133,7 @@ internal/
   agent/                   8 方法窄契约 Adapter、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude}/   对称助手实现块（defaults 默认规则表、config 写入器、model 选择器、桌面端/Git Bash 检测）
   selfupdate/              零依赖严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略、可选 WinVerifyTrust 数字签名校验
-  config/                  无损 go-toml/v2/unstable AST 补丁器、JSON 精准补丁器、多文件事务与作用域化 Manifest v2
+  config/                  标准库 encoding/json 与稳定版 go-toml/v2 结构化合并、不可变 .bak 备份与原子提交
   install/                 便携版 Node.js LTS、国内 npm 镜像故障切换、shim/PATH 管理与零残留卸载器
   detect/                  100% 助手无关的只读系统、代理、时钟、镜像连通性与压缩包内双击预览检测
   provider/ & verify/      BaseURL 传输安全分级、免费 GET /models 与 count_tokens 校验、真实对话验活探针

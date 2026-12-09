@@ -21,7 +21,7 @@ import (
 
 // probeSelfVersionFn probes `<exePath> --version` with a short bounded timeout
 // so EnsureSelfInstalled can prevent older binaries from downgrading a newer
-// self-updated `<appHome>/bin/agent-onboard[.exe]` (INS-P1-8). Injectable for tests.
+// self-updated `<appHome>/bin/agent-onboard[.exe]`. Injectable for tests.
 var probeSelfVersionFn = defaultProbeSelfVersion
 
 // IsGoTestBinary reports whether exePath looks like a `go test` binary (`*.test` or `*.test.exe`).
@@ -33,7 +33,6 @@ func IsGoTestBinary(exePath string) bool {
 // EnsureSelfInstalled copies currentExe into <appHome>\bin\agent-onboard[.exe] (if different
 // and not a downgrade over a newer self-updated binary), registers <appHome>\bin in the
 // user's persistent PATH, and records it in st.
-// It skips empty paths and Go test binaries (`*.test` / `*.test.exe`).
 func EnsureSelfInstalled(appHome, currentExe string, st *state.State, pathStore PathStore) error {
 	if strings.TrimSpace(appHome) == "" || strings.TrimSpace(currentExe) == "" {
 		return nil
@@ -107,7 +106,7 @@ func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.S
 	}
 
 	if st != nil {
-		st.ManagedBinDir = binDir
+		st.SelfBinDir = binDir
 	}
 
 	if pathStore == nil {
@@ -130,8 +129,6 @@ func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.S
 		for _, p := range added {
 			st.AddSelfPathEntry(p)
 		}
-		// Always track managed binDir so uninstall cleanly removes it from user PATH
-		// even if it had already been added during an earlier interrupted run.
 		st.AddSelfPathEntry(binDir)
 	}
 	return nil
@@ -188,9 +185,6 @@ func extractVersionTokenFromOutput(line string) string {
 	return fields[0]
 }
 
-// shouldSkipSelfInstallDowngrade returns true when cleanTarget already holds a
-// strictly newer valid SemVer 2.0.0 binary than cleanCur (or when cleanCur is an
-// unversioned "dev" build while cleanTarget is a valid release binary, INS-P1-8).
 func shouldSkipSelfInstallDowngrade(cleanCur, currentVersion, cleanTarget string, st *state.State) bool {
 	probeFn := probeSelfVersionFn
 	srcVer := strings.TrimSpace(currentVersion)
@@ -485,15 +479,17 @@ func sweepStaleExeSiblingArtifacts(cleanExe string) {
 }
 
 // CleanupStaleOldBinaries performs best-effort cleanup of leftover .old, .new,
-// .new.part, .part, .tmp.*, .stage-*, and node.staging artifacts from previous
-// self-updates, bootstrap runs, or interrupted atomic Node swaps (INS-P1-4, RT-NEW-6).
+// .new.part, .part, .tmp.*, .stage-*, and runtimes/node.staging artifacts.
 func CleanupStaleOldBinaries(appHome, currentExe string) {
 	if cleanExe := strings.TrimSpace(currentExe); cleanExe != "" {
 		sweepStaleExeSiblingArtifacts(filepath.Clean(cleanExe))
 	}
 	if cleanHome := strings.TrimSpace(appHome); cleanHome != "" {
-		_ = fsutil.RemoveStrictDescendant(cleanHome, filepath.Join(cleanHome, "node.old"))
-		_ = fsutil.RemoveStrictDescendant(cleanHome, filepath.Join(cleanHome, "node.staging"))
+		nodeDir := RuntimeDir(cleanHome, "node")
+		if nodeDir != "" {
+			_ = fsutil.RemoveStrictDescendant(cleanHome, nodeDir+".old")
+			_ = fsutil.RemoveStrictDescendant(cleanHome, nodeDir+".staging")
+		}
 		sweepStaleManagedBinDir(cleanHome, filepath.Join(cleanHome, "bin"))
 	}
 }

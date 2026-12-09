@@ -133,7 +133,7 @@ internal/
   agent/                   8-method Adapter contract, declarative Meta, and agent Registry
   agents/{codex,claude}/   Symmetric agent implementations (defaults, config writers, model selectors, companions)
   selfupdate/              Zero-dep strict SemVer 2.0.0, per-hop HTTPS redirect policy, optional WinVerifyTrust check
-  config/                  Lossless go-toml/v2/unstable AST patcher, JSON patcher, multi-file tx, scoped Manifest v2
+  config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
   install/                 Portable Node.js LTS, npm mirror failover, shim/PATH manager, zero-trace uninstaller
   detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, and archive-preview diagnostics
   provider/ & verify/      BaseURL transport classification, free GET /models & count_tokens checks, live probes

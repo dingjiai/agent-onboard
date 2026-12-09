@@ -123,25 +123,24 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	if err := nodeInst.Install(context.Background()); err != nil {
 		t.Fatalf("NodeInstaller.Install: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node", "node.exe")); err != nil {
+	if _, err := os.Stat(filepath.Join(RuntimeDir(appHome, "node"), "node.exe")); err != nil {
 		t.Fatalf("expected extracted node.exe: %v", err)
 	}
-	if st.ManagedNodeVer != "v22.14.0" {
-		t.Fatalf("ManagedNodeVer = %q", st.ManagedNodeVer)
+	if st.Runtimes["node"] == nil || st.Runtimes["node"].Version != "v22.14.0" {
+		t.Fatalf("Runtimes[node] = %+v", st.Runtimes["node"])
 	}
 
 	// Install npm CLI via mocked runner (never touches real npm or host).
 	var npmSawMirror bool
 	npmInst := &NpmPackageInstaller{
-		AppHome:            appHome,
-		InstallDir:         ManagedInstallDir(appHome, "npm-global"),
-		PackageName:        "@vendor/alpha-cli",
-		BinaryName:         "alpha",
-		AgentID:            "alpha",
-		LegacyCompatFields: true,
-		State:              st,
-		NpmRegistry:        "https://registry.npmmirror.com",
-		PathStore:          pathStore,
+		AppHome:     appHome,
+		InstallDir:  ManagedInstallDir(appHome, "agents/alpha/npm"),
+		PackageName: "@vendor/alpha-cli",
+		BinaryName:  "alpha",
+		AgentID:     "alpha",
+		State:       st,
+		NpmRegistry: "https://registry.npmmirror.com",
+		PathStore:   pathStore,
 		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "install -g @vendor/alpha-cli") {
@@ -167,7 +166,7 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	if err := CleanUninstall(context.Background(), appHome, st, pathStore); err != nil {
 		t.Fatalf("CleanUninstall: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
+	if _, err := os.Stat(RuntimeDir(appHome, "node")); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node dir removed")
 	}
 	if pathStore.val != existingPath {
@@ -231,16 +230,15 @@ func TestInstallRemovesPowerShellShimsForRestrictedPolicy(t *testing.T) {
 		t.Fatalf("NodeInstaller.Install: %v", err)
 	}
 	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
-		if _, err := os.Stat(filepath.Join(appHome, "node", shim)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(RuntimeDir(appHome, "node"), shim)); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be deleted for default Restricted PowerShell", shim)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node", "npm.cmd")); err != nil {
+	if _, err := os.Stat(filepath.Join(RuntimeDir(appHome, "node"), "npm.cmd")); err != nil {
 		t.Fatalf("expected npm.cmd to remain intact: %v", err)
 	}
 
-	// Pre-create alpha.ps1 inside npm-global as npm would do on Windows, and verify NpmPackageInstaller removes it on Windows.
-	npmGlobal := ManagedInstallDir(appHome, "npm-global")
+	npmGlobal := ManagedInstallDir(appHome, "agents/alpha/npm")
 	npmInst := &NpmPackageInstaller{
 		AppHome:     appHome,
 		InstallDir:  npmGlobal,
@@ -303,7 +301,7 @@ func TestNodeInstallerRejectsBadSHA256AndUnsupportedTargets(t *testing.T) {
 	if err := inst.Install(context.Background()); err == nil {
 		t.Fatalf("expected SHA-256 mismatch failure")
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "node")); !os.IsNotExist(err) {
+	if _, err := os.Stat(RuntimeDir(appHome, "node")); !os.IsNotExist(err) {
 		t.Fatalf("managed node dir must not exist after SHA-256 failure")
 	}
 	if pathStore.val != origPath {
@@ -405,10 +403,10 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 		"",
 	}, "\r\n")
 
-	// 1. Sibling layout (<appHome>\npm-global\alpha.cmd + <appHome>\node) emits pure ASCII relative %dp0%..\node\node.exe.
+	// 1. Symmetric layout (<appHome>\agents\alpha\npm\alpha.cmd + <appHome>\runtimes\node) emits pure ASCII relative %dp0%..\..\..\runtimes\node\node.exe.
 	appHome := filepath.Join(t.TempDir(), "测试)dir!OS!1 & a^b 100%")
-	npmDir := filepath.Join(appHome, "npm-global")
-	nodeDir := filepath.Join(appHome, "node")
+	npmDir := ManagedInstallDir(appHome, "agents/alpha/npm")
+	nodeDir := RuntimeDir(appHome, "node")
 	if err := os.MkdirAll(npmDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -430,8 +428,8 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 	for _, want := range []string{
 		"SETLOCAL DISABLEDELAYEDEXPANSION\r\n",
 		"SET \"dp0=%~dp0\"\r\n",
-		managedNodeShimMarker + "\r\n" + `IF NOT EXIST "%dp0%\node.exe" IF EXIST "%dp0%..\node\node.exe" GOTO ao_managed_node` + "\r\n",
-		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
+		managedNodeShimMarker + "\r\n" + `IF NOT EXIST "%dp0%\node.exe" IF EXIST "%dp0%..\..\..\runtimes\node\node.exe" GOTO ao_managed_node` + "\r\n",
+		managedNodeShimTargetMarker + "\r\nGOTO :EOF\r\n:ao_managed_node\r\n" + `"%dp0%..\..\..\runtimes\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*`,
 	} {
 		if !strings.Contains(siblingFirst, want) {
 			t.Fatalf("sibling patched alpha.cmd missing %q:\n%s", want, siblingFirst)
@@ -442,7 +440,7 @@ func TestPinNpmCmdToManagedNode(t *testing.T) {
 	}
 	trimmedLines := strings.Split(strings.TrimRight(siblingFirst, "\r\n"), "\r\n")
 	lastLine := trimmedLines[len(trimmedLines)-1]
-	if lastLine != `"%dp0%..\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*` {
+	if lastLine != `"%dp0%..\..\..\runtimes\node\node.exe"  "%dp0%\node_modules\@vendor\alpha\bin\alpha.js" %*` {
 		t.Fatalf("final line must be managed node launch with no trailing EXIT /b, got %q", lastLine)
 	}
 
@@ -588,7 +586,7 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	// Case 1: Managed AppHome\node\node.exe + npm-cli.js -> invoked directly (bypassing cmd.exe),
 	// with isolated empty.npmrc and npm-cache in extraEnv.
 	appHome := t.TempDir()
-	managedNodeDir := filepath.Join(appHome, "node")
+	managedNodeDir := RuntimeDir(appHome, "node")
 	managedNodeExe := filepath.Join(managedNodeDir, "node.exe")
 	managedNpmCli := filepath.Join(managedNodeDir, "node_modules", "npm", "bin", "npm-cli.js")
 	if err := os.MkdirAll(filepath.Dir(managedNpmCli), 0o755); err != nil {
@@ -601,15 +599,15 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st := state.New("0.1.0")
-	st.ManagedNodeDir = managedNodeDir
+	st := state.New("0.2.0")
+	st.EnsureRuntime("node").InstallDir = managedNodeDir
 	var gotCmd string
 	var gotArgs []string
 	var gotEnv []string
 
 	npmInst := &NpmPackageInstaller{
 		AppHome:     appHome,
-		InstallDir:  ManagedInstallDir(appHome, "npm-global"),
+		InstallDir:  ManagedInstallDir(appHome, "agents/alpha/npm"),
 		PackageName: "@vendor/alpha",
 		BinaryName:  "alpha",
 		AgentID:     "alpha",
@@ -622,9 +620,9 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 				gotArgs = append([]string{}, args...)
 				gotEnv = append([]string{}, extraEnv...)
 				if runtime.GOOS == "windows" {
-					npmGlobal := filepath.Join(appHome, "npm-global")
-					_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.ps1"), []byte("ps1"), 0o644)
-					_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@vendor\\alpha\\bin\\alpha.js\" %*\r\n"), 0o755)
+					alphaDir := ManagedInstallDir(appHome, "agents/alpha/npm")
+					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.ps1"), []byte("ps1"), 0o644)
+					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@vendor\\alpha\\bin\\alpha.js\" %*\r\n"), 0o755)
 				}
 				return "added 1 package", nil
 			}
@@ -654,12 +652,12 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 		t.Fatalf("expected npm-cache dir to exist, err=%v", err)
 	}
 	if runtime.GOOS == "windows" {
-		patchedCmd, err := os.ReadFile(filepath.Join(appHome, "npm-global", "alpha.cmd"))
+		patchedCmd, err := os.ReadFile(filepath.Join(ManagedInstallDir(appHome, "agents/alpha/npm"), "alpha.cmd"))
 		if err != nil {
 			t.Fatalf("read alpha.cmd: %v", err)
 		}
-		if !strings.Contains(string(patchedCmd), `%dp0%..\node\node.exe`) {
-			t.Fatalf("expected alpha.cmd pinned to sibling relative managed node, got:\n%s", string(patchedCmd))
+		if !strings.Contains(string(patchedCmd), `%dp0%..\..\..\runtimes\node\node.exe`) {
+			t.Fatalf("expected alpha.cmd pinned to symmetric relative managed node, got:\n%s", string(patchedCmd))
 		}
 	}
 
@@ -812,7 +810,7 @@ func TestNpmInstallerMultiRegistryFailoverAndExplicitNoFailover(t *testing.T) {
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
 	appHome := t.TempDir()
-	nodeDir := filepath.Join(appHome, "node")
+	nodeDir := RuntimeDir(appHome, "node")
 	_ = os.MkdirAll(nodeDir, 0o755)
 	_ = os.WriteFile(filepath.Join(nodeDir, "npm.cmd"), []byte("npm"), 0o755)
 
@@ -971,8 +969,8 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	if err := EnsureSelfInstalled(appHomeSkip, filepath.Join(t.TempDir(), "install.test.exe"), stSkip, &memPathStore{}); err != nil {
 		t.Fatalf("EnsureSelfInstalled skip test binary: %v", err)
 	}
-	if stSkip.ManagedBinDir != "" {
-		t.Fatalf("expected Go test binary to be skipped, got ManagedBinDir=%q", stSkip.ManagedBinDir)
+	if stSkip.SelfBinDir != "" {
+		t.Fatalf("expected Go test binary to be skipped, got SelfBinDir=%q", stSkip.SelfBinDir)
 	}
 
 	// 2. Self-install copies exe into <appHome>\bin\agent-onboard.exe and registers PATH.
@@ -994,8 +992,8 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v1-binary" {
 		t.Fatalf("expected copied binary v1-binary, err=%v got=%q", err, string(got))
 	}
-	if st.ManagedBinDir != binDir || !strings.Contains(pathStore.val, binDir) {
-		t.Fatalf("expected ManagedBinDir and PATH updated, st=%+v path=%q", st, pathStore.val)
+	if st.SelfBinDir != binDir || !strings.Contains(pathStore.val, binDir) {
+		t.Fatalf("expected SelfBinDir and PATH updated, st=%+v path=%q", st, pathStore.val)
 	}
 
 	// Re-running with updated source replaces target atomically and leaves no .old.
@@ -1014,7 +1012,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 
 	// 3. CleanupStaleOldBinaries removes leftover .old files and node.old.
 	staleBinOld := targetExe + ".old"
-	staleNodeOld := filepath.Join(appHome, "node.old")
+	staleNodeOld := RuntimeDir(appHome, "node") + ".old"
 	_ = os.WriteFile(staleBinOld, []byte("old"), 0o644)
 	_ = os.MkdirAll(staleNodeOld, 0o755)
 	CleanupStaleOldBinaries(appHome, targetExe)
@@ -1057,7 +1055,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 
 	// 5. Uninstall running FROM OUTSIDE binDir deletes binDir and appHome directly without deferred hook.
 	stDirect := state.New("0.1.0")
-	stDirect.ManagedBinDir = binDir
+	stDirect.SelfBinDir = binDir
 	deferredCalled = false
 	if err := CleanUninstallWithOptions(context.Background(), appHome, stDirect, UninstallOptions{
 		PathStore:  pathStore,
@@ -1087,7 +1085,7 @@ func TestNpmPackageInstallerProxyEnvPropagation(t *testing.T) {
 	runWithProxy := func(t *testing.T, proxyCfg netutil.ProxyConfig) []string {
 		t.Helper()
 		appHome := t.TempDir()
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := RuntimeDir(appHome, "node")
 		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
 		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -1162,7 +1160,7 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
 	appHome := filepath.Join(t.TempDir(), "测试appHome")
-	nodeDir := filepath.Join(appHome, "node")
+	nodeDir := RuntimeDir(appHome, "node")
 	if err := os.MkdirAll(filepath.Join(nodeDir, "node_modules", "npm", "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1180,13 +1178,11 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 	pathStore := &memPathStore{val: existingPath}
 	st := state.New("0.2.0")
-	st.ManagedNodeDir = nodeDir
-	st.ManagedNodeVer = "v22.14.0"
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = nodeDir
 	rt.Version = "v22.14.0"
 	st.AddRuntimePathEntry("node", nodeDir)
-	st.ManagedBinDir = binDir
+	st.SelfBinDir = binDir
 	st.AddSelfPathEntry(binDir)
 	_, _ = AddUserPathEntries(pathStore, []string{nodeDir, binDir})
 
@@ -1213,19 +1209,18 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		}, "\r\n")
 	}
 
-	// 1. Install primary CLI into <appHome>/npm-global (LegacyCompatFields=true)
-	alphaDir := ManagedInstallDir(appHome, "npm-global")
+	// 1. Install primary CLI into <appHome>/agents/alpha/npm
+	alphaDir := ManagedInstallDir(appHome, "agents/alpha/npm")
 	alphaInst := &NpmPackageInstaller{
-		AppHome:            appHome,
-		InstallDir:         alphaDir,
-		PackageName:        "@vendor/alpha-cli",
-		BinaryName:         "alpha",
-		DisplayNameStr:     "Alpha CLI",
-		AgentID:            "alpha",
-		LegacyCompatFields: true,
-		State:              st,
-		NpmRegistry:        "https://registry.npmmirror.com",
-		PathStore:          pathStore,
+		AppHome:        appHome,
+		InstallDir:     alphaDir,
+		PackageName:    "@vendor/alpha-cli",
+		BinaryName:     "alpha",
+		DisplayNameStr: "Alpha CLI",
+		AgentID:        "alpha",
+		State:          st,
+		NpmRegistry:    "https://registry.npmmirror.com",
+		PathStore:      pathStore,
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
 				if runtime.GOOS == "windows" {
@@ -1274,7 +1269,7 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !isASCII(string(patched)) || !strings.Contains(string(patched), `%dp0%..\..\..\node\node.exe`) {
+		if !isASCII(string(patched)) || !strings.Contains(string(patched), `%dp0%..\..\..\runtimes\node\node.exe`) {
 			t.Fatalf("expected pure-ASCII relative managed node pin for claude.cmd, got:\n%s", string(patched))
 		}
 	}
@@ -1290,8 +1285,8 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	if full1 {
 		t.Fatalf("expected fullTeardown=false while claude remains")
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "npm-global")); !os.IsNotExist(err) {
-		t.Fatalf("expected alpha npm-global removed")
+	if _, err := os.Stat(alphaDir); !os.IsNotExist(err) {
+		t.Fatalf("expected alpha dir removed")
 	}
 	if _, err := os.Stat(nodeDir); err != nil {
 		t.Fatalf("expected shared node preserved while claude uses it: %v", err)
@@ -1299,14 +1294,12 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	if _, err := os.Stat(claudeDir); err != nil {
 		t.Fatalf("expected claude dir preserved: %v", err)
 	}
-	if strings.Contains(pathStore.val, filepath.Join(appHome, "npm-global")) {
+	if strings.Contains(pathStore.val, alphaDir) {
 		t.Fatalf("expected alpha PATH removed, got %q", pathStore.val)
 	}
 	if !strings.Contains(pathStore.val, nodeDir) || !strings.Contains(pathStore.val, claudeDir) {
 		t.Fatalf("expected node & claude PATH preserved, got %q", pathStore.val)
 	}
-	st.ManagedCodex = false
-	st.ManagedNpmDir = ""
 
 	// 4. Uninstall last agent (claude) -> Node UsedBy becomes empty -> full zero-trace teardown!
 	full2, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
@@ -1406,7 +1399,7 @@ func TestNpmPackageInstallerHygieneArgsAndProxyMatrix(t *testing.T) {
 	runInstall := func(t *testing.T, proxyCfg netutil.ProxyConfig) (appHome string, capturedArgs, capturedExtraEnv []string) {
 		t.Helper()
 		appHome = t.TempDir()
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := RuntimeDir(appHome, "node")
 		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
 		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -1640,7 +1633,7 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 
 	t.Run("probe_fails_in_staging_no_path_or_dir_mutation_and_keeps_zip", func(t *testing.T) {
 		appHome := t.TempDir()
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := RuntimeDir(appHome, "node")
 		stageDir := nodeDir + ".staging"
 		if err := os.MkdirAll(nodeDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -1696,8 +1689,8 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 		if _, err := os.Stat(zipPath); err != nil {
 			t.Fatalf("expected cached zip preserved on probe failure for retry: %v", err)
 		}
-		if st.ManagedNodeDir != "" || st.Runtimes["node"] != nil {
-			t.Fatalf("expected state unmutated on probe fail, got dir=%q rt=%+v", st.ManagedNodeDir, st.Runtimes["node"])
+		if st.Runtimes["node"] != nil {
+			t.Fatalf("expected state unmutated on probe fail, got rt=%+v", st.Runtimes["node"])
 		}
 	})
 
@@ -1729,8 +1722,8 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("state.Load after PATH failure: %v", err)
 		}
-		wantNodeDir := filepath.Join(appHome, "node")
-		if loaded.ManagedNodeDir != wantNodeDir || loaded.Runtimes["node"] == nil || loaded.Runtimes["node"].InstallDir != wantNodeDir {
+		wantNodeDir := RuntimeDir(appHome, "node")
+		if loaded.Runtimes["node"] == nil || loaded.Runtimes["node"].InstallDir != wantNodeDir {
 			t.Fatalf("expected persisted state tracking nodeDir for uninstall, got %+v", loaded)
 		}
 		zipPath := filepath.Join(appHome, "cache", "node-v22.14.0-win-x64.zip")
@@ -1747,17 +1740,16 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 	cases := []struct {
 		agentID string
 		subdir  string
-		legacy  bool
 		pkg     string
 		bin     string
 	}{
-		{agentID: "alpha", subdir: "npm-global", legacy: true, pkg: "@vendor/alpha", bin: "alpha"},
-		{agentID: "claude", subdir: "agents/claude/npm", legacy: false, pkg: "@anthropic-ai/claude-code", bin: "claude"},
+		{agentID: "codex", subdir: "agents/codex/npm", pkg: "@openai/codex", bin: "codex"},
+		{agentID: "claude", subdir: "agents/claude/npm", pkg: "@anthropic-ai/claude-code", bin: "claude"},
 	}
 
 	setupManagedNode := func(t *testing.T, appHome string) {
 		t.Helper()
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := RuntimeDir(appHome, "node")
 		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
 		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -1780,15 +1772,14 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			st := state.New("0.1.0")
 
 			inst := &NpmPackageInstaller{
-				AppHome:            appHome,
-				InstallDir:         installDir,
-				PackageName:        tc.pkg,
-				BinaryName:         tc.bin,
-				AgentID:            tc.agentID,
-				LegacyCompatFields: tc.legacy,
-				State:              st,
-				NpmRegistry:        "https://registry.npmmirror.com",
-				PathStore:          pathStore,
+				AppHome:     appHome,
+				InstallDir:  installDir,
+				PackageName: tc.pkg,
+				BinaryName:  tc.bin,
+				AgentID:     tc.agentID,
+				State:       st,
+				NpmRegistry: "https://registry.npmmirror.com",
+				PathStore:   pathStore,
 				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 					if strings.Contains(strings.Join(args, " "), "install -g") {
 						return "added 1 package", nil
@@ -1817,9 +1808,6 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			if len(ag.PathEntries) != 0 {
 				t.Fatalf("expected no agent PathEntries recorded on --version failure, got %v", ag.PathEntries)
 			}
-			if tc.legacy && (!loaded.ManagedCodex || loaded.ManagedNpmDir != installDir) {
-				t.Fatalf("expected legacy fields persisted, got ManagedCodex=%v ManagedNpmDir=%q", loaded.ManagedCodex, loaded.ManagedNpmDir)
-			}
 		})
 
 		t.Run(tc.agentID+"_path_store_fails_saves_state", func(t *testing.T) {
@@ -1833,15 +1821,14 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			st := state.New("0.1.0")
 
 			inst := &NpmPackageInstaller{
-				AppHome:            appHome,
-				InstallDir:         installDir,
-				PackageName:        tc.pkg,
-				BinaryName:         tc.bin,
-				AgentID:            tc.agentID,
-				LegacyCompatFields: tc.legacy,
-				State:              st,
-				NpmRegistry:        "https://registry.npmmirror.com",
-				PathStore:          badStore,
+				AppHome:     appHome,
+				InstallDir:  installDir,
+				PackageName: tc.pkg,
+				BinaryName:  tc.bin,
+				AgentID:     tc.agentID,
+				State:       st,
+				NpmRegistry: "https://registry.npmmirror.com",
+				PathStore:   badStore,
 				Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 					if strings.Contains(strings.Join(args, " "), "install -g") {
 						return "added 1 package", nil
@@ -1870,18 +1857,17 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 				existingPath := filepath.Join(t.TempDir(), "sysbin")
 				pathStore := &memPathStore{val: existingPath}
 				st := state.New("0.1.0")
-				st.ManagedNodeDir = filepath.Join(appHome, "node")
+				st.EnsureRuntime("node").InstallDir = RuntimeDir(appHome, "node")
 
 				inst := &NpmPackageInstaller{
-					AppHome:            appHome,
-					InstallDir:         installDir,
-					PackageName:        tc.pkg,
-					BinaryName:         tc.bin,
-					AgentID:            tc.agentID,
-					LegacyCompatFields: tc.legacy,
-					State:              st,
-					NpmRegistry:        "https://registry.npmmirror.com",
-					PathStore:          pathStore,
+					AppHome:     appHome,
+					InstallDir:  installDir,
+					PackageName: tc.pkg,
+					BinaryName:  tc.bin,
+					AgentID:     tc.agentID,
+					State:       st,
+					NpmRegistry: "https://registry.npmmirror.com",
+					PathStore:   pathStore,
 					Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 						if strings.Contains(strings.Join(args, " "), "install -g") {
 							// Make <bin>.cmd a directory so os.ReadFile inside PinNpmCmdToManagedNode fails.
@@ -1932,7 +1918,7 @@ func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
 	runCapture := func(t *testing.T, agentID, pkg, bin string) []string {
 		t.Helper()
 		appHome := t.TempDir()
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := RuntimeDir(appHome, "node")
 		npmCliDir := filepath.Join(nodeDir, "node_modules", "npm", "bin")
 		if err := os.MkdirAll(npmCliDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -2035,8 +2021,8 @@ func TestSelfInstallSavesManagedBinDirOnPathFailureAndUsesSelfPathEntry(t *testi
 	if err != nil {
 		t.Fatalf("state.Load: %v", err)
 	}
-	if loaded.ManagedBinDir != wantBinDir {
-		t.Fatalf("expected persisted ManagedBinDir=%q on PATH failure, got %q", wantBinDir, loaded.ManagedBinDir)
+	if loaded.SelfBinDir != wantBinDir {
+		t.Fatalf("expected persisted SelfBinDir=%q on PATH failure, got %q", wantBinDir, loaded.SelfBinDir)
 	}
 
 	stOK := state.New("0.1.0")

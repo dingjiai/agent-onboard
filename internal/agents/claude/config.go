@@ -13,8 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// userHomeDirFn is a package-level seam defaulting to os.UserHomeDir so unit tests
-// can verify default ~/.claude + ~/.claude.json resolution without touching the host.
+// userHomeDirFn is a package-level seam defaulting to os.UserHomeDir for isolated unit tests.
 var userHomeDirFn = os.UserHomeDir
 
 // Compile-time interface check.
@@ -34,12 +33,8 @@ func ClaudeConfigDir() (string, error) {
 }
 
 // ResolveClaudeStateFile resolves the .claude.json state file path for configDir.
-//
-// When CLAUDE_CONFIG_DIR is unset AND configDir matches the default ~/.claude
-// directory, Claude Code stores its state at the sibling ~/.claude.json.
-// When CLAUDE_CONFIG_DIR is set (or configDir is a custom/isolated directory
-// such as t.TempDir()), state is kept inside <configDir>/.claude.json so tests
-// and isolated overrides never touch the host's ~/.claude.json.
+// When CLAUDE_CONFIG_DIR is unset AND configDir matches the default ~/.claude directory,
+// Claude Code stores its state at the sibling ~/.claude.json.
 func ResolveClaudeStateFile(configDir string) string {
 	cleanDir := filepath.Clean(strings.TrimSpace(configDir))
 	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) == "" {
@@ -54,7 +49,7 @@ func ResolveClaudeStateFile(configDir string) string {
 }
 
 // ClaudeWriter manages Claude Code's settings.json and .claude.json files
-// with manifest v2 surgical rollback, private ACLs, and cross-file atomicity.
+// using standard encoding/json and immutable first-touch .bak snapshots.
 type ClaudeWriter struct {
 	Home      string
 	StatePath string // Optional override; resolved via ResolveClaudeStateFile(Home) when empty.
@@ -84,14 +79,6 @@ func (w *ClaudeWriter) BackupDir() string {
 		return ""
 	}
 	return filepath.Join(home, config.BackupDirName)
-}
-
-func (w *ClaudeWriter) settingsPath() string {
-	home, err := w.homeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, settingsFileName)
 }
 
 func (w *ClaudeWriter) stateFilePath() string {
@@ -129,8 +116,7 @@ func (w *ClaudeWriter) TargetPaths() []string {
 	}
 }
 
-// PreviewDefaults reports whether Tier 1 hasCompletedOnboarding will be applied
-// to .claude.json or kept as-is, sharing the exact same declarative DefaultRule table as Write.
+// PreviewDefaults reports whether Tier 1 hasCompletedOnboarding will be applied to .claude.json.
 func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview, error) {
 	if _, err := w.homeDir(); err != nil {
 		return nil, err
@@ -155,14 +141,13 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 			}
 			loaded = true
 		}
-		_, alreadySet, err := config.GetJSONPath(cachedObj, rule.DotPath())
+		_, alreadySet, err := config.GetMapPath(cachedObj, rule.Path)
 		return alreadySet, err
 	})
 }
 
-// Write backs up original files on first touch, atomically writes settings.json
-// (with normalized Anthropic BaseURL, API key, and model) and .claude.json
-// (Tier 1 Set-if-Absent hasCompletedOnboarding=true only), and updates scoped manifest v2.
+// Write backs up original files on first touch (.bak), atomically writes settings.json
+// and .claude.json (Set-if-Absent hasCompletedOnboarding=true), and updates the backup index.
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -190,73 +175,69 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
 	}
 
-	backupDir := filepath.Join(home, config.BackupDirName)
-	existingManifest, err := config.ReadExistingManifest(backupDir, "Claude Code")
+	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
 	if err != nil {
 		return nil, err
 	}
-
-	prevSettingsRec := resolvePrevClaudeSettingsRecord(backupDir, existingManifest)
-	prevStateRec := resolvePrevClaudeStateRecord(backupDir, existingManifest)
-
-	// Pre-check existing settings.json for residual conflicting env.ANTHROPIC_AUTH_TOKEN (CFG-P1-6).
 	hasConflictingAuthToken := false
-	if settingsExisted {
-		if origObj, parseErr := config.ParseJSONObject(origSettings, settingsFileName); parseErr == nil {
-			if rawTok, found, getErr := config.GetJSONPath(origObj, pathEnvAuthToken); getErr == nil && found && rawTok != nil {
-				if s, ok := rawTok.(string); !ok || strings.TrimSpace(s) != "" {
-					hasConflictingAuthToken = true
-				}
-			}
+	if rawTok, found, getErr := config.GetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); getErr == nil && found && rawTok != nil {
+		if s, ok := rawTok.(string); !ok || strings.TrimSpace(s) != "" {
+			hasConflictingAuthToken = true
 		}
 	}
 
-	settingsOps := []config.JSONPatchOp{
-		{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, Value: normalizedBase},
-		{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, Value: opts.APIKey},
-		{Path: pathEnvModel, Policy: config.PolicyOverwrite, Value: opts.Model},
+	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, normalizedBase); err != nil {
+		return nil, err
 	}
-	resSettings, err := config.ApplyJSONPatch(origSettings, settingsFileName, settingsOps, prevSettingsRec)
+	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
+		return nil, err
+	}
+	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
+		return nil, err
+	}
+	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
 		return nil, err
 	}
 
-	stateOps := config.BuildDefaultJSONOps(DefaultRules, stateFileName, opts.TargetOS)
-	resState, err := config.ApplyJSONPatch(origState, stateFileName, stateOps, prevStateRec)
+	stateObj, err := config.ParseJSONObject(origState, stateFileName)
 	if err != nil {
 		return nil, err
 	}
+	appliedDefaults, createdKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules, stateFileName, opts.TargetOS)
+	if err != nil {
+		return nil, err
+	}
+	writeStateFile := len(appliedDefaults) > 0
+	var newState []byte
+	if writeStateFile {
+		newState, err = config.MarshalJSONObject(stateObj)
+		if err != nil {
+			return nil, err
+		}
+	}
 
-	writeStateFile := len(resState.AppliedPaths) > 0
-	keepStateManaged := len(resState.ManagedEntries) > 0
-
-	txRes, err := config.CommitMultiFileTx(config.MultiFileTxRequest{
-		ConfigHome:       home,
-		BackupDir:        backupDir,
-		ExistingManifest: existingManifest,
-		Files: []config.StagedFileWrite{
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{
 			{
-				BackupKey:      settingsFileName,
-				TargetPath:     settingsPath,
-				Scope:          config.ScopeConfigHome,
-				Private:        true,
-				OrigData:       origSettings,
-				OrigExisted:    settingsExisted,
-				NewData:        resSettings.Data,
-				ManagedEntries: resSettings.ManagedEntries,
-				KeepInManifest: true,
+				Key:         settingsFileName,
+				TargetPath:  settingsPath,
+				Scope:       config.ScopeConfigHome,
+				OrigData:    origSettings,
+				OrigExisted: settingsExisted,
+				NewData:     newSettings,
 			},
 			{
-				BackupKey:      stateFileName,
-				TargetPath:     statePath,
-				Scope:          w.stateScope(home, statePath),
-				Private:        true,
-				OrigData:       origState,
-				OrigExisted:    stateExisted,
-				NewData:        resState.Data,
-				ManagedEntries: resState.ManagedEntries,
-				SkipWrite:      !writeStateFile,
-				KeepInManifest: keepStateManaged,
+				Key:         stateFileName,
+				TargetPath:  statePath,
+				Scope:       w.stateScope(home, statePath),
+				OrigData:    origState,
+				OrigExisted: stateExisted,
+				NewData:     newState,
+				SkipWrite:   !writeStateFile,
+				CreatedKeys: createdKeys,
 			},
 		},
 	})
@@ -265,16 +246,18 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	}
 
 	if hasConflictingAuthToken {
-		txRes.Warnings = config.AppendUniqueWarning(txRes.Warnings, authTokenConflictWarning)
+		res.Warnings = config.AppendUniqueWarning(res.Warnings, authTokenConflictWarning)
 	}
-	txRes.AppliedDefaults = resState.AppliedDefaults
-	return txRes, nil
+	res.AppliedDefaults = appliedDefaults
+	return res, nil
 }
 
-func (w *ClaudeWriter) restoreRequest(opts config.RestoreOptions) (config.MultiFileRestoreRequest, error) {
+// Restore restores settings.json and .claude.json from their initial .bak snapshots
+// (or cleans newly created keys/files).
+func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	home, err := w.homeDir()
 	if err != nil {
-		return config.MultiFileRestoreRequest{}, err
+		return err
 	}
 	var userHome string
 	if uh, uhErr := userHomeDirFn(); uhErr == nil && strings.TrimSpace(uh) != "" {
@@ -284,51 +267,17 @@ func (w *ClaudeWriter) restoreRequest(opts config.RestoreOptions) (config.MultiF
 	if sp := strings.TrimSpace(w.StatePath); sp != "" {
 		overrides = map[string]string{stateFileName: filepath.Clean(sp)}
 	}
-	return config.MultiFileRestoreRequest{
+	return config.RestoreFiles(config.RestoreRequest{
 		ClientDisplayName:     "Claude Code",
 		ConfigHome:            home,
 		UserHome:              userHome,
 		BackupDir:             filepath.Join(home, config.BackupDirName),
 		Force:                 opts.Force,
-		FormatForKey:          func(_ string) config.FileFormat { return config.FormatJSON },
-		DefaultPrivate:        func(_ string) bool { return true },
 		ExplicitPathOverrides: overrides,
-	}, nil
+	})
 }
 
-// PlanStagedRestore executes Phase 1 validation and returns a StagedRestorePlan
-// for cross-agent atomic Phase-2 rollback (A-NEW-2).
-func (w *ClaudeWriter) PlanStagedRestore(opts config.RestoreOptions) (*config.StagedRestorePlan, error) {
-	req, err := w.restoreRequest(opts)
-	if err != nil {
-		return nil, err
-	}
-	return config.PlanMultiFileStagedRestore(req)
-}
-
-// PlanRestore executes Phase 1 (read-only validation & restore planning) for all managed
-// Claude Code files without mutating disk, returning an executable Phase 2 commit closure.
-func (w *ClaudeWriter) PlanRestore(opts config.RestoreOptions) (func() error, error) {
-	req, err := w.restoreRequest(opts)
-	if err != nil {
-		return nil, err
-	}
-	return config.PlanMultiFileRestore(req)
-}
-
-// Restore surgically reverts managed Claude Code fields (or restores full original snapshots
-// when unchanged or Force==true) using two-phase validation before any disk mutation.
-func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
-	execFn, err := w.PlanRestore(opts)
-	if err != nil {
-		return err
-	}
-	return execFn()
-}
-
-// ReadCurrent reads active Claude Code connection settings from settings.json
-// (env.ANTHROPIC_BASE_URL, env.ANTHROPIC_API_KEY with fallback to env.ANTHROPIC_AUTH_TOKEN,
-// and env.ANTHROPIC_MODEL with fallback to top-level model).
+// ReadCurrent reads active Claude Code connection settings from settings.json.
 func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -352,28 +301,28 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		return nil, err
 	}
 
-	baseURL, err := readStringJSONPath(obj, pathEnvBaseURL)
+	baseURL, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_BASE_URL"})
 	if err != nil {
 		return nil, err
 	}
 
-	apiKey, err := readStringJSONPath(obj, pathEnvAPIKey)
+	apiKey, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"})
 	if err != nil {
 		return nil, err
 	}
 	if apiKey == "" {
-		apiKey, err = readStringJSONPath(obj, pathEnvAuthToken)
+		apiKey, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	model, err := readStringJSONPath(obj, pathEnvModel)
+	model, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"})
 	if err != nil {
 		return nil, err
 	}
 	if model == "" {
-		model, err = readStringJSONPath(obj, pathTopModel)
+		model, err = readStringMapPath(obj, []string{"model"})
 		if err != nil {
 			return nil, err
 		}
@@ -384,7 +333,6 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		APIKey:  apiKey,
 		Model:   model,
 	}
-
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: "Claude Code 配置不完整，无法执行验活",
@@ -395,88 +343,8 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	return cfg, nil
 }
 
-func resolvePrevClaudeSettingsRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
-	if existing != nil {
-		if rec, ok := existing.Files[settingsFileName]; ok {
-			recCopy := rec
-			return &recCopy
-		}
-	}
-	backupPath := filepath.Join(backupDir, settingsFileName)
-	_, backupErr := os.Lstat(backupPath)
-	backupExistsOnDisk := backupErr == nil
-	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
-	if !backupExistsOnDisk && !inCrashRecovery {
-		return nil
-	}
-	// Crash-recovery synthesis (RT-NEW-8): recover PreExisted/SectionCreated from pre-crash backup snapshot.
-	var origObj map[string]any
-	if backupExistsOnDisk {
-		if raw, err := os.ReadFile(backupPath); err == nil {
-			origObj, _ = config.ParseJSONObject(raw, settingsFileName+"（备份）")
-		}
-	}
-	if origObj == nil {
-		origObj = map[string]any{}
-	}
-	_, hasEnv, _ := config.GetJSONPath(origObj, "env")
-	_, basePre, _ := config.GetJSONPath(origObj, pathEnvBaseURL)
-	_, keyPre, _ := config.GetJSONPath(origObj, pathEnvAPIKey)
-	_, modelPre, _ := config.GetJSONPath(origObj, pathEnvModel)
-	return &config.FileBackupRecord{
-		Private:         true,
-		OriginalExisted: backupExistsOnDisk,
-		ManagedEntries: []config.ManagedEntry{
-			{Path: pathEnvBaseURL, Policy: config.PolicyOverwrite, PreExisted: basePre, SectionCreated: !hasEnv},
-			{Path: pathEnvAPIKey, Policy: config.PolicyOverwrite, PreExisted: keyPre, SectionCreated: !hasEnv},
-			{Path: pathEnvModel, Policy: config.PolicyOverwrite, PreExisted: modelPre, SectionCreated: !hasEnv},
-		},
-	}
-}
-
-func resolvePrevClaudeStateRecord(backupDir string, existing *config.BackupManifest) *config.FileBackupRecord {
-	if existing != nil {
-		if rec, ok := existing.Files[stateFileName]; ok {
-			recCopy := rec
-			return &recCopy
-		}
-	}
-	backupPath := filepath.Join(backupDir, stateFileName)
-	_, backupErr := os.Lstat(backupPath)
-	backupExistsOnDisk := backupErr == nil
-	inCrashRecovery := existing == nil && config.HasPreCrashBackupDir(backupDir)
-	if !backupExistsOnDisk && !inCrashRecovery {
-		return nil
-	}
-	var origObj map[string]any
-	if backupExistsOnDisk {
-		if raw, err := os.ReadFile(backupPath); err == nil {
-			origObj, _ = config.ParseJSONObject(raw, stateFileName+"（备份）")
-		}
-	}
-	if origObj == nil {
-		origObj = map[string]any{}
-	}
-	_, onboardPre, _ := config.GetJSONPath(origObj, DefaultKeyOnboarding)
-	var entries []config.ManagedEntry
-	if !onboardPre {
-		writtenSHA, _ := config.CanonicalJSONSHA256(DefaultKeyOnboarding, true)
-		entries = append(entries, config.ManagedEntry{
-			Path:          DefaultKeyOnboarding,
-			Policy:        config.PolicySetIfAbsent,
-			PreExisted:    false,
-			WrittenSHA256: writtenSHA,
-		})
-	}
-	return &config.FileBackupRecord{
-		Private:         true,
-		OriginalExisted: backupExistsOnDisk,
-		ManagedEntries:  entries,
-	}
-}
-
-func readStringJSONPath(obj map[string]any, dotPath string) (string, error) {
-	val, exists, err := config.GetJSONPath(obj, dotPath)
+func readStringMapPath(obj map[string]any, path []string) (string, error) {
+	val, exists, err := config.GetMapPath(obj, path)
 	if err != nil {
 		return "", err
 	}

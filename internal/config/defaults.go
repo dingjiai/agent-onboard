@@ -3,8 +3,7 @@ package config
 import "strings"
 
 // DefaultRule declaratively specifies an out-of-box Set-if-Absent default setting
-// so PreviewDefaults, PatchTOML/ApplyJSONPatch, Manifest v2 tracking, surgical
-// Restore, and post-onboarding WrapUpHints derive from a single table.
+// so PreviewDefaults, Write, and post-onboarding WrapUpHints derive from a single table.
 type DefaultRule struct {
 	Key        string
 	FileKey    string
@@ -69,8 +68,8 @@ func PreviewDefaultRules(
 	return out, nil
 }
 
-// BuildDefaultOps filters rules to those active for fileKey and targetOS.
-func BuildDefaultOps(rules []DefaultRule, fileKey, targetOS string) []DefaultRule {
+// ActiveDefaultRules filters rules to those active for fileKey and targetOS.
+func ActiveDefaultRules(rules []DefaultRule, fileKey, targetOS string) []DefaultRule {
 	var active []DefaultRule
 	for _, rule := range rules {
 		if rule.FileKey == fileKey && rule.AppliesToOS(targetOS) {
@@ -80,45 +79,8 @@ func BuildDefaultOps(rules []DefaultRule, fileKey, targetOS string) []DefaultRul
 	return active
 }
 
-// BuildDefaultTOMLOps converts active DefaultRules for (fileKey, targetOS) into PolicySetIfAbsent TOMLPatchOps.
-func BuildDefaultTOMLOps(rules []DefaultRule, fileKey, targetOS string) []TOMLPatchOp {
-	active := BuildDefaultOps(rules, fileKey, targetOS)
-	if len(active) == 0 {
-		return nil
-	}
-	ops := make([]TOMLPatchOp, 0, len(active))
-	for _, rule := range active {
-		ops = append(ops, TOMLPatchOp{
-			Path:       append([]string(nil), rule.Path...),
-			DotPath:    rule.DotPath(),
-			DefaultKey: rule.Key,
-			Policy:     PolicySetIfAbsent,
-			Value:      rule.Value,
-		})
-	}
-	return ops
-}
-
-// BuildDefaultJSONOps converts active DefaultRules for (fileKey, targetOS) into PolicySetIfAbsent JSONPatchOps.
-func BuildDefaultJSONOps(rules []DefaultRule, fileKey, targetOS string) []JSONPatchOp {
-	active := BuildDefaultOps(rules, fileKey, targetOS)
-	if len(active) == 0 {
-		return nil
-	}
-	ops := make([]JSONPatchOp, 0, len(active))
-	for _, rule := range active {
-		ops = append(ops, JSONPatchOp{
-			Path:       rule.DotPath(),
-			DefaultKey: rule.Key,
-			Policy:     PolicySetIfAbsent,
-			Value:      rule.Value,
-		})
-	}
-	return ops
-}
-
 // CollectWrapUpNotes returns all non-empty WrapUpNotes for rules whose Key appears in applied,
-// preserving rule declaration order without truncating multiple applied defaults.
+// preserving rule declaration order.
 func CollectWrapUpNotes(rules []DefaultRule, applied []string) []string {
 	if len(rules) == 0 || len(applied) == 0 {
 		return nil
@@ -134,4 +96,18 @@ func CollectWrapUpNotes(rules []DefaultRule, applied []string) []string {
 		}
 	}
 	return notes
+}
+
+// AppendUniqueWarning appends warn to warnings if non-empty and not already present.
+func AppendUniqueWarning(warnings []string, warn string) []string {
+	warn = strings.TrimSpace(warn)
+	if warn == "" {
+		return warnings
+	}
+	for _, existing := range warnings {
+		if existing == warn {
+			return warnings
+		}
+	}
+	return append(warnings, warn)
 }

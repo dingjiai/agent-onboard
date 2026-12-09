@@ -27,9 +27,8 @@ func TestAtomicWriteAndReplaceFile(t *testing.T) {
 		}
 	}
 
-	rep, err := AtomicWritePrivateFileWithReport(target, []byte(`{"v":2}`), 0o600)
-	if err != nil || !rep.Hardened {
-		t.Fatalf("AtomicWritePrivateFileWithReport: err=%v rep=%+v", err, rep)
+	if err := AtomicWriteFile(target, []byte(`{"v":2}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile overwrite: %v", err)
 	}
 	got, _ = os.ReadFile(target)
 	if string(got) != `{"v":2}` {

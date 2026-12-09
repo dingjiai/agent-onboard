@@ -21,9 +21,7 @@ var (
 
 // SetDeferredExitHook registers an optional process-exit callback collector
 // (intended for cmd/agent-onboard/main.go) so the detached Windows `.exe`
-// self-delete reaper is spawned AFTER interactive `PauseBeforeExit` completes
-// rather than racing a 60s timer while the user reads the exit screen (RT-NEW-1).
-// Passing nil clears the collector and restores immediate reaper execution.
+// self-delete reaper is spawned AFTER interactive `PauseBeforeExit` completes.
 func SetDeferredExitHook(register func(fn func())) {
 	deferredExitMu.Lock()
 	deferredExitRegister = register
@@ -33,10 +31,7 @@ func SetDeferredExitHook(register func(fn func())) {
 	deferredExitMu.Unlock()
 }
 
-// TakePendingSelfDelete pops and returns any queued post-pause self-delete
-// reaper closure (or nil if none is pending). The returned function is wrapped
-// in sync.OnceFunc so invoking both a registered SetDeferredExitHook callback
-// and TakePendingSelfDelete executes the reaper at most once.
+// TakePendingSelfDelete pops and returns any queued post-pause self-delete reaper closure.
 func TakePendingSelfDelete() func() {
 	deferredExitMu.Lock()
 	fn := pendingSelfDeleteFn
@@ -67,8 +62,7 @@ func queueOrRunSelfDelete(spawnFn func() error) error {
 	return nil
 }
 
-// UninstallOptions customizes CleanUninstallWithOptions and UninstallAgent, allowing tests to inject
-// a mock PathStore, CurrentExe, and DeferredSelfDelete handler without touching the host.
+// UninstallOptions customizes CleanUninstallWithOptions and UninstallAgent.
 type UninstallOptions struct {
 	PathStore          PathStore
 	CurrentExe         string
@@ -84,8 +78,7 @@ func CleanUninstall(ctx context.Context, appHome string, st *state.State, pathSt
 
 // UninstallAgent removes a single managed agent's binary prefix and exclusive PATH entries,
 // then safely garbage-collects shared runtimes (such as portable Node.js) only when their
-// UsedBy set becomes empty. When no managed agents remain, it performs a full zero-trace
-// teardown via CleanUninstallWithOptions and returns fullTeardown=true.
+// UsedBy set becomes empty. When no managed agents remain, it performs a full zero-trace teardown.
 func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.State, opts UninstallOptions) (fullTeardown bool, err error) {
 	if st == nil {
 		return false, nil
@@ -95,15 +88,9 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 		return false, fmt.Errorf("未指定要卸载的 Agent ID")
 	}
 
-	// Pre-validate managed target paths against appHome BEFORE mutating user PATH
-	// so corrupt/out-of-bounds state.json entries fail closed without side effects (INS-P0-1).
 	if ag := st.Agents[agentID]; ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
 			return false, fmt.Errorf("拒绝删除越界托管 %s 目录：%w", agentID, err)
-		}
-	} else if len(st.Agents) == 0 && strings.TrimSpace(st.ManagedNpmDir) != "" {
-		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(st.ManagedNpmDir)); err != nil {
-			return false, fmt.Errorf("拒绝删除越界托管 npm 目录：%w", err)
 		}
 	}
 
@@ -120,7 +107,6 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 			if err := fsutil.RemoveStrictDescendant(appHome, targetDir); err != nil {
 				return false, fmt.Errorf("删除托管 %s 目录失败：%w", agentID, err)
 			}
-			// Best-effort cleanup of empty parent dirs strictly under <appHome>/agents/<id>.
 			parentDir := filepath.Dir(targetDir)
 			if _, pErr := fsutil.EnsureStrictDescendant(appHome, parentDir); pErr == nil {
 				_ = os.Remove(parentDir)
@@ -131,15 +117,6 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 			}
 		}
 		candidateRuntimes = append(candidateRuntimes, ag.RequiredRuntimes...)
-	} else if len(st.Agents) == 0 && (st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "") {
-		legacyInst := &NpmPackageInstaller{
-			AppHome:            appHome,
-			State:              st,
-			LegacyCompatFields: true,
-		}
-		if err := legacyInst.Uninstall(ctx); err != nil {
-			return false, err
-		}
 	}
 
 	// 2. Remove PATH entries owned exclusively by this agent.
@@ -148,10 +125,8 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 		if err := RemoveUserPathEntries(pathStore, exclusiveAgentPaths); err != nil {
 			return false, fmt.Errorf("清理 %s 独占用户级 PATH 失败：%w", agentID, err)
 		}
-		st.RemoveTrackedPathEntries(exclusiveAgentPaths)
 	}
 
-	// Collect any runtime whose UsedBy references this agent.
 	seenRT := map[string]struct{}{}
 	for _, rtID := range candidateRuntimes {
 		seenRT[rtID] = struct{}{}
@@ -190,26 +165,28 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 			}
 			_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".old")
 			_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".staging")
+			runtimesRoot := filepath.Join(appHome, "runtimes")
+			if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
+				_ = os.Remove(runtimesRoot)
+			}
 		}
 		exclusiveRTPaths := st.ExclusivePathEntriesForRuntime(rtID)
 		if len(exclusiveRTPaths) > 0 {
 			if err := RemoveUserPathEntries(pathStore, exclusiveRTPaths); err != nil {
 				return false, fmt.Errorf("清理运行时 %s 独占用户级 PATH 失败：%w", rtID, err)
 			}
-			st.RemoveTrackedPathEntries(exclusiveRTPaths)
 		}
 		st.RemoveRuntime(rtID)
 	}
 
 	// 5. If no managed agents remain, run full zero-trace teardown (including self bin & state.json).
-	if len(st.Agents) == 0 && !st.ManagedCodex && strings.TrimSpace(st.ManagedNpmDir) == "" {
+	if len(st.Agents) == 0 {
 		if err := CleanUninstallWithOptions(ctx, appHome, st, opts); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 
-	// Other agents remain: persist updated state.json.
 	if err := state.Save(appHome, st); err != nil {
 		return false, fmt.Errorf("保存卸载后状态失败：%w", err)
 	}
@@ -227,11 +204,6 @@ func validateCleanUninstallTargets(appHome string, st *state.State, binDir strin
 			}
 		}
 	}
-	if strings.TrimSpace(st.ManagedNpmDir) != "" {
-		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(st.ManagedNpmDir)); err != nil {
-			return fmt.Errorf("拒绝删除越界托管 npm 目录：%w", err)
-		}
-	}
 	for id, rt := range st.Runtimes {
 		if rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
 			if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(rt.InstallDir)); err != nil {
@@ -239,17 +211,12 @@ func validateCleanUninstallTargets(appHome string, st *state.State, binDir strin
 			}
 		}
 	}
-	if strings.TrimSpace(st.ManagedNodeDir) != "" {
-		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(st.ManagedNodeDir)); err != nil {
-			return fmt.Errorf("拒绝删除越界托管 Node.js 目录：%w", err)
-		}
-	}
 	return nil
 }
 
 // CleanUninstallWithOptions removes all managed agents, runtimes, PATH entries, cache/logs/state,
-// and the self-installed bin directory (using deferred cleanup when running from inside binDir on Windows).
-func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.State, opts UninstallOptions) error {
+// and the self-installed bin directory.
+func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.State, opts UninstallOptions) error {
 	if st == nil {
 		return nil
 	}
@@ -259,28 +226,25 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 	}
 
 	binDir := filepath.Join(appHome, "bin")
-	if strings.TrimSpace(st.ManagedBinDir) != "" {
-		binDir = strings.TrimSpace(st.ManagedBinDir)
+	if strings.TrimSpace(st.SelfBinDir) != "" {
+		binDir = strings.TrimSpace(st.SelfBinDir)
 	}
 
-	// Enforce strict appHome containment BEFORE mutating PATH or deleting directories (INS-P0-1, UCI-8).
 	if err := validateCleanUninstallTargets(appHome, st, binDir); err != nil {
 		return err
 	}
 
 	pathEntries := st.AllTrackedPathEntries()
-	if strings.TrimSpace(st.ManagedBinDir) != "" && !containsPath(pathEntries, st.ManagedBinDir) {
-		pathEntries = append(pathEntries, st.ManagedBinDir)
+	if strings.TrimSpace(st.SelfBinDir) != "" && !containsPath(pathEntries, st.SelfBinDir) {
+		pathEntries = append(pathEntries, st.SelfBinDir)
 	}
 	if len(pathEntries) > 0 {
 		if err := RemoveUserPathEntries(pathStore, pathEntries); err != nil {
 			return fmt.Errorf("清理用户级 PATH 失败：%w", err)
 		}
-		st.AddedPathEntries = nil
 		st.SelfPathEntries = nil
 	}
 
-	// Remove all v2 managed agent install directories.
 	for id, ag := range st.Agents {
 		if ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 			if err := fsutil.RemoveStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
@@ -290,18 +254,6 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 		st.RemoveAgent(id)
 	}
 
-	if st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "" {
-		legacyInst := &NpmPackageInstaller{
-			AppHome:            appHome,
-			State:              st,
-			LegacyCompatFields: true,
-		}
-		if err := legacyInst.Uninstall(ctx); err != nil {
-			return err
-		}
-	}
-
-	// Remove all v2 managed runtimes.
 	for id, rt := range st.Runtimes {
 		if rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
 			rtDir := strings.TrimSpace(rt.InstallDir)
@@ -314,26 +266,17 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 		st.RemoveRuntime(id)
 	}
 
-	if st.ManagedNodeDir != "" {
-		nodeInst := &NodeInstaller{AppHome: appHome, State: st}
-		if err := nodeInst.Uninstall(ctx); err != nil {
-			return err
-		}
-	}
-
 	for _, rel := range []string{
 		"agents",
+		"runtimes",
 		"cache",
 		"logs",
-		"node.old",
-		"node.staging",
 		"state.json",
 		"state.json.corrupt",
 	} {
 		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(appHome, rel))
 	}
 
-	// Sweep any stale `.old`, `.new`, `.new.part`, `.part`, `.tmp.*`, `.stage-*` files in binDir (RT-NEW-6).
 	sweepStaleManagedBinDir(appHome, binDir)
 
 	currentExe := strings.TrimSpace(opts.CurrentExe)
@@ -344,7 +287,7 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 	}
 
 	runningFromBinDir := currentExe != "" && sameDirPath(normalizeDirPath(filepath.Dir(currentExe)), normalizeDirPath(binDir))
-	st.ManagedBinDir = ""
+	st.SelfBinDir = ""
 
 	if runningFromBinDir && (runtime.GOOS == "windows" || opts.DeferredSelfDelete != nil) {
 		deferredFn := opts.DeferredSelfDelete
@@ -360,6 +303,6 @@ func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.St
 	if err := fsutil.RemoveStrictDescendant(appHome, binDir); err != nil {
 		return fmt.Errorf("清理托管程序目录失败：%w", err)
 	}
-	_ = os.Remove(appHome) // removes appHome if now empty
+	_ = os.Remove(appHome)
 	return nil
 }

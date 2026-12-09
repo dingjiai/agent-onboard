@@ -217,9 +217,6 @@ func (e *Engine) agentBackupDir(a agent.Adapter, st *state.State) string {
 		if ag := st.Agents[a.Meta().ID]; ag != nil && strings.TrimSpace(ag.BackupDir) != "" {
 			return strings.TrimSpace(ag.BackupDir)
 		}
-		if dir := strings.TrimSpace(st.ConfigBackups[a.Meta().ID]); dir != "" {
-			return dir
-		}
 	}
 	return ""
 }
@@ -231,11 +228,10 @@ func (e *Engine) managedInstallDirForAdapter(a agent.Adapter) string {
 	sub := strings.TrimSpace(a.Meta().ManagedSubdir)
 	if sub == "" {
 		id := strings.ToLower(strings.TrimSpace(a.Meta().ID))
-		if id != "" && id != "codex" {
-			sub = "agents/" + id + "/npm"
-		} else {
-			sub = "npm-global"
+		if id == "" {
+			id = "default"
 		}
+		sub = "agents/" + id + "/npm"
 	}
 	return install.ManagedInstallDir(e.AppHome, sub)
 }
@@ -243,20 +239,8 @@ func (e *Engine) managedInstallDirForAdapter(a agent.Adapter) string {
 func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
 	var out []agent.Adapter
 	for _, a := range e.registry().List() {
-		meta := a.Meta()
-		id := meta.ID
-		managed := false
-		if st != nil {
-			if st.Agents[id] != nil {
-				managed = true
-			}
-			if strings.TrimSpace(st.ConfigBackups[id]) != "" {
-				managed = true
-			}
-			if meta.ManagedSubdir == "npm-global" && (st.ManagedCodex || strings.TrimSpace(st.ManagedNpmDir) != "") {
-				managed = true
-			}
-		}
+		id := a.Meta().ID
+		managed := st != nil && st.Agents[id] != nil
 		if !managed {
 			if bdir := e.agentBackupDir(a, st); bdir != "" {
 				if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
@@ -278,15 +262,11 @@ func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
 	return out
 }
 
-// syncDiscoveredAgentsIntoState hydrates in-memory st.Agents with any on-disk
-// managed config backups or managed install prefixes discovered for registered
-// adapters so single-agent uninstall never falsely assumes zero agents remain
-// when another adapter has active on-disk managed state (ENG-P1-3, A-NEW-3).
 func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 	if st == nil {
 		return
 	}
-	hasManagedNode := st.Runtimes["node"] != nil || strings.TrimSpace(st.ManagedNodeDir) != ""
+	hasManagedNode := st.Runtimes["node"] != nil
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
 		id := meta.ID
@@ -314,7 +294,6 @@ func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 		ag := st.EnsureAgent(id)
 		if hasBackupOnDisk && strings.TrimSpace(ag.BackupDir) == "" {
 			ag.BackupDir = backupDir
-			st.ConfigBackups[id] = backupDir
 		}
 		if hasInstallOnDisk && !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" {
 			ag.InstallKind = state.InstallKindNpm

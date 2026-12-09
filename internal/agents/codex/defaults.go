@@ -13,8 +13,8 @@ const (
 	CodexProviderID = "custom"
 	// NpmPackage is the npm package installed for Codex CLI.
 	NpmPackage = "@openai/codex"
-	// ManagedSubdir freezes Codex's v1 managed npm prefix (<AppHome>/npm-global) per UCI-6.
-	ManagedSubdir = "npm-global"
+	// ManagedSubdir is the isolated managed npm prefix relative to AppHome.
+	ManagedSubdir = "agents/codex/npm"
 	// MinNodeMajor is the minimum Node.js major version required by Codex CLI.
 	MinNodeMajor = 18
 	// FallbackModel is the conservative default Codex model when probing returns no match.
@@ -33,8 +33,7 @@ const (
 )
 
 // DefaultRules is the single declarative source of truth for Codex CLI's out-of-box
-// Set-if-Absent defaults. Editing this table automatically updates PreviewDefaults,
-// Write, WrapUpHints, and manifest-driven surgical Restore.
+// Set-if-Absent defaults.
 var DefaultRules = []config.DefaultRule{
 	{
 		Key:        WindowsSandboxDefaultKey,
@@ -49,38 +48,7 @@ var DefaultRules = []config.DefaultRule{
 	},
 }
 
-// CoreTOMLOps builds the core PolicyOverwrite TOML patch operations for Codex CLI.
-func CoreTOMLOps(opts config.WriteOptions) []config.TOMLPatchOp {
-	return []config.TOMLPatchOp{
-		{
-			Path:    []string{"model"},
-			DotPath: "model",
-			Policy:  config.PolicyOverwrite,
-			Value:   opts.Model,
-		},
-		{
-			Path:    []string{"model_provider"},
-			DotPath: "model_provider",
-			Policy:  config.PolicyOverwrite,
-			Value:   CodexProviderID,
-		},
-		{
-			Path:      []string{"model_providers", CodexProviderID},
-			DotPath:   "model_providers." + CodexProviderID,
-			Policy:    config.PolicyOverwrite,
-			IsSection: true,
-			SectionKV: []config.TOMLKV{
-				{Key: "name", Value: CodexProviderID},
-				{Key: "base_url", Value: opts.BaseURL},
-				{Key: "wire_api", Value: "responses"},
-				{Key: "requires_openai_auth", Value: true},
-			},
-		},
-	}
-}
-
-// CodexAppManualGuide returns Chinese installation instructions for Codex App on Windows
-// since agent-onboard detects and shares config with Codex App without auto-downloading it.
+// CodexAppManualGuide returns Chinese installation instructions for Codex App on Windows.
 func CodexAppManualGuide() []string {
 	return []string{
 		"如果你更习惯图形界面，可随时安装 Windows 版 Codex / ChatGPT 桌面端：",

@@ -1,0 +1,196 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestTOMLAndJSONMapMergeAndValidation(t *testing.T) {
+	// Reject UTF-16 BOM on both JSON and TOML.
+	utf16 := []byte{0xFF, 0xFE, 'm', 0x00}
+	if _, err := ParseTOMLDoc(utf16, "config.toml"); err == nil {
+		t.Fatalf("expected UTF-16 TOML rejected")
+	}
+	if _, err := ParseJSONObject(utf16, "settings.json"); err == nil {
+		t.Fatalf("expected UTF-16 JSON rejected")
+	}
+
+	// Corrupt syntax fails closed.
+	if _, err := ParseTOMLDoc([]byte("model = [broken\n"), "config.toml"); err == nil {
+		t.Fatalf("expected broken TOML rejected")
+	}
+	if _, err := ParseJSONObject([]byte(`["not-an-object"]`), "settings.json"); err == nil {
+		t.Fatalf("expected non-object JSON rejected")
+	}
+
+	// Preserve unrelated TOML tables while setting managed paths and defaults.
+	origTOML := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`
+approval_policy = "on-request"
+
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+
+[projects."D:\\work\\demo"]
+trust_level = "trusted"
+`)...)
+	doc, err := ParseTOMLDoc(origTOML, "config.toml")
+	if err != nil {
+		t.Fatalf("ParseTOMLDoc: %v", err)
+	}
+	if err := SetMapPath(doc, []string{"model"}, "gpt-5.4"); err != nil {
+		t.Fatal(err)
+	}
+	rules := []DefaultRule{
+		{
+			Key:      "windows.sandbox",
+			FileKey:  "config.toml",
+			Path:     []string{"windows", "sandbox"},
+			Value:    "unelevated",
+			TargetOS: "windows",
+		},
+	}
+	applied, _, err := ApplyDefaultRulesToMap(doc, rules, "config.toml", "windows")
+	if err != nil || len(applied) != 1 || applied[0] != "windows.sandbox" {
+		t.Fatalf("ApplyDefaultRulesToMap = (%v, %v)", applied, err)
+	}
+
+	out, err := MarshalTOMLDoc(doc)
+	if err != nil {
+		t.Fatalf("MarshalTOMLDoc: %v", err)
+	}
+	reparsed, err := ParseTOMLDoc(out, "config.toml")
+	if err != nil {
+		t.Fatalf("re-parse TOML: %v", err)
+	}
+	if v, ok, _ := GetMapPath(reparsed, []string{"mcp_servers", "github", "command"}); !ok || v != "npx" {
+		t.Fatalf("lost mcp_servers.github: %+v", reparsed)
+	}
+	if v, ok, _ := GetMapPath(reparsed, []string{"projects", `D:\work\demo`, "trust_level"}); !ok || v != "trusted" {
+		t.Fatalf("lost projects table: %+v", reparsed)
+	}
+	if v, ok, _ := GetMapPath(reparsed, []string{"windows", "sandbox"}); !ok || v != "unelevated" {
+		t.Fatalf("missing windows.sandbox: %+v", reparsed)
+	}
+}
+
+func TestFirstTouchBakNeverOverwrittenAndRollbackOnWriteFailure(t *testing.T) {
+	home := t.TempDir()
+	backupDir := filepath.Join(home, BackupDirName)
+	cfgPath := filepath.Join(home, "config.toml")
+	authPath := filepath.Join(home, "auth.json")
+
+	origCfg := []byte("approval_policy = \"never\"\n")
+	if err := os.WriteFile(cfgPath, origCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// First commit backs up origCfg -> config.toml.bak and records auth.json as OriginalExisted=false.
+	_, err := CommitFiles(CommitRequest{
+		ClientDisplayName: "Codex",
+		BackupDir:         backupDir,
+		Files: []StagedWrite{
+			{Key: "config.toml", TargetPath: cfgPath, OrigData: origCfg, OrigExisted: true, NewData: []byte("model = \"v1\"\n")},
+			{Key: "auth.json", TargetPath: authPath, OrigExisted: false, NewData: []byte("{\"OPENAI_API_KEY\":\"k1\"}\n")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("first CommitFiles: %v", err)
+	}
+
+	// Second commit MUST NOT overwrite config.toml.bak or mark auth.json as pre-existing!
+	curCfg, _ := os.ReadFile(cfgPath)
+	curAuth, _ := os.ReadFile(authPath)
+	_, err = CommitFiles(CommitRequest{
+		ClientDisplayName: "Codex",
+		BackupDir:         backupDir,
+		Files: []StagedWrite{
+			{Key: "config.toml", TargetPath: cfgPath, OrigData: curCfg, OrigExisted: true, NewData: []byte("model = \"v2\"\n")},
+			{Key: "auth.json", TargetPath: authPath, OrigData: curAuth, OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("second CommitFiles: %v", err)
+	}
+
+	bakBytes, err := os.ReadFile(filepath.Join(backupDir, "config.toml.bak"))
+	if err != nil || string(bakBytes) != string(origCfg) {
+		t.Fatalf("config.toml.bak overwritten! got=%q want=%q (err=%v)", string(bakBytes), string(origCfg), err)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, "auth.json.bak")); !os.IsNotExist(err) {
+		t.Fatalf("auth.json.bak should not exist for newly created file")
+	}
+
+	// Inject fault on second file during a third commit -> config.toml rolls back to v2!
+	prevWriter := writeAtomicFn
+	writeAtomicFn = func(path string, data []byte, mode os.FileMode) error {
+		if path == authPath {
+			return errors.New("disk full")
+		}
+		return prevWriter(path, data, mode)
+	}
+	_, err = CommitFiles(CommitRequest{
+		ClientDisplayName: "Codex",
+		BackupDir:         backupDir,
+		Files: []StagedWrite{
+			{Key: "config.toml", TargetPath: cfgPath, OrigData: []byte("model = \"v2\"\n"), OrigExisted: true, NewData: []byte("model = \"v3\"\n")},
+			{Key: "auth.json", TargetPath: authPath, OrigData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n"), OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k3\"}\n")},
+		},
+	})
+	writeAtomicFn = prevWriter
+	if err == nil {
+		t.Fatalf("expected CommitFiles to fail on injected fault")
+	}
+	afterRollback, _ := os.ReadFile(cfgPath)
+	if string(afterRollback) != "model = \"v2\"\n" {
+		t.Fatalf("expected config.toml rolled back to v2, got %q", string(afterRollback))
+	}
+
+	// Even if user subsequently edited config.toml directly, Restore succeeds without tamper-blocking!
+	if err := os.WriteFile(cfgPath, []byte("model = \"user-edited\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFiles(RestoreRequest{
+		ClientDisplayName: "Codex",
+		ConfigHome:        home,
+		BackupDir:         backupDir,
+	}); err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	restoredCfg, err := os.ReadFile(cfgPath)
+	if err != nil || string(restoredCfg) != string(origCfg) {
+		t.Fatalf("restored config.toml = %q, want %q (err=%v)", string(restoredCfg), string(origCfg), err)
+	}
+	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created auth.json removed on restore")
+	}
+	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
+		t.Fatalf("expected backupDir removed after restore")
+	}
+}
+
+func TestRestoreScopeContainmentRejectsTraversal(t *testing.T) {
+	home := t.TempDir()
+	backupDir := filepath.Join(home, BackupDirName)
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	evilManifest := `{"schema_version":1,"files":{"../evil.json":{"scope":"config_home","original_existed":false}}}`
+	if err := os.WriteFile(filepath.Join(backupDir, ManifestFile), []byte(evilManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFiles(RestoreRequest{ConfigHome: home, BackupDir: backupDir}); err == nil {
+		t.Fatalf("expected path traversal key in manifest rejected")
+	}
+
+	nonClaudeUserScope := `{"schema_version":1,"files":{"settings.json":{"scope":"user_home","original_existed":false}}}`
+	if err := os.WriteFile(filepath.Join(backupDir, ManifestFile), []byte(nonClaudeUserScope), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFiles(RestoreRequest{ConfigHome: home, UserHome: t.TempDir(), BackupDir: backupDir}); err == nil || !strings.Contains(err.Error(), "校验未通过") {
+		t.Fatalf("expected user_home scope on settings.json rejected, got %v", err)
+	}
+}

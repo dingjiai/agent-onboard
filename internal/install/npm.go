@@ -25,22 +25,21 @@ const (
 )
 
 // NpmPackageInstaller installs any npm-based agent CLI package into an isolated
-// user-level npm prefix via domestic/official npm registries.
+// user-level npm prefix (<AppHome>/agents/<id>/npm) via domestic/official npm registries.
 type NpmPackageInstaller struct {
-	AppHome            string
-	InstallDir         string
-	PackageName        string
-	BinaryName         string
-	DisplayNameStr     string
-	AgentID            string
-	LegacyCompatFields bool
-	State              *state.State
-	NpmRegistry        string
-	NpmRegistries      []string
-	ProxyConfig        *netutil.ProxyConfig
-	PathStore          PathStore
-	Runner             CommandRunner
-	LookPath           func(file string) (string, error)
+	AppHome        string
+	InstallDir     string
+	PackageName    string
+	BinaryName     string
+	DisplayNameStr string
+	AgentID        string
+	State          *state.State
+	NpmRegistry    string
+	NpmRegistries  []string
+	ProxyConfig    *netutil.ProxyConfig
+	PathStore      PathStore
+	Runner         CommandRunner
+	LookPath       func(file string) (string, error)
 }
 
 func (n *NpmPackageInstaller) ID() string {
@@ -67,7 +66,7 @@ func (n *NpmPackageInstaller) DisplayName() string {
 func ManagedInstallDir(appHome, managedSubdir string) string {
 	sub := strings.TrimSpace(managedSubdir)
 	if sub == "" {
-		sub = "npm-global"
+		sub = "agents/default/npm"
 	}
 	return filepath.Join(filepath.Clean(appHome), filepath.FromSlash(sub))
 }
@@ -76,10 +75,11 @@ func (n *NpmPackageInstaller) resolvedInstallDir() string {
 	if dir := strings.TrimSpace(n.InstallDir); dir != "" {
 		return filepath.Clean(dir)
 	}
-	if n.LegacyCompatFields || strings.TrimSpace(n.AgentID) == "" {
-		return ManagedInstallDir(n.AppHome, "npm-global")
+	id := strings.ToLower(strings.TrimSpace(n.AgentID))
+	if id == "" {
+		id = "default"
 	}
-	return ManagedInstallDir(n.AppHome, "agents/"+strings.ToLower(strings.TrimSpace(n.AgentID))+"/npm")
+	return ManagedInstallDir(n.AppHome, "agents/"+id+"/npm")
 }
 
 func (n *NpmPackageInstaller) resolvedRegistries() []string {
@@ -106,9 +106,6 @@ func (n *NpmPackageInstaller) managedNodeDir() string {
 	if n.State != nil {
 		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
 			return strings.TrimSpace(rt.InstallDir)
-		}
-		if strings.TrimSpace(n.State.ManagedNodeDir) != "" {
-			return strings.TrimSpace(n.State.ManagedNodeDir)
 		}
 	}
 	return ""
@@ -147,9 +144,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
 		return fmt.Errorf("创建 npm 隔离缓存目录失败：%w", err)
 	}
-	// Use two distinct empty npmrc files for userconfig and globalconfig:
-	// npm v11+ (bundled with Node 24+/26+) aborts with "double-loading config ... as global,
-	// previously loaded as user" if both point to the exact same path.
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
 	if err := ensureEmptyFile(emptyNpmrc); err != nil {
 		return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
@@ -246,19 +240,12 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	agentID := strings.TrimSpace(n.AgentID)
 	managedNode := n.managedNodeDir()
 
-	// Record disk installation immediately so uninstall cleans installDir if any
-	// post-install hardening, verification, or PATH mutation fails.
-	if n.State != nil {
-		if agentID != "" {
-			ag := n.State.EnsureAgent(agentID)
-			ag.InstallKind = state.InstallKindNpm
-			ag.ManagedInstall = true
-			ag.InstallDir = installDir
-		}
-		if n.LegacyCompatFields {
-			n.State.ManagedNpmDir = installDir
-			n.State.ManagedCodex = true
-		}
+	// Record disk installation immediately so uninstall cleans installDir if post-install verification fails.
+	if n.State != nil && agentID != "" {
+		ag := n.State.EnsureAgent(agentID)
+		ag.InstallKind = state.InstallKindNpm
+		ag.ManagedInstall = true
+		ag.InstallDir = installDir
 	}
 	saveStateBestEffort := func() {
 		if n.State != nil && appHome != "" {
@@ -270,8 +257,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 	if runtime.GOOS != "windows" {
 		binDir = filepath.Join(installDir, "bin")
 	} else {
-		// Remove npm's <bin>.ps1 shim so fresh Windows PowerShell (default Restricted policy)
-		// invokes <bin>.cmd seamlessly without requiring Set-ExecutionPolicy or admin rights.
 		ps1Shim := filepath.Join(installDir, binName+".ps1")
 		if appHome != "" {
 			_ = fsutil.RemoveStrictDescendant(appHome, ps1Shim)
@@ -291,7 +276,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 		}
 	}
 
-	// Verify installed binary BEFORE mutating user PATH so failed installs never pollute PATH.
 	installedBin := n.resolveInstalledBinary(binDir)
 	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer verCancel()
@@ -349,11 +333,6 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 			if managedNode != "" {
 				n.State.AddRuntimeUser("node", agentID)
 			}
-		} else {
-			for _, p := range added {
-				n.State.AddPathEntry(p)
-			}
-			n.State.AddPathEntry(binDir)
 		}
 		if appHome != "" {
 			if err := state.Save(appHome, n.State); err != nil {
@@ -410,8 +389,7 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	}
 
 	if n.State != nil {
-		agentID := strings.TrimSpace(n.AgentID)
-		if agentID != "" {
+		if agentID := strings.TrimSpace(n.AgentID); agentID != "" {
 			ag := n.State.EnsureAgent(agentID)
 			ag.InstallKind = state.InstallKindNpm
 			ag.ManagedInstall = true
@@ -423,15 +401,6 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 			if usingManagedNode {
 				n.State.AddRuntimeUser("node", agentID)
 			}
-		} else {
-			for _, p := range added {
-				n.State.AddPathEntry(p)
-			}
-			n.State.AddPathEntry(binDir)
-		}
-		if n.LegacyCompatFields {
-			n.State.ManagedNpmDir = installDir
-			n.State.ManagedCodex = true
 		}
 	}
 	return binDir, true, nil
@@ -455,22 +424,15 @@ func isInsideManagedDir(filePath, dirPath, targetOS string) bool {
 }
 
 // Uninstall removes the managed npm install directory strictly within AppHome
-// and clears agent install state (INS-P0-1, UCI-8).
+// and clears agent install state.
 func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
 	appHome := strings.TrimSpace(n.AppHome)
 	installDir := n.resolvedInstallDir()
 	if n.State != nil {
-		id := strings.TrimSpace(n.AgentID)
-		hasExplicitAgentDir := false
-		if id != "" {
+		if id := strings.TrimSpace(n.AgentID); id != "" {
 			if ag := n.State.Agents[id]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
 				installDir = strings.TrimSpace(ag.InstallDir)
-				hasExplicitAgentDir = true
 			}
-		}
-		if !hasExplicitAgentDir && strings.TrimSpace(n.InstallDir) == "" && strings.TrimSpace(n.State.ManagedNpmDir) != "" &&
-			(n.LegacyCompatFields || id == "" || len(n.State.Agents) == 0) {
-			installDir = strings.TrimSpace(n.State.ManagedNpmDir)
 		}
 	}
 	if err := fsutil.RemoveStrictDescendant(appHome, installDir); err != nil {
@@ -483,18 +445,13 @@ func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
 				ag.InstallDir = ""
 			}
 		}
-		if n.LegacyCompatFields || (strings.TrimSpace(n.State.ManagedNpmDir) != "" && sameDirPath(normalizeDirPath(installDir), normalizeDirPath(n.State.ManagedNpmDir))) {
-			n.State.ManagedCodex = false
-			n.State.ManagedNpmDir = ""
-		}
 	}
 	return nil
 }
 
 // PinNpmCmdToManagedNode idempotently patches an npm-generated *.cmd shim on Windows
-// so that before falling back to bare `node` (which may be shadowed by an older system Node
-// in HKLM\Path), it invokes `<managedNodeDir>\node.exe` safely across CP936/CP65001,
-// DelayedExpansion (/v:on), special path characters, and poisoned ERRORLEVEL env vars.
+// so it invokes managed <nodeDir>\node.exe directly before falling back to bare `node` on PATH,
+// staying safe across Chinese CP936/CP65001, DelayedExpansion (/v:on), and exit codes.
 func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	cmdPath = strings.TrimSpace(cmdPath)
 	managedNodeDir = strings.TrimSpace(managedNodeDir)
@@ -521,74 +478,59 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 	hasDP0 := strings.Contains(lowerContent, "dp0=%~dp0")
 	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir, hasDP0)
 
-	normalized := strings.ReplaceAll(content, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-
-	// Strip any previous legacy (V1) or V3 managed-node pin blocks so re-running is strictly
-	// byte-idempotent and cleanly upgrades previously pinned shims (UCI-6).
-	cleaned := stripManagedNodePinBlocks(lines)
-
-	// Idempotently harden npm boilerplate lines against /v:on (DelayedExpansion), '&', and '^',
-	// matching both `SETLOCAL` and `@SETLOCAL` (RT-NEW-10).
-	for i, line := range cleaned {
+	lines := stripManagedNodePinBlocks(strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n"))
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		prefix := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 		switch strings.ToLower(trimmed) {
 		case "setlocal":
-			cleaned[i] = prefix + "SETLOCAL DISABLEDELAYEDEXPANSION"
+			lines[i] = prefix + "SETLOCAL DISABLEDELAYEDEXPANSION"
 		case "@setlocal":
-			cleaned[i] = prefix + "@SETLOCAL DISABLEDELAYEDEXPANSION"
+			lines[i] = prefix + "@SETLOCAL DISABLEDELAYEDEXPANSION"
 		case "set dp0=%~dp0":
-			cleaned[i] = prefix + `SET "dp0=%~dp0"`
+			lines[i] = prefix + `SET "dp0=%~dp0"`
 		case "@set dp0=%~dp0":
-			cleaned[i] = prefix + `@SET "dp0=%~dp0"`
+			lines[i] = prefix + `@SET "dp0=%~dp0"`
 		}
 	}
 
-	ifExistIdx := findNpmIfExistLine(cleaned)
-	launchTail := extractNpmLaunchTail(cleaned)
-
+	ifExistIdx := findNpmIfExistLine(lines)
+	launchTail := extractNpmLaunchTail(lines)
 	var outLines []string
 	if ifExistIdx >= 0 && launchTail != "" {
-		hasTrailingNL := len(cleaned) > 0 && cleaned[len(cleaned)-1] == ""
-		for len(cleaned) > 0 && cleaned[len(cleaned)-1] == "" {
-			cleaned = cleaned[:len(cleaned)-1]
+		hasTrailingNL := len(lines) > 0 && lines[len(lines)-1] == ""
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
 		}
 		guardLines := []string{
 			managedNodeShimMarker,
 			fmt.Sprintf(`IF NOT EXIST "%%dp0%%\node.exe" IF EXIST "%s" GOTO ao_managed_node`, nodeRef),
 		}
-		// Keep the managed-node launch as the final line with NO trailing EXIT /b so cmd.exe
-		// propagates exact child exit codes across direct, PS 5.1, CALL, and poisoned ERRORLEVEL.
 		targetLines := []string{
 			managedNodeShimTargetMarker,
 			"GOTO :EOF",
 			":ao_managed_node",
 			fmt.Sprintf(`"%s"  %s`, nodeRef, launchTail),
 		}
-		outLines = make([]string, 0, len(cleaned)+len(guardLines)+len(targetLines)+1)
-		outLines = append(outLines, cleaned[:ifExistIdx]...)
+		outLines = make([]string, 0, len(lines)+len(guardLines)+len(targetLines)+1)
+		outLines = append(outLines, lines[:ifExistIdx]...)
 		outLines = append(outLines, guardLines...)
-		outLines = append(outLines, cleaned[ifExistIdx:]...)
+		outLines = append(outLines, lines[ifExistIdx:]...)
 		outLines = append(outLines, targetLines...)
 		if hasTrailingNL {
 			outLines = append(outLines, "")
 		}
 	} else {
-		pinLines := []string{
-			managedNodeShimMarker,
-			fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
-		}
 		insertIdx := -1
-		for i, line := range cleaned {
-			trimmed := strings.TrimSpace(strings.ToLower(line))
-			if strings.HasPrefix(trimmed, "endlocal") || strings.HasPrefix(trimmed, "@endlocal") {
+		for i, line := range lines {
+			l := strings.TrimSpace(strings.ToLower(line))
+			if strings.HasPrefix(l, "endlocal") || strings.HasPrefix(l, "@endlocal") {
 				insertIdx = i
 				break
 			}
 		}
 		if insertIdx < 0 {
-			for i, line := range cleaned {
+			for i, line := range lines {
 				if strings.Contains(strings.ToLower(line), `set "_prog=node"`) {
 					insertIdx = i + 1
 					break
@@ -598,10 +540,14 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		if insertIdx < 0 {
 			return nil
 		}
-		outLines = make([]string, 0, len(cleaned)+len(pinLines))
-		outLines = append(outLines, cleaned[:insertIdx]...)
+		pinLines := []string{
+			managedNodeShimMarker,
+			fmt.Sprintf(`IF /I "%%_prog%%"=="node" IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
+		}
+		outLines = make([]string, 0, len(lines)+len(pinLines))
+		outLines = append(outLines, lines[:insertIdx]...)
 		outLines = append(outLines, pinLines...)
-		outLines = append(outLines, cleaned[insertIdx:]...)
+		outLines = append(outLines, lines[insertIdx:]...)
 	}
 
 	patched := strings.Join(outLines, "\r\n")
@@ -616,12 +562,8 @@ func stripManagedNodePinBlocks(lines []string) []string {
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == managedNodeShimMarker {
-			if i+1 < len(lines) {
-				nextUpper := strings.ToUpper(lines[i+1])
-				if strings.Contains(nextUpper, `IF EXIST "`) &&
-					(strings.Contains(nextUpper, `_PROG=`) || strings.Contains(nextUpper, `GOTO AO_MANAGED_NODE`)) {
-					i++
-				}
+			if i+1 < len(lines) && strings.Contains(strings.ToUpper(lines[i+1]), `IF EXIST "`) {
+				i++
 			}
 			continue
 		}
@@ -629,18 +571,12 @@ func stripManagedNodePinBlocks(lines []string) []string {
 			i++
 			for i < len(lines) {
 				t := strings.TrimSpace(strings.ToLower(lines[i]))
-				if t == "goto :eof" || strings.HasPrefix(t, "exit /b") {
+				if t == "goto :eof" {
 					i++
 					continue
 				}
 				if t == ":ao_managed_node" {
-					i++
-					if i < len(lines) {
-						i++ // launch line
-					}
-					if i < len(lines) && strings.HasPrefix(strings.TrimSpace(strings.ToLower(lines[i])), "exit /b") {
-						i++
-					}
+					i += 2
 				}
 				break
 			}
@@ -670,16 +606,27 @@ func extractNpmLaunchTail(lines []string) string {
 		if !strings.HasPrefix(trimmed, "endlocal") {
 			continue
 		}
-		idx := strings.Index(lower, progToken)
-		if idx < 0 {
-			continue
-		}
-		tail := strings.TrimSpace(line[idx+len(progToken):])
-		if tail != "" {
-			return tail
+		if idx := strings.Index(lower, progToken); idx >= 0 {
+			if tail := strings.TrimSpace(line[idx+len(progToken):]); tail != "" {
+				return tail
+			}
 		}
 	}
 	return ""
+}
+
+func resolveAppHomeFromManagedNodeDir(cleanNodeDir string) string {
+	parent := normalizeDirPath(filepath.Dir(cleanNodeDir))
+	if parent == "" || parent == cleanNodeDir {
+		return ""
+	}
+	if strings.EqualFold(filepath.Base(parent), "runtimes") {
+		grandParent := normalizeDirPath(filepath.Dir(parent))
+		if grandParent != "" && grandParent != parent {
+			return grandParent
+		}
+	}
+	return parent
 }
 
 func resolveBatchNodeRef(cmdPath, managedNodeDir string, allowRelativeDP0 bool) string {
@@ -688,15 +635,11 @@ func resolveBatchNodeRef(cmdPath, managedNodeDir string, allowRelativeDP0 bool) 
 	if allowRelativeDP0 {
 		cleanCmdDir := normalizeDirPath(filepath.Dir(cmdPath))
 		cleanNodeDir := normalizeDirPath(managedNodeDir)
-		cmdParent := normalizeDirPath(filepath.Dir(cleanCmdDir))
-		nodeParent := normalizeDirPath(filepath.Dir(cleanNodeDir))
-		// Allow pure-ASCII relative %dp0% path when cmdDir is either a direct sibling
-		// of managedNodeDir (e.g. <appHome>\npm-global) or nested inside <appHome>\agents\...
-		// under the same appHome (nodeParent).
-		if nodeParent != "" && nodeParent != cleanNodeDir {
-			sameSibling := cmdParent != "" && cmdParent != cleanCmdDir && sameDirPath(cmdParent, nodeParent)
-			insideSameAppHomeAgents := isDescendantOf(cleanCmdDir, normalizeDirPath(filepath.Join(nodeParent, "agents")))
-			if sameSibling || insideSameAppHomeAgents {
+		appHome := resolveAppHomeFromManagedNodeDir(cleanNodeDir)
+		if appHome != "" {
+			insideAgents := isDescendantOf(cleanCmdDir, normalizeDirPath(filepath.Join(appHome, "agents")))
+			sameAppHomeChild := sameDirPath(normalizeDirPath(filepath.Dir(cleanCmdDir)), appHome)
+			if insideAgents || sameAppHomeChild {
 				if rel, err := filepath.Rel(cleanCmdDir, managedNodeExe); err == nil && rel != "" && isASCII(rel) {
 					rel = strings.ReplaceAll(rel, "/", `\`)
 					return "%dp0%" + escapeBatchPercent(rel)
@@ -748,8 +691,7 @@ func joinWindowsNodeExe(managedNodeDir string) string {
 	return filepath.Join(filepath.Clean(trimmed), "node.exe")
 }
 
-// findNpmCommand prefers invoking node.exe directly with npm-cli.js (bypassing cmd.exe,
-// avoiding CMD AutoRun hijacks, GBK codepage issues, and special-char escaping bugs),
+// findNpmCommand prefers invoking node.exe directly with npm-cli.js (bypassing cmd.exe),
 // falling back to npm.cmd / npm only when npm-cli.js cannot be located.
 func (n *NpmPackageInstaller) findNpmCommand() (string, []string, error) {
 	lookPath := n.LookPath
@@ -757,57 +699,52 @@ func (n *NpmPackageInstaller) findNpmCommand() (string, []string, error) {
 		lookPath = exec.LookPath
 	}
 
-	managedNode := filepath.Join(n.AppHome, "node")
+	managedNode := RuntimeDir(n.AppHome, "node")
 	if fromState := n.managedNodeDir(); fromState != "" {
 		managedNode = fromState
 	}
 
-	// 1. Managed portable Node: node.exe + node_modules\npm\bin\npm-cli.js (Windows)
-	//    or bin/node + lib/node_modules/npm/bin/npm-cli.js (Unix).
-	managedDirect := [][2]string{
-		{
-			filepath.Join(managedNode, "node.exe"),
-			filepath.Join(managedNode, "node_modules", "npm", "bin", "npm-cli.js"),
-		},
-		{
-			filepath.Join(managedNode, "bin", "node"),
-			filepath.Join(managedNode, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-		},
-	}
-	for _, pair := range managedDirect {
-		if fileExists(pair[0]) && fileExists(pair[1]) {
-			return pair[0], []string{pair[1]}, nil
+	if managedNode != "" {
+		managedDirect := [][2]string{
+			{
+				filepath.Join(managedNode, "node.exe"),
+				filepath.Join(managedNode, "node_modules", "npm", "bin", "npm-cli.js"),
+			},
+			{
+				filepath.Join(managedNode, "bin", "node"),
+				filepath.Join(managedNode, "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+			},
+		}
+		for _, pair := range managedDirect {
+			if fileExists(pair[0]) && fileExists(pair[1]) {
+				return pair[0], []string{pair[1]}, nil
+			}
+		}
+
+		for _, p := range []string{
+			filepath.Join(managedNode, "npm.cmd"),
+			filepath.Join(managedNode, "npm.exe"),
+			filepath.Join(managedNode, "npm"),
+			filepath.Join(managedNode, "bin", "npm"),
+		} {
+			if fileExists(p) {
+				return p, nil, nil
+			}
 		}
 	}
 
-	// 2. Managed npm wrapper fallback (when AppHome\node exists without npm-cli.js).
-	managedFallbacks := []string{
-		filepath.Join(managedNode, "npm.cmd"),
-		filepath.Join(managedNode, "npm.exe"),
-		filepath.Join(managedNode, "npm"),
-		filepath.Join(managedNode, "bin", "npm"),
-	}
-	for _, p := range managedFallbacks {
-		if fileExists(p) {
-			return p, nil, nil
-		}
-	}
-
-	// 3. System Node: node.exe / node + sibling npm-cli.js (bypasses cmd.exe).
 	if nodePath, err := lookPath("node"); err == nil && nodePath != "" {
 		sysNodeDir := filepath.Dir(nodePath)
-		npmCliCandidates := []string{
+		for _, cliJS := range []string{
 			filepath.Join(sysNodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
 			filepath.Join(filepath.Dir(sysNodeDir), "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-		}
-		for _, cliJS := range npmCliCandidates {
+		} {
 			if fileExists(cliJS) {
 				return nodePath, []string{cliJS}, nil
 			}
 		}
 	}
 
-	// 4. Final fallback to npm.cmd / npm on PATH.
 	if p, err := lookPath("npm"); err == nil && p != "" {
 		return p, nil, nil
 	}
@@ -855,8 +792,6 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// trimTail returns at most maxLen trailing bytes of s aligned on a valid UTF-8
-// rune boundary so multi-byte CJK output is never sliced mid-rune (INS-P1-6).
 func trimTail(s string, maxLen int) string {
 	t := strings.TrimSpace(s)
 	if maxLen <= 0 {

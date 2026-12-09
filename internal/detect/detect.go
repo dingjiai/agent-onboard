@@ -310,7 +310,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	// 6. Node.js
 	extraNodeDirs := []string{}
 	if opts.AppHome != "" {
-		extraNodeDirs = append(extraNodeDirs, filepath.Join(opts.AppHome, "node"))
+		extraNodeDirs = append(extraNodeDirs, filepath.Join(opts.AppHome, "runtimes", "node"))
 	}
 	lookFn := opts.LookToolFn
 	if lookFn == nil {

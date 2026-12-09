@@ -71,21 +71,18 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		e.UI.Info(fmt.Sprintf("已选择：%s（%s）", meta.DisplayName, meta.ShortDesc))
 	}
 
-	// Step 1: Doctor (strictly scoped to the selected agent)
 	e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
 	rep, dets, err := e.runDoctorInternal(ctx, DoctorOptions{Agent: meta.ID})
 	if err != nil {
 		return err
 	}
 
-	// Step 2: Install
 	e.UI.Step(2, 4, fmt.Sprintf("准备运行环境与 %s（国内镜像直连）", meta.DisplayName))
 	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
 	if err != nil {
 		return err
 	}
 
-	// Step 3: Configure
 	step3Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
 		step3Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
@@ -101,7 +98,6 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		return nil
 	}
 
-	// Step 4: Wrap-up
 	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
 	e.printWrapUpForAgent(adapter, rep, det, writeRes)
 	return nil
@@ -158,7 +154,6 @@ func (e *Engine) runInstallForAgent(
 
 	targetOS := e.resolvedTargetOS(rep)
 
-	// Self-install agent-onboard.exe into %LOCALAPPDATA%\agent-onboard\bin and register PATH on Windows.
 	if targetOS == "windows" {
 		var selfErr error
 		if explicitExe := strings.TrimSpace(e.SelfExePath); explicitExe != "" {
@@ -175,7 +170,7 @@ func (e *Engine) runInstallForAgent(
 	}
 
 	minNode := meta.MinNodeMajor
-	managedNodeDir := filepath.Join(e.AppHome, "node")
+	managedNodeDir := install.RuntimeDir(e.AppHome, "node")
 	managedAgentDir := e.managedInstallDirForAdapter(adapter)
 	usingManagedNode := false
 
@@ -212,18 +207,23 @@ func (e *Engine) runInstallForAgent(
 			if err := state.Save(e.AppHome, st); err != nil {
 				return rep, det, err
 			}
-			e.UI.OK("便携版 Node.js 安装并校验通过：" + st.ManagedNodeVer)
-			if shadow, shadowed := install.CheckPathShadowingWithStores("node", st.ManagedNodeDir, machineStore, userStore); shadowed {
+			nodeRT := st.EnsureRuntime("node")
+			nodeDir := nodeRT.InstallDir
+			if nodeDir == "" {
+				nodeDir = managedNodeDir
+			}
+			e.UI.OK("便携版 Node.js 安装并校验通过：" + nodeRT.Version)
+			if shadow, shadowed := install.CheckPathShadowingWithStores("node", nodeDir, machineStore, userStore); shadowed {
 				e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
 			}
 			rep.NodeFound = true
-			rep.NodeVersion = st.ManagedNodeVer
-			rep.NodeMajor = detect.ParseNodeMajor(st.ManagedNodeVer)
+			rep.NodeVersion = nodeRT.Version
+			rep.NodeMajor = detect.ParseNodeMajor(nodeRT.Version)
 			nodeBin := "node"
 			if targetOS == "windows" {
 				nodeBin = "node.exe"
 			}
-			rep.NodePath = filepath.Join(st.ManagedNodeDir, nodeBin)
+			rep.NodePath = filepath.Join(nodeDir, nodeBin)
 		} else {
 			if isInsideDir(rep.NodePath, managedNodeDir) {
 				usingManagedNode = true
@@ -241,15 +241,11 @@ func (e *Engine) runInstallForAgent(
 				if rt.Version == "" {
 					rt.Version = rep.NodeVersion
 				}
-				st.ManagedNodeDir = managedNodeDir
-				if st.ManagedNodeVer == "" {
-					st.ManagedNodeVer = rep.NodeVersion
+				for _, p := range added {
+					st.AddRuntimePathEntry("node", p)
 				}
 				st.AddRuntimePathEntry("node", managedNodeDir)
 				st.AddRuntimeUser("node", meta.ID)
-				for _, p := range added {
-					st.AddPathEntry(p)
-				}
 				if err := state.Save(e.AppHome, st); err != nil {
 					return rep, det, err
 				}
@@ -281,8 +277,6 @@ func (e *Engine) runInstallForAgent(
 		e.UI.Info(fmt.Sprintf("正在通过%s安装 %s...", srcLabel, meta.DisplayName))
 	}
 
-	// Adapter.Install performs full npm install when missing, or idempotent managed
-	// .ps1/.cmd shim & user PATH repair when already present inside the managed prefix.
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
 		return rep, det, err
 	}

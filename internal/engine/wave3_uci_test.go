@@ -33,24 +33,24 @@ func TestWave3_UCI6_ManagedSubdirFreezeAndIdempotentAdapterRepair(t *testing.T) 
 	origPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
-	if got := codex.New().Meta().ManagedSubdir; got != "npm-global" {
-		t.Fatalf("UCI-6 violated: codex ManagedSubdir = %q, want %q", got, "npm-global")
+	if got := codex.New().Meta().ManagedSubdir; got != "agents/codex/npm" {
+		t.Fatalf("codex ManagedSubdir = %q, want %q", got, "agents/codex/npm")
 	}
 	if got := claude.New().Meta().ManagedSubdir; got != "agents/claude/npm" {
-		t.Fatalf("UCI-6 violated: claude ManagedSubdir = %q, want %q", got, "agents/claude/npm")
+		t.Fatalf("claude ManagedSubdir = %q, want %q", got, "agents/claude/npm")
 	}
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	if got := install.ManagedInstallDir(appHome, codex.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "npm-global") {
-		t.Fatalf("codex ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "npm-global"))
+	if got := install.ManagedInstallDir(appHome, codex.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "codex", "npm") {
+		t.Fatalf("codex ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "codex", "npm"))
 	}
 	if got := install.ManagedInstallDir(appHome, claude.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "claude", "npm") {
 		t.Fatalf("claude ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "claude", "npm"))
 	}
 
 	// Seed an existing managed Node + managed Codex install needing .ps1 removal, .cmd Node pin, and PATH repair.
-	nodeDir := filepath.Join(appHome, "node")
-	npmGlobalDir := filepath.Join(appHome, "npm-global")
+	nodeDir := install.RuntimeDir(appHome, "node")
+	npmGlobalDir := filepath.Join(appHome, "agents", "codex", "npm")
 	for _, d := range []string{nodeDir, npmGlobalDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -266,7 +266,7 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	codexHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(appHome, "npm-global"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(appHome, "agents", "codex", "npm"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
@@ -281,7 +281,7 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 	st := state.New("0.2.0-test")
 	ag := st.EnsureAgent("codex")
 	ag.ManagedInstall = true
-	ag.InstallDir = filepath.Join(appHome, "npm-global")
+	ag.InstallDir = filepath.Join(appHome, "agents", "codex", "npm")
 	ag.ConfigHome = codexHome
 	ag.BackupDir = filepath.Join(codexHome, config.BackupDirName)
 	if err := state.Save(appHome, st); err != nil {
@@ -744,9 +744,9 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		// Part B: Single-agent uninstall of codex when claude exists ONLY as an on-disk backup manifest
 		// must preserve shared node, bin, state.json, and claude config!
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
-		nodeDir := filepath.Join(appHome, "node")
+		nodeDir := install.RuntimeDir(appHome, "node")
 		binDir := filepath.Join(appHome, "bin")
-		codexNpmDir := filepath.Join(appHome, "npm-global")
+		codexNpmDir := filepath.Join(appHome, "agents", "codex", "npm")
 		for _, d := range []string{nodeDir, binDir, codexNpmDir} {
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				t.Fatal(err)
@@ -775,7 +775,6 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		// Save state.json mentioning ONLY codex (omitting claude to simulate prior drift).
 		st := state.New("0.2.0-test")
 		st.EnsureRuntime("node").InstallDir = nodeDir
-		st.ManagedNodeDir = nodeDir
 		st.AddRuntimeUser("node", "codex")
 		ag := st.EnsureAgent("codex")
 		ag.ManagedInstall = true
@@ -812,13 +811,12 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("A_NEW_2_CrossAgentPhase2FailureRollsBackEarlierAgentsAndAllowsCleanRetry", func(t *testing.T) {
+	t.Run("CrossAgentUninstallPrevalidatesBackupManifestsBeforeMutatingDisk", func(t *testing.T) {
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
 		codexHome := t.TempDir()
 		claudeHome := t.TempDir()
 
-		// Pre-existing user files so restore writes back via WritePrivateFile.
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("# user comment\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("approval_policy = \"on-request\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(claudeHome, "settings.json"), []byte("{\"theme\":\"dark\"}\n"), 0o600); err != nil {
@@ -827,14 +825,14 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 
 		if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 			BaseURL: "https://api.example.com/v1",
-			APIKey:  "sk-phase2-rollback-codex-1234",
+			APIKey:  "sk-precheck-codex-1234",
 			Model:   "gpt-5.4-codex",
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
 			BaseURL: "https://api.anthropic.example.com",
-			APIKey:  "sk-phase2-rollback-claude-1234",
+			APIKey:  "sk-precheck-claude-1234",
 			Model:   "claude-sonnet-4-5",
 		}); err != nil {
 			t.Fatal(err)
@@ -845,18 +843,15 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		claudeSettingsPath := filepath.Join(claudeHome, "settings.json")
-		faultActive := true
-		restoreHook := config.SetPrivateFileWriterForTest(func(path string, data []byte, perm os.FileMode) (bool, string, error) {
-			if faultActive && filepath.Clean(path) == filepath.Clean(claudeSettingsPath) {
-				return false, "", errors.New("simulated Phase-2 write failure on Claude settings.json")
-			}
-			if wErr := os.WriteFile(path, data, perm); wErr != nil {
-				return false, "", wErr
-			}
-			return true, "", nil
-		})
-		defer restoreHook()
+		// Corrupt Claude's backup manifest -> uninstall --all must fail closed BEFORE restoring Codex!
+		claudeManifest := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
+		goodClaudeManifest, err := os.ReadFile(claudeManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(claudeManifest, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.AppHome = appHome
@@ -867,30 +862,20 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		})
 
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
-			t.Fatalf("expected Phase-2 write failure on Claude settings.json")
+			t.Fatalf("expected pre-validation failure on corrupt Claude manifest.json")
 		}
 
-		// Codex config.toml and backup manifest MUST have been rolled back intact!
 		gotCodexAfterFail, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-		if err != nil {
+		if err != nil || !bytes.Equal(gotCodexAfterFail, codexManagedSnapshot) {
+			t.Fatalf("Codex config.toml was mutated despite Claude manifest pre-check failure")
+		}
+
+		// Repair manifest -> retry uninstall --all succeeds cleanly!
+		if err := os.WriteFile(claudeManifest, goodClaudeManifest, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(gotCodexAfterFail, codexManagedSnapshot) {
-			t.Fatalf("A-NEW-2 violated: Codex config.toml was not rolled back on Claude Phase-2 failure:\ngot:\n%s\nwant:\n%s", gotCodexAfterFail, codexManagedSnapshot)
-		}
-		for _, manifest := range []string{
-			filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
-			filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
-		} {
-			if _, err := os.Stat(manifest); err != nil {
-				t.Fatalf("A-NEW-2 violated: %s missing after Phase-2 rollback: %v", manifest, err)
-			}
-		}
-
-		// Clear fault -> retry uninstall --all must succeed cleanly with zero false tamper error!
-		faultActive = false
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
-			t.Fatalf("retry RunUninstall(--all) after Phase-2 rollback failed: %v", err)
+			t.Fatalf("retry RunUninstall(--all) failed: %v", err)
 		}
 	})
 

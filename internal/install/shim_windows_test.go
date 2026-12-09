@@ -54,8 +54,8 @@ func main() {
 func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 	// Isolated temp dir containing CJK, ')', '!OS!', '&', '^', and '100%'.
 	appHome := filepath.Join(t.TempDir(), "测试)dir!OS!1 & a^b 100%")
-	nodeDir := filepath.Join(appHome, "node")
-	npmDir := filepath.Join(appHome, "npm-global")
+	nodeDir := RuntimeDir(appHome, "node")
+	npmDir := ManagedInstallDir(appHome, "agents/codex/npm")
 	jsPath := filepath.Join(npmDir, "node_modules", "@vendor", "agent-cli", "bin", "agent.js")
 
 	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
@@ -125,7 +125,6 @@ func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 		for _, vFlag := range []string{"/v:off", "/v:on"} {
 			name := fmt.Sprintf("CP%s_%s", cp, strings.TrimPrefix(vFlag, "/"))
 			t.Run(name, func(t *testing.T) {
-				// 1. Normal invocation with special characters in arguments.
 				out, code := runCmd(t, vFlag, fmt.Sprintf(`chcp %s >nul & agent.cmd --version "hello ) & world"`, cp))
 				if code != 0 {
 					t.Fatalf("expected exit 0, got %d; out=%q", code, out)
@@ -137,13 +136,11 @@ func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 					t.Fatalf("expected quoted special-char arg preserved, got %q", out)
 				}
 
-				// 2. Non-zero exit code (42) under poisoned ERRORLEVEL=0 env var (direct invocation).
 				out42, code42 := runCmd(t, vFlag, fmt.Sprintf(`chcp %s >nul & agent.cmd --fail42`, cp), "ERRORLEVEL=0")
 				if code42 != 42 {
 					t.Fatalf("direct poisoned ERRORLEVEL=0: expected exit 42, got %d; out=%q", code42, out42)
 				}
 
-				// 3. CALL invocation under poisoned ERRORLEVEL=0 must also preserve exit 42 and leak zero vars.
 				callOut, callCode := runCmd(
 					t,
 					vFlag,
@@ -153,7 +150,6 @@ func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 				if !strings.Contains(callOut, "LEAK_DP0=NO") || !strings.Contains(callOut, "LEAK_PROG=NO") {
 					t.Fatalf("agent.cmd leaked local variables (code=%d): %q", callCode, callOut)
 				}
-				// Verify CALL itself returns exact 42 when last command in caller.
 				_, callExit42 := runCmd(t, vFlag, fmt.Sprintf(`chcp %s >nul & call agent.cmd --fail42`, cp), "ERRORLEVEL=0")
 				if callExit42 != 42 {
 					t.Fatalf("call poisoned ERRORLEVEL=0: expected exit 42, got %d", callExit42)

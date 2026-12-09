@@ -31,11 +31,21 @@ const (
 // fetchTextRetryDelay controls retry backoff in fetchText; exposed for fast tests.
 var fetchTextRetryDelay = time.Second
 
-// nodeVersionProbeTimeout bounds post-extract `node.exe -v` self-test execution (INS-P1-4);
+// nodeVersionProbeTimeout bounds post-extract `node.exe -v` self-test execution;
 // exposed for deterministic unit tests.
 var nodeVersionProbeTimeout = 10 * time.Second
 
 var reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// RuntimeDir returns the canonical managed runtime directory (<appHome>/runtimes/<id>).
+func RuntimeDir(appHome, runtimeID string) string {
+	trimmed := strings.TrimSpace(appHome)
+	id := strings.ToLower(strings.TrimSpace(runtimeID))
+	if trimmed == "" || id == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmed), "runtimes", id)
+}
 
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
@@ -95,7 +105,8 @@ func (n *NodeInstaller) resolvedMirrors() []string {
 	return out
 }
 
-// Install downloads, verifies SHA-256, extracts portable Node LTS, updates user PATH, and verifies node -v.
+// Install downloads, verifies SHA-256, extracts portable Node LTS into <AppHome>/runtimes/node,
+// updates user PATH, and verifies node -v.
 func (n *NodeInstaller) Install(ctx context.Context) error {
 	goos := n.TargetOS
 	if goos == "" {
@@ -130,7 +141,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		return errors.New("NodeInstaller: AppHome 不能为空")
 	}
 
-	nodeDir := filepath.Join(appHome, "node")
+	nodeDir := RuntimeDir(appHome, "node")
 	stageDir := nodeDir + ".staging"
 	if _, err := fsutil.EnsureStrictDescendant(appHome, nodeDir); err != nil {
 		return fmt.Errorf("校验 Node.js 目标目录安全边界失败：%w", err)
@@ -154,6 +165,10 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
+	if err := os.MkdirAll(filepath.Dir(nodeDir), 0o755); err != nil {
+		return fmt.Errorf("创建运行时根目录失败：%w", err)
+	}
+
 	_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
 	if err := download.ExtractZip(zipPath, stageDir, true); err != nil {
 		_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
@@ -172,7 +187,6 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 
 	// Verify node.exe in stageDir with a bounded timeout BEFORE swapping into nodeDir or mutating user PATH.
-	// On failure, clean stageDir and preserve cached zipPath so retries avoid re-downloading.
 	stageNodeExe := filepath.Join(stageDir, "node.exe")
 	probeTimeout := nodeVersionProbeTimeout
 	if probeTimeout <= 0 {
@@ -206,9 +220,6 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 
 	ver := strings.TrimSpace(out)
 	if n.State != nil {
-		n.State.ManagedNodeDir = nodeDir
-		n.State.ManagedNodeVer = ver
-
 		rt := n.State.EnsureRuntime("node")
 		rt.InstallDir = nodeDir
 		rt.Version = ver
@@ -335,11 +346,12 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 }
 
 // replaceDirectoryAtomically swaps stageDir into targetDir without deleting targetDir first.
-// If targetDir exists, it is renamed to targetDir.old; if moving stageDir into targetDir fails,
-// targetDir.old is rolled back to targetDir via renameFn so the previous working installation is preserved.
 func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpath, newpath string) error) error {
 	if renameFn == nil {
 		renameFn = fsutil.RenameWithRetry
+	}
+	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
+		return err
 	}
 	oldDir := targetDir + ".old"
 	hadExisting := false
@@ -366,16 +378,14 @@ func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpat
 	return nil
 }
 
-// Uninstall removes the managed portable Node directory (and any .old / .staging
-// leftovers) strictly within AppHome (INS-P0-1, INS-P1-4, UCI-8).
+// Uninstall removes the managed portable Node directory (and any .old / .staging leftovers)
+// strictly within AppHome.
 func (n *NodeInstaller) Uninstall(_ context.Context) error {
 	appHome := strings.TrimSpace(n.AppHome)
-	nodeDir := filepath.Join(appHome, "node")
+	nodeDir := RuntimeDir(appHome, "node")
 	if n.State != nil {
 		if rt := n.State.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
 			nodeDir = strings.TrimSpace(rt.InstallDir)
-		} else if strings.TrimSpace(n.State.ManagedNodeDir) != "" {
-			nodeDir = strings.TrimSpace(n.State.ManagedNodeDir)
 		}
 	}
 	if err := fsutil.RemoveStrictDescendant(appHome, nodeDir); err != nil {
@@ -383,6 +393,11 @@ func (n *NodeInstaller) Uninstall(_ context.Context) error {
 	}
 	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".old")
 	_ = fsutil.RemoveStrictDescendant(appHome, nodeDir+".staging")
+	if runtimesRoot := filepath.Join(appHome, "runtimes"); runtimesRoot != "" {
+		if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
+			_ = os.Remove(runtimesRoot)
+		}
+	}
 	if n.State != nil {
 		n.State.RemoveRuntime("node")
 	}

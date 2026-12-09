@@ -17,7 +17,7 @@ import (
 )
 
 // RunConfigure prompts for BaseURL & API Key (no echo), enforces transport security
-// policy (RT-NEW-2), verifies via free model/token probe, auto-selects the model,
+// policy, verifies via free model/token probe, auto-selects the model,
 // backs up existing agent config, previews safe out-of-box defaults, and writes merged files.
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	return e.withInstanceLock(func() error {
@@ -78,12 +78,6 @@ func (e *Engine) runConfigureInternal(
 			return nil, false, fmt.Errorf("配置已还原，但读取托管状态文件失败：%w", stErr)
 		}
 		changed := false
-		if st.ConfigBackups != nil {
-			if _, exists := st.ConfigBackups[meta.ID]; exists {
-				delete(st.ConfigBackups, meta.ID)
-				changed = true
-			}
-		}
 		if ag := st.Agents[meta.ID]; ag != nil {
 			if ag.BackupDir != "" {
 				ag.BackupDir = ""
@@ -162,10 +156,8 @@ func (e *Engine) runConfigureInternal(
 			continue
 		}
 
-		// RT-NEW-2: Inspect BaseURL transport BEFORE transmitting API key over the network.
 		switch provider.ClassifyBaseURLTransport(normBase) {
 		case provider.TransportHTTPS, provider.TransportLoopbackHTTP:
-			// Encrypted HTTPS or local loopback HTTP: silent pass.
 		case provider.TransportPrivateHTTP:
 			if notifiedPrivateBase != normBase {
 				notifiedPrivateBase = normBase
@@ -242,7 +234,6 @@ func (e *Engine) runConfigureInternal(
 			ProxyConfig:   &proxyCfg,
 		})
 		if pErr != nil {
-			// ENG-P1-4: Immediately abort on context cancellation (TTY Ctrl+C) instead of falling into retry prompt.
 			if ctx.Err() != nil || errors.Is(pErr, context.Canceled) {
 				return nil, false, pErr
 			}
@@ -284,7 +275,7 @@ func (e *Engine) runConfigureInternal(
 			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），%s %s；配置完成后可运行 %s 实测。", modelLabel, selectedModel, verifyCmd))
 		}
 	} else if probeRes.ModelsEndpointAvailable {
-		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），已自动为你选择默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
+		e.UI.OK(fmt.Sprintf("Key 验证通过（共检测到 %d 个可用模型），%s：%s（后续随时可改）。", len(probeRes.Models), autoModelLabel, selectedModel))
 	} else {
 		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），已使用默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
 	}
@@ -331,7 +322,6 @@ func (e *Engine) runConfigureInternal(
 		}
 	}
 
-	// ENG-P1-3 + A-NEW-3: Never silently swallow state.Load / state.Save errors after config write.
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
 		return nil, false, fmt.Errorf("配置已写入，但加载托管状态文件失败：%w", stErr)
@@ -342,7 +332,6 @@ func (e *Engine) runConfigureInternal(
 	}
 	if writeRes.BackupDir != "" {
 		ag.BackupDir = writeRes.BackupDir
-		st.ConfigBackups[meta.ID] = writeRes.BackupDir
 	}
 	st.MarkAgentStep(meta.ID, "configure")
 	st.MarkStep("configure")

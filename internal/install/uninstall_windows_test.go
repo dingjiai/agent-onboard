@@ -265,7 +265,7 @@ func TestDefaultDeferredSelfDeletePostPauseHookAndRelocation(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Join(appHome, "node.staging"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(appHome, "runtimes", "node.staging"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		exePath := filepath.Join(binDir, "agent-onboard.exe")
@@ -288,7 +288,7 @@ func TestDefaultDeferredSelfDeletePostPauseHookAndRelocation(t *testing.T) {
 		defer SetDeferredExitHook(nil)
 
 		st := state.New("0.1.5")
-		st.ManagedBinDir = binDir
+		st.SelfBinDir = binDir
 		store := &spyPathStore{val: binDir}
 
 		if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
