@@ -273,16 +273,20 @@ func (s *Server) Serve(ctx context.Context) error {
 		errCh <- nil
 	}()
 
+	if s.enableAutoUpdate {
+		go s.runBackgroundAutoUpdate(runCtx)
+	}
+
 	useNative := !s.noOpen && s.openFn == nil && canRunNativeWebView()
 	if useNative {
 		s.nativeMode = true
 		s.nativeDone = make(chan struct{})
 		closeNativeDone := sync.OnceFunc(func() { close(s.nativeDone) })
-		if s.enableAutoUpdate {
-			go s.runBackgroundAutoUpdate(runCtx)
-		}
+		nativeWatchStop := make(chan struct{})
+		nativeWatchDone := make(chan struct{})
 		var serveErr atomic.Pointer[error]
 		go func() {
+			defer close(nativeWatchDone)
 			select {
 			case <-runCtx.Done():
 				_ = s.Close()
@@ -292,6 +296,7 @@ func (s *Server) Serve(ctx context.Context) error {
 					_ = s.Close()
 				}
 			case <-s.shutdownCh:
+			case <-nativeWatchStop:
 			}
 		}()
 
@@ -318,14 +323,21 @@ func (s *Server) Serve(ctx context.Context) error {
 			},
 		)
 		closeNativeDone()
-		_ = s.Close()
-		if nativeErr != nil {
-			return fmt.Errorf("启动原生图形界面窗口失败：%w", nativeErr)
+		close(nativeWatchStop)
+		<-nativeWatchDone
+		if nativeErr == nil {
+			_ = s.Close()
+			if p := serveErr.Load(); p != nil {
+				return *p
+			}
+			return nil
 		}
+		// Native WebView2 initialization failed: keep HTTP server alive and fall back to browser app window.
+		s.nativeMode = false
+		s.nativeDone = nil
 		if p := serveErr.Load(); p != nil {
 			return *p
 		}
-		return nil
 	}
 
 	if !s.noOpen {
@@ -345,9 +357,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if s.idleTimeout > 0 {
 		go s.watchIdleShutdown(runCtx)
-	}
-	if s.enableAutoUpdate {
-		go s.runBackgroundAutoUpdate(runCtx)
 	}
 
 	select {
@@ -444,6 +453,7 @@ func (s *Server) withAuth(method string, h http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "非法请求来源"})
 			return
 		}
+		s.touchClient()
 		h(w, r)
 	}
 }
@@ -493,7 +503,26 @@ func (s *Server) touchClient() {
 	s.clientMu.Unlock()
 }
 
-func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func()) {
+type beforeWriteResponseWriter struct {
+	http.ResponseWriter
+	beforeWrite func()
+}
+
+func (bw *beforeWriteResponseWriter) WriteHeader(code int) {
+	if bw.beforeWrite != nil {
+		bw.beforeWrite()
+	}
+	bw.ResponseWriter.WriteHeader(code)
+}
+
+func (bw *beforeWriteResponseWriter) Write(p []byte) (int, error) {
+	if bw.beforeWrite != nil {
+		bw.beforeWrite()
+	}
+	return bw.ResponseWriter.Write(p)
+}
+
+func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func(http.ResponseWriter)) {
 	s.opMu.Lock()
 	if s.opBusy.Load() {
 		s.opMu.Unlock()
@@ -503,11 +532,13 @@ func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func()) {
 	s.opBusy.Store(true)
 	s.opMu.Unlock()
 	s.hub.BroadcastStatus(true)
-	defer func() {
+	releaseBusy := sync.OnceFunc(func() {
+		s.touchClient()
 		s.opBusy.Store(false)
 		s.hub.BroadcastStatus(false)
-	}()
-	fn()
+	})
+	defer releaseBusy()
+	fn(&beforeWriteResponseWriter{ResponseWriter: w, beforeWrite: releaseBusy})
 }
 
 func (s *Server) stagedVersion() string {
@@ -581,6 +612,16 @@ func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
+	uOnly := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("updates_only")))
+	if uOnly == "1" || uOnly == "true" {
+		updates := s.eng.CheckCLIUpdatesOnly(r.Context())
+		resp := map[string]any{"ok": true, "updates": updates}
+		if ver := s.stagedVersion(); ver != "" {
+			resp["update_ready_version"] = ver
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("check_updates")))
 	checkUpdates := q == "1" || q == "true"
 	summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{
@@ -604,14 +645,20 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		s.hub.EmitInfo("开始安装所选组件：" + strings.Join(req.Components, ", "))
 		res, err := s.eng.RunInstallComponents(r.Context(), req.Components)
+		secrets := s.eng.UI.Secrets()
+		results := make([]engine.ComponentInstallResult, len(res.Results))
+		for i, item := range res.Results {
+			item.Detail = ui.ScrubLogText(item.Detail, secrets...)
+			results[i] = item
+		}
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "results": res.Results, "error": ui.ScrubLogText(err.Error(), s.eng.UI.Secrets()...)})
+			writeJSON(rw, http.StatusOK, map[string]any{"ok": false, "results": results, "error": ui.ScrubLogText(err.Error(), secrets...)})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": res.Results})
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "results": results})
 	})
 }
 
@@ -623,14 +670,14 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.APIKey) != "" {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), req)
 		if err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 		secrets := s.eng.UI.Secrets()
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":            true,
 			"written_paths": res.WrittenPaths,
 			"backup_dir":    res.BackupDir,
@@ -649,16 +696,16 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.APIKey) != "" {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.TestConfigDirect(r.Context(), req)
 		if err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 		secrets := s.eng.UI.Secrets()
 		reply := ui.ScrubLogText(res.ReplyText, secrets...)
 		chatErr := ui.ScrubLogText(res.ChatError, secrets...)
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":               true,
 			"agent_id":         res.AgentID,
 			"gateway_ok":       res.GatewayOK,
@@ -688,9 +735,9 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: req.Agent, Restore: true, Force: req.Force, Yes: true})
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 	})
 }
 
@@ -702,24 +749,24 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		target, err := s.eng.LaunchClient(r.Context(), req.Agent, req.Client)
 		if err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace_dir": target, "target": target})
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "workspace_dir": target, "target": target})
 	})
 }
 
 func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		_, err := s.eng.RunDoctorWithOptions(r.Context(), engine.DoctorOptions{Bundle: true})
 		var ue *ui.UserError
 		if errors.As(err, &ue) && ue.ExitCode == ui.ExitEnvBlocked {
 			err = nil
 		}
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 	})
 }
 
@@ -728,12 +775,11 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		CheckOnly bool `json:"check_only"`
 	}
 	_ = decodeJSONBody(r, &req)
-	s.withExclusiveOp(w, func() {
-		opCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		opCtx := r.Context()
 		if req.CheckOnly {
 			err := s.eng.RunUpdate(opCtx, engine.UpdateOptions{CheckOnly: true})
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 
@@ -743,7 +789,9 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var selfReady string
-		if staged, selfErr := s.stageSelfUpdateOnce(opCtx); selfErr != nil {
+		if !s.eng.CanBackgroundSelfUpdate() {
+			s.eng.UI.Warn("当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。")
+		} else if staged, selfErr := s.stageSelfUpdateOnce(opCtx); selfErr != nil {
 			s.eng.UI.Warn("检查或预下载 agent-onboard 本体更新失败：" + selfErr.Error())
 			errs = append(errs, selfErr)
 		} else if staged != nil && staged.UpdateAvailable {
@@ -762,14 +810,14 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			if selfReady != "" {
 				resp["self_update_ready"] = selfReady
 			}
-			writeJSON(w, http.StatusOK, resp)
+			writeJSON(rw, http.StatusOK, resp)
 			return
 		}
 		resp := map[string]any{"ok": true}
 		if selfReady != "" {
 			resp["self_update_ready"] = selfReady
 		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 
@@ -783,7 +831,7 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
 			Target:       req.Target,
@@ -794,37 +842,37 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 			FullTeardown: &fullTeardown,
 		})
 		if err != nil {
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 		if req.All || fullTeardown {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "self_exit": true})
+			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_exit": true})
 			go func() {
 				time.Sleep(300 * time.Millisecond)
 				_ = s.Close()
 			}()
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true})
 	})
 }
 
 func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
-	s.withExclusiveOp(w, func() {
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		s.stageMu.Lock()
 		staged := s.stagedUpdate
 		s.stagedUpdate = nil
 		s.stageMu.Unlock()
 
 		if staged == nil || !staged.UpdateAvailable {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前没有已就绪的更新包，请先检查更新"})
+			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前没有已就绪的更新包，请先检查更新"})
 			return
 		}
 
 		res, err := s.eng.CommitSelfUpdate(staged)
 		if err != nil {
 			staged.Cleanup()
-			writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 
@@ -836,8 +884,10 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 			s.pendingRestartFn = func() { _ = spawner(targetExe, x, y, hasPos) }
 			s.stageMu.Unlock()
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
-		if flusher, ok := w.(http.Flusher); ok {
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
+		if flusher, ok := rw.(http.Flusher); ok {
+			flusher.Flush()
+		} else if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 

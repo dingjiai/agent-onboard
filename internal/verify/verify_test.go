@@ -144,4 +144,23 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	if fbRes.AuthMode != config.AuthModeBearer || fbRes.ReplyText != "你好" {
 		t.Fatalf("unexpected fallback ProbeResult: %+v", fbRes)
 	}
+
+	// 6. SSE forced stream and "stream must be true" automatic retry.
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["stream"] != true {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"stream must be true"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"你\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"好\"}\n\ndata: [DONE]\n\n"))
+	}))
+	defer sseSrv.Close()
+
+	sseRes, err := ProbeResponses(context.Background(), sseSrv.Client(), sseSrv.URL+"/v1", secret, "gpt-5-codex")
+	if err != nil || sseRes.ReplyText != "你好" {
+		t.Fatalf("SSE stream retry failed: res=%+v err=%v", sseRes, err)
+	}
 }

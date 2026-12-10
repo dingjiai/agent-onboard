@@ -20,3 +20,5 @@ func DefaultDesktopDir() (string, error) {
 	}
 	return filepath.Join(home, "Desktop"), nil
 }
+
+func shortPathAlias(string) string { return "" }

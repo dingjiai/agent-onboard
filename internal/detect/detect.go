@@ -19,9 +19,11 @@ import (
 const (
 	MinFreeDiskBytes       = 500 * 1024 * 1024
 	MinNodeMajor           = 18
+	CheckNameNodeJS        = "Node.js"
 	DefaultNpmMirror       = "https://registry.npmmirror.com"
 	DefaultNodeMirrorIndex = "https://npmmirror.com/mirrors/node/index.json"
 	ClockSkewThreshold     = 5 * time.Minute
+	mirrorProbeTimeout     = 3 * time.Second
 	maxProbeAttempts       = 8
 	windowsTimeSyncFix     = "请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。"
 )
@@ -191,20 +193,54 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	r.Proxy = proxyCfg
 	r.Items = append(r.Items, buildProxyCheckItem(proxyCfg))
 
-	// 5. Domestic Mirror Reachability & Clock Skew
+	// 5 & 6. Run Domestic Mirror Reachability concurrently with local Node.js Runtime detection.
 	mirrorURL := opts.MirrorCheckURL
 	if mirrorURL == "" {
 		mirrorURL = DefaultNpmMirror
 	}
 	client := opts.HTTPClient
+	createdClient := false
 	if client == nil {
-		client = netutil.NewHTTPClient(10*time.Second, proxyCfg)
+		client = netutil.NewHTTPClient(mirrorProbeTimeout, proxyCfg)
+		createdClient = true
 	}
 	nowFn := opts.NowFn
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	dateHdr, statusCode, reachErr := checkURLReachable(ctx, client, mirrorURL)
+
+	type mirrorResult struct {
+		dateHdr    string
+		statusCode int
+		err        error
+	}
+	mirrorCh := make(chan mirrorResult, 1)
+	go func() {
+		if createdClient {
+			defer client.CloseIdleConnections()
+		}
+		d, code, err := checkURLReachable(ctx, client, mirrorURL)
+		mirrorCh <- mirrorResult{dateHdr: d, statusCode: code, err: err}
+	}()
+
+	var extraNodeDirs []string
+	if opts.AppHome != "" {
+		nodeRoot := filepath.Join(opts.AppHome, "runtimes", "node")
+		extraNodeDirs = []string{nodeRoot, filepath.Join(nodeRoot, "bin")}
+	}
+	var (
+		nodePath string
+		nodeVer  string
+		nodeOK   bool
+	)
+	if opts.LookToolFn != nil {
+		nodePath, nodeVer, nodeOK = opts.LookToolFn(ctx, "node", extraNodeDirs, "-v")
+	} else {
+		nodePath, nodeVer, nodeOK = lookBestNode(ctx, extraNodeDirs)
+	}
+
+	mr := <-mirrorCh
+	dateHdr, statusCode, reachErr := mr.dateHdr, mr.statusCode, mr.err
 	safeMirror := redact.ScrubText(redact.StripURLCredentials(mirrorURL))
 	if reachErr != nil {
 		if netutil.IsClockSkewTLSError(reachErr) {
@@ -243,24 +279,15 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		r.Items = append(r.Items, CheckItem{Name: "国内镜像网络", Status: StatusPass, Detail: detail})
 	}
 
-	// 6. Node.js Runtime
-	var extraNodeDirs []string
-	if opts.AppHome != "" {
-		extraNodeDirs = []string{filepath.Join(opts.AppHome, "runtimes", "node")}
-	}
-	lookFn := opts.LookToolFn
-	if lookFn == nil {
-		lookFn = LookTool
-	}
-	if nodePath, nodeVer, ok := lookFn(ctx, "node", extraNodeDirs, "-v"); ok {
+	if nodeOK {
 		r.NodeFound, r.NodePath, r.NodeVersion, r.NodeMajor = true, nodePath, nodeVer, ParseNodeMajor(nodeVer)
 		if r.NodeMajor >= MinNodeMajor {
-			r.Items = append(r.Items, CheckItem{Name: "Node.js 环境", Status: StatusPass, Detail: fmt.Sprintf("已安装 %s（%s）", nodeVer, nodePath)})
+			r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusPass, Detail: fmt.Sprintf("已安装 %s（%s）", nodeVer, nodePath)})
 		} else {
-			r.Items = append(r.Items, CheckItem{Name: "Node.js 环境", Status: StatusWarn, Detail: fmt.Sprintf("已检测到 %s，低于要求的 v%d，将自动从国内镜像安装便携版 Node LTS。", nodeVer, MinNodeMajor)})
+			r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusWarn, Detail: fmt.Sprintf("已检测到 %s，低于要求的 v%d，将自动从国内镜像安装便携版 Node LTS。", nodeVer, MinNodeMajor)})
 		}
 	} else {
-		r.Items = append(r.Items, CheckItem{Name: "Node.js 环境", Status: StatusWarn, Detail: "未检测到 Node.js，将自动从国内镜像安装免管理员便携版 Node LTS。"})
+		r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusWarn, Detail: "未检测到 Node.js，将自动从国内镜像安装免管理员便携版 Node LTS。"})
 	}
 	return r
 }
@@ -356,10 +383,10 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 }
 
 func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) (string, int, error) {
+	totalCtx, cancelTotal := context.WithTimeout(ctx, mirrorProbeTimeout)
+	defer cancelTotal()
 	probe := func(method string) (string, int, error) {
-		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, method, targetURL, nil)
+		req, err := http.NewRequestWithContext(totalCtx, method, targetURL, nil)
 		if err != nil {
 			return "", 0, err
 		}
@@ -374,13 +401,13 @@ func checkURLReachable(ctx context.Context, client *http.Client, targetURL strin
 
 	dateHdr, code, err := probe(http.MethodHead)
 	if err != nil {
-		if ctx.Err() != nil {
+		if totalCtx.Err() != nil {
 			return "", 0, err
 		}
 		if dateHdr, code, err = probe(http.MethodGet); err != nil {
 			return "", 0, err
 		}
-	} else if ctx.Err() == nil && (code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented ||
+	} else if totalCtx.Err() == nil && (code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented ||
 		code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons) {
 		if dateHdr, code, err = probe(http.MethodGet); err != nil {
 			return "", 0, err
@@ -420,6 +447,29 @@ func evaluateClockSkew(dateHeader string, statusCode int, localNow time.Time) Cl
 }
 
 func LookTool(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
+	return lookToolMatching(ctx, name, extraDirs, versionArg, nil)
+}
+
+func lookBestNode(ctx context.Context, extraDirs []string) (string, string, bool) {
+	var bestPath, bestVer string
+	bestMajor := -1
+	path, ver, ok := lookToolMatching(ctx, "node", extraDirs, "-v", func(p, v string) bool {
+		major := ParseNodeMajor(v)
+		if major > bestMajor {
+			bestPath, bestVer, bestMajor = p, v, major
+		}
+		return major >= MinNodeMajor
+	})
+	if ok {
+		return path, ver, true
+	}
+	if bestPath != "" {
+		return bestPath, bestVer, true
+	}
+	return "", "", false
+}
+
+func lookToolMatching(ctx context.Context, name string, extraDirs []string, versionArg string, accept func(path, ver string) bool) (string, string, bool) {
 	dirs := append([]string{}, extraDirs...)
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		if d := strings.TrimSpace(strings.Trim(strings.TrimSpace(entry), `"`)); d != "" {
@@ -460,6 +510,9 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 		ver, err := cmdutil.RunVersionProbe(qCtx, clean, args, nil)
 		cancel()
 		if err != nil || (versionArg != "" && strings.TrimSpace(ver) == "") {
+			continue
+		}
+		if accept != nil && !accept(clean, ver) {
 			continue
 		}
 		return clean, ver, true

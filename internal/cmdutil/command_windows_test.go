@@ -135,3 +135,12 @@ func TestPrepareCommandHidesWindowOnlyInGUIWorker(t *testing.T) {
 		t.Fatalf("GUI worker .cmd branch must preserve CmdLine, got %q", batCmdGUI.SysProcAttr.CmdLine)
 	}
 }
+
+func TestPathHasExactDirRejectsSubdirSubstringMatch(t *testing.T) {
+	if pathHasExactDir(`C:\Windows\System32\Wbem;C:\Windows\System32\OpenSSH`, `C:\Windows\System32`) {
+		t.Fatal("pathHasExactDir must not treat System32\\Wbem as System32")
+	}
+	if !pathHasExactDir(`"C:\Windows\System32\";C:\Tools`, `C:\Windows\System32`) {
+		t.Fatal("pathHasExactDir should match quoted System32 with trailing backslash")
+	}
+}

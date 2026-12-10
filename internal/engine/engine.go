@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -72,7 +73,7 @@ type Engine struct {
 
 	lockMu       sync.Mutex
 	cleanedOld   bool
-	proxyNoticed bool
+	proxyNoticed atomic.Bool
 }
 
 // SetAgentHome records a per-agent config home override on e.AgentHomes.
@@ -198,12 +199,14 @@ func (e *Engine) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConf
 }
 
 func (e *Engine) emitProxyNoticeOnce(cfg netutil.ProxyConfig) {
-	if e.proxyNoticed {
+	if e.proxyNoticed.Load() {
 		return
 	}
 	switch cfg.Mode {
 	case netutil.ProxyModeWinINET:
-		e.proxyNoticed = true
+		if !e.proxyNoticed.CompareAndSwap(false, true) {
+			return
+		}
 		addr := cfg.HTTPSProxy
 		if addr == "" {
 			addr = cfg.HTTPProxy
@@ -213,7 +216,9 @@ func (e *Engine) emitProxyNoticeOnce(cfg netutil.ProxyConfig) {
 		}
 		e.UI.Info(fmt.Sprintf("已自动识别并复用 Windows 系统代理（%s）。", addr))
 	case netutil.ProxyModeWinINETDead:
-		e.proxyNoticed = true
+		if !e.proxyNoticed.CompareAndSwap(false, true) {
+			return
+		}
 		msg := strings.TrimSpace(cfg.Warning)
 		if msg == "" {
 			msg = "检测到 Windows 系统代理端口无响应，已自动回退直连。"
@@ -223,6 +228,10 @@ func (e *Engine) emitProxyNoticeOnce(cfg netutil.ProxyConfig) {
 }
 
 func (e *Engine) loadOrRecoverState() (*state.State, error) {
+	statePath := filepath.Join(e.AppHome, "state.json")
+	if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && state.HasManagedDirs(e.AppHome) {
+		return state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs()), nil
+	}
 	st, err := state.Load(e.AppHome, e.Version)
 	if err != nil {
 		if errors.Is(err, state.ErrCorruptState) {

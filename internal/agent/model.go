@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var nonCodingModelKeywords = []string{
@@ -42,7 +43,7 @@ func ParseModelVersion(lower string) (major, minor, date int) {
 			hasLatest = true
 			continue
 		}
-		trimmed := strings.TrimLeft(tok, "gptov")
+		trimmed := strings.TrimLeftFunc(tok, unicode.IsLetter)
 		if trimmed == "" {
 			continue
 		}

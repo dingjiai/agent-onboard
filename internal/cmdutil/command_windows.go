@@ -220,8 +220,7 @@ func ensureWindowsBaseEnv(env []string, cmdExe string) []string {
 	}
 	var overrides []string
 	pathVal, _ := lookupEnv(env, "PATH")
-	lowerPath := strings.ToLower(pathVal)
-	if !strings.Contains(lowerPath, strings.ToLower(sys32Dir)) && !strings.Contains(lowerPath, `%systemroot%\system32`) {
+	if !pathHasExactDir(pathVal, sys32Dir) && !pathHasExactDir(pathVal, `%SystemRoot%\System32`) {
 		if strings.TrimSpace(pathVal) == "" {
 			overrides = append(overrides, "PATH="+sys32Dir)
 		} else {
@@ -235,6 +234,24 @@ func ensureWindowsBaseEnv(env []string, cmdExe string) []string {
 		overrides = append(overrides, "PATHEXT="+mergePathExt(rawExt))
 	}
 	return MergeEnv(env, overrides)
+}
+
+func pathHasExactDir(pathVal, targetDir string) bool {
+	norm := func(s string) string {
+		s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"`))
+		s = strings.ReplaceAll(s, "/", `\`)
+		return strings.ToLower(strings.TrimRight(s, `\`))
+	}
+	want := norm(targetDir)
+	if want == "" {
+		return false
+	}
+	for _, seg := range strings.Split(pathVal, ";") {
+		if norm(seg) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveTargetWindows(name string, env []string) string {

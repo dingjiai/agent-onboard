@@ -163,8 +163,23 @@ func parseStateBytes(home string, data []byte) (*State, error) {
 	return &s, nil
 }
 
+// HasManagedDirs reports whether appHome already contains any managed subdirectories
+// (bin, runtimes, agents, companions) even when state.json is missing.
+func HasManagedDirs(appHome string) bool {
+	appHome = cleanNonEmptyPath(appHome)
+	if appHome == "" {
+		return false
+	}
+	for _, rel := range []string{"bin", "runtimes", "agents", "companions"} {
+		if dirExists(filepath.Join(appHome, rel)) {
+			return true
+		}
+	}
+	return false
+}
+
 // FallbackFromDisk reconstructs a best-effort State by scanning managed directories under appHome
-// (bin, runtimes/node, runtimes/git, agents/<id>/npm) when state.json is corrupt.
+// (bin, runtimes/node, runtimes/git, agents/<id>/npm, companions) when state.json is missing or corrupt.
 func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 	s := New(toolVersion)
 	appHome = cleanNonEmptyPath(appHome)
@@ -225,6 +240,22 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 		}
 		if hasGit && id == "claude" {
 			s.AddRuntimeUser("git", id)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(appHome, "companions")); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			raw, rErr := os.ReadFile(filepath.Join(appHome, "companions", entry.Name()))
+			if rErr != nil {
+				continue
+			}
+			var comp ManagedCompanion
+			if json.Unmarshal(raw, &comp) == nil && strings.TrimSpace(comp.ID) != "" {
+				c := comp
+				s.Companions[c.ID] = &c
+			}
 		}
 	}
 	return s
@@ -304,7 +335,40 @@ func Save(home string, s *State) error {
 	if err != nil {
 		return fmt.Errorf("序列化状态失败：%w", err)
 	}
-	return fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600)
+	if err := fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	syncCompanionMarkers(home, s.Companions)
+	return nil
+}
+
+func syncCompanionMarkers(home string, companions map[string]*ManagedCompanion) {
+	dir := filepath.Join(home, "companions")
+	if len(companions) == 0 {
+		_ = os.RemoveAll(dir)
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	active := map[string]struct{}{}
+	for id, comp := range companions {
+		if comp == nil || strings.TrimSpace(id) == "" {
+			continue
+		}
+		name := id + ".json"
+		active[name] = struct{}{}
+		if raw, err := json.Marshal(comp); err == nil {
+			_ = fsutil.AtomicWriteFile(filepath.Join(dir, name), append(raw, '\n'), 0o600)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if _, ok := active[e.Name()]; !ok {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
 }
 
 func (s *State) MarkStep(step string)     { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }

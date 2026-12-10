@@ -83,6 +83,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .diag-banner { padding: 9px 11px; border-radius: var(--radius); font-size: 12.5px; line-height: 1.45; }
 .diag-banner.ok { background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; }
 .diag-banner.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
+.diag-banner.err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
 .diag-kv { display: flex; flex-direction: column; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .diag-kv:last-child { border-bottom: 0; padding-bottom: 0; }
 .diag-k { font-size: 11px; color: var(--muted-foreground); }
@@ -400,27 +401,37 @@ input, textarea, [data-allow-copy] { user-select: text; }
   };
 
   let localOp = false;
-  const setBusy = (busy, label) => {
-    state.busy = busy;
+  let localOpRefreshed = false;
+  let exiting = false;
+  const remoteUpdates = {};
+  const setBusy = (busy, label, skipRender = false) => {
+    const locked = busy || exiting;
+    state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag'].includes(b.id)) return;
-      b.disabled = busy;
+      b.disabled = locked;
     });
-    if (busy) {
-      setStatus(label || '正在执行任务，请稍候...', 'busy', false);
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = locked;
+    });
+    if (locked) {
+      if (label) setStatus(label, exiting ? 'ok' : 'busy', false);
+      else if (!exiting) setStatus('正在执行任务，请稍候...', 'busy', false);
     } else {
       $('drawerDot').classList.remove('busy');
-      render();
+      if (!skipRender) render();
     }
   };
   const runLocalOp = async (label, fn) => {
     localOp = true;
+    localOpRefreshed = false;
     setBusy(true, label);
     try {
       await fn();
     } finally {
       localOp = false;
-      setBusy(false);
+      setBusy(false, '', localOpRefreshed);
     }
   };
 
@@ -637,8 +648,30 @@ input, textarea, [data-allow-copy] { user-select: text; }
 
   ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
     $(id).addEventListener('input', () => { state.dirty = true; });
-    $(id).addEventListener('change', () => { state.dirty = true; });
+    $(id).addEventListener('change', () => {
+      state.dirty = true;
+      if (id === 'chkInsecure' && $('chkInsecure').checked) {
+        $('insecureWrap').classList.remove('insecure-hl');
+      }
+    });
   });
+
+  const applyRemoteUpdates = (summary) => {
+    if (!summary || !Array.isArray(summary.agents)) return;
+    for (const ag of summary.agents) {
+      const u = remoteUpdates[ag.agent_id];
+      if (!u) continue;
+      if (u.latest_version) ag.latest_version = u.latest_version;
+      ag.update_available = !!u.update_available;
+      for (const cl of (ag.clients || [])) {
+        if (cl.id === ag.agent_id && cl.installed && cl.supports_update) {
+          if (u.latest_version) cl.latest_version = u.latest_version;
+          cl.update_available = !!u.update_available;
+          if (u.update_available) cl.env_state = 'outdated';
+        }
+      }
+    }
+  };
 
   const apiGet = async (path) => (await fetch(path, { credentials: 'same-origin' })).json();
   const apiPost = async (path, body) => (await fetch(path, {
@@ -655,9 +688,41 @@ input, textarea, [data-allow-copy] { user-select: text; }
       const data = await apiGet(url);
       if (seq !== state.inspectSeq) return;
       if (data.ok && data.summary) {
+        if (checkUpdates) {
+          for (const ag of (data.summary.agents || [])) {
+            if (ag.latest_version || ag.update_available) {
+              remoteUpdates[ag.agent_id] = {
+                latest_version: ag.latest_version || '',
+                update_available: !!ag.update_available,
+              };
+            }
+          }
+        } else {
+          applyRemoteUpdates(data.summary);
+        }
         state.summary = data.summary;
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
+        if (localOp) localOpRefreshed = true;
         render();
+      }
+    } catch (_) {}
+  };
+
+  const refreshUpdatesOnly = async () => {
+    try {
+      const data = await apiGet('/api/inspect?updates_only=1');
+      if (data.ok && data.updates) {
+        Object.entries(data.updates).forEach(([id, info]) => {
+          remoteUpdates[id] = {
+            latest_version: info.latest_version || '',
+            update_available: !!info.update_available,
+          };
+        });
+        if (data.update_ready_version) setUpdateReady(data.update_ready_version);
+        if (state.summary) {
+          applyRemoteUpdates(state.summary);
+          render();
+        }
       }
     } catch (_) {}
   };
@@ -736,6 +801,40 @@ input, textarea, [data-allow-copy] { user-select: text; }
     diagDlg.showModal();
   };
 
+  const showDiagErrorDialog = (res, baseURL) => {
+    const banner = $('diagBanner');
+    banner.className = 'diag-banner err';
+    banner.textContent = '✗ ' + (res.title || res.error || '连通性检测未通过');
+
+    $('diagAddr').textContent = baseURL || '';
+    $('diagAddrSub').textContent = '接口或鉴权阶段未通过';
+
+    $('diagReplyLabel').textContent = '失败原因';
+    $('diagReply').textContent = res.cause || res.error || '上游未返回具体错误详情';
+    $('diagReplySub').textContent = '';
+
+    const chipsBox = $('diagModels');
+    chipsBox.innerHTML = '';
+    const fixes = Array.isArray(res.fix) ? res.fix.filter(Boolean) : [];
+    $('diagModelsLabel').textContent = fixes.length > 0 ? '建议排查步骤' : '排查建议';
+    if (fixes.length > 0) {
+      const ul = document.createElement('div');
+      ul.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--foreground)';
+      for (const f of fixes) {
+        const line = document.createElement('div');
+        line.textContent = '• ' + f;
+        ul.appendChild(line);
+      }
+      chipsBox.appendChild(ul);
+    } else {
+      const empty = document.createElement('span');
+      empty.className = 'muted-xs';
+      empty.textContent = '请核对 Base URL、API Key 及网络代理设置后重试。';
+      chipsBox.appendChild(empty);
+    }
+    diagDlg.showModal();
+  };
+
   // Card 1: Install or update the selected client variant (bound to Core EnvState)
   $('btnEnvAction').addEventListener('click', async () => {
     const ag = currentAgentObj();
@@ -764,7 +863,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const form = readConfigForm(ag);
-    if (!form.base_url && !ag.configured) {
+    if (!form.base_url) {
       setStatus('请先填写 Base URL', 'err', false);
       $('inpBaseURL').focus();
       return;
@@ -798,7 +897,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
           }
           showDiagDialog(res);
         } else {
-          setStatus(res.title || res.error || '连通性检测未通过', 'err', true);
+          setStatus(res.title || res.error || '连通性检测未通过', 'err', false);
+          showDiagErrorDialog(res, form.base_url);
         }
       } catch (e) {
         setStatus('请求失败：' + e.message, 'err', true);
@@ -1047,12 +1147,10 @@ input, textarea, [data-allow-copy] { user-select: text; }
           setUninstallNotice(`✓ 已卸载 ${item.name}`, 'ok');
         } else {
           const errMsg = res.title || res.error || `卸载 ${item.name} 失败`;
-          setStatus(errMsg, 'err', true);
           setUninstallNotice(errMsg, 'err');
         }
       } catch (e) {
         const errMsg = '请求失败：' + e.message;
-        setStatus(errMsg, 'err', true);
         setUninstallNotice(errMsg, 'err');
       }
     });
@@ -1067,19 +1165,29 @@ input, textarea, [data-allow-copy] { user-select: text; }
       return;
     }
     resetUninstallAllConfirm();
-    dlg.close();
+    setUninstallNotice('正在彻底卸载全部受管环境，请勿关闭窗口...', 'ok');
     await runLocalOp('正在彻底卸载全部受管环境...', async () => {
       try {
         const res = await apiPost('/api/uninstall', { all: true });
         if (res.ok && res.self_exit) {
-          setStatus('已彻底卸载，窗口即将自动关闭...', 'ok', false);
+          exiting = true;
+          const finalMsg = '已完成全部卸载，窗口即将关闭（浏览器模式请直接关闭此标签页）';
+          setUninstallNotice('✓ ' + finalMsg, 'ok');
+          setStatus(finalMsg, 'ok', false);
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
           return;
         }
         state.dirty = false;
         await refresh(false);
-        setStatus(res.ok ? '已彻底卸载全部受管环境' : (res.title || res.error || '卸载失败'), res.ok ? 'ok' : 'err', !res.ok);
-      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+        if (res.ok) {
+          dlg.close();
+          setStatus('已彻底卸载全部受管环境', 'ok', false);
+        } else {
+          setUninstallNotice(res.title || res.error || '卸载失败', 'err');
+        }
+      } catch (e) {
+        setUninstallNotice('请求失败：' + e.message, 'err');
+      }
     });
   };
   $('btnUninstallAll').addEventListener('click', runUninstallAll);
@@ -1102,8 +1210,22 @@ input, textarea, [data-allow-copy] { user-select: text; }
     }
   });
 
+  let sseRetryMs = 1000;
+  let sseReconnectTimer = null;
   const connectSSE = () => {
+    if (exiting) return;
     const es = new EventSource('/api/events');
+    es.onopen = () => { sseRetryMs = 1000; };
+    es.onerror = () => {
+      es.close();
+      if (exiting || sseReconnectTimer) return;
+      const delay = sseRetryMs;
+      sseRetryMs = Math.min(sseRetryMs * 2, 10000);
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        connectSSE();
+      }, delay);
+    };
     es.addEventListener('log', (e) => {
       try { appendLog(JSON.parse(e.data)); } catch (_) { appendLog(e.data); }
     });
@@ -1125,13 +1247,13 @@ input, textarea, [data-allow-copy] { user-select: text; }
   };
 
   if (!isNative) {
-    setInterval(() => { apiPost('/api/heartbeat', {}).catch(() => {}); }, 3000);
+    setInterval(() => { if (!exiting) apiPost('/api/heartbeat', {}).catch(() => {}); }, 3000);
   }
 
   connectSSE();
-  // Instant first paint from local inspection, then silent background update check.
+  // Instant first paint from local inspection, then lightweight remote-only update check.
   refresh(false).then(() => {
-    if (!state.busy) refresh(true);
+    if (!state.busy && !exiting) refreshUpdatesOnly();
   });
 })();
 </script>

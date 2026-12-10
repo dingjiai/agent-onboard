@@ -221,4 +221,20 @@ func TestFallbackFromDiskIncludesGitRuntime(t *testing.T) {
 	if !containsPathEntry(gitRT.PathEntries, filepath.Join(home, "runtimes", "git", "cmd")) {
 		t.Fatalf("expected git/cmd PATH entry, got %v", gitRT.PathEntries)
 	}
+
+	// Companion marker written by Save must be restored by FallbackFromDisk when state.json is deleted.
+	comp := st.EnsureCompanion("codex-app")
+	comp.AgentID = "codex"
+	comp.PackageName = "OpenAI.Codex"
+	if err := Save(home, st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	_ = os.Remove(filepath.Join(home, stateFileName))
+	if !HasManagedDirs(home) {
+		t.Fatal("expected HasManagedDirs == true")
+	}
+	recovered := FallbackFromDisk(home, "0.2.0", []string{"codex", "claude"})
+	if recovered.Companions["codex-app"] == nil || recovered.Companions["codex-app"].PackageName != "OpenAI.Codex" {
+		t.Fatalf("expected companion restored from marker, got %+v", recovered.Companions)
+	}
 }

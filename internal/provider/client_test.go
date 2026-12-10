@@ -499,6 +499,87 @@ func TestChineseModelErrorsOn400And503TriggerUnsupportedModel(t *testing.T) {
 	}
 }
 
+func TestSanitizeRawBaseURLHostlessLocalAndTypoPrefixes(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"localhost:8080/v1", "http://localhost:8080/v1"},
+		{"127.0.0.1:3000", "http://127.0.0.1:3000"},
+		{"::1/v1", "http://[::1]/v1"},
+		{"192.168.1.5:8000/v1", "http://192.168.1.5:8000/v1"},
+		{"10.0.0.2:4000", "http://10.0.0.2:4000"},
+		{"api.example.com/v1", "https://api.example.com/v1"},
+		{"\ufeff\u200bttps://api。example。com／v1\r\n", "https://api.example.com/v1"},
+		{"htps://relay.example.com/v1", "https://relay.example.com/v1"},
+		{"htp://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1"},
+	}
+	for _, tc := range cases {
+		if got := SanitizeRawBaseURL(tc.raw); got != tc.want {
+			t.Fatalf("SanitizeRawBaseURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestInspectJSONErrorAndQuotaTighteningAndUnifiedCandidateLoop(t *testing.T) {
+	// 1. Cloudflare and domestic gateway error envelopes vs benign code=0.
+	hasErr, msg := InspectJSONErrorPayload([]byte(`{"success":false,"errors":[{"message":"cloudflare blocked"}]}`))
+	if !hasErr || msg != "cloudflare blocked" {
+		t.Fatalf("Cloudflare envelope = (%v, %q)", hasErr, msg)
+	}
+	hasErr, msg = InspectJSONErrorPayload([]byte(`{"code":402,"msg":"可用金额不足"}`))
+	if !hasErr || msg != "可用金额不足" {
+		t.Fatalf("domestic code=402 envelope = (%v, %q)", hasErr, msg)
+	}
+	hasErr, _ = InspectJSONErrorPayload([]byte(`{"code":0,"data":[{"id":"gpt-5"}]}`))
+	if hasErr {
+		t.Fatalf("benign code=0 payload must not be flagged as error")
+	}
+
+	// 2. IsQuotaLikelyError rejects bare RPM quota wording, accepts arrear/资源包/可用金额.
+	if IsQuotaLikelyError(429, "RPM rate limit quota exceeded for requests per minute") {
+		t.Fatalf("bare RPM rate-limit message should not be misclassified as billing quota")
+	}
+	for _, m := range []string{"account in arrear", "资源包已用尽", "可用金额不足"} {
+		if !IsQuotaLikelyError(403, m) {
+			t.Fatalf("expected IsQuotaLikelyError(403, %q) == true", m)
+		}
+	}
+
+	// 3. /models 200 on root + /responses 404 continues to /v1 candidate; 402 quota passes Phase A.
+	key := "sk-unified-loop-123456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"}]}`))
+		case "/responses":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid url"}}`))
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"}]}`))
+		case "/v1/responses":
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"余额不足"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses,
+		BaseURL:  srv.URL,
+		APIKey:   key,
+	})
+	if err != nil {
+		t.Fatalf("expected unified loop + quota passthrough to succeed, got %v", err)
+	}
+	if res.ResolvedBaseURL != srv.URL+"/v1" || !res.QuotaLikely {
+		t.Fatalf("unexpected ModelsResult: %+v", res)
+	}
+}
+
 func TestAPIErrorUnwrapAndQuotaLikelyDetection(t *testing.T) {
 	apiErr := ClassifyHTTPAPIError(http.StatusPaymentRequired, "insufficient_quota: 余额不足", "req_402", HTTPErrorOptions{
 		Endpoint:      "/responses",

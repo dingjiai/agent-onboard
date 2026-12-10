@@ -116,7 +116,7 @@ func IsSensitiveKey(key string) bool {
 	}
 	switch norm {
 	case "maxtokens", "maxoutputtokens", "inputtokens", "outputtokens", "tokencount",
-		"totalcount", "authmode", "publickey", "backupkey", "mytoken", "pagetoken", "nextpagetoken":
+		"totalcount", "authmode", "publickey", "backupkey", "pagetoken", "nextpagetoken":
 		return false
 	}
 	for _, kw := range []string{

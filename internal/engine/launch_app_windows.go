@@ -22,7 +22,8 @@ const winAppModelPackagesSubkey = `Software\Classes\Local Settings\Software\Micr
 type appxManifestXML struct {
 	Applications struct {
 		Apps []struct {
-			ID string `xml:"Id,attr"`
+			ID         string `xml:"Id,attr"`
+			Executable string `xml:"Executable,attr"`
 		} `xml:"Application"`
 	} `xml:"Applications"`
 }
@@ -45,10 +46,21 @@ func parseFirstAppIDFromManifest(data []byte) (string, bool) {
 	if err := xml.Unmarshal(data, &m); err != nil {
 		return "", false
 	}
+	var fallback string
 	for _, app := range m.Applications.Apps {
-		if id := strings.TrimSpace(app.ID); id != "" {
+		id := strings.TrimSpace(app.ID)
+		if id == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(strings.TrimSpace(app.Executable)), "codex.exe") {
 			return id, true
 		}
+		if fallback == "" {
+			fallback = id
+		}
+	}
+	if fallback != "" {
+		return fallback, true
 	}
 	return "", false
 }
@@ -108,7 +120,8 @@ func resolveStoreAUMIDViaStartApps(ctx context.Context, pkgFullName string) (str
 		safePFN,
 	)
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
-	cmd, err := cmdutil.PrepareCommand(qCtx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", psScript}, nil)
+	baseEnv := sanitizePSBaseEnv(os.Environ())
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(qCtx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", psScript}, baseEnv, nil)
 	if err != nil {
 		return "", false
 	}
@@ -159,4 +172,20 @@ func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 	}
 
 	return fmt.Errorf("无法识别桌面应用启动路径：%s", loc)
+}
+
+func sanitizePSBaseEnv(base []string) []string {
+	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if sysRoot == "" {
+		sysRoot = strings.TrimSpace(os.Getenv("WINDIR"))
+	}
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	cleaned := cmdutil.UnsetEnv(base, "PSModulePath")
+	modulesDir := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "Modules")
+	if info, err := os.Stat(modulesDir); err == nil && info.IsDir() {
+		cleaned = cmdutil.MergeEnv(cleaned, []string{"PSModulePath=" + modulesDir})
+	}
+	return cleaned
 }

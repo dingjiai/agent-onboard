@@ -104,4 +104,13 @@ func TestModelVersionAndRanking(t *testing.T) {
 			t.Fatalf("RankModels[%d] = %q, want %q (all=%v)", i, ranked[i], want[i], ranked)
 		}
 	}
+
+	// Regression: qwen3-coder must outrank qwen-2.5-coder via unicode.IsLetter prefix stripping.
+	qwenRanked := RankModels(
+		[]string{"qwen-2.5-coder", "qwen3-coder"},
+		func(_ string, _, _, _ int) int { return 10 },
+	)
+	if len(qwenRanked) != 2 || qwenRanked[0] != "qwen3-coder" {
+		t.Fatalf("expected qwen3-coder before qwen-2.5-coder, got %v", qwenRanked)
+	}
 }

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -152,33 +154,98 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		seenAuditedDir[normalizePathKey(dOpts.AppHome)] = struct{}{}
 	}
 
-	for _, a := range adaptersToDetect {
-		deps := e.agentRuntimeDeps(a, dOpts.HTTPClient, proxyPtr, rep.OS.GOOS, &dOpts)
-		if !hasCustomEnvAudit {
-			if cfgHome, hErr := a.ConfigHome(deps); hErr == nil && strings.TrimSpace(cfgHome) != "" {
+	type slotResult struct {
+		adapter    agent.Adapter
+		det        *agent.DetectResult
+		err        error
+		unwritable string
+	}
+	slots := make([]slotResult, len(adaptersToDetect))
+	var auditMu sync.Mutex
+	var wg sync.WaitGroup
+
+	for i, a := range adaptersToDetect {
+		wg.Add(1)
+		go func(idx int, adapter agent.Adapter) {
+			defer wg.Done()
+			deps := e.agentRuntimeDeps(adapter, dOpts.HTTPClient, proxyPtr, rep.OS.GOOS, &dOpts)
+			var unwritable string
+			cfgHome, hErr := adapter.ConfigHome(deps)
+			if !hasCustomEnvAudit && hErr == nil && strings.TrimSpace(cfgHome) != "" {
 				key := normalizePathKey(cfgHome)
-				if _, already := seenAuditedDir[key]; !already {
+				auditMu.Lock()
+				_, already := seenAuditedDir[key]
+				if !already {
 					seenAuditedDir[key] = struct{}{}
+				}
+				auditMu.Unlock()
+				if !already {
 					if writable := detect.InspectDirWritableReadOnly(cfgHome); writable != nil && !*writable {
-						extraUnwritable = append(extraUnwritable, cfgHome)
+						unwritable = cfgHome
 					}
 				}
 			}
-		}
 
-		det, err := a.Detect(ctx, deps, rep)
-		if err != nil {
+			det, err := adapter.Detect(ctx, deps, rep)
+			if err == nil && det != nil {
+				snap := &agent.ConfigSnapshot{Configured: det.Configured}
+				if hErr == nil {
+					snap.ConfigDir = cfgHome
+				}
+				if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
+					snap.ConfigPaths = w.TargetPaths()
+					for _, p := range snap.ConfigPaths {
+						if info, sErr := os.Stat(p); sErr == nil && !info.IsDir() {
+							snap.ConfigExists = true
+							break
+						}
+					}
+					if bDir := strings.TrimSpace(w.BackupDir()); bDir != "" {
+						if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
+							snap.HasBackup = true
+						}
+					}
+					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
+						snap.Configured = true
+						snap.BaseURL = strings.TrimSpace(cur.BaseURL)
+						snap.Model = strings.TrimSpace(cur.Model)
+						if strings.TrimSpace(cur.APIKey) != "" {
+							snap.KeyConfigured = true
+							if e.UI != nil {
+								e.UI.RegisterSecret(cur.APIKey)
+							}
+						}
+					}
+				}
+				det.ConfigSnapshot = snap
+			}
+			slots[idx] = slotResult{
+				adapter:    adapter,
+				det:        det,
+				err:        err,
+				unwritable: unwritable,
+			}
+		}(i, a)
+	}
+	wg.Wait()
+
+	for _, slot := range slots {
+		if slot.unwritable != "" {
+			extraUnwritable = append(extraUnwritable, slot.unwritable)
+		}
+		if slot.err != nil {
 			rep.Items = append(rep.Items, detect.CheckItem{
-				Name:   a.Meta().DisplayName,
+				Name:   slot.adapter.Meta().DisplayName,
 				Status: detect.StatusWarn,
-				Detail: fmt.Sprintf("环境检测异常：%v", err),
+				Detail: fmt.Sprintf("环境检测异常：%v", slot.err),
 			})
 			continue
 		}
+		det := slot.det
 		if det == nil {
 			continue
 		}
-		id := a.Meta().ID
+		id := slot.adapter.Meta().ID
 		agentDets[id] = det
 		rep.Agents[id] = detect.AgentReport{
 			AgentID:        id,

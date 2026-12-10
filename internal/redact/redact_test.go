@@ -81,4 +81,7 @@ func TestScrubCJKDelimitedURLAndWinINETCredentials(t *testing.T) {
 			t.Fatalf("ScrubText(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+	if !IsSensitiveKey("my_token") {
+		t.Fatal("expected IsSensitiveKey(\"my_token\") == true after removing mytoken allowlist entry")
+	}
 }

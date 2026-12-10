@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -170,6 +171,14 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 				if err != nil {
 					return nil, nil, err
 				}
+				if rep.HasBlockingFailure() {
+					return nil, nil, &ui.UserError{
+						Title:    "环境预检未通过，已暂停安装",
+						Cause:    blockingFailureSummary(rep),
+						Fix:      []string{"请根据体检提示解决阻塞项后重试（如释放磁盘空间或修复目录写权限）。"},
+						ExitCode: ui.ExitEnvBlocked,
+					}
+				}
 				hostRep = rep
 				allDets = dets
 			}
@@ -238,18 +247,20 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 						}
 						continue
 					}
-					if item.Updated {
-						det.Version = item.RemoteVersion
-						out.Results = append(out.Results, ComponentInstallResult{
-							ID:          id,
-							DisplayName: adapter.Meta().DisplayName,
-							Success:     true,
-							Detail:      "已增量更新至 " + item.RemoteVersion,
-						})
-						continue
-					}
 					missingCompanion := strings.EqualFold(e.resolvedTargetOS(rep), "windows") && adapter.Meta().NeedsGitBash && !det.CompanionFound
 					missingNode := adapter.Meta().MinNodeMajor > 0 && (!rep.NodeFound || rep.NodeMajor < adapter.Meta().MinNodeMajor)
+					if item.Updated {
+						det.Version = item.RemoteVersion
+						if !missingCompanion && !missingNode {
+							out.Results = append(out.Results, ComponentInstallResult{
+								ID:          id,
+								DisplayName: adapter.Meta().DisplayName,
+								Success:     true,
+								Detail:      "已增量更新至 " + item.RemoteVersion,
+							})
+							continue
+						}
+					}
 					if !item.Available && item.Error == nil && !missingCompanion && !missingNode {
 						ver := strings.TrimSpace(item.CurrentVersion)
 						if ver == "" {
@@ -309,6 +320,22 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 		return out, lockErr
 	}
 	return out, firstErr
+}
+
+func blockingFailureSummary(rep *detect.Report) string {
+	if rep == nil {
+		return "本机环境存在阻塞性异常"
+	}
+	var parts []string
+	for _, it := range rep.Items {
+		if it.Blocking && it.Status == detect.StatusFail {
+			parts = append(parts, fmt.Sprintf("%s：%s", it.Name, it.Detail))
+		}
+	}
+	if len(parts) == 0 {
+		return "本机环境存在阻塞性异常"
+	}
+	return strings.Join(parts, "；")
 }
 
 // installCodexAppComponent invokes the pluggable Codex App installer (implemented in

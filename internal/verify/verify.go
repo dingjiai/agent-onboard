@@ -143,6 +143,17 @@ func runVerifyProbe(
 			apiKey,
 		)
 	}
+	if probeRes.StatusCode == http.StatusBadRequest {
+		lowerErr := strings.ToLower(probeRes.ErrorMessage)
+		if _, alreadyStream := payload["stream"]; !alreadyStream && (strings.Contains(lowerErr, "stream must be true") || strings.Contains(lowerErr, "stream is required") || strings.Contains(lowerErr, "only stream")) {
+			streamPayload := make(map[string]any, len(payload)+1)
+			for k, v := range payload {
+				streamPayload[k] = v
+			}
+			streamPayload["stream"] = true
+			return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, streamPayload, apiKey, model, proxy, parseFn)
+		}
+	}
 	if probeRes.StatusCode < 200 || probeRes.StatusCode >= 300 {
 		return nil, provider.ClassifyHTTPAPIError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, provider.HTTPErrorOptions{
 			Endpoint:      spec.VerifyPath,
@@ -169,6 +180,11 @@ func runVerifyProbe(
 	}
 
 	rawID, rawReply, parseErr := parseFn(probeRes.Body)
+	if parseErr != nil && isSSEResponse(probeRes.ContentType, probeRes.Body) {
+		if sseID, sseReply, ok := parseSSEReply(probeRes.Body); ok {
+			rawID, rawReply, parseErr = sseID, sseReply, nil
+		}
+	}
 	if parseErr != nil {
 		return nil, parseErr
 	}
@@ -268,4 +284,90 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 	}
 	reply := strings.Join(parts, " ")
 	return parsed.ID, reply, nil
+}
+
+func isSSEResponse(contentType string, body []byte) bool {
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
+}
+
+func parseSSEReply(body []byte) (string, string, bool) {
+	var (
+		id      string
+		parts   []string
+		matched bool
+	)
+	for _, rawLine := range strings.Split(string(body), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		var evt struct {
+			ID         string          `json:"id"`
+			Type       string          `json:"type"`
+			OutputText string          `json:"output_text"`
+			Delta      json.RawMessage `json:"delta"`
+			Response   *struct {
+				ID string `json:"id"`
+			} `json:"response"`
+			Message *struct {
+				ID string `json:"id"`
+			} `json:"message"`
+			ContentBlock *struct {
+				Text string `json:"text"`
+			} `json:"content_block"`
+		}
+		if json.Unmarshal([]byte(payload), &evt) != nil {
+			continue
+		}
+		if id == "" {
+			switch {
+			case evt.ID != "":
+				id = evt.ID
+			case evt.Response != nil && evt.Response.ID != "":
+				id = evt.Response.ID
+			case evt.Message != nil && evt.Message.ID != "":
+				id = evt.Message.ID
+			}
+		}
+		if evt.Type != "" || evt.Response != nil || evt.Message != nil {
+			matched = true
+		}
+		if t := strings.TrimSpace(evt.OutputText); t != "" {
+			parts = append(parts, t)
+			matched = true
+		}
+		if evt.ContentBlock != nil {
+			if t := strings.TrimSpace(evt.ContentBlock.Text); t != "" {
+				parts = append(parts, t)
+				matched = true
+			}
+		}
+		if len(evt.Delta) > 0 {
+			var s string
+			if json.Unmarshal(evt.Delta, &s) == nil && s != "" {
+				parts = append(parts, s)
+				matched = true
+			} else {
+				var d struct {
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(evt.Delta, &d) == nil && d.Text != "" {
+					parts = append(parts, d.Text)
+					matched = true
+				}
+			}
+		}
+	}
+	if !matched {
+		return "", "", false
+	}
+	return id, strings.TrimSpace(strings.Join(parts, "")), true
 }

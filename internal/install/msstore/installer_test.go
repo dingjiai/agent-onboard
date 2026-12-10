@@ -252,3 +252,18 @@ func TestCodexAppInstallerFE3PerRevisionAndARM64(t *testing.T) {
 		t.Fatalf("main package second mirror must not spill into -DependencyPath: %s", psCmd)
 	}
 }
+
+func TestValidateCustomMSIXURLAndMonikerVersionCompare(t *testing.T) {
+	if err := validateCustomMSIXURL("https://mirror.example.com/codex.msix"); err != nil {
+		t.Fatalf("expected https URL accepted, got %v", err)
+	}
+	if err := validateCustomMSIXURL("http://127.0.0.1:8080/codex.msix"); err != nil {
+		t.Fatalf("expected loopback http URL accepted, got %v", err)
+	}
+	if err := validateCustomMSIXURL("http://mirror.example.com/codex.msix"); err == nil {
+		t.Fatal("expected public plaintext http CustomMSIXURL rejected")
+	}
+	if compareMonikerVersion("Microsoft.VCLibs.140.00_14.0.33728.0_x64__8wekyb3d8bbwe", "Microsoft.VCLibs.140.00_14.0.30704.0_x64__8wekyb3d8bbwe") <= 0 {
+		t.Fatal("expected newer VCLibs version to compare greater")
+	}
+}

@@ -4,6 +4,7 @@ package diagbundle
 
 import (
 	"fmt"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -16,4 +17,32 @@ func DefaultDesktopDir() (string, error) {
 		return "", fmt.Errorf("定位 Windows 桌面目录失败：%w", err)
 	}
 	return dir, nil
+}
+
+func shortPathAlias(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return ""
+	}
+	pPtr, err := windows.UTF16PtrFromString(trimmed)
+	if err != nil {
+		return ""
+	}
+	buf := make([]uint16, 260)
+	n, err := windows.GetShortPathName(pPtr, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return ""
+	}
+	if int(n) >= len(buf) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetShortPathName(pPtr, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) >= len(buf) {
+			return ""
+		}
+	}
+	short := windows.UTF16ToString(buf[:n])
+	if strings.EqualFold(short, trimmed) {
+		return ""
+	}
+	return short
 }

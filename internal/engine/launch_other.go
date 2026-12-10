@@ -14,15 +14,35 @@ func escapeAppleScriptString(s string) string {
 	return strings.ReplaceAll(s, `"`, `\"`)
 }
 
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
-	targetBin := strings.TrimSpace(req.BinaryName)
+	targetBin := strings.TrimSpace(req.BinaryPath)
+	if targetBin == "" {
+		targetBin = strings.TrimSpace(req.BinaryName)
+	}
 	if targetBin == "" {
 		return errors.New("未指定要启动的助手命令")
 	}
 	if runtime.GOOS == "darwin" {
-		script := `tell application "Terminal" to do script "cd " & quoted form of "` +
-			escapeAppleScriptString(req.WorkspaceDir) +
-			`" & " && ` + escapeAppleScriptString(targetBin) + `"`
+		var shellParts []string
+		if len(req.ExtraPaths) > 0 {
+			var cleanPaths []string
+			for _, p := range req.ExtraPaths {
+				if trimmed := strings.TrimSpace(p); trimmed != "" {
+					cleanPaths = append(cleanPaths, trimmed)
+				}
+			}
+			if len(cleanPaths) > 0 {
+				shellParts = append(shellParts, `export PATH=`+posixSingleQuote(strings.Join(cleanPaths, ":"))+`:"$PATH"`)
+			}
+		}
+		shellParts = append(shellParts, "cd "+posixSingleQuote(req.WorkspaceDir))
+		shellParts = append(shellParts, posixSingleQuote(targetBin))
+		shellCmd := strings.Join(shellParts, " && ")
+		script := `tell application "Terminal" to do script "` + escapeAppleScriptString(shellCmd) + `"`
 		c := exec.Command("osascript", "-e", script)
 		c.Dir = req.WorkspaceDir
 		c.Env = req.MergedEnv

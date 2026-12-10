@@ -637,6 +637,9 @@ func (e *Engine) prepareConfigurationWithSecret(
 	if probeRes.URLCorrected && !dryRun {
 		e.UI.OK("已自动补全规范接口地址：" + probeRes.ResolvedBaseURL)
 	}
+	if probeRes.QuotaLikely && !dryRun {
+		e.UI.Warn("检测到该账号可能存在余额不足或额度耗尽（配置已允许保存，请充值后运行验活）。")
+	}
 
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
 		authLabel := "x-api-key"

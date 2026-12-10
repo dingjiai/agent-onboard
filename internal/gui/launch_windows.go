@@ -14,21 +14,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// LaunchAppWindow opens targetURL in a standalone Microsoft Edge app window (--app=...)
-// with an isolated temporary profile that is automatically reaped and deleted when Edge exits.
+// LaunchAppWindow opens targetURL in a standalone Edge/Chrome app window (--app=...)
+// with an isolated temporary profile that is automatically reaped and deleted when it exits.
 func LaunchAppWindow(targetURL string) (func(), error) {
 	sweepStaleGUIProfiles(os.TempDir(), 24*time.Hour)
-	if edgePath := findMicrosoftEdge(); edgePath != "" {
+	if browserPath := findChromiumAppBrowser(); browserPath != "" {
 		if tmpProfile, err := os.MkdirTemp("", "agent-onboard-gui-*"); err == nil {
 			args := []string{
 				"--app=" + targetURL,
-				"--window-size=880,680",
+				"--window-size=560,660",
 				"--new-window",
 				"--no-first-run",
 				"--no-default-browser-check",
 				"--user-data-dir=" + tmpProfile,
 			}
-			cmd := exec.Command(edgePath, args...)
+			cmd := exec.Command(browserPath, args...)
 			if startErr := cmd.Start(); startErr == nil {
 				go func() {
 					_ = cmd.Wait()
@@ -84,6 +84,24 @@ func sweepStaleGUIProfiles(tempDir string, maxAge time.Duration) {
 			_ = os.RemoveAll(filepath.Join(tempDir, e.Name()))
 		}
 	}
+}
+
+func findChromiumAppBrowser() string {
+	if p := findMicrosoftEdge(); p != "" {
+		return p
+	}
+	for _, envName := range []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"} {
+		if base := strings.TrimSpace(os.Getenv(envName)); base != "" {
+			p := filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe")
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				return p
+			}
+		}
+	}
+	if p, err := exec.LookPath("chrome.exe"); err == nil {
+		return p
+	}
+	return ""
 }
 
 func findMicrosoftEdge() string {

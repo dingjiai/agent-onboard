@@ -181,24 +181,28 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	targetOS := rep.OS.GOOS
 	var stState *state.State
 	if strings.TrimSpace(e.AppHome) != "" {
-		loaded, stErr := state.LoadReadOnly(e.AppHome, e.Version)
-		if errors.Is(stErr, state.ErrCorruptState) {
+		statePath := filepath.Join(e.AppHome, "state.json")
+		if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && state.HasManagedDirs(e.AppHome) {
 			stState = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-		} else if stErr == nil {
-			stState = loaded
+		} else {
+			loaded, stErr := state.LoadReadOnly(e.AppHome, e.Version)
+			if errors.Is(stErr, state.ErrCorruptState) {
+				stState = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+			} else if stErr == nil {
+				stState = loaded
+			}
 		}
 	}
 
 	var agentCoreItems []SummaryItem
 	coreDupNames := map[string]struct{}{
-		"操作系统":    {},
-		"Node.js": {},
+		"操作系统":                 {},
+		detect.CheckNameNodeJS: {},
 	}
 
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
 		det := agentDets[meta.ID]
-		deps := e.agentRuntimeDeps(a, nil, nil, targetOS, nil)
 
 		st := AgentConfigStatus{
 			AgentID:     meta.ID,
@@ -217,36 +221,21 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			st.CompanionPath = det.CompanionPath
 			st.CompanionVersion = det.CompanionVersion
 			st.Configured = det.Configured
+			if snap := det.ConfigSnapshot; snap != nil {
+				st.ConfigDir = snap.ConfigDir
+				st.ConfigPaths = snap.ConfigPaths
+				st.ConfigExists = snap.ConfigExists
+				st.HasBackup = snap.HasBackup
+				if snap.Configured {
+					st.Configured = true
+				}
+				st.BaseURL = snap.BaseURL
+				st.Model = snap.Model
+				st.KeyConfigured = snap.KeyConfigured
+			}
 		}
 		if st.CompanionFound && st.CompanionVersion == "" {
 			st.CompanionVersion = extractStorePackageVersion(st.CompanionPath)
-		}
-
-		if cfgHome, hErr := a.ConfigHome(deps); hErr == nil {
-			st.ConfigDir = cfgHome
-		}
-		if w, wErr := a.Config(deps); wErr == nil && w != nil {
-			st.ConfigPaths = w.TargetPaths()
-			for _, p := range st.ConfigPaths {
-				if info, sErr := os.Stat(p); sErr == nil && !info.IsDir() {
-					st.ConfigExists = true
-					break
-				}
-			}
-			if bDir := strings.TrimSpace(w.BackupDir()); bDir != "" {
-				if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
-					st.HasBackup = true
-				}
-			}
-			if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
-				st.Configured = true
-				st.BaseURL = strings.TrimSpace(cur.BaseURL)
-				st.Model = strings.TrimSpace(cur.Model)
-				if strings.TrimSpace(cur.APIKey) != "" {
-					st.KeyConfigured = true
-					e.UI.RegisterSecret(cur.APIKey)
-				}
-			}
 		}
 
 		for _, envVar := range meta.SecretEnvVars {
@@ -357,6 +346,89 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	return summary, nil
+}
+
+// CLIUpdateInfo holds lightweight remote-only update status for a single installed CLI agent.
+type CLIUpdateInfo struct {
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+}
+
+// CheckCLIUpdatesOnly concurrently queries remote npm registries for installed npm CLIs
+// without re-running host environment detection or local disk inspection.
+func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]CLIUpdateInfo {
+	out := map[string]CLIUpdateInfo{}
+	if err := e.ensureDefaults(); err != nil {
+		return out
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+	defer cancel()
+
+	proxyCfg := e.resolveProxy(checkCtx)
+	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
+	registries := e.resolvedNpmRegistries()
+	targetOS := e.resolvedTargetOS(nil)
+
+	type target struct {
+		agentID string
+		pkg     string
+		curVer  string
+	}
+	var targets []target
+	for _, a := range e.registry().List() {
+		meta := a.Meta()
+		pkg := strings.TrimSpace(meta.NpmPackage)
+		if pkg == "" {
+			continue
+		}
+		deps := e.agentRuntimeDeps(a, nil, nil, targetOS, e.DetectOpts)
+		lookFn := deps.LookToolFn
+		if lookFn == nil {
+			lookFn = detect.LookTool
+		}
+		var extraDirs []string
+		if mdir := e.managedInstallDirForAdapter(a); mdir != "" {
+			extraDirs = []string{mdir, filepath.Join(mdir, "bin")}
+		}
+		if _, ver, ok := lookFn(checkCtx, meta.BinaryName, extraDirs, "--version"); ok {
+			targets = append(targets, target{agentID: meta.ID, pkg: pkg, curVer: ver})
+		}
+	}
+	if len(targets) == 0 {
+		return out
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, t := range targets {
+		wg.Add(1)
+		go func(tr target) {
+			defer wg.Done()
+			remoteVer, _, err := install.FetchLatestNpmVersion(checkCtx, client, registries, tr.pkg)
+			if err != nil || strings.TrimSpace(remoteVer) == "" {
+				return
+			}
+			curSemVer, hasSemVer := selfupdate.ExtractSemVer(tr.curVer)
+			avail := false
+			if hasSemVer {
+				if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
+					avail = upd
+				} else {
+					avail = strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
+				}
+			} else if strings.TrimSpace(tr.curVer) != "" {
+				avail = strings.TrimSpace(remoteVer) != strings.TrimSpace(tr.curVer)
+			}
+			mu.Lock()
+			out[tr.agentID] = CLIUpdateInfo{
+				LatestVersion:   strings.TrimSpace(remoteVer),
+				UpdateAvailable: avail,
+			}
+			mu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+	return out
 }
 
 func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {

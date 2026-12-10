@@ -63,6 +63,7 @@ type JSONProbeOptions struct {
 // JSONProbeResponse holds the bounded HTTP response and parsed error-envelope metadata.
 type JSONProbeResponse struct {
 	StatusCode      int
+	ContentType     string
 	Body            []byte
 	RequestID       string
 	Latency         time.Duration
@@ -140,6 +141,7 @@ func DoJSONProbe(ctx context.Context, opts JSONProbeOptions) (*JSONProbeResponse
 	hasErr, errMsg := InspectJSONErrorPayload(data, opts.Secrets...)
 	return &JSONProbeResponse{
 		StatusCode:      resp.StatusCode,
+		ContentType:     resp.Header.Get("Content-Type"),
 		Body:            data,
 		RequestID:       reqID,
 		Latency:         time.Since(start),
@@ -149,8 +151,9 @@ func DoJSONProbe(ctx context.Context, opts JSONProbeOptions) (*JSONProbeResponse
 	}, proxyCfg, nil
 }
 
-// InspectJSONErrorPayload detects upstream JSON error envelopes (`{"error": ...}` or
-// `{"type": "error"}`) and extracts a redacted, terminal-safe error message.
+// InspectJSONErrorPayload detects upstream JSON error envelopes (`{"error": ...}`,
+// `{"type": "error"}`, Cloudflare `{"success": false, "errors": [...]}`, or domestic
+// gateway `{"code": 402, "msg": ...}`) and extracts a redacted, terminal-safe error message.
 func InspectJSONErrorPayload(body []byte, secrets ...string) (hasError bool, message string) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
@@ -163,6 +166,25 @@ func InspectJSONErrorPayload(body []byte, secrets ...string) (hasError bool, mes
 		var t string
 		if json.Unmarshal(rawType, &t) == nil && strings.EqualFold(strings.TrimSpace(t), "error") {
 			hasError = true
+		}
+	}
+	if rawSuccess, ok := obj["success"]; ok {
+		var okBool bool
+		if json.Unmarshal(rawSuccess, &okBool) == nil && !okBool {
+			hasError = true
+		}
+	}
+	if !hasError {
+		if rawCode, ok := obj["code"]; ok {
+			var numCode int
+			if json.Unmarshal(rawCode, &numCode) == nil && numCode != 0 && (numCode < 200 || numCode >= 300) {
+				_, hasData := obj["data"]
+				_, hasOutput := obj["output"]
+				_, hasContent := obj["content"]
+				if !hasData && !hasOutput && !hasContent {
+					hasError = true
+				}
+			}
 		}
 	}
 	return hasError, sanitizeAPIErrorMessage(extractErrorText(obj), secrets...)
@@ -197,6 +219,22 @@ func extractErrorText(obj map[string]json.RawMessage) string {
 			}
 			if nested.Code != nil {
 				return fmt.Sprint(nested.Code)
+			}
+		}
+	}
+	if rawErrors, ok := obj["errors"]; ok {
+		var items []struct {
+			Message string `json:"message"`
+			Msg     string `json:"msg"`
+		}
+		if json.Unmarshal(rawErrors, &items) == nil {
+			for _, it := range items {
+				if s := strings.TrimSpace(it.Message); s != "" {
+					return s
+				}
+				if s := strings.TrimSpace(it.Msg); s != "" {
+					return s
+				}
 			}
 		}
 	}
@@ -358,12 +396,21 @@ func IsQuotaLikelyError(statusCode int, upstreamMsg string) bool {
 		return false
 	}
 	for _, kw := range []string{
-		"insufficient_quota", "quota", "balance", "credit", "billing", "arrears",
-		"余额", "额度", "欠费", "预扣费", "充值",
+		"insufficient_quota", "exceeded your current quota", "out of quota",
+		"quota exhausted", "remaining quota", "balance", "credit", "billing", "arrear",
+		"余额", "额度", "欠费", "预扣费", "充值", "资源包", "可用金额",
 	} {
 		if strings.Contains(lower, kw) {
 			return true
 		}
+	}
+	if strings.Contains(lower, "quota exceeded") {
+		for _, rl := range []string{"rate limit", "rpm", "tpm", "requests per minute", "too many requests", "concurrent"} {
+			if strings.Contains(lower, rl) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -382,6 +429,20 @@ func ClassifyHTTPAPIError(status int, errMsg, reqID string, opts HTTPErrorOption
 // ClassifyHTTPError maps an upstream HTTP status code and scrubbed error payload into a UserError.
 func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) *ui.UserError {
 	suffix := FormatAPIErrorSuffix(errMsg, reqID)
+	if IsQuotaLikelyError(status, errMsg) {
+		title := "账户余额或额度不足"
+		if opts.LiveProbe {
+			title = "真实验活失败：账户余额或额度不足"
+		}
+		return &ui.UserError{
+			Title: title,
+			Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
+			Fix: []string{
+				"请登录服务商后台检查账户余额、资源包或预扣费设置（0 元/欠费会导致接口被拒）。",
+				"充值或恢复额度后重试即可。",
+			},
+		}
+	}
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if opts.LiveProbe {
@@ -399,10 +460,15 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		if opts.LiveProbe {
 			return &ui.UserError{
-				Title: "真实验活失败：账户余额不足或触发限流",
+				Title: "真实验活失败：触发频率限制或限流",
 				Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-				Fix:   []string{"请登录服务商后台检查账户余额或额度是否充足。", "如为频率限制，请稍等几秒后重新运行 agent-onboard verify。"},
+				Fix:   []string{"请稍等几秒后重新运行 agent-onboard verify。", "如持续触发限流，请检查服务商后台并发/RPM 限制。"},
 			}
+		}
+		return &ui.UserError{
+			Title: "服务商接口触发频率限制（HTTP 429）",
+			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", opts.Endpoint, status, suffix),
+			Fix:   []string{"请稍等几秒后重试，或检查服务商后台并发/RPM 限流策略。"},
 		}
 	case http.StatusNotFound:
 		if opts.LiveProbe {

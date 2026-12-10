@@ -39,10 +39,13 @@ const (
 	wmMove       = 0x0003
 	wmSize       = 0x0005
 	wmClose      = 0x0010
+	wmQuit       = 0x0012
 	wmNCCalcSize = 0x0083
 	wmNCLBtnDown = 0x00A1
 	wmMoving     = 0x0216
 	wmDPIChanged = 0x02E0
+
+	pmRemove = 0x0001
 
 	htCaption = 2
 
@@ -87,6 +90,7 @@ var (
 	procDestroyWindow                 = modUser32.NewProc("DestroyWindow")
 	procPostQuitMessage               = modUser32.NewProc("PostQuitMessage")
 	procGetMessageW                   = modUser32.NewProc("GetMessageW")
+	procPeekMessageW                  = modUser32.NewProc("PeekMessageW")
 	procTranslateMessage              = modUser32.NewProc("TranslateMessage")
 	procDispatchMessageW              = modUser32.NewProc("DispatchMessageW")
 	procPostMessageW                  = modUser32.NewProc("PostMessageW")
@@ -449,6 +453,7 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 	winHandle := &win32NativeWindow{}
 	winHandle.hwnd.Store(hwnd)
 
+	embedSucceeded := false
 	defer func() {
 		chromium.ShuttingDown()
 		if ctrl := chromium.GetController(); ctrl != nil {
@@ -462,15 +467,19 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		if onDestroyed != nil {
 			onDestroyed()
 		}
-		if onClosed != nil {
+		if embedSucceeded && onClosed != nil {
 			onClosed()
 		}
 	}()
 
 	if !chromium.Embed(hwnd) {
 		_, _, _ = procDestroyWindow.Call(hwnd)
+		// Drain any WM_QUIT posted by WM_DESTROY so the thread message queue stays clean.
+		var qMsg winMsg
+		_, _, _ = procPeekMessageW.Call(uintptr(unsafe.Pointer(&qMsg)), 0, wmQuit, wmQuit, pmRemove)
 		return errors.New("WebView2 Embed 初始化失败")
 	}
+	embedSucceeded = true
 
 	if settings, sErr := chromium.GetSettings(); sErr == nil && settings != nil {
 		_ = settings.PutIsStatusBarEnabled(false)

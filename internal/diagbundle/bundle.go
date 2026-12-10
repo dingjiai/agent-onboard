@@ -486,6 +486,15 @@ func newBundlePathMasker(opts Options) *redact.PathMasker {
 	if strings.TrimSpace(opts.CodexHome) != "" {
 		agentHomes = append(agentHomes, opts.CodexHome)
 	}
+	var extraRules []redact.PathRule
+	addShort := func(rawPath, placeholder string) {
+		if alias := shortPathAlias(rawPath); alias != "" {
+			extraRules = append(extraRules, redact.PathRule{Path: alias, Placeholder: placeholder})
+		}
+	}
+	addShort(userHome, redact.PlaceholderHome)
+	addShort(opts.AppHome, redact.PlaceholderAppHome)
+	addShort(tempDir, redact.PlaceholderTemp)
 	return redact.NewPathMasker(redact.PathMaskerOptions{
 		UserHome:      userHome,
 		AppHome:       opts.AppHome,
@@ -493,6 +502,7 @@ func newBundlePathMasker(opts Options) *redact.PathMasker {
 		LocalAppData:  os.Getenv("LOCALAPPDATA"),
 		AppData:       os.Getenv("APPDATA"),
 		AgentHomes:    agentHomes,
+		ExtraRules:    extraRules,
 		CaseSensitive: runtime.GOOS != "windows",
 	})
 }

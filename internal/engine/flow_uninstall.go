@@ -43,13 +43,20 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
-		st, err := state.Load(e.AppHome, e.Version)
-		if err != nil {
-			if errors.Is(err, state.ErrCorruptState) {
-				e.UI.Warn("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。")
-				st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-			} else {
-				return err
+		var st *state.State
+		statePath := filepath.Join(e.AppHome, "state.json")
+		if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && state.HasManagedDirs(e.AppHome) {
+			st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+		} else {
+			var err error
+			st, err = state.Load(e.AppHome, e.Version)
+			if err != nil {
+				if errors.Is(err, state.ErrCorruptState) {
+					e.UI.Warn("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。")
+					st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+				} else {
+					return err
+				}
 			}
 		}
 

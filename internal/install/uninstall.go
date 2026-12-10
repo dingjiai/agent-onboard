@@ -395,6 +395,7 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 
 	for _, rel := range []string{
 		"agents",
+		"companions",
 		"runtimes",
 		"cache",
 		"logs",
@@ -403,6 +404,7 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	} {
 		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(appHome, rel))
 	}
+	_ = fsutil.RemoveAllWithRetry(filepath.Join(os.TempDir(), "agent-onboard-wv2"))
 
 	sweepStaleManagedBinDir(appHome, binDir)
 

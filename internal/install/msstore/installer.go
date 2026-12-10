@@ -10,10 +10,13 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,13 +143,18 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	}
 
 	if customURL := strings.TrimSpace(c.CustomMSIXURL); customURL != "" {
-		c.info("正在从自定义镜像下载 Codex App 安装包...")
-		if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir); err == nil {
-			res.Channel, res.Detail = ChannelCustomMirror, "已通过自定义镜像安装 Codex App（免管理员）"
-			return res, nil
-		} else {
+		if err := validateCustomMSIXURL(customURL); err != nil {
 			res.Attempts = append(res.Attempts, "自定义镜像："+err.Error())
-			c.warn("自定义镜像安装未成功，将自动切换下一级官方通道：" + err.Error())
+			c.warn("自定义镜像地址未通过安全校验，将自动切换下一级官方通道：" + err.Error())
+		} else {
+			c.info("正在从自定义镜像下载 Codex App 安装包...")
+			if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir); err == nil {
+				res.Channel, res.Detail = ChannelCustomMirror, "已通过自定义镜像安装 Codex App（免管理员）"
+				return res, nil
+			} else {
+				res.Attempts = append(res.Attempts, "自定义镜像："+err.Error())
+				c.warn("自定义镜像安装未成功，将自动切换下一级官方通道：" + err.Error())
+			}
 		}
 	}
 
@@ -231,6 +239,7 @@ func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	}
 	mainPath := filepath.Join(cacheDir, "codex-app.msix")
 	defer os.Remove(mainPath)
+	defer os.Remove(mainPath + ".part")
 
 	if err := download.FetchFile(ctx, download.Options{
 		URL: mainURL, DestPath: mainPath, SkipSHA256: true, HTTPClient: c.httpClient(), Progress: c.Progress,
@@ -241,6 +250,7 @@ func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	var depPaths []string
 	for i, du := range depURLs {
 		depPath := filepath.Join(cacheDir, fmt.Sprintf("dep-%d.appx", i))
+		defer os.Remove(depPath + ".part")
 		if err := download.FetchFile(ctx, download.Options{
 			URL: du, DestPath: depPath, SkipSHA256: true, HTTPClient: c.httpClient(),
 		}); err != nil {
@@ -362,7 +372,9 @@ func (c *CodexAppInstaller) fe3Base() string {
 }
 
 func (c *CodexAppInstaller) postSOAP(ctx context.Context, endpoint, body string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString(body))
+	soapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(soapCtx, http.MethodPost, endpoint, bytes.NewBufferString(body))
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +467,8 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 	}
 
 	var mainRev *fe3Revision
-	var deps []fe3Revision
+	bestDeps := map[string]fe3Revision{}
+	var depOrder []string
 	for _, match := range xmlUpdateInfoRegex.FindAllSubmatch(raw, -1) {
 		inner := xmlInnerXmlRegex.FindSubmatch(match[1])
 		if len(inner) != 2 {
@@ -472,19 +485,92 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 		}
 		rev := fe3Revision{UpdateID: uidM[1], RevisionNumber: revM[1], PackageName: monM[1]}
 		if strings.Contains(lower, "openai") || strings.Contains(lower, "codex") || strings.Contains(lower, "chatgpt") {
-			if mainRev == nil || strings.Contains(lower, "_"+wantArch+"_") {
+			if mainRev == nil || (strings.Contains(lower, "_"+wantArch+"_") && compareMonikerVersion(rev.PackageName, mainRev.PackageName) >= 0) {
 				copyRev := rev
 				mainRev = &copyRev
 			}
-		} else if strings.Contains(lower, "vclibs") || strings.Contains(lower, "windowsappruntime") || strings.Contains(lower, "ui.xaml") {
+		} else if strings.Contains(lower, "vclibs") || strings.Contains(lower, "windowsappruntime") || strings.Contains(lower, "ui.xaml") || strings.Contains(lower, "net.native") {
 			rev.IsDependency = true
-			deps = append(deps, rev)
+			familyKey := monikerFamilyKey(rev.PackageName)
+			if prev, exists := bestDeps[familyKey]; !exists {
+				depOrder = append(depOrder, familyKey)
+				bestDeps[familyKey] = rev
+			} else if compareMonikerVersion(rev.PackageName, prev.PackageName) > 0 {
+				bestDeps[familyKey] = rev
+			}
 		}
 	}
 	if mainRev == nil {
 		return nil, nil
 	}
-	return append([]fe3Revision{*mainRev}, deps...), nil
+	out := make([]fe3Revision, 0, 1+len(depOrder))
+	out = append(out, *mainRev)
+	for _, k := range depOrder {
+		out = append(out, bestDeps[k])
+	}
+	return out, nil
+}
+
+func validateCustomMSIXURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return errors.New("自定义 MSIX 地址格式无效")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return nil
+	}
+	if scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" {
+			return nil
+		}
+		if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
+			return nil
+		}
+	}
+	return errors.New("出于安全要求，自定义 MSIX 地址必须使用 HTTPS（本地回环地址除外）")
+}
+
+func monikerFamilyKey(moniker string) string {
+	parts := strings.Split(moniker, "_")
+	if len(parts) >= 3 {
+		return strings.ToLower(parts[0] + "_" + parts[2])
+	}
+	return strings.ToLower(parts[0])
+}
+
+func compareMonikerVersion(a, b string) int {
+	parse := func(m string) []int {
+		parts := strings.Split(m, "_")
+		if len(parts) < 2 {
+			return nil
+		}
+		segs := strings.Split(parts[1], ".")
+		out := make([]int, len(segs))
+		for i, s := range segs {
+			out[i], _ = strconv.Atoi(s)
+		}
+		return out
+	}
+	va, vb := parse(a), parse(b)
+	n := max(len(va), len(vb))
+	for i := 0; i < n; i++ {
+		var ai, bi int
+		if i < len(va) {
+			ai = va[i]
+		}
+		if i < len(vb) {
+			bi = vb[i]
+		}
+		if ai != bi {
+			if ai > bi {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
 }
 
 type fileLocationResp struct {

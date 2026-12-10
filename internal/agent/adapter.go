@@ -148,6 +148,19 @@ type RuntimeDeps struct {
 	ConfigWriterOverride config.Writer
 }
 
+// ConfigSnapshot caches read-only configuration metadata gathered during detection
+// so inspection views never re-read config files from disk a second time.
+type ConfigSnapshot struct {
+	ConfigDir     string
+	ConfigPaths   []string
+	ConfigExists  bool
+	HasBackup     bool
+	Configured    bool
+	BaseURL       string
+	Model         string
+	KeyConfigured bool
+}
+
 // DetectResult summarizes per-agent environment detection findings.
 type DetectResult struct {
 	AgentID          string
@@ -159,6 +172,7 @@ type DetectResult struct {
 	CompanionVersion string
 	Configured       bool
 	NeedsInstall     bool
+	ConfigSnapshot   *ConfigSnapshot
 	InstallNotice    *detect.CheckItem
 	CheckItems       []detect.CheckItem
 	ExtraNotes       []string
