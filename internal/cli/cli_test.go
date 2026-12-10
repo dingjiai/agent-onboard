@@ -1088,17 +1088,17 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	if err != nil || !invHelp.ShowHelp || invHelp.JSONMode || invHelp.EnableDiagLog || invHelp.ShowBundleHint {
 		t.Fatalf("unexpected `doctor --json -help` invocation: %+v err=%v", invHelp, err)
 	}
-	if invTerm := InspectInvocation([]string{"doctor", "--", "--json"}); invTerm.JSONMode {
+	if invTerm, _ := Parse([]string{"doctor", "--", "--json"}); invTerm.JSONMode {
 		t.Fatalf("`doctor -- --json` must not set JSONMode=true: %+v", invTerm)
 	}
 	invBundleDashH, err := Parse([]string{"doctor", "--bundle-out", "-h"})
-	if err != nil || invBundleDashH.ShowHelp || !invBundleDashH.BundleMode || invBundleDashH.Doctor.BundleOut != "-h" {
+	if err != nil || invBundleDashH.ShowHelp || !invBundleDashH.Doctor.Bundle || invBundleDashH.Doctor.BundleOut != "-h" {
 		t.Fatalf("`doctor --bundle-out -h` must treat `-h` as bundle-out path, got %+v err=%v", invBundleDashH, err)
 	}
 
 	// 4. `configure --allow-insecure-http` parses cleanly into typed ConfigureOptions and dispatches through narrow EngineRunner.
 	invInsecure, err := Parse([]string{"configure", "--agent", "codex", "--base-url", "http://example.com/v1", "--yes", "--allow-insecure-http"})
-	if err != nil || !invInsecure.AllowInsecureHTTP || !invInsecure.Configure.AllowInsecureHTTP {
+	if err != nil || !invInsecure.Configure.AllowInsecureHTTP {
 		t.Fatalf("expected --allow-insecure-http parsed cleanly into ConfigureOptions, got %+v err=%v", invInsecure, err)
 	}
 

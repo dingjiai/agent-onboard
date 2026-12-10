@@ -229,7 +229,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 	if !slices.Contains(st.Runtimes["node"].UsedBy, "codex") {
 		t.Fatalf("expected codex registered in node runtime UsedBy: %v", st.Runtimes["node"].UsedBy)
 	}
-	if !st.HasAgentStep("codex", "install") {
+	if !slices.Contains(ag.CompletedSteps, "install") {
 		t.Fatalf("expected codex install step recorded")
 	}
 

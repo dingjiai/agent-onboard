@@ -147,17 +147,6 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			}
 			e.printModularMenuReturnHint()
 
-		case "4t", "4T":
-			invalidAttempts = 0
-			eof, err := e.runMenuVerify(ctx, true)
-			if eof {
-				return nil
-			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
 		case "5":
 			invalidAttempts = 0
 			eof, err := e.runMenuWorkspace(ctx)
@@ -204,23 +193,69 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 }
 
 func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
-	installed, _ := e.installedAgentsForWorkspace(ctx)
-	if len(installed) == 0 {
+	type launchChoice struct {
+		agentID  string
+		clientID string
+		kind     string
+		name     string
+	}
+	var choices []launchChoice
+	if summary, iErr := e.InspectDevice(ctx); iErr == nil && summary != nil {
+		for _, ag := range summary.Agents {
+			for _, cl := range ag.Clients {
+				if !cl.Installed {
+					continue
+				}
+				choices = append(choices, launchChoice{
+					agentID:  ag.AgentID,
+					clientID: cl.ID,
+					kind:     cl.Kind,
+					name:     cl.Name,
+				})
+			}
+		}
+	}
+	if len(choices) == 0 {
+		installed, _ := e.installedAgentsForWorkspace(ctx)
+		for _, a := range installed {
+			choices = append(choices, launchChoice{
+				agentID:  a.Meta().ID,
+				clientID: a.Meta().ID,
+				kind:     "cli",
+				name:     a.Meta().DisplayName,
+			})
+		}
+	}
+	if len(choices) == 0 {
 		e.UI.Warn("当前尚未检测到已安装的 AI 助手，请先在主菜单选择 [2] 安装组件。")
 		return false, nil
 	}
-	target, ok, isEOF := e.pickQuickMenuActionTarget(installed)
-	if isEOF {
-		return true, nil
+	picked := choices[0]
+	if len(choices) > 1 {
+		var parts []string
+		for i, c := range choices {
+			parts = append(parts, fmt.Sprintf("[%d] %s", i+1, c.name))
+		}
+		parts = append(parts, "[0] 返回")
+		e.UI.Println("\n请选择要启动的客户端：" + strings.Join(parts, "   "))
+		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", len(choices)), len(choices))
+		if isEOF {
+			return true, nil
+		}
+		if idx == 0 {
+			return false, nil
+		}
+		picked = choices[idx-1]
 	}
-	if !ok || target == nil {
-		return false, nil
-	}
-	dir, launchErr := e.LaunchWorkspace(ctx, target.Meta().ID)
+	dir, launchErr := e.LaunchClient(ctx, picked.agentID, picked.clientID)
 	if launchErr != nil {
 		return false, launchErr
 	}
-	e.UI.OK(fmt.Sprintf("已为你打开 %s 终端并进入工作目录：%s", target.Meta().DisplayName, dir))
+	if picked.kind == "app" {
+		e.UI.OK(fmt.Sprintf("已为你启动 %s 桌面客户端。", picked.name))
+	} else {
+		e.UI.OK(fmt.Sprintf("已为你打开 %s 终端并进入工作目录：%s", picked.name, dir))
+	}
 	return false, nil
 }
 
@@ -644,28 +679,6 @@ func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target a
 		return nil, false, false
 	}
 	return configured[idx-1], true, false
-}
-
-func (e *Engine) promptUninstallScope(targets []agent.Adapter) (opts UninstallOptions, ok bool, eof bool) {
-	allChoice := len(targets) + 1
-	var parts []string
-	for i, a := range targets {
-		parts = append(parts, fmt.Sprintf("[%d] 仅卸载 %s", i+1, a.Meta().DisplayName))
-	}
-	parts = append(parts, fmt.Sprintf("[%d] 全部还原并彻底卸载", allChoice))
-	parts = append(parts, "[0] 返回")
-	e.UI.Println("\n请选择要卸载的助手：" + strings.Join(parts, "   "))
-	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", allChoice), allChoice)
-	if isEOF {
-		return UninstallOptions{}, false, true
-	}
-	if idx == 0 {
-		return UninstallOptions{}, false, false
-	}
-	if idx == allChoice {
-		return UninstallOptions{All: true}, true, false
-	}
-	return UninstallOptions{Agent: targets[idx-1].Meta().ID}, true, false
 }
 
 func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {

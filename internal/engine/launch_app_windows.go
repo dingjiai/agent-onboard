@@ -66,15 +66,7 @@ func parseFirstAppIDFromManifest(data []byte) (string, bool) {
 }
 
 func extractStorePackageFullName(location string) (string, bool) {
-	s := strings.TrimSpace(location)
-	if !strings.HasPrefix(s, "Microsoft Store (") || !strings.HasSuffix(s, ")") {
-		return "", false
-	}
-	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "Microsoft Store ("), ")"))
-	if inner == "" {
-		return "", false
-	}
-	return inner, true
+	return extractStorePackageInner(location)
 }
 
 func resolveStoreAUMIDFromRegistry(pkgFullName string) (string, bool) {

@@ -35,11 +35,6 @@ func New() *Adapter {
 	return &Adapter{}
 }
 
-// InstallDir returns the isolated managed npm prefix for Claude Code under appHome.
-func InstallDir(appHome string) string {
-	return agent.ManagedInstallDir(appHome, ManagedSubdir)
-}
-
 func (a *Adapter) npmSpec() agent.NpmAgentSpec {
 	return agent.NpmAgentSpec{
 		AgentID:       AgentID,

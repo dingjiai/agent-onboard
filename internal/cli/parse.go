@@ -32,18 +32,16 @@ const (
 
 // Invocation is the single-pass parsed representation of CLI arguments.
 type Invocation struct {
-	Command           CommandKind
-	HelpTopic         CommandKind
-	Agent             string
-	WorkspaceClient   string
-	ShowHelp          bool
-	ShowVersion       bool
-	ForceCLI          bool
-	JSONMode          bool
-	BundleMode        bool
-	EnableDiagLog     bool
-	ShowBundleHint    bool
-	AllowInsecureHTTP bool
+	Command         CommandKind
+	HelpTopic       CommandKind
+	Agent           string
+	WorkspaceClient string
+	ShowHelp        bool
+	ShowVersion     bool
+	ForceCLI        bool
+	JSONMode        bool
+	EnableDiagLog   bool
+	ShowBundleHint  bool
 
 	Doctor    engine.DoctorOptions
 	Install   engine.InstallOptions
@@ -87,7 +85,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 				inv.Doctor.Bundle = true
 			}
 			inv.JSONMode = inv.Doctor.JSON
-			inv.BundleMode = inv.Doctor.Bundle
 			inv.EnableDiagLog = !inv.Doctor.JSON
 			inv.ShowBundleHint = !inv.Doctor.JSON && !inv.Doctor.Bundle
 		},
@@ -101,7 +98,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 		bind: bindConfigureFlags,
 		finalize: func(inv *Invocation) {
 			inv.Configure.Agent = inv.Agent
-			inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
 		},
 	},
 	"verify": {
@@ -113,7 +109,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 		},
 		finalize: func(inv *Invocation) {
 			inv.Verify.Agent = inv.Agent
-			inv.AllowInsecureHTTP = inv.Verify.AllowInsecureHTTP
 		},
 	},
 	"workspace": {
@@ -158,7 +153,6 @@ var rootFlagsSpec = subcmdSpec{
 	bind: bindConfigureFlags,
 	finalize: func(inv *Invocation) {
 		inv.Configure.Agent = inv.Agent
-		inv.AllowInsecureHTTP = inv.Configure.AllowInsecureHTTP
 		if inv.Configure.Restore {
 			inv.Command = CommandConfigure
 		}
@@ -199,12 +193,6 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 		spec.finalize(&inv)
 	}
 	return inv, nil
-}
-
-// InspectInvocation parses args in a single pass and returns its lifecycle metadata.
-func InspectInvocation(args []string) Invocation {
-	inv, _ := Parse(args)
-	return inv
 }
 
 func helpInvocation(cmd, topic CommandKind) Invocation {

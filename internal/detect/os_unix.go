@@ -4,8 +4,6 @@ package detect
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"syscall"
 )
@@ -28,17 +26,7 @@ func FreeDiskBytes(path string) (uint64, error) {
 	if p == "" {
 		p = "/"
 	}
-	p = filepath.Clean(p)
-	for {
-		if _, err := os.Stat(p); err == nil {
-			break
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			break
-		}
-		p = parent
-	}
+	p, _, _ = nearestExistingAncestor(p)
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(p, &st); err != nil {
 		return 0, err

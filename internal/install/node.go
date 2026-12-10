@@ -1,22 +1,19 @@
 package install
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -33,8 +30,6 @@ var fetchTextRetryDelay = time.Second
 // exposed for deterministic unit tests.
 var nodeVersionProbeTimeout = 10 * time.Second
 
-var reNodeVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
 	AppHome       string
@@ -49,9 +44,6 @@ type NodeInstaller struct {
 	TargetArch    string
 	Progress      download.ProgressFunc
 }
-
-func (n *NodeInstaller) ID() string          { return "node" }
-func (n *NodeInstaller) DisplayName() string { return "Node.js LTS（便携免管理员版）" }
 
 type nodeIndexEntry struct {
 	Version string          `json:"version"`
@@ -239,44 +231,15 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 	return zipPath, nil
 }
 
-// Uninstall removes the managed portable Node directory (and any .old / .staging leftovers)
-// strictly within AppHome.
-func (n *NodeInstaller) Uninstall(_ context.Context) error {
-	return uninstallManagedRuntime(n.AppHome, "node", "Node.js", n.State)
-}
-
-type parsedNodeTriplet struct {
-	raw   string
-	major uint64
-	minor uint64
-	patch uint64
-}
-
-func parseNodeVersionTriplet(ver string) (parsedNodeTriplet, bool) {
-	if !reNodeVersion.MatchString(ver) {
-		return parsedNodeTriplet{}, false
+func parseNodeVersionTriplet(ver string) (selfupdate.SemVer, bool) {
+	if !strings.HasPrefix(ver, "v") {
+		return selfupdate.SemVer{}, false
 	}
-	parts := strings.Split(ver[1:], ".")
-	if len(parts) != 3 {
-		return parsedNodeTriplet{}, false
+	sv, err := selfupdate.ParseSemVer(ver)
+	if err != nil || !sv.IsStable() || sv.Build != "" {
+		return selfupdate.SemVer{}, false
 	}
-	maj, err1 := strconv.ParseUint(parts[0], 10, 64)
-	min, err2 := strconv.ParseUint(parts[1], 10, 64)
-	pat, err3 := strconv.ParseUint(parts[2], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return parsedNodeTriplet{}, false
-	}
-	return parsedNodeTriplet{raw: ver, major: maj, minor: min, patch: pat}, true
-}
-
-func compareNodeTriplet(a, b parsedNodeTriplet) int {
-	if c := cmp.Compare(a.major, b.major); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.minor, b.minor); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.patch, b.patch)
+	return sv, true
 }
 
 func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, requiredFileTag string) (string, error) {
@@ -294,8 +257,8 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(text, "\xef\xbb\xbf")), &entries); err != nil {
 		return "", fmt.Errorf("解析 Node.js 版本索引失败：%w", err)
 	}
-	var best parsedNodeTriplet
-	hasBest := false
+	var best selfupdate.SemVer
+	bestRaw := ""
 	for _, entry := range entries {
 		if entry.isLTS() && entry.hasFile(requiredFileTag) {
 			ver := strings.TrimSpace(entry.Version)
@@ -303,17 +266,17 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 			if !ok {
 				return "", fmt.Errorf("镜像源返回了非法的 Node.js 版本号：%q", entry.Version)
 			}
-			if parsed.major < minSupportedNodeMajor {
+			if parsed.Major < minSupportedNodeMajor {
 				continue
 			}
-			if !hasBest || compareNodeTriplet(parsed, best) > 0 {
+			if bestRaw == "" || parsed.Compare(best) > 0 {
 				best = parsed
-				hasBest = true
+				bestRaw = ver
 			}
 		}
 	}
-	if hasBest {
-		return best.raw, nil
+	if bestRaw != "" {
+		return bestRaw, nil
 	}
 	return "", &ui.UserError{
 		Title: "未在镜像源找到匹配的 Node.js LTS 便携包",
@@ -323,54 +286,15 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 }
 
 func fetchText(ctx context.Context, client *http.Client, targetURL string) (string, error) {
-	const maxAttempts = 3
-	var lastErr error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		text, err := fetchTextOnce(ctx, client, targetURL)
-		if err == nil {
-			return text, nil
-		}
-		lastErr = err
-		if !download.IsRetryableError(err) {
-			break
-		}
-		if attempt < maxAttempts && ctx.Err() == nil {
-			delay := time.Duration(attempt) * fetchTextRetryDelay
-			if delay > 0 {
-				t := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return "", ctx.Err()
-				case <-t.C:
-				}
-			}
-		}
-	}
-	return "", lastErr
-}
-
-func fetchTextOnce(ctx context.Context, client *http.Client, targetURL string) (string, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	body, err := download.FetchBytesFromMirrors(ctx, []string{targetURL}, download.FetchBytesOptions{
+		Client:         client,
+		MaxBytes:       maxNodeIndexTextBytes,
+		Timeout:        15 * time.Second,
+		MaxAttempts:    3,
+		RetryBaseDelay: fetchTextRetryDelay,
+	})
 	if err != nil {
 		return "", err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", &download.HTTPStatusError{StatusCode: resp.StatusCode}
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNodeIndexTextBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if len(b) > maxNodeIndexTextBytes {
-		return "", fmt.Errorf("远端文本响应超过 %d MiB 安全上限", maxNodeIndexTextBytes>>20)
-	}
-	return string(b), nil
+	return string(body), nil
 }

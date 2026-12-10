@@ -444,6 +444,164 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         return @{ Ok = $false; Hash = ''; Fatal = $false; Err = "SHA-256 computation failed: $firstErr" }
     }
 
+    function Get-AllowedCandidateUrls {
+        param(
+            [Parameter(Mandatory = $true)]$Artifact,
+            [Parameter(Mandatory = $true)][bool]$AllowLocalHttp
+        )
+        $rawUrls = @()
+        $artUrls = Get-Prop $Artifact 'urls'
+        if ($artUrls) {
+            foreach ($u in @($artUrls)) {
+                if ($u) {
+                    $cleanU = "$u" -replace '^\s+|\s+$', ''
+                    if ($cleanU -and ($rawUrls -notcontains $cleanU)) { $rawUrls += $cleanU }
+                }
+            }
+        }
+        $artUrl = Get-Prop $Artifact 'url'
+        if ($artUrl) {
+            $cleanUrl = "$artUrl" -replace '^\s+|\s+$', ''
+            if ($cleanUrl -and ($rawUrls -notcontains $cleanUrl)) { $rawUrls += $cleanUrl }
+        }
+        $allowed = @()
+        $rejected = @()
+        foreach ($u in $rawUrls) {
+            $isHttps = ($u -match '^https://')
+            $isAllowedLocal = ($AllowLocalHttp -and (Test-LoopbackHttpUrl $u))
+            if ($isHttps -or $isAllowedLocal) { $allowed += $u } else { $rejected += $u }
+        }
+        return @{ Allowed = $allowed; Rejected = $rejected }
+    }
+
+    function Invoke-MirrorFetchWithRetry {
+        param(
+            [Parameter(Mandatory = $true)][string[]]$Urls,
+            [Parameter(Mandatory = $true)][int]$TimeoutSec,
+            [Parameter(Mandatory = $true)][bool]$AllowLocalHttp,
+            [Parameter(Mandatory = $true)][string]$LangMode,
+            [Parameter(Mandatory = $true)][hashtable]$NetState,
+            [string]$OutDir = '',
+            [string]$OutFileName = '',
+            [string]$Label = 'Download',
+            [scriptblock]$Validate = $null
+        )
+        $errors = @()
+        $outFullPath = if ($OutDir -and $OutFileName) { Join-Path $OutDir $OutFileName } else { '' }
+        for ($uIdx = 0; $uIdx -lt $Urls.Count; $uIdx++) {
+            $url = $Urls[$uIdx]
+            $fatal = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                $inNetCall = $false
+                try {
+                    $payload = $null
+                    if ($outFullPath) {
+                        if (Test-Path -LiteralPath $outFullPath) {
+                            Remove-Item -LiteralPath $outFullPath -Force -ErrorAction SilentlyContinue
+                        }
+                        Push-Location -LiteralPath $OutDir
+                        $dlResp = $null
+                        try {
+                            if ($NetState['DirectMode'] -eq 'curl') {
+                                $inNetCall = $true
+                                $null = Invoke-CurlDirect -CurlPath $NetState['CurlExe'] -Url $url -MaxTime $TimeoutSec -OutFile $OutFileName
+                                $inNetCall = $false
+                            } else {
+                                $dlParams = @{ Uri = $url; OutFile = $OutFileName; PassThru = $true; TimeoutSec = $TimeoutSec }
+                                if ($PSVersionTable.PSVersion.Major -lt 6) { $dlParams['UseBasicParsing'] = $true }
+                                if ($NetState['DirectMode'] -eq 'noproxy') { $dlParams['NoProxy'] = $true }
+                                $inNetCall = $true
+                                $dlResp = Invoke-WebRequest @dlParams
+                                $inNetCall = $false
+                            }
+                        } finally {
+                            Pop-Location
+                        }
+                        if ($NetState['DirectMode'] -ne 'curl') {
+                            Assert-SafeResponseUri -RequestedUrl $url -WebResponse $dlResp -AllowLocalHttp $AllowLocalHttp
+                        }
+                        $payload = $outFullPath
+                    } else {
+                        if ($NetState['DirectMode'] -eq 'curl') {
+                            $inNetCall = $true
+                            $rawLines = Invoke-CurlDirect -CurlPath $NetState['CurlExe'] -Url $url -MaxTime $TimeoutSec
+                            $inNetCall = $false
+                            $payload = ($rawLines -join "`n")
+                        } else {
+                            $reqParams = @{ Uri = $url; TimeoutSec = $TimeoutSec }
+                            if ($PSVersionTable.PSVersion.Major -lt 6) { $reqParams['UseBasicParsing'] = $true }
+                            if ($NetState['DirectMode'] -eq 'noproxy') { $reqParams['NoProxy'] = $true }
+                            $inNetCall = $true
+                            $resp = Invoke-WebRequest @reqParams
+                            $inNetCall = $false
+                            Assert-SafeResponseUri -RequestedUrl $url -WebResponse $resp -AllowLocalHttp $AllowLocalHttp
+                            $rawContent = $resp.Content
+                            $text = ''
+                            if ($rawContent -is [byte[]] -or ($rawContent -is [array] -and $rawContent.Count -gt 0 -and $rawContent[0] -is [byte])) {
+                                $byteArr = [byte[]]$rawContent
+                                $startIdx = 0
+                                if ($byteArr.Length -ge 3 -and $byteArr[0] -eq 0xEF -and $byteArr[1] -eq 0xBB -and $byteArr[2] -eq 0xBF) {
+                                    $startIdx = 3
+                                }
+                                if ($startIdx -lt $byteArr.Length) {
+                                    $slice = if ($startIdx -eq 0) { $byteArr } else { $byteArr[$startIdx..($byteArr.Length - 1)] }
+                                    $text = ([char[]]$slice) -join ''
+                                }
+                            } else {
+                                $text = "$rawContent"
+                                $bomChar = [string][char]0xFEFF
+                                if ($text -like "$bomChar*") {
+                                    $text = $text -replace "^$bomChar", ''
+                                }
+                            }
+                            $payload = $text
+                        }
+                    }
+
+                    if ($null -ne $Validate) {
+                        $valRes = & $Validate $payload $url
+                        if ($valRes -is [hashtable] -and $valRes.ContainsKey('Fatal') -and $valRes['Fatal']) {
+                            $fatal = $true
+                            throw $valRes['Err']
+                        }
+                        return @{ Ok = $true; Value = $valRes; Errors = $errors }
+                    }
+                    return @{ Ok = $true; Value = $payload; Errors = $errors }
+                } catch {
+                    if ($outFullPath -and (Test-Path -LiteralPath $outFullPath)) {
+                        Remove-Item -LiteralPath $outFullPath -Force -ErrorAction SilentlyContinue
+                    }
+                    if ($inNetCall -and $NetState['DirectMode'] -eq 'none') {
+                        $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $LangMode
+                        if ($null -ne $fb) {
+                            $NetState['DirectMode'] = $fb['Mode']
+                            if ($fb['ChangedWebProxy']) {
+                                $NetState['OrigWebProxy'] = $fb['OrigWebProxy']
+                                $NetState['ChangedWebProxy'] = $true
+                            }
+                            $NetState['CurlExe'] = $fb['CurlExe']
+                            $attempt--
+                            continue
+                        }
+                    }
+                    $errMsg = $_.Exception.Message
+                    if (-not $errMsg) { $errMsg = "$_" }
+                    $errors += "${url} (attempt $attempt/3): $errMsg"
+                    if ($fatal) { break }
+                    if ($attempt -lt 3) {
+                        Write-Host "$Label hiccup ($url), retrying ($($attempt + 1)/3) in 2s..." -ForegroundColor Yellow
+                        Start-Sleep -Seconds 2
+                    }
+                }
+            }
+            if ($fatal) { break }
+            if ($uIdx -lt ($Urls.Count - 1)) {
+                Write-Host "Source unavailable ($url), trying next mirror..." -ForegroundColor Yellow
+            }
+        }
+        return @{ Ok = $false; Value = $null; Errors = $errors }
+    }
+
     $forceBootstrap = $false
     if ($env:AGENT_ONBOARD_FORCE) {
         $rawForceEnv = "$($env:AGENT_ONBOARD_FORCE)" -replace '^\s+|\s+$', ''
@@ -493,12 +651,16 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
     $origSecProto = $null
     $changedSecProto = $false
-    $directMode = 'none'
-    $origWebProxy = $null
-    $changedWebProxy = $false
-    $curlExe = ''
+    $netState = @{
+        DirectMode      = 'none'
+        OrigWebProxy    = $null
+        ChangedWebProxy = $false
+        CurlExe         = ''
+    }
     $exePath = $null
     $tmpPath = $null
+    $zipTmpPath = $null
+    $zipExtractDir = $null
     $destDir = $null
     $failed = $false
 
@@ -536,93 +698,37 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             } catch {}
         }
 
-        $localAppData = $env:LOCALAPPDATA
-        if (-not $localAppData -and $env:USERPROFILE) {
-            $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
+        $customHome = ''
+        if ($env:AGENT_ONBOARD_HOME) {
+            $customHome = "$($env:AGENT_ONBOARD_HOME)" -replace '^\s+|\s+$', ''
         }
-        if (-not $localAppData) {
-            throw 'Neither LOCALAPPDATA nor USERPROFILE environment variable is set.'
+        $appHome = ''
+        if ($customHome) {
+            $appHome = $customHome
+        } else {
+            $localAppData = $env:LOCALAPPDATA
+            if (-not $localAppData -and $env:USERPROFILE) {
+                $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
+            }
+            if (-not $localAppData) {
+                throw 'Neither AGENT_ONBOARD_HOME, LOCALAPPDATA, nor USERPROFILE environment variable is set.'
+            }
+            $appHome = Join-Path $localAppData 'agent-onboard'
         }
 
-        $manifest = $null
-        $manifestErrors = @()
-        for ($m = 0; $m -lt $manifestBases.Count; $m++) {
-            $base = $manifestBases[$m]
-            $manifestUrl = "$base/manifest.json"
-            for ($attempt = 1; $attempt -le 3; $attempt++) {
-                $inNetCall = $false
-                try {
-                    if ($directMode -eq 'curl') {
-                        $inNetCall = $true
-                        $rawLines = Invoke-CurlDirect -CurlPath $curlExe -Url $manifestUrl -MaxTime 15
-                        $inNetCall = $false
-                        $manifest = ($rawLines -join "`n") | ConvertFrom-Json
-                    } else {
-                        $reqParams = @{ Uri = $manifestUrl; TimeoutSec = 15 }
-                        if ($PSVersionTable.PSVersion.Major -lt 6) { $reqParams['UseBasicParsing'] = $true }
-                        if ($directMode -eq 'noproxy') { $reqParams['NoProxy'] = $true }
-                        $inNetCall = $true
-                        $manifestResp = Invoke-WebRequest @reqParams
-                        $inNetCall = $false
-                        Assert-SafeResponseUri -RequestedUrl $manifestUrl -WebResponse $manifestResp -AllowLocalHttp $allowLocalHttp
-                        $rawContent = $manifestResp.Content
-                        $manifestText = ''
-                        if ($rawContent -is [byte[]] -or ($rawContent -is [array] -and $rawContent.Count -gt 0 -and $rawContent[0] -is [byte])) {
-                            $byteArr = [byte[]]$rawContent
-                            $startIdx = 0
-                            if ($byteArr.Length -ge 3 -and $byteArr[0] -eq 0xEF -and $byteArr[1] -eq 0xBB -and $byteArr[2] -eq 0xBF) {
-                                $startIdx = 3
-                            }
-                            if ($startIdx -lt $byteArr.Length) {
-                                $slice = if ($startIdx -eq 0) { $byteArr } else { $byteArr[$startIdx..($byteArr.Length - 1)] }
-                                $manifestText = ([char[]]$slice) -join ''
-                            }
-                        } else {
-                            $manifestText = "$rawContent"
-                            $bomChar = [string][char]0xFEFF
-                            if ($manifestText -like "$bomChar*") {
-                                $manifestText = $manifestText -replace "^$bomChar", ''
-                            }
-                        }
-                        $manifest = $manifestText | ConvertFrom-Json
-                    }
-                    if ($manifest -and (Get-Prop $manifest 'artifacts')) {
-                        break
-                    }
-                    throw "Manifest from $manifestUrl is missing artifacts."
-                } catch {
-                    if ($inNetCall -and $directMode -eq 'none') {
-                        $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $langMode
-                        if ($null -ne $fb) {
-                            $directMode = $fb['Mode']
-                            if ($fb['ChangedWebProxy']) {
-                                $origWebProxy = $fb['OrigWebProxy']
-                                $changedWebProxy = $true
-                            }
-                            $curlExe = $fb['CurlExe']
-                            $manifest = $null
-                            $attempt--
-                            continue
-                        }
-                    }
-                    $errMsg = $_.Exception.Message
-                    if (-not $errMsg) { $errMsg = "$_" }
-                    $manifestErrors += "${manifestUrl} (attempt $attempt/3): $errMsg"
-                    $manifest = $null
-                    if ($attempt -lt 3) {
-                        Write-Host "Manifest fetch hiccup ($manifestUrl), retrying ($($attempt + 1)/3) in 2s..." -ForegroundColor Yellow
-                        Start-Sleep -Seconds 2
-                    }
-                }
+        $manifestUrls = @($manifestBases | ForEach-Object { "$_/manifest.json" })
+        $manifestRes = Invoke-MirrorFetchWithRetry -Urls $manifestUrls -TimeoutSec 15 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -Label 'Manifest fetch' -Validate {
+            param($rawText, $reqUrl)
+            $parsed = $rawText | ConvertFrom-Json
+            if (-not $parsed -or -not (Get-Prop $parsed 'artifacts')) {
+                throw "Manifest from $reqUrl is missing artifacts."
             }
-            if ($manifest) { break }
-            if ($m -lt ($manifestBases.Count - 1)) {
-                Write-Host "Mirror $base unavailable, trying next mirror..." -ForegroundColor Yellow
-            }
+            return $parsed
         }
-        if (-not $manifest) {
-            throw "Failed to fetch manifest.json from all mirrors: $($manifestErrors -join '; ')"
+        if (-not $manifestRes['Ok'] -or -not $manifestRes['Value']) {
+            throw "Failed to fetch manifest.json from all mirrors: $($manifestRes['Errors'] -join '; ')"
         }
+        $manifest = $manifestRes['Value']
 
         $manifestVersion = Get-Prop $manifest 'version'
         $manifestVerStr = if ($null -ne $manifestVersion) { "$manifestVersion" -replace '^\s+|\s+$', '' } else { '' }
@@ -645,37 +751,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             throw "Invalid SHA-256 digest '$expectedSha256' for windows/$arch in manifest (expected 64 hex characters)."
         }
 
-        $rawUrls = @()
-        $artUrls = Get-Prop $art 'urls'
-        if ($artUrls) {
-            foreach ($u in @($artUrls)) {
-                if ($u) {
-                    $cleanU = "$u" -replace '^\s+|\s+$', ''
-                    if ($cleanU -and ($rawUrls -notcontains $cleanU)) {
-                        $rawUrls += $cleanU
-                    }
-                }
-            }
-        }
-        $artUrl = Get-Prop $art 'url'
-        if ($artUrl) {
-            $cleanUrl = "$artUrl" -replace '^\s+|\s+$', ''
-            if ($cleanUrl -and ($rawUrls -notcontains $cleanUrl)) {
-                $rawUrls += $cleanUrl
-            }
-        }
-
-        $candidateUrls = @()
-        $rejectedUrls = @()
-        foreach ($u in $rawUrls) {
-            $isHttps = ($u -match '^https://')
-            $isAllowedLocal = ($allowLocalHttp -and (Test-LoopbackHttpUrl $u))
-            if ($isHttps -or $isAllowedLocal) {
-                $candidateUrls += $u
-            } else {
-                $rejectedUrls += $u
-            }
-        }
+        $exeUrlInfo = Get-AllowedCandidateUrls -Artifact $art -AllowLocalHttp $allowLocalHttp
+        $candidateUrls = $exeUrlInfo['Allowed']
+        $rejectedUrls = $exeUrlInfo['Rejected']
         if ($candidateUrls.Count -eq 0) {
             if ($rejectedUrls.Count -gt 0) {
                 throw "Rejected insecure artifact URL(s) for windows/${arch}: $($rejectedUrls -join ', ')"
@@ -683,10 +761,29 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             throw "No download URL found for windows/$arch in manifest."
         }
 
-        $destDir = Join-Path $localAppData 'agent-onboard\bin'
+        $zipUrls = @()
+        $expectedZipSha256 = ''
+        $zipArt = Get-Prop $art 'zip'
+        if ($zipArt) {
+            $rawZipSha = Get-Prop $zipArt 'sha256'
+            if ($rawZipSha) {
+                $cleanZipSha = "$rawZipSha" -replace '\s+', ''
+                if ($cleanZipSha -match '^[0-9a-fA-F]{64}$') {
+                    $zipUrlInfo = Get-AllowedCandidateUrls -Artifact $zipArt -AllowLocalHttp $allowLocalHttp
+                    if ($zipUrlInfo['Allowed'].Count -gt 0) {
+                        $zipUrls = $zipUrlInfo['Allowed']
+                        $expectedZipSha256 = $cleanZipSha
+                    }
+                }
+            }
+        }
+
+        $destDir = Join-Path $appHome 'bin'
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
         $exePath = Join-Path $destDir 'agent-onboard.exe'
         $tmpPath = "$exePath.part"
+        $zipTmpPath = Join-Path $destDir 'agent-onboard.zip.part'
+        $zipExtractDir = Join-Path $destDir 'zip-extract.tmp'
         $oldPath = "$exePath.old"
 
         $needDownload = $true
@@ -721,81 +818,66 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         if ($needDownload) {
             Write-Host "Downloading agent-onboard $manifestVerStr (windows/$arch)..."
             $downloaded = $false
-            $hashFatal = $false
             $downloadErrors = @()
-            for ($uIdx = 0; $uIdx -lt $candidateUrls.Count; $uIdx++) {
-                $url = $candidateUrls[$uIdx]
-                for ($attempt = 1; $attempt -le 3; $attempt++) {
-                    $inNetCall = $false
-                    try {
-                        if (Test-Path -LiteralPath $tmpPath) {
-                            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
-                        }
-                        Push-Location -LiteralPath $destDir
-                        $dlResp = $null
-                        try {
-                            if ($directMode -eq 'curl') {
-                                $inNetCall = $true
-                                $null = Invoke-CurlDirect -CurlPath $curlExe -Url $url -MaxTime 300 -OutFile 'agent-onboard.exe.part'
-                                $inNetCall = $false
-                            } else {
-                                $dlParams = @{ Uri = $url; OutFile = 'agent-onboard.exe.part'; PassThru = $true; TimeoutSec = 300 }
-                                if ($PSVersionTable.PSVersion.Major -lt 6) { $dlParams['UseBasicParsing'] = $true }
-                                if ($directMode -eq 'noproxy') { $dlParams['NoProxy'] = $true }
-                                $inNetCall = $true
-                                $dlResp = Invoke-WebRequest @dlParams
-                                $inNetCall = $false
-                            }
-                        } finally {
-                            Pop-Location
-                        }
-                        if ($directMode -ne 'curl') {
-                            Assert-SafeResponseUri -RequestedUrl $url -WebResponse $dlResp -AllowLocalHttp $allowLocalHttp
-                        }
-                        $hashRes = Get-FileSha256 -Path $tmpPath -LangMode $langMode
-                        if (-not $hashRes['Ok']) {
-                            if ($hashRes['Fatal']) { $hashFatal = $true }
-                            throw $hashRes['Err']
-                        }
-                        $actualHash = $hashRes['Hash']
-                        if (-not $actualHash -or ($actualHash -ne $expectedSha256)) {
-                            if (Test-Path -LiteralPath $tmpPath) {
-                                Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
-                            }
-                            throw "SHA-256 verification failed (expected $expectedSha256, got $actualHash). Removed untrusted file."
-                        }
-                        $downloaded = $true
-                        break
-                    } catch {
-                        if (Test-Path -LiteralPath $tmpPath) {
-                            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
-                        }
-                        if ($inNetCall -and $directMode -eq 'none') {
-                            $fb = Try-EnableDirectFallback -ErrRecord $_ -Attempt $attempt -LangMode $langMode
-                            if ($null -ne $fb) {
-                                $directMode = $fb['Mode']
-                                if ($fb['ChangedWebProxy']) {
-                                    $origWebProxy = $fb['OrigWebProxy']
-                                    $changedWebProxy = $true
-                                }
-                                $curlExe = $fb['CurlExe']
-                                $attempt--
-                                continue
-                            }
-                        }
-                        $errMsg = $_.Exception.Message
-                        if (-not $errMsg) { $errMsg = "$_" }
-                        $downloadErrors += "${url} (attempt $attempt/3): $errMsg"
-                        if ($hashFatal) { break }
-                        if ($attempt -lt 3) {
-                            Write-Host "Download hiccup, retrying ($($attempt + 1)/3) in 2s..." -ForegroundColor Yellow
-                            Start-Sleep -Seconds 2
-                        }
+
+            if ($zipUrls.Count -gt 0 -and $expectedZipSha256) {
+                $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.zip.part' -Label 'ZIP download' -Validate {
+                    param($dlPath, $reqUrl)
+                    $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
+                    if (-not $hashRes['Ok']) {
+                        if ($hashRes['Fatal']) { return @{ Fatal = $true; Err = $hashRes['Err'] } }
+                        throw $hashRes['Err']
                     }
+                    if (-not $hashRes['Hash'] -or ($hashRes['Hash'] -ne $expectedZipSha256)) {
+                        throw "SHA-256 verification failed for archive (expected $expectedZipSha256, got $($hashRes['Hash'])). Removed untrusted file."
+                    }
+                    if (Test-Path -LiteralPath $zipExtractDir) {
+                        Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    New-Item -ItemType Directory -Force -Path $zipExtractDir | Out-Null
+                    Expand-Archive -LiteralPath $dlPath -DestinationPath $zipExtractDir -Force
+                    $extracted = Get-ChildItem -LiteralPath $zipExtractDir -Recurse -File | Where-Object { $_.Name -ieq 'agent-onboard.exe' } | Select-Object -First 1
+                    if (-not $extracted) {
+                        throw 'Archive did not contain agent-onboard.exe.'
+                    }
+                    $exeHashRes = Get-FileSha256 -Path $extracted.FullName -LangMode $langMode
+                    if (-not $exeHashRes['Ok']) {
+                        if ($exeHashRes['Fatal']) { return @{ Fatal = $true; Err = $exeHashRes['Err'] } }
+                        throw $exeHashRes['Err']
+                    }
+                    if (-not $exeHashRes['Hash'] -or ($exeHashRes['Hash'] -ne $expectedSha256)) {
+                        throw "Extracted binary SHA-256 mismatch (expected $expectedSha256, got $($exeHashRes['Hash']))."
+                    }
+                    Copy-Item -LiteralPath $extracted.FullName -Destination $tmpPath -Force
+                    return $tmpPath
                 }
-                if ($downloaded -or $hashFatal) { break }
-                if ($uIdx -lt ($candidateUrls.Count - 1)) {
-                    Write-Host "Download source unavailable, trying next mirror..." -ForegroundColor Yellow
+                if (Test-Path -LiteralPath $zipTmpPath) { Remove-Item -LiteralPath $zipTmpPath -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $zipExtractDir) { Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
+                if ($zipRes['Ok']) {
+                    $downloaded = $true
+                } else {
+                    $downloadErrors += $zipRes['Errors']
+                    Write-Host "Archive download unavailable, falling back to direct .exe download..." -ForegroundColor Yellow
+                }
+            }
+
+            if (-not $downloaded) {
+                $exeRes = Invoke-MirrorFetchWithRetry -Urls $candidateUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.exe.part' -Label 'Download' -Validate {
+                    param($dlPath, $reqUrl)
+                    $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
+                    if (-not $hashRes['Ok']) {
+                        if ($hashRes['Fatal']) { return @{ Fatal = $true; Err = $hashRes['Err'] } }
+                        throw $hashRes['Err']
+                    }
+                    if (-not $hashRes['Hash'] -or ($hashRes['Hash'] -ne $expectedSha256)) {
+                        throw "SHA-256 verification failed (expected $expectedSha256, got $($hashRes['Hash'])). Removed untrusted file."
+                    }
+                    return $dlPath
+                }
+                if ($exeRes['Ok']) {
+                    $downloaded = $true
+                } else {
+                    $downloadErrors += $exeRes['Errors']
                 }
             }
             if (-not $downloaded) {
@@ -847,9 +929,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/$repo/releases" -ForegroundColor Yellow
     } finally {
-        if ($changedWebProxy) {
+        if ($netState['ChangedWebProxy']) {
             try {
-                [Net.WebRequest]::DefaultWebProxy = $origWebProxy
+                [Net.WebRequest]::DefaultWebProxy = $netState['OrigWebProxy']
             } catch {}
         }
         if ($changedSecProto -and $null -ne $origSecProto) {
@@ -859,6 +941,12 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+        if ($zipTmpPath -and (Test-Path -LiteralPath $zipTmpPath)) {
+            Remove-Item -LiteralPath $zipTmpPath -Force -ErrorAction SilentlyContinue
+        }
+        if ($zipExtractDir -and (Test-Path -LiteralPath $zipExtractDir)) {
+            Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

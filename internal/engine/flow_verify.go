@@ -11,11 +11,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// RunVerify explicitly sends a minimal live probe using the default agent's saved configuration.
-func (e *Engine) RunVerify(ctx context.Context) error {
-	return e.RunVerifyWithOptions(ctx, VerifyOptions{})
-}
-
 // RunVerifyWithOptions delegates to the unified two-phase Engine.TestConfigDirect engine:
 //   - Without --base-url: probes the selected agent's saved local configuration (never mutating disk).
 //   - With --base-url: performs a pure in-memory probe using AGENT_ONBOARD_API_KEY or an interactive

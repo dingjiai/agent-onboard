@@ -24,9 +24,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// DefaultManifestURL is the primary HTTPS manifest endpoint for self-update.
-const DefaultManifestURL = selfupdate.DefaultManifestURL
-
 // DefaultUpdateBases lists the ordered manifest mirror bases used by self-update.
 var DefaultUpdateBases = selfupdate.DefaultUpdateBases
 
@@ -310,19 +307,5 @@ func normalizePathKey(p string) string {
 }
 
 func isInsideDir(targetPath, dir string) bool {
-	if strings.TrimSpace(targetPath) == "" || strings.TrimSpace(dir) == "" {
-		return false
-	}
-	cleanTarget := filepath.Clean(targetPath)
-	cleanDir := filepath.Clean(dir)
-	rel, err := filepath.Rel(cleanDir, cleanTarget)
-	if err != nil {
-		if runtime.GOOS == "windows" {
-			lt := strings.ToLower(cleanTarget)
-			ld := strings.ToLower(cleanDir)
-			return lt == ld || strings.HasPrefix(lt, ld+string(os.PathSeparator))
-		}
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+	return fsutil.IsSameOrDescendant(dir, targetPath)
 }

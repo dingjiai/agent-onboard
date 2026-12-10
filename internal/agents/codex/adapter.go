@@ -30,11 +30,6 @@ func New() *Adapter {
 	return &Adapter{}
 }
 
-// InstallDir returns the isolated managed npm prefix (<appHome>/agents/codex/npm) for Codex CLI.
-func InstallDir(appHome string) string {
-	return agent.ManagedInstallDir(appHome, ManagedSubdir)
-}
-
 func (a *Adapter) npmSpec() agent.NpmAgentSpec {
 	return agent.NpmAgentSpec{
 		AgentID:       AgentID,

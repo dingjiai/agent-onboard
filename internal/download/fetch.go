@@ -287,6 +287,110 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 	}
 }
 
+// FetchBytesOptions configures FetchBytesFromMirrors.
+type FetchBytesOptions struct {
+	Client          *http.Client
+	MaxBytes        int64
+	Timeout         time.Duration
+	MaxAttempts     int
+	RetryBaseDelay  time.Duration
+	ShouldStopRetry func(error) bool
+	Validate        func([]byte) error
+}
+
+// FetchBytesFromMirrors fetches bounded response bytes from urls in order,
+// retrying transient errors per URL with linear backoff.
+func FetchBytesFromMirrors(ctx context.Context, urls []string, opts FetchBytesOptions) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(urls) == 0 {
+		return nil, errors.New("下载地址列表不能为空")
+	}
+	client := opts.Client
+	if client == nil {
+		client = NewHTTPClient(netutil.ResolveProxy(ctx))
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
+	}
+	maxAttempts := opts.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 3
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	var rawErrs []error
+	for i, targetURL := range urls {
+		var lastErr error
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			body, err := fetchBytesOnce(ctx, client, targetURL, timeout, opts.MaxBytes, opts.Validate)
+			if err == nil {
+				return body, nil
+			}
+			lastErr = err
+			if (opts.ShouldStopRetry != nil && opts.ShouldStopRetry(err)) || !IsRetryableError(err) {
+				break
+			}
+			if attempt < maxAttempts && ctx.Err() == nil {
+				if delay := time.Duration(attempt) * opts.RetryBaseDelay; delay > 0 {
+					t := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return nil, ctx.Err()
+					case <-t.C:
+					}
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if len(urls) == 1 {
+			return nil, lastErr
+		}
+		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, redact.StripURLCredentials(targetURL), lastErr))
+	}
+	return nil, errors.Join(rawErrs...)
+}
+
+func fetchBytesOnce(ctx context.Context, client *http.Client, targetURL string, timeout time.Duration, maxBytes int64, validate func([]byte) error) ([]byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode}
+	}
+	var reader io.Reader = resp.Body
+	if maxBytes > 0 {
+		reader = io.LimitReader(resp.Body, maxBytes+1)
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes > 0 && int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("远端响应超出体积上限（%d 字节）", maxBytes)
+	}
+	if validate != nil {
+		if err := validate(body); err != nil {
+			return nil, err
+		}
+	}
+	return body, nil
+}
+
 func downloadWithRetries(ctx context.Context, client *http.Client, targetURL, partPath string, retries int, idleTimeout time.Duration, progress ProgressFunc) (bool, error) {
 	var lastErr error
 	for attempt := 1; attempt <= retries; attempt++ {

@@ -13,6 +13,14 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+func probeModelsTest(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
+	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses,
+		BaseURL:  rawBaseURL,
+		APIKey:   apiKey,
+	})
+}
+
 func TestNormalizeBaseURLCandidatesAndTransportClassification(t *testing.T) {
 	got, err := NormalizeBaseURL("  api.example.com/V1/ ")
 	if err != nil || got != "https://api.example.com/v1" {
@@ -95,20 +103,20 @@ func TestProbeModelsOpenAIAndAnthropicCountTokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := ProbeModels(context.Background(), srv.Client(), srv.URL, key)
+	res, err := probeModelsTest(context.Background(), srv.Client(), srv.URL, key)
 	if err != nil || !res.ModelsEndpointAvailable || res.ResolvedBaseURL != srv.URL+"/v1" || res.SelectedModel != "gpt-5.4-codex" {
 		t.Fatalf("ProbeModels unexpected: res=%+v err=%v", res, err)
 	}
 
-	if _, err := ProbeModels(context.Background(), srv.Client(), srv.URL, "sk-wrong-key-99999999"); err == nil || strings.Contains(err.Error(), "sk-wrong-key-99999999") {
+	if _, err := probeModelsTest(context.Background(), srv.Client(), srv.URL, "sk-wrong-key-99999999"); err == nil || strings.Contains(err.Error(), "sk-wrong-key-99999999") {
 		t.Fatalf("expected redacted 401 error, got %v", err)
 	}
 
-	if _, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/err200", key); err == nil {
+	if _, err := probeModelsTest(context.Background(), srv.Client(), srv.URL+"/err200", key); err == nil {
 		t.Fatalf("expected HTTP 200 error envelope to fail")
 	}
 
-	fb, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/nomodels", key)
+	fb, err := probeModelsTest(context.Background(), srv.Client(), srv.URL+"/nomodels", key)
 	if err != nil || fb.ModelsEndpointAvailable {
 		t.Fatalf("expected 404 /models graceful fallback when /responses works, got res=%+v err=%v", fb, err)
 	}
@@ -253,12 +261,12 @@ func TestWave4CodexResponsesPreflightCatchesChatOnlyAndPublicModelsFakeKey(t *te
 	}))
 	defer srv.Close()
 
-	_, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/chatonly", realKey)
+	_, err := probeModelsTest(context.Background(), srv.Client(), srv.URL+"/chatonly", realKey)
 	if err == nil || !strings.Contains(err.Error(), "Responses 接口") {
 		t.Fatalf("expected clear /responses 404 error on chat-only relay, got %v", err)
 	}
 
-	_, err = ProbeModels(context.Background(), srv.Client(), srv.URL+"/publicmodels", "sk-fake-key-000000")
+	_, err = probeModelsTest(context.Background(), srv.Client(), srv.URL+"/publicmodels", "sk-fake-key-000000")
 	if err == nil || !strings.Contains(err.Error(), "认证失败") {
 		t.Fatalf("expected fake key caught on /v1/responses preflight, got %v", err)
 	}
@@ -274,12 +282,12 @@ func TestWave4CodexResponsesPreflightCatchesChatOnlyAndPublicModelsFakeKey(t *te
 		t.Fatalf("expected *UnsupportedModelError for bad-model even when /models succeeded, got %v", err)
 	}
 
-	_, err = ProbeModels(context.Background(), srv.Client(), srv.URL+"/badgateway", realKey)
+	_, err = probeModelsTest(context.Background(), srv.Client(), srv.URL+"/badgateway", realKey)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 502") {
 		t.Fatalf("expected 502 Bad Gateway to fail preflight, got %v", err)
 	}
 
-	okRes, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/publicmodels", realKey)
+	okRes, err := probeModelsTest(context.Background(), srv.Client(), srv.URL+"/publicmodels", realKey)
 	if err != nil || okRes.SelectedModel != "gpt-5.4-codex" {
 		t.Fatalf("expected valid key to pass zero-billing preflight, got res=%+v err=%v", okRes, err)
 	}
@@ -410,7 +418,7 @@ func TestOpenAIResponsesFallbackAcrossCandidatesAndURLCorrected(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := ProbeModels(context.Background(), srv.Client(), srv.URL+"/custom/v1", key)
+	res, err := probeModelsTest(context.Background(), srv.Client(), srv.URL+"/custom/v1", key)
 	if err != nil {
 		t.Fatalf("ProbeModels fallback failed: %v", err)
 	}

@@ -3,8 +3,6 @@
 package detect
 
 import (
-	"os"
-	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -51,17 +49,7 @@ func FreeDiskBytes(path string) (uint64, error) {
 	if p == "" {
 		p = `C:\`
 	}
-	p = filepath.Clean(p)
-	for {
-		if _, err := os.Stat(p); err == nil {
-			break
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			break
-		}
-		p = parent
-	}
+	p, _, _ = nearestExistingAncestor(p)
 	ptr, err := windows.UTF16PtrFromString(p)
 	if err != nil {
 		return 0, err

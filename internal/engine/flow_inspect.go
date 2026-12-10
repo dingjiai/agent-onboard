@@ -28,8 +28,7 @@ const (
 	EnvCategoryClient     = "client"
 	EnvCategoryDependency = "dependency"
 
-	EnvTierRequired    = "required"
-	EnvTierRecommended = "recommended"
+	EnvTierRequired = "required"
 
 	inspectUpdateCheckTimeout = 4 * time.Second
 )
@@ -43,14 +42,12 @@ type InspectOptions struct {
 
 // ClientDepStatus summarizes a single runtime dependency required by a client variant.
 type ClientDepStatus struct {
-	ID              string `json:"id"`
-	Label           string `json:"label"`
-	Ready           bool   `json:"ready"`
-	Warn            bool   `json:"warn,omitempty"`
-	Version         string `json:"version,omitempty"`
-	LatestVersion   string `json:"latest_version,omitempty"`
-	UpdateAvailable bool   `json:"update_available,omitempty"`
-	Detail          string `json:"detail"`
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Ready   bool   `json:"ready"`
+	Warn    bool   `json:"warn,omitempty"`
+	Version string `json:"version,omitempty"`
+	Detail  string `json:"detail"`
 }
 
 // AgentClientStatus summarizes a user-selectable client variant (CLI or desktop App)
@@ -124,26 +121,16 @@ type InstalledEnvItem struct {
 // DeviceSummary is the strictly read-only, secret-free device snapshot shared by
 // both the CLI modular menu and the lightweight GUI workbench.
 type DeviceSummary struct {
-	Version           string                 `json:"version"`
-	OSName            string                 `json:"os_name"`
-	GOOS              string                 `json:"goos"`
-	GOARCH            string                 `json:"goarch"`
-	NodeFound         bool                   `json:"node_found"`
-	NodeVersion       string                 `json:"node_version,omitempty"`
-	NodeMajor         int                    `json:"node_major,omitempty"`
-	NodePath          string                 `json:"node_path,omitempty"`
-	MirrorReachable   bool                   `json:"mirror_reachable"`
-	ProxyMode         string                 `json:"proxy_mode,omitempty"`
-	Agents            []AgentConfigStatus    `json:"agents"`
-	Components        []InstallComponentInfo `json:"components,omitempty"`
-	InstalledEnv      []InstalledEnvItem     `json:"installed_env,omitempty"`
-	CanFullUninstall  bool                   `json:"can_full_uninstall"`
-	CoreItems         []SummaryItem          `json:"core_items"`
-	AdvancedItems     []detect.CheckItem     `json:"advanced_items"`
-	AdvancedWarnCount int                    `json:"advanced_warn_count"`
-	AdvancedFailCount int                    `json:"advanced_fail_count"`
-	PrimaryFix        string                 `json:"primary_fix,omitempty"`
-	OtherFixes        []string               `json:"other_fixes,omitempty"`
+	Version           string              `json:"version"`
+	Agents            []AgentConfigStatus `json:"agents"`
+	InstalledEnv      []InstalledEnvItem  `json:"installed_env,omitempty"`
+	CanFullUninstall  bool                `json:"can_full_uninstall"`
+	CoreItems         []SummaryItem       `json:"core_items"`
+	AdvancedItems     []detect.CheckItem  `json:"advanced_items"`
+	AdvancedWarnCount int                 `json:"advanced_warn_count"`
+	AdvancedFailCount int                 `json:"advanced_fail_count"`
+	PrimaryFix        string              `json:"primary_fix,omitempty"`
+	OtherFixes        []string            `json:"other_fixes,omitempty"`
 }
 
 // InspectDevice performs a fast, strictly read-only inspection of the current machine
@@ -163,19 +150,11 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	summary := &DeviceSummary{
-		Version:         e.Version,
-		OSName:          strings.TrimSpace(rep.OS.Display),
-		GOOS:            rep.OS.GOOS,
-		GOARCH:          rep.OS.GOARCH,
-		NodeFound:       rep.NodeFound,
-		NodeVersion:     rep.NodeVersion,
-		NodeMajor:       rep.NodeMajor,
-		NodePath:        rep.NodePath,
-		MirrorReachable: rep.MirrorReachable,
-		ProxyMode:       string(rep.Proxy.Mode),
+		Version: e.Version,
 	}
-	if summary.OSName == "" {
-		summary.OSName = fmt.Sprintf("%s/%s", rep.OS.GOOS, rep.OS.GOARCH)
+	osName := strings.TrimSpace(rep.OS.Display)
+	if osName == "" {
+		osName = fmt.Sprintf("%s/%s", rep.OS.GOOS, rep.OS.GOARCH)
 	}
 
 	targetOS := rep.OS.GOOS
@@ -247,7 +226,6 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		managedDir := e.managedInstallDirForAdapter(a)
 		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, stState, rep, st)
 		summary.Agents = append(summary.Agents, st)
-		summary.Components = appendAgentComponents(summary.Components, meta, st.Installed, st.Version, st.BinaryPath, st.CompanionFound, st.CompanionPath)
 
 		coreDupNames[meta.DisplayName] = struct{}{}
 		if !strings.HasSuffix(meta.DisplayName, " CLI") {
@@ -290,9 +268,9 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	// Build the concise core summary table:
 	// OS, Node.js, each registered agent (+ optional companion app), Config & API Key.
 	osStatus := string(ui.StatusOK)
-	osValue := summary.OSName
-	if summary.GOARCH != "" && !strings.Contains(strings.ToLower(osValue), strings.ToLower(summary.GOARCH)) {
-		osValue = fmt.Sprintf("%s (%s)", osValue, summary.GOARCH)
+	osValue := osName
+	if rep.OS.GOARCH != "" && !strings.Contains(strings.ToLower(osValue), strings.ToLower(rep.OS.GOARCH)) {
+		osValue = fmt.Sprintf("%s (%s)", osValue, rep.OS.GOARCH)
 	}
 	if !rep.OS.Supported {
 		osStatus = string(ui.StatusFail)
@@ -408,17 +386,7 @@ func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]CLIUpdateIn
 			if err != nil || strings.TrimSpace(remoteVer) == "" {
 				return
 			}
-			curSemVer, hasSemVer := selfupdate.ExtractSemVer(tr.curVer)
-			avail := false
-			if hasSemVer {
-				if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
-					avail = upd
-				} else {
-					avail = strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
-				}
-			} else if strings.TrimSpace(tr.curVer) != "" {
-				avail = strings.TrimSpace(remoteVer) != strings.TrimSpace(tr.curVer)
-			}
+			avail := isRemoteVersionNewer(tr.curVer, remoteVer)
 			mu.Lock()
 			out[tr.agentID] = CLIUpdateInfo{
 				LatestVersion:   strings.TrimSpace(remoteVer),
@@ -488,17 +456,7 @@ func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSum
 			if err != nil || strings.TrimSpace(remoteVer) == "" {
 				return
 			}
-			curSemVer, hasSemVer := selfupdate.ExtractSemVer(tr.curVer)
-			avail := false
-			if hasSemVer {
-				if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
-					avail = upd
-				} else {
-					avail = strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
-				}
-			} else if strings.TrimSpace(tr.curVer) != "" {
-				avail = strings.TrimSpace(remoteVer) != strings.TrimSpace(tr.curVer)
-			}
+			avail := isRemoteVersionNewer(tr.curVer, remoteVer)
 
 			mu.Lock()
 			cl := &summary.Agents[tr.agentIdx].Clients[tr.clientIdx]
@@ -511,12 +469,38 @@ func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSum
 	wg.Wait()
 }
 
-func extractStorePackageVersion(location string) string {
+func isRemoteVersionNewer(curVer, remoteVer string) bool {
+	remoteVer = strings.TrimSpace(remoteVer)
+	if remoteVer == "" {
+		return false
+	}
+	if curSemVer, hasSemVer := selfupdate.ExtractSemVer(curVer); hasSemVer {
+		if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
+			return upd
+		}
+		return strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
+	}
+	curTrim := strings.TrimSpace(curVer)
+	return curTrim != "" && remoteVer != curTrim
+}
+
+func extractStorePackageInner(location string) (string, bool) {
 	s := strings.TrimSpace(location)
 	if !strings.HasPrefix(s, "Microsoft Store (") || !strings.HasSuffix(s, ")") {
-		return ""
+		return "", false
 	}
 	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "Microsoft Store ("), ")"))
+	if inner == "" {
+		return "", false
+	}
+	return inner, true
+}
+
+func extractStorePackageVersion(location string) string {
+	inner, ok := extractStorePackageInner(location)
+	if !ok {
+		return ""
+	}
 	parts := strings.Split(inner, "_")
 	if len(parts) < 2 {
 		return ""

@@ -716,8 +716,6 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"models":           res.Models,
 			"model_count":      res.ModelCount,
 			"tested_model":     res.TestedModel,
-			"model":            res.Model,
-			"reply":            reply,
 			"reply_text":       reply,
 			"latency_ms":       res.LatencyMs,
 			"chat_status_code": res.ChatStatusCode,

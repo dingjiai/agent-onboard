@@ -320,13 +320,13 @@ func TestCommitConfigureDirectRefreshesManagedGitBashAfterPrepare(t *testing.T) 
 	})
 
 	// 1. Prepare before PortableGit is installed: managed bash.exe does not exist yet.
-	prepared, err := eng.PrepareConfigureDirect(context.Background(), DirectConfigureOptions{
+	prepared, err := eng.prepareConfigureDirectInternal(context.Background(), DirectConfigureOptions{
 		Agent:   "claude",
 		BaseURL: srv.URL + "/anthropic",
 		APIKey:  "sk-ant-prepare-then-install-1234567890",
-	})
+	}, false)
 	if err != nil {
-		t.Fatalf("PrepareConfigureDirect failed: %v", err)
+		t.Fatalf("prepareConfigureDirectInternal failed: %v", err)
 	}
 	if prepared.prep.writeOpts.GitBashPath != "" {
 		t.Fatalf("expected empty GitBashPath at prepare time, got %q", prepared.prep.writeOpts.GitBashPath)
@@ -342,8 +342,8 @@ func TestCommitConfigureDirectRefreshesManagedGitBashAfterPrepare(t *testing.T) 
 	}
 
 	// 3. Commit must re-resolve managedGitBashForWrite and persist CLAUDE_CODE_GIT_BASH_PATH.
-	if _, err := eng.CommitConfigureDirect(prepared); err != nil {
-		t.Fatalf("CommitConfigureDirect failed: %v", err)
+	if _, err := eng.commitConfiguration(prepared.adapter, prepared.prep); err != nil {
+		t.Fatalf("commitConfiguration failed: %v", err)
 	}
 	curCfg, err := claude.NewClaudeWriter(claudeHome).ReadCurrent()
 	if err != nil {

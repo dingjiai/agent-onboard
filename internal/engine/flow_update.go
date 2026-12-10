@@ -226,15 +226,9 @@ func (e *Engine) updateSingleInstalledCLI(
 	}
 	item.RemoteVersion = remoteVer
 
-	available := false
-	if hasCurSemVer {
-		if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
-			available = upd
-		} else {
-			available = strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
-		}
-	} else {
-		available = strings.TrimSpace(remoteVer) != "" && strings.TrimSpace(remoteVer) != curDisplay
+	available := isRemoteVersionNewer(curDisplay, remoteVer)
+	if !hasCurSemVer && curDisplay == "" {
+		available = strings.TrimSpace(remoteVer) != ""
 	}
 	item.Available = available
 

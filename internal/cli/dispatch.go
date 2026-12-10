@@ -214,22 +214,13 @@ func (a *App) validateExplicitAgent(candidate string) error {
 	if norm == "" {
 		return nil
 	}
-
-	var supportedIDs []string
-	if a.Engine != nil && a.Engine.Registry != nil {
-		if _, ok := a.Engine.Registry.Get(norm); ok {
-			return nil
-		}
-		supportedIDs = a.Engine.Registry.IDs()
-	} else if a.Runner != nil {
+	if a.Engine == nil || a.Engine.Registry == nil {
 		return nil
-	} else {
-		if norm == "codex" || norm == "claude" {
-			return nil
-		}
-		supportedIDs = []string{"codex", "claude"}
 	}
-
+	if _, ok := a.Engine.Registry.Get(norm); ok {
+		return nil
+	}
+	supportedIDs := a.Engine.Registry.IDs()
 	return &ui.UserError{
 		Title: "不支持的 AI 助手（未知参数值已隐藏）",
 		Cause: fmt.Sprintf("当前支持的助手为：%s。", strings.Join(supportedIDs, "、")),

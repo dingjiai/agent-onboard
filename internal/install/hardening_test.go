@@ -130,25 +130,19 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		assertUntouched(t, store)
 	})
 
-	t.Run("NodeAndNpmUninstallRejectOutOfBoundsState", func(t *testing.T) {
+	t.Run("UninstallOnlyRejectsOutOfBoundsState", func(t *testing.T) {
 		stNode := state.New("0.2.0")
 		stNode.EnsureRuntime("node").InstallDir = outsideVictim
-		nodeInst := &NodeInstaller{AppHome: appHome, State: stNode}
-		if err := nodeInst.Uninstall(context.Background()); !errors.Is(err, fsutil.ErrContainmentViolation) {
-			t.Fatalf("NodeInstaller.Uninstall expected ErrContainmentViolation, got %v", err)
+		if err := UninstallRuntimeOnly(appHome, "node", "", nil, stNode, UninstallOptions{PathStore: &spyPathStore{}}); !errors.Is(err, fsutil.ErrContainmentViolation) {
+			t.Fatalf("UninstallRuntimeOnly expected ErrContainmentViolation, got %v", err)
 		}
 
 		stNpm := state.New("0.2.0")
 		ag := stNpm.EnsureAgent("alpha")
 		ag.ManagedInstall = true
 		ag.InstallDir = siblingPrefix
-		npmInst := &NpmPackageInstaller{
-			AgentID: "alpha",
-			AppHome: appHome,
-			State:   stNpm,
-		}
-		if err := npmInst.Uninstall(context.Background()); !errors.Is(err, fsutil.ErrContainmentViolation) {
-			t.Fatalf("NpmPackageInstaller.Uninstall expected ErrContainmentViolation, got %v", err)
+		if err := UninstallAgentOnly(appHome, "alpha", stNpm, UninstallOptions{PathStore: &spyPathStore{}}); !errors.Is(err, fsutil.ErrContainmentViolation) {
+			t.Fatalf("UninstallAgentOnly expected ErrContainmentViolation, got %v", err)
 		}
 		assertUntouched(t, &spyPathStore{})
 	})
@@ -371,7 +365,7 @@ func TestEnsureSelfInstalledSemVerAntiDowngrade(t *testing.T) {
 
 	// 1. Running older 0.1.4 binary from Downloads must NOT overwrite self-updated 0.2.0 in binDir,
 	//    while still registering binDir in user PATH.
-	if err := EnsureSelfInstalled(appHome, olderExe, st, store); err != nil {
+	if err := EnsureSelfInstalledWithVersion(appHome, olderExe, "", st, store); err != nil {
 		t.Fatalf("EnsureSelfInstalled(olderExe): %v", err)
 	}
 	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "binary-v0.2.0" {
@@ -398,7 +392,7 @@ func TestEnsureSelfInstalledSemVerAntiDowngrade(t *testing.T) {
 	}
 
 	// 4. Running newer 0.2.1 binary DOES upgrade targetExe.
-	if err := EnsureSelfInstalled(appHome, newerExe, st, store); err != nil {
+	if err := EnsureSelfInstalledWithVersion(appHome, newerExe, "", st, store); err != nil {
 		t.Fatalf("EnsureSelfInstalled(newerExe): %v", err)
 	}
 	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "binary-v0.2.1" {

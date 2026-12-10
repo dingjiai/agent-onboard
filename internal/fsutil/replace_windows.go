@@ -32,19 +32,20 @@ func isTransientFileLockErr(err error) bool {
 	return false
 }
 
-// toExtendedWinPath converts a Windows path into extended-length \\?\ form
+// ToExtendedWinPath converts a Windows path into extended-length \\?\ form
 // (or \\?\UNC\ for UNC paths), cleaning relative segments and slashes first.
 // Paths already starting with \\?\ or \\.\ are returned unchanged.
-func toExtendedWinPath(path string) string {
-	if path == "" {
+func ToExtendedWinPath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return ""
 	}
-	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
-		return path
+	if strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`) {
+		return trimmed
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(trimmed)
 	if err != nil {
-		abs = filepath.Clean(path)
+		abs = filepath.Clean(trimmed)
 	} else {
 		abs = filepath.Clean(abs)
 	}
@@ -68,11 +69,11 @@ func fixLongWinPath(path string) string {
 	}
 	clean := filepath.Clean(path)
 	if len(path) >= winLongPathThreshold || len(clean) >= winLongPathThreshold {
-		return toExtendedWinPath(clean)
+		return ToExtendedWinPath(clean)
 	}
 	if !filepath.IsAbs(clean) {
 		if abs, err := filepath.Abs(clean); err == nil && len(abs) >= winLongPathThreshold {
-			return toExtendedWinPath(abs)
+			return ToExtendedWinPath(abs)
 		}
 	}
 	return path

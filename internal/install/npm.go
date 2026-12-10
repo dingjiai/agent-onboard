@@ -116,16 +116,6 @@ type NpmPackageInstaller struct {
 	LookPath       func(file string) (string, error)
 }
 
-func (n *NpmPackageInstaller) ID() string {
-	if id := strings.TrimSpace(n.AgentID); id != "" {
-		return id + "-cli"
-	}
-	if bin := strings.TrimSpace(n.BinaryName); bin != "" {
-		return bin + "-cli"
-	}
-	return "npm-cli"
-}
-
 func (n *NpmPackageInstaller) DisplayName() string {
 	for _, s := range []string{n.DisplayNameStr, n.PackageName} {
 		if t := strings.TrimSpace(s); t != "" {
@@ -443,24 +433,6 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 		}
 	}
 	return binDir, true, nil
-}
-
-func (n *NpmPackageInstaller) Uninstall(_ context.Context) error {
-	appHome, installDir := strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
-	if n.State != nil {
-		if ag := n.State.Agents[strings.TrimSpace(n.AgentID)]; ag != nil && strings.TrimSpace(ag.InstallDir) != "" {
-			installDir = strings.TrimSpace(ag.InstallDir)
-		}
-	}
-	if err := fsutil.RemoveStrictDescendant(appHome, installDir); err != nil {
-		return fmt.Errorf("删除托管 %s 目录失败：%w", n.DisplayName(), err)
-	}
-	if n.State != nil {
-		if ag := n.State.Agents[strings.TrimSpace(n.AgentID)]; ag != nil {
-			ag.ManagedInstall, ag.InstallDir = false, ""
-		}
-	}
-	return nil
 }
 
 // PinNpmCmdToManagedNode idempotently rewrites an npm-generated *.cmd shim on Windows

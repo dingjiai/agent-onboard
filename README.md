@@ -28,12 +28,12 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **Web GUI & Modular CLI Workbench** | Double-clicking `agent-onboard.exe` opens a local loopback Web GUI (Edge `--app` window) with read-only device inspection, selective component install, assisted/manual configuration, live verification, and maintenance; terminal runs open a decoupled Chinese modular menu (`--cli` forces CLI mode). |
+| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device inspection, selective component install/update/uninstall, in-memory two-phase connectivity diagnosis, and one-click client launch; terminal runs open a decoupled Chinese modular menu (`--cli` forces CLI mode). |
 | **No-VPN Installation** | Provisions portable Node.js LTS (shared across agents when missing or `< 18`), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with domestic mirror failover and smart WinINET dead-proxy direct fallback. |
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
-| **Zero Surprise Billing** | Default configuration validates your API Key using zero-cost probes: `GET /models` + zero-token `POST /responses` preflight for **Codex CLI**, and adaptive `x-api-key` / `Bearer` dual-auth `POST /v1/messages/count_tokens` (with zero-billing `POST /v1/messages` preflight fallback when `count_tokens` returns `404/405`) for **Claude Code**. Live dialogue probes run only when you explicitly invoke `agent-onboard verify`. |
-| **Safe Backup & Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/{config.toml,auth.json}` or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting single-agent `--agent codex\|claude` uninstall (retaining shared Node/Git while referenced) and full zero-trace `--all` teardown. |
+| **Zero Surprise Billing & Two-Phase Diagnosis** | Default configuration validates your API Key using zero-cost probes: `GET /models` + zero-token `POST /responses` preflight for **Codex CLI**, and adaptive `x-api-key` / `Bearer` dual-auth `POST /v1/messages/count_tokens` (with zero-billing `POST /v1/messages` preflight fallback when `count_tokens` returns `404/405`) for **Claude Code**. Both GUI (`Test`) and CLI (`verify`) support unified two-phase in-memory diagnostics (model list + live dialogue check without mutating local files). |
+| **Safe Backup & Granular Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/{config.toml,auth.json}` or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting single-component `--target <id>` uninstall, single-agent `--agent codex\|claude` uninstall (retaining shared Node/Git while referenced), and full zero-trace `--all` teardown. |
 
 ## v1 Scope (Windows)
 
@@ -100,8 +100,9 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
 | `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS, PortableGit Bash (when needed), and target agent CLI via domestic mirrors |
 | `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`) |
-| `agent-onboard verify [--agent codex\|claude]` | Explicitly send a minimal live probe (OpenAI `/responses` or Anthropic `/v1/messages`, small normal token cost) |
-| `agent-onboard uninstall [--agent codex\|claude \| --all]` | Restore backups and remove managed runtimes/CLIs & user `PATH` entries (`--yes`, `--force`) |
+| `agent-onboard verify [--agent codex\|claude]` | Run unified two-phase connectivity diagnosis (model discovery + minimal live dialogue probe) |
+| `agent-onboard workspace [--agent codex\|claude] [--client <id>]` | Launch the configured CLI workspace or desktop client (e.g., `codex-app`) |
+| `agent-onboard uninstall [--target <id> \| --agent codex\|claude \| --all]` | Remove a single managed component, restore & uninstall one agent, or perform full zero-trace teardown (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
@@ -115,13 +116,13 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## Architecture & Package Layout
 
-`agent-onboard` follows a layered, acyclic Go package layout (pinned to 3 direct dependencies in `go.mod`):
+`agent-onboard` follows a layered, acyclic Go package layout (pinned to 4 direct dependencies in `go.mod`):
 
 ```text
 cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
 internal/
   cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
-  gui/                     Loopback-only authenticated Web GUI workbench (Edge --app + embedded HTML + SSE logs)
+  gui/                     Loopback-only authenticated native WebView2 workbench (Edge --app fallback + embedded HTML + SSE logs)
   engine/                  Multi-agent workflow orchestration (inspect/doctor/install/configure/verify/uninstall/update/menu)
   agent/                   Adapter contract, declarative Meta, and agent Registry
   agents/{codex,claude}/   Agent implementations (defaults, config writers, model selectors, Codex App & Git Bash detection)
@@ -153,7 +154,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
 - **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex` / `~/.claude`) and are never uploaded or logged.
-- **Zero-trace uninstallation**: Run `agent-onboard uninstall --agent codex` / `--agent claude` for a single agent or `agent-onboard uninstall --all` for full zero-trace teardown.
+- **Zero-trace uninstallation**: Run `agent-onboard uninstall --target <id>` for a single managed component, `--agent codex` / `--agent claude` for a single agent, or `agent-onboard uninstall --all` for full zero-trace teardown.
 
 ## License
 

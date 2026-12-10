@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/detect"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -43,7 +44,7 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 		return k.ReadSubKeyNames(-1)
 	}
 	readRoot := func(subkey string) string {
-		return readCodexRegistryStringValue(
+		return detect.ReadRegistryStringValue(
 			registry.CURRENT_USER,
 			appModelPackagesSubkey+`\`+subkey,
 			"PackageRootFolder",
@@ -79,24 +80,6 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 		}
 	}
 	return false, ""
-}
-
-func readCodexRegistryStringValue(root registry.Key, subkey, name string) string {
-	k, err := registry.OpenKey(root, subkey, registry.QUERY_VALUE)
-	if err != nil {
-		return ""
-	}
-	defer k.Close()
-	val, valType, err := k.GetStringValue(name)
-	if err != nil {
-		return ""
-	}
-	if valType == registry.EXPAND_SZ {
-		if expanded, expErr := registry.ExpandString(val); expErr == nil {
-			val = expanded
-		}
-	}
-	return strings.TrimSpace(val)
 }
 
 func codexAppFileCandidates(localAppData, progFiles string) []string {

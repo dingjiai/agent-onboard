@@ -106,39 +106,20 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		case singleAdapter != nil:
 			targetAdapters = []agent.Adapter{singleAdapter}
 		case len(managed) >= 2:
-			if opts.Yes || !e.UI.IsTTY() {
-				var names []string
-				var examples []string
-				for _, a := range managed {
-					names = append(names, a.Meta().DisplayName)
-					examples = append(examples, "--agent "+a.Meta().ID+" --yes")
-				}
-				return &ui.UserError{
-					Title: "检测到本机已托管多个 AI 助手，已拒绝模糊卸载",
-					Cause: fmt.Sprintf("当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。", strings.Join(names, "、")),
-					Fix: []string{
-						fmt.Sprintf("仅卸载单个助手：agent-onboard uninstall %s", strings.Join(examples, "（或 ")+strings.Repeat("）", len(examples)-1)),
-						"全部还原并彻底卸载：agent-onboard uninstall --all --yes",
-					},
-					ExitCode: ui.ExitGeneral,
-				}
+			var names []string
+			var examples []string
+			for _, a := range managed {
+				names = append(names, a.Meta().DisplayName)
+				examples = append(examples, "--agent "+a.Meta().ID+" --yes")
 			}
-			pickedOpts, ok, _ := e.promptUninstallScope(managed)
-			if !ok {
-				e.UI.Info("已取消卸载。")
-				return nil
-			}
-			if pickedOpts.All {
-				uninstallAll = true
-				targetAdapters = e.registry().List()
-			} else {
-				a, lErr := e.lookupAgent(pickedOpts.Agent)
-				if lErr != nil {
-					return lErr
-				}
-				singleAdapter = a
-				explicit = a.Meta().ID
-				targetAdapters = []agent.Adapter{a}
+			return &ui.UserError{
+				Title: "检测到本机已托管多个 AI 助手，已拒绝模糊卸载",
+				Cause: fmt.Sprintf("当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。", strings.Join(names, "、")),
+				Fix: []string{
+					fmt.Sprintf("仅卸载单个助手：agent-onboard uninstall %s", strings.Join(examples, "（或 ")+strings.Repeat("）", len(examples)-1)),
+					"全部还原并彻底卸载：agent-onboard uninstall --all --yes",
+				},
+				ExitCode: ui.ExitGeneral,
 			}
 		case len(managed) == 1:
 			singleAdapter = managed[0]
@@ -517,21 +498,12 @@ func activeManagedRuntimeUsers(summary *DeviceSummary, depID string) []string {
 	if summary == nil {
 		return nil
 	}
-	var users []string
-	for _, ag := range summary.Agents {
-		for _, cl := range ag.Clients {
-			if !cl.Installed || !cl.Managed {
-				continue
-			}
-			for _, d := range cl.Dependencies {
-				if d.ID == depID {
-					users = append(users, cl.Name)
-					break
-				}
-			}
+	for _, item := range summary.InstalledEnv {
+		if item.Category == EnvCategoryDependency && item.ID == depID {
+			return append([]string(nil), item.UsedBy...)
 		}
 	}
-	return users
+	return nil
 }
 
 func hasOtherAgentInState(st *state.State, removingID string) bool {

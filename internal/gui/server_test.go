@@ -548,7 +548,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 
 	// 1b. POST /api/test runs pure in-memory connectivity + live chat check without writing files.
 	testOut := postJSON("/api/test", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-mem-only-123456"}`)
-	if testOut["ok"] != true || testOut["reply"] != "pong" {
+	if testOut["ok"] != true || testOut["reply_text"] != "pong" {
 		t.Fatalf("unexpected /api/test response: %+v", testOut)
 	}
 	if _, statErr := os.Stat(codexHome); !os.IsNotExist(statErr) {
@@ -779,7 +779,7 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 
 	// 2. Verify POST /api/uninstall with target does NOT return self_exit and keeps server alive.
 	srv, _, _ := newTestGUIServer(t)
-	managedCodexDir := codex.InstallDir(srv.eng.AppHome)
+	managedCodexDir := agent.ManagedInstallDir(srv.eng.AppHome, codex.ManagedSubdir)
 	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
 		t.Fatalf("mkdir managed codex dir: %v", err)
 	}

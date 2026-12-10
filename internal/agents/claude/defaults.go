@@ -37,6 +37,3 @@ var DefaultRules = []config.DefaultRule{
 		WrapUpNote: "已为你跳过首次英文登录引导，打开后可直接开始中文对话",
 	},
 }
-
-// ClaudeDefaultRules aliases DefaultRules for package test compatibility.
-var ClaudeDefaultRules = DefaultRules

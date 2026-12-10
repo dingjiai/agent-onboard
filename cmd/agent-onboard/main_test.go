@@ -105,7 +105,7 @@ func TestInspectInvocationJSONModeDiagLogAndBundleHint(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		inv := cli.InspectInvocation(tc.args)
+		inv, _ := cli.Parse(tc.args)
 		if inv.JSONMode != tc.wantJSON {
 			t.Fatalf("InspectInvocation(%v).JSONMode = %v, want %v", tc.args, inv.JSONMode, tc.wantJSON)
 		}
@@ -643,7 +643,7 @@ func TestDefaultInitPrinterDoesNotDeleteStaleOldBinaries(t *testing.T) {
 	}
 
 	args := []string{"doctor", "--json"}
-	inv := cli.InspectInvocation(args)
+	inv, _ := cli.Parse(args)
 	_, closeFn := defaultRunDeps().initPrinter(inv, args)
 	if closeFn != nil {
 		closeFn()

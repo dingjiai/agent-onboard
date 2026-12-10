@@ -14,8 +14,6 @@ const (
 	maxRenderDetailRunes = 400
 )
 
-var FallbackWebURL = ""
-
 // UserError represents a structured, human-friendly Chinese error.
 type UserError struct {
 	Code        string
@@ -117,11 +115,7 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 	if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
 		fmt.Fprintf(w, "%s%s参考文档：%s%s\n", bar, dim, reset, ScrubLogText(docURL, secrets...))
 	}
-	fallback := strings.TrimSpace(ue.FallbackURL)
-	if fallback == "" {
-		fallback = strings.TrimSpace(FallbackWebURL)
-	}
-	if fallback != "" {
+	if fallback := strings.TrimSpace(ue.FallbackURL); fallback != "" {
 		fmt.Fprintf(w, "%s%s备用入口：%s%s\n", bar, dim, reset, ScrubLogText(fallback, secrets...))
 	}
 	if rich {

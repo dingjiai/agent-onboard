@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"golang.org/x/sys/windows/registry"
 )
@@ -106,13 +107,13 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 	base := t.TempDir()
 
 	// Empty path guard and drive root safety.
-	if samePath("", base) || samePath(base, "") || samePath("", "") {
+	if fsutil.SamePath("", base) || fsutil.SamePath(base, "") || fsutil.SamePath("", "") {
 		t.Fatalf("samePath must return false when either input is empty")
 	}
 	if got := normalizeDirPath(`C:\`); got != `C:\` {
 		t.Fatalf("normalizeDirPath(`C:\\`) = %q, want `C:\\`", got)
 	}
-	if !samePath(`C:\`, `c:\`) {
+	if !fsutil.SamePath(`C:\`, `c:\`) {
 		t.Fatalf("expected drive root case-insensitive match")
 	}
 
@@ -138,14 +139,14 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 	if !sameDirPath(junctionDir, binDir) {
 		t.Fatalf("expected sameDirPath(%q, %q) == true for NTFS junction", junctionDir, binDir)
 	}
-	if !sameFilePath(junctionExe, realExe) {
+	if !fsutil.SamePath(junctionExe, realExe) {
 		t.Fatalf("expected sameFilePath(%q, %q) == true for file inside NTFS junction", junctionExe, realExe)
 	}
 
 	// Self-install via junction path must recognize it is the same file and skip copy/swap.
 	st := state.New("0.1.0")
 	pathStore := &memPathStore{val: filepath.Join(base, "existing")}
-	if err := EnsureSelfInstalledExplicit(appHome, junctionExe, st, pathStore); err != nil {
+	if err := ensureSelfInstalled(appHome, junctionExe, "", st, pathStore); err != nil {
 		t.Fatalf("EnsureSelfInstalledExplicit via junction: %v", err)
 	}
 	if got, err := os.ReadFile(realExe); err != nil || string(got) != "self-binary-v1" {
@@ -174,7 +175,7 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 			t.Fatalf("expected sameDirPath(%q, %q) == true for 8.3 short path", shortDir, binDir)
 		}
 		shortExe := filepath.Join(shortDir, "agent-onboard.exe")
-		if !sameFilePath(shortExe, realExe) {
+		if !fsutil.SamePath(shortExe, realExe) {
 			t.Fatalf("expected sameFilePath(%q, %q) == true for 8.3 short file path", shortExe, realExe)
 		}
 	}

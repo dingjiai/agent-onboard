@@ -28,12 +28,12 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **轻量图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开本地回环 Web GUI（Edge `--app` 独立窗口），支持只读设备检测、按需勾选安装、代配/手配密钥、实测验活与维护卸载；终端内运行提供全中文模块化主菜单（`--cli` 可强制终端模式）。 |
+| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备检测、按需安装/更新/单项卸载组件、纯内存两阶段连通性诊断与一键启动客户端；终端内运行提供全中文模块化主菜单（`--cli` 可强制终端模式）。 |
 | **免翻墙极速安装** | 通过国内镜像自动故障切换按需安装便携版 Node.js LTS（多助手共享复用）、Windows 便携版 Git Bash（供 Claude Code 使用）、`@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（微软官方 CDN / winget / OpenAI CDN / Store 4 级免管理员自动安装），并智能识别 WinINET 系统代理与失效代理自动直连回退。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
-| **默认零扣费校验** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。真实对话探针仅在手动运行 `agent-onboard verify` 时触发。 |
-| **写前备份 & 无痕精准卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 合并及失败回滚），支持 `--agent codex\|claude` 单助手卸载（共享 Node/Git 按引用计数保留）与 `--all` 全量无痕卸载。 |
+| **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
+| **写前备份 & 组件级无痕精准卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 合并及失败回滚），支持 `--target <id>` 组件级单项卸载、`--agent codex\|claude` 单助手卸载（共享 Node/Git 按引用计数保留）与 `--all` 全量无痕卸载。 |
 
 ## v1 支持范围（Windows）
 
@@ -100,8 +100,9 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
 | `agent-onboard install [--agent codex\|claude]` | 通过国内镜像在用户目录安装便携版 Node.js LTS、PortableGit Bash（按需）与目标助手 CLI |
 | `agent-onboard configure [--agent codex\|claude]` | 配置或恢复目标助手设置（`--base-url`、`--model`、`--yes`、`--restore`、`--force`、`--allow-insecure-http`） |
-| `agent-onboard verify [--agent codex\|claude]` | 显式发送极小额真实对话探针（OpenAI `/responses` 或 Anthropic `/v1/messages`） |
-| `agent-onboard uninstall [--agent codex\|claude \| --all]` | 恢复备份并清理托管运行环境与用户级 `PATH`（支持 `--yes`、`--force`） |
+| `agent-onboard verify [--agent codex\|claude]` | 执行统一两阶段连通性诊断（可用模型探测 + 极小额真实对话验活） |
+| `agent-onboard workspace [--agent codex\|claude] [--client <id>]` | 启动已配置的终端工作目录或桌面客户端（如 `codex-app`） |
+| `agent-onboard uninstall [--target <id> \| --agent codex\|claude \| --all]` | 单项卸载指定托管组件、按助手卸载恢复备份或全量无痕卸载（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
 
@@ -115,13 +116,13 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## 架构与目录结构
 
-`agent-onboard` 采用严格无环的分层 Go 包结构（`go.mod` 锁定仅 3 个极简直接依赖）：
+`agent-onboard` 采用严格无环的分层 Go 包结构（`go.mod` 锁定仅 4 个极简直接依赖）：
 
 ```text
 cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI 错误恢复与退出延迟自删钩子
 internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
-  gui/                     本地回环鉴权 Web GUI 工作台（Edge --app + 内嵌页面 + SSE 实时日志）
+  gui/                     本地回环鉴权原生 WebView2 图形工作台（Edge --app 兜底 + 内嵌页面 + SSE 实时日志）
   engine/                  多助手工作流编排（inspect/doctor/install/configure/verify/uninstall/update/模块化菜单）
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude}/   对称助手实现（默认规则、配置读写、模型选择、Codex App / Git Bash 检测）
@@ -153,7 +154,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
 - **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机对应助手配置目录，绝不上传或写入日志。
-- **零残留卸载**：随时运行 `agent-onboard uninstall --agent codex` / `--agent claude` 单助手卸载或 `agent-onboard uninstall --all` 全量无痕卸载。
+- **零残留卸载**：随时运行 `agent-onboard uninstall --target <id>` 单项卸载托管组件、`--agent codex` / `--agent claude` 单助手卸载或 `agent-onboard uninstall --all` 全量无痕卸载。
 
 ## 开源协议
 

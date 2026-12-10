@@ -16,10 +16,13 @@ type EnvAudit struct {
 	ZipPreview         ZipPreviewInfo `json:"zip_preview"`
 }
 
-func populateCommonEnvAudit(audit *EnvAudit, appHome, targetHome string) {
+func populateCommonEnvAudit(audit *EnvAudit, appHome, targetHome string, exePathFn func() (string, error)) {
 	audit.AppHomeWritable = InspectDirWritableReadOnly(appHome)
 	audit.TargetHomeWritable = InspectDirWritableReadOnly(targetHome)
-	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
+	if exePathFn == nil {
+		exePathFn = os.Executable
+	}
+	if exePath, err := exePathFn(); err == nil && strings.TrimSpace(exePath) != "" {
 		audit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
 	}
 }
@@ -51,6 +54,22 @@ func hasSystem32InPath(pathEnv, systemRoot string) bool {
 	return false
 }
 
+// nearestExistingAncestor walks up from path until an existing path is found or the filesystem root is reached.
+func nearestExistingAncestor(path string) (string, os.FileInfo, error) {
+	p := filepath.Clean(path)
+	for {
+		info, err := os.Stat(p)
+		if err == nil {
+			return p, info, nil
+		}
+		parent := filepath.Dir(p)
+		if !errors.Is(err, os.ErrNotExist) || parent == p {
+			return p, nil, err
+		}
+		p = parent
+	}
+}
+
 // InspectDirWritableReadOnly checks whether dir (or its nearest existing ancestor)
 // is writable by the current process without mutating disk. Returns nil when dir is empty.
 func InspectDirWritableReadOnly(dir string) *bool {
@@ -58,26 +77,10 @@ func InspectDirWritableReadOnly(dir string) *bool {
 	if trimmed == "" {
 		return nil
 	}
-	p := filepath.Clean(trimmed)
-	for {
-		info, err := os.Stat(p)
-		if err == nil {
-			if !info.IsDir() {
-				res := false
-				return &res
-			}
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			res := false
-			return &res
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			res := false
-			return &res
-		}
-		p = parent
+	p, info, err := nearestExistingAncestor(trimmed)
+	if err != nil || info == nil || !info.IsDir() {
+		res := false
+		return &res
 	}
 	res := checkExistingDirWritableReadOnly(p)
 	return &res

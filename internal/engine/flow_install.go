@@ -111,11 +111,6 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	return nil
 }
 
-// RunInstall detects missing components and installs portable Node LTS and the default agent CLI.
-func (e *Engine) RunInstall(ctx context.Context) (*detect.Report, error) {
-	return e.RunInstallWithOptions(ctx, InstallOptions{})
-}
-
 // RunInstallWithOptions detects missing components and installs portable runtimes and the selected agent CLI.
 func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions) (*detect.Report, error) {
 	var rep *detect.Report

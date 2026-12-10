@@ -167,10 +167,6 @@ func unquotePathToken(raw string) string {
 	}
 }
 
-func normalizePathEntry(raw string) string {
-	return normalizePathEntryWithMode(raw, true)
-}
-
 func normalizePathEntryWithMode(raw string, expandVars bool) string {
 	trimmed := unquotePathToken(raw)
 	if trimmed == "" {
@@ -219,13 +215,6 @@ func matchesAnyTargetEntry(storeItem string, expandStoreItem bool, targets []str
 		}
 	}
 	return false
-}
-
-// CheckPathShadowing simulates a brand-new shell's effective PATH (Machine PATH
-// followed by User PATH on Windows, or process PATH on Unix) and reports whether
-// an executable outside expectedDir takes precedence over expectedDir.
-func CheckPathShadowing(cmdName, expectedDir string) (shadowPath string, shadowed bool) {
-	return CheckPathShadowingWithStores(cmdName, expectedDir, DefaultMachinePathStore(), DefaultUserPathStore())
 }
 
 // CheckPathShadowingWithStores checks whether an executable matching cmdName in an
@@ -306,6 +295,4 @@ func commandFileCandidates(cmdName string) []string {
 }
 
 func normalizeDirPath(dir string) string { return fsutil.NormalizePath(dir) }
-func samePath(a, b string) bool          { return fsutil.SamePath(a, b) }
 func sameDirPath(a, b string) bool       { return fsutil.SamePath(a, b) }
-func sameFilePath(a, b string) bool      { return fsutil.SamePath(a, b) }

@@ -3,9 +3,9 @@
 package install
 
 import (
-	"path/filepath"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -14,25 +14,8 @@ func toExtendedShortPathInput(path string) (ext string, hadExtended bool) {
 	if trimmed == "" {
 		return "", false
 	}
-	if strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`) {
-		return trimmed, true
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = filepath.Clean(trimmed)
-	} else {
-		abs = filepath.Clean(abs)
-	}
-	if strings.HasPrefix(abs, `\\?\`) || strings.HasPrefix(abs, `\\.\`) {
-		return abs, true
-	}
-	if strings.HasPrefix(abs, `\\`) {
-		return `\\?\UNC\` + strings.TrimPrefix(abs, `\\`), false
-	}
-	if len(abs) >= 3 && ((abs[0] >= 'a' && abs[0] <= 'z') || (abs[0] >= 'A' && abs[0] <= 'Z')) && abs[1] == ':' && abs[2] == '\\' {
-		return `\\?\` + abs, false
-	}
-	return abs, false
+	hadExtended = strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`)
+	return fsutil.ToExtendedWinPath(trimmed), hadExtended
 }
 
 func stripExtendedShortPathOutput(path string) string {

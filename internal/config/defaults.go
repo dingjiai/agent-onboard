@@ -97,17 +97,3 @@ func CollectWrapUpNotes(rules []DefaultRule, applied []string) []string {
 	}
 	return notes
 }
-
-// AppendUniqueWarning appends warn to warnings if non-empty and not already present.
-func AppendUniqueWarning(warnings []string, warn string) []string {
-	warn = strings.TrimSpace(warn)
-	if warn == "" {
-		return warnings
-	}
-	for _, existing := range warnings {
-		if existing == warn {
-			return warnings
-		}
-	}
-	return append(warnings, warn)
-}

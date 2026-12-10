@@ -529,89 +529,39 @@ func swapExecutable(stagePath, exePath string, useBackupSwap bool, renameFn, rep
 		}
 		return "", nil
 	}
-	backupExe := exePath + ".old"
-	_ = removeFn(backupExe)
-	if err := renameFn(exePath, backupExe); err != nil {
-		return "", fmt.Errorf("替换当前程序失败：%w", err)
-	}
-	if err := replaceFn(stagePath, exePath); err != nil {
-		if rbErr := renameFn(backupExe, exePath); rbErr != nil {
-			_ = replaceFn(backupExe, exePath)
-		}
-		return "", fmt.Errorf("写入新版程序失败：%w", err)
-	}
-	return backupExe, nil
+	return fsutil.SwapFileWithOld(stagePath, exePath, renameFn, replaceFn, removeFn)
 }
 
 func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string) (*Manifest, error) {
-	const maxAttempts = 3
-	var rawErrs []error
-	for i, manifestURL := range manifestURLs {
-		var lastErr error
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			m, err := fetchManifestOnce(ctx, client, manifestURL)
-			if err == nil {
-				return m, nil
-			}
-			lastErr = err
+	var parsed *Manifest
+	_, err := download.FetchBytesFromMirrors(ctx, manifestURLs, download.FetchBytesOptions{
+		Client:         client,
+		MaxBytes:       MaxManifestBytes,
+		Timeout:        ManifestFetchTimeout,
+		MaxAttempts:    3,
+		RetryBaseDelay: ManifestRetryBaseDelay,
+		ShouldStopRetry: func(err error) bool {
 			var policyErr *URLPolicyError
-			if errors.As(err, &policyErr) || !download.IsRetryableError(err) {
-				break
+			return errors.As(err, &policyErr)
+		},
+		Validate: func(body []byte) error {
+			var m Manifest
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(string(body), "\xef\xbb\xbf")), &m); err != nil || strings.TrimSpace(m.Version) == "" {
+				return errors.New("更新清单格式无效")
 			}
-			if attempt < maxAttempts && ctx.Err() == nil {
-				if delay := time.Duration(attempt) * ManifestRetryBaseDelay; delay > 0 {
-					t := time.NewTimer(delay)
-					select {
-					case <-ctx.Done():
-						t.Stop()
-						return nil, ctx.Err()
-					case <-t.C:
-					}
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		rawErrs = append(rawErrs, fmt.Errorf("[%d] %s: %w", i+1, manifestURL, lastErr))
+			parsed = &m
+			return nil
+		},
+	})
+	if err == nil {
+		return parsed, nil
 	}
-
-	joined := errors.Join(rawErrs...)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var policyErr *URLPolicyError
-	if errors.As(joined, &policyErr) {
-		return nil, updateUserErr("检查更新重定向违反安全策略，已拒绝更新", policyErr.Error(), "请确认更新源及跳转地址全程为可信 HTTPS 地址，或访问 GitHub Releases 查看最新版本。", joined)
+	if errors.As(err, &policyErr) {
+		return nil, updateUserErr("检查更新重定向违反安全策略，已拒绝更新", policyErr.Error(), "请确认更新源及跳转地址全程为可信 HTTPS 地址，或访问 GitHub Releases 查看最新版本。", err)
 	}
-	return nil, updateUserErr("检查更新失败", fmt.Sprintf("尝试 %d 个更新清单源均未成功。", len(rawErrs)), "请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。", joined)
-}
-
-func fetchManifestOnce(ctx context.Context, client *http.Client, manifestURL string) (*Manifest, error) {
-	timeout := ManifestFetchTimeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &download.HTTPStatusError{StatusCode: resp.StatusCode}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxManifestBytes+1))
-	if err != nil || len(body) > MaxManifestBytes {
-		return nil, errors.New("读取更新清单失败或超出体积上限")
-	}
-	var m Manifest
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(string(body), "\xef\xbb\xbf")), &m); err != nil || strings.TrimSpace(m.Version) == "" {
-		return nil, errors.New("更新清单格式无效")
-	}
-	return &m, nil
+	return nil, updateUserErr("检查更新失败", fmt.Sprintf("尝试 %d 个更新清单源均未成功。", len(manifestURLs)), "请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。", err)
 }

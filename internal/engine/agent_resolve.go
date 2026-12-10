@@ -216,26 +216,39 @@ func (e *Engine) managedInstallDirForAdapter(a agent.Adapter) string {
 	return install.ManagedInstallDir(e.AppHome, sub)
 }
 
+type managedAgentDiskInfo struct {
+	hasBackup  bool
+	backupDir  string
+	hasInstall bool
+	installDir string
+}
+
+func (e *Engine) inspectManagedAgentOnDisk(a agent.Adapter, st *state.State) managedAgentDiskInfo {
+	var info managedAgentDiskInfo
+	if bdir := e.agentBackupDir(a, st); bdir != "" {
+		if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
+			info.hasBackup = true
+			info.backupDir = bdir
+		}
+	}
+	if mdir := e.managedInstallDirForAdapter(a); mdir != "" {
+		if stat, err := os.Stat(mdir); err == nil && stat.IsDir() {
+			info.hasInstall = true
+			info.installDir = mdir
+		}
+	}
+	return info
+}
+
 func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
 	var out []agent.Adapter
 	for _, a := range e.registry().List() {
 		id := a.Meta().ID
-		managed := st != nil && st.Agents[id] != nil
-		if !managed {
-			if bdir := e.agentBackupDir(a, st); bdir != "" {
-				if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
-					managed = true
-				}
-			}
+		if st != nil && st.Agents[id] != nil {
+			out = append(out, a)
+			continue
 		}
-		if !managed {
-			if mdir := e.managedInstallDirForAdapter(a); mdir != "" {
-				if info, err := os.Stat(mdir); err == nil && info.IsDir() {
-					managed = true
-				}
-			}
-		}
-		if managed {
+		if disk := e.inspectManagedAgentOnDisk(a, st); disk.hasBackup || disk.hasInstall {
 			out = append(out, a)
 		}
 	}
@@ -250,35 +263,18 @@ func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
 		id := meta.ID
-		var (
-			hasBackupOnDisk  bool
-			backupDir        string
-			hasInstallOnDisk bool
-			installDir       string
-		)
-		if bdir := e.agentBackupDir(a, st); bdir != "" {
-			if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
-				hasBackupOnDisk = true
-				backupDir = bdir
-			}
-		}
-		if mdir := e.managedInstallDirForAdapter(a); mdir != "" {
-			if info, err := os.Stat(mdir); err == nil && info.IsDir() {
-				hasInstallOnDisk = true
-				installDir = mdir
-			}
-		}
-		if !hasBackupOnDisk && !hasInstallOnDisk {
+		disk := e.inspectManagedAgentOnDisk(a, st)
+		if !disk.hasBackup && !disk.hasInstall {
 			continue
 		}
 		ag := st.EnsureAgent(id)
-		if hasBackupOnDisk && strings.TrimSpace(ag.BackupDir) == "" {
-			ag.BackupDir = backupDir
+		if disk.hasBackup && strings.TrimSpace(ag.BackupDir) == "" {
+			ag.BackupDir = disk.backupDir
 		}
-		if hasInstallOnDisk && !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" {
+		if disk.hasInstall && !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" {
 			ag.InstallKind = state.InstallKindNpm
 			ag.ManagedInstall = true
-			ag.InstallDir = installDir
+			ag.InstallDir = disk.installDir
 			if hasManagedNode && meta.MinNodeMajor > 0 {
 				st.AddRuntimeUser("node", id)
 			}

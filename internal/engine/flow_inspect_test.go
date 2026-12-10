@@ -238,9 +238,6 @@ func TestInspectAndComponentsSupportDynamicThirdAgentCompanion(t *testing.T) {
 			t.Fatalf("CoreItems[%d].Key = %q, want %q", i, summary.CoreItems[i].Key, wk)
 		}
 	}
-	if len(summary.Components) != 2 || summary.Components[0].ID != "aider" || summary.Components[1].ID != "aider-desk" || !summary.Components[1].Installed {
-		t.Fatalf("unexpected summary.Components: %+v", summary.Components)
-	}
 	for _, adv := range summary.AdvancedItems {
 		if adv.Name == "Aider CLI" || adv.Name == "Aider Desk（桌面端）" {
 			t.Fatalf("expected core item %q to be deduplicated from AdvancedItems", adv.Name)

@@ -25,25 +25,11 @@ func IsGoTestBinary(exePath string) bool {
 	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
 }
 
-func EnsureSelfInstalled(appHome, currentExe string, st *state.State, pathStore PathStore) error {
-	if strings.TrimSpace(appHome) == "" || strings.TrimSpace(currentExe) == "" || IsGoTestBinary(currentExe) {
-		return nil
-	}
-	return ensureSelfInstalled(appHome, currentExe, "", st, pathStore)
-}
-
 func EnsureSelfInstalledWithVersion(appHome, currentExe, currentVersion string, st *state.State, pathStore PathStore) error {
 	if strings.TrimSpace(appHome) == "" || strings.TrimSpace(currentExe) == "" || IsGoTestBinary(currentExe) {
 		return nil
 	}
 	return ensureSelfInstalled(appHome, currentExe, currentVersion, st, pathStore)
-}
-
-func EnsureSelfInstalledExplicit(appHome, currentExe string, st *state.State, pathStore PathStore) error {
-	if strings.TrimSpace(appHome) == "" || strings.TrimSpace(currentExe) == "" {
-		return nil
-	}
-	return ensureSelfInstalled(appHome, currentExe, "", st, pathStore)
 }
 
 func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.State, pathStore PathStore) error {
@@ -208,27 +194,19 @@ func copyAndSwapBinary(srcPath, dstPath string) error {
 		_ = os.Chmod(tmpPath, 0o755)
 	}
 
-	oldPath := dstPath + ".old"
-	hadExisting := false
 	if _, err := os.Stat(dstPath); err == nil {
-		hadExisting = true
-		_ = fsutil.RemoveAllWithRetry(oldPath)
-		if err := fsutil.RenameWithRetry(dstPath, oldPath); err != nil {
-			return fmt.Errorf("备份旧版程序失败：%w", err)
+		backupPath, err := fsutil.SwapFileWithOld(tmpPath, dstPath, nil, nil, nil)
+		if err != nil {
+			return err
 		}
+		cleanup = false
+		_ = fsutil.RemoveAllWithRetry(backupPath)
+		return nil
 	}
 	if err := fsutil.ReplaceFile(tmpPath, dstPath); err != nil {
-		if hadExisting {
-			if fsutil.RenameWithRetry(oldPath, dstPath) != nil {
-				_ = fsutil.ReplaceFile(oldPath, dstPath)
-			}
-		}
 		return fmt.Errorf("写入目标程序失败：%w", err)
 	}
 	cleanup = false
-	if hadExisting {
-		_ = fsutil.RemoveAllWithRetry(oldPath)
-	}
 	return nil
 }
 
@@ -239,9 +217,11 @@ func CleanupStaleOldBinaries(appHome, currentExe string) {
 		sweepStaleDir(filepath.Dir(p), strings.ToLower(filepath.Base(p)))
 	}
 	if cleanHome := strings.TrimSpace(appHome); cleanHome != "" {
-		if nodeDir := RuntimeDir(cleanHome, "node"); nodeDir != "" {
-			_ = fsutil.RemoveStrictDescendant(cleanHome, nodeDir+".old")
-			_ = fsutil.RemoveStrictDescendant(cleanHome, nodeDir+".staging")
+		for _, rtID := range []string{"node", "git"} {
+			if rtDir := RuntimeDir(cleanHome, rtID); rtDir != "" {
+				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".old")
+				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".staging")
+			}
 		}
 		sweepStaleManagedBinDir(cleanHome, filepath.Join(cleanHome, "bin"))
 	}

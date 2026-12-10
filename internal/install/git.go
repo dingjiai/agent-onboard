@@ -72,9 +72,6 @@ type GitInstaller struct {
 	Progress       download.ProgressFunc
 }
 
-func (g *GitInstaller) ID() string          { return "git" }
-func (g *GitInstaller) DisplayName() string { return "Git Bash（便携免管理员版）" }
-
 func portableGitAssetForArch(goarch string) (fileName, sha256Hex string) {
 	if goarch == "arm64" {
 		return fmt.Sprintf("PortableGit-%s-arm64.7z.exe", PinnedGitVersion), PinnedGitSHA256ARM64
@@ -251,9 +248,4 @@ func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageD
 		return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-// Uninstall removes the managed portable Git directory strictly within AppHome.
-func (g *GitInstaller) Uninstall(_ context.Context) error {
-	return uninstallManagedRuntime(g.AppHome, "git", "Git Bash", g.State)
 }

@@ -58,7 +58,7 @@ func TestStateRoundTripAndRuntimeRefCounting(t *testing.T) {
 	if len(loaded.SelfPathEntries) != 1 || loaded.SelfPathEntries[0] != binDir {
 		t.Fatalf("SelfPathEntries = %v", loaded.SelfPathEntries)
 	}
-	if !loaded.HasAgentStep("codex", "install") || !loaded.HasStep("install") {
+	if ag := loaded.Agents["codex"]; ag == nil || !slices.Contains(ag.CompletedSteps, "install") || !slices.Contains(loaded.CompletedSteps, "install") {
 		t.Fatalf("expected agent step recorded")
 	}
 	if len(loaded.Runtimes["node"].UsedBy) != 2 {

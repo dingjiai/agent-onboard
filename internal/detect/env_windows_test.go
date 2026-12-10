@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 )
 
 func TestInspectDirWritableReadOnlyExtendedLongPath(t *testing.T) {
@@ -14,7 +16,7 @@ func TestInspectDirWritableReadOnlyExtendedLongPath(t *testing.T) {
 	for len(cur) < 280 {
 		cur = filepath.Join(cur, "long_detect_env_windows_segment_name")
 	}
-	extDir := toExtendedLongPathInput(cur)
+	extDir := fsutil.ToExtendedWinPath(cur)
 	if !strings.HasPrefix(extDir, `\\?\`) {
 		t.Fatalf("expected \\\\?\\ prefix, got %q", extDir)
 	}

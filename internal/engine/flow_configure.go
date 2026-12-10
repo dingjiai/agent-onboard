@@ -57,7 +57,6 @@ type TestConfigResult struct {
 	Models         []string `json:"models,omitempty"`
 	ModelCount     int      `json:"model_count"`
 	TestedModel    string   `json:"tested_model"`
-	Model          string   `json:"model"`
 	ReplyText      string   `json:"reply_text,omitempty"`
 	LatencyMs      int64    `json:"latency_ms"`
 	ChatStatusCode int      `json:"chat_status_code,omitempty"`
@@ -66,12 +65,6 @@ type TestConfigResult struct {
 }
 
 const maxDiagnosticModels = 30
-
-// PrepareConfigureDirect validates BaseURL, transport policy, API Key, and model WITHOUT
-// writing any files to disk, so callers (e.g. GUI onboarding) can fail fast before downloading runtimes.
-func (e *Engine) PrepareConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*PreparedDirectConfig, error) {
-	return e.prepareConfigureDirectInternal(ctx, req, false)
-}
 
 func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectConfigureOptions, dryRun bool) (*PreparedDirectConfig, error) {
 	adapter, err := e.resolveTargetAgent(req.Agent, true)
@@ -209,7 +202,6 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 			Models:         rankedModels,
 			ModelCount:     modelCount,
 			TestedModel:    tempCfg.Model,
-			Model:          tempCfg.Model,
 			LatencyMs:      latencyMs,
 			ChatStatusCode: statusCode,
 			QuotaLikely:    quotaLikely,
@@ -233,7 +225,6 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		Models:       rankedModels,
 		ModelCount:   modelCount,
 		TestedModel:  tempCfg.Model,
-		Model:        tempCfg.Model,
 		ReplyText:    res.ReplyText,
 		LatencyMs:    res.Latency.Milliseconds(),
 	}, nil
@@ -312,26 +303,12 @@ func classifyStageBError(err error, secrets []string) (statusCode int, summary s
 	return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
 }
 
-// CommitConfigureDirect atomically writes and backs up a configuration previously validated by PrepareConfigureDirect.
-func (e *Engine) CommitConfigureDirect(prepared *PreparedDirectConfig) (*config.WriteResult, error) {
-	if prepared == nil || prepared.adapter == nil || prepared.prep == nil {
-		return nil, errors.New("未提供已校验的配置对象")
-	}
-	var res *config.WriteResult
-	err := e.withInstanceLock(func() error {
-		var wErr error
-		res, wErr = e.commitConfiguration(prepared.adapter, prepared.prep)
-		return wErr
-	})
-	return res, err
-}
-
 // ConfigureDirect validates, probes, backs up, and writes agent configuration using
 // the exact same internal pipeline as RunConfigure without interactive TTY prompts.
 func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*config.WriteResult, error) {
 	var res *config.WriteResult
 	err := e.withInstanceLock(func() error {
-		prepared, err := e.PrepareConfigureDirect(ctx, req)
+		prepared, err := e.prepareConfigureDirectInternal(ctx, req, false)
 		if err != nil {
 			return err
 		}
@@ -471,9 +448,26 @@ func (e *Engine) prepareConfigurationWithSecret(
 	requestedModel := strings.TrimSpace(opts.Model)
 	authHint := strings.TrimSpace(authHintOverride)
 
+	savedCfg, _ := writer.ReadCurrent()
+	savedBaseNorm := ""
+	if savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
+		if nb, nbErr := normalizeBaseURLForProtocol(meta.Protocol, savedCfg.BaseURL); nbErr == nil {
+			savedBaseNorm = nb
+		}
+	}
+
+	// Non-interactive empty-BaseURL reuse (symmetric with GUI): if --yes or non-TTY
+	// omits --base-url and --model is updating an existing config, reuse saved BaseURL.
+	if rawBase == "" && (opts.Yes || !e.UI.IsTTY()) && savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" && requestedModel != "" {
+		rawBase = strings.TrimSpace(savedCfg.BaseURL)
+	}
+
 	basePrompt := "请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）："
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
 		basePrompt = "请输入 API 接口地址（BaseURL，例如 https://api.example.com）："
+	}
+	if savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
+		basePrompt = fmt.Sprintf("请输入 API 接口地址（直接回车沿用当前地址 %s）：", strings.TrimSpace(savedCfg.BaseURL))
 	}
 
 	fallbackModel, _ := adapter.SelectModel(nil)
@@ -493,6 +487,9 @@ func (e *Engine) prepareConfigurationWithSecret(
 			rawBase, pErr = e.UI.PromptLine(basePrompt)
 			if pErr != nil {
 				return nil, false, pErr
+			}
+			if strings.TrimSpace(rawBase) == "" && savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
+				rawBase = strings.TrimSpace(savedCfg.BaseURL)
 			}
 		}
 
@@ -546,10 +543,46 @@ func (e *Engine) prepareConfigurationWithSecret(
 		}
 
 		if rawKey == "" {
-			var pErr error
-			rawKey, pErr = e.UI.PromptSecret("请粘贴你的 API Key（输入时已关闭回显，回车确认）：")
-			if pErr != nil {
-				return nil, false, pErr
+			canReuseSaved := savedCfg != nil && strings.TrimSpace(savedCfg.APIKey) != ""
+			sameAsSavedBase := canReuseSaved && savedBaseNorm != "" && strings.EqualFold(savedBaseNorm, normBase)
+			if sameAsSavedBase && (opts.Yes || !e.UI.IsTTY()) {
+				rawKey = strings.TrimSpace(savedCfg.APIKey)
+				e.UI.RegisterSecret(rawKey)
+				if authHint == "" && savedCfg.AuthMode != "" {
+					authHint = string(savedCfg.AuthMode)
+				}
+				e.UI.Info("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。")
+			} else {
+				keyPrompt := "请粘贴你的 API Key（输入时已关闭回显，回车确认）："
+				if sameAsSavedBase {
+					keyPrompt = "请粘贴你的 API Key（直接回车沿用本机已保存的密钥）："
+				}
+				var pErr error
+				rawKey, pErr = e.UI.PromptSecret(keyPrompt)
+				if pErr != nil {
+					return nil, false, pErr
+				}
+				if strings.TrimSpace(rawKey) == "" && canReuseSaved {
+					if sameAsSavedBase {
+						rawKey = strings.TrimSpace(savedCfg.APIKey)
+						e.UI.RegisterSecret(rawKey)
+						if authHint == "" && savedCfg.AuthMode != "" {
+							authHint = string(savedCfg.AuthMode)
+						}
+						e.UI.Info("未输入新 API Key，已沿用本机已保存的密钥（接口地址未变化）。")
+					} else {
+						reuseErr := &ui.UserError{
+							Title: "已更换接口地址，请重新输入 API Key",
+							Cause: "为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。",
+							Fix:   []string{"请输入新接口地址对应的 API Key 后重试。"},
+						}
+						if dryRun || !e.UI.IsTTY() || attempt == 3 {
+							return nil, false, reuseErr
+						}
+						ui.RenderError(e.UI.Err, reuseErr, e.UI.Secrets()...)
+						continue
+					}
+				}
 			}
 		}
 

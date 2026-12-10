@@ -27,11 +27,6 @@ type doctorJSONEnvelope struct {
 	BundleWarnings []string       `json:"bundle_warnings,omitempty"`
 }
 
-// RunDoctor executes read-only environment diagnostics and returns ExitEnvBlocked on blocking failures.
-func (e *Engine) RunDoctor(ctx context.Context) (*detect.Report, error) {
-	return e.RunDoctorWithOptions(ctx, DoctorOptions{})
-}
-
 // RunDoctorWithOptions executes strictly read-only environment diagnostics in human-readable
 // or pure v0.2 JSON mode (`schema_version: 2`), optionally exporting a redacted diagnostic ZIP bundle.
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {

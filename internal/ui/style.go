@@ -275,23 +275,6 @@ func (p *Printer) Muted(msg string) {
 	p.Logger.logPreScrubbed("info", redacted)
 }
 
-func (p *Printer) Divider(label string) {
-	safe := ScrubLogText(strings.TrimSpace(label), p.Secrets()...)
-	if p.RichStyle() {
-		if safe == "" {
-			fmt.Fprintf(p.Out, "  %s\n", ansiDim+strings.Repeat("─", 52)+ansiReset)
-			return
-		}
-		fmt.Fprintf(p.Out, "\n  %s %s %s\n", ansiDim+"──"+ansiReset, ansiBold+safe+ansiReset, ansiDim+p.ruleFill(safe, 52)+ansiReset)
-		return
-	}
-	if safe == "" {
-		fmt.Fprintln(p.Out, "  --------------------------------------------------")
-		return
-	}
-	fmt.Fprintf(p.Out, "\n  -- %s --\n", safe)
-}
-
 func displayWidth(s string) int {
 	w := 0
 	for _, r := range s {

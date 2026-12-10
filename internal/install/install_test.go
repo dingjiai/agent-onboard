@@ -163,7 +163,7 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	}
 
 	// Clean uninstall should remove managed dirs and restore PATH store cleanly.
-	if err := CleanUninstall(context.Background(), appHome, st, pathStore); err != nil {
+	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
 		t.Fatalf("CleanUninstall: %v", err)
 	}
 	if _, err := os.Stat(RuntimeDir(appHome, "node")); !os.IsNotExist(err) {
@@ -373,7 +373,7 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := state.New("0.1.0")
-	if err := CleanUninstall(context.Background(), appHome, st, &memPathStore{}); err != nil {
+	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: &memPathStore{}}); err != nil {
 		t.Fatalf("CleanUninstall: %v", err)
 	}
 	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
@@ -961,7 +961,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	// 1. Go test binary names are skipped by EnsureSelfInstalled.
 	appHomeSkip := t.TempDir()
 	stSkip := state.New("0.1.0")
-	if err := EnsureSelfInstalled(appHomeSkip, filepath.Join(t.TempDir(), "install.test.exe"), stSkip, &memPathStore{}); err != nil {
+	if err := EnsureSelfInstalledWithVersion(appHomeSkip, filepath.Join(t.TempDir(), "install.test.exe"), "", stSkip, &memPathStore{}); err != nil {
 		t.Fatalf("EnsureSelfInstalled skip test binary: %v", err)
 	}
 	if stSkip.SelfBinDir != "" {
@@ -979,7 +979,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	pathStore := &memPathStore{val: existingPath}
 	st := state.New("0.1.0")
 
-	if err := EnsureSelfInstalled(appHome, srcExe, st, pathStore); err != nil {
+	if err := EnsureSelfInstalledWithVersion(appHome, srcExe, "", st, pathStore); err != nil {
 		t.Fatalf("EnsureSelfInstalled: %v", err)
 	}
 	binDir := filepath.Join(appHome, "bin")
@@ -995,7 +995,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	if err := os.WriteFile(srcExe, []byte("v2-binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureSelfInstalled(appHome, srcExe, st, pathStore); err != nil {
+	if err := EnsureSelfInstalledWithVersion(appHome, srcExe, "", st, pathStore); err != nil {
 		t.Fatalf("second EnsureSelfInstalled: %v", err)
 	}
 	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v2-binary" {
@@ -1667,7 +1667,7 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 			t.Fatalf("expected Install to fail when node -v fails")
 		}
 		wantStageExe := filepath.Join(stageDir, "node.exe")
-		if !samePath(probedExe, wantStageExe) {
+		if !fsutil.SamePath(probedExe, wantStageExe) {
 			t.Fatalf("probed exe = %q, want %q", probedExe, wantStageExe)
 		}
 		if pathStore.val != existingPath {
@@ -2008,7 +2008,7 @@ func TestSelfInstallSavesManagedBinDirOnPathFailureAndUsesSelfPathEntry(t *testi
 
 	stFail := state.New("0.1.0")
 	badStore := &failingPathStore{setErr: errors.New("HKCU write blocked")}
-	if err := EnsureSelfInstalledExplicit(appHome, srcExe, stFail, badStore); err == nil {
+	if err := ensureSelfInstalled(appHome, srcExe, "", stFail, badStore); err == nil {
 		t.Fatalf("expected EnsureSelfInstalledExplicit to fail on PathStore error")
 	}
 	wantBinDir := filepath.Join(appHome, "bin")
@@ -2022,7 +2022,7 @@ func TestSelfInstallSavesManagedBinDirOnPathFailureAndUsesSelfPathEntry(t *testi
 
 	stOK := state.New("0.1.0")
 	goodStore := &memPathStore{val: filepath.Join(t.TempDir(), "existing")}
-	if err := EnsureSelfInstalledExplicit(appHome, srcExe, stOK, goodStore); err != nil {
+	if err := ensureSelfInstalled(appHome, srcExe, "", stOK, goodStore); err != nil {
 		t.Fatalf("EnsureSelfInstalledExplicit: %v", err)
 	}
 	if !containsPath(stOK.SelfPathEntries, wantBinDir) {
@@ -2129,7 +2129,7 @@ func TestCheckPathShadowingDetectsPS1(t *testing.T) {
 		&memPathStore{val: earlier},
 		&memPathStore{val: expected},
 	)
-	if !ok || !samePath(shadow, ps1Path) {
+	if !ok || !fsutil.SamePath(shadow, ps1Path) {
 		t.Fatalf("expected .ps1 shadow %q, got (%q, %v)", ps1Path, shadow, ok)
 	}
 }

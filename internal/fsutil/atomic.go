@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -47,4 +48,32 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// SwapFileWithOld atomically swaps srcPath into dstPath by first moving an existing
+// dstPath to dstPath+".old" and rolling back if replacement fails.
+// Callers decide whether to remove the returned backupPath (e.g., Windows self-update
+// keeps .old until next startup because the running executable is locked).
+func SwapFileWithOld(srcPath, dstPath string, renameFn, replaceFn func(string, string) error, removeFn func(string) error) (string, error) {
+	if renameFn == nil {
+		renameFn = RenameWithRetry
+	}
+	if replaceFn == nil {
+		replaceFn = ReplaceFile
+	}
+	if removeFn == nil {
+		removeFn = RemoveAllWithRetry
+	}
+	backupPath := dstPath + ".old"
+	_ = removeFn(backupPath)
+	if err := renameFn(dstPath, backupPath); err != nil {
+		return "", fmt.Errorf("备份旧版程序失败：%w", err)
+	}
+	if err := replaceFn(srcPath, dstPath); err != nil {
+		if rbErr := renameFn(backupPath, dstPath); rbErr != nil {
+			_ = replaceFn(backupPath, dstPath)
+		}
+		return "", fmt.Errorf("写入新版程序失败：%w", err)
+	}
+	return backupPath, nil
 }

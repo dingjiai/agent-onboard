@@ -149,17 +149,17 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	}
 
 	// 2. Environment Hygiene Audit
-	auditFn := opts.EnvAuditFn
-	if auditFn == nil {
-		auditFn = RunEnvAudit
-	}
-	r.EnvAudit = auditFn(opts.AppHome, opts.TargetHome)
-	if opts.ExePathFn != nil {
-		if exePath, err := opts.ExePathFn(); err == nil && strings.TrimSpace(exePath) != "" {
-			r.EnvAudit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
-		} else {
-			r.EnvAudit.ZipPreview = ZipPreviewInfo{}
+	if opts.EnvAuditFn != nil {
+		r.EnvAudit = opts.EnvAuditFn(opts.AppHome, opts.TargetHome)
+		if opts.ExePathFn != nil {
+			if exePath, err := opts.ExePathFn(); err == nil && strings.TrimSpace(exePath) != "" {
+				r.EnvAudit.ZipPreview = DetectZipPreviewLaunch(exePath, DefaultTempRoots()...)
+			} else {
+				r.EnvAudit.ZipPreview = ZipPreviewInfo{}
+			}
 		}
+	} else {
+		r.EnvAudit = runEnvAuditWithExe(opts.AppHome, opts.TargetHome, opts.ExePathFn)
 	}
 	appendEnvAuditItems(r, opts)
 

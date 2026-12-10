@@ -216,7 +216,7 @@ func TestWave3_UCI7_And_ENG_P1_8_ReadOnlyDoctorFutureSchemaAndDetectErrors(t *te
 		}
 	})
 
-	rep, err := eng.RunDoctor(context.Background())
+	rep, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{})
 	if err != nil {
 		t.Fatalf("RunDoctor with future schema v99 and adapter detect error must stay operational: %v", err)
 	}

@@ -371,8 +371,7 @@ func syncCompanionMarkers(home string, companions map[string]*ManagedCompanion) 
 	}
 }
 
-func (s *State) MarkStep(step string)     { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }
-func (s *State) HasStep(step string) bool { return slices.Contains(s.CompletedSteps, step) }
+func (s *State) MarkStep(step string) { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }
 func (s *State) AddSelfPathEntry(e string) {
 	s.SelfPathEntries = appendUniquePath(s.SelfPathEntries, e)
 }
@@ -458,11 +457,6 @@ func (s *State) MarkAgentStep(agentID, step string) {
 		ag.CompletedSteps = appendUniqueString(ag.CompletedSteps, step)
 	}
 	s.MarkStep(step)
-}
-
-func (s *State) HasAgentStep(agentID, step string) bool {
-	ag := s.Agents[strings.TrimSpace(agentID)]
-	return ag != nil && slices.Contains(ag.CompletedSteps, step)
 }
 
 func (s *State) RemoveAgent(agentID string) {

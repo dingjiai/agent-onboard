@@ -207,27 +207,3 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 	}
 	return nil
 }
-
-func uninstallManagedRuntime(appHome, runtimeID, label string, st *state.State) error {
-	cleanHome := strings.TrimSpace(appHome)
-	runtimeDir := RuntimeDir(cleanHome, runtimeID)
-	if st != nil {
-		if rt := st.Runtimes[runtimeID]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
-			runtimeDir = strings.TrimSpace(rt.InstallDir)
-		}
-	}
-	if err := fsutil.RemoveStrictDescendant(cleanHome, runtimeDir); err != nil {
-		return fmt.Errorf("删除托管 %s 目录失败：%w", label, err)
-	}
-	_ = fsutil.RemoveStrictDescendant(cleanHome, runtimeDir+".old")
-	_ = fsutil.RemoveStrictDescendant(cleanHome, runtimeDir+".staging")
-	if runtimesRoot := filepath.Join(cleanHome, "runtimes"); runtimesRoot != "" {
-		if _, rErr := fsutil.EnsureStrictDescendant(cleanHome, runtimesRoot); rErr == nil {
-			_ = os.Remove(runtimesRoot)
-		}
-	}
-	if st != nil {
-		st.RemoveRuntime(runtimeID)
-	}
-	return nil
-}

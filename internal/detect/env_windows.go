@@ -4,9 +4,9 @@ package detect
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -14,17 +14,21 @@ import (
 // RunEnvAudit executes read-only Windows CMD AutoRun, System32 PATH, ZIP preview,
 // and directory writability checks.
 func RunEnvAudit(appHome, targetHome string) EnvAudit {
+	return runEnvAuditWithExe(appHome, targetHome, os.Executable)
+}
+
+func runEnvAuditWithExe(appHome, targetHome string, exePathFn func() (string, error)) EnvAudit {
 	audit := EnvAudit{
 		CmdAutoRun:     readCmdAutoRunEntries(),
 		System32InPath: hasSystem32InPath(os.Getenv("PATH"), os.Getenv("SystemRoot")),
 	}
-	populateCommonEnvAudit(&audit, appHome, targetHome)
+	populateCommonEnvAudit(&audit, appHome, targetHome, exePathFn)
 	return audit
 }
 
 func checkExistingDirWritableReadOnly(dirPath string) bool {
 	const desiredAccess = 0x0002 | 0x0004 // FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
-	extPath := toExtendedLongPathInput(dirPath)
+	extPath := fsutil.ToExtendedWinPath(dirPath)
 	if extPath == "" {
 		return false
 	}
@@ -48,33 +52,19 @@ func checkExistingDirWritableReadOnly(dirPath string) bool {
 	return true
 }
 
-func toExtendedLongPathInput(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" || strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`) {
-		return trimmed
-	}
-	clean := filepath.Clean(trimmed)
-	if strings.HasPrefix(clean, `\\`) {
-		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`)
-	}
-	if len(clean) >= 3 && ((clean[0] >= 'a' && clean[0] <= 'z') || (clean[0] >= 'A' && clean[0] <= 'Z')) && clean[1] == ':' && clean[2] == '\\' {
-		return `\\?\` + clean
-	}
-	return trimmed
-}
-
 func readCmdAutoRunEntries() []string {
 	var out []string
-	if v := readRegistryStringValue(registry.CURRENT_USER, `Software\Microsoft\Command Processor`, "AutoRun"); v != "" {
+	if v := ReadRegistryStringValue(registry.CURRENT_USER, `Software\Microsoft\Command Processor`, "AutoRun"); v != "" {
 		out = append(out, "HKCU: "+v)
 	}
-	if v := readRegistryStringValue(registry.LOCAL_MACHINE, `Software\Microsoft\Command Processor`, "AutoRun"); v != "" {
+	if v := ReadRegistryStringValue(registry.LOCAL_MACHINE, `Software\Microsoft\Command Processor`, "AutoRun"); v != "" {
 		out = append(out, "HKLM: "+v)
 	}
 	return out
 }
 
-func readRegistryStringValue(root registry.Key, subkey, name string) string {
+// ReadRegistryStringValue reads a Windows registry string value, expanding REG_EXPAND_SZ when applicable.
+func ReadRegistryStringValue(root registry.Key, subkey, name string) string {
 	k, err := registry.OpenKey(root, subkey, registry.QUERY_VALUE)
 	if err != nil {
 		return ""

@@ -36,14 +36,6 @@ var DefaultNpmRegistries = []string{
 	"https://registry.npmjs.org",
 }
 
-// Installer is the strategy interface for installing and uninstalling tools.
-type Installer interface {
-	ID() string
-	DisplayName() string
-	Install(ctx context.Context) error
-	Uninstall(ctx context.Context) error
-}
-
 // CommandRunner executes external commands; injectable for isolated unit tests.
 type CommandRunner func(ctx context.Context, name string, args []string, extraEnv []string) (string, error)
 

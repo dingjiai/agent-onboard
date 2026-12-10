@@ -72,12 +72,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify release-mode static binary build (CGO_ENABLED=0)
-        if: runner.os != 'Windows'
         shell: pwsh
         env:
           CGO_ENABLED: "0"
         run: |
-          $outBin = Join-Path ([System.IO.Path]::GetTempPath()) 'agent-onboard-ci'
+          $ext = if ($IsWindows -or $env:OS -eq 'Windows_NT') { '.exe' } else { '' }
+          $outBin = Join-Path ([System.IO.Path]::GetTempPath()) "agent-onboard-ci$ext"
           try {
             & go build -trimpath -o $outBin ./cmd/agent-onboard
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

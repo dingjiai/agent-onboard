@@ -102,14 +102,6 @@ func (a *Adapter) findGitBash(ctx context.Context, deps agent.RuntimeDeps) (stri
 	return DetectGitBashIn(deps.AppHome, deps.LookPath)
 }
 
-// DetectGitBash probes for Git Bash (bash.exe) on Windows in the canonical read-only order:
-//  1. CLAUDE_CODE_GIT_BASH_PATH environment variable
-//  2. git.exe / git on PATH -> ..\bin\bash.exe / ..\usr\bin\bash.exe
-//  3. Common Git for Windows install paths under ProgramFiles / ProgramFiles(x86) / LOCALAPPDATA
-func DetectGitBash(lookPath func(string) (string, error)) (string, bool) {
-	return DetectGitBashIn("", lookPath)
-}
-
 // DetectGitBashIn probes for Git Bash on Windows, also checking managed PortableGit under
 // <appHome>/runtimes/git while rejecting Windows' built-in System32\bash.exe WSL launcher shim.
 func DetectGitBashIn(appHome string, lookPath func(string) (string, error)) (string, bool) {

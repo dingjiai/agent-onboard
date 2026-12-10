@@ -86,7 +86,7 @@ func TestRunDoctorBlockingReturnsExitCode60(t *testing.T) {
 		}
 	})
 
-	_, err := eng.RunDoctor(context.Background())
+	_, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{})
 	if err == nil {
 		t.Fatalf("expected blocking doctor error")
 	}
@@ -164,7 +164,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		}
 	})
 
-	if _, err := eng1.RunInstall(context.Background()); err != nil {
+	if _, err := eng1.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
 		t.Fatalf("RunInstall (reuse node): %v", err)
 	}
 	if nodeDownloadHits != 0 {
@@ -219,7 +219,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		}
 	})
 
-	if _, err := eng2.RunInstall(context.Background()); err != nil {
+	if _, err := eng2.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
 		t.Fatalf("RunInstall (old node <18): %v", err)
 	}
 	if nodeDownloadHits != 1 {
@@ -716,7 +716,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		}
 	})
 
-	if _, err := eng1.RunInstall(context.Background()); err == nil {
+	if _, err := eng1.RunInstallWithOptions(context.Background(), InstallOptions{}); err == nil {
 		t.Fatalf("expected Codex CLI install failure")
 	}
 	if !strings.Contains(out1.String(), "优先级更高的旧版 node") || !strings.Contains(out1.String(), sysNodeDir) {
@@ -804,7 +804,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 			},
 		}
 	})
-	if _, err := eng2.RunInstall(context.Background()); err != nil {
+	if _, err := eng2.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
 		t.Fatalf("RunInstall (partial recovery): %v", err)
 	}
 	if !strings.Contains(userStore2.val, preNodeDir) {
@@ -879,7 +879,7 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 		}
 	})
 
-	if _, err := eng.RunInstall(context.Background()); err != nil {
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
 		t.Fatalf("RunInstall: %v", err)
 	}
 	installedExe := filepath.Join(appHome, "bin", "agent-onboard.exe")
@@ -1114,17 +1114,17 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 
 	engLocked := newEng()
 	assertLocked("RunOnboarding", engLocked.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
-	_, installErr := engLocked.RunInstall(context.Background())
+	_, installErr := engLocked.RunInstallWithOptions(context.Background(), InstallOptions{})
 	assertLocked("RunInstall", installErr)
 	assertLocked("RunConfigure", engLocked.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
 	assertLocked("RunUpdate(full)", engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: false}))
 	assertLocked("RunUninstall", engLocked.RunUninstall(context.Background(), UninstallOptions{Yes: true}))
 
 	// 2. Read-only RunDoctor, RunVerify, and RunUpdate(CheckOnly) MUST remain unlocked while another instance holds the lock.
-	if _, err := engLocked.RunDoctor(context.Background()); err != nil {
+	if _, err := engLocked.RunDoctorWithOptions(context.Background(), DoctorOptions{}); err != nil {
 		t.Fatalf("RunDoctor should stay unlocked, got: %v", err)
 	}
-	if err := engLocked.RunVerify(context.Background()); err != nil {
+	if err := engLocked.RunVerifyWithOptions(context.Background(), VerifyOptions{}); err != nil {
 		t.Fatalf("RunVerify should stay unlocked, got: %v", err)
 	}
 	if err := engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: true}); err != nil {
@@ -1209,7 +1209,7 @@ func TestRunDoctorShowFixDeduplicationAndPriority(t *testing.T) {
 		}
 	})
 
-	_, err := eng.RunDoctor(context.Background())
+	_, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{})
 	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
 		t.Fatalf("expected ExitEnvBlocked for unwritable dir, got %v", err)
 	}
@@ -1792,7 +1792,7 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 		}
 	})
 
-	rep, err := eng.RunInstall(context.Background())
+	rep, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{})
 	if err != nil {
 		t.Fatalf("RunInstall from ZIP preview must NOT be blocked, got: %v", err)
 	}
@@ -1841,7 +1841,7 @@ func TestRunInstallClockSkewTLSPromotesWindowsTimeSyncFirst(t *testing.T) {
 		}
 	})
 
-	rep, err := eng.RunInstall(context.Background())
+	rep, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{})
 	if err == nil || ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
 		t.Fatalf("expected ExitEnvBlocked on TLS clock skew when install needed, got %v", err)
 	}

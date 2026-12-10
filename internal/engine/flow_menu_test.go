@@ -499,3 +499,100 @@ func TestTestConfigDirectTwoPhaseZeroBalanceAndModelScope(t *testing.T) {
 		t.Fatalf("expected new provider to auto-pick gpt-5.4-codex (not inherit old model), got %q", relay2TestedModel)
 	}
 }
+
+func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
+	savedKey := "sk-cli-reuse-symmetry-1234567890"
+	var seenAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/v1/models":
+			if seenAuth != "Bearer "+savedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"},{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			if seenAuth != "Bearer "+savedKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex")
+	appHome := filepath.Join(root, "app")
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  savedKey,
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("seed codex config: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	// 1. CLI `configure --yes --model gpt-5.4-codex` without API key reuses saved key & BaseURL.
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.6.0-test"
+		e.UI = p
+		e.AppHome = appHome
+		e.SetAgentHome("codex", codexHome)
+		e.HTTPClient = srv.Client()
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+	})
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		Agent: "codex",
+		Model: "gpt-5.4-codex",
+		Yes:   true,
+	}); err != nil {
+		t.Fatalf("RunConfigure empty-key model switch failed: %v", err)
+	}
+	gotCfg, err := codex.NewCodexWriter(codexHome).ReadCurrent()
+	if err != nil || gotCfg.Model != "gpt-5.4-codex" || gotCfg.APIKey != savedKey {
+		t.Fatalf("expected updated model with reused key, got cfg=%+v err=%v", gotCfg, err)
+	}
+
+	// 2. Interactive menu workspace option [5] can launch installed desktop app (Codex App).
+	var launchedApp string
+	var menuOut, menuErr bytes.Buffer
+	menuPrinter := ui.NewPrinter(strings.NewReader("5\n0\n"), &menuOut, &menuErr)
+	menuPrinter.IsTTYFunc = func() bool { return true }
+	codexAdapter := codex.New()
+	codexAdapter.DetectAppFn = func(context.Context) (bool, string) {
+		return true, `C:\Apps\Codex.exe`
+	}
+	reg := agent.NewRegistry(codexAdapter)
+	engApp := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.6.0-test"
+		e.UI = menuPrinter
+		e.Registry = reg
+		e.AppHome = appHome
+		e.SetAgentHome("codex", codexHome)
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
+		e.LaunchAppFn = func(_ context.Context, loc string) error {
+			launchedApp = loc
+			return nil
+		}
+	})
+	if err := engApp.RunDefault(context.Background()); err != nil {
+		t.Fatalf("RunDefault menu desktop launch failed: %v", err)
+	}
+	if launchedApp != `C:\Apps\Codex.exe` {
+		t.Fatalf("expected Codex App launched via menu [5], got %q (out=%s)", launchedApp, menuOut.String())
+	}
+}

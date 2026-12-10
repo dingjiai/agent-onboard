@@ -484,7 +484,6 @@ try {
     }
 } finally {
     $listener.Stop()
-    $listener2.Stop()
 }
 '@
             $utf8Bom = New-Object System.Text.UTF8Encoding($true)

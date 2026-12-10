@@ -488,15 +488,6 @@ func CandidateBaseURLs(normalizedBase string) []string {
 	return []string{base, base + "/v1"}
 }
 
-// ProbeModels validates an API key via free GET /models and /responses preflight on an OpenAI endpoint.
-func ProbeModels(ctx context.Context, httpClient *http.Client, rawBaseURL, apiKey string) (*ModelsResult, error) {
-	return ProbeModelsWithOptions(ctx, httpClient, ProbeModelsOptions{
-		Protocol: ProtocolOpenAIResponses,
-		BaseURL:  rawBaseURL,
-		APIKey:   apiKey,
-	})
-}
-
 // ProbeModelsWithOptions validates an API key using zero-billing protocol probes:
 //   - ProtocolOpenAIResponses: GET <base>/models + zero-token POST <base>/responses preflight
 //   - ProtocolAnthropicMessages: adaptive x-api-key -> Bearer dual-auth across GET <base>/v1/models

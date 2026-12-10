@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,7 +63,7 @@ func TestClaudeAdapterMetaAndConfigHome(t *testing.T) {
 
 	appHome := t.TempDir()
 	wantInstallDir := filepath.Join(appHome, "agents", "claude", "npm")
-	if got := InstallDir(appHome); got != wantInstallDir {
+	if got := agent.ManagedInstallDir(appHome, ManagedSubdir); got != wantInstallDir {
 		t.Fatalf("InstallDir = %q, want %q", got, wantInstallDir)
 	}
 
@@ -342,7 +343,7 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	}
 	depsInstalled := deps
 	depsInstalled.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) {
-		return filepath.Join(InstallDir(appHome), "claude.cmd"), "1.0.51", true
+		return filepath.Join(agent.ManagedInstallDir(appHome, ManagedSubdir), "claude.cmd"), "1.0.51", true
 	}
 	detOK, err := aPresent.Detect(ctx, depsInstalled, winHost)
 	if err != nil {
@@ -418,7 +419,7 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	runner := func(_ context.Context, name string, args []string, _ []string) (string, error) {
 		calls = append(calls, append([]string{name}, args...))
 		if len(args) > 0 && (args[0] == npmCliJS || args[0] == "install") {
-			prefix := InstallDir(appHome)
+			prefix := agent.ManagedInstallDir(appHome, ManagedSubdir)
 			binDir := prefix
 			if runtime.GOOS != "windows" {
 				binDir = filepath.Join(prefix, "bin")
@@ -449,15 +450,15 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("expected at least 2 runner calls (install + --version), got %d: %v", len(calls), calls)
 	}
 	installCmd := strings.Join(calls[0], " ")
-	if !strings.Contains(installCmd, NpmPackage) || !strings.Contains(installCmd, InstallDir(appHome)) {
+	if !strings.Contains(installCmd, NpmPackage) || !strings.Contains(installCmd, agent.ManagedInstallDir(appHome, ManagedSubdir)) {
 		t.Fatalf("unexpected npm install command: %s", installCmd)
 	}
 
 	ag := st.Agents[AgentID]
-	if ag == nil || !ag.ManagedInstall || ag.InstallDir != InstallDir(appHome) || ag.ConfigHome != deps.ConfigHomeOverride {
+	if ag == nil || !ag.ManagedInstall || ag.InstallDir != agent.ManagedInstallDir(appHome, ManagedSubdir) || ag.ConfigHome != deps.ConfigHomeOverride {
 		t.Fatalf("unexpected st.Agents[claude]: %+v", ag)
 	}
-	if !st.HasAgentStep(AgentID, "install") {
+	if !slices.Contains(ag.CompletedSteps, "install") {
 		t.Fatalf("expected claude install step recorded")
 	}
 	foundNodeUser := false
@@ -470,7 +471,7 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("expected claude recorded in Runtimes[node].UsedBy, got %v", st.Runtimes["node"].UsedBy)
 	}
 	if runtime.GOOS == "windows" {
-		if _, err := os.Stat(filepath.Join(InstallDir(appHome), "claude.ps1")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(agent.ManagedInstallDir(appHome, ManagedSubdir), "claude.ps1")); !os.IsNotExist(err) {
 			t.Fatalf("expected claude.ps1 shim removed on Windows")
 		}
 	}

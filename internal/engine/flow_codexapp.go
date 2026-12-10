@@ -81,11 +81,10 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 }
 
 func extractStorePackageName(location string) string {
-	s := strings.TrimSpace(location)
-	if !strings.HasPrefix(s, "Microsoft Store (") || !strings.HasSuffix(s, ")") {
+	inner, ok := extractStorePackageInner(location)
+	if !ok {
 		return ""
 	}
-	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "Microsoft Store ("), ")"))
 	pkgName, _, _ := strings.Cut(inner, "_")
 	return strings.TrimSpace(pkgName)
 }

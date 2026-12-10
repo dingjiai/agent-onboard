@@ -121,7 +121,7 @@ func TestInstalledEnvDedupLockAndExternalNoDeadlock(t *testing.T) {
 
 	managedNodeDir := install.RuntimeDir(appHome, "node")
 	managedGitDir := install.RuntimeDir(appHome, "git")
-	managedClaudeDir := claude.InstallDir(appHome)
+	managedClaudeDir := install.ManagedInstallDir(appHome, claude.ManagedSubdir)
 
 	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 	claudeHome := filepath.Join(root, "claude")
 
 	managedNodeDir := install.RuntimeDir(appHome, "node")
-	managedCodexDir := codex.InstallDir(appHome)
+	managedCodexDir := install.ManagedInstallDir(appHome, codex.ManagedSubdir)
 	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestUninstallAgentCodexPreservesStateAndConfigWhenManagedCodexAppPresent(t 
 	codexHome := filepath.Join(root, "codex")
 	claudeHome := filepath.Join(root, "claude")
 
-	codexNPM := codex.InstallDir(appHome)
+	codexNPM := install.ManagedInstallDir(appHome, codex.ManagedSubdir)
 	if err := os.MkdirAll(codexNPM, 0o755); err != nil {
 		t.Fatal(err)
 	}
