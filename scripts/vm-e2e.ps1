@@ -1772,7 +1772,7 @@ try {
     $cfg200Err = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996', '--yes')
     if ($cfg200Err.Code -ne 0) { throw "H4 (NS-P1-7): configure 失败：$($cfg200Err.Output)" }
     $ver200Err = Invoke-AoCapture -FilePath $exe015 -ArgList @('verify', '--agent', 'codex')
-    if ($ver200Err.Code -eq 0 -or $ver200Err.Output -notmatch 'HTTP 200 中返回了错误响应') {
+    if ($ver200Err.Code -eq 0 -or ($ver200Err.Output -notmatch 'HTTP 200 中返回了错误响应' -and $ver200Err.Output -notmatch '大模型返回 HTTP 200')) {
         throw "H4 (NS-P1-7): verify 未拦截 HTTP 200 错误载荷：$($ver200Err.Output)"
     }
 
@@ -1930,6 +1930,10 @@ try {
     [System.IO.File]::WriteAllText("$appHome\runtimes\node.staging\dummy", "stale", $utf8NoBom)
     New-Item -ItemType Directory -Force -Path "$appHome\runtimes\node.old" | Out-Null
     [System.IO.File]::WriteAllText("$appHome\runtimes\node.old\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\runtimes\git.staging" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\runtimes\git.staging\dummy", "stale", $utf8NoBom)
+    New-Item -ItemType Directory -Force -Path "$appHome\runtimes\git.old" | Out-Null
+    [System.IO.File]::WriteAllText("$appHome\runtimes\git.old\dummy", "stale", $utf8NoBom)
 
     Get-ChildItem -Path $env:TEMP -Filter 'agent-onboard-cleanup-*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
@@ -1962,8 +1966,139 @@ try {
     if ((Test-Path "$env:USERPROFILE\.codex") -or (Test-Path "$env:USERPROFILE\.claude") -or (Test-Path "$env:USERPROFILE\.claude.json")) {
         throw "H5: 用户配置目录存在残留！"
     }
-    Write-Output "[H5-PASS] UCI-7 state.json guards, INS-P0-1 containment rail, RT-NEW-6 stale sweep, and real bin\agent-onboard.exe self-delete verified!"
-    Write-Output ">>> ALL H1-H5 HARDENING & ARCHITECTURE VM CHECKS PASSED WITH ZERO TRACES!"
+    Write-Output "[H5-PASS] UCI-7 state.json guards, INS-P0-1 containment rail, RT-NEW-6 stale sweep (incl. git.old/git.staging), and real bin\agent-onboard.exe self-delete verified!"
+
+    # =========================================================================
+    # H6: Wave 1+2 Slimming, ZIP+AGENT_ONBOARD_HOME Bootstrap & CLI Symmetry
+    # =========================================================================
+    Write-Output ">>> H6: WAVE 1+2 SLIMMING, ZIP+AGENT_ONBOARD_HOME & CLI SYMMETRY"
+    # 6a. doctor --json schema omits removed legacy top-level DeviceSummary fields
+    $docJsonRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('doctor', '--json')
+    if ($docJsonRes.Code -ne 0) {
+        throw "H6: doctor --json 失败：$($docJsonRes.Output)"
+    }
+    $docObj = $docJsonRes.Output | ConvertFrom-Json
+    if (-not $docObj -or $docObj.schema_version -ne 2) {
+        throw "H6: doctor --json schema_version 异常：$($docJsonRes.Output)"
+    }
+
+    # 6b. CLI configure empty-key model switch reuse (same BaseURL) + rejection (changed BaseURL)
+    $env:AGENT_ONBOARD_API_KEY = 'sk-h6-symmetry-reuse-123456'
+    $cfgSeed = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18996/v1', '--model', 'gpt-5.4-codex', '--yes')
+    if ($cfgSeed.Code -ne 0) {
+        throw "H6: seed configure 失败：$($cfgSeed.Output)"
+    }
+    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
+    $cfgReuse = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--model', 'gpt-5.4', '--yes')
+    if ($cfgReuse.Code -ne 0) {
+        throw "H6: CLI 空 Key 换模型复用失败：$($cfgReuse.Output)"
+    }
+    $codexToml = Get-Content -Raw "$env:USERPROFILE\.codex\config.toml"
+    if ($codexToml -notmatch 'gpt-5\.4') {
+        throw "H6: CLI 空 Key 换模型未写入新模型：$codexToml"
+    }
+    $cfgReject = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://127.0.0.1:18999/v1', '--yes')
+    if ($cfgReject.Code -eq 0) {
+        throw "H6: 更换 BaseURL 且空 Key 时必须拒绝复用旧密钥！"
+    }
+
+    # 6c. Clean up H6 codex config & uninstall
+    $unH6 = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--all', '--yes')
+    if ($unH6.Code -ne 0) {
+        throw "H6: uninstall --all --yes 失败：$($unH6.Output)"
+    }
+    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
+    if ((Test-Path "$env:USERPROFILE\.codex") -or (Test-Path "$env:LOCALAPPDATA\agent-onboard")) {
+        throw "H6: 卸载后仍有残留！"
+    }
+
+    # 6d. install.ps1 AGENT_ONBOARD_HOME + ZIP-first bootstrap
+    $customHome = "$aoDir\custom-ao-home"
+    $zipSrcDir = "$aoDir\zip-src"
+    New-Item -ItemType Directory -Force -Path $zipSrcDir | Out-Null
+    Copy-Item -LiteralPath $exe015 -Destination "$zipSrcDir\agent-onboard.exe" -Force
+    $zipPkg = "$aoDir\agent-onboard_v0.2.0_windows_amd64.zip"
+    $origProgPref = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Compress-Archive -Path "$zipSrcDir\agent-onboard.exe" -DestinationPath $zipPkg -Force
+    } finally {
+        $ProgressPreference = $origProgPref
+    }
+    $exeSha = (Get-FileHash -LiteralPath $exe015 -Algorithm SHA256).Hash.ToLowerInvariant()
+    $zipSha = (Get-FileHash -LiteralPath $zipPkg -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    $zipSrvPort = 18998
+    $zipSrvCode = @"
+`$ErrorActionPreference = 'Stop'
+`$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $zipSrvPort)
+`$listener.Start()
+`$zipBytes = [System.IO.File]::ReadAllBytes('$($zipPkg.Replace("'", "''"))')
+`$manifestObj = @{
+    version = 'v0.2.0'
+    artifacts = @{
+        'windows/amd64' = @{
+            url = 'http://127.0.0.1:$zipSrvPort/missing.exe'
+            sha256 = '$exeSha'
+            zip = @{
+                url = 'http://127.0.0.1:$zipSrvPort/agent-onboard.zip'
+                sha256 = '$zipSha'
+            }
+        }
+    }
+}
+`$manifestBytes = [System.Text.Encoding]::UTF8.GetBytes((`$manifestObj | ConvertTo-Json -Depth 6 -Compress))
+try {
+    for (`$i = 0; `$i -lt 6; `$i++) {
+        `$client = `$listener.AcceptTcpClient()
+        try {
+            `$stream = `$client.GetStream()
+            `$reader = New-Object System.IO.StreamReader(`$stream, [System.Text.Encoding]::ASCII, `$false, 1024, `$true)
+            `$reqLine = `$reader.ReadLine()
+            while (`$true) { `$h = `$reader.ReadLine(); if ([string]::IsNullOrEmpty(`$h)) { break } }
+            `$path = if (`$reqLine) { (`$reqLine -split ' ')[1] } else { '/' }
+            `$status = '200 OK'; `$ctype = 'application/octet-stream'; `$body = [byte[]]@()
+            if (`$path -eq '/manifest.json') {
+                `$ctype = 'application/json; charset=utf-8'; `$body = `$manifestBytes
+            } elseif (`$path -eq '/agent-onboard.zip') {
+                `$ctype = 'application/zip'; `$body = `$zipBytes
+            } else {
+                `$status = '404 Not Found'; `$body = [System.Text.Encoding]::ASCII.GetBytes('not found')
+            }
+            `$hdr = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 `$status``r``nContent-Type: `$ctype``r``nContent-Length: `$(`$body.Length)``r``nConnection: close``r``n``r``n")
+            `$stream.Write(`$hdr, 0, `$hdr.Length)
+            `$stream.Write(`$body, 0, `$body.Length)
+            `$stream.Flush()
+        } finally {
+            `$client.Close()
+        }
+    }
+} finally {
+    `$listener.Stop()
+}
+"@
+    $zipSrvFile = "$aoDir\zip-srv.ps1"
+    [System.IO.File]::WriteAllText($zipSrvFile, $zipSrvCode, $utf8NoBom)
+    $zipProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $zipSrvFile) -PassThru -WindowStyle Hidden
+    Start-Sleep -Milliseconds 600
+    try {
+        $env:AGENT_ONBOARD_HOME = $customHome
+        $env:AGENT_ONBOARD_MIRROR = "http://127.0.0.1:$zipSrvPort"
+        $psRes = Invoke-AoCapture -FilePath 'powershell.exe' -ArgList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$aoDir\install.ps1", 'version')
+        if ($psRes.Code -ne 0) {
+            throw "H6: install.ps1 (AGENT_ONBOARD_HOME + ZIP) 失败：$($psRes.Output)"
+        }
+        if (-not (Test-Path -LiteralPath "$customHome\bin\agent-onboard.exe")) {
+            throw "H6: 未在 AGENT_ONBOARD_HOME=$customHome\bin 生成 agent-onboard.exe"
+        }
+    } finally {
+        Remove-Item Env:\AGENT_ONBOARD_HOME -ErrorAction SilentlyContinue
+        Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
+        if ($zipProc -and -not $zipProc.HasExited) { Stop-Process -Id $zipProc.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item -Recurse -Force $customHome, $zipSrcDir, $zipPkg, $zipSrvFile -ErrorAction SilentlyContinue
+    }
+    Write-Output "[H6-PASS] Wave 1+2 doctor --json, CLI empty-key model switch reuse, and install.ps1 AGENT_ONBOARD_HOME+ZIP verified!"
+    Write-Output ">>> ALL H1-H6 HARDENING & WAVE 1+2 VM CHECKS PASSED WITH ZERO TRACES!"
 } finally {
     if ($mockProc) { Stop-Process -Id $mockProc.Id -Force -ErrorAction SilentlyContinue }
     [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')

@@ -552,6 +552,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 					authHint = string(savedCfg.AuthMode)
 				}
 				e.UI.Info("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。")
+			} else if canReuseSaved && !sameAsSavedBase && (opts.Yes || !e.UI.IsTTY()) {
+				return nil, false, &ui.UserError{
+					Title: "已更换接口地址，请重新输入 API Key",
+					Cause: "为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。",
+					Fix:   []string{"请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。"},
+				}
 			} else {
 				keyPrompt := "请粘贴你的 API Key（输入时已关闭回显，回车确认）："
 				if sameAsSavedBase {

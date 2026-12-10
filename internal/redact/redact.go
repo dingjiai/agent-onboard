@@ -19,18 +19,19 @@ const (
 )
 
 var (
-	reSKOrRKToken   = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
-	reStandaloneJWT = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
-	reAuthScheme    = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reHeaderAuth    = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reCookieHeader  = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
-	reQueryParam    = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
-	reEscapedKV     = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
-	reDoubleKV      = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
-	reSingleKV      = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)+)(')`)
-	rePlainKV       = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reURLUserinfo   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
-	reWinINETAuth   = regexp.MustCompile(`(?i)\b((?:http|https|socks|socks5|socks5h)=)([^\s"'` + "`" + `;,<>/]+)@([A-Za-z0-9.\[\]:-]+)`)
+	reSKOrRKToken      = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
+	reStandaloneJWT    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	reAuthScheme       = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reHeaderAuth       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reCookieHeader     = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
+	reQueryParam       = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
+	reEscapedKV        = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
+	reDoubleKV         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
+	reSingleKV         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)+)(')`)
+	rePlainKV          = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reURLUserinfo      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
+	reURLUserinfoColon = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s"'` + "`" + `<>,;:@]+:[^\s"'` + "`" + `<>,;]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5}|\[[0-9a-fA-F:]+\](?::[0-9]{1,5})?|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+)`)
+	reWinINETAuth      = regexp.MustCompile(`(?i)\b((?:http|https|socks|socks5|socks5h)=)([^\s"'` + "`" + `;,<>/]+)@([A-Za-z0-9.\[\]:-]+)`)
 )
 
 // SecretRegistry stores runtime secrets for deterministic exact-match redaction.
@@ -138,6 +139,7 @@ func StripURLCredentials(raw string) string {
 		return out
 	}
 	out = reURLUserinfo.ReplaceAllString(out, "${1}***@${3}")
+	out = reURLUserinfoColon.ReplaceAllString(out, "${1}***@${3}")
 	return reWinINETAuth.ReplaceAllString(out, "${1}***@${3}")
 }
 
@@ -149,6 +151,7 @@ func ScrubText(text string, secrets ...string) string {
 	out := Redact(text, secrets...)
 	if strings.ContainsRune(out, '@') {
 		out = reURLUserinfo.ReplaceAllString(out, "${1}***@${3}")
+		out = reURLUserinfoColon.ReplaceAllString(out, "${1}***@${3}")
 		out = reWinINETAuth.ReplaceAllString(out, "${1}***@${3}")
 	}
 	out = reSKOrRKToken.ReplaceAllString(out, RedactedPlaceholder)

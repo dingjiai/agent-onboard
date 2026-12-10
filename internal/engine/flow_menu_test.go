@@ -562,6 +562,13 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 	if err != nil || gotCfg.Model != "gpt-5.4-codex" || gotCfg.APIKey != savedKey {
 		t.Fatalf("expected updated model with reused key, got cfg=%+v err=%v", gotCfg, err)
 	}
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		Agent:   "codex",
+		BaseURL: "https://changed-relay.example.com/v1",
+		Yes:     true,
+	}); err == nil || !strings.Contains(err.Error(), "已更换接口地址") {
+		t.Fatalf("expected BaseURL-change empty-key rejection, got %v", err)
+	}
 
 	// 2. Interactive menu workspace option [5] can launch installed desktop app (Codex App).
 	var launchedApp string

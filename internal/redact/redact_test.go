@@ -39,6 +39,15 @@ func TestStripURLCredentialsAndRequestID(t *testing.T) {
 	if got := StripURLCredentials(`http://CORP\alice:p@ss@proxy:8080/proxy.pac`); got != "http://***@proxy:8080/proxy.pac" {
 		t.Fatalf("StripURLCredentials = %q", got)
 	}
+	if got := StripURLCredentials(`http://u:123/sec88@127.0.0.1:18996`); got != "http://***@127.0.0.1:18996" {
+		t.Fatalf("StripURLCredentials slash-in-password = %q", got)
+	}
+	if got := StripURLCredentials(`http://corp:p/a?s#s@127.0.0.1:18996`); got != "http://***@127.0.0.1:18996" {
+		t.Fatalf("StripURLCredentials query-in-password = %q", got)
+	}
+	if got := StripURLCredentials(`https://example.com/npm/@openai/codex`); got != "https://example.com/npm/@openai/codex" {
+		t.Fatalf("StripURLCredentials must preserve scoped npm URL, got %q", got)
+	}
 	headers := map[string][]string{"X-Request-Id": {"req-123\x1b[31m\r\n"}}
 	if got := ExtractRequestID(headers); got != "req-123[31m" {
 		t.Fatalf("ExtractRequestID = %q", got)

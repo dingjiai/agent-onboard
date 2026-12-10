@@ -651,6 +651,8 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
     $origSecProto = $null
     $changedSecProto = $false
+    $origProgressPref = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
     $netState = @{
         DirectMode      = 'none'
         OrigWebProxy    = $null
@@ -782,7 +784,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
         $exePath = Join-Path $destDir 'agent-onboard.exe'
         $tmpPath = "$exePath.part"
-        $zipTmpPath = Join-Path $destDir 'agent-onboard.zip.part'
+        $zipTmpPath = Join-Path $destDir 'agent-onboard.part.zip'
         $zipExtractDir = Join-Path $destDir 'zip-extract.tmp'
         $oldPath = "$exePath.old"
 
@@ -821,7 +823,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             $downloadErrors = @()
 
             if ($zipUrls.Count -gt 0 -and $expectedZipSha256) {
-                $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.zip.part' -Label 'ZIP download' -Validate {
+                $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.part.zip' -Label 'ZIP download' -Validate {
                     param($dlPath, $reqUrl)
                     $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
                     if (-not $hashRes['Ok']) {
@@ -929,6 +931,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/$repo/releases" -ForegroundColor Yellow
     } finally {
+        $ProgressPreference = $origProgressPref
         if ($netState['ChangedWebProxy']) {
             try {
                 [Net.WebRequest]::DefaultWebProxy = $netState['OrigWebProxy']
