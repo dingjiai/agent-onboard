@@ -17,7 +17,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -178,5 +180,96 @@ func TestConfigureAgentNetworkSyncsCmdAndSurvivesUpdateAndDirectWorkspaceUnset(t
 	raw, _ = os.ReadFile(cmdPath)
 	if strings.Contains(string(raw), "agent-onboard:proxy-begin") {
 		t.Fatalf("expected Restore to strip codex.cmd proxy block:\n%s", string(raw))
+	}
+}
+
+func TestConfigureAgentNetworkRecordsAndClearsStateBackupDir(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://127.0.0.1:7897",
+	}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(proxy) failed: %v", err)
+	}
+	st, err := state.Load(eng.AppHome, eng.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Agents["codex"] == nil || st.Agents["codex"].BackupDir == "" {
+		t.Fatalf("expected state.json to record codex BackupDir after ConfigureAgentNetwork(proxy), got %+v", st.Agents["codex"])
+	}
+
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{
+		Mode: config.NetworkModeInherit,
+	}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(inherit) failed: %v", err)
+	}
+	st2, err := state.Load(eng.AppHome, eng.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.Agents["codex"] != nil && st2.Agents["codex"].BackupDir != "" {
+		t.Fatalf("expected BackupDir cleared after Inherit unbinds empty backup dir, got %+v", st2.Agents["codex"])
+	}
+}
+
+func TestConfigureRestoreReplaysBaselineOnlyForManagedClaudeInstall(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+	gitDir := install.RuntimeDir(eng.AppHome, "git")
+	wantBash := filepath.Join(gitDir, "bin", "bash.exe")
+	if err := os.MkdirAll(filepath.Dir(wantBash), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wantBash, []byte("bash"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cw := claude.NewClaudeWriter(eng.AgentHomes["claude"])
+	if _, err := cw.EnsureBaseline(config.BaselineOptions{TargetOS: "windows", GitBashPath: wantBash}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL:     "https://relay.example.com",
+		APIKey:      "sk-ant-restore-baseline-test",
+		Model:       "claude-sonnet-4-6",
+		TargetOS:    "windows",
+		GitBashPath: wantBash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New(eng.Version)
+	ag := st.EnsureAgent("claude")
+	ag.ManagedInstall = true
+	ag.InstallDir = install.ManagedInstallDir(eng.AppHome, claude.ManagedSubdir)
+	ag.BackupDir = cw.BackupDir()
+	if err := state.Save(eng.AppHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", Restore: true, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure(--restore) failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(eng.AgentHomes["claude"], "settings.json"))
+	if err != nil {
+		t.Fatalf("expected settings.json preserved with managed Git Bash baseline: %v", err)
+	}
+	obj, err := config.ParseJSONObject(raw, "settings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBash, ok, _ := config.GetMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
+	if !ok || gotBash != wantBash {
+		t.Fatalf("expected CLAUDE_CODE_GIT_BASH_PATH=%q replayed, got %v (ok=%v)", wantBash, gotBash, ok)
+	}
+	if _, hasKey, _ := config.GetMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"}); hasKey {
+		t.Fatalf("expected ANTHROPIC_API_KEY removed after restore: %v", obj)
+	}
+	stAfter, err := state.Load(eng.AppHome, eng.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAfter.Agents["claude"] == nil || stAfter.Agents["claude"].BackupDir == "" {
+		t.Fatalf("expected replayed baseline BackupDir saved in state.json, got %+v", stAfter.Agents["claude"])
 	}
 }

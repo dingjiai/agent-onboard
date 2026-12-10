@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -52,7 +53,7 @@ type BackupIndex struct {
 	Files         map[string]BackupFileEntry `json:"files"`
 }
 
-// StagedWrite describes one file to back up (on first touch) and atomically write.
+// StagedWrite describes one file to back up (on first touch) and atomically write or delete.
 type StagedWrite struct {
 	Key         string
 	TargetPath  string
@@ -61,6 +62,7 @@ type StagedWrite struct {
 	OrigExisted bool
 	NewData     []byte
 	SkipWrite   bool
+	Delete      bool
 	CreatedKeys []string
 }
 
@@ -183,8 +185,45 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 	return nil
 }
 
+func parseStructuredObject(fileKey string, raw []byte) (map[string]any, bool) {
+	switch strings.ToLower(filepath.Ext(fileKey)) {
+	case ".json":
+		obj, err := ParseJSONObject(raw, fileKey)
+		return obj, err == nil
+	case ".toml":
+		obj, err := ParseTOMLDoc(raw, fileKey)
+		return obj, err == nil
+	default:
+		return nil, false
+	}
+}
+
+func mergeCreatedKeysForEntry(existingKeys, incomingKeys []string, origExisted bool, fileKey string, origData []byte) []string {
+	if len(incomingKeys) == 0 {
+		return existingKeys
+	}
+	var origObj map[string]any
+	if !origExisted && len(origData) > 0 {
+		origObj, _ = parseStructuredObject(fileKey, origData)
+	}
+	merged := append([]string(nil), existingKeys...)
+	for _, k := range incomingKeys {
+		k = strings.TrimSpace(k)
+		if k == "" || slices.Contains(merged, k) {
+			continue
+		}
+		if origObj != nil {
+			if _, existsInOrig, err := GetMapPath(origObj, strings.Split(k, ".")); err == nil && existsInOrig {
+				continue
+			}
+		}
+		merged = append(merged, k)
+	}
+	return merged
+}
+
 // CommitFiles captures immutable first-touch .bak snapshots (never overwriting existing .bak files),
-// atomically writes updated config files with rollback on error, and updates manifest.json.
+// atomically writes or deletes updated config files with rollback on error, and updates manifest.json.
 func CommitFiles(req CommitRequest) (*WriteResult, error) {
 	backupDir := strings.TrimSpace(req.BackupDir)
 	if backupDir == "" {
@@ -239,24 +278,51 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		_, bakStatErr := os.Lstat(bakPath)
 		bakExistsOnDisk := bakStatErr == nil
 
-		if alreadyIndexed {
-			if !f.SkipWrite && !existing.OriginalExisted && len(f.CreatedKeys) > 0 {
-				merged := append([]string(nil), existing.CreatedKeys...)
-				for _, k := range f.CreatedKeys {
-					if k != "" && !slices.Contains(merged, k) {
-						merged = append(merged, k)
-					}
+		if f.Delete {
+			if alreadyIndexed {
+				if !existing.OriginalExisted {
+					delete(nextIdx.Files, f.Key)
 				}
-				existing.CreatedKeys = merged
+				continue
+			}
+			if bakExistsOnDisk {
+				nextIdx.Files[f.Key] = BackupFileEntry{
+					Scope:           scope,
+					OriginalExisted: true,
+					BackupFile:      bakName,
+				}
+				continue
+			}
+			if f.OrigExisted {
+				if err := writeAtomicFn(bakPath, f.OrigData, 0o600); err != nil {
+					return nil, fmt.Errorf(i18n.T("写入初始备份文件 %s 失败：%w", "failed to write initial backup file %s: %w"), bakPath, err)
+				}
+				nextIdx.Files[f.Key] = BackupFileEntry{
+					Scope:           scope,
+					OriginalExisted: true,
+					BackupFile:      bakName,
+				}
+			}
+			continue
+		}
+
+		if alreadyIndexed {
+			if !f.SkipWrite && len(f.CreatedKeys) > 0 {
+				existing.CreatedKeys = mergeCreatedKeysForEntry(existing.CreatedKeys, f.CreatedKeys, existing.OriginalExisted, f.Key, f.OrigData)
 				nextIdx.Files[f.Key] = existing
 			}
 			continue
 		}
 		if bakExistsOnDisk {
+			var keys []string
+			if !f.SkipWrite && len(f.CreatedKeys) > 0 {
+				keys = mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData)
+			}
 			nextIdx.Files[f.Key] = BackupFileEntry{
 				Scope:           scope,
 				OriginalExisted: true,
 				BackupFile:      bakName,
+				CreatedKeys:     keys,
 			}
 			continue
 		}
@@ -271,17 +337,18 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 				Scope:           scope,
 				OriginalExisted: true,
 				BackupFile:      bakName,
+				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData),
 			}
 		} else {
 			nextIdx.Files[f.Key] = BackupFileEntry{
 				Scope:           scope,
 				OriginalExisted: false,
-				CreatedKeys:     append([]string(nil), f.CreatedKeys...),
+				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, false, f.Key, nil),
 			}
 		}
 	}
 
-	// Step 2: Atomically write live target files; roll back any earlier writes on failure.
+	// Step 2: Atomically write or delete live target files; roll back any earlier writes on failure.
 	type appliedWrite struct {
 		path        string
 		origData    []byte
@@ -306,6 +373,21 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		if f.SkipWrite {
 			continue
 		}
+		if f.Delete {
+			if f.OrigExisted {
+				if err := fsutil.RemoveAllWithRetry(f.TargetPath); err != nil {
+					rollbackApplied()
+					return nil, fmt.Errorf(i18n.T("移除配置文件 %s 失败：%w", "failed to remove config file %s: %w"), f.TargetPath, err)
+				}
+				applied = append(applied, appliedWrite{
+					path:        f.TargetPath,
+					origData:    f.OrigData,
+					origExisted: true,
+				})
+				writtenPaths = append(writtenPaths, f.TargetPath)
+			}
+			continue
+		}
 		if err := writeAtomicFn(f.TargetPath, f.NewData, 0o600); err != nil {
 			rollbackApplied()
 			return nil, fmt.Errorf(i18n.T("写入配置文件 %s 失败：%w", "failed to write config file %s: %w"), f.TargetPath, err)
@@ -318,7 +400,20 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		writtenPaths = append(writtenPaths, f.TargetPath)
 	}
 
-	// Step 3: Persist backup-agent-onboard/manifest.json.
+	// Step 3: Persist backup-agent-onboard/manifest.json, or remove empty backupDir when all entries unbound.
+	if len(nextIdx.Files) == 0 {
+		if _, sErr := os.Stat(backupDir); sErr == nil {
+			if err := fsutil.RemoveAllWithRetry(backupDir); err != nil {
+				rollbackApplied()
+				return nil, fmt.Errorf(i18n.T("清理空备份目录 %s 失败：%w", "failed to remove empty backup directory %s: %w"), backupDir, err)
+			}
+		}
+		cleanupNewBackupDir = false
+		return &WriteResult{
+			WrittenPaths: writtenPaths,
+			BackupDir:    "",
+		}, nil
+	}
 	idxBytes, err := MarshalJSONObject(map[string]any{
 		"schema_version": nextIdx.SchemaVersion,
 		"files":          nextIdx.Files,
@@ -439,6 +534,53 @@ func RestoreFiles(req RestoreRequest) error {
 
 	for _, step := range steps {
 		if step.origExisted {
+			if !req.Force && len(step.createdKeys) > 0 {
+				ext := strings.ToLower(filepath.Ext(step.key))
+				if ext == ".json" || ext == ".toml" {
+					raw, exists, rErr := ReadOptional(step.targetPath)
+					if rErr == nil && exists {
+						bakObj, bakOK := parseStructuredObject(step.key, step.bakBytes)
+						curObj, curOK := parseStructuredObject(step.key, raw)
+						if bakOK && curOK {
+							mergeOK := true
+							for _, dotKey := range step.createdKeys {
+								path := strings.Split(dotKey, ".")
+								bakVal, existedInBak, gErr := GetMapPath(bakObj, path)
+								if gErr != nil {
+									mergeOK = false
+									break
+								}
+								if existedInBak {
+									if err := SetMapPath(curObj, path, bakVal); err != nil {
+										mergeOK = false
+										break
+									}
+								} else {
+									DeleteMapPath(curObj, path)
+								}
+							}
+							if mergeOK {
+								outBytes := step.bakBytes
+								if !reflect.DeepEqual(curObj, bakObj) {
+									var mErr error
+									if ext == ".json" {
+										outBytes, mErr = MarshalJSONObject(curObj)
+									} else {
+										outBytes, mErr = MarshalTOMLDoc(curObj)
+									}
+									if mErr != nil {
+										return mErr
+									}
+								}
+								if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
+									return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
+								}
+								continue
+							}
+						}
+					}
+				}
+			}
 			if err := writeAtomicFn(step.targetPath, step.bakBytes, 0o600); err != nil {
 				return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
 			}

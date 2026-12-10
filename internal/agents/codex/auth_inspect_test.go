@@ -153,4 +153,39 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatalf("expected Detect().Configured = true for official_oauth")
 		}
 	})
+
+	t.Run("top_level_openai_base_url_and_unreferenced_custom_and_direct_api_key", func(t *testing.T) {
+		// 1. Top-level openai_base_url with OAuth -> CredConflict
+		dir1 := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir1, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir1, configFileName), []byte("openai_base_url = \"https://relay.example.com/v1\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := NewCodexWriter(dir1).InspectAuth(); err != nil || st.State != config.CredConflict {
+			t.Fatalf("top-level openai_base_url + OAuth: got %+v err=%v, want conflict", st, err)
+		}
+
+		// 2. Unreferenced [model_providers.custom] (no model_provider set) + OAuth -> CredOfficialOAuth (no false conflict)
+		dir2 := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir2, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir2, configFileName), []byte("[model_providers.custom]\nbase_url = \"https://old-relay.example.com/v1\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := NewCodexWriter(dir2).InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
+			t.Fatalf("unreferenced [model_providers.custom] + OAuth: got %+v err=%v, want official_oauth", st, err)
+		}
+
+		// 3. Direct OPENAI_API_KEY only (codex login --with-api-key, no config.toml) -> CredAPIKey
+		dir3 := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir3, authFileName), []byte(`{"OPENAI_API_KEY":"sk-direct-openai"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := NewCodexWriter(dir3).InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.KeyConfigured {
+			t.Fatalf("direct OPENAI_API_KEY: got %+v err=%v, want api_key", st, err)
+		}
+	})
 }

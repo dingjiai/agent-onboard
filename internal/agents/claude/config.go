@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -19,10 +18,7 @@ import (
 )
 
 // userHomeDirFn defaults to os.UserHomeDir and allows isolated unit testing.
-var (
-	userHomeDirFn = os.UserHomeDir
-	currentGOOS   = runtime.GOOS
-)
+var userHomeDirFn = os.UserHomeDir
 
 var (
 	_ config.Writer                = (*ClaudeWriter)(nil)
@@ -202,7 +198,9 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}, opts.APIKey); err != nil {
 			return nil, err
 		}
-		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"})
+		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}) {
+			settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
+		}
 		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_AUTH_TOKEN")
 	} else {
 		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
@@ -214,7 +212,9 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
 			return nil, err
 		}
-		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
+		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}) {
+			settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_AUTH_TOKEN")
+		}
 		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
 	}
 
@@ -605,10 +605,10 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		ref, _ := oauth["refreshToken"].(string)
 		oauthPresent = oauthPresent || strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
 	}
-	if !oauthPresent && currentGOOS == "darwin" {
+	if !oauthPresent {
 		if obj, err := readJSON(w.stateFilePath(), stateFileName); err != nil {
 			return config.AuthStatus{}, err
-		} else if acct, ok := obj["oauthAccount"].(map[string]any); ok && len(acct) > 0 {
+		} else if acct, ok := obj["oauthAccount"].(map[string]any); ok && hasActiveOAuthAccount(acct) {
 			oauthPresent = true
 		}
 	}
@@ -619,10 +619,22 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
 	case oauthPresent:
 		st.State = config.CredOfficialOAuth
-	case baseURL != "" && hasAPIKey && model != "":
+	case hasAPIKey:
 		st.State = config.CredAPIKey
 	}
 	return st, nil
+}
+
+func hasActiveOAuthAccount(acct map[string]any) bool {
+	if len(acct) == 0 {
+		return false
+	}
+	for _, k := range []string{"accountUuid", "emailAddress", "organizationUuid", "organizationName", "displayName"} {
+		if s, ok := acct[k].(string); ok && strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // PrepareOfficialLogin clears conflicting third-party API key / Base URL / model settings
@@ -641,26 +653,30 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	changed := false
+	var deletedKeys []string
 	for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"} {
-		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
+		if config.DeleteMapPath(obj, []string{"env", k}) {
+			deletedKeys = append(deletedKeys, "env."+k)
+		}
 	}
-	if !changed {
+	if len(deletedKeys) == 0 {
 		return &config.WriteResult{}, nil
 	}
-	config.DeleteMapPath(obj, []string{"model"})
+	if config.DeleteMapPath(obj, []string{"model"}) {
+		deletedKeys = append(deletedKeys, "model")
+	}
 	newData, err := config.MarshalJSONObject(obj)
 	if err != nil {
 		return nil, err
 	}
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData}},
+		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData, CreatedKeys: deletedKeys}},
 	})
 	if err != nil {
 		return nil, err
 	}
-	res.Warnings = append(res.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL（原配置已保存在备份中）。", "Cleared conflicting custom API Key / Base URL from settings.json (original saved in backup)."))
+	res.Warnings = append(res.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL 配置，以便进行官方账号登录。", "Cleared conflicting custom API Key / Base URL settings from settings.json for official login."))
 	return res, nil
 }
 
@@ -726,20 +742,36 @@ func (w *ClaudeWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteRe
 	if err != nil {
 		return nil, err
 	}
-	if mode == config.NetworkModeInherit && !existed {
+	backupDir := filepath.Join(home, config.BackupDirName)
+	var (
+		backupEntry config.BackupFileEntry
+		hasEntry    bool
+	)
+	if idx, idxErr := config.ReadBackupIndex(backupDir); idxErr == nil && idx != nil {
+		backupEntry, hasEntry = idx.Files[settingsFileName]
+	}
+	if mode == config.NetworkModeInherit && !existed && !hasEntry {
 		return &config.WriteResult{}, nil
 	}
 	obj, err := config.ParseJSONObject(orig, settingsFileName)
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"} {
-		config.DeleteMapPath(obj, []string{"env", k})
-	}
-	config.DeleteMapPath(obj, []string{"skipWebFetchPreflight"})
 	var createdKeys []string
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"} {
+		if config.DeleteMapPath(obj, []string{"env", k}) {
+			createdKeys = append(createdKeys, "env."+k)
+		}
+	}
+	if hasEntry && slices.Contains(backupEntry.CreatedKeys, "skipWebFetchPreflight") {
+		if config.DeleteMapPath(obj, []string{"skipWebFetchPreflight"}) {
+			createdKeys = append(createdKeys, "skipWebFetchPreflight")
+		}
+	}
 	setKey := func(path []string, v any, key string) error {
-		createdKeys = append(createdKeys, key)
+		if !slices.Contains(createdKeys, key) {
+			createdKeys = append(createdKeys, key)
+		}
 		return config.SetMapPath(obj, path, v)
 	}
 	if mode == config.NetworkModeProxy {
@@ -765,12 +797,18 @@ func (w *ClaudeWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteRe
 			}
 		}
 	}
+	if mode == config.NetworkModeInherit && len(obj) == 0 && hasEntry && !backupEntry.OriginalExisted {
+		return config.CommitFiles(config.CommitRequest{
+			ClientDisplayName: "Claude Code", BackupDir: backupDir,
+			Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: existed, Delete: true}},
+		})
+	}
 	newData, err := config.MarshalJSONObject(obj)
 	if err != nil {
 		return nil, err
 	}
 	return config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
+		ClientDisplayName: "Claude Code", BackupDir: backupDir,
 		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: existed, NewData: newData, CreatedKeys: createdKeys}},
 	})
 }

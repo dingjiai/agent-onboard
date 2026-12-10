@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -10,7 +11,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -65,8 +68,28 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	}
 
 	res := &OfficialLoginResult{AgentID: meta.ID}
+	e.appendOfficialLoginWarnings(ctx, adapter, targetOS, opts.SkipNetworkProbe || opts.PrepareOnly, res)
+
+	type fileSnap struct {
+		path    string
+		data    []byte
+		existed bool
+	}
+	type preLoginSnapshot struct {
+		targets         []fileSnap
+		backupDir       string
+		hadBackupDir    bool
+		manifestPath    string
+		manifestData    []byte
+		manifestExisted bool
+		existingBaks    map[string]struct{}
+	}
+
 	deps := e.agentRuntimeDeps(adapter, nil, nil, targetOS, nil)
-	var writer config.Writer
+	var (
+		writer config.Writer
+		snap   *preLoginSnapshot
+	)
 	if err := e.withInstanceLock(func() error {
 		e.ensureAgentBaselineAfterInstall(adapter, nil, det)
 		var wErr error
@@ -74,11 +97,42 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 			return wErr
 		}
 		if prep, ok := writer.(config.OfficialLoginPreparer); ok {
+			bDir := strings.TrimSpace(writer.BackupDir())
+			curSnap := &preLoginSnapshot{
+				backupDir:    bDir,
+				existingBaks: map[string]struct{}{},
+			}
+			for _, tp := range writer.TargetPaths() {
+				if strings.TrimSpace(tp) == "" {
+					continue
+				}
+				if raw, existed, rErr := config.ReadOptional(tp); rErr == nil {
+					curSnap.targets = append(curSnap.targets, fileSnap{path: tp, data: raw, existed: existed})
+				}
+			}
+			if bDir != "" {
+				if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
+					curSnap.hadBackupDir = true
+					curSnap.manifestPath = filepath.Join(bDir, config.ManifestFile)
+					if raw, existed, rErr := config.ReadOptional(curSnap.manifestPath); rErr == nil {
+						curSnap.manifestData = raw
+						curSnap.manifestExisted = existed
+					}
+					if entries, dErr := os.ReadDir(bDir); dErr == nil {
+						for _, entry := range entries {
+							if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
+								curSnap.existingBaks[entry.Name()] = struct{}{}
+							}
+						}
+					}
+				}
+			}
 			prepRes, pErr := prep.PrepareOfficialLogin()
 			if pErr != nil {
 				return pErr
 			}
 			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+				snap = curSnap
 				res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
 				res.Warnings = append(res.Warnings, prepRes.Warnings...)
 				e.recordAgentBackupDir(adapter, deps, prepRes.BackupDir)
@@ -89,7 +143,6 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		return nil, err
 	}
 
-	e.appendOfficialLoginWarnings(ctx, adapter, targetOS, opts.SkipNetworkProbe || opts.PrepareOnly, res)
 	var runErr error
 	if !opts.PrepareOnly && useDesktop {
 		if _, runErr = e.LaunchClient(ctx, meta.ID, ComponentIDCodexApp); runErr == nil {
@@ -137,6 +190,60 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		}
 	}
 	if runErr != nil {
+		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && res.CleanedConflict && res.AuthStatus.State != config.CredOfficialOAuth && snap != nil {
+			_ = e.withInstanceLock(func() error {
+				for _, t := range snap.targets {
+					if t.existed {
+						_ = fsutil.AtomicWriteFile(t.path, t.data, 0o600)
+					} else {
+						_ = fsutil.RemoveAllWithRetry(t.path)
+					}
+				}
+				if snap.backupDir != "" {
+					if !snap.hadBackupDir {
+						_ = fsutil.RemoveAllWithRetry(snap.backupDir)
+						if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
+							if ag := st.Agents[meta.ID]; ag != nil && ag.BackupDir == snap.backupDir {
+								ag.BackupDir = ""
+								if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
+									delete(st.Agents, meta.ID)
+								}
+								_ = state.Save(e.AppHome, st)
+							}
+						}
+					} else {
+						if snap.manifestExisted {
+							_ = fsutil.AtomicWriteFile(snap.manifestPath, snap.manifestData, 0o600)
+						} else if snap.manifestPath != "" {
+							_ = fsutil.RemoveAllWithRetry(snap.manifestPath)
+						}
+						if entries, dErr := os.ReadDir(snap.backupDir); dErr == nil {
+							for _, entry := range entries {
+								if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
+									if _, existed := snap.existingBaks[entry.Name()]; !existed {
+										_ = fsutil.RemoveAllWithRetry(filepath.Join(snap.backupDir, entry.Name()))
+									}
+								}
+							}
+						}
+					}
+				}
+				return nil
+			})
+			if insp, ok := writer.(config.AuthInspector); ok {
+				if st, aErr := insp.InspectAuth(); aErr == nil {
+					res.AuthStatus = st
+				}
+			}
+			return res, &ui.UserError{
+				Title: i18n.Tf("%s 官方账号登录未完成", "%s official login did not complete", meta.DisplayName),
+				Cause: i18n.T("官方登录进程已中断或失败，已自动恢复登录前的 API Key / Base URL 配置。", "The official login process was interrupted or failed; your previous API Key / Base URL configuration has been restored automatically."),
+				Fix: []string{
+					i18n.T("请检查网络与代理出口（建议使用 US/JP/SG 节点）后重试。", "Check your network or proxy exit region (US/JP/SG recommended) and try again."),
+				},
+				Err: runErr,
+			}
+		}
 		return res, runErr
 	}
 	if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && res.AuthStatus.State == config.CredOfficialOAuth {

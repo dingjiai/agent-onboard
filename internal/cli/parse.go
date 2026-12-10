@@ -519,7 +519,7 @@ func sanitizeFlagSetError(err error) error {
 		if idx := strings.LastIndex(msg, " for -"); idx >= 0 {
 			flagName, _, _ := strings.Cut(msg[idx+len(" for -"):], ":")
 			label := safeFlagLabel(flagName)
-			if label == redact.RedactedPlaceholder {
+			if redact.IsRedactedPlaceholder(label) {
 				return errors.New(i18n.T("布尔选项取值无效（仅支持 true 或 false）", "invalid boolean option value (only true or false is supported)"))
 			}
 			return errors.New(i18n.Tf("布尔选项 -%s 的取值无效（仅支持 true 或 false）", "invalid boolean value for option -%s (only true or false is supported)", label))
@@ -534,13 +534,13 @@ func sanitizeFlagSetError(err error) error {
 		return errors.New(i18n.T("选项参数取值无效", "invalid option value"))
 	case strings.HasPrefix(msg, "flag needs an argument: -"):
 		label := safeFlagLabel(strings.TrimPrefix(msg, "flag needs an argument: -"))
-		if label == redact.RedactedPlaceholder {
+		if redact.IsRedactedPlaceholder(label) {
 			return errors.New(i18n.T("参数缺少值（参数名已隐藏）", "option requires an argument (flag name hidden)"))
 		}
 		return errors.New(i18n.Tf("选项 -%s 缺少参数值", "option -%s requires an argument", label))
 	case strings.HasPrefix(msg, "flag provided but not defined: -"):
 		label := safeFlagLabel(strings.TrimPrefix(msg, "flag provided but not defined: -"))
-		if label == redact.RedactedPlaceholder {
+		if redact.IsRedactedPlaceholder(label) {
 			return errors.New(i18n.T("检测到未定义的命令行选项（参数名已隐藏）", "unknown command-line option (flag name hidden)"))
 		}
 		return errors.New(i18n.Tf("未定义的命令行选项：-%s", "unknown command-line option: -%s", label))
@@ -551,13 +551,16 @@ func sanitizeFlagSetError(err error) error {
 
 func safeFlagLabel(raw string) string {
 	name := strings.TrimSpace(raw)
-	if name == "" || len(name) > 32 || strings.Contains(redact.ScrubText("-"+name), redact.RedactedPlaceholder) {
-		return redact.RedactedPlaceholder
+	scrubbed := redact.ScrubText("-" + name)
+	if name == "" || len(name) > 32 ||
+		strings.Contains(scrubbed, redact.RedactedPlaceholder) ||
+		strings.Contains(scrubbed, redact.RedactedPlaceholderEN) {
+		return redact.Placeholder()
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return redact.RedactedPlaceholder
+			return redact.Placeholder()
 		}
 	}
 	return name

@@ -390,7 +390,9 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
 	}
 	changed := false
-	if ag := st.Agents[meta.ID]; ag != nil {
+	ag := st.Agents[meta.ID]
+	replayBaseline := !opts.Force && ag != nil && ag.ManagedInstall
+	if ag != nil {
 		if ag.BackupDir != "" {
 			ag.BackupDir = ""
 			changed = true
@@ -404,6 +406,9 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 		if saveErr := state.Save(e.AppHome, st); saveErr != nil {
 			return false, fmt.Errorf(i18n.T("配置已还原，但更新托管状态文件失败：%w", "config restored, but failed to update state file: %w"), saveErr)
 		}
+	}
+	if replayBaseline {
+		e.ensureAgentBaselineAfterInstall(adapter, nil, nil)
 	}
 	e.UI.OK(i18n.Tf("%s 配置已成功还原至备份版本。", "%s configuration restored from backup.", meta.DisplayName))
 	return false, nil

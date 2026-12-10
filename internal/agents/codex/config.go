@@ -116,13 +116,6 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 	})
 }
 
-// MergeConfigTOML merges Codex model, custom provider, and active DefaultRules into original TOML bytes
-// while preserving unrelated user TOML keys and tables (such as mcp_servers and projects).
-func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, error) {
-	out, applied, _, err := mergeConfigTOML(original, opts)
-	return out, applied, err
-}
-
 func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, []string, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
@@ -170,15 +163,26 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 // If an existing OAuth auth_mode ("chatgpt") is present, it is switched to "apikey" so
 // Codex CLI / App uses the configured API key instead of stale OAuth tokens.
 func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
+	out, _, err := mergeAuthJSON(original, apiKey)
+	return out, err
+}
+
+func mergeAuthJSON(original []byte, apiKey string) ([]byte, []string, error) {
 	obj, err := config.ParseJSONObject(original, authFileName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	obj[codexEnvKey] = strings.TrimSpace(apiKey)
+	createdKeys := []string{codexEnvKey}
 	if mode, ok := obj["auth_mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), "chatgpt") {
 		obj["auth_mode"] = "apikey"
+		createdKeys = append(createdKeys, "auth_mode")
 	}
-	return config.MarshalJSONObject(obj)
+	out, err := config.MarshalJSONObject(obj)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, createdKeys, nil
 }
 
 // Write backs up pre-existing config.toml and auth.json on first touch (.bak), merges
@@ -209,7 +213,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	if err != nil {
 		return nil, err
 	}
-	newAuth, err := MergeAuthJSON(origAuth, opts.APIKey)
+	newAuth, authCreatedKeys, err := mergeAuthJSON(origAuth, opts.APIKey)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +238,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 				OrigData:    origAuth,
 				OrigExisted: authExisted,
 				NewData:     newAuth,
-				CreatedKeys: []string{codexEnvKey},
+				CreatedKeys: authCreatedKeys,
 			},
 		},
 	})
@@ -308,12 +312,47 @@ func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 	if err != nil {
 		return err
 	}
-	return config.RestoreFiles(config.RestoreRequest{
+	if err := config.RestoreFiles(config.RestoreRequest{
 		ClientDisplayName: "Codex",
 		ConfigHome:        home,
 		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Force:             opts.Force,
-	})
+	}); err != nil {
+		return err
+	}
+	if opts.Force {
+		return nil
+	}
+	authPath := filepath.Join(home, authFileName)
+	raw, exists, rErr := config.ReadOptional(authPath)
+	if rErr != nil || !exists {
+		return nil
+	}
+	obj, pErr := config.ParseJSONObject(raw, authFileName)
+	if pErr != nil {
+		return nil
+	}
+	if mapStr(obj, codexEnvKey) == "" && strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
+		tokens, _ := obj["tokens"].(map[string]any)
+		if mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != "" {
+			obj["auth_mode"] = "chatgpt"
+		} else {
+			delete(obj, "auth_mode")
+		}
+		if len(obj) == 0 {
+			if err := fsutil.RemoveAllWithRetry(authPath); err != nil {
+				return err
+			}
+			_ = os.Remove(home)
+			return nil
+		}
+		out, mErr := config.MarshalJSONObject(obj)
+		if mErr != nil {
+			return mErr
+		}
+		return fsutil.AtomicWriteFile(authPath, out, 0o600)
+	}
+	return nil
 }
 
 // ReadCurrent reads the active Codex connection settings from config.toml and auth.json.
@@ -398,21 +437,44 @@ func isChatGPTBaseURL(raw string) bool {
 	return err == nil && strings.EqualFold(u.Hostname(), "chatgpt.com")
 }
 
+func findProviderSection(providers map[string]any, providerID string) map[string]any {
+	if len(providers) == 0 {
+		return nil
+	}
+	if providerID != "" {
+		if sec, ok := providers[providerID].(map[string]any); ok {
+			return sec
+		}
+		if !strings.EqualFold(providerID, "openai") {
+			return nil
+		}
+	}
+	for k, v := range providers {
+		if strings.EqualFold(k, "openai") {
+			if sec, ok := v.(map[string]any); ok {
+				return sec
+			}
+		}
+	}
+	return nil
+}
+
 func inspectCodexTOML(doc map[string]any) (model, rawProvider, baseURL string, hasBearer, hasCustom bool) {
 	model, rawProvider = mapStr(doc, "model"), mapStr(doc, "model_provider")
-	lookupID := rawProvider
-	if lookupID == "" {
-		lookupID = CodexProviderID
-	}
+	topBase := mapStr(doc, "openai_base_url")
 	if providers, ok := doc["model_providers"].(map[string]any); ok {
-		sec, _ := providers[lookupID].(map[string]any)
-		if sec == nil && rawProvider == "" {
-			sec, _ = providers["openai"].(map[string]any)
+		if sec := findProviderSection(providers, rawProvider); sec != nil {
+			baseURL = mapStr(sec, "base_url")
+			hasBearer = mapStr(sec, "experimental_bearer_token") != ""
 		}
-		baseURL = mapStr(sec, "base_url")
-		hasBearer = mapStr(sec, "experimental_bearer_token") != ""
 	}
-	hasCustom = (rawProvider != "" && !strings.EqualFold(rawProvider, "openai")) || (baseURL != "" && !isChatGPTBaseURL(baseURL)) || hasBearer
+	if baseURL == "" && topBase != "" {
+		baseURL = topBase
+	}
+	hasCustom = (rawProvider != "" && !strings.EqualFold(rawProvider, "openai")) ||
+		(baseURL != "" && !isChatGPTBaseURL(baseURL)) ||
+		(topBase != "" && !isChatGPTBaseURL(topBase)) ||
+		hasBearer
 	return
 }
 
@@ -453,7 +515,7 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 Provider / OPENAI_API_KEY 配置，可能导致官方登录报 401 或静默消耗 API Key 额度。", "Official OAuth login coexists with custom provider / OPENAI_API_KEY settings, which may cause 401 or silently bill your API key.")
 	case oauthPresent:
 		st.State = config.CredOfficialOAuth
-	case baseURL != "" && hasAPIKey && model != "":
+	case hasAPIKey:
 		st.State = config.CredAPIKey
 	}
 	return st, nil
@@ -477,6 +539,7 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	}
 	var newConfig, newAuth []byte
 	var configChanged, authChanged bool
+	var configDeletedKeys, authDeletedKeys []string
 	if configExisted {
 		doc, err := config.ParseTOMLDoc(origConfig, configFileName)
 		if err != nil {
@@ -484,17 +547,34 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		}
 		if _, rawProvider, _, _, hasCustom := inspectCodexTOML(doc); hasCustom {
 			if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
-				config.DeleteMapPath(doc, []string{"model_provider"})
-				config.DeleteMapPath(doc, []string{"model_providers", rawProvider})
+				if config.DeleteMapPath(doc, []string{"model_provider"}) {
+					configDeletedKeys = append(configDeletedKeys, "model_provider")
+				}
+				if config.DeleteMapPath(doc, []string{"model_providers", rawProvider}) {
+					configDeletedKeys = append(configDeletedKeys, "model_providers."+rawProvider)
+				}
 			}
-			config.DeleteMapPath(doc, []string{"model"})
-			config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID})
+			if config.DeleteMapPath(doc, []string{"model"}) {
+				configDeletedKeys = append(configDeletedKeys, "model")
+			}
+			if config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) {
+				configDeletedKeys = append(configDeletedKeys, "model_providers."+CodexProviderID)
+			}
+			if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
+				if config.DeleteMapPath(doc, []string{"openai_base_url"}) {
+					configDeletedKeys = append(configDeletedKeys, "openai_base_url")
+				}
+			}
 			if providers, ok := doc["model_providers"].(map[string]any); ok {
 				for k, v := range providers {
 					if sec, ok := v.(map[string]any); ok && strings.EqualFold(k, "openai") {
-						config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"})
+						if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
+							configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".experimental_bearer_token")
+						}
 						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
-							config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"})
+							if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
+								configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".base_url")
+							}
 						}
 					}
 				}
@@ -511,7 +591,13 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 			return nil, err
 		}
 		if mapStr(obj, codexEnvKey) != "" || strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
-			delete(obj, codexEnvKey)
+			if _, hadKey := obj[codexEnvKey]; hadKey {
+				delete(obj, codexEnvKey)
+				authDeletedKeys = append(authDeletedKeys, codexEnvKey)
+			}
+			if _, hadMode := obj["auth_mode"]; hadMode {
+				authDeletedKeys = append(authDeletedKeys, "auth_mode")
+			}
 			tokens, _ := obj["tokens"].(map[string]any)
 			if mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != "" {
 				obj["auth_mode"] = "chatgpt"
@@ -530,12 +616,12 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Codex", BackupDir: filepath.Join(home, config.BackupDirName),
 		Files: []config.StagedWrite{
-			{Key: configFileName, TargetPath: configPath, Scope: config.ScopeConfigHome, OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig, SkipWrite: !configChanged},
-			{Key: authFileName, TargetPath: authPath, Scope: config.ScopeConfigHome, OrigData: origAuth, OrigExisted: authExisted, NewData: newAuth, SkipWrite: !authChanged},
+			{Key: configFileName, TargetPath: configPath, Scope: config.ScopeConfigHome, OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig, SkipWrite: !configChanged, CreatedKeys: configDeletedKeys},
+			{Key: authFileName, TargetPath: authPath, Scope: config.ScopeConfigHome, OrigData: origAuth, OrigExisted: authExisted, NewData: newAuth, SkipWrite: !authChanged, CreatedKeys: authDeletedKeys},
 		},
 	})
 	if err == nil {
-		res.Warnings = append(res.Warnings, i18n.T("已清理 Codex 配置中冲突的自定义 Provider / OPENAI_API_KEY（原配置已保存在备份中）。", "Cleared conflicting custom provider / OPENAI_API_KEY from Codex config (original saved in backup)."))
+		res.Warnings = append(res.Warnings, i18n.T("已清理 Codex 配置中冲突的自定义 Provider / OPENAI_API_KEY，以便进行官方账号登录。", "Cleared conflicting custom provider / OPENAI_API_KEY settings from Codex config for official login."))
 	}
 	return res, err
 }
@@ -580,11 +666,19 @@ func (w *CodexWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteRes
 	if err != nil {
 		return nil, err
 	}
+	backupDir := filepath.Join(home, config.BackupDirName)
 	if mode == config.NetworkModeInherit {
-		if existed {
-			return &config.WriteResult{}, fsutil.RemoveAllWithRetry(netPath)
+		tracked := false
+		if idx, idxErr := config.ReadBackupIndex(backupDir); idxErr == nil && idx != nil {
+			_, tracked = idx.Files[networkFileName]
 		}
-		return &config.WriteResult{}, nil
+		if !existed && !tracked {
+			return &config.WriteResult{}, nil
+		}
+		return config.CommitFiles(config.CommitRequest{
+			ClientDisplayName: "Codex", BackupDir: backupDir,
+			Files: []config.StagedWrite{{Key: networkFileName, TargetPath: netPath, Scope: config.ScopeConfigHome, OrigData: origData, OrigExisted: existed, Delete: true}},
+		})
 	}
 	payload := map[string]any{"mode": string(mode)}
 	if mode == config.NetworkModeProxy {

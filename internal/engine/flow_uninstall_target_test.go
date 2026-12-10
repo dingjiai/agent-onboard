@@ -449,3 +449,46 @@ func TestUninstallAgentCodexPreservesStateAndConfigWhenManagedCodexAppPresent(t 
 		t.Fatalf("expected shared ~/.codex/config.toml preserved while Codex App is installed: %v", err)
 	}
 }
+
+func TestUninstallManagedCodexCLICleansPrivateNetworkSidecarWhenUnmanagedCodexAppPresent(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	codexHome := filepath.Join(root, "codex")
+	claudeHome := filepath.Join(root, "claude")
+
+	codexNPM := install.ManagedInstallDir(appHome, codex.ManagedSubdir)
+	if err := os.MkdirAll(codexNPM, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cw := codex.NewCodexWriter(codexHome)
+	if _, err := cw.WriteNetwork(config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://127.0.0.1:7897",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only managed Codex CLI is in state.json; Codex App is pre-installed (unmanaged, not in st.Companions).
+	st := state.New("0.2.0")
+	ag := st.EnsureAgent("codex")
+	ag.ManagedInstall = true
+	ag.InstallDir = codexNPM
+	ag.BackupDir = cw.BackupDir()
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	pathStore := &targetMemPathStore{val: strings.Join([]string{codexNPM, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
+	codexAppInstalled := true
+	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, &codexAppInstalled, "Microsoft Store (OpenAI.Codex_26.1201.0_x64__2p2nqsd0c76g0)", nil, nil, nil, pathStore)
+
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", Yes: true}); err != nil {
+		t.Fatalf("RunUninstall --agent codex failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "agent-onboard-network.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected private agent-onboard-network.json removed on uninstall, err=%v", err)
+	}
+	if _, err := os.Stat(cw.BackupDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected empty backup-agent-onboard removed after cleaning sidecar, err=%v", err)
+	}
+}

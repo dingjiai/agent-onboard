@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -285,5 +286,24 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		assertNoHan(t, "state.FutureSchemaError", fErr.Error())
 		assertNoHan(t, "fsutil.ErrContainmentViolation", fsutil.ErrContainmentViolation.Error())
 		assertNoHan(t, "fsutil.ErrAlreadyRunning", fsutil.ErrAlreadyRunning.Error())
+	}
+
+	// 11. EN redaction placeholders, Claude Bearer UI prose, and sensitive CLI flag errors must contain zero Han characters
+	{
+		bearerProse := "Validation uses the free /v1/messages/count_tokens endpoint (auto-detecting x-api-key and Bearer auth) without incurring chat charges."
+		if got := redact.ScrubText(bearerProse); got != bearerProse {
+			t.Fatalf("EN Bearer prose corrupted by ScrubText: %q", got)
+		}
+		assertNoHan(t, "EN ScrubText Bearer secret", redact.ScrubText("Authorization: Bearer sk-live-secret-999999"))
+		assertNoHan(t, "EN MaskSecret empty", redact.MaskSecret(""))
+		if _, err := cli.Parse([]string{"configure", "--sk-live-secret-1234567890"}); err == nil {
+			t.Fatal("expected unknown secret-like flag error")
+		} else {
+			rendered := renderErrToString(err)
+			assertNoHan(t, "EN secret-like unknown flag", rendered)
+			if strings.Contains(rendered, "sk-live-secret-1234567890") {
+				t.Fatalf("EN flag error leaked secret-like flag name:\n%s", rendered)
+			}
+		}
 	}
 }

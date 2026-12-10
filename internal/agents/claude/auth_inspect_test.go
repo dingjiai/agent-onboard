@@ -77,27 +77,42 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 		}
 	})
 
-	t.Run("darwin_oauth_account_fallback", func(t *testing.T) {
-		origGOOS := currentGOOS
-		currentGOOS = "darwin"
-		t.Cleanup(func() { currentGOOS = origGOOS })
-
+	t.Run("cross_platform_oauth_account_fallback", func(t *testing.T) {
 		dir := t.TempDir()
 		w := NewClaudeWriter(dir)
 		w.StatePath = filepath.Join(dir, stateFileName)
-		if err := os.WriteFile(w.StatePath, []byte(`{"oauthAccount":{}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		st, err := w.InspectAuth()
-		if err != nil || st.State != config.CredUnconfigured {
-			t.Fatalf("empty oauthAccount: got %+v, err=%v, want unconfigured", st, err)
+		for _, emptyPayload := range []string{
+			`{"oauthAccount":{}}`,
+			`{"oauthAccount":{"emailAddress":"   ","accountUuid":""}}`,
+			`{"oauthAccount":null}`,
+		} {
+			if err := os.WriteFile(w.StatePath, []byte(emptyPayload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := w.InspectAuth()
+			if err != nil || st.State != config.CredUnconfigured || st.OAuthPresent {
+				t.Fatalf("payload %s: got %+v, err=%v, want unconfigured", emptyPayload, st, err)
+			}
 		}
 		if err := os.WriteFile(w.StatePath, []byte(`{"oauthAccount":{"emailAddress":"user@example.com"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		st, err = w.InspectAuth()
+		st, err := w.InspectAuth()
 		if err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
 			t.Fatalf("non-empty oauthAccount: got %+v, err=%v, want official_oauth", st, err)
+		}
+	})
+
+	t.Run("direct_anthropic_api_key_without_base_url_or_model", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewClaudeWriter(dir)
+		w.StatePath = filepath.Join(dir, stateFileName)
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"env":{"ANTHROPIC_API_KEY":"sk-ant-direct-123"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredAPIKey || !st.KeyConfigured {
+			t.Fatalf("direct API key: got %+v, err=%v, want api_key", st, err)
 		}
 	})
 

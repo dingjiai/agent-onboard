@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
@@ -224,5 +226,45 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	})
 	if err != nil || prepRes.AgentID != "claude" {
 		t.Fatalf("PrepareOnly should succeed without installed CLI: res=%+v err=%v", prepRes, err)
+	}
+}
+
+func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+		if name == "claude" {
+			return `C:\managed\claude.cmd`, "1.0.0", true
+		}
+		return "", "", false
+	}
+
+	cw := claude.NewClaudeWriter(eng.AgentHomes["claude"])
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL:  "https://relay.example.com",
+		APIKey:   "sk-ant-keep-me-on-cancel",
+		Model:    "deepseek-chat",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng.LoginExecFn = func(_ context.Context, _ string, _, _ []string) error {
+		return errors.New("exit status 130")
+	}
+
+	res, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+		AgentID:          "claude",
+		SkipNetworkProbe: true,
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError on failed login, got %v", err)
+	}
+	if res == nil || res.AuthStatus.State != config.CredAPIKey {
+		t.Fatalf("expected restored CredAPIKey status, got %+v", res)
+	}
+	cur, rErr := cw.ReadCurrent()
+	if rErr != nil || cur.APIKey != "sk-ant-keep-me-on-cancel" || cur.BaseURL != "https://relay.example.com" {
+		t.Fatalf("expected original API key rolled back intact, got cur=%+v err=%v", cur, rErr)
 	}
 }

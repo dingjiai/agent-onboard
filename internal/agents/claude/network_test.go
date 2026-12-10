@@ -75,20 +75,44 @@ func TestClaudeWriterNetworkLifecycleAndSOCKSReject(t *testing.T) {
 		t.Fatalf("expected direct without offline tuning, got %+v err=%v", st, err)
 	}
 
-	// Switch back to inherit -> Restore() leaves zero residual files.
+	// Switch back to inherit -> immediately unbinds newly created settings.json and backup dir with zero trace.
 	if _, err := w.WriteNetwork(config.NetworkOptions{Mode: config.NetworkModeInherit}); err != nil {
 		t.Fatalf("WriteNetwork(inherit) failed: %v", err)
 	}
 	if st, err := w.ReadNetwork(); err != nil || st.Mode != config.NetworkModeInherit {
 		t.Fatalf("expected inherit status, got %+v err=%v", st, err)
 	}
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore after Proxy->Direct->Inherit failed: %v", err)
-	}
 	if _, err := os.Stat(filepath.Join(home, settingsFileName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected settings.json removed on zero-trace Restore, err=%v", err)
+		t.Fatalf("expected settings.json removed immediately on zero-trace Inherit, err=%v", err)
 	}
 	if _, err := os.Stat(w.BackupDir()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected backup dir removed on Restore, err=%v", err)
+		t.Fatalf("expected backup dir removed immediately on zero-trace Inherit, err=%v", err)
+	}
+}
+
+func TestClaudeWriterWriteNetworkPreservesUserSkipWebFetchPreflight(t *testing.T) {
+	home := t.TempDir()
+	w := NewClaudeWriter(home)
+	w.StatePath = filepath.Join(home, ".claude.json")
+	settingsPath := filepath.Join(home, settingsFileName)
+	if err := os.WriteFile(settingsPath, []byte(`{"skipWebFetchPreflight":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteNetwork(config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://127.0.0.1:7897",
+	}); err != nil {
+		t.Fatalf("WriteNetwork(proxy) failed: %v", err)
+	}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := config.ParseJSONObject(raw, settingsFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := obj["skipWebFetchPreflight"].(bool); !ok || !v {
+		t.Fatalf("user-configured skipWebFetchPreflight was deleted by WriteNetwork(proxy): %v", obj)
 	}
 }

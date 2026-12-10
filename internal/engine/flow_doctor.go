@@ -197,7 +197,7 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 						}
 					}
 					if bDir := strings.TrimSpace(w.BackupDir()); bDir != "" {
-						if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
+						if info, sErr := os.Stat(filepath.Join(bDir, config.ManifestFile)); sErr == nil && !info.IsDir() {
 							snap.HasBackup = true
 						}
 					}

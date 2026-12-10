@@ -5,33 +5,57 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const (
 	RedactedPlaceholder      = "[已脱敏]"
+	RedactedPlaceholderEN    = "[REDACTED]"
 	EmptySecretPlaceholder   = "(空)"
+	EmptySecretPlaceholderEN = "(empty)"
 	MaxSanitizedRequestIDLen = 128
 	keyPreFilter             = `[A-Za-z0-9_-]*(?:key|secret|passwd|password|pwd|token|credential|session[_-]?id|cookie|authorization)[A-Za-z0-9_-]*`
 )
 
+// Placeholder returns the localized redaction placeholder for the active UI locale.
+func Placeholder() string {
+	return i18n.T(RedactedPlaceholder, RedactedPlaceholderEN)
+}
+
+// EmptyPlaceholder returns the localized empty-secret placeholder for the active UI locale.
+func EmptyPlaceholder() string {
+	return i18n.T(EmptySecretPlaceholder, EmptySecretPlaceholderEN)
+}
+
+// IsRedactedPlaceholder reports whether s equals either the Chinese or English redaction marker.
+func IsRedactedPlaceholder(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed == RedactedPlaceholder || trimmed == RedactedPlaceholderEN
+}
+
 var (
-	reSKOrRKToken      = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
-	reStandaloneJWT    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
-	reAuthScheme       = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reHeaderAuth       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reCookieHeader     = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
-	reQueryParam       = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
-	reEscapedKV        = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
-	reDoubleKV         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
-	reSingleKV         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)+)(')`)
-	rePlainKV          = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
-	reURLUserinfo      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
-	reURLUserinfoColon = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s"'` + "`" + `<>,;:@]+:[^\s"'` + "`" + `<>,;]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5}|\[[0-9a-fA-F:]+\](?::[0-9]{1,5})?|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+)`)
-	reWinINETAuth      = regexp.MustCompile(`(?i)\b((?:http|https|socks|socks5|socks5h)=)([^\s"'` + "`" + `;,<>/]+)@([A-Za-z0-9.\[\]:-]+)`)
+	reSKOrRKToken        = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
+	reStandaloneJWT      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	reAuthScheme         = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|\[REDACTED\]|[A-Za-z0-9._~+/=-]+)`)
+	reHeaderDigest       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:proxy[_-])?authorization\s*[:=]\s*Digest\s+)([^\r\n;]+)`)
+	reHeaderAuth         = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\"|["'])?(?:proxy[_-])?authorization(?:\\"|["'])?\s*[:=]\s*(?:\\"|["'])?(?:(?:Bearer|Basic|Token|Api-?Key|Key|NTLM|Digest|Negotiate)\s+)?)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reCookieHeader       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
+	reQueryParam         = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
+	reEscapedKV          = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
+	reDoubleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
+	reSingleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)+)(')`)
+	rePlainKV            = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
+	reURIToken           = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'` + "`" + `<>()（）{}，。]+`)
+	reURLUserinfo        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
+	reURLUserinfoColon   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s"'` + "`" + `<>,;:]+:[^\s"'` + "`" + `<>,;]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5}|\[[0-9a-fA-F:]+\](?::[0-9]{1,5})?|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+|localhost\b)`)
+	reWinINETAuth        = regexp.MustCompile(`(?i)\b((?:http|https|socks|socks5|socks5h)=)([^\s"'` + "`" + `;,<>/]+)@([A-Za-z0-9.\[\]:-]+)`)
+	reSchemelessUserinfo = regexp.MustCompile(`(?i)(^|[\s"'` + "`" + `=;(（])([A-Za-z0-9._\\-]+:[^\s"'` + "`" + `<>()（）;,/@]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5})`)
 )
 
 // SecretRegistry stores runtime secrets for deterministic exact-match redaction.
@@ -77,7 +101,7 @@ func (r *SecretRegistry) Secrets() []string {
 func MaskSecret(secret string) string {
 	s := strings.TrimSpace(secret)
 	if s == "" {
-		return EmptySecretPlaceholder
+		return EmptyPlaceholder()
 	}
 	runes := []rune(s)
 	if len(runes) <= 16 {
@@ -86,11 +110,12 @@ func MaskSecret(secret string) string {
 	return string(runes[:6]) + "..." + string(runes[len(runes)-4:])
 }
 
-// Redact replaces every non-empty secret occurrence in text with `[已脱敏]`, longest-first.
+// Redact replaces every non-empty secret occurrence in text with the localized placeholder, longest-first.
 func Redact(text string, secrets ...string) string {
 	if text == "" || len(secrets) == 0 {
 		return text
 	}
+	placeholder := Placeholder()
 	ordered := make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
@@ -100,7 +125,7 @@ func Redact(text string, secrets ...string) string {
 	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
 	out := text
 	for _, s := range ordered {
-		out = strings.ReplaceAll(out, s, RedactedPlaceholder)
+		out = strings.ReplaceAll(out, s, placeholder)
 	}
 	return out
 }
@@ -132,15 +157,106 @@ func IsSensitiveKey(key string) bool {
 	return norm == "token" || strings.HasSuffix(raw, "_token") || strings.HasSuffix(raw, "-token")
 }
 
+func isSensitiveQueryKey(key string) bool {
+	if IsSensitiveKey(key) {
+		return true
+	}
+	norm := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	switch norm {
+	case "key", "accesskey", "authkey", "clientkey":
+		return true
+	default:
+		return false
+	}
+}
+
+func trimTrailingAuthPunct(s string) (core, suffix string) {
+	end := len(s)
+	for end > 0 {
+		switch s[end-1] {
+		case '.', ',', ';', ':', '-', '/':
+			end--
+		default:
+			return s[:end], s[end:]
+		}
+	}
+	return "", s
+}
+
+func isLikelyAuthToken(core string) bool {
+	if core == "" || IsRedactedPlaceholder(core) || len(core) < 4 {
+		return false
+	}
+	lower := strings.ToLower(core)
+	if strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "rk-") || strings.HasPrefix(lower, "eyj") {
+		return true
+	}
+	if len(core) >= 8 && strings.HasSuffix(core, "=") {
+		return true
+	}
+	for i := 0; i < len(core); i++ {
+		if core[i] >= '0' && core[i] <= '9' {
+			return true
+		}
+	}
+	return len(core) >= 16
+}
+
+func stripSingleURLUserinfo(token string) (string, bool) {
+	if !strings.Contains(token, "://") || !strings.ContainsRune(token, '@') {
+		return token, false
+	}
+	end := len(token)
+	for end > 0 {
+		switch token[end-1] {
+		case '.', ',', ';', ':':
+			end--
+		default:
+			goto parsed
+		}
+	}
+parsed:
+	core, suffix := token[:end], token[end:]
+	u, err := url.Parse(core)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User == nil {
+		return token, false
+	}
+	u.User = nil
+	rebuilt := u.String()
+	if idx := strings.Index(rebuilt, "://"); idx >= 0 {
+		rebuilt = rebuilt[:idx+3] + "***@" + rebuilt[idx+3:]
+	}
+	return rebuilt + suffix, true
+}
+
+func scrubURLCredentials(out string) string {
+	if !strings.ContainsRune(out, '@') {
+		return out
+	}
+	if strings.Contains(out, "://") {
+		out = reURIToken.ReplaceAllStringFunc(out, func(tok string) string {
+			if cleaned, ok := stripSingleURLUserinfo(tok); ok {
+				return cleaned
+			}
+			return tok
+		})
+	}
+	out = reURLUserinfo.ReplaceAllString(out, "${1}***@${3}")
+	out = reURLUserinfoColon.ReplaceAllString(out, "${1}***@${3}")
+	out = reWinINETAuth.ReplaceAllString(out, "${1}***@${3}")
+	return reSchemelessUserinfo.ReplaceAllString(out, "${1}***@${3}")
+}
+
 // StripURLCredentials replaces embedded URL/WinINET userinfo with `***@` while preserving benign `@` paths.
 func StripURLCredentials(raw string) string {
 	out := strings.TrimSpace(raw)
 	if !strings.ContainsRune(out, '@') {
 		return out
 	}
-	out = reURLUserinfo.ReplaceAllString(out, "${1}***@${3}")
-	out = reURLUserinfoColon.ReplaceAllString(out, "${1}***@${3}")
-	return reWinINETAuth.ReplaceAllString(out, "${1}***@${3}")
+	if cleaned, ok := stripSingleURLUserinfo(out); ok {
+		return cleaned
+	}
+	return scrubURLCredentials(out)
 }
 
 // ScrubText scrubs known secrets, URL/proxy credentials, tokens, and sensitive KV pairs.
@@ -148,20 +264,42 @@ func ScrubText(text string, secrets ...string) string {
 	if text == "" {
 		return ""
 	}
+	placeholder := Placeholder()
 	out := Redact(text, secrets...)
 	if strings.ContainsRune(out, '@') {
-		out = reURLUserinfo.ReplaceAllString(out, "${1}***@${3}")
-		out = reURLUserinfoColon.ReplaceAllString(out, "${1}***@${3}")
-		out = reWinINETAuth.ReplaceAllString(out, "${1}***@${3}")
+		out = scrubURLCredentials(out)
 	}
-	out = reSKOrRKToken.ReplaceAllString(out, RedactedPlaceholder)
-	out = reStandaloneJWT.ReplaceAllString(out, RedactedPlaceholder)
-	out = reAuthScheme.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
-	out = reHeaderAuth.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
-	out = reCookieHeader.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
+	out = reSKOrRKToken.ReplaceAllString(out, placeholder)
+	out = reStandaloneJWT.ReplaceAllString(out, placeholder)
+	out = reAuthScheme.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reAuthScheme.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		core, suffix := trimTrailingAuthPunct(sub[2])
+		if !isLikelyAuthToken(core) {
+			return m
+		}
+		return sub[1] + placeholder + suffix
+	})
+	out = reHeaderDigest.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reHeaderDigest.FindStringSubmatch(m)
+		if len(sub) != 3 || IsRedactedPlaceholder(sub[2]) {
+			return m
+		}
+		return sub[1] + placeholder
+	})
+	out = reHeaderAuth.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reHeaderAuth.FindStringSubmatch(m)
+		if len(sub) != 3 || IsRedactedPlaceholder(sub[2]) {
+			return m
+		}
+		return sub[1] + placeholder
+	})
+	out = reCookieHeader.ReplaceAllString(out, "${1}"+placeholder)
 	out = reQueryParam.ReplaceAllStringFunc(out, func(m string) string {
-		if sub := reQueryParam.FindStringSubmatch(m); len(sub) == 5 && IsSensitiveKey(sub[2]) {
-			return sub[1] + sub[2] + sub[3] + RedactedPlaceholder
+		if sub := reQueryParam.FindStringSubmatch(m); len(sub) == 5 && isSensitiveQueryKey(sub[2]) {
+			return sub[1] + sub[2] + sub[3] + placeholder
 		}
 		return m
 	})
@@ -171,8 +309,8 @@ func ScrubText(text string, secrets ...string) string {
 			sub := reCur.FindStringSubmatch(m)
 			if len(sub) == 6 && IsSensitiveKey(sub[2]) {
 				v := strings.TrimSpace(sub[4])
-				if v != "" && v != RedactedPlaceholder && !strings.HasSuffix(v, " "+RedactedPlaceholder) {
-					return sub[1] + sub[2] + sub[3] + RedactedPlaceholder + sub[5]
+				if v != "" && !IsRedactedPlaceholder(v) && !strings.HasSuffix(v, " "+RedactedPlaceholder) && !strings.HasSuffix(v, " "+RedactedPlaceholderEN) {
+					return sub[1] + sub[2] + sub[3] + placeholder + sub[5]
 				}
 			}
 			return m
@@ -187,10 +325,10 @@ func ScrubText(text string, secrets ...string) string {
 		if norm == "authorization" || norm == "proxyauthorization" || norm == "cookie" || norm == "setcookie" {
 			return m
 		}
-		if sub[4] == "null" || sub[4] == "true" || sub[4] == "false" || sub[4] == RedactedPlaceholder {
+		if sub[4] == "null" || sub[4] == "true" || sub[4] == "false" || IsRedactedPlaceholder(sub[4]) {
 			return m
 		}
-		return sub[1] + sub[2] + sub[3] + RedactedPlaceholder
+		return sub[1] + sub[2] + sub[3] + placeholder
 	})
 	return out
 }
@@ -235,7 +373,7 @@ func scrubJSONValue(v any, transform func(string) string, secrets ...string) any
 				if val == nil || val == "" {
 					out[outKey] = val
 				} else {
-					out[outKey] = RedactedPlaceholder
+					out[outKey] = Placeholder()
 				}
 				continue
 			}

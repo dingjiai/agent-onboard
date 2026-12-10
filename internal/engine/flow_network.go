@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -159,7 +162,8 @@ func (e *Engine) ConfigureAgentNetwork(ctx context.Context, agentID string, opts
 			return err
 		}
 		e.registerProxySecrets(opts.ProxyURL)
-		w, err := adapter.Config(e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil))
+		deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
+		w, err := adapter.Config(deps)
 		if err != nil {
 			return err
 		}
@@ -167,10 +171,29 @@ func (e *Engine) ConfigureAgentNetwork(ctx context.Context, agentID string, opts
 			if res, err = nc.WriteNetwork(opts); err != nil {
 				return err
 			}
+			if res != nil && strings.TrimSpace(res.BackupDir) != "" {
+				e.recordAgentBackupDir(adapter, deps, res.BackupDir)
+			} else if bDir := strings.TrimSpace(w.BackupDir()); bDir != "" {
+				if _, sErr := os.Stat(filepath.Join(bDir, config.ManifestFile)); errors.Is(sErr, os.ErrNotExist) {
+					e.clearAgentBackupDirInState(adapter.Meta().ID)
+				}
+			}
 			e.syncManagedAgentLauncherProxy(adapter)
 		}
 		return nil
 	})
+}
+
+func (e *Engine) clearAgentBackupDirInState(agentID string) {
+	if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
+		if ag := st.Agents[agentID]; ag != nil && ag.BackupDir != "" {
+			ag.BackupDir = ""
+			if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
+				delete(st.Agents, agentID)
+			}
+			_ = state.Save(e.AppHome, st)
+		}
+	}
 }
 
 func (e *Engine) syncManagedAgentLauncherProxy(adapter agent.Adapter) {

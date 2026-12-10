@@ -39,17 +39,14 @@ func TestCodexWriterNetworkZeroTraceAndNoConfigTOMLPollution(t *testing.T) {
 		t.Fatalf("unexpected ReadNetwork status: %+v err=%v", st, err)
 	}
 
-	// Proxy -> Inherit -> Restore() must be idempotent and leave zero trace.
+	// Proxy -> Inherit must immediately unbind sidecar and empty backup dir with zero trace.
 	if _, err := w.WriteNetwork(config.NetworkOptions{Mode: config.NetworkModeInherit}); err != nil {
 		t.Fatalf("WriteNetwork(inherit) failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, networkFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected sidecar removed on inherit, err=%v", err)
 	}
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore after Proxy->Inherit failed: %v", err)
-	}
 	if _, err := os.Stat(w.BackupDir()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected backup dir removed on Restore, err=%v", err)
+		t.Fatalf("expected empty backup dir removed immediately on inherit, err=%v", err)
 	}
 }
