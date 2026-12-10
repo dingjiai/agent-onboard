@@ -10,7 +10,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
-	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -233,7 +232,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 				if managedDir := e.managedInstallDirForAdapter(adapter); managedDir != "" && fsutil.IsSameOrDescendant(managedDir, det.BinaryPath) {
 					proxyCfg := e.resolveProxy(ctx)
 					client := e.httpClientFor(0, proxyCfg)
-					st, _ := state.Load(e.AppHome, e.Version)
+					st, _ := e.loadOrRecoverState()
 					item, _ := e.updateSingleInstalledCLI(ctx, adapter, client, proxyCfg, st, false)
 					if item.Error != nil {
 						out.Results = append(out.Results, ComponentInstallResult{

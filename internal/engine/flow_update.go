@@ -166,7 +166,7 @@ func (e *Engine) UpdateInstalledCLIs(ctx context.Context, checkOnly bool) ([]CLI
 }
 
 func (e *Engine) updateInstalledCLIsWithClient(ctx context.Context, client *http.Client, proxyCfg netutil.ProxyConfig, checkOnly bool) ([]CLIUpdateItem, error) {
-	st, _ := state.Load(e.AppHome, e.Version)
+	st, _ := e.loadOrRecoverState()
 	var items []CLIUpdateItem
 	var errs []error
 	for _, a := range e.registry().List() {

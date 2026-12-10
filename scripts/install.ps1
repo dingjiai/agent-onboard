@@ -837,10 +837,14 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         Remove-Item -LiteralPath $zipExtractDir -Recurse -Force -ErrorAction SilentlyContinue
                     }
                     New-Item -ItemType Directory -Force -Path $zipExtractDir | Out-Null
-                    Expand-Archive -LiteralPath $dlPath -DestinationPath $zipExtractDir -Force
+                    try {
+                        Expand-Archive -LiteralPath $dlPath -DestinationPath $zipExtractDir -Force
+                    } catch {
+                        return @{ Fatal = $true; Err = "Expand-Archive failed for verified archive: $($_.Exception.Message)" }
+                    }
                     $extracted = Get-ChildItem -LiteralPath $zipExtractDir -Recurse -File | Where-Object { $_.Name -ieq 'agent-onboard.exe' } | Select-Object -First 1
                     if (-not $extracted) {
-                        throw 'Archive did not contain agent-onboard.exe.'
+                        return @{ Fatal = $true; Err = 'Archive did not contain agent-onboard.exe.' }
                     }
                     $exeHashRes = Get-FileSha256 -Path $extracted.FullName -LangMode $langMode
                     if (-not $exeHashRes['Ok']) {
@@ -848,7 +852,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                         throw $exeHashRes['Err']
                     }
                     if (-not $exeHashRes['Hash'] -or ($exeHashRes['Hash'] -ne $expectedSha256)) {
-                        throw "Extracted binary SHA-256 mismatch (expected $expectedSha256, got $($exeHashRes['Hash']))."
+                        return @{ Fatal = $true; Err = "Extracted binary SHA-256 mismatch (expected $expectedSha256, got $($exeHashRes['Hash']))." }
                     }
                     Copy-Item -LiteralPath $extracted.FullName -Destination $tmpPath -Force
                     return $tmpPath

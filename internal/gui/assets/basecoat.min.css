@@ -22,6 +22,9 @@
   --check-icon: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="oklch(0.985 0 0)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>');
 }
 
+@layer base, components;
+
+@layer base {
 *, *::before, *::after {
   box-sizing: border-box;
   border: 0 solid var(--border);
@@ -65,7 +68,9 @@ button {
 svg {
   display: block;
 }
+}
 
+@layer components {
 /* Badge */
 .badge {
   display: inline-flex;
@@ -429,4 +434,5 @@ svg {
   justify-content: flex-end;
   gap: 0.5rem;
   padding-top: 0.25rem;
+}
 }

@@ -283,7 +283,7 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 		configured := e.configuredAgents()
 		if len(configured) == 1 {
 			err := e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: configured[0].Meta().ID})
-			e.UI.Muted("提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单输入 4t 或运行 agent-onboard verify --base-url <URL>。")
+			e.UI.Muted("提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [4] 或运行 agent-onboard verify --base-url <URL>。")
 			return false, err
 		}
 		if len(configured) >= 2 {

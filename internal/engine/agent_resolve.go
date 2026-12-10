@@ -255,6 +255,18 @@ func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
 	return out
 }
 
+func hasManagedCompanionForAgent(st *state.State, agentID string) bool {
+	if st == nil {
+		return false
+	}
+	for _, comp := range st.Companions {
+		if comp != nil && strings.EqualFold(strings.TrimSpace(comp.AgentID), agentID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 	if st == nil {
 		return
@@ -265,6 +277,9 @@ func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 		id := meta.ID
 		disk := e.inspectManagedAgentOnDisk(a, st)
 		if !disk.hasBackup && !disk.hasInstall {
+			continue
+		}
+		if !disk.hasInstall && st.Agents[id] == nil && hasManagedCompanionForAgent(st, id) {
 			continue
 		}
 		ag := st.EnsureAgent(id)

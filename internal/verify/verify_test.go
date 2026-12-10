@@ -163,4 +163,33 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	if err != nil || sseRes.ReplyText != "你好" {
 		t.Fatalf("SSE stream retry failed: res=%+v err=%v", sseRes, err)
 	}
+
+	// 7. SSE error frames and ping-only streams are rejected.
+	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"ping\"}\n\n")); ok || sseErr != "" {
+		t.Fatalf("expected ping-only SSE to be rejected, got ok=%v err=%q", ok, sseErr)
+	}
+	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit\"}}\n\n")); ok || sseErr == "" {
+		t.Fatalf("expected SSE error frame to be rejected, got ok=%v err=%q", ok, sseErr)
+	}
+	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"response.failed\"}\n\n")); ok || sseErr == "" {
+		t.Fatalf("expected SSE response.failed to be rejected, got ok=%v err=%q", ok, sseErr)
+	}
+
+	// 8. x-api-key 401 -> Bearer 402 preserves Bearer AuthMode and 402 quota error.
+	quotaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+secret {
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"insufficient_quota"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+	}))
+	defer quotaSrv.Close()
+
+	_, qErr := ProbeAnthropicMessagesWithAuth(context.Background(), quotaSrv.Client(), quotaSrv.URL, secret, "claude-sonnet-4-5", config.AuthModeXAPIKey)
+	var qAPIErr *provider.APIError
+	if !errors.As(qErr, &qAPIErr) || qAPIErr.StatusCode != http.StatusPaymentRequired || qAPIErr.AuthMode != string(config.AuthModeBearer) {
+		t.Fatalf("expected Bearer 402 error preserved, got %+v (err=%v)", qAPIErr, qErr)
+	}
 }

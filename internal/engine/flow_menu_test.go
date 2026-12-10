@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -601,5 +602,22 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 	}
 	if launchedApp != `C:\Apps\Codex.exe` {
 		t.Fatalf("expected Codex App launched via menu [5], got %q (out=%s)", launchedApp, menuOut.String())
+	}
+
+	// 3. syncDiscoveredAgentsIntoState does not re-inject uninstalled CLI when companion still shares backup.
+	sharedState := state.New("v0.6.0-test")
+	sharedState.Companions = map[string]*state.ManagedCompanion{
+		"codex-app": {ID: "codex-app", AgentID: "codex"},
+	}
+	backupDir := filepath.Join(codexHome, ".agent-onboard-backup")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, config.ManifestFile), []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engApp.syncDiscoveredAgentsIntoState(sharedState)
+	if sharedState.Agents["codex"] != nil {
+		t.Fatalf("expected uninstalled codex CLI not re-injected when codex-app companion owns backup, got %+v", sharedState.Agents["codex"])
 	}
 }

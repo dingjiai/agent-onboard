@@ -184,6 +184,10 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 	res, err := prepared.adapter.Verify(ctx, verifyDeps, tempCfg)
 	if err != nil {
 		latencyMs := time.Since(stageBStart).Milliseconds()
+		var apiErr *provider.APIError
+		if errors.As(err, &apiErr) && apiErr != nil && apiErr.AuthMode != "" {
+			tempCfg.AuthMode = config.AuthMode(apiErr.AuthMode)
+		}
 		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, e.secretList())
 		if e.UI != nil {
 			if statusCode > 0 {

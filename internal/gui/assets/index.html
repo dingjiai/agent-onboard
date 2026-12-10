@@ -404,7 +404,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
   let localOpRefreshed = false;
   let exiting = false;
   const remoteUpdates = {};
-  const setBusy = (busy, label, skipRender = false) => {
+  const setBusy = (busy, label) => {
     const locked = busy || exiting;
     state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
@@ -420,7 +420,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       else if (!exiting) setStatus('正在执行任务，请稍候...', 'busy', false);
     } else {
       $('drawerDot').classList.remove('busy');
-      if (!skipRender) render();
+      render();
     }
   };
   const runLocalOp = async (label, fn) => {
@@ -431,7 +431,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       await fn();
     } finally {
       localOp = false;
-      setBusy(false, '', localOpRefreshed);
+      setBusy(false, '');
     }
   };
 
@@ -661,13 +661,11 @@ input, textarea, [data-allow-copy] { user-select: text; }
     for (const ag of summary.agents) {
       const u = remoteUpdates[ag.agent_id];
       if (!u) continue;
-      if (u.latest_version) ag.latest_version = u.latest_version;
-      ag.update_available = !!u.update_available;
       for (const cl of (ag.clients || [])) {
         if (cl.id === ag.agent_id && cl.installed && cl.supports_update) {
           if (u.latest_version) cl.latest_version = u.latest_version;
           cl.update_available = !!u.update_available;
-          if (u.update_available) cl.env_state = 'outdated';
+          if (u.update_available && cl.managed && cl.env_state !== 'missing') cl.env_state = 'outdated';
         }
       }
     }
@@ -690,11 +688,14 @@ input, textarea, [data-allow-copy] { user-select: text; }
       if (data.ok && data.summary) {
         if (checkUpdates) {
           for (const ag of (data.summary.agents || [])) {
-            if (ag.latest_version || ag.update_available) {
+            const cl = (ag.clients || []).find((c) => c.id === ag.agent_id);
+            if (cl && (cl.latest_version || cl.update_available)) {
               remoteUpdates[ag.agent_id] = {
-                latest_version: ag.latest_version || '',
-                update_available: !!ag.update_available,
+                latest_version: cl.latest_version || '',
+                update_available: !!cl.update_available,
               };
+            } else {
+              delete remoteUpdates[ag.agent_id];
             }
           }
         } else {
@@ -702,7 +703,10 @@ input, textarea, [data-allow-copy] { user-select: text; }
         }
         state.summary = data.summary;
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
-        if (localOp) localOpRefreshed = true;
+        if (localOp) {
+          localOpRefreshed = true;
+          return;
+        }
         render();
       }
     } catch (_) {}

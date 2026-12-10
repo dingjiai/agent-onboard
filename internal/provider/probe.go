@@ -362,6 +362,7 @@ type APIError struct {
 	StatusCode      int
 	UpstreamMessage string
 	RequestID       string
+	AuthMode        string
 	UserErr         *ui.UserError
 }
 
@@ -500,4 +501,41 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 		Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", opts.Endpoint, status, suffix),
 		Fix:   fixes,
 	}
+}
+
+// InspectSSEStream inspects a buffered HTTP response to determine whether it is an SSE stream,
+// whether it contains a recognized non-error generation frame (ignoring heartbeat "ping" frames),
+// and whether any data frame carries an upstream error payload.
+func InspectSSEStream(contentType string, body []byte) (isSSE bool, hasValidFrame bool, hasError bool, errMsg string) {
+	hasCT := strings.Contains(strings.ToLower(contentType), "text/event-stream")
+	hasDataLine := false
+	for _, rawLine := range strings.Split(string(body), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		hasDataLine = true
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		if hasErr, msg := InspectJSONErrorPayload([]byte(payload)); hasErr {
+			return true, false, true, msg
+		}
+		var evt struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(payload), &evt) == nil {
+			switch evt.Type {
+			case "error", "response.failed":
+				return true, false, true, "上游 SSE 返回错误事件（" + evt.Type + "）"
+			case "response.created", "response.in_progress", "response.completed",
+				"response.output_text.delta", "response.output_text.done",
+				"message_start", "content_block_start", "content_block_delta",
+				"message_delta", "message_stop":
+				hasValidFrame = true
+			}
+		}
+	}
+	return hasCT || hasDataLine, hasValidFrame, false, ""
 }

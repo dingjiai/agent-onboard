@@ -96,6 +96,14 @@ func ProbeAnthropicMessagesWithAuth(
 				retryRes.AuthMode = config.AuthModeBearer
 				return retryRes, nil
 			}
+			var retryAPIErr *provider.APIError
+			if errors.As(retryErr, &retryAPIErr) && (retryAPIErr.StatusCode == http.StatusPaymentRequired || retryAPIErr.StatusCode == http.StatusTooManyRequests || provider.IsQuotaLikelyError(retryAPIErr.StatusCode, retryErr.Error())) {
+				retryAPIErr.AuthMode = string(config.AuthModeBearer)
+				return nil, retryErr
+			}
+			if provider.IsQuotaLikelyError(0, retryErr.Error()) {
+				return nil, retryErr
+			}
 		}
 	}
 	return nil, err
@@ -181,7 +189,24 @@ func runVerifyProbe(
 
 	rawID, rawReply, parseErr := parseFn(probeRes.Body)
 	if parseErr != nil && isSSEResponse(probeRes.ContentType, probeRes.Body) {
-		if sseID, sseReply, ok := parseSSEReply(probeRes.Body); ok {
+		sseID, sseReply, sseErr, ok := parseSSEReply(probeRes.Body)
+		if sseErr != "" {
+			suffix := provider.FormatAPIErrorSuffix(sseErr, probeRes.RequestID)
+			return nil, &provider.APIError{
+				StatusCode:      probeRes.StatusCode,
+				UpstreamMessage: strings.TrimSpace(sseErr),
+				RequestID:       strings.TrimSpace(probeRes.RequestID),
+				UserErr: &ui.UserError{
+					Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
+					Cause: fmt.Sprintf("服务商返回 HTTP %d，但流式事件包含错误信息%s", probeRes.StatusCode, suffix),
+					Fix: []string{
+						"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
+						fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", spec.DisplayName),
+					},
+				},
+			}
+		}
+		if ok {
 			rawID, rawReply, parseErr = sseID, sseReply, nil
 		}
 	}
@@ -294,7 +319,7 @@ func isSSEResponse(contentType string, body []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
 }
 
-func parseSSEReply(body []byte) (string, string, bool) {
+func parseSSEReply(body []byte) (string, string, string, bool) {
 	var (
 		id      string
 		parts   []string
@@ -308,6 +333,9 @@ func parseSSEReply(body []byte) (string, string, bool) {
 		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if payload == "" || payload == "[DONE]" {
 			continue
+		}
+		if hasErr, msg := provider.InspectJSONErrorPayload([]byte(payload)); hasErr {
+			return "", "", msg, false
 		}
 		var evt struct {
 			ID         string          `json:"id"`
@@ -327,6 +355,9 @@ func parseSSEReply(body []byte) (string, string, bool) {
 		if json.Unmarshal([]byte(payload), &evt) != nil {
 			continue
 		}
+		if evt.Type == "error" || evt.Type == "response.failed" {
+			return "", "", "上游 SSE 返回错误事件（" + evt.Type + "）", false
+		}
 		if id == "" {
 			switch {
 			case evt.ID != "":
@@ -337,7 +368,11 @@ func parseSSEReply(body []byte) (string, string, bool) {
 				id = evt.Message.ID
 			}
 		}
-		if evt.Type != "" || evt.Response != nil || evt.Message != nil {
+		switch evt.Type {
+		case "response.created", "response.in_progress", "response.completed",
+			"response.output_text.delta", "response.output_text.done",
+			"message_start", "content_block_start", "content_block_delta",
+			"message_delta", "message_stop":
 			matched = true
 		}
 		if t := strings.TrimSpace(evt.OutputText); t != "" {
@@ -367,7 +402,7 @@ func parseSSEReply(body []byte) (string, string, bool) {
 		}
 	}
 	if !matched {
-		return "", "", false
+		return "", "", "", false
 	}
-	return id, strings.TrimSpace(strings.Join(parts, "")), true
+	return id, strings.TrimSpace(strings.Join(parts, "")), "", true
 }

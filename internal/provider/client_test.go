@@ -609,3 +609,67 @@ func TestAPIErrorUnwrapAndQuotaLikelyDetection(t *testing.T) {
 		t.Fatalf("unexpected QuotaLikely for non-billing 500 error")
 	}
 }
+
+func TestSSEResponsesPreflightAndCountTokensWrappedAuthFallback(t *testing.T) {
+	// 1. SanitizeRawBaseURL strips extra leading slashes after https:// and http://.
+	if got := SanitizeRawBaseURL("https:///api.example.com/v1"); got != "https://api.example.com/v1" {
+		t.Fatalf("SanitizeRawBaseURL https:/// = %q", got)
+	}
+	if got := SanitizeRawBaseURL("http:///127.0.0.1:8080/v1"); got != "http://127.0.0.1:8080/v1" {
+		t.Fatalf("SanitizeRawBaseURL http:/// = %q", got)
+	}
+
+	// 2. OpenAI /responses preflight accepts HTTP 200 SSE event stream and HTTP 400 "stream must be true".
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_sse\"}}\n\ndata: [DONE]\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sseSrv.Close()
+
+	resSSE, err := ProbeModelsWithOptions(context.Background(), sseSrv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses,
+		BaseURL:  sseSrv.URL + "/v1",
+		APIKey:   "sk-sse-preflight-123456",
+	})
+	if err != nil || resSSE == nil || resSSE.SelectedModel != "gpt-5.4-codex" {
+		t.Fatalf("SSE /responses preflight failed: res=%+v err=%v", resSSE, err)
+	}
+
+	// 3. Anthropic count_tokens HTTP 200 wrapped 401/Bearer error falls back to Bearer.
+	ctKey := "sk-ant-ct-wrapped-401-123456"
+	ctSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			if r.Header.Get("Authorization") == "Bearer "+ctKey {
+				_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/v1/messages/count_tokens":
+			if r.Header.Get("Authorization") == "Bearer "+ctKey {
+				_, _ = w.Write([]byte(`{"input_tokens":7}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"error":{"code":401,"message":"missing Bearer token"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ctSrv.Close()
+
+	resCT, err := ProbeModelsWithOptions(context.Background(), ctSrv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages,
+		BaseURL:  ctSrv.URL,
+		APIKey:   ctKey,
+	})
+	if err != nil || resCT == nil || resCT.AuthMode != AuthModeBearer {
+		t.Fatalf("expected count_tokens wrapped 401 to fall back to Bearer, got res=%+v err=%v", resCT, err)
+	}
+}

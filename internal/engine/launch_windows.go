@@ -37,11 +37,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		c = exec.Command(psExe, "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", psCmd)
 	} else {
 		cmdExe := cmdutil.ResolveSystemExe(nil, "cmd.exe")
-		cmdTarget := targetBin
-		if strings.ContainsAny(cmdTarget, " \t") && !strings.HasPrefix(cmdTarget, `"`) {
-			cmdTarget = `"` + cmdTarget + `"`
-		}
-		c = exec.Command(cmdExe, "/k", cmdTarget)
+		c = exec.Command(cmdExe, "/k", targetBin)
 	}
 	c.Dir = req.WorkspaceDir
 	c.Env = req.MergedEnv

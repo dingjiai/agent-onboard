@@ -183,9 +183,9 @@ func SanitizeRawBaseURL(raw string) string {
 	lower := strings.ToLower(s)
 	switch {
 	case strings.HasPrefix(lower, "https://"):
-		s = "https://" + s[len("https://"):]
+		s = "https://" + strings.TrimLeft(s[len("https://"):], "/")
 	case strings.HasPrefix(lower, "http://"):
-		s = "http://" + s[len("http://"):]
+		s = "http://" + strings.TrimLeft(s[len("http://"):], "/")
 	case strings.HasPrefix(lower, "ttps://"):
 		s = "https://" + s[len("ttps://"):]
 	case strings.HasPrefix(lower, "htps://"):
@@ -683,6 +683,9 @@ func preflightOpenAIResponses(
 		if isModelNotFoundMessage(lowerMsg) {
 			return false, false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
+		if strings.Contains(lowerMsg, "stream must be true") || strings.Contains(lowerMsg, "stream is required") || strings.Contains(lowerMsg, "only stream") {
+			return true, false, false, nil
+		}
 		if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
@@ -710,6 +713,21 @@ func preflightOpenAIResponses(
 		if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+				if isSSE, hasValidSSE, hasSSEErr, sseErrMsg := InspectSSEStream(probeRes.ContentType, probeRes.Body); isSSE {
+					if hasSSEErr {
+						lowerSSE := strings.ToLower(sseErrMsg)
+						if IsQuotaLikelyError(status, sseErrMsg) {
+							return true, false, true, nil
+						}
+						if strings.Contains(lowerSSE, "unauthorized") || strings.Contains(lowerSSE, "invalid api key") || strings.Contains(lowerSSE, "incorrect api key") {
+							return false, false, false, buildUnauthorizedError(http.StatusUnauthorized, sseErrMsg, probeRes.RequestID)
+						}
+						return false, true, false, buildResponsesUnsupportedError(endpoint, status, FormatAPIErrorSuffix(sseErrMsg, probeRes.RequestID))
+					}
+					if hasValidSSE {
+						return true, false, false, nil
+					}
+				}
 				return false, true, false, buildResponsesUnsupportedError(endpoint, status, suffix)
 			}
 		}
@@ -920,14 +938,27 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					countTokensUnsupported = true
 					break
 				}
-				return nil, &ui.UserError{
-					Title: "服务商接口返回异常",
-					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不符合 Anthropic count_tokens JSON 格式%s。", ctEndpoint, status, suffix),
-					Fix: []string{
-						"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
-						"检查 API Key 是否有效，或稍后重试。",
-					},
+				lowerErr := strings.ToLower(probeRes.ErrorMessage)
+				if mode == AuthModeXAPIKey && (strings.Contains(lowerErr, "401") || strings.Contains(lowerErr, "403") || strings.Contains(lowerErr, "unauthorized") || strings.Contains(lowerErr, "forbidden") || strings.Contains(lowerErr, "bearer") || strings.Contains(lowerErr, "invalid api key") || strings.Contains(lowerErr, "invalid token") || strings.Contains(lowerErr, "authentication")) {
+					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+					continue
 				}
+				if isModelNotFoundMessage(lowerErr) {
+					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
+				}
+				if IsQuotaLikelyError(status, probeRes.ErrorMessage) {
+					return &ModelsResult{
+						ResolvedBaseURL:         base,
+						URLCorrected:            isBaseURLCorrected(opts.BaseURL, base),
+						AuthMode:                mode,
+						Models:                  discoveredModels,
+						SelectedModel:           probeModel,
+						ModelsEndpointAvailable: modelsListOK,
+						QuotaLikely:             true,
+					}, nil
+				}
+				countTokensUnsupported = true
+				continue
 			}
 			return &ModelsResult{
 				ResolvedBaseURL:         base,
