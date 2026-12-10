@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -28,12 +29,62 @@ type WorkspaceLaunchRequest struct {
 	WorkspaceDir string
 	BinaryName   string
 	BinaryPath   string
+	Args         []string
 	DisplayName  string
 	TargetOS     string
 	ExtraPaths   []string
 	ExtraEnv     map[string]string
 	UnsetEnv     []string
 	MergedEnv    []string
+}
+
+func formatPowerShellLaunchCommand(targetBin string, args []string) string {
+	parts := []string{"&", "'" + strings.ReplaceAll(targetBin, "'", "''") + "'"}
+	for _, a := range args {
+		parts = append(parts, "'"+strings.ReplaceAll(a, "'", "''")+"'")
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatCmdLaunchArgs(targetBin string, args []string) []string {
+	return append([]string{"/k", targetBin}, args...)
+}
+
+func posixSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) string {
+	var parts, cp, un []string
+	for _, p := range req.ExtraPaths {
+		if t := strings.TrimSpace(p); t != "" {
+			cp = append(cp, t)
+		}
+	}
+	if len(cp) > 0 {
+		parts = append(parts, `export PATH=`+posixSingleQuote(strings.Join(cp, ":"))+`:"$PATH"`)
+	}
+	for _, k := range req.UnsetEnv {
+		if t := strings.TrimSpace(k); t != "" {
+			un = append(un, t)
+		}
+	}
+	if len(un) > 0 {
+		parts = append(parts, "unset "+strings.Join(un, " "))
+	}
+	keys := make([]string, 0, len(req.ExtraEnv))
+	for k := range req.ExtraEnv {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if tk, tv := strings.TrimSpace(k), strings.TrimSpace(req.ExtraEnv[k]); tk != "" && tv != "" {
+			parts = append(parts, "export "+tk+"="+posixSingleQuote(tv))
+		}
+	}
+	cmdParts := []string{posixSingleQuote(targetBin)}
+	for _, a := range req.Args {
+		cmdParts = append(cmdParts, posixSingleQuote(a))
+	}
+	return strings.Join(append(parts, "cd "+posixSingleQuote(req.WorkspaceDir), strings.Join(cmdParts, " ")), " && ")
 }
 
 func (e *Engine) resolveDefaultWorkspaceDir() (string, error) {

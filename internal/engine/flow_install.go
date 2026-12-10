@@ -198,19 +198,24 @@ func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *det
 	if res == nil || len(res.WrittenPaths) == 0 {
 		return
 	}
-	if res.BackupDir != "" {
-		if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
-			ag := st.EnsureAgent(meta.ID)
-			if ag.ConfigHome == "" {
-				if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-					ag.ConfigHome = cfgHome
-				}
-			}
-			ag.BackupDir = res.BackupDir
-			_ = state.Save(e.AppHome, st)
-		}
-	}
+	e.recordAgentBackupDir(adapter, deps, res.BackupDir)
 	e.UI.OK(i18n.Tf("已初始化 %s 平台底座配置（卸载时自动还原）", "Initialized %s baseline configuration (automatically reverted on uninstall)", meta.DisplayName))
+}
+
+func (e *Engine) recordAgentBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
+	if backupDir == "" || adapter == nil {
+		return
+	}
+	if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
+		ag := st.EnsureAgent(adapter.Meta().ID)
+		if ag.ConfigHome == "" {
+			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+				ag.ConfigHome = cfgHome
+			}
+		}
+		ag.BackupDir = backupDir
+		_ = state.Save(e.AppHome, st)
+	}
 }
 
 func (e *Engine) progressLogger(label string) func(done, total int64) {

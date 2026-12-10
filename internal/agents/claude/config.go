@@ -25,10 +25,11 @@ var (
 )
 
 var (
-	_ config.Writer              = (*ClaudeWriter)(nil)
-	_ config.BaselineWriter      = (*ClaudeWriter)(nil)
-	_ config.AuthInspector       = (*ClaudeWriter)(nil)
-	_ config.NetworkConfigurator = (*ClaudeWriter)(nil)
+	_ config.Writer                = (*ClaudeWriter)(nil)
+	_ config.BaselineWriter        = (*ClaudeWriter)(nil)
+	_ config.AuthInspector         = (*ClaudeWriter)(nil)
+	_ config.NetworkConfigurator   = (*ClaudeWriter)(nil)
+	_ config.OfficialLoginPreparer = (*ClaudeWriter)(nil)
 )
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
@@ -622,6 +623,45 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		st.State = config.CredAPIKey
 	}
 	return st, nil
+}
+
+// PrepareOfficialLogin clears conflicting third-party API key / Base URL / model settings
+// while preserving platform baselines, proxy settings, OAuth tokens, and user keys.
+func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	orig, existed, err := config.ReadOptional(settingsPath)
+	if err != nil || !existed {
+		return &config.WriteResult{}, err
+	}
+	obj, err := config.ParseJSONObject(orig, settingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"} {
+		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
+	}
+	if !changed {
+		return &config.WriteResult{}, nil
+	}
+	config.DeleteMapPath(obj, []string{"model"})
+	newData, err := config.MarshalJSONObject(obj)
+	if err != nil {
+		return nil, err
+	}
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.Warnings = append(res.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL（原配置已保存在备份中）。", "Cleared conflicting custom API Key / Base URL from settings.json (original saved in backup)."))
+	return res, nil
 }
 
 func readStringMapPath(obj map[string]any, path []string) (string, error) {

@@ -16,10 +16,6 @@ func escapeAppleScriptString(s string) string {
 	return strings.ReplaceAll(s, `"`, `\"`)
 }
 
-func posixSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	targetBin := strings.TrimSpace(req.BinaryPath)
 	if targetBin == "" {
@@ -29,21 +25,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		return errors.New(i18n.T("未指定要启动的助手命令", "assistant command to launch is not specified"))
 	}
 	if runtime.GOOS == "darwin" {
-		var shellParts []string
-		if len(req.ExtraPaths) > 0 {
-			var cleanPaths []string
-			for _, p := range req.ExtraPaths {
-				if trimmed := strings.TrimSpace(p); trimmed != "" {
-					cleanPaths = append(cleanPaths, trimmed)
-				}
-			}
-			if len(cleanPaths) > 0 {
-				shellParts = append(shellParts, `export PATH=`+posixSingleQuote(strings.Join(cleanPaths, ":"))+`:"$PATH"`)
-			}
-		}
-		shellParts = append(shellParts, "cd "+posixSingleQuote(req.WorkspaceDir))
-		shellParts = append(shellParts, posixSingleQuote(targetBin))
-		shellCmd := strings.Join(shellParts, " && ")
+		shellCmd := formatDarwinTerminalCommand(req, targetBin)
 		script := `tell application "Terminal" to do script "` + escapeAppleScriptString(shellCmd) + `"`
 		c := exec.Command("osascript", "-e", script)
 		c.Dir = req.WorkspaceDir

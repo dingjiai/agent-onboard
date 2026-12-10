@@ -112,6 +112,12 @@ type AuthInspector interface {
 	InspectAuth() (AuthStatus, error)
 }
 
+// OfficialLoginPreparer safely clears conflicting third-party API Key / Base URL fields
+// before official OAuth login while preserving platform baselines and network settings.
+type OfficialLoginPreparer interface {
+	PrepareOfficialLogin() (*WriteResult, error)
+}
+
 type NetworkMode string
 
 const (

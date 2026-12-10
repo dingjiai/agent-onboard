@@ -34,11 +34,11 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 
 	var c *exec.Cmd
 	if psExe != "" {
-		psCmd := "& '" + strings.ReplaceAll(targetBin, "'", "''") + "'"
+		psCmd := formatPowerShellLaunchCommand(targetBin, req.Args)
 		c = exec.Command(psExe, "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", psCmd)
 	} else {
 		cmdExe := cmdutil.ResolveSystemExe(nil, "cmd.exe")
-		c = exec.Command(cmdExe, "/k", targetBin)
+		c = exec.Command(cmdExe, formatCmdLaunchArgs(targetBin, req.Args)...)
 	}
 	c.Dir = req.WorkspaceDir
 	c.Env = req.MergedEnv

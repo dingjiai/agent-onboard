@@ -82,6 +82,18 @@ func isOfficialAgentEndpoint(agentID, rawBaseURL string) bool {
 	}
 }
 
+func (e *Engine) effectiveAgentProxy(ctx context.Context, cur config.NetworkStatus) netutil.ProxyConfig {
+	switch {
+	case cur.Mode == config.NetworkModeProxy && cur.RawProxyURL != "":
+		if cfg, err := netutil.NewExplicitProxyConfig(cur.RawProxyURL, cur.NoProxy); err == nil {
+			return cfg
+		}
+	case cur.Mode == config.NetworkModeDirect:
+		return netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	}
+	return e.resolveProxy(ctx)
+}
+
 func (e *Engine) DiagnoseAgentNetwork(ctx context.Context, agentID, overrideProxyURL string) (*AgentNetworkDiagnosis, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
@@ -96,19 +108,12 @@ func (e *Engine) DiagnoseAgentNetwork(ctx context.Context, agentID, overrideProx
 		return nil, err
 	}
 	sysProxy := e.resolveProxy(ctx)
-	probeProxy := sysProxy
-	switch ov := strings.TrimSpace(overrideProxyURL); {
-	case ov != "":
+	probeProxy := e.effectiveAgentProxy(ctx, cur)
+	if ov := strings.TrimSpace(overrideProxyURL); ov != "" {
 		e.registerProxySecrets(ov)
 		if probeProxy, err = netutil.NewExplicitProxyConfig(ov, ""); err != nil {
 			return nil, err
 		}
-	case cur.Mode == config.NetworkModeProxy && cur.RawProxyURL != "":
-		if cfg, pErr := netutil.NewExplicitProxyConfig(cur.RawProxyURL, cur.NoProxy); pErr == nil {
-			probeProxy = cfg
-		}
-	case cur.Mode == config.NetworkModeDirect:
-		probeProxy = netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	}
 
 	var cands []NetworkCandidate
