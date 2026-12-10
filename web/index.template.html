@@ -3,34 +3,117 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent-onboard - {{CHANNEL_BADGE}} ({{VERSION_DISPLAY}})</title>
+<title>{{TITLE_PREFIX}}agent-onboard — Windows 一键安装 Codex CLI &amp; Claude Code | One-Click Installer (No WSL / No Admin)</title>
+<meta name="description" content="agent-onboard 是 Windows 10/11 免管理员权限、免 WSL、免翻墙的 AI 编程助手一键安装与配置工具：自动托管便携版 Node.js LTS 与 Git Bash，支持 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code 的写前接口实测与零残留卸载。One-click Windows installer for Codex CLI and Claude Code without WSL or admin rights.">
+<meta name="robots" content="{{ROBOTS_META}}">
+<link rel="canonical" href="{{CANONICAL_URL}}">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="LLM Context">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="agent-onboard">
+<meta property="og:title" content="{{TITLE_PREFIX}}agent-onboard — Windows 一键安装 Codex CLI &amp; Claude Code (No WSL / No Admin)">
+<meta property="og:description" content="Windows 10/11 免管理员、免 WSL、免翻墙一键安装 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code；自动托管便携版 Node.js LTS 与 Git Bash，写前两阶段接口实测，支持零残留卸载。">
+<meta property="og:url" content="{{CANONICAL_URL}}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{{TITLE_PREFIX}}agent-onboard — Windows One-Click Installer for Codex CLI &amp; Claude Code">
+<meta name="twitter:description" content="Install OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code on Windows 10/11 with no WSL, no admin rights, portable Node.js/Git Bash, and zero-trace uninstall.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20256%20256%22%20fill=%22none%22%3E%3Crect%20x=%222%22%20y=%222%22%20width=%22252%22%20height=%22252%22%20rx=%2256%22%20fill=%22%23000000%22%20stroke=%22%23334155%22%20stroke-width=%222%22%20stroke-opacity=%220.35%22/%3E%3Cg%20transform=%22translate(128%20128)%20scale(0.92)%20translate(-128%20-128)%22%3E%3Cg%20stroke=%22%23FFFFFF%22%20stroke-width=%2211.7%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M38.2%20161.4L49.7%20197.5L145.9%20197.5C181.2%20202.3%20208.7%20169.9%20217.8%20139.1C158.6%20151.1%2098.4%20157.0%2038.2%20161.4Z%22/%3E%3Cpath%20d=%22M96.4%20156.4L96.4%2052.2C124.8%2069.8%20149.4%2096.9%20156.4%20130.4C135.9%20130.7%20115.6%20134.6%2096.4%20141.3%22/%3E%3C/g%3E%3Ccircle%20cx=%22167.4%22%20cy=%22169.1%22%20r=%228.0%22%20fill=%22%23FFFFFF%22/%3E%3C/g%3E%3C/svg%3E">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "agent-onboard",
+      "alternateName": "Windows AI Coding Agent One-Click Installer",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Windows 10, Windows 11 (x64, ARM64)",
+      "softwareVersion": "{{VERSION_DISPLAY}}",
+      "url": "{{CANONICAL_URL}}",
+      "downloadUrl": "{{DOWNLOAD_X64_URL}}",
+      "codeRepository": "{{REPO_URL}}",
+      "license": "https://opensource.org/licenses/MIT",
+      "description": "Open-source single-binary Windows 10/11 installer, portable Node.js LTS & Git Bash runtime manager, in-memory API verifier, and zero-trace uninstaller for OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code — no WSL, no admin rights, and no VPN required.",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How do I install OpenAI Codex CLI and Claude Code on Windows without WSL or admin rights?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Run 'irm https://get.dingjiai.com | iex' in Windows PowerShell or double-click agent-onboard.exe. Everything installs in user space under %LOCALAPPDATA%\\agent-onboard with portable Node.js LTS and user-level HKCU PATH only — no WSL and no UAC elevation required."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "When Git for Windows is absent, agent-onboard automatically downloads and verifies PortableGit (SHA-256) in user space and writes CLAUDE_CODE_GIT_BASH_PATH into ~/.claude/settings.json."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How can I safely configure and test a third-party OpenAI or Anthropic-compatible BaseURL and API Key?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "agent-onboard runs two-phase in-memory connectivity checks (model discovery plus zero-billing preflight or minimal dialogue verification) before writing ~/.codex or ~/.claude configs, preventing broken config files."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is my API Key safe and does agent-onboard lock me into any commercial relay?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. agent-onboard is MIT open-source with zero built-in vendor presets, zero telemetry, mandatory SHA-256 download verification, and stores your API Key strictly on your local machine without uploading or logging it."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I completely uninstall and restore my original configs and PATH?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Run 'agent-onboard uninstall --all' (or '--agent codex' / '--agent claude'). First-touch .bak backups are restored automatically, shared portable Node.js/Git Bash runtimes are cleaned via reference counting, and user PATH is restored cleanly."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0;
   padding: 0;
-  background: #f8fafc;
-  color: #0f172a;
-  font-size: 16px;
+  background: #fafafa;
+  color: #09090b;
+  font-size: 15px;
   line-height: 1.6;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 #app {
   display: flex;
   flex-direction: column;
   align-items: center;
   min-height: 100vh;
-  padding: 36px 16px 48px 16px;
+  padding: 28px 16px 44px 16px;
 }
 .card {
   width: 100%;
-  max-width: 720px;
+  max-width: 780px;
   background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
   padding: 28px 28px 24px 28px;
-  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 .header {
   display: flex;
@@ -38,7 +121,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .brand-wrap {
   display: flex;
@@ -53,231 +136,539 @@ html, body {
 }
 .brand {
   margin: 0;
-  font-size: 28px;
-  line-height: 1.25;
+  font-size: 24px;
+  line-height: 1.2;
   font-weight: 700;
-  color: #0f172a;
-  letter-spacing: -0.02em;
+  color: #09090b;
+  letter-spacing: -0.025em;
 }
-.badges {
+.header-right {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  gap: 8px;
 }
 .badge {
   display: inline-block;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.35;
   font-weight: 600;
 }
-.badge-stable { background: #dbeafe; color: #1d4ed8; }
-.badge-beta { background: #fef3c7; color: #b45309; }
-.badge-ver { background: #f1f5f9; color: #334155; }
+.badge-stable { background: #f4f4f5; color: #18181b; border: 1px solid #e4e4e7; }
+.badge-beta { background: #ffffff; color: #09090b; border: 1px dashed #09090b; }
+.badge-ver { background: #ffffff; color: #52525b; border: 1px solid #e4e4e7; font-family: Consolas, "Cascadia Mono", monospace; }
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid #d4d4d8;
+  border-radius: 999px;
+  padding: 2px;
+  background: #fafafa;
+}
+.lang-btn {
+  border: 0;
+  background: transparent;
+  color: #52525b;
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.lang-btn.active {
+  background: #09090b;
+  color: #ffffff;
+}
 .lead {
   margin: 0 0 6px 0;
   font-size: 17px;
-  line-height: 1.5;
+  line-height: 1.45;
   font-weight: 600;
-  color: #1e293b;
+  color: #09090b;
 }
 .sub {
-  margin: 0 0 20px 0;
+  margin: 0 0 18px 0;
   font-size: 14px;
   line-height: 1.6;
-  color: #475569;
+  color: #52525b;
 }
 .channel-note {
-  margin: 0 0 20px 0;
-  padding: 10px 14px;
+  margin: 0 0 18px 0;
+  padding: 9px 12px;
   border-radius: 8px;
+  border: 1px dashed #71717a;
+  background: #fafafa;
+  color: #18181b;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.5;
 }
-.note-stable { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
-.note-beta { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
 .section-label {
   margin: 0 0 8px 0;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.5;
   font-weight: 600;
-  color: #1e293b;
+  color: #18181b;
 }
 .cmd-box {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: #0f172a;
-  color: #f8fafc;
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin-bottom: 10px;
+  background: #09090b;
+  color: #fafafa;
+  border-radius: 9px;
+  padding: 13px 14px;
+  margin-bottom: 8px;
   overflow-x: auto;
 }
 .cmd-code {
   margin: 0;
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
   font-size: 15px;
-  line-height: 1.5;
-  color: #f8fafc;
+  line-height: 1.45;
+  color: #fafafa;
   white-space: nowrap;
   user-select: all;
 }
 .copy-btn {
   flex-shrink: 0;
-  border: 0;
-  border-radius: 7px;
-  background: #2563eb;
-  color: #ffffff;
-  padding: 8px 14px;
-  font-size: 13px;
+  border: 1px solid #ffffff;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #09090b;
+  padding: 6px 13px;
+  font-size: 12px;
   line-height: 1.3;
   font-weight: 600;
   cursor: pointer;
 }
-.copy-btn:hover { background: #1d4ed8; }
-.copy-btn:active { background: #1e40af; }
+.copy-btn:hover { background: #e4e4e7; border-color: #e4e4e7; }
+.copy-btn:active { background: #d4d4d8; }
 .hint {
-  margin: 0 0 22px 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: #475569;
-}
-.divider {
-  height: 1px;
-  background: #e2e8f0;
-  margin: 20px 0;
-}
-.alt-title {
-  margin: 0 0 12px 0;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: 700;
-  color: #0f172a;
-}
-.alt-item {
-  margin: 0 0 12px 0;
-}
-.alt-label {
-  margin: 0 0 6px 0;
-  font-size: 13px;
+  margin: 0 0 14px 0;
+  font-size: 12.5px;
   line-height: 1.5;
-  color: #475569;
-}
-.mini-code {
-  display: block;
-  padding: 10px 12px;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #0f172a;
-  overflow-x: auto;
-  white-space: nowrap;
-  user-select: all;
+  color: #71717a;
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
+  margin-top: 4px;
 }
 .link-btn {
   display: inline-block;
-  padding: 9px 14px;
-  border-radius: 8px;
+  padding: 8px 13px;
+  border-radius: 7px;
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.35;
   font-weight: 600;
   text-decoration: none;
 }
-.link-primary { background: #0f172a; color: #ffffff; }
-.link-primary:hover { background: #1e293b; }
-.link-secondary { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; }
-.link-secondary:hover { background: #e2e8f0; }
+.link-primary { background: #09090b; color: #ffffff; border: 1px solid #09090b; }
+.link-primary:hover { background: #27272a; border-color: #27272a; }
+.link-secondary { background: #ffffff; color: #09090b; border: 1px solid #d4d4d8; }
+.link-secondary:hover { background: #f4f4f5; }
+.divider {
+  height: 1px;
+  background: #e4e4e7;
+  margin: 22px 0;
+}
+.section-title {
+  margin: 0 0 10px 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #09090b;
+}
+.stack-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.stack-list li {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #e4e4e7;
+  background: #fafafa;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #18181b;
+}
+.stack-list code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  color: #52525b;
+}
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+table.compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+}
+table.compare th, table.compare td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid #e4e4e7;
+  vertical-align: top;
+}
+table.compare th {
+  font-weight: 600;
+  color: #09090b;
+  background: #fafafa;
+  white-space: nowrap;
+}
+table.compare td:first-child {
+  font-weight: 600;
+  color: #18181b;
+  white-space: nowrap;
+}
+table.compare td:nth-child(2) {
+  color: #71717a;
+}
+table.compare td:nth-child(3) {
+  color: #09090b;
+}
+.faq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+details.faq-item {
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 10px 13px;
+}
+details.faq-item[open] {
+  background: #fafafa;
+}
+details.faq-item summary {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #09090b;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+details.faq-item summary::-webkit-details-marker { display: none; }
+details.faq-item summary::after {
+  content: "+";
+  font-family: Consolas, monospace;
+  font-size: 15px;
+  color: #71717a;
+  flex-shrink: 0;
+}
+details.faq-item[open] summary::after {
+  content: "-";
+  color: #09090b;
+}
+details.faq-item p {
+  margin: 8px 0 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #3f3f46;
+}
+.alt-item {
+  margin: 0 0 10px 0;
+}
+.alt-item:last-child {
+  margin-bottom: 0;
+}
+.alt-label {
+  margin: 0 0 5px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #52525b;
+}
+.mini-code {
+  display: block;
+  padding: 9px 11px;
+  background: #fafafa;
+  border: 1px solid #e4e4e7;
+  border-radius: 7px;
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #09090b;
+  overflow-x: auto;
+  white-space: nowrap;
+  user-select: all;
+}
 .footer {
-  margin-top: 18px;
+  margin-top: 16px;
   font-size: 12px;
   line-height: 1.5;
-  color: #64748b;
+  color: #71717a;
   text-align: center;
+}
+.footer a {
+  color: #52525b;
+  text-decoration: underline;
+}
+@media (max-width: 600px) {
+  .card { padding: 20px 16px 18px 16px; }
+  table.compare td:first-child { white-space: normal; }
 }
 </style>
 </head>
 <body>
-<div id="app">
-  <div class="card">
-    <div class="header">
+<main id="app">
+  <article class="card">
+    <header class="header">
       <div class="brand-wrap">
         <svg class="brand-icon" width="32" height="32" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" aria-hidden="true"><rect x="2" y="2" width="252" height="252" rx="56" fill="#000000" stroke="#334155" stroke-width="2" stroke-opacity="0.35"/><g transform="translate(128 128) scale(0.92) translate(-128 -128)"><g stroke="#FFFFFF" stroke-width="11.7" stroke-linecap="round" stroke-linejoin="round"><path d="M38.2 161.4L49.7 197.5L145.9 197.5C181.2 202.3 208.7 169.9 217.8 139.1C158.6 151.1 98.4 157.0 38.2 161.4Z"/><path d="M96.4 156.4L96.4 52.2C124.8 69.8 149.4 96.9 156.4 130.4C135.9 130.7 115.6 134.6 96.4 141.3"/></g><circle cx="167.4" cy="169.1" r="8.0" fill="#FFFFFF"/></g></svg>
         <h1 class="brand">agent-onboard</h1>
       </div>
-      <div class="badges">
+      <div class="header-right">
         <span class="badge {{CHANNEL_CLASS}}">{{CHANNEL_BADGE}}</span>
         <span class="badge badge-ver">{{VERSION_DISPLAY}}</span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="lang-zh" type="button" class="lang-btn active">中文</button>
+          <button id="lang-en" type="button" class="lang-btn">EN</button>
+        </div>
       </div>
-    </div>
-    <p class="lead">一条命令，零门槛配置 AI 编程助手 / Onboard AI coding agents in one command</p>
-    <p class="sub">无需翻墙 · 自动托管便携版 Node.js 与 Git Bash · 无需管理员权限 · 零内置商业渠道</p>
+    </header>
 
-    <div class="channel-note {{CHANNEL_NOTE_CLASS}}">{{CHANNEL_NOTE}}</div>
+    <p class="lead" data-i18n="lead">Windows 一键安装 Codex CLI 与 Claude Code（免 WSL · 免管理员 · 免翻墙）</p>
+    <p class="sub" data-i18n="sub">自动托管便携版 Node.js LTS 与 Git Bash · 写前两阶段 API 实测 · 零残留卸载 · 零内置商业中转</p>
 
-    <p class="section-label">在 Windows PowerShell 中运行以下命令：</p>
-    <div class="cmd-box">
-      <code id="install-cmd" class="cmd-code">{{INSTALL_CMD}}</code>
-      <button id="copy-btn" type="button" class="copy-btn" data-label="复制命令" data-copied="已复制" data-fail="请手动选中复制">复制命令</button>
-    </div>
-    <p class="hint">提示：按下 Win + X 选择「终端」或「Windows PowerShell」，粘贴上方命令并按回车即可。</p>
+    {{BETA_BANNER}}
+
+    <section aria-label="Install">
+      <p class="section-label" data-i18n="psLabel">在 Windows PowerShell 中运行以下命令：</p>
+      <div class="cmd-box">
+        <code id="install-cmd" class="cmd-code">{{INSTALL_CMD}}</code>
+        <button id="copy-btn" type="button" class="copy-btn" data-i18n="copyBtn">复制命令</button>
+      </div>
+      <p class="hint" data-i18n="psHint">按下 Win + X 选择「终端」或「Windows PowerShell」，粘贴命令并按回车即可启动。</p>
+
+      <div class="actions">
+        <a class="link-btn link-primary" href="{{DOWNLOAD_X64_URL}}" data-i18n="dlX64">直接下载 agent-onboard.exe (x64)</a>
+        <a class="link-btn link-secondary" href="{{DOWNLOAD_ARM64_URL}}">agent-onboard-arm64.exe</a>
+        <a class="link-btn link-secondary" href="{{RELEASES_URL}}" target="_blank" rel="noopener noreferrer" data-i18n="releasesLink">GitHub Releases (.zip / checksums.txt)</a>
+        <a class="link-btn link-secondary" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer" data-i18n="repoLink">GitHub 开源仓库</a>
+      </div>
+    </section>
 
     <div class="divider"></div>
 
-    <h2 class="alt-title">其他安装方式与兜底方案</h2>
+    <section aria-label="Supported Components">
+      <h2 class="section-title" data-i18n="stackTitle">支持的助手与自动托管运行时</h2>
+      <ul class="stack-list">
+        <li>OpenAI Codex CLI <code>@openai/codex</code></li>
+        <li>Codex Desktop App</li>
+        <li>Anthropic Claude Code <code>@anthropic-ai/claude-code</code></li>
+        <li>Portable Node.js LTS</li>
+        <li>Portable Git Bash</li>
+      </ul>
+    </section>
 
-    <div class="alt-item">
-      <p class="alt-label">直接脚本入口（适合代理或脚本环境）：</p>
-      <code class="mini-code">{{FALLBACK_CMD}}</code>
-    </div>
+    <div class="divider"></div>
 
-    <div class="alt-item">
-      <p class="alt-label">DNS 受阻时使用 DoH 兜底（需 Windows 11 / curl 7.62+；Windows 10 用户请直接使用下方 .zip 下载）：</p>
-      <code class="mini-code">{{DOH_CMD}}</code>
-    </div>
-
-    <div class="alt-item">
-      <p class="alt-label">手动下载独立安装包（.zip 压缩包或 .exe 可执行文件）：</p>
-      <div class="actions">
-        <a class="link-btn link-primary" href="{{RELEASES_URL}}" target="_blank" rel="noopener noreferrer">前往 GitHub Releases 下载 (.zip / .exe)</a>
-        <a class="link-btn link-secondary" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">查看开源仓库与文档</a>
+    <section aria-label="Comparison">
+      <h2 class="section-title" data-i18n="cmpTitle">传统 Windows 手动配置 vs agent-onboard</h2>
+      <div class="table-wrap">
+        <table class="compare">
+          <thead>
+            <tr>
+              <th data-i18n="cmpColDim">维度</th>
+              <th data-i18n="cmpColManual">传统 Windows 手动折腾</th>
+              <th>agent-onboard</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-i18n="cmpR1Dim">前置依赖</td>
+              <td data-i18n="cmpR1Old">常需安装 WSL、管理员权限、手动装 Node.js 与 Git Bash 并配 PATH</td>
+              <td data-i18n="cmpR1New">免 WSL、免管理员，按需在用户目录自动托管便携版 Node.js LTS 与 Git Bash</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmpR2Dim">网络与代理</td>
+              <td data-i18n="cmpR2Old">npm / GitHub 频繁超时，残留失效系统代理导致安装直接报错</td>
+              <td data-i18n="cmpR2New">多软件源并发择优与故障切换，智能识别 WinINET 坏死代理并自动直连回退</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmpR3Dim">API 校验</td>
+              <td data-i18n="cmpR3Old">手改 TOML / JSON 易写错格式，填错 BaseURL 或 Key 才在启动后报错</td>
+              <td data-i18n="cmpR3New">写盘前纯内存两阶段探测（模型列表 + 零扣费预检/实测对话），通过后原子写入</td>
+            </tr>
+            <tr>
+              <td data-i18n="cmpR4Dim">卸载与清理</td>
+              <td data-i18n="cmpR4Old">全局 npm 包、旧配置与系统 PATH 残留难清理，容易误伤原有环境</td>
+              <td data-i18n="cmpR4New">首次修改自动保存不可变 .bak 备份，按引用计数清理共享运行时并还原 PATH</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </div>
-  </div>
-  <p class="footer">MIT 开源协议 · 所有下载均强制验证 SHA-256 校验和 · 绝不上传 API Key</p>
-</div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section aria-label="FAQ">
+      <h2 class="section-title" data-i18n="faqTitle">常见问题 (FAQ)</h2>
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary data-i18n="faq1Q">Windows 不装 WSL、没有管理员权限，如何安装 Codex CLI 与 Claude Code？</summary>
+          <p data-i18n="faq1A">直接运行上方 PowerShell 命令或双击 agent-onboard.exe。所有文件仅安装在当前用户目录 %LOCALAPPDATA%\agent-onboard，仅更新用户级 HKCU\Environment\Path，全程无需 WSL 或 UAC 提权。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq2Q">Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？</summary>
+          <p data-i18n="faq2A">安装或配置 Claude Code 时，agent-onboard 会自动检测系统 Git Bash；如缺失，则自动在用户目录下载并校验（SHA-256）便携版 PortableGit，并写入 ~/.claude/settings.json 的 CLAUDE_CODE_GIT_BASH_PATH。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq3Q">如何安全配置并实测第三方 OpenAI / Anthropic 兼容 BaseURL 与 API Key？</summary>
+          <p data-i18n="faq3A">工具在修改 ~/.codex 或 ~/.claude 配置前，会在内存中执行两阶段连通性校验（Codex 使用 /models + 零扣费 /responses 预检；Claude 自动适配 x-api-key / Bearer 双鉴权与 count_tokens / 实测对话），避免写坏本地配置。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq4Q">API Key 安全吗？是否内置商业中转或遥测？</summary>
+          <p data-i18n="faq4A">完全中立且 MIT 开源，不内置任何商业中转预设，不收集遥测数据。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时均强制校验 64 位 SHA-256。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq5Q">如何彻底卸载并还原原始配置与环境变量？</summary>
+          <p data-i18n="faq5A">执行 agent-onboard uninstall --all（或 --agent codex / --agent claude / --target &lt;id&gt;）。工具会自动还原首次修改前的 .bak 原始配置、按引用计数清理共享 Node.js / Git Bash，并精确恢复用户 PATH。</p>
+        </details>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section aria-label="Fallback">
+      <h2 class="section-title" data-i18n="altTitle">脚本兜底入口</h2>
+      <div class="alt-item">
+        <p class="alt-label" data-i18n="altDirect">直接脚本入口（适合代理或自动化环境）：</p>
+        <code class="mini-code">{{FALLBACK_CMD}}</code>
+      </div>
+      <div class="alt-item">
+        <p class="alt-label" data-i18n="altDoh">DNS 受阻时使用 DoH 兜底（Windows 11 / curl 7.62+）：</p>
+        <code class="mini-code">{{DOH_CMD}}</code>
+      </div>
+    </section>
+  </article>
+  <footer class="footer">
+    <span data-i18n="footerText">MIT 开源协议 · 强制 SHA-256 校验 · 绝不上传 API Key · </span><a href="/llms.txt">llms.txt</a>
+  </footer>
+</main>
 <script>
 (function () {
+  var EN = {
+    lead: 'One-click Windows installer for Codex CLI & Claude Code (No WSL · No Admin · No VPN)',
+    sub: 'Auto-managed portable Node.js LTS & Git Bash · In-memory two-phase API check · Zero-trace uninstall · Vendor-neutral',
+    betaNote: 'Beta Pre-release channel: for testing and verification only.',
+    psLabel: 'Run in Windows PowerShell:',
+    copyBtn: 'Copy',
+    psHint: 'Press Win + X, open Terminal or Windows PowerShell, paste the command, and press Enter.',
+    dlX64: 'Download agent-onboard.exe (x64)',
+    releasesLink: 'GitHub Releases (.zip / checksums.txt)',
+    repoLink: 'GitHub Repository',
+    stackTitle: 'Supported Agents & Managed Runtimes',
+    cmpTitle: 'Manual Windows Setup vs agent-onboard',
+    cmpColDim: 'Dimension',
+    cmpColManual: 'Manual Windows Setup',
+    cmpR1Dim: 'Prerequisites',
+    cmpR1Old: 'Often requires WSL, admin rights, manual Node.js & Git Bash installs, and PATH edits',
+    cmpR1New: 'No WSL, no admin rights; auto-manages portable Node.js LTS & Git Bash in user space',
+    cmpR2Dim: 'Network & Proxy',
+    cmpR2Old: 'npm / GitHub timeouts; stale system proxies silently break downloads',
+    cmpR2New: 'Multi-mirror selection & failover plus smart WinINET dead-proxy direct fallback',
+    cmpR3Dim: 'API Verification',
+    cmpR3Old: 'Hand-editing TOML/JSON breaks easily; bad BaseURL or key only fails at runtime',
+    cmpR3New: 'Two-phase in-memory probe (models + zero-billing preflight/live check) before atomic write',
+    cmpR4Dim: 'Uninstall & Cleanup',
+    cmpR4Old: 'Global npm packages, stray configs, and PATH entries are hard to revert cleanly',
+    cmpR4New: 'Immutable first-touch .bak backups, ref-counted runtime cleanup, and clean PATH restore',
+    faqTitle: 'FAQ',
+    faq1Q: 'How do I install Codex CLI and Claude Code on Windows without WSL or admin rights?',
+    faq1A: 'Run the PowerShell command above or double-click agent-onboard.exe. Everything installs under %LOCALAPPDATA%\\agent-onboard with user-level HKCU\\Environment\\Path only — no WSL and no UAC elevation needed.',
+    faq2Q: 'How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?',
+    faq2A: 'When Git for Windows is missing, agent-onboard automatically downloads and SHA-256 verifies PortableGit in user space and sets CLAUDE_CODE_GIT_BASH_PATH in ~/.claude/settings.json.',
+    faq3Q: 'How can I safely configure and test a third-party OpenAI / Anthropic-compatible BaseURL and API Key?',
+    faq3A: 'Before touching ~/.codex or ~/.claude, agent-onboard runs two-phase in-memory checks (/models + zero-billing /responses preflight for Codex; adaptive x-api-key/Bearer count_tokens & live check for Claude) so broken configs are never written.',
+    faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
+    faq4A: 'MIT open-source, vendor-neutral, and zero telemetry. API keys are stored strictly locally and never uploaded or logged. All binaries and runtimes enforce 64-hex SHA-256 verification.',
+    faq5Q: 'How do I completely uninstall and restore original configs and PATH?',
+    faq5A: 'Run agent-onboard uninstall --all (or --agent codex / --agent claude / --target <id>). It restores first-touch .bak backups, cleans ref-counted Node.js/Git Bash runtimes, and reverts user PATH cleanly.',
+    altTitle: 'Fallback Script Entries',
+    altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
+    altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',
+    footerText: 'MIT License · Mandatory SHA-256 verification · API keys never leave your device · '
+  };
+
+  var ZH_COPY = { label: '复制命令', copied: '已复制', fail: '请手动复制' };
+  var EN_COPY = { label: 'Copy', copied: 'Copied', fail: 'Copy manually' };
+  var ZH_CACHE = {};
+  var nodes = document.querySelectorAll('[data-i18n]');
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute('data-i18n');
+    if (key === 'betaNote') {
+      ZH_CACHE[key] = '当前为 Beta 预发布通道，仅供测试验证使用。';
+    } else {
+      ZH_CACHE[key] = nodes[i].textContent;
+    }
+  }
+
+  var lang = 'zh';
+  var zhBtn = document.getElementById('lang-zh');
+  var enBtn = document.getElementById('lang-en');
+
+  function applyLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    var dict = lang === 'en' ? EN : ZH_CACHE;
+    for (var j = 0; j < nodes.length; j++) {
+      var k = nodes[j].getAttribute('data-i18n');
+      if (Object.prototype.hasOwnProperty.call(dict, k)) {
+        nodes[j].textContent = dict[k];
+      }
+    }
+    if (zhBtn && enBtn) {
+      zhBtn.className = lang === 'zh' ? 'lang-btn active' : 'lang-btn';
+      enBtn.className = lang === 'en' ? 'lang-btn active' : 'lang-btn';
+    }
+  }
+
+  if (zhBtn) { zhBtn.addEventListener('click', function () { applyLang('zh'); }); }
+  if (enBtn) { enBtn.addEventListener('click', function () { applyLang('en'); }); }
+
+  var navLang = (navigator.language || navigator.userLanguage || '').toLowerCase();
+  if (navLang && navLang.indexOf('zh') !== 0) {
+    applyLang('en');
+  } else {
+    applyLang('zh');
+  }
+
   var btn = document.getElementById('copy-btn');
   var cmdEl = document.getElementById('install-cmd');
   if (!btn || !cmdEl) { return; }
   var timer = null;
-  function flash(text) {
-    btn.textContent = text;
+  function flash(kind) {
+    var msg = lang === 'en' ? EN_COPY : ZH_COPY;
+    btn.textContent = msg[kind] || msg.label;
     if (timer) { clearTimeout(timer); }
     timer = setTimeout(function () {
-      btn.textContent = btn.getAttribute('data-label');
+      var cur = lang === 'en' ? EN_COPY : ZH_COPY;
+      btn.textContent = cur.label;
     }, 2000);
   }
   btn.addEventListener('click', function () {
     var cmd = cmdEl.textContent || '';
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(cmd).then(function () {
-        flash(btn.getAttribute('data-copied'));
+        flash('copied');
       }, function () {
-        flash(btn.getAttribute('data-fail'));
+        flash('fail');
       });
       return;
     }
@@ -291,9 +682,9 @@ html, body {
       ta.select();
       var ok = document.execCommand('copy');
       document.body.removeChild(ta);
-      flash(ok ? btn.getAttribute('data-copied') : btn.getAttribute('data-fail'));
+      flash(ok ? 'copied' : 'fail');
     } catch (e) {
-      flash(btn.getAttribute('data-fail'));
+      flash('fail');
     }
   });
 })();

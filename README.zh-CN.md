@@ -10,7 +10,7 @@
 
 无需翻墙 · 无需预装 Node.js · 无需管理员权限 · 零内置商业渠道 · 零意外扣费
 
-[快速开始](#快速开始) · [命令一览](#命令一览) · [架构与目录](#架构与目录结构) · [安全与信任原则](#安全与信任原则) · [安全与校验说明](#安全与校验说明) · [下载发布版](https://github.com/dingjiai/agent-onboard/releases) · [问题反馈](https://github.com/dingjiai/agent-onboard/issues)
+[官网指引](https://get.dingjiai.com) · [快速开始](#快速开始) · [命令一览](#命令一览) · [常见问题](#常见问题与-windows-排障) · [架构与目录](#架构与目录结构) · [安全与信任原则](#安全与信任原则) · [安全与校验说明](#安全与校验说明) · [下载发布版](https://github.com/dingjiai/agent-onboard/releases) · [问题反馈](https://github.com/dingjiai/agent-onboard/issues)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -157,6 +157,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
 - **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机对应助手配置目录，绝不上传或写入日志。
 - **零残留卸载**：随时运行 `agent-onboard uninstall --target <id>` 单项卸载托管组件、`--agent codex` / `--agent claude` 单助手卸载或 `agent-onboard uninstall --all` 全量无痕卸载。
+
+## 常见问题与 Windows 排障
+
+**Windows 不装 WSL、没有管理员权限，如何安装 Codex CLI 与 Claude Code？**
+在 Windows PowerShell 中执行 `irm https://get.dingjiai.com | iex` 或直接双击 `agent-onboard.exe`。所有托管运行时与 CLI 仅安装在用户目录 `%LOCALAPPDATA%\agent-onboard` 下，仅更新当前用户级 `HKCU\Environment\Path`，全程无需 WSL 或 UAC 提权。
+
+**Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？**
+安装或配置 Claude Code 时，`agent-onboard` 会自动检测系统 Git Bash；如未安装，则自动在用户目录下载并通过 SHA-256 校验便携版 PortableGit，同时写入 `~/.claude/settings.json` 中的 `CLAUDE_CODE_GIT_BASH_PATH`。
+
+**如何安全配置并实测第三方 OpenAI / Anthropic 兼容 BaseURL 与 API Key？**
+在写入 `~/.codex` 或 `~/.claude` 前，`agent-onboard` 会在内存中完成两阶段连通性校验（Codex 使用免费 `/models` + 零扣费 `/responses` 预检；Claude 自动适配 `x-api-key` / `Bearer` 双鉴权与 `count_tokens` / 实测对话），确认可用后再原子写盘，避免写坏本地配置。
+
+**API Key 安全吗？是否内置商业中转或遥测？**
+本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
+
+**如何彻底卸载并还原原始配置与环境变量？**
+运行 `agent-onboard uninstall --all`（或 `--agent codex` / `--agent claude` / `--target <id>`）。程序会自动还原首次修改前的 `.bak` 不可变备份，按引用计数清理共享便携版 Node.js / Git Bash，并精确恢复用户 `PATH`。
 
 ## 开源协议
 

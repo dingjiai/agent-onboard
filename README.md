@@ -10,7 +10,7 @@ English (Current) | [简体中文](README.zh-CN.md)
 
 No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors · Zero Surprise Billing
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Architecture](#architecture--package-layout) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
+[Website](https://get.dingjiai.com) · [Quick Start](#quick-start) · [Commands](#commands) · [FAQ](#faq--windows-common-issues) · [Architecture](#architecture--package-layout) · [Security](#security--trust-principles) · [Verification](#security--verification) · [Releases](https://github.com/dingjiai/agent-onboard/releases) · [Issues](https://github.com/dingjiai/agent-onboard/issues)
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
@@ -157,6 +157,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
 - **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex` / `~/.claude`) and are never uploaded or logged.
 - **Zero-trace uninstallation**: Run `agent-onboard uninstall --target <id>` for a single managed component, `--agent codex` / `--agent claude` for a single agent, or `agent-onboard uninstall --all` for full zero-trace teardown.
+
+## FAQ & Windows Common Issues
+
+**How do I install OpenAI Codex CLI and Claude Code on Windows without WSL or admin rights?**
+Run `irm https://get.dingjiai.com | iex` in Windows PowerShell or double-click `agent-onboard.exe`. All managed runtimes and CLIs install strictly in user space under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation required.
+
+**How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
+When Git for Windows is absent, `agent-onboard` automatically downloads and SHA-256 verifies PortableGit into `%LOCALAPPDATA%\agent-onboard` and writes `CLAUDE_CODE_GIT_BASH_PATH` into `~/.claude/settings.json`.
+
+**How do I safely configure and test a third-party OpenAI / Anthropic-compatible BaseURL and API Key?**
+Before modifying `~/.codex` or `~/.claude`, `agent-onboard` runs two-phase in-memory connectivity checks (`GET /models` + zero-billing `POST /responses` preflight for Codex; adaptive `x-api-key` / `Bearer` dual-auth `count_tokens` or live probe for Claude) so broken configs are never written.
+
+**Is my API Key safe? Are there built-in commercial relays or telemetry?**
+`agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
+
+**How do I completely uninstall and restore my original configs and PATH?**
+Run `agent-onboard uninstall --all` (or `--agent codex` / `--agent claude` / `--target <id>`). Immutable first-touch `.bak` backups are restored automatically, shared portable Node.js / Git Bash runtimes are cleaned up via reference counting, and user `PATH` is reverted cleanly.
 
 ## License
 

@@ -1239,6 +1239,16 @@ exit /b 0
             throw "Landing page $htmlFile must contain zero PowerShell polyglot block comments."
         }
     }
+    $stableHtmlText = [System.IO.File]::ReadAllText($stableHtml, [System.Text.Encoding]::UTF8)
+    foreach ($seoMarker in @('application/ld+json', 'Codex CLI', 'Claude Code', 'index, follow', '<table', '<details', '/llms.txt')) {
+        if ($stableHtmlText.IndexOf($seoMarker, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Stable landing page missing required SEO/GEO marker '$seoMarker'."
+        }
+    }
+    $betaHtmlText = [System.IO.File]::ReadAllText($betaHtml, [System.Text.Encoding]::UTF8)
+    if ($betaHtmlText.IndexOf('noindex, nofollow', [System.StringComparison]::Ordinal) -lt 0) {
+        throw "Beta landing page missing 'noindex, nofollow' robots meta."
+    }
     foreach ($psFile in @($stablePs1, $betaPs1)) {
         [void](Assert-AsciiNoBomFile -Path $psFile -Label $psFile)
         [void](Assert-PowerShellSyntaxFile -Path $psFile)

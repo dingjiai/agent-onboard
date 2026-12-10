@@ -178,34 +178,50 @@ $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
     "https://github.com/$Repo/releases/tag/$verTrimmed"
 }
 $repoUrl = "https://github.com/$Repo"
+$canonicalUrl = "$base/"
 
 if ($Beta) {
+    $titlePrefix = '[Beta] '
+    $robotsMeta = 'noindex, nofollow'
     $channelBadge = 'Beta Pre-release'
     $channelClass = 'badge-beta'
-    $channelNoteClass = 'note-beta'
-    $channelNote = [char]0x5F53 + [char]0x524D + [char]0x4E3A + ' Beta ' + [char]0x9884 + [char]0x53D1 + [char]0x5E03 + [char]0x6D4B + [char]0x8BD5 + [char]0x901A + [char]0x9053 + [char]0xFF0C + [char]0x4EC5 + [char]0x4F9B + [char]0x6D4B + [char]0x8BD5 + [char]0x9A8C + [char]0x8BC1 + [char]0x4F7F + [char]0x7528 + [char]0x3002
+    $betaBannerHtml = '<div class="channel-note" data-i18n="betaNote">Beta Pre-release channel: for testing and verification only.</div>'
     $installCmd = "irm $base/beta | iex"
     $fallbackCmd = "irm $base/beta/install.ps1 | iex"
     $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/beta/install.ps1 | Out-String | iex"
+    $downloadBase = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
+        "https://github.com/$Repo/releases/latest/download"
+    } else {
+        "https://github.com/$Repo/releases/download/$verTrimmed"
+    }
 } else {
+    $titlePrefix = ''
+    $robotsMeta = 'index, follow, max-snippet:-1, max-image-preview:large'
     $channelBadge = 'Stable'
     $channelClass = 'badge-stable'
-    $channelNoteClass = 'note-stable'
-    $channelNote = [char]0x5F53 + [char]0x524D + [char]0x4E3A + [char]0x6B63 + [char]0x5F0F + [char]0x7A33 + [char]0x5B9A + [char]0x901A + [char]0x9053 + ' (Stable)' + [char]0x3002 + [char]0x6D4F + [char]0x89C8 + [char]0x5668 + [char]0x6253 + [char]0x5F00 + [char]0x53EF + [char]0x67E5 + [char]0x770B + [char]0x6307 + [char]0x5F15 + [char]0xFF0C + 'PowerShell ' + [char]0x6267 + [char]0x884C + ' irm ' + [char]0x5373 + [char]0x53EF + [char]0x81EA + [char]0x52A8 + [char]0x5B89 + [char]0x88C5 + [char]0x3002
+    $betaBannerHtml = ''
     $installCmd = "irm $base | iex"
     $fallbackCmd = "irm $base/install.ps1 | iex"
     $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
+    $downloadBase = "https://github.com/$Repo/releases/latest/download"
 }
 
+$downloadX64Url = "$downloadBase/agent-onboard.exe"
+$downloadArm64Url = "$downloadBase/agent-onboard-arm64.exe"
+
 $replacements = [ordered]@{
+    '{{TITLE_PREFIX}}'       = (Escape-HtmlText $titlePrefix)
+    '{{ROBOTS_META}}'        = (Escape-HtmlText $robotsMeta)
+    '{{CANONICAL_URL}}'      = (Escape-HtmlText $canonicalUrl)
     '{{CHANNEL_BADGE}}'      = (Escape-HtmlText $channelBadge)
     '{{CHANNEL_CLASS}}'      = (Escape-HtmlText $channelClass)
-    '{{CHANNEL_NOTE_CLASS}}' = (Escape-HtmlText $channelNoteClass)
-    '{{CHANNEL_NOTE}}'       = (Escape-HtmlText $channelNote)
+    '{{BETA_BANNER}}'        = $betaBannerHtml
     '{{VERSION_DISPLAY}}'    = (Escape-HtmlText $versionDisplay)
     '{{INSTALL_CMD}}'        = (Escape-HtmlText $installCmd)
     '{{FALLBACK_CMD}}'       = (Escape-HtmlText $fallbackCmd)
     '{{DOH_CMD}}'            = (Escape-HtmlText $dohCmd)
+    '{{DOWNLOAD_X64_URL}}'   = (Escape-HtmlText $downloadX64Url)
+    '{{DOWNLOAD_ARM64_URL}}' = (Escape-HtmlText $downloadArm64Url)
     '{{RELEASES_URL}}'       = (Escape-HtmlText $releasesUrl)
     '{{REPO_URL}}'           = (Escape-HtmlText $repoUrl)
 }

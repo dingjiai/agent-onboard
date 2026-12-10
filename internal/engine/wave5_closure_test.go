@@ -243,7 +243,9 @@ func TestWave5CloudflareWorkerUserAgentRouter(t *testing.T) {
 	script := `
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-const { resolveRoute } = await import(pathToFileURL(process.env.AO_WORKER_PATH).href);
+const mod = await import(pathToFileURL(process.env.AO_WORKER_PATH).href);
+const { resolveRoute } = mod;
+const worker = mod.default;
 
 // 1. PowerShell 5.1 & PowerShell 7 & curl hitting / and /beta receive pure install.ps1
 for (const ua of [
@@ -262,10 +264,15 @@ for (const ua of [
   assert.equal(rBeta.contentType, "text/plain; charset=utf-8");
 }
 
-// 2. Browsers hitting / and /beta receive clean UTF-8 index.html
+// 2. Browsers and search/AI crawlers hitting / and /beta receive clean UTF-8 index.html
 for (const ua of [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+  "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+  "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; OAI-SearchBot/1.0)",
+  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0)",
+  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0)",
 ]) {
   const rStable = resolveRoute("/", ua, "text/html,application/xhtml+xml");
   assert.equal(rStable.key, "index.html");
@@ -276,10 +283,47 @@ for (const ua of [
   assert.equal(rBeta.contentType, "text/html; charset=utf-8");
 }
 
-// 3. Direct asset paths & unknown paths
+// 3. Native edge SEO/GEO endpoints (/robots.txt, /sitemap.xml, /llms.txt) without R2 dependency
+const rRobots = resolveRoute("/robots.txt", "Googlebot", "*/*");
+assert.equal(rRobots.key, "robots.txt");
+assert.equal(rRobots.contentType, "text/plain; charset=utf-8");
+assert.match(rRobots.inlineBody, /Allow: \//);
+assert.match(rRobots.inlineBody, /Allow: \/llms\.txt/);
+assert.match(rRobots.inlineBody, /Disallow: \/beta/);
+assert.match(rRobots.inlineBody, /Sitemap: https:\/\/get\.dingjiai\.com\/sitemap\.xml/);
+
+const rSitemap = resolveRoute("/sitemap.xml", "bingbot", "*/*");
+assert.equal(rSitemap.key, "sitemap.xml");
+assert.equal(rSitemap.contentType, "application/xml; charset=utf-8");
+assert.match(rSitemap.inlineBody, /https:\/\/get\.dingjiai\.com\//);
+assert.match(rSitemap.inlineBody, /https:\/\/get\.dingjiai\.com\/llms\.txt/);
+
+const rLlms = resolveRoute("/llms.txt", "OAI-SearchBot", "*/*");
+assert.equal(rLlms.key, "llms.txt");
+assert.equal(rLlms.contentType, "text/plain; charset=utf-8");
+assert.match(rLlms.inlineBody, /Codex CLI/);
+assert.match(rLlms.inlineBody, /Claude Code/);
+
+for (const [ep, wantCt] of [
+  ["/robots.txt", "text/plain; charset=utf-8"],
+  ["/sitemap.xml", "application/xml; charset=utf-8"],
+  ["/llms.txt", "text/plain; charset=utf-8"],
+]) {
+  const getResp = await worker.fetch(new Request("https://get.dingjiai.com" + ep, { method: "GET" }), {});
+  assert.equal(getResp.status, 200);
+  assert.equal(getResp.headers.get("Content-Type"), wantCt);
+  assert.ok((await getResp.text()).length > 20);
+
+  const headResp = await worker.fetch(new Request("https://get.dingjiai.com" + ep, { method: "HEAD" }), {});
+  assert.equal(headResp.status, 200);
+  assert.equal(headResp.headers.get("Content-Type"), wantCt);
+  assert.equal(await headResp.text(), "");
+}
+
+// 4. Direct asset paths & unknown paths
 assert.equal(resolveRoute("/install.ps1", "Mozilla/5.0", "text/html").key, "install.ps1");
 assert.equal(resolveRoute("/manifest.json", "Go-http-client/2.0", "").contentType, "application/json; charset=utf-8");
-assert.equal(resolveRoute("/releases/v0.2.0/agent-onboard_0.2.0_windows_amd64.exe", "", "").immutable, true);
+assert.equal(resolveRoute("/releases/v0.2.0/agent-onboard.exe", "", "").immutable, true);
 assert.equal(resolveRoute("/unknown-route", "", ""), null);
 console.log("WORKER_ROUTES_OK");
 `
