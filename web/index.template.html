@@ -77,6 +77,14 @@
         },
         {
           "@type": "Question",
+          "name": "Can I use official ChatGPT / Claude OAuth login and bind a per-agent proxy?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Run 'agent-onboard network' (or use the GUI Network card) to sniff local HTTP proxy ports, check cdn-cgi/trace geo-blocking, and bind per-agent proxy or direct mode without changing system proxy. Then run 'agent-onboard login' (or click Official Login in the GUI) to safely clear conflicting third-party keys and sign in via official OAuth."
+          }
+        },
+        {
+          "@type": "Question",
           "name": "How do I completely uninstall and restore my original configs and PATH?",
           "acceptedAnswer": {
             "@type": "Answer",
@@ -444,7 +452,7 @@ details.faq-item p {
     </header>
 
     <p class="lead" data-i18n="lead">Windows 一键安装 Codex CLI 与 Claude Code（免 WSL · 免管理员 · 免翻墙）</p>
-    <p class="sub" data-i18n="sub">自动托管便携版 Node.js LTS 与 Git Bash · 写前两阶段 API 实测 · 零残留卸载 · 零内置商业中转</p>
+    <p class="sub" data-i18n="sub">自动托管便携版 Node.js LTS 与 Git Bash · 官方 OAuth / API Key 双模式 · 单助手代理与锁区检测 · 零残留卸载</p>
 
     {{BETA_BANNER}}
 
@@ -498,13 +506,13 @@ details.faq-item p {
             </tr>
             <tr>
               <td data-i18n="cmpR2Dim">网络与代理</td>
-              <td data-i18n="cmpR2Old">npm / GitHub 频繁超时，残留失效系统代理导致安装直接报错</td>
-              <td data-i18n="cmpR2New">多软件源并发择优与故障切换，智能识别 WinINET 坏死代理并自动直连回退</td>
+              <td data-i18n="cmpR2Old">npm / GitHub 频繁超时，官方锁区与 SOCKS5/坏死代理排查困难</td>
+              <td data-i18n="cmpR2New">多源择优 + 坏死代理直连回退；内置本机代理嗅探、锁区检测与单助手独立代理/直连绑定</td>
             </tr>
             <tr>
-              <td data-i18n="cmpR3Dim">API 校验</td>
-              <td data-i18n="cmpR3Old">手改 TOML / JSON 易写错格式，填错 BaseURL 或 Key 才在启动后报错</td>
-              <td data-i18n="cmpR3New">写盘前纯内存两阶段探测（模型列表 + 零扣费预检/实测对话），通过后原子写入</td>
+              <td data-i18n="cmpR3Dim">登录与 API 校验</td>
+              <td data-i18n="cmpR3Old">手改 TOML / JSON 易出错，官方 OAuth 与第三方 Key / 注册表环境变量常冲突</td>
+              <td data-i18n="cmpR3New">支持官方 OAuth 一键登录（自动清理冲突 Key）与 API Key 写前两阶段纯内存实测，附只读注册表冲突告警</td>
             </tr>
             <tr>
               <td data-i18n="cmpR4Dim">卸载与清理</td>
@@ -538,8 +546,12 @@ details.faq-item p {
           <p data-i18n="faq4A">完全中立且 MIT 开源，不内置任何商业中转预设，不收集遥测数据。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时均强制校验 64 位 SHA-256。</p>
         </details>
         <details class="faq-item">
-          <summary data-i18n="faq5Q">如何彻底卸载并还原原始配置与环境变量？</summary>
-          <p data-i18n="faq5A">执行 agent-onboard uninstall --all（或 --agent codex / --agent claude / --target &lt;id&gt;）。工具会自动还原首次修改前的 .bak 原始配置、按引用计数清理共享 Node.js / Git Bash，并精确恢复用户 PATH。</p>
+          <summary data-i18n="faq5Q">可以直接用官方 ChatGPT / Claude 账号登录或为单个助手独立绑定代理吗？</summary>
+          <p data-i18n="faq5A">可以。通过图形工作台「网络通道」或运行 agent-onboard network 可嗅探本机 HTTP 代理端口、检测官方出口锁区并按单个助手绑定代理或直连（不改系统全局代理）；通过「官方账号登录」或 agent-onboard login 可自动备份清理冲突第三方 Key 并完成官方 OAuth 登录。</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="faq6Q">如何彻底卸载并还原原始配置与环境变量？</summary>
+          <p data-i18n="faq6A">执行 agent-onboard uninstall --all（或 --agent codex / --agent claude / --target &lt;id&gt;）。工具会自动还原首次修改前的 .bak 原始配置、按引用计数清理共享 Node.js / Git Bash，并精确恢复用户 PATH。</p>
         </details>
       </div>
     </section>
@@ -566,7 +578,7 @@ details.faq-item p {
 (function () {
   var EN = {
     lead: 'One-click Windows installer for Codex CLI & Claude Code (No WSL · No Admin · No VPN)',
-    sub: 'Auto-managed portable Node.js LTS & Git Bash · In-memory two-phase API check · Zero-trace uninstall · Vendor-neutral',
+    sub: 'Auto-managed portable Node.js LTS & Git Bash · Official OAuth & API Key dual-mode · Per-agent proxy/geo probe · Zero-trace uninstall',
     betaNote: 'Beta Pre-release channel: for testing and verification only.',
     psLabel: 'Run in Windows PowerShell:',
     copyBtn: 'Copy',
@@ -582,11 +594,11 @@ details.faq-item p {
     cmpR1Old: 'Often requires WSL, admin rights, manual Node.js & Git Bash installs, and PATH edits',
     cmpR1New: 'No WSL, no admin rights; auto-manages portable Node.js LTS & Git Bash in user space',
     cmpR2Dim: 'Network & Proxy',
-    cmpR2Old: 'npm / GitHub timeouts; stale system proxies silently break downloads',
-    cmpR2New: 'Multi-mirror selection & failover plus smart WinINET dead-proxy direct fallback',
-    cmpR3Dim: 'API Verification',
-    cmpR3Old: 'Hand-editing TOML/JSON breaks easily; bad BaseURL or key only fails at runtime',
-    cmpR3New: 'Two-phase in-memory probe (models + zero-billing preflight/live check) before atomic write',
+    cmpR2Old: 'npm / GitHub timeouts; geo-blocks, SOCKS5 mismatch, and stale proxies are hard to debug',
+    cmpR2New: 'Multi-mirror failover + dead-proxy fallback, plus local proxy sniffing, geo-block probe & per-agent proxy/direct binding',
+    cmpR3Dim: 'Auth & API Check',
+    cmpR3Old: 'Hand-editing TOML/JSON breaks easily; OAuth vs third-party keys & registry env vars often conflict',
+    cmpR3New: 'Official OAuth login (auto-clears conflicting keys), two-phase in-memory API check, and read-only registry conflict alerts',
     cmpR4Dim: 'Uninstall & Cleanup',
     cmpR4Old: 'Global npm packages, stray configs, and PATH entries are hard to revert cleanly',
     cmpR4New: 'Immutable first-touch .bak backups, ref-counted runtime cleanup, and clean PATH restore',
@@ -599,8 +611,10 @@ details.faq-item p {
     faq3A: 'Before touching ~/.codex or ~/.claude, agent-onboard runs two-phase in-memory checks (/models + zero-billing /responses preflight for Codex; adaptive x-api-key/Bearer count_tokens & live check for Claude) so broken configs are never written.',
     faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
     faq4A: 'MIT open-source, vendor-neutral, and zero telemetry. API keys are stored strictly locally and never uploaded or logged. All binaries and runtimes enforce 64-hex SHA-256 verification.',
-    faq5Q: 'How do I completely uninstall and restore original configs and PATH?',
-    faq5A: 'Run agent-onboard uninstall --all (or --agent codex / --agent claude / --target <id>). It restores first-touch .bak backups, cleans ref-counted Node.js/Git Bash runtimes, and reverts user PATH cleanly.',
+    faq5Q: 'Can I use official ChatGPT / Claude OAuth login or bind a proxy for just one assistant?',
+    faq5A: 'Yes. Use the GUI Network card or run agent-onboard network to sniff local HTTP proxy ports, probe geo-blocking, and bind per-agent proxy or direct mode without touching system proxy. Use Official Login or agent-onboard login to back up & clear conflicting third-party keys and sign in via official OAuth.',
+    faq6Q: 'How do I completely uninstall and restore original configs and PATH?',
+    faq6A: 'Run agent-onboard uninstall --all (or --agent codex / --agent claude / --target <id>). It restores first-touch .bak backups, cleans ref-counted Node.js/Git Bash runtimes, and reverts user PATH cleanly.',
     altTitle: 'Fallback Script Entries',
     altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
     altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',
