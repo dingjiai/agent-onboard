@@ -89,6 +89,8 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		{"gui", "--help"},
 		{"doctor", "--help"},
 		{"install", "--help"},
+		{"network", "--help"},
+		{"login", "--help"},
 		{"configure", "--help"},
 		{"verify", "--help"},
 		{"workspace", "--help"},
@@ -114,6 +116,9 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		{"configure", "--api-key", "sk-secret-12345"},
 		{"configure", "--token"},
 		{"configure", "--base-url"},
+		{"network", "--proxy", "http://127.0.0.1:7897", "--direct"},
+		{"network", "--offline-tuning"},
+		{"network", "--json", "--inherit"},
 		{"unknown-cmd"},
 	}
 	for _, args := range badFlagCases {

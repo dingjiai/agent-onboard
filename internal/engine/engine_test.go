@@ -3023,7 +3023,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if strings.Contains(got, "多次输入无效") {
 		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7一键向导 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7向导 8网络 9官方登录 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {

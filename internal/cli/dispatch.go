@@ -23,6 +23,8 @@ type EngineRunner interface {
 	RunWorkspace(ctx context.Context, agentID, clientID string) error
 	RunUninstall(ctx context.Context, opts engine.UninstallOptions) error
 	RunUpdate(ctx context.Context, opts engine.UpdateOptions) error
+	RunNetwork(ctx context.Context, opts engine.NetworkCLIOptions) error
+	RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error
 }
 
 type engineRunnerAdapter struct {
@@ -77,6 +79,12 @@ func (r engineRunnerAdapter) RunUninstall(ctx context.Context, opts engine.Unins
 
 func (r engineRunnerAdapter) RunUpdate(ctx context.Context, opts engine.UpdateOptions) error {
 	return r.eng.RunUpdate(ctx, opts)
+}
+func (r engineRunnerAdapter) RunNetwork(ctx context.Context, opts engine.NetworkCLIOptions) error {
+	return r.eng.RunNetworkCLI(ctx, opts)
+}
+func (r engineRunnerAdapter) RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error {
+	return r.eng.RunLoginCLI(ctx, opts)
 }
 
 // RunInvocation dispatches a pre-parsed Invocation without re-parsing argv.
@@ -153,6 +161,18 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 	case CommandUpdate:
 		return runner.RunUpdate(ctx, inv.Update)
 
+	case CommandNetwork:
+		if err := a.validateResolvedAgent(inv.Network.Agent, true); err != nil {
+			return err
+		}
+		return runner.RunNetwork(ctx, inv.Network)
+
+	case CommandLogin:
+		if err := a.validateResolvedAgent(inv.Login.AgentID, true); err != nil {
+			return err
+		}
+		return runner.RunLogin(ctx, inv.Login)
+
 	case CommandGUI:
 		if a.GUILauncher == nil {
 			return errors.New(i18n.T("当前版本未启用图形界面工作台，请使用命令行模式（agent-onboard --cli）。", "The GUI workbench is not enabled in this build. Please use CLI mode (agent-onboard --cli)."))
@@ -198,7 +218,7 @@ func (a *App) resolveRuntime() (runner EngineRunner, out io.Writer, ver string) 
 	return engineRunnerAdapter{eng: a.Engine}, out, a.Engine.Version
 }
 
-func (a *App) validateResolvedAgent(flagVal string) error {
+func (a *App) validateResolvedAgent(flagVal string, allowCompanion ...bool) error {
 	candidate := strings.TrimSpace(flagVal)
 	if candidate == "" {
 		candidate = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT"))
@@ -206,19 +226,23 @@ func (a *App) validateResolvedAgent(flagVal string) error {
 	if candidate == "" {
 		return nil
 	}
-	return a.validateExplicitAgent(candidate)
+	return a.validateExplicitAgent(candidate, allowCompanion...)
 }
 
-func (a *App) validateExplicitAgent(candidate string) error {
+func (a *App) validateExplicitAgent(candidate string, allowCompanion ...bool) error {
 	norm := strings.ToLower(strings.TrimSpace(candidate))
-	if norm == "" {
-		return nil
-	}
-	if a.Engine == nil || a.Engine.Registry == nil {
+	if norm == "" || a.Engine == nil || a.Engine.Registry == nil {
 		return nil
 	}
 	if _, ok := a.Engine.Registry.Get(norm); ok {
 		return nil
+	}
+	if len(allowCompanion) > 0 && allowCompanion[0] {
+		for _, ad := range a.Engine.Registry.List() {
+			if c := ad.Meta().Companion; c != nil && strings.EqualFold(c.ID, norm) {
+				return nil
+			}
+		}
 	}
 	supportedIDs := a.Engine.Registry.IDs()
 	return &ui.UserError{

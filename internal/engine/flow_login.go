@@ -2,9 +2,7 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -91,7 +89,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		return nil, err
 	}
 
-	e.appendOfficialLoginWarnings(ctx, adapter, targetOS, opts.SkipNetworkProbe, res)
+	e.appendOfficialLoginWarnings(ctx, adapter, targetOS, opts.SkipNetworkProbe || opts.PrepareOnly, res)
 	var runErr error
 	if !opts.PrepareOnly && useDesktop {
 		if _, runErr = e.LaunchClient(ctx, meta.ID, ComponentIDCodexApp); runErr == nil {
@@ -155,20 +153,8 @@ func (e *Engine) appendOfficialLoginWarnings(ctx context.Context, adapter agent.
 	} else if e.DetectOpts != nil && e.DetectOpts.EnvAuditFn != nil {
 		auditFn = e.DetectOpts.EnvAuditFn
 	}
-	var names, cmds []string
-	for _, c := range auditFn(e.AppHome, "").RegistryEnvConflicts {
-		if !slices.ContainsFunc(adapter.Meta().ConflictEnvVars, func(v string) bool { return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(c.Name)) }) {
-			continue
-		}
-		scope, keyPath := strings.ToUpper(strings.TrimSpace(c.Scope)), `HKCU\Environment`
-		if scope == "HKLM" {
-			keyPath = `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
-		}
-		names = append(names, scope+`\`+c.Name)
-		cmds = append(cmds, fmt.Sprintf(`reg delete "%s" /v %s /f`, keyPath, c.Name))
-	}
-	if len(names) > 0 {
-		warn(i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove: %s", strings.Join(names, ", "), strings.Join(cmds, " ; ")))
+	if names, cmds := formatRegistryConflicts(filterRegistryConflicts(auditFn(e.AppHome, "").RegistryEnvConflicts, adapter.Meta().ConflictEnvVars)); names != "" {
+		warn(i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove: %s", names, cmds))
 	}
 	if skipProbe {
 		return
@@ -203,4 +189,32 @@ func (e *Engine) defaultLoginExec(ctx context.Context, bin string, args, env []s
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = tty(e.UI.In, os.Stdin), tty(e.UI.Out, os.Stdout), tty(e.UI.Err, os.Stderr)
 	}
 	return cmd.Run()
+}
+
+func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	targetID, ok, err := e.resolveCLIAgentOrPrompt(opts.AgentID, false)
+	if err != nil || !ok {
+		return err
+	}
+	opts.AgentID, opts.SpawnWindow = targetID, false
+	if e.UI.IsTTY() && !opts.DeviceAuth && !opts.PrepareOnly && strings.EqualFold(targetID, "codex") {
+		e.UI.Println(i18n.T("\n请选择 Codex 登录方式：[1] 浏览器授权（默认）   [2] 设备码 (--device-auth)   [0] 取消", "\nSelect Codex login mode: [1] Browser OAuth (default)   [2] Device Auth (--device-auth)   [0] Cancel"))
+		raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
+		if pErr != nil || strings.TrimSpace(raw) == "0" {
+			return nil
+		}
+		opts.DeviceAuth = strings.TrimSpace(raw) == "2"
+	}
+	res, err := e.RunOfficialLogin(ctx, opts)
+	if err == nil && opts.PrepareOnly && res != nil {
+		if res.CleanedConflict {
+			e.UI.OK(i18n.T("已备份并清理冲突的第三方 API Key/BaseURL 配置。", "Backed up and cleared conflicting third-party API Key/BaseURL settings."))
+		} else {
+			e.UI.OK(i18n.T("未检测到冲突的第三方密钥配置，已就绪。", "No conflicting third-party key settings detected; ready."))
+		}
+	}
+	return err
 }

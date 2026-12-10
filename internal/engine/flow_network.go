@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 var (
@@ -177,4 +180,148 @@ func (e *Engine) syncManagedAgentLauncherProxy(adapter agent.Adapter) {
 			_ = install.SyncNpmCmdProxy(filepath.Join(managedDir, adapter.Meta().BinaryName+".cmd"), string(netSt.Mode), netSt.RawProxyURL, netSt.NoProxy)
 		}
 	}
+}
+
+type NetworkCLIOptions struct {
+	Agent, ProxyURL, NoProxy             string
+	Direct, OfflineTuning, Inherit, JSON bool
+}
+
+func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (string, bool, error) {
+	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
+		if _, _, ok := e.lookupCompanion(explicit); ok {
+			return explicit, true, nil
+		}
+		a, err := e.lookupAgent(explicit)
+		if err != nil {
+			return "", false, err
+		}
+		return a.Meta().ID, true, nil
+	}
+	if all := e.registry().List(); !silentJSON && e.UI.IsTTY() && len(all) >= 2 {
+		parts := make([]string, len(all)+1)
+		for i, a := range all {
+			parts[i] = fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName)
+		}
+		parts[len(all)] = i18n.T("[0] 返回", "[0] Back")
+		e.UI.Println(i18n.T("\n请选择目标助手：", "\nSelect target assistant: ") + strings.Join(parts, "   "))
+		if idx, _, eof := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all)); !eof && idx > 0 {
+			return all[idx-1].Meta().ID, true, nil
+		}
+		return "", false, nil
+	}
+	a, err := e.resolveTargetAgent("", !silentJSON)
+	if err != nil {
+		return "", false, err
+	}
+	return a.Meta().ID, true, nil
+}
+
+func (e *Engine) RunNetworkCLI(ctx context.Context, opts NetworkCLIOptions) error {
+	if err := e.ensureDefaults(); err != nil {
+		return err
+	}
+	targetID, ok, err := e.resolveCLIAgentOrPrompt(opts.Agent, opts.JSON)
+	if err != nil || !ok {
+		return err
+	}
+	var writeOpts *config.NetworkOptions
+	switch {
+	case strings.TrimSpace(opts.ProxyURL) != "":
+		writeOpts = &config.NetworkOptions{Mode: config.NetworkModeProxy, ProxyURL: opts.ProxyURL, NoProxy: opts.NoProxy}
+	case opts.Direct:
+		writeOpts = &config.NetworkOptions{Mode: config.NetworkModeDirect, OfflineTuning: opts.OfflineTuning}
+	case opts.Inherit:
+		writeOpts = &config.NetworkOptions{Mode: config.NetworkModeInherit}
+	}
+	if writeOpts == nil {
+		diag, err := e.DiagnoseAgentNetwork(ctx, targetID, "")
+		if err != nil {
+			return err
+		}
+		if opts.JSON {
+			enc := json.NewEncoder(e.UI.Out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(diag)
+		}
+		e.renderNetworkDiagnosis(diag)
+		if !e.UI.IsTTY() {
+			return nil
+		}
+		e.UI.Println(i18n.T("\n快捷操作：[1] 绑定 HTTP 代理   [2] 设为直连   [3] 恢复跟随系统   [0/回车] 退出", "\nQuick actions: [1] Bind HTTP proxy   [2] Direct   [3] Inherit   [0/Enter] Exit"))
+		idx, _, eof := e.promptNumberChoice(i18n.T("请输入数字编号（0-3）：", "Enter option number (0-3): "), 3)
+		if eof || idx == 0 {
+			return nil
+		}
+		if idx == 2 {
+			writeOpts = &config.NetworkOptions{Mode: config.NetworkModeDirect}
+		} else if idx == 3 {
+			writeOpts = &config.NetworkOptions{Mode: config.NetworkModeInherit}
+		} else {
+			firstHTTP := ""
+			for _, c := range diag.LocalCandidates {
+				if c.Compatible {
+					firstHTTP = c.URL
+					break
+				}
+			}
+			raw, pErr := e.UI.PromptLine(i18n.Tf("请输入 HTTP 代理地址（默认 %s）：", "Enter HTTP proxy URL (default %s): ", firstHTTP))
+			if raw = strings.TrimSpace(raw); raw == "" {
+				raw = firstHTTP
+			}
+			if pErr != nil || raw == "" {
+				return nil
+			}
+			writeOpts = &config.NetworkOptions{Mode: config.NetworkModeProxy, ProxyURL: raw}
+		}
+	}
+	res, err := e.ConfigureAgentNetwork(ctx, targetID, *writeOpts)
+	if err == nil {
+		e.UI.OK(i18n.Tf("已更新 %s 网络策略为 %s。", "Updated %s network mode to %s.", targetID, writeOpts.Mode))
+		if res != nil {
+			for _, w := range res.Warnings {
+				e.UI.Warn(w)
+			}
+		}
+	}
+	return err
+}
+
+func (e *Engine) renderNetworkDiagnosis(d *AgentNetworkDiagnosis) {
+	if d == nil || e.UI == nil {
+		return
+	}
+	fmtProbe := func(p netutil.EndpointProbeResult) (string, ui.StatusKind) {
+		switch {
+		case !p.Reachable:
+			return i18n.Tf("不可达 (%s)", "Unreachable (%s)", p.ErrorDetail), ui.StatusFail
+		case p.GeoBlocked:
+			return i18n.Tf("出口 %s 官方锁区 (%dms)", "Exit %s geo-blocked (%dms)", p.ExitLoc, p.LatencyMs), ui.StatusWarn
+		case p.ExitLoc != "":
+			return i18n.Tf("正常 · %s (%s) · %dms", "OK · %s (%s) · %dms", p.ExitLoc, p.ExitColo, p.LatencyMs), ui.StatusOK
+		}
+		return i18n.Tf("可达 · HTTP %d · %dms", "Reachable · HTTP %d · %dms", p.StatusCode, p.LatencyMs), ui.StatusOK
+	}
+	tVal, tSt := fmtProbe(d.TraceProbe)
+	aVal, aSt := fmtProbe(d.APIProbe)
+	rows := []ui.CardRow{
+		{Label: i18n.T("当前策略", "Current Policy"), Value: strings.TrimSpace(string(d.CurrentStatus.Mode) + " " + d.CurrentStatus.ProxyURL), Status: ui.StatusOK},
+		{Label: i18n.T("系统代理", "System Proxy"), Value: strings.TrimSpace(string(d.SystemProxy.Mode) + " " + d.SystemProxy.HTTPProxy), Status: ui.StatusMuted},
+		{Label: i18n.T("出口/锁区", "Exit / Geo"), Value: tVal, Status: tSt, Subtext: d.TraceProbe.URL},
+		{Label: i18n.T("API 探针", "API Probe"), Value: aVal, Status: aSt, Subtext: d.APIProbe.URL},
+	}
+	if len(d.LocalCandidates) > 0 {
+		parts := make([]string, len(d.LocalCandidates))
+		for i, c := range d.LocalCandidates {
+			tag := i18n.T("可用", "HTTP")
+			if !c.Compatible {
+				tag = i18n.T("不兼容 SOCKS5", "SOCKS5 unsupported")
+			}
+			parts[i] = fmt.Sprintf("%s [%s]", c.URL, tag)
+		}
+		rows = append(rows, ui.CardRow{Label: i18n.T("本机代理", "Local Proxies"), Value: strings.Join(parts, " · "), Status: ui.StatusOK})
+	}
+	e.UI.CardStart(i18n.Tf("%s 网络通道诊断", "%s Network Diagnostics", d.AgentID))
+	e.UI.CardRows(rows)
+	e.UI.CardEnd()
 }

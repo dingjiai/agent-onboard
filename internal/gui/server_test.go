@@ -884,3 +884,168 @@ func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
 		t.Fatalf("expected zero disk writes during /api/inspect in EN mode, found %s", appHome)
 	}
 }
+
+func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
+	srv, _, codexHome := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 0. Verify indexHTML exposes new workbench DOM IDs while preserving existing ones.
+	html := string(indexHTML)
+	for _, reqID := range []string{
+		`id="regConflictBar"`, `id="btnCopyRegCmd"`, `id="netCard"`, `id="btnNetProbe"`,
+		`id="btnSaveNet"`, `id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnCleanConflict"`,
+		`id="btnLaunchClient"`, `id="cfgBadge"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
+	} {
+		if !strings.Contains(html, reqID) {
+			t.Fatalf("index.html missing expected element %s", reqID)
+		}
+	}
+
+	// 1. Unauthorized POST to all 3 new endpoints must return 401.
+	for _, ep := range []string{"/api/network/diagnose", "/api/network/configure", "/api/login"} {
+		resp, err := client.Post(srv.BaseURL()+ep, "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatalf("unauth POST %s: %v", ep, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth %s status = %d, want 401", ep, resp.StatusCode)
+		}
+	}
+
+	postJSON := func(ep string, payload any) (int, string, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, string(raw), out
+	}
+
+	// 2. /api/network/configure rejects socks5 with structured UserError and redacts proxy password.
+	_, rawSocks, bodySocks := postJSON("/api/network/configure", map[string]any{
+		"agent":     "claude",
+		"mode":      "proxy",
+		"proxy_url": "socks5://user:supersecretpw@127.0.0.1:1080",
+	})
+	if bodySocks["ok"] != false || strings.TrimSpace(rawSocks) == "" {
+		t.Fatalf("expected socks5 error response, got %s", rawSocks)
+	}
+	if strings.Contains(rawSocks, "supersecretpw") {
+		t.Fatalf("socks5 error leaked proxy password: %s", rawSocks)
+	}
+	if _, hasTitle := bodySocks["title"]; !hasTitle {
+		t.Fatalf("expected structured UserError title for socks5, got %s", rawSocks)
+	}
+
+	// 3. /api/network/configure succeeds for HTTP proxy with password (redacted) and direct+offline_tuning.
+	_, rawProxy, bodyProxy := postJSON("/api/network/configure", map[string]any{
+		"agent":     "claude",
+		"mode":      "proxy",
+		"proxy_url": "http://alice:myproxypw99@127.0.0.1:7897",
+	})
+	if bodyProxy["ok"] != true {
+		t.Fatalf("expected proxy configure ok=true, got %s", rawProxy)
+	}
+	if strings.Contains(rawProxy, "myproxypw99") {
+		t.Fatalf("proxy configure response leaked password: %s", rawProxy)
+	}
+
+	// 3b. /api/network/diagnose returns structured diagnosis without leaking proxy password.
+	_, rawDiag, bodyDiag := postJSON("/api/network/diagnose", map[string]any{"agent": "claude"})
+	if bodyDiag["ok"] != true || bodyDiag["diagnosis"] == nil {
+		t.Fatalf("expected /api/network/diagnose ok=true, got %s", rawDiag)
+	}
+	if strings.Contains(rawDiag, "myproxypw99") {
+		t.Fatalf("diagnose response leaked proxy password: %s", rawDiag)
+	}
+
+	// 4. /api/inspect surfaces registry_conflicts, network_mode, and credential_state.
+	ok := true
+	srv.eng.DetectOpts.EnvAuditFn = func(_, _ string) detect.EnvAudit {
+		return detect.EnvAudit{
+			System32InPath:     true,
+			AppHomeWritable:    &ok,
+			TargetHomeWritable: &ok,
+			RegistryEnvConflicts: []detect.RegistryEnvConflict{
+				{Scope: "HKCU", Name: "ANTHROPIC_BASE_URL"},
+				{Scope: "HKCU", Name: "OPENAI_API_KEY"},
+			},
+		}
+	}
+	reqInsp, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqInsp.Header.Set(sessionHeaderName, srv.Token())
+	respInsp, err := client.Do(reqInsp)
+	if err != nil {
+		t.Fatalf("GET /api/inspect: %v", err)
+	}
+	defer respInsp.Body.Close()
+	var insp struct {
+		OK      bool                 `json:"ok"`
+		Summary engine.DeviceSummary `json:"summary"`
+	}
+	if err := json.NewDecoder(respInsp.Body).Decode(&insp); err != nil || !insp.OK {
+		t.Fatalf("decode /api/inspect failed: %v", err)
+	}
+	var claudeAg *engine.AgentConfigStatus
+	for i := range insp.Summary.Agents {
+		if insp.Summary.Agents[i].AgentID == "claude" {
+			claudeAg = &insp.Summary.Agents[i]
+		}
+	}
+	if claudeAg == nil || claudeAg.NetworkMode != "proxy" || len(claudeAg.RegistryConflicts) != 1 || !strings.Contains(claudeAg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
+		t.Fatalf("unexpected claude inspect status: %+v", claudeAg)
+	}
+	if strings.Contains(claudeAg.ProxyURL, "myproxypw99") {
+		t.Fatalf("inspect leaked proxy password: %q", claudeAg.ProxyURL)
+	}
+
+	// 5. /api/login with prepare_only clears conflicting Codex API key config without launching.
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatalf("mkdir codexHome: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-old-conflict"}`), 0o600); err != nil {
+		t.Fatalf("write auth.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model_provider = \"custom\"\n"), 0o600); err != nil {
+		t.Fatalf("write config.toml: %v", err)
+	}
+	_, rawPrep, bodyPrep := postJSON("/api/login", map[string]any{"agent": "codex", "prepare_only": true})
+	if bodyPrep["ok"] != true {
+		t.Fatalf("expected /api/login prepare_only ok=true, got %s", rawPrep)
+	}
+	resMap, _ := bodyPrep["result"].(map[string]any)
+	if resMap["cleaned_conflict"] != true {
+		t.Fatalf("expected cleaned_conflict=true, got %s", rawPrep)
+	}
+
+	// 6. /api/login without prepare_only forces SpawnWindow=true (non-blocking via LaunchWorkspaceFn).
+	var launchedReq *engine.WorkspaceLaunchRequest
+	srv.eng.DetectOpts.LookToolFn = func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+		if bin == "codex" {
+			return filepath.Join(srv.eng.AppHome, "codex.cmd"), "0.1.0", true
+		}
+		return "", "", false
+	}
+	srv.eng.LaunchWorkspaceFn = func(req engine.WorkspaceLaunchRequest) error {
+		cp := req
+		launchedReq = &cp
+		return nil
+	}
+	_, rawLogin, bodyLogin := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	if bodyLogin["ok"] != true || launchedReq == nil {
+		t.Fatalf("expected /api/login to spawn window non-blockingly, got req=%v body=%s", launchedReq, rawLogin)
+	}
+	if len(launchedReq.Args) != 2 || launchedReq.Args[0] != "login" || launchedReq.Args[1] != "--device-auth" {
+		t.Fatalf("unexpected login args: %v", launchedReq.Args)
+	}
+}

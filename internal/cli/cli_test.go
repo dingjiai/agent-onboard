@@ -1011,6 +1011,8 @@ type spyEngineRunner struct {
 	gotWorkspaceClient string
 	gotUninstallOpts   engine.UninstallOptions
 	gotUpdateOpts      engine.UpdateOptions
+	gotNetworkOpts     engine.NetworkCLIOptions
+	gotLoginOpts       engine.OfficialLoginOptions
 }
 
 func (s *spyEngineRunner) RunDefault(context.Context) error {
@@ -1064,6 +1066,18 @@ func (s *spyEngineRunner) RunUninstall(_ context.Context, opts engine.UninstallO
 func (s *spyEngineRunner) RunUpdate(_ context.Context, opts engine.UpdateOptions) error {
 	s.called = "update"
 	s.gotUpdateOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunNetwork(_ context.Context, opts engine.NetworkCLIOptions) error {
+	s.called = "network"
+	s.gotNetworkOpts = opts
+	return nil
+}
+
+func (s *spyEngineRunner) RunLogin(_ context.Context, opts engine.OfficialLoginOptions) error {
+	s.called = "login"
+	s.gotLoginOpts = opts
 	return nil
 }
 
@@ -1230,5 +1244,110 @@ func TestCLIUninstallTargetParsingAndEnvIsolation(t *testing.T) {
 	}
 	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--agent", "codex", "--yes"}); err == nil {
 		t.Fatalf("expected error for conflicting --target and --agent")
+	}
+}
+
+func TestCLINetworkAndLoginParsingAndDispatch(t *testing.T) {
+	spy := &spyEngineRunner{}
+	eng := newIsolatedCLIEngine(t, nil)
+	var out bytes.Buffer
+	app := &App{Engine: eng, Runner: spy, Out: &out}
+
+	// 1. network --json disables diag log & bundle hint.
+	inv, err := Parse([]string{"network", "--agent", "codex-app", "--json"})
+	if err != nil || inv.Command != CommandNetwork || !inv.JSONMode || inv.EnableDiagLog || inv.ShowBundleHint || inv.Network.Agent != "codex-app" {
+		t.Fatalf("unexpected network --json inv=%+v err=%v", inv, err)
+	}
+	if err := app.RunInvocation(context.Background(), inv); err != nil {
+		t.Fatalf("dispatch network --agent codex-app failed: %v", err)
+	}
+	if spy.called != "network" || spy.gotNetworkOpts.Agent != "codex-app" || !spy.gotNetworkOpts.JSON {
+		t.Fatalf("unexpected spy state: %+v", spy)
+	}
+
+	// 2. network write modes: --proxy/--no-proxy, --direct --offline-tuning, --inherit.
+	for _, tc := range []struct {
+		args  []string
+		check func(engine.NetworkCLIOptions) bool
+	}{
+		{
+			args: []string{"--agent", "claude", "network", "--proxy", "http://127.0.0.1:7897", "--no-proxy", "localhost"},
+			check: func(o engine.NetworkCLIOptions) bool {
+				return o.Agent == "claude" && o.ProxyURL == "http://127.0.0.1:7897" && o.NoProxy == "localhost"
+			},
+		},
+		{
+			args:  []string{"network", "--agent", "claude", "--direct", "--offline-tuning"},
+			check: func(o engine.NetworkCLIOptions) bool { return o.Agent == "claude" && o.Direct && o.OfflineTuning },
+		},
+		{
+			args:  []string{"network", "--agent", "codex", "--inherit"},
+			check: func(o engine.NetworkCLIOptions) bool { return o.Agent == "codex" && o.Inherit },
+		},
+	} {
+		inv, err := Parse(tc.args)
+		if err != nil {
+			t.Fatalf("Parse(%v) failed: %v", tc.args, err)
+		}
+		if err := app.RunInvocation(context.Background(), inv); err != nil {
+			t.Fatalf("RunInvocation(%v) failed: %v", tc.args, err)
+		}
+		if spy.called != "network" || !tc.check(spy.gotNetworkOpts) {
+			t.Fatalf("unexpected network dispatch for %v: %+v", tc.args, spy.gotNetworkOpts)
+		}
+	}
+
+	// 3. network mutual exclusion errors.
+	for _, bad := range [][]string{
+		{"network", "--proxy", "http://127.0.0.1:7897", "--direct"},
+		{"network", "--direct", "--inherit"},
+		{"network", "--offline-tuning"},
+		{"network", "--no-proxy", "localhost"},
+		{"network", "--json", "--direct"},
+		{"network", "--json", "--proxy", "http://127.0.0.1:7897"},
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Fatalf("expected mutual-exclusion error for %v", bad)
+		}
+	}
+
+	// 4. login flags & companion support.
+	for _, tc := range []struct {
+		args  []string
+		check func(engine.OfficialLoginOptions) bool
+	}{
+		{
+			args: []string{"login", "--agent", "claude"},
+			check: func(o engine.OfficialLoginOptions) bool {
+				return o.AgentID == "claude" && !o.DeviceAuth && !o.PrepareOnly
+			},
+		},
+		{
+			args:  []string{"login", "--agent", "codex", "--device-auth"},
+			check: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex" && o.DeviceAuth },
+		},
+		{
+			args:  []string{"login", "--agent", "codex-app", "--prepare-only"},
+			check: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex-app" && o.PrepareOnly },
+		},
+	} {
+		inv, err := Parse(tc.args)
+		if err != nil {
+			t.Fatalf("Parse(%v) failed: %v", tc.args, err)
+		}
+		if err := app.RunInvocation(context.Background(), inv); err != nil {
+			t.Fatalf("RunInvocation(%v) failed: %v", tc.args, err)
+		}
+		if spy.called != "login" || !tc.check(spy.gotLoginOpts) {
+			t.Fatalf("unexpected login dispatch for %v: %+v", tc.args, spy.gotLoginOpts)
+		}
+	}
+
+	// 5. Unsupported agent still rejected on network/login.
+	for _, cmd := range []string{"network", "login"} {
+		inv, _ := Parse([]string{cmd, "--agent", "not-real"})
+		if err := app.RunInvocation(context.Background(), inv); err == nil {
+			t.Fatalf("expected invalid agent error for %s", cmd)
+		}
 	}
 }

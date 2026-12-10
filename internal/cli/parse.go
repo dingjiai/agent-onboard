@@ -28,6 +28,8 @@ const (
 	CommandWorkspace  CommandKind = "workspace"
 	CommandUninstall  CommandKind = "uninstall"
 	CommandUpdate     CommandKind = "update"
+	CommandNetwork    CommandKind = "network"
+	CommandLogin      CommandKind = "login"
 	CommandGUI        CommandKind = "gui"
 )
 
@@ -50,6 +52,8 @@ type Invocation struct {
 	Verify    engine.VerifyOptions
 	Uninstall engine.UninstallOptions
 	Update    engine.UpdateOptions
+	Network   engine.NetworkCLIOptions
+	Login     engine.OfficialLoginOptions
 }
 
 type excessArgsStyle int
@@ -69,6 +73,7 @@ type subcmdSpec struct {
 	noAgent   bool
 	bind      func(fs *flag.FlagSet, inv *Invocation)
 	finalize  func(inv *Invocation)
+	validate  func(inv *Invocation) error
 }
 
 var subcmdSpecs = map[string]subcmdSpec{
@@ -142,6 +147,30 @@ var subcmdSpecs = map[string]subcmdSpec{
 			fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
 		},
 	},
+	"network": {
+		kind: CommandNetwork, diagOnErr: true, excess: excessArgsSubcommand,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.StringVar(&inv.Network.ProxyURL, "proxy", "", "")
+			fs.StringVar(&inv.Network.NoProxy, "no-proxy", "", "")
+			fs.BoolVar(&inv.Network.Direct, "direct", false, "")
+			fs.BoolVar(&inv.Network.OfflineTuning, "offline-tuning", false, "")
+			fs.BoolVar(&inv.Network.Inherit, "inherit", false, "")
+			fs.BoolVar(&inv.Network.JSON, "json", false, "")
+		},
+		finalize: func(inv *Invocation) {
+			inv.Network.Agent, inv.Network.ProxyURL, inv.Network.NoProxy = inv.Agent, strings.TrimSpace(inv.Network.ProxyURL), strings.TrimSpace(inv.Network.NoProxy)
+			inv.JSONMode, inv.EnableDiagLog, inv.ShowBundleHint = inv.Network.JSON, !inv.Network.JSON, !inv.Network.JSON
+		},
+		validate: validateNetworkInvocation,
+	},
+	"login": {
+		kind: CommandLogin, diagOnErr: true, excess: excessArgsSubcommand,
+		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			fs.BoolVar(&inv.Login.DeviceAuth, "device-auth", false, "")
+			fs.BoolVar(&inv.Login.PrepareOnly, "prepare-only", false, "")
+		},
+		finalize: func(inv *Invocation) { inv.Login.AgentID = inv.Agent },
+	},
 	"gui": {
 		kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
 		finalize: func(inv *Invocation) { inv.ShowBundleHint = false },
@@ -193,7 +222,29 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 	if spec.finalize != nil {
 		spec.finalize(&inv)
 	}
+	if spec.validate != nil {
+		if err := spec.validate(&inv); err != nil {
+			return errInvocation(spec.kind, spec.diagOnErr, true), err
+		}
+	}
 	return inv, nil
+}
+
+func validateNetworkInvocation(inv *Invocation) error {
+	n, hasProxy := inv.Network, inv.Network.ProxyURL != ""
+	if (hasProxy && (n.Direct || n.Inherit)) || (n.Direct && n.Inherit) {
+		return flagError("network", errors.New(i18n.T("--proxy、--direct 与 --inherit 最多只能指定其一", "at most one of --proxy, --direct, and --inherit may be specified")))
+	}
+	if n.OfflineTuning && !n.Direct {
+		return flagError("network", errors.New(i18n.T("--offline-tuning 仅允许配合 --direct 使用", "--offline-tuning can only be used with --direct")))
+	}
+	if n.NoProxy != "" && !hasProxy {
+		return flagError("network", errors.New(i18n.T("--no-proxy 仅允许配合 --proxy 使用", "--no-proxy can only be used with --proxy")))
+	}
+	if n.JSON && (hasProxy || n.Direct || n.Inherit || n.NoProxy != "" || n.OfflineTuning) {
+		return flagError("network", errors.New(i18n.T("--json 不能与网络写入参数同时使用", "--json cannot be combined with network write flags")))
+	}
+	return nil
 }
 
 func helpInvocation(cmd, topic CommandKind) Invocation {

@@ -71,36 +71,44 @@ type AgentClientStatus struct {
 	Dependencies     []ClientDepStatus `json:"dependencies"`
 }
 
+// RegistryConflictItem describes a read-only Windows registry env conflict and its manual delete command.
+type RegistryConflictItem struct {
+	Scope     string `json:"scope"`
+	Name      string `json:"name"`
+	DeleteCmd string `json:"delete_cmd"`
+}
+
 // AgentConfigStatus summarizes read-only installation, configuration, and key presence
 // for a single AI coding agent. Plaintext API keys are NEVER populated or emitted.
 type AgentConfigStatus struct {
-	AgentID          string                 `json:"agent_id"`
-	ShortName        string                 `json:"short_name"`
-	DisplayName      string                 `json:"display_name"`
-	ShortDesc        string                 `json:"short_desc"`
-	Installed        bool                   `json:"installed"`
-	Version          string                 `json:"version,omitempty"`
-	BinaryPath       string                 `json:"binary_path,omitempty"`
-	CompanionName    string                 `json:"companion_name,omitempty"`
-	CompanionFound   bool                   `json:"companion_found"`
-	CompanionPath    string                 `json:"companion_path,omitempty"`
-	CompanionVersion string                 `json:"companion_version,omitempty"`
-	ConfigDir        string                 `json:"config_dir,omitempty"`
-	ConfigPaths      []string               `json:"config_paths,omitempty"`
-	ConfigExists     bool                   `json:"config_exists"`
-	Configured       bool                   `json:"configured"`
-	BaseURL          string                 `json:"base_url,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	KeyConfigured    bool                   `json:"key_configured"`
-	CredentialState  config.CredentialState `json:"credential_state,omitempty"`
-	OAuthConfigured  bool                   `json:"oauth_configured,omitempty"`
-	ConflictReason   string                 `json:"conflict_reason,omitempty"`
-	NetworkMode      config.NetworkMode     `json:"network_mode,omitempty"`
-	ProxyURL         string                 `json:"proxy_url,omitempty"`
-	OfflineTuning    bool                   `json:"offline_tuning,omitempty"`
-	EnvKeyVars       []string               `json:"env_key_vars,omitempty"`
-	HasBackup        bool                   `json:"has_backup"`
-	Clients          []AgentClientStatus    `json:"clients,omitempty"`
+	AgentID           string                 `json:"agent_id"`
+	ShortName         string                 `json:"short_name"`
+	DisplayName       string                 `json:"display_name"`
+	ShortDesc         string                 `json:"short_desc"`
+	Installed         bool                   `json:"installed"`
+	Version           string                 `json:"version,omitempty"`
+	BinaryPath        string                 `json:"binary_path,omitempty"`
+	CompanionName     string                 `json:"companion_name,omitempty"`
+	CompanionFound    bool                   `json:"companion_found"`
+	CompanionPath     string                 `json:"companion_path,omitempty"`
+	CompanionVersion  string                 `json:"companion_version,omitempty"`
+	ConfigDir         string                 `json:"config_dir,omitempty"`
+	ConfigPaths       []string               `json:"config_paths,omitempty"`
+	ConfigExists      bool                   `json:"config_exists"`
+	Configured        bool                   `json:"configured"`
+	BaseURL           string                 `json:"base_url,omitempty"`
+	Model             string                 `json:"model,omitempty"`
+	KeyConfigured     bool                   `json:"key_configured"`
+	CredentialState   config.CredentialState `json:"credential_state,omitempty"`
+	OAuthConfigured   bool                   `json:"oauth_configured,omitempty"`
+	ConflictReason    string                 `json:"conflict_reason,omitempty"`
+	NetworkMode       config.NetworkMode     `json:"network_mode,omitempty"`
+	ProxyURL          string                 `json:"proxy_url,omitempty"`
+	OfflineTuning     bool                   `json:"offline_tuning,omitempty"`
+	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
+	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
+	HasBackup         bool                   `json:"has_backup"`
+	Clients           []AgentClientStatus    `json:"clients,omitempty"`
 }
 
 // SummaryItem is one row in the concise 6-item read-only device overview.
@@ -242,6 +250,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				st.EnvKeyVars = append(st.EnvKeyVars, trimmed)
 			}
 		}
+		st.RegistryConflicts = filterRegistryConflicts(rep.EnvAudit.RegistryEnvConflicts, meta.ConflictEnvVars)
 
 		managedDir := e.managedInstallDirForAdapter(a)
 		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, stState, rep, st)
@@ -754,8 +763,16 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 	}
 
 	e.UI.CardStart(i18n.T("设备环境检测（纯只读）", "Device Environment (Read-Only)"))
+	for _, ag := range summary.Agents {
+		rows = append(rows, buildAgentAuthNetworkRow(ag))
+	}
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
+	for _, ag := range summary.Agents {
+		if names, cmds := formatRegistryConflicts(ag.RegistryConflicts); len(names) > 0 {
+			e.UI.Warn(i18n.Tf("%s 检测到注册表冲突变量（%s），手动清理：%s", "%s registry env conflicts (%s); remove manually: %s", ag.ShortName, names, cmds))
+		}
+	}
 
 	if !showAdvanced {
 		if summary.AdvancedFailCount > 0 {
@@ -805,6 +822,50 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 			e.UI.Muted("  • " + fix)
 		}
 	}
+}
+
+func filterRegistryConflicts(conflicts []detect.RegistryEnvConflict, conflictVars []string) []RegistryConflictItem {
+	var out []RegistryConflictItem
+	for _, c := range conflicts {
+		if !slices.ContainsFunc(conflictVars, func(v string) bool { return strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(c.Name)) }) {
+			continue
+		}
+		scope, keyPath := strings.ToUpper(strings.TrimSpace(c.Scope)), `HKCU\Environment`
+		if scope == "HKLM" {
+			keyPath = `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
+		}
+		out = append(out, RegistryConflictItem{Scope: scope, Name: c.Name, DeleteCmd: fmt.Sprintf(`reg delete "%s" /v %s /f`, keyPath, c.Name)})
+	}
+	return out
+}
+
+func formatRegistryConflicts(items []RegistryConflictItem) (string, string) {
+	names, cmds := make([]string, len(items)), make([]string, len(items))
+	for i, c := range items {
+		names[i], cmds[i] = c.Scope+`\`+c.Name, c.DeleteCmd
+	}
+	return strings.Join(names, ", "), strings.Join(cmds, " ; ")
+}
+
+func buildAgentAuthNetworkRow(ag AgentConfigStatus) ui.CardRow {
+	auth, st := i18n.T("未配置", "Unconfigured"), ui.StatusMuted
+	if ag.CredentialState == config.CredOfficialOAuth {
+		auth, st = i18n.T("官方 OAuth", "Official OAuth"), ui.StatusOK
+	} else if ag.CredentialState == config.CredAPIKey {
+		auth, st = i18n.T("API Key", "API Key"), ui.StatusOK
+	} else if ag.CredentialState == config.CredConflict {
+		auth, st = i18n.T("双凭证冲突", "Auth Conflict"), ui.StatusWarn
+	}
+	netLbl := i18n.T("跟随系统", "Inherit")
+	if ag.NetworkMode == config.NetworkModeProxy {
+		netLbl = i18n.Tf("独立代理 (%s)", "Proxy (%s)", ag.ProxyURL)
+	} else if ag.NetworkMode == config.NetworkModeDirect {
+		netLbl = i18n.T("直连", "Direct")
+	}
+	if len(ag.RegistryConflicts) > 0 && st != ui.StatusFail {
+		st = ui.StatusWarn
+	}
+	return ui.CardRow{Label: ag.ShortName + i18n.T(" 认证/网络", " Auth/Net"), Value: auth + " · " + netLbl, Status: st, Subtext: ag.ConflictReason}
 }
 
 func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {

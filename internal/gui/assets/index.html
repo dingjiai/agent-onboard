@@ -17,8 +17,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .win-btn { width: 42px; height: 40px; border: 0; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; cursor: pointer; font-size: 14px; transition: background .12s, color .12s; }
 .win-btn:hover, .win-btn.is-active { background: var(--accent); color: var(--foreground); }
 .win-close:hover { background: #e81123; color: #fff; }
-.workspace { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 9px; }
-.view { display: flex; flex-direction: column; gap: 9px; }
+.workspace { flex: 1; overflow-y: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 7px; }
+.view { display: flex; flex-direction: column; gap: 7px; }
 .view[hidden], [hidden] { display: none !important; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -53,8 +53,19 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .btn-update-accent { border-color: #f59e0b !important; color: #b45309 !important; background: #fffbeb !important; font-weight: 600; }
 .btn-update-accent:hover:not(:disabled) { background: #fef3c7 !important; }
 .btn-installed { border-color: #a7f3d0 !important; color: #047857 !important; background: #ecfdf5 !important; opacity: .9 !important; cursor: default !important; }
-.compact-card { gap: 8px; padding: 11px 13px; }
+.compact-card { gap: 6px; padding: 9px 12px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
+.net-card { padding: 7px 12px; gap: 6px; }
+.reg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.35; }
+.reg-bar-text { min-width: 0; flex: 1; word-break: break-all; }
+.net-probe-box { padding: 6px 8px; border-radius: var(--radius); font-size: 11.5px; line-height: 1.4; display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--border); background: var(--muted); }
+.net-probe-box.ok { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.net-probe-box.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.net-probe-box.err { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.cand-chip { border: 1px solid var(--border); background: var(--background); color: var(--foreground); border-radius: 999px; padding: 1px 8px; font-size: 11px; font-family: Consolas, "Cascadia Mono", monospace; cursor: pointer; }
+.cand-chip:hover:not(:disabled) { border-color: var(--primary); background: var(--accent); }
+.cand-chip:disabled { opacity: .5; cursor: not-allowed; text-decoration: line-through; }
+.oauth-note { padding: 6px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
 .env-line { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .env-k { font-size: 12px; color: var(--muted-foreground); min-width: 52px; width: auto; white-space: nowrap; flex-shrink: 0; }
 html[lang="en"] .env-k { min-width: 82px; }
@@ -120,12 +131,20 @@ html[lang="en"] .env-k { min-width: 82px; }
 
       <div class="sub-seg" id="clientRow" hidden></div>
 
+      <div class="reg-bar" id="regConflictBar" hidden>
+        <span class="reg-bar-text" id="regConflictText"></span>
+        <button class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" style="flex-shrink:0" data-i18n="reg.copyBtn">复制清理命令</button>
+      </div>
+
       <div class="card compact-card" data-size="sm">
         <header class="row-between">
           <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
-          <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.install">点击安装</button>
+          <div class="row-wrap">
+            <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开 Codex CLI</button>
+            <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.install">点击安装</button>
+          </div>
         </header>
-        <section style="display:flex;flex-direction:column;gap:6px">
+        <section style="display:flex;flex-direction:column;gap:5px">
           <div class="env-line">
             <span class="env-k" data-i18n="env.deps">运行依赖</span>
             <div class="row-wrap" id="depBadges"></div>
@@ -137,15 +156,68 @@ html[lang="en"] .env-k { min-width: 82px; }
         </section>
       </div>
 
-      <div class="card compact-card" data-size="sm">
-        <header style="display:flex;flex-direction:column;gap:2px">
+      <div class="card compact-card net-card" data-size="sm" id="netCard">
+        <header class="row-between">
+          <div class="row-wrap" style="min-width:0;flex:1">
+            <h2 class="card-title" style="font-size:13px;margin:0;white-space:nowrap" data-i18n="net.title">网络通道</h2>
+            <span class="badge" data-variant="outline" id="netModeBadge" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-i18n="net.modeInherit">跟随系统</span>
+          </div>
+          <div class="row-wrap" style="flex-shrink:0">
+            <button class="btn" data-variant="outline" data-size="xs" id="btnNetProbe" data-i18n="net.probeBtn">⚡ 测速/锁区</button>
+            <button class="btn" data-variant="ghost" data-size="xs" id="btnNetToggle" data-i18n="net.toggleShow">设置 ▾</button>
+          </div>
+        </header>
+        <div class="net-probe-box" id="netProbeBox" hidden>
+          <div id="netProbeText"></div>
+          <div class="row-wrap" id="netCandidates" hidden></div>
+        </div>
+        <section id="netSettingsBody" style="display:flex;flex-direction:column;gap:7px;padding-top:4px;border-top:1px solid var(--border)" hidden>
+          <div class="sub-seg" id="netModeSeg">
+            <button type="button" class="sub-pill" data-net-mode="inherit" data-i18n="net.modeInherit">跟随系统</button>
+            <button type="button" class="sub-pill" data-net-mode="proxy" data-i18n="net.modeProxy">独立代理</button>
+            <button type="button" class="sub-pill" data-net-mode="direct" data-i18n="net.modeDirect">直连模式</button>
+          </div>
+          <div class="field" id="netProxyField" style="gap:3px" hidden>
+            <label class="label" for="inpProxyURL" style="font-size:11.5px" data-i18n="net.proxyLabel">HTTP 代理地址（不支持 SOCKS5）</label>
+            <input class="input" id="inpProxyURL" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7897">
+          </div>
+          <label class="row-wrap muted-xs" id="netOfflineWrap" style="cursor:pointer" hidden>
+            <input class="input" type="checkbox" id="chkOfflineTuning">
+            <span data-i18n="net.offlineLabel">跳过官方 WebFetch 预检（国内直连网关推荐）</span>
+          </label>
           <div class="row-between">
-            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">接口与密钥配置</h2>
+            <span class="muted-xs" data-i18n="net.scopeHint">仅对当前助手生效，不影响系统全局代理</span>
+            <button class="btn" data-size="xs" id="btnSaveNet" data-i18n="net.saveBtn">保存网络</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="card compact-card" data-size="sm">
+        <header style="display:flex;flex-direction:column;gap:4px">
+          <div class="row-between">
+            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">账号与密钥认证</h2>
             <span class="badge" data-variant="outline" id="cfgBadge" data-i18n="cfg.unconfigured">未配置</span>
           </div>
           <div class="muted-xs" id="sharedConfigNote" hidden></div>
+          <div class="oauth-note" id="authConflictReason" hidden></div>
+          <div class="sub-seg" id="authModeSeg">
+            <button type="button" class="sub-pill" data-auth-tab="oauth" data-i18n="auth.tabOAuth">官方账号登录</button>
+            <button type="button" class="sub-pill" data-auth-tab="apikey" data-i18n="auth.tabAPIKey">API Key 接入</button>
+          </div>
         </header>
-        <section style="display:flex;flex-direction:column;gap:8px">
+        <section id="authOAuthPane" style="display:flex;flex-direction:column;gap:8px" hidden>
+          <div class="muted-xs" id="oauthDesc" data-i18n="auth.oauthDesc">使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。</div>
+          <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">启动官方登录时将自动备份并清理冲突的自定义 Base URL / API Key 配置。</div>
+          <label class="row-wrap muted-xs" id="deviceAuthWrap" style="cursor:pointer" hidden>
+            <input class="input" type="checkbox" id="chkDeviceAuth">
+            <span data-i18n="auth.deviceAuthLabel">使用设备码登录 (--device-auth)</span>
+          </label>
+          <div class="row-between" style="padding-top:2px">
+            <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">启动官方账号登录</button>
+            <button class="btn" data-variant="outline" data-size="sm" id="btnCleanConflict" hidden data-i18n="auth.cleanConflictBtn">仅清理冲突</button>
+          </div>
+        </section>
+        <section id="authAPIKeyPane" style="display:flex;flex-direction:column;gap:7px">
           <div class="field" style="gap:3px">
             <label class="label" for="inpBaseURL" style="font-size:12px">Base URL</label>
             <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
@@ -170,11 +242,10 @@ html[lang="en"] .env-k { min-width: 82px; }
               </label>
             </div>
           </details>
+          <footer class="row-between" style="padding-top:2px">
+            <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
+          </footer>
         </section>
-        <footer class="row-between" style="padding-top:2px">
-          <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
-          <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开 Codex CLI</button>
-        </footer>
       </div>
     </section>
 
@@ -313,10 +384,52 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.notInstalledSuffix': ' 未安装',
       'env.canUpdateTo': '可更新至 {ver}',
       'env.externalNote': '（外部）',
-      'cfg.title': '接口与密钥配置',
-      'cfg.configured': '✓ 已配置',
+      'cfg.title': '账号与密钥认证',
+      'cfg.configured': '✓ API Key 已配置',
+      'cfg.oauthConfigured': '✓ 官方账号已登录',
+      'cfg.conflict': '⚠ 双凭证冲突',
       'cfg.partial': '待完善',
       'cfg.unconfigured': '未配置',
+      'reg.banner': '检测到注册表冲突变量：{vars}',
+      'reg.copyBtn': '复制清理命令',
+      'reg.copied': '已复制清理命令，请在终端执行',
+      'net.title': '网络通道',
+      'net.modeInherit': '跟随系统',
+      'net.modeProxy': '独立代理',
+      'net.modeDirect': '直连模式',
+      'net.badgeProxy': '代理 {url}',
+      'net.probeBtn': '⚡ 测速/锁区',
+      'net.toggleShow': '设置 ▾',
+      'net.toggleHide': '收起 ▴',
+      'net.proxyLabel': 'HTTP 代理地址（不支持 SOCKS5）',
+      'net.offlineLabel': '跳过官方 WebFetch 预检（国内直连网关推荐）',
+      'net.scopeHint': '仅对当前助手生效，不影响系统全局代理',
+      'net.saveBtn': '保存网络',
+      'net.probing': '正在检测 {name} 网络出口与本机代理...',
+      'net.probeOk': '✓ 出口 {loc}{colo} · {ms}ms',
+      'net.probeGeoBlocked': '⚠ 出口 {loc} 处于官方锁区 (CN/HK/MO)，建议切换代理节点至 US/JP/SG',
+      'net.probeReachable': '✓ 官方域名可达 · HTTP {code} · {ms}ms',
+      'net.probeFail': '✗ 无法直达官方域名：{detail}',
+      'net.socksHint': '纯 SOCKS5 端口不兼容，请改用 HTTP/混合端口',
+      'net.candFilled': '已填入代理 {url}，点击「保存网络」生效',
+      'net.fillProxy': '请先填写 HTTP 代理地址',
+      'net.saving': '正在保存 {name} 网络设置...',
+      'net.saved': '已保存 {name} 网络设置',
+      'net.saveFailed': '保存网络设置失败',
+      'auth.tabOAuth': '官方账号登录',
+      'auth.tabAPIKey': 'API Key 接入',
+      'auth.oauthDesc': '使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。',
+      'auth.conflictAutoClean': '启动官方登录时将自动备份并清理冲突的自定义 Base URL / API Key 配置。',
+      'auth.deviceAuthLabel': '使用设备码登录 (--device-auth)',
+      'auth.loginBtn': '启动官方账号登录',
+      'auth.cleanConflictBtn': '仅清理冲突',
+      'auth.launching': '正在启动 {name} 官方账号登录...',
+      'auth.launchedWindow': '已弹出 {name} 登录终端，完成授权后切回窗口将自动刷新状态',
+      'auth.launchedDesktop': '已打开 Codex App 桌面端，请在窗口中完成 ChatGPT 登录',
+      'auth.cleaning': '正在备份并清理 {name} 冲突密钥配置...',
+      'auth.cleaned': '已清理 {name} 冲突配置，当前为纯净官方登录态',
+      'auth.cleanNone': '{name} 未发现冲突配置',
+      'auth.loginFailed': '官方登录启动失败',
       'cfg.apiKeyPlaceholder': '请输入 API Key',
       'cfg.apiKeyConfiguredPlaceholder': '已配置密钥（留空保持不变，输入新密钥则覆盖）',
       'cfg.testBtn': '⚡ 检测',
@@ -447,10 +560,52 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.notInstalledSuffix': ' Not installed',
       'env.canUpdateTo': 'Update to {ver}',
       'env.externalNote': ' (External)',
-      'cfg.title': 'API & Credentials',
-      'cfg.configured': '✓ Configured',
+      'cfg.title': 'Account & Credentials',
+      'cfg.configured': '✓ API Key Configured',
+      'cfg.oauthConfigured': '✓ Official Account Signed In',
+      'cfg.conflict': '⚠ Credential Conflict',
       'cfg.partial': 'Incomplete',
       'cfg.unconfigured': 'Not configured',
+      'reg.banner': 'Registry env conflict: {vars}',
+      'reg.copyBtn': 'Copy Fix Cmd',
+      'reg.copied': 'Copied cleanup command; run it in your terminal',
+      'net.title': 'Network',
+      'net.modeInherit': 'Follow System',
+      'net.modeProxy': 'Custom Proxy',
+      'net.modeDirect': 'Direct',
+      'net.badgeProxy': 'Proxy {url}',
+      'net.probeBtn': '⚡ Probe / Geo',
+      'net.toggleShow': 'Settings ▾',
+      'net.toggleHide': 'Hide ▴',
+      'net.proxyLabel': 'HTTP Proxy URL (SOCKS5 unsupported)',
+      'net.offlineLabel': 'Skip official WebFetch preflight (recommended for direct gateways)',
+      'net.scopeHint': 'Applies only to this assistant; system proxy unchanged',
+      'net.saveBtn': 'Save Network',
+      'net.probing': 'Probing {name} exit region and local proxies...',
+      'net.probeOk': '✓ Exit {loc}{colo} · {ms}ms',
+      'net.probeGeoBlocked': '⚠ Exit {loc} is geo-blocked (CN/HK/MO); switch proxy node to US/JP/SG',
+      'net.probeReachable': '✓ Official endpoint reachable · HTTP {code} · {ms}ms',
+      'net.probeFail': '✗ Official endpoint unreachable: {detail}',
+      'net.socksHint': 'SOCKS5-only port unsupported; use an HTTP/Mixed port',
+      'net.candFilled': 'Filled proxy {url}; click Save Network to apply',
+      'net.fillProxy': 'Please enter an HTTP proxy URL first',
+      'net.saving': 'Saving {name} network settings...',
+      'net.saved': 'Saved {name} network settings',
+      'net.saveFailed': 'Failed to save network settings',
+      'auth.tabOAuth': 'Official Login',
+      'auth.tabAPIKey': 'API Key',
+      'auth.oauthDesc': 'Sign in with an official subscription (ChatGPT Plus/Pro/Team or Claude Pro/Max/Team) via OAuth.',
+      'auth.conflictAutoClean': 'Conflicting custom Base URL / API Key settings will be backed up and cleared before login.',
+      'auth.deviceAuthLabel': 'Use device code login (--device-auth)',
+      'auth.loginBtn': 'Start Official Login',
+      'auth.cleanConflictBtn': 'Clear Conflict Only',
+      'auth.launching': 'Starting {name} official login...',
+      'auth.launchedWindow': 'Opened {name} login terminal; status will auto-refresh when you return',
+      'auth.launchedDesktop': 'Opened Codex App desktop; sign in with ChatGPT in the window',
+      'auth.cleaning': 'Backing up and clearing {name} conflicting key settings...',
+      'auth.cleaned': 'Cleared {name} conflicting settings; official login state restored',
+      'auth.cleanNone': 'No conflicting settings found for {name}',
+      'auth.loginFailed': 'Official login failed',
       'cfg.apiKeyPlaceholder': 'Enter API Key',
       'cfg.apiKeyConfiguredPlaceholder': 'API key saved (leave blank to keep, or enter a new key)',
       'cfg.testBtn': '⚡ Test',
@@ -590,6 +745,12 @@ html[lang="en"] .env-k { min-width: 82px; }
   const state = {
     agent: '',
     clientByAgent: {},
+    authTabByAgent: {},
+    netDiagByAgent: {},
+    netOpen: false,
+    netMode: 'inherit',
+    netDirty: false,
+    lastInspectAt: 0,
     view: 'main',
     busy: false,
     summary: null,
@@ -701,10 +862,10 @@ html[lang="en"] .env-k { min-width: 82px; }
     const locked = busy || exiting;
     state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnNetToggle'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure', 'inpProxyURL', 'chkOfflineTuning', 'chkDeviceAuth'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -775,6 +936,7 @@ html[lang="en"] .env-k { min-width: 82px; }
         if (state.busy || state.agent === a.agent_id) return;
         state.agent = a.agent_id;
         state.dirty = false;
+        state.netDirty = false;
         $('advDetails').open = false;
         render();
       });
@@ -804,7 +966,18 @@ html[lang="en"] .env-k { min-width: 82px; }
       clientRow.innerHTML = '';
     }
 
-    // Card 1: Runtime Environment (Dependencies row + Main Program row + Core EnvState button)
+    // Top read-only registry conflict alert bar
+    const regConflicts = ag.registry_conflicts || [];
+    const regBar = $('regConflictBar');
+    if (regConflicts.length > 0) {
+      const names = regConflicts.map((c) => `${c.scope}\\${c.name}`).join(', ');
+      $('regConflictText').textContent = t('reg.banner', { vars: names });
+      regBar.hidden = false;
+    } else {
+      regBar.hidden = true;
+    }
+
+    // Card 1: Runtime Environment (Dependencies row + Main Program row + Independent Launch & EnvState button)
     const depBox = $('depBadges');
     depBox.innerHTML = '';
     const deps = cl.dependencies || [];
@@ -856,20 +1029,54 @@ html[lang="en"] .env-k { min-width: 82px; }
       envBtn.disabled = true;
     }
 
-    // Card 2: Config & Key
+    // Card 2: Per-agent Network Channel
+    const netMode = ag.network_mode || 'inherit';
+    const netBadge = $('netModeBadge');
+    netBadge.className = 'badge';
+    netBadge.dataset.variant = 'outline';
+    if (netMode === 'proxy') {
+      netBadge.textContent = t('net.badgeProxy', { url: ag.proxy_url || 'HTTP' });
+      netBadge.classList.add('badge-ok');
+    } else if (netMode === 'direct') {
+      netBadge.textContent = t('net.modeDirect');
+      netBadge.classList.add('badge-update');
+    } else {
+      netBadge.textContent = t('net.modeInherit');
+    }
+    $('btnNetToggle').textContent = state.netOpen ? t('net.toggleHide') : t('net.toggleShow');
+    $('netSettingsBody').hidden = !state.netOpen;
+    if (!state.netDirty) {
+      state.netMode = netMode;
+      $('inpProxyURL').value = ag.proxy_url || '';
+      $('chkOfflineTuning').checked = Boolean(ag.offline_tuning);
+    }
+    $('netModeSeg').querySelectorAll('[data-net-mode]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.netMode === state.netMode);
+      b.disabled = state.busy;
+    });
+    $('netProxyField').hidden = state.netMode !== 'proxy';
+    $('netOfflineWrap').hidden = !(state.netMode === 'direct' && ag.agent_id === 'claude');
+    renderNetProbeBox(ag);
+
+    // Card 3: Account & Credentials (4-state badge + Official Login / API Key tabs)
+    const credState = ag.credential_state || ((ag.configured && ag.key_configured) ? 'api_key' : 'unconfigured');
     const cfgBadge = $('cfgBadge');
     cfgBadge.className = 'badge';
-    if (ag.configured && ag.key_configured) {
-      cfgBadge.textContent = t('cfg.configured');
-      cfgBadge.dataset.variant = 'outline';
+    cfgBadge.dataset.variant = 'outline';
+    if (credState === 'official_oauth') {
+      cfgBadge.textContent = t('cfg.oauthConfigured');
       cfgBadge.classList.add('badge-ok');
-    } else if (ag.config_exists) {
+    } else if (credState === 'api_key') {
+      cfgBadge.textContent = t('cfg.configured');
+      cfgBadge.classList.add('badge-ok');
+    } else if (credState === 'conflict') {
+      cfgBadge.textContent = t('cfg.conflict');
+      cfgBadge.classList.add('badge-update');
+    } else if (ag.config_exists && !ag.configured) {
       cfgBadge.textContent = t('cfg.partial');
-      cfgBadge.dataset.variant = 'outline';
       cfgBadge.classList.add('badge-update');
     } else {
       cfgBadge.textContent = t('cfg.unconfigured');
-      cfgBadge.dataset.variant = 'outline';
     }
 
     const noteEl = $('sharedConfigNote');
@@ -879,6 +1086,28 @@ html[lang="en"] .env-k { min-width: 82px; }
     } else {
       noteEl.hidden = true;
     }
+
+    const conflictEl = $('authConflictReason');
+    if (credState === 'conflict' && ag.conflict_reason) {
+      conflictEl.textContent = ag.conflict_reason;
+      conflictEl.hidden = false;
+    } else {
+      conflictEl.hidden = true;
+    }
+
+    if (!state.authTabByAgent[ag.agent_id]) {
+      state.authTabByAgent[ag.agent_id] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
+    }
+    const authTab = state.authTabByAgent[ag.agent_id];
+    $('authModeSeg').querySelectorAll('[data-auth-tab]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.authTab === authTab);
+      b.disabled = state.busy;
+    });
+    $('authOAuthPane').hidden = authTab !== 'oauth';
+    $('authAPIKeyPane').hidden = authTab !== 'apikey';
+    $('oauthConflictNote').hidden = !(credState === 'api_key' || credState === 'conflict');
+    $('deviceAuthWrap').hidden = !(ag.agent_id === 'codex' && cl.kind === 'cli');
+    $('btnCleanConflict').hidden = !(credState === 'conflict' && ag.oauth_configured);
 
     if (!state.dirty) {
       $('inpBaseURL').value = ag.base_url || '';
@@ -939,6 +1168,196 @@ html[lang="en"] .env-k { min-width: 82px; }
     }
   };
 
+  const renderNetProbeBox = (ag) => {
+    const box = $('netProbeBox');
+    const diag = state.netDiagByAgent[ag.agent_id];
+    if (!diag) {
+      box.hidden = true;
+      return;
+    }
+    const p = diag.trace_probe || {};
+    box.hidden = false;
+    box.className = 'net-probe-box ' + (!p.reachable ? 'err' : p.geo_blocked ? 'warn' : 'ok');
+    if (!p.reachable) {
+      $('netProbeText').textContent = t('net.probeFail', { detail: p.error_detail || p.error_category || '' });
+    } else if (p.geo_blocked) {
+      $('netProbeText').textContent = t('net.probeGeoBlocked', { loc: p.exit_loc || '?' });
+    } else if (p.exit_loc) {
+      const colo = p.exit_colo ? ` (${p.exit_colo})` : '';
+      $('netProbeText').textContent = t('net.probeOk', { loc: p.exit_loc, colo, ms: p.latency_ms ?? 0 });
+    } else {
+      $('netProbeText').textContent = t('net.probeReachable', { code: p.status_code || 200, ms: p.latency_ms ?? 0 });
+    }
+    const candBox = $('netCandidates');
+    candBox.innerHTML = '';
+    const cands = diag.local_candidates || [];
+    if (cands.length > 0) {
+      candBox.hidden = false;
+      for (const c of cands) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'cand-chip';
+        chip.textContent = c.url;
+        chip.disabled = state.busy || !c.compatible;
+        chip.title = c.compatible ? c.url : (c.incompatible_reason || t('net.socksHint'));
+        if (c.compatible) {
+          chip.addEventListener('click', () => {
+            if (state.busy) return;
+            state.netOpen = true;
+            state.netMode = 'proxy';
+            state.netDirty = true;
+            $('inpProxyURL').value = c.url;
+            render();
+            setStatus(t('net.candFilled', { url: c.url }), 'ok', false);
+          });
+        }
+        candBox.appendChild(chip);
+      }
+    } else {
+      candBox.hidden = true;
+    }
+  };
+
+  const copyText = async (text) => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+    return ok;
+  };
+
+  $('btnCopyRegCmd').addEventListener('click', async () => {
+    const ag = currentAgentObj();
+    const list = ag?.registry_conflicts || [];
+    if (!list.length) return;
+    const cmd = list.map((c) => c.delete_cmd).join(' && ');
+    await copyText(cmd);
+    setStatus(t('reg.copied'), 'ok', false);
+  });
+
+  $('btnNetToggle').addEventListener('click', () => {
+    state.netOpen = !state.netOpen;
+    render();
+  });
+
+  $('netModeSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-net-mode]');
+    if (!btn || state.busy) return;
+    state.netMode = btn.dataset.netMode;
+    state.netDirty = true;
+    render();
+  });
+
+  ['inpProxyURL', 'chkOfflineTuning'].forEach((id) => {
+    $(id).addEventListener('input', () => { state.netDirty = true; });
+    $(id).addEventListener('change', () => { state.netDirty = true; });
+  });
+
+  $('btnNetProbe').addEventListener('click', async () => {
+    const ag = currentAgentObj();
+    if (!ag || state.busy) return;
+    const proxyOverride = (state.netOpen && state.netMode === 'proxy') ? $('inpProxyURL').value.trim() : '';
+    await runLocalOp(t('net.probing', { name: agentLabel(ag) }), async () => {
+      try {
+        const res = await apiPost('/api/network/diagnose', { agent: ag.agent_id, proxy_url: proxyOverride });
+        if (res.ok && res.diagnosis) {
+          state.netDiagByAgent[ag.agent_id] = res.diagnosis;
+          const p = res.diagnosis.trace_probe || {};
+          if (!p.reachable) setStatus(t('net.probeFail', { detail: p.error_detail || '' }), 'err', false);
+          else if (p.geo_blocked) setStatus(t('net.probeGeoBlocked', { loc: p.exit_loc || '?' }), 'warn', false);
+          else setStatus(t('net.probeOk', { loc: p.exit_loc || 'OK', colo: p.exit_colo ? ` (${p.exit_colo})` : '', ms: p.latency_ms ?? 0 }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('status.connFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  });
+
+  $('btnSaveNet').addEventListener('click', async () => {
+    const ag = currentAgentObj();
+    if (!ag || state.busy) return;
+    const mode = state.netMode || 'inherit';
+    const proxyURL = $('inpProxyURL').value.trim();
+    if (mode === 'proxy' && !proxyURL) {
+      setStatus(t('net.fillProxy'), 'err', false);
+      $('inpProxyURL').focus();
+      return;
+    }
+    await runLocalOp(t('net.saving', { name: agentLabel(ag) }), async () => {
+      try {
+        const res = await apiPost('/api/network/configure', {
+          agent: ag.agent_id,
+          mode,
+          proxy_url: mode === 'proxy' ? proxyURL : '',
+          offline_tuning: mode === 'direct' && ag.agent_id === 'claude' && $('chkOfflineTuning').checked,
+        });
+        if (res.ok) {
+          state.netDirty = false;
+          delete state.netDiagByAgent[ag.agent_id];
+          await refresh(false);
+          setStatus(t('net.saved', { name: agentLabel(ag) }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('net.saveFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  });
+
+  $('authModeSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-auth-tab]');
+    const ag = currentAgentObj();
+    if (!btn || !ag || state.busy) return;
+    state.authTabByAgent[ag.agent_id] = btn.dataset.authTab;
+    render();
+  });
+
+  const runOfficialLoginAction = async (prepareOnly) => {
+    const ag = currentAgentObj();
+    if (!ag || state.busy) return;
+    const cl = currentClientObj(ag);
+    const targetAgent = (cl.id === 'codex-app') ? 'codex-app' : ag.agent_id;
+    const deviceAuth = !prepareOnly && ag.agent_id === 'codex' && cl.kind === 'cli' && $('chkDeviceAuth').checked;
+    const label = t(prepareOnly ? 'auth.cleaning' : 'auth.launching', { name: agentLabel(ag) });
+    await runLocalOp(label, async () => {
+      try {
+        const res = await apiPost('/api/login', { agent: targetAgent, device_auth: deviceAuth, prepare_only: prepareOnly });
+        state.dirty = false;
+        await refresh(false);
+        if (res.ok) {
+          const r = res.result || {};
+          if (prepareOnly) {
+            setStatus(r.cleaned_conflict ? t('auth.cleaned', { name: agentLabel(ag) }) : t('auth.cleanNone', { name: agentLabel(ag) }), 'ok', false);
+          } else if (r.launched_desktop_app) {
+            setStatus(t('auth.launchedDesktop'), 'ok', false);
+          } else {
+            setStatus(t('auth.launchedWindow', { name: agentLabel(ag) }), 'ok', false);
+          }
+        } else {
+          setStatus(res.title || res.error || t('auth.loginFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
+  $('btnOfficialLogin').addEventListener('click', () => runOfficialLoginAction(false));
+  $('btnCleanConflict').addEventListener('click', () => runOfficialLoginAction(true));
+
   ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
     $(id).addEventListener('input', () => { state.dirty = true; });
     $(id).addEventListener('change', () => {
@@ -979,6 +1398,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       const data = await apiGet(url);
       if (seq !== state.inspectSeq) return;
       if (data.ok && data.summary) {
+        state.lastInspectAt = Date.now();
         if (checkUpdates) {
           for (const ag of (data.summary.agents || [])) {
             const cl = (ag.clients || []).find((c) => c.id === ag.agent_id);
@@ -1534,7 +1954,13 @@ html[lang="en"] .env-k { min-width: 82px; }
       sseRetryMs = Math.min(sseRetryMs * 2, 10000);
       sseReconnectTimer = setTimeout(() => {
         sseReconnectTimer = null;
-        connectSSE();
+        window.addEventListener('focus', () => {
+    if (!state.busy && !exiting && !state.dirty && !state.netDirty && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+      refresh(false);
+    }
+  });
+
+  connectSSE();
       }, delay);
     };
     es.addEventListener('log', (e) => {
@@ -1560,6 +1986,12 @@ html[lang="en"] .env-k { min-width: 82px; }
   if (!isNative) {
     setInterval(() => { if (!exiting) apiPost('/api/heartbeat', {}).catch(() => {}); }, 3000);
   }
+
+  window.addEventListener('focus', () => {
+    if (!state.busy && !exiting && !state.dirty && !state.netDirty && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+      refresh(false);
+    }
+  });
 
   connectSSE();
   // Instant first paint from local inspection, then lightweight remote-only update check.
