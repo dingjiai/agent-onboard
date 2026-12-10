@@ -2017,7 +2017,7 @@ try {
     $zipSrcDir = "$aoDir\zip-src"
     New-Item -ItemType Directory -Force -Path $zipSrcDir | Out-Null
     Copy-Item -LiteralPath $exe015 -Destination "$zipSrcDir\agent-onboard.exe" -Force
-    $zipPkg = "$aoDir\agent-onboard_v0.2.0_windows_amd64.zip"
+    $zipPkg = "$aoDir\agent-onboard-x64.zip"
     $origProgPref = $global:ProgressPreference
     $global:ProgressPreference = 'SilentlyContinue'
     try {

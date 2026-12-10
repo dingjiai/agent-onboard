@@ -28,7 +28,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device inspection, selective component install/update/uninstall, in-memory two-phase connectivity diagnosis, and one-click client launch; terminal runs open a decoupled Chinese modular menu (`--cli` forces CLI mode). |
+| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device inspection, selective component install/update/uninstall, in-memory two-phase connectivity diagnosis, and one-click client launch; terminal runs open a decoupled modular menu (`--cli` forces CLI mode). |
 | **No-VPN Installation** | Provisions portable Node.js LTS (shared across agents when missing or `< 18`), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with domestic mirror failover and smart WinINET dead-proxy direct fallback. |
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
@@ -76,7 +76,9 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ### Option 2: Direct `.zip` Archive or `.exe` Download
 
-1. Download the latest Windows release archive (`agent-onboard_<version>_windows_<arch>.zip`) or standalone `.exe` (`amd64` or `arm64`) from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases).
+1. Download from [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases):
+   - **Standard 64-bit Windows (Intel / AMD)**: `agent-onboard.exe` (or `agent-onboard-x64.zip`)
+   - **ARM64 Windows (Snapdragon / ARM64)**: `agent-onboard-arm64.exe` (or `agent-onboard-arm64.zip`)
 2. Extract the `.zip` to a regular folder and double-click `agent-onboard.exe` (opens the Web GUI workbench), or run it in PowerShell:
 
 ```powershell

@@ -171,7 +171,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-windows-binaries
-          path: dist/unsigned/agent-onboard_*_windows_*.exe
+          path: |
+            dist/unsigned/agent-onboard.exe
+            dist/unsigned/agent-onboard-arm64.exe
           if-no-files-found: error
 
       - name: Submit signing request to SignPath Foundation
@@ -206,14 +208,18 @@ jobs:
               Expand-Archive -LiteralPath $z.FullName -DestinationPath $extractDir -Force
             }
 
-            foreach ($arch in @('amd64', 'arm64')) {
-              $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
+            $exeMap = [ordered]@{
+              'amd64' = 'agent-onboard.exe'
+              'arm64' = 'agent-onboard-arm64.exe'
+            }
+            foreach ($arch in $exeMap.Keys) {
+              $exeName = $exeMap[$arch]
               $unsignedPath = Join-Path 'dist/unsigned' $exeName
               $destPath = Join-Path 'dist' $exeName
 
               $rawCandidates = @(
-                Get-ChildItem -Path dist/signed-raw -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
-                Get-ChildItem -Path $extractDir -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue
+                Get-ChildItem -Path dist/signed-raw -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $exeName }
+                Get-ChildItem -Path $extractDir -Filter $exeName -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $exeName }
               )
               if ($rawCandidates.Count -eq 0) {
                 throw "Signed binary '$exeName' was not found in SignPath output (dist/signed-raw)."
@@ -244,7 +250,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item -Path 'dist/unsigned/agent-onboard_*_windows_*.exe' -Destination 'dist/' -Force
+          Copy-Item -LiteralPath 'dist/unsigned/agent-onboard.exe' -Destination 'dist/' -Force
+          Copy-Item -LiteralPath 'dist/unsigned/agent-onboard-arm64.exe' -Destination 'dist/' -Force
 
       - name: Verify signatures & package release (.zip, checksums.txt, manifest.json)
         shell: pwsh
@@ -328,8 +335,10 @@ jobs:
         with:
           name: agent-onboard-windows-dist
           path: |
-            dist/agent-onboard_*_windows_*.exe
-            dist/agent-onboard_*_windows_*.zip
+            dist/agent-onboard.exe
+            dist/agent-onboard-arm64.exe
+            dist/agent-onboard-x64.zip
+            dist/agent-onboard-arm64.zip
             dist/checksums.txt
             dist/manifest.json
             dist/*index.html
@@ -383,10 +392,10 @@ jobs:
           }
 
           foreach ($name in @(
-            "agent-onboard_${ver}_windows_amd64.exe",
-            "agent-onboard_${ver}_windows_arm64.exe",
-            "agent-onboard_${ver}_windows_amd64.zip",
-            "agent-onboard_${ver}_windows_arm64.zip"
+            'agent-onboard.exe',
+            'agent-onboard-arm64.exe',
+            'agent-onboard-x64.zip',
+            'agent-onboard-arm64.zip'
           )) {
             $filePath = Join-Path 'dist' $name
             if (-not (Test-Path -LiteralPath $filePath)) {
@@ -399,12 +408,12 @@ jobs:
           }
 
           $files = @(
-            "dist/agent-onboard_${ver}_windows_amd64.exe",
-            "dist/agent-onboard_${ver}_windows_arm64.exe",
-            "dist/agent-onboard_${ver}_windows_amd64.zip",
-            "dist/agent-onboard_${ver}_windows_arm64.zip",
-            "dist/checksums.txt",
-            "dist/manifest.json"
+            'dist/agent-onboard.exe',
+            'dist/agent-onboard-arm64.exe',
+            'dist/agent-onboard-x64.zip',
+            'dist/agent-onboard-arm64.zip',
+            'dist/checksums.txt',
+            'dist/manifest.json'
           )
 
           $exists = $false

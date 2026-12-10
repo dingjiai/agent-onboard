@@ -76,7 +76,9 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ### 方式二：直接下载 `.zip` 压缩包或 `.exe` 可执行文件
 
-1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的 `.zip` 发布压缩包或独立 `.exe`（`amd64` 或 `arm64`）。
+1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的文件：
+   - **普通 64 位 Windows（Intel / AMD）**：直接下载 `agent-onboard.exe`（或压缩包 `agent-onboard-x64.zip`）
+   - **ARM64 Windows（骁龙 / ARM64）**：下载 `agent-onboard-arm64.exe`（或压缩包 `agent-onboard-arm64.zip`）
 2. 解压到普通文件夹后直接双击 `agent-onboard.exe`（自动打开图形工作台），或在 PowerShell 中运行：
 
 ```powershell

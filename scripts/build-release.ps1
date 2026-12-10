@@ -73,6 +73,15 @@ if ($cleanVer -match '\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)') {
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
+function Get-ReleaseArtifactNames {
+    param([Parameter(Mandatory = $true)][string]$Arch)
+    switch ($Arch) {
+        'amd64' { return @{ Exe = 'agent-onboard.exe'; Zip = 'agent-onboard-x64.zip' } }
+        'arm64' { return @{ Exe = 'agent-onboard-arm64.exe'; Zip = 'agent-onboard-arm64.zip' } }
+        default { throw "Unsupported release architecture: '$Arch'" }
+    }
+}
+
 function Assert-PEEmbeddedMetadata {
     param(
         [Parameter(Mandatory = $true)][string]$ExePath,
@@ -244,7 +253,8 @@ function Invoke-BuildPhase {
             $env:GOOS = 'windows'
             $env:GOARCH = $arch
 
-            $exeName = "agent-onboard_${Version}_windows_${arch}.exe"
+            $names = Get-ReleaseArtifactNames -Arch $arch
+            $exeName = $names['Exe']
             $exePath = Join-Path $outDirAbs $exeName
             Write-Host "Building $exeName..."
             & go build -trimpath -ldflags $ldflags -o $exePath ./cmd/agent-onboard
@@ -288,7 +298,8 @@ function Invoke-PackagePhase {
     $artifacts = [ordered]@{}
 
     foreach ($arch in $Arches) {
-        $exeName = "agent-onboard_${Version}_windows_${arch}.exe"
+        $names = Get-ReleaseArtifactNames -Arch $arch
+        $exeName = $names['Exe']
         $exePath = Join-Path $outDirAbs $exeName
         if (-not (Test-Path -LiteralPath $exePath)) {
             throw "Missing binary for packaging: $exePath"
@@ -300,7 +311,7 @@ function Invoke-PackagePhase {
         $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
 
         # Package canonical .zip AFTER signing & Authenticode verification.
-        $zipName = "agent-onboard_${Version}_windows_${arch}.zip"
+        $zipName = $names['Zip']
         $zipPath = Join-Path $outDirAbs $zipName
         if (Test-Path -LiteralPath $zipPath) {
             Remove-Item -LiteralPath $zipPath -Force

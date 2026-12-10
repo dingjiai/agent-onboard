@@ -187,11 +187,21 @@ function Invoke-R2UploadWithRetry {
     throw "R2 upload failed for '$Key' after $MaxAttempts attempt(s) (last exit $lastExit): $lastErr"
 }
 
+function Get-ReleaseArtifactNames {
+    param([Parameter(Mandatory = $true)][string]$Arch)
+    switch ($Arch) {
+        'amd64' { return @{ Exe = 'agent-onboard.exe'; Zip = 'agent-onboard-x64.zip' } }
+        'arm64' { return @{ Exe = 'agent-onboard-arm64.exe'; Zip = 'agent-onboard-arm64.zip' } }
+        default { throw "Unsupported release architecture: '$Arch'" }
+    }
+}
+
 $uploadPlan = @()
 if ($Mode -eq 'upload-versioned') {
     foreach ($arch in $Arches) {
-        $exeName = "agent-onboard_${ver}_windows_${arch}.exe"
-        $zipName = "agent-onboard_${ver}_windows_${arch}.zip"
+        $names = Get-ReleaseArtifactNames -Arch $arch
+        $exeName = $names['Exe']
+        $zipName = $names['Zip']
         $uploadPlan += @{
             LocalPath    = (Join-Path $distAbs $exeName)
             Key          = "releases/$ver/$exeName"

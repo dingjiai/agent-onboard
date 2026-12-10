@@ -1092,8 +1092,8 @@ try {
     $r2Dist = Join-Path $tmpDir 'r2-dist'
     New-Item -ItemType Directory -Force -Path $r2Dist | Out-Null
     foreach ($fn in @(
-        'agent-onboard_v0.2.0_windows_amd64.exe',
-        'agent-onboard_v0.2.0_windows_amd64.zip',
+        'agent-onboard.exe',
+        'agent-onboard-x64.zip',
         'checksums.txt',
         'manifest.json',
         'install.ps1',
@@ -1167,9 +1167,24 @@ exit /b 0
         throw "Unexpected leftover .syso file(s): $($leftoverSyso.Name -join ', ')"
     }
 
+    $expectedReleaseFiles = [ordered]@{
+        'amd64' = @{ Exe = 'agent-onboard.exe'; Zip = 'agent-onboard-x64.zip' }
+        'arm64' = @{ Exe = 'agent-onboard-arm64.exe'; Zip = 'agent-onboard-arm64.zip' }
+    }
+    $checksumsText = Get-Content -LiteralPath (Join-Path $relDir 'checksums.txt') -Raw
     foreach ($a in @('amd64', 'arm64')) {
-        $zipPath = Join-Path $relDir "agent-onboard_v0.0.0-ci_windows_${a}.zip"
+        $exeName = $expectedReleaseFiles[$a]['Exe']
+        $zipName = $expectedReleaseFiles[$a]['Zip']
+        $exePath = Join-Path $relDir $exeName
+        if (-not (Test-Path -LiteralPath $exePath)) { throw "Missing exe: $exePath" }
+        $zipPath = Join-Path $relDir $zipName
         if (-not (Test-Path -LiteralPath $zipPath)) { throw "Missing zip: $zipPath" }
+        if ($checksumsText -notmatch ("(?m)^[0-9a-f]{64}  " + [regex]::Escape($exeName) + "\r?$")) {
+            throw "checksums.txt missing entry for $exeName"
+        }
+        if ($checksumsText -notmatch ("(?m)^[0-9a-f]{64}  " + [regex]::Escape($zipName) + "\r?$")) {
+            throw "checksums.txt missing entry for $zipName"
+        }
         $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
             $entries = @($zip.Entries | ForEach-Object { $_.FullName })
@@ -1188,9 +1203,17 @@ exit /b 0
         throw "Unexpected manifest version: $($relManifest.version)"
     }
     foreach ($a in @('amd64', 'arm64')) {
+        $exeName = $expectedReleaseFiles[$a]['Exe']
+        $zipName = $expectedReleaseFiles[$a]['Zip']
         $art = $relManifest.artifacts."windows/$a"
         if (-not $art.url -or ($art.sha256 -notmatch '^[0-9a-f]{64}$') -or -not $art.zip.url -or ($art.zip.sha256 -notmatch '^[0-9a-f]{64}$')) {
             throw "Incomplete manifest artifact entry for windows/$a"
+        }
+        if (-not $art.url.EndsWith("/releases/v0.0.0-ci/$exeName")) {
+            throw "Unexpected manifest exe url for windows/${a}: $($art.url)"
+        }
+        if (-not $art.zip.url.EndsWith("/releases/v0.0.0-ci/$zipName")) {
+            throw "Unexpected manifest zip url for windows/${a}: $($art.zip.url)"
         }
     }
 
