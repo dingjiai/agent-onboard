@@ -42,6 +42,16 @@ func TestProbeURLHeadFallbackAndEdgeCases(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusOK)
+		case "/head-drop-conn":
+			if r.Method == http.MethodHead {
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
 		case "/not-found":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -50,7 +60,7 @@ func TestProbeURLHeadFallbackAndEdgeCases(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for _, path := range []string{"/head-405-partial", "/head-403-empty-200", "/head-405-416-empty"} {
+	for _, path := range []string{"/head-405-partial", "/head-403-empty-200", "/head-405-416-empty", "/head-drop-conn"} {
 		res := ProbeURL(context.Background(), srv.Client(), srv.URL+path)
 		if res.Err != nil {
 			t.Fatalf("ProbeURL(%s) unexpected error: %v (status=%d)", path, res.Err, res.StatusCode)

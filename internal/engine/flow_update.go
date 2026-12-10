@@ -269,6 +269,7 @@ func (e *Engine) updateSingleInstalledCLI(
 		AgentID:        meta.ID,
 		State:          st,
 		NpmRegistry:    e.NpmRegistry,
+		HTTPClient:     client,
 		ProxyConfig:    &proxyCfg,
 		PathStore:      e.PathStore,
 		Runner:         e.Runner,

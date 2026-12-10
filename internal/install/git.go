@@ -66,6 +66,7 @@ type GitInstaller struct {
 	Mirrors        []string
 	ExpectedSHA256 string
 	HTTPClient     *http.Client
+	ProxyConfig    *netutil.ProxyConfig
 	PathStore      PathStore
 	Runner         CommandRunner
 	ExtractFn      func(ctx context.Context, sfxExe, stageDir string) error
@@ -111,7 +112,12 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 
 	mirrors := resolveMirrors(g.MirrorBaseURL, g.Mirrors, DefaultGitMirrors, DefaultGitMirrorBase)
 	if strings.TrimSpace(g.MirrorBaseURL) == "" && len(g.Mirrors) == 0 && len(mirrors) > 1 {
-		cacheKey := netutil.ResolveProxy(ctx).CacheKey()
+		cacheKey := ""
+		if g.ProxyConfig != nil {
+			cacheKey = g.ProxyConfig.CacheKey()
+		} else {
+			cacheKey = netutil.ResolveProxy(ctx).CacheKey()
+		}
 		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
 			return fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), PinnedGitTag, assetName)
 		}, netutil.RankOptions{CacheKey: cacheKey})

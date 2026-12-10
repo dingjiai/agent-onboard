@@ -19,6 +19,13 @@ const (
 	DefaultMirrorRankCacheTTL    = 2 * time.Minute
 )
 
+// DefaultNpmRegistries is the global candidate pool of npm registries shared across detect and install.
+var DefaultNpmRegistries = []string{
+	"https://registry.npmjs.org",
+	"https://registry.npmmirror.com",
+	"https://mirrors.cloud.tencent.com/npm",
+}
+
 // ProbeResult holds the outcome of a lightweight HTTP reachability and latency probe.
 type ProbeResult struct {
 	URL        string
@@ -217,7 +224,7 @@ func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeR
 	}
 
 	dateHdr, code, err := doProbe(http.MethodHead, false)
-	if err == nil && ctx.Err() == nil && shouldFallbackHeadToGet(code) {
+	if ctx.Err() == nil && ((err != nil && !IsClockSkewTLSError(err)) || (err == nil && shouldFallbackHeadToGet(code))) {
 		dateHdr, code, err = doProbe(http.MethodGet, true)
 		if err == nil && ctx.Err() == nil && code == http.StatusRequestedRangeNotSatisfiable {
 			dateHdr, code, err = doProbe(http.MethodGet, false)

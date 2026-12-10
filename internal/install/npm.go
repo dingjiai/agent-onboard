@@ -255,12 +255,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 
 	registries := n.resolvedRegistries()
 	if strings.TrimSpace(n.NpmRegistry) == "" && len(n.NpmRegistries) == 0 && len(registries) > 1 && n.Runner == nil {
-		probeClient := n.HTTPClient
-		if probeClient == nil {
-			probeClient = netutil.NewHTTPClient(0, proxyCfg)
-			defer probeClient.CloseIdleConnections()
-		}
-		registries = netutil.RankMirrors(ctx, probeClient, registries, nil, netutil.RankOptions{
+		registries = netutil.RankMirrors(ctx, n.HTTPClient, registries, nil, netutil.RankOptions{
 			CacheKey: proxyCfg.CacheKey(),
 		})
 	}

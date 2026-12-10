@@ -40,6 +40,7 @@ type NodeInstaller struct {
 	MirrorBaseURL string
 	Mirrors       []string
 	HTTPClient    *http.Client
+	ProxyConfig   *netutil.ProxyConfig
 	PathStore     PathStore
 	Runner        CommandRunner
 	TargetOS      string
@@ -96,7 +97,12 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 
 	mirrors := resolveMirrors(n.MirrorBaseURL, n.Mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
 	if strings.TrimSpace(n.MirrorBaseURL) == "" && len(n.Mirrors) == 0 && len(mirrors) > 1 {
-		cacheKey := netutil.ResolveProxy(ctx).CacheKey()
+		cacheKey := ""
+		if n.ProxyConfig != nil {
+			cacheKey = n.ProxyConfig.CacheKey()
+		} else {
+			cacheKey = netutil.ResolveProxy(ctx).CacheKey()
+		}
 		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
 			return strings.TrimRight(base, "/") + "/index.json"
 		}, netutil.RankOptions{CacheKey: cacheKey})

@@ -18,14 +18,12 @@ import (
 )
 
 const (
-	MinFreeDiskBytes       = 500 * 1024 * 1024
-	MinNodeMajor           = 18
-	CheckNameNodeJS        = "Node.js"
-	DefaultNpmMirror       = "https://registry.npmmirror.com"
-	DefaultNodeMirrorIndex = "https://npmmirror.com/mirrors/node/index.json"
-	ClockSkewThreshold     = 5 * time.Minute
-	mirrorProbeTimeout     = 3 * time.Second
-	maxProbeAttempts       = 8
+	MinFreeDiskBytes   = 500 * 1024 * 1024
+	MinNodeMajor       = 18
+	CheckNameNodeJS    = "Node.js"
+	ClockSkewThreshold = 5 * time.Minute
+	mirrorProbeTimeout = 3 * time.Second
+	maxProbeAttempts   = 8
 
 	CheckIDOS           = "os"
 	CheckIDArch         = "arch"
@@ -42,11 +40,7 @@ const (
 
 // DefaultMirrorCheckURLs is the global candidate pool probed concurrently by RunHost
 // when neither MirrorCheckURL nor MirrorCheckURLs is explicitly provided.
-var DefaultMirrorCheckURLs = []string{
-	"https://registry.npmjs.org",
-	"https://registry.npmmirror.com",
-	"https://mirrors.cloud.tencent.com/npm",
-}
+var DefaultMirrorCheckURLs = netutil.DefaultNpmRegistries
 
 func windowsTimeSyncFix() string {
 	return i18n.T(
