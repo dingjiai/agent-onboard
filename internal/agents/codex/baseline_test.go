@@ -139,4 +139,54 @@ func TestCodexWriterEnsureBaselineAndZeroTraceRestore(t *testing.T) {
 			t.Fatalf("expected newly created auth.json to be removed on Restore, err=%v", err)
 		}
 	})
+
+	t.Run("EnsureBaseline then user mcp_servers then Write then Restore preserves mcp_servers and removes all managed keys", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), ".codex")
+		w := NewCodexWriter(home)
+
+		if _, err := w.EnsureBaseline(config.BaselineOptions{TargetOS: "windows"}); err != nil {
+			t.Fatalf("EnsureBaseline failed: %v", err)
+		}
+
+		// User adds custom mcp_servers to the baseline-created config.toml before running Write.
+		cfgPath := filepath.Join(home, configFileName)
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withUser := append(raw, []byte("\n[mcp_servers.local]\ncommand = \"npx\"\n")...)
+		if err := os.WriteFile(cfgPath, withUser, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://api.openai.com/v1",
+			APIKey:   "sk-test-codex-1234567890",
+			Model:    "gpt-5-codex",
+			TargetOS: "windows",
+		}); err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore failed: %v", err)
+		}
+
+		afterRaw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf("expected config.toml with user mcp_servers to be preserved: %v", err)
+		}
+		after := string(afterRaw)
+		if !strings.Contains(after, "mcp_servers") || !strings.Contains(after, "npx") {
+			t.Fatalf("expected user mcp_servers to be preserved, got:\n%s", after)
+		}
+		for _, forbidden := range []string{"model_provider", "model_providers", "gpt-5-codex", "windows", "sandbox"} {
+			if strings.Contains(after, forbidden) {
+				t.Fatalf("expected managed key %s to be removed, got:\n%s", forbidden, after)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(home, authFileName)); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created auth.json with only OPENAI_API_KEY to be removed on Restore, err=%v", err)
+		}
+	})
 }

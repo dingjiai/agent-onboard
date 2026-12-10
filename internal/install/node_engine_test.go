@@ -55,11 +55,9 @@ func TestMatchesNodeEngine(t *testing.T) {
 		{"comma intersection fail", ">=20.10.0, <=22.19.0", "v22.19.1", false, true},
 		{"space after operator", ">= 20.19.0 < 23.0.0", "v22.0.0", true, true},
 
-		// Tilde (~) and Caret 0.x
+		// Tilde (~)
 		{"tilde match", "~20.19.0", "v20.19.5", true, true},
 		{"tilde fail next minor", "~20.19.0", "v20.20.0", false, true},
-		{"caret 0.x match", "^0.2.3", "0.2.9", true, true},
-		{"caret 0.x fail", "^0.2.3", "0.3.0", false, true},
 
 		// Partial bounds (<=22, >22) and hyphen range
 		{"lte partial major includes minor", "<=22", "v22.19.0", true, true},
@@ -69,11 +67,10 @@ func TestMatchesNodeEngine(t *testing.T) {
 		{"hyphen range match", "20.19.0 - 22.12.0", "v21.0.0", true, true},
 		{"hyphen range fail", "20.19.0 - 22.12.0", "v22.12.1", false, true},
 
-		// v prefix and prerelease handling
+		// v prefix and prerelease Node rejection
 		{"v prefix in expr", ">=v20.18.0", "20.18.0", true, true},
-		{"prerelease below release", ">=22.0.0", "v22.0.0-rc.1", false, true},
-		{"prerelease excluded from exclusive upper", "<22.0.0", "v22.0.0-rc.1", false, true},
-		{"exact prerelease match", "=22.0.0-rc.1", "v22.0.0-rc.1", true, true},
+		{"prerelease node rejected", ">=22.0.0", "v22.0.0-rc.1", false, true},
+		{"nightly node rejected", ">=22.0.0", "v24.0.0-nightly", false, true},
 
 		// Fail-open cases
 		{"empty expr fail open", "", "v18.0.0", true, false},

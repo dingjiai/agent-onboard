@@ -110,15 +110,20 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 // MergeConfigTOML merges Codex model, custom provider, and active DefaultRules into original TOML bytes
 // while preserving unrelated user TOML keys and tables (such as mcp_servers and projects).
 func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, error) {
+	out, applied, _, err := mergeConfigTOML(original, opts)
+	return out, applied, err
+}
+
+func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, []string, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := config.SetMapPath(doc, []string{"model"}, strings.TrimSpace(opts.Model)); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := config.SetMapPath(doc, []string{"model_provider"}, CodexProviderID); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	providerFields := []struct {
 		key string
@@ -131,20 +136,25 @@ func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	}
 	for _, field := range providerFields {
 		if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID, field.key}, field.val); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "experimental_bearer_token"})
-	applied, _, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, strings.TrimSpace(opts.TargetOS))
+	applied, defaultCreatedKeys, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, strings.TrimSpace(opts.TargetOS))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return out, applied, nil
+	createdKeys := append([]string{
+		"model",
+		"model_provider",
+		"model_providers." + CodexProviderID,
+	}, defaultCreatedKeys...)
+	return out, applied, createdKeys, nil
 }
 
 // MergeAuthJSON updates OPENAI_API_KEY inside auth.json while preserving unrelated keys.
@@ -186,7 +196,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), authFileName, err)
 	}
 
-	newConfig, appliedDefaults, err := MergeConfigTOML(origConfig, opts)
+	newConfig, appliedDefaults, configCreatedKeys, err := mergeConfigTOML(origConfig, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -206,6 +216,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 				OrigData:    origConfig,
 				OrigExisted: configExisted,
 				NewData:     newConfig,
+				CreatedKeys: configCreatedKeys,
 			},
 			{
 				Key:         authFileName,
@@ -214,6 +225,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 				OrigData:    origAuth,
 				OrigExisted: authExisted,
 				NewData:     newAuth,
+				CreatedKeys: []string{codexEnvKey},
 			},
 		},
 	})

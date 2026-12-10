@@ -188,4 +188,66 @@ func TestClaudeWriterEnsureBaselineIdempotentAndSetIfAbsent(t *testing.T) {
 			t.Fatalf("expected exact original settings.json %q, got %q", origSettings, string(got))
 		}
 	})
+
+	t.Run("EnsureBaseline then user custom theme then Write then Restore preserves user theme and removes all managed keys", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, ".claude")
+		statePath := filepath.Join(root, ".claude.json")
+		w := &ClaudeWriter{Home: home, StatePath: statePath}
+
+		if _, err := w.EnsureBaseline(config.BaselineOptions{
+			TargetOS:    "windows",
+			GitBashPath: `C:\managed\usr\bin\bash.exe`,
+		}); err != nil {
+			t.Fatalf("EnsureBaseline failed: %v", err)
+		}
+
+		// User adds custom theme to the baseline-created settings.json before running Write.
+		settingsPath := filepath.Join(home, settingsFileName)
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, err := config.ParseJSONObject(raw, settingsFileName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj["theme"] = "nord"
+		withUser, err := config.MarshalJSONObject(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settingsPath, withUser, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:     "https://api.anthropic.com",
+			APIKey:      "sk-ant-test-key-12345678901234567890",
+			Model:       "claude-sonnet-4-5",
+			TargetOS:    "windows",
+			AuthMode:    config.AuthModeXAPIKey,
+			GitBashPath: `C:\managed\usr\bin\bash.exe`,
+		}); err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore failed: %v", err)
+		}
+
+		afterRaw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatalf("expected settings.json with user theme to be preserved: %v", err)
+		}
+		after := string(afterRaw)
+		if !strings.Contains(after, `"theme": "nord"`) {
+			t.Fatalf("expected user theme to be preserved, got:\n%s", after)
+		}
+		for _, forbidden := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "CLAUDE_CODE_GIT_BASH_PATH", `"model"`, `"env"`} {
+			if strings.Contains(after, forbidden) {
+				t.Fatalf("expected managed key %s to be removed, got:\n%s", forbidden, after)
+			}
+		}
+	})
 }

@@ -240,20 +240,14 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		bakExistsOnDisk := bakStatErr == nil
 
 		if alreadyIndexed {
-			if !f.SkipWrite && !existing.OriginalExisted {
-				if len(f.CreatedKeys) > 0 {
-					merged := append([]string(nil), existing.CreatedKeys...)
-					for _, k := range f.CreatedKeys {
-						if k != "" && !slices.Contains(merged, k) {
-							merged = append(merged, k)
-						}
+			if !f.SkipWrite && !existing.OriginalExisted && len(f.CreatedKeys) > 0 {
+				merged := append([]string(nil), existing.CreatedKeys...)
+				for _, k := range f.CreatedKeys {
+					if k != "" && !slices.Contains(merged, k) {
+						merged = append(merged, k)
 					}
-					existing.CreatedKeys = merged
-				} else {
-					// A subsequent full-file Write (no CreatedKeys) promotes a baseline-created
-					// file to whole-file managed removal on Restore so credentials are never left behind.
-					existing.CreatedKeys = nil
 				}
+				existing.CreatedKeys = merged
 				nextIdx.Files[f.Key] = existing
 			}
 			continue

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -252,6 +253,50 @@ func proxyConfigPtr(cfg netutil.ProxyConfig) *netutil.ProxyConfig {
 	return nil
 }
 
+func (e *Engine) installOrUpgradeManagedNode(
+	ctx context.Context,
+	st *state.State,
+	meta agent.Meta,
+	client *http.Client,
+	proxyCfg netutil.ProxyConfig,
+	targetOS, targetArch, requiredEngine, currentNodeVer, targetLabel string,
+	upgrade bool,
+) error {
+	if upgrade && !strings.EqualFold(targetOS, "windows") {
+		label := strings.TrimSpace(targetLabel)
+		if label == "" {
+			label = meta.DisplayName
+		}
+		return &ui.UserError{
+			Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", label),
+			Cause: i18n.Tf(
+				"%s 要求 Node.js %s，但当前检测到 %s。",
+				"%s requires Node.js %s, but %s was detected.",
+				label, requiredEngine, currentNodeVer,
+			),
+			Fix: []string{
+				i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", requiredEngine),
+			},
+		}
+	}
+	nodeInst := &install.NodeInstaller{
+		AppHome:        e.AppHome,
+		State:          st,
+		UsedByAgent:    meta.ID,
+		MirrorBaseURL:  e.NodeMirrorBase,
+		HTTPClient:     client,
+		ProxyConfig:    &proxyCfg,
+		PathStore:      e.userPathStore(),
+		Runner:         e.Runner,
+		TargetOS:       targetOS,
+		TargetArch:     targetArch,
+		RequiredEngine: requiredEngine,
+		Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
+	}
+	// NodeInstaller.Install already calls AddRuntimeUser("node", meta.ID) and state.Save.
+	return nodeInst.Install(ctx)
+}
+
 func (e *Engine) runInstallForAgent(
 	ctx context.Context,
 	adapter agent.Adapter,
@@ -307,55 +352,28 @@ func (e *Engine) runInstallForAgent(
 		needNodeUpgrade := false
 		if !needNodeInstall && requiredEngine != "" {
 			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, rep.NodeVersion); parseOK && !matched {
-				if !strings.EqualFold(targetOS, "windows") {
-					return rep, det, &ui.UserError{
-						Title: i18n.Tf("当前 Node.js 版本不满足 %s 最新版要求", "Current Node.js version does not satisfy %s requirements", meta.DisplayName),
-						Cause: i18n.Tf(
-							"%s（%s）要求 Node.js %s，但当前检测到 %s。",
-							"%s (%s) requires Node.js %s, but %s was detected.",
-							meta.DisplayName, meta.NpmPackage, requiredEngine, rep.NodeVersion,
-						),
-						Fix: []string{
-							i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", requiredEngine),
-						},
-					}
-				}
 				needNodeUpgrade = true
 			}
 		}
 
 		if needNodeInstall || needNodeUpgrade {
-			if needNodeUpgrade {
+			if needNodeUpgrade && strings.EqualFold(targetOS, "windows") {
 				e.UI.Info(i18n.Tf(
 					"%s 最新版要求 Node.js %s（当前为 %s），正在自动升级托管便携版 Node.js...",
 					"%s requires Node.js %s (current: %s); automatically upgrading managed portable Node.js...",
 					meta.DisplayName, requiredEngine, rep.NodeVersion,
 				))
-			} else {
+			} else if !needNodeUpgrade {
 				e.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
 			}
-			nodeInst := &install.NodeInstaller{
-				AppHome:        e.AppHome,
-				State:          st,
-				UsedByAgent:    meta.ID,
-				MirrorBaseURL:  e.NodeMirrorBase,
-				HTTPClient:     dlClient,
-				ProxyConfig:    &proxyCfg,
-				PathStore:      userStore,
-				Runner:         e.Runner,
-				TargetOS:       rep.OS.GOOS,
-				TargetArch:     rep.OS.GOARCH,
-				RequiredEngine: requiredEngine,
-				Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
-			}
-			if err := nodeInst.Install(ctx); err != nil {
+			if err := e.installOrUpgradeManagedNode(
+				ctx, st, meta, dlClient, proxyCfg,
+				rep.OS.GOOS, rep.OS.GOARCH, requiredEngine, rep.NodeVersion, meta.DisplayName,
+				needNodeUpgrade,
+			); err != nil {
 				return rep, det, err
 			}
 			usingManagedNode = true
-			st.AddRuntimeUser("node", meta.ID)
-			if err := state.Save(e.AppHome, st); err != nil {
-				return rep, det, err
-			}
 			nodeRT := st.EnsureRuntime("node")
 			nodeDir := nodeRT.InstallDir
 			if nodeDir == "" {

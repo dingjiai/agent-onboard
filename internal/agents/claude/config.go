@@ -179,7 +179,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 
-	var warnings []string
+	var (
+		warnings            []string
+		settingsCreatedKeys = []string{"env.ANTHROPIC_BASE_URL", "env.ANTHROPIC_MODEL", "model"}
+	)
 	if opts.AuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
 			warnings = append(warnings, i18n.T(
@@ -191,6 +194,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			return nil, err
 		}
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"})
+		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_AUTH_TOKEN")
 	} else {
 		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
 			warnings = append(warnings, i18n.T(
@@ -202,6 +206,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			return nil, err
 		}
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
+		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
 	}
 
 	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
@@ -214,6 +219,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, opts.GitBashPath); err != nil {
 			return nil, err
 		}
+		settingsCreatedKeys = append(settingsCreatedKeys, "env.CLAUDE_CODE_GIT_BASH_PATH")
 	}
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
@@ -258,6 +264,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 				OrigData:    origSettings,
 				OrigExisted: settingsExisted,
 				NewData:     newSettings,
+				CreatedKeys: settingsCreatedKeys,
 			},
 			{
 				Key:         stateFileName,

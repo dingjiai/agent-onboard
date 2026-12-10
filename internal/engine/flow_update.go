@@ -21,7 +21,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
-	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 // updateRetryBaseDelay controls retry backoff for manifest.json fetches;
@@ -290,50 +289,25 @@ func (e *Engine) updateSingleInstalledCLI(
 		if _, curNodeVer, nodeFound := e.probeActiveNodeVersion(ctx, st); nodeFound && strings.TrimSpace(curNodeVer) != "" {
 			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, curNodeVer); parseOK && !matched {
 				targetOS := e.resolvedTargetOS(nil)
-				if !strings.EqualFold(targetOS, "windows") {
-					item.Error = &ui.UserError{
-						Title: i18n.Tf("当前 Node.js 版本不满足 %s %s 要求", "Current Node.js version does not satisfy %s %s requirements", meta.DisplayName, remoteVer),
-						Cause: i18n.Tf(
-							"%s %s 要求 Node.js %s，但当前检测到 %s。",
-							"%s %s requires Node.js %s, but %s was detected.",
-							meta.DisplayName, remoteVer, requiredEngine, curNodeVer,
-						),
-						Fix: []string{
-							i18n.Tf("请先升级本机 Node.js 至满足 %s 后再运行 agent-onboard update。", "Upgrade Node.js to satisfy %s, then re-run `agent-onboard update`.", requiredEngine),
-						},
-					}
-					e.UI.Warn(item.Error.Error())
-					return item, true
+				if strings.EqualFold(targetOS, "windows") {
+					e.UI.Info(i18n.Tf(
+						"%s %s 要求 Node.js %s（当前为 %s），将先自动升级托管便携版 Node.js，再执行 CLI 热更新...",
+						"%s %s requires Node.js %s (current: %s); upgrading managed portable Node.js before updating the CLI...",
+						meta.DisplayName, remoteVer, requiredEngine, curNodeVer,
+					))
 				}
-				e.UI.Info(i18n.Tf(
-					"%s %s 要求 Node.js %s（当前为 %s），将先自动升级托管便携版 Node.js，再执行 CLI 热更新...",
-					"%s %s requires Node.js %s (current: %s); upgrading managed portable Node.js before updating the CLI...",
-					meta.DisplayName, remoteVer, requiredEngine, curNodeVer,
-				))
 				if st == nil {
 					st = state.New(e.Version)
 				}
-				nodeInst := &install.NodeInstaller{
-					AppHome:        e.AppHome,
-					State:          st,
-					UsedByAgent:    meta.ID,
-					MirrorBaseURL:  e.NodeMirrorBase,
-					HTTPClient:     client,
-					ProxyConfig:    &proxyCfg,
-					PathStore:      e.userPathStore(),
-					Runner:         e.Runner,
-					TargetOS:       targetOS,
-					TargetArch:     e.resolvedTargetArch(),
-					RequiredEngine: requiredEngine,
-					Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
-				}
-				if err := nodeInst.Install(ctx); err != nil {
+				if err := e.installOrUpgradeManagedNode(
+					ctx, st, meta, client, proxyCfg,
+					targetOS, e.resolvedTargetArch(), requiredEngine, curNodeVer, meta.DisplayName+" "+remoteVer,
+					true,
+				); err != nil {
 					item.Error = err
-					e.UI.Warn(i18n.Tf("升级托管 Node.js 失败：%v", "Failed to upgrade managed Node.js: %v", err))
+					e.UI.Warn(item.Error.Error())
 					return item, true
 				}
-				st.AddRuntimeUser("node", meta.ID)
-				_ = state.Save(e.AppHome, st)
 				upgradedNode = true
 				if rt := st.Runtimes["node"]; rt != nil && rt.Version != "" {
 					e.UI.OK(i18n.T("托管便携版 Node.js 已升级至：", "Managed portable Node.js upgraded to: ") + rt.Version)

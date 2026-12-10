@@ -332,10 +332,22 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("expected --model override gpt-4.1, got %q", cur.Model)
 	}
 
-	// 4. Clean first-touch .bak restore: even after user edits config.toml, restore cleanly reverts to pre-write state.
+	// 4. Clean first-touch .bak restore: even after user edits top-level model in config.toml, restore cleanly reverts to pre-write state.
 	cfgPath := filepath.Join(codexHome3, "config.toml")
-	rawCfg, _ := os.ReadFile(cfgPath)
-	if err := os.WriteFile(cfgPath, append(rawCfg, []byte("\nmodel = \"user-edited\"\n")...), 0o600); err != nil {
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDoc, err := config.ParseTOMLDoc(rawCfg, "config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDoc["model"] = "user-edited"
+	editedCfg, err := config.MarshalTOMLDoc(cfgDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, editedCfg, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err != nil {
