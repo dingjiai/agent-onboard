@@ -9,18 +9,24 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 // userHomeDirFn is a package-level seam defaulting to os.UserHomeDir for isolated tests.
 var userHomeDirFn = os.UserHomeDir
 
+const networkFileName = "agent-onboard-network.json"
+
 // Compile-time interface assertions.
 var (
-	_ config.Writer         = (*CodexWriter)(nil)
-	_ config.BaselineWriter = (*CodexWriter)(nil)
-	_ config.AuthInspector  = (*CodexWriter)(nil)
+	_ config.Writer              = (*CodexWriter)(nil)
+	_ config.BaselineWriter      = (*CodexWriter)(nil)
+	_ config.AuthInspector       = (*CodexWriter)(nil)
+	_ config.NetworkConfigurator = (*CodexWriter)(nil)
 )
 
 // CodexWriter manages ~/.codex/config.toml and ~/.codex/auth.json using standard
@@ -442,4 +448,70 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 		st.State = config.CredAPIKey
 	}
 	return st, nil
+}
+
+func (w *CodexWriter) ReadNetwork() (config.NetworkStatus, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return config.NetworkStatus{}, err
+	}
+	raw, exists, err := config.ReadOptional(filepath.Join(home, networkFileName))
+	if err != nil || !exists {
+		return config.NetworkStatus{Mode: config.NetworkModeInherit}, err
+	}
+	obj, err := config.ParseJSONObject(raw, networkFileName)
+	if err != nil {
+		return config.NetworkStatus{}, err
+	}
+	str := func(k string) string { s, _ := obj[k].(string); return strings.TrimSpace(s) }
+	switch config.NetworkMode(strings.ToLower(str("mode"))) {
+	case config.NetworkModeProxy:
+		if rawProxy := str("proxy_url"); rawProxy != "" {
+			return config.NetworkStatus{Mode: config.NetworkModeProxy, ProxyURL: redact.StripURLCredentials(rawProxy), NoProxy: str("no_proxy"), RawProxyURL: rawProxy}, nil
+		}
+	case config.NetworkModeDirect:
+		offline, _ := obj["offline_tuning"].(bool)
+		return config.NetworkStatus{Mode: config.NetworkModeDirect, OfflineTuning: offline}, nil
+	}
+	return config.NetworkStatus{Mode: config.NetworkModeInherit}, nil
+}
+
+func (w *CodexWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	mode, err := config.NormalizeNetworkMode(opts.Mode)
+	if err != nil {
+		return nil, err
+	}
+	netPath := filepath.Join(home, networkFileName)
+	origData, existed, err := config.ReadOptional(netPath)
+	if err != nil {
+		return nil, err
+	}
+	if mode == config.NetworkModeInherit {
+		if existed {
+			return &config.WriteResult{}, fsutil.RemoveAllWithRetry(netPath)
+		}
+		return &config.WriteResult{}, nil
+	}
+	payload := map[string]any{"mode": string(mode)}
+	if mode == config.NetworkModeProxy {
+		cfg, err := netutil.NewExplicitProxyConfig(opts.ProxyURL, opts.NoProxy)
+		if err != nil {
+			return nil, err
+		}
+		payload["proxy_url"], payload["no_proxy"] = cfg.RawProxyURL(), cfg.Bypass
+	} else if opts.OfflineTuning {
+		payload["offline_tuning"] = true
+	}
+	newData, err := config.MarshalJSONObject(payload)
+	if err != nil {
+		return nil, err
+	}
+	return config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Codex", BackupDir: filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{{Key: networkFileName, TargetPath: netPath, Scope: config.ScopeConfigHome, OrigData: origData, OrigExisted: existed, NewData: newData}},
+	})
 }

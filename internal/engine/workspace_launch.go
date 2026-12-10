@@ -10,10 +10,12 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -30,6 +32,7 @@ type WorkspaceLaunchRequest struct {
 	TargetOS     string
 	ExtraPaths   []string
 	ExtraEnv     map[string]string
+	UnsetEnv     []string
 	MergedEnv    []string
 }
 
@@ -103,7 +106,8 @@ func (e *Engine) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 	}
 	addEntries(os.Getenv("PATH"))
 
-	base := cmdutil.UnsetEnv(os.Environ(), "NODE_OPTIONS")
+	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
+	base := cmdutil.UnsetEnv(os.Environ(), unset...)
 	overrides := make([]string, 0, len(req.ExtraEnv)+1)
 	if len(ordered) > 0 {
 		overrides = append(overrides, "PATH="+strings.Join(ordered, sep))
@@ -157,6 +161,26 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 		}
 	}
 
+	var unsetEnv []string
+	_, netSt, _ := e.readAgentNetwork(adapter, targetOS)
+	proxyEnvKeys := []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+	var envPairs []string
+	if netSt.Mode == config.NetworkModeProxy {
+		unsetEnv = proxyEnvKeys
+		if cfg, err := netutil.NewExplicitProxyConfig(netSt.RawProxyURL, netSt.NoProxy); err == nil {
+			envPairs = cfg.EffectiveProxyEnv()
+		}
+	} else if netSt.Mode == config.NetworkModeDirect {
+		unsetEnv = proxyEnvKeys
+	} else {
+		envPairs = e.resolveProxy(context.Background()).ChildProxyEnv()
+	}
+	for _, kv := range envPairs {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			extraEnv[k] = v
+		}
+	}
+
 	binPath := ""
 	if det != nil && strings.TrimSpace(det.BinaryPath) != "" {
 		binPath = strings.TrimSpace(det.BinaryPath)
@@ -170,6 +194,7 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 		TargetOS:     targetOS,
 		ExtraPaths:   extraPaths,
 		ExtraEnv:     extraEnv,
+		UnsetEnv:     unsetEnv,
 	}
 	req.MergedEnv = e.BuildWorkspaceEnv(req)
 	return req

@@ -12,7 +12,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -23,9 +25,10 @@ var (
 )
 
 var (
-	_ config.Writer         = (*ClaudeWriter)(nil)
-	_ config.BaselineWriter = (*ClaudeWriter)(nil)
-	_ config.AuthInspector  = (*ClaudeWriter)(nil)
+	_ config.Writer              = (*ClaudeWriter)(nil)
+	_ config.BaselineWriter      = (*ClaudeWriter)(nil)
+	_ config.AuthInspector       = (*ClaudeWriter)(nil)
+	_ config.NetworkConfigurator = (*ClaudeWriter)(nil)
 )
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
@@ -631,4 +634,103 @@ func readStringMapPath(obj map[string]any, path []string) (string, error) {
 		return "", nil
 	}
 	return strings.TrimSpace(s), nil
+}
+
+func (w *ClaudeWriter) ReadNetwork() (config.NetworkStatus, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return config.NetworkStatus{}, err
+	}
+	raw, exists, err := config.ReadOptional(filepath.Join(home, settingsFileName))
+	if err != nil || !exists {
+		return config.NetworkStatus{Mode: config.NetworkModeInherit}, err
+	}
+	obj, err := config.ParseJSONObject(raw, settingsFileName)
+	if err != nil {
+		return config.NetworkStatus{}, err
+	}
+	env, _ := obj["env"].(map[string]any)
+	val := func(k string) string { s, _ := env[k].(string); return strings.TrimSpace(s) }
+	rawProxy := ""
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if rawProxy = val(k); rawProxy != "" {
+			break
+		}
+	}
+	noProxy := val("NO_PROXY")
+	if noProxy == "" {
+		noProxy = val("no_proxy")
+	}
+	offline, _ := obj["skipWebFetchPreflight"].(bool)
+	switch {
+	case rawProxy != "":
+		return config.NetworkStatus{Mode: config.NetworkModeProxy, ProxyURL: redact.StripURLCredentials(rawProxy), NoProxy: noProxy, RawProxyURL: rawProxy}, nil
+	case noProxy == "*" || offline:
+		return config.NetworkStatus{Mode: config.NetworkModeDirect, NoProxy: noProxy, OfflineTuning: offline}, nil
+	default:
+		return config.NetworkStatus{Mode: config.NetworkModeInherit}, nil
+	}
+}
+
+func (w *ClaudeWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	mode, err := config.NormalizeNetworkMode(opts.Mode)
+	if err != nil {
+		return nil, err
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	orig, existed, err := config.ReadOptional(settingsPath)
+	if err != nil {
+		return nil, err
+	}
+	if mode == config.NetworkModeInherit && !existed {
+		return &config.WriteResult{}, nil
+	}
+	obj, err := config.ParseJSONObject(orig, settingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"} {
+		config.DeleteMapPath(obj, []string{"env", k})
+	}
+	config.DeleteMapPath(obj, []string{"skipWebFetchPreflight"})
+	var createdKeys []string
+	setKey := func(path []string, v any, key string) error {
+		createdKeys = append(createdKeys, key)
+		return config.SetMapPath(obj, path, v)
+	}
+	if mode == config.NetworkModeProxy {
+		cfg, err := netutil.NewExplicitProxyConfig(opts.ProxyURL, opts.NoProxy)
+		if err != nil {
+			return nil, err
+		}
+		rawProxy := cfg.RawProxyURL()
+		if err = errors.Join(
+			setKey([]string{"env", "HTTPS_PROXY"}, rawProxy, "env.HTTPS_PROXY"),
+			setKey([]string{"env", "HTTP_PROXY"}, rawProxy, "env.HTTP_PROXY"),
+			setKey([]string{"env", "NO_PROXY"}, cfg.Bypass, "env.NO_PROXY"),
+		); err != nil {
+			return nil, err
+		}
+	} else if mode == config.NetworkModeDirect {
+		if err = setKey([]string{"env", "NO_PROXY"}, "*", "env.NO_PROXY"); err != nil {
+			return nil, err
+		}
+		if opts.OfflineTuning {
+			if err = setKey([]string{"skipWebFetchPreflight"}, true, "skipWebFetchPreflight"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	newData, err := config.MarshalJSONObject(obj)
+	if err != nil {
+		return nil, err
+	}
+	return config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: existed, NewData: newData, CreatedKeys: createdKeys}},
+	})
 }

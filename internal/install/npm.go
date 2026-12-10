@@ -25,6 +25,8 @@ import (
 
 const (
 	managedNodeShimMarker     = "REM agent-onboard:managed-node"
+	proxyShimBeginMarker      = "REM agent-onboard:proxy-begin"
+	proxyShimEndMarker        = "REM agent-onboard:proxy-end"
 	npmLatestProbeTimeout     = 8 * time.Second
 	maxNpmLatestMetadataBytes = 128 << 10
 )
@@ -506,22 +508,106 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		return nil
 	}
 
+	_, existingProxyBlock := splitProxyShimBlock(strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n"))
 	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir)
-	patched := strings.Join([]string{
-		"@ECHO off",
-		"SETLOCAL DISABLEDELAYEDEXPANSION",
-		`SET "dp0=%~dp0"`,
-		managedNodeShimMarker,
-		`SET "_prog=node"`,
-		fmt.Sprintf(`IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef),
-		`IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`,
-		`"%_prog%"  ` + launchTail,
-		"",
-	}, "\r\n")
+	managedLine := fmt.Sprintf(`IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef)
+	patched := buildNpmCmdShim(managedLine, existingProxyBlock, launchTail)
 	if patched == content {
 		return nil
 	}
 	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+}
+
+func SyncNpmCmdProxy(cmdPath, mode, proxyURL, noProxy string) error {
+	cmdPath = strings.TrimSpace(cmdPath)
+	raw, err := os.ReadFile(cmdPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || cmdPath == "" {
+			return nil
+		}
+		return err
+	}
+	content, normMode := string(raw), strings.ToLower(strings.TrimSpace(mode))
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	cleaned, _ := splitProxyShimBlock(lines)
+	var patched string
+	if normMode == "" || normMode == "inherit" {
+		if !strings.Contains(content, proxyShimBeginMarker) {
+			return nil
+		}
+		patched = strings.Join(cleaned, "\r\n")
+	} else {
+		block := []string{proxyShimBeginMarker}
+		switch normMode {
+		case "proxy":
+			cfg, err := netutil.NewExplicitProxyConfig(proxyURL, noProxy)
+			if err != nil {
+				return err
+			}
+			for _, kv := range cfg.EffectiveProxyEnv() {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					block = append(block, fmt.Sprintf(`SET "%s=%s"`, k, strings.ReplaceAll(v, "%", "%%")))
+				}
+			}
+		case "direct":
+			block = append(block, `SET "HTTP_PROXY="`, `SET "HTTPS_PROXY="`, `SET "ALL_PROXY="`, `SET "NODE_USE_ENV_PROXY="`)
+		default:
+			return fmt.Errorf(i18n.T("不支持的代理垫片模式：%q", "unsupported proxy shim mode: %q"), mode)
+		}
+		block = append(block, proxyShimEndMarker)
+		launchTail := extractNpmLaunchTail(content)
+		if launchTail == "" {
+			return nil
+		}
+		managedLine := ""
+		if strings.Contains(content, managedNodeShimMarker) {
+			for _, line := range cleaned {
+				tr := strings.TrimSpace(line)
+				if strings.HasPrefix(strings.ToUpper(tr), `IF EXIST "`) && !strings.EqualFold(tr, `IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`) {
+					managedLine = tr
+					break
+				}
+			}
+		}
+		patched = buildNpmCmdShim(managedLine, block, launchTail)
+	}
+	if patched == content {
+		return nil
+	}
+	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+}
+
+func buildNpmCmdShim(managedNodeLine string, proxyBlock []string, launchTail string) string {
+	lines := []string{
+		"@ECHO off",
+		"SETLOCAL DISABLEDELAYEDEXPANSION",
+		`SET "dp0=%~dp0"`,
+	}
+	if managedNodeLine != "" {
+		lines = append(lines, managedNodeShimMarker, `SET "_prog=node"`, managedNodeLine)
+	} else {
+		lines = append(lines, `SET "_prog=node"`)
+	}
+	lines = append(lines, `IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`)
+	lines = append(lines, proxyBlock...)
+	lines = append(lines, `"%_prog%"  `+launchTail, "")
+	return strings.Join(lines, "\r\n")
+}
+
+func splitProxyShimBlock(lines []string) (stripped, block []string) {
+	inBlock := false
+	for _, line := range lines {
+		if tr := strings.TrimSpace(line); tr == proxyShimBeginMarker {
+			inBlock = true
+		}
+		if inBlock {
+			block = append(block, line)
+			inBlock = strings.TrimSpace(line) != proxyShimEndMarker
+		} else {
+			stripped = append(stripped, line)
+		}
+	}
+	return stripped, block
 }
 
 func extractNpmLaunchTail(content string) string {

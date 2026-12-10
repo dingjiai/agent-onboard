@@ -1,0 +1,182 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+func newNetworkTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	root := t.TempDir()
+	var out, errOut bytes.Buffer
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+	p.IsTTYFunc = func() bool { return false }
+	return &Engine{
+		Version:       "0.2.0-test",
+		AppHome:       filepath.Join(root, "app"),
+		UI:            p,
+		Registry:      agent.NewRegistry(codex.New(), claude.New()),
+		AgentHomes:    map[string]string{"codex": filepath.Join(root, "codex"), "claude": filepath.Join(root, "claude")},
+		ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+		DetectOpts: &detect.Options{
+			OSOverride:    &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+			EnvAuditFn:    func(_, _ string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			FreeDiskFn:    func(string) (uint64, error) { return 20 << 30, nil },
+			LookToolFn:    func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		},
+	}
+}
+
+func TestDiagnoseAgentNetworkCustomBaseURLAndClaudeSOCKSCompatibility(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+
+	traceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "ip=1.1.1.1\ncolo=HKG\nloc=HK\n")
+	}))
+	defer traceSrv.Close()
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, "ip=2.2.2.2\ncolo=SHA\nloc=CN\n")
+	}))
+	defer relaySrv.Close()
+
+	// Configure a custom relay BaseURL for codex so APIProbe targets it with checkGeoBlock=false.
+	cw := codex.NewCodexWriter(eng.AgentHomes["codex"])
+	if _, err := cw.Write(config.WriteOptions{BaseURL: relaySrv.URL, APIKey: "sk-test-123456", Model: "gpt-5.4", TargetOS: "windows"}); err != nil {
+		t.Fatalf("codex write failed: %v", err)
+	}
+
+	origSniff, origURLs := networkSniffFn, defaultProbeURLs
+	t.Cleanup(func() { networkSniffFn, defaultProbeURLs = origSniff, origURLs })
+	networkSniffFn = func(context.Context, string, []int) []netutil.LocalProxyCandidate {
+		return []netutil.LocalProxyCandidate{
+			{Port: 7897, Protocol: "http", URL: "http://127.0.0.1:7897"},
+			{Port: 1080, Protocol: "socks5", URL: "socks5://127.0.0.1:1080"},
+		}
+	}
+	defaultProbeURLs = map[string][2]string{
+		"codex":  {traceSrv.URL, traceSrv.URL},
+		"claude": {traceSrv.URL, traceSrv.URL},
+	}
+
+	// Test codex-app alias resolves to codex, TraceProbe reports HK GeoBlocked, custom relay APIProbe is Reachable & NOT GeoBlocked.
+	diag, err := eng.DiagnoseAgentNetwork(context.Background(), "codex-app", "")
+	if err != nil {
+		t.Fatalf("DiagnoseAgentNetwork(codex-app) failed: %v", err)
+	}
+	if diag.AgentID != "codex" || !diag.TraceProbe.GeoBlocked || diag.TraceProbe.ExitLoc != "HK" {
+		t.Fatalf("unexpected trace probe: %+v", diag)
+	}
+	if !diag.APIProbe.Reachable || diag.APIProbe.StatusCode != 401 || diag.APIProbe.GeoBlocked {
+		t.Fatalf("custom relay APIProbe should be reachable and not geo-blocked: %+v", diag.APIProbe)
+	}
+
+	// Both codex and claude must mark socks5 candidate as incompatible.
+	if len(diag.LocalCandidates) != 2 || !diag.LocalCandidates[0].Compatible || diag.LocalCandidates[1].Compatible || diag.LocalCandidates[1].IncompatibleReason == "" {
+		t.Fatalf("expected codex to mark socks5 candidate incompatible: %+v", diag.LocalCandidates)
+	}
+	cDiag, err := eng.DiagnoseAgentNetwork(context.Background(), "claude", "")
+	if err != nil {
+		t.Fatalf("DiagnoseAgentNetwork(claude) failed: %v", err)
+	}
+	if len(cDiag.LocalCandidates) != 2 || !cDiag.LocalCandidates[0].Compatible || cDiag.LocalCandidates[1].Compatible || cDiag.LocalCandidates[1].IncompatibleReason == "" {
+		t.Fatalf("expected claude to mark socks5 candidate incompatible: %+v", cDiag.LocalCandidates)
+	}
+}
+
+func TestConfigureAgentNetworkSyncsCmdAndSurvivesUpdateAndDirectWorkspaceUnset(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+	adapter, _ := eng.lookupAgent("codex")
+	managedDir := eng.managedInstallDirForAdapter(adapter)
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdPath := filepath.Join(managedDir, "codex.cmd")
+	baseShim := "@ECHO off\r\nSETLOCAL DISABLEDELAYEDEXPANSION\r\nSET \"dp0=%~dp0\"\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\codex.js\" %*\r\n"
+	if err := os.WriteFile(cmdPath, []byte(baseShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Configure proxy with password -> registers secret & syncs codex.cmd.
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://u:mySecretPass@127.0.0.1:7897",
+	}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(proxy) failed: %v", err)
+	}
+	raw, _ := os.ReadFile(cmdPath)
+	if !strings.Contains(string(raw), `SET "HTTP_PROXY=http://u:mySecretPass@127.0.0.1:7897"`) {
+		t.Fatalf("codex.cmd not synced with proxy:\n%s", string(raw))
+	}
+	if !strings.Contains(strings.Join(eng.UI.Secrets(), ","), "mySecretPass") {
+		t.Fatalf("expected proxy password registered in UI secret registry")
+	}
+
+	// 2. Simulate npm update overwriting codex.cmd, then sync hook restores proxy.
+	if err := os.WriteFile(cmdPath, []byte(baseShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng.syncManagedAgentLauncherProxy(adapter)
+	raw, _ = os.ReadFile(cmdPath)
+	if !strings.Contains(string(raw), `SET "HTTP_PROXY=http://u:mySecretPass@127.0.0.1:7897"`) {
+		t.Fatalf("proxy lost after simulated update rewrite:\n%s", string(raw))
+	}
+
+	// 3. InspectDevice surfaces redacted network status.
+	summary, err := eng.InspectDevice(context.Background())
+	if err != nil {
+		t.Fatalf("InspectDevice failed: %v", err)
+	}
+	var foundCodex bool
+	for _, ag := range summary.Agents {
+		if ag.AgentID == "codex" {
+			foundCodex = true
+			if ag.NetworkMode != config.NetworkModeProxy || strings.Contains(ag.ProxyURL, "mySecretPass") {
+				t.Fatalf("unexpected inspect network fields: %+v", ag)
+			}
+		}
+	}
+	if !foundCodex {
+		t.Fatal("codex missing from InspectDevice summary")
+	}
+
+	// 4. Switch to NetworkModeDirect -> BuildWorkspaceEnv must strip host proxy env vars.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:9999")
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{Mode: config.NetworkModeDirect}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(direct) failed: %v", err)
+	}
+	req := eng.buildWorkspaceLaunchRequest(adapter, nil, nil, t.TempDir())
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		if v, ok := cmdutil.LookupEnv(req.MergedEnv, k); ok {
+			t.Fatalf("NetworkModeDirect workspace env must unset %s, got %q", k, v)
+		}
+	}
+
+	// 5. Restore via RunConfigure(--restore) strips codex.cmd proxy block.
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure --restore failed: %v", err)
+	}
+	raw, _ = os.ReadFile(cmdPath)
+	if strings.Contains(string(raw), "agent-onboard:proxy-begin") {
+		t.Fatalf("expected Restore to strip codex.cmd proxy block:\n%s", string(raw))
+	}
+}

@@ -95,6 +95,9 @@ type AgentConfigStatus struct {
 	CredentialState  config.CredentialState `json:"credential_state,omitempty"`
 	OAuthConfigured  bool                   `json:"oauth_configured,omitempty"`
 	ConflictReason   string                 `json:"conflict_reason,omitempty"`
+	NetworkMode      config.NetworkMode     `json:"network_mode,omitempty"`
+	ProxyURL         string                 `json:"proxy_url,omitempty"`
+	OfflineTuning    bool                   `json:"offline_tuning,omitempty"`
 	EnvKeyVars       []string               `json:"env_key_vars,omitempty"`
 	HasBackup        bool                   `json:"has_backup"`
 	Clients          []AgentClientStatus    `json:"clients,omitempty"`
@@ -225,6 +228,9 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				st.CredentialState = snap.CredentialState
 				st.OAuthConfigured = snap.OAuthConfigured
 				st.ConflictReason = snap.ConflictReason
+				st.NetworkMode = snap.NetworkMode
+				st.ProxyURL = snap.ProxyURL
+				st.OfflineTuning = snap.OfflineTuning
 			}
 		}
 		if st.CompanionFound && st.CompanionVersion == "" {

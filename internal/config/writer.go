@@ -112,6 +112,45 @@ type AuthInspector interface {
 	InspectAuth() (AuthStatus, error)
 }
 
+type NetworkMode string
+
+const (
+	NetworkModeInherit NetworkMode = "inherit"
+	NetworkModeProxy   NetworkMode = "proxy"
+	NetworkModeDirect  NetworkMode = "direct"
+)
+
+type NetworkOptions struct {
+	Mode          NetworkMode `json:"mode"`
+	ProxyURL      string      `json:"proxy_url,omitempty"`
+	NoProxy       string      `json:"no_proxy,omitempty"`
+	OfflineTuning bool        `json:"offline_tuning,omitempty"`
+}
+
+type NetworkStatus struct {
+	Mode          NetworkMode `json:"mode"`
+	ProxyURL      string      `json:"proxy_url,omitempty"`
+	NoProxy       string      `json:"no_proxy,omitempty"`
+	OfflineTuning bool        `json:"offline_tuning,omitempty"`
+	RawProxyURL   string      `json:"-"`
+}
+
+type NetworkConfigurator interface {
+	ReadNetwork() (NetworkStatus, error)
+	WriteNetwork(opts NetworkOptions) (*WriteResult, error)
+}
+
+func NormalizeNetworkMode(m NetworkMode) (NetworkMode, error) {
+	switch norm := NetworkMode(strings.ToLower(strings.TrimSpace(string(m)))); norm {
+	case "", NetworkModeInherit:
+		return NetworkModeInherit, nil
+	case NetworkModeProxy, NetworkModeDirect:
+		return norm, nil
+	default:
+		return "", errors.New(i18n.Tf("不支持的网络模式：%q", "unsupported network mode: %q", m))
+	}
+}
+
 // Writer is the unified 7-method configuration contract implemented per AI coding client.
 type Writer interface {
 	ClientID() string

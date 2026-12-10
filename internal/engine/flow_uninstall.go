@@ -284,6 +284,7 @@ func (e *Engine) restoreAdaptersBackups(adapters []agent.Adapter, st *state.Stat
 		if err := item.writer.Restore(restoreOpts); err != nil {
 			return err
 		}
+		e.syncManagedAgentLauncherProxy(item.adapter)
 		e.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
 	}
 	return nil

@@ -384,6 +384,7 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
 		return false, err
 	}
+	e.syncManagedAgentLauncherProxy(adapter)
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)

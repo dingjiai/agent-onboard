@@ -348,6 +348,7 @@ func (e *Engine) updateSingleInstalledCLI(
 		e.UI.Warn(i18n.Tf("%s 增量更新失败：%v", "Failed to update %s: %v", meta.DisplayName, err))
 		return item, true
 	}
+	e.syncManagedAgentLauncherProxy(a)
 	item.Updated = true
 	e.UI.OK(i18n.Tf("%s 已增量热更新至 %s", "Updated %s to %s", meta.DisplayName, remoteVer))
 	return item, true
