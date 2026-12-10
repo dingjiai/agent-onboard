@@ -145,13 +145,13 @@ type Options struct {
 	MirrorCheckURL  string
 	MirrorCheckURLs []string
 	HTTPClient      *http.Client
-	OSOverride     *OSInfo
-	ProxyOverride  *netutil.ProxyConfig
-	EnvAuditFn     func(appHome, targetHome string) EnvAudit
-	FreeDiskFn     func(path string) (uint64, error)
-	LookToolFn     func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
-	NowFn          func() time.Time
-	ExePathFn      func() (string, error)
+	OSOverride      *OSInfo
+	ProxyOverride   *netutil.ProxyConfig
+	EnvAuditFn      func(appHome, targetHome string) EnvAudit
+	FreeDiskFn      func(path string) (uint64, error)
+	LookToolFn      func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
+	NowFn           func() time.Time
+	ExePathFn       func() (string, error)
 }
 
 func RunHost(ctx context.Context, opts Options) *Report {
