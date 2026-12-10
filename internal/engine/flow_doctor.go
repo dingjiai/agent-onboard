@@ -72,9 +72,6 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 	}
 
 	mirrorCheckURL := strings.TrimSpace(e.NpmRegistry)
-	if mirrorCheckURL == "" {
-		mirrorCheckURL = install.DefaultNpmRegistry
-	}
 	primaryTargetHome := e.resolvePrimaryDoctorTargetHome(targetAdapter)
 	var dOpts detect.Options
 	if e.DetectOpts != nil {
@@ -86,7 +83,7 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 	if dOpts.TargetHome == "" {
 		dOpts.TargetHome = primaryTargetHome
 	}
-	if dOpts.MirrorCheckURL == "" {
+	if dOpts.MirrorCheckURL == "" && mirrorCheckURL != "" {
 		dOpts.MirrorCheckURL = mirrorCheckURL
 	}
 	if dOpts.HTTPClient == nil {

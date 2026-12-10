@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -336,6 +337,11 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 
 	var stagedBinPath string
 	if useZip {
+		if len(zipURLs) > 1 && len(cfg.UpdateBases) == 0 {
+			zipURLs = netutil.RankMirrors(ctx, client, zipURLs, nil, netutil.RankOptions{
+				CacheKey: netutil.ResolveProxy(ctx).CacheKey(),
+			})
+		}
 		zipPath := filepath.Join(tmpDir, "update.zip")
 		if err := download.FetchFileFromMirrors(ctx, client, zipURLs, zipPath, expectedZipSHA256, cfg.Progress); err != nil {
 			var policyErr *URLPolicyError
@@ -379,6 +385,11 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 		}
 		stagedBinPath = extractedBin
 	} else {
+		if len(artifactURLs) > 1 && len(cfg.UpdateBases) == 0 {
+			artifactURLs = netutil.RankMirrors(ctx, client, artifactURLs, nil, netutil.RankOptions{
+				CacheKey: netutil.ResolveProxy(ctx).CacheKey(),
+			})
+		}
 		stagedBinPath = filepath.Join(tmpDir, filepath.Base(exePath)+".new")
 		if err := download.FetchFileFromMirrors(ctx, client, artifactURLs, stagedBinPath, expectedBinSHA256, cfg.Progress); err != nil {
 			var policyErr *URLPolicyError

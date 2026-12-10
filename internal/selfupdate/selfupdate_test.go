@@ -385,3 +385,79 @@ func TestExtractSemVer(t *testing.T) {
 		}
 	}
 }
+
+func TestStageRanksMultipleZipArtifactURLs(t *testing.T) {
+	fastTimers(t)
+
+	newPayload := []byte("ranked-selfupdate-binary-v0.4.0")
+	binSum := sha256.Sum256(newPayload)
+	binSHA := hex.EncodeToString(binSum[:])
+
+	zipEntryName := "agent-onboard"
+	if runtime.GOOS == "windows" {
+		zipEntryName = "agent-onboard.exe"
+	}
+	zipBytes := buildTestZipBytes(t, zipEntryName, newPayload)
+	zipSum := sha256.Sum256(zipBytes)
+	zipSHA := hex.EncodeToString(zipSum[:])
+
+	var deadGetHits, fastGetHits atomic.Int32
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			deadGetHits.Add(1)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer deadSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		fastGetHits.Add(1)
+		_, _ = w.Write(zipBytes)
+	}))
+	defer fastSrv.Close()
+
+	manifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(Manifest{
+			Version: "v0.4.0",
+			Artifacts: map[string]Artifact{
+				runtime.GOOS + "/" + runtime.GOARCH: {
+					URL:    fastSrv.URL + "/raw.bin",
+					SHA256: binSHA,
+					Zip: &Artifact{
+						URLs:   []string{deadSrv.URL + "/update.zip", fastSrv.URL + "/update.zip"},
+						SHA256: zipSHA,
+					},
+				},
+			},
+		})
+	}))
+	defer manifestSrv.Close()
+
+	exeDir := t.TempDir()
+	fakeExe := filepath.Join(exeDir, zipEntryName)
+	if err := os.WriteFile(fakeExe, []byte("old-v0.2.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	staged, err := Stage(context.Background(), Config{
+		CurrentVersion:      "0.2.0",
+		ExplicitManifestURL: manifestSrv.URL + "/manifest.json",
+		AllowLoopbackHTTP:   true,
+		HTTPClient:          manifestSrv.Client(),
+		ExePathFunc:         func() (string, error) { return fakeExe, nil },
+		TempRoots:           []string{t.TempDir()},
+		Getenv:              emptyGetenv,
+	})
+	if err != nil {
+		t.Fatalf("Stage failed: %v", err)
+	}
+	defer staged.Cleanup()
+
+	if fastGetHits.Load() != 1 || deadGetHits.Load() != 0 {
+		t.Fatalf("expected RankMirrors to pick fast mirror first without GETting dead mirror: fast=%d dead=%d", fastGetHits.Load(), deadGetHits.Load())
+	}
+}

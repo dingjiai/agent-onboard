@@ -37,11 +37,19 @@ func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries 
 	if pkg == "" {
 		return "", "", errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
 	}
-	if len(registries) == 0 {
-		registries = DefaultNpmRegistries
+	useDefaultPool := len(registries) == 0
+	var proxyCfg netutil.ProxyConfig
+	if useDefaultPool || client == nil {
+		proxyCfg = netutil.ResolveProxy(ctx)
 	}
 	if client == nil {
-		client = &http.Client{Timeout: npmLatestProbeTimeout}
+		client = netutil.NewHTTPClient(npmLatestProbeTimeout, proxyCfg)
+		defer client.CloseIdleConnections()
+	}
+	if useDefaultPool {
+		registries = netutil.RankMirrors(ctx, client, DefaultNpmRegistries, nil, netutil.RankOptions{
+			CacheKey: proxyCfg.CacheKey(),
+		})
 	}
 	var errs []error
 	for _, rawReg := range registries {
@@ -111,6 +119,7 @@ type NpmPackageInstaller struct {
 	State          *state.State
 	NpmRegistry    string
 	NpmRegistries  []string
+	HTTPClient     *http.Client
 	ProxyConfig    *netutil.ProxyConfig
 	PathStore      PathStore
 	Runner         CommandRunner
@@ -245,6 +254,16 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
 
 	registries := n.resolvedRegistries()
+	if strings.TrimSpace(n.NpmRegistry) == "" && len(n.NpmRegistries) == 0 && len(registries) > 1 && n.Runner == nil {
+		probeClient := n.HTTPClient
+		if probeClient == nil {
+			probeClient = netutil.NewHTTPClient(0, proxyCfg)
+			defer probeClient.CloseIdleConnections()
+		}
+		registries = netutil.RankMirrors(ctx, probeClient, registries, nil, netutil.RankOptions{
+			CacheKey: proxyCfg.CacheKey(),
+		})
+	}
 	var summaries []string
 	var rawErrs []error
 	installed := false

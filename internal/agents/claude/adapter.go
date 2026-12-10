@@ -63,7 +63,7 @@ func (a *Adapter) Meta() agent.Meta {
 		BinaryName:         BinaryName,
 		NpmPackage:         NpmPackage,
 		ManagedSubdir:      ManagedSubdir,
-		InstallSourceLabel: i18n.T("国内 npm 镜像", "npm mirror"),
+		InstallSourceLabel: i18n.T("npm 软件源", "npm registry"),
 		MinNodeMajor:       MinNodeMajor,
 		NeedsGitBash:       true,
 		Protocol:           provider.ProtocolAnthropicMessages,
@@ -133,7 +133,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 				Name:   checkName,
 				Status: detect.StatusWarn,
 				Detail: i18n.T(
-					"未检测到 Git for Windows（Git Bash）；安装阶段将自动从国内镜像配置免管理员便携版 Git Bash。",
+					"未检测到 Git for Windows（Git Bash）；安装阶段将自动优选高速软件源配置免管理员便携版 Git Bash。",
 					"Git for Windows (Git Bash) not detected; a portable Git Bash will be installed automatically without admin privileges.",
 				),
 				Fix: i18n.T(

@@ -52,7 +52,7 @@ func renderHelp(w io.Writer, topic CommandKind) {
 }
 
 func printRootHelp(w io.Writer) {
-	fmt.Fprintln(w, i18n.T(`agent-onboard — AI 编程助手一键安装与配置工具（开源 · 免管理员 · 国内镜像直连）
+	fmt.Fprintln(w, i18n.T(`agent-onboard — AI 编程助手一键安装与配置工具（开源 · 免管理员 · 智能优选高速源）
 
 用法：
   agent-onboard                  在终端打开模块化主菜单；在 Windows 直接双击启动轻量图形界面
@@ -114,7 +114,7 @@ Prefers opening in a standalone Microsoft Edge app window, automatically exiting
 func printDoctorHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard doctor [选项]
 
-只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、国内镜像连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code）状态，不修改任何文件。
+只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、软件源连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code）状态，不修改任何文件。
 
 选项：
   --agent <名称>          仅诊断指定助手（不填则诊断全部已支持助手）
@@ -134,7 +134,7 @@ Options:
 func printInstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard install [选项]
 
-自动从国内镜像安装便携版 Node.js LTS（如缺失或 <18）与指定 AI 助手 CLI，仅修改当前用户级目录与 PATH。
+自动优选高速软件源安装便携版 Node.js LTS（如缺失或 <18）与指定 AI 助手 CLI，仅修改当前用户级目录与 PATH。
 
 选项：
   --agent <名称>       指定目标助手：codex（默认）或 claude`, `Usage: agent-onboard install [options]

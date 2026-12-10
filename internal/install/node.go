@@ -14,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -94,6 +95,12 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 
 	mirrors := resolveMirrors(n.MirrorBaseURL, n.Mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
+	if strings.TrimSpace(n.MirrorBaseURL) == "" && len(n.Mirrors) == 0 && len(mirrors) > 1 {
+		cacheKey := netutil.ResolveProxy(ctx).CacheKey()
+		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
+			return strings.TrimRight(base, "/") + "/index.json"
+		}, netutil.RankOptions{CacheKey: cacheKey})
+	}
 	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, paths.cacheDir)
 	if err != nil {
 		return err
@@ -253,7 +260,7 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 	text, err := fetchText(ctx, client, indexURL)
 	if err != nil {
 		return "", &ui.UserError{
-			Title: i18n.T("无法获取国内镜像的 Node.js 版本目录", "Unable to fetch Node.js version index from mirror"),
+			Title: i18n.T("无法获取软件源的 Node.js 版本目录", "Unable to fetch Node.js version index from mirror"),
 			Cause: i18n.Tf("请求 %s 失败：%v", "Request to %s failed: %v", indexURL, err),
 			Fix:   []string{i18n.T("检查本机网络是否通畅，或稍后重试。", "Check your network connection and retry later.")},
 			Err:   err,

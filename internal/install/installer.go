@@ -21,19 +21,19 @@ func SelfBinaryName(targetOS string) string {
 	return "agent-onboard"
 }
 
-// DefaultNodeMirrors is the ordered fallback list of portable Node.js release mirrors.
+// DefaultNodeMirrors is the global candidate pool of portable Node.js release mirrors.
 var DefaultNodeMirrors = []string{
+	"https://nodejs.org/dist",
 	"https://npmmirror.com/mirrors/node",
 	"https://mirrors.cloud.tencent.com/nodejs-release",
 	"https://mirrors.tuna.tsinghua.edu.cn/nodejs-release",
-	"https://nodejs.org/dist",
 }
 
-// DefaultNpmRegistries is the ordered fallback list of npm registries for CLI installation.
+// DefaultNpmRegistries is the global candidate pool of npm registries for CLI installation.
 var DefaultNpmRegistries = []string{
+	"https://registry.npmjs.org",
 	"https://registry.npmmirror.com",
 	"https://mirrors.cloud.tencent.com/npm",
-	"https://registry.npmjs.org",
 }
 
 // CommandRunner executes external commands; injectable for isolated unit tests.

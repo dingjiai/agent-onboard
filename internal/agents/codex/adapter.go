@@ -51,7 +51,7 @@ func (a *Adapter) Meta() agent.Meta {
 		BinaryName:         BinaryName,
 		NpmPackage:         NpmPackage,
 		ManagedSubdir:      ManagedSubdir,
-		InstallSourceLabel: i18n.T("国内 npm 镜像", "npm mirror"),
+		InstallSourceLabel: i18n.T("npm 软件源", "npm registry"),
 		MinNodeMajor:       MinNodeMajor,
 		Protocol:           provider.ProtocolOpenAIResponses,
 		SensitiveFileNames: []string{authFileName, configFileName},

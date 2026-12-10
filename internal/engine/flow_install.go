@@ -65,7 +65,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	if !selectorShown {
 		e.UI.Banner(
 			i18n.Tf("agent-onboard — %s 一键上手工具", "agent-onboard — %s Quick Onboarding", meta.DisplayName),
-			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 国内镜像直连", "Version %s | Open Source · No Admin", e.Version),
+			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 智能优选高速源", "Version %s | Open Source · No Admin", e.Version),
 		)
 		if meta.MinNodeMajor > 0 {
 			e.UI.Info(i18n.Tf(
@@ -106,7 +106,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		return err
 	}
 
-	e.UI.Step(3, 4, i18n.Tf("准备运行环境、安装 %s 并写入配置（国内镜像直连）", "Install runtime & %s, then write configuration", meta.DisplayName))
+	e.UI.Step(3, 4, i18n.Tf("准备运行环境、安装 %s 并写入配置（自动优选高速源）", "Install runtime & %s, then write configuration", meta.DisplayName))
 	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func (e *Engine) runInstallForAgent(
 
 	if minNode > 0 {
 		if !rep.NodeFound || rep.NodeMajor < minNode {
-			e.UI.Info(i18n.T("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
+			e.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
 			nodeInst := &install.NodeInstaller{
 				AppHome:       e.AppHome,
 				State:         st,
@@ -306,7 +306,7 @@ func (e *Engine) runInstallForAgent(
 	managedGitDir := install.RuntimeDir(e.AppHome, "git")
 	if targetOS == "windows" && meta.NeedsGitBash {
 		if !det.CompanionFound {
-			e.UI.Info(i18n.T("正在从国内镜像下载并配置便携版 Git Bash（免管理员权限）...", "Downloading and setting up portable Git Bash (no admin privileges required)..."))
+			e.UI.Info(i18n.T("正在下载并配置便携版 Git Bash（自动优选高速源 · 免管理员权限）...", "Downloading and setting up portable Git Bash (no admin privileges required)..."))
 			targetArch := ""
 			if rep != nil {
 				targetArch = rep.OS.GOARCH
@@ -369,7 +369,7 @@ func (e *Engine) runInstallForAgent(
 	if needInstall {
 		srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
 		if srcLabel == "" {
-			srcLabel = i18n.T("国内 npm 镜像", "npm mirror")
+			srcLabel = i18n.T("npm 软件源", "npm registry")
 		}
 		e.UI.Info(i18n.Tf("正在通过%s安装 %s...", "Installing %s via %s...",
 			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))

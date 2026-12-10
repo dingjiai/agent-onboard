@@ -98,7 +98,7 @@ func TestRunHostHealthyBlockingClockSkewAndEnvAudit(t *testing.T) {
 		t.Fatalf("expected blocking failure when disk/writable/mirror fail: %+v", repBlock)
 	}
 
-	// 3. TLS certificate clock skew places "系统时间" BEFORE "国内镜像网络"
+	// 3. TLS certificate clock skew places "系统时间" BEFORE "软件源网络"
 	tlsErrClient := &http.Client{
 		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, x509.CertificateInvalidError{Reason: x509.Expired}
@@ -118,12 +118,12 @@ func TestRunHostHealthyBlockingClockSkewAndEnvAudit(t *testing.T) {
 		if it.Name == "系统时间" {
 			timeIdx = i
 		}
-		if it.Name == "国内镜像网络" {
+		if it.Name == "软件源网络" {
 			mirrorIdx = i
 		}
 	}
 	if timeIdx < 0 || mirrorIdx < 0 || timeIdx >= mirrorIdx {
-		t.Fatalf("expected 系统时间 item before 国内镜像网络 on TLS cert expiry: %+v", repTLS.Items)
+		t.Fatalf("expected 系统时间 item before 软件源网络 on TLS cert expiry: %+v", repTLS.Items)
 	}
 }
 
@@ -199,8 +199,8 @@ func TestPromoteMirrorFailureBlockingInEnglishLocale(t *testing.T) {
 	var mirrorBlocked, clockBlocked bool
 	for _, it := range rep.Items {
 		if it.ID == CheckIDMirror {
-			if it.Name != "Package Mirror" {
-				t.Errorf("mirror check Name = %q, want English 'Package Mirror'", it.Name)
+			if it.Name != "Package Registry" {
+				t.Errorf("mirror check Name = %q, want English 'Package Registry'", it.Name)
 			}
 			mirrorBlocked = it.Blocking
 		}
@@ -213,5 +213,70 @@ func TestPromoteMirrorFailureBlockingInEnglishLocale(t *testing.T) {
 	}
 	if !mirrorBlocked || !clockBlocked {
 		t.Fatalf("expected both mirrorBlocked=%v and clockBlocked=%v to be true", mirrorBlocked, clockBlocked)
+	}
+}
+
+func TestRunHostMultiMirrorRacingAndAllFailBlocking(t *testing.T) {
+	netutil.ResetMirrorRankCache()
+	t.Cleanup(netutil.ResetMirrorRankCache)
+
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer deadSrv.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2500 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fastSrv.Close()
+
+	win11 := EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	// 1. Multi-mirror mode succeeds quickly when 1 mirror is fast and others are dead/slow.
+	start := time.Now()
+	rep := RunHost(context.Background(), Options{
+		AppHome:         t.TempDir(),
+		MirrorCheckURLs: []string{deadSrv.URL, slowSrv.URL, fastSrv.URL},
+		HTTPClient:      fastSrv.Client(),
+		OSOverride:      &win11,
+		ProxyOverride:   &direct,
+		EnvAuditFn:      func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		FreeDiskFn:      func(string) (uint64, error) { return 20 << 30, nil },
+		LookToolFn:      func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+	})
+	if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("expected fast multi-mirror race to finish well under 3s, took %v", elapsed)
+	}
+	if !rep.MirrorReachable {
+		t.Fatalf("expected MirrorReachable=true, got report %+v", rep)
+	}
+
+	// 2. All mirrors failing sets MirrorReachable=false and promotes to blocking.
+	repFail := RunHost(context.Background(), Options{
+		AppHome:         t.TempDir(),
+		MirrorCheckURLs: []string{deadSrv.URL, deadSrv.URL + "/404"},
+		HTTPClient:      deadSrv.Client(),
+		OSOverride:      &win11,
+		ProxyOverride:   &direct,
+		EnvAuditFn:      func(string, string) EnvAudit { return EnvAudit{System32InPath: true} },
+		FreeDiskFn:      func(string) (uint64, error) { return 20 << 30, nil },
+		LookToolFn:      func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+	})
+	if repFail.MirrorReachable {
+		t.Fatalf("expected MirrorReachable=false when all candidates fail")
+	}
+	repFail.PromoteMirrorFailureBlocking()
+	if !repFail.HasBlockingFailure() {
+		t.Fatalf("expected PromoteMirrorFailureBlocking to block when all candidates fail")
 	}
 }

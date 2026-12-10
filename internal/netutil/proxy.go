@@ -179,6 +179,16 @@ func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
 	}
 }
 
+func (c ProxyConfig) CacheKey() string {
+	return fmt.Sprintf("%s|%s|%s|%s|%t",
+		strings.TrimSpace(string(c.Mode)),
+		strings.TrimSpace(c.HTTPProxy),
+		strings.TrimSpace(c.HTTPSProxy),
+		strings.TrimSpace(c.Bypass),
+		c.Alive,
+	)
+}
+
 func (c ProxyConfig) ChildProxyEnv() []string {
 	if c.Mode != ProxyModeWinINET || !c.Alive {
 		return nil

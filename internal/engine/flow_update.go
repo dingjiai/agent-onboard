@@ -135,11 +135,13 @@ type CLIUpdateItem struct {
 	Error          error
 }
 
-func (e *Engine) resolvedNpmRegistries() []string {
+func (e *Engine) resolvedNpmRegistries(ctx context.Context, client *http.Client, proxyCfg netutil.ProxyConfig) []string {
 	if explicit := strings.TrimSpace(e.NpmRegistry); explicit != "" {
 		return []string{explicit}
 	}
-	return install.DefaultNpmRegistries
+	return netutil.RankMirrors(ctx, client, install.DefaultNpmRegistries, nil, netutil.RankOptions{
+		CacheKey: proxyCfg.CacheKey(),
+	})
 }
 
 // UpdateInstalledCLIs checks and (when checkOnly is false) incrementally upgrades
@@ -219,7 +221,7 @@ func (e *Engine) updateSingleInstalledCLI(
 		Managed:        managed,
 	}
 
-	remoteVer, _, err := install.FetchLatestNpmVersion(ctx, client, e.resolvedNpmRegistries(), meta.NpmPackage)
+	remoteVer, _, err := install.FetchLatestNpmVersion(ctx, client, e.resolvedNpmRegistries(ctx, client, proxyCfg), meta.NpmPackage)
 	if err != nil {
 		item.Error = fmt.Errorf(i18n.T("检查 %s 最新版本失败：%w", "failed to check latest version of %s: %w"), meta.DisplayName, err)
 		e.UI.Warn(item.Error.Error())

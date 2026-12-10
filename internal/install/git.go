@@ -13,6 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -28,11 +29,11 @@ const (
 	DefaultGitMirrorBase = "https://registry.npmmirror.com/-/binary/git-for-windows"
 )
 
-// DefaultGitMirrors is the ordered domestic-first fallback list of Git for Windows release mirrors.
+// DefaultGitMirrors is the global candidate pool of Git for Windows release mirrors.
 var DefaultGitMirrors = []string{
+	"https://github.com/git-for-windows/git/releases/download",
 	"https://registry.npmmirror.com/-/binary/git-for-windows",
 	"https://npmmirror.com/mirrors/git-for-windows",
-	"https://github.com/git-for-windows/git/releases/download",
 }
 
 var gitVersionProbeTimeout = 10 * time.Second
@@ -109,6 +110,12 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	}
 
 	mirrors := resolveMirrors(g.MirrorBaseURL, g.Mirrors, DefaultGitMirrors, DefaultGitMirrorBase)
+	if strings.TrimSpace(g.MirrorBaseURL) == "" && len(g.Mirrors) == 0 && len(mirrors) > 1 {
+		cacheKey := netutil.ResolveProxy(ctx).CacheKey()
+		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
+			return fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), PinnedGitTag, assetName)
+		}, netutil.RankOptions{CacheKey: cacheKey})
+	}
 	sfxPath, err := g.downloadArchive(ctx, client, mirrors, assetName, expectedHash, paths.cacheDir)
 	if err != nil {
 		return err
@@ -129,7 +136,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 			Cause: err.Error(),
 			Fix: []string{
 				i18n.T("请检查磁盘空间是否充足，或关闭可能拦截 7z 自解压程序的安全软件后重试。", "Check that you have enough disk space, or temporarily disable security software that may block 7z self-extracting archives and retry."),
-				i18n.T("也可手动从 https://npmmirror.com/mirrors/git-for-windows/ 下载安装 Git for Windows。", "You can also manually download and install Git for Windows from https://npmmirror.com/mirrors/git-for-windows/."),
+				i18n.T("也可手动从 https://git-scm.com/downloads/win（或镜像 https://npmmirror.com/mirrors/git-for-windows/）下载安装 Git for Windows。", "You can also manually download and install Git for Windows from https://git-scm.com/downloads/win (or mirror https://npmmirror.com/mirrors/git-for-windows/)."),
 			},
 			Err: err,
 		}

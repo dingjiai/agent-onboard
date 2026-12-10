@@ -88,7 +88,7 @@ func (s NpmAgentSpec) DetectCLI(ctx context.Context, deps RuntimeDeps) *DetectRe
 			ID:     checkID,
 			Name:   label,
 			Status: detect.StatusWarn,
-			Detail: i18n.Tf("未检测到 %s，将自动从国内 npm 镜像安装 %s。", "%s not detected; %s will be installed automatically.", label, s.NpmPackage),
+			Detail: i18n.Tf("未检测到 %s，将自动优选高速软件源安装 %s。", "%s not detected; %s will be installed automatically.", label, s.NpmPackage),
 		})
 	}
 
@@ -111,6 +111,7 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 		State:          st,
 		NpmRegistry:    deps.NpmRegistry,
 		NpmRegistries:  deps.NpmRegistries,
+		HTTPClient:     deps.HTTPClient,
 		ProxyConfig:    deps.ProxyConfig,
 		PathStore:      deps.PathStore,
 		Runner:         deps.Runner,

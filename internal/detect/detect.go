@@ -40,6 +40,14 @@ const (
 	CheckIDWritable     = "dir_writable"
 )
 
+// DefaultMirrorCheckURLs is the global candidate pool probed concurrently by RunHost
+// when neither MirrorCheckURL nor MirrorCheckURLs is explicitly provided.
+var DefaultMirrorCheckURLs = []string{
+	"https://registry.npmjs.org",
+	"https://registry.npmmirror.com",
+	"https://mirrors.cloud.tencent.com/npm",
+}
+
 func windowsTimeSyncFix() string {
 	return i18n.T(
 		"请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。",
@@ -132,10 +140,11 @@ func (r *Report) HasBlockingFailure() bool {
 }
 
 type Options struct {
-	AppHome        string
-	TargetHome     string
-	MirrorCheckURL string
-	HTTPClient     *http.Client
+	AppHome         string
+	TargetHome      string
+	MirrorCheckURL  string
+	MirrorCheckURLs []string
+	HTTPClient      *http.Client
 	OSOverride     *OSInfo
 	ProxyOverride  *netutil.ProxyConfig
 	EnvAuditFn     func(appHome, targetHome string) EnvAudit
@@ -248,10 +257,15 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	r.Proxy = proxyCfg
 	r.Items = append(r.Items, buildProxyCheckItem(proxyCfg))
 
-	// 5 & 6. Run Domestic Mirror Reachability concurrently with local Node.js Runtime detection.
-	mirrorURL := opts.MirrorCheckURL
-	if mirrorURL == "" {
-		mirrorURL = DefaultNpmMirror
+	// 5 & 6. Run Package Registry Reachability concurrently with local Node.js Runtime detection.
+	explicitMirrorURL := strings.TrimSpace(opts.MirrorCheckURL)
+	var mirrorCandidates []string
+	if explicitMirrorURL == "" {
+		if len(opts.MirrorCheckURLs) > 0 {
+			mirrorCandidates = append([]string(nil), opts.MirrorCheckURLs...)
+		} else {
+			mirrorCandidates = append([]string(nil), DefaultMirrorCheckURLs...)
+		}
 	}
 	client := opts.HTTPClient
 	createdClient := false
@@ -265,6 +279,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	}
 
 	type mirrorResult struct {
+		url        string
 		dateHdr    string
 		statusCode int
 		err        error
@@ -274,8 +289,32 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		if createdClient {
 			defer client.CloseIdleConnections()
 		}
-		d, code, err := checkURLReachable(ctx, client, mirrorURL)
-		mirrorCh <- mirrorResult{dateHdr: d, statusCode: code, err: err}
+		if explicitMirrorURL != "" {
+			probeCtx, cancel := context.WithTimeout(ctx, mirrorProbeTimeout)
+			res := netutil.ProbeURL(probeCtx, client, explicitMirrorURL)
+			cancel()
+			mirrorCh <- mirrorResult{
+				url:        explicitMirrorURL,
+				dateHdr:    res.DateHeader,
+				statusCode: res.StatusCode,
+				err:        res.Err,
+			}
+			return
+		}
+		res, err := netutil.RaceFirstReachable(ctx, client, mirrorCandidates, mirrorProbeTimeout)
+		if err == nil {
+			netutil.WarmMirrorRankCacheForClient(client, proxyCfg.CacheKey(), mirrorCandidates, res.URL, 0)
+		}
+		chosenURL := res.URL
+		if chosenURL == "" && len(mirrorCandidates) > 0 {
+			chosenURL = mirrorCandidates[0]
+		}
+		mirrorCh <- mirrorResult{
+			url:        chosenURL,
+			dateHdr:    res.DateHeader,
+			statusCode: res.StatusCode,
+			err:        err,
+		}
 	}()
 
 	var extraNodeDirs []string
@@ -296,7 +335,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 
 	mr := <-mirrorCh
 	dateHdr, statusCode, reachErr := mr.dateHdr, mr.statusCode, mr.err
-	safeMirror := redact.ScrubText(redact.StripURLCredentials(mirrorURL))
+	safeMirror := redact.ScrubText(redact.StripURLCredentials(mr.url))
 	if reachErr != nil {
 		if netutil.IsClockSkewTLSError(reachErr) {
 			r.ClockSkew = ClockSkewInfo{Checked: true, Skewed: true, Source: "tls_cert"}
@@ -312,9 +351,9 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			})
 		}
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
-		detail := i18n.Tf("无法连接国内镜像 %s（%v）", "Unable to reach package mirror %s (%v)", safeMirror, reachErr)
+		detail := i18n.Tf("无法连接软件源 %s（%v）", "Unable to reach package registry %s (%v)", safeMirror, reachErr)
 		if cat != "" {
-			detail = i18n.Tf("无法连接国内镜像 %s [%s]（%v）", "Unable to reach package mirror %s [%s] (%v)", safeMirror, cat, reachErr)
+			detail = i18n.Tf("无法连接软件源 %s [%s]（%v）", "Unable to reach package registry %s [%s] (%v)", safeMirror, cat, reachErr)
 		}
 		if hint == "" {
 			hint = i18n.T(
@@ -322,7 +361,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				"Check your network connection, system clock, and whether a proxy or firewall is blocking HTTPS traffic.",
 			)
 		}
-		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("国内镜像网络", "Package Mirror"), Status: StatusFail, Detail: detail, Fix: hint})
+		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("软件源网络", "Package Registry"), Status: StatusFail, Detail: detail, Fix: hint})
 	} else {
 		r.MirrorReachable = true
 		r.ClockSkew = evaluateClockSkew(dateHdr, statusCode, nowFn())
@@ -351,11 +390,11 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Fix: windowsTimeSyncFix(),
 			})
 		}
-		detail := i18n.Tf("国内直连正常（%s）", "Direct connection OK (%s)", safeMirror)
+		detail := i18n.Tf("直连正常（%s）", "Direct connection OK (%s)", safeMirror)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
-			detail = i18n.Tf("国内镜像连通正常（%s，经代理）", "Mirror reachable via proxy (%s)", safeMirror)
+			detail = i18n.Tf("连通正常（%s，经代理）", "Reachable via proxy (%s)", safeMirror)
 		}
-		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("国内镜像网络", "Package Mirror"), Status: StatusPass, Detail: detail})
+		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("软件源网络", "Package Registry"), Status: StatusPass, Detail: detail})
 	}
 
 	if nodeOK {
@@ -373,7 +412,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Name:   CheckNameNodeJS,
 				Status: StatusWarn,
 				Detail: i18n.Tf(
-					"已检测到 %s，低于要求的 v%d，将自动从国内镜像安装便携版 Node LTS。",
+					"已检测到 %s，低于要求的 v%d，将自动优选高速软件源安装便携版 Node LTS。",
 					"Detected %s (requires v%d+); a portable Node LTS runtime will be installed automatically.",
 					nodeVer, MinNodeMajor,
 				),
@@ -385,7 +424,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			Name:   CheckNameNodeJS,
 			Status: StatusWarn,
 			Detail: i18n.T(
-				"未检测到 Node.js，将自动从国内镜像安装免管理员便携版 Node LTS。",
+				"未检测到 Node.js，将自动优选高速软件源安装免管理员便携版 Node LTS。",
 				"Node.js not detected; a portable Node LTS runtime will be installed automatically without admin privileges.",
 			),
 		})
@@ -524,50 +563,6 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 			return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("未启用系统代理（直连；检测到 PAC：%s）", "Direct connection (PAC detected: %s)", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
 		}
 		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.T("未启用系统代理（直连）", "Direct connection (no system proxy)")}
-	}
-}
-
-func checkURLReachable(ctx context.Context, client *http.Client, targetURL string) (string, int, error) {
-	totalCtx, cancelTotal := context.WithTimeout(ctx, mirrorProbeTimeout)
-	defer cancelTotal()
-	probe := func(method string) (string, int, error) {
-		req, err := http.NewRequestWithContext(totalCtx, method, targetURL, nil)
-		if err != nil {
-			return "", 0, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", 0, err
-		}
-		d, code := resp.Header.Get("Date"), resp.StatusCode
-		_ = resp.Body.Close()
-		return d, code, nil
-	}
-
-	dateHdr, code, err := probe(http.MethodHead)
-	if err != nil {
-		if totalCtx.Err() != nil {
-			return "", 0, err
-		}
-		if dateHdr, code, err = probe(http.MethodGet); err != nil {
-			return "", 0, err
-		}
-	} else if totalCtx.Err() == nil && (code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented ||
-		code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons) {
-		if dateHdr, code, err = probe(http.MethodGet); err != nil {
-			return "", 0, err
-		}
-	}
-
-	switch {
-	case code == http.StatusProxyAuthRequired:
-		return dateHdr, code, fmt.Errorf("HTTP %d (proxy authentication required)", code)
-	case code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons:
-		return dateHdr, code, fmt.Errorf("HTTP %d (mirror access denied or blocked by firewall/WAF)", code)
-	case code >= 500:
-		return dateHdr, code, fmt.Errorf("HTTP %d", code)
-	default:
-		return dateHdr, code, nil
 	}
 }
 

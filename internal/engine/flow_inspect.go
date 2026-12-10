@@ -358,7 +358,7 @@ func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]CLIUpdateIn
 
 	proxyCfg := e.resolveProxy(checkCtx)
 	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
-	registries := e.resolvedNpmRegistries()
+	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
 	targetOS := e.resolvedTargetOS(nil)
 
 	type target struct {
@@ -425,7 +425,7 @@ func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSum
 		proxyCfg = rep.Proxy
 	}
 	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
-	registries := e.resolvedNpmRegistries()
+	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
 
 	type targetRef struct {
 		agentIdx  int

@@ -824,7 +824,7 @@ func (e *Engine) selectAgentForOnboarding(ctx context.Context, showBanner bool) 
 	if showBanner {
 		e.UI.Banner(
 			i18n.T("agent-onboard — AI 编程助手一键上手工具", "agent-onboard — AI Coding Assistant Onboarding"),
-			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 国内镜像直连", "Version %s | Open Source · No Admin", e.Version),
+			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 智能优选高速源", "Version %s | Open Source · No Admin", e.Version),
 		)
 		e.UI.Info(i18n.T("接下来将自动完成：环境体检 → 安装运行环境与所选助手 → 写入配置。", "Next steps: Environment check -> Install runtime & assistant -> Write config."))
 		e.UI.Info(i18n.T("全程不需要管理员权限、不修改系统目录，API Key 仅保存在本机，绝不上传。", "No admin privileges required. Your API Key stays local and is never uploaded."))
