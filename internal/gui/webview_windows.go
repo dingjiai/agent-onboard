@@ -301,6 +301,8 @@ func registerNativeWindowClass(hInstance uintptr) error {
 			LpszClassName: className,
 		}
 		atom, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		runtime.KeepAlive(className)
+		runtime.KeepAlive(&wc)
 		if atom == 0 {
 			wndClassRegErr = fmt.Errorf("RegisterClassExW failed: %w", callErr)
 		}
@@ -317,10 +319,12 @@ func applyWin11FrameEffects(hwnd uintptr) {
 			uintptr(unsafe.Pointer(&pref)),
 			unsafe.Sizeof(pref),
 		)
+		runtime.KeepAlive(&pref)
 	}
 	if procDwmExtendFrameIntoClientArea.Find() == nil {
 		m := dwmMargins{Left: 0, Right: 0, Top: 1, Bottom: 0}
 		_, _, _ = procDwmExtendFrameIntoClientArea.Call(hwnd, uintptr(unsafe.Pointer(&m)))
+		runtime.KeepAlive(&m)
 	}
 }
 
@@ -418,6 +422,8 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		hInstance,
 		0,
 	)
+	runtime.KeepAlive(className)
+	runtime.KeepAlive(titlePtr)
 	if hwnd == 0 {
 		return fmt.Errorf("CreateWindowExW failed: %w", createErr)
 	}

@@ -109,6 +109,10 @@ func (e *Engine) effectiveAgentProxy(ctx context.Context, cur config.NetworkStat
 }
 
 func (e *Engine) DiagnoseAgentNetwork(ctx context.Context, agentID, overrideProxyURL string) (*AgentNetworkDiagnosis, error) {
+	return e.DiagnoseAgentNetworkWithOptions(ctx, agentID, "", overrideProxyURL)
+}
+
+func (e *Engine) DiagnoseAgentNetworkWithOptions(ctx context.Context, agentID, modeOverride, overrideProxyURL string) (*AgentNetworkDiagnosis, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
 	}
@@ -126,7 +130,31 @@ func (e *Engine) DiagnoseAgentNetwork(ctx context.Context, agentID, overrideProx
 	}
 	sysProxy := e.resolveProxy(ctx)
 	probeProxy := e.effectiveAgentProxy(ctx, cur)
-	if ov := strings.TrimSpace(overrideProxyURL); ov != "" {
+	if trimmedMode := strings.TrimSpace(modeOverride); trimmedMode != "" {
+		normMode, mErr := config.NormalizeNetworkMode(config.NetworkMode(trimmedMode))
+		if mErr != nil {
+			return nil, mErr
+		}
+		switch normMode {
+		case config.NetworkModeDirect:
+			probeProxy = netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		case config.NetworkModeInherit:
+			probeProxy = sysProxy
+		case config.NetworkModeProxy:
+			ov := strings.TrimSpace(overrideProxyURL)
+			if ov == "" {
+				return nil, &ui.UserError{
+					Title: i18n.T("请输入独立代理地址", "Proxy URL is required"),
+					Cause: i18n.T("独立代理模式下必须填写 HTTP 代理地址才能测速。", "An HTTP proxy URL is required to run network probe in proxy mode."),
+					Fix:   []string{i18n.T("请输入有效的 HTTP 代理地址（例如 http://127.0.0.1:7897）后重试。", "Enter a valid HTTP proxy URL (e.g. http://127.0.0.1:7897) and try again.")},
+				}
+			}
+			e.registerProxySecrets(ov)
+			if probeProxy, err = netutil.NewExplicitProxyConfig(ov, ""); err != nil {
+				return nil, err
+			}
+		}
+	} else if ov := strings.TrimSpace(overrideProxyURL); ov != "" {
 		e.registerProxySecrets(ov)
 		if probeProxy, err = netutil.NewExplicitProxyConfig(ov, ""); err != nil {
 			return nil, err
@@ -199,13 +227,13 @@ func (e *Engine) ConfigureAgentNetwork(ctx context.Context, agentID string, opts
 				_, _, isCompanion := e.lookupCompanion(strings.ToLower(strings.TrimSpace(agentID)))
 				if isCompanion {
 					res.Warnings = append(res.Warnings, i18n.T(
-						"提示：Microsoft Store 商店版 Codex App 桌面端由系统进程激活，网络策略跟随 Windows 系统代理；直装桌面端或命令行通过 agent-onboard 启动时会自动注入此处配置。",
-						"Note: Microsoft Store Codex App is activated by the OS and follows Windows system proxy; direct desktop installs and CLI launched via agent-onboard inherit this per-assistant setting.",
+						"Microsoft Store 商店版 Codex App 桌面端由系统进程激活，网络策略跟随 Windows 系统代理；直装桌面端或命令行通过 agent-onboard 启动时会自动注入此处配置。",
+						"Microsoft Store Codex App is activated by the OS and follows Windows system proxy; direct desktop installs and CLI launched via agent-onboard inherit this per-assistant setting.",
 					))
 				} else if adapter.Meta().ID == "codex" && (e.managedInstallDirForAdapter(adapter) == "" || !strings.EqualFold(e.resolvedTargetOS(nil), "windows")) {
 					res.Warnings = append(res.Warnings, i18n.T(
-						"提示：当前 Codex CLI 未检测到 Windows 托管启动垫片；通过 agent-onboard workspace 启动时此网络策略立即生效，外部终端直接运行 codex 时将跟随系统代理。",
-						"Note: No Windows managed launcher shim was detected for Codex CLI; this network policy applies when launched via `agent-onboard workspace`, while running `codex` directly in an external terminal follows the system proxy.",
+						"当前 Codex CLI 未检测到 Windows 托管启动垫片；通过 agent-onboard workspace 启动时此网络策略立即生效，外部终端直接运行 codex 时将跟随系统代理。",
+						"No Windows managed launcher shim was detected for Codex CLI; this network policy applies when launched via `agent-onboard workspace`, while running `codex` directly in an external terminal follows the system proxy.",
 					))
 				}
 			}

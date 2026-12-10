@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -82,9 +84,11 @@ type Server struct {
 	shutdownCh       chan struct{}
 	cancelRun        context.CancelFunc
 
-	opMu   sync.Mutex
-	opBusy atomic.Bool
-	hub    *logHub
+	opMu                sync.Mutex
+	opBusy              atomic.Bool
+	closing             atomic.Bool
+	purgeWebViewOnClose atomic.Bool
+	hub                 *logHub
 
 	stageMu          sync.Mutex
 	stageFetchMu     sync.Mutex
@@ -234,6 +238,11 @@ func (s *Server) Close() error {
 			select {
 			case <-s.nativeDone:
 			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+		if s.purgeWebViewOnClose.Load() {
+			if td := strings.TrimSpace(os.TempDir()); td != "" {
+				_ = fsutil.RemoveAllWithRetry(filepath.Join(td, "agent-onboard-wv2"))
 			}
 		}
 		close(s.shutdownCh)
@@ -536,18 +545,27 @@ func (bw *beforeWriteResponseWriter) Write(p []byte) (int, error) {
 
 func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func(http.ResponseWriter)) {
 	s.opMu.Lock()
+	if s.closing.Load() {
+		s.opMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": i18n.T("服务正在关闭，无法启动新任务", "Server is shutting down; cannot start a new task")})
+		return
+	}
 	if s.opBusy.Load() {
 		s.opMu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": i18n.T("当前已有任务正在执行，请等待完成", "Another task is already running; please wait")})
 		return
 	}
 	s.opBusy.Store(true)
-	s.opMu.Unlock()
 	s.hub.BroadcastStatus(true)
+	s.opMu.Unlock()
 	releaseBusy := sync.OnceFunc(func() {
 		s.touchClient()
-		s.opBusy.Store(false)
-		s.hub.BroadcastStatus(false)
+		s.opMu.Lock()
+		if !s.closing.Load() {
+			s.opBusy.Store(false)
+			s.hub.BroadcastStatus(false)
+		}
+		s.opMu.Unlock()
 	})
 	defer releaseBusy()
 	fn(&beforeWriteResponseWriter{ResponseWriter: w, beforeWrite: releaseBusy})
@@ -740,11 +758,12 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNetworkDiagnose(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Agent    string `json:"agent"`
+		Mode     string `json:"mode"`
 		ProxyURL string `json:"proxy_url"`
 	}
 	if decodeOrBadRequest(w, r, &req) {
 		s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-			if diag, err := s.eng.DiagnoseAgentNetwork(r.Context(), req.Agent, req.ProxyURL); err != nil {
+			if diag, err := s.eng.DiagnoseAgentNetworkWithOptions(r.Context(), req.Agent, req.Mode, req.ProxyURL); err != nil {
 				writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			} else {
 				writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "diagnosis": diag})
@@ -836,12 +855,20 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		_, err := s.eng.RunDoctorWithOptions(r.Context(), engine.DoctorOptions{Bundle: true})
+		bundlePath, err := s.eng.ExportDiagnosticBundle(r.Context(), engine.DoctorOptions{Bundle: true})
 		var ue *ui.UserError
 		if errors.As(err, &ue) && ue.ExitCode == ui.ExitEnvBlocked {
 			err = nil
 		}
-		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		resp := map[string]any{"ok": true}
+		if strings.TrimSpace(bundlePath) != "" {
+			resp["bundle_path"] = bundlePath
+		}
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 
@@ -849,7 +876,10 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CheckOnly bool `json:"check_only"`
 	}
-	_ = decodeJSONBody(r, &req)
+	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("请求参数格式错误", "Invalid request payload")})
+		return
+	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		opCtx := r.Context()
 		if req.CheckOnly {
@@ -928,6 +958,8 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.All || fullTeardown {
+			s.purgeWebViewOnClose.Store(true)
+			s.closing.Store(true)
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_exit": true})
 			go func() {
 				time.Sleep(300 * time.Millisecond)
@@ -966,6 +998,7 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 			s.pendingRestartFn = func() { _ = spawner(targetExe, x, y, hasPos) }
 			s.stageMu.Unlock()
 		}
+		s.closing.Store(true)
 		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "reloading": true, "version": res.RemoteVersion})
 		if flusher, ok := rw.(http.Flusher); ok {
 			flusher.Flush()
@@ -986,6 +1019,14 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	s.opMu.Lock()
+	if s.opBusy.Load() && !s.closing.Load() {
+		s.opMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": i18n.T("当前已有任务正在执行，请等待完成后再退出", "Another task is running; wait for completion before shutting down")})
+		return
+	}
+	s.closing.Store(true)
+	s.opMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	go func() {
 		time.Sleep(150 * time.Millisecond)
@@ -1055,13 +1096,25 @@ func writeSSE(w io.Writer, event string, data any) {
 	}
 }
 
-func decodeJSONBody(r *http.Request, dst any) error {
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	defer r.Body.Close()
-	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
+	limited := http.MaxBytesReader(w, r.Body, 1<<20)
+	dec := json.NewDecoder(limited)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing JSON token")
+		}
+		return err
+	}
+	return nil
 }
 
 func decodeOrBadRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if err := decodeJSONBody(r, dst); err != nil {
+	if err := decodeJSONBody(w, r, dst); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("请求参数格式错误", "Invalid request payload")})
 		return false
 	}

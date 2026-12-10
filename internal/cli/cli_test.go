@@ -1361,3 +1361,35 @@ func TestCLINetworkAndLoginParsingAndDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestBatch3CLISymmetryHelpVersionNetworkLogin(t *testing.T) {
+	// 1. `help <subcommand>` routes to subcommand topic; unknown topic fails.
+	inv, err := Parse([]string{"help", "doctor"})
+	if err != nil || !inv.ShowHelp || inv.HelpTopic != CommandDoctor {
+		t.Fatalf("expected help doctor -> CommandDoctor, got inv=%+v err=%v", inv, err)
+	}
+	if _, err := Parse([]string{"help", "nonexistent"}); err == nil {
+		t.Fatal("expected error for unknown help topic")
+	}
+
+	// 2. `version` rejects unexpected extra arguments.
+	if _, err := Parse([]string{"version", "--bogus"}); err == nil {
+		t.Fatal("expected error for `version --bogus`")
+	}
+	if inv, err := Parse([]string{"version"}); err != nil || !inv.ShowVersion {
+		t.Fatalf("expected `version` to succeed, got inv=%+v err=%v", inv, err)
+	}
+
+	// 3. `network --yes` and `login --yes` are accepted for scripting symmetry.
+	if _, err := Parse([]string{"network", "--agent", "claude", "--direct", "--yes"}); err != nil {
+		t.Fatalf("expected `network --yes` to succeed, got %v", err)
+	}
+	if _, err := Parse([]string{"login", "--agent", "codex", "--prepare-only", "--yes"}); err != nil {
+		t.Fatalf("expected `login --yes` to succeed, got %v", err)
+	}
+
+	// 4. `login --agent claude --device-auth` must fail fast at parse time.
+	if _, err := Parse([]string{"login", "--agent", "claude", "--device-auth"}); err == nil {
+		t.Fatal("expected `login --agent claude --device-auth` to fail")
+	}
+}

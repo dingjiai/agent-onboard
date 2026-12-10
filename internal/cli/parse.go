@@ -150,12 +150,14 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"network": {
 		kind: CommandNetwork, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			var compatYes bool
 			fs.Var(&nonEmptyStringFlag{target: &inv.Network.ProxyURL, name: "--proxy"}, "proxy", "")
 			fs.StringVar(&inv.Network.NoProxy, "no-proxy", "", "")
 			fs.BoolVar(&inv.Network.Direct, "direct", false, "")
 			fs.BoolVar(&inv.Network.OfflineTuning, "offline-tuning", false, "")
 			fs.BoolVar(&inv.Network.Inherit, "inherit", false, "")
 			fs.BoolVar(&inv.Network.JSON, "json", false, "")
+			fs.BoolVar(&compatYes, "yes", false, "")
 		},
 		finalize: func(inv *Invocation) {
 			inv.Network.Agent, inv.Network.ProxyURL, inv.Network.NoProxy = inv.Agent, strings.TrimSpace(inv.Network.ProxyURL), strings.TrimSpace(inv.Network.NoProxy)
@@ -166,10 +168,18 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"login": {
 		kind: CommandLogin, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
+			var compatYes bool
 			fs.BoolVar(&inv.Login.DeviceAuth, "device-auth", false, "")
 			fs.BoolVar(&inv.Login.PrepareOnly, "prepare-only", false, "")
+			fs.BoolVar(&compatYes, "yes", false, "")
 		},
 		finalize: func(inv *Invocation) { inv.Login.AgentID = inv.Agent },
+		validate: func(inv *Invocation) error {
+			if inv.Login.DeviceAuth && strings.EqualFold(strings.TrimSpace(inv.Agent), "claude") {
+				return flagError("login", errors.New(i18n.T("--device-auth 仅支持 Codex CLI，Claude Code 不支持设备码登录", "--device-auth is only supported for Codex CLI, not Claude Code")))
+			}
+			return nil
+		},
 	},
 	"gui": {
 		kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
@@ -319,9 +329,29 @@ func Parse(args []string) (Invocation, error) {
 
 	first := strings.TrimSpace(rest[0])
 	if isRootSwitchToken(first, "help", "h") {
+		if strings.EqualFold(first, "help") && len(rest) > 1 {
+			if len(rest) > 2 {
+				return errInvocation(CommandHelp, false, false), flagError("help", errors.New(i18n.T("help 命令最多接受一个子命令名称", "help accepts at most one subcommand name")))
+			}
+			target := strings.ToLower(strings.TrimSpace(rest[1]))
+			if spec, ok := subcmdSpecs[target]; ok {
+				return helpInvocation(CommandHelp, spec.kind), nil
+			}
+			return errInvocation(CommandHelp, false, false), &ui.UserError{
+				Title: i18n.T("未知的帮助主题", "Unknown help topic"),
+				Cause: i18n.Tf("未找到名为 %q 的子命令帮助。", "No help topic found for subcommand %q.", target),
+				Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用子命令。", "Run agent-onboard --help to see all available subcommands.")},
+			}
+		}
 		return helpInvocation(CommandHelp, CommandDefault), nil
 	}
 	if isRootSwitchToken(first, "version", "v", "V") {
+		if len(rest) > 1 {
+			if len(rest) == 2 && isRootSwitchToken(rest[1], "help", "h") {
+				return helpInvocation(CommandHelp, CommandDefault), nil
+			}
+			return errInvocation(CommandVersion, false, false), flagError("version", errors.New(i18n.T("version 命令不接受额外参数", "version does not accept extra arguments")))
+		}
 		return Invocation{Command: CommandVersion, ShowVersion: true}, nil
 	}
 

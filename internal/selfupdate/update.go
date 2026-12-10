@@ -167,10 +167,11 @@ func ResolveManifestURLs(cfg Config) (urls []string, allowLoopbackHTTP bool) {
 		}
 	}
 	if envManifest := strings.TrimSpace(getenv("AGENT_ONBOARD_MANIFEST_URL")); envManifest != "" {
-		return []string{envManifest}, cfg.AllowLoopbackHTTP
+		return []string{envManifest}, cfg.AllowLoopbackHTTP || IsStrictLoopbackHTTPURL(envManifest)
 	}
 	if envMirror := strings.TrimSpace(getenv("AGENT_ONBOARD_MIRROR")); envMirror != "" {
-		return []string{ManifestURLFromBase(envMirror)}, cfg.AllowLoopbackHTTP
+		manifestURL := ManifestURLFromBase(envMirror)
+		return []string{manifestURL}, cfg.AllowLoopbackHTTP || IsStrictLoopbackHTTPURL(manifestURL)
 	}
 
 	allowLoopbackHTTP = cfg.AllowLoopbackHTTP

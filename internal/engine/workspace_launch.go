@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -46,8 +47,49 @@ func formatPowerShellLaunchCommand(targetBin string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
+func quoteCmdArg(arg string) (string, error) {
+	if strings.ContainsAny(arg, "\r\n\x00") {
+		return "", errors.New(i18n.T("启动参数包含非法换行或空字符", "launch argument contains illegal newline or NUL byte"))
+	}
+	return `"` + strings.ReplaceAll(arg, `"`, `""`) + `"`, nil
+}
+
 func formatCmdLaunchArgs(targetBin string, args []string) []string {
-	return append([]string{"/k", targetBin}, args...)
+	parts := make([]string, 0, len(args)+1)
+	if q, err := quoteCmdArg(targetBin); err == nil {
+		parts = append(parts, q)
+	} else {
+		parts = append(parts, targetBin)
+	}
+	for _, a := range args {
+		if q, err := quoteCmdArg(a); err == nil {
+			parts = append(parts, q)
+		} else {
+			parts = append(parts, a)
+		}
+	}
+	return []string{"/d", "/s", "/k", strings.Join(parts, " ")}
+}
+
+func formatCmdLaunchCommandLine(cmdExe, targetBin string, args []string) (string, error) {
+	quotedExe, err := quoteCmdArg(cmdExe)
+	if err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(args)+1)
+	quotedBin, err := quoteCmdArg(targetBin)
+	if err != nil {
+		return "", err
+	}
+	parts = append(parts, quotedBin)
+	for _, a := range args {
+		qa, aErr := quoteCmdArg(a)
+		if aErr != nil {
+			return "", aErr
+		}
+		parts = append(parts, qa)
+	}
+	return quotedExe + ` /d /s /k "` + strings.Join(parts, " ") + `"`, nil
 }
 
 func posixSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -84,7 +126,10 @@ func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) s
 	for _, a := range req.Args {
 		cmdParts = append(cmdParts, posixSingleQuote(a))
 	}
-	return strings.Join(append(parts, "cd "+posixSingleQuote(req.WorkspaceDir), strings.Join(cmdParts, " ")), " && ")
+	if wsDir := strings.TrimSpace(req.WorkspaceDir); wsDir != "" {
+		parts = append(parts, "cd "+posixSingleQuote(wsDir))
+	}
+	return strings.Join(append(parts, strings.Join(cmdParts, " ")), " && ")
 }
 
 func (e *Engine) resolveDefaultWorkspaceDir() (string, error) {
@@ -407,6 +452,14 @@ func (e *Engine) launchClientInternal(ctx context.Context, agentID, clientID str
 }
 
 func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) (string, error) {
+	launchFn := e.LaunchWorkspaceFn
+	if launchFn == nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return "", &ui.UserError{
+			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
+			Cause: i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"),
+			Fix:   []string{i18n.Tf("请手动在终端中输入 %s 启动。", "Run `%s` directly in your terminal.", adapter.Meta().BinaryName)},
+		}
+	}
 	workspaceDir, err := e.resolveDefaultWorkspaceDir()
 	if err != nil || strings.TrimSpace(workspaceDir) == "" {
 		return "", &ui.UserError{
@@ -424,7 +477,6 @@ func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.R
 	}
 
 	req := e.buildWorkspaceLaunchRequest(adapter, rep, det, workspaceDir)
-	launchFn := e.LaunchWorkspaceFn
 	if launchFn == nil {
 		launchFn = defaultLaunchWorkspace
 	}

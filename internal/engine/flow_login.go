@@ -260,8 +260,8 @@ func (e *Engine) appendOfficialLoginWarnings(ctx context.Context, adapter agent.
 	} else if e.DetectOpts != nil && e.DetectOpts.EnvAuditFn != nil {
 		auditFn = e.DetectOpts.EnvAuditFn
 	}
-	if names, cmds := formatRegistryConflicts(filterRegistryConflicts(auditFn(e.AppHome, "").RegistryEnvConflicts, adapter.Meta().ConflictEnvVars)); names != "" {
-		warn(i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove: %s", names, cmds))
+	if names, cmds, adminHint := formatRegistryConflicts(filterRegistryConflicts(auditFn(e.AppHome, "").RegistryEnvConflicts, adapter.Meta().ConflictEnvVars)); names != "" {
+		warn(i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理%s：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove%s: %s", names, adminHint, cmds))
 	}
 	if skipProbe {
 		return
@@ -301,6 +301,15 @@ func (e *Engine) defaultLoginExec(ctx context.Context, bin string, args, env []s
 func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) error {
 	if err := e.ensureDefaults(); err != nil {
 		return err
+	}
+	if !e.UI.IsTTY() && !opts.PrepareOnly && e.LoginExecFn == nil {
+		return &ui.UserError{
+			Title: i18n.T("非交互终端无法直接执行官方 OAuth 登录", "Cannot run interactive official OAuth login in a non-interactive terminal"),
+			Cause: i18n.T("官方账号登录需要交互式终端或浏览器回调，当前标准输入并非交互式终端（TTY）。", "Official login requires an interactive terminal or browser callback, but stdin is not a TTY."),
+			Fix: []string{
+				i18n.T("请在交互式终端中运行 `agent-onboard login`，或在自动化脚本中使用 `--prepare-only` 仅清理冲突配置。", "Run `agent-onboard login` in an interactive terminal, or pass `--prepare-only` in automation to only clear conflicting configs."),
+			},
+		}
 	}
 	targetID, ok, err := e.resolveCLIAgentOrPrompt(opts.AgentID, false)
 	if err != nil || !ok {

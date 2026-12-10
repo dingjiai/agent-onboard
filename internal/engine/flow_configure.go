@@ -521,13 +521,25 @@ func (e *Engine) prepareConfigurationWithSecret(
 			return nil, false, ctx.Err()
 		}
 		if rawBase == "" {
-			var pErr error
-			rawBase, pErr = e.UI.PromptLine(basePrompt)
-			if pErr != nil {
-				return nil, false, pErr
-			}
-			if strings.TrimSpace(rawBase) == "" && savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
-				rawBase = strings.TrimSpace(savedCfg.BaseURL)
+			if !e.UI.IsTTY() {
+				if savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
+					rawBase = strings.TrimSpace(savedCfg.BaseURL)
+				} else {
+					return nil, false, &ui.UserError{
+						Title: i18n.T("非交互模式下缺少 API 接口地址（BaseURL）", "Missing API Base URL in non-interactive mode"),
+						Cause: i18n.T("当前终端不可交互，且未提供 BaseURL 参数或已保存配置。", "Terminal is non-interactive and no Base URL was provided."),
+						Fix:   []string{i18n.T("请通过 --base-url <URL> 或环境变量 AGENT_ONBOARD_BASE_URL 传入接口地址后重试。", "Pass --base-url <URL> or set AGENT_ONBOARD_BASE_URL and try again.")},
+					}
+				}
+			} else {
+				var pErr error
+				rawBase, pErr = e.UI.PromptLine(basePrompt)
+				if pErr != nil {
+					return nil, false, pErr
+				}
+				if strings.TrimSpace(rawBase) == "" && savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
+					rawBase = strings.TrimSpace(savedCfg.BaseURL)
+				}
 			}
 		}
 
@@ -599,6 +611,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 					Title: i18n.T("已更换接口地址，请重新输入 API Key", "Base URL changed; please enter API Key"),
 					Cause: i18n.T("为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。", "To prevent leaking an existing key to a new endpoint, reusing a saved key across different Base URLs is disallowed."),
 					Fix:   []string{i18n.T("请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。", "Provide the API Key for the new Base URL (or via AGENT_ONBOARD_API_KEY) and retry.")},
+				}
+			} else if !e.UI.IsTTY() {
+				return nil, false, &ui.UserError{
+					Title: i18n.T("非交互模式下缺少 API Key", "Missing API Key in non-interactive mode"),
+					Cause: i18n.T("当前终端不可交互，且未检测到环境变量 AGENT_ONBOARD_API_KEY。", "Terminal is non-interactive and AGENT_ONBOARD_API_KEY is not set."),
+					Fix:   []string{i18n.T("请设置环境变量 AGENT_ONBOARD_API_KEY 后重试，或在交互终端中运行。", "Set AGENT_ONBOARD_API_KEY and retry, or run in an interactive terminal.")},
 				}
 			} else {
 				keyPrompt := i18n.T("请粘贴你的 API Key（输入时已关闭回显，回车确认）：", "Paste your API Key (input hidden, press Enter): ")

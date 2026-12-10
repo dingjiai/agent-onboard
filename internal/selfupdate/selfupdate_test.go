@@ -518,3 +518,28 @@ func TestStageFallsBackToRawBinaryWhenZipDownloadFails(t *testing.T) {
 		t.Fatalf("unexpected fallback binary content: %q (err=%v)", string(got), err)
 	}
 }
+
+func TestBatch3EnvManifestLoopbackPolicy(t *testing.T) {
+	urls, allow := ResolveManifestURLs(Config{
+		Getenv: func(k string) string {
+			if k == "AGENT_ONBOARD_MANIFEST_URL" {
+				return "http://127.0.0.1:18080/manifest.json"
+			}
+			return ""
+		},
+	})
+	if !allow || len(urls) != 1 || urls[0] != "http://127.0.0.1:18080/manifest.json" {
+		t.Fatalf("expected loopback AGENT_ONBOARD_MANIFEST_URL allowed, got urls=%v allow=%v", urls, allow)
+	}
+	_, allowRemote := ResolveManifestURLs(Config{
+		Getenv: func(k string) string {
+			if k == "AGENT_ONBOARD_MANIFEST_URL" {
+				return "http://example.com/manifest.json"
+			}
+			return ""
+		},
+	})
+	if allowRemote {
+		t.Fatal("expected non-loopback HTTP AGENT_ONBOARD_MANIFEST_URL to remain disallowed")
+	}
+}

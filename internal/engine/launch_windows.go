@@ -33,16 +33,22 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	}
 
 	var c *exec.Cmd
+	attr := &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 	if psExe != "" {
 		psCmd := formatPowerShellLaunchCommand(targetBin, req.Args)
 		c = exec.Command(psExe, "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", psCmd)
 	} else {
 		cmdExe := cmdutil.ResolveSystemExe(nil, "cmd.exe")
-		c = exec.Command(cmdExe, formatCmdLaunchArgs(targetBin, req.Args)...)
+		cmdLine, err := formatCmdLaunchCommandLine(cmdExe, targetBin, req.Args)
+		if err != nil {
+			return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+		}
+		c = exec.Command(cmdExe)
+		attr.CmdLine = cmdLine
 	}
 	c.Dir = req.WorkspaceDir
 	c.Env = req.MergedEnv
-	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
+	c.SysProcAttr = attr
 
 	if err := c.Start(); err != nil {
 		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)

@@ -227,7 +227,7 @@ func (c *CodexAppInstaller) installViaWinget(ctx context.Context) error {
 	out, runErr := c.runner()(ctx, wingetBin, args, nil)
 	if runErr != nil {
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
-			return fmt.Errorf("%v (%s)", runErr, trimmed)
+			return fmt.Errorf("%w (%s)", runErr, trimmed)
 		}
 		return runErr
 	}
@@ -266,7 +266,7 @@ func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	out, err := c.runner()(ctx, psExe, psArgs, nil)
 	if err != nil {
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
-			return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%v (%s)", "Add-AppxPackage failed: %v (%s)"), err, trimmed)
+			return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), err, trimmed)
 		}
 		return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)
 	}

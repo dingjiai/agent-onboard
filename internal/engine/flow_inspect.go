@@ -769,8 +769,8 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
 	for _, ag := range summary.Agents {
-		if names, cmds := formatRegistryConflicts(ag.RegistryConflicts); len(names) > 0 {
-			e.UI.Warn(i18n.Tf("%s 检测到注册表冲突变量（%s），手动清理：%s", "%s registry env conflicts (%s); remove manually: %s", ag.ShortName, names, cmds))
+		if names, cmds, adminHint := formatRegistryConflicts(ag.RegistryConflicts); len(names) > 0 {
+			e.UI.Warn(i18n.Tf("%s 检测到注册表冲突变量（%s），手动清理%s：%s", "%s registry env conflicts (%s); remove manually%s: %s", ag.ShortName, names, adminHint, cmds))
 		}
 	}
 
@@ -839,12 +839,25 @@ func filterRegistryConflicts(conflicts []detect.RegistryEnvConflict, conflictVar
 	return out
 }
 
-func formatRegistryConflicts(items []RegistryConflictItem) (string, string) {
+func formatRegistryConflicts(items []RegistryConflictItem) (namesStr, cmdsStr, adminHint string) {
+	if len(items) == 0 {
+		return "", "", ""
+	}
 	names, cmds := make([]string, len(items)), make([]string, len(items))
+	hasHKLM := false
 	for i, c := range items {
 		names[i], cmds[i] = c.Scope+`\`+c.Name, c.DeleteCmd
+		if strings.EqualFold(c.Scope, "HKLM") {
+			hasHKLM = true
+		}
 	}
-	return strings.Join(names, ", "), strings.Join(cmds, " ; ")
+	if hasHKLM {
+		adminHint = i18n.T("（含 HKLM 系统变量，需以管理员身份运行终端）", " (includes HKLM system vars; run terminal as Administrator)")
+	}
+	if len(cmds) == 1 {
+		return strings.Join(names, ", "), cmds[0], adminHint
+	}
+	return strings.Join(names, ", "), "\n  " + strings.Join(cmds, "\n  "), adminHint
 }
 
 func buildAgentAuthNetworkRow(ag AgentConfigStatus) ui.CardRow {

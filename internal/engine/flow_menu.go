@@ -202,7 +202,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			}
 			e.printModularMenuReturnHint()
 
-		case "0", "":
+		case "0", "", "q", "Q", "quit":
 			e.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
 
@@ -694,29 +694,6 @@ func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof b
 	default:
 		return false, false, nil
 	}
-}
-
-func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target agent.Adapter, ok bool, eof bool) {
-	if len(configured) == 1 {
-		return configured[0], true, false
-	}
-	if len(configured) == 0 {
-		return e.registry().Default(), true, false
-	}
-	var parts []string
-	for i, a := range configured {
-		parts = append(parts, fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName))
-	}
-	parts = append(parts, i18n.T("[0] 返回", "[0] Back"))
-	e.UI.Println(i18n.T("\n请选择要操作的助手：", "\nSelect an assistant: ") + strings.Join(parts, "   "))
-	idx, _, isEOF := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(configured)), len(configured))
-	if isEOF {
-		return nil, false, true
-	}
-	if idx == 0 {
-		return nil, false, false
-	}
-	return configured[idx-1], true, false
 }
 
 func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {

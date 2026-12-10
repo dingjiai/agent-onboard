@@ -34,14 +34,14 @@ type ProtocolSpec struct {
 var ProtocolMeta = map[Protocol]ProtocolSpec{
 	ProtocolOpenAIResponses: {
 		Protocol:        ProtocolOpenAIResponses,
-		DisplayName:     "OpenAI Responses API（/v1/responses）",
+		DisplayName:     "OpenAI Responses API (/v1/responses)",
 		DefaultModel:    "gpt-4o",
 		VerifyPath:      "/responses",
 		ModelsProbePath: "/models",
 	},
 	ProtocolAnthropicMessages: {
 		Protocol:        ProtocolAnthropicMessages,
-		DisplayName:     "Anthropic Messages API（/v1/messages）",
+		DisplayName:     "Anthropic Messages API (/v1/messages)",
 		DefaultModel:    "claude-sonnet-4-5",
 		VerifyPath:      "/v1/messages",
 		ModelsProbePath: "/v1/messages/count_tokens",

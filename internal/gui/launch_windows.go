@@ -43,7 +43,7 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf(i18n.T("无法打开浏览器窗口（%w），请手动访问：%s", "failed to open browser window (%w); open manually: %s"), err, targetURL)
+		return nil, fmt.Errorf(i18n.T("无法打开浏览器窗口（%w），请改用命令行模式：agent-onboard --cli", "failed to open browser window (%w); use CLI mode instead: agent-onboard --cli"), err)
 	}
 	go func() { _ = cmd.Wait() }()
 	return func() {}, nil

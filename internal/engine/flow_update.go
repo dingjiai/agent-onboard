@@ -169,7 +169,10 @@ func (e *Engine) UpdateInstalledCLIs(ctx context.Context, checkOnly bool) ([]CLI
 }
 
 func (e *Engine) updateInstalledCLIsWithClient(ctx context.Context, client *http.Client, proxyCfg netutil.ProxyConfig, checkOnly bool) ([]CLIUpdateItem, error) {
-	st, _ := e.loadOrRecoverState()
+	st, stErr := e.loadOrRecoverState()
+	if !checkOnly && errors.Is(stErr, state.ErrFutureSchemaVersion) {
+		return nil, stErr
+	}
 	var items []CLIUpdateItem
 	var errs []error
 	for _, a := range e.registry().List() {
@@ -466,7 +469,10 @@ func (e *Engine) syncInstalledSelfBinaryBestEffort(updatedExePath string) {
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmpPath, 0o755)
 	}
-	if err := fsutil.ReplaceFile(tmpPath, installedExe); err == nil {
+	if oldPath, err := fsutil.SwapFileWithOld(tmpPath, installedExe, fsutil.RenameWithRetry, fsutil.ReplaceFile, os.Remove); err == nil {
 		cleanup = false
+		if oldPath != "" {
+			_ = os.Remove(oldPath)
+		}
 	}
 }

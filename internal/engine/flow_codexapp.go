@@ -174,7 +174,7 @@ func (e *Engine) uninstallManagedCodexApp(ctx context.Context, pkgName string) e
 		out, err := e.Runner(ctx, psExe, psArgs, nil)
 		if err != nil {
 			if trimmed := strings.TrimSpace(out); trimmed != "" {
-				return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%v (%s)", "failed to uninstall Codex App (%s): %v (%s)"), pkg, err, trimmed)
+				return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w (%s)", "failed to uninstall Codex App (%s): %w (%s)"), pkg, err, trimmed)
 			}
 			return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w", "failed to uninstall Codex App (%s): %w"), pkg, err)
 		}
@@ -188,7 +188,7 @@ func (e *Engine) uninstallManagedCodexApp(ctx context.Context, pkgName string) e
 	out, err := cmdutil.Output(cmd)
 	if err != nil {
 		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
-			return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%v (%s)", "failed to uninstall Codex App (%s): %v (%s)"), pkg, err, trimmed)
+			return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w (%s)", "failed to uninstall Codex App (%s): %w (%s)"), pkg, err, trimmed)
 		}
 		return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w", "failed to uninstall Codex App (%s): %w"), pkg, err)
 	}

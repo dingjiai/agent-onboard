@@ -1049,3 +1049,93 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("unexpected login args: %v", launchedReq.Args)
 	}
 }
+
+func TestBatch3GUIServerHardeningAndNetworkModeOverride(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	defer func() { _ = srv.Close() }()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	postRaw := func(path, raw string) (int, string, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+path, strings.NewReader(raw))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		return resp.StatusCode, string(b), m
+	}
+
+	// 1. /api/update rejects malformed JSON and trailing JSON tokens with 400.
+	if code, raw, _ := postRaw("/api/update", `{"check_only":"1"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed /api/update payload, got %d: %s", code, raw)
+	}
+	if code, raw, _ := postRaw("/api/update", `{}{}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for trailing JSON token, got %d: %s", code, raw)
+	}
+
+	// 2. /api/bundle returns bundle_path on success.
+	bundleDir := t.TempDir()
+	srv.eng.BundlePaths = &engine.BundlePathHooks{
+		DesktopDirFn:  func() (string, error) { return bundleDir, nil },
+		UserHomeDirFn: func() (string, error) { return bundleDir, nil },
+		CwdFn:         func() (string, error) { return bundleDir, nil },
+		TempDirFn:     func() string { return bundleDir },
+	}
+	codeBundle, rawBundle, bodyBundle := postRaw("/api/bundle", `{}`)
+	if codeBundle != http.StatusOK || bodyBundle["ok"] != true {
+		t.Fatalf("expected /api/bundle ok=true, got %d: %s", codeBundle, rawBundle)
+	}
+	bp, _ := bodyBundle["bundle_path"].(string)
+	if strings.TrimSpace(bp) == "" {
+		t.Fatalf("expected non-empty bundle_path from /api/bundle, got: %s", rawBundle)
+	}
+	if _, err := os.Stat(bp); err != nil {
+		t.Fatalf("expected bundle_path %q to exist on disk: %v", bp, err)
+	}
+
+	// 3. /api/network/diagnose rejects mode=proxy with empty proxy_url cleanly.
+	codeDiag, rawDiag, bodyDiag := postRaw("/api/network/diagnose", `{"agent":"claude","mode":"proxy","proxy_url":""}`)
+	if codeDiag != http.StatusOK || bodyDiag["ok"] != false {
+		t.Fatalf("expected ok=false for mode=proxy with empty proxy_url, got %d: %s", codeDiag, rawDiag)
+	}
+
+	// 4. /api/shutdown returns 409 when an exclusive op is busy.
+	srv.opMu.Lock()
+	srv.opBusy.Store(true)
+	srv.opMu.Unlock()
+	codeShut, rawShut, _ := postRaw("/api/shutdown", `{}`)
+	if codeShut != http.StatusConflict {
+		t.Fatalf("expected 409 on /api/shutdown while busy, got %d: %s", codeShut, rawShut)
+	}
+	srv.opMu.Lock()
+	srv.opBusy.Store(false)
+	srv.opMu.Unlock()
+
+	// 5. Once closing is set, new exclusive ops are rejected with 409.
+	srv.closing.Store(true)
+	codeClosing, rawClosing, _ := postRaw("/api/bundle", `{}`)
+	if codeClosing != http.StatusConflict {
+		t.Fatalf("expected 409 when server is closing, got %d: %s", codeClosing, rawClosing)
+	}
+	srv.closing.Store(false)
+
+	// 6. Frontend static asset invariants (B3-3).
+	html := string(indexHTML)
+	for _, want := range []string{
+		"const canLogin = Boolean(cl.installed);",
+		"prevCredStateByAgent",
+		"parseAPIResp",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing expected Batch 3 invariant %q", want)
+		}
+	}
+	if strings.Contains(html, "localOpRefreshed") {
+		t.Fatal("index.html must not contain removed dead variable localOpRefreshed")
+	}
+}

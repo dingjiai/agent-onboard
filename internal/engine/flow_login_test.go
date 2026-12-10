@@ -182,8 +182,19 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 		t.Fatalf("unexpected PowerShell command: %s", psCmd)
 	}
 	cmdArgs := formatCmdLaunchArgs(`C:\bin\codex.cmd`, []string{"login", "--device-auth"})
-	if !slices.Equal(cmdArgs, []string{"/k", `C:\bin\codex.cmd`, "login", "--device-auth"}) {
+	if !slices.Equal(cmdArgs, []string{"/d", "/s", "/k", `"C:\bin\codex.cmd" "login" "--device-auth"`}) {
 		t.Fatalf("unexpected cmd args: %v", cmdArgs)
+	}
+	cmdLine, err := formatCmdLaunchCommandLine(`C:\Windows\System32\cmd.exe`, `C:\A&B(1)^%TEMP%\codex.cmd`, []string{"login", "--device-auth"})
+	if err != nil || cmdLine != `"C:\Windows\System32\cmd.exe" /d /s /k ""C:\A&B(1)^%TEMP%\codex.cmd" "login" "--device-auth""` {
+		t.Fatalf("unexpected cmd line: %q err=%v", cmdLine, err)
+	}
+	if _, err := formatCmdLaunchCommandLine(`cmd.exe`, "C:\\bad\ncodex.cmd", nil); err == nil {
+		t.Fatal("expected newline in cmd targetBin rejected")
+	}
+	darwinNoDir := formatDarwinTerminalCommand(WorkspaceLaunchRequest{Args: []string{"login"}}, "/opt/bin/codex")
+	if strings.Contains(darwinNoDir, "cd ''") || strings.Contains(darwinNoDir, "cd ") {
+		t.Fatalf("empty WorkspaceDir must not emit cd command: %s", darwinNoDir)
 	}
 	darwinCmd := formatDarwinTerminalCommand(WorkspaceLaunchRequest{
 		WorkspaceDir: "/Users/me/AI Workspace",
@@ -266,5 +277,15 @@ func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
 	cur, rErr := cw.ReadCurrent()
 	if rErr != nil || cur.APIKey != "sk-ant-keep-me-on-cancel" || cur.BaseURL != "https://relay.example.com" {
 		t.Fatalf("expected original API key rolled back intact, got cur=%+v err=%v", cur, rErr)
+	}
+}
+
+func TestRunLoginCLINonTTYGuard(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+	if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{AgentID: "codex"}); err == nil {
+		t.Fatal("expected non-TTY RunLoginCLI without --prepare-only to fail fast")
+	}
+	if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{AgentID: "codex", PrepareOnly: true}); err != nil {
+		t.Fatalf("expected non-TTY RunLoginCLI with --prepare-only to succeed, got %v", err)
 	}
 }

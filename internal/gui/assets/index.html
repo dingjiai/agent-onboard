@@ -746,6 +746,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     agent: '',
     clientByAgent: {},
     authTabByAgent: {},
+    prevCredStateByAgent: {},
     netDiagByAgent: {},
     netOpen: false,
     netMode: 'inherit',
@@ -855,7 +856,6 @@ html[lang="en"] .env-k { min-width: 82px; }
   };
 
   let localOp = false;
-  let localOpRefreshed = false;
   let exiting = false;
   const remoteUpdates = {};
   const setBusy = (busy, label) => {
@@ -879,7 +879,6 @@ html[lang="en"] .env-k { min-width: 82px; }
   };
   const runLocalOp = async (label, fn) => {
     localOp = true;
-    localOpRefreshed = false;
     setBusy(true, label);
     try {
       await fn();
@@ -1095,9 +1094,13 @@ html[lang="en"] .env-k { min-width: 82px; }
       conflictEl.hidden = true;
     }
 
+    const prevCredState = state.prevCredStateByAgent[ag.agent_id];
     if (!state.authTabByAgent[ag.agent_id]) {
       state.authTabByAgent[ag.agent_id] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
+    } else if (!state.dirty && prevCredState && prevCredState !== 'official_oauth' && credState === 'official_oauth') {
+      state.authTabByAgent[ag.agent_id] = 'oauth';
     }
+    state.prevCredStateByAgent[ag.agent_id] = credState;
     const authTab = state.authTabByAgent[ag.agent_id];
     $('authModeSeg').querySelectorAll('[data-auth-tab]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.authTab === authTab);
@@ -1109,7 +1112,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     $('deviceAuthWrap').hidden = !(ag.agent_id === 'codex' && cl.kind === 'cli');
     $('btnCleanConflict').hidden = !(credState === 'conflict' && ag.oauth_configured);
     const loginBtn = $('btnOfficialLogin');
-    const canLogin = Boolean(cl.installed || ag.installed);
+    const canLogin = Boolean(cl.installed);
     loginBtn.disabled = state.busy || !canLogin;
     loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: cl.name });
 
@@ -1271,10 +1274,16 @@ html[lang="en"] .env-k { min-width: 82px; }
   $('btnNetProbe').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
-    const proxyOverride = (state.netOpen && state.netMode === 'proxy') ? $('inpProxyURL').value.trim() : '';
+    const modeOverride = state.netOpen ? (state.netMode || 'inherit') : '';
+    const proxyOverride = (state.netOpen && modeOverride === 'proxy') ? $('inpProxyURL').value.trim() : '';
+    if (state.netOpen && modeOverride === 'proxy' && !proxyOverride) {
+      setStatus(t('net.fillProxy'), 'err', false);
+      $('inpProxyURL').focus();
+      return;
+    }
     await runLocalOp(t('net.probing', { name: agentLabel(ag) }), async () => {
       try {
-        const res = await apiPost('/api/network/diagnose', { agent: ag.agent_id, proxy_url: proxyOverride });
+        const res = await apiPost('/api/network/diagnose', { agent: ag.agent_id, mode: modeOverride, proxy_url: proxyOverride });
         if (res.ok && res.diagnosis) {
           state.netDiagByAgent[ag.agent_id] = res.diagnosis;
           const p = res.diagnosis.trace_probe || {};
@@ -1387,13 +1396,25 @@ html[lang="en"] .env-k { min-width: 82px; }
     }
   };
 
-  const apiGet = async (path) => (await fetch(path, { credentials: 'same-origin' })).json();
-  const apiPost = async (path, body) => (await fetch(path, {
+  const parseAPIResp = async (resp) => {
+    const raw = await resp.text();
+    let data = null;
+    if (raw) {
+      try { data = JSON.parse(raw); } catch (_) {}
+    }
+    if (data && typeof data === 'object') {
+      if (data.status === undefined) data.status = resp.status;
+      return data;
+    }
+    return { ok: false, status: resp.status, error: raw ? raw.trim().slice(0, 200) : `HTTP ${resp.status}` };
+  };
+  const apiGet = async (path) => parseAPIResp(await fetch(path, { credentials: 'same-origin' }));
+  const apiPost = async (path, body) => parseAPIResp(await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
-  })).json();
+  }));
 
   const refresh = async (checkUpdates = false) => {
     const seq = ++state.inspectSeq;
@@ -1428,7 +1449,6 @@ html[lang="en"] .env-k { min-width: 82px; }
         }
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
         if (localOp) {
-          localOpRefreshed = true;
           return;
         }
         render();
@@ -1633,7 +1653,9 @@ html[lang="en"] .env-k { min-width: 82px; }
           showDiagDialog(res);
         } else {
           setStatus(res.title || res.error || t('status.connFailed'), 'err', false);
-          showDiagErrorDialog(res, form.base_url);
+          if (res.status !== 401 && res.status !== 403 && res.status !== 409) {
+            showDiagErrorDialog(res, form.base_url);
+          }
         }
       } catch (e) {
         setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
@@ -1986,7 +2008,7 @@ html[lang="en"] .env-k { min-width: 82px; }
   }
 
   window.addEventListener('focus', () => {
-    if (!state.busy && !exiting && !state.dirty && !state.netDirty && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });

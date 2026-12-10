@@ -69,6 +69,7 @@ type Engine struct {
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
 
+	defaultsMu   sync.Mutex
 	lockMu       sync.Mutex
 	cleanedOld   bool
 	proxyNoticed atomic.Bool
@@ -139,6 +140,8 @@ type UpdateOptions struct {
 }
 
 func (e *Engine) ensureDefaults() error {
+	e.defaultsMu.Lock()
+	defer e.defaultsMu.Unlock()
 	if e.UI == nil {
 		e.UI = ui.NewPrinter(os.Stdin, os.Stdout, os.Stderr)
 	}

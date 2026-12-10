@@ -90,7 +90,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	}
 
 	e.UI.Step(1, 4, i18n.T("环境体检（只读检测，不改动任何系统设置）", "Environment check (read-only)"))
-	rep, dets, err := e.runDoctorInternal(ctx, DoctorOptions{Agent: meta.ID})
+	rep, dets, _, err := e.runDoctorInternal(ctx, DoctorOptions{Agent: meta.ID})
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 			return err
 		}
 		var dets map[string]*agent.DetectResult
-		rep, dets, err = e.runDoctorInternal(ctx, DoctorOptions{Agent: adapter.Meta().ID})
+		rep, dets, _, err = e.runDoctorInternal(ctx, DoctorOptions{Agent: adapter.Meta().ID})
 		if err != nil {
 			return err
 		}

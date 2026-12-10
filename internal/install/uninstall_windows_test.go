@@ -350,3 +350,32 @@ func TestCmdFallbackBlockedPingSleepsViaWaitFor(t *testing.T) {
 		}
 	}
 }
+
+func TestBatch3DeferredSelfDeleteIncludesWV2Cleanup(t *testing.T) {
+	tmpRoot := t.TempDir()
+	origTemp := selfDeleteTempDirFn
+	selfDeleteTempDirFn = func() string { return tmpRoot }
+	t.Cleanup(func() { selfDeleteTempDirFn = origTemp })
+
+	cmdLine, extraEnv := buildDeferredSelfDeleteSpec(
+		`C:\Windows\System32\cmd.exe`,
+		`C:\Windows\System32\ping.exe`,
+		`C:\Users\u\AppData\Local\agent-onboard\bin\agent-onboard.exe`,
+		`C:\Users\u\AppData\Local\agent-onboard\bin`,
+		`C:\Users\u\AppData\Local\agent-onboard`,
+	)
+	if !strings.Contains(cmdLine, `rmdir /s /q "%AO_DEL_WV2%"`) {
+		t.Fatalf("expected deferred self-delete cmdLine to clean AO_DEL_WV2, got: %s", cmdLine)
+	}
+	wantEnv := "AO_DEL_WV2=" + filepath.Join(tmpRoot, "agent-onboard-wv2")
+	found := false
+	for _, kv := range extraEnv {
+		if kv == wantEnv {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected %q in extraEnv, got: %v", wantEnv, extraEnv)
+	}
+}

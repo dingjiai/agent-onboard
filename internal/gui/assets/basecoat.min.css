@@ -87,7 +87,9 @@ svg {
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
+  max-width: 100%;
   overflow: hidden;
+  text-overflow: ellipsis;
   transition: color 0.15s, background-color 0.15s, border-color 0.15s;
 }
 

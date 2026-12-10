@@ -98,6 +98,10 @@ type AgentReport struct {
 	CredentialState string `json:"credential_state,omitempty"`
 	OAuthConfigured bool   `json:"oauth_configured,omitempty"`
 	ConflictReason  string `json:"conflict_reason,omitempty"`
+	NetworkMode     string `json:"network_mode,omitempty"`
+	ProxyURL        string `json:"proxy_url,omitempty"`
+	OfflineTuning   bool   `json:"offline_tuning,omitempty"`
+	HasBackup       bool   `json:"has_backup,omitempty"`
 }
 
 type Report struct {
@@ -490,17 +494,17 @@ func appendEnvAuditItems(r *Report, opts Options) {
 		}
 		var fixParts []string
 		if len(hkcuCmds) > 0 {
-			fixParts = append(fixParts, strings.Join(hkcuCmds, " ; "))
+			fixParts = append(fixParts, "\n  "+strings.Join(hkcuCmds, "\n  "))
 		}
 		if len(hklmCmds) > 0 {
-			fixParts = append(fixParts, i18n.Tf("管理员终端执行：%s", "Run in elevated terminal: %s", strings.Join(hklmCmds, " ; ")))
+			fixParts = append(fixParts, i18n.Tf("\n  管理员终端执行：\n  %s", "\n  Run in elevated terminal:\n  %s", strings.Join(hklmCmds, "\n  ")))
 		}
 		r.Items = append(r.Items, CheckItem{
 			ID:     CheckIDRegistryEnvConflict,
 			Name:   i18n.T("注册表环境变量冲突", "Registry Env Conflict"),
 			Status: StatusWarn,
 			Detail: i18n.Tf("检测到持久注册表环境变量（%s），可能覆盖本地配置文件并导致官方登录 401 或请求发往旧地址。", "Persistent registry environment variables detected (%s), which may override local config and cause 401 or stale routing.", strings.Join(entries, ", ")),
-			Fix:    i18n.Tf("如需清理可复制执行：%s（删除后需重开终端生效）", "To remove, run: %s (reopen your terminal afterward)", strings.Join(fixParts, " ; ")),
+			Fix:    i18n.Tf("如需清理请逐条复制执行（删除后需重开终端生效）：%s", "To remove, run each command below (reopen your terminal afterward):%s", strings.Join(fixParts, "")),
 		})
 	}
 	if r.OS.GOOS == "windows" && !audit.System32InPath {

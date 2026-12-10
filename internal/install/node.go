@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -149,6 +150,17 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 
 	if err := replaceDirectoryAtomically(paths.stageDir, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+		low := strings.ToLower(err.Error())
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
+			return &ui.UserError{
+				Title: i18n.T("更新托管 Node.js 失败：文件正被占用", "Failed to update managed Node.js: files are in use"),
+				Cause: i18n.Tf("替换 %s 时被系统拒绝访问（%v），通常是因为有终端正在运行 Node.js / Claude Code / Codex。", "Access denied while replacing %s (%v), usually because another terminal is running Node.js / Claude Code / Codex.", paths.runtimeDir, err),
+				Fix: []string{
+					i18n.T("请先关闭正在运行 Claude Code、Codex 或 node.exe 的终端窗口，然后重试。", "Close any terminal running Claude Code, Codex, or node.exe, then try again."),
+				},
+				Err: err,
+			}
+		}
 		return fmt.Errorf(i18n.T("部署 Node.js 目录失败：%w", "failed to deploy Node.js directory: %w"), err)
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, zipPath)

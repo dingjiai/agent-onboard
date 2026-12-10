@@ -32,8 +32,16 @@ type doctorJSONEnvelope struct {
 // RunDoctorWithOptions executes strictly read-only environment diagnostics in human-readable
 // or pure v0.2 JSON mode (`schema_version: 2`), optionally exporting a redacted diagnostic ZIP bundle.
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
-	rep, _, err := e.runDoctorInternal(ctx, opts)
+	rep, _, _, err := e.runDoctorInternal(ctx, opts)
 	return rep, err
+}
+
+// ExportDiagnosticBundle runs read-only diagnostics with bundle export enabled and returns
+// the generated diagnostic ZIP path alongside any error.
+func (e *Engine) ExportDiagnosticBundle(ctx context.Context, opts DoctorOptions) (string, error) {
+	opts.Bundle = true
+	_, _, bundlePath, err := e.runDoctorInternal(ctx, opts)
+	return bundlePath, err
 }
 
 func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) string {
@@ -281,6 +289,10 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 			agRep.CredentialState = string(det.ConfigSnapshot.CredentialState)
 			agRep.OAuthConfigured = det.ConfigSnapshot.OAuthConfigured
 			agRep.ConflictReason = det.ConfigSnapshot.ConflictReason
+			agRep.NetworkMode = string(det.ConfigSnapshot.NetworkMode)
+			agRep.ProxyURL = det.ConfigSnapshot.ProxyURL
+			agRep.OfflineTuning = det.ConfigSnapshot.OfflineTuning
+			agRep.HasBackup = det.ConfigSnapshot.HasBackup
 		}
 		rep.Agents[id] = agRep
 		if det.Installed {
@@ -324,10 +336,10 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 	return rep, agentDets, targetAdapter, nil
 }
 
-func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, error) {
+func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, string, error) {
 	rep, agentDets, targetAdapter, err := e.collectDoctor(ctx, opts)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 
 	env := doctorJSONEnvelope{
@@ -394,9 +406,9 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		if bundleErr != nil {
 			var ue *ui.UserError
 			if errors.As(bundleErr, &ue) {
-				return rep, agentDets, bundleErr
+				return rep, agentDets, "", bundleErr
 			}
-			return rep, agentDets, &ui.UserError{
+			return rep, agentDets, "", &ui.UserError{
 				Title: i18n.T("导出脱敏诊断包失败", "Failed to export diagnostic bundle"),
 				Cause: bundleErr.Error(),
 				Fix:   []string{i18n.T("请检查目标路径是否可写，或通过 --bundle-out 指定其他可写目录。", "Check write permissions for the target path, or specify another directory via --bundle-out.")},
@@ -421,14 +433,14 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 	if opts.JSON {
 		raw, err := json.Marshal(env)
 		if err != nil {
-			return rep, agentDets, err
+			return rep, agentDets, env.BundlePath, err
 		}
 		scrubbed, _, err := ui.ScrubJSONBytes(raw, true, e.UI.Secrets()...)
 		if err != nil {
-			return rep, agentDets, err
+			return rep, agentDets, env.BundlePath, err
 		}
 		if _, err := e.UI.Out.Write(scrubbed); err != nil {
-			return rep, agentDets, err
+			return rep, agentDets, env.BundlePath, err
 		}
 	}
 
@@ -437,7 +449,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		seenFix := map[string]struct{}{}
 		for _, item := range rep.Items {
 			if item.Blocking && item.Status == detect.StatusFail {
-				causes = append(causes, item.Name+"（"+item.Detail+"）")
+				causes = append(causes, item.Name+i18n.T("（", " (")+item.Detail+i18n.T("）", ")"))
 				if f := strings.TrimSpace(item.Fix); f != "" {
 					if _, dup := seenFix[f]; !dup {
 						seenFix[f] = struct{}{}
@@ -450,7 +462,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		if env.BundlePath != "" {
 			title = i18n.Tf("当前电脑环境暂不满足自动安装条件，已安全退出（脱敏诊断包已成功生成：%s）", "Environment does not meet auto-install requirements (diagnostic bundle saved to %s)", env.BundlePath)
 		}
-		return rep, agentDets, &ui.UserError{
+		return rep, agentDets, env.BundlePath, &ui.UserError{
 			Title:    title,
 			Cause:    strings.Join(causes, i18n.T("；", "; ")),
 			Fix:      fixes,
@@ -458,7 +470,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 			ExitCode: ui.ExitEnvBlocked,
 		}
 	}
-	return rep, agentDets, nil
+	return rep, agentDets, env.BundlePath, nil
 }
 
 func (e *Engine) collectBundleSecurityRules(targetAdapter agent.Adapter) (homes, deniedFiles, excludedDirs []string) {

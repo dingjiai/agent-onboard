@@ -119,6 +119,16 @@ func buildDeferredSelfDeleteCmd(cmdExe, pingExe, waitForExe, exePath, oldPath, b
 	if strings.TrimSpace(waitForExe) == "" {
 		waitForExe = resolveSystemExe("waitfor.exe")
 	}
+	tempDir := os.TempDir()
+	if selfDeleteTempDirFn != nil {
+		if td := strings.TrimSpace(selfDeleteTempDirFn()); td != "" {
+			tempDir = td
+		}
+	}
+	wv2Dir := ""
+	if strings.TrimSpace(tempDir) != "" {
+		wv2Dir = filepath.Join(filepath.Clean(tempDir), "agent-onboard-wv2")
+	}
 	pid := os.Getpid()
 	// waitfor.exe accepts ONLY alphanumeric characters in signal names; when ping.exe
 	// is blocked by AppLocker/EDR or loopback ICMP fails, waitfor /t 1 sleeps ~1s
@@ -126,7 +136,7 @@ func buildDeferredSelfDeleteCmd(cmdExe, pingExe, waitForExe, exePath, oldPath, b
 	sleepOuter := fmt.Sprintf(`("%%AO_PING%%" -n 2 127.0.0.1 >nul 2>&1 || "%%AO_WAITFOR%%" /t 1 AOSD%dX%%i >nul 2>&1)`, pid)
 	sleepInner := fmt.Sprintf(`("%%AO_PING%%" -n 2 127.0.0.1 >nul 2>&1 || "%%AO_WAITFOR%%" /t 1 AOSDR%dX%%j >nul 2>&1)`, pid)
 	cmdLine = fmt.Sprintf(
-		`"%s" /d /v:off /s /c "for /L %%i in (1,1,%d) do @(%s & del /f /q "%%AO_DEL_EXE%%" "%%AO_DEL_OLD%%" >nul 2>&1 & if not exist "%%AO_DEL_EXE%%" if not exist "%%AO_DEL_OLD%%" ((for /L %%j in (1,1,%d) do @((if defined AO_DEL_BIN rmdir "%%AO_DEL_BIN%%" >nul 2>&1) & (if defined AO_DEL_HOME rmdir "%%AO_DEL_HOME%%" >nul 2>&1) & (if not defined AO_DEL_HOME exit 0) & (if not exist "%%AO_DEL_HOME%%" exit 0) & %s)) & exit 0))"`,
+		`"%s" /d /v:off /s /c "for /L %%i in (1,1,%d) do @(%s & (if defined AO_DEL_WV2 rmdir /s /q "%%AO_DEL_WV2%%" >nul 2>&1) & del /f /q "%%AO_DEL_EXE%%" "%%AO_DEL_OLD%%" >nul 2>&1 & if not exist "%%AO_DEL_EXE%%" if not exist "%%AO_DEL_OLD%%" ((for /L %%j in (1,1,%d) do @((if defined AO_DEL_WV2 rmdir /s /q "%%AO_DEL_WV2%%" >nul 2>&1) & (if defined AO_DEL_BIN rmdir "%%AO_DEL_BIN%%" >nul 2>&1) & (if defined AO_DEL_HOME rmdir "%%AO_DEL_HOME%%" >nul 2>&1) & (if not defined AO_DEL_HOME exit 0) & (if not exist "%%AO_DEL_HOME%%" exit 0) & %s)) & exit 0))"`,
 		cmdExe, deferredSelfDeleteMaxAttempts, sleepOuter, deferredSelfDeleteRmdirTries, sleepInner,
 	)
 	extraEnv = []string{
@@ -136,6 +146,7 @@ func buildDeferredSelfDeleteCmd(cmdExe, pingExe, waitForExe, exePath, oldPath, b
 		"AO_DEL_OLD=" + cleanOrEmpty(oldPath),
 		"AO_DEL_BIN=" + cleanOrEmpty(binDir),
 		"AO_DEL_HOME=" + cleanOrEmpty(appHome),
+		"AO_DEL_WV2=" + cleanOrEmpty(wv2Dir),
 	}
 	return cmdLine, extraEnv
 }
@@ -152,7 +163,7 @@ func spawnDetachedSelfDeleteReaper(workDir, reapExePath, oldPath, rmdirBin, rmdi
 	pingExe := resolveSystemExe("ping.exe")
 	waitForExe := resolveSystemExe("waitfor.exe")
 	cmdLine, extraEnv := buildDeferredSelfDeleteCmd(cmdExe, pingExe, waitForExe, reapExePath, oldPath, rmdirBin, rmdirHome)
-	baseEnv := cmdutil.UnsetEnv(os.Environ(), "AO_DEL_EXE", "AO_DEL_OLD", "AO_DEL_BIN", "AO_DEL_HOME", "AO_PING", "AO_WAITFOR")
+	baseEnv := cmdutil.UnsetEnv(os.Environ(), "AO_DEL_EXE", "AO_DEL_OLD", "AO_DEL_BIN", "AO_DEL_HOME", "AO_DEL_WV2", "AO_PING", "AO_WAITFOR")
 
 	cmd := exec.Command(cmdExe)
 	cmd.Dir = workDir
