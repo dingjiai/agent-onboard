@@ -1072,7 +1072,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     } else if (credState === 'conflict') {
       cfgBadge.textContent = t('cfg.conflict');
       cfgBadge.classList.add('badge-update');
-    } else if (ag.config_exists && !ag.configured) {
+    } else if (ag.base_url || ag.key_configured) {
       cfgBadge.textContent = t('cfg.partial');
       cfgBadge.classList.add('badge-update');
     } else {
@@ -1108,6 +1108,10 @@ html[lang="en"] .env-k { min-width: 82px; }
     $('oauthConflictNote').hidden = !(credState === 'api_key' || credState === 'conflict');
     $('deviceAuthWrap').hidden = !(ag.agent_id === 'codex' && cl.kind === 'cli');
     $('btnCleanConflict').hidden = !(credState === 'conflict' && ag.oauth_configured);
+    const loginBtn = $('btnOfficialLogin');
+    const canLogin = Boolean(cl.installed || ag.installed);
+    loginBtn.disabled = state.busy || !canLogin;
+    loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: cl.name });
 
     if (!state.dirty) {
       $('inpBaseURL').value = ag.base_url || '';
@@ -1241,7 +1245,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     const ag = currentAgentObj();
     const list = ag?.registry_conflicts || [];
     if (!list.length) return;
-    const cmd = list.map((c) => c.delete_cmd).join(' && ');
+    const cmd = list.map((c) => c.delete_cmd).join('\n');
     await copyText(cmd);
     setStatus(t('reg.copied'), 'ok', false);
   });
@@ -1954,13 +1958,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       sseRetryMs = Math.min(sseRetryMs * 2, 10000);
       sseReconnectTimer = setTimeout(() => {
         sseReconnectTimer = null;
-        window.addEventListener('focus', () => {
-    if (!state.busy && !exiting && !state.dirty && !state.netDirty && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
-      refresh(false);
-    }
-  });
-
-  connectSSE();
+        connectSSE();
       }, delay);
     };
     es.addEventListener('log', (e) => {
