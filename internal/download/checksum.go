@@ -10,6 +10,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // InvalidSHA256Error indicates that ExpectedSHA256 is missing or not a 64-char hex digest.
@@ -29,13 +31,13 @@ func (e *InvalidSHA256Error) Error() string {
 func ValidateSHA256Hex(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", &InvalidSHA256Error{Raw: raw, Reason: "安全红线：下载必须提供 SHA-256 校验值"}
+		return "", &InvalidSHA256Error{Raw: raw, Reason: i18n.T("安全红线：下载必须提供 SHA-256 校验值", "security policy: a SHA-256 checksum is required for downloads")}
 	}
 	decoded, err := hex.DecodeString(s)
 	if len(s) != 64 || err != nil || len(decoded) != sha256.Size {
 		return "", &InvalidSHA256Error{
 			Raw:    raw,
-			Reason: fmt.Sprintf("无效的 SHA-256 校验值格式：%q（必须为 64 位十六进制字符）", raw),
+			Reason: i18n.Tf("无效的 SHA-256 校验值格式：%q（必须为 64 位十六进制字符）", "invalid SHA-256 checksum format: %q (must be 64 hexadecimal characters)", raw),
 		}
 	}
 	return strings.ToLower(s), nil
@@ -58,7 +60,7 @@ func VerifySHA256(filePath, expectedHex string) error {
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return fmt.Errorf("期望 %s，实际 %s", want, got)
+		return fmt.Errorf(i18n.T("期望 %s，实际 %s", "expected %s, got %s"), want, got)
 	}
 	return nil
 }
@@ -67,7 +69,7 @@ func VerifySHA256(filePath, expectedHex string) error {
 func ParseSHASUMS256(content, filename string) (string, error) {
 	target := normalizeShasumPath(filename)
 	if target == "" {
-		return "", errors.New("目标文件名不能为空")
+		return "", errors.New(i18n.T("目标文件名不能为空", "target filename cannot be empty"))
 	}
 	targetBase := path.Base(target)
 	reader := bufio.NewReader(strings.NewReader(strings.TrimPrefix(content, "\xef\xbb\xbf")))
@@ -76,7 +78,7 @@ func ParseSHASUMS256(content, filename string) (string, error) {
 	for {
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return "", fmt.Errorf("读取 SHASUMS256 内容失败：%w", readErr)
+			return "", fmt.Errorf(i18n.T("读取 SHASUMS256 内容失败：%w", "failed to read SHASUMS256 content: %w"), readErr)
 		}
 		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
 			if idx := strings.IndexAny(trimmed, " \t"); idx > 0 {
@@ -88,7 +90,7 @@ func ParseSHASUMS256(content, filename string) (string, error) {
 				if exact || base {
 					digest, err := ValidateSHA256Hex(digestPart)
 					if err != nil {
-						return "", fmt.Errorf("SHASUMS256 条目格式异常：%q", digestPart)
+						return "", fmt.Errorf(i18n.T("SHASUMS256 条目格式异常：%q", "malformed SHASUMS256 entry: %q"), digestPart)
 					}
 					if exact {
 						return digest, nil
@@ -106,7 +108,7 @@ func ParseSHASUMS256(content, filename string) (string, error) {
 	if basenameDigest != "" {
 		return basenameDigest, nil
 	}
-	return "", fmt.Errorf("在 SHASUMS256.txt 中未找到 %s 的校验值", filename)
+	return "", fmt.Errorf(i18n.T("在 SHASUMS256.txt 中未找到 %s 的校验值", "checksum for %s not found in SHASUMS256.txt"), filename)
 }
 
 func normalizeShasumPath(name string) string {

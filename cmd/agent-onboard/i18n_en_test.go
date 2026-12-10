@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/cli"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+var reHan = regexp.MustCompile(`[\x{4e00}-\x{9fff}]`)
+
+func assertNoHan(t *testing.T, label, text string) {
+	t.Helper()
+	if strings.TrimSpace(text) == "" {
+		t.Fatalf("%s: expected non-empty output", label)
+	}
+	if match := reHan.FindString(text); match != "" {
+		t.Fatalf("%s: found Chinese character %q in EN output:\n%s", label, match, text)
+	}
+}
+
+func renderErrToString(err error, secrets ...string) string {
+	var buf bytes.Buffer
+	ui.RenderError(&buf, err, secrets...)
+	return buf.String()
+}
+
+func newEnglishTestEngine(t *testing.T, in string, tty bool) (*engine.Engine, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	root := t.TempDir()
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(mirrorSrv.Close)
+
+	var out, errOut bytes.Buffer
+	printer := ui.NewPrinter(strings.NewReader(in), &out, &errOut)
+	printer.IsTTYFunc = func() bool { return tty }
+	rich := false
+	printer.ForceRichStyle = &rich
+
+	eng := &engine.Engine{
+		Version:     "0.2.0-test",
+		AppHome:     filepath.Join(root, "app"),
+		NpmRegistry: mirrorSrv.URL,
+		UI:          printer,
+		Registry:    agent.NewRegistry(codex.New(), claude.New()),
+		AgentHomes: map[string]string{
+			"codex":  filepath.Join(root, "codex"),
+			"claude": filepath.Join(root, "claude"),
+		},
+		DetectOpts: &detect.Options{
+			OSOverride:    &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+			EnvAuditFn:    func(_, _ string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			FreeDiskFn:    func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn:    func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		},
+	}
+	return eng, &out, &errOut
+}
+
+func TestEnglishModeZeroHanRegression(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.LocaleEN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	// 1. CLI --help (root and all subcommands)
+	helpArgs := [][]string{
+		{"--help"},
+		{"gui", "--help"},
+		{"doctor", "--help"},
+		{"install", "--help"},
+		{"configure", "--help"},
+		{"verify", "--help"},
+		{"workspace", "--help"},
+		{"uninstall", "--help"},
+		{"update", "--help"},
+	}
+	for _, args := range helpArgs {
+		eng, out, errOut := newEnglishTestEngine(t, "", false)
+		app := &cli.App{Engine: eng, Commit: "abc1234", Date: "2026-12-10"}
+		inv, err := cli.Parse(args)
+		if err != nil {
+			t.Fatalf("cli.Parse(%v) unexpected error: %v", args, err)
+		}
+		if err := app.RunInvocation(context.Background(), inv); err != nil {
+			t.Fatalf("RunInvocation(%v) unexpected error: %v", args, err)
+		}
+		assertNoHan(t, "help "+strings.Join(args, " "), out.String()+errOut.String())
+	}
+
+	// 2. CLI invalid flags, secret flag rejection, and invalid agent dispatch
+	badFlagCases := [][]string{
+		{"--unknown-flag"},
+		{"configure", "--api-key", "sk-secret-12345"},
+		{"configure", "--token"},
+		{"configure", "--base-url"},
+		{"unknown-cmd"},
+	}
+	for _, args := range badFlagCases {
+		_, err := cli.Parse(args)
+		if err == nil {
+			t.Fatalf("expected parse error for %v", args)
+		}
+		assertNoHan(t, "parse error "+strings.Join(args, " "), renderErrToString(err, "sk-secret-12345"))
+	}
+	{
+		eng, _, _ := newEnglishTestEngine(t, "", false)
+		app := &cli.App{Engine: eng, Commit: "abc1234", Date: "2026-12-10"}
+		inv, err := cli.Parse([]string{"doctor", "--agent", "invalid-agent"})
+		if err != nil {
+			t.Fatalf("cli.Parse doctor --agent invalid-agent: %v", err)
+		}
+		err = app.RunInvocation(context.Background(), inv)
+		if err == nil {
+			t.Fatal("expected dispatch error for invalid agent")
+		}
+		assertNoHan(t, "dispatch invalid agent", renderErrToString(err))
+	}
+
+	// 3. Doctor & Inspect (collapsed + expanded)
+	{
+		eng, out, errOut := newEnglishTestEngine(t, "", false)
+		if _, err := eng.RunDoctorWithOptions(context.Background(), engine.DoctorOptions{}); err != nil {
+			t.Fatalf("RunDoctorWithOptions EN failed: %v", err)
+		}
+		assertNoHan(t, "doctor output", out.String()+errOut.String())
+
+		out.Reset()
+		errOut.Reset()
+		summary, err := eng.InspectDevice(context.Background())
+		if err != nil {
+			t.Fatalf("InspectDevice EN failed: %v", err)
+		}
+		eng.RenderDeviceSummary(summary, false)
+		eng.RenderDeviceSummary(summary, true)
+		assertNoHan(t, "inspect summary render", out.String()+errOut.String())
+	}
+
+	// 4. Interactive main menu first-screen render
+	{
+		eng, out, errOut := newEnglishTestEngine(t, "0\n", true)
+		if err := eng.RunDefault(context.Background()); err != nil {
+			t.Fatalf("RunDefault menu EN failed: %v", err)
+		}
+		assertNoHan(t, "interactive main menu", out.String()+errOut.String())
+	}
+
+	// 5. Install error paths
+	{
+		eng, _, _ := newEnglishTestEngine(t, "", false)
+		if _, err := eng.RunInstallComponents(context.Background(), nil); err == nil {
+			t.Fatal("expected error for empty components")
+		} else {
+			assertNoHan(t, "install empty components", renderErrToString(err))
+		}
+		if _, err := eng.RunInstallComponents(context.Background(), []string{"nonexistent"}); err == nil {
+			t.Fatal("expected error for invalid component")
+		} else {
+			assertNoHan(t, "install invalid component", renderErrToString(err))
+		}
+	}
+
+	// 6. Configure error paths (public plaintext HTTP rejection)
+	{
+		eng, _, _ := newEnglishTestEngine(t, "", false)
+		_, err := eng.ConfigureDirect(context.Background(), engine.DirectConfigureOptions{
+			Agent:   "codex",
+			BaseURL: "http://api.example.com/v1",
+			APIKey:  "sk-test-1234567890",
+		})
+		if err == nil {
+			t.Fatal("expected public plaintext HTTP rejection")
+		}
+		assertNoHan(t, "configure insecure http", renderErrToString(err, "sk-test-1234567890"))
+	}
+
+	// 7. Verify error path & RenderTestConfigResult (pass + quota fail)
+	{
+		eng, out, errOut := newEnglishTestEngine(t, "", false)
+		err := eng.RunVerifyWithOptions(context.Background(), engine.VerifyOptions{
+			Agent:   "codex",
+			BaseURL: "https://api.example.com/v1",
+		})
+		if err == nil {
+			t.Fatal("expected missing API key error for non-TTY verify --base-url")
+		}
+		assertNoHan(t, "verify missing key", renderErrToString(err))
+
+		out.Reset()
+		errOut.Reset()
+		eng.RenderTestConfigResult(&engine.TestConfigResult{
+			AgentID:      "codex",
+			GatewayOK:    true,
+			ChatOK:       true,
+			BaseURL:      "https://api.example.com/v1",
+			URLCorrected: true,
+			AuthMode:     "bearer",
+			Models:       []string{"gpt-5.4-codex", "gpt-4o"},
+			ModelCount:   2,
+			TestedModel:  "gpt-5.4-codex",
+			ReplyText:    "Hello",
+			LatencyMs:    120,
+		})
+		eng.RenderTestConfigResult(&engine.TestConfigResult{
+			AgentID:        "codex",
+			GatewayOK:      true,
+			ChatOK:         false,
+			BaseURL:        "https://api.example.com/v1",
+			TestedModel:    "gpt-5.4-codex",
+			LatencyMs:      200,
+			ChatStatusCode: http.StatusPaymentRequired,
+			QuotaLikely:    true,
+			ChatError:      "insufficient quota",
+		})
+		assertNoHan(t, "verify result cards", out.String()+errOut.String())
+	}
+
+	// 8. Provider error paths
+	{
+		if _, err := provider.NormalizeKey(""); err == nil {
+			t.Fatal("expected empty key error")
+		} else {
+			assertNoHan(t, "provider empty key", renderErrToString(err))
+		}
+		if _, err := provider.NormalizeBaseURL("ftp://bad.example.com"); err == nil {
+			t.Fatal("expected invalid base url error")
+		} else {
+			assertNoHan(t, "provider invalid url", renderErrToString(err))
+		}
+		httpErr := provider.ClassifyHTTPError(http.StatusUnauthorized, "invalid api key", "https://api.example.com/v1", provider.HTTPErrorOptions{})
+		assertNoHan(t, "provider HTTP 401", renderErrToString(httpErr))
+		netErr := provider.BuildNetworkUserError("https://api.example.com/v1", "Connection failed", errors.New("dial tcp: i/o timeout"), netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}, nil)
+		assertNoHan(t, "provider network error", renderErrToString(netErr))
+	}
+
+	// 9. Uninstall error paths
+	{
+		eng, _, _ := newEnglishTestEngine(t, "", false)
+		err := eng.RunUninstall(context.Background(), engine.UninstallOptions{Target: "codex", All: true, Yes: true})
+		if err == nil {
+			t.Fatal("expected conflicting uninstall flags error")
+		}
+		assertNoHan(t, "uninstall conflict", renderErrToString(err))
+
+		err = eng.RunUninstall(context.Background(), engine.UninstallOptions{Target: "unknown-target", Yes: true})
+		if err == nil {
+			t.Fatal("expected unsupported uninstall target error")
+		}
+		assertNoHan(t, "uninstall unsupported target", renderErrToString(err))
+	}
+
+	// 10. State & fsutil sentinel errors (dynamic Error() + errors.Is compatibility)
+	{
+		assertNoHan(t, "state.ErrCorruptState", state.ErrCorruptState.Error())
+		assertNoHan(t, "state.ErrFutureSchemaVersion", state.ErrFutureSchemaVersion.Error())
+		fErr := &state.FutureSchemaError{SchemaVersion: 99, ToolVersion: "9.9.9", AppHome: t.TempDir()}
+		if !errors.Is(fErr, state.ErrFutureSchemaVersion) {
+			t.Fatal("FutureSchemaError must satisfy errors.Is(ErrFutureSchemaVersion)")
+		}
+		assertNoHan(t, "state.FutureSchemaError", fErr.Error())
+		assertNoHan(t, "fsutil.ErrContainmentViolation", fsutil.ErrContainmentViolation.Error())
+		assertNoHan(t, "fsutil.ErrAlreadyRunning", fsutil.ErrAlreadyRunning.Error())
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"golang.org/x/term"
 )
@@ -218,12 +219,14 @@ func (p *Printer) emitStatus(level, richPrefix, plainPrefix, msg string) {
 }
 
 func (p *Printer) Info(msg string) { p.emitStatus("info", ansiCyan+"•"+ansiReset, "•", msg) }
-func (p *Printer) OK(msg string)   { p.emitStatus("ok", ansiBoldGrn+"✓"+ansiReset, "[通过]", msg) }
+func (p *Printer) OK(msg string) {
+	p.emitStatus("ok", ansiBoldGrn+"✓"+ansiReset, i18n.T("[通过]", "[OK]"), msg)
+}
 func (p *Printer) Warn(msg string) {
-	p.emitStatus("warn", ansiBoldYel+"⚠"+ansiReset, "[提示]", msg)
+	p.emitStatus("warn", ansiBoldYel+"⚠"+ansiReset, i18n.T("[提示]", "[WARN]"), msg)
 }
 func (p *Printer) Fail(msg string) {
-	p.emitStatus("fail", ansiBoldRed+"✗"+ansiReset, "[不通过]", msg)
+	p.emitStatus("fail", ansiBoldRed+"✗"+ansiReset, i18n.T("[不通过]", "[FAIL]"), msg)
 }
 
 func readLineUnbuffered(r io.Reader) (string, error) {
@@ -308,9 +311,9 @@ func (p *Printer) PromptSecret(prompt string) (string, error) {
 func (p *Printer) Confirm(prompt string) (bool, error) {
 	if !p.IsTTY() {
 		return false, &UserError{
-			Title:    "非交互终端下已拒绝自动写入",
-			Cause:    "当前不是可交互终端（例如管道或重定向执行），为防止误改本机配置已主动停止。",
-			Fix:      []string{"请在正常终端窗口中直接运行，或确认无误后附加 --yes 参数执行。"},
+			Title:    i18n.T("非交互终端下已拒绝自动写入", "Automatic write refused in non-interactive terminal"),
+			Cause:    i18n.T("当前不是可交互终端（例如管道或重定向执行），为防止误改本机配置已主动停止。", "Standard input is not an interactive terminal (e.g., piped or redirected). Stopped to prevent unintended local config changes."),
+			Fix:      []string{i18n.T("请在正常终端窗口中直接运行，或确认无误后附加 --yes 参数执行。", "Run directly in a normal terminal window, or pass --yes after verifying the options.")},
 			ExitCode: ExitGeneral,
 		}
 	}

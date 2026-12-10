@@ -12,12 +12,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
 
 const InstanceLockFileName = ".agent-onboard.lock"
 
-var ErrAlreadyRunning = errors.New("另一个 agent-onboard 实例正在运行")
+var ErrAlreadyRunning = i18n.NewError("另一个 agent-onboard 实例正在运行", "another agent-onboard instance is already running")
 
 type InstanceLock struct {
 	handle     windows.Handle
@@ -39,7 +40,7 @@ func windowsMutexName(appHome string) string {
 func AcquireInstanceLock(appHome string) (*InstanceLock, error) {
 	trimmed := strings.TrimSpace(appHome)
 	if trimmed == "" {
-		return nil, errors.New("appHome 不能为空")
+		return nil, errors.New(i18n.T("appHome 不能为空", "appHome cannot be empty"))
 	}
 	absHome, err := filepath.Abs(trimmed)
 	if err != nil {
@@ -47,7 +48,7 @@ func AcquireInstanceLock(appHome string) (*InstanceLock, error) {
 	}
 	namePtr, err := windows.UTF16PtrFromString(windowsMutexName(absHome))
 	if err != nil {
-		return nil, fmt.Errorf("编码实例锁名称失败：%w", err)
+		return nil, fmt.Errorf(i18n.T("编码实例锁名称失败：%w", "failed to encode instance lock name: %w"), err)
 	}
 	h, createErr := windows.CreateMutex(nil, false, namePtr)
 	if errors.Is(createErr, windows.ERROR_ALREADY_EXISTS) {
@@ -60,7 +61,7 @@ func AcquireInstanceLock(appHome string) (*InstanceLock, error) {
 		if h != 0 {
 			_ = windows.CloseHandle(h)
 		}
-		return nil, fmt.Errorf("创建实例互斥锁失败：%w", createErr)
+		return nil, fmt.Errorf(i18n.T("创建实例互斥锁失败：%w", "failed to create instance mutex: %w"), createErr)
 	}
 	return &InstanceLock{handle: h, appHome: absHome}, nil
 }

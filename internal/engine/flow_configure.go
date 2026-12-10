@@ -493,12 +493,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 		rawBase = strings.TrimSpace(savedCfg.BaseURL)
 	}
 
-	basePrompt := "请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）："
+	basePrompt := i18n.T("请输入 API 接口地址（BaseURL，例如 https://api.example.com/v1）：", "Enter API Base URL (e.g. https://api.example.com/v1): ")
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		basePrompt = "请输入 API 接口地址（BaseURL，例如 https://api.example.com）："
+		basePrompt = i18n.T("请输入 API 接口地址（BaseURL，例如 https://api.example.com）：", "Enter API Base URL (e.g. https://api.example.com): ")
 	}
 	if savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
-		basePrompt = fmt.Sprintf("请输入 API 接口地址（直接回车沿用当前地址 %s）：", strings.TrimSpace(savedCfg.BaseURL))
+		basePrompt = i18n.Tf("请输入 API 接口地址（直接回车沿用当前地址 %s）：", "Enter API Base URL (press Enter to keep %s): ", strings.TrimSpace(savedCfg.BaseURL))
 	}
 
 	fallbackModel, _ := adapter.SelectModel(nil)
@@ -533,7 +533,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 				return nil, false, bErr
 			}
 			ui.RenderError(e.UI.Err, bErr, e.UI.Secrets()...)
-			e.UI.Warn("请核对接口地址后重新输入（按 Ctrl+C 可随时退出）。")
+			e.UI.Warn(i18n.T("请核对接口地址后重新输入（按 Ctrl+C 可随时退出）。", "Check the Base URL and try again (Ctrl+C to exit)."))
 			rawBase = ""
 			continue
 		}
@@ -563,13 +563,13 @@ func (e *Engine) prepareConfigurationWithSecret(
 					}
 				}
 				if confirmedInsecureBase != normBase {
-					e.UI.Warn(fmt.Sprintf("安全警告：接口地址 %s 使用未加密的公网明文 HTTP，继续将导致 API Key 在公网明文传输！", normBase))
-					ok, cErr := e.UI.Confirm("仍要继续向该公网明文 HTTP 地址发送 API Key 吗？(y/N): ")
+					e.UI.Warn(i18n.Tf("安全警告：接口地址 %s 使用未加密的公网明文 HTTP，继续将导致 API Key 在公网明文传输！", "Security warning: %s uses unencrypted public HTTP; your API Key will be sent in plaintext!", normBase))
+					ok, cErr := e.UI.Confirm(i18n.T("仍要继续向该公网明文 HTTP 地址发送 API Key 吗？(y/N): ", "Continue sending your API Key over public plaintext HTTP? (y/N): "))
 					if cErr != nil {
 						return nil, false, cErr
 					}
 					if !ok {
-						e.UI.Info("已取消公网明文 HTTP 连接，未发送 API Key。")
+						e.UI.Info(i18n.T("已取消公网明文 HTTP 连接，未发送 API Key。", "Canceled public plaintext HTTP connection; API Key was not sent."))
 						return nil, true, nil
 					}
 					confirmedInsecureBase = normBase
@@ -594,9 +594,9 @@ func (e *Engine) prepareConfigurationWithSecret(
 					Fix:   []string{i18n.T("请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。", "Provide the API Key for the new Base URL (or via AGENT_ONBOARD_API_KEY) and retry.")},
 				}
 			} else {
-				keyPrompt := "请粘贴你的 API Key（输入时已关闭回显，回车确认）："
+				keyPrompt := i18n.T("请粘贴你的 API Key（输入时已关闭回显，回车确认）：", "Paste your API Key (input hidden, press Enter): ")
 				if sameAsSavedBase {
-					keyPrompt = "请粘贴你的 API Key（直接回车沿用本机已保存的密钥）："
+					keyPrompt = i18n.T("请粘贴你的 API Key（直接回车沿用本机已保存的密钥）：", "Paste your API Key (press Enter to keep saved key): ")
 				}
 				var pErr error
 				rawKey, pErr = e.UI.PromptSecret(keyPrompt)
@@ -610,12 +610,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 						if authHint == "" && savedCfg.AuthMode != "" {
 							authHint = string(savedCfg.AuthMode)
 						}
-						e.UI.Info("未输入新 API Key，已沿用本机已保存的密钥（接口地址未变化）。")
+						e.UI.Info(i18n.T("未输入新 API Key，已沿用本机已保存的密钥（接口地址未变化）。", "No new API Key entered; reusing saved key for unchanged Base URL."))
 					} else {
 						reuseErr := &ui.UserError{
-							Title: "已更换接口地址，请重新输入 API Key",
-							Cause: "为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。",
-							Fix:   []string{"请输入新接口地址对应的 API Key 后重试。"},
+							Title: i18n.T("已更换接口地址，请重新输入 API Key", "Base URL changed; please enter API Key"),
+							Cause: i18n.T("为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。", "To prevent leaking an existing key to a new endpoint, reusing a saved key across different Base URLs is disallowed."),
+							Fix:   []string{i18n.T("请输入新接口地址对应的 API Key 后重试。", "Enter the API Key for the new Base URL and retry.")},
 						}
 						if dryRun || !e.UI.IsTTY() || attempt == 3 {
 							return nil, false, reuseErr
@@ -670,7 +670,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 			}
 			var unsupportedErr *provider.UnsupportedModelError
 			if !dryRun && errors.As(pErr, &unsupportedErr) && e.UI.IsTTY() && !opts.Yes && attempt < 3 {
-				e.UI.Warn(fmt.Sprintf("接口连接与 API Key 均已连通，但该服务商不支持模型 %q。", unsupportedErr.RejectedModel))
+				e.UI.Warn(i18n.Tf("接口连接与 API Key 均已连通，但该服务商不支持模型 %q。", "Endpoint & API Key OK, but this provider does not support model %q.", unsupportedErr.RejectedModel))
 				customModel, mErr := e.promptCustomModelID(unsupportedErr.Models, meta.Protocol)
 				if mErr != nil {
 					return nil, false, mErr
@@ -685,7 +685,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 				return nil, false, pErr
 			}
 			ui.RenderError(e.UI.Err, pErr, e.UI.Secrets()...)
-			e.UI.Warn("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。")
+			e.UI.Warn(i18n.T("请核对地址或 Key 后重新输入（按 Ctrl+C 可随时退出）。", "Check the Base URL or API Key and try again (Ctrl+C to exit)."))
 			rawBase = ""
 			rawKey = ""
 			authHint = ""
@@ -767,12 +767,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 		}
 
 		if !opts.Yes {
-			ok, cErr := e.UI.Confirm("\n确认写入配置？输入 y 继续，其他键取消：")
+			ok, cErr := e.UI.Confirm(i18n.T("\n确认写入配置？输入 y 继续，其他键取消：", "\nWrite configuration? Enter y to continue, anything else to cancel: "))
 			if cErr != nil {
 				return nil, false, cErr
 			}
 			if !ok {
-				e.UI.Info("已取消写入，未对本机配置做任何修改。")
+				e.UI.Info(i18n.T("已取消写入，未对本机配置做任何修改。", "Canceled; no local config files were modified."))
 				return nil, true, nil
 			}
 		}
@@ -842,7 +842,7 @@ func (e *Engine) promptCustomModelID(discovered []string, proto provider.Protoco
 		limit := min(5, len(discovered))
 		examples = strings.Join(discovered[:limit], " / ")
 	}
-	line, err := e.UI.PromptLine(fmt.Sprintf("请输入你的服务商支持的模型 ID（例如 %s）：", examples))
+	line, err := e.UI.PromptLine(i18n.Tf("请输入你的服务商支持的模型 ID（例如 %s）：", "Enter a model ID supported by your provider (e.g. %s): ", examples))
 	if err != nil {
 		return "", err
 	}
@@ -869,20 +869,20 @@ func (e *Engine) promptInteractiveModelChoice(models []string, recommended strin
 		defaultModel = choices[0]
 	}
 
-	prompt := fmt.Sprintf("模型确认：直接按回车使用 %s，或输入 M 手动填写自定义模型 ID：", defaultModel)
-	warnMsg := "无效输入：请直接按回车采用推荐模型，或输入 M 手动填写模型 ID。"
+	prompt := i18n.Tf("模型确认：直接按回车使用 %s，或输入 M 手动填写自定义模型 ID：", "Confirm model: press Enter for %s, or enter M for a custom model ID: ", defaultModel)
+	warnMsg := i18n.T("无效输入：请直接按回车采用推荐模型，或输入 M 手动填写模型 ID。", "Invalid input: press Enter for the recommended model, or enter M for a custom model ID.")
 	if len(choices) > 1 {
-		e.UI.Println("\n请选择默认使用的模型（直接按回车采用第 1 项推荐模型）：")
+		e.UI.Println(i18n.T("\n请选择默认使用的模型（直接按回车采用第 1 项推荐模型）：", "\nSelect default model (press Enter for #1 recommended):"))
 		for i, m := range choices {
 			if i == 0 {
-				e.UI.Printf("  [%d] %s（推荐）\n", i+1, m)
+				e.UI.Printf(i18n.T("  [%d] %s（推荐）\n", "  [%d] %s (Recommended)\n"), i+1, m)
 			} else {
 				e.UI.Printf("  [%d] %s\n", i+1, m)
 			}
 		}
-		e.UI.Println("  [M] 手动输入其他模型 ID（如 deepseek-chat / glm-4.7 / kimi-k2）")
-		prompt = fmt.Sprintf("请输入编号 1-%d、输入 M 手填，或直接回车（默认 1）：", len(choices))
-		warnMsg = fmt.Sprintf("无效输入：请输入 1-%d 之间的编号、直接回车采用推荐模型，或输入 M 手填模型 ID。", len(choices))
+		e.UI.Println(i18n.T("  [M] 手动输入其他模型 ID（如 deepseek-chat / glm-4.7 / kimi-k2）", "  [M] Enter another model ID manually (e.g. deepseek-chat / glm-4.7 / kimi-k2)"))
+		prompt = i18n.Tf("请输入编号 1-%d、输入 M 手填，或直接回车（默认 1）：", "Enter 1-%d, M for custom, or press Enter (default 1): ", len(choices))
+		warnMsg = i18n.Tf("无效输入：请输入 1-%d 之间的编号、直接回车采用推荐模型，或输入 M 手填模型 ID。", "Invalid input: enter 1-%d, press Enter for recommended, or enter M for custom.", len(choices))
 	}
 
 	for tries := 0; tries < 3; tries++ {
@@ -906,7 +906,7 @@ func (e *Engine) promptInteractiveModelChoice(models []string, recommended strin
 				if idx >= 1 && idx <= len(choices) {
 					return choices[idx-1], nil
 				}
-				e.UI.Warn(fmt.Sprintf("编号超出范围，请输入 1-%d 之间的数字、输入 M 手填，或直接回车。", len(choices)))
+				e.UI.Warn(i18n.Tf("编号超出范围，请输入 1-%d 之间的数字、输入 M 手填，或直接回车。", "Out of range; enter 1-%d, M for custom, or press Enter.", len(choices)))
 				continue
 			}
 		}

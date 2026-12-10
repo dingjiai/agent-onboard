@@ -2,11 +2,11 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -50,18 +50,18 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 		apiKey := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_API_KEY"))
 		if apiKey == "" {
 			if e.UI.IsTTY() {
-				secret, pErr := e.UI.PromptSecret("请输入待测 API Key（纯内存检测、不落盘，输入已关闭回显）：")
+				secret, pErr := e.UI.PromptSecret(i18n.T("请输入待测 API Key（纯内存检测、不落盘，输入已关闭回显）：", "Enter API Key to test (in-memory, not saved; input hidden): "))
 				if pErr != nil {
 					return pErr
 				}
 				apiKey = strings.TrimSpace(secret)
 			} else {
 				return &ui.UserError{
-					Title: "缺少待测 API Key",
-					Cause: "非交互终端下已指定 --base-url，但未检测到环境变量 AGENT_ONBOARD_API_KEY。",
+					Title: i18n.T("缺少待测 API Key", "Missing API Key for verification"),
+					Cause: i18n.T("非交互终端下已指定 --base-url，但未检测到环境变量 AGENT_ONBOARD_API_KEY。", "--base-url was specified in a non-interactive terminal, but AGENT_ONBOARD_API_KEY is not set."),
 					Fix: []string{
-						"出于安全红线，禁止通过命令行参数传入 API Key。",
-						"请先设置环境变量 AGENT_ONBOARD_API_KEY 后重试，或在交互终端中直接运行以隐藏输入。",
+						i18n.T("出于安全红线，禁止通过命令行参数传入 API Key。", "Passing API Keys via CLI flags is disallowed for security."),
+						i18n.T("请先设置环境变量 AGENT_ONBOARD_API_KEY 后重试，或在交互终端中直接运行以隐藏输入。", "Set AGENT_ONBOARD_API_KEY and retry, or run in an interactive terminal for hidden input."),
 					},
 				}
 			}
@@ -80,18 +80,18 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 
 	if !res.ChatOK {
 		fixes := []string{
-			"如上方已列出可用模型，可通过 --model <模型ID> 切换模型重试。",
-			"请核对服务商接口状态或模型权限。",
+			i18n.T("如上方已列出可用模型，可通过 --model <模型ID> 切换模型重试。", "If available models are listed above, retry with `--model <model-id>`."),
+			i18n.T("请核对服务商接口状态或模型权限。", "Verify provider service status and model permissions."),
 		}
 		if res.QuotaLikely {
 			fixes = []string{
-				"请登录服务商后台检查账户余额、额度或预扣费设置（0 元/欠费会导致接口可连通但对话被拒）。",
-				"充值或恢复额度后重新运行 agent-onboard verify 即可。",
+				i18n.T("请登录服务商后台检查账户余额、额度或预扣费设置（0 元/欠费会导致接口可连通但对话被拒）。", "Check your provider billing dashboard for account balance or quota limits (zero balance can allow gateway auth while rejecting chat)."),
+				i18n.T("充值或恢复额度后重新运行 agent-onboard verify 即可。", "Top up or restore quota, then re-run `agent-onboard verify`."),
 			}
 		}
-		title := "接口与密钥连通正常，但大模型对话未通过"
+		title := i18n.T("接口与密钥连通正常，但大模型对话未通过", "Endpoint & key OK, but live model chat failed")
 		if res.ChatStatusCode > 0 {
-			title = fmt.Sprintf("接口与密钥连通正常，但大模型返回 HTTP %d", res.ChatStatusCode)
+			title = i18n.Tf("接口与密钥连通正常，但大模型返回 HTTP %d", "Endpoint & key OK, but model returned HTTP %d", res.ChatStatusCode)
 		}
 		return &ui.UserError{
 			Title: title,
@@ -112,40 +112,40 @@ func (e *Engine) RenderTestConfigResult(res *TestConfigResult) {
 	var rows []ui.CardRow
 	if res.ChatOK {
 		rows = append(rows, ui.CardRow{
-			Label:  "检测结论",
-			Value:  "连通通过 · 模型对话正常",
+			Label:  i18n.T("检测结论", "Verdict"),
+			Value:  i18n.T("连通通过 · 模型对话正常", "Connected · Live chat succeeded"),
 			Status: ui.StatusOK,
 		})
 	} else {
-		verdict := "接口与密钥连通正常，但大模型对话失败"
+		verdict := i18n.T("接口与密钥连通正常，但大模型对话失败", "Endpoint & key OK, but live chat failed")
 		if res.ChatStatusCode > 0 {
-			verdict = fmt.Sprintf("接口与密钥连通正常，但大模型返回 HTTP %d", res.ChatStatusCode)
+			verdict = i18n.Tf("接口与密钥连通正常，但大模型返回 HTTP %d", "Endpoint & key OK, but model returned HTTP %d", res.ChatStatusCode)
 		}
 		sub := ""
 		if res.QuotaLikely {
-			sub = "提示：命中余额/额度/欠费关键词，请检查服务商账户余额是否充足。"
+			sub = i18n.T("提示：命中余额/额度/欠费关键词，请检查服务商账户余额是否充足。", "Hint: account balance/quota may be exhausted; check your provider billing dashboard.")
 		}
 		rows = append(rows, ui.CardRow{
-			Label:   "检测结论",
+			Label:   i18n.T("检测结论", "Verdict"),
 			Value:   verdict,
 			Status:  ui.StatusWarn,
 			Subtext: sub,
 		})
 	}
 
-	addrSub := fmt.Sprintf("耗时 %d ms", res.LatencyMs)
+	addrSub := i18n.Tf("耗时 %d ms", "Latency %d ms", res.LatencyMs)
 	if res.AuthMode != "" {
 		if res.AuthMode == provider.AuthModeBearer {
-			addrSub += " · 鉴权 Bearer"
+			addrSub += i18n.T(" · 鉴权 Bearer", " · Auth Bearer")
 		} else {
-			addrSub += " · 鉴权 " + res.AuthMode
+			addrSub += i18n.T(" · 鉴权 ", " · Auth ") + res.AuthMode
 		}
 	}
 	if res.URLCorrected {
-		addrSub = fmt.Sprintf("已自动补全接口地址为：%s（%s）", res.BaseURL, addrSub)
+		addrSub = i18n.Tf("已自动补全接口地址为：%s（%s）", "Normalized URL: %s (%s)", res.BaseURL, addrSub)
 	}
 	rows = append(rows, ui.CardRow{
-		Label:   "生效地址",
+		Label:   i18n.T("生效地址", "Endpoint"),
 		Value:   res.BaseURL,
 		Status:  ui.StatusOK,
 		Subtext: addrSub,
@@ -153,46 +153,46 @@ func (e *Engine) RenderTestConfigResult(res *TestConfigResult) {
 
 	if res.ModelCount > 0 {
 		previewLimit := min(6, len(res.Models))
-		preview := strings.Join(res.Models[:previewLimit], "、")
+		preview := strings.Join(res.Models[:previewLimit], i18n.T("、", ", "))
 		if res.ModelCount > previewLimit {
-			preview += fmt.Sprintf(" 等（共 %d 个）", res.ModelCount)
+			preview += i18n.Tf(" 等（共 %d 个）", " etc. (%d total)", res.ModelCount)
 		} else {
-			preview += fmt.Sprintf("（共 %d 个）", res.ModelCount)
+			preview += i18n.Tf("（共 %d 个）", " (%d total)", res.ModelCount)
 		}
 		rows = append(rows, ui.CardRow{
-			Label:  "可用模型",
+			Label:  i18n.T("可用模型", "Models"),
 			Value:  preview,
 			Status: ui.StatusOK,
 		})
 	} else {
 		rows = append(rows, ui.CardRow{
-			Label:  "可用模型",
-			Value:  fmt.Sprintf("%s（接口未开放模型列表）", res.TestedModel),
+			Label:  i18n.T("可用模型", "Models"),
+			Value:  i18n.Tf("%s（接口未开放模型列表）", "%s (/models unavailable)", res.TestedModel),
 			Status: ui.StatusInfo,
 		})
 	}
 
 	if res.ChatOK {
 		rows = append(rows, ui.CardRow{
-			Label:   "模型回复",
-			Value:   fmt.Sprintf("“%s”", res.ReplyText),
+			Label:   i18n.T("模型回复", "Reply"),
+			Value:   i18n.Tf("“%s”", "\"%s\"", res.ReplyText),
 			Status:  ui.StatusOK,
-			Subtext: "测试模型：" + res.TestedModel,
+			Subtext: i18n.T("测试模型：", "Tested model: ") + res.TestedModel,
 		})
 	} else {
 		errText := strings.TrimSpace(res.ChatError)
 		if errText == "" {
-			errText = "上游未返回具体错误详情"
+			errText = i18n.T("上游未返回具体错误详情", "No error details returned by upstream")
 		}
 		rows = append(rows, ui.CardRow{
-			Label:   "对话详情",
+			Label:   i18n.T("对话详情", "Chat Error"),
 			Value:   errText,
 			Status:  ui.StatusWarn,
-			Subtext: "测试模型：" + res.TestedModel,
+			Subtext: i18n.T("测试模型：", "Tested model: ") + res.TestedModel,
 		})
 	}
 
-	e.UI.CardStart("连通性诊断结果（纯内存 · 不改本地配置）")
+	e.UI.CardStart(i18n.T("连通性诊断结果（纯内存 · 不改本地配置）", "Connectivity Diagnostics (In-Memory · Config Unchanged)"))
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
 }

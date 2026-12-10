@@ -37,7 +37,7 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 		} else if !e.UI.IsTTY() || opts.Yes {
 			adapter = e.registry().Default()
 			if adapter == nil {
-				return fmt.Errorf("未注册任何 AI 助手适配器")
+				return fmt.Errorf("%s", i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 			}
 			e.UI.Warn(e.defaultFallbackHint(adapter.Meta().ID))
 		} else {
@@ -53,7 +53,7 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 		}
 
 		if adapter == nil {
-			return fmt.Errorf("未注册任何 AI 助手适配器")
+			return fmt.Errorf("%s", i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 		}
 		opts.Agent = adapter.Meta().ID
 		return e.runOnboardingForAgentLocked(ctx, adapter, opts, usedSelector)
@@ -63,26 +63,40 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.Adapter, opts ConfigureOptions, selectorShown bool) error {
 	meta := adapter.Meta()
 	if !selectorShown {
-		e.UI.Banner(fmt.Sprintf("agent-onboard — %s 一键上手工具", meta.DisplayName), "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
+		e.UI.Banner(
+			i18n.Tf("agent-onboard — %s 一键上手工具", "agent-onboard — %s Quick Onboarding", meta.DisplayName),
+			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 国内镜像直连", "Version %s | Open Source · No Admin", e.Version),
+		)
 		if meta.MinNodeMajor > 0 {
-			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 Node.js / %s 并写入配置。", meta.DisplayName))
+			e.UI.Info(i18n.Tf(
+				"接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 Node.js / %s 并写入配置。",
+				"Steps: Environment check -> Validate API Key & model -> Install Node.js / %s -> Write config.",
+				meta.DisplayName,
+			))
 		} else {
-			e.UI.Info(fmt.Sprintf("接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 %s 并写入配置。", meta.DisplayName))
+			e.UI.Info(i18n.Tf(
+				"接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 %s 并写入配置。",
+				"Steps: Environment check -> Validate API Key & model -> Install %s -> Write config.",
+				meta.DisplayName,
+			))
 		}
-		e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。")
+		e.UI.Info(i18n.T(
+			"全程不需要管理员权限、不修改系统目录，API Key 仅保存在你自己电脑上，绝不上传或记入日志。",
+			"No admin privileges required. Your API Key stays local and is never uploaded or logged.",
+		))
 	} else {
-		e.UI.Info(fmt.Sprintf("已选择：%s（%s）", meta.DisplayName, meta.ShortDesc))
+		e.UI.Info(i18n.Tf("已选择：%s（%s）", "Selected: %s (%s)", meta.DisplayName, meta.ShortDesc))
 	}
 
-	e.UI.Step(1, 4, "环境体检（只读检测，不改动任何系统设置）")
+	e.UI.Step(1, 4, i18n.T("环境体检（只读检测，不改动任何系统设置）", "Environment check (read-only)"))
 	rep, dets, err := e.runDoctorInternal(ctx, DoctorOptions{Agent: meta.ID})
 	if err != nil {
 		return err
 	}
 
-	step2Title := "配置接口地址与 API Key（免费 /models 校验，不消耗额度）"
+	step2Title := i18n.T("配置接口地址与 API Key（免费 /models 校验，不消耗额度）", "Configure Base URL & API Key (free /models validation)")
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		step2Title = "配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）"
+		step2Title = i18n.T("配置接口地址与 API Key（免费 /v1/messages/count_tokens 校验，不消耗额度）", "Configure Base URL & API Key (free /v1/messages/count_tokens validation)")
 	}
 	e.UI.Step(2, 4, step2Title)
 	cfgOpts := opts
@@ -92,7 +106,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		return err
 	}
 
-	e.UI.Step(3, 4, fmt.Sprintf("准备运行环境、安装 %s 并写入配置（国内镜像直连）", meta.DisplayName))
+	e.UI.Step(3, 4, i18n.Tf("准备运行环境、安装 %s 并写入配置（国内镜像直连）", "Install runtime & %s, then write configuration", meta.DisplayName))
 	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
 	if err != nil {
 		return err
@@ -106,7 +120,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 		return err
 	}
 
-	e.UI.Step(4, 4, fmt.Sprintf("全部就绪！开始使用你的 %s", meta.DisplayName))
+	e.UI.Step(4, 4, i18n.Tf("全部就绪！开始使用你的 %s", "All set! Start using %s", meta.DisplayName))
 	e.printWrapUpForAgent(adapter, rep, det, writeRes)
 	e.offerWorkspaceLaunch(ctx, adapter, rep, det, cfgOpts)
 	return nil
@@ -461,7 +475,11 @@ func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
 	if len(others) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("如需再配置 %s，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。", strings.Join(others, " / "))
+	return i18n.Tf(
+		"如需再配置 %s，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。",
+		"To set up %s later, just run agent-onboard again; portable Node.js will be reused automatically.",
+		strings.Join(others, " / "),
+	)
 }
 
 func (e *Engine) printWrapUpForAgent(
@@ -473,9 +491,18 @@ func (e *Engine) printWrapUpForAgent(
 	targetOS := e.resolvedTargetOS(rep)
 	if rep != nil && rep.EnvAudit.ZipPreview.Detected {
 		installedExe := filepath.Join(e.AppHome, "bin", install.SelfBinaryName(targetOS))
-		e.UI.Warn("检测到你本次是从压缩包预览目录直接运行的，本工具已自动复制安装副本到用户目录。")
-		e.UI.Printf("   • 后续如需运行体检、配置或自更新，请直接在新终端输入 agent-onboard，或双击：%s\n", installedExe)
-		e.UI.Println("   • 请勿继续从压缩包预览窗口中直接双击运行，否则无法执行就地自更新（update）。")
+		e.UI.Warn(i18n.T(
+			"检测到你本次是从压缩包预览目录直接运行的，本工具已自动复制安装副本到用户目录。",
+			"Detected launch from an archive preview folder; copied an installed binary into your user directory.",
+		))
+		e.UI.Printf(i18n.T(
+			"   • 后续如需运行体检、配置或自更新，请直接在新终端输入 agent-onboard，或双击：%s\n",
+			"   • Next time, run `agent-onboard` in a new terminal or open: %s\n",
+		), installedExe)
+		e.UI.Println(i18n.T(
+			"   • 请勿继续从压缩包预览窗口中直接双击运行，否则无法执行就地自更新（update）。",
+			"   • Do not keep launching from the archive preview window, or in-place self-update will be disabled.",
+		))
 	}
 
 	meta := adapter.Meta()
@@ -486,14 +513,14 @@ func (e *Engine) printWrapUpForAgent(
 	}
 	samplePrompt := strings.TrimSpace(hints.SamplePrompt)
 	if samplePrompt == "" {
-		samplePrompt = "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释"
+		samplePrompt = i18n.T("帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释", "Summarize the files in the current directory in plain English")
 	}
 
-	e.UI.Println("\n1. 如何启动：")
+	e.UI.Println(i18n.T("\n1. 如何启动：", "\n1. How to start:"))
 	if strings.EqualFold(targetOS, "windows") {
-		e.UI.Printf("   • 新开一个 Windows 终端 / PowerShell 窗口，直接输入：%s\n", launchCmd)
+		e.UI.Printf(i18n.T("   • 新开一个 Windows 终端 / PowerShell 窗口，直接输入：%s\n", "   • Open a new Windows Terminal / PowerShell window and run: %s\n"), launchCmd)
 	} else {
-		e.UI.Printf("   • 新开一个终端窗口，直接输入：%s\n", launchCmd)
+		e.UI.Printf(i18n.T("   • 新开一个终端窗口，直接输入：%s\n", "   • Open a new terminal window and run: %s\n"), launchCmd)
 	}
 	for _, note := range hints.ExtraLaunchNotes {
 		if trimmed := strings.TrimSpace(note); trimmed != "" {
@@ -515,22 +542,22 @@ func (e *Engine) printWrapUpForAgent(
 		}
 	}
 
-	e.UI.Println("\n2. 第一句可以复制试试看：")
+	e.UI.Println(i18n.T("\n2. 第一句可以复制试试看：", "\n2. Try this first prompt:"))
 	e.UI.Printf("   %q\n", samplePrompt)
 
 	suffix := ""
 	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
 		suffix = " --agent " + meta.ID
 	}
-	e.UI.Println("\n3. 常用命令：")
-	e.UI.Printf("   • 真实发一条消息验活：agent-onboard verify%s\n", suffix)
-	e.UI.Printf("   • 更换 Key/地址/模型 ：agent-onboard configure%s\n", suffix)
-	e.UI.Printf("   • 还原配置或彻底卸载：agent-onboard uninstall%s\n", suffix)
-	e.UI.Println("   • 检查工具自身新版本：agent-onboard update")
+	e.UI.Println(i18n.T("\n3. 常用命令：", "\n3. Useful commands:"))
+	e.UI.Printf(i18n.T("   • 真实发一条消息验活：agent-onboard verify%s\n", "   • Live chat verification: agent-onboard verify%s\n"), suffix)
+	e.UI.Printf(i18n.T("   • 更换 Key/地址/模型 ：agent-onboard configure%s\n", "   • Change Key/URL/Model:   agent-onboard configure%s\n"), suffix)
+	e.UI.Printf(i18n.T("   • 还原配置或彻底卸载：agent-onboard uninstall%s\n", "   • Restore or uninstall:   agent-onboard uninstall%s\n"), suffix)
+	e.UI.Println(i18n.T("   • 检查工具自身新版本：agent-onboard update", "   • Check for updates:      agent-onboard update"))
 
 	companionTitle := strings.TrimSpace(hints.CompanionTitle)
 	if (det == nil || !det.CompanionFound) && companionTitle != "" && len(hints.CompanionLines) > 0 {
-		e.UI.Printf("\n4. %s：\n", companionTitle)
+		e.UI.Printf(i18n.T("\n4. %s：\n", "\n4. %s:\n"), companionTitle)
 		for _, line := range hints.CompanionLines {
 			e.UI.Println("   " + line)
 		}
@@ -541,7 +568,7 @@ func (e *Engine) printWrapUpForAgent(
 	}
 
 	if otherNote := e.otherAgentsWrapUpLine(meta.ID); otherNote != "" {
-		e.UI.Println("\n4. 补充说明：")
+		e.UI.Println(i18n.T("\n4. 补充说明：", "\n4. Additional notes:"))
 		e.UI.Println("   • " + otherNote)
 	}
 }

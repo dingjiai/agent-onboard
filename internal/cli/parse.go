@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -174,7 +175,7 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 		return errInvocation(spec.kind, spec.diagOnErr, true), err
 	}
 	if spec.noAgent && leadingAgent != "" {
-		return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, fmt.Errorf("%s 命令不支持 --agent 参数", name))
+		return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, errors.New(i18n.Tf("%s 命令不支持 --agent 参数", "command %s does not support the --agent option", name)))
 	}
 	if showHelp {
 		cmd, topic := spec.helpCmd, spec.helpTopic
@@ -260,9 +261,9 @@ func Parse(args []string) (Invocation, error) {
 	}
 
 	return errInvocation("", true, true), &ui.UserError{
-		Title: "检测到未知子命令",
-		Cause: "请检查命令拼写（为保护潜在敏感输入，已隐藏原始参数回显）。",
-		Fix:   []string{"运行 agent-onboard --help 查看所有可用命令。"},
+		Title: i18n.T("检测到未知子命令", "Unknown subcommand"),
+		Cause: i18n.T("请检查命令拼写（为保护潜在敏感输入，已隐藏原始参数回显）。", "Please check the command spelling (raw arguments are hidden to protect potentially sensitive input)."),
+		Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用命令。", "Run agent-onboard --help to see all available commands.")},
 	}
 }
 
@@ -307,7 +308,7 @@ func mergeAgentFlag(cmd, leading, trailing string) (string, error) {
 	l := strings.ToLower(strings.TrimSpace(leading))
 	t := strings.ToLower(strings.TrimSpace(trailing))
 	if l != "" && t != "" && l != t {
-		return "", flagError(cmd, errors.New("重复指定了不同的 --agent 参数"))
+		return "", flagError(cmd, errors.New(i18n.T("重复指定了不同的 --agent 参数", "conflicting --agent options specified")))
 	}
 	if t != "" {
 		return t, nil
@@ -327,11 +328,11 @@ func (a *agentFlagValue) String() string {
 func (a *agentFlagValue) Set(raw string) error {
 	v := strings.TrimSpace(raw)
 	if v == "" || strings.HasPrefix(v, "-") {
-		return errors.New("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）")
+		return errors.New(i18n.T("--agent 缺少目标助手名称（例如 --agent codex 或 --agent claude）", "--agent requires a target assistant name (e.g. --agent codex or --agent claude)"))
 	}
 	norm := strings.ToLower(v)
 	if a.val != "" && a.val != norm {
-		return errors.New("重复指定了不同的 --agent 参数")
+		return errors.New(i18n.T("重复指定了不同的 --agent 参数", "conflicting --agent options specified"))
 	}
 	a.val = norm
 	return nil
@@ -366,21 +367,21 @@ func newExcessPositionalArgsError(cmd string, count int, style excessArgsStyle) 
 	switch style {
 	case excessArgsConfigure:
 		return &ui.UserError{
-			Title: fmt.Sprintf("检测到未知参数（共 %d 个多余位置参数）", count),
-			Cause: "参数格式不被识别（为保护潜在敏感输入，已隐藏原始参数回显）。",
-			Fix:   []string{"运行 agent-onboard --help 查看支持的参数列表。"},
+			Title: i18n.Tf("检测到未知参数（共 %d 个多余位置参数）", "Unknown arguments (%d unexpected positional argument(s))", count),
+			Cause: i18n.T("参数格式不被识别（为保护潜在敏感输入，已隐藏原始参数回显）。", "Unrecognized argument format (raw arguments are hidden to protect potentially sensitive input)."),
+			Fix:   []string{i18n.T("运行 agent-onboard --help 查看支持的参数列表。", "Run agent-onboard --help to see supported options.")},
 		}
 	case excessArgsFlagError:
-		return flagError(cmd, fmt.Errorf("命令 %s 不接受多余位置参数（共 %d 个）", cmd, count))
+		return flagError(cmd, errors.New(i18n.Tf("命令 %s 不接受多余位置参数（共 %d 个）", "command %s does not accept extra positional arguments (%d provided)", cmd, count)))
 	default:
 		helpCmd := "agent-onboard --help"
 		if cmd != "" && cmd != "agent-onboard" {
 			helpCmd = fmt.Sprintf("agent-onboard %s --help", cmd)
 		}
 		return &ui.UserError{
-			Title: fmt.Sprintf("命令 %s 不接受多余参数（共 %d 个）", cmd, count),
-			Cause: "参数数量超出预期（为保护潜在敏感输入，已隐藏原始参数回显）。",
-			Fix:   []string{fmt.Sprintf("运行 %s 查看正确用法。", helpCmd)},
+			Title: i18n.Tf("命令 %s 不接受多余参数（共 %d 个）", "Command %s does not accept extra arguments (%d provided)", cmd, count),
+			Cause: i18n.T("参数数量超出预期（为保护潜在敏感输入，已隐藏原始参数回显）。", "Too many arguments (raw arguments are hidden to protect potentially sensitive input)."),
+			Fix:   []string{i18n.Tf("运行 %s 查看正确用法。", "Run %s to see the correct usage.", helpCmd)},
 		}
 	}
 }
@@ -448,11 +449,11 @@ func isForbiddenSecretFlagToken(arg string) bool {
 
 func newForbiddenSecretFlagError() error {
 	return &ui.UserError{
-		Title: "出于安全红线，禁止通过命令行参数传入 API Key",
-		Cause: "命令行参数会被记录在终端历史与系统进程列表中，存在明文泄露风险。",
+		Title: i18n.T("出于安全红线，禁止通过命令行参数传入 API Key", "Passing API Keys via command-line arguments is prohibited for security"),
+		Cause: i18n.T("命令行参数会被记录在终端历史与系统进程列表中，存在明文泄露风险。", "Command-line arguments are recorded in terminal history and system process lists, risking plaintext exposure."),
 		Fix: []string{
-			"直接运行命令并在交互提示中粘贴（输入过程已自动关闭回显）。",
-			"如需脚本无交互运行，请改用环境变量 AGENT_ONBOARD_API_KEY。",
+			i18n.T("直接运行命令并在交互提示中粘贴（输入过程已自动关闭回显）。", "Run the command directly and paste at the interactive prompt (input echo is automatically hidden)."),
+			i18n.T("如需脚本无交互运行，请改用环境变量 AGENT_ONBOARD_API_KEY。", "For non-interactive scripts, use the AGENT_ONBOARD_API_KEY environment variable instead."),
 		},
 	}
 }
@@ -466,24 +467,32 @@ func sanitizeFlagSetError(err error) error {
 	case strings.HasPrefix(msg, "invalid boolean value "):
 		if idx := strings.LastIndex(msg, " for -"); idx >= 0 {
 			flagName, _, _ := strings.Cut(msg[idx+len(" for -"):], ":")
-			return fmt.Errorf("布尔选项 -%s 的取值无效（仅支持 true 或 false）", safeFlagLabel(flagName))
+			label := safeFlagLabel(flagName)
+			if label == redact.RedactedPlaceholder {
+				return errors.New(i18n.T("布尔选项取值无效（仅支持 true 或 false）", "invalid boolean option value (only true or false is supported)"))
+			}
+			return errors.New(i18n.Tf("布尔选项 -%s 的取值无效（仅支持 true 或 false）", "invalid boolean value for option -%s (only true or false is supported)", label))
 		}
-		return errors.New("布尔选项取值无效（仅支持 true 或 false）")
+		return errors.New(i18n.T("布尔选项取值无效（仅支持 true 或 false）", "invalid boolean option value (only true or false is supported)"))
 	case strings.HasPrefix(msg, "invalid value "):
 		if idx := strings.Index(msg, " for flag -"); idx >= 0 {
 			if _, detail, ok := strings.Cut(msg[idx+len(" for flag -"):], ": "); ok && strings.TrimSpace(detail) != "" {
 				return errors.New(redact.ScrubText(strings.TrimSpace(detail)))
 			}
 		}
-		return errors.New("选项参数取值无效")
+		return errors.New(i18n.T("选项参数取值无效", "invalid option value"))
 	case strings.HasPrefix(msg, "flag needs an argument: -"):
-		return fmt.Errorf("选项 -%s 缺少参数值", safeFlagLabel(strings.TrimPrefix(msg, "flag needs an argument: -")))
+		label := safeFlagLabel(strings.TrimPrefix(msg, "flag needs an argument: -"))
+		if label == redact.RedactedPlaceholder {
+			return errors.New(i18n.T("参数缺少值（参数名已隐藏）", "option requires an argument (flag name hidden)"))
+		}
+		return errors.New(i18n.Tf("选项 -%s 缺少参数值", "option -%s requires an argument", label))
 	case strings.HasPrefix(msg, "flag provided but not defined: -"):
 		label := safeFlagLabel(strings.TrimPrefix(msg, "flag provided but not defined: -"))
 		if label == redact.RedactedPlaceholder {
-			return errors.New("检测到未定义的命令行选项（参数名已隐藏）")
+			return errors.New(i18n.T("检测到未定义的命令行选项（参数名已隐藏）", "unknown command-line option (flag name hidden)"))
 		}
-		return fmt.Errorf("未定义的命令行选项：-%s", label)
+		return errors.New(i18n.Tf("未定义的命令行选项：-%s", "unknown command-line option: -%s", label))
 	default:
 		return errors.New(redact.ScrubText(msg))
 	}
@@ -509,8 +518,8 @@ func flagError(cmd string, err error) error {
 		cause = redact.ScrubText(err.Error())
 	}
 	return &ui.UserError{
-		Title: fmt.Sprintf("命令 %s 参数错误", cmd),
+		Title: i18n.Tf("命令 %s 参数错误", "Invalid arguments for command %s", cmd),
 		Cause: cause,
-		Fix:   []string{"运行 agent-onboard --help 查看正确参数用法。"},
+		Fix:   []string{i18n.T("运行 agent-onboard --help 查看正确参数用法。", "Run agent-onboard --help to see the correct usage.")},
 	}
 }

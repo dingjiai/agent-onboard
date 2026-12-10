@@ -1,6 +1,8 @@
 package i18n
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"unicode/utf16"
@@ -158,4 +160,28 @@ func TestConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestBilingualSentinelError(t *testing.T) {
+	prev := Current()
+	t.Cleanup(func() { Set(prev) })
+
+	errFoo := NewError("文件损坏", "file corrupt")
+	wrapped := fmt.Errorf("load: %w", errFoo)
+
+	Set(LocaleZHCN)
+	if !errors.Is(wrapped, errFoo) {
+		t.Fatal("errors.Is failed in zh-CN")
+	}
+	if errFoo.Error() != "文件损坏" {
+		t.Fatalf("zh-CN Error() = %q", errFoo.Error())
+	}
+
+	Set(LocaleEN)
+	if !errors.Is(wrapped, errFoo) {
+		t.Fatal("errors.Is failed in en")
+	}
+	if errFoo.Error() != "file corrupt" {
+		t.Fatalf("en Error() = %q", errFoo.Error())
+	}
 }

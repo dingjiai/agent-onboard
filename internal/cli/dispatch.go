@@ -3,12 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -62,9 +62,9 @@ func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID, clientID
 	}
 	if r.eng.UI != nil {
 		if strings.TrimSpace(clientID) != "" && !strings.EqualFold(strings.TrimSpace(clientID), strings.TrimSpace(agentID)) {
-			r.eng.UI.OK(fmt.Sprintf("已为你启动客户端：%s", target))
+			r.eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
 		} else {
-			r.eng.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", target))
+			r.eng.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", target))
 		}
 		r.eng.UI.SkipExitPause = true
 	}
@@ -155,7 +155,7 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 
 	case CommandGUI:
 		if a.GUILauncher == nil {
-			return errors.New("当前版本未启用图形界面工作台，请使用命令行模式（agent-onboard --cli）。")
+			return errors.New(i18n.T("当前版本未启用图形界面工作台，请使用命令行模式（agent-onboard --cli）。", "The GUI workbench is not enabled in this build. Please use CLI mode (agent-onboard --cli)."))
 		}
 		if a.Engine == nil {
 			a.Engine = &engine.Engine{}
@@ -222,11 +222,11 @@ func (a *App) validateExplicitAgent(candidate string) error {
 	}
 	supportedIDs := a.Engine.Registry.IDs()
 	return &ui.UserError{
-		Title: "不支持的 AI 助手（未知参数值已隐藏）",
-		Cause: fmt.Sprintf("当前支持的助手为：%s。", strings.Join(supportedIDs, "、")),
+		Title: i18n.T("不支持的 AI 助手（未知参数值已隐藏）", "Unsupported AI assistant (unknown value hidden)"),
+		Cause: i18n.Tf("当前支持的助手为：%s。", "Currently supported assistants: %s.", strings.Join(supportedIDs, i18n.T("、", ", "))),
 		Fix: []string{
-			fmt.Sprintf("请使用 --agent 指定目标助手（可选：%s）。", strings.Join(supportedIDs, " / ")),
-			"运行 agent-onboard --help 查看完整用法。",
+			i18n.Tf("请使用 --agent 指定目标助手（可选：%s）。", "Use --agent to specify a target assistant (options: %s).", strings.Join(supportedIDs, " / ")),
+			i18n.T("运行 agent-onboard --help 查看完整用法。", "Run agent-onboard --help to see full usage."),
 		},
 	}
 }

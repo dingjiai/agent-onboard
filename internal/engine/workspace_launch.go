@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -364,11 +363,14 @@ func (e *Engine) offerWorkspaceLaunch(
 	}
 
 	meta := adapter.Meta()
-	e.UI.Println("\n5. 立即开始体验：")
-	e.UI.Printf("   [1] 在桌面打开 %s 工作文件夹并新开终端启动 %s（推荐，直接按回车）\n", DefaultWorkspaceFolderName, meta.DisplayName)
-	e.UI.Println("   [0] 稍后自行打开终端启动（退出向导）")
+	e.UI.Println(i18n.T("\n5. 立即开始体验：", "\n5. Get started now:"))
+	e.UI.Printf(i18n.T(
+		"   [1] 在桌面打开 %s 工作文件夹并新开终端启动 %s（推荐，直接按回车）\n",
+		"   [1] Open Desktop/%s and launch %s in a new terminal (Recommended, press Enter)\n",
+	), DefaultWorkspaceFolderName, meta.DisplayName)
+	e.UI.Println(i18n.T("   [0] 稍后自行打开终端启动（退出向导）", "   [0] Open a terminal manually later (exit wizard)"))
 
-	ans, pErr := e.UI.PromptLine("请选择（1/0，默认 1）：")
+	ans, pErr := e.UI.PromptLine(i18n.T("请选择（1/0，默认 1）：", "Choose (1/0, default 1): "))
 	if pErr != nil {
 		if errors.Is(pErr, io.EOF) {
 			return
@@ -393,11 +395,11 @@ func (e *Engine) offerWorkspaceLaunch(
 		workspaceDir, err = e.LaunchWorkspace(ctx, meta.ID)
 	}
 	if err != nil {
-		e.UI.Warn(fmt.Sprintf("自动拉起新终端窗口未成功（%v），请手动新开终端输入 %s 使用。", err, meta.BinaryName))
+		e.UI.Warn(i18n.Tf("自动拉起新终端窗口未成功（%v），请手动新开终端输入 %s 使用。", "Could not open a new terminal automatically (%v); open one manually and run `%s`.", err, meta.BinaryName))
 		return
 	}
 
-	e.UI.OK(fmt.Sprintf("已为你打开新终端并进入工作目录：%s", workspaceDir))
+	e.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", workspaceDir))
 	e.UI.SkipExitPause = true
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -28,7 +29,7 @@ func (e *Engine) promptNumberChoice(prompt string, maxChoice int) (choice int, e
 		if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= maxChoice {
 			return idx, false, false
 		}
-		e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号。", maxChoice))
+		e.UI.Warn(i18n.Tf("请输入 0 到 %d 之间的数字编号。", "Please enter a number between 0 and %d.", maxChoice))
 	}
 	return 0, true, false
 }
@@ -70,26 +71,29 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 	for _, a := range configured {
 		configuredLabels = append(configuredLabels, quickMenuAgentLabel(a))
 	}
-	subtitle := "版本 " + e.Version + " | 纯开源 · 免管理员 · 模块化按需使用"
+	subtitle := i18n.Tf("版本 %s | 纯开源 · 免管理员 · 模块化按需使用", "Version %s | Open Source · No Admin · Modular", e.Version)
 	if len(configuredLabels) > 0 {
-		subtitle = "版本 " + e.Version + " | 已配置：" + strings.Join(configuredLabels, "、")
+		subtitle = i18n.Tf("版本 %s | 已配置：%s", "Version %s | Configured: %s", e.Version, strings.Join(configuredLabels, i18n.T("、", ", ")))
 	}
 
 	items := []ui.MenuItem{
-		{Key: "1", Title: "检测设备", Desc: "纯只读查看系统 / Node / Codex / Claude / 配置与密钥", Badge: "只读", BadgeStatus: ui.StatusOK},
-		{Key: "2", Title: "安装组件", Desc: "按需勾选 Codex CLI / Codex App / Claude Code"},
-		{Key: "3", Title: "配置密钥", Desc: "工具代配（URL + Key）或自行配置 / 还原备份"},
-		{Key: "4", Title: "检测连通", Desc: "测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）"},
-		{Key: "5", Title: "打开终端", Desc: "在桌面 AI-Workspace 目录新开终端并启动已装助手"},
-		{Key: "6", Title: "维护工具", Desc: "导出脱敏诊断包 / 检查更新 / 还原并卸载"},
-		{Key: "7", Title: "一键向导", Desc: "新手全自动流程（体检 → 安装 → 配置）", Badge: "可选", BadgeStatus: ui.StatusMuted},
-		{Key: "0", Title: "退出", Desc: "关闭工具"},
+		{Key: "1", Title: i18n.T("检测设备", "Inspect Device"), Desc: i18n.T("纯只读查看系统 / Node / Codex / Claude / 配置与密钥", "Read-only check of OS, Node, Codex, Claude, and config/keys"), Badge: i18n.T("只读", "Read-Only"), BadgeStatus: ui.StatusOK},
+		{Key: "2", Title: i18n.T("安装组件", "Install Components"), Desc: i18n.T("按需勾选 Codex CLI / Codex App / Claude Code", "Select Codex CLI / Codex App / Claude Code to install or update")},
+		{Key: "3", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("工具代配（URL + Key）或自行配置 / 还原备份", "Guided setup (URL + Key), manual paths, or restore backup")},
+		{Key: "4", Title: i18n.T("检测连通", "Test Connectivity"), Desc: i18n.T("测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）", "Test saved config or run in-memory check with temporary URL + Key")},
+		{Key: "5", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant")},
+		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 还原并卸载", "Export diagnostic bundle / check updates / restore & uninstall")},
+		{Key: "7", Title: i18n.T("一键向导", "Quick Wizard"), Desc: i18n.T("新手全自动流程（体检 → 安装 → 配置）", "All-in-one guided flow (Inspect -> Install -> Configure)"), Badge: i18n.T("可选", "Optional"), BadgeStatus: ui.StatusMuted},
+		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard")},
 	}
-	e.UI.Menu("agent-onboard — AI 编程助手工作台", subtitle, items)
+	e.UI.Menu(i18n.T("agent-onboard — AI 编程助手工作台", "agent-onboard — AI Coding Assistant Workbench"), subtitle, items)
 }
 
 func (e *Engine) printModularMenuReturnHint() {
-	e.UI.Info("已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7一键向导 0退出）。")
+	e.UI.Info(i18n.T(
+		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7一键向导 0退出）。",
+		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Wizard · 0 Exit).",
+	))
 }
 
 func (e *Engine) runModularMenu(ctx context.Context) error {
@@ -100,7 +104,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		choice, err := e.UI.PromptLine("\n请输入功能编号并按回车（0-7）：")
+		choice, err := e.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-7）：", "\nEnter option number (0-7): "))
 		if err != nil {
 			return nil
 		}
@@ -121,7 +125,10 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			if err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
 			} else if acted {
-				e.UI.Info("安装步骤已完成。如需写入接口与密钥，请在主菜单选择 [3] 配置密钥。")
+				e.UI.Info(i18n.T(
+					"安装步骤已完成。如需写入接口与密钥，请在主菜单选择 [3] 配置密钥。",
+					"Installation finished. Select [3] Configure API Key from the main menu to set up your endpoint and key.",
+				))
 			}
 			e.printModularMenuReturnHint()
 
@@ -180,15 +187,15 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			e.printModularMenuReturnHint()
 
 		case "0", "":
-			e.UI.Info("已退出。")
+			e.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
 
 		default:
 			invalidAttempts++
-			e.UI.Warn("请输入 0 到 7 之间的数字编号。")
+			e.UI.Warn(i18n.T("请输入 0 到 7 之间的数字编号。", "Please enter a number between 0 and 7."))
 		}
 	}
-	e.UI.Info("多次输入无效，已退出。")
+	e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 	return nil
 }
 
@@ -227,7 +234,7 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 		}
 	}
 	if len(choices) == 0 {
-		e.UI.Warn("当前尚未检测到已安装的 AI 助手，请先在主菜单选择 [2] 安装组件。")
+		e.UI.Warn(i18n.T("当前尚未检测到已安装的 AI 助手，请先在主菜单选择 [2] 安装组件。", "No installed AI assistants detected. Select [2] Install Components from the main menu first."))
 		return false, nil
 	}
 	picked := choices[0]
@@ -236,9 +243,9 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 		for i, c := range choices {
 			parts = append(parts, fmt.Sprintf("[%d] %s", i+1, c.name))
 		}
-		parts = append(parts, "[0] 返回")
-		e.UI.Println("\n请选择要启动的客户端：" + strings.Join(parts, "   "))
-		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", len(choices)), len(choices))
+		parts = append(parts, i18n.T("[0] 返回", "[0] Back"))
+		e.UI.Println(i18n.T("\n请选择要启动的客户端：", "\nSelect a client to launch: ") + strings.Join(parts, "   "))
+		idx, _, isEOF := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(choices)), len(choices))
 		if isEOF {
 			return true, nil
 		}
@@ -252,9 +259,9 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 		return false, launchErr
 	}
 	if picked.kind == "app" {
-		e.UI.OK(fmt.Sprintf("已为你启动 %s 桌面客户端。", picked.name))
+		e.UI.OK(i18n.Tf("已为你启动 %s 桌面客户端。", "Launched %s desktop app.", picked.name))
 	} else {
-		e.UI.OK(fmt.Sprintf("已为你打开 %s 终端并进入工作目录：%s", picked.name, dir))
+		e.UI.OK(i18n.Tf("已为你打开 %s 终端并进入工作目录：%s", "Opened %s terminal in workspace: %s", picked.name, dir))
 	}
 	return false, nil
 }
@@ -268,7 +275,7 @@ func (e *Engine) runMenuInspect(ctx context.Context) error {
 	if len(summary.AdvancedItems) == 0 {
 		return nil
 	}
-	ans, pErr := e.UI.PromptLine("\n输入 d 展开高级详情，直接按回车返回主菜单：")
+	ans, pErr := e.UI.PromptLine(i18n.T("\n输入 d 展开高级详情，直接按回车返回主菜单：", "\nPress d to expand advanced details, or Enter to return to main menu: "))
 	if pErr != nil {
 		return nil
 	}
@@ -283,7 +290,10 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 		configured := e.configuredAgents()
 		if len(configured) == 1 {
 			err := e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: configured[0].Meta().ID})
-			e.UI.Muted("提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [4] 或运行 agent-onboard verify --base-url <URL>。")
+			e.UI.Muted(i18n.T(
+				"提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [4] 或运行 agent-onboard verify --base-url <URL>。",
+				"Tip: To test a temporary URL + Key in memory without changing local config, run `agent-onboard verify --base-url <URL>`.",
+			))
 			return false, err
 		}
 		if len(configured) >= 2 {
@@ -291,10 +301,10 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 			for i, a := range configured {
 				parts = append(parts, fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName))
 			}
-			parts = append(parts, "[T] 检测临时 URL+Key", "[0] 返回")
-			e.UI.Println("\n请选择要操作的助手：" + strings.Join(parts, "   "))
+			parts = append(parts, i18n.T("[T] 检测临时 URL+Key", "[T] Test temporary URL+Key"), i18n.T("[0] 返回", "[0] Back"))
+			e.UI.Println(i18n.T("\n请选择要操作的助手：", "\nSelect an assistant: ") + strings.Join(parts, "   "))
 			for attempt := 1; attempt <= 3; attempt++ {
-				raw, pErr := e.UI.PromptLine(fmt.Sprintf("请输入数字编号（0-%d）或 T：", len(configured)))
+				raw, pErr := e.UI.PromptLine(i18n.Tf("请输入数字编号（0-%d）或 T：", "Enter number (0-%d) or T: ", len(configured)))
 				if pErr != nil {
 					return true, nil
 				}
@@ -309,7 +319,7 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 				if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= len(configured) {
 					return false, e.RunVerifyWithOptions(ctx, VerifyOptions{Agent: configured[idx-1].Meta().ID})
 				}
-				e.UI.Warn(fmt.Sprintf("请输入 0 到 %d 之间的数字编号，或输入 T 检测临时 URL+Key。", len(configured)))
+				e.UI.Warn(i18n.Tf("请输入 0 到 %d 之间的数字编号，或输入 T 检测临时 URL+Key。", "Enter a number between 0 and %d, or T to test a temporary URL+Key.", len(configured)))
 			}
 			if !forceTemp {
 				return false, nil
@@ -319,7 +329,7 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 
 	allAgents := e.registry().List()
 	if len(allAgents) == 0 {
-		return false, errors.New("未注册任何 AI 助手适配器")
+		return false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
 	var target agent.Adapter
 	if len(allAgents) == 1 {
@@ -333,9 +343,9 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 				Desc:  a.Meta().ShortDesc,
 			})
 		}
-		items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
-		e.UI.Menu("纯内存临时检测 — 请选择助手协议", "", items)
-		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(allAgents)), len(allAgents))
+		items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
+		e.UI.Menu(i18n.T("纯内存临时检测 — 请选择助手协议", "In-Memory Test — Select Assistant Protocol"), "", items)
+		idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(allAgents)), len(allAgents))
 		if isEOF {
 			return true, nil
 		}
@@ -345,26 +355,26 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 		target = allAgents[idx-1]
 	}
 
-	rawBase, bErr := e.UI.PromptLine("请输入待测接口地址（BaseURL，纯内存检测不落盘）：")
+	rawBase, bErr := e.UI.PromptLine(i18n.T("请输入待测接口地址（BaseURL，纯内存检测不落盘）：", "Enter Base URL to test (in-memory, not saved): "))
 	if bErr != nil {
 		return true, nil
 	}
 	rawBase = strings.TrimSpace(rawBase)
 	if rawBase == "" {
-		e.UI.Info("已取消检测。")
+		e.UI.Info(i18n.T("已取消检测。", "Test canceled."))
 		return false, nil
 	}
-	rawKey, kErr := e.UI.PromptSecret("请输入待测 API Key（输入已关闭回显，回车确认）：")
+	rawKey, kErr := e.UI.PromptSecret(i18n.T("请输入待测 API Key（输入已关闭回显，回车确认）：", "Enter API Key to test (input hidden, press Enter): "))
 	if kErr != nil {
 		return true, nil
 	}
 	rawKey = strings.TrimSpace(rawKey)
 	if rawKey == "" {
-		e.UI.Info("已取消检测。")
+		e.UI.Info(i18n.T("已取消检测。", "Test canceled."))
 		return false, nil
 	}
 	e.UI.RegisterSecret(rawKey)
-	rawModel, mErr := e.UI.PromptLine("可选：指定模型 ID（直接回车自动挑选）：")
+	rawModel, mErr := e.UI.PromptLine(i18n.T("可选：指定模型 ID（直接回车自动挑选）：", "Optional: Model ID (press Enter to auto-select): "))
 	if mErr != nil {
 		return true, nil
 	}
@@ -414,12 +424,12 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 	} else {
 		components = e.ListInstallableComponents(ctx)
 		for i, c := range components {
-			badge := "未安装"
+			badge := i18n.T("未安装", "Not installed")
 			badgeSt := ui.StatusMuted
 			if c.Installed {
-				badge = "已安装"
+				badge = i18n.T("已安装", "Installed")
 				if c.Version != "" {
-					badge = "已安装 " + c.Version
+					badge = i18n.T("已安装 ", "Installed ") + c.Version
 				}
 				badgeSt = ui.StatusOK
 			}
@@ -433,14 +443,18 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 		}
 	}
 	if len(components) == 0 {
-		return false, false, errors.New("当前没有可安装的组件")
+		return false, false, errors.New(i18n.T("当前没有可安装的组件", "no installable components available"))
 	}
 
-	items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
-	e.UI.Menu("安装或更新组件（支持多选，用逗号或空格分隔）", "仅处理你勾选的组件；CLI 所需的便携运行依赖会自动按需补齐与复用", items)
+	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
+	e.UI.Menu(
+		i18n.T("安装或更新组件（支持多选，用逗号或空格分隔）", "Install or Update Components (multi-select with comma or space)"),
+		i18n.T("仅处理你勾选的组件；CLI 所需的便携运行依赖会自动按需补齐与复用", "Only selected components are processed; portable dependencies are managed automatically"),
+		items,
+	)
 
 	for attempt := 1; attempt <= 3; attempt++ {
-		raw, pErr := e.UI.PromptLine(fmt.Sprintf("\n请输入要安装的编号（如 1 或 1,2，输入 0 返回）："))
+		raw, pErr := e.UI.PromptLine(i18n.T("\n请输入要安装的编号（如 1 或 1,2，输入 0 返回）：", "\nEnter numbers to install (e.g. 1 or 1,2; 0 to go back): "))
 		if pErr != nil {
 			return false, true, nil
 		}
@@ -450,16 +464,21 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 		}
 		selectedIDs, parseOK := parseComponentSelection(trimmed, components)
 		if !parseOK || len(selectedIDs) == 0 {
-			e.UI.Warn(fmt.Sprintf("输入格式无效，请输入 1 到 %d 之间的编号（支持逗号或空格多选，如 1,2）。", len(components)))
+			e.UI.Warn(i18n.Tf(
+				"输入格式无效，请输入 1 到 %d 之间的编号（支持逗号或空格多选，如 1,2）。",
+				"Invalid selection. Enter numbers between 1 and %d (comma or space separated, e.g. 1,2).",
+				len(components),
+			))
 			continue
 		}
 		res, runErr := e.RunInstallComponents(ctx, selectedIDs)
 		if res != nil {
+			sep := i18n.T("：", ": ")
 			for _, item := range res.Results {
 				if item.Success {
-					e.UI.OK(fmt.Sprintf("%s：%s", item.DisplayName, item.Detail))
+					e.UI.OK(fmt.Sprintf("%s%s%s", item.DisplayName, sep, item.Detail))
 				} else {
-					e.UI.Fail(fmt.Sprintf("%s：%s", item.DisplayName, item.Detail))
+					e.UI.Fail(fmt.Sprintf("%s%s%s", item.DisplayName, sep, item.Detail))
 				}
 			}
 		}
@@ -473,28 +492,28 @@ func clientMenuBadge(cl AgentClientStatus) (string, ui.StatusKind) {
 	switch cl.EnvState {
 	case EnvStateOutdated:
 		if cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
-			return "↑ 可更新至 " + cl.LatestVersion, ui.StatusWarn
+			return i18n.T("↑ 可更新至 ", "↑ Update to ") + cl.LatestVersion, ui.StatusWarn
 		}
 		if ver != "" {
-			return ver + " · 依赖需升级", ui.StatusWarn
+			return ver + i18n.T(" · 依赖需升级", " · Dep update"), ui.StatusWarn
 		}
-		return "依赖需升级", ui.StatusWarn
+		return i18n.T("依赖需升级", "Dep update"), ui.StatusWarn
 	case EnvStateLatest:
 		if !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
 			if ver != "" {
-				return ver + "（新版 " + cl.LatestVersion + "）", ui.StatusWarn
+				return i18n.Tf("%s（新版 %s）", "%s (new %s)", ver, cl.LatestVersion), ui.StatusWarn
 			}
-			return "新版 " + cl.LatestVersion, ui.StatusWarn
+			return i18n.T("新版 ", "New ") + cl.LatestVersion, ui.StatusWarn
 		}
 		if ver != "" {
-			return "已安装 " + ver, ui.StatusOK
+			return i18n.T("已安装 ", "Installed ") + ver, ui.StatusOK
 		}
-		return "已安装", ui.StatusOK
+		return i18n.T("已安装", "Installed"), ui.StatusOK
 	default:
 		if cl.Installed {
-			return "缺必需依赖", ui.StatusWarn
+			return i18n.T("缺必需依赖", "Missing dep"), ui.StatusWarn
 		}
-		return "未安装", ui.StatusMuted
+		return i18n.T("未安装", "Not installed"), ui.StatusMuted
 	}
 }
 
@@ -532,7 +551,7 @@ func parseComponentSelection(raw string, components []InstallComponentInfo) ([]s
 func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, err error) {
 	allAgents := e.registry().List()
 	if len(allAgents) == 0 {
-		return false, false, errors.New("未注册任何 AI 助手适配器")
+		return false, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
 
 	var target agent.Adapter
@@ -541,10 +560,10 @@ func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, er
 	} else {
 		var items []ui.MenuItem
 		for i, a := range allAgents {
-			badge := "未配置"
+			badge := i18n.T("未配置", "Not configured")
 			st := ui.StatusMuted
 			if e.isAgentConfigured(a) {
-				badge = "已配置"
+				badge = i18n.T("已配置", "Configured")
 				st = ui.StatusOK
 			}
 			items = append(items, ui.MenuItem{
@@ -555,9 +574,9 @@ func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, er
 				BadgeStatus: st,
 			})
 		}
-		items = append(items, ui.MenuItem{Key: "0", Title: "返回主菜单"})
-		e.UI.Menu("配置接口与密钥 — 请选择助手", "", items)
-		idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(allAgents)), len(allAgents))
+		items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
+		e.UI.Menu(i18n.T("配置接口与密钥 — 请选择助手", "Configure API & Key — Select Assistant"), "", items)
+		idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(allAgents)), len(allAgents))
 		if isEOF {
 			return false, true, nil
 		}
@@ -569,14 +588,14 @@ func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, er
 
 	meta := target.Meta()
 	modeItems := []ui.MenuItem{
-		{Key: "1", Title: "工具帮我配置", Desc: "输入 BaseURL 与 API Key，免费校验后安全写入", Badge: "推荐", BadgeStatus: ui.StatusOK},
-		{Key: "2", Title: "自行配置（跳过）", Desc: "仅展示配置文件所在路径，不做任何写入"},
-		{Key: "3", Title: "还原配置备份", Desc: "恢复到首次写入前的原始配置"},
-		{Key: "0", Title: "返回主菜单"},
+		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，免费校验后安全写入", "Enter Base URL and API Key; free validation before saving"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
+		{Key: "2", Title: i18n.T("自行配置（跳过）", "Manual Setup (Skip)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
+		{Key: "3", Title: i18n.T("还原配置备份", "Restore Backup"), Desc: i18n.T("恢复到首次写入前的原始配置", "Restore original config files saved before first write")},
+		{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")},
 	}
-	e.UI.Menu(fmt.Sprintf("配置 %s — 选择方式", meta.DisplayName), "", modeItems)
+	e.UI.Menu(i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", meta.DisplayName), "", modeItems)
 
-	mode, _, isEOF := e.promptNumberChoice("\n请输入数字编号（0-3）：", 3)
+	mode, _, isEOF := e.promptNumberChoice(i18n.T("\n请输入数字编号（0-3）：", "\nEnter option number (0-3): "), 3)
 	if isEOF {
 		return false, true, nil
 	}
@@ -611,24 +630,27 @@ func (e *Engine) PrintManualConfigPaths(adapter agent.Adapter) {
 		}
 	}
 
-	e.UI.CardStart(meta.DisplayName + " 配置文件路径（已跳过自动配置）")
+	e.UI.CardStart(i18n.Tf("%s 配置文件路径（已跳过自动配置）", "%s Config Paths (Auto-Setup Skipped)", meta.DisplayName))
 	for _, p := range paths {
 		e.UI.CardLine(p)
 	}
-	e.UI.CardMuted("你可以按上述路径自行编辑保存，完成后可随时回到主菜单使用 [4] 对话验活。")
+	e.UI.CardMuted(i18n.T(
+		"你可以按上述路径自行编辑保存，完成后可随时回到主菜单使用 [4] 对话验活。",
+		"Edit and save these files manually, then use [4] Test Connectivity from the main menu anytime.",
+	))
 	e.UI.CardEnd()
 }
 
 func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof bool, err error) {
 	items := []ui.MenuItem{
-		{Key: "1", Title: "导出脱敏诊断包", Desc: "在桌面生成 ZIP 诊断包，方便发给客服排障"},
-		{Key: "2", Title: "检查工具更新", Desc: "检查并升级 agent-onboard 到最新版本"},
-		{Key: "3", Title: "还原配置并卸载", Desc: "还原原始配置并清理托管运行环境"},
-		{Key: "0", Title: "返回主菜单"},
+		{Key: "1", Title: i18n.T("导出脱敏诊断包", "Export Diagnostic Bundle"), Desc: i18n.T("在桌面生成 ZIP 诊断包，方便发给客服排障", "Generate a redacted ZIP diagnostic bundle on your Desktop")},
+		{Key: "2", Title: i18n.T("检查工具更新", "Check for Updates"), Desc: i18n.T("检查并升级 agent-onboard 到最新版本", "Check and update agent-onboard and installed CLIs")},
+		{Key: "3", Title: i18n.T("还原配置并卸载", "Restore & Uninstall"), Desc: i18n.T("还原原始配置并清理托管运行环境", "Restore original configs and remove managed components")},
+		{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")},
 	}
-	e.UI.Menu("维护工具箱", "", items)
+	e.UI.Menu(i18n.T("维护工具箱", "Maintenance Tools"), "", items)
 
-	choice, _, isEOF := e.promptNumberChoice("\n请输入数字编号（0-3）：", 3)
+	choice, _, isEOF := e.promptNumberChoice(i18n.T("\n请输入数字编号（0-3）：", "\nEnter option number (0-3): "), 3)
 	if isEOF {
 		return false, true, nil
 	}
@@ -669,9 +691,9 @@ func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target a
 	for i, a := range configured {
 		parts = append(parts, fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName))
 	}
-	parts = append(parts, "[0] 返回")
-	e.UI.Println("\n请选择要操作的助手：" + strings.Join(parts, "   "))
-	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("请输入数字编号（0-%d）：", len(configured)), len(configured))
+	parts = append(parts, i18n.T("[0] 返回", "[0] Back"))
+	e.UI.Println(i18n.T("\n请选择要操作的助手：", "\nSelect an assistant: ") + strings.Join(parts, "   "))
+	idx, _, isEOF := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(configured)), len(configured))
 	if isEOF {
 		return nil, false, true
 	}
@@ -684,7 +706,7 @@ func (e *Engine) pickQuickMenuActionTarget(configured []agent.Adapter) (target a
 func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {
 	summary, err := e.InspectDevice(ctx)
 	if err != nil {
-		e.UI.Warn("检测本机已装环境失败：" + err.Error())
+		e.UI.Warn(i18n.T("检测本机已装环境失败：", "Failed to inspect installed components: ") + err.Error())
 		return UninstallOptions{}, false, false
 	}
 
@@ -699,7 +721,7 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	}
 
 	if len(clients) == 0 && len(deps) == 0 && !summary.CanFullUninstall {
-		e.UI.Info("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。")
+		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
 		return UninstallOptions{}, false, false
 	}
 
@@ -720,14 +742,14 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 				menuItems = append(menuItems, ui.MenuItem{
 					Key:         strconv.Itoa(len(actionChoices)),
 					Title:       title,
-					Desc:        sectionTitle + " · 本工具托管，可单项卸载（不自删本体）",
-					Badge:       "可卸载",
+					Desc:        sectionTitle + i18n.T(" · 本工具托管，可单项卸载（不自删本体）", " · Managed; can uninstall individually"),
+					Badge:       i18n.T("可卸载", "Removable"),
 					BadgeStatus: ui.StatusOK,
 				})
 			} else {
 				reason := strings.TrimSpace(it.BlockReason)
 				if reason == "" {
-					reason = "不可单卸"
+					reason = i18n.T("不可单卸", "Protected")
 				}
 				badgeSt := ui.StatusMuted
 				if it.Managed {
@@ -744,29 +766,33 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 		}
 	}
 
-	appendSection("主程序", clients)
-	appendSection("运行依赖", deps)
+	appendSection(i18n.T("主程序", "Client"), clients)
+	appendSection(i18n.T("运行依赖", "Dependency"), deps)
 
 	if summary.CanFullUninstall {
 		actionChoices = append(actionChoices, UninstallOptions{All: true})
 		menuItems = append(menuItems, ui.MenuItem{
 			Key:         strconv.Itoa(len(actionChoices)),
-			Title:       "一键卸载全部受管环境并退出",
-			Desc:        "还原全部配置备份，移除全部受管主程序、依赖与工具本体",
-			Badge:       "全量清理",
+			Title:       i18n.T("一键卸载全部受管环境并退出", "Uninstall All Managed Components & Exit"),
+			Desc:        i18n.T("还原全部配置备份，移除全部受管主程序、依赖与工具本体", "Restore all backups and remove all managed clients, dependencies, and agent-onboard"),
+			Badge:       i18n.T("全量清理", "Full Wipe"),
 			BadgeStatus: ui.StatusFail,
 		})
 	}
-	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: "返回"})
+	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
 
-	e.UI.Menu("卸载与环境管理（按组件单项卸载或全量清理）", "仅受管且未被占用的组件可单项卸载；单项卸载不会删除工具本体", menuItems)
+	e.UI.Menu(
+		i18n.T("卸载与环境管理（按组件单项卸载或全量清理）", "Uninstall & Environment Management"),
+		i18n.T("仅受管且未被占用的组件可单项卸载；单项卸载不会删除工具本体", "Only unused managed components can be removed individually; agent-onboard stays installed"),
+		menuItems,
+	)
 
 	if len(actionChoices) == 0 {
-		e.UI.Info("当前没有可由本工具卸载的托管项。")
+		e.UI.Info(i18n.T("当前没有可由本工具卸载的托管项。", "No removable managed items found."))
 		return UninstallOptions{}, false, false
 	}
 
-	idx, _, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号（0-%d）：", len(actionChoices)), len(actionChoices))
+	idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(actionChoices)), len(actionChoices))
 	if isEOF {
 		return UninstallOptions{}, false, true
 	}
@@ -776,38 +802,37 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	return actionChoices[idx-1], true, false
 }
 
-func (e *Engine) quickAgentStatusTag(ctx context.Context, a agent.Adapter) string {
+func (e *Engine) quickAgentStatus(ctx context.Context, a agent.Adapter) (string, ui.StatusKind) {
 	if e.isAgentConfigured(a) {
-		return "已配置"
+		return i18n.T("已配置", "Configured"), ui.StatusOK
 	}
 	if _, _, ok := e.probeAgentBinary(ctx, a); ok {
-		return "已安装"
+		return i18n.T("已安装", "Installed"), ui.StatusOK
 	}
-	return "未安装"
+	return i18n.T("未安装", "Not installed"), ui.StatusMuted
 }
 
 func (e *Engine) selectAgentForOnboarding(ctx context.Context, showBanner bool) (selected agent.Adapter, cancelled bool, err error) {
 	adapters := e.registry().List()
 	if len(adapters) == 0 {
-		return nil, false, errors.New("未注册任何 AI 助手适配器")
+		return nil, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
 	if len(adapters) == 1 {
 		return adapters[0], false, nil
 	}
 
 	if showBanner {
-		e.UI.Banner("agent-onboard — AI 编程助手一键上手工具", "版本 "+e.Version+" | 纯开源 · 免管理员 · 国内镜像直连")
-		e.UI.Info("接下来将自动完成：环境体检 → 安装运行环境与所选助手 → 写入配置。")
-		e.UI.Info("全程不需要管理员权限、不修改系统目录，API Key 仅保存在本机，绝不上传。")
+		e.UI.Banner(
+			i18n.T("agent-onboard — AI 编程助手一键上手工具", "agent-onboard — AI Coding Assistant Onboarding"),
+			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 国内镜像直连", "Version %s | Open Source · No Admin", e.Version),
+		)
+		e.UI.Info(i18n.T("接下来将自动完成：环境体检 → 安装运行环境与所选助手 → 写入配置。", "Next steps: Environment check -> Install runtime & assistant -> Write config."))
+		e.UI.Info(i18n.T("全程不需要管理员权限、不修改系统目录，API Key 仅保存在本机，绝不上传。", "No admin privileges required. Your API Key stays local and is never uploaded."))
 	}
 	var items []ui.MenuItem
 	for i, a := range adapters {
 		meta := a.Meta()
-		statusTag := e.quickAgentStatusTag(ctx, a)
-		st := ui.StatusMuted
-		if statusTag == "已配置" || statusTag == "已安装" {
-			st = ui.StatusOK
-		}
+		statusTag, st := e.quickAgentStatus(ctx, a)
 		items = append(items, ui.MenuItem{
 			Key:         strconv.Itoa(i + 1),
 			Title:       meta.DisplayName,
@@ -816,18 +841,22 @@ func (e *Engine) selectAgentForOnboarding(ctx context.Context, showBanner bool) 
 			BadgeStatus: st,
 		})
 	}
-	items = append(items, ui.MenuItem{Key: "0", Title: "返回"})
-	e.UI.Menu("请选择本次要安装或配置的 AI 助手", "便携 Node.js 会自动复用", items)
+	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
+	e.UI.Menu(
+		i18n.T("请选择本次要安装或配置的 AI 助手", "Select an AI Coding Assistant"),
+		i18n.T("便携 Node.js 会自动复用", "Portable Node.js is reused automatically"),
+		items,
+	)
 
-	idx, exhausted, isEOF := e.promptNumberChoice(fmt.Sprintf("\n请输入数字编号并按回车（0-%d）：", len(adapters)), len(adapters))
+	idx, exhausted, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号并按回车（0-%d）：", "\nEnter option number (0-%d): ", len(adapters)), len(adapters))
 	if isEOF {
 		return nil, true, nil
 	}
 	if idx == 0 {
 		if exhausted {
-			e.UI.Info("多次输入无效，已退出。")
+			e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 		} else {
-			e.UI.Info("已退出。")
+			e.UI.Info(i18n.T("已退出。", "Exited."))
 		}
 		return nil, true, nil
 	}

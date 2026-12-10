@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // defaultDesktopDir resolves the active user's Desktop folder on non-Windows platforms.
@@ -16,7 +18,7 @@ func DefaultDesktopDir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("定位桌面目录失败：%w", err)
+		return "", fmt.Errorf(i18n.T("定位桌面目录失败：%w", "failed to locate Desktop directory: %w"), err)
 	}
 	return filepath.Join(home, "Desktop"), nil
 }

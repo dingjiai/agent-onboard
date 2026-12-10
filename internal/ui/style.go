@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/term"
 )
 
@@ -84,13 +85,13 @@ func (p *Printer) statusIcon(kind StatusKind) string {
 	if !p.RichStyle() {
 		switch kind {
 		case StatusOK:
-			return "[通过]"
+			return i18n.T("[通过]", "[OK]")
 		case StatusWarn:
-			return "[提示]"
+			return i18n.T("[提示]", "[WARN]")
 		case StatusFail:
-			return "[不通过]"
+			return i18n.T("[不通过]", "[FAIL]")
 		case StatusMuted:
-			return "[未配置]"
+			return i18n.T("[未配置]", "[UNSET]")
 		default:
 			return "•"
 		}

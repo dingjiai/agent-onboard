@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 var (
-	ErrCorruptState        = errors.New("状态文件已损坏")
-	ErrFutureSchemaVersion = errors.New("状态文件版本高于当前程序支持的版本")
+	ErrCorruptState        = i18n.NewError("状态文件已损坏", "state file is corrupt")
+	ErrFutureSchemaVersion = i18n.NewError("状态文件版本高于当前程序支持的版本", "state file version is newer than supported by this program")
 )
 
 const (
@@ -43,10 +44,14 @@ func (e *FutureSchemaError) Error() string {
 		binPath = filepath.Join(cleanHome, "bin", exeName)
 	}
 	if tv := strings.TrimSpace(e.ToolVersion); tv != "" {
-		return fmt.Sprintf("%s：检测到 state.json 版本为 v%d（由 %s 写入，当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+		return i18n.Tf(
+			"%s：检测到 state.json 版本为 v%d（由 %s 写入，当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+			"%s: detected state.json version v%d (written by %s; this program supports up to v%d); operation refused to avoid overwriting newer state. Please use the installed newer binary: %s",
 			ErrFutureSchemaVersion.Error(), e.SchemaVersion, tv, CurrentSchemaVersion, binPath)
 	}
-	return fmt.Sprintf("%s：检测到 state.json 版本为 v%d（当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+	return i18n.Tf(
+		"%s：检测到 state.json 版本为 v%d（当前程序最高支持 v%d）；为避免覆盖丢失新版状态已拒绝操作，请改用已安装的新版程序：%s",
+		"%s: detected state.json version v%d (this program supports up to v%d); operation refused to avoid overwriting newer state. Please use the installed newer binary: %s",
 		ErrFutureSchemaVersion.Error(), e.SchemaVersion, CurrentSchemaVersion, binPath)
 }
 
@@ -107,13 +112,13 @@ func AppHome() (string, error) {
 	if dir == "" {
 		cfgDir, err := os.UserConfigDir()
 		if err != nil {
-			return "", fmt.Errorf("无法定位用户数据目录：%w", err)
+			return "", fmt.Errorf(i18n.T("无法定位用户数据目录：%w", "failed to locate user data directory: %w"), err)
 		}
 		dir = filepath.Join(cfgDir, "agent-onboard")
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", fmt.Errorf("无法解析用户数据目录绝对路径：%w", err)
+		return "", fmt.Errorf(i18n.T("无法解析用户数据目录绝对路径：%w", "failed to resolve absolute user data directory path: %w"), err)
 	}
 	return filepath.Clean(abs), nil
 }
@@ -138,18 +143,18 @@ func LoadReadOnly(home, toolVersion string) (*State, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return New(toolVersion), nil
 		}
-		return nil, fmt.Errorf("读取状态文件失败：%w", err)
+		return nil, fmt.Errorf(i18n.T("读取状态文件失败：%w", "failed to read state file: %w"), err)
 	}
 	return parseStateBytes(home, data)
 }
 
 func parseStateBytes(home string, data []byte) (*State, error) {
 	if len(data) >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF)) {
-		return nil, fmt.Errorf("%w: 检测到 UTF-16 编码，状态文件必须为 UTF-8 编码的 JSON 对象", ErrCorruptState)
+		return nil, fmt.Errorf(i18n.T("%w: 检测到 UTF-16 编码，状态文件必须为 UTF-8 编码的 JSON 对象", "%w: detected UTF-16 encoding; state file must be a UTF-8 encoded JSON object"), ErrCorruptState)
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, fmt.Errorf("%w: 状态文件不是有效的 JSON 对象", ErrCorruptState)
+		return nil, fmt.Errorf(i18n.T("%w: 状态文件不是有效的 JSON 对象", "%w: state file is not a valid JSON object"), ErrCorruptState)
 	}
 	var s State
 	if err := json.Unmarshal(trimmed, &s); err != nil {
@@ -333,7 +338,7 @@ func Save(home string, s *State) error {
 	s.SchemaVersion = CurrentSchemaVersion
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return fmt.Errorf("序列化状态失败：%w", err)
+		return fmt.Errorf(i18n.T("序列化状态失败：%w", "failed to serialize state: %w"), err)
 	}
 	if err := fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600); err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 	"golang.org/x/term"
 )
@@ -274,6 +275,6 @@ func PauseBeforeExit(in io.Reader, out io.Writer) {
 	if in == nil || out == nil || !ShouldPauseOnExit() {
 		return
 	}
-	fmt.Fprint(out, "\n按回车键关闭窗口...")
+	fmt.Fprint(out, i18n.T("\n按回车键关闭窗口...", "\nPress Enter to close this window..."))
 	_, _ = bufio.NewReader(in).ReadString('\n')
 }

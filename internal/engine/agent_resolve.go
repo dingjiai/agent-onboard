@@ -2,7 +2,6 @@ package engine
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -123,10 +122,16 @@ func (e *Engine) defaultAgentIDForHint() string {
 func (e *Engine) defaultFallbackHint(defaultID string) string {
 	for _, a := range e.registry().List() {
 		if a.Meta().ID != defaultID {
-			return fmt.Sprintf("未指定 --agent，默认操作 %s（如需操作 %s 请附加 --agent %s）。", defaultID, a.Meta().DisplayName, a.Meta().ID)
+			return i18n.Tf(
+				"未指定 --agent，默认操作 %s（如需操作 %s 请附加 --agent %s）。",
+				"No --agent specified; defaulting to %s (pass --agent %s for %s).",
+				defaultID,
+				i18n.T(a.Meta().DisplayName, a.Meta().ID),
+				i18n.T(a.Meta().ID, a.Meta().DisplayName),
+			)
 		}
 	}
-	return fmt.Sprintf("未指定 --agent，默认操作 %s。", defaultID)
+	return i18n.Tf("未指定 --agent，默认操作 %s。", "No --agent specified; defaulting to %s.", defaultID)
 }
 
 func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {

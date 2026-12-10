@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -14,7 +15,7 @@ import (
 func DefaultDesktopDir() (string, error) {
 	dir, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, windows.KF_FLAG_DEFAULT)
 	if err != nil {
-		return "", fmt.Errorf("定位 Windows 桌面目录失败：%w", err)
+		return "", fmt.Errorf(i18n.T("定位 Windows 桌面目录失败：%w", "failed to locate Windows Desktop directory: %w"), err)
 	}
 	return dir, nil
 }

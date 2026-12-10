@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 func escapeAppleScriptString(s string) string {
@@ -24,7 +26,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		targetBin = strings.TrimSpace(req.BinaryName)
 	}
 	if targetBin == "" {
-		return errors.New("未指定要启动的助手命令")
+		return errors.New(i18n.T("未指定要启动的助手命令", "assistant command to launch is not specified"))
 	}
 	if runtime.GOOS == "darwin" {
 		var shellParts []string
@@ -54,5 +56,5 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		}
 		return nil
 	}
-	return errors.New("当前非图形终端环境不支持自动弹出新窗口")
+	return errors.New(i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"))
 }

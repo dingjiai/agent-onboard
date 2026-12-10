@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // ErrContainmentViolation is returned when a target path is empty, relative,
 // contains ".." segments, or equals/escapes rootDir.
-var ErrContainmentViolation = errors.New("路径超出安全目录边界")
+var ErrContainmentViolation = i18n.NewError("路径超出安全目录边界", "path outside safe directory boundary")
 
 // EnsureStrictDescendant verifies that targetPath is a strict descendant of rootDir
 // using clean filepath.Rel boundaries (compatible with OneDrive, Dev Drive, and symlinks).
@@ -80,10 +82,10 @@ func IsSameOrDescendant(rootDir, targetPath string) bool {
 }
 
 func validateStrictDescendantPath(rootDir, targetPath string) (string, error) {
-	if err := validateInputPath(rootDir, "根目录"); err != nil {
+	if err := validateInputPath(rootDir, i18n.T("根目录", "root directory")); err != nil {
 		return "", err
 	}
-	if err := validateInputPath(targetPath, "目标路径"); err != nil {
+	if err := validateInputPath(targetPath, i18n.T("目标路径", "target path")); err != nil {
 		return "", err
 	}
 	rootNorm := NormalizePath(rootDir)
@@ -97,22 +99,22 @@ func validateStrictDescendantPath(rootDir, targetPath string) (string, error) {
 	if isStrictRel(rootEval, targetEval) {
 		return targetEval, nil
 	}
-	return "", fmt.Errorf("%w: 目标路径 %q 不在根目录 %q 内", ErrContainmentViolation, targetPath, rootDir)
+	return "", fmt.Errorf(i18n.T("%w: 目标路径 %q 不在根目录 %q 内", "%w: target path %q is not inside root directory %q"), ErrContainmentViolation, targetPath, rootDir)
 }
 
 func validateInputPath(raw, label string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsRune(raw, 0) {
-		return fmt.Errorf("%w: %s为空或包含非法字符", ErrContainmentViolation, label)
+		return fmt.Errorf(i18n.T("%w: %s为空或包含非法字符", "%w: %s is empty or contains invalid characters"), ErrContainmentViolation, label)
 	}
 	stripped := stripWinExtendedPrefix(trimmed)
 	for _, seg := range strings.FieldsFunc(stripped, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if seg == ".." {
-			return fmt.Errorf("%w: %s包含上级跳转段 \"..\": %q", ErrContainmentViolation, label, raw)
+			return fmt.Errorf(i18n.T("%w: %s包含上级跳转段 \"..\": %q", "%w: %s contains parent traversal \"..\": %q"), ErrContainmentViolation, label, raw)
 		}
 	}
 	if !filepath.IsAbs(stripped) && !(len(stripped) >= 3 && isDrivePath(stripped)) && !strings.HasPrefix(stripped, `\\`) {
-		return fmt.Errorf("%w: %s必须为绝对路径: %q", ErrContainmentViolation, label, raw)
+		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
 	}
 	return nil
 }

@@ -77,7 +77,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		if !opts.All && explicit == "" && !opts.Yes && e.UI.IsTTY() {
 			pickedOpts, ok, _ := e.promptInstalledEnvUninstall(ctx)
 			if !ok {
-				e.UI.Info("已取消卸载。")
+				e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
 				return nil
 			}
 			if pickedTarget := strings.ToLower(strings.TrimSpace(pickedOpts.Target)); pickedTarget != "" {
@@ -114,11 +114,15 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				examples = append(examples, "--agent "+a.Meta().ID+" --yes")
 			}
 			return &ui.UserError{
-				Title: "检测到本机已托管多个 AI 助手，已拒绝模糊卸载",
-				Cause: fmt.Sprintf("当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。", strings.Join(names, "、")),
+				Title: i18n.T("检测到本机已托管多个 AI 助手，已拒绝模糊卸载", "Multiple managed AI assistants detected; refused ambiguous uninstall"),
+				Cause: i18n.Tf(
+					"当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。",
+					"Multiple assistants are managed (%s); specify an explicit uninstall scope in non-interactive --yes mode.",
+					strings.Join(names, i18n.T("、", ", ")),
+				),
 				Fix: []string{
-					fmt.Sprintf("仅卸载单个助手：agent-onboard uninstall %s", strings.Join(examples, "（或 ")+strings.Repeat("）", len(examples)-1)),
-					"全部还原并彻底卸载：agent-onboard uninstall --all --yes",
+					i18n.Tf("仅卸载单个助手：agent-onboard uninstall %s", "Uninstall one assistant: agent-onboard uninstall %s", strings.Join(examples, i18n.T("（或 ", " (or "))+strings.Repeat(i18n.T("）", ")"), len(examples)-1)),
+					i18n.T("全部还原并彻底卸载：agent-onboard uninstall --all --yes", "Restore all and uninstall everything: agent-onboard uninstall --all --yes"),
 				},
 				ExitCode: ui.ExitGeneral,
 			}
@@ -141,12 +145,23 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 
 		if !opts.Yes {
-			confirmPrompt := "将还原配置备份并移除由 agent-onboard 安装的便携 Node/CLI 与用户 PATH，确认继续？(y/N): "
+			confirmPrompt := i18n.T(
+				"将还原配置备份并移除由 agent-onboard 安装的便携 Node/CLI 与用户 PATH，确认继续？(y/N): ",
+				"This will restore config backups and remove managed portable Node/CLI and user PATH entries. Continue? (y/N): ",
+			)
 			if !uninstallAll && singleAdapter != nil && otherManaged > 0 {
 				if sharedNodeWillStay(st, singleAdapter.Meta().ID) {
-					confirmPrompt = fmt.Sprintf("将还原 %s 配置备份并移除其托管 CLI 与独占 PATH（共享的便携 Node.js 因另一个助手仍在使用，将自动保留），确认继续？(y/N): ", singleAdapter.Meta().DisplayName)
+					confirmPrompt = i18n.Tf(
+						"将还原 %s 配置备份并移除其托管 CLI 与独占 PATH（共享的便携 Node.js 因另一个助手仍在使用，将自动保留），确认继续？(y/N): ",
+						"Restore %s config backup and remove its managed CLI & PATH (shared portable Node.js will be kept for another assistant). Continue? (y/N): ",
+						singleAdapter.Meta().DisplayName,
+					)
 				} else {
-					confirmPrompt = fmt.Sprintf("将还原 %s 配置备份并移除其托管 CLI 与独占 PATH，确认继续？(y/N): ", singleAdapter.Meta().DisplayName)
+					confirmPrompt = i18n.Tf(
+						"将还原 %s 配置备份并移除其托管 CLI 与独占 PATH，确认继续？(y/N): ",
+						"Restore %s config backup and remove its managed CLI & PATH. Continue? (y/N): ",
+						singleAdapter.Meta().DisplayName,
+					)
 				}
 			}
 			ok, cErr := e.UI.Confirm(confirmPrompt)
@@ -154,7 +169,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				return cErr
 			}
 			if !ok {
-				e.UI.Info("已取消卸载。")
+				e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
 				return nil
 			}
 		}
@@ -394,12 +409,16 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	}
 
 	if !opts.Yes {
-		ok, cErr := e.UI.Confirm(fmt.Sprintf("将仅卸载受管组件 %s（不移除其他组件与运行依赖，也不卸载工具本体），确认继续？(y/N): ", displayName))
+		ok, cErr := e.UI.Confirm(i18n.Tf(
+			"将仅卸载受管组件 %s（不移除其他组件与运行依赖，也不卸载工具本体），确认继续？(y/N): ",
+			"Uninstall managed component %s only (other components and agent-onboard remain intact)? (y/N): ",
+			displayName,
+		))
 		if cErr != nil {
 			return cErr
 		}
 		if !ok {
-			e.UI.Info("已取消卸载。")
+			e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
 			return nil
 		}
 	}

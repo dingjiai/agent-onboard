@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const (
@@ -42,10 +44,10 @@ func (e *UserError) Error() string {
 	detail := e.Detail()
 	base := title
 	if cause != "" {
-		base = fmt.Sprintf("%s：%s", title, cause)
+		base = i18n.Tf("%s：%s", "%s: %s", title, cause)
 	}
 	if detail != "" && !strings.Contains(cause, detail) && !strings.Contains(title, detail) {
-		return fmt.Sprintf("%s（详情：%s）", base, detail)
+		return i18n.Tf("%s（详情：%s）", "%s (detail: %s)", base, detail)
 	}
 	return base
 }
@@ -78,9 +80,9 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 	if !errors.As(err, &ue) {
 		msg := ScrubLogText(err.Error(), secrets...)
 		if rich {
-			fmt.Fprintf(w, "\n%s %s\n", ansiBoldRed+"✗ 错误"+ansiReset, msg)
+			fmt.Fprintf(w, "\n%s %s\n", ansiBoldRed+"✗ "+i18n.T("错误", "Error")+ansiReset, msg)
 		} else {
-			fmt.Fprintf(w, "\n[错误] %s\n", msg)
+			fmt.Fprintf(w, "\n%s %s\n", i18n.T("[错误]", "[Error]"), msg)
 		}
 		return
 	}
@@ -92,31 +94,31 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 		bar, dim, reset = ansiRed+"│"+ansiReset+"  ", ansiDim, ansiReset
 		fmt.Fprintf(w, "\n%s %s\n", ansiRed+"╭─ ✗"+ansiReset, ansiBoldRed+title+ansiReset)
 	} else {
-		fmt.Fprintf(w, "\n[失败] %s\n", title)
+		fmt.Fprintf(w, "\n%s %s\n", i18n.T("[失败]", "[Failed]"), title)
 	}
 	if cause != "" {
-		fmt.Fprintf(w, "%s%s原因：%s%s\n", bar, dim, reset, cause)
+		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("原因：", "Cause: "), reset, cause)
 	}
 	if ue.Err != nil {
 		if detail := compactErrorDetail(ue.Err.Error(), maxRenderDetailRunes, secrets...); detail != "" && !strings.Contains(cause, detail) {
-			fmt.Fprintf(w, "%s%s详情：%s%s\n", bar, dim, detail, reset)
+			fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("详情：", "Detail: "), detail, reset)
 		}
 	}
 	if len(ue.Fix) > 0 {
 		if rich {
-			fmt.Fprintf(w, "%s%s\n", bar, ansiBold+"建议处理："+ansiReset)
+			fmt.Fprintf(w, "%s%s\n", bar, ansiBold+i18n.T("建议处理：", "Suggested Fix:")+ansiReset)
 		} else {
-			fmt.Fprintf(w, "%s建议处理：\n", bar)
+			fmt.Fprintf(w, "%s%s\n", bar, i18n.T("建议处理：", "Suggested Fix:"))
 		}
 		for i, step := range ue.Fix {
 			fmt.Fprintf(w, "%s  %d. %s\n", bar, i+1, ScrubLogText(step, secrets...))
 		}
 	}
 	if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
-		fmt.Fprintf(w, "%s%s参考文档：%s%s\n", bar, dim, reset, ScrubLogText(docURL, secrets...))
+		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("参考文档：", "Docs: "), reset, ScrubLogText(docURL, secrets...))
 	}
 	if fallback := strings.TrimSpace(ue.FallbackURL); fallback != "" {
-		fmt.Fprintf(w, "%s%s备用入口：%s%s\n", bar, dim, reset, ScrubLogText(fallback, secrets...))
+		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("备用入口：", "Fallback: "), reset, ScrubLogText(fallback, secrets...))
 	}
 	if rich {
 		fmt.Fprintf(w, "%s\n", ansiRed+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)

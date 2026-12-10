@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const (
@@ -34,7 +35,7 @@ func ExtractZip(zipPath, destDir string, stripTopDir bool) error {
 // ExtractZipWithOptions safely extracts zipPath into destDir enforcing entry and byte quotas.
 func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 	if strings.TrimSpace(destDir) == "" {
-		return errors.New("解压目标目录不能为空")
+		return errors.New(i18n.T("解压目标目录不能为空", "extraction destination directory cannot be empty"))
 	}
 	maxTotal, maxFile, maxEntries := opts.MaxTotalBytes, opts.MaxFileBytes, opts.MaxEntries
 	if maxTotal <= 0 {
@@ -49,12 +50,12 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("打开压缩包失败：%w", err)
+		return fmt.Errorf(i18n.T("打开压缩包失败：%w", "failed to open archive: %w"), err)
 	}
 	defer r.Close()
 
 	if len(r.File) > maxEntries {
-		return fmt.Errorf("压缩包条目数量（%d）超过安全上限（%d）", len(r.File), maxEntries)
+		return fmt.Errorf(i18n.T("压缩包条目数量（%d）超过安全上限（%d）", "archive entry count (%d) exceeds safety limit (%d)"), len(r.File), maxEntries)
 	}
 
 	entries := make([]string, len(r.File))
@@ -62,13 +63,13 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 	for i, f := range r.File {
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
-			return fmt.Errorf("压缩包包含不安全的符号链接条目：%s", f.Name)
+			return fmt.Errorf(i18n.T("压缩包包含不安全的符号链接条目：%s", "archive contains unsafe symlink entry: %s"), f.Name)
 		}
 		if mode&(os.ModeDevice|os.ModeNamedPipe|os.ModeSocket|os.ModeCharDevice|os.ModeIrregular) != 0 {
-			return fmt.Errorf("压缩包包含不安全的特殊文件条目：%s", f.Name)
+			return fmt.Errorf(i18n.T("压缩包包含不安全的特殊文件条目：%s", "archive contains unsafe special file entry: %s"), f.Name)
 		}
 		if !f.FileInfo().IsDir() && f.UncompressedSize64 > uint64(maxFile) {
-			return fmt.Errorf("压缩包单文件体积超过安全上限（%d 字节）：%s", maxFile, f.Name)
+			return fmt.Errorf(i18n.T("压缩包单文件体积超过安全上限（%d 字节）：%s", "archive file size exceeds safety limit (%d bytes): %s"), maxFile, f.Name)
 		}
 		rel, err := cleanZipEntryName(f.Name)
 		if err != nil {
@@ -89,12 +90,12 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		}
 	}
 	if opts.StripTopDir && sawAny && !allHaveTop {
-		return errors.New("压缩包顶层结构不一致：包含多个不同的顶层目录或散落根文件，已拒绝剥离解压")
+		return errors.New(i18n.T("压缩包顶层结构不一致：包含多个不同的顶层目录或散落根文件，已拒绝剥离解压", "inconsistent archive top-level structure: contains multiple top-level directories or loose root files; strip extraction refused"))
 	}
 
 	absDest, err := filepath.Abs(filepath.Clean(destDir))
 	if err != nil {
-		return fmt.Errorf("解析解压目录绝对路径失败：%w", err)
+		return fmt.Errorf(i18n.T("解析解压目录绝对路径失败：%w", "failed to resolve absolute extraction directory path: %w"), err)
 	}
 	if err := fsutil.RetryFileOp(func() error {
 		return os.MkdirAll(absDest, 0o755)
@@ -116,7 +117,7 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 		}
 		target := filepath.Join(absDest, filepath.FromSlash(rel))
 		if _, err := fsutil.EnsureStrictDescendant(absDest, target); err != nil {
-			return fmt.Errorf("压缩包包含非法路径：%s", f.Name)
+			return fmt.Errorf(i18n.T("压缩包包含非法路径：%s", "archive contains illegal path: %s"), f.Name)
 		}
 		if f.FileInfo().IsDir() {
 			if err := fsutil.RetryFileOp(func() error {
@@ -132,7 +133,7 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 			return err
 		}
 		if totalExtracted > maxTotal {
-			return fmt.Errorf("压缩包总解压体积超过安全上限（%d 字节）", maxTotal)
+			return fmt.Errorf(i18n.T("压缩包总解压体积超过安全上限（%d 字节）", "total extracted archive size exceeds safety limit (%d bytes)"), maxTotal)
 		}
 		var n int64
 		if err := fsutil.RetryFileOp(func() error {
@@ -149,11 +150,11 @@ func ExtractZipWithOptions(zipPath, destDir string, opts ExtractOptions) error {
 
 func cleanZipEntryName(raw string) (string, error) {
 	if strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("压缩包包含非法空字节路径：%q", raw)
+		return "", fmt.Errorf(i18n.T("压缩包包含非法空字节路径：%q", "archive contains illegal NUL-byte path: %q"), raw)
 	}
 	slashed := strings.ReplaceAll(raw, `\`, "/")
 	if strings.HasPrefix(slashed, "/") || strings.Contains(slashed, ":") {
-		return "", fmt.Errorf("压缩包包含非法路径：%s", raw)
+		return "", fmt.Errorf(i18n.T("压缩包包含非法路径：%s", "archive contains illegal path: %s"), raw)
 	}
 	trimmed := strings.TrimSuffix(slashed, "/")
 	if trimmed == "" {
@@ -165,7 +166,7 @@ func cleanZipEntryName(raw string) (string, error) {
 		case "", ".":
 			continue
 		case "..":
-			return "", fmt.Errorf("压缩包包含非法上级跳转路径：%s", raw)
+			return "", fmt.Errorf(i18n.T("压缩包包含非法上级跳转路径：%s", "archive contains illegal parent-traversal path: %s"), raw)
 		default:
 			parts = append(parts, seg)
 		}
@@ -176,7 +177,7 @@ func cleanZipEntryName(raw string) (string, error) {
 func extractOneFile(f *zip.File, targetPath string, maxFile, remainingTotal int64) (int64, error) {
 	if info, err := os.Lstat(targetPath); err == nil {
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return 0, fmt.Errorf("拒绝覆盖目标符号链接或特殊文件：%s", targetPath)
+			return 0, fmt.Errorf(i18n.T("拒绝覆盖目标符号链接或特殊文件：%s", "refusing to overwrite target symlink or special file: %s"), targetPath)
 		}
 		if info.Mode().Perm()&0o200 == 0 {
 			_ = os.Chmod(targetPath, 0o644)
@@ -212,9 +213,9 @@ func extractOneFile(f *zip.File, targetPath string, maxFile, remainingTotal int6
 	if written > limit {
 		_ = os.Remove(targetPath)
 		if hitTotal {
-			return 0, fmt.Errorf("压缩包总解压体积超过安全上限：%s", f.Name)
+			return 0, fmt.Errorf(i18n.T("压缩包总解压体积超过安全上限：%s", "total extracted archive size exceeds safety limit: %s"), f.Name)
 		}
-		return 0, fmt.Errorf("压缩包单文件解压体积超过安全上限（%d 字节）：%s", maxFile, f.Name)
+		return 0, fmt.Errorf(i18n.T("压缩包单文件解压体积超过安全上限（%d 字节）：%s", "extracted file size exceeds safety limit (%d bytes): %s"), maxFile, f.Name)
 	}
 	if closeErr != nil {
 		_ = os.Remove(targetPath)

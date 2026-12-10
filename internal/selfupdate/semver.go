@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 var reSemVerToken = regexp.MustCompile(`v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`)
@@ -90,32 +92,32 @@ func (v SemVer) Compare(other SemVer) int {
 
 func ParseSemVer(raw string) (SemVer, error) {
 	if raw == "" {
-		return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：版本不能为空", raw)
+		return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：版本不能为空", "invalid semantic version %q: version cannot be empty"), raw)
 	}
 	s := strings.TrimPrefix(raw, "v")
 	if s == "" {
-		return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：缺少主次修订号", raw)
+		return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：缺少主次修订号", "invalid semantic version %q: missing MAJOR.MINOR.PATCH"), raw)
 	}
 	beforeBuild, build, hasBuild := strings.Cut(s, "+")
 	if hasBuild && !validDotSegments(build, false) {
-		return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：构建元数据非法", raw)
+		return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：构建元数据非法", "invalid semantic version %q: invalid build metadata"), raw)
 	}
 	core, pre, hasPre := strings.Cut(beforeBuild, "-")
 	if hasPre && !validDotSegments(pre, true) {
-		return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：预发布标识非法", raw)
+		return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：预发布标识非法", "invalid semantic version %q: invalid prerelease identifier"), raw)
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
-		return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：必须为 MAJOR.MINOR.PATCH 三段数字", raw)
+		return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：必须为 MAJOR.MINOR.PATCH 三段数字", "invalid semantic version %q: must be three numeric segments MAJOR.MINOR.PATCH"), raw)
 	}
 	var nums [3]uint64
 	for i, p := range parts {
 		if !isASCIIAllDigits(p) || (len(p) > 1 && p[0] == '0') {
-			return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：数字段 %q 非法", raw, p)
+			return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：数字段 %q 非法", "invalid semantic version %q: invalid numeric segment %q"), raw, p)
 		}
 		n, err := strconv.ParseUint(p, 10, 64)
 		if err != nil {
-			return SemVer{}, fmt.Errorf("无效的语义化版本号 %q：%w", raw, err)
+			return SemVer{}, fmt.Errorf(i18n.T("无效的语义化版本号 %q：%w", "invalid semantic version %q: %w"), raw, err)
 		}
 		nums[i] = n
 	}
@@ -153,7 +155,7 @@ func IsDevVersion(ver string) bool {
 func EvaluateUpdate(currentVer, remoteVer string, allowPrerelease bool) (bool, error) {
 	rem, err := ParseSemVer(remoteVer)
 	if err != nil {
-		return false, fmt.Errorf("远端更新清单版本号无效：%w", err)
+		return false, fmt.Errorf(i18n.T("远端更新清单版本号无效：%w", "invalid remote update manifest version: %w"), err)
 	}
 	if IsDevVersion(currentVer) {
 		if rem.IsPrerelease() && !allowPrerelease {
@@ -168,7 +170,7 @@ func EvaluateUpdate(currentVer, remoteVer string, allowPrerelease bool) (bool, e
 	}
 	cur, err := ParseSemVer(currentVer)
 	if err != nil {
-		return false, fmt.Errorf("当前程序版本号无效：%w", err)
+		return false, fmt.Errorf(i18n.T("当前程序版本号无效：%w", "invalid current program version: %w"), err)
 	}
 	if cur.IsStable() && rem.IsPrerelease() && !allowPrerelease {
 		return false, nil

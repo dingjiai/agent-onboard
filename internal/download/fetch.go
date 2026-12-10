@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -157,7 +158,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 		ctx = context.Background()
 	}
 	if strings.TrimSpace(opts.URL) == "" || strings.TrimSpace(opts.DestPath) == "" {
-		return errors.New("下载地址和目标路径不能为空")
+		return errors.New(i18n.T("下载地址和目标路径不能为空", "download URL and destination path cannot be empty"))
 	}
 	var expected string
 	if !opts.SkipSHA256 || strings.TrimSpace(opts.ExpectedSHA256) != "" {
@@ -171,7 +172,7 @@ func FetchFile(ctx context.Context, opts Options) error {
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(opts.DestPath), 0o755); err != nil {
-		return fmt.Errorf("创建下载目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建下载目录失败：%w", "failed to create download directory: %w"), err)
 	}
 
 	client := opts.HTTPClient
@@ -198,10 +199,13 @@ func FetchFile(ctx context.Context, opts Options) error {
 		resumed, err := downloadWithRetries(ctx, client, opts.URL, partPath, retries, idleTimeout, opts.Progress)
 		if err != nil {
 			return &ui.UserError{
-				Title: "文件下载失败",
-				Cause: fmt.Sprintf("下载 %s 失败：%v", safeURL, redact.ScrubText(err.Error())),
-				Fix:   []string{"检查本机网络连接是否稳定后重试。", "如网络受限，可稍后再试或更换网络环境。"},
-				Err:   err,
+				Title: i18n.T("文件下载失败", "File download failed"),
+				Cause: i18n.Tf("下载 %s 失败：%v", "failed to download %s: %v", safeURL, redact.ScrubText(err.Error())),
+				Fix: []string{
+					i18n.T("检查本机网络连接是否稳定后重试。", "Check that your network connection is stable and try again."),
+					i18n.T("如网络受限，可稍后再试或更换网络环境。", "If your network is restricted, try again later or switch networks."),
+				},
+				Err: err,
 			}
 		}
 		if expected != "" {
@@ -212,18 +216,21 @@ func FetchFile(ctx context.Context, opts Options) error {
 					continue
 				}
 				return &ui.UserError{
-					Title: "下载文件 SHA-256 校验未通过，已停止运行",
-					Cause: fmt.Sprintf("文件校验不一致：%v", err),
-					Fix:   []string{"为保护电脑安全，已自动删除校验失败的文件。", "请检查网络是否被劫持或缓存损坏后重新运行。"},
-					Err:   err,
+					Title: i18n.T("下载文件 SHA-256 校验未通过，已停止运行", "Downloaded file failed SHA-256 verification; operation stopped"),
+					Cause: i18n.Tf("文件校验不一致：%v", "checksum mismatch: %v", err),
+					Fix: []string{
+						i18n.T("为保护电脑安全，已自动删除校验失败的文件。", "To protect your computer, the failed file has been automatically deleted."),
+						i18n.T("请检查网络是否被劫持或缓存损坏后重新运行。", "Check for network tampering or corrupted cache and run again."),
+					},
+					Err: err,
 				}
 			}
 		} else if fi, sErr := os.Stat(partPath); sErr != nil || fi.Size() == 0 {
 			_ = fsutil.RemoveAllWithRetry(partPath)
-			return errors.New("下载文件为空")
+			return errors.New(i18n.T("下载文件为空", "downloaded file is empty"))
 		}
 		if err := fsutil.ReplaceFile(partPath, opts.DestPath); err != nil {
-			return fmt.Errorf("保存下载文件失败：%w", err)
+			return fmt.Errorf(i18n.T("保存下载文件失败：%w", "failed to save downloaded file: %w"), err)
 		}
 		return nil
 	}
@@ -235,7 +242,7 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		ctx = context.Background()
 	}
 	if strings.TrimSpace(destPath) == "" {
-		return errors.New("目标路径不能为空")
+		return errors.New(i18n.T("目标路径不能为空", "destination path cannot be empty"))
 	}
 	expected, err := ValidateSHA256Hex(expectedSHA256)
 	if err != nil {
@@ -248,7 +255,7 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		}
 	}
 	if len(cleanURLs) == 0 {
-		return errors.New("下载地址列表不能为空")
+		return errors.New(i18n.T("下载地址列表不能为空", "download URL list cannot be empty"))
 	}
 	if VerifySHA256(destPath, expected) == nil {
 		return nil
@@ -280,10 +287,13 @@ func FetchFileFromMirrors(ctx context.Context, client *http.Client, urls []strin
 		}
 	}
 	return &ui.UserError{
-		Title: "所有镜像源均下载失败",
-		Cause: fmt.Sprintf("共尝试 %d 个镜像源均未成功。", len(errs)),
-		Fix:   []string{"检查本机网络连接是否正常，或稍后重试。", "如处于企业代理/防火墙环境，请确认已正确配置系统代理。"},
-		Err:   errors.Join(errs...),
+		Title: i18n.T("所有镜像源均下载失败", "Download failed from all mirrors"),
+		Cause: i18n.Tf("共尝试 %d 个镜像源均未成功。", "Tried %d mirror(s) without success.", len(errs)),
+		Fix: []string{
+			i18n.T("检查本机网络连接是否正常，或稍后重试。", "Check your network connection or try again later."),
+			i18n.T("如处于企业代理/防火墙环境，请确认已正确配置系统代理。", "If you are behind a corporate proxy/firewall, make sure the system proxy is configured properly."),
+		},
+		Err: errors.Join(errs...),
 	}
 }
 
@@ -305,7 +315,7 @@ func FetchBytesFromMirrors(ctx context.Context, urls []string, opts FetchBytesOp
 		ctx = context.Background()
 	}
 	if len(urls) == 0 {
-		return nil, errors.New("下载地址列表不能为空")
+		return nil, errors.New(i18n.T("下载地址列表不能为空", "download URL list cannot be empty"))
 	}
 	client := opts.Client
 	if client == nil {
@@ -381,7 +391,7 @@ func fetchBytesOnce(ctx context.Context, client *http.Client, targetURL string, 
 		return nil, err
 	}
 	if maxBytes > 0 && int64(len(body)) > maxBytes {
-		return nil, fmt.Errorf("远端响应超出体积上限（%d 字节）", maxBytes)
+		return nil, fmt.Errorf(i18n.T("远端响应超出体积上限（%d 字节）", "remote response exceeds size limit (%d bytes)"), maxBytes)
 	}
 	if validate != nil {
 		if err := validate(body); err != nil {
@@ -447,7 +457,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	resp, err := client.Do(req)
 	if err != nil {
 		if idleTimedOut.Load() && ctx.Err() == nil {
-			return false, &idleTimeoutError{msg: fmt.Sprintf("下载连接响应超时（超过 %s 无数据）", idleTimeout)}
+			return false, &idleTimeoutError{msg: i18n.Tf("下载连接响应超时（超过 %s 无数据）", "download connection timed out (no data for over %s)", idleTimeout)}
 		}
 		return false, err
 	}
@@ -472,7 +482,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 			offset = 0
 		default:
 			_ = fsutil.RemoveAllWithRetry(partPath)
-			return false, &partResetError{msg: fmt.Sprintf("HTTP 206 Content-Range 不匹配：%q", cr)}
+			return false, &partResetError{msg: i18n.Tf("HTTP 206 Content-Range 不匹配：%q", "HTTP 206 Content-Range mismatch: %q", cr)}
 		}
 	case http.StatusOK:
 		offset = 0
@@ -517,7 +527,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 				closed = true
 				_ = f.Close()
 				_ = fsutil.RemoveAllWithRetry(partPath)
-				return false, &partResetError{msg: "下载字节数超出 Content-Length"}
+				return false, &partResetError{msg: i18n.T("下载字节数超出 Content-Length", "downloaded bytes exceeded Content-Length")}
 			}
 			if progress != nil {
 				progress(offset+writtenThisAttempt, total)
@@ -528,7 +538,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 				break
 			}
 			if idleTimedOut.Load() && ctx.Err() == nil {
-				return resumed, &idleTimeoutError{msg: fmt.Sprintf("下载数据流中断超时（超过 %s 无数据）", idleTimeout)}
+				return resumed, &idleTimeoutError{msg: i18n.Tf("下载数据流中断超时（超过 %s 无数据）", "download stream timed out (no data for over %s)", idleTimeout)}
 			}
 			return resumed, readErr
 		}
@@ -541,7 +551,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 		return resumed, err
 	}
 	if resp.ContentLength >= 0 && writtenThisAttempt < resp.ContentLength {
-		return resumed, fmt.Errorf("下载数据流提前结束（%d / %d）: %w", writtenThisAttempt, resp.ContentLength, io.ErrUnexpectedEOF)
+		return resumed, fmt.Errorf(i18n.T("下载数据流提前结束（%d / %d）: %w", "download stream ended prematurely (%d / %d): %w"), writtenThisAttempt, resp.ContentLength, io.ErrUnexpectedEOF)
 	}
 	return resumed, nil
 }

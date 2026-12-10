@@ -79,6 +79,24 @@ func Tf(zhFmt, enFmt string, args ...any) string {
 	return fmt.Sprintf(T(zhFmt, enFmt), args...)
 }
 
+type bilingualError struct {
+	zh string
+	en string
+}
+
+func (e *bilingualError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return T(e.zh, e.en)
+}
+
+// NewError returns a pointer-unique sentinel error whose Error() string evaluates
+// dynamically according to the active locale while remaining 100% compatible with errors.Is.
+func NewError(zh, en string) error {
+	return &bilingualError{zh: zh, en: en}
+}
+
 func detectLocaleFromEnv(getenv func(string) string) (string, bool) {
 	if getenv == nil {
 		return "", false

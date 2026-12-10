@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // AtomicWriteFile writes data to a temporary sibling file, syncs it, and atomically replaces path.
@@ -67,13 +69,13 @@ func SwapFileWithOld(srcPath, dstPath string, renameFn, replaceFn func(string, s
 	backupPath := dstPath + ".old"
 	_ = removeFn(backupPath)
 	if err := renameFn(dstPath, backupPath); err != nil {
-		return "", fmt.Errorf("备份旧版程序失败：%w", err)
+		return "", fmt.Errorf(i18n.T("备份旧版程序失败：%w", "failed to back up previous binary: %w"), err)
 	}
 	if err := replaceFn(srcPath, dstPath); err != nil {
 		if rbErr := renameFn(backupPath, dstPath); rbErr != nil {
 			_ = replaceFn(backupPath, dstPath)
 		}
-		return "", fmt.Errorf("写入新版程序失败：%w", err)
+		return "", fmt.Errorf(i18n.T("写入新版程序失败：%w", "failed to write new binary: %w"), err)
 	}
 	return backupPath, nil
 }

@@ -1,12 +1,13 @@
 package selfupdate
 
 import (
-	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const DefaultMaxRedirectHops = 10
@@ -45,29 +46,29 @@ func IsStrictLoopbackHTTPURL(rawURL string) bool {
 func ValidateUpdateURL(rawURL string, allowLoopbackHTTP bool) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
-		return nil, &URLPolicyError{Reason: fmt.Sprintf("无效的更新下载地址：%q", rawURL)}
+		return nil, &URLPolicyError{Reason: i18n.Tf("无效的更新下载地址：%q", "invalid update download URL: %q", rawURL)}
 	}
 	for i := 0; i < len(trimmed); i++ {
 		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
-			return nil, &URLPolicyError{Reason: "无效的更新下载地址：包含控制字符"}
+			return nil, &URLPolicyError{Reason: i18n.T("无效的更新下载地址：包含控制字符", "invalid update download URL: contains control characters")}
 		}
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, &URLPolicyError{Reason: "无效的更新下载地址：URL 解析失败"}
+		return nil, &URLPolicyError{Reason: i18n.T("无效的更新下载地址：URL 解析失败", "invalid update download URL: failed to parse URL")}
 	}
 	if u.User != nil {
 		safeCopy := *u
 		safeCopy.User = nil
-		return nil, &URLPolicyError{Reason: fmt.Sprintf("安全红线：拒绝包含内嵌凭据的更新地址 %q", safeCopy.String())}
+		return nil, &URLPolicyError{Reason: i18n.Tf("安全红线：拒绝包含内嵌凭据的更新地址 %q", "security policy: refusing update URL with embedded credentials %q", safeCopy.String())}
 	}
 	if u.Opaque != "" || u.Scheme == "" || u.Host == "" || u.Hostname() == "" {
-		return nil, &URLPolicyError{Reason: fmt.Sprintf("无效的更新下载地址：%q", trimmed)}
+		return nil, &URLPolicyError{Reason: i18n.Tf("无效的更新下载地址：%q", "invalid update download URL: %q", trimmed)}
 	}
 	if port := u.Port(); port != "" {
 		p, pErr := strconv.Atoi(port)
 		if !isASCIIAllDigits(port) || pErr != nil || p < 1 || p > 65535 {
-			return nil, &URLPolicyError{Reason: fmt.Sprintf("无效的更新下载地址端口：%q", trimmed)}
+			return nil, &URLPolicyError{Reason: i18n.Tf("无效的更新下载地址端口：%q", "invalid update download URL port: %q", trimmed)}
 		}
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
@@ -78,9 +79,9 @@ func ValidateUpdateURL(rawURL string, allowLoopbackHTTP bool) (*url.URL, error) 
 		if allowLoopbackHTTP && IsStrictLoopbackHost(u.Hostname()) {
 			return u, nil
 		}
-		return nil, &URLPolicyError{Reason: fmt.Sprintf("安全红线：拒绝不安全的非 HTTPS 更新地址 %q", trimmed)}
+		return nil, &URLPolicyError{Reason: i18n.Tf("安全红线：拒绝不安全的非 HTTPS 更新地址 %q", "security policy: refusing insecure non-HTTPS update URL %q", trimmed)}
 	default:
-		return nil, &URLPolicyError{Reason: fmt.Sprintf("安全红线：不支持的更新地址协议 %q", trimmed)}
+		return nil, &URLPolicyError{Reason: i18n.Tf("安全红线：不支持的更新地址协议 %q", "security policy: unsupported update URL scheme %q", trimmed)}
 	}
 }
 
@@ -90,10 +91,10 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 	}
 	return func(req *http.Request, via []*http.Request) error {
 		if req == nil || req.URL == nil {
-			return &URLPolicyError{Reason: "安全红线：重定向目标为空"}
+			return &URLPolicyError{Reason: i18n.T("安全红线：重定向目标为空", "security policy: redirect target is empty")}
 		}
 		if len(via) >= maxHops {
-			return &URLPolicyError{Reason: fmt.Sprintf("安全红线：更新重定向次数超过上限（%d 次）", maxHops)}
+			return &URLPolicyError{Reason: i18n.Tf("安全红线：更新重定向次数超过上限（%d 次）", "security policy: update redirect count exceeded limit (%d)", maxHops)}
 		}
 		for _, prevReq := range via {
 			if prevReq != nil && prevReq.URL != nil {
@@ -106,7 +107,7 @@ func BuildRedirectPolicy(allowLoopbackHTTP bool, maxHops int) func(req *http.Req
 			prev := via[len(via)-1]
 			if prev != nil && prev.URL != nil {
 				if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-					return &URLPolicyError{Reason: fmt.Sprintf("安全红线：拒绝从 %s 降级重定向到 %s", prev.URL.Scheme, req.URL.Scheme)}
+					return &URLPolicyError{Reason: i18n.Tf("安全红线：拒绝从 %s 降级重定向到 %s", "security policy: refusing downgrade redirect from %s to %s", prev.URL.Scheme, req.URL.Scheme)}
 				}
 				if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
 					for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
