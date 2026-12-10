@@ -83,7 +83,9 @@ func (a *Adapter) Meta() agent.Meta {
 			"CLAUDE_CODE_OAUTH_TOKEN",
 		},
 		ConflictEnvVars: []string{
+			"ANTHROPIC_API_KEY",
 			"ANTHROPIC_AUTH_TOKEN",
+			"ANTHROPIC_BASE_URL",
 		},
 		SupportsLiveVerify: true,
 	}
@@ -101,7 +103,11 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 
 	// Read-only check whether Claude Code already has usable configuration.
 	if w, err := a.Config(deps); err == nil && w != nil {
-		if cfg, err := w.ReadCurrent(); err == nil && cfg != nil &&
+		if insp, ok := w.(config.AuthInspector); ok {
+			if st, err := insp.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
+				res.Configured = true
+			}
+		} else if cfg, err := w.ReadCurrent(); err == nil && cfg != nil &&
 			cfg.BaseURL != "" && cfg.APIKey != "" && cfg.Model != "" {
 			res.Configured = true
 		}

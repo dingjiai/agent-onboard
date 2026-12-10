@@ -88,6 +88,30 @@ type BaselineWriter interface {
 	EnsureBaseline(opts BaselineOptions) (*WriteResult, error)
 }
 
+type CredentialState string
+
+const (
+	CredUnconfigured  CredentialState = "unconfigured"
+	CredOfficialOAuth CredentialState = "official_oauth"
+	CredAPIKey        CredentialState = "api_key"
+	CredConflict      CredentialState = "conflict"
+)
+
+// AuthStatus describes a read-only, secret-free snapshot of on-disk auth state.
+type AuthStatus struct {
+	State          CredentialState `json:"state"`
+	BaseURL        string          `json:"base_url,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	KeyConfigured  bool            `json:"key_configured,omitempty"`
+	OAuthPresent   bool            `json:"oauth_present,omitempty"`
+	ConflictReason string          `json:"conflict_reason,omitempty"`
+}
+
+// AuthInspector inspects on-disk OAuth/API-key/conflict states without exposing secrets.
+type AuthInspector interface {
+	InspectAuth() (AuthStatus, error)
+}
+
 // Writer is the unified 7-method configuration contract implemented per AI coding client.
 type Writer interface {
 	ClientID() string

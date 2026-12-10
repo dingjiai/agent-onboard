@@ -3,6 +3,7 @@ package codex
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ var userHomeDirFn = os.UserHomeDir
 var (
 	_ config.Writer         = (*CodexWriter)(nil)
 	_ config.BaselineWriter = (*CodexWriter)(nil)
+	_ config.AuthInspector  = (*CodexWriter)(nil)
 )
 
 // CodexWriter manages ~/.codex/config.toml and ~/.codex/auth.json using standard
@@ -380,4 +382,64 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// InspectAuth returns a read-only, secret-free snapshot of Codex's on-disk auth state.
+func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return config.AuthStatus{}, err
+	}
+	var model, baseURL string
+	var hasBearer, hasCustomProvider, hasAuthAPIKey, oauthPresent bool
+	strOf := func(m map[string]any, k string) string { s, _ := m[k].(string); return strings.TrimSpace(s) }
+	if raw, ok, err := config.ReadOptional(filepath.Join(home, configFileName)); err != nil {
+		return config.AuthStatus{}, err
+	} else if ok {
+		doc, err := config.ParseTOMLDoc(raw, configFileName)
+		if err != nil {
+			return config.AuthStatus{}, err
+		}
+		model = strOf(doc, "model")
+		rawProvider := strOf(doc, "model_provider")
+		lookupID := rawProvider
+		if lookupID == "" {
+			lookupID = CodexProviderID
+		}
+		if providers, ok := doc["model_providers"].(map[string]any); ok {
+			sec, _ := providers[lookupID].(map[string]any)
+			if sec == nil && rawProvider == "" {
+				sec, _ = providers["openai"].(map[string]any)
+			}
+			baseURL = strOf(sec, "base_url")
+			hasBearer = strOf(sec, "experimental_bearer_token") != ""
+		}
+		u, uErr := url.Parse(baseURL)
+		isChatGPT := uErr == nil && strings.EqualFold(u.Hostname(), "chatgpt.com")
+		hasCustomProvider = (rawProvider != "" && !strings.EqualFold(rawProvider, "openai")) || (baseURL != "" && !isChatGPT) || hasBearer
+	}
+	if raw, ok, err := config.ReadOptional(filepath.Join(home, authFileName)); err != nil {
+		return config.AuthStatus{}, err
+	} else if ok {
+		obj, err := config.ParseJSONObject(raw, authFileName)
+		if err != nil {
+			return config.AuthStatus{}, err
+		}
+		hasAuthAPIKey = strOf(obj, codexEnvKey) != ""
+		if tokens, ok := obj["tokens"].(map[string]any); ok && !strings.EqualFold(strOf(obj, "auth_mode"), "apikey") {
+			oauthPresent = strOf(tokens, "access_token") != "" || strOf(tokens, "refresh_token") != ""
+		}
+	}
+	hasAPIKey := hasBearer || hasAuthAPIKey
+	st := config.AuthStatus{State: config.CredUnconfigured, BaseURL: baseURL, Model: model, KeyConfigured: hasAPIKey, OAuthPresent: oauthPresent}
+	switch {
+	case oauthPresent && (hasAuthAPIKey || hasCustomProvider):
+		st.State = config.CredConflict
+		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 Provider / OPENAI_API_KEY 配置，可能导致官方登录报 401 或静默消耗 API Key 额度。", "Official OAuth login coexists with custom provider / OPENAI_API_KEY settings, which may cause 401 or silently bill your API key.")
+	case oauthPresent:
+		st.State = config.CredOfficialOAuth
+	case baseURL != "" && hasAPIKey && model != "":
+		st.State = config.CredAPIKey
+	}
+	return st, nil
 }

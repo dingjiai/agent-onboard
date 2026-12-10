@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -16,11 +17,15 @@ import (
 )
 
 // userHomeDirFn defaults to os.UserHomeDir and allows isolated unit testing.
-var userHomeDirFn = os.UserHomeDir
+var (
+	userHomeDirFn = os.UserHomeDir
+	currentGOOS   = runtime.GOOS
+)
 
 var (
 	_ config.Writer         = (*ClaudeWriter)(nil)
 	_ config.BaselineWriter = (*ClaudeWriter)(nil)
+	_ config.AuthInspector  = (*ClaudeWriter)(nil)
 )
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
@@ -558,6 +563,62 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// InspectAuth returns a read-only, secret-free snapshot of Claude Code's on-disk auth state.
+func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return config.AuthStatus{}, err
+	}
+	readJSON := func(path, name string) (map[string]any, error) {
+		raw, ok, err := config.ReadOptional(path)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return config.ParseJSONObject(raw, name)
+	}
+	var baseURL, model string
+	var hasAPIKey, oauthPresent bool
+	if obj, err := readJSON(filepath.Join(home, settingsFileName), settingsFileName); err != nil {
+		return config.AuthStatus{}, err
+	} else if obj != nil {
+		env, _ := obj["env"].(map[string]any)
+		envVal := func(k string) string { s, _ := env[k].(string); return strings.TrimSpace(s) }
+		baseURL = envVal("ANTHROPIC_BASE_URL")
+		hasAPIKey = envVal("ANTHROPIC_API_KEY") != "" || envVal("ANTHROPIC_AUTH_TOKEN") != ""
+		oauthPresent = envVal("CLAUDE_CODE_OAUTH_TOKEN") != ""
+		if v, _ := obj["model"].(string); strings.TrimSpace(v) != "" {
+			model = strings.TrimSpace(v)
+		} else {
+			model = envVal("ANTHROPIC_MODEL")
+		}
+	}
+	if obj, err := readJSON(filepath.Join(home, credentialsFileName), credentialsFileName); err != nil {
+		return config.AuthStatus{}, err
+	} else if oauth, ok := obj["claudeAiOauth"].(map[string]any); ok {
+		acc, _ := oauth["accessToken"].(string)
+		ref, _ := oauth["refreshToken"].(string)
+		oauthPresent = oauthPresent || strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
+	}
+	if !oauthPresent && currentGOOS == "darwin" {
+		if obj, err := readJSON(w.stateFilePath(), stateFileName); err != nil {
+			return config.AuthStatus{}, err
+		} else if acct, ok := obj["oauthAccount"].(map[string]any); ok && len(acct) > 0 {
+			oauthPresent = true
+		}
+	}
+	st := config.AuthStatus{State: config.CredUnconfigured, BaseURL: baseURL, Model: model, KeyConfigured: hasAPIKey, OAuthPresent: oauthPresent}
+	switch {
+	case oauthPresent && (hasAPIKey || baseURL != ""):
+		st.State = config.CredConflict
+		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
+	case oauthPresent:
+		st.State = config.CredOfficialOAuth
+	case baseURL != "" && hasAPIKey && model != "":
+		st.State = config.CredAPIKey
+	}
+	return st, nil
 }
 
 func readStringMapPath(obj map[string]any, path []string) (string, error) {

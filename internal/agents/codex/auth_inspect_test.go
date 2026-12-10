@@ -1,0 +1,156 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
+)
+
+func TestCodexInspectAuthStates(t *testing.T) {
+	t.Run("unconfigured", func(t *testing.T) {
+		st, err := NewCodexWriter(t.TempDir()).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredUnconfigured || st.OAuthPresent || st.KeyConfigured {
+			t.Fatalf("got %+v, want unconfigured", st)
+		}
+	})
+
+	t.Run("official_oauth_chatgpt_no_secret_leak", func(t *testing.T) {
+		dir := t.TempDir()
+		secretAcc := "eyJhbGciOiJSUzI1NiJ9.secret-access"
+		secretRef := "rt_secret_refresh_token"
+		auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"` + secretAcc + `","refresh_token":"` + secretRef + `"}}`
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewCodexWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredOfficialOAuth || !st.OAuthPresent || st.KeyConfigured {
+			t.Fatalf("got %+v, want official_oauth", st)
+		}
+		raw, _ := json.Marshal(st)
+		if strings.Contains(string(raw), secretAcc) || strings.Contains(string(raw), secretRef) {
+			t.Fatalf("AuthStatus leaked OAuth secret: %s", string(raw))
+		}
+	})
+
+	t.Run("write_switches_to_apikey_ignoring_stale_tokens", func(t *testing.T) {
+		dir := t.TempDir()
+		auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"stale-oauth-token"}}`
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com/v1",
+			APIKey:   "sk-codex-test-key",
+			Model:    "gpt-5-codex",
+			TargetOS: "linux",
+		}); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredAPIKey || st.OAuthPresent || !st.KeyConfigured {
+			t.Fatalf("got %+v, want api_key without oauth_present", st)
+		}
+	})
+
+	t.Run("conflict_oauth_with_openai_api_key", func(t *testing.T) {
+		dir := t.TempDir()
+		auth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-conflict-key","tokens":{"access_token":"oauth-tok"}}`
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewCodexWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredConflict || !st.OAuthPresent || !st.KeyConfigured || st.ConflictReason == "" {
+			t.Fatalf("got %+v, want conflict", st)
+		}
+	})
+
+	t.Run("conflict_oauth_with_custom_provider_or_api_openai_base_url", func(t *testing.T) {
+		cases := []struct {
+			name string
+			toml string
+		}{
+			{
+				name: "custom_provider",
+				toml: "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\n",
+			},
+			{
+				name: "api_openai_base_url_not_exempt",
+				toml: "model_provider = \"openai\"\n[model_providers.openai]\nbase_url = \"https://api.openai.com/v1\"\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(tc.toml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				st, err := NewCodexWriter(dir).InspectAuth()
+				if err != nil {
+					t.Fatalf("InspectAuth() error = %v", err)
+				}
+				if st.State != config.CredConflict || st.ConflictReason == "" {
+					t.Fatalf("got %+v, want conflict", st)
+				}
+			})
+		}
+	})
+
+	t.Run("chatgpt_base_url_exempt_from_conflict", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := "model_provider = \"openai\"\n[model_providers.openai]\nbase_url = \"https://chatgpt.com/backend-api/codex\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewCodexWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredOfficialOAuth {
+			t.Fatalf("got %+v, want official_oauth", st)
+		}
+	})
+
+	t.Run("adapter_detect_official_oauth_sets_configured", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := New()
+		a.DetectAppFn = func(context.Context) (bool, string) { return false, "" }
+		det, err := a.Detect(context.Background(), agent.RuntimeDeps{
+			ConfigHomeOverride: dir,
+			LookToolFn:         func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}, nil)
+		if err != nil {
+			t.Fatalf("Detect() error = %v", err)
+		}
+		if !det.Configured {
+			t.Fatalf("expected Detect().Configured = true for official_oauth")
+		}
+	})
+}

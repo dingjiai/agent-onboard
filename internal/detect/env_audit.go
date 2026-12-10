@@ -7,18 +7,34 @@ import (
 	"strings"
 )
 
+// RegistryEnvConflict records a persistent Windows registry environment variable name
+// (never its value) that may override local agent config files.
+type RegistryEnvConflict struct {
+	Scope string `json:"scope"`
+	Name  string `json:"name"`
+}
+
 // EnvAudit captures actionable Windows/host hygiene checks that commonly break CLI setups.
 type EnvAudit struct {
-	CmdAutoRun         []string       `json:"cmd_autorun,omitempty"`
-	System32InPath     bool           `json:"system32_in_path"`
-	AppHomeWritable    *bool          `json:"app_home_writable,omitempty"`
-	TargetHomeWritable *bool          `json:"target_home_writable,omitempty"`
-	ZipPreview         ZipPreviewInfo `json:"zip_preview"`
+	CmdAutoRun           []string              `json:"cmd_autorun,omitempty"`
+	System32InPath       bool                  `json:"system32_in_path"`
+	AppHomeWritable      *bool                 `json:"app_home_writable,omitempty"`
+	TargetHomeWritable   *bool                 `json:"target_home_writable,omitempty"`
+	ZipPreview           ZipPreviewInfo        `json:"zip_preview"`
+	RegistryEnvConflicts []RegistryEnvConflict `json:"registry_env_conflicts,omitempty"`
 }
+
+var (
+	conflictRegistryEnvVars    = []string{"OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}
+	readRegistryEnvConflictsFn func() []RegistryEnvConflict
+)
 
 func populateCommonEnvAudit(audit *EnvAudit, appHome, targetHome string, exePathFn func() (string, error)) {
 	audit.AppHomeWritable = InspectDirWritableReadOnly(appHome)
 	audit.TargetHomeWritable = InspectDirWritableReadOnly(targetHome)
+	if readRegistryEnvConflictsFn != nil {
+		audit.RegistryEnvConflicts = readRegistryEnvConflictsFn()
+	}
 	if exePathFn == nil {
 		exePathFn = os.Executable
 	}

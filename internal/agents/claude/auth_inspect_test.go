@@ -1,0 +1,166 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
+)
+
+func TestClaudeInspectAuthStates(t *testing.T) {
+	t.Run("unconfigured", func(t *testing.T) {
+		w := NewClaudeWriter(t.TempDir())
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredUnconfigured || st.OAuthPresent || st.KeyConfigured {
+			t.Fatalf("got %+v, want unconfigured", st)
+		}
+	})
+
+	t.Run("official_oauth_credentials_file_no_secret_leak", func(t *testing.T) {
+		dir := t.TempDir()
+		secretAcc := "sk-ant-oat01-super-secret-access-token"
+		secretRef := "sk-ant-ort01-super-secret-refresh-token"
+		cred := `{"claudeAiOauth":{"accessToken":"` + secretAcc + `","refreshToken":"` + secretRef + `","expiresAt":1893456000000}}`
+		if err := os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(cred), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewClaudeWriter(dir)
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredOfficialOAuth || !st.OAuthPresent || st.KeyConfigured {
+			t.Fatalf("got %+v, want official_oauth", st)
+		}
+		raw, _ := json.Marshal(st)
+		if strings.Contains(string(raw), secretAcc) || strings.Contains(string(raw), secretRef) {
+			t.Fatalf("AuthStatus leaked OAuth secret: %s", string(raw))
+		}
+	})
+
+	t.Run("logout_hollow_credentials_file", func(t *testing.T) {
+		dir := t.TempDir()
+		cred := `{"claudeAiOauth":{"accessToken":"","refreshToken":"   ","expiresAt":0}}`
+		if err := os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(cred), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewClaudeWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredUnconfigured || st.OAuthPresent {
+			t.Fatalf("got %+v, want unconfigured for hollow credentials", st)
+		}
+	})
+
+	t.Run("official_oauth_env_setup_token", func(t *testing.T) {
+		dir := t.TempDir()
+		settings := `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"oat-setup-token-secret"}}`
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewClaudeWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredOfficialOAuth || !st.OAuthPresent {
+			t.Fatalf("got %+v, want official_oauth", st)
+		}
+	})
+
+	t.Run("darwin_oauth_account_fallback", func(t *testing.T) {
+		origGOOS := currentGOOS
+		currentGOOS = "darwin"
+		t.Cleanup(func() { currentGOOS = origGOOS })
+
+		dir := t.TempDir()
+		w := NewClaudeWriter(dir)
+		w.StatePath = filepath.Join(dir, stateFileName)
+		if err := os.WriteFile(w.StatePath, []byte(`{"oauthAccount":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredUnconfigured {
+			t.Fatalf("empty oauthAccount: got %+v, err=%v, want unconfigured", st, err)
+		}
+		if err := os.WriteFile(w.StatePath, []byte(`{"oauthAccount":{"emailAddress":"user@example.com"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err = w.InspectAuth()
+		if err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
+			t.Fatalf("non-empty oauthAccount: got %+v, err=%v, want official_oauth", st, err)
+		}
+	})
+
+	t.Run("api_key_complete", func(t *testing.T) {
+		dir := t.TempDir()
+		settings := `{"model":"claude-sonnet-4-5","env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_API_KEY":"sk-ant-test-key"}}`
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := NewClaudeWriter(dir).InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredAPIKey || !st.KeyConfigured || st.OAuthPresent || st.BaseURL != "https://relay.example.com" || st.Model != "claude-sonnet-4-5" {
+			t.Fatalf("got %+v, want api_key", st)
+		}
+	})
+
+	t.Run("conflict_oauth_with_base_url_or_auth_token", func(t *testing.T) {
+		for _, settings := range []string{
+			`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com"}}`,
+			`{"env":{"ANTHROPIC_AUTH_TOKEN":"bearer-secret"}}`,
+		} {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"oat-valid"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, err := NewClaudeWriter(dir).InspectAuth()
+			if err != nil {
+				t.Fatalf("InspectAuth() error = %v", err)
+			}
+			if st.State != config.CredConflict || !st.OAuthPresent || st.ConflictReason == "" {
+				t.Fatalf("settings=%s: got %+v, want conflict", settings, st)
+			}
+		}
+	})
+
+	t.Run("adapter_detect_and_conflict_env_vars", func(t *testing.T) {
+		a := New()
+		meta := a.Meta()
+		for _, want := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"} {
+			if !slices.Contains(meta.ConflictEnvVars, want) {
+				t.Fatalf("ConflictEnvVars = %v, missing %s", meta.ConflictEnvVars, want)
+			}
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"oat-valid"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		deps := agent.RuntimeDeps{
+			ConfigHomeOverride: dir,
+			TargetOS:           "linux",
+			LookToolFn:         func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
+		det, err := a.Detect(context.Background(), deps, nil)
+		if err != nil {
+			t.Fatalf("Detect() error = %v", err)
+		}
+		if !det.Configured {
+			t.Fatalf("expected Detect().Configured = true for official_oauth")
+		}
+	})
+}

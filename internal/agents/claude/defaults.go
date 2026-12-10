@@ -13,8 +13,9 @@ const (
 	MinNodeMajor  = 18
 	FallbackModel = "claude-sonnet-4-5"
 
-	settingsFileName = "settings.json"
-	stateFileName    = ".claude.json"
+	settingsFileName    = "settings.json"
+	stateFileName       = ".claude.json"
+	credentialsFileName = ".credentials.json"
 
 	DefaultKeyOnboarding     = "hasCompletedOnboarding"
 	customAPIKeyResponsesKey = "customApiKeyResponses"

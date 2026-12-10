@@ -11,6 +11,31 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func init() { readRegistryEnvConflictsFn = readWindowsRegistryEnvConflicts }
+
+func readWindowsRegistryEnvConflicts() []RegistryEnvConflict {
+	var out []RegistryEnvConflict
+	for _, sc := range []struct {
+		scope, subkey string
+		root          registry.Key
+	}{
+		{"HKCU", `Environment`, registry.CURRENT_USER},
+		{"HKLM", `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, registry.LOCAL_MACHINE},
+	} {
+		k, err := registry.OpenKey(sc.root, sc.subkey, registry.QUERY_VALUE)
+		if err != nil {
+			continue
+		}
+		for _, name := range conflictRegistryEnvVars {
+			if val, _, vErr := k.GetStringValue(name); vErr == nil && strings.TrimSpace(val) != "" {
+				out = append(out, RegistryEnvConflict{Scope: sc.scope, Name: name})
+			}
+		}
+		_ = k.Close()
+	}
+	return out
+}
+
 // RunEnvAudit executes read-only Windows CMD AutoRun, System32 PATH, ZIP preview,
 // and directory writability checks.
 func RunEnvAudit(appHome, targetHome string) EnvAudit {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -73,27 +74,30 @@ type AgentClientStatus struct {
 // AgentConfigStatus summarizes read-only installation, configuration, and key presence
 // for a single AI coding agent. Plaintext API keys are NEVER populated or emitted.
 type AgentConfigStatus struct {
-	AgentID          string              `json:"agent_id"`
-	ShortName        string              `json:"short_name"`
-	DisplayName      string              `json:"display_name"`
-	ShortDesc        string              `json:"short_desc"`
-	Installed        bool                `json:"installed"`
-	Version          string              `json:"version,omitempty"`
-	BinaryPath       string              `json:"binary_path,omitempty"`
-	CompanionName    string              `json:"companion_name,omitempty"`
-	CompanionFound   bool                `json:"companion_found"`
-	CompanionPath    string              `json:"companion_path,omitempty"`
-	CompanionVersion string              `json:"companion_version,omitempty"`
-	ConfigDir        string              `json:"config_dir,omitempty"`
-	ConfigPaths      []string            `json:"config_paths,omitempty"`
-	ConfigExists     bool                `json:"config_exists"`
-	Configured       bool                `json:"configured"`
-	BaseURL          string              `json:"base_url,omitempty"`
-	Model            string              `json:"model,omitempty"`
-	KeyConfigured    bool                `json:"key_configured"`
-	EnvKeyVars       []string            `json:"env_key_vars,omitempty"`
-	HasBackup        bool                `json:"has_backup"`
-	Clients          []AgentClientStatus `json:"clients,omitempty"`
+	AgentID          string                 `json:"agent_id"`
+	ShortName        string                 `json:"short_name"`
+	DisplayName      string                 `json:"display_name"`
+	ShortDesc        string                 `json:"short_desc"`
+	Installed        bool                   `json:"installed"`
+	Version          string                 `json:"version,omitempty"`
+	BinaryPath       string                 `json:"binary_path,omitempty"`
+	CompanionName    string                 `json:"companion_name,omitempty"`
+	CompanionFound   bool                   `json:"companion_found"`
+	CompanionPath    string                 `json:"companion_path,omitempty"`
+	CompanionVersion string                 `json:"companion_version,omitempty"`
+	ConfigDir        string                 `json:"config_dir,omitempty"`
+	ConfigPaths      []string               `json:"config_paths,omitempty"`
+	ConfigExists     bool                   `json:"config_exists"`
+	Configured       bool                   `json:"configured"`
+	BaseURL          string                 `json:"base_url,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	KeyConfigured    bool                   `json:"key_configured"`
+	CredentialState  config.CredentialState `json:"credential_state,omitempty"`
+	OAuthConfigured  bool                   `json:"oauth_configured,omitempty"`
+	ConflictReason   string                 `json:"conflict_reason,omitempty"`
+	EnvKeyVars       []string               `json:"env_key_vars,omitempty"`
+	HasBackup        bool                   `json:"has_backup"`
+	Clients          []AgentClientStatus    `json:"clients,omitempty"`
 }
 
 // SummaryItem is one row in the concise 6-item read-only device overview.
@@ -218,6 +222,9 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				st.BaseURL = snap.BaseURL
 				st.Model = snap.Model
 				st.KeyConfigured = snap.KeyConfigured
+				st.CredentialState = snap.CredentialState
+				st.OAuthConfigured = snap.OAuthConfigured
+				st.ConflictReason = snap.ConflictReason
 			}
 		}
 		if st.CompanionFound && st.CompanionVersion == "" {
@@ -642,6 +649,11 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 	for _, ag := range agents {
 		short := strings.TrimSpace(strings.TrimSuffix(ag.DisplayName, " CLI"))
 		switch {
+		case ag.CredentialState == config.CredConflict:
+			partialParts = append(partialParts, short+i18n.T(" 凭证冲突", " Auth Conflict"))
+		case ag.CredentialState == config.CredOfficialOAuth || (ag.Configured && ag.OAuthConfigured && !ag.KeyConfigured):
+			readyParts = append(readyParts, short+i18n.T(" 已就绪（官方登录）", " Ready (Official Login)"))
+			subParts = append(subParts, short+i18n.T(" 官方账号 OAuth", " Official OAuth"))
 		case ag.Configured && ag.KeyConfigured:
 			readyParts = append(readyParts, short+i18n.T(" 已就绪", " Ready"))
 			desc := short
@@ -652,8 +664,8 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 				desc += " @ " + ag.BaseURL
 			}
 			subParts = append(subParts, desc)
-		case ag.ConfigExists || len(ag.EnvKeyVars) > 0:
-			if len(ag.EnvKeyVars) > 0 && !ag.ConfigExists {
+		case ag.BaseURL != "" || ag.KeyConfigured || len(ag.EnvKeyVars) > 0:
+			if len(ag.EnvKeyVars) > 0 && !ag.ConfigExists && ag.BaseURL == "" && !ag.KeyConfigured {
 				partialParts = append(partialParts, short+i18n.T(" 仅环境变量(", " env only (")+strings.Join(ag.EnvKeyVars, ",")+")")
 			} else {
 				partialParts = append(partialParts, short+i18n.T(" 配置不完整", " incomplete"))

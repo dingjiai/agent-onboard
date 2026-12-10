@@ -25,17 +25,18 @@ const (
 	mirrorProbeTimeout = 3 * time.Second
 	maxProbeAttempts   = 8
 
-	CheckIDOS           = "os"
-	CheckIDArch         = "arch"
-	CheckIDMirror       = "mirror"
-	CheckIDClock        = "clock"
-	CheckIDDisk         = "disk"
-	CheckIDProxy        = "proxy"
-	CheckIDNode         = "nodejs"
-	CheckIDRunLocation  = "run_location"
-	CheckIDCmdAutoRun   = "cmd_autorun"
-	CheckIDSystem32Path = "system32_path"
-	CheckIDWritable     = "dir_writable"
+	CheckIDOS                  = "os"
+	CheckIDArch                = "arch"
+	CheckIDMirror              = "mirror"
+	CheckIDClock               = "clock"
+	CheckIDDisk                = "disk"
+	CheckIDProxy               = "proxy"
+	CheckIDNode                = "nodejs"
+	CheckIDRunLocation         = "run_location"
+	CheckIDCmdAutoRun          = "cmd_autorun"
+	CheckIDSystem32Path        = "system32_path"
+	CheckIDWritable            = "dir_writable"
+	CheckIDRegistryEnvConflict = "registry_env_conflict"
 )
 
 // DefaultMirrorCheckURLs is the global candidate pool probed concurrently by RunHost
@@ -87,13 +88,16 @@ type ClockSkewInfo struct {
 }
 
 type AgentReport struct {
-	AgentID        string `json:"agent_id"`
-	Installed      bool   `json:"installed"`
-	Version        string `json:"version,omitempty"`
-	BinaryPath     string `json:"binary_path,omitempty"`
-	CompanionFound bool   `json:"companion_found,omitempty"`
-	CompanionPath  string `json:"companion_path,omitempty"`
-	Configured     bool   `json:"configured,omitempty"`
+	AgentID         string `json:"agent_id"`
+	Installed       bool   `json:"installed"`
+	Version         string `json:"version,omitempty"`
+	BinaryPath      string `json:"binary_path,omitempty"`
+	CompanionFound  bool   `json:"companion_found,omitempty"`
+	CompanionPath   string `json:"companion_path,omitempty"`
+	Configured      bool   `json:"configured,omitempty"`
+	CredentialState string `json:"credential_state,omitempty"`
+	OAuthConfigured bool   `json:"oauth_configured,omitempty"`
+	ConflictReason  string `json:"conflict_reason,omitempty"`
 }
 
 type Report struct {
@@ -471,6 +475,32 @@ func appendEnvAuditItems(r *Report, opts Options) {
 				"If command execution fails, remove the AutoRun value in a terminal: %s",
 				strings.Join(fixCmds, i18n.T(" ； ", " ; ")),
 			),
+		})
+	}
+	if len(audit.RegistryEnvConflicts) > 0 {
+		var entries, hkcuCmds, hklmCmds []string
+		for _, c := range audit.RegistryEnvConflicts {
+			scope := strings.ToUpper(strings.TrimSpace(c.Scope))
+			entries = append(entries, scope+`\`+c.Name)
+			if scope == "HKLM" {
+				hklmCmds = append(hklmCmds, fmt.Sprintf(`reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v %s /f`, c.Name))
+			} else {
+				hkcuCmds = append(hkcuCmds, fmt.Sprintf(`reg delete "HKCU\Environment" /v %s /f`, c.Name))
+			}
+		}
+		var fixParts []string
+		if len(hkcuCmds) > 0 {
+			fixParts = append(fixParts, strings.Join(hkcuCmds, " ; "))
+		}
+		if len(hklmCmds) > 0 {
+			fixParts = append(fixParts, i18n.Tf("管理员终端执行：%s", "Run in elevated terminal: %s", strings.Join(hklmCmds, " ; ")))
+		}
+		r.Items = append(r.Items, CheckItem{
+			ID:     CheckIDRegistryEnvConflict,
+			Name:   i18n.T("注册表环境变量冲突", "Registry Env Conflict"),
+			Status: StatusWarn,
+			Detail: i18n.Tf("检测到持久注册表环境变量（%s），可能覆盖本地配置文件并导致官方登录 401 或请求发往旧地址。", "Persistent registry environment variables detected (%s), which may override local config and cause 401 or stale routing.", strings.Join(entries, ", ")),
+			Fix:    i18n.Tf("如需清理可复制执行：%s（删除后需重开终端生效）", "To remove, run: %s (reopen your terminal afterward)", strings.Join(fixParts, " ; ")),
 		})
 	}
 	if r.OS.GOOS == "windows" && !audit.System32InPath {

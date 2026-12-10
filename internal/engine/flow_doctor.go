@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -200,15 +201,35 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 							snap.HasBackup = true
 						}
 					}
-					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
-						snap.Configured = true
-						snap.BaseURL = strings.TrimSpace(cur.BaseURL)
-						snap.Model = strings.TrimSpace(cur.Model)
-						if strings.TrimSpace(cur.APIKey) != "" {
-							snap.KeyConfigured = true
-							if e.UI != nil {
-								e.UI.RegisterSecret(cur.APIKey)
+					inspected := false
+					if insp, ok := w.(config.AuthInspector); ok {
+						if authSt, aErr := insp.InspectAuth(); aErr == nil {
+							inspected = true
+							snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
+							snap.BaseURL, snap.Model, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.KeyConfigured
+							if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
+								snap.Configured, det.Configured = true, true
 							}
+							if authSt.State == config.CredConflict {
+								det.CheckItems = append(det.CheckItems, detect.CheckItem{
+									ID:     "auth_conflict:" + adapter.Meta().ID,
+									Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
+									Status: detect.StatusWarn,
+									Detail: authSt.ConflictReason,
+									Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
+								})
+							}
+						}
+					}
+					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
+						if strings.TrimSpace(cur.APIKey) != "" && e.UI != nil {
+							e.UI.RegisterSecret(cur.APIKey)
+						}
+						if !inspected {
+							snap.Configured = true
+							snap.BaseURL = strings.TrimSpace(cur.BaseURL)
+							snap.Model = strings.TrimSpace(cur.Model)
+							snap.KeyConfigured = strings.TrimSpace(cur.APIKey) != ""
 						}
 					}
 				}
@@ -242,7 +263,7 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		}
 		id := slot.adapter.Meta().ID
 		agentDets[id] = det
-		rep.Agents[id] = detect.AgentReport{
+		agRep := detect.AgentReport{
 			AgentID:        id,
 			Installed:      det.Installed,
 			Version:        det.Version,
@@ -251,6 +272,12 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 			CompanionPath:  det.CompanionPath,
 			Configured:     det.Configured,
 		}
+		if det.ConfigSnapshot != nil {
+			agRep.CredentialState = string(det.ConfigSnapshot.CredentialState)
+			agRep.OAuthConfigured = det.ConfigSnapshot.OAuthConfigured
+			agRep.ConflictReason = det.ConfigSnapshot.ConflictReason
+		}
+		rep.Agents[id] = agRep
 		if det.Installed {
 			anyInstalled = true
 		}

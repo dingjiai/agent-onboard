@@ -152,14 +152,17 @@ type RuntimeDeps struct {
 // ConfigSnapshot caches read-only configuration metadata gathered during detection
 // so inspection views never re-read config files from disk a second time.
 type ConfigSnapshot struct {
-	ConfigDir     string
-	ConfigPaths   []string
-	ConfigExists  bool
-	HasBackup     bool
-	Configured    bool
-	BaseURL       string
-	Model         string
-	KeyConfigured bool
+	ConfigDir       string
+	ConfigPaths     []string
+	ConfigExists    bool
+	HasBackup       bool
+	Configured      bool
+	BaseURL         string
+	Model           string
+	KeyConfigured   bool
+	CredentialState config.CredentialState
+	OAuthConfigured bool
+	ConflictReason  string
 }
 
 // DetectResult summarizes per-agent environment detection findings.
