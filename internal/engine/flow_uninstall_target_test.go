@@ -387,3 +387,65 @@ func TestUninstallTargetRuntimeDiskFallbackAndNonCodexSafety(t *testing.T) {
 		t.Fatalf("expected UserError refusing non-codex package OpenAI.ChatGPT, got %v", err)
 	}
 }
+
+func TestUninstallAgentCodexPreservesStateAndConfigWhenManagedCodexAppPresent(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	codexHome := filepath.Join(root, "codex")
+	claudeHome := filepath.Join(root, "claude")
+
+	codexNPM := codex.InstallDir(appHome)
+	if err := os.MkdirAll(codexNPM, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cw := codex.NewCodexWriter(codexHome)
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-codex-shared-123456",
+		Model:   "gpt-5-codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.2.0")
+	ag := st.EnsureAgent("codex")
+	ag.ManagedInstall = true
+	ag.InstallDir = codexNPM
+	ag.BackupDir = cw.BackupDir()
+	comp := st.EnsureCompanion(ComponentIDCodexApp)
+	comp.AgentID = "codex"
+	comp.PackageName = "OpenAI.Codex"
+	comp.Channel = "microsoft-cdn"
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	pathStore := &targetMemPathStore{val: strings.Join([]string{codexNPM, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
+	codexAppInstalled := true
+	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, &codexAppInstalled, "Microsoft Store (OpenAI.Codex_26.1201.0_x64__2p2nqsd0c76g0)", nil, nil, nil, pathStore)
+
+	fullTeardown := false
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{
+		Agent:        "codex",
+		Yes:          true,
+		FullTeardown: &fullTeardown,
+	}); err != nil {
+		t.Fatalf("RunUninstall --agent codex failed: %v", err)
+	}
+	if fullTeardown {
+		t.Fatalf("expected fullTeardown=false while managed codex-app remains")
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "state.json")); err != nil {
+		t.Fatalf("expected state.json preserved while managed codex-app remains: %v", err)
+	}
+	afterSt, err := state.Load(appHome, "0.2.0")
+	if err != nil {
+		t.Fatalf("state.Load: %v", err)
+	}
+	if afterSt.Companions[ComponentIDCodexApp] == nil {
+		t.Fatalf("expected managed codex-app companion record preserved in state.json")
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatalf("expected shared ~/.codex/config.toml preserved while Codex App is installed: %v", err)
+	}
+}

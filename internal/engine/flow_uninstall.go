@@ -170,8 +170,17 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
-		if err := e.restoreAdaptersBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}); err != nil {
-			return err
+		otherVariantInstalled := false
+		if !uninstallAll && singleAdapter != nil {
+			if summary, sErr := e.InspectDevice(ctx); sErr == nil {
+				otherVariantInstalled = hasOtherInstalledClientVariant(summary, explicit, explicit)
+			}
+		}
+
+		if uninstallAll || !otherVariantInstalled {
+			if err := e.restoreAdaptersBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}); err != nil {
+				return err
+			}
 		}
 
 		installOpts := install.UninstallOptions{
@@ -200,7 +209,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			return nil
 		}
 
-		willFullTeardown := !hasOtherAgentInState(st, explicit)
+		willFullTeardown := !hasOtherAgentInState(st, explicit) && !hasAnyCompanionInState(st)
 		if willFullTeardown {
 			e.UI.CloseLogger()
 		}
@@ -217,7 +226,9 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			return nil
 		}
 
-		if rt := st.Runtimes["node"]; rt != nil && len(rt.UsedBy) > 0 {
+		if otherVariantInstalled {
+			e.UI.OK(fmt.Sprintf("已卸载 %s（同助手另一客户端形态仍在机，共享配置已保留）。", singleAdapter.Meta().DisplayName))
+		} else if rt := st.Runtimes["node"]; rt != nil && len(rt.UsedBy) > 0 {
 			usedByNames := make([]string, 0, len(rt.UsedBy))
 			for _, id := range rt.UsedBy {
 				usedByNames = append(usedByNames, e.agentDisplayName(id))
@@ -522,6 +533,18 @@ func hasOtherAgentInState(st *state.State, removingID string) bool {
 	}
 	for id, ag := range st.Agents {
 		if ag != nil && id != removingID {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyCompanionInState(st *state.State) bool {
+	if st == nil {
+		return false
+	}
+	for _, comp := range st.Companions {
+		if comp != nil {
 			return true
 		}
 	}

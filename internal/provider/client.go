@@ -678,6 +678,16 @@ func preflightOpenAIResponses(
 		// 429 confirms route exists and auth was not 401/403/404.
 		return true, false, nil
 
+	case status == http.StatusServiceUnavailable:
+		if isModelNotFoundMessage(lowerMsg) {
+			return false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
+		}
+		return false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+			Endpoint:     endpoint,
+			DefaultTitle: "服务商 Responses 接口返回异常",
+			DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
+		})
+
 	default:
 		return false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
 			Endpoint:     endpoint,
@@ -699,10 +709,17 @@ func buildResponsesUnsupportedError(endpoint string, status int, suffix string) 
 }
 
 func isModelNotFoundMessage(lowerMsg string) bool {
-	if lowerMsg == "" || !strings.Contains(lowerMsg, "model") {
+	if lowerMsg == "" {
 		return false
 	}
-	for _, pat := range []string{"not found", "does not exist", "not support", "unsupported", "invalid model", "unknown model", "无可用渠道", "模型不存在", "不支持"} {
+	if strings.Contains(lowerMsg, "无可用渠道") || strings.Contains(lowerMsg, "模型不存在") || strings.Contains(lowerMsg, "no available channel") {
+		return true
+	}
+	hasModelContext := strings.Contains(lowerMsg, "model") || strings.Contains(lowerMsg, "模型") || strings.Contains(lowerMsg, "channel")
+	if !hasModelContext {
+		return false
+	}
+	for _, pat := range []string{"not found", "does not exist", "not support", "unsupported", "invalid model", "unknown model", "不支持", "无权"} {
 		if strings.Contains(lowerMsg, pat) {
 			return true
 		}
@@ -752,7 +769,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 	if opts.AuthModeHint == AuthModeBearer {
 		authOrder = []string{AuthModeBearer, AuthModeXAPIKey}
 	} else if opts.AuthModeHint == AuthModeXAPIKey {
-		authOrder = []string{AuthModeXAPIKey}
+		authOrder = []string{AuthModeXAPIKey, AuthModeBearer}
 	}
 
 	makeHeaders := func(mode string) map[string]string {
@@ -857,16 +874,6 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 		case status >= 200 && status < 300:
 			var obj map[string]json.RawMessage
 			if probeRes.HasErrorPayload || json.Unmarshal(probeRes.Body, &obj) != nil || !hasNonNullField(obj, "input_tokens") {
-				if modelsListOK && !probeRes.HasErrorPayload {
-					return &ModelsResult{
-						ResolvedBaseURL:         base,
-						URLCorrected:            isBaseURLCorrected(opts.BaseURL, base),
-						AuthMode:                mode,
-						Models:                  discoveredModels,
-						SelectedModel:           probeModel,
-						ModelsEndpointAvailable: true,
-					}, nil
-				}
 				if !probeRes.HasErrorPayload {
 					// Relay returned 2xx without count_tokens schema (e.g. empty 200); fall through to /v1/messages preflight.
 					countTokensUnsupported = true
@@ -901,7 +908,24 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			countTokensUnsupported = true
 
 		case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
-			return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
+			lowerMsg := strings.ToLower(probeRes.ErrorMessage)
+			if isModelNotFoundMessage(lowerMsg) {
+				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
+			}
+			if strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "authentication") {
+				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+				continue
+			}
+			countTokensUnsupported = true
+
+		case status == http.StatusServiceUnavailable:
+			if isModelNotFoundMessage(strings.ToLower(probeRes.ErrorMessage)) {
+				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
+			}
+			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+				Endpoint:     ctEndpoint,
+				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+			})
 
 		default:
 			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
@@ -982,6 +1006,11 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", msgEndpoint, status, suffix),
 					Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
 				}
+			case status == http.StatusServiceUnavailable:
+				if isModelNotFoundMessage(lowerMsg) {
+					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
+				}
+				return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{Endpoint: msgEndpoint})
 			default:
 				return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{Endpoint: msgEndpoint})
 			}

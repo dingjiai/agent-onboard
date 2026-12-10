@@ -62,6 +62,7 @@ func (a *Adapter) Meta() agent.Meta {
 		SensitiveFileNames: []string{authFileName, configFileName},
 		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{codexEnvKey},
+		ConflictEnvVars:    []string{codexEnvKey, "OPENAI_BASE_URL"},
 		SupportsLiveVerify: true,
 		Companion: &agent.CompanionMeta{
 			ID:               CompanionAppID,

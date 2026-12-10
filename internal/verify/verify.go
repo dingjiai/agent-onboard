@@ -1,8 +1,10 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,9 +27,10 @@ type ProbeResult struct {
 	ResponseID string
 	ReplyText  string
 	Latency    time.Duration
+	AuthMode   config.AuthMode
 }
 
-// ProbeResponses sends a minimal live 16-token request to POST <baseURL>/responses.
+// ProbeResponses sends a minimal live request to POST <baseURL>/responses.
 func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
 	normalizedBase, err := provider.NormalizeBaseURL(baseURL)
 	if err != nil {
@@ -39,13 +42,15 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	payload := map[string]any{
 		"model":             model,
 		"input":             "请只回复：你好",
-		"max_output_tokens": 16,
+		"max_output_tokens": 64,
 	}
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
 }
 
-// ProbeAnthropicMessagesWithAuth sends a minimal live 16-token request to POST <baseWithoutV1>/v1/messages
+// ProbeAnthropicMessagesWithAuth sends a minimal live request to POST <baseWithoutV1>/v1/messages
 // honoring either x-api-key (official) or Authorization: Bearer (OneAPI / NewAPI relays).
+// When authMode is x-api-key (or empty) and the upstream returns HTTP 401/403, it retries once
+// with Authorization: Bearer and records the winning AuthMode on ProbeResult.
 func ProbeAnthropicMessagesWithAuth(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -59,18 +64,41 @@ func ProbeAnthropicMessagesWithAuth(
 	}
 	spec := provider.ProtocolMeta[provider.ProtocolAnthropicMessages]
 	endpoint := strings.TrimRight(normalizedBase, "/") + spec.VerifyPath
-	headers := map[string]string{"anthropic-version": provider.AnthropicVersion}
-	if authMode == config.AuthModeBearer {
-		headers["Authorization"] = "Bearer " + apiKey
-	} else {
-		headers["x-api-key"] = apiKey
-	}
 	payload := map[string]any{
 		"model":      model,
 		"max_tokens": 16,
 		"messages":   []map[string]string{{"role": "user", "content": "请只回复：你好"}},
 	}
-	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseAnthropicReply)
+	makeHeaders := func(mode config.AuthMode) map[string]string {
+		headers := map[string]string{"anthropic-version": provider.AnthropicVersion}
+		if mode == config.AuthModeBearer {
+			headers["Authorization"] = "Bearer " + apiKey
+		} else {
+			headers["x-api-key"] = apiKey
+		}
+		return headers
+	}
+
+	effectiveMode := authMode
+	if effectiveMode != config.AuthModeBearer {
+		effectiveMode = config.AuthModeXAPIKey
+	}
+	res, err := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(effectiveMode), payload, apiKey, model, proxy, parseAnthropicReply)
+	if err == nil {
+		res.AuthMode = effectiveMode
+		return res, nil
+	}
+	if effectiveMode == config.AuthModeXAPIKey {
+		var apiErr *provider.APIError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
+			retryRes, retryErr := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(config.AuthModeBearer), payload, apiKey, model, proxy, parseAnthropicReply)
+			if retryErr == nil {
+				retryRes.AuthMode = config.AuthModeBearer
+				return retryRes, nil
+			}
+		}
+	}
+	return nil, err
 }
 
 func runVerifyProbe(
@@ -157,23 +185,40 @@ func runVerifyProbe(
 
 func parseResponsesReply(body []byte) (string, string, error) {
 	var parsed struct {
-		ID         string `json:"id"`
-		OutputText string `json:"output_text"`
+		ID         string          `json:"id"`
+		Object     string          `json:"object"`
+		OutputText string          `json:"output_text"`
+		Choices    json.RawMessage `json:"choices"`
 		Output     []struct {
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil || (parsed.ID == "" && parsed.OutputText == "" && len(parsed.Output) == 0) {
+	badErr := &ui.UserError{
+		Title: "服务商返回了无法识别的 Responses 响应",
+		Cause: "接口返回 HTTP 200，但响应体不符合 OpenAI Responses API 格式。",
+		Fix: []string{
+			"确认该服务商支持 OpenAI Responses API（/v1/responses），这是 Codex 必需的协议。",
+			"检查接口地址是否填写正确（如是否需要以 /v1 结尾）。",
+		},
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", badErr
+	}
+	if trimmedChoices := bytes.TrimSpace(parsed.Choices); len(trimmedChoices) > 0 && !bytes.Equal(trimmedChoices, []byte("null")) {
 		return "", "", &ui.UserError{
-			Title: "服务商返回了无法识别的 Responses 响应",
-			Cause: "接口返回 HTTP 200，但响应体不符合 OpenAI Responses API 格式。",
+			Title: "服务商协议不兼容：返回了旧版 Chat Completions 格式",
+			Cause: "请求 /v1/responses 返回了含 choices 字段的旧版 Chat Completions 响应，而非 OpenAI Responses API 格式。",
 			Fix: []string{
-				"确认该服务商支持 OpenAI Responses API（/v1/responses），这是 Codex 必需的协议。",
-				"检查接口地址是否填写正确（如是否需要以 /v1 结尾）。",
+				"确认该服务商或中转网关真正支持 OpenAI Responses API（/v1/responses），而非将路径转发到了 /v1/chat/completions。",
+				"请联系服务商升级中转网关，或更换支持 Responses 协议的服务商。",
 			},
 		}
+	}
+	hasValidShape := parsed.Object == "response" || strings.TrimSpace(parsed.OutputText) != "" || len(parsed.Output) > 0
+	if !hasValidShape {
+		return "", "", badErr
 	}
 	reply := strings.TrimSpace(parsed.OutputText)
 	if reply == "" {
@@ -193,6 +238,7 @@ func parseResponsesReply(body []byte) (string, string, error) {
 func parseAnthropicReply(body []byte) (string, string, error) {
 	var parsed struct {
 		ID      string `json:"id"`
+		Type    string `json:"type"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -209,6 +255,9 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return "", "", badErr
 	}
+	if len(parsed.Content) == 0 && parsed.Type != "message" {
+		return "", "", badErr
+	}
 	var parts []string
 	for _, item := range parsed.Content {
 		if item.Type == "" || item.Type == "text" {
@@ -218,8 +267,5 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 		}
 	}
 	reply := strings.Join(parts, " ")
-	if parsed.ID == "" && reply == "" {
-		return "", "", badErr
-	}
 	return parsed.ID, reply, nil
 }

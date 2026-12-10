@@ -98,9 +98,43 @@ func (p *Printer) terminalInputFD() (int, bool) {
 	return fd, true
 }
 
+var (
+	activeTermMu      sync.Mutex
+	activeTermRestore func()
+)
+
+func registerActiveTermRestore(fn func()) func() {
+	activeTermMu.Lock()
+	activeTermRestore = fn
+	activeTermMu.Unlock()
+	return func() {
+		activeTermMu.Lock()
+		activeTermRestore = nil
+		activeTermMu.Unlock()
+	}
+}
+
+// RestoreActiveTerminalState restores any saved terminal state (e.g. from an
+// interrupted term.ReadPassword call) before forceful process termination.
+func RestoreActiveTerminalState() {
+	activeTermMu.Lock()
+	fn := activeTermRestore
+	activeTermRestore = nil
+	activeTermMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (p *Printer) callReadPassword(fd int) ([]byte, error) {
 	if p.readPasswordFn != nil {
 		return p.readPasswordFn(fd)
+	}
+	if st, err := term.GetState(fd); err == nil && st != nil {
+		clearRestore := registerActiveTermRestore(func() {
+			_ = term.Restore(fd, st)
+		})
+		defer clearRestore()
 	}
 	return term.ReadPassword(fd)
 }

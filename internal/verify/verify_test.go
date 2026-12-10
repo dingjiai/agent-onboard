@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -77,5 +78,70 @@ func TestProbeResponsesAndAnthropicMessages(t *testing.T) {
 	var ue *ui.UserError
 	if !errors.As(connErr, &ue) || !strings.Contains(strings.Join(ue.Fix, " "), "127.0.0.1:7890") {
 		t.Fatalf("expected dead WinINET proxy hint in UserError.Fix, got %+v", connErr)
+	}
+}
+
+func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
+	secret := "sk-strict-probe-secret-123456"
+	var gotMaxOutputTokens float64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chat-compat/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-123","object":"chat.completion","choices":[{"message":{"content":"hi"}}]}`))
+		case "/bare-id/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"opaque-200-envelope","status":"ok"}`))
+		case "/check-tokens/v1/responses":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if v, ok := body["max_output_tokens"].(float64); ok {
+				gotMaxOutputTokens = v
+			}
+			_, _ = w.Write([]byte(`{"id":"resp_ok","object":"response","output":[{"content":[{"text":"你好"}]}]}`))
+		case "/bare-id/v1/messages":
+			_, _ = w.Write([]byte(`{"id":"opaque-200-envelope"}`))
+		case "/bearer-fallback/v1/messages":
+			if r.Header.Get("Authorization") == "Bearer "+secret {
+				_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message","content":[{"type":"text","text":"你好"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Chat Completions mapped onto /v1/responses must be rejected explicitly.
+	if _, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/chat-compat/v1", secret, "gpt-5-codex"); err == nil || !strings.Contains(err.Error(), "Chat Completions") {
+		t.Fatalf("expected Chat Completions protocol mismatch error, got %v", err)
+	}
+
+	// 2. Bare {"id":...} without output/output_text/object="response" must be rejected.
+	if _, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/bare-id/v1", secret, "gpt-5-codex"); err == nil {
+		t.Fatalf("expected bare-id Responses envelope to be rejected")
+	}
+
+	// 3. ProbeResponses must send max_output_tokens >= 64 for reasoning models.
+	res, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/check-tokens/v1", secret, "gpt-5-codex")
+	if err != nil || res.ReplyText != "你好" {
+		t.Fatalf("ProbeResponses valid object failed: res=%+v err=%v", res, err)
+	}
+	if gotMaxOutputTokens < 64 {
+		t.Fatalf("max_output_tokens = %v, want >= 64", gotMaxOutputTokens)
+	}
+
+	// 4. Bare {"id":...} without content or type="message" must be rejected for Anthropic.
+	if _, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/bare-id", secret, "claude-sonnet-4-5", config.AuthModeXAPIKey); err == nil {
+		t.Fatalf("expected bare-id Anthropic envelope to be rejected")
+	}
+
+	// 5. Phase B x-api-key 401 automatically falls back to Bearer and records AuthModeBearer.
+	fbRes, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/bearer-fallback", secret, "glm-4.7", config.AuthModeXAPIKey)
+	if err != nil {
+		t.Fatalf("expected Bearer fallback to succeed, got %v", err)
+	}
+	if fbRes.AuthMode != config.AuthModeBearer || fbRes.ReplyText != "你好" {
+		t.Fatalf("unexpected fallback ProbeResult: %+v", fbRes)
 	}
 }

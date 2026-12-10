@@ -57,13 +57,13 @@ func DetectCodexApp(ctx context.Context) (bool, string) {
 	}
 
 	// Fallback: check Microsoft Store AppX packages read-only with a short timeout.
-	qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	psArgs := []string{
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
-		"Get-AppxPackage | Where-Object { -not $_.IsFramework -and ($_.Name -like '*OpenAI*' -or $_.Name -like '*ChatGPT*' -or $_.Name -like '*Codex*') } | Select-Object -First 1 -ExpandProperty PackageFullName",
+		"Get-AppxPackage -Name '*Codex*' | Where-Object { -not $_.IsFramework } | Select-Object -First 1 -ExpandProperty PackageFullName",
 	}
 	baseEnv := sanitizePowerShellBaseEnv(os.Environ(), func(p string) bool {
 		info, err := os.Stat(p)
@@ -105,12 +105,10 @@ func codexAppFileCandidates(localAppData, progFiles string) []string {
 		candidates = append(candidates,
 			filepath.Join(base, "Programs", "Codex", "Codex.exe"),
 			filepath.Join(base, "OpenAI", "Codex", "Codex.exe"),
-			filepath.Join(base, "Programs", "ChatGPT", "ChatGPT.exe"),
 		)
 	}
 	if base := strings.TrimSpace(progFiles); base != "" && filepath.IsAbs(base) {
 		candidates = append(candidates,
-			filepath.Join(base, "ChatGPT", "ChatGPT.exe"),
 			filepath.Join(base, "Codex", "Codex.exe"),
 		)
 	}
@@ -129,7 +127,6 @@ func detectCodexAppFromAppModel(
 	if err != nil {
 		return "", false, err
 	}
-	var fallbackPkg string
 	for _, rawSubkey := range subkeys {
 		subkey := strings.TrimSpace(rawSubkey)
 		if subkey == "" {
@@ -137,13 +134,7 @@ func detectCodexAppFromAppModel(
 		}
 		pkgName, _, _ := strings.Cut(subkey, "_")
 		lowerPkgName := strings.ToLower(pkgName)
-		isCodex := strings.Contains(lowerPkgName, "codex")
-		if !isCodex &&
-			!strings.Contains(lowerPkgName, "openai") &&
-			!strings.Contains(lowerPkgName, "chatgpt") {
-			continue
-		}
-		if strings.Contains(lowerPkgName, "runtime") {
+		if !strings.Contains(lowerPkgName, "codex") || strings.Contains(lowerPkgName, "runtime") {
 			continue
 		}
 		if readRoot == nil || statFn == nil {
@@ -161,15 +152,7 @@ func detectCodexAppFromAppModel(
 		} else if info == nil || !info.IsDir() {
 			continue
 		}
-		if isCodex {
-			return subkey, true, nil
-		}
-		if fallbackPkg == "" {
-			fallbackPkg = subkey
-		}
-	}
-	if fallbackPkg != "" {
-		return fallbackPkg, true, nil
+		return subkey, true, nil
 	}
 	return "", false, nil
 }

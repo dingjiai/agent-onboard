@@ -117,4 +117,30 @@ func TestRunWithDepsDualModeDoubleClickAutoGUIAndForceCLI(t *testing.T) {
 			t.Fatalf("expected GUILauncher to be invoked")
 		}
 	})
+
+	t.Run("gui with invalid flag does not detach GUI and returns non-zero exit code", func(t *testing.T) {
+		var detachCalled bool
+		var stderr bytes.Buffer
+		deps := runDeps{
+			stdin:       strings.NewReader(""),
+			stdout:      io.Discard,
+			stderr:      &stderr,
+			stdoutIsTTY: func() bool { return false },
+			detachGUI:   func() (bool, error) { detachCalled = true; return true, nil },
+			initPrinter: func(cli.Invocation, []string) (*ui.Printer, func()) {
+				return ui.NewPrinter(strings.NewReader(""), io.Discard, &stderr), func() {}
+			},
+			runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, parseErr error) error {
+				return parseErr
+			},
+		}
+
+		code := runWithDeps([]string{"gui", "--bad-flag"}, deps)
+		if detachCalled {
+			t.Fatalf("expected detachGUI() NOT called when gui flag parsing fails")
+		}
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for gui --bad-flag, got 0")
+		}
+	})
 }

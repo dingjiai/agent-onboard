@@ -158,3 +158,81 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 		t.Fatalf("config.toml mutated despite auth.json parse failure")
 	}
 }
+
+func TestCodexMergePreservesProviderExtrasSwitchesChatGPTAuthAndReportsCorruptAuth(t *testing.T) {
+	dir := t.TempDir()
+	origTOML := `model = "old"
+model_provider = "custom"
+
+[model_providers.custom]
+name = "custom"
+base_url = "https://old.example.com/v1"
+env_key = "LEGACY_KEY"
+experimental_bearer_token = "sk-old-bearer"
+query_params = { api-version = "2025-01" }
+
+[model_providers.custom.http_headers]
+X-Custom-Header = "keep-me"
+`
+	origAuth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"old","tokens":{"access_token":"oauth-tok"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(origTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(origAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewCodexWriter(dir)
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL: "https://new.example.com/v1",
+		APIKey:  "sk-new-key",
+		Model:   "gpt-5-codex",
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	gotTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	doc, err := config.ParseTOMLDoc(gotTOML, "config.toml")
+	if err != nil {
+		t.Fatalf("ParseTOMLDoc: %v", err)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "http_headers", "X-Custom-Header"}); !ok || v != "keep-me" {
+		t.Fatalf("lost custom provider http_headers: %+v", doc)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "query_params", "api-version"}); !ok || v != "2025-01" {
+		t.Fatalf("lost custom provider query_params: %+v", doc)
+	}
+	if _, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "env_key"}); ok {
+		t.Fatalf("expected conflicting env_key removed")
+	}
+	if _, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "experimental_bearer_token"}); ok {
+		t.Fatalf("expected conflicting experimental_bearer_token removed")
+	}
+
+	gotAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	authObj, err := config.ParseJSONObject(gotAuth, "auth.json")
+	if err != nil {
+		t.Fatalf("ParseJSONObject auth.json: %v", err)
+	}
+	if authObj["auth_mode"] != "apikey" {
+		t.Fatalf("auth_mode = %v, want apikey", authObj["auth_mode"])
+	}
+	if authObj["OPENAI_API_KEY"] != "sk-new-key" {
+		t.Fatalf("OPENAI_API_KEY = %v, want sk-new-key", authObj["OPENAI_API_KEY"])
+	}
+
+	// Corrupt auth.json must surface parse error directly in ReadCurrent.
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{bad-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ReadCurrent(); err == nil || !strings.Contains(err.Error(), "auth.json") {
+		t.Fatalf("expected ReadCurrent to surface auth.json parse error, got %v", err)
+	}
+
+	// Meta().ConflictEnvVars must include OPENAI_API_KEY and OPENAI_BASE_URL.
+	meta := New().Meta()
+	joined := strings.Join(meta.ConflictEnvVars, ",")
+	if !strings.Contains(joined, "OPENAI_API_KEY") || !strings.Contains(joined, "OPENAI_BASE_URL") {
+		t.Fatalf("ConflictEnvVars = %v, want OPENAI_API_KEY and OPENAI_BASE_URL", meta.ConflictEnvVars)
+	}
+}

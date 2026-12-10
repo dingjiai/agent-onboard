@@ -141,8 +141,8 @@ func runWithDeps(args []string, deps runDeps) int {
 	}
 	inv, parseErr := parseFn(args)
 
-	autoGUI := inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
-	isGUI := inv.Command == cli.CommandGUI || autoGUI
+	autoGUI := parseErr == nil && inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
+	isGUI := parseErr == nil && (inv.Command == cli.CommandGUI || autoGUI)
 	guiWorker := deps.isGUIWorker != nil && deps.isGUIWorker()
 	if isGUI && !guiWorker && deps.detachGUI != nil {
 		if detached, detachErr := deps.detachGUI(); detachErr == nil && detached {
@@ -244,6 +244,7 @@ func runWithDeps(args []string, deps runDeps) int {
 		}
 		select {
 		case <-sigCh:
+			ui.RestoreActiveTerminalState()
 			restoreConsole()
 			restoreVT()
 			restoreUTF8()

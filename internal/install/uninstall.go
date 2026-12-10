@@ -306,8 +306,8 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 		st.RemoveRuntime(rtID)
 	}
 
-	// 5. If no managed agents remain, run full zero-trace teardown (including self bin & state.json).
-	if len(st.Agents) == 0 {
+	// 5. If no managed agents or companions remain, run full zero-trace teardown (including self bin & state.json).
+	if len(st.Agents) == 0 && len(st.Companions) == 0 {
 		if err := CleanUninstallWithOptions(ctx, appHome, st, opts); err != nil {
 			return false, err
 		}

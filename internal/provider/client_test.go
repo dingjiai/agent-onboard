@@ -419,6 +419,86 @@ func TestOpenAIResponsesFallbackAcrossCandidatesAndURLCorrected(t *testing.T) {
 	}
 }
 
+func TestAnthropicNonStandardCountTokens200AndAuthHintFallback(t *testing.T) {
+	key := "sk-bearer-only-relay-123456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			// Public unauthenticated /v1/models returns 200 for x-api-key too.
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		case "/v1/messages/count_tokens":
+			// Non-standard 200 without input_tokens must NOT short-circuit to x-api-key.
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/v1/messages":
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"messages: field required"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol:     ProtocolAnthropicMessages,
+		BaseURL:      srv.URL,
+		APIKey:       key,
+		AuthModeHint: AuthModeXAPIKey, // Must still fall back to Bearer.
+	})
+	if err != nil {
+		t.Fatalf("ProbeModelsWithOptions failed: %v", err)
+	}
+	if res.AuthMode != AuthModeBearer {
+		t.Fatalf("AuthMode = %q, want %q", res.AuthMode, AuthModeBearer)
+	}
+}
+
+func TestChineseModelErrorsOn400And503TriggerUnsupportedModel(t *testing.T) {
+	if !isModelNotFoundMessage("当前分组 default 下对于模型 gpt-5-codex 无可用渠道") {
+		t.Fatal("expected Chinese no-channel message to match isModelNotFoundMessage")
+	}
+	if !isModelNotFoundMessage("模型不存在") {
+		t.Fatal("expected Chinese model-not-exist message to match")
+	}
+	if !isModelNotFoundMessage("无权访问该模型") {
+		t.Fatal("expected Chinese model-permission message to match")
+	}
+	if isModelNotFoundMessage("无权访问该接口") {
+		t.Fatal("non-model permission error must not be misclassified as model-not-found")
+	}
+
+	key := "sk-chinese-err-123456"
+	for _, status := range []int{http.StatusBadRequest, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1/models":
+				_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"}]}`))
+			case "/v1/responses":
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"message":"当前分组 default 下对于模型 gpt-5-codex 无可用渠道"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		_, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+			Protocol: ProtocolOpenAIResponses,
+			BaseURL:  srv.URL + "/v1",
+			APIKey:   key,
+		})
+		srv.Close()
+		var unsupported *UnsupportedModelError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("status=%d: expected UnsupportedModelError, got %v", status, err)
+		}
+	}
+}
+
 func TestAPIErrorUnwrapAndQuotaLikelyDetection(t *testing.T) {
 	apiErr := ClassifyHTTPAPIError(http.StatusPaymentRequired, "insufficient_quota: 余额不足", "req_402", HTTPErrorOptions{
 		Endpoint:      "/responses",

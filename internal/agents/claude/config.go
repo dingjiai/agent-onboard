@@ -285,25 +285,51 @@ func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (createdT
 		createdTopKey = !hadTop
 	}
 
-	var approved []string
-	if rawList, exists := container["approved"]; exists {
-		switch list := rawList.(type) {
-		case []string:
-			approved = append(approved, list...)
-		case []any:
-			for _, item := range list {
-				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-					approved = append(approved, s)
+	readStringList := func(key string) []string {
+		var out []string
+		if rawList, exists := container[key]; exists {
+			switch list := rawList.(type) {
+			case []string:
+				for _, s := range list {
+					if strings.TrimSpace(s) != "" {
+						out = append(out, s)
+					}
+				}
+			case []any:
+				for _, item := range list {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						out = append(out, s)
+					}
 				}
 			}
 		}
+		return out
 	}
-	if slices.Contains(approved, fp) {
-		return createdTopKey, createdTopKey
+
+	removedRejected := false
+	if _, hasRejected := container["rejected"]; hasRejected {
+		rejected := readStringList("rejected")
+		filtered := make([]string, 0, len(rejected))
+		for _, item := range rejected {
+			if item == fp {
+				removedRejected = true
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if removedRejected {
+			container["rejected"] = filtered
+		}
 	}
-	approved = append(approved, fp)
-	container["approved"] = approved
-	return createdTopKey, true
+
+	approved := readStringList("approved")
+	addedApproved := false
+	if !slices.Contains(approved, fp) {
+		approved = append(approved, fp)
+		container["approved"] = approved
+		addedApproved = true
+	}
+	return createdTopKey, createdTopKey || addedApproved || removedRejected
 }
 
 func apiKeyTail20(key string) string {

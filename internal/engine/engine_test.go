@@ -2001,7 +2001,10 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "0.3.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-		e.Registry = agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }})
+		e.Registry = agent.NewRegistry(
+			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
+			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+		)
 		e.AppHome = appHome
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
@@ -2535,7 +2538,10 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	engDoc := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.3.0-test"
 		e.UI = pDoc
-		e.Registry = agent.NewRegistry(codex.New(), &claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }})
+		e.Registry = agent.NewRegistry(
+			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
+			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+		)
 		e.AppHome = appHome
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)

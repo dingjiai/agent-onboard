@@ -116,15 +116,22 @@ func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	if err := config.SetMapPath(doc, []string{"model_provider"}, CodexProviderID); err != nil {
 		return nil, nil, err
 	}
-	providerTable := map[string]any{
-		"name":                 CodexProviderID,
-		"base_url":             strings.TrimSpace(opts.BaseURL),
-		"wire_api":             "responses",
-		"requires_openai_auth": true,
+	providerFields := []struct {
+		key string
+		val any
+	}{
+		{"name", CodexProviderID},
+		{"base_url", strings.TrimSpace(opts.BaseURL)},
+		{"wire_api", "responses"},
+		{"requires_openai_auth", true},
 	}
-	if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID}, providerTable); err != nil {
-		return nil, nil, err
+	for _, field := range providerFields {
+		if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID, field.key}, field.val); err != nil {
+			return nil, nil, err
+		}
 	}
+	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
+	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "experimental_bearer_token"})
 	applied, _, err := config.ApplyDefaultRulesToMap(doc, DefaultRules, configFileName, strings.TrimSpace(opts.TargetOS))
 	if err != nil {
 		return nil, nil, err
@@ -137,12 +144,17 @@ func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 }
 
 // MergeAuthJSON updates OPENAI_API_KEY inside auth.json while preserving unrelated keys.
+// If an existing OAuth auth_mode ("chatgpt") is present, it is switched to "apikey" so
+// Codex CLI / App uses the configured API key instead of stale OAuth tokens.
 func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
 	obj, err := config.ParseJSONObject(original, authFileName)
 	if err != nil {
 		return nil, err
 	}
 	obj[codexEnvKey] = strings.TrimSpace(apiKey)
+	if mode, ok := obj["auth_mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), "chatgpt") {
+		obj["auth_mode"] = "apikey"
+	}
 	return config.MarshalJSONObject(obj)
 }
 
@@ -277,12 +289,12 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 			return nil, fmt.Errorf("读取 %s 失败：%w", authFileName, err)
 		}
 		if authExists {
-			if authMap, err := config.ParseJSONObject(authRaw, authFileName); err == nil {
-				if v, ok := authMap[codexEnvKey].(string); ok {
-					cfg.APIKey = strings.TrimSpace(v)
-				}
-			} else if err := config.CheckUTF16BOM(authRaw, authFileName); err != nil {
+			authMap, err := config.ParseJSONObject(authRaw, authFileName)
+			if err != nil {
 				return nil, err
+			}
+			if v, ok := authMap[codexEnvKey].(string); ok {
+				cfg.APIKey = strings.TrimSpace(v)
 			}
 		}
 	}

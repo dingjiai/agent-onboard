@@ -148,22 +148,22 @@ func TestCodexAppFileCandidatesEmptyAndRelativeEnv(t *testing.T) {
 	}
 
 	gotLocalOnly := codexAppFileCandidates(`C:\Users\Alice\AppData\Local`, `\Program Files`)
-	if len(gotLocalOnly) != 3 {
-		t.Fatalf("expected 3 local candidates, got %d: %v", len(gotLocalOnly), gotLocalOnly)
+	if len(gotLocalOnly) != 2 {
+		t.Fatalf("expected 2 local Codex.exe candidates, got %d: %v", len(gotLocalOnly), gotLocalOnly)
 	}
 	for _, p := range gotLocalOnly {
-		if !filepath.IsAbs(p) {
-			t.Fatalf("candidate %q is not absolute", p)
+		if !filepath.IsAbs(p) || strings.Contains(strings.ToLower(p), "chatgpt") {
+			t.Fatalf("unexpected candidate %q", p)
 		}
 	}
 
 	gotBoth := codexAppFileCandidates(`C:\Users\Alice\AppData\Local`, `C:\Program Files`)
-	if len(gotBoth) != 5 {
-		t.Fatalf("expected 5 candidates for valid abs paths, got %d: %v", len(gotBoth), gotBoth)
+	if len(gotBoth) != 3 {
+		t.Fatalf("expected 3 Codex.exe candidates for valid abs paths, got %d: %v", len(gotBoth), gotBoth)
 	}
 	for _, p := range gotBoth {
-		if !filepath.IsAbs(p) {
-			t.Fatalf("candidate %q is not absolute", p)
+		if !filepath.IsAbs(p) || strings.Contains(strings.ToLower(p), "chatgpt") {
+			t.Fatalf("unexpected candidate %q", p)
 		}
 	}
 }
@@ -205,18 +205,18 @@ func TestDetectCodexAppFromAppModel(t *testing.T) {
 
 	t.Run("skips_stale_non_dir_missing_and_relative_root", func(t *testing.T) {
 		subkeys := []string{
-			"OpenAI.MissingRoot_1.0.0_x64__abc",
-			"OpenAI.RelativeRoot_1.0.0_x64__abc",
-			"OpenAI.StaleApp_1.0.0_x64__abc",
-			"OpenAI.FileRoot_1.0.0_x64__abc",
-			"OpenAI.ChatGPT_2.0.0_x64__abc",
+			"OpenAI.CodexMissingRoot_1.0.0_x64__abc",
+			"OpenAI.CodexRelativeRoot_1.0.0_x64__abc",
+			"OpenAI.CodexStaleApp_1.0.0_x64__abc",
+			"OpenAI.CodexFileRoot_1.0.0_x64__abc",
+			"OpenAI.Codex_2.0.0_x64__abc",
 		}
 		roots := map[string]string{
-			"OpenAI.MissingRoot_1.0.0_x64__abc":  "",
-			"OpenAI.RelativeRoot_1.0.0_x64__abc": `Programs\ChatGPT`,
-			"OpenAI.StaleApp_1.0.0_x64__abc":     `C:\Program Files\WindowsApps\OpenAI.StaleApp_1.0.0_x64__abc`,
-			"OpenAI.FileRoot_1.0.0_x64__abc":     `C:\Program Files\WindowsApps\OpenAI.FileRoot_1.0.0_x64__abc`,
-			"OpenAI.ChatGPT_2.0.0_x64__abc":      `C:\Program Files\WindowsApps\OpenAI.ChatGPT_2.0.0_x64__abc`,
+			"OpenAI.CodexMissingRoot_1.0.0_x64__abc":  "",
+			"OpenAI.CodexRelativeRoot_1.0.0_x64__abc": `Programs\Codex`,
+			"OpenAI.CodexStaleApp_1.0.0_x64__abc":     `C:\Program Files\WindowsApps\OpenAI.CodexStaleApp_1.0.0_x64__abc`,
+			"OpenAI.CodexFileRoot_1.0.0_x64__abc":     `C:\Program Files\WindowsApps\OpenAI.CodexFileRoot_1.0.0_x64__abc`,
+			"OpenAI.Codex_2.0.0_x64__abc":             `C:\Program Files\WindowsApps\OpenAI.Codex_2.0.0_x64__abc`,
 		}
 		pkg, found, err := detectCodexAppFromAppModel(
 			func() ([]string, error) { return subkeys, nil },
@@ -227,7 +227,7 @@ func TestDetectCodexAppFromAppModel(t *testing.T) {
 					return nil, os.ErrNotExist
 				case strings.Contains(p, "FileRoot"):
 					return fakeAppModelFileInfo{name: "file", isDir: false}, nil
-				case strings.Contains(p, "ChatGPT"):
+				case strings.Contains(p, "OpenAI.Codex_2.0.0"):
 					return fakeAppModelFileInfo{name: "dir", isDir: true}, nil
 				default:
 					t.Fatalf("unexpected stat call for %q", p)
@@ -238,24 +238,43 @@ func TestDetectCodexAppFromAppModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
-		if !found || pkg != "OpenAI.ChatGPT_2.0.0_x64__abc" {
-			t.Fatalf("got (%q, %v), want (OpenAI.ChatGPT_2.0.0_x64__abc, true)", pkg, found)
+		if !found || pkg != "OpenAI.Codex_2.0.0_x64__abc" {
+			t.Fatalf("got (%q, %v), want (OpenAI.Codex_2.0.0_x64__abc, true)", pkg, found)
 		}
 	})
 
 	t.Run("accepts_permission_denied_on_hardened_windowsapps", func(t *testing.T) {
 		pkg, found, err := detectCodexAppFromAppModel(
-			func() ([]string, error) { return []string{"OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0"}, nil },
+			func() ([]string, error) { return []string{"OpenAI.Codex_1.2.3_x64__2p2nqsd0c76g0"}, nil },
 			func(string) string {
-				return `C:\Program Files\WindowsApps\OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0`
+				return `C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3_x64__2p2nqsd0c76g0`
 			},
 			func(string) (os.FileInfo, error) { return nil, os.ErrPermission },
 		)
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
-		if !found || pkg != "OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0" {
+		if !found || pkg != "OpenAI.Codex_1.2.3_x64__2p2nqsd0c76g0" {
 			t.Fatalf("got (%q, %v), want hardened ACL package accepted", pkg, found)
+		}
+	})
+
+	t.Run("ignores_legacy_chatgpt_and_generic_openai_packages", func(t *testing.T) {
+		subkeys := []string{
+			"OpenAI.ChatGPT-Desktop_1.2.3_x64__2p2nqsd0c76g0",
+			"OpenAI.ChatGPT_2.0.0_x64__abc",
+			"OpenAI.OtherTool_1.0.0_x64__abc",
+		}
+		pkg, found, err := detectCodexAppFromAppModel(
+			func() ([]string, error) { return subkeys, nil },
+			func(sk string) string { return `C:\Program Files\WindowsApps\` + sk },
+			func(string) (os.FileInfo, error) { return fakeAppModelFileInfo{isDir: true}, nil },
+		)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if found || pkg != "" {
+			t.Fatalf("expected non-Codex packages ignored, got (%q, %v)", pkg, found)
 		}
 	})
 

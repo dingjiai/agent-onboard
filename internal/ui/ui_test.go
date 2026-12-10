@@ -336,3 +336,15 @@ func TestPromptLineAndPromptSecretPasteDesyncTTY(t *testing.T) {
 		t.Fatalf("third PromptLine = (%q, %v)", third, err)
 	}
 }
+
+func TestRestoreActiveTerminalStateRunsOnceAndClears(t *testing.T) {
+	calls := 0
+	clear := registerActiveTermRestore(func() { calls++ })
+	defer clear()
+
+	RestoreActiveTerminalState()
+	RestoreActiveTerminalState()
+	if calls != 1 {
+		t.Fatalf("RestoreActiveTerminalState called restore %d times, want 1", calls)
+	}
+}

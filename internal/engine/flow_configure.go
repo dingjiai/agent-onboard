@@ -216,6 +216,9 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 			ChatError:      chatErrMsg,
 		}, nil
 	}
+	if res != nil && res.AuthMode != "" {
+		tempCfg.AuthMode = res.AuthMode
+	}
 	if e.UI != nil {
 		e.UI.OK(fmt.Sprintf("纯内存连通性检测通过！（耗时 %dms）", res.Latency.Milliseconds()))
 		e.UI.Printf("  模型回复：%s\n", res.ReplyText)

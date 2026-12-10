@@ -215,3 +215,80 @@ func TestDomesticCodingModelRankingAndOpenAIExclusion(t *testing.T) {
 		t.Fatalf("SelectDefaultClaudeModel mixed relay = %q, want claude-sonnet-4-5-20250929", best)
 	}
 }
+
+func TestClaudeSecondaryWriteMergesCreatedKeysAndClearsRejectedFingerprint(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, ".claude")
+	statePath := filepath.Join(root, ".claude.json")
+	w := NewClaudeWriter(home)
+	w.StatePath = statePath
+
+	// First write with Bearer creates .claude.json with only hasCompletedOnboarding.
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://open.bigmodel.cn/api/anthropic",
+		APIKey:   "zhipu-bearer-token-1234567890",
+		Model:    "glm-4.7",
+		AuthMode: config.AuthModeBearer,
+	}); err != nil {
+		t.Fatalf("first Write (Bearer): %v", err)
+	}
+
+	// Second write switches to x-api-key and adds customApiKeyResponses.
+	xKey := "sk-ant-second-write-fingerprint-9876543210"
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://api.anthropic.com",
+		APIKey:   xKey,
+		Model:    "claude-sonnet-4-5",
+		AuthMode: config.AuthModeXAPIKey,
+	}); err != nil {
+		t.Fatalf("second Write (x-api-key): %v", err)
+	}
+
+	// Simulate user/Claude runtime adding another key to .claude.json so Restore performs key-level cleanup.
+	rawState, _ := os.ReadFile(statePath)
+	stateObj, err := config.ParseJSONObject(rawState, ".claude.json")
+	if err != nil {
+		t.Fatalf("ParseJSONObject: %v", err)
+	}
+	stateObj["userCustomPref"] = "keep"
+	patched, _ := config.MarshalJSONObject(stateObj)
+	if err := os.WriteFile(statePath, patched, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.Restore(config.RestoreOptions{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	afterRaw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("expected .claude.json kept for userCustomPref: %v", err)
+	}
+	afterObj, err := config.ParseJSONObject(afterRaw, ".claude.json")
+	if err != nil {
+		t.Fatalf("ParseJSONObject after restore: %v", err)
+	}
+	if _, exists := afterObj[customAPIKeyResponsesKey]; exists {
+		t.Fatalf("expected customApiKeyResponses removed on Restore, got %+v", afterObj)
+	}
+	if afterObj["userCustomPref"] != "keep" {
+		t.Fatalf("expected userCustomPref preserved, got %+v", afterObj)
+	}
+
+	// approveCustomAPIKeyTail20 must remove matching fingerprint from rejected slice.
+	fp := apiKeyTail20(xKey)
+	obj := map[string]any{
+		customAPIKeyResponsesKey: map[string]any{
+			"approved": []any{fp},
+			"rejected": []any{fp, "other-fp"},
+		},
+	}
+	_, modified := approveCustomAPIKeyTail20(obj, xKey)
+	if !modified {
+		t.Fatalf("expected modified=true when removing fingerprint from rejected")
+	}
+	container := obj[customAPIKeyResponsesKey].(map[string]any)
+	rejected := container["rejected"].([]string)
+	if len(rejected) != 1 || rejected[0] != "other-fp" {
+		t.Fatalf("rejected = %v, want [other-fp]", rejected)
+	}
+}
