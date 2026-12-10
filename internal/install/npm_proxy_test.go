@@ -83,8 +83,8 @@ func TestSyncNpmCmdProxyAndPinPreservation(t *testing.T) {
 		t.Fatalf("SyncNpmCmdProxy(direct) failed: %v", err)
 	}
 	got, _ = os.ReadFile(cmdPath)
-	if !strings.Contains(string(got), managedNodeShimMarker) || !strings.Contains(string(got), `SET "HTTP_PROXY="`) || !strings.Contains(string(got), `SET "NODE_USE_ENV_PROXY="`) {
-		t.Fatalf("expected direct mode to preserve managed-node marker and clear proxy env vars:\n%s", string(got))
+	if !strings.Contains(string(got), managedNodeShimMarker) || !strings.Contains(string(got), `SET "HTTP_PROXY="`) || !strings.Contains(string(got), `SET "NODE_USE_ENV_PROXY="`) || !strings.Contains(string(got), `SET "NO_PROXY=*"`) {
+		t.Fatalf("expected direct mode to preserve managed-node marker, clear proxy env vars, and set NO_PROXY=*:\n%s", string(got))
 	}
 
 	// Inherit strips proxy block cleanly.
@@ -94,5 +94,55 @@ func TestSyncNpmCmdProxyAndPinPreservation(t *testing.T) {
 	got, _ = os.ReadFile(cmdPath)
 	if strings.Contains(string(got), proxyShimBeginMarker) || strings.Contains(string(got), "HTTP_PROXY") {
 		t.Fatalf("inherit should strip proxy block:\n%s", string(got))
+	}
+
+	// UTF-8 BOM in .cmd shim must be stripped cleanly on SyncNpmCmdProxy.
+	bomCmd := filepath.Join(dir, "bom.cmd")
+	if err := os.WriteFile(bomCmd, []byte(utf8BOM+rawNpmShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncNpmCmdProxy(bomCmd, "direct", "", ""); err != nil {
+		t.Fatalf("SyncNpmCmdProxy on BOM .cmd failed: %v", err)
+	}
+	gotBOM, _ := os.ReadFile(bomCmd)
+	if strings.HasPrefix(string(gotBOM), utf8BOM) || !strings.Contains(string(gotBOM), `SET "NO_PROXY=*"`) {
+		t.Fatalf("expected BOM stripped and NO_PROXY=* injected:\n%q", string(gotBOM))
+	}
+
+	// POSIX shell shim (Windows Git Bash): LF-only idempotent proxy/direct/inherit sync, ignoring non-sh files.
+	shPath := filepath.Join(dir, "codex")
+	rawSh := "#!/bin/sh\nbasedir=$(dirname \"$0\")\nexec node \"$basedir/codex.js\" \"$@\"\n"
+	if err := os.WriteFile(shPath, []byte(rawSh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncNpmShProxy(shPath, "proxy", "http://127.0.0.1:7897", ""); err != nil {
+		t.Fatalf("SyncNpmShProxy(proxy) failed: %v", err)
+	}
+	gotSh, _ := os.ReadFile(shPath)
+	shStr := string(gotSh)
+	if strings.Contains(shStr, "\r\n") || !strings.HasPrefix(shStr, "#!/bin/sh\n") || !strings.Contains(shStr, "export HTTPS_PROXY='http://127.0.0.1:7897'") {
+		t.Fatalf("unexpected POSIX shim after proxy sync:\n%q", shStr)
+	}
+	if err := SyncNpmShProxy(shPath, "direct", "", ""); err != nil {
+		t.Fatalf("SyncNpmShProxy(direct) failed: %v", err)
+	}
+	gotSh, _ = os.ReadFile(shPath)
+	if !strings.Contains(string(gotSh), "export NO_PROXY='*'") || strings.Contains(string(gotSh), "\r\n") {
+		t.Fatalf("unexpected POSIX shim after direct sync:\n%q", string(gotSh))
+	}
+	if err := SyncNpmShProxy(shPath, "inherit", "", ""); err != nil {
+		t.Fatalf("SyncNpmShProxy(inherit) failed: %v", err)
+	}
+	gotSh, _ = os.ReadFile(shPath)
+	if string(gotSh) != rawSh {
+		t.Fatalf("expected POSIX shim restored to original after inherit:\ngot:\n%q\nwant:\n%q", string(gotSh), rawSh)
+	}
+
+	// sanitizeNpmBaseEnv must strip NODE_USE_ENV_PROXY.
+	cleanedEnv := sanitizeNpmBaseEnv([]string{"PATH=C:\\bin", "NODE_USE_ENV_PROXY=1", "NODE_OPTIONS=--max-old-space-size=4096"})
+	for _, kv := range cleanedEnv {
+		if strings.HasPrefix(kv, "NODE_USE_ENV_PROXY=") {
+			t.Fatalf("sanitizeNpmBaseEnv leaked NODE_USE_ENV_PROXY: %v", cleanedEnv)
+		}
 	}
 }

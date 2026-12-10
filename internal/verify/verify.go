@@ -88,22 +88,36 @@ func ProbeAnthropicMessagesWithAuth(
 		res.AuthMode = effectiveMode
 		return res, nil
 	}
-	if effectiveMode == config.AuthModeXAPIKey {
+	isAuthRetryable := func(probeErr error) bool {
 		var apiErr *provider.APIError
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
-			retryRes, retryErr := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(config.AuthModeBearer), payload, apiKey, model, proxy, parseAnthropicReply)
-			if retryErr == nil {
-				retryRes.AuthMode = config.AuthModeBearer
-				return retryRes, nil
-			}
-			var retryAPIErr *provider.APIError
-			if errors.As(retryErr, &retryAPIErr) && (retryAPIErr.StatusCode == http.StatusPaymentRequired || retryAPIErr.StatusCode == http.StatusTooManyRequests || provider.IsQuotaLikelyError(retryAPIErr.StatusCode, retryErr.Error())) {
-				retryAPIErr.AuthMode = string(config.AuthModeBearer)
-				return nil, retryErr
-			}
-			if provider.IsQuotaLikelyError(0, retryErr.Error()) {
-				return nil, retryErr
-			}
+		if !errors.As(probeErr, &apiErr) || apiErr == nil {
+			return false
+		}
+		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
+			return true
+		}
+		if apiErr.StatusCode == http.StatusOK || apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity {
+			return provider.IsAuthFailureMessage(strings.ToLower(apiErr.UpstreamMessage))
+		}
+		return false
+	}
+	if isAuthRetryable(err) {
+		altMode := config.AuthModeBearer
+		if effectiveMode == config.AuthModeBearer {
+			altMode = config.AuthModeXAPIKey
+		}
+		retryRes, retryErr := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(altMode), payload, apiKey, model, proxy, parseAnthropicReply)
+		if retryErr == nil {
+			retryRes.AuthMode = altMode
+			return retryRes, nil
+		}
+		var retryAPIErr *provider.APIError
+		if errors.As(retryErr, &retryAPIErr) && (retryAPIErr.StatusCode == http.StatusPaymentRequired || retryAPIErr.StatusCode == http.StatusTooManyRequests || provider.IsQuotaLikelyError(retryAPIErr.StatusCode, retryErr.Error())) {
+			retryAPIErr.AuthMode = string(altMode)
+			return nil, retryErr
+		}
+		if provider.IsQuotaLikelyError(0, retryErr.Error()) {
+			return nil, retryErr
 		}
 	}
 	return nil, err
@@ -192,7 +206,7 @@ func runVerifyProbe(
 
 	rawID, rawReply, parseErr := parseFn(probeRes.Body)
 	if parseErr != nil && isSSEResponse(probeRes.ContentType, probeRes.Body) {
-		sseID, sseReply, sseErr, ok := parseSSEReply(probeRes.Body)
+		sseID, sseReply, sseErr, ok := parseSSEReply(probeRes.Body, apiKey)
 		if sseErr != "" {
 			suffix := provider.FormatAPIErrorSuffix(sseErr, probeRes.RequestID)
 			return nil, &provider.APIError{
@@ -322,7 +336,7 @@ func isSSEResponse(contentType string, body []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
 }
 
-func parseSSEReply(body []byte) (string, string, string, bool) {
+func parseSSEReply(body []byte, secrets ...string) (string, string, string, bool) {
 	var (
 		id      string
 		parts   []string
@@ -337,7 +351,15 @@ func parseSSEReply(body []byte) (string, string, string, bool) {
 		if payload == "" || payload == "[DONE]" {
 			continue
 		}
-		if hasErr, msg := provider.InspectJSONErrorPayload([]byte(payload)); hasErr {
+		if hasErr, msg := provider.InspectJSONErrorPayload([]byte(payload), secrets...); hasErr {
+			if msg == "" {
+				var evt struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal([]byte(payload), &evt) == nil && evt.Type != "" {
+					msg = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
+				}
+			}
 			return "", "", msg, false
 		}
 		var evt struct {

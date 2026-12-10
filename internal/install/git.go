@@ -105,22 +105,23 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
+	var proxyCfg netutil.ProxyConfig
+	if g.ProxyConfig != nil {
+		proxyCfg = *g.ProxyConfig
+	} else {
+		proxyCfg = netutil.ResolveProxy(ctx)
+	}
 	client := g.HTTPClient
 	if client == nil {
-		client = download.DefaultHTTPClient()
+		client = netutil.NewHTTPClient(0, proxyCfg)
+		defer client.CloseIdleConnections()
 	}
 
 	mirrors := resolveMirrors(g.MirrorBaseURL, g.Mirrors, DefaultGitMirrors, DefaultGitMirrorBase)
 	if strings.TrimSpace(g.MirrorBaseURL) == "" && len(g.Mirrors) == 0 && len(mirrors) > 1 {
-		cacheKey := ""
-		if g.ProxyConfig != nil {
-			cacheKey = g.ProxyConfig.CacheKey()
-		} else {
-			cacheKey = netutil.ResolveProxy(ctx).CacheKey()
-		}
 		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
 			return fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), PinnedGitTag, assetName)
-		}, netutil.RankOptions{CacheKey: cacheKey})
+		}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
 	}
 	sfxPath, err := g.downloadArchive(ctx, client, mirrors, assetName, expectedHash, paths.cacheDir)
 	if err != nil {

@@ -461,3 +461,60 @@ func TestStageRanksMultipleZipArtifactURLs(t *testing.T) {
 		t.Fatalf("expected RankMirrors to pick fast mirror first without GETting dead mirror: fast=%d dead=%d", fastGetHits.Load(), deadGetHits.Load())
 	}
 }
+
+func TestStageFallsBackToRawBinaryWhenZipDownloadFails(t *testing.T) {
+	binPayload := []byte("raw-fallback-binary-v0.5.0")
+	binSum := sha256.Sum256(binPayload)
+	binSHA := hex.EncodeToString(binSum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(Manifest{
+				Version: "v0.5.0",
+				Artifacts: map[string]Artifact{
+					runtime.GOOS + "/" + runtime.GOARCH: {
+						URL:    "http://" + r.Host + "/raw.bin",
+						SHA256: binSHA,
+						Zip: &Artifact{
+							URL:    "http://" + r.Host + "/broken.zip",
+							SHA256: binSHA,
+						},
+					},
+				},
+			})
+		case "/broken.zip":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/raw.bin":
+			_, _ = w.Write(binPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exeDir := t.TempDir()
+	fakeExe := filepath.Join(exeDir, "agent-onboard.exe")
+	if err := os.WriteFile(fakeExe, []byte("old-v0.2.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	staged, err := Stage(context.Background(), Config{
+		CurrentVersion:      "0.2.0",
+		ExplicitManifestURL: srv.URL + "/manifest.json",
+		AllowLoopbackHTTP:   true,
+		HTTPClient:          srv.Client(),
+		ExePathFunc:         func() (string, error) { return fakeExe, nil },
+		TempRoots:           []string{t.TempDir()},
+		Getenv:              emptyGetenv,
+	})
+	if err != nil {
+		t.Fatalf("expected Stage to fall back to raw binary when zip fails, got %v", err)
+	}
+	defer staged.Cleanup()
+
+	got, err := os.ReadFile(staged.StagedBinaryPath)
+	if err != nil || string(got) != string(binPayload) {
+		t.Fatalf("unexpected fallback binary content: %q (err=%v)", string(got), err)
+	}
+}

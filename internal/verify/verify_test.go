@@ -192,4 +192,22 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	if !errors.As(qErr, &qAPIErr) || qAPIErr.StatusCode != http.StatusPaymentRequired || qAPIErr.AuthMode != string(config.AuthModeBearer) {
 		t.Fatalf("expected Bearer 402 error preserved, got %+v (err=%v)", qAPIErr, qErr)
 	}
+
+	// 9. Reverse Bearer -> x-api-key fallback on HTTP 200 wrapped auth error + SSE secret redaction.
+	revSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("x-api-key") == secret {
+			_, _ = w.Write([]byte(`{"id":"msg_rev","content":[{"type":"text","text":"你好"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":401,"msg":"无效的令牌，请使用 x-api-key"}`))
+	}))
+	defer revSrv.Close()
+	revRes, revErr := ProbeAnthropicMessagesWithAuth(context.Background(), revSrv.Client(), revSrv.URL, secret, "claude-sonnet-4-5", config.AuthModeBearer)
+	if revErr != nil || revRes == nil || revRes.AuthMode != config.AuthModeXAPIKey {
+		t.Fatalf("expected Bearer -> x-api-key fallback on 200 wrapped auth error, got res=%+v err=%v", revRes, revErr)
+	}
+	if _, _, sseErr, ok := parseSSEReply([]byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota for `+secret+`"}}}`+"\n\n"), secret); ok || !strings.Contains(sseErr, "quota") || strings.Contains(sseErr, secret) {
+		t.Fatalf("expected nested response.failed details with secret redacted, got ok=%v err=%q", ok, sseErr)
+	}
 }

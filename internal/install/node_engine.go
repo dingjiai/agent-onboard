@@ -78,22 +78,41 @@ func parseEngineRange(expr string) ([][]func(verTuple) bool, bool) {
 	return clauses, len(clauses) > 0
 }
 
+func splitCompactComparators(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw) + 4)
+	isOpChar := func(c byte) bool {
+		return c == '<' || c == '>' || c == '=' || c == '^' || c == '~'
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if i > 0 && isOpChar(c) {
+			prev := raw[i-1]
+			if !isOpChar(prev) && prev != ' ' && prev != '\t' && prev != '\n' && prev != '\r' && prev != ',' {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func parseEngineClause(raw string) ([]func(verTuple) bool, bool) {
 	if raw == "" {
 		return nil, false
 	}
 	if parts := strings.Split(raw, " - "); len(parts) == 2 {
-		lv, ln, okL := parsePartialTuple(parts[0])
-		rv, rn, okR := parsePartialTuple(parts[1])
+		lv, ln, lPre, okL := parsePartialTuple(parts[0])
+		rv, rn, rPre, okR := parsePartialTuple(parts[1])
 		if !okL || !okR {
 			return nil, false
 		}
-		return []func(verTuple) bool{buildRangeCheck(">=", lv, ln), buildRangeCheck("<=", rv, rn)}, true
+		return []func(verTuple) bool{buildRangeCheck(">=", lv, ln, lPre), buildRangeCheck("<=", rv, rn, rPre)}, true
 	} else if len(parts) > 2 {
 		return nil, false
 	}
 
-	fields := strings.FieldsFunc(raw, func(r rune) bool {
+	fields := strings.FieldsFunc(splitCompactComparators(raw), func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ','
 	})
 	var checks []func(verTuple) bool
@@ -110,55 +129,74 @@ func parseEngineClause(raw string) ([]func(verTuple) bool, bool) {
 				break
 			}
 		}
-		v, n, ok := parsePartialTuple(rest)
+		v, n, hasPre, ok := parsePartialTuple(rest)
 		if !ok {
 			return nil, false
 		}
-		checks = append(checks, buildRangeCheck(op, v, n))
+		checks = append(checks, buildRangeCheck(op, v, n, hasPre))
 	}
 	return checks, len(checks) > 0
 }
 
-func parsePartialTuple(raw string) (verTuple, int, bool) {
+func parsePartialTuple(raw string) (verTuple, int, bool, bool) {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
 	if core, _, hasBuild := strings.Cut(s, "+"); hasBuild {
 		s = core
 	}
-	if s == "" || strings.Contains(s, "-") {
-		return verTuple{}, 0, false
+	hasPre := false
+	if core, pre, foundPre := strings.Cut(s, "-"); foundPre {
+		if strings.TrimSpace(pre) == "" {
+			return verTuple{}, 0, false, false
+		}
+		s = core
+		hasPre = true
+	}
+	if s == "" {
+		return verTuple{}, 0, false, false
 	}
 	segs := strings.Split(s, ".")
 	if len(segs) > 3 {
-		return verTuple{}, 0, false
+		return verTuple{}, 0, false, false
 	}
 	var v verTuple
 	for i, seg := range segs {
 		if seg == "*" || seg == "x" || seg == "X" {
+			if hasPre {
+				return verTuple{}, 0, false, false
+			}
 			for j := i + 1; j < len(segs); j++ {
 				if segs[j] != "*" && segs[j] != "x" && segs[j] != "X" {
-					return verTuple{}, 0, false
+					return verTuple{}, 0, false, false
 				}
 			}
-			return v, i, true
+			return v, i, false, true
 		}
 		num, err := strconv.ParseUint(seg, 10, 64)
 		if err != nil {
-			return verTuple{}, 0, false
+			return verTuple{}, 0, false, false
 		}
 		v[i] = num
 	}
-	return v, len(segs), true
+	return v, len(segs), hasPre, true
 }
 
-func buildRangeCheck(op string, v verTuple, parts int) func(verTuple) bool {
+func buildRangeCheck(op string, v verTuple, parts int, hasPre bool) func(verTuple) bool {
 	if parts == 0 {
+		if op == "<" || op == ">" {
+			return func(verTuple) bool { return false }
+		}
 		return func(verTuple) bool { return true }
 	}
 	nextMajor := verTuple{v[0] + 1, 0, 0}
 	nextMinor := verTuple{v[0], v[1] + 1, 0}
+	nextPatch := verTuple{v[0], v[1], v[2] + 1}
 	switch op {
 	case "", "=":
+		if hasPre {
+			// Target managed Node version is always a stable release; never equals a prerelease.
+			return func(verTuple) bool { return false }
+		}
 		if parts == 1 {
 			return func(t verTuple) bool { return cmpTuple(t, v) >= 0 && cmpTuple(t, nextMajor) < 0 }
 		}
@@ -169,6 +207,10 @@ func buildRangeCheck(op string, v verTuple, parts int) func(verTuple) bool {
 	case ">=":
 		return func(t verTuple) bool { return cmpTuple(t, v) >= 0 }
 	case ">":
+		if hasPre {
+			// Stable release T == V strictly satisfies T > V-pre.
+			return func(t verTuple) bool { return cmpTuple(t, v) >= 0 }
+		}
 		if parts == 1 {
 			return func(t verTuple) bool { return cmpTuple(t, nextMajor) >= 0 }
 		}
@@ -177,6 +219,10 @@ func buildRangeCheck(op string, v verTuple, parts int) func(verTuple) bool {
 		}
 		return func(t verTuple) bool { return cmpTuple(t, v) > 0 }
 	case "<=":
+		if hasPre {
+			// Stable release T == V is strictly greater than V-pre, so T <= V-pre requires T < V.
+			return func(t verTuple) bool { return cmpTuple(t, v) < 0 }
+		}
 		if parts == 1 {
 			return func(t verTuple) bool { return cmpTuple(t, nextMajor) < 0 }
 		}
@@ -187,7 +233,15 @@ func buildRangeCheck(op string, v verTuple, parts int) func(verTuple) bool {
 	case "<":
 		return func(t verTuple) bool { return cmpTuple(t, v) < 0 }
 	case "^":
-		return func(t verTuple) bool { return cmpTuple(t, v) >= 0 && cmpTuple(t, nextMajor) < 0 }
+		upper := nextMajor
+		if v[0] == 0 {
+			if parts >= 3 && v[1] == 0 {
+				upper = nextPatch
+			} else if parts >= 2 {
+				upper = nextMinor
+			}
+		}
+		return func(t verTuple) bool { return cmpTuple(t, v) >= 0 && cmpTuple(t, upper) < 0 }
 	case "~":
 		if parts == 1 {
 			return func(t verTuple) bool { return cmpTuple(t, v) >= 0 && cmpTuple(t, nextMajor) < 0 }

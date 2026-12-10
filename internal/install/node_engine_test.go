@@ -72,6 +72,27 @@ func TestMatchesNodeEngine(t *testing.T) {
 		{"prerelease node rejected", ">=22.0.0", "v22.0.0-rc.1", false, true},
 		{"nightly node rejected", ">=22.0.0", "v24.0.0-nightly", false, true},
 
+		// Prerelease comparators in range expression (B2-9: must not fail open)
+		{"gte prerelease match same release", ">=20.0.0-rc.1", "v20.0.0", true, true},
+		{"gte prerelease reject older", ">=20.0.0-rc.1", "v18.19.0", false, true},
+		{"gt prerelease match same release", ">20.0.0-rc.1", "v20.0.0", true, true},
+		{"lte prerelease reject same release", "<=20.0.0-rc.1", "v20.0.0", false, true},
+		{"lte prerelease match older", "<=20.0.0-rc.1", "v19.9.9", true, true},
+		{"exact prerelease never matches stable", "20.0.0-rc.1", "v20.0.0", false, true},
+		{"caret prerelease union reject older", "^20.0.0-rc.1 || >=22.0.0", "v18.20.0", false, true},
+		{"caret prerelease union match 20", "^20.0.0-rc.1 || >=22.0.0", "v20.0.0", true, true},
+
+		// Compact comparators without space & wildcard/zero-major edge cases (B2-9)
+		{"compact range match", ">=18.18.0<23.0.0", "v20.18.0", true, true},
+		{"compact range reject high", ">=18.18.0<23.0.0", "v23.0.0", false, true},
+		{"compact range reject low", ">=18.18.0<23.0.0", "v18.17.9", false, true},
+		{"lt star always false", "<*", "v20.0.0", false, true},
+		{"gt star always false", ">*", "v20.0.0", false, true},
+		{"caret 0.y.z locks minor match", "^0.20.0", "v0.20.5", true, true},
+		{"caret 0.y.z locks minor reject", "^0.20.0", "v0.21.0", false, true},
+		{"caret 0.0.z locks patch match", "^0.0.3", "v0.0.3", true, true},
+		{"caret 0.0.z locks patch reject", "^0.0.3", "v0.0.4", false, true},
+
 		// Fail-open cases
 		{"empty expr fail open", "", "v18.0.0", true, false},
 		{"whitespace expr fail open", "   ", "v18.0.0", true, false},

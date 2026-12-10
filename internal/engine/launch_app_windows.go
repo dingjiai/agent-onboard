@@ -130,6 +130,10 @@ func resolveStoreAUMIDViaStartApps(ctx context.Context, pkgFullName string) (str
 }
 
 func defaultLaunchDesktopApp(ctx context.Context, location string) error {
+	return defaultLaunchDesktopAppWithEnv(ctx, location, nil)
+}
+
+func defaultLaunchDesktopAppWithEnv(ctx context.Context, location string, env []string) error {
 	loc := strings.TrimSpace(location)
 	if loc == "" {
 		return errors.New(i18n.T("未找到桌面应用的安装路径", "desktop application path not found"))
@@ -139,6 +143,9 @@ func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 	if filepath.IsAbs(loc) {
 		if info, err := os.Stat(loc); err == nil && !info.IsDir() {
 			cmd := exec.Command(loc)
+			if len(env) > 0 {
+				cmd.Env = env
+			}
 			if err := cmd.Start(); err != nil {
 				return err
 			}
@@ -156,7 +163,15 @@ func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 		if !found {
 			return fmt.Errorf(i18n.T("无法解析商店应用 %s 的启动入口（AppID）", "failed to resolve Store app launch entry (AppID) for %s"), pkgFullName)
 		}
-		cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+aumid)
+		sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+		if sysRoot == "" {
+			sysRoot = strings.TrimSpace(os.Getenv("WINDIR"))
+		}
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		explorerPath := filepath.Join(sysRoot, "explorer.exe")
+		cmd := exec.Command(explorerPath, `shell:AppsFolder\`+aumid)
 		if err := cmd.Start(); err != nil {
 			return err
 		}

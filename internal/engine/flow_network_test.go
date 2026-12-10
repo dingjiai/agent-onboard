@@ -273,3 +273,47 @@ func TestConfigureRestoreReplaysBaselineOnlyForManagedClaudeInstall(t *testing.T
 		t.Fatalf("expected replayed baseline BackupDir saved in state.json, got %+v", stAfter.Agents["claude"])
 	}
 }
+
+func TestPerAgentProxyPlumbingThroughConfigureVerifyAndDirectNoProxy(t *testing.T) {
+	eng := newNetworkTestEngine(t)
+
+	// 1. ConfigureAgentNetwork for codex-app and unmanaged codex emits scope warnings.
+	appRes, err := eng.ConfigureAgentNetwork(context.Background(), "codex-app", config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://127.0.0.1:7897",
+	})
+	if err != nil {
+		t.Fatalf("ConfigureAgentNetwork(codex-app) failed: %v", err)
+	}
+	if appRes == nil || len(appRes.Warnings) == 0 {
+		t.Fatalf("expected scope warning when configuring proxy for codex-app, got %+v", appRes)
+	}
+
+	// 2. Direct mode injects NO_PROXY=* into workspace launch env.
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{
+		Mode: config.NetworkModeDirect,
+	}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(codex direct) failed: %v", err)
+	}
+	adapter, err := eng.lookupAgent("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := eng.buildWorkspaceLaunchRequest(adapter, nil, nil, t.TempDir())
+	if req.ExtraEnv["NO_PROXY"] != "*" {
+		t.Fatalf("expected NO_PROXY=* in direct workspace launch env, got %+v", req.ExtraEnv)
+	}
+
+	// 3. Per-agent explicit proxy is honored by resolveEffectiveAgentProxy (used by configure/verify/GUI test)
+	// even when Engine.ProxyOverride is direct.
+	if _, err := eng.ConfigureAgentNetwork(context.Background(), "codex", config.NetworkOptions{
+		Mode:     config.NetworkModeProxy,
+		ProxyURL: "http://127.0.0.1:17890",
+	}); err != nil {
+		t.Fatalf("ConfigureAgentNetwork(codex proxy) failed: %v", err)
+	}
+	eff := eng.resolveEffectiveAgentProxy(context.Background(), adapter, "windows")
+	if eff.Mode != netutil.ProxyModeExplicit || eff.HTTPProxy != "http://127.0.0.1:17890" {
+		t.Fatalf("expected per-agent explicit proxy http://127.0.0.1:17890, got %+v", eff)
+	}
+}

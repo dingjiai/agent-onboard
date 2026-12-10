@@ -145,7 +145,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 
 	var runErr error
 	if !opts.PrepareOnly && useDesktop {
-		if _, runErr = e.LaunchClient(ctx, meta.ID, ComponentIDCodexApp); runErr == nil {
+		if _, runErr = e.launchClientInternal(ctx, meta.ID, ComponentIDCodexApp, true); runErr == nil {
 			res.LaunchedDesktopApp = true
 			e.UI.Info(i18n.T("已打开 Codex App 桌面端，请在窗口中点击「Sign in with ChatGPT」完成官方账号登录。", "Opened Codex App desktop; click 'Sign in with ChatGPT' in the window to complete official login."))
 		}

@@ -305,7 +305,7 @@ func defaultSchemeForHostlessURL(rest string) string {
 }
 
 func isLocalOrPrivateHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
@@ -313,7 +313,8 @@ func isLocalOrPrivateHost(host string) bool {
 	if err != nil {
 		return false
 	}
-	return addr.IsLoopback() || addr.IsPrivate()
+	unmapped := addr.Unmap().WithZone("")
+	return unmapped.IsLoopback() || unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast() || cgnatPrefix.Contains(unmapped)
 }
 
 func trimSurroundingQuotes(s string) string {
@@ -711,6 +712,9 @@ func preflightOpenAIResponses(
 		if isModelNotFoundMessage(lowerMsg) {
 			return false, false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
 		}
+		if IsAuthFailureMessage(lowerMsg) {
+			return false, false, false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+		}
 		if strings.Contains(lowerMsg, "stream must be true") || strings.Contains(lowerMsg, "stream is required") || strings.Contains(lowerMsg, "only stream") {
 			return true, false, false, nil
 		}
@@ -731,23 +735,39 @@ func preflightOpenAIResponses(
 			if IsQuotaLikelyError(status, probeRes.ErrorMessage) {
 				return true, false, true, nil
 			}
+			if isModelNotFoundMessage(lowerMsg) {
+				return false, false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, suffix)
+			}
+			if IsAuthFailureMessage(lowerMsg) {
+				return false, false, false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+			}
 			if strings.Contains(lowerMsg, "invalid url") || strings.Contains(lowerMsg, "not implemented") || strings.Contains(lowerMsg, "unsupported path") {
 				return false, true, false, buildResponsesUnsupportedError(endpoint, status, suffix)
 			}
-			if strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "incorrect api key") {
-				return false, false, false, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+			if strings.Contains(lowerMsg, "input") {
+				return true, false, false, nil
 			}
+			return false, false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+				Endpoint:     endpoint,
+				DefaultTitle: i18n.T("服务商 Responses 接口返回错误响应", "Provider Responses API returned an error payload"),
+				DefaultFixes: []string{
+					i18n.T("检查 API Key 是否有效、账户余额是否充足，以及当前接口是否正常支持 OpenAI Responses API。", "Verify your API key, account balance, and that this provider supports the OpenAI Responses API."),
+				},
+			})
 		}
 		if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
-				if isSSE, hasValidSSE, hasSSEErr, sseErrMsg := InspectSSEStream(probeRes.ContentType, probeRes.Body); isSSE {
+				if isSSE, hasValidSSE, hasSSEErr, sseErrMsg := InspectSSEStream(probeRes.ContentType, probeRes.Body, key); isSSE {
 					if hasSSEErr {
 						lowerSSE := strings.ToLower(sseErrMsg)
 						if IsQuotaLikelyError(status, sseErrMsg) {
 							return true, false, true, nil
 						}
-						if strings.Contains(lowerSSE, "unauthorized") || strings.Contains(lowerSSE, "invalid api key") || strings.Contains(lowerSSE, "incorrect api key") {
+						if isModelNotFoundMessage(lowerSSE) {
+							return false, false, false, newUnsupportedModelError(ProtocolOpenAIResponses, resolvedBase, AuthModeBearer, selectedModel, models, status, endpoint, FormatAPIErrorSuffix(sseErrMsg, probeRes.RequestID))
+						}
+						if IsAuthFailureMessage(lowerSSE) {
 							return false, false, false, buildUnauthorizedError(http.StatusUnauthorized, sseErrMsg, probeRes.RequestID)
 						}
 						return false, true, false, buildResponsesUnsupportedError(endpoint, status, FormatAPIErrorSuffix(sseErrMsg, probeRes.RequestID))
@@ -809,6 +829,25 @@ func buildResponsesUnsupportedError(endpoint string, status int, suffix string) 
 			),
 		},
 	}
+}
+
+// IsAuthFailureMessage detects authentication/authorization error wording in
+// lowercase upstream error messages (including HTTP 200 wrapped errors and 400/422 relays).
+func IsAuthFailureMessage(lowerMsg string) bool {
+	if lowerMsg == "" {
+		return false
+	}
+	for _, pat := range []string{
+		"unauthorized", "forbidden", "invalid api key", "incorrect api key",
+		"invalid token", "missing authorization", "authorization header",
+		"bearer", "x-api-key", "access denied", "authentication",
+		"令牌", "密钥", "鉴权", "认证", "无权限",
+	} {
+		if strings.Contains(lowerMsg, pat) {
+			return true
+		}
+	}
+	return false
 }
 
 func isModelNotFoundMessage(lowerMsg string) bool {
@@ -912,10 +951,17 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				discoveredModels = parsed
 				preferredAuthMode = mode
 				modelsListOK = true
+				break
+			}
+			if res.HasErrorPayload {
+				continue
 			}
 			break
 		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+			continue
+		}
+		if (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity) && IsAuthFailureMessage(strings.ToLower(res.ErrorMessage)) {
 			continue
 		}
 		break
@@ -983,12 +1029,12 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					break
 				}
 				lowerErr := strings.ToLower(probeRes.ErrorMessage)
-				if mode == AuthModeXAPIKey && (strings.Contains(lowerErr, "401") || strings.Contains(lowerErr, "403") || strings.Contains(lowerErr, "unauthorized") || strings.Contains(lowerErr, "forbidden") || strings.Contains(lowerErr, "bearer") || strings.Contains(lowerErr, "invalid api key") || strings.Contains(lowerErr, "invalid token") || strings.Contains(lowerErr, "authentication")) {
-					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
-					continue
-				}
 				if isModelNotFoundMessage(lowerErr) {
 					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
+				}
+				if IsAuthFailureMessage(lowerErr) || strings.Contains(lowerErr, "401") || strings.Contains(lowerErr, "403") {
+					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+					continue
 				}
 				if IsQuotaLikelyError(status, probeRes.ErrorMessage) {
 					return &ModelsResult{
@@ -1028,7 +1074,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = status, probeRes.ErrorMessage, probeRes.RequestID
 			continue
 
-		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
 			if isModelNotFoundMessage(strings.ToLower(probeRes.ErrorMessage)) {
 				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
 			}
@@ -1039,7 +1085,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 			if isModelNotFoundMessage(lowerMsg) {
 				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
 			}
-			if strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "authentication") {
+			if IsAuthFailureMessage(lowerMsg) {
 				lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
 				continue
 			}
@@ -1110,15 +1156,66 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				if isModelNotFoundMessage(lowerMsg) {
 					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
 				}
+				if IsAuthFailureMessage(lowerMsg) {
+					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+					continue
+				}
+				trimmed := bytes.TrimSpace(probeRes.Body)
+				var obj map[string]json.RawMessage
+				if len(trimmed) == 0 || json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+					return nil, &ui.UserError{
+						Title: i18n.T("服务商接口返回异常", "Unexpected response from provider API"),
+						Cause: i18n.Tf(
+							"预检 %s 返回 HTTP %d，但响应内容不是有效的 JSON%s。",
+							"Preflight to %s returned HTTP %d, but the response body is not valid JSON%s.",
+							msgEndpoint, status, suffix,
+						),
+						Fix: []string{i18n.T(
+							"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
+							"Confirm you entered an Anthropic Messages-compatible base URL (e.g. https://api.anthropic.com or your relay root URL) and that it is not intercepted by a login page or proxy.",
+						)},
+					}
+				}
+				if strings.Contains(lowerMsg, "invalid url") || strings.Contains(lowerMsg, "not found") || strings.Contains(lowerMsg, "unsupported path") || strings.Contains(lowerMsg, "not implemented") {
+					return nil, &ui.UserError{
+						Title: i18n.T("该服务商未开放 Anthropic Messages 接口", "Provider does not expose the Anthropic Messages API"),
+						Cause: i18n.Tf("预检 %s 返回 HTTP %d%s。", "Preflight to %s returned HTTP %d%s.", msgEndpoint, status, suffix),
+						Fix: []string{i18n.T(
+							"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
+							"Confirm you entered an Anthropic Messages-compatible base URL (such as https://api.anthropic.com or your relay root URL).",
+						)},
+					}
+				}
 				return &ModelsResult{
 					ResolvedBaseURL: base, URLCorrected: isBaseURLCorrected(opts.BaseURL, base),
 					AuthMode: mode, Models: discoveredModels,
 					SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
 				}, nil
 			case status == http.StatusTooManyRequests || (status >= 200 && status < 300):
-				if probeRes.HasErrorPayload && (strings.Contains(lowerMsg, "unauthorized") || strings.Contains(lowerMsg, "invalid api key") || strings.Contains(lowerMsg, "authentication")) {
-					lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
-					continue
+				if probeRes.HasErrorPayload {
+					if IsQuotaLikelyError(status, probeRes.ErrorMessage) {
+						return &ModelsResult{
+							ResolvedBaseURL: base, URLCorrected: isBaseURLCorrected(opts.BaseURL, base),
+							AuthMode: mode, Models: discoveredModels,
+							SelectedModel: probeModel, ModelsEndpointAvailable: modelsListOK,
+							QuotaLikely: true,
+						}, nil
+					}
+					if isModelNotFoundMessage(lowerMsg) {
+						return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
+					}
+					if IsAuthFailureMessage(lowerMsg) {
+						lastUnauthStatus, lastUnauthMsg, lastUnauthReqID = http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID
+						continue
+					}
+					if !strings.Contains(lowerMsg, "messages") {
+						return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+							Endpoint: msgEndpoint,
+							DefaultFixes: []string{
+								i18n.T("检查 API Key 是否有效、账户余额是否充足，以及接口是否支持 Anthropic Messages 协议。", "Verify your API key, account balance, and Anthropic Messages compatibility."),
+							},
+						})
+					}
 				}
 				if status >= 200 && status < 300 {
 					if trimmed := bytes.TrimSpace(probeRes.Body); len(trimmed) > 0 {

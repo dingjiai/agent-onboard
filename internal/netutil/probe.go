@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
@@ -38,7 +39,7 @@ func ProbeEndpoint(ctx context.Context, targetURL string, cfg ProxyConfig, check
 		res.LatencyMs = time.Since(start).Milliseconds()
 		if err == nil {
 			defer resp.Body.Close()
-			res.Reachable, res.StatusCode = resp.StatusCode > 0, resp.StatusCode
+			res.StatusCode = resp.StatusCode
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 			var loc, colo string
 			var hasMeta bool
@@ -56,6 +57,43 @@ func ProbeEndpoint(ctx context.Context, targetURL string, cfg ProxyConfig, check
 			}
 			if loc != "" && hasMeta {
 				res.ExitLoc, res.ExitColo, res.GeoBlocked = loc, colo, checkGeoBlock && (loc == "CN" || loc == "HK" || loc == "MO")
+			}
+			if checkGeoBlock {
+				if resp.StatusCode == http.StatusOK && loc != "" && hasMeta {
+					res.Reachable = true
+					return res
+				}
+				res.Reachable = false
+				switch {
+				case resp.StatusCode == http.StatusProxyAuthRequired:
+					res.ErrorCategory = "proxy_auth"
+					res.ErrorDetail = i18n.T("代理服务器需要账号密码认证（HTTP 407）。", "Proxy server requires authentication (HTTP 407).")
+				case resp.StatusCode == http.StatusForbidden:
+					res.ErrorCategory = "blocked"
+					res.ErrorDetail = i18n.T("访问被防火墙或 WAF 拒绝（HTTP 403）。", "Access was rejected by firewall or WAF (HTTP 403).")
+				case resp.StatusCode >= 500:
+					res.ErrorCategory = "proxy_upstream"
+					res.ErrorDetail = i18n.Tf("代理节点或上游网关返回异常（HTTP %d）。", "Proxy node or upstream gateway returned an error (HTTP %d).", resp.StatusCode)
+				case resp.StatusCode == http.StatusOK:
+					res.ErrorCategory = "hijacked"
+					res.ErrorDetail = i18n.T("响应内容不符合预期，可能被非官方页面、登录门户或代理劫持。", "Response did not match expected trace metadata; it may be hijacked by a captive portal or proxy.")
+				default:
+					res.ErrorCategory = "http_error"
+					res.ErrorDetail = i18n.Tf("端点返回非预期状态码（HTTP %d）。", "Endpoint returned unexpected status code (HTTP %d).", resp.StatusCode)
+				}
+				return res
+			}
+			switch {
+			case resp.StatusCode == http.StatusProxyAuthRequired:
+				res.Reachable = false
+				res.ErrorCategory = "proxy_auth"
+				res.ErrorDetail = i18n.T("代理服务器需要账号密码认证（HTTP 407）。", "Proxy server requires authentication (HTTP 407).")
+			case resp.StatusCode >= 500:
+				res.Reachable = false
+				res.ErrorCategory = "upstream"
+				res.ErrorDetail = i18n.Tf("代理节点或目标服务返回服务端异常（HTTP %d）。", "Proxy node or target service returned server error (HTTP %d).", resp.StatusCode)
+			default:
+				res.Reachable = resp.StatusCode > 0
 			}
 			return res
 		}

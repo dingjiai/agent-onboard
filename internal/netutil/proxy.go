@@ -2,6 +2,8 @@ package netutil
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,21 +215,38 @@ func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
 	}
 }
 
+func isHTTPProxyScheme(raw string) bool {
+	l := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
+}
+
 func (c ProxyConfig) CacheKey() string {
-	return fmt.Sprintf("%s|%s|%s|%s|%t",
+	credHash := ""
+	if c.rawHTTPProxy != "" || c.rawHTTPSProxy != "" || c.rawAllProxy != "" {
+		sum := sha256.Sum256([]byte(c.rawHTTPProxy + "\x00" + c.rawHTTPSProxy + "\x00" + c.rawAllProxy))
+		credHash = hex.EncodeToString(sum[:8])
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%s",
 		strings.TrimSpace(string(c.Mode)),
 		strings.TrimSpace(c.HTTPProxy),
 		strings.TrimSpace(c.HTTPSProxy),
 		strings.TrimSpace(c.Bypass),
 		c.Alive,
+		credHash,
 	)
 }
 
 func (c ProxyConfig) ChildProxyEnv() []string {
-	if c.Mode != ProxyModeWinINET || !c.Alive {
+	if (c.Mode != ProxyModeWinINET && c.Mode != ProxyModeExplicit) || !c.Alive {
 		return nil
 	}
 	httpVal, httpsVal := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy), firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
+	if !isHTTPProxyScheme(httpVal) {
+		httpVal = ""
+	}
+	if !isHTTPProxyScheme(httpsVal) {
+		httpsVal = ""
+	}
 	if httpVal == "" && httpsVal == "" {
 		return nil
 	}
@@ -244,9 +264,25 @@ func (c ProxyConfig) EffectiveProxyEnv() []string {
 	if !c.Alive || c.Mode == ProxyModeDirect || c.Mode == ProxyModeWinINETDead || c.Mode == "" {
 		return nil
 	}
-	h, hs, a := firstNonEmpty(c.rawHTTPProxy, c.rawAllProxy, c.HTTPProxy), firstNonEmpty(c.rawHTTPSProxy, c.rawAllProxy, c.HTTPSProxy), strings.TrimSpace(c.rawAllProxy)
-	if a == "" && strings.HasPrefix(strings.ToLower(firstNonEmpty(hs, h)), "socks5") {
-		a = firstNonEmpty(hs, h)
+	rawH := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy)
+	rawHS := firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
+	a := strings.TrimSpace(c.rawAllProxy)
+	var h, hs string
+	if isHTTPProxyScheme(rawH) {
+		h = rawH
+	} else if a == "" && strings.HasPrefix(strings.ToLower(rawH), "socks5") {
+		a = rawH
+	}
+	if isHTTPProxyScheme(rawHS) {
+		hs = rawHS
+	} else if a == "" && strings.HasPrefix(strings.ToLower(rawHS), "socks5") {
+		a = rawHS
+	}
+	if h == "" && isHTTPProxyScheme(a) {
+		h = a
+	}
+	if hs == "" && isHTTPProxyScheme(a) {
+		hs = a
 	}
 	if h == "" && hs == "" && a == "" {
 		return nil
@@ -259,8 +295,7 @@ func (c ProxyConfig) EffectiveProxyEnv() []string {
 	}
 	env = append(env, "NO_PROXY="+buildChildNoProxy(c.Bypass))
 	isHTTP := func(s string) bool {
-		l := strings.ToLower(s)
-		return l == "" || strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
+		return s == "" || isHTTPProxyScheme(s)
 	}
 	if a == "" && isHTTP(h) && isHTTP(hs) {
 		env = append(env, "NODE_USE_ENV_PROXY=1")
@@ -385,7 +420,9 @@ func parseProxyURL(raw string) (*url.URL, error) {
 		return nil, nil
 	}
 	safeDisp := redact.StripURLCredentials(s)
+	hasScheme := false
 	if idx := strings.Index(s, "://"); idx > 0 {
+		hasScheme = true
 		if strings.EqualFold(strings.TrimSpace(s[:idx]), "socks") {
 			s = "socks5://" + s[idx+3:]
 		}
@@ -393,8 +430,23 @@ func parseProxyURL(raw string) (*url.URL, error) {
 		s = "http://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.Hostname() == "" || strings.ContainsAny(u.Hostname(), " \t\r\n") {
 		return nil, fmt.Errorf(i18n.T("无效的代理地址：%s", "invalid proxy address: %s"), safeDisp)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") || (u.Path != "" && u.Path != "/") {
+		return nil, fmt.Errorf(i18n.T("无效的代理地址（不应包含路径或查询参数）：%s", "invalid proxy address (must not contain path or query): %s"), safeDisp)
+	}
+	if u.Path == "/" {
+		u.Path = ""
+	}
+	portStr := u.Port()
+	if portStr != "" {
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf(i18n.T("代理端口号无效（有效范围 1-65535）：%s", "invalid proxy port (must be 1-65535): %s"), safeDisp)
+		}
+	} else if !hasScheme {
+		return nil, fmt.Errorf(i18n.T("无效的代理地址（缺少协议头或端口号，例如 http://127.0.0.1:7897）：%s", "invalid proxy address (missing scheme or port, e.g. http://127.0.0.1:7897): %s"), safeDisp)
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	switch u.Scheme {

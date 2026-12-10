@@ -788,7 +788,12 @@ func (w *ClaudeWriter) WriteNetwork(opts config.NetworkOptions) (*config.WriteRe
 			return nil, err
 		}
 	} else if mode == config.NetworkModeDirect {
-		if err = setKey([]string{"env", "NO_PROXY"}, "*", "env.NO_PROXY"); err != nil {
+		if err = errors.Join(
+			setKey([]string{"env", "HTTPS_PROXY"}, "", "env.HTTPS_PROXY"),
+			setKey([]string{"env", "HTTP_PROXY"}, "", "env.HTTP_PROXY"),
+			setKey([]string{"env", "ALL_PROXY"}, "", "env.ALL_PROXY"),
+			setKey([]string{"env", "NO_PROXY"}, "*", "env.NO_PROXY"),
+		); err != nil {
 			return nil, err
 		}
 		if opts.OfflineTuning {

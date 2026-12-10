@@ -1350,4 +1350,14 @@ func TestCLINetworkAndLoginParsingAndDispatch(t *testing.T) {
 			t.Fatalf("expected invalid agent error for %s", cmd)
 		}
 	}
+
+	// 6. Explicit empty --proxy "" must fail instead of falling back to read-only diagnosis.
+	for _, args := range [][]string{
+		{"network", "--agent", "claude", "--proxy", ""},
+		{"network", "--agent", "claude", "--proxy="},
+	} {
+		if _, err := Parse(args); err == nil {
+			t.Fatalf("expected error for empty proxy flag %v", args)
+		}
+	}
 }

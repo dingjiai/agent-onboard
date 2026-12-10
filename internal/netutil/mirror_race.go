@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -168,9 +169,23 @@ func shouldFallbackHeadToGet(statusCode int) bool {
 	}
 }
 
+func isCaptivePortalHTML(targetURL, contentType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml+xml") {
+		return false
+	}
+	if u, err := url.Parse(targetURL); err == nil {
+		p := strings.ToLower(strings.TrimSpace(u.Path))
+		if strings.HasSuffix(p, ".html") || strings.HasSuffix(p, ".htm") {
+			return false
+		}
+	}
+	return true
+}
+
 // ProbeURL performs a lightweight reachability and latency probe against targetURL.
 // It tries HEAD first and falls back to a 1-byte Range GET when a CDN/WAF rejects HEAD.
-// Only 2xx responses are treated as reachable.
+// Only 2xx non-captive-portal responses are treated as reachable.
 func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -184,23 +199,24 @@ func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeR
 		defer client.CloseIdleConnections()
 	}
 
-	start := time.Now()
-	doProbe := func(method string, useRange bool) (string, int, error) {
+	doProbe := func(method string, useRange bool) (string, int, string, time.Duration, error) {
 		reqCtx, reqCancel := context.WithCancel(ctx)
 		defer reqCancel()
 
 		req, err := http.NewRequestWithContext(reqCtx, method, targetURL, nil)
 		if err != nil {
-			return "", 0, err
+			return "", 0, "", 0, err
 		}
 		if useRange {
 			req.Header.Set("Range", "bytes=0-0")
 		}
+		reqStart := time.Now()
 		resp, err := client.Do(req)
 		if err != nil {
-			return "", 0, err
+			return "", 0, "", time.Since(reqStart), err
 		}
 		dateHdr := resp.Header.Get("Date")
+		contentType := resp.Header.Get("Content-Type")
 		code := resp.StatusCode
 
 		if method == http.MethodGet {
@@ -210,27 +226,26 @@ func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeR
 				if readErr != nil && !errors.Is(readErr, io.EOF) {
 					reqCancel()
 					_ = resp.Body.Close()
-					return dateHdr, code, readErr
+					return dateHdr, code, contentType, time.Since(reqStart), readErr
 				}
 			}
-			// If upstream returned 200 OK (ignoring Range or streaming a full body),
-			// cancel the request context before Close so net/http does not drain up to 256KB.
-			if code == http.StatusOK {
+			// Cancel request context before Close whenever the upstream might stream
+			// more than 1 byte so net/http does not block draining a large body.
+			if resp.ContentLength != 1 {
 				reqCancel()
 			}
 		}
 		_ = resp.Body.Close()
-		return dateHdr, code, nil
+		return dateHdr, code, contentType, time.Since(reqStart), nil
 	}
 
-	dateHdr, code, err := doProbe(http.MethodHead, false)
+	dateHdr, code, contentType, latency, err := doProbe(http.MethodHead, false)
 	if ctx.Err() == nil && ((err != nil && !IsClockSkewTLSError(err)) || (err == nil && shouldFallbackHeadToGet(code))) {
-		dateHdr, code, err = doProbe(http.MethodGet, true)
+		dateHdr, code, contentType, latency, err = doProbe(http.MethodGet, true)
 		if err == nil && ctx.Err() == nil && code == http.StatusRequestedRangeNotSatisfiable {
-			dateHdr, code, err = doProbe(http.MethodGet, false)
+			dateHdr, code, contentType, latency, err = doProbe(http.MethodGet, false)
 		}
 	}
-	latency := time.Since(start)
 	if err != nil {
 		return ProbeResult{
 			URL:        targetURL,
@@ -243,6 +258,15 @@ func ProbeURL(ctx context.Context, client *http.Client, targetURL string) ProbeR
 
 	switch {
 	case code >= 200 && code < 300:
+		if isCaptivePortalHTML(targetURL, contentType) {
+			return ProbeResult{
+				URL:        targetURL,
+				Latency:    latency,
+				DateHeader: dateHdr,
+				StatusCode: code,
+				Err:        fmt.Errorf("HTTP %d (unexpected HTML response; possible captive portal)", code),
+			}
+		}
 		return ProbeResult{
 			URL:        targetURL,
 			Latency:    latency,
@@ -373,6 +397,7 @@ func RankMirrors(
 
 	useCache := shouldUseMirrorCache(client, opts.CacheKey)
 	cacheKey := ""
+	var warmFallback []string
 	if useCache {
 		cacheKey = mirrorPoolCacheKey(opts.CacheKey, clean)
 		now := time.Now()
@@ -380,7 +405,10 @@ func RankMirrors(
 		entry, ok := mirrorRankCache[cacheKey]
 		mirrorRankCacheMu.RUnlock()
 		if ok && now.Before(entry.expiresAt) && len(entry.ranked) == len(clean) {
-			return append([]string(nil), entry.ranked...)
+			if entry.authoritative {
+				return append([]string(nil), entry.ranked...)
+			}
+			warmFallback = append([]string(nil), entry.ranked...)
 		}
 	}
 
@@ -473,6 +501,9 @@ collect:
 	cancel()
 
 	if len(reachable) == 0 {
+		if len(warmFallback) == len(clean) {
+			return warmFallback
+		}
 		return clean
 	}
 

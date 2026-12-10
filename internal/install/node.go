@@ -91,22 +91,23 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
+	var proxyCfg netutil.ProxyConfig
+	if n.ProxyConfig != nil {
+		proxyCfg = *n.ProxyConfig
+	} else {
+		proxyCfg = netutil.ResolveProxy(ctx)
+	}
 	client := n.HTTPClient
 	if client == nil {
-		client = download.DefaultHTTPClient()
+		client = netutil.NewHTTPClient(0, proxyCfg)
+		defer client.CloseIdleConnections()
 	}
 
 	mirrors := resolveMirrors(n.MirrorBaseURL, n.Mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
 	if strings.TrimSpace(n.MirrorBaseURL) == "" && len(n.Mirrors) == 0 && len(mirrors) > 1 {
-		cacheKey := ""
-		if n.ProxyConfig != nil {
-			cacheKey = n.ProxyConfig.CacheKey()
-		} else {
-			cacheKey = netutil.ResolveProxy(ctx).CacheKey()
-		}
 		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
 			return strings.TrimRight(base, "/") + "/index.json"
-		}, netutil.RankOptions{CacheKey: cacheKey})
+		}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
 	}
 	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, paths.cacheDir)
 	if err != nil {

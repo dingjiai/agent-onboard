@@ -252,3 +252,38 @@ func TestRaceFirstReachableClockSkewPriority(t *testing.T) {
 		t.Fatalf("expected TLS clock skew error to be prioritized, got %v", err)
 	}
 }
+
+func TestProbeURLRejectsCaptivePortalHTMLAndWarmCacheDoesNotSuppressRank(t *testing.T) {
+	ResetMirrorRankCache()
+	t.Cleanup(ResetMirrorRankCache)
+
+	portalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html><body>Captive Portal Login</body></html>"))
+	}))
+	defer portalSrv.Close()
+
+	realSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer realSrv.Close()
+
+	if res := ProbeURL(context.Background(), portalSrv.Client(), portalSrv.URL+"/index.json"); res.Err == nil {
+		t.Fatalf("expected captive portal text/html to be rejected, got %+v", res)
+	}
+
+	// Non-authoritative WarmMirrorRankCache entry MUST NOT suppress authoritative RankMirrors probing.
+	candidates := []string{portalSrv.URL, realSrv.URL}
+	key := (ProxyConfig{Mode: ProxyModeDirect, Alive: true}).CacheKey()
+	WarmMirrorRankCache(key, candidates, portalSrv.URL, time.Minute)
+	ranked := RankMirrors(context.Background(), realSrv.Client(), candidates, func(base string) string {
+		return base + "/index.json"
+	}, RankOptions{CacheKey: key, Timeout: time.Second, GraceWindow: 200 * time.Millisecond})
+	if len(ranked) != 2 || ranked[0] != realSrv.URL {
+		t.Fatalf("expected real JSON mirror to beat warm-cached captive portal, got %v", ranked)
+	}
+}

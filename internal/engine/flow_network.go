@@ -88,6 +88,14 @@ func isOfficialAgentEndpoint(agentID, rawBaseURL string) bool {
 	}
 }
 
+func (e *Engine) resolveEffectiveAgentProxy(ctx context.Context, adapter agent.Adapter, targetOS string) netutil.ProxyConfig {
+	if adapter == nil {
+		return e.resolveProxy(ctx)
+	}
+	_, netSt, _ := e.readAgentNetwork(adapter, targetOS)
+	return e.effectiveAgentProxy(ctx, netSt)
+}
+
 func (e *Engine) effectiveAgentProxy(ctx context.Context, cur config.NetworkStatus) netutil.ProxyConfig {
 	switch {
 	case cur.Mode == config.NetworkModeProxy && cur.RawProxyURL != "":
@@ -112,6 +120,9 @@ func (e *Engine) DiagnoseAgentNetwork(ctx context.Context, agentID, overrideProx
 	writer, cur, err := e.readAgentNetwork(adapter, e.resolvedTargetOS(nil))
 	if err != nil {
 		return nil, err
+	}
+	if id == "codex" && (cur.Mode == config.NetworkModeProxy || cur.Mode == config.NetworkModeDirect) {
+		_ = e.syncManagedAgentLauncherProxy(adapter)
 	}
 	sysProxy := e.resolveProxy(ctx)
 	probeProxy := e.effectiveAgentProxy(ctx, cur)
@@ -178,7 +189,26 @@ func (e *Engine) ConfigureAgentNetwork(ctx context.Context, agentID string, opts
 					e.clearAgentBackupDirInState(adapter.Meta().ID)
 				}
 			}
-			e.syncManagedAgentLauncherProxy(adapter)
+			syncWarnings := e.syncManagedAgentLauncherProxy(adapter)
+			if res == nil {
+				res = &config.WriteResult{}
+			}
+			res.Warnings = append(res.Warnings, syncWarnings...)
+			normMode, _ := config.NormalizeNetworkMode(opts.Mode)
+			if normMode != config.NetworkModeInherit {
+				_, _, isCompanion := e.lookupCompanion(strings.ToLower(strings.TrimSpace(agentID)))
+				if isCompanion {
+					res.Warnings = append(res.Warnings, i18n.T(
+						"提示：Microsoft Store 商店版 Codex App 桌面端由系统进程激活，网络策略跟随 Windows 系统代理；直装桌面端或命令行通过 agent-onboard 启动时会自动注入此处配置。",
+						"Note: Microsoft Store Codex App is activated by the OS and follows Windows system proxy; direct desktop installs and CLI launched via agent-onboard inherit this per-assistant setting.",
+					))
+				} else if adapter.Meta().ID == "codex" && (e.managedInstallDirForAdapter(adapter) == "" || !strings.EqualFold(e.resolvedTargetOS(nil), "windows")) {
+					res.Warnings = append(res.Warnings, i18n.T(
+						"提示：当前 Codex CLI 未检测到 Windows 托管启动垫片；通过 agent-onboard workspace 启动时此网络策略立即生效，外部终端直接运行 codex 时将跟随系统代理。",
+						"Note: No Windows managed launcher shim was detected for Codex CLI; this network policy applies when launched via `agent-onboard workspace`, while running `codex` directly in an external terminal follows the system proxy.",
+					))
+				}
+			}
 		}
 		return nil
 	})
@@ -196,13 +226,31 @@ func (e *Engine) clearAgentBackupDirInState(agentID string) {
 	}
 }
 
-func (e *Engine) syncManagedAgentLauncherProxy(adapter agent.Adapter) {
-	if adapter != nil && adapter.Meta().ID == "codex" && strings.EqualFold(e.resolvedTargetOS(nil), "windows") {
-		if managedDir := e.managedInstallDirForAdapter(adapter); managedDir != "" {
-			_, netSt, _ := e.readAgentNetwork(adapter, "windows")
-			_ = install.SyncNpmCmdProxy(filepath.Join(managedDir, adapter.Meta().BinaryName+".cmd"), string(netSt.Mode), netSt.RawProxyURL, netSt.NoProxy)
+func (e *Engine) syncManagedAgentLauncherProxy(adapter agent.Adapter) []string {
+	if adapter == nil || adapter.Meta().ID != "codex" {
+		return nil
+	}
+	managedDir := e.managedInstallDirForAdapter(adapter)
+	if managedDir == "" {
+		return nil
+	}
+	targetOS := e.resolvedTargetOS(nil)
+	_, netSt, _ := e.readAgentNetwork(adapter, targetOS)
+	binName := adapter.Meta().BinaryName
+	var warnings []string
+	if strings.EqualFold(targetOS, "windows") {
+		if err := install.SyncNpmCmdProxy(filepath.Join(managedDir, binName+".cmd"), string(netSt.Mode), netSt.RawProxyURL, netSt.NoProxy); err != nil {
+			warnings = append(warnings, i18n.Tf("同步托管启动垫片（%s.cmd）代理环境失败：%v", "Failed to sync proxy env in managed launcher shim (%s.cmd): %v", binName, err))
+		}
+		if err := install.SyncNpmShProxy(filepath.Join(managedDir, binName), string(netSt.Mode), netSt.RawProxyURL, netSt.NoProxy); err != nil {
+			warnings = append(warnings, i18n.Tf("同步 Git Bash 启动垫片（%s）代理环境失败：%v", "Failed to sync proxy env in Git Bash launcher shim (%s): %v", binName, err))
+		}
+	} else {
+		if err := install.SyncNpmShProxy(filepath.Join(managedDir, "bin", binName), string(netSt.Mode), netSt.RawProxyURL, netSt.NoProxy); err != nil {
+			warnings = append(warnings, i18n.Tf("同步托管启动垫片（%s）代理环境失败：%v", "Failed to sync proxy env in managed launcher shim (%s): %v", binName, err))
 		}
 	}
+	return warnings
 }
 
 type NetworkCLIOptions struct {

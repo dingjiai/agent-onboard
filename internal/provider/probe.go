@@ -163,10 +163,21 @@ func InspectJSONErrorPayload(body []byte, secrets ...string) (hasError bool, mes
 	if rawErr, ok := obj["error"]; ok && isTruthyJSONError(rawErr) {
 		hasError = true
 	}
+	var respObj map[string]json.RawMessage
+	if rawResp, ok := obj["response"]; ok {
+		if json.Unmarshal(rawResp, &respObj) == nil && respObj != nil {
+			if rawRespErr, hasRespErr := respObj["error"]; hasRespErr && isTruthyJSONError(rawRespErr) {
+				hasError = true
+			}
+		}
+	}
 	if rawType, ok := obj["type"]; ok {
 		var t string
-		if json.Unmarshal(rawType, &t) == nil && strings.EqualFold(strings.TrimSpace(t), "error") {
-			hasError = true
+		if json.Unmarshal(rawType, &t) == nil {
+			switch strings.ToLower(strings.TrimSpace(t)) {
+			case "error", "response.failed":
+				hasError = true
+			}
 		}
 	}
 	if rawSuccess, ok := obj["success"]; ok {
@@ -188,7 +199,11 @@ func InspectJSONErrorPayload(body []byte, secrets ...string) (hasError bool, mes
 			}
 		}
 	}
-	return hasError, sanitizeAPIErrorMessage(extractErrorText(obj), secrets...)
+	msg := extractErrorText(obj)
+	if msg == "" && respObj != nil {
+		msg = extractErrorText(respObj)
+	}
+	return hasError, sanitizeAPIErrorMessage(msg, secrets...)
 }
 
 func isTruthyJSONError(raw json.RawMessage) bool {
@@ -522,7 +537,7 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 // InspectSSEStream inspects a buffered HTTP response to determine whether it is an SSE stream,
 // whether it contains a recognized non-error generation frame (ignoring heartbeat "ping" frames),
 // and whether any data frame carries an upstream error payload.
-func InspectSSEStream(contentType string, body []byte) (isSSE bool, hasValidFrame bool, hasError bool, errMsg string) {
+func InspectSSEStream(contentType string, body []byte, secrets ...string) (isSSE bool, hasValidFrame bool, hasError bool, errMsg string) {
 	hasCT := strings.Contains(strings.ToLower(contentType), "text/event-stream")
 	hasDataLine := false
 	for _, rawLine := range strings.Split(string(body), "\n") {
@@ -535,7 +550,15 @@ func InspectSSEStream(contentType string, body []byte) (isSSE bool, hasValidFram
 		if payload == "" || payload == "[DONE]" {
 			continue
 		}
-		if hasErr, msg := InspectJSONErrorPayload([]byte(payload)); hasErr {
+		if hasErr, msg := InspectJSONErrorPayload([]byte(payload), secrets...); hasErr {
+			if msg == "" {
+				var evt struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal([]byte(payload), &evt) == nil && evt.Type != "" {
+					msg = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
+				}
+			}
 			return true, false, true, msg
 		}
 		var evt struct {

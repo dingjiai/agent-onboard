@@ -174,9 +174,10 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 
 	rankedModels, modelCount := rankAndCapModels(prepared.adapter, prepared.prep.models, maxDiagnosticModels)
 
-	proxyCfg := e.resolveProxy(ctx)
+	targetOS := e.resolvedTargetOS(nil)
+	proxyCfg := e.resolveEffectiveAgentProxy(ctx, prepared.adapter, targetOS)
 	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
-	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), e.resolvedTargetOS(nil), nil)
+	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 
 	if e.UI != nil {
 		e.UI.Info(i18n.Tf(
@@ -433,7 +434,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 	meta := adapter.Meta()
 	targetOS := e.resolvedTargetOS(nil)
 
-	proxyCfg := e.resolveProxy(ctx)
+	proxyCfg := e.resolveEffectiveAgentProxy(ctx, adapter, targetOS)
 	probeClient := e.httpClientFor(15*time.Second, proxyCfg)
 	deps := e.agentRuntimeDeps(adapter, probeClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 

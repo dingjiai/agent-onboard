@@ -205,7 +205,14 @@ func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 			)
 		}
 	}
-	manifest, err := fetchManifestFromMirrors(ctx, policyHTTPClient(cfg, allowLoopbackHTTP), manifestURLs)
+	client := policyHTTPClient(cfg, allowLoopbackHTTP)
+	if len(manifestURLs) > 1 && len(cfg.UpdateBases) == 0 && strings.TrimSpace(cfg.ExplicitManifestURL) == "" && strings.TrimSpace(cfg.UpdateManifestURL) == "" {
+		manifestURLs = netutil.RankMirrors(ctx, client, manifestURLs, nil, netutil.RankOptions{
+			Timeout:     3 * time.Second,
+			GraceWindow: 300 * time.Millisecond,
+		})
+	}
+	manifest, err := fetchManifestFromMirrors(ctx, client, manifestURLs)
 	if err != nil {
 		return nil, err
 	}
@@ -336,6 +343,7 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 	}()
 
 	var stagedBinPath string
+	var zipErr error
 	if useZip {
 		if len(zipURLs) > 1 && len(cfg.UpdateBases) == 0 {
 			zipURLs = netutil.RankMirrors(ctx, client, zipURLs, nil, netutil.RankOptions{})
@@ -351,38 +359,53 @@ func Stage(ctx context.Context, cfg Config) (*StagedUpdate, error) {
 					err,
 				)
 			}
-			return nil, err
+			zipErr = err
+		} else {
+			extractDir := filepath.Join(tmpDir, "extracted")
+			if err := download.ExtractZip(zipPath, extractDir, false); err != nil {
+				zipErr = updateUserErr(
+					i18n.T("解压更新安装包失败，已停止更新", "Failed to extract update archive; update stopped"),
+					err.Error(),
+					i18n.T("请检查磁盘空间或前往 GitHub Releases 手动下载安装包。", "Check available disk space or download the package manually from GitHub Releases."),
+					err,
+				)
+			} else {
+				_ = os.Remove(zipPath)
+				extractedBin, findErr := findExtractedBinary(extractDir, platformKey, filepath.Base(exePath))
+				if findErr != nil {
+					zipErr = updateUserErr(
+						i18n.T("更新压缩包中未找到可执行程序", "Executable not found in update archive"),
+						findErr.Error(),
+						i18n.T("请前往 GitHub Releases 页面手动下载对应版本。", "Please download the matching release manually from GitHub Releases."),
+						findErr,
+					)
+				} else if err := download.VerifySHA256(extractedBin, expectedBinSHA256); err != nil {
+					return nil, updateUserErr(
+						i18n.T("解压后的程序 SHA-256 校验未通过，已拒绝更新", "Extracted binary failed SHA-256 verification; update refused"),
+						err.Error(),
+						i18n.T("请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", "Verify the update source has not been tampered with, or download manually from GitHub Releases."),
+						err,
+					)
+				} else {
+					stagedBinPath = extractedBin
+				}
+			}
 		}
-		extractDir := filepath.Join(tmpDir, "extracted")
-		if err := download.ExtractZip(zipPath, extractDir, false); err != nil {
-			return nil, updateUserErr(
-				i18n.T("解压更新安装包失败，已停止更新", "Failed to extract update archive; update stopped"),
-				err.Error(),
-				i18n.T("请检查磁盘空间或前往 GitHub Releases 手动下载安装包。", "Check available disk space or download the package manually from GitHub Releases."),
-				err,
-			)
+		if zipErr != nil && (ctx.Err() != nil || len(artifactURLs) == 0) {
+			return nil, zipErr
 		}
-		_ = os.Remove(zipPath)
-
-		extractedBin, findErr := findExtractedBinary(extractDir, platformKey, filepath.Base(exePath))
-		if findErr != nil {
-			return nil, updateUserErr(
-				i18n.T("更新压缩包中未找到可执行程序", "Executable not found in update archive"),
-				findErr.Error(),
-				i18n.T("请前往 GitHub Releases 页面手动下载对应版本。", "Please download the matching release manually from GitHub Releases."),
-				findErr,
-			)
+	}
+	if stagedBinPath == "" {
+		for _, u := range artifactURLs {
+			if _, uErr := ValidateUpdateURL(u, checkRes.AllowLoopbackHTTP); uErr != nil {
+				return nil, updateUserErr(
+					i18n.T("更新清单包含不安全的下载地址，已拒绝更新", "Update manifest contains an unsafe download URL; update refused"),
+					uErr.Error(),
+					i18n.T("请确认更新源为可信 HTTPS 地址，或前往 GitHub Releases 手动下载。", "Confirm the update source uses a trusted HTTPS URL, or download manually from GitHub Releases."),
+					uErr,
+				)
+			}
 		}
-		if err := download.VerifySHA256(extractedBin, expectedBinSHA256); err != nil {
-			return nil, updateUserErr(
-				i18n.T("解压后的程序 SHA-256 校验未通过，已拒绝更新", "Extracted binary failed SHA-256 verification; update refused"),
-				err.Error(),
-				i18n.T("请确认更新源未被篡改，或前往 GitHub Releases 手动下载。", "Verify the update source has not been tampered with, or download manually from GitHub Releases."),
-				err,
-			)
-		}
-		stagedBinPath = extractedBin
-	} else {
 		if len(artifactURLs) > 1 && len(cfg.UpdateBases) == 0 {
 			artifactURLs = netutil.RankMirrors(ctx, client, artifactURLs, nil, netutil.RankOptions{})
 		}
@@ -617,10 +640,14 @@ func swapExecutable(stagePath, exePath string, useBackupSwap bool, renameFn, rep
 
 func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string) (*Manifest, error) {
 	var parsed *Manifest
+	timeout := ManifestFetchTimeout
+	if len(manifestURLs) > 1 && timeout > 6*time.Second {
+		timeout = 6 * time.Second
+	}
 	_, err := download.FetchBytesFromMirrors(ctx, manifestURLs, download.FetchBytesOptions{
 		Client:         client,
 		MaxBytes:       MaxManifestBytes,
-		Timeout:        ManifestFetchTimeout,
+		Timeout:        timeout,
 		MaxAttempts:    3,
 		RetryBaseDelay: ManifestRetryBaseDelay,
 		ShouldStopRetry: func(err error) bool {

@@ -223,6 +223,7 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 		}
 	} else if netSt.Mode == config.NetworkModeDirect {
 		unsetEnv = proxyEnvKeys
+		extraEnv["NO_PROXY"] = "*"
 	} else {
 		envPairs = e.resolveProxy(context.Background()).ChildProxyEnv()
 	}
@@ -341,6 +342,10 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 // LaunchClient launches either the CLI workspace terminal (default) or a companion
 // desktop application (e.g. clientID="codex-app") for the specified agent.
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (string, error) {
+	return e.launchClientInternal(ctx, agentID, clientID, false)
+}
+
+func (e *Engine) launchClientInternal(ctx context.Context, agentID, clientID string, stripConflicts bool) (string, error) {
 	if err := e.ensureDefaults(); err != nil {
 		return "", err
 	}
@@ -367,11 +372,20 @@ func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (st
 				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", comp.Name)},
 			}
 		}
-		launchApp := e.LaunchAppFn
-		if launchApp == nil {
-			launchApp = defaultLaunchDesktopApp
+		var err error
+		if e.LaunchAppFn != nil {
+			err = e.LaunchAppFn(ctx, loc)
+		} else {
+			req := e.buildWorkspaceLaunchRequest(adapter, nil, nil, "")
+			if stripConflicts {
+				for _, v := range adapter.Meta().ConflictEnvVars {
+					req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
+				}
+				req.MergedEnv = e.BuildWorkspaceEnv(req)
+			}
+			err = defaultLaunchDesktopAppWithEnv(ctx, loc, req.MergedEnv)
 		}
-		if err := launchApp(ctx, loc); err != nil {
+		if err != nil {
 			return "", &ui.UserError{
 				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", comp.Name),
 				Cause: err.Error(),

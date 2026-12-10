@@ -673,3 +673,102 @@ func TestSSEResponsesPreflightAndCountTokensWrappedAuthFallback(t *testing.T) {
 		t.Fatalf("expected count_tokens wrapped 401 to fall back to Bearer, got res=%+v err=%v", resCT, err)
 	}
 }
+
+func TestBatch2ProbeFalsePositiveRejectionAndSSENestedError(t *testing.T) {
+	// 1. OpenAI Responses HTTP 200 wrapped Chinese auth error MUST NOT pass as valid.
+	key := "sk-batch2-secret-999999"
+	err200Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"code":401,"msg":"无效的令牌"}`))
+		}
+	}))
+	defer err200Srv.Close()
+	if _, err := ProbeModelsWithOptions(context.Background(), err200Srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses, BaseURL: err200Srv.URL + "/v1", APIKey: key,
+	}); err == nil {
+		t.Fatal("expected HTTP 200 wrapped Chinese auth error to fail preflight")
+	}
+
+	// 2. Anthropic Step 3 /v1/messages MUST reject non-JSON Nginx 400 HTML.
+	html400Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages/count_tokens" {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		if r.URL.Path == "/v1/messages" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("<html><title>400 The plain HTTP request was sent to HTTPS port</title></html>"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer html400Srv.Close()
+	if _, err := ProbeModelsWithOptions(context.Background(), html400Srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages, BaseURL: html400Srv.URL, APIKey: key,
+	}); err == nil {
+		t.Fatal("expected Nginx 400 HTML page to be rejected on /v1/messages preflight")
+	}
+
+	// 3. Bearer-only gateway returning 400 "Missing Authorization header" for x-api-key MUST fall back to Bearer.
+	bearer400Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Missing Authorization header"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+		case "/v1/messages/count_tokens":
+			w.WriteHeader(http.StatusNotImplemented)
+		case "/v1/messages":
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Missing Authorization header"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"messages: field required"}}`))
+		}
+	}))
+	defer bearer400Srv.Close()
+	resBearer, err := ProbeModelsWithOptions(context.Background(), bearer400Srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolAnthropicMessages, BaseURL: bearer400Srv.URL, APIKey: key,
+	})
+	if err != nil || resBearer == nil || resBearer.AuthMode != AuthModeBearer {
+		t.Fatalf("expected 400 Missing Authorization header to fall back to Bearer, got res=%+v err=%v", resBearer, err)
+	}
+
+	// 4. OpenAI Responses SSE response.failed with nested response.error (insufficient_quota) -> QuotaLikely=true and redacted.
+	sseQuotaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+		case "/v1/responses":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"You exceeded your current quota for ` + key + `"}}}` + "\n\n"))
+		}
+	}))
+	defer sseQuotaSrv.Close()
+	resQuota, err := ProbeModelsWithOptions(context.Background(), sseQuotaSrv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolOpenAIResponses, BaseURL: sseQuotaSrv.URL + "/v1", APIKey: key,
+	})
+	if err != nil || resQuota == nil || !resQuota.QuotaLikely {
+		t.Fatalf("expected SSE response.failed nested quota error to yield QuotaLikely=true, got res=%+v err=%v", resQuota, err)
+	}
+	if _, _, hasErr, msg := InspectSSEStream("text/event-stream", []byte(`data: {"type":"response.failed","response":{"error":{"message":"leaked `+key+`"}}}`+"\n\n"), key); !hasErr || strings.Contains(msg, key) {
+		t.Fatalf("expected SSE error to redact secret key, got hasErr=%v msg=%q", hasErr, msg)
+	}
+
+	// 5. Tailscale CGNAT 100.64.0.0/10 is recognized as local/private host (defaults to http://).
+	if got := SanitizeRawBaseURL("100.64.0.10:8080/v1"); got != "http://100.64.0.10:8080/v1" {
+		t.Fatalf("expected CGNAT host to default to http://, got %q", got)
+	}
+}

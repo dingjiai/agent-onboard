@@ -150,7 +150,7 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"network": {
 		kind: CommandNetwork, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
-			fs.StringVar(&inv.Network.ProxyURL, "proxy", "", "")
+			fs.Var(&nonEmptyStringFlag{target: &inv.Network.ProxyURL, name: "--proxy"}, "proxy", "")
 			fs.StringVar(&inv.Network.NoProxy, "no-proxy", "", "")
 			fs.BoolVar(&inv.Network.Direct, "direct", false, "")
 			fs.BoolVar(&inv.Network.OfflineTuning, "offline-tuning", false, "")
@@ -228,6 +228,27 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 		}
 	}
 	return inv, nil
+}
+
+type nonEmptyStringFlag struct {
+	target *string
+	name   string
+}
+
+func (f *nonEmptyStringFlag) String() string {
+	if f == nil || f.target == nil {
+		return ""
+	}
+	return *f.target
+}
+
+func (f *nonEmptyStringFlag) Set(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New(i18n.Tf("%s 参数值不能为空", "%s value cannot be empty", f.name))
+	}
+	*f.target = trimmed
+	return nil
 }
 
 func validateNetworkInvocation(inv *Invocation) error {
