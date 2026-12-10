@@ -109,3 +109,59 @@ func TestNpmPackageInstallerInstallVersionUsesCacheAndPinnedSpec(t *testing.T) {
 		t.Fatalf("expected %q in extraEnv: %v", wantCache, gotEnv)
 	}
 }
+
+func TestFetchLatestNpmMetaEnginesExtractionAndTolerance(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		wantVer    string
+		wantEngine string
+	}{
+		{
+			name:       "extracts engines.node string",
+			body:       `{"name":"@openai/codex","version":"0.200.0","engines":{"node":">=22.12.0"}}`,
+			wantVer:    "0.200.0",
+			wantEngine: ">=22.12.0",
+		},
+		{
+			name:       "tolerates array engines",
+			body:       `{"name":"@openai/codex","version":"0.201.0","engines":["node >= 20"]}`,
+			wantVer:    "0.201.0",
+			wantEngine: "",
+		},
+		{
+			name:       "tolerates numeric engines.node",
+			body:       `{"name":"@openai/codex","version":"0.202.0","engines":{"node":22}}`,
+			wantVer:    "0.202.0",
+			wantEngine: "",
+		},
+		{
+			name:       "tolerates missing engines",
+			body:       `{"name":"@openai/codex","version":"0.203.0"}`,
+			wantVer:    "0.203.0",
+			wantEngine: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/@openai/codex/latest" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			meta, err := FetchLatestNpmMeta(context.Background(), srv.Client(), []string{srv.URL}, "@openai/codex")
+			if err != nil {
+				t.Fatalf("FetchLatestNpmMeta failed: %v", err)
+			}
+			if meta.Version != tc.wantVer || meta.NodeEngine != tc.wantEngine || meta.Registry != srv.URL {
+				t.Fatalf("got %+v, want ver=%q engine=%q reg=%q", meta, tc.wantVer, tc.wantEngine, srv.URL)
+			}
+		})
+	}
+}

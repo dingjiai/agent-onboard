@@ -252,6 +252,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 					if item.Updated {
 						det.Version = item.RemoteVersion
 						if !missingCompanion && !missingNode {
+							e.ensureAgentBaselineAfterInstall(adapter, rep, det)
 							out.Results = append(out.Results, ComponentInstallResult{
 								ID:          id,
 								DisplayName: adapter.Meta().DisplayName,
@@ -262,6 +263,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 						}
 					}
 					if !item.Available && item.Error == nil && !missingCompanion && !missingNode {
+						e.ensureAgentBaselineAfterInstall(adapter, rep, det)
 						ver := strings.TrimSpace(item.CurrentVersion)
 						if ver == "" {
 							ver = strings.TrimSpace(det.Version)
@@ -301,6 +303,8 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 				}
 				continue
 			}
+
+			e.ensureAgentBaselineAfterInstall(adapter, updatedRep, updatedDet)
 
 			detail := i18n.T("安装并自检通过", "Installed and verified")
 			if updatedDet != nil && strings.TrimSpace(updatedDet.Version) != "" {

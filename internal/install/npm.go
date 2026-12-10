@@ -29,13 +29,31 @@ const (
 	maxNpmLatestMetadataBytes = 128 << 10
 )
 
+// NpmLatestMeta holds the remote version, optional engines.node constraint, and
+// resolved registry returned by FetchLatestNpmMeta.
+type NpmLatestMeta struct {
+	Version    string
+	NodeEngine string
+	Registry   string
+}
+
 // FetchLatestNpmVersion queries /<pkgName>/latest (keeping literal "/" for scoped
 // packages such as /@openai/codex/latest) across registries in priority order and
 // returns the remote version string and the registry that succeeded.
 func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries []string, pkgName string) (string, string, error) {
+	meta, err := FetchLatestNpmMeta(ctx, client, registries, pkgName)
+	if err != nil {
+		return "", "", err
+	}
+	return meta.Version, meta.Registry, nil
+}
+
+// FetchLatestNpmMeta queries /<pkgName>/latest across registries in priority order
+// and returns the remote version, optional engines.node constraint, and winning registry.
+func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []string, pkgName string) (NpmLatestMeta, error) {
 	pkg := strings.TrimLeft(strings.TrimSpace(pkgName), "/")
 	if pkg == "" {
-		return "", "", errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
+		return NpmLatestMeta{}, errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
 	}
 	useDefaultPool := len(registries) == 0
 	var proxyCfg netutil.ProxyConfig
@@ -58,9 +76,10 @@ func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries 
 			continue
 		}
 		endpoint := reg + "/" + pkg + "/latest"
-		ver, err := fetchNpmLatestOnce(ctx, client, endpoint)
-		if err == nil && ver != "" {
-			return ver, reg, nil
+		meta, err := fetchNpmLatestOnce(ctx, client, endpoint)
+		if err == nil && meta.Version != "" {
+			meta.Registry = reg
+			return meta, nil
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", reg, err))
@@ -70,42 +89,55 @@ func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries 
 		}
 	}
 	if len(errs) == 0 {
-		return "", "", fmt.Errorf(i18n.T("未配置可用的 npm 镜像源以查询 %s", "no npm registries configured to query %s"), pkg)
+		return NpmLatestMeta{}, fmt.Errorf(i18n.T("未配置可用的 npm 镜像源以查询 %s", "no npm registries configured to query %s"), pkg)
 	}
-	return "", "", fmt.Errorf(i18n.T("查询 %s 最新版本失败：%w", "failed to query latest version of %s: %w"), pkg, errors.Join(errs...))
+	return NpmLatestMeta{}, fmt.Errorf(i18n.T("查询 %s 最新版本失败：%w", "failed to query latest version of %s: %w"), pkg, errors.Join(errs...))
 }
 
-func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint string) (string, error) {
+func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint string) (NpmLatestMeta, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, npmLatestProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return NpmLatestMeta{}, err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return NpmLatestMeta{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return NpmLatestMeta{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNpmLatestMetadataBytes+1))
 	if err != nil || len(body) > maxNpmLatestMetadataBytes {
-		return "", errors.New(i18n.T("读取 npm 版本元数据失败或超出大小上限", "failed to read npm version metadata or response exceeded size limit"))
+		return NpmLatestMeta{}, errors.New(i18n.T("读取 npm 版本元数据失败或超出大小上限", "failed to read npm version metadata or response exceeded size limit"))
 	}
-	var meta struct {
-		Version string `json:"version"`
+	var raw struct {
+		Version string          `json:"version"`
+		Engines json.RawMessage `json:"engines"`
 	}
-	if err := json.Unmarshal(body, &meta); err != nil {
-		return "", fmt.Errorf(i18n.T("解析 npm 版本元数据失败：%w", "failed to parse npm version metadata: %w"), err)
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return NpmLatestMeta{}, fmt.Errorf(i18n.T("解析 npm 版本元数据失败：%w", "failed to parse npm version metadata: %w"), err)
 	}
-	ver := strings.TrimSpace(meta.Version)
+	ver := strings.TrimSpace(raw.Version)
 	if ver == "" {
-		return "", errors.New(i18n.T("npm 元数据缺少 version 字段", "npm metadata is missing the version field"))
+		return NpmLatestMeta{}, errors.New(i18n.T("npm 元数据缺少 version 字段", "npm metadata is missing the version field"))
 	}
-	return ver, nil
+	var nodeEngine string
+	if len(raw.Engines) > 0 {
+		var engMap map[string]any
+		if json.Unmarshal(raw.Engines, &engMap) == nil {
+			if s, ok := engMap["node"].(string); ok {
+				nodeEngine = strings.TrimSpace(s)
+			}
+		}
+	}
+	return NpmLatestMeta{
+		Version:    ver,
+		NodeEngine: nodeEngine,
+	}, nil
 }
 
 // NpmPackageInstaller installs an npm-based agent CLI into an isolated user-level prefix.

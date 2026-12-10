@@ -240,14 +240,20 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		bakExistsOnDisk := bakStatErr == nil
 
 		if alreadyIndexed {
-			if !f.SkipWrite && !existing.OriginalExisted && len(f.CreatedKeys) > 0 {
-				merged := append([]string(nil), existing.CreatedKeys...)
-				for _, k := range f.CreatedKeys {
-					if k != "" && !slices.Contains(merged, k) {
-						merged = append(merged, k)
+			if !f.SkipWrite && !existing.OriginalExisted {
+				if len(f.CreatedKeys) > 0 {
+					merged := append([]string(nil), existing.CreatedKeys...)
+					for _, k := range f.CreatedKeys {
+						if k != "" && !slices.Contains(merged, k) {
+							merged = append(merged, k)
+						}
 					}
+					existing.CreatedKeys = merged
+				} else {
+					// A subsequent full-file Write (no CreatedKeys) promotes a baseline-created
+					// file to whole-file managed removal on Restore so credentials are never left behind.
+					existing.CreatedKeys = nil
 				}
-				existing.CreatedKeys = merged
 				nextIdx.Files[f.Key] = existing
 			}
 			continue
@@ -445,22 +451,42 @@ func RestoreFiles(req RestoreRequest) error {
 			continue
 		}
 
-		if !req.Force && len(step.createdKeys) > 0 && strings.EqualFold(filepath.Ext(step.key), ".json") {
-			raw, exists, rErr := ReadOptional(step.targetPath)
-			if rErr == nil && exists {
-				if obj, pErr := ParseJSONObject(raw, step.key); pErr == nil {
-					for _, dotKey := range step.createdKeys {
-						DeleteMapPath(obj, strings.Split(dotKey, "."))
+		if !req.Force && len(step.createdKeys) > 0 {
+			ext := strings.ToLower(filepath.Ext(step.key))
+			if ext == ".json" || ext == ".toml" {
+				raw, exists, rErr := ReadOptional(step.targetPath)
+				if rErr == nil && exists {
+					var (
+						obj  map[string]any
+						pErr error
+					)
+					if ext == ".json" {
+						obj, pErr = ParseJSONObject(raw, step.key)
+					} else {
+						obj, pErr = ParseTOMLDoc(raw, step.key)
 					}
-					if len(obj) > 0 {
-						outBytes, mErr := MarshalJSONObject(obj)
-						if mErr != nil {
-							return mErr
+					if pErr == nil {
+						for _, dotKey := range step.createdKeys {
+							DeleteMapPath(obj, strings.Split(dotKey, "."))
 						}
-						if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-							return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
+						if len(obj) > 0 {
+							var (
+								outBytes []byte
+								mErr     error
+							)
+							if ext == ".json" {
+								outBytes, mErr = MarshalJSONObject(obj)
+							} else {
+								outBytes, mErr = MarshalTOMLDoc(obj)
+							}
+							if mErr != nil {
+								return mErr
+							}
+							if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
+								return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
+							}
+							continue
 						}
-						continue
 					}
 				}
 			}

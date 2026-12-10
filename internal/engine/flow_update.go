@@ -21,6 +21,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 // updateRetryBaseDelay controls retry backoff for manifest.json fetches;
@@ -188,6 +189,34 @@ func (e *Engine) updateInstalledCLIsWithClient(ctx context.Context, client *http
 	return items, errors.Join(errs...)
 }
 
+func (e *Engine) probeActiveNodeVersion(ctx context.Context, st *state.State) (nodePath, nodeVer string, found bool) {
+	lookFn := detect.LookTool
+	if e.DetectOpts != nil && e.DetectOpts.LookToolFn != nil {
+		lookFn = e.DetectOpts.LookToolFn
+	}
+	var extraDirs []string
+	var managedNodeDir string
+	if st != nil {
+		if rt := st.Runtimes["node"]; rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
+			managedNodeDir = strings.TrimSpace(rt.InstallDir)
+		}
+	}
+	if managedNodeDir == "" {
+		managedNodeDir = install.RuntimeDir(e.AppHome, "node")
+	}
+	if managedNodeDir != "" {
+		extraDirs = append(extraDirs, managedNodeDir, filepath.Join(managedNodeDir, "bin"))
+	}
+	return lookFn(ctx, "node", extraDirs, "-v")
+}
+
+func (e *Engine) resolvedTargetArch() string {
+	if e.DetectOpts != nil && e.DetectOpts.OSOverride != nil && strings.TrimSpace(e.DetectOpts.OSOverride.GOARCH) != "" {
+		return strings.TrimSpace(e.DetectOpts.OSOverride.GOARCH)
+	}
+	return runtime.GOARCH
+}
+
 func (e *Engine) updateSingleInstalledCLI(
 	ctx context.Context,
 	a agent.Adapter,
@@ -221,12 +250,13 @@ func (e *Engine) updateSingleInstalledCLI(
 		Managed:        managed,
 	}
 
-	remoteVer, _, err := install.FetchLatestNpmVersion(ctx, client, e.resolvedNpmRegistries(ctx, client, proxyCfg), meta.NpmPackage)
+	npmMeta, err := install.FetchLatestNpmMeta(ctx, client, e.resolvedNpmRegistries(ctx, client, proxyCfg), meta.NpmPackage)
 	if err != nil {
 		item.Error = fmt.Errorf(i18n.T("检查 %s 最新版本失败：%w", "failed to check latest version of %s: %w"), meta.DisplayName, err)
 		e.UI.Warn(item.Error.Error())
 		return item, true
 	}
+	remoteVer := npmMeta.Version
 	item.RemoteVersion = remoteVer
 
 	available := isRemoteVersionNewer(curDisplay, remoteVer)
@@ -255,11 +285,76 @@ func (e *Engine) updateSingleInstalledCLI(
 		return item, true
 	}
 
-	e.UI.Info(i18n.Tf(
-		"正在增量热更新 %s：%s → %s（复用 npm 缓存，不重下 Node/Git）...",
-		"Updating %s: %s -> %s (reusing npm cache)...",
-		meta.DisplayName, curDisplay, remoteVer,
-	))
+	upgradedNode := false
+	if requiredEngine := strings.TrimSpace(npmMeta.NodeEngine); requiredEngine != "" {
+		if _, curNodeVer, nodeFound := e.probeActiveNodeVersion(ctx, st); nodeFound && strings.TrimSpace(curNodeVer) != "" {
+			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, curNodeVer); parseOK && !matched {
+				targetOS := e.resolvedTargetOS(nil)
+				if !strings.EqualFold(targetOS, "windows") {
+					item.Error = &ui.UserError{
+						Title: i18n.Tf("当前 Node.js 版本不满足 %s %s 要求", "Current Node.js version does not satisfy %s %s requirements", meta.DisplayName, remoteVer),
+						Cause: i18n.Tf(
+							"%s %s 要求 Node.js %s，但当前检测到 %s。",
+							"%s %s requires Node.js %s, but %s was detected.",
+							meta.DisplayName, remoteVer, requiredEngine, curNodeVer,
+						),
+						Fix: []string{
+							i18n.Tf("请先升级本机 Node.js 至满足 %s 后再运行 agent-onboard update。", "Upgrade Node.js to satisfy %s, then re-run `agent-onboard update`.", requiredEngine),
+						},
+					}
+					e.UI.Warn(item.Error.Error())
+					return item, true
+				}
+				e.UI.Info(i18n.Tf(
+					"%s %s 要求 Node.js %s（当前为 %s），将先自动升级托管便携版 Node.js，再执行 CLI 热更新...",
+					"%s %s requires Node.js %s (current: %s); upgrading managed portable Node.js before updating the CLI...",
+					meta.DisplayName, remoteVer, requiredEngine, curNodeVer,
+				))
+				if st == nil {
+					st = state.New(e.Version)
+				}
+				nodeInst := &install.NodeInstaller{
+					AppHome:        e.AppHome,
+					State:          st,
+					UsedByAgent:    meta.ID,
+					MirrorBaseURL:  e.NodeMirrorBase,
+					HTTPClient:     client,
+					ProxyConfig:    &proxyCfg,
+					PathStore:      e.userPathStore(),
+					Runner:         e.Runner,
+					TargetOS:       targetOS,
+					TargetArch:     e.resolvedTargetArch(),
+					RequiredEngine: requiredEngine,
+					Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
+				}
+				if err := nodeInst.Install(ctx); err != nil {
+					item.Error = err
+					e.UI.Warn(i18n.Tf("升级托管 Node.js 失败：%v", "Failed to upgrade managed Node.js: %v", err))
+					return item, true
+				}
+				st.AddRuntimeUser("node", meta.ID)
+				_ = state.Save(e.AppHome, st)
+				upgradedNode = true
+				if rt := st.Runtimes["node"]; rt != nil && rt.Version != "" {
+					e.UI.OK(i18n.T("托管便携版 Node.js 已升级至：", "Managed portable Node.js upgraded to: ") + rt.Version)
+				}
+			}
+		}
+	}
+
+	if upgradedNode {
+		e.UI.Info(i18n.Tf(
+			"正在增量热更新 %s：%s → %s（托管 Node.js 已升级，将自动重绑启动脚本并复用 npm 缓存）...",
+			"Updating %s: %s -> %s (managed Node.js upgraded; refreshing launcher shims and reusing npm cache)...",
+			meta.DisplayName, curDisplay, remoteVer,
+		))
+	} else {
+		e.UI.Info(i18n.Tf(
+			"正在增量热更新 %s：%s → %s（复用 npm 缓存，不重下 Node/Git）...",
+			"Updating %s: %s -> %s (reusing npm cache)...",
+			meta.DisplayName, curDisplay, remoteVer,
+		))
+	}
 	installer := &install.NpmPackageInstaller{
 		AppHome:        e.AppHome,
 		InstallDir:     managedDir,

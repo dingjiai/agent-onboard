@@ -75,6 +75,19 @@ type CurrentConfig struct {
 	GitBashPath string
 }
 
+// BaselineOptions holds platform-level facts used to initialize credential-free
+// baseline configuration (such as onboarding flags, sandbox defaults, and Git Bash path).
+type BaselineOptions struct {
+	TargetOS    string
+	GitBashPath string
+}
+
+// BaselineWriter is an optional interface implemented by Writers that support
+// idempotent, Set-if-Absent platform baseline initialization without credentials.
+type BaselineWriter interface {
+	EnsureBaseline(opts BaselineOptions) (*WriteResult, error)
+}
+
 // Writer is the unified 7-method configuration contract implemented per AI coding client.
 type Writer interface {
 	ClientID() string

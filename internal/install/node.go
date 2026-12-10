@@ -34,18 +34,19 @@ var nodeVersionProbeTimeout = 10 * time.Second
 
 // NodeInstaller installs portable Node.js LTS from domestic/official mirrors into user space.
 type NodeInstaller struct {
-	AppHome       string
-	State         *state.State
-	UsedByAgent   string
-	MirrorBaseURL string
-	Mirrors       []string
-	HTTPClient    *http.Client
-	ProxyConfig   *netutil.ProxyConfig
-	PathStore     PathStore
-	Runner        CommandRunner
-	TargetOS      string
-	TargetArch    string
-	Progress      download.ProgressFunc
+	AppHome        string
+	State          *state.State
+	UsedByAgent    string
+	MirrorBaseURL  string
+	Mirrors        []string
+	HTTPClient     *http.Client
+	ProxyConfig    *netutil.ProxyConfig
+	PathStore      PathStore
+	Runner         CommandRunner
+	TargetOS       string
+	TargetArch     string
+	RequiredEngine string
+	Progress       download.ProgressFunc
 }
 
 type nodeIndexEntry struct {
@@ -208,7 +209,7 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 	client *http.Client,
 	mirror, archTag, cacheDir string,
 ) (string, error) {
-	ver, err := fetchLatestNodeLTS(ctx, client, mirror, "win-"+archTag+"-zip")
+	ver, err := fetchLatestNodeVersion(ctx, client, mirror, "win-"+archTag+"-zip", n.RequiredEngine)
 	if err != nil {
 		return "", err
 	}
@@ -262,6 +263,10 @@ func parseNodeVersionTriplet(ver string) (selfupdate.SemVer, bool) {
 }
 
 func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, requiredFileTag string) (string, error) {
+	return fetchLatestNodeVersion(ctx, client, mirrorBase, requiredFileTag, "")
+}
+
+func fetchLatestNodeVersion(ctx context.Context, client *http.Client, mirrorBase, requiredFileTag, requiredEngine string) (string, error) {
 	indexURL := mirrorBase + "/index.json"
 	text, err := fetchText(ctx, client, indexURL)
 	if err != nil {
@@ -276,11 +281,22 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(text, "\xef\xbb\xbf")), &entries); err != nil {
 		return "", fmt.Errorf(i18n.T("解析 Node.js 版本索引失败：%w", "failed to parse Node.js version index: %w"), err)
 	}
-	var best selfupdate.SemVer
-	bestRaw := ""
+
+	engineExpr := strings.TrimSpace(requiredEngine)
+	filterByEngine := isValidNodeEngineExpr(engineExpr)
+
+	var (
+		bestLTS       selfupdate.SemVer
+		bestLTSRaw    string
+		bestStable    selfupdate.SemVer
+		bestStableRaw string
+	)
 	for _, entry := range entries {
-		if entry.isLTS() && entry.hasFile(requiredFileTag) {
-			ver := strings.TrimSpace(entry.Version)
+		if !entry.hasFile(requiredFileTag) {
+			continue
+		}
+		ver := strings.TrimSpace(entry.Version)
+		if entry.isLTS() {
 			parsed, ok := parseNodeVersionTriplet(ver)
 			if !ok {
 				return "", fmt.Errorf(i18n.T("镜像源返回了非法的 Node.js 版本号：%q", "mirror returned invalid Node.js version: %q"), entry.Version)
@@ -288,14 +304,41 @@ func fetchLatestNodeLTS(ctx context.Context, client *http.Client, mirrorBase, re
 			if parsed.Major < minSupportedNodeMajor {
 				continue
 			}
-			if bestRaw == "" || parsed.Compare(best) > 0 {
-				best = parsed
-				bestRaw = ver
+			if filterByEngine {
+				if matched, _ := MatchesNodeEngine(engineExpr, ver); !matched {
+					continue
+				}
+			}
+			if bestLTSRaw == "" || parsed.Compare(bestLTS) > 0 {
+				bestLTS = parsed
+				bestLTSRaw = ver
+			}
+		} else if filterByEngine {
+			parsed, ok := parseNodeVersionTriplet(ver)
+			if !ok || parsed.Major < minSupportedNodeMajor {
+				continue
+			}
+			if matched, _ := MatchesNodeEngine(engineExpr, ver); !matched {
+				continue
+			}
+			if bestStableRaw == "" || parsed.Compare(bestStable) > 0 {
+				bestStable = parsed
+				bestStableRaw = ver
 			}
 		}
 	}
-	if bestRaw != "" {
-		return bestRaw, nil
+	if bestLTSRaw != "" {
+		return bestLTSRaw, nil
+	}
+	if filterByEngine && bestStableRaw != "" {
+		return bestStableRaw, nil
+	}
+	if filterByEngine {
+		return "", &ui.UserError{
+			Title: i18n.T("未在镜像源找到满足版本要求的 Node.js 便携包", "No portable Node.js package on mirror satisfies the version requirement"),
+			Cause: i18n.Tf("索引 %s 中未找到包含 %s 且满足 Node.js %s 约束的版本。", "Index %s has no matching %s package satisfying Node.js %s.", indexURL, requiredFileTag, engineExpr),
+			Fix:   []string{i18n.T("请稍后重试，或手动从 https://nodejs.org 下载满足版本要求的 Node.js 后再运行本工具。", "Please retry later, or manually download a compatible Node.js version from https://nodejs.org and retry.")},
+		}
 	}
 	return "", &ui.UserError{
 		Title: i18n.T("未在镜像源找到匹配的 Node.js LTS 便携包", "No matching portable Node.js LTS package found on mirror"),

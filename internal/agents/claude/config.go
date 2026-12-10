@@ -18,7 +18,10 @@ import (
 // userHomeDirFn defaults to os.UserHomeDir and allows isolated unit testing.
 var userHomeDirFn = os.UserHomeDir
 
-var _ config.Writer = (*ClaudeWriter)(nil)
+var (
+	_ config.Writer         = (*ClaudeWriter)(nil)
+	_ config.BaselineWriter = (*ClaudeWriter)(nil)
+)
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
 func ClaudeConfigDir() (string, error) {
@@ -273,6 +276,111 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	}
 	res.AppliedDefaults = appliedDefaults
 	res.Warnings = append(res.Warnings, warnings...)
+	return res, nil
+}
+
+// EnsureBaseline idempotently initializes credential-free Claude Code platform defaults
+// using Set-if-Absent semantics (.claude.json hasCompletedOnboarding=true and, on Windows,
+// settings.json env.CLAUDE_CODE_GIT_BASH_PATH). When nothing changes, no files or backup
+// manifests are created.
+func (w *ClaudeWriter) EnsureBaseline(opts config.BaselineOptions) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	targetOS := strings.TrimSpace(opts.TargetOS)
+	gitBashPath := strings.TrimSpace(opts.GitBashPath)
+
+	statePath := w.stateFilePath()
+	origState, stateExisted, err := config.ReadOptional(statePath)
+	if err != nil {
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
+	}
+	stateObj, err := config.ParseJSONObject(origState, stateFileName)
+	if err != nil {
+		return nil, err
+	}
+	appliedDefaults, stateCreatedKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules(), stateFileName, targetOS)
+	if err != nil {
+		return nil, err
+	}
+	stateModified := len(appliedDefaults) > 0
+	var newState []byte
+	if stateModified {
+		newState, err = config.MarshalJSONObject(stateObj)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	settingsPath := filepath.Join(home, settingsFileName)
+	var (
+		origSettings        []byte
+		settingsExisted     bool
+		newSettings         []byte
+		settingsModified    bool
+		settingsCreatedKeys []string
+	)
+	if strings.EqualFold(targetOS, "windows") && gitBashPath != "" {
+		origSettings, settingsExisted, err = config.ReadOptional(settingsPath)
+		if err != nil {
+			return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+		}
+		settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
+		if err != nil {
+			return nil, err
+		}
+		curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
+		if err != nil {
+			return nil, err
+		}
+		if curGitBash == "" {
+			if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, gitBashPath); err != nil {
+				return nil, err
+			}
+			newSettings, err = config.MarshalJSONObject(settingsObj)
+			if err != nil {
+				return nil, err
+			}
+			settingsModified = true
+			settingsCreatedKeys = []string{"env.CLAUDE_CODE_GIT_BASH_PATH"}
+		}
+	}
+
+	if !stateModified && !settingsModified {
+		return &config.WriteResult{}, nil
+	}
+
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{
+			{
+				Key:         settingsFileName,
+				TargetPath:  settingsPath,
+				Scope:       config.ScopeConfigHome,
+				OrigData:    origSettings,
+				OrigExisted: settingsExisted,
+				NewData:     newSettings,
+				SkipWrite:   !settingsModified,
+				CreatedKeys: settingsCreatedKeys,
+			},
+			{
+				Key:         stateFileName,
+				TargetPath:  statePath,
+				Scope:       w.stateScope(home, statePath),
+				OrigData:    origState,
+				OrigExisted: stateExisted,
+				NewData:     newState,
+				SkipWrite:   !stateModified,
+				CreatedKeys: stateCreatedKeys,
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.AppliedDefaults = appliedDefaults
 	return res, nil
 }
 

@@ -139,10 +139,77 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 		if err != nil {
 			return err
 		}
-		rep, _, err = e.runInstallForAgent(ctx, adapter, rep, dets[adapter.Meta().ID])
-		return err
+		var det *agent.DetectResult
+		rep, det, err = e.runInstallForAgent(ctx, adapter, rep, dets[adapter.Meta().ID])
+		if err != nil {
+			return err
+		}
+		e.ensureAgentBaselineAfterInstall(adapter, rep, det)
+		return nil
 	})
 	return rep, err
+}
+
+// ensureAgentBaselineAfterInstall idempotently initializes credential-free platform
+// defaults (e.g. Claude Git Bash path / hasCompletedOnboarding, Codex Windows sandbox)
+// after standalone install flows. Errors (such as corrupt pre-existing user configs)
+// emit a warning rather than failing an already-completed CLI installation.
+func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) {
+	if adapter == nil {
+		return
+	}
+	meta := adapter.Meta()
+	targetOS := e.resolvedTargetOS(rep)
+	deps := e.agentRuntimeDeps(adapter, nil, nil, targetOS, nil)
+	w, err := adapter.Config(deps)
+	if err != nil || w == nil {
+		if err != nil {
+			e.UI.Warn(i18n.Tf("初始化 %s 平台底座配置跳过：%v", "Skipped %s baseline config initialization: %v", meta.DisplayName, err))
+		}
+		return
+	}
+	bw, ok := w.(config.BaselineWriter)
+	if !ok {
+		return
+	}
+
+	var gitBashPath string
+	if strings.EqualFold(targetOS, "windows") && meta.NeedsGitBash {
+		if det != nil && det.CompanionFound && strings.TrimSpace(det.CompanionPath) != "" {
+			gitBashPath = strings.TrimSpace(det.CompanionPath)
+		} else {
+			gitBashPath = e.managedGitBashForWrite(targetOS, meta.NeedsGitBash)
+		}
+	}
+
+	res, err := bw.EnsureBaseline(config.BaselineOptions{
+		TargetOS:    targetOS,
+		GitBashPath: gitBashPath,
+	})
+	if err != nil {
+		e.UI.Warn(i18n.Tf(
+			"未能自动初始化 %s 平台底座配置（不影响 CLI 安装）：%v",
+			"Could not initialize %s baseline configuration (CLI installation still succeeded): %v",
+			meta.DisplayName, err,
+		))
+		return
+	}
+	if res == nil || len(res.WrittenPaths) == 0 {
+		return
+	}
+	if res.BackupDir != "" {
+		if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
+			ag := st.EnsureAgent(meta.ID)
+			if ag.ConfigHome == "" {
+				if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+					ag.ConfigHome = cfgHome
+				}
+			}
+			ag.BackupDir = res.BackupDir
+			_ = state.Save(e.AppHome, st)
+		}
+	}
+	e.UI.OK(i18n.Tf("已初始化 %s 平台底座配置（卸载时自动还原）", "Initialized %s baseline configuration (automatically reverted on uninstall)", meta.DisplayName))
 }
 
 func (e *Engine) progressLogger(label string) func(done, total int64) {
@@ -166,8 +233,8 @@ func (e *Engine) recordManagedRuntimePath(
 ) error {
 	rt := st.EnsureRuntime(runtimeName)
 	rt.InstallDir = installDir
-	if rt.Version == "" {
-		rt.Version = version
+	if v := strings.TrimSpace(version); v != "" {
+		rt.Version = v
 	}
 	for _, p := range added {
 		st.AddRuntimePathEntry(runtimeName, p)
@@ -228,20 +295,58 @@ func (e *Engine) runInstallForAgent(
 	usingManagedNode := false
 
 	if minNode > 0 {
-		if !rep.NodeFound || rep.NodeMajor < minNode {
-			e.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
+		var requiredEngine string
+		needNpmInstall := meta.NpmPackage != "" && (det == nil || !det.Installed || det.NeedsInstall)
+		if needNpmInstall && (e.Runner == nil || strings.TrimSpace(e.NpmRegistry) != "") {
+			if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, e.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
+				requiredEngine = strings.TrimSpace(npmMeta.NodeEngine)
+			}
+		}
+
+		needNodeInstall := !rep.NodeFound || rep.NodeMajor < minNode
+		needNodeUpgrade := false
+		if !needNodeInstall && requiredEngine != "" {
+			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, rep.NodeVersion); parseOK && !matched {
+				if !strings.EqualFold(targetOS, "windows") {
+					return rep, det, &ui.UserError{
+						Title: i18n.Tf("当前 Node.js 版本不满足 %s 最新版要求", "Current Node.js version does not satisfy %s requirements", meta.DisplayName),
+						Cause: i18n.Tf(
+							"%s（%s）要求 Node.js %s，但当前检测到 %s。",
+							"%s (%s) requires Node.js %s, but %s was detected.",
+							meta.DisplayName, meta.NpmPackage, requiredEngine, rep.NodeVersion,
+						),
+						Fix: []string{
+							i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", requiredEngine),
+						},
+					}
+				}
+				needNodeUpgrade = true
+			}
+		}
+
+		if needNodeInstall || needNodeUpgrade {
+			if needNodeUpgrade {
+				e.UI.Info(i18n.Tf(
+					"%s 最新版要求 Node.js %s（当前为 %s），正在自动升级托管便携版 Node.js...",
+					"%s requires Node.js %s (current: %s); automatically upgrading managed portable Node.js...",
+					meta.DisplayName, requiredEngine, rep.NodeVersion,
+				))
+			} else {
+				e.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
+			}
 			nodeInst := &install.NodeInstaller{
-				AppHome:       e.AppHome,
-				State:         st,
-				UsedByAgent:   meta.ID,
-				MirrorBaseURL: e.NodeMirrorBase,
-				HTTPClient:    dlClient,
-				ProxyConfig:   &proxyCfg,
-				PathStore:     userStore,
-				Runner:        e.Runner,
-				TargetOS:      rep.OS.GOOS,
-				TargetArch:    rep.OS.GOARCH,
-				Progress:      e.progressLogger(i18n.T("下载进度", "Download progress")),
+				AppHome:        e.AppHome,
+				State:          st,
+				UsedByAgent:    meta.ID,
+				MirrorBaseURL:  e.NodeMirrorBase,
+				HTTPClient:     dlClient,
+				ProxyConfig:    &proxyCfg,
+				PathStore:      userStore,
+				Runner:         e.Runner,
+				TargetOS:       rep.OS.GOOS,
+				TargetArch:     rep.OS.GOARCH,
+				RequiredEngine: requiredEngine,
+				Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
 			}
 			if err := nodeInst.Install(ctx); err != nil {
 				return rep, det, err
@@ -256,7 +361,11 @@ func (e *Engine) runInstallForAgent(
 			if nodeDir == "" {
 				nodeDir = managedNodeDir
 			}
-			e.UI.OK(i18n.T("便携版 Node.js 安装并校验通过：", "Portable Node.js installed and verified: ") + nodeRT.Version)
+			if needNodeUpgrade {
+				e.UI.OK(i18n.T("托管便携版 Node.js 已升级并校验通过：", "Managed portable Node.js upgraded and verified: ") + nodeRT.Version)
+			} else {
+				e.UI.OK(i18n.T("便携版 Node.js 安装并校验通过：", "Portable Node.js installed and verified: ") + nodeRT.Version)
+			}
 			if shadow, shadowed := install.CheckPathShadowingWithStores("node", nodeDir, machineStore, userStore); shadowed {
 				e.UI.Warn(i18n.Tf(
 					"检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。",
