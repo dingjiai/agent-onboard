@@ -2018,12 +2018,12 @@ try {
     New-Item -ItemType Directory -Force -Path $zipSrcDir | Out-Null
     Copy-Item -LiteralPath $exe015 -Destination "$zipSrcDir\agent-onboard.exe" -Force
     $zipPkg = "$aoDir\agent-onboard_v0.2.0_windows_amd64.zip"
-    $origProgPref = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
+    $origProgPref = $global:ProgressPreference
+    $global:ProgressPreference = 'SilentlyContinue'
     try {
         Compress-Archive -Path "$zipSrcDir\agent-onboard.exe" -DestinationPath $zipPkg -Force
     } finally {
-        $ProgressPreference = $origProgPref
+        $global:ProgressPreference = $origProgPref
     }
     $exeSha = (Get-FileHash -LiteralPath $exe015 -Algorithm SHA256).Hash.ToLowerInvariant()
     $zipSha = (Get-FileHash -LiteralPath $zipPkg -Algorithm SHA256).Hash.ToLowerInvariant()

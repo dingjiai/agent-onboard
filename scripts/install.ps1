@@ -651,8 +651,8 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
     $langMode = "$($ExecutionContext.SessionState.LanguageMode)"
     $origSecProto = $null
     $changedSecProto = $false
-    $origProgressPref = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
+    $origProgressPref = $global:ProgressPreference
+    $global:ProgressPreference = 'SilentlyContinue'
     $netState = @{
         DirectMode      = 'none'
         OrigWebProxy    = $null
@@ -935,7 +935,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         Write-Host "  curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $primaryBase/install.ps1 | Out-String | iex" -ForegroundColor Yellow
         Write-Host "On Windows 10 (curl 7.55.1 lacks --doh-url) or if curl fails, download the .zip/.exe manually from https://github.com/$repo/releases" -ForegroundColor Yellow
     } finally {
-        $ProgressPreference = $origProgressPref
+        $global:ProgressPreference = $origProgressPref
         if ($netState['ChangedWebProxy']) {
             try {
                 [Net.WebRequest]::DefaultWebProxy = $netState['OrigWebProxy']
