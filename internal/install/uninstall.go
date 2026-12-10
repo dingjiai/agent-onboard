@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
@@ -75,7 +76,7 @@ func removeManagedRuntimeDir(appHome, runtimeID, rtDir string, tryRemoveParent b
 		return nil
 	}
 	if err := fsutil.RemoveStrictDescendant(appHome, rtDir); err != nil {
-		return fmt.Errorf("删除托管运行时 %s 目录失败：%w", runtimeID, err)
+		return fmt.Errorf(i18n.T("删除托管运行时 %s 目录失败：%w", "failed to remove managed runtime %s directory: %w"), runtimeID, err)
 	}
 	_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".old")
 	_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".staging")
@@ -91,7 +92,7 @@ func removeManagedRuntimeDir(appHome, runtimeID, rtDir string, tryRemoveParent b
 func uninstallAgentCore(appHome, agentID string, st *state.State, pathStore PathStore) ([]string, error) {
 	if ag := st.Agents[agentID]; ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
-			return nil, fmt.Errorf("拒绝删除越界托管 %s 目录：%w", agentID, err)
+			return nil, fmt.Errorf(i18n.T("拒绝删除越界托管 %s 目录：%w", "refusing to delete out-of-bounds managed %s directory: %w"), agentID, err)
 		}
 	}
 
@@ -100,7 +101,7 @@ func uninstallAgentCore(appHome, agentID string, st *state.State, pathStore Path
 		if ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 			targetDir := strings.TrimSpace(ag.InstallDir)
 			if err := fsutil.RemoveStrictDescendant(appHome, targetDir); err != nil {
-				return nil, fmt.Errorf("删除托管 %s 目录失败：%w", agentID, err)
+				return nil, fmt.Errorf(i18n.T("删除托管 %s 目录失败：%w", "failed to remove managed %s directory: %w"), agentID, err)
 			}
 			parentDir := filepath.Dir(targetDir)
 			if _, pErr := fsutil.EnsureStrictDescendant(appHome, parentDir); pErr == nil {
@@ -117,7 +118,7 @@ func uninstallAgentCore(appHome, agentID string, st *state.State, pathStore Path
 	exclusiveAgentPaths := st.ExclusivePathEntriesForAgent(agentID)
 	if len(exclusiveAgentPaths) > 0 {
 		if err := RemoveUserPathEntries(pathStore, exclusiveAgentPaths); err != nil {
-			return nil, fmt.Errorf("清理 %s 独占用户级 PATH 失败：%w", agentID, err)
+			return nil, fmt.Errorf(i18n.T("清理 %s 独占用户级 PATH 失败：%w", "failed to clean up exclusive user PATH entries for %s: %w"), agentID, err)
 		}
 	}
 	return candidateRuntimes, nil
@@ -131,7 +132,7 @@ func UninstallAgentOnly(appHome, agentID string, st *state.State, opts Uninstall
 	}
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return fmt.Errorf("未指定要卸载的 Agent ID")
+		return fmt.Errorf(i18n.T("未指定要卸载的 Agent ID", "no Agent ID specified for uninstall"))
 	}
 	pathStore := opts.PathStore
 	if pathStore == nil {
@@ -142,7 +143,7 @@ func UninstallAgentOnly(appHome, agentID string, st *state.State, opts Uninstall
 	}
 	st.RemoveAgent(agentID)
 	if err := state.Save(appHome, st); err != nil {
-		return fmt.Errorf("保存卸载后状态失败：%w", err)
+		return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
 	}
 	return nil
 }
@@ -153,7 +154,7 @@ func UninstallAgentOnly(appHome, agentID string, st *state.State, opts Uninstall
 func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEntries []string, st *state.State, opts UninstallOptions) error {
 	runtimeID = strings.TrimSpace(runtimeID)
 	if runtimeID == "" {
-		return fmt.Errorf("未指定要卸载的运行时 ID")
+		return fmt.Errorf(i18n.T("未指定要卸载的运行时 ID", "no runtime ID specified for uninstall"))
 	}
 
 	var rtDir string
@@ -168,7 +169,7 @@ func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEn
 
 	if rtDir != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, rtDir); err != nil {
-			return fmt.Errorf("拒绝删除越界托管运行时 %s 目录：%w", runtimeID, err)
+			return fmt.Errorf(i18n.T("拒绝删除越界托管运行时 %s 目录：%w", "refusing to delete out-of-bounds managed runtime %s directory: %w"), runtimeID, err)
 		}
 	}
 
@@ -201,14 +202,14 @@ func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEn
 
 	if len(exclusivePaths) > 0 {
 		if err := RemoveUserPathEntries(pathStore, exclusivePaths); err != nil {
-			return fmt.Errorf("清理运行时 %s 独占用户级 PATH 失败：%w", runtimeID, err)
+			return fmt.Errorf(i18n.T("清理运行时 %s 独占用户级 PATH 失败：%w", "failed to clean up exclusive user PATH entries for runtime %s: %w"), runtimeID, err)
 		}
 	}
 
 	if st != nil {
 		st.RemoveRuntime(runtimeID)
 		if err := state.Save(appHome, st); err != nil {
-			return fmt.Errorf("保存卸载后状态失败：%w", err)
+			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
 		}
 	}
 	return nil
@@ -223,7 +224,7 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 	}
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return false, fmt.Errorf("未指定要卸载的 Agent ID")
+		return false, fmt.Errorf(i18n.T("未指定要卸载的 Agent ID", "no Agent ID specified for uninstall"))
 	}
 	pathStore := opts.PathStore
 	if pathStore == nil {
@@ -272,7 +273,7 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 		exclusiveRTPaths := st.ExclusivePathEntriesForRuntime(rtID)
 		if len(exclusiveRTPaths) > 0 {
 			if err := RemoveUserPathEntries(pathStore, exclusiveRTPaths); err != nil {
-				return false, fmt.Errorf("清理运行时 %s 独占用户级 PATH 失败：%w", rtID, err)
+				return false, fmt.Errorf(i18n.T("清理运行时 %s 独占用户级 PATH 失败：%w", "failed to clean up exclusive user PATH entries for runtime %s: %w"), rtID, err)
 			}
 		}
 		st.RemoveRuntime(rtID)
@@ -287,26 +288,26 @@ func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.Stat
 	}
 
 	if err := state.Save(appHome, st); err != nil {
-		return false, fmt.Errorf("保存卸载后状态失败：%w", err)
+		return false, fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
 	}
 	return false, nil
 }
 
 func validateCleanUninstallTargets(appHome string, st *state.State, binDir string) error {
 	if _, err := fsutil.EnsureStrictDescendant(appHome, binDir); err != nil {
-		return fmt.Errorf("拒绝清理越界托管 bin 目录：%w", err)
+		return fmt.Errorf(i18n.T("拒绝清理越界托管 bin 目录：%w", "refusing to clean up out-of-bounds managed bin directory: %w"), err)
 	}
 	for id, ag := range st.Agents {
 		if ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 			if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
-				return fmt.Errorf("拒绝删除越界托管 %s 目录：%w", id, err)
+				return fmt.Errorf(i18n.T("拒绝删除越界托管 %s 目录：%w", "refusing to delete out-of-bounds managed %s directory: %w"), id, err)
 			}
 		}
 	}
 	for id, rt := range st.Runtimes {
 		if rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
 			if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(rt.InstallDir)); err != nil {
-				return fmt.Errorf("拒绝删除越界托管运行时 %s 目录：%w", id, err)
+				return fmt.Errorf(i18n.T("拒绝删除越界托管运行时 %s 目录：%w", "refusing to delete out-of-bounds managed runtime %s directory: %w"), id, err)
 			}
 		}
 	}
@@ -339,7 +340,7 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	}
 	if len(pathEntries) > 0 {
 		if err := RemoveUserPathEntries(pathStore, pathEntries); err != nil {
-			return fmt.Errorf("清理用户级 PATH 失败：%w", err)
+			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
 		}
 		st.SelfPathEntries = nil
 	}
@@ -347,7 +348,7 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	for id, ag := range st.Agents {
 		if ag != nil && ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) != "" {
 			if err := fsutil.RemoveStrictDescendant(appHome, strings.TrimSpace(ag.InstallDir)); err != nil {
-				return fmt.Errorf("删除托管 %s 目录失败：%w", id, err)
+				return fmt.Errorf(i18n.T("删除托管 %s 目录失败：%w", "failed to remove managed %s directory: %w"), id, err)
 			}
 		}
 		st.RemoveAgent(id)
@@ -393,13 +394,13 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 			deferredFn = defaultDeferredSelfDelete
 		}
 		if err := deferredFn(filepath.Clean(currentExe), filepath.Clean(binDir), filepath.Clean(appHome)); err != nil {
-			return fmt.Errorf("安排延迟清理程序目录失败：%w", err)
+			return fmt.Errorf(i18n.T("安排延迟清理程序目录失败：%w", "failed to schedule deferred cleanup of application directory: %w"), err)
 		}
 		return nil
 	}
 
 	if err := fsutil.RemoveStrictDescendant(appHome, binDir); err != nil {
-		return fmt.Errorf("清理托管程序目录失败：%w", err)
+		return fmt.Errorf(i18n.T("清理托管程序目录失败：%w", "failed to clean up managed application directory: %w"), err)
 	}
 	_ = os.Remove(appHome)
 	return nil

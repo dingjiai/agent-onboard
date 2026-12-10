@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
@@ -82,7 +83,7 @@ func ResolveProxyWith(
 			if cand != "" {
 				if _, err := parseProxyURL(cand); err != nil {
 					alive = false
-					warning = redact.ScrubText(fmt.Sprintf("环境变量代理配置无效或协议不受支持（%v）。", err))
+					warning = redact.ScrubText(i18n.Tf("环境变量代理配置无效或协议不受支持（%v）。", "Invalid or unsupported environment proxy configuration (%v).", err))
 					break
 				}
 			}
@@ -123,14 +124,14 @@ func ResolveProxyWith(
 					Mode: ProxyModeWinINETDead, Source: "direct",
 					HTTPProxy: safeHTTP, HTTPSProxy: safeHTTPS, Bypass: bypass, AutoConfigURL: safePAC,
 					Alive: false, ProbeTarget: safeHP,
-					Warning: redact.ScrubText(fmt.Sprintf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", safeHP)),
+					Warning: redact.ScrubText(i18n.Tf("检测到 Windows 系统代理（%s）但端口无响应（可能代理软件已关闭），已自动回退直连。", "Detected Windows system proxy (%s) but port is unreachable (proxy client may be stopped); fell back to direct connection.", safeHP)),
 				}
 			}
 		}
 		if safePAC != "" {
 			return ProxyConfig{
 				Mode: ProxyModeDirect, Source: "direct", AutoConfigURL: safePAC, Alive: true,
-				Warning: redact.ScrubText(fmt.Sprintf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", safePAC)),
+				Warning: redact.ScrubText(i18n.Tf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", "Detected Windows PAC auto-proxy (%s); using direct connection by default. Set HTTP_PROXY/HTTPS_PROXY if needed.", safePAC)),
 			}
 		}
 	}
@@ -322,14 +323,14 @@ func parseProxyURL(raw string) (*url.URL, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("无效的代理地址：%s", safeDisp)
+		return nil, fmt.Errorf(i18n.T("无效的代理地址：%s", "invalid proxy address: %s"), safeDisp)
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	switch u.Scheme {
 	case "http", "https", "socks5", "socks5h":
 		return u, nil
 	default:
-		return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http、https、socks5、socks5h）：%s", u.Scheme, safeDisp)
+		return nil, fmt.Errorf(i18n.T("不支持的代理协议 %q（仅支持 http、https、socks5、socks5h）：%s", "unsupported proxy protocol %q (supported: http, https, socks5, socks5h): %s"), u.Scheme, safeDisp)
 	}
 }
 

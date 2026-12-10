@@ -3,7 +3,6 @@ package claude
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"runtime"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -59,11 +59,11 @@ func (a *Adapter) Meta() agent.Meta {
 	return agent.Meta{
 		ID:                 AgentID,
 		DisplayName:        "Claude Code",
-		ShortDesc:          "Anthropic 协议 · 长上下文编程助手",
+		ShortDesc:          i18n.T("Anthropic 协议 · 长上下文编程助手", "Anthropic protocol · Long-context coding assistant"),
 		BinaryName:         BinaryName,
 		NpmPackage:         NpmPackage,
 		ManagedSubdir:      ManagedSubdir,
-		InstallSourceLabel: "国内 npm 镜像",
+		InstallSourceLabel: i18n.T("国内 npm 镜像", "npm mirror"),
 		MinNodeMajor:       MinNodeMajor,
 		NeedsGitBash:       true,
 		Protocol:           provider.ProtocolAnthropicMessages,
@@ -111,26 +111,35 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *dete
 	targetOS := resolveTargetOS(host, deps)
 	if strings.EqualFold(targetOS, "windows") {
 		bashPath, found := a.findGitBash(ctx, deps)
+		checkName := gitBashCheckDisplayName()
 		if found {
 			res.CompanionFound = true
 			res.CompanionPath = bashPath
 			res.CompanionVersion = ProbeGitBashVersion(ctx, deps.AppHome, bashPath)
-			detail := fmt.Sprintf("已检测到 Git Bash（%s）", bashPath)
+			detail := i18n.Tf("已检测到 Git Bash（%s）", "Git Bash detected (%s)", bashPath)
 			if res.CompanionVersion != "" {
-				detail = fmt.Sprintf("已检测到 Git Bash %s（%s）", res.CompanionVersion, bashPath)
+				detail = i18n.Tf("已检测到 Git Bash %s（%s）", "Git Bash %s detected (%s)", res.CompanionVersion, bashPath)
 			}
 			res.CheckItems = append(res.CheckItems, detect.CheckItem{
-				Name:   gitBashCheckName,
+				ID:     gitBashCheckID,
+				Name:   checkName,
 				Status: detect.StatusPass,
 				Detail: detail,
 			})
 		} else {
 			res.CompanionFound = false
 			notice := detect.CheckItem{
-				Name:     gitBashCheckName,
-				Status:   detect.StatusWarn,
-				Detail:   "未检测到 Git for Windows（Git Bash）；安装阶段将自动从国内镜像配置免管理员便携版 Git Bash。",
-				Fix:      "运行 agent-onboard install --agent claude 自动配置便携版 Git Bash，或前往 https://npmmirror.com/mirrors/git-for-windows/（官方 https://git-scm.com/downloads/win）手动安装。",
+				ID:     gitBashCheckID,
+				Name:   checkName,
+				Status: detect.StatusWarn,
+				Detail: i18n.T(
+					"未检测到 Git for Windows（Git Bash）；安装阶段将自动从国内镜像配置免管理员便携版 Git Bash。",
+					"Git for Windows (Git Bash) not detected; a portable Git Bash will be installed automatically without admin privileges.",
+				),
+				Fix: i18n.T(
+					"运行 agent-onboard install --agent claude 自动配置便携版 Git Bash，或前往 https://npmmirror.com/mirrors/git-for-windows/（官方 https://git-scm.com/downloads/win）手动安装。",
+					"Run `agent-onboard install --agent claude` to install portable Git Bash automatically, or install manually from https://git-scm.com/downloads/win (mirror: https://npmmirror.com/mirrors/git-for-windows/).",
+				),
 				Blocking: false,
 			}
 			res.CheckItems = append(res.CheckItems, notice)
@@ -178,7 +187,7 @@ func (a *Adapter) RankModels(models []string) []string {
 // Verify runs a minimal live Anthropic Messages probe honoring cfg.AuthMode (x-api-key or Bearer).
 func (a *Adapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *config.CurrentConfig) (*verify.ProbeResult, error) {
 	if cfg == nil {
-		return nil, errors.New("Claude Code 配置为空，无法执行验活")
+		return nil, errors.New(i18n.T("Claude Code 配置为空，无法执行验活", "Claude Code configuration is empty; cannot verify"))
 	}
 	if deps.ProxyConfig != nil {
 		return verify.ProbeAnthropicMessagesWithAuth(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.AuthMode, *deps.ProxyConfig)
@@ -194,15 +203,15 @@ func (a *Adapter) WrapUpHints(det *agent.DetectResult, writeRes *config.WriteRes
 	}
 	info := agent.WrapUpInfo{
 		LaunchCommand:    BinaryName,
-		SamplePrompt:     "帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释",
-		ExtraLaunchNotes: config.CollectWrapUpNotes(DefaultRules, applied),
+		SamplePrompt:     i18n.T("帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释", "Summarize the files in the current directory in plain English"),
+		ExtraLaunchNotes: config.CollectWrapUpNotes(DefaultRules(), applied),
 	}
 
 	if hasMissingGitBashWarning(det) {
 		info.PrereqWarnings = []string{
-			"[提示] 当前未检测到 Git for Windows（Git Bash），Claude Code 在 Windows 上运行依赖它：",
-			" • 请先前往 https://npmmirror.com/mirrors/git-for-windows/ 或 https://git-scm.com/downloads/win 安装 Git（一路默认下一步即可）",
-			" • 装完后新开终端输入 claude 即可使用，无需重新运行本工具",
+			i18n.T("[提示] 当前未检测到 Git for Windows（Git Bash），Claude Code 在 Windows 上运行依赖它：", "[Note] Git for Windows (Git Bash) is not detected; Claude Code requires it on Windows:"),
+			i18n.T(" • 请先前往 https://npmmirror.com/mirrors/git-for-windows/ 或 https://git-scm.com/downloads/win 安装 Git（一路默认下一步即可）", " • Install Git from https://git-scm.com/downloads/win (or mirror https://npmmirror.com/mirrors/git-for-windows/) using default options."),
+			i18n.T(" • 装完后新开终端输入 claude 即可使用，无需重新运行本工具", " • Then open a new terminal and run `claude`; no need to re-run this tool."),
 		}
 	}
 

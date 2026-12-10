@@ -14,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -122,6 +123,7 @@ type InstalledEnvItem struct {
 // both the CLI modular menu and the lightweight GUI workbench.
 type DeviceSummary struct {
 	Version           string              `json:"version"`
+	Locale            string              `json:"locale"`
 	Agents            []AgentConfigStatus `json:"agents"`
 	InstalledEnv      []InstalledEnvItem  `json:"installed_env,omitempty"`
 	CanFullUninstall  bool                `json:"can_full_uninstall"`
@@ -151,6 +153,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 
 	summary := &DeviceSummary{
 		Version: e.Version,
+		Locale:  i18n.Current(),
 	}
 	osName := strings.TrimSpace(rep.OS.Display)
 	if osName == "" {
@@ -174,6 +177,10 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	var agentCoreItems []SummaryItem
+	coreDupIDs := map[string]struct{}{
+		detect.CheckIDOS:   {},
+		detect.CheckIDNode: {},
+	}
 	coreDupNames := map[string]struct{}{
 		"操作系统":                 {},
 		detect.CheckNameNodeJS: {},
@@ -227,6 +234,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, stState, rep, st)
 		summary.Agents = append(summary.Agents, st)
 
+		coreDupIDs["agent_cli:"+meta.ID] = struct{}{}
 		coreDupNames[meta.DisplayName] = struct{}{}
 		if !strings.HasSuffix(meta.DisplayName, " CLI") {
 			coreDupNames[meta.DisplayName+" CLI"] = struct{}{}
@@ -238,11 +246,12 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			cliItem.Subtext = st.BinaryPath
 		} else {
 			cliItem.Status = string(ui.StatusMuted)
-			cliItem.Value = "未安装"
+			cliItem.Value = i18n.T("未安装", "Not installed")
 		}
 		agentCoreItems = append(agentCoreItems, cliItem)
 
 		if comp := meta.Companion; comp != nil {
+			coreDupIDs["agent_companion:"+comp.ID] = struct{}{}
 			coreDupNames[comp.DisplayName] = struct{}{}
 			coreDupNames[comp.Name] = struct{}{}
 			compItem := SummaryItem{
@@ -252,14 +261,14 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			if st.CompanionFound {
 				compItem.Status = string(ui.StatusOK)
 				if st.CompanionVersion != "" {
-					compItem.Value = "已安装 " + st.CompanionVersion + "（桌面端）"
+					compItem.Value = i18n.Tf("已安装 %s（桌面端）", "Installed %s (Desktop)", st.CompanionVersion)
 				} else {
-					compItem.Value = "已安装（桌面端）"
+					compItem.Value = i18n.T("已安装（桌面端）", "Installed (Desktop)")
 				}
 				compItem.Subtext = st.CompanionPath
 			} else {
 				compItem.Status = string(ui.StatusMuted)
-				compItem.Value = "未安装"
+				compItem.Value = i18n.T("未安装", "Not installed")
 			}
 			agentCoreItems = append(agentCoreItems, compItem)
 		}
@@ -277,7 +286,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 	summary.CoreItems = append(summary.CoreItems, SummaryItem{
 		Key:    "os",
-		Label:  "操作系统",
+		Label:  i18n.T("操作系统", "OS"),
 		Status: osStatus,
 		Value:  osValue,
 	})
@@ -289,13 +298,13 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			nodeItem.Value = rep.NodeVersion
 		} else {
 			nodeItem.Status = string(ui.StatusWarn)
-			nodeItem.Value = fmt.Sprintf("%s（低于推荐 v18）", rep.NodeVersion)
+			nodeItem.Value = i18n.Tf("%s（低于推荐 v18）", "%s (below recommended v18)", rep.NodeVersion)
 		}
 		nodeItem.Subtext = rep.NodePath
 	} else {
 		nodeItem.Status = string(ui.StatusMuted)
-		nodeItem.Value = "未安装"
-		nodeItem.Subtext = "安装 CLI 时会自动补齐便携版"
+		nodeItem.Value = i18n.T("未安装", "Not installed")
+		nodeItem.Subtext = i18n.T("安装 CLI 时会自动补齐便携版", "Portable Node LTS will be installed automatically with the CLI")
 	}
 	summary.CoreItems = append(summary.CoreItems, nodeItem)
 	summary.CoreItems = append(summary.CoreItems, agentCoreItems...)
@@ -303,6 +312,11 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 
 	// Collect collapsible advanced details (disk, clock, proxy, mirror, permissions, Windows security, Git Bash, etc.)
 	for _, item := range rep.Items {
+		if item.ID != "" {
+			if _, dup := coreDupIDs[item.ID]; dup {
+				continue
+			}
+		}
 		if _, dup := coreDupNames[strings.TrimSpace(item.Name)]; dup {
 			continue
 		}
@@ -576,14 +590,14 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, stSt
 					dep.Ready = true
 					dep.Detail = dep.Version
 					if dep.Detail == "" {
-						dep.Detail = "已就绪"
+						dep.Detail = i18n.T("已就绪", "Ready")
 					}
 				} else {
 					dep.Warn = true
-					dep.Detail = fmt.Sprintf("%s（需 ≥v%d）", dep.Version, meta.MinNodeMajor)
+					dep.Detail = i18n.Tf("%s（需 ≥v%d）", "%s (requires v%d+)", dep.Version, meta.MinNodeMajor)
 				}
 			} else {
-				dep.Detail = "未安装"
+				dep.Detail = i18n.T("未安装", "Not installed")
 			}
 			cs.Dependencies = append(cs.Dependencies, dep)
 		}
@@ -595,10 +609,10 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, stSt
 				if dep.Version != "" {
 					dep.Detail = dep.Version
 				} else {
-					dep.Detail = "已就绪"
+					dep.Detail = i18n.T("已就绪", "Ready")
 				}
 			} else {
-				dep.Detail = "未安装"
+				dep.Detail = i18n.T("未安装", "Not installed")
 			}
 			cs.Dependencies = append(cs.Dependencies, dep)
 		}
@@ -611,15 +625,15 @@ func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, stSt
 func formatInstalledVersion(ver string) string {
 	trimmed := strings.TrimSpace(ver)
 	if trimmed == "" {
-		return "已安装"
+		return i18n.T("已安装", "Installed")
 	}
-	return "已安装 " + trimmed
+	return i18n.T("已安装 ", "Installed ") + trimmed
 }
 
 func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 	item := SummaryItem{
 		Key:   "config_key",
-		Label: "配置与密钥",
+		Label: i18n.T("配置与密钥", "Config & API Key"),
 	}
 	var readyParts []string
 	var partialParts []string
@@ -629,7 +643,7 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 		short := strings.TrimSpace(strings.TrimSuffix(ag.DisplayName, " CLI"))
 		switch {
 		case ag.Configured && ag.KeyConfigured:
-			readyParts = append(readyParts, short+" 已就绪")
+			readyParts = append(readyParts, short+i18n.T(" 已就绪", " Ready"))
 			desc := short
 			if ag.Model != "" {
 				desc += " " + ag.Model
@@ -640,9 +654,9 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 			subParts = append(subParts, desc)
 		case ag.ConfigExists || len(ag.EnvKeyVars) > 0:
 			if len(ag.EnvKeyVars) > 0 && !ag.ConfigExists {
-				partialParts = append(partialParts, short+" 仅环境变量("+strings.Join(ag.EnvKeyVars, ",")+")")
+				partialParts = append(partialParts, short+i18n.T(" 仅环境变量(", " env only (")+strings.Join(ag.EnvKeyVars, ",")+")")
 			} else {
-				partialParts = append(partialParts, short+" 配置不完整")
+				partialParts = append(partialParts, short+i18n.T(" 配置不完整", " incomplete"))
 			}
 		}
 	}
@@ -659,7 +673,7 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 		item.Value = strings.Join(partialParts, " · ")
 	default:
 		item.Status = string(ui.StatusMuted)
-		item.Value = "未配置（无本地配置与密钥）"
+		item.Value = i18n.T("未配置（无本地配置与密钥）", "Not configured (no local config or API key)")
 	}
 
 	if len(subParts) > 0 {
@@ -721,22 +735,34 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 		}
 	}
 
-	e.UI.CardStart("设备环境检测（纯只读）")
+	e.UI.CardStart(i18n.T("设备环境检测（纯只读）", "Device Environment (Read-Only)"))
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
 
 	if !showAdvanced {
 		if summary.AdvancedFailCount > 0 {
-			e.UI.Fail(fmt.Sprintf("高级详情中有 %d 项异常、%d 项提醒（如权限/网络/系统安全），输入 d 可展开查看。", summary.AdvancedFailCount, summary.AdvancedWarnCount))
+			e.UI.Fail(i18n.Tf(
+				"高级详情中有 %d 项异常、%d 项提醒（如权限/网络/系统安全），输入 d 可展开查看。",
+				"Advanced details: %d failed, %d warnings (permissions/network/security). Press d to expand.",
+				summary.AdvancedFailCount, summary.AdvancedWarnCount,
+			))
 		} else if summary.AdvancedWarnCount > 0 {
-			e.UI.Warn(fmt.Sprintf("高级详情中有 %d 项提醒（如磁盘/代理/系统策略），输入 d 可展开查看。", summary.AdvancedWarnCount))
+			e.UI.Warn(i18n.Tf(
+				"高级详情中有 %d 项提醒（如磁盘/代理/系统策略），输入 d 可展开查看。",
+				"Advanced details: %d warnings (disk/proxy/policy). Press d to expand.",
+				summary.AdvancedWarnCount,
+			))
 		} else if len(summary.AdvancedItems) > 0 {
-			e.UI.Muted(fmt.Sprintf("高级详情（网络镜像、磁盘、权限、系统安全等 %d 项）全部正常，输入 d 可展开查看。", len(summary.AdvancedItems)))
+			e.UI.Muted(i18n.Tf(
+				"高级详情（网络镜像、磁盘、权限、系统安全等 %d 项）全部正常，输入 d 可展开查看。",
+				"Advanced details (%d checks: mirror, disk, permissions, security) all passed. Press d to expand.",
+				len(summary.AdvancedItems),
+			))
 		}
 		return
 	}
 
-	e.UI.CardStart("高级检测详情")
+	e.UI.CardStart(i18n.T("高级检测详情", "Advanced Diagnostics"))
 	advRows := make([]ui.CardRow, 0, len(summary.AdvancedItems))
 	for _, it := range summary.AdvancedItems {
 		st := ui.StatusOK
@@ -756,7 +782,7 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 	e.UI.CardEnd()
 
 	if summary.PrimaryFix != "" {
-		e.UI.Warn("主要建议：" + summary.PrimaryFix)
+		e.UI.Warn(i18n.T("主要建议：", "Primary fix: ") + summary.PrimaryFix)
 		for _, fix := range summary.OtherFixes {
 			e.UI.Muted("  • " + fix)
 		}
@@ -768,30 +794,30 @@ func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
 	st := ui.StatusMuted
 
 	if !cl.Installed {
-		val = "未安装"
+		val = i18n.T("未安装", "Not installed")
 		st = ui.StatusMuted
 	} else {
 		ver := strings.TrimSpace(cl.Version)
-		baseLabel := "已安装"
+		baseLabel := i18n.T("已安装", "Installed")
 		if ver != "" {
-			baseLabel = ver + " [已安装]"
+			baseLabel = ver + i18n.T(" [已安装]", " [Installed]")
 		}
 		switch {
 		case cl.EnvState == EnvStateOutdated && cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
 			if ver != "" {
-				val = fmt.Sprintf("%s  ↑ 可更新至 %s", ver, cl.LatestVersion)
+				val = i18n.Tf("%s  ↑ 可更新至 %s", "%s  ↑ Update to %s", ver, cl.LatestVersion)
 			} else {
-				val = fmt.Sprintf("已安装  ↑ 可更新至 %s", cl.LatestVersion)
+				val = i18n.Tf("已安装  ↑ 可更新至 %s", "Installed  ↑ Update to %s", cl.LatestVersion)
 			}
 			st = ui.StatusWarn
 		case cl.EnvState == EnvStateOutdated:
-			val = baseLabel + "（运行依赖需升级）"
+			val = baseLabel + i18n.T("（运行依赖需升级）", " (dependency update needed)")
 			st = ui.StatusWarn
 		case cl.EnvState == EnvStateMissing:
-			val = baseLabel + "（缺少必需运行依赖）"
+			val = baseLabel + i18n.T("（缺少必需运行依赖）", " (missing required dependency)")
 			st = ui.StatusWarn
 		case !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
-			val = fmt.Sprintf("%s（外部安装，新版 %s）", baseLabel, cl.LatestVersion)
+			val = i18n.Tf("%s（外部安装，新版 %s）", "%s (external, latest %s)", baseLabel, cl.LatestVersion)
 			st = ui.StatusWarn
 		default:
 			val = baseLabel
@@ -809,26 +835,26 @@ func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
 
 func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
 	if len(deps) == 0 {
-		return "运行依赖：免额外依赖"
+		return i18n.T("运行依赖：免额外依赖", "Dependencies: none required")
 	}
 	parts := make([]string, 0, len(deps))
 	for _, d := range deps {
 		icon := "○"
 		if !rich {
-			icon = "[未装]"
+			icon = i18n.T("[未装]", "[Missing]")
 		}
 		switch {
 		case d.Ready:
 			if rich {
 				icon = "✓"
 			} else {
-				icon = "[就绪]"
+				icon = i18n.T("[就绪]", "[Ready]")
 			}
 		case d.Warn:
 			if rich {
 				icon = "⚠"
 			} else {
-				icon = "[偏低]"
+				icon = i18n.T("[偏低]", "[Outdated]")
 			}
 		}
 		detail := strings.TrimSpace(d.Detail)
@@ -838,7 +864,7 @@ func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
 			parts = append(parts, fmt.Sprintf("%s %s", icon, d.Label))
 		}
 	}
-	return "运行依赖：" + strings.Join(parts, " · ")
+	return i18n.T("运行依赖：", "Dependencies: ") + strings.Join(parts, " · ")
 }
 
 func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agents []AgentConfigStatus) []InstalledEnvItem {
@@ -865,7 +891,7 @@ func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agent
 					CanUninstall: cl.Managed,
 				}
 				if !item.Managed {
-					item.BlockReason = "系统已有"
+					item.BlockReason = i18n.T("系统已有", "Pre-existing on system")
 				}
 				clients = append(clients, item)
 			}
@@ -919,12 +945,12 @@ func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agent
 		if !deps[i].Managed {
 			deps[i].UsedBy = nil
 			deps[i].CanUninstall = false
-			deps[i].BlockReason = "系统已有"
+			deps[i].BlockReason = i18n.T("系统已有", "Pre-existing on system")
 			continue
 		}
 		deps[i].CanUninstall = len(deps[i].UsedBy) == 0
 		if len(deps[i].UsedBy) > 0 {
-			deps[i].BlockReason = "供 " + strings.Join(deps[i].UsedBy, " / ") + " 使用中"
+			deps[i].BlockReason = i18n.Tf("供 %s 使用中", "Used by %s", strings.Join(deps[i].UsedBy, " / "))
 		}
 	}
 

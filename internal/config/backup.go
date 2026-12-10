@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -84,7 +85,7 @@ func validateFlatKey(key string) error {
 	trimmed := strings.TrimSpace(key)
 	if trimmed == "" || trimmed != key || trimmed == "." || trimmed == ".." ||
 		strings.ContainsAny(trimmed, `/\:`) || filepath.Base(trimmed) != trimmed {
-		return fmt.Errorf("非法的备份文件名键：%q", key)
+		return fmt.Errorf(i18n.T("非法的备份文件名键：%q", "invalid backup file key: %q"), key)
 	}
 	return nil
 }
@@ -102,17 +103,20 @@ func ReadBackupIndex(backupDir string) (*BackupIndex, error) {
 	}
 	trimmed := bytes.TrimSpace(StripUTF8BOM(raw))
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, fmt.Errorf("%s 不是有效的 JSON 对象", ManifestFile)
+		return nil, fmt.Errorf(i18n.T("%s 不是有效的 JSON 对象", "%s is not a valid JSON object"), ManifestFile)
 	}
 	var idx BackupIndex
 	if err := json.Unmarshal(trimmed, &idx); err != nil {
 		return nil, err
 	}
 	if idx.SchemaVersion > BackupSchemaVersion {
-		return nil, fmt.Errorf("%s 版本（v%d）高于当前工具支持上限（v%d），请升级 agent-onboard 后再还原", ManifestFile, idx.SchemaVersion, BackupSchemaVersion)
+		return nil, fmt.Errorf(
+			i18n.T("%s 版本（v%d）高于当前工具支持上限（v%d），请升级 agent-onboard 后再还原", "%s schema version (v%d) is newer than supported (v%d); please upgrade agent-onboard before restoring"),
+			ManifestFile, idx.SchemaVersion, BackupSchemaVersion,
+		)
 	}
 	if idx.Files == nil {
-		return nil, fmt.Errorf("%s 缺少 files 字段", ManifestFile)
+		return nil, fmt.Errorf(i18n.T("%s 缺少 files 字段", "%s is missing the files field"), ManifestFile)
 	}
 	for k, entry := range idx.Files {
 		if err := validateFlatKey(k); err != nil {
@@ -132,31 +136,31 @@ func ReadBackupIndex(backupDir string) (*BackupIndex, error) {
 func ValidateBackupDir(backupDir, clientDisplayName string) error {
 	label := strings.TrimSpace(clientDisplayName)
 	if label == "" {
-		label = "客户端"
+		label = i18n.T("客户端", "client")
 	}
 	idx, err := ReadBackupIndex(backupDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &ui.UserError{
-				Title: fmt.Sprintf("未找到 %s 配置备份", label),
-				Cause: fmt.Sprintf("备份索引 %s 不存在。", filepath.Join(backupDir, ManifestFile)),
-				Fix:   []string{"只有通过 agent-onboard 写入过的配置才会生成可还原的初始备份。"},
+				Title: i18n.Tf("未找到 %s 配置备份", "No %s config backup found", label),
+				Cause: i18n.Tf("备份索引 %s 不存在。", "Backup manifest %s does not exist.", filepath.Join(backupDir, ManifestFile)),
+				Fix:   []string{i18n.T("只有通过 agent-onboard 写入过的配置才会生成可还原的初始备份。", "Only configurations written by agent-onboard have a restorable initial backup.")},
 				Err:   err,
 			}
 		}
 		return &ui.UserError{
-			Title: fmt.Sprintf("%s 配置备份索引已损坏，无法自动还原", label),
-			Cause: fmt.Sprintf("解析 %s 失败：%v", filepath.Join(backupDir, ManifestFile), err),
-			Fix:   []string{fmt.Sprintf("请手动查看目录 %s 下的 .bak 备份文件进行恢复。", backupDir)},
+			Title: i18n.Tf("%s 配置备份索引已损坏，无法自动还原", "%s config backup manifest is corrupted; cannot restore automatically", label),
+			Cause: i18n.Tf("解析 %s 失败：%v", "Failed to parse %s: %v", filepath.Join(backupDir, ManifestFile), err),
+			Fix:   []string{i18n.Tf("请手动查看目录 %s 下的 .bak 备份文件进行恢复。", "Please inspect the .bak files in %s and restore manually.", backupDir)},
 			Err:   err,
 		}
 	}
 	for key, entry := range idx.Files {
 		if entry.Scope == ScopeUserHome && key != claudeSiblingStateKey {
 			return &ui.UserError{
-				Title: fmt.Sprintf("%s 配置备份目标路径校验未通过", label),
-				Cause: fmt.Sprintf("不允许将 %q 还原到用户主目录作用域", key),
-				Fix:   []string{fmt.Sprintf("请检查备份目录 %s 是否被异常篡改。", backupDir)},
+				Title: i18n.Tf("%s 配置备份目标路径校验未通过", "%s config backup target path validation failed", label),
+				Cause: i18n.Tf("不允许将 %q 还原到用户主目录作用域", "Restoring %q into user home scope is not allowed", key),
+				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
 			}
 		}
 		if entry.OriginalExisted {
@@ -168,9 +172,9 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 			info, sErr := os.Lstat(bakPath)
 			if sErr != nil || !info.Mode().IsRegular() {
 				return &ui.UserError{
-					Title: fmt.Sprintf("缺少 %s 初始备份文件，已中止还原", label),
-					Cause: fmt.Sprintf("未找到有效的备份快照 %s。", bakPath),
-					Fix:   []string{"为避免误删你当前的配置，本次还原已中止，请手动检查配置目录。"},
+					Title: i18n.Tf("缺少 %s 初始备份文件，已中止还原", "Missing initial %s backup file; restore aborted", label),
+					Cause: i18n.Tf("未找到有效的备份快照 %s。", "Valid backup snapshot %s was not found.", bakPath),
+					Fix:   []string{i18n.T("为避免误删你当前的配置，本次还原已中止，请手动检查配置目录。", "Restore was aborted to avoid losing your current config; please inspect the config directory manually.")},
 					Err:   sErr,
 				}
 			}
@@ -184,19 +188,19 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 func CommitFiles(req CommitRequest) (*WriteResult, error) {
 	backupDir := strings.TrimSpace(req.BackupDir)
 	if backupDir == "" {
-		return nil, errors.New("未指定配置备份目录")
+		return nil, errors.New(i18n.T("未指定配置备份目录", "config backup directory is not specified"))
 	}
 
 	existingIdx, err := ReadBackupIndex(backupDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		label := strings.TrimSpace(req.ClientDisplayName)
 		if label == "" {
-			label = "配置"
+			label = i18n.T("配置", "Config")
 		}
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("%s备份索引损坏，已中止写入以保护初始备份", label),
-			Cause: fmt.Sprintf("读取 %s 失败：%v", filepath.Join(backupDir, ManifestFile), err),
-			Fix:   []string{fmt.Sprintf("请先检查并手动备份目录 %s 后再重试。", backupDir)},
+			Title: i18n.Tf("%s备份索引损坏，已中止写入以保护初始备份", "%s backup manifest is corrupted; write aborted to protect the initial backup", label),
+			Cause: i18n.Tf("读取 %s 失败：%v", "Failed to read %s: %v", filepath.Join(backupDir, ManifestFile), err),
+			Fix:   []string{i18n.Tf("请先检查并手动备份目录 %s 后再重试。", "Please inspect and manually back up %s before retrying.", backupDir)},
 			Err:   err,
 		}
 	}
@@ -261,7 +265,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 		if f.OrigExisted {
 			if err := writeAtomicFn(bakPath, f.OrigData, 0o600); err != nil {
-				return nil, fmt.Errorf("写入初始备份文件 %s 失败：%w", bakPath, err)
+				return nil, fmt.Errorf(i18n.T("写入初始备份文件 %s 失败：%w", "failed to write initial backup file %s: %w"), bakPath, err)
 			}
 			nextIdx.Files[f.Key] = BackupFileEntry{
 				Scope:           scope,
@@ -304,7 +308,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 		if err := writeAtomicFn(f.TargetPath, f.NewData, 0o600); err != nil {
 			rollbackApplied()
-			return nil, fmt.Errorf("写入配置文件 %s 失败：%w", f.TargetPath, err)
+			return nil, fmt.Errorf(i18n.T("写入配置文件 %s 失败：%w", "failed to write config file %s: %w"), f.TargetPath, err)
 		}
 		applied = append(applied, appliedWrite{
 			path:        f.TargetPath,
@@ -325,7 +329,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 	}
 	if err := writeAtomicFn(filepath.Join(backupDir, ManifestFile), idxBytes, 0o600); err != nil {
 		rollbackApplied()
-		return nil, fmt.Errorf("写入备份索引 %s 失败：%w", ManifestFile, err)
+		return nil, fmt.Errorf(i18n.T("写入备份索引 %s 失败：%w", "failed to write backup manifest %s: %w"), ManifestFile, err)
 	}
 
 	cleanupNewBackupDir = false
@@ -348,7 +352,7 @@ func resolveRestoreTargetPath(req RestoreRequest, key string, scope TargetScope)
 	case "", ScopeConfigHome:
 		cfgHome := strings.TrimSpace(req.ConfigHome)
 		if cfgHome == "" {
-			return "", errors.New("未指定配置目录，无法还原备份")
+			return "", errors.New(i18n.T("未指定配置目录，无法还原备份", "config directory is not specified; cannot restore backup"))
 		}
 		target := filepath.Join(filepath.Clean(cfgHome), key)
 		if _, err := fsutil.EnsureStrictDescendant(cfgHome, target); err != nil {
@@ -357,11 +361,11 @@ func resolveRestoreTargetPath(req RestoreRequest, key string, scope TargetScope)
 		return target, nil
 	case ScopeUserHome:
 		if key != claudeSiblingStateKey {
-			return "", fmt.Errorf("不允许将 %q 还原到用户主目录作用域", key)
+			return "", fmt.Errorf(i18n.T("不允许将 %q 还原到用户主目录作用域", "restoring %q into user home scope is not allowed"), key)
 		}
 		userHome := strings.TrimSpace(req.UserHome)
 		if userHome == "" {
-			return "", errors.New("无法解析用户主目录以还原 .claude.json")
+			return "", errors.New(i18n.T("无法解析用户主目录以还原 .claude.json", "unable to resolve user home directory to restore .claude.json"))
 		}
 		target := filepath.Join(filepath.Clean(userHome), key)
 		if _, err := fsutil.EnsureStrictDescendant(userHome, target); err != nil {
@@ -369,7 +373,7 @@ func resolveRestoreTargetPath(req RestoreRequest, key string, scope TargetScope)
 		}
 		return target, nil
 	default:
-		return "", fmt.Errorf("未知的备份目标作用域：%q", scope)
+		return "", fmt.Errorf(i18n.T("未知的备份目标作用域：%q", "unknown backup target scope: %q"), scope)
 	}
 }
 
@@ -379,10 +383,10 @@ func RestoreFiles(req RestoreRequest) error {
 	backupDir := strings.TrimSpace(req.BackupDir)
 	label := strings.TrimSpace(req.ClientDisplayName)
 	if label == "" {
-		label = "客户端"
+		label = i18n.T("客户端", "client")
 	}
 	if backupDir == "" {
-		return errors.New("未指定配置备份目录")
+		return errors.New(i18n.T("未指定配置备份目录", "config backup directory is not specified"))
 	}
 	if err := ValidateBackupDir(backupDir, label); err != nil {
 		return err
@@ -406,9 +410,9 @@ func RestoreFiles(req RestoreRequest) error {
 		targetPath, pErr := resolveRestoreTargetPath(req, key, entry.Scope)
 		if pErr != nil {
 			return &ui.UserError{
-				Title: fmt.Sprintf("%s 配置备份目标路径校验未通过", label),
+				Title: i18n.Tf("%s 配置备份目标路径校验未通过", "%s config backup target path validation failed", label),
 				Cause: pErr.Error(),
-				Fix:   []string{fmt.Sprintf("请检查备份目录 %s 是否被异常篡改。", backupDir)},
+				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
 				Err:   pErr,
 			}
 		}
@@ -426,7 +430,7 @@ func RestoreFiles(req RestoreRequest) error {
 			bakPath := filepath.Join(backupDir, bakName)
 			bakBytes, rErr := os.ReadFile(bakPath)
 			if rErr != nil {
-				return fmt.Errorf("读取备份快照 %s 失败：%w", bakPath, rErr)
+				return fmt.Errorf(i18n.T("读取备份快照 %s 失败：%w", "failed to read backup snapshot %s: %w"), bakPath, rErr)
 			}
 			step.bakBytes = bakBytes
 		}
@@ -436,7 +440,7 @@ func RestoreFiles(req RestoreRequest) error {
 	for _, step := range steps {
 		if step.origExisted {
 			if err := writeAtomicFn(step.targetPath, step.bakBytes, 0o600); err != nil {
-				return fmt.Errorf("还原配置文件 %s 失败：%w", step.targetPath, err)
+				return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
 			}
 			continue
 		}
@@ -454,7 +458,7 @@ func RestoreFiles(req RestoreRequest) error {
 							return mErr
 						}
 						if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-							return fmt.Errorf("更新配置文件 %s 失败：%w", step.targetPath, err)
+							return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
 						}
 						continue
 					}
@@ -463,12 +467,12 @@ func RestoreFiles(req RestoreRequest) error {
 		}
 
 		if err := fsutil.RemoveAllWithRetry(step.targetPath); err != nil {
-			return fmt.Errorf("移除新建配置文件 %s 失败：%w", step.targetPath, err)
+			return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
 		}
 	}
 
 	if err := fsutil.RemoveAllWithRetry(backupDir); err != nil {
-		return fmt.Errorf("清理备份目录 %s 失败：%w", backupDir, err)
+		return fmt.Errorf(i18n.T("清理备份目录 %s 失败：%w", "failed to remove backup directory %s: %w"), backupDir, err)
 	}
 	if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(backupDir)) == filepath.Clean(cfgHome) {
 		_ = os.Remove(cfgHome) // only removes if empty, ensuring zero-trace when created by onboarding

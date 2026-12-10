@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -30,7 +31,7 @@ func CodexHome() (string, error) {
 	}
 	home, err := userHomeDirFn()
 	if err != nil {
-		return "", fmt.Errorf("无法确定用户主目录：%w", err)
+		return "", fmt.Errorf(i18n.T("无法确定用户主目录：%w", "failed to resolve user home directory: %w"), err)
 	}
 	return filepath.Join(home, ".codex"), nil
 }
@@ -46,7 +47,7 @@ func NewCodexWriter(home string) *CodexWriter {
 
 func (w *CodexWriter) homeDir() (string, error) {
 	if w == nil || strings.TrimSpace(w.Home) == "" {
-		return "", errors.New("Codex 配置目录未指定")
+		return "", errors.New(i18n.T("Codex 配置目录未指定", "Codex config directory is not set"))
 	}
 	return filepath.Clean(strings.TrimSpace(w.Home)), nil
 }
@@ -82,11 +83,11 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 	var cachedDoc map[string]any
 	docLoaded := false
 
-	return config.PreviewDefaultRules(DefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
+	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
 		if !docLoaded {
 			raw, exists, err := config.ReadOptional(filepath.Join(home, rule.FileKey))
 			if err != nil {
-				return false, fmt.Errorf("读取 %s 失败：%w", rule.FileKey, err)
+				return false, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), rule.FileKey, err)
 			}
 			if exists {
 				cachedDoc, err = config.ParseTOMLDoc(raw, rule.FileKey)
@@ -132,7 +133,7 @@ func MergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "experimental_bearer_token"})
-	applied, _, err := config.ApplyDefaultRulesToMap(doc, DefaultRules, configFileName, strings.TrimSpace(opts.TargetOS))
+	applied, _, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, strings.TrimSpace(opts.TargetOS))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,13 +174,13 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	configPath := filepath.Join(home, configFileName)
 	origConfig, configExisted, err := config.ReadOptional(configPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", configFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 
 	authPath := filepath.Join(home, authFileName)
 	origAuth, authExisted, err := config.ReadOptional(authPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", authFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), authFileName, err)
 	}
 
 	newConfig, appliedDefaults, err := MergeConfigTOML(origConfig, opts)
@@ -243,13 +244,13 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	configPath := filepath.Join(home, configFileName)
 	raw, exists, err := config.ReadOptional(configPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", configFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 	if !exists {
 		return nil, &ui.UserError{
-			Title: "未找到 Codex 配置文件",
-			Cause: fmt.Sprintf("文件 %s 不存在。", configPath),
-			Fix:   []string{"请先运行 agent-onboard 或 agent-onboard configure 完成配置。"},
+			Title: i18n.T("未找到 Codex 配置文件", "Codex configuration file not found"),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", configPath),
+			Fix:   []string{i18n.T("请先运行 agent-onboard 或 agent-onboard configure 完成配置。", "Run agent-onboard or `agent-onboard configure` first.")},
 		}
 	}
 
@@ -286,7 +287,7 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	} else {
 		authRaw, authExists, err := config.ReadOptional(filepath.Join(home, authFileName))
 		if err != nil {
-			return nil, fmt.Errorf("读取 %s 失败：%w", authFileName, err)
+			return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), authFileName, err)
 		}
 		if authExists {
 			authMap, err := config.ParseJSONObject(authRaw, authFileName)
@@ -301,9 +302,9 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
-			Title: "Codex 配置不完整，无法执行验活",
-			Cause: "未能从 config.toml / auth.json 中同时读取到接口地址、模型和 API Key。",
-			Fix:   []string{"请重新运行 agent-onboard configure 补齐配置。"},
+			Title: i18n.T("Codex 配置不完整，无法执行验活", "Codex configuration is incomplete"),
+			Cause: i18n.T("未能从 config.toml / auth.json 中同时读取到接口地址、模型和 API Key。", "Could not read Base URL, Model, and API Key from config.toml / auth.json."),
+			Fix:   []string{i18n.T("请重新运行 agent-onboard configure 补齐配置。", "Run `agent-onboard configure` to complete the configuration.")},
 		}
 	}
 	return cfg, nil

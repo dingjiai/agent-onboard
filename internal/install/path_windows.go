@@ -10,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -79,7 +80,7 @@ func (s windowsMachinePathStore) Get() (string, error) {
 }
 
 func (windowsMachinePathStore) Set(string) error {
-	return errors.New("系统级 PATH（HKLM）为只读，不支持写入")
+	return errors.New(i18n.T("系统级 PATH（HKLM）为只读，不支持写入", "System-level PATH (HKLM) is read-only and cannot be modified"))
 }
 
 // expandRegistryPathList expands environment variables entry-by-entry ONLY when

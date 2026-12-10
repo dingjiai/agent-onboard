@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
@@ -211,14 +211,14 @@ func (e *Engine) emitProxyNoticeOnce(cfg netutil.ProxyConfig) {
 		if addr == "" {
 			addr = cfg.ProbeTarget
 		}
-		e.UI.Info(fmt.Sprintf("已自动识别并复用 Windows 系统代理（%s）。", addr))
+		e.UI.Info(i18n.Tf("已自动识别并复用 Windows 系统代理（%s）。", "Detected and reusing Windows system proxy (%s).", addr))
 	case netutil.ProxyModeWinINETDead:
 		if !e.proxyNoticed.CompareAndSwap(false, true) {
 			return
 		}
 		msg := strings.TrimSpace(cfg.Warning)
 		if msg == "" {
-			msg = "检测到 Windows 系统代理端口无响应，已自动回退直连。"
+			msg = i18n.T("检测到 Windows 系统代理端口无响应，已自动回退直连。", "Windows system proxy port is unreachable; fell back to direct connection.")
 		}
 		e.UI.Warn(msg)
 	}
@@ -235,7 +235,10 @@ func (e *Engine) loadOrRecoverState() (*state.State, error) {
 			statePath := filepath.Join(e.AppHome, "state.json")
 			corruptPath := filepath.Join(e.AppHome, "state.json.corrupt")
 			_ = fsutil.ReplaceFile(statePath, corruptPath)
-			e.UI.Warn("检测到状态文件 state.json 已损坏，已备份为 state.json.corrupt 并按磁盘现状重建托管状态。")
+			e.UI.Warn(i18n.T(
+				"检测到状态文件 state.json 已损坏，已备份为 state.json.corrupt 并按磁盘现状重建托管状态。",
+				"state.json is corrupt; backed up to state.json.corrupt and rebuilt managed state from disk.",
+			))
 			return state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs()), nil
 		}
 		return nil, err
@@ -259,10 +262,10 @@ func (e *Engine) withInstanceLockExt(fn func(markUnlinkLock func()) error) error
 	if err != nil {
 		if errors.Is(err, fsutil.ErrAlreadyRunning) {
 			return &ui.UserError{
-				Title: "检测到另一个 agent-onboard 实例正在运行",
-				Cause: "同一时间只能有一个 agent-onboard 实例执行安装、配置、更新或卸载操作，以避免文件冲突或配置损坏。",
+				Title: i18n.T("检测到另一个 agent-onboard 实例正在运行", "Another agent-onboard instance is already running"),
+				Cause: i18n.T("同一时间只能有一个 agent-onboard 实例执行安装、配置、更新或卸载操作，以避免文件冲突或配置损坏。", "Only one agent-onboard instance can install, configure, update, or uninstall at a time to avoid file conflicts."),
 				Fix: []string{
-					"请等待另一个窗口中的 agent-onboard 运行完成，或关闭另一个实例后再重试。",
+					i18n.T("请等待另一个窗口中的 agent-onboard 运行完成，或关闭另一个实例后再重试。", "Wait for the other agent-onboard window to finish or close it, then retry."),
 				},
 				Err: err,
 			}

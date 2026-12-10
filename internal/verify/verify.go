@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -41,7 +41,7 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	headers := map[string]string{"Authorization": "Bearer " + apiKey}
 	payload := map[string]any{
 		"model":             model,
-		"input":             "请只回复：你好",
+		"input":             i18n.T("请只回复：你好", "Please reply only: Hello"),
 		"max_output_tokens": 64,
 	}
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
@@ -67,7 +67,7 @@ func ProbeAnthropicMessagesWithAuth(
 	payload := map[string]any{
 		"model":      model,
 		"max_tokens": 16,
-		"messages":   []map[string]string{{"role": "user", "content": "请只回复：你好"}},
+		"messages":   []map[string]string{{"role": "user", "content": i18n.T("请只回复：你好", "Please reply only: Hello")}},
 	}
 	makeHeaders := func(mode config.AuthMode) map[string]string {
 		headers := map[string]string{"anthropic-version": provider.AnthropicVersion}
@@ -143,11 +143,14 @@ func runVerifyProbe(
 	})
 	if reqErr != nil {
 		return nil, provider.BuildNetworkUserError(
-			"真实验活请求失败（网络连接异常）",
+			i18n.T("真实验活请求失败（网络连接异常）", "Live verification request failed (network error)"),
 			endpoint,
 			reqErr,
 			proxyCfg,
-			[]string{"检查本机网络是否正常，或服务商接口地址是否可达。", "如配置了代理，请确认代理未拦截该域名。"},
+			[]string{
+				i18n.T("检查本机网络是否正常，或服务商接口地址是否可达。", "Check your network connection and verify the provider endpoint is reachable."),
+				i18n.T("如配置了代理，请确认代理未拦截该域名。", "If a proxy is configured, ensure it is not blocking this domain."),
+			},
 			apiKey,
 		)
 	}
@@ -177,11 +180,11 @@ func runVerifyProbe(
 			UpstreamMessage: strings.TrimSpace(probeRes.ErrorMessage),
 			RequestID:       strings.TrimSpace(probeRes.RequestID),
 			UserErr: &ui.UserError{
-				Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
-				Cause: fmt.Sprintf("服务商返回 HTTP %d，但响应体包含错误信息%s", probeRes.StatusCode, suffix),
+				Title: i18n.T("真实验活失败：服务商在 HTTP 200 中返回了错误响应", "Live verification failed: provider returned an error payload with HTTP 200"),
+				Cause: i18n.Tf("服务商返回 HTTP %d，但响应体包含错误信息%s", "Provider returned HTTP %d, but the response body contains an error%s", probeRes.StatusCode, suffix),
 				Fix: []string{
-					"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
-					fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", spec.DisplayName),
+					i18n.T("检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。", "Check that your API key is valid, your account has sufficient balance/quota, and the selected model is available."),
+					i18n.Tf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", "Confirm this provider or relay genuinely supports %s rather than wrapping upstream errors in HTTP 200.", spec.DisplayName),
 				},
 			},
 		}
@@ -197,11 +200,11 @@ func runVerifyProbe(
 				UpstreamMessage: strings.TrimSpace(sseErr),
 				RequestID:       strings.TrimSpace(probeRes.RequestID),
 				UserErr: &ui.UserError{
-					Title: "真实验活失败：服务商在 HTTP 200 中返回了错误响应",
-					Cause: fmt.Sprintf("服务商返回 HTTP %d，但流式事件包含错误信息%s", probeRes.StatusCode, suffix),
+					Title: i18n.T("真实验活失败：服务商在 HTTP 200 中返回了错误响应", "Live verification failed: provider returned an error payload with HTTP 200"),
+					Cause: i18n.Tf("服务商返回 HTTP %d，但流式事件包含错误信息%s", "Provider returned HTTP %d, but the stream event contains an error%s", probeRes.StatusCode, suffix),
 					Fix: []string{
-						"检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。",
-						fmt.Sprintf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", spec.DisplayName),
+						i18n.T("检查 API Key 是否有效、账户余额或额度是否充足，以及当前模型是否可用。", "Check that your API key is valid, your account has sufficient balance/quota, and the selected model is available."),
+						i18n.Tf("确认该服务商或中转网关真正支持 %s，而非将上游报错包装为 HTTP 200。", "Confirm this provider or relay genuinely supports %s rather than wrapping upstream errors in HTTP 200.", spec.DisplayName),
 					},
 				},
 			}
@@ -215,7 +218,7 @@ func runVerifyProbe(
 	}
 	reply := redact.Redact(strings.TrimSpace(rawReply), apiKey)
 	if reply == "" {
-		reply = "(已收到有效响应)"
+		reply = i18n.T("(已收到有效响应)", "(valid response received)")
 	}
 	return &ProbeResult{
 		ResponseID: redact.SanitizeRequestID(rawID, apiKey),
@@ -237,11 +240,11 @@ func parseResponsesReply(body []byte) (string, string, error) {
 		} `json:"output"`
 	}
 	badErr := &ui.UserError{
-		Title: "服务商返回了无法识别的 Responses 响应",
-		Cause: "接口返回 HTTP 200，但响应体不符合 OpenAI Responses API 格式。",
+		Title: i18n.T("服务商返回了无法识别的 Responses 响应", "Provider returned an unrecognized Responses API payload"),
+		Cause: i18n.T("接口返回 HTTP 200，但响应体不符合 OpenAI Responses API 格式。", "The endpoint returned HTTP 200, but the response body does not match the OpenAI Responses API schema."),
 		Fix: []string{
-			"确认该服务商支持 OpenAI Responses API（/v1/responses），这是 Codex 必需的协议。",
-			"检查接口地址是否填写正确（如是否需要以 /v1 结尾）。",
+			i18n.T("确认该服务商支持 OpenAI Responses API（/v1/responses），这是 Codex 必需的协议。", "Confirm this provider supports the OpenAI Responses API (/v1/responses), which is required by Codex."),
+			i18n.T("检查接口地址是否填写正确（如是否需要以 /v1 结尾）。", "Check that the base URL is correct (e.g. whether it should end with /v1)."),
 		},
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -249,11 +252,11 @@ func parseResponsesReply(body []byte) (string, string, error) {
 	}
 	if trimmedChoices := bytes.TrimSpace(parsed.Choices); len(trimmedChoices) > 0 && !bytes.Equal(trimmedChoices, []byte("null")) {
 		return "", "", &ui.UserError{
-			Title: "服务商协议不兼容：返回了旧版 Chat Completions 格式",
-			Cause: "请求 /v1/responses 返回了含 choices 字段的旧版 Chat Completions 响应，而非 OpenAI Responses API 格式。",
+			Title: i18n.T("服务商协议不兼容：返回了旧版 Chat Completions 格式", "Incompatible provider protocol: returned legacy Chat Completions format"),
+			Cause: i18n.T("请求 /v1/responses 返回了含 choices 字段的旧版 Chat Completions 响应，而非 OpenAI Responses API 格式。", "Request to /v1/responses returned a legacy Chat Completions payload with a choices field instead of the OpenAI Responses API format."),
 			Fix: []string{
-				"确认该服务商或中转网关真正支持 OpenAI Responses API（/v1/responses），而非将路径转发到了 /v1/chat/completions。",
-				"请联系服务商升级中转网关，或更换支持 Responses 协议的服务商。",
+				i18n.T("确认该服务商或中转网关真正支持 OpenAI Responses API（/v1/responses），而非将路径转发到了 /v1/chat/completions。", "Confirm this provider or relay genuinely supports the OpenAI Responses API (/v1/responses) rather than forwarding to /v1/chat/completions."),
+				i18n.T("请联系服务商升级中转网关，或更换支持 Responses 协议的服务商。", "Ask your provider to upgrade their gateway, or switch to a provider that supports the Responses API."),
 			},
 		}
 	}
@@ -286,11 +289,11 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 		} `json:"content"`
 	}
 	badErr := &ui.UserError{
-		Title: "服务商返回了无法识别的 Anthropic Messages 响应",
-		Cause: "接口返回 HTTP 200，但响应体不符合 Anthropic Messages API 格式。",
+		Title: i18n.T("服务商返回了无法识别的 Anthropic Messages 响应", "Provider returned an unrecognized Anthropic Messages API payload"),
+		Cause: i18n.T("接口返回 HTTP 200，但响应体不符合 Anthropic Messages API 格式。", "The endpoint returned HTTP 200, but the response body does not match the Anthropic Messages API schema."),
 		Fix: []string{
-			"确认该服务商支持 Anthropic Messages API（/v1/messages），这是 Claude Code 必需的协议。",
-			"检查接口地址是否填写正确（无需末尾加 /v1）。",
+			i18n.T("确认该服务商支持 Anthropic Messages API（/v1/messages），这是 Claude Code 必需的协议。", "Confirm this provider supports the Anthropic Messages API (/v1/messages), which is required by Claude Code."),
+			i18n.T("检查接口地址是否填写正确（无需末尾加 /v1）。", "Check that the base URL is correct (do not append /v1)."),
 		},
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -356,7 +359,7 @@ func parseSSEReply(body []byte) (string, string, string, bool) {
 			continue
 		}
 		if evt.Type == "error" || evt.Type == "response.failed" {
-			return "", "", "上游 SSE 返回错误事件（" + evt.Type + "）", false
+			return "", "", i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type), false
 		}
 		if id == "" {
 			switch {

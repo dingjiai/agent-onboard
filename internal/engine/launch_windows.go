@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -44,7 +45,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 
 	if err := c.Start(); err != nil {
-		return fmt.Errorf("启动终端进程失败：%w", err)
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
 	}
 	if c.Process != nil {
 		_ = c.Process.Release()

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -89,9 +90,9 @@ func Create(opts Options) (Result, error) {
 		enc := json.NewEncoder(&buf)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(opts.Report); err != nil {
-			warnings = append(warnings, fmt.Sprintf("序列化 doctor.json 失败，已跳过：%s", scrubText(err.Error(), masker, secrets)))
+			warnings = append(warnings, i18n.Tf("序列化 doctor.json 失败，已跳过：%s", "Failed to serialize doctor.json (skipped): %s", scrubText(err.Error(), masker, secrets)))
 		} else if scrubbed, _, err := redact.ScrubJSONWithTransform(buf.Bytes(), true, transform, secrets...); err != nil {
-			warnings = append(warnings, fmt.Sprintf("脱敏 doctor.json 失败，已跳过：%s", scrubText(err.Error(), masker, secrets)))
+			warnings = append(warnings, i18n.Tf("脱敏 doctor.json 失败，已跳过：%s", "Failed to redact doctor.json (skipped): %s", scrubText(err.Error(), masker, secrets)))
 		} else if len(scrubbed) <= budget-usedBytes {
 			entries = append(entries, bundleEntry{name: "doctor.json", data: scrubbed})
 			usedBytes += len(scrubbed)
@@ -143,11 +144,11 @@ func Create(opts Options) (Result, error) {
 			targetPath = filepath.Join(targetPath, defaultName)
 		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
-			return Result{}, fmt.Errorf("创建诊断包输出目录失败：%w", err)
+			return Result{}, fmt.Errorf(i18n.T("创建诊断包输出目录失败：%w", "failed to create diagnostic bundle output directory: %w"), err)
 		}
 		written, err := writeZipAtomic(targetPath, allEntries, now, opts.ExtraDeniedFiles, opts.ExtraExcludedDirs)
 		if err != nil {
-			return Result{}, fmt.Errorf("写入诊断包失败：%w", err)
+			return Result{}, fmt.Errorf(i18n.T("写入诊断包失败：%w", "failed to write diagnostic bundle: %w"), err)
 		}
 		return Result{Path: targetPath, FilesIncluded: included, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
 	}
@@ -159,14 +160,14 @@ func Create(opts Options) (Result, error) {
 		if c.mustPreExist {
 			if fi, err := os.Stat(c.dir); err != nil || !fi.IsDir() {
 				if err == nil {
-					err = errors.New("目标路径不是目录")
+					err = errors.New(i18n.T("目标路径不是目录", "target path is not a directory"))
 				}
-				warnings = append(warnings, fmt.Sprintf("无法写入%s（%s），已自动尝试其他输出目录", c.label, scrubText(err.Error(), masker, secrets)))
+				warnings = append(warnings, i18n.Tf("无法写入%s（%s），已自动尝试其他输出目录", "Unable to write to %s (%s); trying another output directory", c.label, scrubText(err.Error(), masker, secrets)))
 				lastErr = err
 				continue
 			}
 		} else if err := os.MkdirAll(c.dir, 0o700); err != nil {
-			warnings = append(warnings, fmt.Sprintf("无法写入%s（%s），已自动尝试其他输出目录", c.label, scrubText(err.Error(), masker, secrets)))
+			warnings = append(warnings, i18n.Tf("无法写入%s（%s），已自动尝试其他输出目录", "Unable to write to %s (%s); trying another output directory", c.label, scrubText(err.Error(), masker, secrets)))
 			lastErr = err
 			continue
 		}
@@ -175,10 +176,10 @@ func Create(opts Options) (Result, error) {
 		if err == nil {
 			return Result{Path: targetPath, FilesIncluded: included, TruncatedLogs: truncatedLogs, Warnings: warnings, BytesWritten: written}, nil
 		}
-		warnings = append(warnings, fmt.Sprintf("无法写入%s（%s），已自动尝试其他输出目录", c.label, scrubText(err.Error(), masker, secrets)))
+		warnings = append(warnings, i18n.Tf("无法写入%s（%s），已自动尝试其他输出目录", "Unable to write to %s (%s); trying another output directory", c.label, scrubText(err.Error(), masker, secrets)))
 		lastErr = err
 	}
-	return Result{}, fmt.Errorf("所有候选目录均无法写入诊断包：%w", lastErr)
+	return Result{}, fmt.Errorf(i18n.T("所有候选目录均无法写入诊断包：%w", "failed to write diagnostic bundle to any candidate directory: %w"), lastErr)
 }
 
 func readAndScrubState(statePath string, budget int, masker *redact.PathMasker, transform func(string) string, secrets []string) ([]byte, string, bool) {
@@ -187,23 +188,23 @@ func readAndScrubState(statePath string, budget int, masker *redact.PathMasker, 
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", false
 		}
-		return nil, fmt.Sprintf("读取 state.json 失败，已跳过：%s", scrubText(err.Error(), masker, secrets)), false
+		return nil, i18n.Tf("读取 state.json 失败，已跳过：%s", "Failed to read state.json (skipped): %s", scrubText(err.Error(), masker, secrets)), false
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxStateBytes {
-		return nil, "state.json 不是普通文件或超出体积上限，已跳过", false
+		return nil, i18n.T("state.json 不是普通文件或超出体积上限，已跳过", "state.json is not a regular file or exceeds the size limit (skipped)"), false
 	}
 	raw, err := os.ReadFile(statePath)
 	if err != nil || len(raw) > maxStateBytes {
-		return nil, "读取 state.json 失败或超出体积上限，已跳过", false
+		return nil, i18n.T("读取 state.json 失败或超出体积上限，已跳过", "Failed to read state.json or it exceeds the size limit (skipped)"), false
 	}
 	scrubbed, isJSON, err := redact.ScrubJSONWithTransform(raw, true, transform, secrets...)
 	warn := ""
 	if err != nil || !isJSON {
 		scrubbed = []byte(scrubText(string(raw), masker, secrets))
-		warn = "state.json 不是有效 JSON，已按纯文本脱敏后打包"
+		warn = i18n.T("state.json 不是有效 JSON，已按纯文本脱敏后打包", "state.json is not valid JSON; packed after plain-text redaction")
 	}
 	if len(scrubbed) > budget || len(scrubbed) > maxStateBytes {
-		return nil, "state.json 超出诊断包容量上限，已跳过", false
+		return nil, i18n.T("state.json 超出诊断包容量上限，已跳过", "state.json exceeds the diagnostic bundle size budget (skipped)"), false
 	}
 	return scrubbed, warn, true
 }
@@ -247,7 +248,7 @@ func collectLogs(logsDir string, budget int, masker *redact.PathMasker, transfor
 		}
 		data, isTrunc, err := readAndScrubLog(c.path, c.info.Size(), min(maxLogFileBytes, budget), transform, secrets)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("读取日志 %s 失败，已跳过：%s", c.name, scrubText(err.Error(), masker, secrets)))
+			warnings = append(warnings, i18n.Tf("读取日志 %s 失败，已跳过：%s", "Failed to read log %s (skipped): %s", c.name, scrubText(err.Error(), masker, secrets)))
 			continue
 		}
 		entryName := path.Join("logs", c.name)
@@ -364,9 +365,9 @@ func resolveOutputCandidates(opts Options, masker *redact.PathMasker, secrets []
 		desktopFn = DefaultDesktopDir
 	}
 	if dir, err := desktopFn(); err == nil && strings.TrimSpace(dir) != "" {
-		add("桌面目录", dir, true)
+		add(i18n.T("桌面目录", "Desktop directory"), dir, true)
 	} else if err != nil {
-		warnings = append(warnings, fmt.Sprintf("无法获取桌面目录（%s），将尝试其他输出位置", scrubText(err.Error(), masker, secrets)))
+		warnings = append(warnings, i18n.Tf("无法获取桌面目录（%s），将尝试其他输出位置", "Unable to locate Desktop directory (%s); trying another output location", scrubText(err.Error(), masker, secrets)))
 	}
 	homeFn := opts.UserHomeDirFn
 	if homeFn == nil && opts.DesktopDirFn == nil {
@@ -374,7 +375,7 @@ func resolveOutputCandidates(opts Options, masker *redact.PathMasker, secrets []
 	}
 	if homeFn != nil {
 		if h, err := homeFn(); err == nil && strings.TrimSpace(h) != "" {
-			add("用户桌面目录", filepath.Join(h, "Desktop"), true)
+			add(i18n.T("用户桌面目录", "user Desktop directory"), filepath.Join(h, "Desktop"), true)
 		}
 	}
 	cwdFn := opts.CwdFn
@@ -382,13 +383,13 @@ func resolveOutputCandidates(opts Options, masker *redact.PathMasker, secrets []
 		cwdFn = os.Getwd
 	}
 	if dir, err := cwdFn(); err == nil {
-		add("当前工作目录", dir, false)
+		add(i18n.T("当前工作目录", "current working directory"), dir, false)
 	}
 	tempFn := opts.TempDirFn
 	if tempFn == nil {
 		tempFn = os.TempDir
 	}
-	add("临时目录", tempFn(), false)
+	add(i18n.T("临时目录", "temp directory"), tempFn(), false)
 	return cands, warnings
 }
 
@@ -410,7 +411,7 @@ func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time,
 		if isDeniedEntry(e.name, extraDenied, extraDirs) {
 			_ = zw.Close()
 			_ = f.Close()
-			return 0, fmt.Errorf("拒绝将敏感文件写入诊断包：%s", e.name)
+			return 0, fmt.Errorf(i18n.T("拒绝将敏感文件写入诊断包：%s", "refused to write sensitive file into diagnostic bundle: %s"), e.name)
 		}
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate, Modified: modTime.UTC()})
 		if err != nil {
@@ -513,17 +514,27 @@ func buildReadme(now time.Time, version string, filesIncluded, truncatedLogs []s
 		ver = "unknown"
 	}
 	var b strings.Builder
-	b.WriteString("agent-onboard 诊断信息包\n========================\n\n")
-	fmt.Fprintf(&b, "生成时间 (UTC): %s\n工具版本: %s\n\n包含文件:\n", now.UTC().Format(time.RFC3339), ver)
+	b.WriteString(i18n.T(
+		"agent-onboard 诊断信息包\n========================\n\n",
+		"agent-onboard Diagnostic Bundle\n===============================\n\n",
+	))
+	b.WriteString(i18n.Tf(
+		"生成时间 (UTC): %s\n工具版本: %s\n\n包含文件:\n",
+		"Generated (UTC): %s\nTool Version: %s\n\nIncluded Files:\n",
+		now.UTC().Format(time.RFC3339), ver,
+	))
 	for _, f := range filesIncluded {
 		fmt.Fprintf(&b, "  - %s\n", f)
 	}
 	if len(truncatedLogs) > 0 {
-		b.WriteString("\n已按 1 MiB 尾部截断的日志:\n")
+		b.WriteString(i18n.T("\n已按 1 MiB 尾部截断的日志:\n", "\nLogs truncated to last 1 MiB:\n"))
 		for _, f := range truncatedLogs {
 			fmt.Fprintf(&b, "  - %s\n", f)
 		}
 	}
-	b.WriteString("\n隐私说明: 本压缩包采用白名单采集，绝不包含配置文件与私钥，所有已识别密钥与本机主目录前缀均已脱敏。\n")
+	b.WriteString(i18n.T(
+		"\n隐私说明: 本压缩包采用白名单采集，绝不包含配置文件与私钥，所有已识别密钥与本机主目录前缀均已脱敏。\n",
+		"\nPrivacy Note: This archive uses strict allowlist collection, excludes config files and private keys, and redacts detected secrets and local home path prefixes.\n",
+	))
 	return []byte(b.String())
 }

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -42,7 +43,7 @@ func LaunchAppWindow(targetURL string) (func(), error) {
 
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("无法打开浏览器窗口（%w），请手动访问：%s", err, targetURL)
+		return nil, fmt.Errorf(i18n.T("无法打开浏览器窗口（%w），请手动访问：%s", "failed to open browser window (%w); open manually: %s"), err, targetURL)
 	}
 	go func() { _ = cmd.Wait() }()
 	return func() {}, nil

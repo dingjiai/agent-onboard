@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	toml "github.com/pelletier/go-toml/v2"
 )
@@ -23,9 +24,9 @@ var (
 func CheckUTF16BOM(data []byte, displayName string) error {
 	if len(data) >= 2 && (bytes.HasPrefix(data, utf16LEBOM) || bytes.HasPrefix(data, utf16BEBOM)) {
 		return &ui.UserError{
-			Title: fmt.Sprintf("%s 使用了不受支持的 UTF-16 编码", displayName),
-			Cause: fmt.Sprintf("检测到 %s 包含 UTF-16 BOM 头（常见于旧版 Windows 记事本或 PowerShell 重定向）。", displayName),
-			Fix:   []string{fmt.Sprintf("请用记事本或 VS Code 打开 %s，另存为 UTF-8 编码后重试。", displayName)},
+			Title: i18n.Tf("%s 使用了不受支持的 UTF-16 编码", "%s uses unsupported UTF-16 encoding", displayName),
+			Cause: i18n.Tf("检测到 %s 包含 UTF-16 BOM 头（常见于旧版 Windows 记事本或 PowerShell 重定向）。", "Detected a UTF-16 BOM in %s (commonly created by legacy Windows Notepad or PowerShell redirection).", displayName),
+			Fix:   []string{i18n.Tf("请用记事本或 VS Code 打开 %s，另存为 UTF-8 编码后重试。", "Open %s in Notepad or VS Code, save it as UTF-8, and try again.", displayName)},
 		}
 	}
 	return nil
@@ -47,7 +48,7 @@ func ReadOptional(path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	if info.IsDir() || !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("目标路径 %s 不是普通文件", path)
+		return nil, false, fmt.Errorf(i18n.T("目标路径 %s 不是普通文件", "target path %s is not a regular file"), path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -70,26 +71,26 @@ func ParseJSONObject(raw []byte, displayName string) (map[string]any, error) {
 	var val any
 	if err := dec.Decode(&val); err != nil {
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("现有 %s 格式损坏，无法安全合并", displayName),
-			Cause: fmt.Sprintf("解析 %s 失败：%v", displayName, err),
-			Fix:   []string{fmt.Sprintf("请检查或备份后移走现有的 %s 文件，再重试。", displayName)},
+			Title: i18n.Tf("现有 %s 格式损坏，无法安全合并", "Existing %s is malformed and cannot be safely merged", displayName),
+			Cause: i18n.Tf("解析 %s 失败：%v", "Failed to parse %s: %v", displayName, err),
+			Fix:   []string{i18n.Tf("请检查或备份后移走现有的 %s 文件，再重试。", "Inspect or back up and move the existing %s file, then try again.", displayName)},
 			Err:   err,
 		}
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("现有 %s 包含多余内容，无法安全合并", displayName),
-			Cause: fmt.Sprintf("文件 %s 包含多个 JSON 片段或尾部非法字符。", displayName),
-			Fix:   []string{fmt.Sprintf("请检查并修复 %s 为合法的单个 JSON 对象后重试。", displayName)},
+			Title: i18n.Tf("现有 %s 包含多余内容，无法安全合并", "Existing %s contains trailing content and cannot be safely merged", displayName),
+			Cause: i18n.Tf("文件 %s 包含多个 JSON 片段或尾部非法字符。", "File %s contains multiple JSON documents or invalid trailing characters.", displayName),
+			Fix:   []string{i18n.Tf("请检查并修复 %s 为合法的单个 JSON 对象后重试。", "Fix %s so it contains a single valid JSON object, then try again.", displayName)},
 		}
 	}
 	obj, ok := val.(map[string]any)
 	if !ok || obj == nil {
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("现有 %s 顶层结构不是 JSON 对象，无法安全合并", displayName),
-			Cause: fmt.Sprintf("期望 %s 的顶层为 JSON 对象（{...}）。", displayName),
-			Fix:   []string{fmt.Sprintf("请检查或备份后移走现有的 %s 文件，再重试。", displayName)},
+			Title: i18n.Tf("现有 %s 顶层结构不是 JSON 对象，无法安全合并", "Top-level value in %s is not a JSON object; cannot merge safely", displayName),
+			Cause: i18n.Tf("期望 %s 的顶层为 JSON 对象（{...}）。", "Expected %s to contain a top-level JSON object ({...}).", displayName),
+			Fix:   []string{i18n.Tf("请检查或备份后移走现有的 %s 文件，再重试。", "Inspect or back up and move the existing %s file, then try again.", displayName)},
 		}
 	}
 	return obj, nil
@@ -122,9 +123,9 @@ func ParseTOMLDoc(raw []byte, displayName string) (map[string]any, error) {
 	var doc map[string]any
 	if err := toml.Unmarshal(cleaned, &doc); err != nil {
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("现有 %s 格式损坏，无法安全合并", displayName),
-			Cause: fmt.Sprintf("解析 %s 失败：%v", displayName, err),
-			Fix:   []string{fmt.Sprintf("请检查或备份后移走现有的 %s 文件，再重试。", displayName)},
+			Title: i18n.Tf("现有 %s 格式损坏，无法安全合并", "Existing %s is malformed and cannot be safely merged", displayName),
+			Cause: i18n.Tf("解析 %s 失败：%v", "Failed to parse %s: %v", displayName, err),
+			Fix:   []string{i18n.Tf("请检查或备份后移走现有的 %s 文件，再重试。", "Inspect or back up and move the existing %s file, then try again.", displayName)},
 			Err:   err,
 		}
 	}
@@ -141,7 +142,7 @@ func MarshalTOMLDoc(doc map[string]any) ([]byte, error) {
 	}
 	out, err := toml.Marshal(doc)
 	if err != nil {
-		return nil, fmt.Errorf("生成 TOML 配置失败：%w", err)
+		return nil, fmt.Errorf(i18n.T("生成 TOML 配置失败：%w", "failed to marshal TOML config: %w"), err)
 	}
 	if len(out) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
@@ -165,7 +166,7 @@ func ValidateTOML(raw []byte) error {
 // value exists as a non-map scalar or array.
 func GetMapPath(doc map[string]any, path []string) (any, bool, error) {
 	if len(path) == 0 {
-		return nil, false, errors.New("配置路径不能为空")
+		return nil, false, errors.New(i18n.T("配置路径不能为空", "config path cannot be empty"))
 	}
 	cur := doc
 	for i, seg := range path {
@@ -182,9 +183,9 @@ func GetMapPath(doc map[string]any, path []string) (any, bool, error) {
 		next, ok := val.(map[string]any)
 		if !ok || next == nil {
 			return nil, false, &ui.UserError{
-				Title: "现有配置文件中存在类型冲突，无法安全合并",
-				Cause: fmt.Sprintf("配置项 %q 已存在但不是对象/表结构。", strings.Join(path[:i+1], ".")),
-				Fix:   []string{"请检查现有配置文件中的同名字段后重试。"},
+				Title: i18n.T("现有配置文件中存在类型冲突，无法安全合并", "Type conflict in existing config file; cannot merge safely"),
+				Cause: i18n.Tf("配置项 %q 已存在但不是对象/表结构。", "Config key %q already exists but is not an object/table.", strings.Join(path[:i+1], ".")),
+				Fix:   []string{i18n.T("请检查现有配置文件中的同名字段后重试。", "Check the conflicting key in your existing config file and try again.")},
 			}
 		}
 		cur = next
@@ -196,7 +197,7 @@ func GetMapPath(doc map[string]any, path []string) (any, bool, error) {
 // closed if an intermediate segment is occupied by a non-map value.
 func SetMapPath(doc map[string]any, path []string, value any) error {
 	if doc == nil || len(path) == 0 {
-		return errors.New("目标配置映射或路径为空")
+		return errors.New(i18n.T("目标配置映射或路径为空", "target config map or path is empty"))
 	}
 	cur := doc
 	for i, seg := range path {
@@ -214,9 +215,9 @@ func SetMapPath(doc map[string]any, path []string, value any) error {
 		next, ok := existing.(map[string]any)
 		if !ok {
 			return &ui.UserError{
-				Title: "现有配置文件中存在类型冲突，无法安全合并",
-				Cause: fmt.Sprintf("配置项 %q 已存在但不是对象/表结构。", strings.Join(path[:i+1], ".")),
-				Fix:   []string{"请检查现有配置文件中的同名字段后重试。"},
+				Title: i18n.T("现有配置文件中存在类型冲突，无法安全合并", "Type conflict in existing config file; cannot merge safely"),
+				Cause: i18n.Tf("配置项 %q 已存在但不是对象/表结构。", "Config key %q already exists but is not an object/table.", strings.Join(path[:i+1], ".")),
+				Fix:   []string{i18n.T("请检查现有配置文件中的同名字段后重试。", "Check the conflicting key in your existing config file and try again.")},
 			}
 		}
 		cur = next

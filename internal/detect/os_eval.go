@@ -1,6 +1,10 @@
 package detect
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+)
 
 const (
 	MinWindows10Build = 17763 // Windows 10 1809 (ConPTY + modern Node LTS floor)
@@ -38,7 +42,7 @@ func EvaluateWindowsOS(major, minor, build uint32, goarch, hostArch string) OSIn
 	}
 	emulated := hostArch != "" && hostArch != goarch
 	if emulated {
-		display += fmt.Sprintf(" [在 %s 宿主机上模拟运行]", hostArch)
+		display += i18n.Tf(" [在 %s 宿主机上模拟运行]", " [emulated on %s host]", hostArch)
 	}
 
 	info := OSInfo{
@@ -51,11 +55,11 @@ func EvaluateWindowsOS(major, minor, build uint32, goarch, hostArch string) OSIn
 		Display:  display,
 	}
 	if goarch != "amd64" && goarch != "arm64" {
-		info.Reason = fmt.Sprintf("当前系统为 %s 架构，仅支持 64 位 Windows（amd64 / arm64）。", goarch)
+		info.Reason = i18n.Tf("当前系统为 %s 架构，仅支持 64 位 Windows（amd64 / arm64）。", "Unsupported architecture %s; 64-bit Windows (amd64 / arm64) is required.", goarch)
 		return info
 	}
 	if major < 10 || (major == 10 && build < MinWindows10Build) {
-		info.Reason = fmt.Sprintf("当前系统版本过旧（%s），最低要求 Windows 10 1809（Build %d）及以上 64 位系统。", info.Display, MinWindows10Build)
+		info.Reason = i18n.Tf("当前系统版本过旧（%s），最低要求 Windows 10 1809（Build %d）及以上 64 位系统。", "OS version too old (%s); requires 64-bit Windows 10 1809 (Build %d) or later.", info.Display, MinWindows10Build)
 		return info
 	}
 	info.Supported = true

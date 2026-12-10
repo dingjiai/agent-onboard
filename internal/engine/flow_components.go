@@ -10,6 +10,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -131,8 +132,8 @@ func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallCompone
 func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
 	if len(componentIDs) == 0 {
 		return &InstallComponentsResult{}, &ui.UserError{
-			Title: "未选择任何要安装的组件",
-			Cause: "请至少勾选一个组件后再开始安装。",
+			Title: i18n.T("未选择任何要安装的组件", "No components selected"),
+			Cause: i18n.T("请至少勾选一个组件后再开始安装。", "Select at least one component before installing."),
 		}
 	}
 
@@ -152,8 +153,8 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 	}
 	if len(ordered) == 0 {
 		return &InstallComponentsResult{}, &ui.UserError{
-			Title: "未选择任何有效组件",
-			Cause: "请至少勾选一个有效组件。",
+			Title: i18n.T("未选择任何有效组件", "No valid components selected"),
+			Cause: i18n.T("请至少勾选一个有效组件。", "Select at least one valid component."),
 		}
 	}
 
@@ -172,9 +173,9 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 				}
 				if rep.HasBlockingFailure() {
 					return nil, nil, &ui.UserError{
-						Title:    "环境预检未通过，已暂停安装",
+						Title:    i18n.T("环境预检未通过，已暂停安装", "Preflight checks failed; installation paused"),
 						Cause:    blockingFailureSummary(rep),
-						Fix:      []string{"请根据体检提示解决阻塞项后重试（如释放磁盘空间或修复目录写权限）。"},
+						Fix:      []string{i18n.T("请根据体检提示解决阻塞项后重试（如释放磁盘空间或修复目录写权限）。", "Resolve the blocking issues shown in diagnostics (such as free disk space or directory write permissions) and retry.")},
 						ExitCode: ui.ExitEnvBlocked,
 					}
 				}
@@ -203,7 +204,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 					ID:          id,
 					DisplayName: id,
 					Success:     false,
-					Detail:      "不支持的组件标识",
+					Detail:      i18n.T("不支持的组件标识", "Unsupported component ID"),
 				}
 				out.Results = append(out.Results, res)
 				if firstErr == nil {
@@ -255,7 +256,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 								ID:          id,
 								DisplayName: adapter.Meta().DisplayName,
 								Success:     true,
-								Detail:      "已增量更新至 " + item.RemoteVersion,
+								Detail:      i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion,
 							})
 							continue
 						}
@@ -265,9 +266,9 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 						if ver == "" {
 							ver = strings.TrimSpace(det.Version)
 						}
-						detail := "已是最新版本"
+						detail := i18n.T("已是最新版本", "Already up to date")
 						if ver != "" {
-							detail = "已是最新版本（" + ver + "）"
+							detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
 						}
 						out.Results = append(out.Results, ComponentInstallResult{
 							ID:          id,
@@ -301,9 +302,9 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 				continue
 			}
 
-			detail := "安装并自检通过"
+			detail := i18n.T("安装并自检通过", "Installed and verified")
 			if updatedDet != nil && strings.TrimSpace(updatedDet.Version) != "" {
-				detail = "就绪（" + strings.TrimSpace(updatedDet.Version) + "）"
+				detail = i18n.Tf("就绪（%s）", "Ready (%s)", strings.TrimSpace(updatedDet.Version))
 			}
 			out.Results = append(out.Results, ComponentInstallResult{
 				ID:          id,
@@ -323,36 +324,36 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 
 func blockingFailureSummary(rep *detect.Report) string {
 	if rep == nil {
-		return "本机环境存在阻塞性异常"
+		return i18n.T("本机环境存在阻塞性异常", "Blocking environment issues detected")
 	}
 	var parts []string
 	for _, it := range rep.Items {
 		if it.Blocking && it.Status == detect.StatusFail {
-			parts = append(parts, fmt.Sprintf("%s：%s", it.Name, it.Detail))
+			parts = append(parts, fmt.Sprintf("%s%s%s", it.Name, i18n.T("：", ": "), it.Detail))
 		}
 	}
 	if len(parts) == 0 {
-		return "本机环境存在阻塞性异常"
+		return i18n.T("本机环境存在阻塞性异常", "Blocking environment issues detected")
 	}
-	return strings.Join(parts, "；")
+	return strings.Join(parts, i18n.T("；", "; "))
 }
 
 // installCodexAppComponent invokes the pluggable Codex App installer (implemented in
 // Phase 3 with the 4-tier cascading Microsoft Store CDN / winget / OpenAI / Store pipeline).
 func (e *Engine) installCodexAppComponent(ctx context.Context) (ComponentInstallResult, error) {
-	displayName := "Codex App（桌面端）"
+	displayName := i18n.T("Codex App（桌面端）", "Codex App (Desktop)")
 	if a, comp, ok := e.lookupCompanion(ComponentIDCodexApp); ok {
 		if comp.DisplayName != "" {
 			displayName = comp.DisplayName
 		}
 		if found, loc := detectCompanionForAdapter(ctx, a); found {
-			e.UI.OK("本机已安装 " + displayName + "：" + loc)
+			e.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", displayName, loc))
 			return ComponentInstallResult{
 				ID:          ComponentIDCodexApp,
 				DisplayName: displayName,
 				Success:     true,
 				Skipped:     true,
-				Detail:      "已安装（" + loc + "）",
+				Detail:      i18n.Tf("已安装（%s）", "Installed (%s)", loc),
 			}, nil
 		}
 	}

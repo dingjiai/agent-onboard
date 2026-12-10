@@ -13,6 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -112,17 +113,19 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		if errors.Is(stErr, state.ErrFutureSchemaVersion) {
 			installedBin := filepath.Join(e.AppHome, "bin", install.SelfBinaryName(rep.OS.GOOS))
 			rep.Items = append(rep.Items, detect.CheckItem{
-				Name:   "状态文件 (state.json)",
+				ID:     "state_file",
+				Name:   i18n.T("状态文件 (state.json)", "State File (state.json)"),
 				Status: detect.StatusWarn,
 				Detail: stErr.Error(),
-				Fix:    fmt.Sprintf("请改用已安装的新版程序（%s）或运行 agent-onboard update 升级当前工具。", installedBin),
+				Fix:    i18n.Tf("请改用已安装的新版程序（%s）或运行 agent-onboard update 升级当前工具。", "Use the newer installed binary (%s) or run `agent-onboard update`.", installedBin),
 			})
 		} else {
 			rep.Items = append(rep.Items, detect.CheckItem{
-				Name:   "状态文件 (state.json)",
+				ID:     "state_file",
+				Name:   i18n.T("状态文件 (state.json)", "State File (state.json)"),
 				Status: detect.StatusWarn,
-				Detail: fmt.Sprintf("读取状态文件异常（%v）；后续执行 install 时将自动备份损坏文件并按磁盘现状重建。", stErr),
-				Fix:    "可运行 agent-onboard install 自动修复状态文件。",
+				Detail: i18n.Tf("读取状态文件异常（%v）；后续执行 install 时将自动备份损坏文件并按磁盘现状重建。", "Failed to read state file (%v); install will back it up and rebuild from disk.", stErr),
+				Fix:    i18n.T("可运行 agent-onboard install 自动修复状态文件。", "Run `agent-onboard install` to repair the state file automatically."),
 			})
 		}
 	}
@@ -232,7 +235,7 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 			rep.Items = append(rep.Items, detect.CheckItem{
 				Name:   slot.adapter.Meta().DisplayName,
 				Status: detect.StatusWarn,
-				Detail: fmt.Sprintf("环境检测异常：%v", slot.err),
+				Detail: i18n.Tf("环境检测异常：%v", "Detection error: %v", slot.err),
 			})
 			continue
 		}
@@ -258,12 +261,13 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 	}
 
 	if len(extraUnwritable) > 0 {
-		joined := strings.Join(extraUnwritable, "、")
+		joined := strings.Join(extraUnwritable, i18n.T("、", ", "))
 		rep.Items = append(rep.Items, detect.CheckItem{
-			Name:     "目录写入权限",
+			ID:       detect.CheckIDWritable,
+			Name:     i18n.T("目录写入权限", "Directory Permissions"),
 			Status:   detect.StatusFail,
-			Detail:   fmt.Sprintf("以下目录无写入权限：%s", joined),
-			Fix:      fmt.Sprintf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", joined),
+			Detail:   i18n.Tf("以下目录无写入权限：%s", "The following directories are not writable: %s", joined),
+			Fix:      i18n.Tf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", "Check write permissions or security software (such as Windows Controlled Folder Access) for: %s", joined),
 			Blocking: true,
 		})
 	}
@@ -305,7 +309,7 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 
 	if !opts.JSON {
 		for _, item := range rep.Items {
-			line := fmt.Sprintf("%s：%s", item.Name, item.Detail)
+			line := fmt.Sprintf("%s%s%s", item.Name, i18n.T("：", ": "), item.Detail)
 			switch item.Status {
 			case detect.StatusPass:
 				e.UI.OK(line)
@@ -319,12 +323,12 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		primaryFix, otherFixes := selectDoctorFixes(rep.Items)
 		if primaryFix != "" {
 			if rep.HasBlockingFailure() {
-				e.UI.Printf("\n  主要修复建议（根因优先）：%s\n", primaryFix)
+				e.UI.Printf(i18n.T("\n  主要修复建议（根因优先）：%s\n", "\n  Primary fix (root cause first): %s\n"), primaryFix)
 			} else {
-				e.UI.Printf("\n  环境提示（不阻断继续执行）：%s\n", primaryFix)
+				e.UI.Printf(i18n.T("\n  环境提示（不阻断继续执行）：%s\n", "\n  Environment note (non-blocking): %s\n"), primaryFix)
 			}
 			if len(otherFixes) > 0 {
-				e.UI.Println("  其他提示：")
+				e.UI.Println(i18n.T("  其他提示：", "  Additional notes:"))
 				for _, fix := range otherFixes {
 					e.UI.Printf("    • %s\n", fix)
 				}
@@ -364,18 +368,18 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 				return rep, agentDets, bundleErr
 			}
 			return rep, agentDets, &ui.UserError{
-				Title: "导出脱敏诊断包失败",
+				Title: i18n.T("导出脱敏诊断包失败", "Failed to export diagnostic bundle"),
 				Cause: bundleErr.Error(),
-				Fix:   []string{"请检查目标路径是否可写，或通过 --bundle-out 指定其他可写目录。"},
+				Fix:   []string{i18n.T("请检查目标路径是否可写，或通过 --bundle-out 指定其他可写目录。", "Check write permissions for the target path, or specify another directory via --bundle-out.")},
 				Err:   bundleErr,
 			}
 		}
 		env.BundlePath = bundleRes.Path
 		env.BundleWarnings = bundleRes.Warnings
 		if !opts.JSON {
-			e.UI.OK("已导出脱敏诊断包：" + bundleRes.Path)
+			e.UI.OK(i18n.T("已导出脱敏诊断包：", "Exported redacted diagnostic bundle: ") + bundleRes.Path)
 			if len(bundleRes.TruncatedLogs) > 0 {
-				e.UI.Info(fmt.Sprintf("提示：以下较长日志已仅保留尾部最新内容：%s", strings.Join(bundleRes.TruncatedLogs, "、")))
+				e.UI.Info(i18n.Tf("提示：以下较长日志已仅保留尾部最新内容：%s", "Note: large logs were truncated to recent tail lines: %s", strings.Join(bundleRes.TruncatedLogs, i18n.T("、", ", "))))
 			}
 			for _, w := range bundleRes.Warnings {
 				if trimmed := strings.TrimSpace(w); trimmed != "" {
@@ -413,13 +417,13 @@ func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 				}
 			}
 		}
-		title := "当前电脑环境暂不满足自动安装条件，已安全退出"
+		title := i18n.T("当前电脑环境暂不满足自动安装条件，已安全退出", "Environment does not meet auto-install requirements")
 		if env.BundlePath != "" {
-			title = fmt.Sprintf("当前电脑环境暂不满足自动安装条件，已安全退出（脱敏诊断包已成功生成：%s）", env.BundlePath)
+			title = i18n.Tf("当前电脑环境暂不满足自动安装条件，已安全退出（脱敏诊断包已成功生成：%s）", "Environment does not meet auto-install requirements (diagnostic bundle saved to %s)", env.BundlePath)
 		}
 		return rep, agentDets, &ui.UserError{
 			Title:    title,
-			Cause:    strings.Join(causes, "；"),
+			Cause:    strings.Join(causes, i18n.T("；", "; ")),
 			Fix:      fixes,
 			DocURL:   "https://github.com/dingjiai/agent-onboard#v1-scope-windows",
 			ExitCode: ui.ExitEnvBlocked,

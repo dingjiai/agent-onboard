@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
@@ -25,8 +26,26 @@ const (
 	ClockSkewThreshold     = 5 * time.Minute
 	mirrorProbeTimeout     = 3 * time.Second
 	maxProbeAttempts       = 8
-	windowsTimeSyncFix     = "请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。"
+
+	CheckIDOS           = "os"
+	CheckIDArch         = "arch"
+	CheckIDMirror       = "mirror"
+	CheckIDClock        = "clock"
+	CheckIDDisk         = "disk"
+	CheckIDProxy        = "proxy"
+	CheckIDNode         = "nodejs"
+	CheckIDRunLocation  = "run_location"
+	CheckIDCmdAutoRun   = "cmd_autorun"
+	CheckIDSystem32Path = "system32_path"
+	CheckIDWritable     = "dir_writable"
 )
+
+func windowsTimeSyncFix() string {
+	return i18n.T(
+		"请打开 Windows「设置 → 时间和语言 → 日期和时间 → 立即同步」校准系统时间后重试。",
+		"Open Windows Settings -> Time & language -> Date & time -> Sync now, then retry.",
+	)
+}
 
 type Status string
 
@@ -49,6 +68,7 @@ type OSInfo struct {
 }
 
 type CheckItem struct {
+	ID       string `json:"id,omitempty"`
 	Name     string `json:"name"`
 	Status   Status `json:"status"`
 	Detail   string `json:"detail"`
@@ -94,7 +114,9 @@ func (r *Report) PromoteMirrorFailureBlocking() {
 		return
 	}
 	for i := range r.Items {
-		if r.Items[i].Name == "国内镜像网络" || (r.Items[i].Name == "系统时间" && r.Items[i].Status == StatusFail) {
+		isMirror := r.Items[i].ID == CheckIDMirror || (r.Items[i].ID == "" && r.Items[i].Name == "国内镜像网络")
+		isClockFail := (r.Items[i].ID == CheckIDClock || (r.Items[i].ID == "" && r.Items[i].Name == "系统时间")) && r.Items[i].Status == StatusFail
+		if isMirror || isClockFail {
 			r.Items[i].Blocking = true
 		}
 	}
@@ -133,18 +155,35 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		r.OS = DetectOS()
 	}
 	if r.OS.Supported {
-		r.Items = append(r.Items, CheckItem{Name: "操作系统", Status: StatusPass, Detail: r.OS.Display})
+		r.Items = append(r.Items, CheckItem{ID: CheckIDOS, Name: i18n.T("操作系统", "Operating System"), Status: StatusPass, Detail: r.OS.Display})
 		if r.OS.Emulated && r.OS.HostArch != "" {
 			r.Items = append(r.Items, CheckItem{
-				Name: "原生架构提示", Status: StatusWarn,
-				Detail: fmt.Sprintf("当前正在 %s 宿主机上模拟运行 %s 版本，建议改用原生 windows/%s 版本以获得更好兼容性与性能。", r.OS.HostArch, r.OS.GOARCH, r.OS.HostArch),
-				Fix:    fmt.Sprintf("建议下载并运行原生 windows/%s 版本的 agent-onboard。", r.OS.HostArch),
+				ID:     CheckIDArch,
+				Name:   i18n.T("原生架构提示", "Native Architecture"),
+				Status: StatusWarn,
+				Detail: i18n.Tf(
+					"当前正在 %s 宿主机上模拟运行 %s 版本，建议改用原生 windows/%s 版本以获得更好兼容性与性能。",
+					"Running %s binary under emulation on a %s host; use the native windows/%s build for better compatibility and performance.",
+					r.OS.HostArch, r.OS.GOARCH, r.OS.HostArch,
+				),
+				Fix: i18n.Tf(
+					"建议下载并运行原生 windows/%s 版本的 agent-onboard。",
+					"Download and run the native windows/%s build of agent-onboard.",
+					r.OS.HostArch,
+				),
 			})
 		}
 	} else {
 		r.Items = append(r.Items, CheckItem{
-			Name: "操作系统", Status: StatusFail, Detail: r.OS.Reason,
-			Fix: "请更换至 Windows 10 或 Windows 11（64 位）系统后再使用本工具。", Blocking: true,
+			ID:     CheckIDOS,
+			Name:   i18n.T("操作系统", "Operating System"),
+			Status: StatusFail,
+			Detail: r.OS.Reason,
+			Fix: i18n.T(
+				"请更换至 Windows 10 或 Windows 11（64 位）系统后再使用本工具。",
+				"Use 64-bit Windows 10 or Windows 11 before running this tool.",
+			),
+			Blocking: true,
 		})
 	}
 
@@ -172,15 +211,31 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	r.FreeDiskBytes = free
 	switch {
 	case diskErr != nil:
-		r.Items = append(r.Items, CheckItem{Name: "磁盘空间", Status: StatusWarn, Detail: fmt.Sprintf("未能读取可用空间（%v），将继续尝试。", diskErr)})
+		r.Items = append(r.Items, CheckItem{
+			ID:     CheckIDDisk,
+			Name:   i18n.T("磁盘空间", "Disk Space"),
+			Status: StatusWarn,
+			Detail: i18n.Tf("未能读取可用空间（%v），将继续尝试。", "Unable to read free disk space (%v); continuing.", diskErr),
+		})
 	case free < MinFreeDiskBytes:
 		r.Items = append(r.Items, CheckItem{
-			Name: "磁盘空间", Status: StatusFail,
-			Detail: fmt.Sprintf("可用空间仅 %.0f MB，低于最低要求 500 MB。", float64(free)/(1024*1024)),
-			Fix:    "请清理当前用户目录所在磁盘，至少留出 500 MB 可用空间后重试。", Blocking: true,
+			ID:     CheckIDDisk,
+			Name:   i18n.T("磁盘空间", "Disk Space"),
+			Status: StatusFail,
+			Detail: i18n.Tf("可用空间仅 %.0f MB，低于最低要求 500 MB。", "Only %.0f MB free, below the 500 MB minimum.", float64(free)/(1024*1024)),
+			Fix: i18n.T(
+				"请清理当前用户目录所在磁盘，至少留出 500 MB 可用空间后重试。",
+				"Free at least 500 MB on the drive containing your user profile, then retry.",
+			),
+			Blocking: true,
 		})
 	default:
-		r.Items = append(r.Items, CheckItem{Name: "磁盘空间", Status: StatusPass, Detail: fmt.Sprintf("可用 %.1f GB", float64(free)/(1024*1024*1024))})
+		r.Items = append(r.Items, CheckItem{
+			ID:     CheckIDDisk,
+			Name:   i18n.T("磁盘空间", "Disk Space"),
+			Status: StatusPass,
+			Detail: i18n.Tf("可用 %.1f GB", "%.1f GB free", float64(free)/(1024*1024*1024)),
+		})
 	}
 
 	// 4. Proxy
@@ -245,49 +300,95 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	if reachErr != nil {
 		if netutil.IsClockSkewTLSError(reachErr) {
 			r.ClockSkew = ClockSkewInfo{Checked: true, Skewed: true, Source: "tls_cert"}
-			r.Items = append(r.Items, CheckItem{Name: "系统时间", Status: StatusFail, Detail: "HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。", Fix: windowsTimeSyncFix})
+			r.Items = append(r.Items, CheckItem{
+				ID:     CheckIDClock,
+				Name:   i18n.T("系统时间", "System Clock"),
+				Status: StatusFail,
+				Detail: i18n.T(
+					"HTTPS 证书校验因时间异常失败（证书尚未生效或已过期），本机系统日期或时间可能严重偏差。",
+					"HTTPS certificate validation failed due to clock skew (not yet valid or expired). Your system date/time may be severely off.",
+				),
+				Fix: windowsTimeSyncFix(),
+			})
 		}
 		cat, hint := netutil.ClassifyNetworkError(reachErr, proxyCfg)
-		detail := fmt.Sprintf("无法连接国内镜像 %s（%v）", safeMirror, reachErr)
+		detail := i18n.Tf("无法连接国内镜像 %s（%v）", "Unable to reach package mirror %s (%v)", safeMirror, reachErr)
 		if cat != "" {
-			detail = fmt.Sprintf("无法连接国内镜像 %s [%s]（%v）", safeMirror, cat, reachErr)
+			detail = i18n.Tf("无法连接国内镜像 %s [%s]（%v）", "Unable to reach package mirror %s [%s] (%v)", safeMirror, cat, reachErr)
 		}
 		if hint == "" {
-			hint = "请检查本机联网状态、系统时间是否准确，或检查系统代理/防火墙是否拦截了 HTTPS 请求。"
+			hint = i18n.T(
+				"请检查本机联网状态、系统时间是否准确，或检查系统代理/防火墙是否拦截了 HTTPS 请求。",
+				"Check your network connection, system clock, and whether a proxy or firewall is blocking HTTPS traffic.",
+			)
 		}
-		r.Items = append(r.Items, CheckItem{Name: "国内镜像网络", Status: StatusFail, Detail: detail, Fix: hint})
+		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("国内镜像网络", "Package Mirror"), Status: StatusFail, Detail: detail, Fix: hint})
 	} else {
 		r.MirrorReachable = true
 		r.ClockSkew = evaluateClockSkew(dateHdr, statusCode, nowFn())
 		if r.ClockSkew.Skewed {
-			dir, sec := "快", r.ClockSkew.OffsetSeconds
+			dirZH, dirEN, sec := "快", "ahead by", r.ClockSkew.OffsetSeconds
 			if sec < 0 {
-				dir, sec = "慢", -sec
+				dirZH, dirEN, sec = "慢", "behind by", -sec
 			}
-			span := fmt.Sprintf("约 %d 分钟", max(1, sec/60))
+			spanZH := fmt.Sprintf("约 %d 分钟", max(1, sec/60))
+			spanEN := fmt.Sprintf("~%d min", max(1, sec/60))
 			if sec >= 86400 {
-				span = fmt.Sprintf("约 %d 天", sec/86400)
+				spanZH = fmt.Sprintf("约 %d 天", sec/86400)
+				spanEN = fmt.Sprintf("~%d days", sec/86400)
 			} else if sec >= 3600 {
-				span = fmt.Sprintf("约 %d 小时", sec/3600)
+				spanZH = fmt.Sprintf("约 %d 小时", sec/3600)
+				spanEN = fmt.Sprintf("~%d hr", sec/3600)
 			}
-			r.Items = append(r.Items, CheckItem{Name: "系统时间", Status: StatusWarn, Detail: fmt.Sprintf("检测到本机系统时间偏差较大（比服务器时间%s%s），可能导致 HTTPS 证书校验失败或接口鉴权异常。", dir, span), Fix: windowsTimeSyncFix})
+			r.Items = append(r.Items, CheckItem{
+				ID:     CheckIDClock,
+				Name:   i18n.T("系统时间", "System Clock"),
+				Status: StatusWarn,
+				Detail: i18n.T(
+					fmt.Sprintf("检测到本机系统时间偏差较大（比服务器时间%s%s），可能导致 HTTPS 证书校验失败或接口鉴权异常。", dirZH, spanZH),
+					fmt.Sprintf("System clock skew detected (%s %s vs server time), which may cause HTTPS certificate or API auth errors.", dirEN, spanEN),
+				),
+				Fix: windowsTimeSyncFix(),
+			})
 		}
-		detail := fmt.Sprintf("国内直连正常（%s）", safeMirror)
+		detail := i18n.Tf("国内直连正常（%s）", "Direct connection OK (%s)", safeMirror)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
-			detail = fmt.Sprintf("国内镜像连通正常（%s，经代理）", safeMirror)
+			detail = i18n.Tf("国内镜像连通正常（%s，经代理）", "Mirror reachable via proxy (%s)", safeMirror)
 		}
-		r.Items = append(r.Items, CheckItem{Name: "国内镜像网络", Status: StatusPass, Detail: detail})
+		r.Items = append(r.Items, CheckItem{ID: CheckIDMirror, Name: i18n.T("国内镜像网络", "Package Mirror"), Status: StatusPass, Detail: detail})
 	}
 
 	if nodeOK {
 		r.NodeFound, r.NodePath, r.NodeVersion, r.NodeMajor = true, nodePath, nodeVer, ParseNodeMajor(nodeVer)
 		if r.NodeMajor >= MinNodeMajor {
-			r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusPass, Detail: fmt.Sprintf("已安装 %s（%s）", nodeVer, nodePath)})
+			r.Items = append(r.Items, CheckItem{
+				ID:     CheckIDNode,
+				Name:   CheckNameNodeJS,
+				Status: StatusPass,
+				Detail: i18n.Tf("已安装 %s（%s）", "Installed %s (%s)", nodeVer, nodePath),
+			})
 		} else {
-			r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusWarn, Detail: fmt.Sprintf("已检测到 %s，低于要求的 v%d，将自动从国内镜像安装便携版 Node LTS。", nodeVer, MinNodeMajor)})
+			r.Items = append(r.Items, CheckItem{
+				ID:     CheckIDNode,
+				Name:   CheckNameNodeJS,
+				Status: StatusWarn,
+				Detail: i18n.Tf(
+					"已检测到 %s，低于要求的 v%d，将自动从国内镜像安装便携版 Node LTS。",
+					"Detected %s (requires v%d+); a portable Node LTS runtime will be installed automatically.",
+					nodeVer, MinNodeMajor,
+				),
+			})
 		}
 	} else {
-		r.Items = append(r.Items, CheckItem{Name: CheckNameNodeJS, Status: StatusWarn, Detail: "未检测到 Node.js，将自动从国内镜像安装免管理员便携版 Node LTS。"})
+		r.Items = append(r.Items, CheckItem{
+			ID:     CheckIDNode,
+			Name:   CheckNameNodeJS,
+			Status: StatusWarn,
+			Detail: i18n.T(
+				"未检测到 Node.js，将自动从国内镜像安装免管理员便携版 Node LTS。",
+				"Node.js not detected; a portable Node LTS runtime will be installed automatically without admin privileges.",
+			),
+		})
 	}
 	return r
 }
@@ -297,12 +398,21 @@ func appendEnvAuditItems(r *Report, opts Options) {
 	if audit.ZipPreview.Detected {
 		archiver := strings.TrimSpace(audit.ZipPreview.Archiver)
 		if archiver == "" {
-			archiver = "压缩包预览"
+			archiver = i18n.T("压缩包预览", "Archive Preview")
 		}
 		r.Items = append(r.Items, CheckItem{
-			Name: "运行位置", Status: StatusWarn,
-			Detail: fmt.Sprintf("检测到当前是从压缩包预览临时目录直接运行 agent-onboard.exe（%s），关闭压缩软件后临时目录可能被清理；自动安装时会将工具复制到 %%LOCALAPPDATA%%\\agent-onboard\\bin，但在线更新（update）将拒绝在预览临时目录内执行。", archiver),
-			Fix:    `建议先将压缩包完整解压到普通目录（如桌面或下载文件夹）后再双击运行；若已完成安装，后续可直接运行 %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe。`,
+			ID:     CheckIDRunLocation,
+			Name:   i18n.T("运行位置", "Launch Location"),
+			Status: StatusWarn,
+			Detail: i18n.Tf(
+				"检测到当前是从压缩包预览临时目录直接运行 agent-onboard.exe（%s），关闭压缩软件后临时目录可能被清理；自动安装时会将工具复制到 %%LOCALAPPDATA%%\\agent-onboard\\bin，但在线更新（update）将拒绝在预览临时目录内执行。",
+				"Running agent-onboard.exe directly from a temporary archive preview folder (%s), which may be cleaned up when the archiver closes. Installation copies the binary to %%LOCALAPPDATA%%\\agent-onboard\\bin, but self-update is disabled in preview folders.",
+				archiver,
+			),
+			Fix: i18n.T(
+				`建议先将压缩包完整解压到普通目录（如桌面或下载文件夹）后再双击运行；若已完成安装，后续可直接运行 %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe。`,
+				`Extract the archive to a regular folder (such as Desktop or Downloads) before running; if already installed, run %LOCALAPPDATA%\agent-onboard\bin\agent-onboard.exe directly.`,
+			),
 		})
 	}
 	if len(audit.CmdAutoRun) > 0 {
@@ -315,39 +425,64 @@ func appendEnvAuditItems(r *Report, opts Options) {
 			fixCmds = append(fixCmds, fmt.Sprintf(`reg delete "%s\Software\Microsoft\Command Processor" /v AutoRun /f`, hive))
 		}
 		r.Items = append(r.Items, CheckItem{
-			Name: "CMD AutoRun", Status: StatusWarn,
-			Detail: fmt.Sprintf("检测到注册表存在 CMD AutoRun（%s）；agent-onboard 安装时已绕过 cmd.exe，但可能干扰日常执行批处理脚本。", strings.Join(audit.CmdAutoRun, "；")),
-			Fix:    fmt.Sprintf("如遇命令执行异常，可在终端清理 AutoRun 项：%s", strings.Join(fixCmds, " ； ")),
+			ID:     CheckIDCmdAutoRun,
+			Name:   "CMD AutoRun",
+			Status: StatusWarn,
+			Detail: i18n.Tf(
+				"检测到注册表存在 CMD AutoRun（%s）；agent-onboard 安装时已绕过 cmd.exe，但可能干扰日常执行批处理脚本。",
+				"Registry CMD AutoRun detected (%s); agent-onboard bypasses cmd.exe during install, but it may interfere with batch scripts.",
+				strings.Join(audit.CmdAutoRun, i18n.T("；", "; ")),
+			),
+			Fix: i18n.Tf(
+				"如遇命令执行异常，可在终端清理 AutoRun 项：%s",
+				"If command execution fails, remove the AutoRun value in a terminal: %s",
+				strings.Join(fixCmds, i18n.T(" ； ", " ; ")),
+			),
 		})
 	}
 	if r.OS.GOOS == "windows" && !audit.System32InPath {
 		r.Items = append(r.Items, CheckItem{
-			Name: "系统目录 PATH", Status: StatusWarn,
-			Detail: `当前 PATH 环境变量中缺少 %SystemRoot%\System32，可能导致系统自带命令或子进程执行异常。`,
-			Fix:    `请在「系统环境变量 → Path」中补回 %SystemRoot%\System32 后重开终端。`,
+			ID:     CheckIDSystem32Path,
+			Name:   i18n.T("系统目录 PATH", "System32 in PATH"),
+			Status: StatusWarn,
+			Detail: i18n.T(
+				`当前 PATH 环境变量中缺少 %SystemRoot%\System32，可能导致系统自带命令或子进程执行异常。`,
+				`%SystemRoot%\System32 is missing from PATH, which may break built-in Windows commands or child processes.`,
+			),
+			Fix: i18n.T(
+				`请在「系统环境变量 → Path」中补回 %SystemRoot%\System32 后重开终端。`,
+				`Add %SystemRoot%\System32 back to System Environment Variables -> Path and reopen your terminal.`,
+			),
 		})
 	}
 	var unwritable []string
 	if audit.AppHomeWritable != nil && !*audit.AppHomeWritable {
 		p := opts.AppHome
 		if p == "" {
-			p = "应用数据目录"
+			p = i18n.T("应用数据目录", "App data directory")
 		}
 		unwritable = append(unwritable, p)
 	}
 	if audit.TargetHomeWritable != nil && !*audit.TargetHomeWritable {
 		p := opts.TargetHome
 		if p == "" {
-			p = "配置目录"
+			p = i18n.T("配置目录", "Config directory")
 		}
 		unwritable = append(unwritable, p)
 	}
 	if len(unwritable) > 0 {
-		joined := strings.Join(unwritable, "、")
+		joined := strings.Join(unwritable, i18n.T("、", ", "))
 		r.Items = append(r.Items, CheckItem{
-			Name: "目录写入权限", Status: StatusFail,
-			Detail: fmt.Sprintf("以下目录无写入权限：%s", joined),
-			Fix:    fmt.Sprintf("请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s", joined), Blocking: true,
+			ID:     CheckIDWritable,
+			Name:   i18n.T("目录写入权限", "Directory Permissions"),
+			Status: StatusFail,
+			Detail: i18n.Tf("以下目录无写入权限：%s", "The following directories are not writable: %s", joined),
+			Fix: i18n.Tf(
+				"请检查目录写权限或安全软件（如 Windows 受控文件夹访问）是否阻止写入：%s",
+				"Check write permissions or security software (such as Windows Controlled Folder Access) for: %s",
+				joined,
+			),
+			Blocking: true,
 		})
 	}
 }
@@ -357,28 +492,38 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 	if addr == "" {
 		addr = cfg.HTTPProxy
 	}
+	name := i18n.T("网络代理", "Network Proxy")
 	switch cfg.Mode {
 	case netutil.ProxyModeEnv:
 		if safe := redact.ScrubText(redact.StripURLCredentials(addr)); safe != "" {
-			return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("已使用环境变量代理（%s）", safe)}
+			return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("已使用环境变量代理（%s）", "Using environment proxy (%s)", safe)}
 		}
-		return CheckItem{Name: "网络代理", Status: StatusPass, Detail: "已使用环境变量代理"}
+		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.T("已使用环境变量代理", "Using environment proxy")}
 	case netutil.ProxyModeWinINET:
 		if addr == "" {
 			addr = cfg.ProbeTarget
 		}
-		return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("已识别 Windows 系统代理（%s），端口连通正常", redact.ScrubText(redact.StripURLCredentials(addr)))}
+		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("已识别 Windows 系统代理（%s），端口连通正常", "Detected Windows system proxy (%s), port reachable", redact.ScrubText(redact.StripURLCredentials(addr)))}
 	case netutil.ProxyModeWinINETDead:
 		detail := strings.TrimSpace(redact.ScrubText(cfg.Warning))
 		if detail == "" {
-			detail = "检测到 Windows 系统代理但端口无响应，已自动回退直连。"
+			detail = i18n.T("检测到 Windows 系统代理但端口无响应，已自动回退直连。", "Windows system proxy detected but port is unreachable; fell back to direct connection.")
 		}
-		return CheckItem{Name: "网络代理", Status: StatusWarn, Detail: detail, Fix: "请重新启动代理软件，或关闭 Windows 设置中的「使用代理服务器」开关；本工具已自动回退直连。"}
+		return CheckItem{
+			ID:     CheckIDProxy,
+			Name:   name,
+			Status: StatusWarn,
+			Detail: detail,
+			Fix: i18n.T(
+				"请重新启动代理软件，或关闭 Windows 设置中的「使用代理服务器」开关；本工具已自动回退直连。",
+				"Restart your proxy client or disable 'Use a proxy server' in Windows Settings; fell back to direct connection automatically.",
+			),
+		}
 	default:
 		if cfg.AutoConfigURL != "" {
-			return CheckItem{Name: "网络代理", Status: StatusPass, Detail: fmt.Sprintf("未启用系统代理（直连；检测到 PAC：%s）", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
+			return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("未启用系统代理（直连；检测到 PAC：%s）", "Direct connection (PAC detected: %s)", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
 		}
-		return CheckItem{Name: "网络代理", Status: StatusPass, Detail: "未启用系统代理（直连）"}
+		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.T("未启用系统代理（直连）", "Direct connection (no system proxy)")}
 	}
 }
 

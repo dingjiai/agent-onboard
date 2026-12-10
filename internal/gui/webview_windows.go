@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
@@ -477,7 +478,7 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		// Drain any WM_QUIT posted by WM_DESTROY so the thread message queue stays clean.
 		var qMsg winMsg
 		_, _, _ = procPeekMessageW.Call(uintptr(unsafe.Pointer(&qMsg)), 0, wmQuit, wmQuit, pmRemove)
-		return errors.New("WebView2 Embed 初始化失败")
+		return errors.New(i18n.T("WebView2 Embed 初始化失败", "WebView2 Embed initialization failed"))
 	}
 	embedSucceeded = true
 

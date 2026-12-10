@@ -12,6 +12,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -82,7 +83,12 @@ func portableGitAssetForArch(goarch string) (fileName, sha256Hex string) {
 // Install downloads, SHA-256 verifies, and silently extracts PortableGit into <AppHome>/runtimes/git,
 // registers <AppHome>/runtimes/git/cmd on user PATH, and records reference-counted state.
 func (g *GitInstaller) Install(ctx context.Context) error {
-	goarch, err := validateWindowsArch(g.TargetOS, g.TargetArch, "便携版 Git Bash", "Linux / macOS 默认自带 bash，可直接使用。")
+	goarch, err := validateWindowsArch(
+		g.TargetOS,
+		g.TargetArch,
+		i18n.T("便携版 Git Bash", "Portable Git Bash"),
+		i18n.T("Linux / macOS 默认自带 bash，可直接使用。", "Linux / macOS already includes bash by default and can be used directly."),
+	)
 	if err != nil {
 		return err
 	}
@@ -92,7 +98,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		expectedHash = customHash
 	}
 
-	paths, err := resolveManagedRuntimePaths(g.AppHome, "git", "便携版 Git")
+	paths, err := resolveManagedRuntimePaths(g.AppHome, "git", i18n.T("便携版 Git", "Portable Git"))
 	if err != nil {
 		return err
 	}
@@ -109,21 +115,21 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(paths.runtimeDir), 0o755); err != nil {
-		return fmt.Errorf("创建运行时根目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建运行时根目录失败：%w", "failed to create runtime root directory: %w"), err)
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 	if err := os.MkdirAll(paths.stageDir, 0o755); err != nil {
-		return fmt.Errorf("创建便携版 Git 暂存目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建便携版 Git 暂存目录失败：%w", "failed to create Portable Git staging directory: %w"), err)
 	}
 
 	if err := g.extractPortableGitSFX(ctx, sfxPath, paths.stageDir); err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
-			Title: "解压便携版 Git Bash 失败",
+			Title: i18n.T("解压便携版 Git Bash 失败", "Failed to extract Portable Git Bash"),
 			Cause: err.Error(),
 			Fix: []string{
-				"请检查磁盘空间是否充足，或关闭可能拦截 7z 自解压程序的安全软件后重试。",
-				"也可手动从 https://npmmirror.com/mirrors/git-for-windows/ 下载安装 Git for Windows。",
+				i18n.T("请检查磁盘空间是否充足，或关闭可能拦截 7z 自解压程序的安全软件后重试。", "Check that you have enough disk space, or temporarily disable security software that may block 7z self-extracting archives and retry."),
+				i18n.T("也可手动从 https://npmmirror.com/mirrors/git-for-windows/ 下载安装 Git for Windows。", "You can also manually download and install Git for Windows from https://npmmirror.com/mirrors/git-for-windows/."),
 			},
 			Err: err,
 		}
@@ -145,9 +151,9 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 		if statErr != nil || info.IsDir() {
 			_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 			return &ui.UserError{
-				Title: "便携版 Git Bash 安装后校验未通过",
-				Cause: fmt.Sprintf("解压目录缺少必需组件：%s", reqBin),
-				Fix:   []string{"请检查安全软件是否隔离了新解压的 bash.exe 或 git.exe 后重试。"},
+				Title: i18n.T("便携版 Git Bash 安装后校验未通过", "Portable Git Bash post-install verification failed"),
+				Cause: i18n.Tf("解压目录缺少必需组件：%s", "Extracted directory is missing required component: %s", reqBin),
+				Fix:   []string{i18n.T("请检查安全软件是否隔离了新解压的 bash.exe 或 git.exe 后重试。", "Check whether security software quarantined the newly extracted bash.exe or git.exe, then retry.")},
 			}
 		}
 	}
@@ -156,24 +162,24 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	if err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
-			Title: "便携版 Git 安装后自检未通过",
-			Cause: fmt.Sprintf("执行 %s --version 失败：%v", stageGit, err),
-			Fix:   []string{"请检查是否有安全软件拦截了新解压的 git.exe。"},
+			Title: i18n.T("便携版 Git 安装后自检未通过", "Portable Git post-install self-check failed"),
+			Cause: i18n.Tf("执行 %s --version 失败：%v", "Failed to run %s --version: %v", stageGit, err),
+			Fix:   []string{i18n.T("请检查是否有安全软件拦截了新解压的 git.exe。", "Check whether security software blocked the newly extracted git.exe.")},
 			Err:   err,
 		}
 	}
 	if _, err := runBoundedVersionProbe(ctx, g.Runner, gitVersionProbeTimeout, stageBash, []string{"--version"}, nil); err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
-			Title: "便携版 Git Bash 自检未通过",
-			Cause: fmt.Sprintf("执行 %s --version 失败：%v", stageBash, err),
-			Fix:   []string{"请检查是否有安全软件拦截了新解压的 bash.exe。"},
+			Title: i18n.T("便携版 Git Bash 自检未通过", "Portable Git Bash self-check failed"),
+			Cause: i18n.Tf("执行 %s --version 失败：%v", "Failed to run %s --version: %v", stageBash, err),
+			Fix:   []string{i18n.T("请检查是否有安全软件拦截了新解压的 bash.exe。", "Check whether security software blocked the newly extracted bash.exe.")},
 			Err:   err,
 		}
 	}
 
 	if err := replaceDirectoryAtomically(extractedRoot, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
-		return fmt.Errorf("部署便携版 Git Bash 目录失败：%w", err)
+		return fmt.Errorf(i18n.T("部署便携版 Git Bash 目录失败：%w", "failed to deploy Portable Git Bash directory: %w"), err)
 	}
 	if extractedRoot != paths.stageDir {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
@@ -187,7 +193,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	return recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
 		RuntimeID:   "git",
-		Label:       "便携版 Git",
+		Label:       i18n.T("便携版 Git", "Portable Git"),
 		InstallDir:  paths.runtimeDir,
 		PathDir:     filepath.Join(paths.runtimeDir, "cmd"),
 		Version:     ver,
@@ -231,7 +237,7 @@ func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageD
 	if g.Runner != nil {
 		out, err := g.Runner(extractCtx, sfxExe, args, nil)
 		if err != nil {
-			return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(out))
+			return fmt.Errorf(i18n.T("执行静默自解压失败：%w（%s）", "silent self-extraction failed: %w (%s)"), err, strings.TrimSpace(out))
 		}
 		return nil
 	}
@@ -240,12 +246,12 @@ func (g *GitInstaller) extractPortableGitSFX(ctx context.Context, sfxExe, stageD
 	// and extract to .\PortableGit never pollute the caller's working directory.
 	cmd, err := cmdutil.PrepareCommandWithBaseEnv(extractCtx, sfxExe, args, cmdutil.UnsetEnv(os.Environ(), "NODE_OPTIONS"), nil)
 	if err != nil {
-		return fmt.Errorf("准备静默自解压命令失败：%w", err)
+		return fmt.Errorf(i18n.T("准备静默自解压命令失败：%w", "failed to prepare silent self-extraction command: %w"), err)
 	}
 	cmd.Dir = stageDir
 	out, err := cmdutil.CombinedOutput(cmd)
 	if err != nil {
-		return fmt.Errorf("执行静默自解压失败：%w（%s）", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf(i18n.T("执行静默自解压失败：%w（%s）", "silent self-extraction failed: %w (%s)"), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

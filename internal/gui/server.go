@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -106,13 +107,13 @@ func Run(ctx context.Context, opts Options) error {
 
 func NewServer(opts Options) (*Server, error) {
 	if opts.Engine == nil {
-		return nil, errors.New("GUI 启动失败：Engine 为空")
+		return nil, errors.New(i18n.T("GUI 启动失败：Engine 为空", "GUI failed to start: Engine is nil"))
 	}
 	token := strings.TrimSpace(opts.Token)
 	if token == "" {
 		tokBytes := make([]byte, 32)
 		if _, err := rand.Read(tokBytes); err != nil {
-			return nil, fmt.Errorf("生成会话密钥失败：%w", err)
+			return nil, fmt.Errorf(i18n.T("生成会话密钥失败：%w", "failed to generate session token: %w"), err)
 		}
 		token = hex.EncodeToString(tokBytes)
 	}
@@ -122,7 +123,7 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("监听本地回环端口失败：%w", err)
+		return nil, fmt.Errorf(i18n.T("监听本地回环端口失败：%w", "failed to listen on loopback port: %w"), err)
 	}
 
 	idleTimeout := opts.IdleShutdownTimeout
@@ -344,13 +345,13 @@ func (s *Server) Serve(ctx context.Context) error {
 		if s.openFn != nil {
 			cleanup, err := s.openFn(s.URL())
 			if err != nil {
-				return fmt.Errorf("启动图形界面窗口失败：%w", err)
+				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
 			}
 			s.browserClean = cleanup
 		} else {
 			cleanup, err := LaunchAppWindow(s.URL())
 			if err != nil {
-				return fmt.Errorf("启动图形界面窗口失败：%w", err)
+				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
 			}
 			s.browserClean = cleanup
 		}
@@ -442,15 +443,15 @@ func (s *Server) withAuth(method string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != method {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "方法不允许"})
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": i18n.T("方法不允许", "Method not allowed")})
 			return
 		}
 		if !s.isAuthenticated(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "会话未授权，请重新打开工具窗口"})
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": i18n.T("会话未授权，请重新打开工具窗口", "Session unauthorized; please reopen the window")})
 			return
 		}
 		if method == http.MethodPost && !s.isAllowedOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "非法请求来源"})
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": i18n.T("非法请求来源", "Forbidden request origin")})
 			return
 		}
 		s.touchClient()
@@ -479,9 +480,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touchClient()
+	loc := i18n.Current()
+	html := bytes.Replace(
+		indexHTML,
+		[]byte(`<html lang="zh-CN">`),
+		[]byte(fmt.Sprintf(`<html lang="%s" data-ao-locale="%s">`, loc, loc)),
+		1,
+	)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(indexHTML)
+	_, _ = w.Write(html)
 }
 
 func (s *Server) handleBasecoatCSS(w http.ResponseWriter, r *http.Request) {
@@ -526,7 +534,7 @@ func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func(http.ResponseWri
 	s.opMu.Lock()
 	if s.opBusy.Load() {
 		s.opMu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "当前已有任务正在执行，请等待完成"})
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": i18n.T("当前已有任务正在执行，请等待完成", "Another task is already running; please wait")})
 		return
 	}
 	s.opBusy.Store(true)
@@ -646,7 +654,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		s.hub.EmitInfo("开始安装所选组件：" + strings.Join(req.Components, ", "))
+		s.hub.EmitInfo(i18n.T("开始安装所选组件：", "Installing selected components: ") + strings.Join(req.Components, ", "))
 		res, err := s.eng.RunInstallComponents(r.Context(), req.Components)
 		secrets := s.eng.UI.Secrets()
 		results := make([]engine.ComponentInstallResult, len(res.Results))
@@ -788,15 +796,22 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 		var selfReady string
 		if !s.eng.CanBackgroundSelfUpdate() {
-			s.eng.UI.Warn("当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。")
+			s.eng.UI.Warn(i18n.T(
+				"当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。",
+				"Running a dev build or from an archive preview folder; skipped agent-onboard self-update.",
+			))
 		} else if staged, selfErr := s.stageSelfUpdateOnce(opCtx); selfErr != nil {
-			s.eng.UI.Warn("检查或预下载 agent-onboard 本体更新失败：" + selfErr.Error())
+			s.eng.UI.Warn(i18n.T("检查或预下载 agent-onboard 本体更新失败：", "Failed to check or stage agent-onboard update: ") + selfErr.Error())
 			errs = append(errs, selfErr)
 		} else if staged != nil && staged.UpdateAvailable {
 			selfReady = staged.RemoteVersion
-			s.eng.UI.OK(fmt.Sprintf("agent-onboard 新版本 %s 已预下载就绪，请点击顶部「重启更新」原地切换。", staged.RemoteVersion))
+			s.eng.UI.OK(i18n.Tf(
+				"agent-onboard 新版本 %s 已预下载就绪，请点击顶部「重启更新」原地切换。",
+				"agent-onboard %s is staged and ready. Click 'Restart & Update' in the title bar to apply.",
+				staged.RemoteVersion,
+			))
 		} else {
-			s.eng.UI.OK("agent-onboard 本体已是最新版本：" + s.eng.Version)
+			s.eng.UI.OK(i18n.T("agent-onboard 本体已是最新版本：", "agent-onboard is already up to date: ") + s.eng.Version)
 		}
 
 		if len(errs) > 0 {
@@ -863,7 +878,7 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		s.stageMu.Unlock()
 
 		if staged == nil || !staged.UpdateAvailable {
-			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": "当前没有已就绪的更新包，请先检查更新"})
+			writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("当前没有已就绪的更新包，请先检查更新", "No staged update available; check for updates first")})
 			return
 		}
 
@@ -978,7 +993,7 @@ func decodeJSONBody(r *http.Request, dst any) error {
 
 func decodeOrBadRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := decodeJSONBody(r, dst); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求参数格式错误"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("请求参数格式错误", "Invalid request payload")})
 		return false
 	}
 	return true

@@ -5,6 +5,8 @@ package msstore
 import (
 	"errors"
 	"os/exec"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 func defaultLookPath(file string) (string, error) {
@@ -12,5 +14,5 @@ func defaultLookPath(file string) (string, error) {
 }
 
 func defaultOpenStoreURI(_ string) error {
-	return errors.New("Microsoft Store 仅支持 Windows")
+	return errors.New(i18n.T("Microsoft Store 仅支持 Windows", "Microsoft Store is only supported on Windows"))
 }

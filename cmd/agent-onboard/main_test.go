@@ -20,6 +20,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -39,6 +40,7 @@ func TestMain(m *testing.M) {
 	for _, k := range mainAmbientEnvVars {
 		_ = os.Setenv(k, "")
 	}
+	_ = os.Setenv(i18n.EnvLangOverride, i18n.LocaleZHCN)
 	os.Exit(m.Run())
 }
 
@@ -721,5 +723,43 @@ func TestGUIWorkerFailureShowsMessageBoxAndSkipsPause(t *testing.T) {
 	}
 	if paused {
 		t.Fatal("GUI worker must never pause on console exit")
+	}
+}
+
+func TestRunWithDepsEnglishLocaleRestoresPreviousLocale(t *testing.T) {
+	if got := i18n.Current(); got != i18n.LocaleZHCN {
+		t.Fatalf("precondition: Current() = %q, want %q", got, i18n.LocaleZHCN)
+	}
+
+	var msgTitle string
+	var out, errOut bytes.Buffer
+	deps := runDeps{
+		stdin:        &bytes.Buffer{},
+		stdout:       &out,
+		stderr:       &errOut,
+		detectLocale: func() string { return i18n.LocaleEN },
+		isGUIWorker:  func() bool { return true },
+		showErrorBox: func(title, _ string) {
+			msgTitle = title
+		},
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
+			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
+		},
+		runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
+			if i18n.Current() != i18n.LocaleEN {
+				t.Errorf("inside runApp: Current() = %q, want %q", i18n.Current(), i18n.LocaleEN)
+			}
+			return errors.New("mock english failure")
+		},
+	}
+
+	if code := runWithDeps([]string{"gui"}, deps); code == 0 {
+		t.Fatal("expected non-zero exit code")
+	}
+	if msgTitle != "agent-onboard Failed to Start" {
+		t.Fatalf("GUI worker error box title = %q, want 'agent-onboard Failed to Start'", msgTitle)
+	}
+	if got := i18n.Current(); got != i18n.LocaleZHCN {
+		t.Fatalf("postcondition: runWithDeps leaked locale %q instead of restoring %q", got, i18n.LocaleZHCN)
 	}
 }

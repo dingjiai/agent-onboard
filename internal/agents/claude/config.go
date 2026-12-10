@@ -10,6 +10,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -26,7 +27,7 @@ func ClaudeConfigDir() (string, error) {
 	}
 	home, err := userHomeDirFn()
 	if err != nil {
-		return "", fmt.Errorf("无法确定用户主目录：%w", err)
+		return "", fmt.Errorf(i18n.T("无法确定用户主目录：%w", "failed to resolve user home directory: %w"), err)
 	}
 	return filepath.Join(home, ".claude"), nil
 }
@@ -62,7 +63,7 @@ func NewClaudeWriter(home string) *ClaudeWriter {
 
 func (w *ClaudeWriter) homeDir() (string, error) {
 	if w == nil || strings.TrimSpace(w.Home) == "" {
-		return "", errors.New("Claude Code 配置目录未指定")
+		return "", errors.New(i18n.T("Claude Code 配置目录未指定", "Claude Code config directory is not set"))
 	}
 	return filepath.Clean(strings.TrimSpace(w.Home)), nil
 }
@@ -118,11 +119,11 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 	var cachedObj map[string]any
 	loaded := false
 
-	return config.PreviewDefaultRules(DefaultRules, targetOS, func(rule config.DefaultRule) (bool, error) {
+	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
 		if !loaded {
 			raw, exists, err := config.ReadOptional(statePath)
 			if err != nil {
-				return false, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
+				return false, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
 			}
 			if exists {
 				cachedObj, err = config.ParseJSONObject(raw, stateFileName)
@@ -159,12 +160,12 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	settingsPath := filepath.Join(home, settingsFileName)
 	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", settingsFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
 	}
 	statePath := w.stateFilePath()
 	origState, stateExisted, err := config.ReadOptional(statePath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", stateFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
 	}
 
 	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
@@ -178,7 +179,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	var warnings []string
 	if opts.AuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
-			warnings = append(warnings, "已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY（原值已保存在备份中），避免与 Bearer 鉴权冲突。")
+			warnings = append(warnings, i18n.T(
+				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY（原值已保存在备份中），避免与 Bearer 鉴权冲突。",
+				"Removed conflicting ANTHROPIC_API_KEY from settings.json (original saved in backup) to avoid conflict with Bearer auth.",
+			))
 		}
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}, opts.APIKey); err != nil {
 			return nil, err
@@ -186,7 +190,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"})
 	} else {
 		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
-			warnings = append(warnings, "已自动清理 settings.json 中冲突的旧 ANTHROPIC_AUTH_TOKEN（原值已保存在备份中），避免与 ANTHROPIC_API_KEY 鉴权冲突。")
+			warnings = append(warnings, i18n.T(
+				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_AUTH_TOKEN（原值已保存在备份中），避免与 ANTHROPIC_API_KEY 鉴权冲突。",
+				"Removed conflicting ANTHROPIC_AUTH_TOKEN from settings.json (original saved in backup) to avoid conflict with ANTHROPIC_API_KEY auth.",
+			))
 		}
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
 			return nil, err
@@ -214,7 +221,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	appliedDefaults, createdKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules, stateFileName, opts.TargetOS)
+	appliedDefaults, createdKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules(), stateFileName, opts.TargetOS)
 	if err != nil {
 		return nil, err
 	}
@@ -373,13 +380,13 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	settingsPath := filepath.Join(home, settingsFileName)
 	raw, exists, err := config.ReadOptional(settingsPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败：%w", settingsFileName, err)
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
 	}
 	if !exists {
 		return nil, &ui.UserError{
-			Title: "未找到 Claude Code 配置文件",
-			Cause: fmt.Sprintf("文件 %s 不存在。", settingsPath),
-			Fix:   []string{"请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。"},
+			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", settingsPath),
+			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
 		}
 	}
 
@@ -427,9 +434,12 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	}
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
-			Title: "Claude Code 配置不完整，无法执行验活",
-			Cause: "未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（model / ANTHROPIC_MODEL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
-			Fix:   []string{"请重新运行 agent-onboard configure --agent claude 补齐配置。"},
+			Title: i18n.T("Claude Code 配置不完整，无法执行验活", "Claude Code configuration is incomplete"),
+			Cause: i18n.T(
+				"未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（model / ANTHROPIC_MODEL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
+				"Could not read ANTHROPIC_BASE_URL, model (model / ANTHROPIC_MODEL), and credentials (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) from settings.json.",
+			),
+			Fix: []string{i18n.T("请重新运行 agent-onboard configure --agent claude 补齐配置。", "Run `agent-onboard configure --agent claude` to complete the configuration.")},
 		}
 	}
 	return cfg, nil

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
@@ -68,23 +69,26 @@ func (s NpmAgentSpec) DetectCLI(ctx context.Context, deps RuntimeDeps) *DetectRe
 	}
 
 	label := s.cliLabel()
+	checkID := "agent_cli:" + s.AgentID
 	if binPath, ver, ok := lookFn(ctx, s.BinaryName, extraDirs, "--version"); ok {
 		res.Installed = true
 		res.BinaryPath = binPath
 		res.Version = ver
 		res.NeedsInstall = false
 		res.CheckItems = append(res.CheckItems, detect.CheckItem{
+			ID:     checkID,
 			Name:   label,
 			Status: detect.StatusPass,
-			Detail: fmt.Sprintf("已安装 %s（%s）", ver, binPath),
+			Detail: i18n.Tf("已安装 %s（%s）", "Installed %s (%s)", ver, binPath),
 		})
 	} else {
 		res.Installed = false
 		res.NeedsInstall = true
 		res.CheckItems = append(res.CheckItems, detect.CheckItem{
+			ID:     checkID,
 			Name:   label,
 			Status: detect.StatusWarn,
-			Detail: fmt.Sprintf("未检测到 %s，将自动从国内 npm 镜像安装 %s。", label, s.NpmPackage),
+			Detail: i18n.Tf("未检测到 %s，将自动从国内 npm 镜像安装 %s。", "%s not detected; %s will be installed automatically.", label, s.NpmPackage),
 		})
 	}
 
@@ -130,7 +134,7 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 	}
 
 	if appHome == "" {
-		return fmt.Errorf("未指定应用数据目录（AppHome），无法安装 %s", s.cliLabel())
+		return fmt.Errorf(i18n.T("未指定应用数据目录（AppHome），无法安装 %s", "App data directory (AppHome) is not set; cannot install %s"), s.cliLabel())
 	}
 	if err := installer.Install(ctx); err != nil {
 		return err

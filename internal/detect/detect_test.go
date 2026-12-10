@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
@@ -162,3 +163,55 @@ func TestEnvHelpersAndLookTool(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPromoteMirrorFailureBlockingInEnglishLocale(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.LocaleEN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	root := t.TempDir()
+	failClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, x509.CertificateInvalidError{Reason: x509.Expired}
+		}),
+	}
+	rep := RunHost(context.Background(), Options{
+		AppHome:        root,
+		TargetHome:     root,
+		MirrorCheckURL: "https://mirror.example.test",
+		HTTPClient:     failClient,
+		OSOverride:     &OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+		ProxyOverride:  &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+		EnvAuditFn:     func(_, _ string) EnvAudit { return EnvAudit{System32InPath: true} },
+		FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+	})
+	if rep.MirrorReachable {
+		t.Fatal("expected MirrorReachable=false")
+	}
+	if rep.HasBlockingFailure() {
+		t.Fatal("expected no blocking failure before PromoteMirrorFailureBlocking")
+	}
+	rep.PromoteMirrorFailureBlocking()
+	if !rep.HasBlockingFailure() {
+		t.Fatal("expected PromoteMirrorFailureBlocking to mark mirror/clock items blocking in English locale")
+	}
+	var mirrorBlocked, clockBlocked bool
+	for _, it := range rep.Items {
+		if it.ID == CheckIDMirror {
+			if it.Name != "Package Mirror" {
+				t.Errorf("mirror check Name = %q, want English 'Package Mirror'", it.Name)
+			}
+			mirrorBlocked = it.Blocking
+		}
+		if it.ID == CheckIDClock {
+			if it.Name != "System Clock" {
+				t.Errorf("clock check Name = %q, want English 'System Clock'", it.Name)
+			}
+			clockBlocked = it.Blocking
+		}
+	}
+	if !mirrorBlocked || !clockBlocked {
+		t.Fatalf("expected both mirrorBlocked=%v and clockBlocked=%v to be true", mirrorBlocked, clockBlocked)
+	}
+}

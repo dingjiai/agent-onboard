@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // AuthMode specifies how an API key/token is sent and persisted for an agent.
@@ -44,7 +46,7 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
 	opts.GitBashPath = strings.TrimSpace(opts.GitBashPath)
 	if opts.BaseURL == "" || opts.APIKey == "" || opts.Model == "" {
-		return opts, errors.New("BaseURL、APIKey 和 Model 均不能为空")
+		return opts, errors.New(i18n.T("BaseURL、APIKey 和 Model 均不能为空", "BaseURL, APIKey, and Model must all be non-empty"))
 	}
 	return opts, nil
 }

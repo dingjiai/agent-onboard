@@ -16,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -366,5 +367,65 @@ func TestInspectDeviceEnvStateAndVersions(t *testing.T) {
 	}
 	if gitDep == nil || !gitDep.Ready || gitDep.Version != "2.56.1" || gitDep.Detail != "2.56.1" {
 		t.Fatalf("expected Git Bash version 2.56.1 from managed state, got %+v", gitDep)
+	}
+}
+
+func TestInspectDeviceEnglishLocaleDedupAndReadOnly(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.LocaleEN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	codexHome := filepath.Join(root, "codex")
+	claudeHome := filepath.Join(root, "claude")
+
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mirrorSrv.Close()
+
+	var out bytes.Buffer
+	eng := &Engine{
+		Version:     "0.2.0-test",
+		AppHome:     appHome,
+		NpmRegistry: mirrorSrv.URL,
+		UI:          ui.NewPrinter(strings.NewReader(""), &out, &out),
+		Registry:    agent.NewRegistry(codex.New(), claude.New()),
+		AgentHomes: map[string]string{
+			"codex":  codexHome,
+			"claude": claudeHome,
+		},
+		DetectOpts: &detect.Options{
+			OSOverride:    &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
+			EnvAuditFn:    func(_, _ string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			FreeDiskFn:    func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "node" {
+					return filepath.Join(root, "node.exe"), "v22.14.0", true
+				}
+				return "", "", false
+			},
+		},
+	}
+
+	summary, err := eng.InspectDevice(context.Background())
+	if err != nil {
+		t.Fatalf("InspectDevice EN failed: %v", err)
+	}
+	if summary.Locale != i18n.LocaleEN {
+		t.Fatalf("summary.Locale = %q, want %q", summary.Locale, i18n.LocaleEN)
+	}
+	for _, it := range summary.AdvancedItems {
+		if it.ID == detect.CheckIDOS || it.ID == detect.CheckIDNode || strings.HasPrefix(it.ID, "agent_cli:") || strings.HasPrefix(it.ID, "agent_companion:") {
+			t.Fatalf("core item %+v leaked into AdvancedItems in EN mode", it)
+		}
+	}
+	if len(summary.CoreItems) == 0 || summary.CoreItems[0].Label != "OS" {
+		t.Fatalf("expected English OS core item label, got %+v", summary.CoreItems)
+	}
+	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
+		t.Fatalf("InspectDevice in EN mode must be strictly read-only, found %s", appHome)
 	}
 }

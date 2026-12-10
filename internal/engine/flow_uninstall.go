@@ -10,6 +10,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -33,12 +34,12 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 		if conflictCount > 1 {
 			return &ui.UserError{
-				Title: "参数冲突：--target、--agent 与 --all 不能同时使用",
-				Cause: "不能同时指定组件级单项卸载、按助手卸载与全部卸载。",
+				Title: i18n.T("参数冲突：--target、--agent 与 --all 不能同时使用", "Conflicting flags: --target, --agent, and --all cannot be combined"),
+				Cause: i18n.T("不能同时指定组件级单项卸载、按助手卸载与全部卸载。", "Cannot combine component uninstall, agent uninstall, and full uninstall."),
 				Fix: []string{
-					fmt.Sprintf("卸载单个组件：agent-onboard uninstall --target %s", e.defaultAgentIDForHint()),
-					fmt.Sprintf("按助手卸载：agent-onboard uninstall --agent %s", e.defaultAgentIDForHint()),
-					"全部还原并彻底卸载：agent-onboard uninstall --all",
+					i18n.Tf("卸载单个组件：agent-onboard uninstall --target %s", "Uninstall a single component: agent-onboard uninstall --target %s", e.defaultAgentIDForHint()),
+					i18n.Tf("按助手卸载：agent-onboard uninstall --agent %s", "Uninstall by agent: agent-onboard uninstall --agent %s", e.defaultAgentIDForHint()),
+					i18n.T("全部还原并彻底卸载：agent-onboard uninstall --all", "Restore all backups and uninstall everything: agent-onboard uninstall --all"),
 				},
 			}
 		}
@@ -52,7 +53,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			st, err = state.Load(e.AppHome, e.Version)
 			if err != nil {
 				if errors.Is(err, state.ErrCorruptState) {
-					e.UI.Warn("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。")
+					e.UI.Warn(i18n.T("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。", "state.json is corrupt; reconstructed uninstall scope from disk."))
 					st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
 				} else {
 					return err
@@ -183,7 +184,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 					return err
 				}
 				st.RemoveCompanion(ComponentIDCodexApp)
-				e.UI.OK("已卸载受管 Codex App（桌面端）。")
+				e.UI.OK(i18n.T("已卸载受管 Codex App（桌面端）。", "Uninstalled managed Codex App (Desktop)."))
 			}
 			e.UI.CloseLogger()
 			if err := install.CleanUninstallWithOptions(ctx, e.AppHome, st, installOpts); err != nil {
@@ -193,7 +194,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			if opts.FullTeardown != nil {
 				*opts.FullTeardown = true
 			}
-			e.UI.OK("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。")
+			e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
 			return nil
 		}
 
@@ -210,20 +211,20 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			if opts.FullTeardown != nil {
 				*opts.FullTeardown = true
 			}
-			e.UI.OK("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。")
+			e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。", "Uninstall complete: removed managed tools and user PATH entries."))
 			return nil
 		}
 
 		if otherVariantInstalled {
-			e.UI.OK(fmt.Sprintf("已卸载 %s（同助手另一客户端形态仍在机，共享配置已保留）。", singleAdapter.Meta().DisplayName))
+			e.UI.OK(i18n.Tf("已卸载 %s（同助手另一客户端形态仍在机，共享配置已保留）。", "Uninstalled %s (shared config preserved because another client variant is installed).", singleAdapter.Meta().DisplayName))
 		} else if rt := st.Runtimes["node"]; rt != nil && len(rt.UsedBy) > 0 {
 			usedByNames := make([]string, 0, len(rt.UsedBy))
 			for _, id := range rt.UsedBy {
 				usedByNames = append(usedByNames, e.agentDisplayName(id))
 			}
-			e.UI.OK(fmt.Sprintf("已卸载 %s（共享的便携 Node.js 因 %s 仍在使用，已自动保留）。", singleAdapter.Meta().DisplayName, strings.Join(usedByNames, "、")))
+			e.UI.OK(i18n.Tf("已卸载 %s（共享的便携 Node.js 因 %s 仍在使用，已自动保留）。", "Uninstalled %s (shared portable Node.js kept because %s still uses it).", singleAdapter.Meta().DisplayName, strings.Join(usedByNames, i18n.T("、", ", "))))
 		} else {
-			e.UI.OK(fmt.Sprintf("已卸载 %s 并清理其独占用户级 PATH。", singleAdapter.Meta().DisplayName))
+			e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", singleAdapter.Meta().DisplayName))
 		}
 		return nil
 	})
@@ -239,24 +240,24 @@ func (e *Engine) restoreAdaptersBackups(adapters []agent.Adapter, st *state.Stat
 		deps := e.agentRuntimeDeps(a, nil, nil, e.resolvedTargetOS(nil), nil)
 		w, wErr := a.Config(deps)
 		if wErr != nil {
-			return fmt.Errorf("初始化 %s 配置还原器失败：%w", a.Meta().DisplayName, wErr)
+			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：%w", "failed to initialize config restorer for %s: %w"), a.Meta().DisplayName, wErr)
 		}
 		if w == nil {
-			return fmt.Errorf("初始化 %s 配置还原器失败：返回空 Writer", a.Meta().DisplayName)
+			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：返回空 Writer", "failed to initialize config restorer for %s: nil writer"), a.Meta().DisplayName)
 		}
 		bdir := strings.TrimSpace(w.BackupDir())
 		if bdir == "" {
 			bdir = e.agentBackupDir(a, st)
 		}
 		if bdir == "" {
-			return fmt.Errorf("无法定位 %s 的配置备份目录", a.Meta().DisplayName)
+			return fmt.Errorf(i18n.T("无法定位 %s 的配置备份目录", "cannot locate config backup directory for %s"), a.Meta().DisplayName)
 		}
 		manifestPath := filepath.Join(bdir, config.ManifestFile)
 		if _, statErr := os.Stat(manifestPath); statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf("读取 %s 配置备份清单失败：%w", a.Meta().DisplayName, statErr)
+			return fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
 		}
 		if err := config.ValidateBackupDir(bdir, a.Meta().DisplayName); err != nil {
 			return err
@@ -268,7 +269,7 @@ func (e *Engine) restoreAdaptersBackups(adapters []agent.Adapter, st *state.Stat
 		if err := item.writer.Restore(restoreOpts); err != nil {
 			return err
 		}
-		e.UI.OK(fmt.Sprintf("已还原 %s 配置文件至安装前状态。", item.adapter.Meta().DisplayName))
+		e.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
 	}
 	return nil
 }
@@ -311,11 +312,11 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			}
 		} else {
 			return &ui.UserError{
-				Title: fmt.Sprintf("不支持的卸载目标：%s", targetID),
-				Cause: "请指定有效的已支持组件标识。",
+				Title: i18n.Tf("不支持的卸载目标：%s", "Unsupported uninstall target: %s", targetID),
+				Cause: i18n.T("请指定有效的已支持组件标识。", "Specify a valid supported component ID."),
 				Fix: []string{
-					"支持的主程序：codex、codex-app、claude",
-					"支持的运行依赖：node、git-bash",
+					i18n.T("支持的主程序：codex、codex-app、claude", "Supported clients: codex, codex-app, claude"),
+					i18n.T("支持的运行依赖：node、git-bash", "Supported dependencies: node, git-bash"),
 				},
 			}
 		}
@@ -337,16 +338,16 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	if envItem != nil {
 		if !envItem.Managed {
 			return &ui.UserError{
-				Title: fmt.Sprintf("拒绝卸载非托管组件：%s", envItem.Name),
-				Cause: "该组件为系统已有环境，并非由 agent-onboard 托管安装；为保护本机原有环境，已拒绝删除。",
-				Fix:   []string{"如需卸载系统原有软件，请通过系统应用管理或对应包管理器自行操作。"},
+				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", envItem.Name),
+				Cause: i18n.T("该组件为系统已有环境，并非由 agent-onboard 托管安装；为保护本机原有环境，已拒绝删除。", "This component was pre-existing on your system and not installed by agent-onboard; removal refused to protect your environment."),
+				Fix:   []string{i18n.T("如需卸载系统原有软件，请通过系统应用管理或对应包管理器自行操作。", "Uninstall pre-existing software via your OS app manager or package manager.")},
 			}
 		}
 		if envItem.Category == EnvCategoryDependency && envItem.Tier == EnvTierRequired && len(envItem.UsedBy) > 0 {
 			return &ui.UserError{
-				Title: fmt.Sprintf("无法卸载 %s：仍有受管主程序正在使用", envItem.Name),
-				Cause: fmt.Sprintf("%s 当前正供 %s 使用中，卸载后会导致对应主程序无法运行。", envItem.Name, strings.Join(envItem.UsedBy, " / ")),
-				Fix:   []string{"请先卸载正在使用它的主程序，再卸载该运行依赖。"},
+				Title: i18n.Tf("无法卸载 %s：仍有受管主程序正在使用", "Cannot uninstall %s: still used by managed clients", envItem.Name),
+				Cause: i18n.Tf("%s 当前正供 %s 使用中，卸载后会导致对应主程序无法运行。", "%s is currently required by %s; removing it would break those clients.", envItem.Name, strings.Join(envItem.UsedBy, " / ")),
+				Fix:   []string{i18n.T("请先卸载正在使用它的主程序，再卸载该运行依赖。", "Uninstall the dependent clients first, then remove this dependency.")},
 			}
 		}
 	} else {
@@ -378,15 +379,15 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			}
 		}
 		if !hasFallback {
-			e.UI.Info(fmt.Sprintf("未检测到已安装的 %s，无需卸载。", displayName))
+			e.UI.Info(i18n.Tf("未检测到已安装的 %s，无需卸载。", "%s is not installed; nothing to uninstall.", displayName))
 			return nil
 		}
 		if kind == "runtime" {
 			if usedBy := activeManagedRuntimeUsers(summary, targetID); len(usedBy) > 0 {
 				return &ui.UserError{
-					Title: fmt.Sprintf("无法卸载 %s：仍有受管主程序正在使用", displayName),
-					Cause: fmt.Sprintf("%s 当前正供 %s 使用中，请先卸载对应主程序。", displayName, strings.Join(usedBy, " / ")),
-					Fix:   []string{"请先卸载正在使用它的主程序，再卸载该运行依赖。"},
+					Title: i18n.Tf("无法卸载 %s：仍有受管主程序正在使用", "Cannot uninstall %s: still used by managed clients", displayName),
+					Cause: i18n.Tf("%s 当前正供 %s 使用中，请先卸载对应主程序。", "%s is currently used by %s; uninstall those clients first.", displayName, strings.Join(usedBy, " / ")),
+					Fix:   []string{i18n.T("请先卸载正在使用它的主程序，再卸载该运行依赖。", "Uninstall the dependent clients first, then remove this dependency.")},
 				}
 			}
 		}
@@ -431,9 +432,9 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			return err
 		}
 		if otherVariantInstalled {
-			e.UI.OK(fmt.Sprintf("已卸载 %s（同助手另一客户端形态仍在机，共享配置已保留）。", displayName))
+			e.UI.OK(i18n.Tf("已卸载 %s（同助手另一客户端形态仍在机，共享配置已保留）。", "Uninstalled %s (shared config preserved because another client variant is installed).", displayName))
 		} else {
-			e.UI.OK(fmt.Sprintf("已卸载 %s 并清理其独占用户级 PATH。", displayName))
+			e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", displayName))
 		}
 		return nil
 
@@ -441,9 +442,9 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		comp := st.Companions[targetID]
 		if comp == nil {
 			return &ui.UserError{
-				Title: fmt.Sprintf("拒绝卸载非托管组件：%s", displayName),
-				Cause: "未在状态文件中找到由 agent-onboard 安装该桌面端的受管记录，已拒绝执行卸载。",
-				Fix:   []string{"如需卸载系统原有桌面应用，请在 Windows「设置 -> 应用」中手动卸载。"},
+				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", displayName),
+				Cause: i18n.T("未在状态文件中找到由 agent-onboard 安装该桌面端的受管记录，已拒绝执行卸载。", "No managed install record found for this desktop app; removal refused."),
+				Fix:   []string{i18n.T("如需卸载系统原有桌面应用，请在 Windows「设置 -> 应用」中手动卸载。", "Uninstall pre-existing desktop apps manually in Windows Settings -> Apps.")},
 			}
 		}
 		if err := e.uninstallManagedCodexApp(ctx, comp.PackageName); err != nil {
@@ -451,7 +452,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		}
 		st.RemoveCompanion(targetID)
 		if err := state.Save(e.AppHome, st); err != nil {
-			return fmt.Errorf("保存卸载后状态失败：%w", err)
+			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save state after uninstall: %w"), err)
 		}
 
 		agentID := compAdapter.Meta().ID
@@ -460,9 +461,9 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			if err := e.restoreAdaptersBackups([]agent.Adapter{compAdapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
 			}
-			e.UI.OK(fmt.Sprintf("已卸载受管 %s。", displayName))
+			e.UI.OK(i18n.Tf("已卸载受管 %s。", "Uninstalled managed %s.", displayName))
 		} else {
-			e.UI.OK(fmt.Sprintf("已卸载受管 %s（同助手 CLI 仍在机，共享配置已保留）。", displayName))
+			e.UI.OK(i18n.Tf("已卸载受管 %s（同助手 CLI 仍在机，共享配置已保留）。", "Uninstalled managed %s (shared config preserved because the CLI is still installed).", displayName))
 		}
 		return nil
 
@@ -470,7 +471,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		if err := install.UninstallRuntimeOnly(e.AppHome, runtimeID, fallbackDir, fallbackPth, st, installOpts); err != nil {
 			return err
 		}
-		e.UI.OK(fmt.Sprintf("已卸载托管运行依赖 %s 并清理其独占用户级 PATH。", displayName))
+		e.UI.OK(i18n.Tf("已卸载托管运行依赖 %s 并清理其独占用户级 PATH。", "Uninstalled managed dependency %s and cleaned up its user PATH entry.", displayName))
 		return nil
 	}
 

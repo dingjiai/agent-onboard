@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -826,5 +827,60 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 	defer respInspect.Body.Close()
 	if respInspect.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/inspect status = %d, want 200", respInspect.StatusCode)
+	}
+}
+
+func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.LocaleEN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	srv, _, _ := newTestGUIServer(t)
+	appHome := srv.eng.AppHome
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Verify handleIndex injects <html lang="en" data-ao-locale="en"> synchronously.
+	reqIdx, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/", nil)
+	reqIdx.Header.Set(sessionHeaderName, srv.Token())
+	respIdx, err := client.Do(reqIdx)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer respIdx.Body.Close()
+	rawHTML, err := io.ReadAll(respIdx.Body)
+	if err != nil {
+		t.Fatalf("read index html: %v", err)
+	}
+	if !strings.Contains(string(rawHTML), `<html lang="en" data-ao-locale="en">`) {
+		t.Fatalf("expected Zero-FOUC en locale attribute in index HTML")
+	}
+
+	// 2. Verify /api/inspect returns summary.locale == "en" with English strings and zero disk writes.
+	reqInsp, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqInsp.Header.Set(sessionHeaderName, srv.Token())
+	respInsp, err := client.Do(reqInsp)
+	if err != nil {
+		t.Fatalf("GET /api/inspect: %v", err)
+	}
+	defer respInsp.Body.Close()
+
+	var body struct {
+		OK      bool                 `json:"ok"`
+		Summary engine.DeviceSummary `json:"summary"`
+	}
+	if err := json.NewDecoder(respInsp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode /api/inspect: %v", err)
+	}
+	if !body.OK || body.Summary.Locale != i18n.LocaleEN {
+		t.Fatalf("expected ok=true and summary.locale=en, got ok=%v locale=%q", body.OK, body.Summary.Locale)
+	}
+	if len(body.Summary.Agents) == 0 || len(body.Summary.Agents[0].Clients) == 0 {
+		t.Fatalf("expected populated agents/clients in summary")
+	}
+	if got := body.Summary.Agents[0].Clients[0].LaunchLabel; !strings.HasPrefix(got, "Open ") {
+		t.Fatalf("expected English launch_label starting with 'Open ', got %q", got)
+	}
+	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
+		t.Fatalf("expected zero disk writes during /api/inspect in EN mode, found %s", appHome)
 	}
 }

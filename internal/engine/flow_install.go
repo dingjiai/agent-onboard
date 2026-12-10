@@ -10,6 +10,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
@@ -139,7 +140,7 @@ func (e *Engine) progressLogger(label string) func(done, total int64) {
 		pct := int(done * 100 / total)
 		if pct/20 != lastPct/20 || pct == 100 {
 			lastPct = pct
-			e.UI.Printf("  %s：%d%% (%.1f / %.1f MB)\n", label, pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+			e.UI.Printf("  %s%s%d%% (%.1f / %.1f MB)\n", label, i18n.T("：", ": "), pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
 		}
 	}
 }
@@ -214,7 +215,7 @@ func (e *Engine) runInstallForAgent(
 
 	if minNode > 0 {
 		if !rep.NodeFound || rep.NodeMajor < minNode {
-			e.UI.Info("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...")
+			e.UI.Info(i18n.T("正在从国内镜像下载并安装便携版 Node.js LTS（免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
 			nodeInst := &install.NodeInstaller{
 				AppHome:       e.AppHome,
 				State:         st,
@@ -225,7 +226,7 @@ func (e *Engine) runInstallForAgent(
 				Runner:        e.Runner,
 				TargetOS:      rep.OS.GOOS,
 				TargetArch:    rep.OS.GOARCH,
-				Progress:      e.progressLogger("下载进度"),
+				Progress:      e.progressLogger(i18n.T("下载进度", "Download progress")),
 			}
 			if err := nodeInst.Install(ctx); err != nil {
 				return rep, det, err
@@ -240,9 +241,13 @@ func (e *Engine) runInstallForAgent(
 			if nodeDir == "" {
 				nodeDir = managedNodeDir
 			}
-			e.UI.OK("便携版 Node.js 安装并校验通过：" + nodeRT.Version)
+			e.UI.OK(i18n.T("便携版 Node.js 安装并校验通过：", "Portable Node.js installed and verified: ") + nodeRT.Version)
 			if shadow, shadowed := install.CheckPathShadowingWithStores("node", nodeDir, machineStore, userStore); shadowed {
-				e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+				e.UI.Warn(i18n.Tf(
+					"检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。",
+					"An older node binary (%s) has higher precedence in system PATH; adjust PATH order if new terminals still pick it up.",
+					shadow,
+				))
 			}
 			rep.NodeFound = true
 			rep.NodeVersion = nodeRT.Version
@@ -258,9 +263,9 @@ func (e *Engine) runInstallForAgent(
 				added, addErr := install.AddUserPathEntries(userStore, []string{managedNodeDir})
 				if addErr != nil {
 					return rep, det, &ui.UserError{
-						Title: "恢复托管 Node.js 用户 PATH 失败",
+						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
 						Cause: addErr.Error(),
-						Fix:   []string{"请手动将目录加入当前用户 PATH：" + managedNodeDir},
+						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeDir},
 						Err:   addErr,
 					}
 				}
@@ -268,10 +273,14 @@ func (e *Engine) runInstallForAgent(
 					return rep, det, err
 				}
 				if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
-					e.UI.Warn(fmt.Sprintf("检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。", shadow))
+					e.UI.Warn(i18n.Tf(
+						"检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。",
+						"An older node binary (%s) has higher precedence in system PATH; adjust PATH order if new terminals still pick it up.",
+						shadow,
+					))
 				}
 			}
-			e.UI.OK("复用本机已有的 Node.js：" + rep.NodeVersion)
+			e.UI.OK(i18n.T("复用本机已有的 Node.js：", "Reusing existing Node.js: ") + rep.NodeVersion)
 		}
 	}
 
@@ -283,7 +292,7 @@ func (e *Engine) runInstallForAgent(
 	managedGitDir := install.RuntimeDir(e.AppHome, "git")
 	if targetOS == "windows" && meta.NeedsGitBash {
 		if !det.CompanionFound {
-			e.UI.Info("正在从国内镜像下载并配置便携版 Git Bash（免管理员权限）...")
+			e.UI.Info(i18n.T("正在从国内镜像下载并配置便携版 Git Bash（免管理员权限）...", "Downloading and setting up portable Git Bash (no admin privileges required)..."))
 			targetArch := ""
 			if rep != nil {
 				targetArch = rep.OS.GOARCH
@@ -300,13 +309,17 @@ func (e *Engine) runInstallForAgent(
 				ExtractFn:      e.GitExtractFn,
 				TargetOS:       targetOS,
 				TargetArch:     targetArch,
-				Progress:       e.progressLogger("下载进度"),
+				Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
 			}
 			if err := gitInst.Install(ctx); err != nil {
 				if ctx.Err() != nil {
 					return rep, det, err
 				}
-				e.UI.Warn(fmt.Sprintf("自动配置便携版 Git Bash 未成功（%v），将继续完成 %s 安装；稍后手动安装 Git for Windows 即可使用。", err, meta.DisplayName))
+				e.UI.Warn(i18n.Tf(
+					"自动配置便携版 Git Bash 未成功（%v），将继续完成 %s 安装；稍后手动安装 Git for Windows 即可使用。",
+					"Portable Git Bash setup failed (%v); continuing %s installation. Install Git for Windows manually later.",
+					err, meta.DisplayName,
+				))
 			} else {
 				bashExe := install.GitBashPath(e.AppHome)
 				det.CompanionFound = true
@@ -320,7 +333,7 @@ func (e *Engine) runInstallForAgent(
 				if err := state.Save(e.AppHome, st); err != nil {
 					return rep, det, err
 				}
-				e.UI.OK("便携版 Git Bash 安装并校验通过：" + bashExe)
+				e.UI.OK(i18n.T("便携版 Git Bash 安装并校验通过：", "Portable Git Bash installed and verified: ") + bashExe)
 			}
 		} else if isInsideDir(det.CompanionPath, managedGitDir) {
 			gitCmdDir := install.GitCmdDir(e.AppHome)
@@ -331,7 +344,7 @@ func (e *Engine) runInstallForAgent(
 				}
 				_ = e.recordManagedRuntimePath(st, "git", managedGitDir, gitCmdDir, install.PinnedGitVersion, meta.ID, added)
 			}
-			e.UI.OK("复用托管便携版 Git Bash：" + det.CompanionPath)
+			e.UI.OK(i18n.T("复用托管便携版 Git Bash：", "Reusing managed portable Git Bash: ") + det.CompanionPath)
 		}
 	}
 
@@ -342,9 +355,10 @@ func (e *Engine) runInstallForAgent(
 	if needInstall {
 		srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
 		if srcLabel == "" {
-			srcLabel = "国内 npm 镜像"
+			srcLabel = i18n.T("国内 npm 镜像", "npm mirror")
 		}
-		e.UI.Info(fmt.Sprintf("正在通过%s安装 %s...", srcLabel, meta.DisplayName))
+		e.UI.Info(i18n.Tf("正在通过%s安装 %s...", "Installing %s via %s...",
+			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 	}
 
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
@@ -371,7 +385,7 @@ func (e *Engine) runInstallForAgent(
 		if err := state.Save(e.AppHome, st); err != nil {
 			return rep, det, err
 		}
-		e.UI.OK(meta.DisplayName + " 安装并自检通过")
+		e.UI.OK(meta.DisplayName + i18n.T(" 安装并自检通过", " installed and verified"))
 
 		expectedBinDir := ag.InstallDir
 		if expectedBinDir == "" {
@@ -381,7 +395,11 @@ func (e *Engine) runInstallForAgent(
 			expectedBinDir = filepath.Join(expectedBinDir, "bin")
 		}
 		if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, expectedBinDir, machineStore, userStore); shadowed {
-			e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", meta.BinaryName, shadow))
+			e.UI.Warn(i18n.Tf(
+				"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
+				"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",
+				meta.BinaryName, shadow,
+			))
 		}
 		det.Installed = true
 		det.NeedsInstall = false
@@ -401,10 +419,14 @@ func (e *Engine) runInstallForAgent(
 				binDir = filepath.Join(managedAgentDir, "bin")
 			}
 			if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, binDir, machineStore, userStore); shadowed {
-				e.UI.Warn(fmt.Sprintf("检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。", meta.BinaryName, shadow))
+				e.UI.Warn(i18n.Tf(
+					"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
+					"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",
+					meta.BinaryName, shadow,
+				))
 			}
 		}
-		e.UI.OK(fmt.Sprintf("本机已安装 %s：%s", meta.DisplayName, det.Version))
+		e.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", meta.DisplayName, det.Version))
 	}
 
 	if det != nil && det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {

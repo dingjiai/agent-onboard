@@ -13,6 +13,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -36,14 +37,14 @@ func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.S
 	cleanHome := strings.TrimSpace(appHome)
 	binDir := filepath.Join(cleanHome, "bin")
 	if _, err := fsutil.EnsureStrictDescendant(cleanHome, binDir); err != nil {
-		return fmt.Errorf("校验程序安装目录安全边界失败：%w", err)
+		return fmt.Errorf(i18n.T("校验程序安装目录安全边界失败：%w", "failed to verify application install directory safety boundary: %w"), err)
 	}
 	exeName := "agent-onboard"
 	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(strings.TrimSpace(currentExe)), ".exe") {
 		exeName = "agent-onboard.exe"
 	}
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		return fmt.Errorf("创建程序安装目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建程序安装目录失败：%w", "failed to create application install directory: %w"), err)
 	}
 
 	cleanCur, cleanTarget := filepath.Clean(currentExe), filepath.Join(binDir, exeName)
@@ -55,9 +56,9 @@ func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.S
 		if !skip {
 			if err := copyAndSwapBinary(cleanCur, cleanTarget); err != nil {
 				return &ui.UserError{
-					Title: "安装 agent-onboard 本体到用户目录失败",
+					Title: i18n.T("安装 agent-onboard 本体到用户目录失败", "Failed to install agent-onboard into user directory"),
 					Cause: err.Error(),
-					Fix:   []string{"请检查安全软件是否拦截了目录：" + binDir},
+					Fix:   []string{i18n.T("请检查安全软件是否拦截了目录：", "Check whether security software blocked directory: ") + binDir},
 					Err:   err,
 				}
 			}
@@ -76,9 +77,9 @@ func ensureSelfInstalled(appHome, currentExe, currentVersion string, st *state.S
 			_ = state.Save(cleanHome, st)
 		}
 		return &ui.UserError{
-			Title: "将 agent-onboard 加入用户 PATH 失败",
+			Title: i18n.T("将 agent-onboard 加入用户 PATH 失败", "Failed to add agent-onboard to user PATH"),
 			Cause: err.Error(),
-			Fix:   []string{"请手动将目录加入当前用户 PATH：" + binDir},
+			Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Please manually add this directory to your user PATH: ") + binDir},
 			Err:   err,
 		}
 	}
@@ -164,13 +165,13 @@ func shouldSkipDowngrade(cleanCur, currentVersion, cleanTarget string, st *state
 func copyAndSwapBinary(srcPath, dstPath string) error {
 	src, err := os.Open(srcPath)
 	if err != nil {
-		return fmt.Errorf("读取当前程序失败：%w", err)
+		return fmt.Errorf(i18n.T("读取当前程序失败：%w", "failed to read current executable: %w"), err)
 	}
 	defer src.Close()
 
 	tmp, err := os.CreateTemp(filepath.Dir(dstPath), filepath.Base(dstPath)+".tmp.*")
 	if err != nil {
-		return fmt.Errorf("创建临时程序文件失败：%w", err)
+		return fmt.Errorf(i18n.T("创建临时程序文件失败：%w", "failed to create temporary executable file: %w"), err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -181,14 +182,14 @@ func copyAndSwapBinary(srcPath, dstPath string) error {
 	}()
 	if _, err := io.Copy(tmp, src); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("复制程序文件失败：%w", err)
+		return fmt.Errorf(i18n.T("复制程序文件失败：%w", "failed to copy executable file: %w"), err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("同步临时程序文件失败：%w", err)
+		return fmt.Errorf(i18n.T("同步临时程序文件失败：%w", "failed to sync temporary executable file: %w"), err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭临时程序文件失败：%w", err)
+		return fmt.Errorf(i18n.T("关闭临时程序文件失败：%w", "failed to close temporary executable file: %w"), err)
 	}
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmpPath, 0o755)
@@ -204,7 +205,7 @@ func copyAndSwapBinary(srcPath, dstPath string) error {
 		return nil
 	}
 	if err := fsutil.ReplaceFile(tmpPath, dstPath); err != nil {
-		return fmt.Errorf("写入目标程序失败：%w", err)
+		return fmt.Errorf(i18n.T("写入目标程序失败：%w", "failed to write target executable: %w"), err)
 	}
 	cleanup = false
 	return nil

@@ -56,7 +56,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .compact-card { gap: 8px; padding: 11px 13px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
 .env-line { display: flex; align-items: center; gap: 8px; min-height: 22px; }
-.env-k { font-size: 12px; color: var(--muted-foreground); width: 52px; flex-shrink: 0; }
+.env-k { font-size: 12px; color: var(--muted-foreground); min-width: 52px; width: auto; white-space: nowrap; flex-shrink: 0; }
+html[lang="en"] .env-k { min-width: 82px; }
 .muted-xs { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; }
 .key-row { display: flex; align-items: center; gap: 6px; }
 .key-row .input { flex: 1; min-width: 0; }
@@ -105,8 +106,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
       <button class="btn" data-size="xs" id="btnRestartUpdate" hidden></button>
     </div>
     <div class="win-ctrls">
-      <button class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化" hidden>—</button>
-      <button class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭">✕</button>
+      <button class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化" data-i18n-title="win.minimize" data-i18n-aria="win.minimize" hidden>—</button>
+      <button class="win-btn win-close" id="btnClose" title="关闭" aria-label="关闭" data-i18n-title="win.close" data-i18n-aria="win.close">✕</button>
     </div>
   </header>
 
@@ -114,23 +115,23 @@ input, textarea, [data-allow-copy] { user-select: text; }
     <section class="view" id="mainView">
       <div class="top-tabs-row">
         <div role="tablist" class="seg-track" id="agentTabs"></div>
-        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       </div>
 
       <div class="sub-seg" id="clientRow" hidden></div>
 
       <div class="card compact-card" data-size="sm">
         <header class="row-between">
-          <h2 class="card-title" style="font-size:13.5px;margin:0">运行环境</h2>
-          <button class="btn" data-size="sm" id="btnEnvAction">点击安装</button>
+          <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
+          <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.install">点击安装</button>
         </header>
         <section style="display:flex;flex-direction:column;gap:6px">
           <div class="env-line">
-            <span class="env-k">运行依赖</span>
+            <span class="env-k" data-i18n="env.deps">运行依赖</span>
             <div class="row-wrap" id="depBadges"></div>
           </div>
           <div class="env-line">
-            <span class="env-k">主程序</span>
+            <span class="env-k" data-i18n="env.client">主程序</span>
             <div class="row-wrap" id="clientBadges"></div>
           </div>
         </section>
@@ -139,8 +140,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
       <div class="card compact-card" data-size="sm">
         <header style="display:flex;flex-direction:column;gap:2px">
           <div class="row-between">
-            <h2 class="card-title" style="font-size:13.5px;margin:0">接口与密钥配置</h2>
-            <span class="badge" data-variant="outline" id="cfgBadge">未配置</span>
+            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">接口与密钥配置</h2>
+            <span class="badge" data-variant="outline" id="cfgBadge" data-i18n="cfg.unconfigured">未配置</span>
           </div>
           <div class="muted-xs" id="sharedConfigNote" hidden></div>
         </header>
@@ -152,69 +153,69 @@ input, textarea, [data-allow-copy] { user-select: text; }
           <div class="field" style="gap:3px">
             <label class="label" for="inpAPIKey" style="font-size:12px">API Key</label>
             <div class="key-row">
-              <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key">
-              <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex-shrink:0" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）">⚡ 检测</button>
+              <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
+              <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex-shrink:0" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
             </div>
           </div>
           <details class="adv-details" id="advDetails">
-            <summary>▸ 高级选项（模型与传输策略）</summary>
+            <summary data-i18n="cfg.advSummary">▸ 高级选项（模型与传输策略）</summary>
             <div class="adv-body">
               <div class="field" style="gap:3px">
-                <label class="label" for="inpModel" style="font-size:12px">Model（可选，留空自动挑选）</label>
-                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5.4-codex 或 claude-sonnet-4-5">
+                <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
+                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5.4-codex 或 claude-sonnet-4-5" data-i18n-placeholder="cfg.modelPlaceholder">
               </div>
               <label class="row-wrap muted-xs" id="insecureWrap" style="cursor:pointer">
                 <input class="input" type="checkbox" id="chkInsecure">
-                <span>允许明文 HTTP 接口（仅限可信内网或确认风险后开启）</span>
+                <span data-i18n="cfg.insecureLabel">允许明文 HTTP 接口（仅限可信内网或确认风险后开启）</span>
               </label>
             </div>
           </details>
         </section>
         <footer class="row-between" style="padding-top:2px">
-          <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1">保存配置</button>
-          <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient">打开 Codex CLI</button>
+          <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
+          <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开 Codex CLI</button>
         </footer>
       </div>
     </section>
 
     <section class="view" id="maintView" hidden>
       <div class="settings-head">
-        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnBackMain" title="返回" aria-label="返回"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
-        <h2 style="font-size:14px;font-weight:600;margin:0">设置</h2>
+        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnBackMain" title="返回" aria-label="返回" data-i18n-title="nav.back" data-i18n-aria="nav.back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
+        <h2 style="font-size:14px;font-weight:600;margin:0" data-i18n="nav.settings">设置</h2>
       </div>
 
       <div class="card compact-card" data-size="sm">
         <section>
           <div class="maint-row">
             <div>
-              <div style="font-size:13px;font-weight:600">环境深度体检 &amp; 导出诊断包</div>
-              <div class="muted-xs">在桌面生成脱敏 ZIP 诊断包，便于排障</div>
+              <div style="font-size:13px;font-weight:600" data-i18n="maint.bundleTitle">环境深度体检 &amp; 导出诊断包</div>
+              <div class="muted-xs" data-i18n="maint.bundleDesc">在桌面生成脱敏 ZIP 诊断包，便于排障</div>
             </div>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnBundle">导出诊断包</button>
+            <button class="btn" data-variant="outline" data-size="sm" id="btnBundle" data-i18n="maint.bundleBtn">导出诊断包</button>
           </div>
 
           <div class="maint-row">
             <div>
-              <div style="font-size:13px;font-weight:600">还原初始配置备份</div>
-              <div class="muted-xs">按助手恢复首次写入前的原始配置备份</div>
+              <div style="font-size:13px;font-weight:600" data-i18n="maint.restoreTitle">还原初始配置备份</div>
+              <div class="muted-xs" data-i18n="maint.restoreDesc">按助手恢复首次写入前的原始配置备份</div>
             </div>
             <div class="row-wrap" id="restoreBtns" style="justify-content:flex-end"></div>
           </div>
 
           <div class="maint-row">
             <div>
-              <div style="font-size:13px;font-weight:600">检查客户端与组件更新</div>
-              <div class="muted-xs">更新已装助手 CLI 并检查工具本体新版本</div>
+              <div style="font-size:13px;font-weight:600" data-i18n="maint.updateTitle">检查客户端与组件更新</div>
+              <div class="muted-xs" data-i18n="maint.updateDesc">更新已装助手 CLI 并检查工具本体新版本</div>
             </div>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnCheckUpdate">检查更新</button>
+            <button class="btn" data-variant="outline" data-size="sm" id="btnCheckUpdate" data-i18n="maint.updateBtn">检查更新</button>
           </div>
 
           <div class="maint-row">
             <div>
-              <div style="font-size:13px;font-weight:600">卸载与彻底清理</div>
-              <div class="muted-xs">按组件单项卸载受管主程序/运行依赖，或一键卸载全部并退出</div>
+              <div style="font-size:13px;font-weight:600" data-i18n="maint.uninstallTitle">卸载与彻底清理</div>
+              <div class="muted-xs" data-i18n="maint.uninstallDesc">按组件单项卸载受管主程序/运行依赖，或一键卸载全部并退出</div>
             </div>
-            <button class="btn" data-variant="destructive" data-size="sm" id="btnOpenUninstall">卸载...</button>
+            <button class="btn" data-variant="destructive" data-size="sm" id="btnOpenUninstall" data-i18n="maint.uninstallBtn">卸载...</button>
           </div>
         </section>
       </div>
@@ -222,7 +223,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       <div class="card compact-card" data-size="sm">
         <section>
           <details class="adv-details" style="border-top:0;padding-top:0" id="diagDetails">
-            <summary id="diagDetailsSummary">▸ 查看高级体检明细</summary>
+            <summary id="diagDetailsSummary" data-i18n="maint.diagSummaryDefault">▸ 查看高级体检明细</summary>
             <div class="adv-body" id="diagList" style="max-height:170px;overflow-y:auto;gap:4px"></div>
           </details>
         </section>
@@ -234,9 +235,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
     <div class="ao-status-head">
       <div class="ao-status-left">
         <span class="status-dot" id="drawerDot"></span>
-        <span id="drawerText" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">就绪</span>
+        <span id="drawerText" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-i18n="status.ready">就绪</span>
       </div>
-      <button class="log-toggle-btn" id="btnToggleLog">查看日志 ▴</button>
+      <button class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
     </div>
     <pre class="log-box" id="logBox" data-allow-copy hidden></pre>
   </section>
@@ -245,30 +246,30 @@ input, textarea, [data-allow-copy] { user-select: text; }
 <dialog class="dialog" id="diagDialog">
   <div style="max-width:440px;width:92vw">
     <header style="padding-bottom:6px">
-      <h2 style="font-size:15px">连通性诊断结果</h2>
-      <p class="muted-xs" style="margin:2px 0 0">纯内存检测 · 未修改本地配置文件</p>
+      <h2 style="font-size:15px" data-i18n="diag.title">连通性诊断结果</h2>
+      <p class="muted-xs" style="margin:2px 0 0" data-i18n="diag.subtitle">纯内存检测 · 未修改本地配置文件</p>
     </header>
     <section style="display:flex;flex-direction:column;gap:6px">
       <div class="diag-banner ok" id="diagBanner"></div>
       <div>
         <div class="diag-kv">
-          <div class="diag-k">生效接口地址与延迟</div>
+          <div class="diag-k" data-i18n="diag.addrLabel">生效接口地址与延迟</div>
           <div class="diag-v" id="diagAddr" data-allow-copy></div>
           <div class="muted-xs" id="diagAddrSub"></div>
         </div>
         <div class="diag-kv">
-          <div class="diag-k" id="diagReplyLabel">大模型实测回复</div>
+          <div class="diag-k" id="diagReplyLabel" data-i18n="diag.replyLabel">大模型实测回复</div>
           <div class="diag-v" id="diagReply" data-allow-copy></div>
           <div class="muted-xs" id="diagReplySub"></div>
         </div>
         <div class="diag-kv">
-          <div class="diag-k" id="diagModelsLabel">可用模型列表</div>
+          <div class="diag-k" id="diagModelsLabel" data-i18n="diag.modelsLabel">可用模型列表</div>
           <div class="model-chips" id="diagModels"></div>
         </div>
       </div>
     </section>
     <footer>
-      <button class="btn" data-size="sm" id="btnCloseDiag">关闭</button>
+      <button class="btn" data-size="sm" id="btnCloseDiag" data-i18n="common.close">关闭</button>
     </footer>
   </div>
 </dialog>
@@ -276,14 +277,14 @@ input, textarea, [data-allow-copy] { user-select: text; }
 <dialog class="dialog" id="uninstallDialog">
   <div style="max-width:440px;width:92vw">
     <header style="padding-bottom:6px">
-      <h2 style="font-size:15px">卸载与环境管理</h2>
-      <p class="muted-xs" style="margin:2px 0 0">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
+      <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
+      <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
     </header>
     <div class="uninstall-notice" id="uninstallNotice" hidden></div>
     <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto"></section>
     <footer class="row-between" style="padding-top:8px">
-      <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall">关闭</button>
-      <button class="btn" data-variant="destructive" data-size="sm" id="btnUninstallAll">一键卸载全部</button>
+      <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall" data-i18n="common.close">关闭</button>
+      <button class="btn" data-variant="destructive" data-size="sm" id="btnUninstallAll" data-i18n="uninstall.allBtn">一键卸载全部</button>
     </footer>
   </div>
 </dialog>
@@ -293,6 +294,298 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const isNative = Boolean(window.chrome && window.chrome.webview);
   const postNative = (msg) => { if (isNative) window.chrome.webview.postMessage(msg); };
   const $ = (id) => document.getElementById(id);
+
+  const I18N = {
+    'zh-CN': {
+      'win.minimize': '最小化',
+      'win.close': '关闭',
+      'nav.settings': '设置',
+      'nav.back': '返回',
+      'common.close': '关闭',
+      'env.title': '运行环境',
+      'env.deps': '运行依赖',
+      'env.client': '主程序',
+      'env.noDeps': '免额外依赖',
+      'env.install': '点击安装',
+      'env.update': '点击更新',
+      'env.installedBtn': '✓ 已安装',
+      'env.installedSuffix': ' 已安装',
+      'env.notInstalledSuffix': ' 未安装',
+      'env.canUpdateTo': '可更新至 {ver}',
+      'env.externalNote': '（外部）',
+      'cfg.title': '接口与密钥配置',
+      'cfg.configured': '✓ 已配置',
+      'cfg.partial': '待完善',
+      'cfg.unconfigured': '未配置',
+      'cfg.apiKeyPlaceholder': '请输入 API Key',
+      'cfg.apiKeyConfiguredPlaceholder': '已配置密钥（留空保持不变，输入新密钥则覆盖）',
+      'cfg.testBtn': '⚡ 检测',
+      'cfg.testTitle': '纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）',
+      'cfg.advSummary': '▸ 高级选项（模型与传输策略）',
+      'cfg.modelLabel': 'Model（可选，留空自动挑选）',
+      'cfg.modelPlaceholder': '例如 gpt-5.4-codex 或 claude-sonnet-4-5',
+      'cfg.insecureLabel': '允许明文 HTTP 接口（仅限可信内网或确认风险后开启）',
+      'cfg.saveBtn': '保存配置',
+      'cfg.launchDefault': '打开 Codex CLI',
+      'cfg.openPrefix': '打开 {name}',
+      'cfg.installFirst': '请先安装 {name}',
+      'maint.bundleTitle': '环境深度体检 & 导出诊断包',
+      'maint.bundleDesc': '在桌面生成脱敏 ZIP 诊断包，便于排障',
+      'maint.bundleBtn': '导出诊断包',
+      'maint.restoreTitle': '还原初始配置备份',
+      'maint.restoreDesc': '按助手恢复首次写入前的原始配置备份',
+      'maint.restoreHasBackup': '还原 {name} 首次写入前的配置备份',
+      'maint.restoreNoBackup': '{name} 当前没有可还原的配置备份',
+      'maint.updateTitle': '检查客户端与组件更新',
+      'maint.updateDesc': '更新已装助手 CLI 并检查工具本体新版本',
+      'maint.updateBtn': '检查更新',
+      'maint.uninstallTitle': '卸载与彻底清理',
+      'maint.uninstallDesc': '按组件单项卸载受管主程序/运行依赖，或一键卸载全部并退出',
+      'maint.uninstallBtn': '卸载...',
+      'maint.diagSummaryDefault': '▸ 查看高级体检明细',
+      'maint.diagSummaryIssues': '▸ 查看高级体检明细（{fails} 异常 / {warns} 提醒，共 {total} 项）',
+      'maint.diagSummaryOk': '▸ 查看高级体检明细（全部正常，共 {total} 项）',
+      'log.show': '查看日志 ▴',
+      'log.hide': '收起日志 ▾',
+      'status.ready': '就绪',
+      'status.busy': '正在执行任务，请稍候...',
+      'status.restartUpdateBtn': '↑ 重启更新 {ver}',
+      'status.reqFailed': '请求失败：{msg}',
+      'status.installing': '正在安装 {name}...',
+      'status.updating': '正在更新 {name}...',
+      'status.opDone': '{name} 操作完成',
+      'status.installFailed': '{name} 安装失败，请查看日志',
+      'status.fillBaseURL': '请先填写 Base URL',
+      'status.fillTestKey': '请先填写待测 API Key',
+      'status.fillKey': '请先填写 API Key',
+      'status.testingConn': '正在检测 {name} 连通性（纯内存，不改本地配置）...',
+      'status.insecureRequired': '明文 HTTP 地址需在高级选项中勾选确认',
+      'status.connPass': '连通通过（{model}，{ms}ms{reply}）',
+      'status.connPassNoModel': '连通通过（{ms}ms{reply}）',
+      'status.replySuffix': '，回复：{text}',
+      'status.chatFailedShort': '对话失败',
+      'status.gatewayOkChatFail': '网关已通但大模型 {hint}{quota}',
+      'status.quotaHint': '（请检查账户余额）',
+      'status.connFailed': '连通性检测未通过',
+      'status.savingCfg': '正在校验并保存 {name} 配置...',
+      'status.savedCorrected': '{name} 已保存（地址已自动补全为 {url}）',
+      'status.savedOk': '{name} 配置已校验并安全保存',
+      'status.saveFailed': '保存配置失败',
+      'status.launching': '正在打开 {name}...',
+      'status.launched': '已打开 {name}',
+      'status.launchFailed': '启动失败',
+      'status.bundling': '正在执行深度体检并导出脱敏诊断包...',
+      'status.bundledOk': '脱敏诊断包已导出至桌面',
+      'status.bundleFailed': '导出诊断包失败',
+      'status.restoring': '正在还原 {name} 初始配置备份...',
+      'status.restoredOk': '{name} 已还原初始配置备份',
+      'status.restoreFailed': '还原备份失败',
+      'status.checkingUpdate': '正在检查组件与客户端更新...',
+      'status.updateReadyMsg': '新版本 {ver} 已就绪，请点击顶部重启更新',
+      'status.updateSynced': '已检查并完成最新组件同步',
+      'status.updateFailed': '检查更新时出现异常',
+      'status.modelFilled': '已填入模型：{model}（点击「保存配置」后生效）',
+      'status.restartingTo': '正在重启切换至 {ver}...',
+      'status.restartFailed': '热重启更新失败',
+      'status.restartReqFailed': '热重启请求失败：{msg}',
+      'status.uninstallingOne': '正在卸载 {name}...',
+      'status.uninstalledOne': '已卸载 {name}',
+      'status.uninstallOneFailed': '卸载 {name} 失败',
+      'status.uninstallingAll': '正在彻底卸载全部受管环境...',
+      'status.uninstallingAllNotice': '正在彻底卸载全部受管环境，请勿关闭窗口...',
+      'status.uninstalledAllExit': '已完成全部卸载，窗口即将关闭（浏览器模式请直接关闭此标签页）',
+      'status.uninstalledAllOk': '已彻底卸载全部受管环境',
+      'status.uninstallFailed': '卸载失败',
+      'diag.title': '连通性诊断结果',
+      'diag.subtitle': '纯内存检测 · 未修改本地配置文件',
+      'diag.addrLabel': '生效接口地址与延迟',
+      'diag.replyLabel': '大模型实测回复',
+      'diag.errReplyLabel': '对话报错详情',
+      'diag.modelsLabel': '可用模型列表',
+      'diag.bannerOk': '✓ 连通通过 · 接口鉴权与大模型对话均正常',
+      'diag.bannerWarnHttp': '⚠ 接口与密钥连通正常，但大模型返回 HTTP {code}',
+      'diag.bannerWarnChat': '⚠ 接口与密钥连通正常，但大模型对话未通过',
+      'diag.bannerQuota': '{base}。提示：疑似账户余额不足 / 0 元欠费或预扣费受限，请前往服务商后台核对余额。',
+      'diag.latency': '延迟 {ms} ms',
+      'diag.auth': '鉴权 {auth}',
+      'diag.urlCorrected': '已自动补全并回填规范地址',
+      'diag.noUpstreamErr': '上游未返回具体错误详情',
+      'diag.testedModel': '测试模型：{model}',
+      'diag.modelsCount': '可用模型（共 {total} 个，点击可填入高级选项 Model）',
+      'diag.noModelsTested': '接口未开放 /models 列表（已测模型：{model}）',
+      'diag.noModels': '接口未开放 /models 列表',
+      'diag.errAddrSub': '接口或鉴权阶段未通过',
+      'diag.errCauseLabel': '失败原因',
+      'diag.errFixSteps': '建议排查步骤',
+      'diag.errFixDefaultLabel': '排查建议',
+      'diag.errFixDefaultText': '请核对 Base URL、API Key 及网络代理设置后重试。',
+      'uninstall.title': '卸载与环境管理',
+      'uninstall.subtitle': '单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。',
+      'uninstall.allBtn': '一键卸载全部',
+      'uninstall.allConfirmBtn': '再次点击确认彻底卸载',
+      'uninstall.oneBtn': '卸载',
+      'uninstall.empty': '本机暂未检测到已安装的主程序或运行依赖',
+      'uninstall.groupClients': '主程序',
+      'uninstall.groupDeps': '运行依赖',
+      'uninstall.allCanTitle': '还原全部备份并彻底卸载本工具及所有受管环境',
+      'uninstall.allCannotTitle': '当前没有可清理的受管环境或配置备份',
+    },
+    'en': {
+      'win.minimize': 'Minimize',
+      'win.close': 'Close',
+      'nav.settings': 'Settings',
+      'nav.back': 'Back',
+      'common.close': 'Close',
+      'env.title': 'Environment',
+      'env.deps': 'Dependencies',
+      'env.client': 'Client',
+      'env.noDeps': 'No extra dependencies',
+      'env.install': 'Install',
+      'env.update': 'Update',
+      'env.installedBtn': '✓ Installed',
+      'env.installedSuffix': ' Installed',
+      'env.notInstalledSuffix': ' Not installed',
+      'env.canUpdateTo': 'Update to {ver}',
+      'env.externalNote': ' (External)',
+      'cfg.title': 'API & Credentials',
+      'cfg.configured': '✓ Configured',
+      'cfg.partial': 'Incomplete',
+      'cfg.unconfigured': 'Not configured',
+      'cfg.apiKeyPlaceholder': 'Enter API Key',
+      'cfg.apiKeyConfiguredPlaceholder': 'API key saved (leave blank to keep, or enter a new key)',
+      'cfg.testBtn': '⚡ Test',
+      'cfg.testTitle': 'In-memory test of connectivity, models, and chat reply (does not modify local config)',
+      'cfg.advSummary': '▸ Advanced (Model & Transport)',
+      'cfg.modelLabel': 'Model (optional, auto-selected if empty)',
+      'cfg.modelPlaceholder': 'e.g. gpt-5.4-codex or claude-sonnet-4-5',
+      'cfg.insecureLabel': 'Allow plaintext HTTP endpoint (trusted LAN only)',
+      'cfg.saveBtn': 'Save Config',
+      'cfg.launchDefault': 'Open Codex CLI',
+      'cfg.openPrefix': 'Open {name}',
+      'cfg.installFirst': 'Install {name} first',
+      'maint.bundleTitle': 'Diagnostics & Export Bundle',
+      'maint.bundleDesc': 'Export a redacted ZIP diagnostic bundle to your Desktop',
+      'maint.bundleBtn': 'Export Bundle',
+      'maint.restoreTitle': 'Restore Initial Backup',
+      'maint.restoreDesc': 'Restore original config files saved before first write',
+      'maint.restoreHasBackup': 'Restore initial config backup for {name}',
+      'maint.restoreNoBackup': 'No config backup available for {name}',
+      'maint.updateTitle': 'Check for Updates',
+      'maint.updateDesc': 'Update installed agent CLIs and check for agent-onboard updates',
+      'maint.updateBtn': 'Check Updates',
+      'maint.uninstallTitle': 'Uninstall & Cleanup',
+      'maint.uninstallDesc': 'Remove individual managed components, or uninstall all and exit',
+      'maint.uninstallBtn': 'Uninstall...',
+      'maint.diagSummaryDefault': '▸ View Advanced Diagnostics',
+      'maint.diagSummaryIssues': '▸ Advanced Diagnostics ({fails} failed / {warns} warnings, {total} total)',
+      'maint.diagSummaryOk': '▸ Advanced Diagnostics (All passed, {total} total)',
+      'log.show': 'Logs ▴',
+      'log.hide': 'Hide Logs ▾',
+      'status.ready': 'Ready',
+      'status.busy': 'Working, please wait...',
+      'status.restartUpdateBtn': '↑ Restart & Update {ver}',
+      'status.reqFailed': 'Request failed: {msg}',
+      'status.installing': 'Installing {name}...',
+      'status.updating': 'Updating {name}...',
+      'status.opDone': '{name} completed',
+      'status.installFailed': 'Failed to install {name}; check logs',
+      'status.fillBaseURL': 'Please enter Base URL first',
+      'status.fillTestKey': 'Please enter an API Key to test',
+      'status.fillKey': 'Please enter API Key first',
+      'status.testingConn': 'Testing {name} connectivity (in-memory, no config written)...',
+      'status.insecureRequired': 'Enable plaintext HTTP in Advanced options to continue',
+      'status.connPass': 'Connected ({model}, {ms}ms{reply})',
+      'status.connPassNoModel': 'Connected ({ms}ms{reply})',
+      'status.replySuffix': ', reply: {text}',
+      'status.chatFailedShort': 'chat failed',
+      'status.gatewayOkChatFail': 'Gateway OK, model {hint}{quota}',
+      'status.quotaHint': ' (check account balance)',
+      'status.connFailed': 'Connectivity test failed',
+      'status.savingCfg': 'Validating and saving {name} config...',
+      'status.savedCorrected': '{name} saved (URL normalized to {url})',
+      'status.savedOk': '{name} config validated and saved',
+      'status.saveFailed': 'Failed to save config',
+      'status.launching': 'Opening {name}...',
+      'status.launched': 'Opened {name}',
+      'status.launchFailed': 'Failed to launch',
+      'status.bundling': 'Running diagnostics and exporting redacted bundle...',
+      'status.bundledOk': 'Diagnostic bundle exported to Desktop',
+      'status.bundleFailed': 'Failed to export diagnostic bundle',
+      'status.restoring': 'Restoring initial backup for {name}...',
+      'status.restoredOk': 'Restored initial config backup for {name}',
+      'status.restoreFailed': 'Failed to restore backup',
+      'status.checkingUpdate': 'Checking for client and app updates...',
+      'status.updateReadyMsg': 'Version {ver} is ready; click Restart & Update above',
+      'status.updateSynced': 'Components are up to date',
+      'status.updateFailed': 'Update check encountered an error',
+      'status.modelFilled': 'Selected model: {model} (click Save Config to apply)',
+      'status.restartingTo': 'Restarting to apply {ver}...',
+      'status.restartFailed': 'Failed to restart for update',
+      'status.restartReqFailed': 'Restart request failed: {msg}',
+      'status.uninstallingOne': 'Uninstalling {name}...',
+      'status.uninstalledOne': 'Uninstalled {name}',
+      'status.uninstallOneFailed': 'Failed to uninstall {name}',
+      'status.uninstallingAll': 'Uninstalling all managed components...',
+      'status.uninstallingAllNotice': 'Uninstalling all managed components; please keep this window open...',
+      'status.uninstalledAllExit': 'All components uninstalled. Closing window (close this tab if in browser mode).',
+      'status.uninstalledAllOk': 'Uninstalled all managed components',
+      'status.uninstallFailed': 'Uninstall failed',
+      'diag.title': 'Connectivity Diagnostics',
+      'diag.subtitle': 'In-memory check · Local config files unchanged',
+      'diag.addrLabel': 'Effective Endpoint & Latency',
+      'diag.replyLabel': 'Live Model Reply',
+      'diag.errReplyLabel': 'Chat Error Details',
+      'diag.modelsLabel': 'Available Models',
+      'diag.bannerOk': '✓ Connected · Authentication and live chat succeeded',
+      'diag.bannerWarnHttp': '⚠ Endpoint & key OK, but model returned HTTP {code}',
+      'diag.bannerWarnChat': '⚠ Endpoint & key OK, but live chat failed',
+      'diag.bannerQuota': '{base}. Hint: account balance/quota may be exhausted; check your provider billing dashboard.',
+      'diag.latency': 'Latency {ms} ms',
+      'diag.auth': 'Auth {auth}',
+      'diag.urlCorrected': 'Normalized URL applied',
+      'diag.noUpstreamErr': 'No error details returned by upstream',
+      'diag.testedModel': 'Tested model: {model}',
+      'diag.modelsCount': 'Available Models ({total} total; click to fill Model)',
+      'diag.noModelsTested': '/models endpoint unavailable (tested model: {model})',
+      'diag.noModels': '/models endpoint unavailable',
+      'diag.errAddrSub': 'Endpoint or authentication check failed',
+      'diag.errCauseLabel': 'Cause',
+      'diag.errFixSteps': 'Suggested Fixes',
+      'diag.errFixDefaultLabel': 'Troubleshooting',
+      'diag.errFixDefaultText': 'Check Base URL, API Key, and network proxy settings, then retry.',
+      'uninstall.title': 'Uninstall & Environment',
+      'uninstall.subtitle': 'Item uninstall removes only that managed component; Uninstall All restores backups and exits.',
+      'uninstall.allBtn': 'Uninstall All',
+      'uninstall.allConfirmBtn': 'Click again to confirm',
+      'uninstall.oneBtn': 'Uninstall',
+      'uninstall.empty': 'No installed clients or runtime dependencies detected',
+      'uninstall.groupClients': 'Clients',
+      'uninstall.groupDeps': 'Dependencies',
+      'uninstall.allCanTitle': 'Restore all backups and remove this tool and all managed components',
+      'uninstall.allCannotTitle': 'No managed components or backups to remove',
+    },
+  };
+
+  let locale = (document.documentElement.dataset.aoLocale || document.documentElement.lang) === 'en' ? 'en' : 'zh-CN';
+  const t = (key, vars) => {
+    const dict = I18N[locale] || I18N['zh-CN'];
+    let s = dict[key] ?? I18N['zh-CN'][key] ?? key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        s = s.replaceAll(`{${k}}`, v == null ? '' : String(v));
+      }
+    }
+    return s;
+  };
+  const applyStaticI18n = () => {
+    document.documentElement.lang = locale;
+    document.documentElement.dataset.aoLocale = locale;
+    document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  };
+  applyStaticI18n();
 
   const state = {
     agent: '',
@@ -354,7 +647,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
         id: ag.agent_id,
         kind: 'cli',
         name: ag.display_name,
-        launch_label: '打开 ' + ag.display_name,
+        launch_label: t('cfg.openPrefix', { name: ag.display_name }),
         installed: ag.installed,
         version: ag.version,
         env_state: ag.installed ? 'latest' : 'missing',
@@ -369,11 +662,11 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const agentLabel = (ag) => ag?.short_name || ag?.display_name || ag?.agent_id || '';
 
   const updateLogToggleLabel = () => {
-    $('btnToggleLog').textContent = state.logOpen ? '收起日志 ▾' : '查看日志 ▴';
+    $('btnToggleLog').textContent = state.logOpen ? t('log.hide') : t('log.show');
   };
 
   const setStatus = (text, kind = 'ok', openLog = false) => {
-    $('drawerText').textContent = text || '就绪';
+    $('drawerText').textContent = text || t('status.ready');
     const dot = $('drawerDot');
     dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
     if (openLog) {
@@ -417,7 +710,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     });
     if (locked) {
       if (label) setStatus(label, exiting ? 'ok' : 'busy', false);
-      else if (!exiting) setStatus('正在执行任务，请稍候...', 'busy', false);
+      else if (!exiting) setStatus(t('status.busy'), 'busy', false);
     } else {
       $('drawerDot').classList.remove('busy');
       render();
@@ -439,7 +732,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     state.updateReady = ver || '';
     const btn = $('btnRestartUpdate');
     if (state.updateReady) {
-      btn.textContent = '↑ 重启更新 ' + state.updateReady;
+      btn.textContent = t('status.restartUpdateBtn', { ver: state.updateReady });
       btn.hidden = false;
     } else {
       btn.hidden = true;
@@ -516,7 +809,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     depBox.innerHTML = '';
     const deps = cl.dependencies || [];
     if (!deps.length) {
-      depBox.appendChild(makeBadge('免额外依赖', 'outline'));
+      depBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
     } else {
       for (const d of deps) {
         if (d.ready) {
@@ -533,15 +826,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
     cliBox.innerHTML = '';
     if (cl.installed) {
       if (cl.update_available && cl.latest_version) {
-        const verStr = cl.version ? `${cl.version} → ${cl.latest_version}` : `可更新至 ${cl.latest_version}`;
-        const extNote = cl.managed ? '' : '（外部）';
+        const verStr = cl.version ? `${cl.version} → ${cl.latest_version}` : t('env.canUpdateTo', { ver: cl.latest_version });
+        const extNote = cl.managed ? '' : t('env.externalNote');
         cliBox.appendChild(makeBadge(`↑ ${cl.name} ${verStr}${extNote}`, 'outline', 'badge-update'));
       } else {
-        const verStr = cl.version ? ' ' + cl.version : ' 已安装';
+        const verStr = cl.version ? ' ' + cl.version : t('env.installedSuffix');
         cliBox.appendChild(makeBadge(`✓ ${cl.name}${verStr}`, 'outline', 'badge-ok'));
       }
     } else {
-      cliBox.appendChild(makeBadge(`${cl.name} 未安装`, 'outline'));
+      cliBox.appendChild(makeBadge(`${cl.name}${t('env.notInstalledSuffix')}`, 'outline'));
     }
 
     const envBtn = $('btnEnvAction');
@@ -549,15 +842,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
     delete envBtn.dataset.variant;
     const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
     if (envState === 'missing') {
-      envBtn.textContent = '点击安装';
+      envBtn.textContent = t('env.install');
       envBtn.disabled = state.busy;
     } else if (envState === 'outdated') {
-      envBtn.textContent = '点击更新';
+      envBtn.textContent = t('env.update');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      envBtn.textContent = '✓ 已安装';
+      envBtn.textContent = t('env.installedBtn');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-installed');
       envBtn.disabled = true;
@@ -567,15 +860,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const cfgBadge = $('cfgBadge');
     cfgBadge.className = 'badge';
     if (ag.configured && ag.key_configured) {
-      cfgBadge.textContent = '✓ 已配置';
+      cfgBadge.textContent = t('cfg.configured');
       cfgBadge.dataset.variant = 'outline';
       cfgBadge.classList.add('badge-ok');
     } else if (ag.config_exists) {
-      cfgBadge.textContent = '待完善';
+      cfgBadge.textContent = t('cfg.partial');
       cfgBadge.dataset.variant = 'outline';
       cfgBadge.classList.add('badge-update');
     } else {
-      cfgBadge.textContent = '未配置';
+      cfgBadge.textContent = t('cfg.unconfigured');
       cfgBadge.dataset.variant = 'outline';
     }
 
@@ -595,16 +888,16 @@ input, textarea, [data-allow-copy] { user-select: text; }
       $('insecureWrap').classList.remove('insecure-hl');
     }
     $('inpAPIKey').placeholder = ag.key_configured
-      ? '已配置密钥（留空保持不变，输入新密钥则覆盖）'
-      : '请输入 API Key';
+      ? t('cfg.apiKeyConfiguredPlaceholder')
+      : t('cfg.apiKeyPlaceholder');
     $('inpBaseURL').placeholder = ag.agent_id === 'claude'
       ? 'https://api.anthropic.com'
       : 'https://api.openai.com/v1';
 
     const launchBtn = $('btnLaunchClient');
-    launchBtn.textContent = cl.launch_label || ('打开 ' + cl.name);
+    launchBtn.textContent = cl.launch_label || t('cfg.openPrefix', { name: cl.name });
     launchBtn.disabled = state.busy || !cl.installed;
-    launchBtn.title = cl.installed ? launchBtn.textContent : `请先安装 ${cl.name}`;
+    launchBtn.title = cl.installed ? launchBtn.textContent : t('cfg.installFirst', { name: cl.name });
 
     // Settings view: per-agent restore backup buttons
     const restoreBox = $('restoreBtns');
@@ -618,7 +911,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       const lbl = agentLabel(a);
       btn.textContent = lbl;
       btn.disabled = state.busy || !a.has_backup;
-      btn.title = a.has_backup ? `还原 ${lbl} 首次写入前的配置备份` : `${lbl} 当前没有可还原的配置备份`;
+      btn.title = a.has_backup ? t('maint.restoreHasBackup', { name: lbl }) : t('maint.restoreNoBackup', { name: lbl });
       btn.addEventListener('click', () => runRestoreForAgent(a));
       restoreBox.appendChild(btn);
     }
@@ -629,8 +922,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const warns = s.advanced_warn_count || 0;
     const fails = s.advanced_fail_count || 0;
     $('diagDetailsSummary').textContent = fails > 0 || warns > 0
-      ? `▸ 查看高级体检明细（${fails} 异常 / ${warns} 提醒，共 ${adv.length} 项）`
-      : `▸ 查看高级体检明细（全部正常，共 ${adv.length} 项）`;
+      ? t('maint.diagSummaryIssues', { fails, warns, total: adv.length })
+      : t('maint.diagSummaryOk', { total: adv.length });
     const diagList = $('diagList');
     diagList.innerHTML = '';
     for (const item of adv) {
@@ -702,6 +995,13 @@ input, textarea, [data-allow-copy] { user-select: text; }
           applyRemoteUpdates(data.summary);
         }
         state.summary = data.summary;
+        if (data.summary.locale) {
+          const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
+          if (nextLoc !== locale) {
+            locale = nextLoc;
+            applyStaticI18n();
+          }
+        }
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
         if (localOp) {
           localOpRefreshed = true;
@@ -747,40 +1047,41 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const banner = $('diagBanner');
     if (res.chat_ok) {
       banner.className = 'diag-banner ok';
-      banner.textContent = '✓ 连通通过 · 接口鉴权与大模型对话均正常';
+      banner.textContent = t('diag.bannerOk');
     } else {
       banner.className = 'diag-banner warn';
       const statusText = res.chat_status_code > 0
-        ? `⚠ 接口与密钥连通正常，但大模型返回 HTTP ${res.chat_status_code}`
-        : '⚠ 接口与密钥连通正常，但大模型对话未通过';
+        ? t('diag.bannerWarnHttp', { code: res.chat_status_code })
+        : t('diag.bannerWarnChat');
       banner.textContent = res.quota_likely
-        ? `${statusText}。提示：疑似账户余额不足 / 0 元欠费或预扣费受限，请前往服务商后台核对余额。`
+        ? t('diag.bannerQuota', { base: statusText })
         : statusText;
     }
 
     $('diagAddr').textContent = res.base_url || '';
     const authLabel = res.auth_mode === 'bearer' ? 'Bearer' : (res.auth_mode || '');
-    const parts = [`延迟 ${res.latency_ms ?? 0} ms`];
-    if (authLabel) parts.push(`鉴权 ${authLabel}`);
-    if (res.url_corrected) parts.push('已自动补全并回填规范地址');
+    const parts = [t('diag.latency', { ms: res.latency_ms ?? 0 })];
+    if (authLabel) parts.push(t('diag.auth', { auth: authLabel }));
+    if (res.url_corrected) parts.push(t('diag.urlCorrected'));
     $('diagAddrSub').textContent = parts.join(' · ');
 
     const testedModel = res.tested_model || res.model || '';
     if (res.chat_ok) {
-      $('diagReplyLabel').textContent = '大模型实测回复';
-      $('diagReply').textContent = `“${res.reply_text || res.reply || ''}”`;
+      $('diagReplyLabel').textContent = t('diag.replyLabel');
+      const replyRaw = res.reply_text || res.reply || '';
+      $('diagReply').textContent = locale === 'en' ? `"${replyRaw}"` : `“${replyRaw}”`;
     } else {
-      $('diagReplyLabel').textContent = '对话报错详情';
-      $('diagReply').textContent = res.chat_error || '上游未返回具体错误详情';
+      $('diagReplyLabel').textContent = t('diag.errReplyLabel');
+      $('diagReply').textContent = res.chat_error || t('diag.noUpstreamErr');
     }
-    $('diagReplySub').textContent = testedModel ? `测试模型：${testedModel}` : '';
+    $('diagReplySub').textContent = testedModel ? t('diag.testedModel', { model: testedModel }) : '';
 
     const models = res.models || [];
     const total = res.model_count || models.length;
     const chipsBox = $('diagModels');
     chipsBox.innerHTML = '';
     if (models.length > 0) {
-      $('diagModelsLabel').textContent = `可用模型（共 ${total} 个，点击可填入高级选项 Model）`;
+      $('diagModelsLabel').textContent = t('diag.modelsCount', { total });
       for (const m of models) {
         const chip = document.createElement('button');
         chip.type = 'button';
@@ -791,15 +1092,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
           $('advDetails').open = true;
           state.dirty = true;
           diagDlg.close();
-          setStatus(`已填入模型：${m}（点击「保存配置」后生效）`, 'ok', false);
+          setStatus(t('status.modelFilled', { model: m }), 'ok', false);
         });
         chipsBox.appendChild(chip);
       }
     } else {
-      $('diagModelsLabel').textContent = '可用模型列表';
+      $('diagModelsLabel').textContent = t('diag.modelsLabel');
       const empty = document.createElement('span');
       empty.className = 'muted-xs';
-      empty.textContent = testedModel ? `接口未开放 /models 列表（已测模型：${testedModel}）` : '接口未开放 /models 列表';
+      empty.textContent = testedModel ? t('diag.noModelsTested', { model: testedModel }) : t('diag.noModels');
       chipsBox.appendChild(empty);
     }
     diagDlg.showModal();
@@ -808,19 +1109,19 @@ input, textarea, [data-allow-copy] { user-select: text; }
   const showDiagErrorDialog = (res, baseURL) => {
     const banner = $('diagBanner');
     banner.className = 'diag-banner err';
-    banner.textContent = '✗ ' + (res.title || res.error || '连通性检测未通过');
+    banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
 
     $('diagAddr').textContent = baseURL || '';
-    $('diagAddrSub').textContent = '接口或鉴权阶段未通过';
+    $('diagAddrSub').textContent = t('diag.errAddrSub');
 
-    $('diagReplyLabel').textContent = '失败原因';
-    $('diagReply').textContent = res.cause || res.error || '上游未返回具体错误详情';
+    $('diagReplyLabel').textContent = t('diag.errCauseLabel');
+    $('diagReply').textContent = res.cause || res.error || t('diag.noUpstreamErr');
     $('diagReplySub').textContent = '';
 
     const chipsBox = $('diagModels');
     chipsBox.innerHTML = '';
     const fixes = Array.isArray(res.fix) ? res.fix.filter(Boolean) : [];
-    $('diagModelsLabel').textContent = fixes.length > 0 ? '建议排查步骤' : '排查建议';
+    $('diagModelsLabel').textContent = fixes.length > 0 ? t('diag.errFixSteps') : t('diag.errFixDefaultLabel');
     if (fixes.length > 0) {
       const ul = document.createElement('div');
       ul.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--foreground)';
@@ -833,7 +1134,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
     } else {
       const empty = document.createElement('span');
       empty.className = 'muted-xs';
-      empty.textContent = '请核对 Base URL、API Key 及网络代理设置后重试。';
+      empty.textContent = t('diag.errFixDefaultText');
       chipsBox.appendChild(empty);
     }
     diagDlg.showModal();
@@ -846,44 +1147,46 @@ input, textarea, [data-allow-copy] { user-select: text; }
     const cl = currentClientObj(ag);
     const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
     if (envState === 'latest') return;
-    await runLocalOp(envState === 'outdated' ? `正在更新 ${cl.name}...` : `正在安装 ${cl.name}...`, async () => {
+    await runLocalOp(t(envState === 'outdated' ? 'status.updating' : 'status.installing', { name: cl.name }), async () => {
       try {
         const res = await apiPost('/api/install', { components: [cl.id] });
         await refresh(true);
         if (res.ok) {
-          const detail = (res.results || []).map((r) => `${r.display_name}：${r.detail}`).join('；');
-          setStatus(detail || `${cl.name} 操作完成`, 'ok', false);
+          const sep = locale === 'en' ? '; ' : '；';
+          const colon = locale === 'en' ? ': ' : '：';
+          const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
+          setStatus(detail || t('status.opDone', { name: cl.name }), 'ok', false);
         } else {
-          setStatus(res.error || `${cl.name} 安装失败，请查看日志`, 'err', true);
+          setStatus(res.error || t('status.installFailed', { name: cl.name }), 'err', true);
         }
       } catch (e) {
-        setStatus('请求失败：' + e.message, 'err', true);
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
       }
     });
   });
 
-  // Card 2 [⚡ 检测]: Pure in-memory two-phase diagnosis + structured dialog (NEVER writes config)
+  // Card 2 [⚡ Test]: Pure in-memory two-phase diagnosis + structured dialog (NEVER writes config)
   $('btnTestConn').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const form = readConfigForm(ag);
     if (!form.base_url) {
-      setStatus('请先填写 Base URL', 'err', false);
+      setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
     }
     if (!ag.key_configured && !form.api_key) {
-      setStatus('请先填写待测 API Key', 'err', false);
+      setStatus(t('status.fillTestKey'), 'err', false);
       $('inpAPIKey').focus();
       return;
     }
-    await runLocalOp(`正在检测 ${agentLabel(ag)} 连通性（纯内存，不改本地配置）...`, async () => {
+    await runLocalOp(t('status.testingConn', { name: agentLabel(ag) }), async () => {
       try {
         const res = await apiPost('/api/test', form);
         if (res.code === 'insecure_http_required') {
           $('advDetails').open = true;
           $('insecureWrap').classList.add('insecure-hl');
-          setStatus(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
+          setStatus(res.title || t('status.insecureRequired'), 'err', false);
           return;
         }
         $('insecureWrap').classList.remove('insecure-hl');
@@ -893,45 +1196,49 @@ input, textarea, [data-allow-copy] { user-select: text; }
             state.dirty = true;
           }
           if (res.chat_ok) {
-            const reply = res.reply_text || res.reply ? `，回复：${res.reply_text || res.reply}` : '';
-            setStatus(`连通通过（${res.tested_model || res.model || ''}，${res.latency_ms}ms${reply}）`, 'ok', false);
+            const replyText = res.reply_text || res.reply || '';
+            const reply = replyText ? t('status.replySuffix', { text: replyText }) : '';
+            const model = res.tested_model || res.model || '';
+            setStatus(model
+              ? t('status.connPass', { model, ms: res.latency_ms, reply })
+              : t('status.connPassNoModel', { ms: res.latency_ms, reply }), 'ok', false);
           } else {
-            const codeHint = res.chat_status_code > 0 ? `HTTP ${res.chat_status_code}` : '对话失败';
-            setStatus(`网关已通但大模型 ${codeHint}${res.quota_likely ? '（请检查账户余额）' : ''}`, 'warn', false);
+            const codeHint = res.chat_status_code > 0 ? `HTTP ${res.chat_status_code}` : t('status.chatFailedShort');
+            setStatus(t('status.gatewayOkChatFail', { hint: codeHint, quota: res.quota_likely ? t('status.quotaHint') : '' }), 'warn', false);
           }
           showDiagDialog(res);
         } else {
-          setStatus(res.title || res.error || '连通性检测未通过', 'err', false);
+          setStatus(res.title || res.error || t('status.connFailed'), 'err', false);
           showDiagErrorDialog(res, form.base_url);
         }
       } catch (e) {
-        setStatus('请求失败：' + e.message, 'err', true);
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
       }
     });
   });
 
-  // Card 2 [保存配置]: Free protocol preflight + atomic backup & write
+  // Card 2 [Save Config]: Free protocol preflight + atomic backup & write
   $('btnSaveCfg').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const form = readConfigForm(ag);
     if (!form.base_url) {
-      setStatus('请先填写 Base URL', 'err', false);
+      setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
     }
     if (!ag.key_configured && !form.api_key) {
-      setStatus('请先填写 API Key', 'err', false);
+      setStatus(t('status.fillKey'), 'err', false);
       $('inpAPIKey').focus();
       return;
     }
-    await runLocalOp(`正在校验并保存 ${agentLabel(ag)} 配置...`, async () => {
+    await runLocalOp(t('status.savingCfg', { name: agentLabel(ag) }), async () => {
       try {
         const res = await apiPost('/api/configure', form);
         if (res.code === 'insecure_http_required') {
           $('advDetails').open = true;
           $('insecureWrap').classList.add('insecure-hl');
-          setStatus(res.title || '明文 HTTP 地址需在高级选项中勾选确认', 'err', false);
+          setStatus(res.title || t('status.insecureRequired'), 'err', false);
           return;
         }
         $('insecureWrap').classList.remove('insecure-hl');
@@ -942,34 +1249,34 @@ input, textarea, [data-allow-copy] { user-select: text; }
           }
           await refresh(false);
           const msg = res.url_corrected && res.base_url
-            ? `${agentLabel(ag)} 已保存（地址已自动补全为 ${res.base_url}）`
-            : `${agentLabel(ag)} 配置已校验并安全保存`;
+            ? t('status.savedCorrected', { name: agentLabel(ag), url: res.base_url })
+            : t('status.savedOk', { name: agentLabel(ag) });
           setStatus(msg, 'ok', false);
         } else {
-          setStatus(res.title || res.error || '保存配置失败', 'err', true);
+          setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
         }
       } catch (e) {
-        setStatus('请求失败：' + e.message, 'err', true);
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
       }
     });
   });
 
-  // Card 2 [打开 xxx]: Launch the selected CLI terminal or desktop App
+  // Card 2 [Open xxx]: Launch the selected CLI terminal or desktop App
   $('btnLaunchClient').addEventListener('click', async () => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const cl = currentClientObj(ag);
     if (!cl.installed) return;
-    await runLocalOp(`正在${cl.launch_label || '打开 ' + cl.name}...`, async () => {
+    await runLocalOp(t('status.launching', { name: cl.name }), async () => {
       try {
         const res = await apiPost('/api/workspace', { agent: ag.agent_id, client: cl.id });
         if (res.ok) {
-          setStatus(`已${cl.launch_label || '打开 ' + cl.name}`, 'ok', false);
+          setStatus(t('status.launched', { name: cl.name }), 'ok', false);
         } else {
-          setStatus(res.title || res.error || '启动失败', 'err', true);
+          setStatus(res.title || res.error || t('status.launchFailed'), 'err', true);
         }
       } catch (e) {
-        setStatus('请求失败：' + e.message, 'err', true);
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
       }
     });
   });
@@ -977,40 +1284,40 @@ input, textarea, [data-allow-copy] { user-select: text; }
   // Maintenance actions
   $('btnBundle').addEventListener('click', async () => {
     if (state.busy) return;
-    await runLocalOp('正在执行深度体检并导出脱敏诊断包...', async () => {
+    await runLocalOp(t('status.bundling'), async () => {
       try {
         const res = await apiPost('/api/bundle', {});
         await refresh(false);
-        setStatus(res.ok ? '脱敏诊断包已导出至桌面' : (res.title || res.error || '导出诊断包失败'), res.ok ? 'ok' : 'err', !res.ok);
-      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+        setStatus(res.ok ? t('status.bundledOk') : (res.title || res.error || t('status.bundleFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
     });
   });
 
   const runRestoreForAgent = async (ag) => {
     if (!ag || state.busy || !ag.has_backup) return;
-    await runLocalOp(`正在还原 ${agentLabel(ag)} 初始配置备份...`, async () => {
+    await runLocalOp(t('status.restoring', { name: agentLabel(ag) }), async () => {
       try {
         const res = await apiPost('/api/restore', { agent: ag.agent_id });
         state.dirty = false;
         await refresh(false);
-        setStatus(res.ok ? `${agentLabel(ag)} 已还原初始配置备份` : (res.title || res.error || '还原备份失败'), res.ok ? 'ok' : 'err', !res.ok);
-      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+        setStatus(res.ok ? t('status.restoredOk', { name: agentLabel(ag) }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
     });
   };
 
   $('btnCheckUpdate').addEventListener('click', async () => {
     if (state.busy) return;
-    await runLocalOp('正在检查组件与客户端更新...', async () => {
+    await runLocalOp(t('status.checkingUpdate'), async () => {
       try {
         const res = await apiPost('/api/update', {});
         if (res.self_update_ready) setUpdateReady(res.self_update_ready);
         await refresh(true);
         if (res.ok) {
-          setStatus(res.self_update_ready ? `新版本 ${res.self_update_ready} 已就绪，请点击顶部重启更新` : '已检查并完成最新组件同步', 'ok', false);
+          setStatus(res.self_update_ready ? t('status.updateReadyMsg', { ver: res.self_update_ready }) : t('status.updateSynced'), 'ok', false);
         } else {
-          setStatus(res.title || res.error || '检查更新时出现异常', 'err', true);
+          setStatus(res.title || res.error || t('status.updateFailed'), 'err', true);
         }
-      } catch (e) { setStatus('请求失败：' + e.message, 'err', true); }
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
     });
   });
 
@@ -1025,7 +1332,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
       confirmAllTimer = null;
     }
     const btn = $('btnUninstallAll');
-    if (btn) btn.textContent = '一键卸载全部';
+    if (btn) btn.textContent = t('uninstall.allBtn');
   };
 
   const renderUninstallDialog = () => {
@@ -1075,7 +1382,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
         btn.className = 'btn';
         btn.dataset.variant = 'outline';
         btn.dataset.size = 'xs';
-        btn.textContent = '卸载';
+        btn.textContent = t('uninstall.oneBtn');
         btn.disabled = state.busy || !it.can_uninstall;
         if (it.block_reason) btn.title = it.block_reason;
         btn.addEventListener('click', () => runUninstallTarget(it));
@@ -1089,17 +1396,17 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (!clients.length && !deps.length) {
       const empty = document.createElement('div');
       empty.className = 'uninstall-empty';
-      empty.textContent = '本机暂未检测到已安装的主程序或运行依赖';
+      empty.textContent = t('uninstall.empty');
       body.appendChild(empty);
     } else {
-      appendGroup('主程序', clients);
-      appendGroup('运行依赖', deps);
+      appendGroup(t('uninstall.groupClients'), clients);
+      appendGroup(t('uninstall.groupDeps'), deps);
     }
 
     const canAll = Boolean(state.summary?.can_full_uninstall);
     const btnAll = $('btnUninstallAll');
     btnAll.disabled = state.busy || !canAll;
-    btnAll.title = canAll ? '还原全部备份并彻底卸载本工具及所有受管环境' : '当前没有可清理的受管环境或配置备份';
+    btnAll.title = canAll ? t('uninstall.allCanTitle') : t('uninstall.allCannotTitle');
     $('btnCancelUninstall').disabled = state.busy;
   };
 
@@ -1141,20 +1448,20 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (!item || !item.can_uninstall || state.busy) return;
     resetUninstallAllConfirm();
     setUninstallNotice('');
-    await runLocalOp(`正在卸载 ${item.name}...`, async () => {
+    await runLocalOp(t('status.uninstallingOne', { name: item.name }), async () => {
       try {
         const res = await apiPost('/api/uninstall', { target: item.id });
         state.dirty = false;
         await refresh(false);
         if (res.ok) {
-          setStatus(`已卸载 ${item.name}`, 'ok', false);
-          setUninstallNotice(`✓ 已卸载 ${item.name}`, 'ok');
+          setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);
+          setUninstallNotice('✓ ' + t('status.uninstalledOne', { name: item.name }), 'ok');
         } else {
-          const errMsg = res.title || res.error || `卸载 ${item.name} 失败`;
+          const errMsg = res.title || res.error || t('status.uninstallOneFailed', { name: item.name });
           setUninstallNotice(errMsg, 'err');
         }
       } catch (e) {
-        const errMsg = '请求失败：' + e.message;
+        const errMsg = t('status.reqFailed', { msg: e.message });
         setUninstallNotice(errMsg, 'err');
       }
     });
@@ -1164,18 +1471,18 @@ input, textarea, [data-allow-copy] { user-select: text; }
     if (state.busy || !state.summary?.can_full_uninstall) return;
     if (!confirmAllArmed) {
       confirmAllArmed = true;
-      $('btnUninstallAll').textContent = '再次点击确认彻底卸载';
+      $('btnUninstallAll').textContent = t('uninstall.allConfirmBtn');
       confirmAllTimer = setTimeout(resetUninstallAllConfirm, 3000);
       return;
     }
     resetUninstallAllConfirm();
-    setUninstallNotice('正在彻底卸载全部受管环境，请勿关闭窗口...', 'ok');
-    await runLocalOp('正在彻底卸载全部受管环境...', async () => {
+    setUninstallNotice(t('status.uninstallingAllNotice'), 'ok');
+    await runLocalOp(t('status.uninstallingAll'), async () => {
       try {
         const res = await apiPost('/api/uninstall', { all: true });
         if (res.ok && res.self_exit) {
           exiting = true;
-          const finalMsg = '已完成全部卸载，窗口即将关闭（浏览器模式请直接关闭此标签页）';
+          const finalMsg = t('status.uninstalledAllExit');
           setUninstallNotice('✓ ' + finalMsg, 'ok');
           setStatus(finalMsg, 'ok', false);
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
@@ -1185,12 +1492,12 @@ input, textarea, [data-allow-copy] { user-select: text; }
         await refresh(false);
         if (res.ok) {
           dlg.close();
-          setStatus('已彻底卸载全部受管环境', 'ok', false);
+          setStatus(t('status.uninstalledAllOk'), 'ok', false);
         } else {
-          setUninstallNotice(res.title || res.error || '卸载失败', 'err');
+          setUninstallNotice(res.title || res.error || t('status.uninstallFailed'), 'err');
         }
       } catch (e) {
-        setUninstallNotice('请求失败：' + e.message, 'err');
+        setUninstallNotice(t('status.reqFailed', { msg: e.message }), 'err');
       }
     });
   };
@@ -1199,17 +1506,17 @@ input, textarea, [data-allow-copy] { user-select: text; }
   $('btnRestartUpdate').addEventListener('click', async () => {
     if (state.busy || state.restarting) return;
     state.restarting = true;
-    setBusy(true, `正在重启切换至 ${state.updateReady}...`);
+    setBusy(true, t('status.restartingTo', { ver: state.updateReady }));
     try {
       const res = await apiPost('/api/update/restart', {});
       if (!res.ok) {
         state.restarting = false;
-        setStatus(res.title || res.error || '热重启更新失败', 'err', true);
+        setStatus(res.title || res.error || t('status.restartFailed'), 'err', true);
         setBusy(false);
       }
     } catch (e) {
       state.restarting = false;
-      setStatus('热重启请求失败：' + e.message, 'err', true);
+      setStatus(t('status.restartReqFailed', { msg: e.message }), 'err', true);
       setBusy(false);
     }
   });

@@ -13,6 +13,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -51,7 +52,7 @@ func (e *Engine) resolveDefaultWorkspaceDir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New("无法解析当前用户主目录")
+		return "", errors.New(i18n.T("无法解析当前用户主目录", "failed to resolve user home directory"))
 	}
 	desktop := filepath.Join(filepath.Clean(home), "Desktop")
 	if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
@@ -222,10 +223,10 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 		if det == nil || !det.Installed {
 			meta := a.Meta()
 			return "", &ui.UserError{
-				Title: fmt.Sprintf("尚未安装 %s", meta.DisplayName),
-				Cause: fmt.Sprintf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", meta.BinaryName),
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
 				Fix: []string{
-					fmt.Sprintf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", meta.DisplayName, meta.ID),
+					i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID),
 				},
 			}
 		}
@@ -234,10 +235,10 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 		switch len(installed) {
 		case 0:
 			return "", &ui.UserError{
-				Title: "尚未检测到已安装的 AI 助手",
-				Cause: "本机未找到可用的 Codex CLI 或 Claude Code 命令。",
+				Title: i18n.T("尚未检测到已安装的 AI 助手", "No installed AI assistant detected"),
+				Cause: i18n.T("本机未找到可用的 Codex CLI 或 Claude Code 命令。", "Neither Codex CLI nor Claude Code was found on this machine."),
 				Fix: []string{
-					"请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。",
+					i18n.T("请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。", "Install at least one assistant first (e.g. `agent-onboard install --agent codex` or `--agent claude`)."),
 				},
 			}
 		case 1:
@@ -250,10 +251,10 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 				ids = append(ids, a.Meta().ID)
 			}
 			return "", &ui.UserError{
-				Title: "检测到多个已安装的 AI 助手，请指定要启动的助手",
-				Cause: fmt.Sprintf("当前本机已安装：%s。", strings.Join(names, "、")),
+				Title: i18n.T("检测到多个已安装的 AI 助手，请指定要启动的助手", "Multiple AI assistants installed; specify which to launch"),
+				Cause: i18n.Tf("当前本机已安装：%s。", "Installed assistants: %s.", strings.Join(names, i18n.T("、", ", "))),
 				Fix: []string{
-					fmt.Sprintf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", strings.Join(ids, " / "), ids[0]),
+					i18n.Tf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", "Pass --agent (%s), e.g. `agent-onboard workspace --agent %s`.", strings.Join(ids, " / "), ids[0]),
 				},
 			}
 		}
@@ -278,17 +279,17 @@ func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (st
 	if adapter, comp, ok := e.lookupCompanion(normClient); ok {
 		if normAgent != "" && !strings.EqualFold(adapter.Meta().ID, normAgent) {
 			return "", &ui.UserError{
-				Title: fmt.Sprintf("客户端 %s 不属于助手 %s", clientID, agentID),
-				Cause: fmt.Sprintf("%s 是 %s 的桌面端应用。", comp.Name, adapter.Meta().DisplayName),
-				Fix:   []string{fmt.Sprintf("请使用 --agent %s --client %s 启动。", adapter.Meta().ID, comp.ID)},
+				Title: i18n.Tf("客户端 %s 不属于助手 %s", "Client %s does not belong to agent %s", clientID, agentID),
+				Cause: i18n.Tf("%s 是 %s 的桌面端应用。", "%s is the desktop app for %s.", comp.Name, adapter.Meta().DisplayName),
+				Fix:   []string{i18n.Tf("请使用 --agent %s --client %s 启动。", "Launch with `--agent %s --client %s`.", adapter.Meta().ID, comp.ID)},
 			}
 		}
 		found, loc := detectCompanionForAdapter(ctx, adapter)
 		if !found || strings.TrimSpace(loc) == "" {
 			return "", &ui.UserError{
-				Title: fmt.Sprintf("尚未安装 %s", comp.Name),
-				Cause: fmt.Sprintf("未在本机检测到已安装的 %s 桌面应用。", comp.Name),
-				Fix:   []string{fmt.Sprintf("请先安装 %s 后再打开。", comp.Name)},
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", comp.Name),
+				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", comp.Name),
+				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", comp.Name)},
 			}
 		}
 		launchApp := e.LaunchAppFn
@@ -297,9 +298,9 @@ func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (st
 		}
 		if err := launchApp(ctx, loc); err != nil {
 			return "", &ui.UserError{
-				Title: fmt.Sprintf("启动 %s 失败", comp.Name),
+				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", comp.Name),
 				Cause: err.Error(),
-				Fix:   []string{fmt.Sprintf("请尝试从开始菜单手动打开 %s。", comp.Name)},
+				Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", comp.Name)},
 			}
 		}
 		return loc, nil
@@ -310,9 +311,9 @@ func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (st
 		return e.LaunchWorkspace(ctx, normClient)
 	}
 	return "", &ui.UserError{
-		Title: fmt.Sprintf("不支持的客户端类型：%s", strings.TrimSpace(clientID)),
-		Cause: "未找到对应的 CLI 或桌面应用客户端。",
-		Fix:   []string{"请检查 --client 参数（例如 codex、codex-app 或 claude）。"},
+		Title: i18n.Tf("不支持的客户端类型：%s", "Unsupported client type: %s", strings.TrimSpace(clientID)),
+		Cause: i18n.T("未找到对应的 CLI 或桌面应用客户端。", "No matching CLI or desktop app client found."),
+		Fix:   []string{i18n.T("请检查 --client 参数（例如 codex、codex-app 或 claude）。", "Check the --client flag (e.g. codex, codex-app, or claude).")},
 	}
 }
 
@@ -320,16 +321,16 @@ func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.R
 	workspaceDir, err := e.resolveDefaultWorkspaceDir()
 	if err != nil || strings.TrimSpace(workspaceDir) == "" {
 		return "", &ui.UserError{
-			Title: "无法确定桌面工作区目录",
-			Cause: fmt.Sprintf("解析默认工作文件夹路径失败：%v", err),
-			Fix:   []string{"请手动打开新终端并运行对应 AI 助手命令。"},
+			Title: i18n.T("无法确定桌面工作区目录", "Failed to resolve Desktop workspace directory"),
+			Cause: i18n.Tf("解析默认工作文件夹路径失败：%v", "Failed to resolve default workspace path: %v", err),
+			Fix:   []string{i18n.T("请手动打开新终端并运行对应 AI 助手命令。", "Open a new terminal manually and run the assistant command.")},
 		}
 	}
 	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
 		return "", &ui.UserError{
-			Title: fmt.Sprintf("创建工作文件夹失败：%s", workspaceDir),
+			Title: i18n.Tf("创建工作文件夹失败：%s", "Failed to create workspace folder: %s", workspaceDir),
 			Cause: err.Error(),
-			Fix:   []string{"请检查桌面目录写入权限，或手动打开终端进入目标项目目录。"},
+			Fix:   []string{i18n.T("请检查桌面目录写入权限，或手动打开终端进入目标项目目录。", "Check Desktop write permissions, or open a terminal in your project directory manually.")},
 		}
 	}
 
@@ -340,9 +341,9 @@ func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.R
 	}
 	if err := launchFn(req); err != nil {
 		return "", &ui.UserError{
-			Title: fmt.Sprintf("自动拉起 %s 终端窗口失败", adapter.Meta().DisplayName),
+			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
 			Cause: err.Error(),
-			Fix:   []string{fmt.Sprintf("请手动新开终端，切换到 %s 后输入 %s 启动。", workspaceDir, req.BinaryName)},
+			Fix:   []string{i18n.Tf("请手动新开终端，切换到 %s 后输入 %s 启动。", "Open a new terminal, cd into %s, and run `%s`.", workspaceDir, req.BinaryName)},
 		}
 	}
 	return workspaceDir, nil

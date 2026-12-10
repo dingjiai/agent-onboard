@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -322,11 +323,11 @@ func SanitizeTransportError(err error, secrets ...string) error {
 func FormatAPIErrorSuffix(message, requestID string) string {
 	var b strings.Builder
 	if msg := strings.TrimSpace(message); msg != "" {
-		b.WriteString("：")
+		b.WriteString(i18n.T("：", ": "))
 		b.WriteString(msg)
 	}
 	if reqID := strings.TrimSpace(requestID); reqID != "" {
-		b.WriteString(fmt.Sprintf("（Request-ID: %s）", reqID))
+		b.WriteString(i18n.Tf("（Request-ID: %s）", " (Request-ID: %s)", reqID))
 	}
 	return b.String()
 }
@@ -340,7 +341,7 @@ func BuildNetworkUserError(title, endpoint string, reqErr error, proxyCfg netuti
 	safeErr := SanitizeTransportError(reqErr, secrets...)
 	return &ui.UserError{
 		Title: title,
-		Cause: fmt.Sprintf("请求 %s 失败：%v", redact.StripURLCredentials(endpoint), safeErr),
+		Cause: i18n.Tf("请求 %s 失败：%v", "Request to %s failed: %v", redact.StripURLCredentials(endpoint), safeErr),
 		Fix:   fix,
 		Err:   safeErr,
 	}
@@ -431,16 +432,19 @@ func ClassifyHTTPAPIError(status int, errMsg, reqID string, opts HTTPErrorOption
 func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) *ui.UserError {
 	suffix := FormatAPIErrorSuffix(errMsg, reqID)
 	if IsQuotaLikelyError(status, errMsg) {
-		title := "账户余额或额度不足"
+		title := i18n.T("账户余额或额度不足", "Insufficient account balance or quota")
 		if opts.LiveProbe {
-			title = "真实验活失败：账户余额或额度不足"
+			title = i18n.T("真实验活失败：账户余额或额度不足", "Live verification failed: insufficient account balance or quota")
 		}
 		return &ui.UserError{
 			Title: title,
-			Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
+			Cause: i18n.Tf("服务商返回 HTTP %d%s", "Provider returned HTTP %d%s", status, suffix),
 			Fix: []string{
-				"请登录服务商后台检查账户余额、资源包或预扣费设置（0 元/欠费会导致接口被拒）。",
-				"充值或恢复额度后重试即可。",
+				i18n.T(
+					"请登录服务商后台检查账户余额、资源包或预扣费设置（0 元/欠费会导致接口被拒）。",
+					"Sign in to your provider dashboard and check your balance, credit pack, or billing status (zero balance or arrears will cause rejections).",
+				),
+				i18n.T("充值或恢复额度后重试即可。", "Top up your balance or restore quota and try again."),
 			},
 		}
 	}
@@ -448,57 +452,69 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if opts.LiveProbe {
 			return &ui.UserError{
-				Title: "真实验活失败：API Key 无效或无权限",
-				Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-				Fix:   []string{"运行 agent-onboard configure 重新核对并填写 API Key。", "确认该 Key 有权调用当前模型。"},
+				Title: i18n.T("真实验活失败：API Key 无效或无权限", "Live verification failed: invalid or unauthorized API key"),
+				Cause: i18n.Tf("服务商返回 HTTP %d%s", "Provider returned HTTP %d%s", status, suffix),
+				Fix: []string{
+					i18n.T("运行 agent-onboard configure 重新核对并填写 API Key。", "Run agent-onboard configure to verify and re-enter your API key."),
+					i18n.T("确认该 Key 有权调用当前模型。", "Confirm this API key has permission to call the selected model."),
+				},
 			}
 		}
 		return &ui.UserError{
-			Title: "API Key 验证未通过",
-			Cause: fmt.Sprintf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", status, suffix),
-			Fix:   []string{"检查 API Key 是否复制完整、是否已过期或被禁用。", "确认该 Key 与你填写的接口地址属于同一家服务商。"},
+			Title: i18n.T("API Key 验证未通过", "API key validation failed"),
+			Cause: i18n.Tf("服务商返回 HTTP %d（认证失败或无访问权限）%s。", "Provider returned HTTP %d (authentication failed or access denied)%s.", status, suffix),
+			Fix: []string{
+				i18n.T("检查 API Key 是否复制完整、是否已过期或被禁用。", "Check that the API key was copied completely and has not expired or been disabled."),
+				i18n.T("确认该 Key 与你填写的接口地址属于同一家服务商。", "Confirm this API key belongs to the same provider as the base URL."),
+			},
 		}
 	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		if opts.LiveProbe {
 			return &ui.UserError{
-				Title: "真实验活失败：触发频率限制或限流",
-				Cause: fmt.Sprintf("服务商返回 HTTP %d%s", status, suffix),
-				Fix:   []string{"请稍等几秒后重新运行 agent-onboard verify。", "如持续触发限流，请检查服务商后台并发/RPM 限制。"},
+				Title: i18n.T("真实验活失败：触发频率限制或限流", "Live verification failed: rate limit exceeded"),
+				Cause: i18n.Tf("服务商返回 HTTP %d%s", "Provider returned HTTP %d%s", status, suffix),
+				Fix: []string{
+					i18n.T("请稍等几秒后重新运行 agent-onboard verify。", "Wait a few seconds and re-run agent-onboard verify."),
+					i18n.T("如持续触发限流，请检查服务商后台并发/RPM 限制。", "If rate limiting persists, check your concurrency/RPM limits in the provider dashboard."),
+				},
 			}
 		}
 		return &ui.UserError{
-			Title: "服务商接口触发频率限制（HTTP 429）",
-			Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", opts.Endpoint, status, suffix),
-			Fix:   []string{"请稍等几秒后重试，或检查服务商后台并发/RPM 限流策略。"},
+			Title: i18n.T("服务商接口触发频率限制（HTTP 429）", "Provider API rate limit exceeded (HTTP 429)"),
+			Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
+			Fix:   []string{i18n.T("请稍等几秒后重试，或检查服务商后台并发/RPM 限流策略。", "Wait a few seconds and try again, or check your concurrency/RPM limits in the provider dashboard.")},
 		}
 	case http.StatusNotFound:
 		if opts.LiveProbe {
 			return &ui.UserError{
-				Title: fmt.Sprintf("真实验活失败：模型或 %s 接口不可用", opts.Endpoint),
-				Cause: fmt.Sprintf("服务商返回 HTTP 404（当前模型：%s）%s", opts.Model, suffix),
-				Fix:   []string{fmt.Sprintf("确认该服务商支持所需的 %s。", opts.ProtocolLabel), "可使用 agent-onboard configure --model <模型名> 切换其他可用模型。"},
+				Title: i18n.Tf("真实验活失败：模型或 %s 接口不可用", "Live verification failed: model or %s endpoint unavailable", opts.Endpoint),
+				Cause: i18n.Tf("服务商返回 HTTP 404（当前模型：%s）%s", "Provider returned HTTP 404 (current model: %s)%s", opts.Model, suffix),
+				Fix: []string{
+					i18n.Tf("确认该服务商支持所需的 %s。", "Confirm this provider supports the required %s.", opts.ProtocolLabel),
+					i18n.T("可使用 agent-onboard configure --model <模型名> 切换其他可用模型。", "Run agent-onboard configure --model <model> to switch to another available model."),
+				},
 			}
 		}
 	}
 
 	if opts.LiveProbe {
 		return &ui.UserError{
-			Title: fmt.Sprintf("真实验活失败（HTTP %d）", status),
-			Cause: fmt.Sprintf("上游服务返回异常状态%s", suffix),
-			Fix:   []string{"稍后重新运行 agent-onboard verify，或联系你的 API 服务商确认接口状态。"},
+			Title: i18n.Tf("真实验活失败（HTTP %d）", "Live verification failed (HTTP %d)", status),
+			Cause: i18n.Tf("上游服务返回异常状态%s", "Upstream service returned an unexpected status%s", suffix),
+			Fix:   []string{i18n.T("稍后重新运行 agent-onboard verify，或联系你的 API 服务商确认接口状态。", "Re-run agent-onboard verify later, or contact your API provider to check service status.")},
 		}
 	}
 	title := opts.DefaultTitle
 	if title == "" {
-		title = "服务商接口返回异常"
+		title = i18n.T("服务商接口返回异常", "Unexpected response from provider API")
 	}
 	fixes := opts.DefaultFixes
 	if len(fixes) == 0 {
-		fixes = []string{"稍后重试，或检查服务商状态页是否正常运行。"}
+		fixes = []string{i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page.")}
 	}
 	return &ui.UserError{
 		Title: title,
-		Cause: fmt.Sprintf("请求 %s 返回 HTTP %d%s。", opts.Endpoint, status, suffix),
+		Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
 		Fix:   fixes,
 	}
 }
@@ -528,7 +544,7 @@ func InspectSSEStream(contentType string, body []byte) (isSSE bool, hasValidFram
 		if json.Unmarshal([]byte(payload), &evt) == nil {
 			switch evt.Type {
 			case "error", "response.failed":
-				return true, false, true, "上游 SSE 返回错误事件（" + evt.Type + "）"
+				return true, false, true, i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
 			case "response.created", "response.in_progress", "response.completed",
 				"response.output_text.delta", "response.output_text.done",
 				"message_start", "content_block_start", "content_block_delta",

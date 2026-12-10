@@ -11,6 +11,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -56,16 +57,16 @@ func validateWindowsArch(targetOS, targetArch, label, nonWinFix string) (string,
 	}
 	if !strings.EqualFold(goos, "windows") {
 		return "", &ui.UserError{
-			Title: fmt.Sprintf("当前平台不支持自动托管 Windows %s", label),
-			Cause: fmt.Sprintf("%s 自动托管仅面向 Windows；当前平台为 %s/%s。", label, goos, goarch),
+			Title: i18n.Tf("当前平台不支持自动托管 Windows %s", "Managed Windows %s is not supported on this platform", label),
+			Cause: i18n.Tf("%s 自动托管仅面向 Windows；当前平台为 %s/%s。", "Managed %s is only supported on Windows; current platform is %s/%s.", label, goos, goarch),
 			Fix:   []string{nonWinFix},
 		}
 	}
 	if goarch != "amd64" && goarch != "arm64" {
 		return "", &ui.UserError{
-			Title:    "不支持的 CPU 架构",
-			Cause:    fmt.Sprintf("当前架构 %s 不受 Windows %s 支持。", goarch, label),
-			Fix:      []string{"请使用 64 位 Windows（x64 或 arm64）。"},
+			Title:    i18n.T("不支持的 CPU 架构", "Unsupported CPU architecture"),
+			Cause:    i18n.Tf("当前架构 %s 不受 Windows %s 支持。", "Architecture %s is not supported for Windows %s.", goarch, label),
+			Fix:      []string{i18n.T("请使用 64 位 Windows（x64 或 arm64）。", "Please use 64-bit Windows (x64 or arm64).")},
 			ExitCode: ui.ExitEnvBlocked,
 		}
 	}
@@ -82,7 +83,7 @@ type managedRuntimePaths struct {
 func resolveManagedRuntimePaths(appHome, runtimeID, label string) (managedRuntimePaths, error) {
 	cleanHome := strings.TrimSpace(appHome)
 	if cleanHome == "" {
-		return managedRuntimePaths{}, fmt.Errorf("%s: AppHome 不能为空", label)
+		return managedRuntimePaths{}, fmt.Errorf(i18n.T("%s: AppHome 不能为空", "%s: AppHome cannot be empty"), label)
 	}
 	p := managedRuntimePaths{
 		appHome:    cleanHome,
@@ -92,7 +93,7 @@ func resolveManagedRuntimePaths(appHome, runtimeID, label string) (managedRuntim
 	p.stageDir = p.runtimeDir + ".staging"
 	for _, dir := range []string{p.runtimeDir, p.stageDir, p.cacheDir} {
 		if _, err := fsutil.EnsureStrictDescendant(cleanHome, dir); err != nil {
-			return managedRuntimePaths{}, fmt.Errorf("校验 %s 目录安全边界失败：%w", label, err)
+			return managedRuntimePaths{}, fmt.Errorf(i18n.T("校验 %s 目录安全边界失败：%w", "failed to verify %s directory safety boundary: %w"), label, err)
 		}
 	}
 	return p, nil
@@ -137,7 +138,7 @@ func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpat
 		_ = fsutil.RemoveAllWithRetry(oldDir)
 		if err := renameFn(targetDir, oldDir); err != nil {
 			_ = fsutil.RemoveAllWithRetry(stageDir)
-			return fmt.Errorf("备份现有目录失败：%w", err)
+			return fmt.Errorf(i18n.T("备份现有目录失败：%w", "failed to back up existing directory: %w"), err)
 		}
 	}
 	if err := renameFn(stageDir, targetDir); err != nil {
@@ -187,9 +188,9 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 			_ = state.Save(reg.AppHome, reg.State)
 		}
 		return &ui.UserError{
-			Title: fmt.Sprintf("写入 %s 用户 PATH 失败", reg.Label),
+			Title: i18n.Tf("写入 %s 用户 PATH 失败", "Failed to add %s to user PATH", reg.Label),
 			Cause: err.Error(),
-			Fix:   []string{"请检查安全软件是否拦截了当前用户环境变量修改，或手动将 " + reg.PathDir + " 加入当前用户 PATH。"},
+			Fix:   []string{i18n.Tf("请检查安全软件是否拦截了当前用户环境变量修改，或手动将 %s 加入当前用户 PATH。", "Check whether security software blocked modifying user environment variables, or manually add %s to your user PATH.", reg.PathDir)},
 			Err:   err,
 		}
 	}
@@ -201,7 +202,7 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 		reg.State.AddRuntimePathEntry(reg.RuntimeID, reg.PathDir)
 		if reg.AppHome != "" {
 			if err := state.Save(reg.AppHome, reg.State); err != nil {
-				return fmt.Errorf("保存 %s 安装状态失败：%w", reg.Label, err)
+				return fmt.Errorf(i18n.T("保存 %s 安装状态失败：%w", "failed to save %s installation state: %w"), reg.Label, err)
 			}
 		}
 	}

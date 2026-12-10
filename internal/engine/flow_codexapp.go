@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -27,7 +28,7 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 		targetArch = e.DetectOpts.OSOverride.GOARCH
 	}
 
-	displayName := "Codex App（桌面端）"
+	displayName := i18n.T("Codex App（桌面端）", "Codex App (Desktop)")
 	var manualGuide []string
 	if _, comp, ok := e.lookupCompanion(ComponentIDCodexApp); ok {
 		if comp.DisplayName != "" {
@@ -44,7 +45,7 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 		CustomMSIXURL: strings.TrimSpace(os.Getenv("AGENT_ONBOARD_CODEX_APP_URL")),
 		HTTPClient:    dlClient,
 		Runner:        e.Runner,
-		Progress:      e.progressLogger("Codex App 下载进度"),
+		Progress:      e.progressLogger(i18n.T("Codex App 下载进度", "Codex App download progress")),
 		LogInfo:       func(msg string) { e.UI.Info(msg) },
 		LogWarn:       func(msg string) { e.UI.Warn(msg) },
 	}
@@ -52,7 +53,7 @@ func (e *Engine) runDefaultCodexAppInstaller(ctx context.Context) (ComponentInst
 	res, err := inst.Install(ctx)
 	if err != nil {
 		ue := &ui.UserError{
-			Title: "安装 Codex App 桌面端未完成",
+			Title: i18n.T("安装 Codex App 桌面端未完成", "Codex App installation did not complete"),
 			Cause: err.Error(),
 			Fix:   manualGuide,
 			Err:   err,
@@ -149,9 +150,9 @@ func (e *Engine) uninstallManagedCodexApp(ctx context.Context, pkgName string) e
 	targetOS := strings.ToLower(strings.TrimSpace(e.resolvedTargetOS(nil)))
 	if targetOS != "windows" {
 		return &ui.UserError{
-			Title: "当前系统不支持自动卸载 Codex App",
-			Cause: fmt.Sprintf("Codex App 桌面端自动卸载目前仅支持 Windows（当前系统：%s）。", targetOS),
-			Fix:   []string{"请通过系统自带的应用管理功能手动卸载 Codex App。"},
+			Title: i18n.T("当前系统不支持自动卸载 Codex App", "Automatic Codex App uninstall is not supported on this OS"),
+			Cause: i18n.Tf("Codex App 桌面端自动卸载目前仅支持 Windows（当前系统：%s）。", "Automatic Codex App uninstall is only supported on Windows (current OS: %s).", targetOS),
+			Fix:   []string{i18n.T("请通过系统自带的应用管理功能手动卸载 Codex App。", "Uninstall Codex App manually via your OS app manager.")},
 		}
 	}
 	pkg := strings.TrimSpace(pkgName)
@@ -160,9 +161,9 @@ func (e *Engine) uninstallManagedCodexApp(ctx context.Context, pkgName string) e
 	}
 	if !isSafeCodexAppxPackageName(pkg) {
 		return &ui.UserError{
-			Title: "拒绝卸载非 Codex 应用包",
-			Cause: fmt.Sprintf("检测到待卸载包名 %q 不符合 Codex App 安全白名单要求，为防止误删系统或其他应用已中止操作。", pkg),
-			Fix:   []string{"如需移除其他桌面应用，请在 Windows「设置 -> 应用」中手动卸载。"},
+			Title: i18n.T("拒绝卸载非 Codex 应用包", "Refused to uninstall non-Codex package"),
+			Cause: i18n.Tf("检测到待卸载包名 %q 不符合 Codex App 安全白名单要求，为防止误删系统或其他应用已中止操作。", "Package %q does not match the Codex App safety allowlist; aborted to protect other apps.", pkg),
+			Fix:   []string{i18n.T("如需移除其他桌面应用，请在 Windows「设置 -> 应用」中手动卸载。", "Uninstall other desktop apps manually in Windows Settings -> Apps.")},
 		}
 	}
 
@@ -173,23 +174,23 @@ func (e *Engine) uninstallManagedCodexApp(ctx context.Context, pkgName string) e
 		out, err := e.Runner(ctx, psExe, psArgs, nil)
 		if err != nil {
 			if trimmed := strings.TrimSpace(out); trimmed != "" {
-				return fmt.Errorf("卸载 Codex App（%s）失败：%v (%s)", pkg, err, trimmed)
+				return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%v (%s)", "failed to uninstall Codex App (%s): %v (%s)"), pkg, err, trimmed)
 			}
-			return fmt.Errorf("卸载 Codex App（%s）失败：%w", pkg, err)
+			return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w", "failed to uninstall Codex App (%s): %w"), pkg, err)
 		}
 		return nil
 	}
 
 	cmd, err := cmdutil.PrepareCommand(ctx, psExe, psArgs, nil)
 	if err != nil {
-		return fmt.Errorf("准备卸载 Codex App 命令失败：%w", err)
+		return fmt.Errorf(i18n.T("准备卸载 Codex App 命令失败：%w", "failed to prepare Codex App uninstall command: %w"), err)
 	}
 	out, err := cmdutil.Output(cmd)
 	if err != nil {
 		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
-			return fmt.Errorf("卸载 Codex App（%s）失败：%v (%s)", pkg, err, trimmed)
+			return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%v (%s)", "failed to uninstall Codex App (%s): %v (%s)"), pkg, err, trimmed)
 		}
-		return fmt.Errorf("卸载 Codex App（%s）失败：%w", pkg, err)
+		return fmt.Errorf(i18n.T("卸载 Codex App（%s）失败：%w", "failed to uninstall Codex App (%s): %w"), pkg, err)
 	}
 	return nil
 }

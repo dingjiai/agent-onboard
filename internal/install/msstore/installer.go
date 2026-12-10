@@ -22,6 +22,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 )
 
@@ -133,7 +134,7 @@ func (c *CodexAppInstaller) openStore() func(string) error {
 // Install runs the 4-tier cascading per-user installer pipeline for Codex App.
 func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
 	if c.targetOS() != "windows" {
-		return nil, fmt.Errorf("Codex App 自动安装目前仅支持 Windows 10/11（当前系统：%s）", c.targetOS())
+		return nil, fmt.Errorf(i18n.T("Codex App 自动安装目前仅支持 Windows 10/11（当前系统：%s）", "Automatic Codex App installation currently supports Windows 10/11 only (current OS: %s)"), c.targetOS())
 	}
 
 	res := &InstallResult{}
@@ -144,51 +145,51 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 
 	if customURL := strings.TrimSpace(c.CustomMSIXURL); customURL != "" {
 		if err := validateCustomMSIXURL(customURL); err != nil {
-			res.Attempts = append(res.Attempts, "自定义镜像："+err.Error())
-			c.warn("自定义镜像地址未通过安全校验，将自动切换下一级官方通道：" + err.Error())
+			res.Attempts = append(res.Attempts, i18n.T("自定义镜像：", "Custom mirror: ")+err.Error())
+			c.warn(i18n.T("自定义镜像地址未通过安全校验，将自动切换下一级官方通道：", "Custom mirror URL failed security validation; falling back to the next official channel: ") + err.Error())
 		} else {
-			c.info("正在从自定义镜像下载 Codex App 安装包...")
+			c.info(i18n.T("正在从自定义镜像下载 Codex App 安装包...", "Downloading Codex App installer from custom mirror..."))
 			if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir); err == nil {
-				res.Channel, res.Detail = ChannelCustomMirror, "已通过自定义镜像安装 Codex App（免管理员）"
+				res.Channel, res.Detail = ChannelCustomMirror, i18n.T("已通过自定义镜像安装 Codex App（免管理员）", "Installed Codex App via custom mirror (no admin required)")
 				return res, nil
 			} else {
-				res.Attempts = append(res.Attempts, "自定义镜像："+err.Error())
-				c.warn("自定义镜像安装未成功，将自动切换下一级官方通道：" + err.Error())
+				res.Attempts = append(res.Attempts, i18n.T("自定义镜像：", "Custom mirror: ")+err.Error())
+				c.warn(i18n.T("自定义镜像安装未成功，将自动切换下一级官方通道：", "Custom mirror installation failed; falling back to the next official channel: ") + err.Error())
 			}
 		}
 	}
 
-	c.info("第 1 级通道：正在解析微软官方 CDN 直链（绕过国区商店限制）...")
+	c.info(i18n.T("第 1 级通道：正在解析微软官方 CDN 直链（绕过国区商店限制）...", "Tier 1 channel: resolving direct Microsoft CDN package URL..."))
 	if mainURL, depURLs, err := c.resolveMicrosoftCDNPackages(ctx); err == nil && mainURL != "" {
-		c.info("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...")
+		c.info(i18n.T("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...", "Resolved signed Microsoft CDN package URL; downloading and installing (no admin required)..."))
 		if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir); instErr == nil {
-			res.Channel, res.Detail = ChannelMicrosoftCDN, "已通过微软官方 CDN 高速安装 Codex App（免管理员）"
+			res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.T("已通过微软官方 CDN 高速安装 Codex App（免管理员）", "Installed Codex App via Microsoft CDN (no admin required)")
 			return res, nil
 		} else {
-			res.Attempts = append(res.Attempts, "微软 CDN 安装："+instErr.Error())
-			c.warn("微软官方 CDN 安装未成功，正在自动切换第 2 级 winget 通道：" + instErr.Error())
+			res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
+			c.warn(i18n.T("微软官方 CDN 安装未成功，正在自动切换第 2 级 winget 通道：", "Microsoft CDN installation failed; falling back to Tier 2 winget channel: ") + instErr.Error())
 		}
 	} else if err != nil {
-		res.Attempts = append(res.Attempts, "微软 CDN 解析："+err.Error())
-		c.warn("微软官方 CDN 直链解析未命中，正在自动切换第 2 级 winget 通道：" + err.Error())
+		res.Attempts = append(res.Attempts, i18n.T("微软 CDN 解析：", "Microsoft CDN resolution: ")+err.Error())
+		c.warn(i18n.T("微软官方 CDN 直链解析未命中，正在自动切换第 2 级 winget 通道：", "Microsoft CDN direct URL resolution failed; falling back to Tier 2 winget channel: ") + err.Error())
 	}
 
-	c.info("第 2 级通道：正在检查本机 winget 并尝试微软商店官方源安装...")
+	c.info(i18n.T("第 2 级通道：正在检查本机 winget 并尝试微软商店官方源安装...", "Tier 2 channel: checking local winget and trying Microsoft Store source..."))
 	if err := c.installViaWinget(ctx); err == nil {
-		res.Channel, res.Detail = ChannelWinget, "已通过官方 winget（msstore）完成安装"
+		res.Channel, res.Detail = ChannelWinget, i18n.T("已通过官方 winget（msstore）完成安装", "Installed via official winget (msstore)")
 		return res, nil
 	} else {
-		res.Attempts = append(res.Attempts, "winget："+err.Error())
-		c.warn("winget 通道未成功，正在自动切换第 3 级 OpenAI 官方直链：" + err.Error())
+		res.Attempts = append(res.Attempts, i18n.T("winget：", "winget: ")+err.Error())
+		c.warn(i18n.T("winget 通道未成功，正在自动切换第 3 级 OpenAI 官方直链：", "winget channel failed; falling back to Tier 3 OpenAI direct MSIX URL: ") + err.Error())
 	}
 
-	c.info("第 3 级通道：正在尝试 OpenAI 官方 MSIX 直链...")
+	c.info(i18n.T("第 3 级通道：正在尝试 OpenAI 官方 MSIX 直链...", "Tier 3 channel: trying OpenAI official MSIX direct URL..."))
 	if err := c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir); err == nil {
-		res.Channel, res.Detail = ChannelOpenAICDN, "已通过 OpenAI 官方 MSIX 直链完成安装（免管理员）"
+		res.Channel, res.Detail = ChannelOpenAICDN, i18n.T("已通过 OpenAI 官方 MSIX 直链完成安装（免管理员）", "Installed via OpenAI official MSIX direct URL (no admin required)")
 		return res, nil
 	} else {
-		res.Attempts = append(res.Attempts, "OpenAI 官方直链："+err.Error())
-		c.warn("OpenAI 官方直链未连通，正在切换第 4 级微软商店页面兜底：" + err.Error())
+		res.Attempts = append(res.Attempts, i18n.T("OpenAI 官方直链：", "OpenAI direct URL: ")+err.Error())
+		c.warn(i18n.T("OpenAI 官方直链未连通，正在切换第 4 级微软商店页面兜底：", "OpenAI direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
 	}
 
 	deepLink := strings.TrimSpace(c.StoreDeepLink)
@@ -197,13 +198,13 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	}
 	if err := c.openStore()(deepLink); err == nil {
 		res.Channel, res.StoreOpened = ChannelStoreLaunch, true
-		res.Detail = "已为你打开 Microsoft Store 的 Codex App 页面，请在商店窗口中点击「获取」完成安装"
+		res.Detail = i18n.T("已为你打开 Microsoft Store 的 Codex App 页面，请在商店窗口中点击「获取」完成安装", "Opened the Codex App page in Microsoft Store; click 'Get' in the Store window to complete installation")
 		return res, nil
 	} else {
-		res.Attempts = append(res.Attempts, "唤起微软商店："+err.Error())
+		res.Attempts = append(res.Attempts, i18n.T("唤起微软商店：", "Launch Microsoft Store: ")+err.Error())
 	}
 
-	return res, fmt.Errorf("所有自动安装通道均未成功（%s）", strings.Join(res.Attempts, "；"))
+	return res, fmt.Errorf(i18n.T("所有自动安装通道均未成功（%s）", "All automatic installation channels failed (%s)"), strings.Join(res.Attempts, i18n.T("；", "; ")))
 }
 
 func (c *CodexAppInstaller) openAIMSIXURL() string {
@@ -220,7 +221,7 @@ func (c *CodexAppInstaller) openAIMSIXURL() string {
 func (c *CodexAppInstaller) installViaWinget(ctx context.Context) error {
 	wingetBin, err := c.lookPath()("winget")
 	if err != nil {
-		return errors.New("当前系统未安装 winget")
+		return errors.New(i18n.T("当前系统未安装 winget", "winget is not installed on this system"))
 	}
 	args := []string{"install", "--id", c.productID(), "-s", "msstore", "--accept-package-agreements", "--accept-source-agreements", "--silent"}
 	out, runErr := c.runner()(ctx, wingetBin, args, nil)
@@ -235,7 +236,7 @@ func (c *CodexAppInstaller) installViaWinget(ctx context.Context) error {
 
 func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL string, depURLs []string, cacheDir string) error {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return fmt.Errorf("创建缓存目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建缓存目录失败：%w", "failed to create cache directory: %w"), err)
 	}
 	mainPath := filepath.Join(cacheDir, "codex-app.msix")
 	defer os.Remove(mainPath)
@@ -244,7 +245,7 @@ func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	if err := download.FetchFile(ctx, download.Options{
 		URL: mainURL, DestPath: mainPath, SkipSHA256: true, HTTPClient: c.httpClient(), Progress: c.Progress,
 	}); err != nil {
-		return fmt.Errorf("下载 MSIX 失败：%w", err)
+		return fmt.Errorf(i18n.T("下载 MSIX 失败：%w", "failed to download MSIX: %w"), err)
 	}
 
 	var depPaths []string
@@ -265,9 +266,9 @@ func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	out, err := c.runner()(ctx, psExe, psArgs, nil)
 	if err != nil {
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
-			return fmt.Errorf("Add-AppxPackage 失败：%v (%s)", err, trimmed)
+			return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%v (%s)", "Add-AppxPackage failed: %v (%s)"), err, trimmed)
 		}
-		return fmt.Errorf("Add-AppxPackage 失败：%w", err)
+		return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)
 	}
 	return nil
 }
@@ -299,7 +300,7 @@ func (c *CodexAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (st
 		return "", nil, err
 	}
 	if len(revisions) == 0 {
-		return "", nil, errors.New("FE3 未返回匹配当前系统架构的安装包")
+		return "", nil, errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture"))
 	}
 
 	// Resolve each revision individually so multiple CDN mirrors for one revision
@@ -309,7 +310,7 @@ func (c *CodexAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (st
 		if err != nil {
 			return "", nil, err
 		}
-		return "", nil, errors.New("FE3 未返回主包有效下载直链")
+		return "", nil, errors.New(i18n.T("FE3 未返回主包有效下载直链", "FE3 returned no valid direct download URL for the main package"))
 	}
 	var depURLs []string
 	for _, dep := range revisions[1:] {
@@ -336,7 +337,7 @@ func (c *CodexAppInstaller) fetchWuCategoryID(ctx context.Context) (string, erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("DisplayCatalog 返回 HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf(i18n.T("DisplayCatalog 返回 HTTP %d", "DisplayCatalog returned HTTP %d"), resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
@@ -345,7 +346,7 @@ func (c *CodexAppInstaller) fetchWuCategoryID(ctx context.Context) (string, erro
 	if catID := extractWuCategoryID(body); catID != "" {
 		return catID, nil
 	}
-	return "", errors.New("DisplayCatalog 响应中未找到 WuCategoryId")
+	return "", errors.New(i18n.T("DisplayCatalog 响应中未找到 WuCategoryId", "WuCategoryId not found in DisplayCatalog response"))
 }
 
 var wuCategoryRegex = regexp.MustCompile(`"WuCategoryId"\s*:\s*"([0-9a-fA-F-]+)"`)
@@ -385,7 +386,7 @@ func (c *CodexAppInstaller) postSOAP(ctx context.Context, endpoint, body string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("FE3 返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf(i18n.T("FE3 返回 HTTP %d", "FE3 returned HTTP %d"), resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
@@ -421,7 +422,7 @@ func (c *CodexAppInstaller) fetchFE3Cookie(ctx context.Context) (string, error) 
 	}
 	m := encryptedDataRegex.FindSubmatch(raw)
 	if len(m) != 2 {
-		return "", errors.New("FE3 GetCookie 未返回 EncryptedData")
+		return "", errors.New(i18n.T("FE3 GetCookie 未返回 EncryptedData", "FE3 GetCookie did not return EncryptedData"))
 	}
 	return string(m[1]), nil
 }
@@ -514,7 +515,7 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 func validateCustomMSIXURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return errors.New("自定义 MSIX 地址格式无效")
+		return errors.New(i18n.T("自定义 MSIX 地址格式无效", "Invalid custom MSIX URL format"))
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme == "https" {
@@ -529,7 +530,7 @@ func validateCustomMSIXURL(raw string) error {
 			return nil
 		}
 	}
-	return errors.New("出于安全要求，自定义 MSIX 地址必须使用 HTTPS（本地回环地址除外）")
+	return errors.New(i18n.T("出于安全要求，自定义 MSIX 地址必须使用 HTTPS（本地回环地址除外）", "For security reasons, custom MSIX URLs must use HTTPS (except loopback addresses)"))
 }
 
 func monikerFamilyKey(moniker string) string {

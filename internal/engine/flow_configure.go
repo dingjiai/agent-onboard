@@ -12,6 +12,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -104,9 +105,9 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 					}
 					if curErr != nil || curNorm == "" || !strings.EqualFold(newNorm, curNorm) {
 						return nil, &ui.UserError{
-							Title: "更换接口地址时请重新输入对应的 API Key",
-							Cause: "出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。",
-							Fix:   []string{"请填写新接口地址对应的 API Key 后再保存或检测。"},
+							Title: i18n.T("更换接口地址时请重新输入对应的 API Key", "Re-enter API Key when changing Base URL"),
+							Cause: i18n.T("出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。", "For security, the saved API Key is not reused automatically when switching to a different Base URL."),
+							Fix:   []string{i18n.T("请填写新接口地址对应的 API Key 后再保存或检测。", "Enter the API Key for the new Base URL before saving or testing.")},
 						}
 					}
 					apiKey = strings.TrimSpace(cur.APIKey)
@@ -150,14 +151,14 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		return nil, err
 	}
 	if e.UI != nil {
-		e.UI.Info("正在执行纯内存连通性检测（不修改本地配置文件）...")
+		e.UI.Info(i18n.T("正在执行纯内存连通性检测（不修改本地配置文件）...", "Running in-memory connectivity test (no local config files modified)..."))
 	}
 	prepared, err := e.prepareConfigureDirectInternal(ctx, req, true)
 	if err != nil {
 		return nil, err
 	}
 	if prepared == nil || prepared.adapter == nil || prepared.prep == nil {
-		return nil, errors.New("未生成有效的检测配置")
+		return nil, errors.New(i18n.T("未生成有效的检测配置", "failed to prepare test configuration"))
 	}
 
 	wo := prepared.prep.writeOpts
@@ -178,7 +179,11 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), e.resolvedTargetOS(nil), nil)
 
 	if e.UI != nil {
-		e.UI.Info(fmt.Sprintf("即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...", tempCfg.BaseURL, tempCfg.Model))
+		e.UI.Info(i18n.Tf(
+			"即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...",
+			"Sending a minimal live chat probe to %s (model: %s, no local config modified)...",
+			tempCfg.BaseURL, tempCfg.Model,
+		))
 	}
 	stageBStart := time.Now()
 	res, err := prepared.adapter.Verify(ctx, verifyDeps, tempCfg)
@@ -191,9 +196,17 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, e.secretList())
 		if e.UI != nil {
 			if statusCode > 0 {
-				e.UI.Warn(fmt.Sprintf("接口与密钥连通正常，但大模型对话返回 HTTP %d：%s", statusCode, chatErrMsg))
+				e.UI.Warn(i18n.Tf(
+					"接口与密钥连通正常，但大模型对话返回 HTTP %d：%s",
+					"Endpoint & API key OK, but live chat returned HTTP %d: %s",
+					statusCode, chatErrMsg,
+				))
 			} else {
-				e.UI.Warn(fmt.Sprintf("接口与密钥连通正常，但大模型对话检测失败：%s", chatErrMsg))
+				e.UI.Warn(i18n.Tf(
+					"接口与密钥连通正常，但大模型对话检测失败：%s",
+					"Endpoint & API key OK, but live chat probe failed: %s",
+					chatErrMsg,
+				))
 			}
 		}
 		return &TestConfigResult{
@@ -216,8 +229,8 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		tempCfg.AuthMode = res.AuthMode
 	}
 	if e.UI != nil {
-		e.UI.OK(fmt.Sprintf("纯内存连通性检测通过！（耗时 %dms）", res.Latency.Milliseconds()))
-		e.UI.Printf("  模型回复：%s\n", res.ReplyText)
+		e.UI.OK(i18n.Tf("纯内存连通性检测通过！（耗时 %dms）", "In-memory connectivity test passed! (%dms)", res.Latency.Milliseconds()))
+		e.UI.Printf(i18n.T("  模型回复：%s\n", "  Model reply: %s\n"), res.ReplyText)
 	}
 	return &TestConfigResult{
 		AgentID:      prepared.adapter.Meta().ID,
@@ -359,12 +372,12 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 		return false, err
 	}
 	if !opts.Yes {
-		ok, err := e.UI.Confirm(fmt.Sprintf("确认将 %s 配置还原到首次写入前的备份？(y/N): ", meta.DisplayName))
+		ok, err := e.UI.Confirm(i18n.Tf("确认将 %s 配置还原到首次写入前的备份？(y/N): ", "Restore %s configuration to its initial backup? (y/N): ", meta.DisplayName))
 		if err != nil {
 			return false, err
 		}
 		if !ok {
-			e.UI.Info("已取消还原。")
+			e.UI.Info(i18n.T("已取消还原。", "Restore canceled."))
 			return true, nil
 		}
 	}
@@ -373,7 +386,7 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	}
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
-		return false, fmt.Errorf("配置已还原，但读取托管状态文件失败：%w", stErr)
+		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
 	}
 	changed := false
 	if ag := st.Agents[meta.ID]; ag != nil {
@@ -388,10 +401,10 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	}
 	if changed {
 		if saveErr := state.Save(e.AppHome, st); saveErr != nil {
-			return false, fmt.Errorf("配置已还原，但更新托管状态文件失败：%w", saveErr)
+			return false, fmt.Errorf(i18n.T("配置已还原，但更新托管状态文件失败：%w", "config restored, but failed to update state file: %w"), saveErr)
 		}
 	}
-	e.UI.OK(fmt.Sprintf("%s 配置已成功还原至备份版本。", meta.DisplayName))
+	e.UI.OK(i18n.Tf("%s 配置已成功还原至备份版本。", "%s configuration restored from backup.", meta.DisplayName))
 	return false, nil
 }
 
@@ -427,15 +440,29 @@ func (e *Engine) prepareConfigurationWithSecret(
 
 	for _, envVar := range meta.ConflictEnvVars {
 		if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(os.Getenv(trimmed)) != "" {
-			e.UI.Warn(fmt.Sprintf("检测到当前终端环境中已设置 %s，可能与即将写入的 %s 配置凭证冲突；如连接异常请取消该环境变量后重开终端。", trimmed, meta.DisplayName))
+			e.UI.Warn(i18n.Tf(
+				"检测到当前终端环境中已设置 %s，可能与即将写入的 %s 配置凭证冲突；如连接异常请取消该环境变量后重开终端。",
+				"Environment variable %s is set and may conflict with %s config credentials; unset it and reopen your terminal if auth fails.",
+				trimmed, meta.DisplayName,
+			))
 		}
 	}
 
-	e.UI.Info(fmt.Sprintf("说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 %s 配置目录，绝不上传。", meta.DisplayName))
+	e.UI.Info(i18n.Tf(
+		"说明：API Key 相当于你使用 AI 服务的账号密码，只会写入你本机的 %s 配置目录，绝不上传。",
+		"Note: Your API Key is stored only in your local %s config directory and is never uploaded.",
+		meta.DisplayName,
+	))
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
-		e.UI.Info("本工具默认只调用免费 /v1/messages/count_tokens 接口校验 Key（自动兼容官方与第三方中转双鉴权），不会主动产生对话费用。")
+		e.UI.Info(i18n.T(
+			"本工具默认只调用免费 /v1/messages/count_tokens 接口校验 Key（自动兼容官方与第三方中转双鉴权），不会主动产生对话费用。",
+			"Validation uses the free /v1/messages/count_tokens endpoint (auto-detecting x-api-key and Bearer auth) without incurring chat charges.",
+		))
 	} else {
-		e.UI.Info("本工具默认只调用免费模型列表接口与零扣费 /responses 预检校验 Key，不会主动产生对话费用。")
+		e.UI.Info(i18n.T(
+			"本工具默认只调用免费模型列表接口与零扣费 /responses 预检校验 Key，不会主动产生对话费用。",
+			"Validation uses the free /models endpoint and a zero-billing /responses preflight without incurring chat charges.",
+		))
 	}
 
 	rawBase := strings.TrimSpace(opts.BaseURL)
@@ -516,18 +543,22 @@ func (e *Engine) prepareConfigurationWithSecret(
 		case provider.TransportPrivateHTTP:
 			if notifiedPrivateBase != normBase {
 				notifiedPrivateBase = normBase
-				e.UI.Info(fmt.Sprintf("[提示] 当前接口地址（%s）使用局域网/内网明文 HTTP（未加密），请确认处于可信内网环境。", normBase))
+				e.UI.Info(i18n.Tf(
+					"[提示] 当前接口地址（%s）使用局域网/内网明文 HTTP（未加密），请确认处于可信内网环境。",
+					"[Note] Endpoint %s uses unencrypted LAN/private HTTP; make sure you trust this network.",
+					normBase,
+				))
 			}
 		case provider.TransportPublicPlaintextHTTP:
 			if !opts.AllowInsecureHTTP {
 				if opts.Yes || !e.UI.IsTTY() {
 					return nil, false, &ui.UserError{
 						Code:  "insecure_http_required",
-						Title: "安全红线：已拒绝通过公网明文 HTTP 传输 API Key",
-						Cause: fmt.Sprintf("接口地址 %q 使用未加密的公网 http:// 协议，直接请求会导致 API Key 在公网明文暴露。", normBase),
+						Title: i18n.T("安全红线：已拒绝通过公网明文 HTTP 传输 API Key", "Security Block: Refused plaintext HTTP over public network"),
+						Cause: i18n.Tf("接口地址 %q 使用未加密的公网 http:// 协议，直接请求会导致 API Key 在公网明文暴露。", "Endpoint %q uses unencrypted public http://, which would expose your API Key in plaintext.", normBase),
 						Fix: []string{
-							"请将接口地址改为 https:// 加密地址（推荐）。",
-							"若确需在受控测试环境连接公网明文 HTTP 接口，请在图形界面弹窗确认或移除 --yes 在交互终端中手动确认。",
+							i18n.T("请将接口地址改为 https:// 加密地址（推荐）。", "Switch the Base URL to https:// (recommended)."),
+							i18n.T("若确需在受控测试环境连接公网明文 HTTP 接口，请在图形界面弹窗确认或移除 --yes 在交互终端中手动确认。", "If plaintext HTTP is strictly required in a controlled test environment, enable the plaintext HTTP option in Advanced settings or confirm interactively."),
 						},
 					}
 				}
@@ -555,12 +586,12 @@ func (e *Engine) prepareConfigurationWithSecret(
 				if authHint == "" && savedCfg.AuthMode != "" {
 					authHint = string(savedCfg.AuthMode)
 				}
-				e.UI.Info("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。")
+				e.UI.Info(i18n.T("未提供新 API Key，已沿用本机已保存的密钥（接口地址未变化）。", "No new API Key provided; reusing saved key for unchanged Base URL."))
 			} else if canReuseSaved && !sameAsSavedBase && (opts.Yes || !e.UI.IsTTY()) {
 				return nil, false, &ui.UserError{
-					Title: "已更换接口地址，请重新输入 API Key",
-					Cause: "为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。",
-					Fix:   []string{"请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。"},
+					Title: i18n.T("已更换接口地址，请重新输入 API Key", "Base URL changed; please enter API Key"),
+					Cause: i18n.T("为防止本机旧密钥被自动发送到新的接口地址，更换 BaseURL 时禁止留空复用旧密钥。", "To prevent leaking an existing key to a new endpoint, reusing a saved key across different Base URLs is disallowed."),
+					Fix:   []string{i18n.T("请通过环境变量 AGENT_ONBOARD_API_KEY 传入新接口地址对应的 API Key 后重试。", "Provide the API Key for the new Base URL (or via AGENT_ONBOARD_API_KEY) and retry.")},
 				}
 			} else {
 				keyPrompt := "请粘贴你的 API Key（输入时已关闭回显，回车确认）："
@@ -612,9 +643,9 @@ func (e *Engine) prepareConfigurationWithSecret(
 		apiKey = normKey
 
 		if meta.Protocol == provider.ProtocolAnthropicMessages {
-			e.UI.Info("正在通过免费 /v1/messages/count_tokens 接口验证 API Key...")
+			e.UI.Info(i18n.T("正在通过免费 /v1/messages/count_tokens 接口验证 API Key...", "Validating API Key via free /v1/messages/count_tokens endpoint..."))
 		} else {
-			e.UI.Info("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...")
+			e.UI.Info(i18n.T("正在通过免费 /models 接口验证 API Key 并自动挑选默认模型...", "Validating API Key via free /models endpoint and selecting a default model..."))
 		}
 
 		res, pErr := provider.ProbeModelsWithOptions(ctx, probeClient, provider.ProbeModelsOptions{
@@ -678,26 +709,26 @@ func (e *Engine) prepareConfigurationWithSecret(
 	}
 
 	if probeRes.URLCorrected && !dryRun {
-		e.UI.OK("已自动补全规范接口地址：" + probeRes.ResolvedBaseURL)
+		e.UI.OK(i18n.T("已自动补全规范接口地址：", "Normalized Base URL: ") + probeRes.ResolvedBaseURL)
 	}
 	if probeRes.QuotaLikely && !dryRun {
-		e.UI.Warn("检测到该账号可能存在余额不足或额度耗尽（配置已允许保存，请充值后运行验活）。")
+		e.UI.Warn(i18n.T("检测到该账号可能存在余额不足或额度耗尽（配置已允许保存，请充值后运行验活）。", "Account balance/quota may be exhausted (config can still be saved; top up before running live verification)."))
 	}
 
 	if meta.Protocol == provider.ProtocolAnthropicMessages {
 		authLabel := "x-api-key"
 		if probeRes.AuthMode == provider.AuthModeBearer {
-			authLabel = "Bearer Token（中转兼容模式）"
+			authLabel = i18n.T("Bearer Token（中转兼容模式）", "Bearer Token (Relay compatibility mode)")
 		}
 		if probeRes.ModelsEndpointAvailable {
-			e.UI.OK(fmt.Sprintf("Key 验证通过（免费 /v1/messages/count_tokens 校验，鉴权方式：%s），推荐模型：%s（后续随时可改）。", authLabel, selectedModel))
+			e.UI.OK(i18n.Tf("Key 验证通过（免费 /v1/messages/count_tokens 校验，鉴权方式：%s），推荐模型：%s（后续随时可改）。", "Key verified via /v1/messages/count_tokens (auth: %s); recommended model: %s.", authLabel, selectedModel))
 		} else {
-			e.UI.Warn(fmt.Sprintf("该接口未开放 /v1/messages/count_tokens（404/405），暂选默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+			e.UI.Warn(i18n.Tf("该接口未开放 /v1/messages/count_tokens（404/405），暂选默认模型 %s；配置完成后可运行 %s 实测。", "/v1/messages/count_tokens unavailable (404/405); using default model %s. Run `%s` to verify.", selectedModel, verifyCmd))
 		}
 	} else if probeRes.ModelsEndpointAvailable {
-		e.UI.OK(fmt.Sprintf("Key 与 /responses 协议预检通过（共检测到 %d 个可用模型），已自动为你推荐默认模型：%s（后续随时可改）。", len(probeRes.Models), selectedModel))
+		e.UI.OK(i18n.Tf("Key 与 /responses 协议预检通过（共检测到 %d 个可用模型），已自动为你推荐默认模型：%s（后续随时可改）。", "Key & /responses preflight passed (%d models found); recommended model: %s.", len(probeRes.Models), selectedModel))
 	} else {
-		e.UI.Warn(fmt.Sprintf("该接口未开放 /models 列表（404），/responses 预检已通过，暂选默认模型 %s；配置完成后可运行 %s 实测。", selectedModel, verifyCmd))
+		e.UI.Warn(i18n.Tf("该接口未开放 /models 列表（404），/responses 预检已通过，暂选默认模型 %s；配置完成后可运行 %s 实测。", "/models unavailable (404), /responses preflight passed; using default model %s. Run `%s` to verify.", selectedModel, verifyCmd))
 	}
 
 	// Interactive model picker when --model was not explicitly pinned on CLI.
@@ -717,21 +748,21 @@ func (e *Engine) prepareConfigurationWithSecret(
 			return nil, false, pErr
 		}
 
-		e.UI.Printf("\n即将写入以下 %s 配置（写前自动备份原配置）：\n", meta.DisplayName)
-		e.UI.Printf("  • 目标文件：%s\n", strings.Join(writer.TargetPaths(), ", "))
-		e.UI.Printf("  • 接口地址：%s\n", probeRes.ResolvedBaseURL)
-		e.UI.Printf("  • API Key ：%s\n", ui.MaskSecret(apiKey))
+		e.UI.Printf(i18n.T("\n即将写入以下 %s 配置（写前自动备份原配置）：\n", "\nWriting %s configuration (existing files backed up automatically):\n"), meta.DisplayName)
+		e.UI.Printf(i18n.T("  • 目标文件：%s\n", "  • Target files: %s\n"), strings.Join(writer.TargetPaths(), ", "))
+		e.UI.Printf(i18n.T("  • 接口地址：%s\n", "  • Base URL: %s\n"), probeRes.ResolvedBaseURL)
+		e.UI.Printf(i18n.T("  • API Key ：%s\n", "  • API Key: %s\n"), ui.MaskSecret(apiKey))
 		if meta.Protocol == provider.ProtocolAnthropicMessages {
 			if probeRes.AuthMode == provider.AuthModeBearer {
-				e.UI.Println("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer 中转兼容）")
+				e.UI.Println(i18n.T("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer 中转兼容）", "  • Auth mode: ANTHROPIC_AUTH_TOKEN (Bearer)"))
 			} else {
-				e.UI.Println("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key 标准模式）")
+				e.UI.Println(i18n.T("  • 鉴权方式：ANTHROPIC_API_KEY（x-api-key 标准模式）", "  • Auth mode: ANTHROPIC_API_KEY (x-api-key)"))
 			}
 		}
-		e.UI.Printf("  • 默认模型：%s\n", selectedModel)
+		e.UI.Printf(i18n.T("  • 默认模型：%s\n", "  • Default model: %s\n"), selectedModel)
 		for _, p := range previews {
 			if label := strings.TrimSpace(p.Label); label != "" {
-				e.UI.Printf("  • 开箱优化：%s\n", label)
+				e.UI.Printf(i18n.T("  • 开箱优化：%s\n", "  • Default preset: %s\n"), label)
 			}
 		}
 
@@ -783,7 +814,7 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
-		return nil, fmt.Errorf("配置已写入，但加载托管状态文件失败：%w", stErr)
+		return nil, fmt.Errorf(i18n.T("配置已写入，但加载托管状态文件失败：%w", "config written, but failed to load state file: %w"), stErr)
 	}
 	ag := st.EnsureAgent(meta.ID)
 	if cfgHome, hErr := adapter.ConfigHome(prep.deps); hErr == nil && cfgHome != "" {
@@ -795,10 +826,10 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 	st.MarkAgentStep(meta.ID, "configure")
 	st.MarkStep("configure")
 	if saveErr := state.Save(e.AppHome, st); saveErr != nil {
-		return nil, fmt.Errorf("配置已写入，但保存托管状态文件失败：%w", saveErr)
+		return nil, fmt.Errorf(i18n.T("配置已写入，但保存托管状态文件失败：%w", "config written, but failed to save state file: %w"), saveErr)
 	}
 
-	e.UI.OK("配置写入完成！备份保存在：" + writeRes.BackupDir)
+	e.UI.OK(i18n.T("配置写入完成！备份保存在：", "Configuration saved! Backup stored at: ") + writeRes.BackupDir)
 	return writeRes, nil
 }
 

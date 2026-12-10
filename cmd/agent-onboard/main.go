@@ -20,6 +20,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/gui"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -42,6 +43,7 @@ type runDeps struct {
 	stdout                io.Writer
 	stderr                io.Writer
 	stdoutIsTTY           func() bool
+	detectLocale          func() string
 	enableUTF8            func() func()
 	enableVT              func() func()
 	disableQuickEdit      func() func()
@@ -71,6 +73,7 @@ func defaultRunDeps() runDeps {
 		stdout:           os.Stdout,
 		stderr:           os.Stderr,
 		stdoutIsTTY:      func() bool { return term.IsTerminal(int(os.Stdout.Fd())) },
+		detectLocale:     i18n.DetectLocale,
 		enableUTF8:       ui.EnableUTF8Console,
 		enableVT:         ui.EnableVirtualTerminal,
 		disableQuickEdit: ui.DisableQuickEdit,
@@ -135,6 +138,12 @@ func run(args []string) int {
 }
 
 func runWithDeps(args []string, deps runDeps) int {
+	if deps.detectLocale != nil {
+		prevLocale := i18n.Current()
+		i18n.Set(deps.detectLocale())
+		defer i18n.Set(prevLocale)
+	}
+
 	parseFn := deps.parseInvocation
 	if parseFn == nil {
 		parseFn = cli.Parse
@@ -271,16 +280,22 @@ func runWithDeps(args []string, deps runDeps) int {
 			}
 		}
 		if guiWorker && deps.showErrorBox != nil {
-			deps.showErrorBox("agent-onboard 启动失败", ui.ScrubLogText(err.Error(), secrets...))
+			deps.showErrorBox(
+				i18n.T("agent-onboard 启动失败", "agent-onboard Failed to Start"),
+				ui.ScrubLogText(err.Error(), secrets...),
+			)
 		} else {
 			ui.RenderError(deps.stderr, err, secrets...)
 			if logPath := printer.LogPath(); logPath != "" {
 				if _, statErr := os.Stat(logPath); statErr == nil {
-					fmt.Fprintf(deps.stderr, "\n  诊断日志（已脱敏）：%s\n", logPath)
+					fmt.Fprintf(deps.stderr, i18n.T("\n  诊断日志（已脱敏）：%s\n", "\n  Diagnostic log (redacted): %s\n"), logPath)
 				}
 			}
 			if inv.ShowBundleHint && !errors.Is(err, context.Canceled) {
-				fmt.Fprintln(deps.stderr, "\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。")
+				fmt.Fprintln(deps.stderr, i18n.T(
+					"\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。",
+					"\n  For troubleshooting, run `agent-onboard doctor --bundle` to export a redacted diagnostic bundle to your Desktop.",
+				))
 			}
 		}
 	}

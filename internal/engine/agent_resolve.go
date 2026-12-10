@@ -12,6 +12,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -134,11 +135,11 @@ func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {
 	if !ok || a == nil {
 		ids := e.registry().IDs()
 		return nil, &ui.UserError{
-			Title: fmt.Sprintf("不支持的 AI 助手：%s", strings.TrimSpace(id)),
-			Cause: fmt.Sprintf("当前支持的助手为：%s。", strings.Join(ids, "、")),
+			Title: i18n.Tf("不支持的 AI 助手：%s", "Unsupported AI assistant: %s", strings.TrimSpace(id)),
+			Cause: i18n.Tf("当前支持的助手为：%s。", "Supported assistants: %s.", strings.Join(ids, i18n.T("、", ", "))),
 			Fix: []string{
-				fmt.Sprintf("请使用 --agent 指定目标助手（可选：%s）。", strings.Join(ids, " / ")),
-				"运行 agent-onboard --help 查看完整用法。",
+				i18n.Tf("请使用 --agent 指定目标助手（可选：%s）。", "Specify a target assistant via --agent (%s).", strings.Join(ids, " / ")),
+				i18n.T("运行 agent-onboard --help 查看完整用法。", "Run `agent-onboard --help` for full usage."),
 			},
 		}
 	}
@@ -152,7 +153,7 @@ func (e *Engine) resolveTargetAgent(flagVal string, warnFallback bool) (agent.Ad
 	reg := e.registry()
 	def := reg.Default()
 	if def == nil {
-		return nil, errors.New("未注册任何 AI 助手适配器")
+		return nil, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
 	if warnFallback && reg.Len() >= 2 {
 		e.UI.Warn(e.defaultFallbackHint(def.Meta().ID))

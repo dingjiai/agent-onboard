@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -89,11 +90,22 @@ func (e *UnsupportedModelError) userErr() *ui.UserError {
 		agentFlag = " --agent claude"
 	}
 	return &ui.UserError{
-		Title: "服务商不支持当前模型名称",
-		Cause: fmt.Sprintf("请求 %s 返回 HTTP %d（当前校验模型：%s）%s", e.Endpoint, e.StatusCode, e.RejectedModel, e.Suffix),
+		Title: i18n.T("服务商不支持当前模型名称", "Provider does not support the selected model"),
+		Cause: i18n.Tf(
+			"请求 %s 返回 HTTP %d（当前校验模型：%s）%s",
+			"Request to %s returned HTTP %d (tested model: %s)%s",
+			e.Endpoint, e.StatusCode, e.RejectedModel, e.Suffix,
+		),
 		Fix: []string{
-			"该服务商可能不支持当前默认模型名称，请附加 --model <模型ID> 指定接口支持的模型后重试。",
-			fmt.Sprintf("例如：agent-onboard configure%s --model deepseek-chat（或 glm-4.7 / kimi-k2）", agentFlag),
+			i18n.T(
+				"该服务商可能不支持当前默认模型名称，请附加 --model <模型ID> 指定接口支持的模型后重试。",
+				"This provider may not support the default model name. Retry with --model <model-id> to specify a supported model.",
+			),
+			i18n.Tf(
+				"例如：agent-onboard configure%s --model deepseek-chat（或 glm-4.7 / kimi-k2）",
+				"Example: agent-onboard configure%s --model deepseek-chat (or glm-4.7 / kimi-k2)",
+				agentFlag,
+			),
 		},
 	}
 }
@@ -106,24 +118,24 @@ func NormalizeKey(raw string) (string, error) {
 	key := strings.TrimSpace(raw)
 	if key == "" {
 		return "", &ui.UserError{
-			Title: "API Key 不能为空",
-			Cause: "未输入有效的 API Key。",
-			Fix:   []string{"请复制你的完整 API Key 后重新粘贴。"},
+			Title: i18n.T("API Key 不能为空", "API key cannot be empty"),
+			Cause: i18n.T("未输入有效的 API Key。", "No valid API key was provided."),
+			Fix:   []string{i18n.T("请复制你的完整 API Key 后重新粘贴。", "Copy your full API key and paste it again.")},
 		}
 	}
 	if len(key) < 8 {
 		return "", &ui.UserError{
-			Title: "API Key 长度异常",
-			Cause: "输入的 API Key 过短（少于 8 位），可能未复制完整。",
-			Fix:   []string{"请回到服务商后台重新复制完整的 API Key。"},
+			Title: i18n.T("API Key 长度异常", "Invalid API key length"),
+			Cause: i18n.T("输入的 API Key 过短（少于 8 位），可能未复制完整。", "The API key is too short (fewer than 8 characters) and may be incomplete."),
+			Fix:   []string{i18n.T("请回到服务商后台重新复制完整的 API Key。", "Copy the complete API key again from your provider dashboard.")},
 		}
 	}
 	for _, r := range key {
 		if unicode.IsControl(r) || r == '"' || unicode.IsSpace(r) {
 			return "", &ui.UserError{
-				Title: "API Key 包含非法字符",
-				Cause: "API Key 中包含空格、换行、控制字符或双引号。",
-				Fix:   []string{"请确认只粘贴了 Key 本身，不要带入引号或多余文字。"},
+				Title: i18n.T("API Key 包含非法字符", "API key contains invalid characters"),
+				Cause: i18n.T("API Key 中包含空格、换行、控制字符或双引号。", "The API key contains spaces, newlines, control characters, or double quotes."),
+				Fix:   []string{i18n.T("请确认只粘贴了 Key 本身，不要带入引号或多余文字。", "Make sure you paste only the key itself without quotes or extra text.")},
 			}
 		}
 	}
@@ -333,9 +345,9 @@ func NormalizeBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimRight(SanitizeRawBaseURL(raw), "/")
 	if trimmed == "" {
 		return "", &ui.UserError{
-			Title: "接口地址（BaseURL）不能为空",
-			Cause: "未输入 API 接口地址。",
-			Fix:   []string{"请输入以 https:// 开头的接口地址，例如 https://api.example.com/v1。"},
+			Title: i18n.T("接口地址（BaseURL）不能为空", "Base URL cannot be empty"),
+			Cause: i18n.T("未输入 API 接口地址。", "No API base URL was provided."),
+			Fix:   []string{i18n.T("请输入以 https:// 开头的接口地址，例如 https://api.example.com/v1。", "Enter a base URL starting with https://, for example https://api.example.com/v1.")},
 		}
 	}
 	if hasEmbeddedCredentials(trimmed) {
@@ -346,9 +358,9 @@ func NormalizeBaseURL(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		safeRaw := redact.ScrubText(redact.StripURLCredentials(raw))
 		return "", &ui.UserError{
-			Title: "接口地址格式不正确",
-			Cause: fmt.Sprintf("无法识别地址 %q。", safeRaw),
-			Fix:   []string{"请填写完整的 http:// 或 https:// 地址，例如 https://api.example.com/v1。"},
+			Title: i18n.T("接口地址格式不正确", "Invalid base URL format"),
+			Cause: i18n.Tf("无法识别地址 %q。", "Unable to parse URL %q.", safeRaw),
+			Fix:   []string{i18n.T("请填写完整的 http:// 或 https:// 地址，例如 https://api.example.com/v1。", "Enter a complete http:// or https:// URL, for example https://api.example.com/v1.")},
 		}
 	}
 	if u.User != nil {
@@ -356,9 +368,9 @@ func NormalizeBaseURL(raw string) (string, error) {
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") {
 		return "", &ui.UserError{
-			Title: "接口地址格式不正确",
-			Cause: "接口地址（BaseURL）不应包含查询参数（?）或锚点（#）。",
-			Fix:   []string{"请去掉地址中的 ?参数 或 #锚点，仅保留基础地址，例如 https://api.example.com/v1。"},
+			Title: i18n.T("接口地址格式不正确", "Invalid base URL format"),
+			Cause: i18n.T("接口地址（BaseURL）不应包含查询参数（?）或锚点（#）。", "Base URL must not contain query parameters (?) or fragments (#)."),
+			Fix:   []string{i18n.T("请去掉地址中的 ?参数 或 #锚点，仅保留基础地址，例如 https://api.example.com/v1。", "Remove any ?query or #fragment and keep only the base URL, e.g. https://api.example.com/v1.")},
 		}
 	}
 	p := strings.TrimRight(u.Path, "/")
@@ -393,11 +405,17 @@ func embeddedCredentialsError(withScheme string) error {
 	}
 	safe = redact.ScrubText(safe)
 	return &ui.UserError{
-		Title: "接口地址不允许包含账号密码",
-		Cause: fmt.Sprintf("检测到接口地址 %q 中内嵌了认证凭据（user:pass@）。", safe),
+		Title: i18n.T("接口地址不允许包含账号密码", "Base URL must not contain embedded credentials"),
+		Cause: i18n.Tf("检测到接口地址 %q 中内嵌了认证凭据（user:pass@）。", "Detected embedded credentials (user:pass@) in base URL %q.", safe),
 		Fix: []string{
-			"为防止凭据以明文写入配置文件，请去掉地址中的 user:pass@ 前缀，仅保留基础地址（如 https://api.example.com/v1）。",
-			"API Key 请通过专属密钥输入项或环境变量单独配置。",
+			i18n.T(
+				"为防止凭据以明文写入配置文件，请去掉地址中的 user:pass@ 前缀，仅保留基础地址（如 https://api.example.com/v1）。",
+				"To avoid writing credentials in plaintext to config files, remove the user:pass@ prefix and keep only the base URL (e.g. https://api.example.com/v1).",
+			),
+			i18n.T(
+				"API Key 请通过专属密钥输入项或环境变量单独配置。",
+				"Configure your API key separately via the API key prompt or environment variable.",
+			),
 		},
 	}
 }
@@ -507,7 +525,7 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 	case ProtocolOpenAIResponses:
 		return probeOpenAIModelsAndResponses(ctx, httpClient, opts, key)
 	default:
-		return nil, fmt.Errorf("不支持的接口协议：%q", proto)
+		return nil, fmt.Errorf(i18n.T("不支持的接口协议：%q", "unsupported API protocol: %q"), proto)
 	}
 }
 
@@ -563,11 +581,18 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 			if !ok {
 				suffix := FormatAPIErrorSuffix(probeRes.ErrorMessage, probeRes.RequestID)
 				lastBadSchema = &ui.UserError{
-					Title: "服务商接口返回异常",
-					Cause: fmt.Sprintf("请求 %s 返回 HTTP %d，但响应内容不是有效的 OpenAI 模型列表 JSON%s。", endpoint, status, suffix),
+					Title: i18n.T("服务商接口返回异常", "Unexpected response from provider API"),
+					Cause: i18n.Tf(
+						"请求 %s 返回 HTTP %d，但响应内容不是有效的 OpenAI 模型列表 JSON%s。",
+						"Request to %s returned HTTP %d, but the response body is not a valid OpenAI models list JSON%s.",
+						endpoint, status, suffix,
+					),
 					Fix: []string{
-						"确认接口地址（BaseURL）填写正确（通常以 /v1 结尾），且未被登录页、网关错误页或代理拦截。",
-						"检查 API Key 是否有效，或稍后重试。",
+						i18n.T(
+							"确认接口地址（BaseURL）填写正确（通常以 /v1 结尾），且未被登录页、网关错误页或代理拦截。",
+							"Verify the base URL is correct (usually ending with /v1) and not intercepted by a login page, gateway error page, or proxy.",
+						),
+						i18n.T("检查 API Key 是否有效，或稍后重试。", "Check that your API key is valid, or try again later."),
 					},
 				}
 				if probeRes.HasErrorPayload {
@@ -590,8 +615,11 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 
 		default:
 			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
-				Endpoint:     endpoint,
-				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。"},
+				Endpoint: endpoint,
+				DefaultFixes: []string{
+					i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page."),
+					i18n.T("确认你填写的是 OpenAI 兼容接口地址（通常以 /v1 结尾）。", "Confirm you entered an OpenAI-compatible base URL (usually ending with /v1)."),
+				},
 			})
 		}
 
@@ -634,7 +662,7 @@ func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client,
 	if firstRespErr != nil {
 		return nil, firstRespErr
 	}
-	return nil, errors.New("模型列表探测未返回有效结果")
+	return nil, errors.New(i18n.T("模型列表探测未返回有效结果", "models probe returned no valid result"))
 }
 
 func preflightOpenAIResponses(
@@ -743,26 +771,42 @@ func preflightOpenAIResponses(
 		}
 		return false, false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
 			Endpoint:     endpoint,
-			DefaultTitle: "服务商 Responses 接口返回异常",
-			DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
+			DefaultTitle: i18n.T("服务商 Responses 接口返回异常", "Unexpected response from provider Responses API"),
+			DefaultFixes: []string{
+				i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page."),
+				i18n.T("确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。", "Confirm the provider has enabled the OpenAI Responses API (/v1/responses)."),
+			},
 		})
 
 	default:
 		return false, false, false, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
 			Endpoint:     endpoint,
-			DefaultTitle: "服务商 Responses 接口返回异常",
-			DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。"},
+			DefaultTitle: i18n.T("服务商 Responses 接口返回异常", "Unexpected response from provider Responses API"),
+			DefaultFixes: []string{
+				i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page."),
+				i18n.T("确认该服务商已正常开启 OpenAI Responses API（/v1/responses）。", "Confirm the provider has enabled the OpenAI Responses API (/v1/responses)."),
+			},
 		})
 	}
 }
 
 func buildResponsesUnsupportedError(endpoint string, status int, suffix string) error {
 	return &ui.UserError{
-		Title: "该服务商未开放 Codex CLI 必需的 Responses 接口",
-		Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s（该中转接口可能仅支持旧版 /v1/chat/completions，未开放 /v1/responses）。", endpoint, status, suffix),
+		Title: i18n.T("该服务商未开放 Codex CLI 必需的 Responses 接口", "Provider does not expose the Responses API required by Codex CLI"),
+		Cause: i18n.Tf(
+			"预检 %s 返回 HTTP %d%s（该中转接口可能仅支持旧版 /v1/chat/completions，未开放 /v1/responses）。",
+			"Preflight to %s returned HTTP %d%s (this relay may only support legacy /v1/chat/completions and not /v1/responses).",
+			endpoint, status, suffix,
+		),
 		Fix: []string{
-			"请联系服务商确认或升级中转网关（如最新版 NewAPI）以开启 OpenAI Responses API（/v1/responses）。",
-			"也可更换支持 Responses 协议的服务商，或改用 Claude Code 助手（agent-onboard --agent claude）。",
+			i18n.T(
+				"请联系服务商确认或升级中转网关（如最新版 NewAPI）以开启 OpenAI Responses API（/v1/responses）。",
+				"Ask your provider to enable the OpenAI Responses API (/v1/responses) or upgrade their gateway (e.g. latest NewAPI).",
+			),
+			i18n.T(
+				"也可更换支持 Responses 协议的服务商，或改用 Claude Code 助手（agent-onboard --agent claude）。",
+				"Alternatively, switch to a provider that supports the Responses API, or use Claude Code (agent-onboard --agent claude).",
+			),
 		},
 	}
 }
@@ -1006,14 +1050,20 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 				return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, ctEndpoint, suffix)
 			}
 			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
-				Endpoint:     ctEndpoint,
-				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+				Endpoint: ctEndpoint,
+				DefaultFixes: []string{
+					i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page."),
+					i18n.T("确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。", "Confirm you entered an Anthropic Messages-compatible base URL (such as https://api.anthropic.com or your relay root URL)."),
+				},
 			})
 
 		default:
 			return nil, ClassifyHTTPError(status, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
-				Endpoint:     ctEndpoint,
-				DefaultFixes: []string{"稍后重试，或检查服务商状态页是否正常运行。", "确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+				Endpoint: ctEndpoint,
+				DefaultFixes: []string{
+					i18n.T("稍后重试，或检查服务商状态页是否正常运行。", "Try again later or check your provider's status page."),
+					i18n.T("确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。", "Confirm you entered an Anthropic Messages-compatible base URL (such as https://api.anthropic.com or your relay root URL)."),
+				},
 			})
 		}
 		if countTokensUnsupported {
@@ -1075,9 +1125,16 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 						var obj map[string]json.RawMessage
 						if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
 							return nil, &ui.UserError{
-								Title: "服务商接口返回异常",
-								Cause: fmt.Sprintf("预检 %s 返回 HTTP %d，但响应内容不是有效的 JSON%s。", msgEndpoint, status, suffix),
-								Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。"},
+								Title: i18n.T("服务商接口返回异常", "Unexpected response from provider API"),
+								Cause: i18n.Tf(
+									"预检 %s 返回 HTTP %d，但响应内容不是有效的 JSON%s。",
+									"Preflight to %s returned HTTP %d, but the response body is not valid JSON%s.",
+									msgEndpoint, status, suffix,
+								),
+								Fix: []string{i18n.T(
+									"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址），且未被登录页或代理拦截。",
+									"Confirm you entered an Anthropic Messages-compatible base URL (e.g. https://api.anthropic.com or your relay root URL) and that it is not intercepted by a login page or proxy.",
+								)},
 							}
 						}
 					}
@@ -1092,9 +1149,12 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 					return nil, newUnsupportedModelError(ProtocolAnthropicMessages, base, mode, probeModel, discoveredModels, status, msgEndpoint, suffix)
 				}
 				return nil, &ui.UserError{
-					Title: "该服务商未开放 Anthropic Messages 接口",
-					Cause: fmt.Sprintf("预检 %s 返回 HTTP %d%s。", msgEndpoint, status, suffix),
-					Fix:   []string{"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。"},
+					Title: i18n.T("该服务商未开放 Anthropic Messages 接口", "Provider does not expose the Anthropic Messages API"),
+					Cause: i18n.Tf("预检 %s 返回 HTTP %d%s。", "Preflight to %s returned HTTP %d%s.", msgEndpoint, status, suffix),
+					Fix: []string{i18n.T(
+						"确认你填写的是 Anthropic Messages 兼容接口地址（如 https://api.anthropic.com 或中转根地址）。",
+						"Confirm you entered an Anthropic Messages-compatible base URL (such as https://api.anthropic.com or your relay root URL).",
+					)},
 				}
 			case status == http.StatusServiceUnavailable:
 				if isModelNotFoundMessage(lowerMsg) {
@@ -1110,7 +1170,7 @@ func probeAnthropicDualAuth(ctx context.Context, httpClient *http.Client, opts P
 	if lastUnauthStatus != 0 {
 		return nil, buildUnauthorizedError(lastUnauthStatus, lastUnauthMsg, lastUnauthReqID)
 	}
-	return nil, errors.New("Anthropic 接口校验未返回有效结果")
+	return nil, errors.New(i18n.T("Anthropic 接口校验未返回有效结果", "Anthropic API probe returned no valid result"))
 }
 
 func newUnsupportedModelError(proto Protocol, base, authMode, model string, models []string, status int, endpoint, suffix string) *UnsupportedModelError {
@@ -1128,11 +1188,14 @@ func newUnsupportedModelError(proto Protocol, base, authMode, model string, mode
 
 func buildConnectError(endpoint string, reqErr error, key string, proxyCfg netutil.ProxyConfig) error {
 	return BuildNetworkUserError(
-		"无法连接到接口地址",
+		i18n.T("无法连接到接口地址", "Unable to connect to API endpoint"),
 		endpoint,
 		reqErr,
 		proxyCfg,
-		[]string{"检查接口地址（BaseURL）是否拼写正确。", "检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。"},
+		[]string{
+			i18n.T("检查接口地址（BaseURL）是否拼写正确。", "Check that the base URL is spelled correctly."),
+			i18n.T("检查本机网络是否通畅，或该服务商地址是否需要特定网络环境。", "Check your network connection or whether this provider requires a specific network/proxy."),
+		},
 		key,
 	)
 }

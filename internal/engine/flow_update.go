@@ -16,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
@@ -41,7 +42,7 @@ func (e *Engine) buildSelfUpdateConfig(opts UpdateOptions, client *http.Client) 
 		AppHome:             e.AppHome,
 		ExePathFunc:         e.ExePathFn,
 		OnNewVersion: func(cur, rem string) {
-			e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", rem, cur))
+			e.UI.Info(i18n.Tf("发现新版本：%s（当前：%s）", "New version available: %s (current: %s)", rem, cur))
 		},
 	}
 }
@@ -220,7 +221,7 @@ func (e *Engine) updateSingleInstalledCLI(
 
 	remoteVer, _, err := install.FetchLatestNpmVersion(ctx, client, e.resolvedNpmRegistries(), meta.NpmPackage)
 	if err != nil {
-		item.Error = fmt.Errorf("检查 %s 最新版本失败：%w", meta.DisplayName, err)
+		item.Error = fmt.Errorf(i18n.T("检查 %s 最新版本失败：%w", "failed to check latest version of %s: %w"), meta.DisplayName, err)
 		e.UI.Warn(item.Error.Error())
 		return item, true
 	}
@@ -233,22 +234,30 @@ func (e *Engine) updateSingleInstalledCLI(
 	item.Available = available
 
 	if !available {
-		e.UI.OK(fmt.Sprintf("%s 已是最新版本：%s", meta.DisplayName, curDisplay))
+		e.UI.OK(i18n.Tf("%s 已是最新版本：%s", "%s is already up to date: %s", meta.DisplayName, curDisplay))
 		return item, true
 	}
 
 	if !managed {
 		item.Skipped = true
-		e.UI.Warn(fmt.Sprintf("%s 发现新版本 %s（当前：%s，外部非托管安装）；请自行运行：npm install -g %s@latest", meta.DisplayName, remoteVer, curDisplay, meta.NpmPackage))
+		e.UI.Warn(i18n.Tf(
+			"%s 发现新版本 %s（当前：%s，外部非托管安装）；请自行运行：npm install -g %s@latest",
+			"%s update available: %s (current: %s, external install); run: npm install -g %s@latest",
+			meta.DisplayName, remoteVer, curDisplay, meta.NpmPackage,
+		))
 		return item, true
 	}
 
 	if checkOnly {
-		e.UI.Info(fmt.Sprintf("%s 发现新版本：%s（当前：%s）", meta.DisplayName, remoteVer, curDisplay))
+		e.UI.Info(i18n.Tf("%s 发现新版本：%s（当前：%s）", "%s update available: %s (current: %s)", meta.DisplayName, remoteVer, curDisplay))
 		return item, true
 	}
 
-	e.UI.Info(fmt.Sprintf("正在增量热更新 %s：%s → %s（复用 npm 缓存，不重下 Node/Git）...", meta.DisplayName, curDisplay, remoteVer))
+	e.UI.Info(i18n.Tf(
+		"正在增量热更新 %s：%s → %s（复用 npm 缓存，不重下 Node/Git）...",
+		"Updating %s: %s -> %s (reusing npm cache)...",
+		meta.DisplayName, curDisplay, remoteVer,
+	))
 	installer := &install.NpmPackageInstaller{
 		AppHome:        e.AppHome,
 		InstallDir:     managedDir,
@@ -264,11 +273,11 @@ func (e *Engine) updateSingleInstalledCLI(
 	}
 	if err := installer.InstallVersion(ctx, remoteVer); err != nil {
 		item.Error = err
-		e.UI.Warn(fmt.Sprintf("%s 增量更新失败：%v", meta.DisplayName, err))
+		e.UI.Warn(i18n.Tf("%s 增量更新失败：%v", "Failed to update %s: %v", meta.DisplayName, err))
 		return item, true
 	}
 	item.Updated = true
-	e.UI.OK(fmt.Sprintf("%s 已增量热更新至 %s", meta.DisplayName, remoteVer))
+	e.UI.OK(i18n.Tf("%s 已增量热更新至 %s", "Updated %s to %s", meta.DisplayName, remoteVer))
 	return item, true
 }
 
@@ -289,12 +298,12 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			return selfupdate.Check(ctx, cfg)
 		})
 		if err != nil {
-			e.UI.Warn("检查 agent-onboard 本体更新失败：" + err.Error())
+			e.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + err.Error())
 			errs = append(errs, err)
 		} else if !res.UpdateAvailable {
-			e.UI.OK("当前已是最新版本：" + e.Version)
+			e.UI.OK(i18n.T("当前已是最新版本：", "Already up to date: ") + e.Version)
 		} else {
-			e.UI.Info(fmt.Sprintf("发现新版本：%s（当前：%s）", res.RemoteVersion, e.Version))
+			e.UI.Info(i18n.Tf("发现新版本：%s（当前：%s）", "New version available: %s (current: %s)", res.RemoteVersion, e.Version))
 		}
 
 		if _, cliErr := e.updateInstalledCLIsWithClient(ctx, client, proxyCfg, true); cliErr != nil {
@@ -317,13 +326,13 @@ func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			return selfupdate.Apply(ctx, cfg)
 		})
 		if err != nil {
-			e.UI.Warn("更新 agent-onboard 本体失败：" + err.Error())
+			e.UI.Warn(i18n.T("更新 agent-onboard 本体失败：", "Failed to update agent-onboard: ") + err.Error())
 			errs = append(errs, err)
 		} else if !res.Applied {
-			e.UI.OK("当前已是最新版本：" + e.Version)
+			e.UI.OK(i18n.T("当前已是最新版本：", "Already up to date: ") + e.Version)
 		} else {
 			e.syncInstalledSelfBinaryBestEffort(res.TargetPath)
-			e.UI.OK("更新完成！下次运行将使用新版本 " + res.RemoteVersion + "。")
+			e.UI.OK(i18n.Tf("更新完成！下次运行将使用新版本 %s。", "Update complete! Next launch will run %s.", res.RemoteVersion))
 		}
 
 		if _, cliErr := e.updateInstalledCLIsWithClient(ctx, client, proxyCfg, false); cliErr != nil {

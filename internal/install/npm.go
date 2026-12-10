@@ -17,6 +17,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -34,7 +35,7 @@ const (
 func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries []string, pkgName string) (string, string, error) {
 	pkg := strings.TrimLeft(strings.TrimSpace(pkgName), "/")
 	if pkg == "" {
-		return "", "", errors.New("npm 包名不能为空")
+		return "", "", errors.New(i18n.T("npm 包名不能为空", "npm package name cannot be empty"))
 	}
 	if len(registries) == 0 {
 		registries = DefaultNpmRegistries
@@ -61,9 +62,9 @@ func FetchLatestNpmVersion(ctx context.Context, client *http.Client, registries 
 		}
 	}
 	if len(errs) == 0 {
-		return "", "", fmt.Errorf("未配置可用的 npm 镜像源以查询 %s", pkg)
+		return "", "", fmt.Errorf(i18n.T("未配置可用的 npm 镜像源以查询 %s", "no npm registries configured to query %s"), pkg)
 	}
-	return "", "", fmt.Errorf("查询 %s 最新版本失败：%w", pkg, errors.Join(errs...))
+	return "", "", fmt.Errorf(i18n.T("查询 %s 最新版本失败：%w", "failed to query latest version of %s: %w"), pkg, errors.Join(errs...))
 }
 
 func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint string) (string, error) {
@@ -84,17 +85,17 @@ func fetchNpmLatestOnce(ctx context.Context, client *http.Client, endpoint strin
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxNpmLatestMetadataBytes+1))
 	if err != nil || len(body) > maxNpmLatestMetadataBytes {
-		return "", errors.New("读取 npm 版本元数据失败或超出大小上限")
+		return "", errors.New(i18n.T("读取 npm 版本元数据失败或超出大小上限", "failed to read npm version metadata or response exceeded size limit"))
 	}
 	var meta struct {
 		Version string `json:"version"`
 	}
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return "", fmt.Errorf("解析 npm 版本元数据失败：%w", err)
+		return "", fmt.Errorf(i18n.T("解析 npm 版本元数据失败：%w", "failed to parse npm version metadata: %w"), err)
 	}
 	ver := strings.TrimSpace(meta.Version)
 	if ver == "" {
-		return "", errors.New("npm 元数据缺少 version 字段")
+		return "", errors.New(i18n.T("npm 元数据缺少 version 字段", "npm metadata is missing the version field"))
 	}
 	return ver, nil
 }
@@ -193,7 +194,7 @@ func (n *NpmPackageInstaller) InstallVersion(ctx context.Context, targetVersion 
 func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion string) error {
 	pkgName, binName := strings.TrimSpace(n.PackageName), strings.TrimSpace(n.BinaryName)
 	if pkgName == "" || binName == "" {
-		return errors.New("npm 安装参数不完整：PackageName 和 BinaryName 均不能为空")
+		return errors.New(i18n.T("npm 安装参数不完整：PackageName 和 BinaryName 均不能为空", "incomplete npm install parameters: PackageName and BinaryName are required"))
 	}
 	pkgSpec := pkgName
 	if targetVersion != "" {
@@ -202,25 +203,25 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	label, appHome, installDir := n.DisplayName(), strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
 	if appHome != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, installDir); err != nil {
-			return fmt.Errorf("校验 %s 安装目录安全边界失败：%w", label, err)
+			return fmt.Errorf(i18n.T("校验 %s 安装目录安全边界失败：%w", "failed to verify %s install directory safety boundary: %w"), label, err)
 		}
 	}
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
-		return fmt.Errorf("创建 %s 安装目录失败：%w", label, err)
+		return fmt.Errorf(i18n.T("创建 %s 安装目录失败：%w", "failed to create %s install directory: %w"), label, err)
 	}
 
 	cacheDir := filepath.Join(n.AppHome, "cache")
 	npmCacheDir := filepath.Join(cacheDir, "npm-cache")
 	if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
-		return fmt.Errorf("创建 npm 隔离缓存目录失败：%w", err)
+		return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 	}
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
 	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
 	if err := ensureEmptyFile(emptyNpmrc); err != nil {
-		return fmt.Errorf("创建隔离 npmrc 文件失败：%w", err)
+		return fmt.Errorf(i18n.T("创建隔离 npmrc 文件失败：%w", "failed to create isolated npmrc file: %w"), err)
 	}
 	if err := ensureEmptyFile(emptyGlobalNpmrc); err != nil {
-		return fmt.Errorf("创建隔离全局 npmrc 文件失败：%w", err)
+		return fmt.Errorf(i18n.T("创建隔离全局 npmrc 文件失败：%w", "failed to create isolated global npmrc file: %w"), err)
 	}
 
 	cmdBin, prefixArgs, err := n.findNpmCommand()
@@ -277,12 +278,12 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	}
 	if !installed {
 		return &ui.UserError{
-			Title: fmt.Sprintf("安装 %s 失败", label),
-			Cause: fmt.Sprintf("尝试 %d 个 npm 镜像源安装 %s 均未成功。", len(summaries), pkgName),
+			Title: i18n.Tf("安装 %s 失败", "Failed to install %s", label),
+			Cause: i18n.Tf("尝试 %d 个 npm 镜像源安装 %s 均未成功。", "Tried %d npm registries to install %s without success.", len(summaries), pkgName),
 			Fix: []string{
-				"检查网络是否能访问 npm 镜像：" + strings.Join(registries, " / "),
-				"如曾配置过异常代理，尝试关闭系统代理后重新运行。",
-				"若输出提示权限/杀毒拦截，可临时放行用户目录：" + installDir,
+				i18n.T("检查网络是否能访问 npm 镜像：", "Check whether your network can reach the npm registries: ") + strings.Join(registries, " / "),
+				i18n.T("如曾配置过异常代理，尝试关闭系统代理后重新运行。", "If an invalid proxy was configured, try disabling the system proxy and running again."),
+				i18n.T("若输出提示权限/杀毒拦截，可临时放行用户目录：", "If output indicates permission or antivirus blocking, temporarily allow the user directory: ") + installDir,
 			},
 			Err: fmt.Errorf("%s (%w)", strings.Join(summaries, "; "), errors.Join(rawErrs...)),
 		}
@@ -305,9 +306,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	} else if err := n.fixWindowsShims(appHome, installDir, binName, managedNode); err != nil {
 		saveBestEffort()
 		return &ui.UserError{
-			Title: fmt.Sprintf("加固 %s 启动脚本失败", label),
+			Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", label),
 			Cause: err.Error(),
-			Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
+			Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + installDir},
 			Err:   err,
 		}
 	}
@@ -333,9 +334,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	if verErr != nil {
 		saveBestEffort()
 		return &ui.UserError{
-			Title: fmt.Sprintf("%s 安装后验证失败", label),
-			Cause: fmt.Sprintf("执行 %s --version 失败：%v（%s）", installedBin, verErr, strings.TrimSpace(verOut)),
-			Fix:   []string{fmt.Sprintf("请尝试重新打开一个终端窗口后输入 %s --version 检查。", binName)},
+			Title: i18n.Tf("%s 安装后验证失败", "%s post-install verification failed", label),
+			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(verOut)),
+			Fix:   []string{i18n.Tf("请尝试重新打开一个终端窗口后输入 %s --version 检查。", "Try opening a new terminal window and running %s --version to verify.", binName)},
 			Err:   verErr,
 		}
 	}
@@ -348,9 +349,9 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	if err != nil {
 		saveBestEffort()
 		return &ui.UserError{
-			Title: fmt.Sprintf("将 %s 加入用户 PATH 失败", label),
+			Title: i18n.Tf("将 %s 加入用户 PATH 失败", "Failed to add %s to user PATH", label),
 			Cause: err.Error(),
-			Fix:   []string{"请手动将目录加入当前用户 PATH：" + binDir},
+			Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Please manually add this directory to your user PATH: ") + binDir},
 			Err:   err,
 		}
 	}
@@ -368,7 +369,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 		if appHome != "" {
 			if err := state.Save(appHome, n.State); err != nil {
-				return fmt.Errorf("保存 %s 安装状态失败：%w", label, err)
+				return fmt.Errorf(i18n.T("保存 %s 安装状态失败：%w", "failed to save %s installation state: %w"), label, err)
 			}
 		}
 	}
@@ -403,9 +404,9 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	} else if binName := strings.TrimSpace(n.BinaryName); binName != "" {
 		if err := n.fixWindowsShims(strings.TrimSpace(n.AppHome), installDir, binName, n.managedNodeDir()); err != nil {
 			return "", false, &ui.UserError{
-				Title: fmt.Sprintf("加固 %s 启动脚本失败", n.DisplayName()),
+				Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", n.DisplayName()),
 				Cause: err.Error(),
-				Fix:   []string{"请检查安全软件是否锁定了目录：" + installDir},
+				Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + installDir},
 				Err:   err,
 			}
 		}
@@ -562,9 +563,9 @@ func (n *NpmPackageInstaller) findNpmCommand() (string, []string, error) {
 		return p, nil, nil
 	}
 	return "", nil, &ui.UserError{
-		Title: "未找到可用的 npm 命令",
-		Cause: "在托管 Node 目录和系统 PATH 中均未检测到 npm。",
-		Fix:   []string{"请先重新运行 agent-onboard install 安装 Node.js 环境。"},
+		Title: i18n.T("未找到可用的 npm 命令", "No usable npm command found"),
+		Cause: i18n.T("在托管 Node 目录和系统 PATH 中均未检测到 npm。", "npm was not found in the managed Node directory or system PATH."),
+		Fix:   []string{i18n.T("请先重新运行 agent-onboard install 安装 Node.js 环境。", "Please re-run `agent-onboard install` to install Node.js first.")},
 	}
 }
 

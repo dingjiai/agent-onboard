@@ -7,6 +7,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
@@ -83,7 +84,7 @@ func (m Meta) EffectiveClients(targetOS string) []ClientVariantMeta {
 		ID:              m.ID,
 		Kind:            "cli",
 		Name:            cliName,
-		LaunchLabel:     "打开 " + cliName,
+		LaunchLabel:     i18n.T("打开 ", "Open ") + cliName,
 		SupportsUpdate:  strings.TrimSpace(m.NpmPackage) != "",
 		RequiresNode:    m.MinNodeMajor > 0,
 		RequiresGitBash: m.NeedsGitBash,
@@ -101,7 +102,7 @@ func (m Meta) EffectiveClients(targetOS string) []ClientVariantMeta {
 			ID:               comp.ID,
 			Kind:             "app",
 			Name:             compName,
-			LaunchLabel:      "打开 " + compName,
+			LaunchLabel:      i18n.T("打开 ", "Open ") + compName,
 			SupportsUpdate:   false,
 			SharedConfigNote: comp.SharedConfigNote,
 			Platforms:        plats,

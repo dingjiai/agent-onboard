@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -131,7 +132,7 @@ func resolveStoreAUMIDViaStartApps(ctx context.Context, pkgFullName string) (str
 func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 	loc := strings.TrimSpace(location)
 	if loc == "" {
-		return errors.New("未找到桌面应用的安装路径")
+		return errors.New(i18n.T("未找到桌面应用的安装路径", "desktop application path not found"))
 	}
 
 	// 1. Direct local executable path (e.g. %LOCALAPPDATA%\...\Codex.exe).
@@ -153,7 +154,7 @@ func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 			aumid, found = resolveStoreAUMIDViaStartApps(ctx, pkgFullName)
 		}
 		if !found {
-			return fmt.Errorf("无法解析商店应用 %s 的启动入口（AppID）", pkgFullName)
+			return fmt.Errorf(i18n.T("无法解析商店应用 %s 的启动入口（AppID）", "failed to resolve Store app launch entry (AppID) for %s"), pkgFullName)
 		}
 		cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+aumid)
 		if err := cmd.Start(); err != nil {
@@ -163,7 +164,7 @@ func defaultLaunchDesktopApp(ctx context.Context, location string) error {
 		return nil
 	}
 
-	return fmt.Errorf("无法识别桌面应用启动路径：%s", loc)
+	return fmt.Errorf(i18n.T("无法识别桌面应用启动路径：%s", "unrecognized desktop app launch path: %s"), loc)
 }
 
 func sanitizePSBaseEnv(base []string) []string {
