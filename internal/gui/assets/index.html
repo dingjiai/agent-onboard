@@ -35,6 +35,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .uninstall-empty { padding: 14px 8px; text-align: center; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: var(--radius); }
 .uninstall-notice { font-size: 12px; line-height: 1.4; padding: 6px 9px; border-radius: var(--radius); border: 1px solid transparent; word-break: break-word; }
 .uninstall-notice.ok { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+.uninstall-notice.info { color: var(--foreground); background: var(--muted); border-color: var(--border); }
 .uninstall-notice.err { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); border-color: color-mix(in oklab, var(--destructive) 35%, transparent); }
 /* High-contrast pill segment controls */
 .seg-track { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
@@ -99,8 +100,12 @@ html[lang="en"] .env-k { min-width: 82px; }
 /* Diagnostic result dialog */
 .diag-banner { padding: 9px 11px; border-radius: var(--radius); font-size: 12.5px; line-height: 1.45; }
 .diag-banner.ok { background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; }
+.diag-banner.busy { background: var(--muted); border: 1px solid var(--border); color: var(--foreground); display: flex; align-items: center; gap: 8px; }
 .diag-banner.warn { background: #fffbeb; border: 1px solid #fde68a; color: #b45309; }
 .diag-banner.err { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+.boot-overlay { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; }
+.ao-spinner { width: 24px; height: 24px; border: 2.5px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .75s linear infinite; flex-shrink: 0; }
+.ao-spinner.sm { width: 13px; height: 13px; border-width: 2px; }
 .diag-kv { display: flex; flex-direction: column; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .diag-kv:last-child { border-bottom: 0; padding-bottom: 0; }
 .diag-k { font-size: 11px; color: var(--muted-foreground); }
@@ -110,6 +115,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 .model-chip:hover { border-color: var(--primary); background: var(--accent); }
 .model-chip.is-current { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -128,7 +134,12 @@ html[lang="en"] .env-k { min-width: 82px; }
   </header>
 
   <main class="workspace">
-    <section class="view" id="mainView">
+    <div class="boot-overlay" id="bootOverlay">
+      <div class="ao-spinner" id="bootSpinner" aria-hidden="true"></div>
+      <div class="muted-xs" id="bootText" data-i18n="boot.loading">正在检测本机环境...</div>
+      <button class="btn" data-variant="outline" data-size="sm" id="btnBootRetry" data-i18n="boot.retry" hidden>重试</button>
+    </div>
+    <section class="view" id="mainView" hidden>
       <div class="top-tabs-row">
         <div role="tablist" class="seg-track" id="groupTabs"></div>
         <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
@@ -304,7 +315,8 @@ html[lang="en"] .env-k { min-width: 82px; }
     </header>
     <section style="display:flex;flex-direction:column;gap:6px">
       <div class="diag-banner ok" id="diagBanner"></div>
-      <div>
+      <pre class="log-box" id="diagLiveLog" style="margin:0;height:128px" data-allow-copy hidden></pre>
+      <div id="diagResultBody">
         <div class="diag-kv">
           <div class="diag-k" data-i18n="diag.addrLabel">生效接口地址与延迟</div>
           <div class="diag-v" id="diagAddr" data-allow-copy></div>
@@ -402,7 +414,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.upToDate': '✓ 已最新',
       'env.install': '点击安装',
       'env.update': '点击更新',
+      'env.downloading': '下载中...',
+      'env.updating': '更新中...',
       'env.installedBtn': '✓ 已安装',
+      'boot.loading': '正在检测本机环境...',
+      'boot.failed': '本机环境检测失败，请重试',
+      'boot.retry': '重试',
       'comp.statusInstalled': '✓ 已最新',
       'comp.statusUpdate': '↑ 可更新',
       'comp.statusMissing': '未安装',
@@ -534,6 +551,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       'diag.errReplyLabel': '对话报错详情',
       'diag.modelsLabel': '可用模型列表',
       'diag.bannerOk': '✓ 连通通过 · 接口鉴权与大模型对话均正常',
+      'diag.bannerTesting': '正在检测接口连通性与大模型对话...',
       'diag.bannerWarnHttp': '⚠ 接口与密钥连通正常，但大模型返回 HTTP {code}',
       'diag.bannerWarnChat': '⚠ 接口与密钥连通正常，但大模型对话未通过',
       'diag.bannerQuota': '{base}。提示：疑似账户余额不足 / 0 元欠费或预扣费受限，请前往服务商后台核对余额。',
@@ -581,7 +599,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.upToDate': '✓ Up to Date',
       'env.install': 'Install',
       'env.update': 'Update',
+      'env.downloading': 'Downloading...',
+      'env.updating': 'Updating...',
       'env.installedBtn': '✓ Installed',
+      'boot.loading': 'Checking local environment...',
+      'boot.failed': 'Failed to inspect local environment',
+      'boot.retry': 'Retry',
       'comp.statusInstalled': '✓ Up to Date',
       'comp.statusUpdate': '↑ Update Available',
       'comp.statusMissing': 'Not Installed',
@@ -713,6 +736,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       'diag.errReplyLabel': 'Chat Error Details',
       'diag.modelsLabel': 'Available Models',
       'diag.bannerOk': '✓ Connected · Authentication and live chat succeeded',
+      'diag.bannerTesting': 'Testing endpoint connectivity & live chat...',
       'diag.bannerWarnHttp': '⚠ Endpoint & key OK, but model returned HTTP {code}',
       'diag.bannerWarnChat': '⚠ Endpoint & key OK, but live chat failed',
       'diag.bannerQuota': '{base}. Hint: account balance/quota may be exhausted; check your provider billing dashboard.',
@@ -781,6 +805,9 @@ html[lang="en"] .env-k { min-width: 82px; }
     updateReady: '',
     restarting: false,
     inspectSeq: 0,
+    booted: false,
+    diagTesting: false,
+    activeInstallBtn: '',
   };
 
   if (isNative) $('btnMinimize').hidden = false;
@@ -873,6 +900,15 @@ html[lang="en"] .env-k { min-width: 82px; }
     if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
   });
 
+  const setBtnLoading = (btn, label) => {
+    if (!btn) return;
+    btn.textContent = '';
+    const sp = document.createElement('span');
+    sp.className = 'ao-spinner sm';
+    sp.setAttribute('aria-hidden', 'true');
+    btn.append(sp, document.createTextNode(label));
+  };
+
   const appendLog = (line) => {
     if (!line) return;
     state.logs.push(line);
@@ -880,6 +916,18 @@ html[lang="en"] .env-k { min-width: 82px; }
     const box = $('logBox');
     box.textContent = state.logs.join('\n');
     if (state.logOpen) box.scrollTop = box.scrollHeight;
+    if (state.diagTesting) {
+      const dl = $('diagLiveLog');
+      dl.textContent = dl.textContent ? `${dl.textContent}\n${line}` : line;
+      dl.scrollTop = dl.scrollHeight;
+    }
+    if (state.activeInstallBtn) {
+      const clean = String(line).replace(/^[•\s]+/, '').trim();
+      if (clean) {
+        $('drawerText').textContent = clean;
+        if ($('compDetailDialog').open) setCompDetailNotice(clean, 'info');
+      }
+    }
   };
 
   let localOp = false;
@@ -1463,11 +1511,13 @@ html[lang="en"] .env-k { min-width: 82px; }
         }
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
         if (localOp) {
-          return;
+          return true;
         }
         render();
+        return true;
       }
     } catch (_) {}
+    return false;
   };
 
   const refreshUpdatesOnly = async () => {
@@ -1505,9 +1555,28 @@ html[lang="en"] .env-k { min-width: 82px; }
 
   // Diagnostic result dialog
   const diagDlg = $('diagDialog');
-  $('btnCloseDiag').addEventListener('click', () => diagDlg.close());
+  $('btnCloseDiag').addEventListener('click', () => { if (!state.diagTesting) diagDlg.close(); });
+  diagDlg.addEventListener('cancel', (e) => { if (state.diagTesting) e.preventDefault(); });
+
+  const showDiagLoading = () => {
+    const banner = $('diagBanner');
+    banner.className = 'diag-banner busy';
+    banner.textContent = '';
+    const sp = document.createElement('span');
+    sp.className = 'ao-spinner sm';
+    sp.setAttribute('aria-hidden', 'true');
+    banner.append(sp, document.createTextNode(t('diag.bannerTesting')));
+    $('diagLiveLog').textContent = '';
+    $('diagLiveLog').hidden = false;
+    $('diagResultBody').hidden = true;
+    $('btnCloseDiag').disabled = true;
+    if (!diagDlg.open) diagDlg.showModal();
+  };
 
   const showDiagDialog = (res) => {
+    $('diagLiveLog').hidden = true;
+    $('diagResultBody').hidden = false;
+    $('btnCloseDiag').disabled = false;
     const banner = $('diagBanner');
     if (res.chat_ok) {
       banner.className = 'diag-banner ok';
@@ -1568,10 +1637,13 @@ html[lang="en"] .env-k { min-width: 82px; }
       empty.textContent = testedModel ? t('diag.noModelsTested', { model: testedModel }) : t('diag.noModels');
       chipsBox.appendChild(empty);
     }
-    diagDlg.showModal();
+    if (!diagDlg.open) diagDlg.showModal();
   };
 
   const showDiagErrorDialog = (res, baseURL) => {
+    $('diagLiveLog').hidden = true;
+    $('diagResultBody').hidden = false;
+    $('btnCloseDiag').disabled = false;
     const banner = $('diagBanner');
     banner.className = 'diag-banner err';
     banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
@@ -1602,7 +1674,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       empty.textContent = t('diag.errFixDefaultText');
       chipsBox.appendChild(empty);
     }
-    diagDlg.showModal();
+    if (!diagDlg.open) diagDlg.showModal();
   };
 
   // Unified component detail modal (#compDetailDialog: required deps, recommended deps, and main program)
@@ -1617,7 +1689,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       return;
     }
     el.textContent = text;
-    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : 'ok');
+    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : kind === 'info' ? 'info' : 'ok');
     el.hidden = false;
   };
 
@@ -1812,10 +1884,14 @@ html[lang="en"] .env-k { min-width: 82px; }
     const belowMin = comp.installed && !comp.meets_min;
     if (comp.installed && !belowMin && !comp.update_available) return;
     setCompDetailNotice('');
-    const labelKey = comp.installed ? 'status.updating' : 'status.installing';
+    const isUpdate = comp.installed;
+    const labelKey = isUpdate ? 'status.updating' : 'status.installing';
     await runLocalOp(t(labelKey, { name: comp.name }), async () => {
+      state.activeInstallBtn = 'comp';
+      setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
         const res = await apiPost('/api/install', { component_id: comp.id });
+        state.activeInstallBtn = '';
         clearRemoteUpdates();
         await refresh(true);
         if (res.ok) {
@@ -1831,9 +1907,12 @@ html[lang="en"] .env-k { min-width: 82px; }
           setCompDetailNotice(errMsg, 'err');
         }
       } catch (e) {
+        state.activeInstallBtn = '';
         const errMsg = t('status.reqFailed', { msg: e.message });
         setStatus(errMsg, 'err', true);
         setCompDetailNotice(errMsg, 'err');
+      } finally {
+        state.activeInstallBtn = '';
       }
     });
   });
@@ -1844,9 +1923,13 @@ html[lang="en"] .env-k { min-width: 82px; }
     if (!tg || state.busy) return;
     const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
     if (envState === 'latest') return;
-    await runLocalOp(t(envState === 'outdated' ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+    const isUpdate = envState === 'outdated';
+    await runLocalOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+      state.activeInstallBtn = 'env';
+      setBtnLoading($('btnEnvAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
         const res = await apiPost('/api/install', { target_id: tg.target_id });
+        state.activeInstallBtn = '';
         clearRemoteUpdates();
         await refresh(true);
         if (res.ok) {
@@ -1858,7 +1941,10 @@ html[lang="en"] .env-k { min-width: 82px; }
           setStatus(res.error || t('status.installFailed', { name: tg.display_name }), 'err', true);
         }
       } catch (e) {
+        state.activeInstallBtn = '';
         setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      } finally {
+        state.activeInstallBtn = '';
       }
     });
   });
@@ -1879,8 +1965,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       return;
     }
     await runLocalOp(t('status.testingConn', { name: groupLabel(tg) }), async () => {
+      state.diagTesting = true;
+      showDiagLoading();
       try {
         const res = await apiPost('/api/test', form);
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
         if (res.ok) {
           if (res.url_corrected && res.base_url) {
             $('inpBaseURL').value = res.base_url;
@@ -1907,12 +1997,16 @@ html[lang="en"] .env-k { min-width: 82px; }
           showDiagDialog(res);
         } else {
           setStatus(res.title || res.error || t('status.connFailed'), 'err', false);
-          if (res.status !== 401 && res.status !== 403 && res.status !== 409) {
-            showDiagErrorDialog(res, form.base_url);
-          }
+          showDiagErrorDialog(res, form.base_url);
         }
       } catch (e) {
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
         setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+        showDiagErrorDialog({ title: t('status.connFailed'), error: e.message }, form.base_url);
+      } finally {
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
       }
     });
   });
@@ -2261,16 +2355,30 @@ html[lang="en"] .env-k { min-width: 82px; }
   }
 
   window.addEventListener('focus', () => {
-    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });
 
+  const boot = async () => {
+    $('bootSpinner').hidden = false;
+    $('bootText').textContent = t('boot.loading');
+    $('btnBootRetry').hidden = true;
+    const ok = await refresh(false);
+    if (ok) {
+      state.booted = true;
+      $('bootOverlay').hidden = true;
+      $('mainView').hidden = state.view !== 'main';
+      if (!state.busy && !exiting) refreshUpdatesOnly();
+    } else {
+      $('bootSpinner').hidden = true;
+      $('bootText').textContent = t('boot.failed');
+      $('btnBootRetry').hidden = false;
+    }
+  };
+  $('btnBootRetry').addEventListener('click', boot);
   connectSSE();
-  // Instant first paint from local inspection, then lightweight remote-only update check.
-  refresh(false).then(() => {
-    if (!state.busy && !exiting) refreshUpdatesOnly();
-  });
+  boot();
 })();
 </script>
 </body>

@@ -875,14 +875,43 @@ func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
 	if !body.OK || body.Summary.Locale != i18n.LocaleEN {
 		t.Fatalf("expected ok=true and summary.locale=en, got ok=%v locale=%q", body.OK, body.Summary.Locale)
 	}
-	if len(body.Summary.Targets) == 0 {
-		t.Fatalf("expected populated targets in summary")
+	wantENLabels := map[string]string{"codex-cli": "Open Codex CLI", "codex-app": "Open Codex App", "claude-cli": "Open Claude Code"}
+	gotLabels := map[string]string{}
+	for _, tg := range body.Summary.Targets {
+		gotLabels[tg.TargetID] = tg.LaunchLabel
 	}
-	if got := body.Summary.Targets[0].LaunchLabel; !strings.HasPrefix(got, "Open ") {
-		t.Fatalf("expected English launch_label starting with 'Open ', got %q", got)
+	for id, want := range wantENLabels {
+		if gotLabels[id] != want {
+			t.Fatalf("EN target %s launch_label = %q, want %q", id, gotLabels[id], want)
+		}
 	}
 	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
 		t.Fatalf("expected zero disk writes during /api/inspect in EN mode, found %s", appHome)
+	}
+	i18n.Set(i18n.LocaleZHCN)
+	reqZH, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqZH.Header.Set(sessionHeaderName, srv.Token())
+	respZH, err := client.Do(reqZH)
+	if err != nil {
+		t.Fatalf("GET /api/inspect (zh-CN): %v", err)
+	}
+	defer respZH.Body.Close()
+	var bodyZH struct {
+		OK      bool                 `json:"ok"`
+		Summary engine.DeviceSummary `json:"summary"`
+	}
+	if err := json.NewDecoder(respZH.Body).Decode(&bodyZH); err != nil || !bodyZH.OK {
+		t.Fatalf("decode zh-CN /api/inspect: err=%v ok=%v", err, bodyZH.OK)
+	}
+	wantZHLabels := map[string]string{"codex-cli": "打开 Codex CLI", "codex-app": "打开 Codex App", "claude-cli": "打开 Claude Code"}
+	gotZH := map[string]string{}
+	for _, tg := range bodyZH.Summary.Targets {
+		gotZH[tg.TargetID] = tg.LaunchLabel
+	}
+	for id, want := range wantZHLabels {
+		if gotZH[id] != want {
+			t.Fatalf("zh-CN target %s launch_label = %q, want %q", id, gotZH[id], want)
+		}
 	}
 }
 
@@ -1180,6 +1209,14 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"id=\"btnCancelUninstall\"",
 		"clearRemoteUpdates",
 		"targetTabLabel",
+		"id=\"bootOverlay\"",
+		"id=\"btnBootRetry\"",
+		"id=\"diagLiveLog\"",
+		"id=\"diagResultBody\"",
+		"ao-spinner",
+		"cfg.launchOAuth",
+		"cfg.launchAPIKey",
+		"hasAPIKey && !state.dirty",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)

@@ -204,12 +204,21 @@ func (r *Runner) lookupAgent(id string) (agent.Adapter, error) {
 
 func (r *Runner) progressLogger(label string) func(done, total int64) {
 	lastPct := -1
+	var lastMBStep int64
+	const unknownStepBytes = 5 * 1024 * 1024
 	return func(done, total int64) {
+		if r.UI == nil {
+			return
+		}
 		if total <= 0 {
+			if step := done / unknownStepBytes; done > 0 && step > lastMBStep {
+				lastMBStep = step
+				r.UI.Printf("  %s%s%.1f MB\n", label, i18n.T("：", ": "), float64(done)/(1024*1024))
+			}
 			return
 		}
 		pct := int(done * 100 / total)
-		if pct/20 != lastPct/20 || pct == 100 {
+		if pct/10 != lastPct/10 || (pct == 100 && lastPct != 100) {
 			lastPct = pct
 			r.UI.Printf("  %s%s%d%% (%.1f / %.1f MB)\n", label, i18n.T("：", ": "), pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
 		}

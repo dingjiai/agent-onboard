@@ -243,6 +243,13 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 	tempCfg := &config.CurrentConfig{BaseURL: probeRes.ResolvedBaseURL, APIKey: apiKey, Model: selectedModel, AuthMode: config.AuthMode(probeRes.AuthMode)}
 
 	rankedModels, modelCount := rankAndCapModels(adapter, probeRes.Models, maxDiagnosticModels)
+	if r.UI != nil {
+		if modelCount > 0 {
+			r.UI.OK(i18n.Tf("网关与鉴权通过（%s），发现 %d 个可用模型", "Gateway & auth passed (%s), found %d available models", tempCfg.BaseURL, modelCount))
+		} else {
+			r.UI.OK(i18n.Tf("网关与鉴权通过（%s）", "Gateway & auth passed (%s)", tempCfg.BaseURL))
+		}
+	}
 	verifyClient := r.httpClientFor(30*time.Second, proxyCfg)
 	verifyDeps := r.probeDeps(adapter, verifyClient, proxyCfg.Ptr())
 
