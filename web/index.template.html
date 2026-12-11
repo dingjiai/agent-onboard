@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE_PREFIX}}agent-onboard — Windows 一键安装 Codex CLI &amp; Claude Code | One-Click Installer (No WSL / No Admin)</title>
-<meta name="description" content="agent-onboard 是 Windows 10/11 免管理员权限、免 WSL、免翻墙的 AI 编程助手一键安装与配置工具：自动托管便携版 Node.js LTS 与 Git Bash，支持 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code 的写前接口实测与零残留卸载。One-click Windows installer for Codex CLI and Claude Code without WSL or admin rights.">
+<meta name="description" content="agent-onboard 是 Windows 10/11 免管理员权限、免 WSL、免翻墙的 AI 编程助手一键安装与配置工具：必装便携版 Node.js LTS 自动托管，推荐依赖便携版 Git Bash、PowerShell 7 与 Windows Terminal 按需一键托管，支持 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code 的写前接口实测与零残留卸载。One-click Windows installer for Codex CLI and Claude Code without WSL or admin rights.">
 <meta name="robots" content="{{ROBOTS_META}}">
 <meta name="msvalidate.01" content="1CED14B96AF593A8CF5D25A48F2FEBA9" />
 <link rel="canonical" href="{{CANONICAL_URL}}">
@@ -12,11 +12,11 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="agent-onboard">
 <meta property="og:title" content="{{TITLE_PREFIX}}agent-onboard — Windows 一键安装 Codex CLI &amp; Claude Code (No WSL / No Admin)">
-<meta property="og:description" content="Windows 10/11 免管理员、免 WSL、免翻墙一键安装 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code；自动托管便携版 Node.js LTS 与 Git Bash，写前两阶段接口实测，支持零残留卸载。">
+<meta property="og:description" content="Windows 10/11 免管理员、免 WSL、免翻墙一键安装 OpenAI Codex CLI、Codex Desktop App 与 Anthropic Claude Code；必装便携版 Node.js LTS 自动托管，推荐依赖 Git Bash / PowerShell 7 / Windows Terminal 按需一键托管，写前两阶段接口实测，支持零残留卸载。">
 <meta property="og:url" content="{{CANONICAL_URL}}">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{{TITLE_PREFIX}}agent-onboard — Windows One-Click Installer for Codex CLI &amp; Claude Code">
-<meta name="twitter:description" content="Install OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code on Windows 10/11 with no WSL, no admin rights, portable Node.js/Git Bash, and zero-trace uninstall.">
+<meta name="twitter:description" content="Install OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code on Windows 10/11 with no WSL, no admin rights, auto-managed portable Node.js LTS, on-demand Git Bash / PowerShell 7 / Windows Terminal, and zero-trace uninstall.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20256%20256%22%20fill=%22none%22%3E%3Crect%20x=%222%22%20y=%222%22%20width=%22252%22%20height=%22252%22%20rx=%2256%22%20fill=%22%23000000%22%20stroke=%22%23334155%22%20stroke-width=%222%22%20stroke-opacity=%220.35%22/%3E%3Cg%20transform=%22translate(128%20128)%20scale(0.92)%20translate(-128%20-128)%22%3E%3Cg%20stroke=%22%23FFFFFF%22%20stroke-width=%2211.7%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M38.2%20161.4L49.7%20197.5L145.9%20197.5C181.2%20202.3%20208.7%20169.9%20217.8%20139.1C158.6%20151.1%2098.4%20157.0%2038.2%20161.4Z%22/%3E%3Cpath%20d=%22M96.4%20156.4L96.4%2052.2C124.8%2069.8%20149.4%2096.9%20156.4%20130.4C135.9%20130.7%20115.6%20134.6%2096.4%20141.3%22/%3E%3C/g%3E%3Ccircle%20cx=%22167.4%22%20cy=%22169.1%22%20r=%228.0%22%20fill=%22%23FFFFFF%22/%3E%3C/g%3E%3C/svg%3E">
 <script type="application/ld+json">
 {
@@ -33,7 +33,7 @@
       "downloadUrl": "{{DOWNLOAD_X64_URL}}",
       "codeRepository": "{{REPO_URL}}",
       "license": "https://opensource.org/licenses/MIT",
-      "description": "Open-source single-binary Windows 10/11 installer, portable Node.js LTS & Git Bash runtime manager, in-memory API verifier, and zero-trace uninstaller for OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code — no WSL, no admin rights, and no VPN required.",
+      "description": "Open-source single-binary Windows 10/11 installer, portable Node.js LTS & on-demand Git Bash / PowerShell 7 / Windows Terminal runtime manager, in-memory API verifier, and zero-trace uninstaller for OpenAI Codex CLI, Codex Desktop App, and Anthropic Claude Code — no WSL, no admin rights, and no VPN required.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -56,7 +56,7 @@
           "name": "How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "When Git for Windows is absent, agent-onboard automatically downloads and verifies PortableGit (SHA-256) in user space and writes CLAUDE_CODE_GIT_BASH_PATH into ~/.claude/settings.json."
+            "text": "agent-onboard detects any existing system Git Bash; when absent, click the '+ Git' recommended-dependency pill in the GUI workbench to download and SHA-256 verify PortableGit in user space and idempotently sync CLAUDE_CODE_GIT_BASH_PATH into ~/.claude/settings.json (cleaned up automatically if managed Git is uninstalled)."
           }
         },
         {
@@ -88,7 +88,7 @@
           "name": "How do I completely uninstall and restore my original configs and PATH?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Run 'agent-onboard uninstall --all' (or '--agent codex' / '--agent claude'). First-touch .bak backups are restored automatically, shared portable Node.js/Git Bash runtimes are cleaned via reference counting, and user PATH is restored cleanly."
+            "text": "Run 'agent-onboard uninstall --all' or '--target <id>' (codex-cli, codex-app, claude-cli, node, git, pwsh, wt). Dynamic required-dependency protection preserves shared Node.js while referenced, managed recommended components can be removed individually anytime, and first-touch .bak backups plus user PATH are restored cleanly."
           }
         }
       ]
@@ -452,7 +452,7 @@ details.faq-item p {
     </header>
 
     <p class="lead" data-i18n="lead">Windows 一键安装 Codex CLI 与 Claude Code（免 WSL · 免管理员 · 免翻墙）</p>
-    <p class="sub" data-i18n="sub">自动托管便携版 Node.js LTS 与 Git Bash · 官方 OAuth / API Key 双模式 · 两阶段纯内存诊断 · 零残留卸载</p>
+    <p class="sub" data-i18n="sub">必装 Node.js LTS 自动托管 · Git / PowerShell 7 / Windows Terminal 按需托管 · 官方 OAuth / API Key 双模式 · 两阶段纯内存诊断 · 零残留卸载</p>
 
     {{BETA_BANNER}}
 
@@ -482,6 +482,8 @@ details.faq-item p {
         <li>Anthropic Claude Code <code>@anthropic-ai/claude-code</code></li>
         <li>Portable Node.js LTS</li>
         <li>Portable Git Bash</li>
+        <li>Portable PowerShell 7 <code>pwsh</code></li>
+        <li>Windows Terminal <code>wt</code></li>
       </ul>
     </section>
 
@@ -502,7 +504,7 @@ details.faq-item p {
             <tr>
               <td data-i18n="cmpR1Dim">前置依赖</td>
               <td data-i18n="cmpR1Old">常需安装 WSL、管理员权限、手动装 Node.js 与 Git Bash 并配 PATH</td>
-              <td data-i18n="cmpR1New">免 WSL、免管理员，按需在用户目录自动托管便携版 Node.js LTS 与 Git Bash</td>
+              <td data-i18n="cmpR1New">免 WSL、免管理员，必装便携版 Node.js LTS 自动托管，推荐依赖 Git Bash / PowerShell 7 / Windows Terminal 按需一键托管</td>
             </tr>
             <tr>
               <td data-i18n="cmpR2Dim">镜像与代理</td>
@@ -535,7 +537,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq2Q">Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？</summary>
-          <p data-i18n="faq2A">安装或配置 Claude Code 时，agent-onboard 会自动检测系统 Git Bash；如缺失，则自动在用户目录下载并校验（SHA-256）便携版 PortableGit，并写入 ~/.claude/settings.json 的 CLAUDE_CODE_GIT_BASH_PATH。</p>
+          <p data-i18n="faq2A">agent-onboard 会自动检测系统 Git Bash；如缺失，只需在图形工作台 Claude Code 页面点击「推荐依赖」中的 + Git 胶囊，即可按需下载并通过 SHA-256 校验托管便携版 PortableGit，同时自动写入 ~/.claude/settings.json 的 CLAUDE_CODE_GIT_BASH_PATH（卸载托管 Git 时自动清理）。</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq3Q">如何安全配置并实测第三方 OpenAI / Anthropic 兼容 BaseURL 与 API Key？</summary>
@@ -551,7 +553,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq6Q">如何彻底卸载并还原原始配置与环境变量？</summary>
-          <p data-i18n="faq6A">执行 agent-onboard uninstall --all（或 --agent codex / --agent claude / --target &lt;id&gt;）。工具会自动还原首次修改前的 .bak 原始配置、按引用计数清理共享 Node.js / Git Bash，并精确恢复用户 PATH。</p>
+          <p data-i18n="faq6A">执行 agent-onboard uninstall --all 或 --target &lt;id&gt;（支持 codex-cli / codex-app / claude-cli / node / git / pwsh / wt）。工具通过动态必装依赖保护共享 Node.js，推荐组件随时可单卸，并自动还原首次修改前的 .bak 原始配置与用户 PATH。</p>
         </details>
       </div>
     </section>
@@ -578,7 +580,7 @@ details.faq-item p {
 (function () {
   var EN = {
     lead: 'One-click Windows installer for Codex CLI & Claude Code (No WSL · No Admin · No VPN)',
-    sub: 'Auto-managed portable Node.js LTS & Git Bash · Official OAuth & API Key dual-mode · Two-phase in-memory check · Zero-trace uninstall',
+    sub: 'Auto-managed portable Node.js LTS · On-demand Git / PowerShell 7 / Windows Terminal · Official OAuth & API Key dual-mode · Two-phase in-memory check · Zero-trace uninstall',
     betaNote: 'Beta Pre-release channel: for testing and verification only.',
     psLabel: 'Run in Windows PowerShell:',
     copyBtn: 'Copy',
@@ -593,7 +595,7 @@ details.faq-item p {
     cmpColManual: 'Manual Windows Setup',
     cmpR1Dim: 'Prerequisites',
     cmpR1Old: 'Often requires WSL, admin rights, manual Node.js & Git Bash installs, and PATH edits',
-    cmpR1New: 'No WSL, no admin rights; auto-manages portable Node.js LTS & Git Bash in user space',
+    cmpR1New: 'No WSL, no admin rights; auto-manages required portable Node.js LTS and on-demand Git Bash / PowerShell 7 / Windows Terminal in user space',
     cmpR2Dim: 'Mirrors & Proxy',
     cmpR2Old: 'npm / GitHub timeouts; stale system proxies easily break installs and requests',
     cmpR2New: 'Concurrent multi-mirror racing & failover, plus automatic direct fallback when a dead WinINET proxy is detected',
@@ -607,7 +609,7 @@ details.faq-item p {
     faq1Q: 'How do I install Codex CLI and Claude Code on Windows without WSL or admin rights?',
     faq1A: 'Run the PowerShell command above or double-click agent-onboard.exe. Everything installs under %LOCALAPPDATA%\\agent-onboard with user-level HKCU\\Environment\\Path only — no WSL and no UAC elevation needed.',
     faq2Q: 'How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?',
-    faq2A: 'When Git for Windows is missing, agent-onboard automatically downloads and SHA-256 verifies PortableGit in user space and sets CLAUDE_CODE_GIT_BASH_PATH in ~/.claude/settings.json.',
+    faq2A: 'agent-onboard detects any existing system Git Bash; if missing, click the + Git recommended-dependency pill on the Claude Code card in the GUI workbench to download and SHA-256 verify PortableGit in user space and idempotently sync CLAUDE_CODE_GIT_BASH_PATH in ~/.claude/settings.json (cleaned up automatically when managed Git is uninstalled).',
     faq3Q: 'How can I safely configure and test a third-party OpenAI / Anthropic-compatible BaseURL and API Key?',
     faq3A: 'Before touching ~/.codex or ~/.claude, agent-onboard runs two-phase in-memory checks (/models + zero-billing /responses preflight for Codex; adaptive x-api-key/Bearer count_tokens & live check for Claude) so broken configs are never written.',
     faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
@@ -615,7 +617,7 @@ details.faq-item p {
     faq5Q: 'Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?',
     faq5A: 'Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. Switching to Official OAuth via the GUI or agent-onboard login automatically snapshots your active API Key into a local private vault, enabling <10ms lossless one-click switching between Official OAuth and API Key without re-entering keys or re-logging in.',
     faq6Q: 'How do I completely uninstall and restore original configs and PATH?',
-    faq6A: 'Run agent-onboard uninstall --all (or --agent codex / --agent claude / --target <id>). It restores first-touch .bak backups, cleans ref-counted Node.js/Git Bash runtimes, and reverts user PATH cleanly.',
+    faq6A: 'Run agent-onboard uninstall --all or --target <id> (codex-cli, codex-app, claude-cli, node, git, pwsh, wt). Dynamic required-dependency protection preserves shared Node.js while referenced, managed recommended components can be removed individually anytime, and first-touch .bak backups plus user PATH are reverted cleanly.',
     altTitle: 'Fallback Script Entries',
     altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
     altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',

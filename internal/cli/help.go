@@ -61,7 +61,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard gui              强制启动原生 WebView2 图形界面工作台（自动降级 Edge/浏览器独立窗口）
   agent-onboard --cli            强制使用命令行模式（即使双击启动）
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
-  agent-onboard install          安装便携版 Node.js/Git Bash（按需）、助手 CLI 并初始化免 Key 平台底座
+  agent-onboard install          按目标配方安装必装依赖（Node.js LTS）与目标主程序，并初始化免 Key 平台底座
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
   agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
@@ -71,7 +71,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard version          显示版本号
 
 常用选项：
-  --agent <名称>                 指定目标助手：codex（默认）或 claude
+  --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）
   --base-url <URL>               提前指定 API 接口地址
   --model <ID>                   手动指定默认模型（不填则自动挑选）
   -h, --help                     显示本帮助信息
@@ -85,7 +85,7 @@ Usage:
   agent-onboard gui              Launch the native WebView2 GUI workbench (auto-fallback to standalone Edge/browser window)
   agent-onboard --cli            Force CLI mode (even when double-clicked)
   agent-onboard doctor           Read-only environment diagnostics (supports --json and --bundle to export a redacted diagnostic bundle)
-  agent-onboard install          Install portable Node.js/Git Bash (as needed), target assistant CLI, and credential-free platform baseline
+  agent-onboard install          Install required dependencies (portable Node.js LTS) and target app/CLI with credential-free baseline
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
   agent-onboard configure        Configure API base URL, API Key, or default model (supports --restore)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
@@ -95,7 +95,7 @@ Usage:
   agent-onboard version          Show version information
 
 Common Options:
-  --agent <name>                 Target assistant: codex (default) or claude
+  --target / --agent <name>      Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)
   --base-url <URL>               Pre-specify the API base URL
   --model <ID>                   Manually specify the default model (auto-selected if omitted)
   -h, --help                     Show this help message
@@ -138,15 +138,15 @@ Options:
 func printInstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard install [选项]
 
-自动并发竞速优选高速源，按目标包 engines.node 要求部署或升级便携版 Node.js LTS、在 Windows 为 Claude 按需部署 PortableGit Bash，安装指定 AI 助手 CLI 并初始化免 Key 平台安全底座；仅修改当前用户级目录与 PATH。
+自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序，并初始化免 Key 平台安全底座；仅修改当前用户级目录与 PATH（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
-  --agent <名称>       指定目标助手：codex（默认）或 claude`, `Usage: agent-onboard install [options]
+  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）`, `Usage: agent-onboard install [options]
 
-Automatically race fast mirrors to provision or upgrade portable Node.js LTS per target package engines.node requirements, provision PortableGit Bash on Windows for Claude when needed, install the specified AI assistant CLI, and initialize the credential-free platform baseline — modifying only user-level directories and PATH.
+Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target, and initialize the credential-free platform baseline — modifying only user-level directories and PATH (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
-  --agent <name>       Target assistant: codex (default) or claude`))
+  --target / --agent <name>   Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)`))
 }
 
 func printConfigureHelp(w io.Writer) {
@@ -204,37 +204,35 @@ Security: Passing API Keys via CLI flags is forbidden; for temporary checks, pro
 func printWorkspaceHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard workspace [选项]
 
-在桌面创建/打开 AI-Workspace 工作文件夹，并新开带最新托管 PATH 与环境变量的终端窗口启动指定 AI 助手（或直接拉起配套桌面应用）。
+在桌面创建/打开 AI-Workspace 工作文件夹，并优先使用 wt.exe + pwsh.exe 新开带最新托管 PATH 与环境变量的终端窗口启动指定目标（或直接拉起 codex-app 桌面端）。
 
 选项：
-  --agent <名称>       指定目标助手：codex 或 claude（仅安装一个助手时可省略自动选用）
-  --client <形态>      可选，指定具体客户端形态（如 codex-app 直接启动桌面端）`, `Usage: agent-onboard workspace [options]
+  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli（支持简写 codex / claude；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
 
-Create/open the Desktop AI-Workspace folder and launch the specified AI assistant in a new terminal with managed PATH and environment variables (or launch the companion desktop app directly).
+Create/open the Desktop AI-Workspace folder and launch the specified target in a new terminal (preferring wt.exe + pwsh.exe with managed PATH and env vars), or launch codex-app directly.
 
 Options:
-  --agent <name>       Target assistant: codex or claude (auto-selected if only one assistant is installed)
-  --client <client>    Optional: specify a client form (e.g., codex-app to launch the desktop app directly)`))
+  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli (shorthand: codex / claude; auto-selected if only one is installed)`))
 }
 
 func printUninstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard uninstall [选项]
 
-还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、助手 CLI 与用户级 PATH。
+还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、目标主程序与用户级 PATH。
 
 选项：
-  --target <组件>      仅卸载单个受管组件（codex / codex-app / claude / node / git-bash；不自删工具本体）
-  --agent <名称>       仅卸载指定助手（codex / claude；共享 Node 仍有引用时自动保留）
-  --all                还原并彻底卸载本机所有已托管助手、运行环境与工具本体
+  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / node / git / pwsh / wt；不自删工具本体）
+  --agent <名称>       仅卸载指定目标（支持简写 codex / claude；共享必装 Node 仍有引用时自动保留）
+  --all                还原并彻底卸载本机所有已托管目标、运行环境与工具本体
   --yes                跳过交互确认
   --force              忽略防篡改检查，强制还原备份配置`, `Usage: agent-onboard uninstall [options]
 
-Restore configuration backups from before the first write and clean up agent-onboard managed runtimes, assistant CLIs, and user-level PATH.
+Restore configuration backups from before the first write and clean up agent-onboard managed runtimes, target clients, and user-level PATH.
 
 Options:
-  --target <component> Uninstall a single managed component only (codex / codex-app / claude / node / git-bash; keeps agent-onboard itself)
-  --agent <name>       Uninstall only the specified assistant (codex / claude; keeps shared Node.js if still referenced)
-  --all                Restore and completely uninstall all managed assistants, runtimes, and agent-onboard itself
+  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / node / git / pwsh / wt; keeps agent-onboard itself)
+  --agent <name>       Uninstall only the specified target (shorthand: codex / claude; keeps shared required Node.js if still referenced)
+  --all                Restore and completely uninstall all managed targets, runtimes, and agent-onboard itself
   --yes                Skip interactive confirmation
   --force              Bypass tamper check and force restore of configuration backups`))
 }

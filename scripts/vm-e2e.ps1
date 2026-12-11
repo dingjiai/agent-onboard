@@ -941,8 +941,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "doctor --json 失败：$docJsonRaw" }
     $docObj = $docJsonRaw | ConvertFrom-Json
     if ($docObj.report.os.goos -ne 'windows') { throw "doctor --json report.os.goos 异常：$($docObj.report.os.goos)" }
-    if ($docObj.report.agents.codex.agent_id -ne 'codex' -or $docObj.report.agents.claude.agent_id -ne 'claude') {
-        throw "doctor --json 缺少 codex/claude 节点：$docJsonRaw"
+    if ($docObj.report.agents.'codex-cli'.agent_id -ne 'codex-cli' -or $docObj.report.agents.'claude-cli'.agent_id -ne 'claude-cli') {
+        throw "doctor --json 缺少 codex-cli/claude-cli 节点：$docJsonRaw"
     }
 
     $cleanZip = "$aoDir\clean-bundle.zip"
@@ -1757,10 +1757,10 @@ try {
         throw "H4 (UCI-10): doctor --json 退出码异常 ($($docJsonRes.Code))：$($docJsonRes.Output)"
     }
     $dj = $docJsonRes.Output | ConvertFrom-Json
-    if ($dj.schema_version -ne 2) { throw "H4: doctor --json schema_version != 2：$($docJsonRes.Output)" }
+    if ($dj.schema_version -ne 3) { throw "H4: doctor --json schema_version != 3：$($docJsonRes.Output)" }
     if ($dj.report.os.goos -ne 'windows') { throw "H4: doctor --json report.os.goos 异常：$($docJsonRes.Output)" }
-    if (-not $dj.report.agents.codex.installed -or -not $dj.report.agents.codex.version -or -not $dj.report.agents.codex.binary_path) {
-        throw "H4: doctor --json report.agents.codex 字段值异常：$($docJsonRes.Output)"
+    if (-not $dj.report.agents.'codex-cli'.installed -or -not $dj.report.agents.'codex-cli'.version -or -not $dj.report.agents.'codex-cli'.binary_path) {
+        throw "H4: doctor --json report.agents['codex-cli'] 字段值异常：$($docJsonRes.Output)"
     }
 
     # NS-P1-8: BaseURL embedded userinfo rejection
@@ -1920,7 +1920,7 @@ try {
     [System.IO.File]::WriteAllText("$victimKeep\keep.txt", "SURVIVE", $utf8NoBom)
     $validStateRaw = [System.IO.File]::ReadAllText($stateFile, $utf8NoBom)
     $tamperedState = $validStateRaw | ConvertFrom-Json
-    $tamperedState.agents.codex.install_dir = $victimKeep
+    $tamperedState.targets.'codex-cli'.install_dir = $victimKeep
     [System.IO.File]::WriteAllText($stateFile, ($tamperedState | ConvertTo-Json -Depth 10), $utf8NoBom)
 
     $oobUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
@@ -1999,7 +1999,7 @@ try {
         throw "H6: doctor --json 失败：$($docJsonRes.Output)"
     }
     $docObj = $docJsonRes.Output | ConvertFrom-Json
-    if (-not $docObj -or $docObj.schema_version -ne 2) {
+    if (-not $docObj -or $docObj.schema_version -ne 3) {
         throw "H6: doctor --json schema_version 异常：$($docJsonRes.Output)"
     }
 

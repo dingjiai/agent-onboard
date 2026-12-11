@@ -28,20 +28,23 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless `540×620` native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device & registry-conflict inspection, selective component install/update/uninstall, independent client launch, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis (`⚡ Test`); terminal runs open a decoupled modular menu (`0–8`, `--cli` forces CLI mode). |
-| **No-VPN Installation & Baseline Decoupling** | Provisions portable Node.js LTS (auto-upgraded via package `engines.node`, shared across agents), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with multi-mirror racing & ordered failover, credential-free baseline initialization on install, and smart WinINET dead-proxy direct fallback. |
-| **Official OAuth Login & Lossless Dual-Auth Switching** | Physically isolates Codex third-party credentials in `config.toml` (leaving `auth.json` untouched), snapshots API keys into a local private vault (`profiles/<id>.json`) for `<10ms` zero-network switching between Official OAuth and API Key, enforces a 1.5s pre-login reachability/geo-block gate, and supports `--relogin`, `--device-auth`, and `--prepare-only`. |
-| **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
+| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless `540×620` native Windows WebView2 workbench (automatic Edge `--app` fallback) with persistent two-row navigation (`Codex` / `Claude Code` groups + flat targets, zero vertical jump), dual-tier Required/Recommended dependencies in Card 1 (recommended pills open a dedicated install/update modal), read-only device & registry-conflict inspection, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis (`⚡ Test`); terminal runs open a decoupled modular menu (`0–8`, `--cli` forces CLI mode). |
+| **GlobalCatalog & Dual-Tier No-VPN Provisioning** | Powered by `GlobalCatalog` and concurrent multi-mirror racing: **Required dependencies** automatically provision and upgrade shared portable Node.js LTS per target minimum version (`>=18` for Codex, `>=22` for Claude); **Recommended dependencies** support on-demand portable Git for Windows (`git`), portable PowerShell 7 (`pwsh`), and Windows Terminal (`wt`) without blocking main target installation or launch; installs `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Store/MSIX pipeline), launches workspaces via `wt.exe` + `pwsh.exe` (UTF-16LE `-EncodedCommand`), and falls back directly when a dead WinINET proxy is detected. |
+| **Official OAuth Login & Lossless Dual-Auth Switching** | Physically isolates Codex third-party credentials in `config.toml` (leaving `auth.json` untouched), snapshots API keys into a local private vault (`profiles/<auth_scope>.json`) for `<10ms` zero-network switching between Official OAuth and API Key, enforces a 1.5s pre-login reachability/geo-block gate, and supports `--relogin`, `--device-auth`, and `--prepare-only`. |
+| **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and promotes managed entries to the front of user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
 | **Zero Surprise Billing & Two-Phase Diagnosis** | Default configuration validates your API Key using zero-cost probes: `GET /models` + zero-token `POST /responses` preflight for **Codex CLI**, and adaptive `x-api-key` / `Bearer` dual-auth `POST /v1/messages/count_tokens` (with zero-billing `POST /v1/messages` preflight fallback when `count_tokens` returns `404/405`) for **Claude Code**. Both GUI (`Test`) and CLI (`verify`) support unified two-phase in-memory diagnostics (model list + live dialogue check without mutating local files). |
-| **Safe Backup & Granular Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/config.toml` (`~/.codex/auth.json` is reserved exclusively for official OAuth and never modified) or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting single-component `--target <id>` uninstall, single-agent `--agent codex\|claude` uninstall (retaining shared Node/Git while referenced), and full zero-trace `--all` teardown. |
+| **Safe Backup & Dynamic-Protection Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/config.toml` (`~/.codex/auth.json` is reserved exclusively for official OAuth) or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting granular `--target <id>` uninstall with dynamic required-dep protection (`node` is protected while required by installed managed targets; managed `git`/`pwsh`/`wt` are always removable; unmanaged pre-installed Win11 `wt` is never removed), automatic backup restoration when the last target in an `auth_scope` is removed, and full zero-trace `--all` teardown. |
 
 ## v1 Scope (Windows)
 
-- **Targets**:
-  - **Codex CLI** (`@openai/codex`) + **Codex App** (Windows desktop detection, 4-tier admin-free installer, shared `~/.codex` configuration, and set-if-absent admin-free `unelevated` Windows sandbox default).
-  - **Claude Code** (`@anthropic-ai/claude-code`): configures `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` (`x-api-key`) or `ANTHROPIC_AUTH_TOKEN` (`Bearer` relay compatibility), `ANTHROPIC_MODEL` / `model`, and managed `CLAUDE_CODE_GIT_BASH_PATH` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), automatically provisioning PortableGit Bash on Windows when absent and setting `hasCompletedOnboarding=true` in `~/.claude.json`.
-- **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI `go vet` checks remain cross-platform (`linux/amd64`, `windows/amd64`, `windows/arm64`, `darwin/arm64`).
+- **First-Class Targets (flat `target_id`)**:
+  - **`codex-cli`** (`@openai/codex`): requires portable Node.js LTS (`>=18`); applies set-if-absent admin-free `unelevated` Windows sandbox default.
+  - **`codex-app`** (Codex App Desktop): 4-tier admin-free Store/MSIX installer on Windows with zero extra required dependencies, sharing `auth_scope = "codex"` and `~/.codex` with `codex-cli`.
+  - **`claude-cli`** (`@anthropic-ai/claude-code`): requires portable Node.js LTS (`>=22`); configures `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` (`x-api-key`) or `ANTHROPIC_AUTH_TOKEN` (`Bearer` relay compatibility), and `ANTHROPIC_MODEL` / `model` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), and sets `hasCompletedOnboarding=true` in `~/.claude.json`. When system Git Bash is detected or managed PortableGit (`git`) is installed on demand, `CLAUDE_CODE_GIT_BASH_PATH` is idempotently synced (never overwriting a valid custom path, and cleanly removed if managed `git` is uninstalled).
+- **Recommended Dependencies (on-demand, non-blocking)**:
+  - Portable **Git for Windows** (`git`), portable **PowerShell 7** (`pwsh`), and **Windows Terminal** (`wt`) can be installed or updated individually via the GUI recommended-dependency pills; workspace launches automatically prefer `wt.exe` + `pwsh.exe`.
+- **Platform**: Windows 10/11 64-bit (`amd64` / `arm64`). Architecture interfaces and CI `go vet` + static builds cover all 6 platforms (`windows/linux/darwin` × `amd64/arm64`).
 - **Zero built-in vendors**: Bring your own API BaseURL and API Key.
 
 ## Quick Start
@@ -96,17 +99,17 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | Command | Description |
 | --- | --- |
-| `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI; passing `--agent` / flags runs the onboarding wizard directly) |
+| `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI; passing `--target` / `--agent` or flags runs the onboarding wizard directly) |
 | `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench |
-| `agent-onboard doctor [--agent codex\|claude]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, Git Bash, Codex CLI/App, and Claude Code) |
-| `agent-onboard doctor --json [--agent codex\|claude]` | Output structured, secret-free JSON diagnostics (`schema_version: 2`) |
+| `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, Git, PowerShell 7, Windows Terminal, `codex-cli`, `codex-app`, and `claude-cli`; supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
-| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS, PortableGit Bash (when needed), and target agent CLI via multi-mirror racing & ordered failover, plus credential-free baseline setup |
-| `agent-onboard login [--agent codex\|codex-app\|claude]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (1.5s) and launch official OAuth login (`--relogin` to force fresh login, `--device-auth` for Codex, `--prepare-only` to strip third-party routing only) |
-| `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent API Key settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`) |
-| `agent-onboard verify [--agent codex\|claude]` | Run unified two-phase connectivity diagnosis (model discovery + minimal live dialogue probe) |
-| `agent-onboard workspace [--agent codex\|claude] [--client <id>]` | Launch the configured CLI workspace or desktop client (e.g., `codex-app`) |
-| `agent-onboard uninstall [--target <id> \| --agent codex\|claude \| --all]` | Remove a single managed component, restore & uninstall one agent, or perform full zero-trace teardown (`--yes`, `--force`) |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | Install required dependencies (portable Node.js LTS) and the selected target via multi-mirror racing & ordered failover, plus credential-free baseline setup (supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (1.5s) and launch official OAuth login (`--relogin` to force fresh login, `--device-auth` for `codex-cli`, `--prepare-only` to strip third-party routing only) |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | Configure or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`; supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | Run unified two-phase connectivity diagnosis (model discovery + minimal live dialogue probe) |
+| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | Launch the Desktop `AI-Workspace` terminal (preferring `wt.exe` + `pwsh.exe`) or open the `codex-app` desktop app |
+| `agent-onboard uninstall [--target <id> \| --all]` | Remove a single managed target or component (`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`, `--agent` supported) or perform full zero-trace teardown (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
@@ -126,19 +129,20 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
 internal/
   cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
-  gui/                     Loopback-only authenticated native WebView2 workbench (Edge --app fallback + embedded HTML + SSE logs)
-  engine/                  Multi-agent workflow orchestration (inspect/doctor/install/login/configure/verify/uninstall/update/menu)
+  gui/                     Loopback-only authenticated native WebView2 workbench (persistent 2-row nav, recDepDialog, Edge --app fallback + SSE logs)
+  catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
+  engine/                  Single-track catalog-driven orchestration (probe/inspect/doctor/install/login/configure/verify/uninstall/update/menu)
   agent/                   Adapter contract, declarative Meta, and agent Registry
-  agents/{codex,claude}/   Agent implementations (defaults, config writers, model selectors, Codex App & Git Bash detection)
+  agents/{codex,claude}/   First-class flat target adapters (codex-cli / codex-app sharing CodexWriter & AuthScope; claude-cli Git Bash bidirectional sync)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
   config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
-  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<id>.json) for <10ms lossless switching
-  install/                 Portable Node.js LTS, PortableGit Bash, npm mirror failover, deterministic .cmd shim, msstore Codex App installer
-  detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, and archive-preview diagnostics
+  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json) for <10ms lossless switching
+  install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
+  detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, Win32 PE ProductVersion reader, and AppX/MSIX detection
   provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic dual-auth preflight, live probes
   diagbundle/              Allowlisted, credential- & PII-scrubbed diagnostic .zip bundle exporter
   download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, local proxy sniffer, geo-block probe, WinINET & NO_PROXY
-  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, reference-counted v2 state store
+  cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat Targets + Runtimes state store & disk fallback
   i18n/                    Stateless bilingual (zh-CN / en) locale auto-detection & message catalog
   ui/, fsutil/, redact/    Bilingual terminal UX & UserError, atomic writes/locks/containment, unified redaction
 scripts/, web/, winres/    Bootstrap install.ps1, release/R2 builders, Cloudflare Worker router, test-delivery.ps1, PE winres
@@ -160,7 +164,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
 - **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), physically excluded from diagnostic bundles at the directory level, and never uploaded or logged.
-- **Zero-trace uninstallation**: Run `agent-onboard uninstall --target <id>` for a single managed component, `--agent codex` / `--agent claude` for a single agent, or `agent-onboard uninstall --all` for full zero-trace teardown.
+- **Zero-trace uninstallation**: Run `agent-onboard uninstall --target <id>` for a single managed target or component (`codex-cli` / `codex-app` / `claude-cli` / `node` / `git` / `pwsh` / `wt`), or `agent-onboard uninstall --all` for full zero-trace teardown.
 
 ## FAQ & Windows Common Issues
 
@@ -168,7 +172,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 Run `irm https://get.dingjiai.com | iex` in Windows PowerShell or double-click `agent-onboard.exe`. All managed runtimes and CLIs install strictly in user space under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation required.
 
 **How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
-When Git for Windows is absent, `agent-onboard` automatically downloads and SHA-256 verifies PortableGit into `%LOCALAPPDATA%\agent-onboard` and writes `CLAUDE_CODE_GIT_BASH_PATH` into `~/.claude/settings.json`.
+`agent-onboard` automatically detects any existing system Git Bash; if missing, simply click the `+ Git` recommended-dependency pill on the Claude Code card in the GUI workbench (no admin rights required) to download and SHA-256 verify PortableGit into `%LOCALAPPDATA%\agent-onboard` and idempotently sync `CLAUDE_CODE_GIT_BASH_PATH` into `~/.claude/settings.json` (never overwriting a valid custom path, and cleanly removed if managed `git` is uninstalled).
 
 **How do I safely configure and test a third-party OpenAI / Anthropic-compatible BaseURL and API Key?**
 Before modifying `~/.codex` or `~/.claude`, `agent-onboard` runs two-phase in-memory connectivity checks (`GET /models` + zero-billing `POST /responses` preflight for Codex; adaptive `x-api-key` / `Bearer` dual-auth `count_tokens` or live probe for Claude) so broken configs are never written.
@@ -180,7 +184,7 @@ Before modifying `~/.codex` or `~/.claude`, `agent-onboard` runs two-phase in-me
 Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 1.5s reachability/geo-block preflight).
 
 **How do I completely uninstall and restore my original configs and PATH?**
-Run `agent-onboard uninstall --all` (or `--agent codex` / `--agent claude` / `--target <id>`). Immutable first-touch `.bak` backups are restored automatically, shared portable Node.js / Git Bash runtimes are cleaned up via reference counting, and user `PATH` is reverted cleanly.
+Run `agent-onboard uninstall --all` or `--target <id>` (`codex-cli` / `codex-app` / `claude-cli` / `node` / `git` / `pwsh` / `wt`). Dynamic required-dependency protection keeps shared Node.js intact while used by installed managed targets, managed recommended components (`git` / `pwsh` / `wt`) can be removed individually anytime, and immutable first-touch `.bak` backups plus user `PATH` are cleanly restored once all targets in an `auth_scope` are removed.
 
 ## License
 
