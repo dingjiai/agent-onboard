@@ -79,6 +79,20 @@ func newTargetUninstallTestEngine(
 		HTTPClient: mirrorSrv.Client(),
 		PathStore:  pathStore,
 		Runner:     runner,
+		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == catalog.AppxNameCodexApp && codexAppInstalled != nil && *codexAppInstalled {
+				pkgFull, _ := extractStorePackageInner(codexAppLoc)
+				if pkgFull == "" {
+					pkgFull = "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0"
+				}
+				return detect.AppxPackageInfo{
+					PackageFullName: pkgFull,
+					PackageName:     catalog.AppxNameCodexApp,
+					ArchVersion:     extractStorePackageVersion(codexAppLoc),
+				}, true
+			}
+			return detect.AppxPackageInfo{}, false
+		},
 		DetectOpts: &detect.Options{
 			AppHome:        appHome,
 			TargetHome:     codexHome,
