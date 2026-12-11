@@ -1,0 +1,216 @@
+package profile
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+)
+
+const profilesDirName = "profiles"
+
+// SavedProfile stores a user's third-party API key profile privately under
+// <AppHome>/profiles/<canonical_agent_id>.json (0700 dir / 0600 file).
+type SavedProfile struct {
+	AgentID           string          `json:"agent_id"`
+	BaseURL           string          `json:"base_url"`
+	APIKey            string          `json:"api_key"`
+	Model             string          `json:"model,omitempty"`
+	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
+	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+// Summary is a strictly secret-free projection of SavedProfile safe for /api/inspect.
+// It NEVER contains plaintext or masked API keys.
+type Summary struct {
+	HasKey            bool            `json:"has_key"`
+	BaseURL           string          `json:"base_url,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
+	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
+	UpdatedAt         string          `json:"updated_at,omitempty"`
+}
+
+// CanonicalAgentID normalizes client variant IDs that share a config directory
+// (for example, codex-app -> codex) into a single canonical profile ID.
+func CanonicalAgentID(agentID string) string {
+	norm := strings.ToLower(strings.TrimSpace(agentID))
+	switch norm {
+	case "codex-app":
+		return "codex"
+	default:
+		return norm
+	}
+}
+
+func validateCanonicalID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\:`) || filepath.Base(id) != id {
+		return fmt.Errorf(i18n.T("非法的配置档案标识：%q", "invalid profile agent ID: %q"), id)
+	}
+	return nil
+}
+
+// Dir returns the vault directory <AppHome>/profiles.
+func Dir(appHome string) string {
+	h := strings.TrimSpace(appHome)
+	if h == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(h), profilesDirName)
+}
+
+// Path returns the vault file path <AppHome>/profiles/<canonical_id>.json.
+func Path(appHome, agentID string) (string, error) {
+	dir := Dir(appHome)
+	if dir == "" {
+		return "", errors.New(i18n.T("应用数据目录未指定", "app home directory is not specified"))
+	}
+	id := CanonicalAgentID(agentID)
+	if err := validateCanonicalID(id); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, id+".json")
+	if _, err := fsutil.EnsureStrictDescendant(dir, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// Save atomically persists a SavedProfile under <AppHome>/profiles/<id>.json with 0700/0600 permissions.
+func Save(appHome string, p SavedProfile) error {
+	id := CanonicalAgentID(p.AgentID)
+	target, err := Path(appHome, id)
+	if err != nil {
+		return err
+	}
+	p.AgentID = id
+	p.BaseURL = strings.TrimSpace(p.BaseURL)
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.Model = strings.TrimSpace(p.Model)
+	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
+	if p.BaseURL == "" || p.APIKey == "" {
+		return errors.New(i18n.T("保存密钥保险箱失败：BaseURL 和 APIKey 均不能为空", "cannot save profile: BaseURL and APIKey must both be non-empty"))
+	}
+	if strings.HasPrefix(strings.ToLower(p.BaseURL), "http://") {
+		p.AllowInsecureHTTP = true
+	}
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = time.Now().UTC()
+	} else {
+		p.UpdatedAt = p.UpdatedAt.UTC()
+	}
+
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf(i18n.T("创建密钥保险箱目录失败：%w", "failed to create profiles vault directory: %w"), err)
+	}
+	_ = os.Chmod(dir, 0o700)
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(p); err != nil {
+		return fmt.Errorf(i18n.T("序列化密钥保险箱失败：%w", "failed to encode profile: %w"), err)
+	}
+	if err := fsutil.AtomicWriteFile(target, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf(i18n.T("写入密钥保险箱失败：%w", "failed to write profile: %w"), err)
+	}
+	return nil
+}
+
+// Load reads the SavedProfile for agentID. Missing files return (nil, nil).
+func Load(appHome, agentID string) (*SavedProfile, error) {
+	target, err := Path(appHome, agentID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var p SavedProfile
+	if err := json.Unmarshal(bytes.TrimSpace(config.StripUTF8BOM(raw)), &p); err != nil {
+		return nil, fmt.Errorf(i18n.T("解析密钥保险箱失败：%w", "failed to parse saved profile: %w"), err)
+	}
+	p.AgentID = CanonicalAgentID(p.AgentID)
+	if p.AgentID == "" {
+		p.AgentID = CanonicalAgentID(agentID)
+	}
+	p.BaseURL = strings.TrimSpace(p.BaseURL)
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.Model = strings.TrimSpace(p.Model)
+	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
+	if p.BaseURL == "" || p.APIKey == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(strings.ToLower(p.BaseURL), "http://") {
+		p.AllowInsecureHTTP = true
+	}
+	return &p, nil
+}
+
+// LoadSummary returns a read-only, secret-free Summary for agentID.
+// Missing or incomplete profiles return (nil, nil).
+func LoadSummary(appHome, agentID string) (*Summary, error) {
+	p, err := Load(appHome, agentID)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	sum := &Summary{
+		HasKey:            p.APIKey != "",
+		BaseURL:           p.BaseURL,
+		Model:             p.Model,
+		AuthMode:          p.AuthMode,
+		AllowInsecureHTTP: p.AllowInsecureHTTP,
+	}
+	if !p.UpdatedAt.IsZero() {
+		sum.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	return sum, nil
+}
+
+// Delete removes the saved profile for agentID and prunes the profiles directory if empty.
+func Delete(appHome, agentID string) error {
+	target, err := Path(appHome, agentID)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.RemoveAllWithRetry(target); err != nil {
+		return err
+	}
+	if dir := Dir(appHome); dir != "" {
+		_ = os.Remove(dir) // only succeeds if empty
+	}
+	return nil
+}
+
+// HasAny reports whether <AppHome>/profiles contains any saved profile files.
+func HasAny(appHome string) bool {
+	dir := Dir(appHome)
+	if dir == "" {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			return true
+		}
+	}
+	return false
+}

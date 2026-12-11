@@ -35,6 +35,11 @@ func TestCreateAllowlistRedactionAndSymlinkedDesktopSupport(t *testing.T) {
 	// Sensitive files that MUST NEVER enter the bundle:
 	_ = os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"`+secret+`"}`), 0o600)
 	_ = os.WriteFile(filepath.Join(claudeHome, "settings.json"), []byte(`{"env":{"ANTHROPIC_API_KEY":"`+secret+`"}}`), 0o600)
+	_ = os.MkdirAll(filepath.Join(appHome, "profiles"), 0o700)
+	_ = os.WriteFile(filepath.Join(appHome, "profiles", "codex.json"), []byte(`{"agent_id":"codex","api_key":"`+secret+`"}`), 0o600)
+	if !isDeniedEntry("profiles/codex.json", nil, nil) {
+		t.Fatalf("expected profiles/codex.json denied at directory level")
+	}
 	_ = os.WriteFile(filepath.Join(appHome, "state.json"), []byte(`{"schema_version":2,"managed_node_dir":"`+strings.ReplaceAll(appHome, `\`, `\\`)+`"}`), 0o600)
 	_ = os.WriteFile(filepath.Join(appHome, "logs", "run-20261208-120000-1.jsonl"), []byte(`{"level":"error","msg":"key=`+secret+` path=`+strings.ReplaceAll(userHome, `\`, `\\`)+`"}\n`), 0o600)
 
@@ -63,7 +68,7 @@ func TestCreateAllowlistRedactionAndSymlinkedDesktopSupport(t *testing.T) {
 
 	seen := map[string]string{}
 	for _, f := range zr.File {
-		if strings.Contains(f.Name, "auth.json") || strings.Contains(f.Name, "settings.json") {
+		if strings.Contains(f.Name, "auth.json") || strings.Contains(f.Name, "settings.json") || strings.Contains(f.Name, "profiles/") {
 			t.Fatalf("forbidden sensitive file included in bundle: %s", f.Name)
 		}
 		rc, err := f.Open()

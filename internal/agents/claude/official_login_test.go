@@ -37,12 +37,12 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
-	// Implant OAuth credentials to create CredConflict.
+	// Implant OAuth credentials alongside complete third-party config -> CredAPIKey with OAuthPresent=true.
 	if err := os.WriteFile(filepath.Join(home, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"tok-official"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := w.InspectAuth(); err != nil || st.State != config.CredConflict {
-		t.Fatalf("expected CredConflict before prepare, got st=%+v err=%v", st, err)
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent {
+		t.Fatalf("expected CredAPIKey with OAuthPresent=true before prepare, got st=%+v err=%v", st, err)
 	}
 
 	res, err := w.PrepareOfficialLogin()
@@ -105,5 +105,32 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 	restored, err := os.ReadFile(settingsPath)
 	if err != nil || string(restored) != origUser {
 		t.Fatalf("Restore mismatch: got %q, want %q (err=%v)", string(restored), origUser, err)
+	}
+
+	// AllowEmptyModel clears stale model & env.ANTHROPIC_MODEL without writing empty strings.
+	homeEmpty := t.TempDir()
+	we := NewClaudeWriter(homeEmpty)
+	we.StatePath = filepath.Join(homeEmpty, ".claude.json")
+	if _, err := we.Write(config.WriteOptions{BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-1", Model: "claude-sonnet-4-5"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := we.Write(config.WriteOptions{BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-2", Model: "", AllowEmptyModel: true}); err != nil {
+		t.Fatalf("Write(AllowEmptyModel) failed: %v", err)
+	}
+	rawE, _ := os.ReadFile(filepath.Join(homeEmpty, settingsFileName))
+	objE, _ := config.ParseJSONObject(rawE, settingsFileName)
+	if _, hasModel := objE["model"]; hasModel {
+		t.Fatalf("expected top-level model removed when empty, got %v", objE)
+	}
+	envE, _ := objE["env"].(map[string]any)
+	if _, hasEnvModel := envE["ANTHROPIC_MODEL"]; hasEnvModel {
+		t.Fatalf("expected env.ANTHROPIC_MODEL removed when empty, got %v", envE)
+	}
+	if envE["ANTHROPIC_BASE_URL"] != "https://api.anthropic.com" {
+		t.Fatalf("expected ANTHROPIC_BASE_URL always persisted, got %v", envE["ANTHROPIC_BASE_URL"])
+	}
+	liveE, err := we.ReadLiveProfile()
+	if err != nil || liveE == nil || liveE.APIKey != "sk-ant-2" || liveE.Model != "" {
+		t.Fatalf("ReadLiveProfile() = (%+v, %v)", liveE, err)
 	}
 }

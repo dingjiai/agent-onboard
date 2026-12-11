@@ -102,7 +102,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--agent codex\|claude]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 2`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
 | `agent-onboard install [--agent codex\|claude]` | 通过多源并发镜像竞速与有序故障切换在用户目录安装便携版 Node.js LTS、PortableGit Bash（按需）与目标助手 CLI，并自动初始化无凭证平台底座 |
-| `agent-onboard login [--agent codex\|codex-app\|claude]` | 自动备份清理冲突的第三方 BaseURL/API Key 并启动官方 OAuth 登录（Codex 支持 `--device-auth`，`--prepare-only` 仅清理冲突） |
+| `agent-onboard login [--agent codex\|codex-app\|claude]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin` 强制重登、Codex 支持 `--device-auth`、`--prepare-only` 仅清理第三方路由） |
 | `agent-onboard configure [--agent codex\|claude]` | 配置或恢复目标助手 API Key 设置（`--base-url`、`--model`、`--yes`、`--restore`、`--force`、`--allow-insecure-http`） |
 | `agent-onboard verify [--agent codex\|claude]` | 执行统一两阶段连通性诊断（可用模型探测 + 极小额真实对话验活） |
 | `agent-onboard workspace [--agent codex\|claude] [--client <id>]` | 启动已配置的终端工作目录或桌面客户端（如 `codex-app`） |

@@ -44,9 +44,9 @@ func TestCodexInspectAuthStates(t *testing.T) {
 		}
 	})
 
-	t.Run("write_switches_to_apikey_ignoring_stale_tokens", func(t *testing.T) {
+	t.Run("write_isolates_apikey_preserving_oauth_in_auth_json", func(t *testing.T) {
 		dir := t.TempDir()
-		auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"stale-oauth-token"}}`
+		auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"live-oauth-token"}}`
 		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -63,14 +63,18 @@ func TestCodexInspectAuthStates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InspectAuth() error = %v", err)
 		}
-		if st.State != config.CredAPIKey || st.OAuthPresent || !st.KeyConfigured {
-			t.Fatalf("got %+v, want api_key without oauth_present", st)
+		if st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured {
+			t.Fatalf("got %+v, want api_key with oauth_present=true (physically isolated)", st)
+		}
+		gotAuth, _ := os.ReadFile(filepath.Join(dir, authFileName))
+		if string(gotAuth) != auth {
+			t.Fatalf("auth.json must remain untouched by Write()")
 		}
 	})
 
-	t.Run("conflict_oauth_with_openai_api_key", func(t *testing.T) {
+	t.Run("auth_json_openai_api_key_ignored_no_legacy_fallback", func(t *testing.T) {
 		dir := t.TempDir()
-		auth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-conflict-key","tokens":{"access_token":"oauth-tok"}}`
+		auth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-legacy-ignored","tokens":{"access_token":"oauth-tok"}}`
 		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -78,8 +82,8 @@ func TestCodexInspectAuthStates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InspectAuth() error = %v", err)
 		}
-		if st.State != config.CredConflict || !st.OAuthPresent || !st.KeyConfigured || st.ConflictReason == "" {
-			t.Fatalf("got %+v, want conflict", st)
+		if st.State != config.CredOfficialOAuth || !st.OAuthPresent || st.KeyConfigured {
+			t.Fatalf("got %+v, want official_oauth (zero legacy auth.json key fallback)", st)
 		}
 	})
 
@@ -179,13 +183,13 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatalf("unreferenced [model_providers.custom] + OAuth: got %+v err=%v, want official_oauth", st, err)
 		}
 
-		// 3. Direct OPENAI_API_KEY only (codex login --with-api-key, no config.toml) -> CredAPIKey
+		// 3. auth.json OPENAI_API_KEY without config.toml is NOT read (zero legacy fallback -> CredUnconfigured)
 		dir3 := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir3, authFileName), []byte(`{"OPENAI_API_KEY":"sk-direct-openai"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if st, err := NewCodexWriter(dir3).InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.KeyConfigured {
-			t.Fatalf("direct OPENAI_API_KEY: got %+v err=%v, want api_key", st, err)
+		if st, err := NewCodexWriter(dir3).InspectAuth(); err != nil || st.State != config.CredUnconfigured || st.KeyConfigured {
+			t.Fatalf("legacy auth.json OPENAI_API_KEY: got %+v err=%v, want unconfigured", st, err)
 		}
 	})
 }

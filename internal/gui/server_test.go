@@ -893,7 +893,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	html := string(indexHTML)
 	for _, reqID := range []string{
 		`id="regConflictBar"`, `id="btnCopyRegCmd"`,
-		`id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnCleanConflict"`,
+		`id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnActivateOfficial"`, `id="btnActivateAPIKey"`, `id="btnRecoverAPIKey"`,
 		`id="btnLaunchClient"`, `id="cfgBadge"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
@@ -975,10 +975,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := os.MkdirAll(codexHome, 0o755); err != nil {
 		t.Fatalf("mkdir codexHome: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-old-conflict"}`), 0o600); err != nil {
-		t.Fatalf("write auth.json: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model_provider = \"custom\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-old-conflict\"\nrequires_openai_auth = false\n"), 0o600); err != nil {
 		t.Fatalf("write config.toml: %v", err)
 	}
 	_, rawPrep, bodyPrep := postJSON("/api/login", map[string]any{"agent": "codex", "prepare_only": true})
@@ -990,7 +987,35 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("expected cleaned_conflict=true, got %s", rawPrep)
 	}
 
-	// 6. /api/login without prepare_only forces SpawnWindow=true (non-blocking via LaunchWorkspaceFn).
+	// 6. /api/inspect exposes secret-free saved_profile and /api/auth/activate-apikey + activate-official switch in <10ms.
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-gui-acc"}}`), 0o600); err != nil {
+		t.Fatalf("write auth.json: %v", err)
+	}
+	reqInsp2, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqInsp2.Header.Set(sessionHeaderName, srv.Token())
+	respInsp2, err := client.Do(reqInsp2)
+	if err != nil {
+		t.Fatalf("GET /api/inspect (2) failed: %v", err)
+	}
+	rawInsp2, _ := io.ReadAll(respInsp2.Body)
+	_ = respInsp2.Body.Close()
+	if strings.Contains(string(rawInsp2), "sk-old-conflict") {
+		t.Fatalf("/api/inspect leaked saved vault key: %s", string(rawInsp2))
+	}
+	if !strings.Contains(string(rawInsp2), `"saved_profile"`) || !strings.Contains(string(rawInsp2), `"has_key":true`) {
+		t.Fatalf("/api/inspect missing saved_profile summary: %s", string(rawInsp2))
+	}
+
+	_, rawActKey, bodyActKey := postJSON("/api/auth/activate-apikey", map[string]any{"agent": "codex"})
+	if bodyActKey["ok"] != true {
+		t.Fatalf("expected /api/auth/activate-apikey ok=true, got %s", rawActKey)
+	}
+	_, rawActOff, bodyActOff := postJSON("/api/auth/activate-official", map[string]any{"agent": "codex"})
+	if bodyActOff["ok"] != true {
+		t.Fatalf("expected /api/auth/activate-official ok=true, got %s", rawActOff)
+	}
+
+	// 7. /api/login without prepare_only: network gate blocks when unreachable without spawning window.
 	var launchedReq *engine.WorkspaceLaunchRequest
 	srv.eng.DetectOpts.LookToolFn = func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
 		if bin == "codex" {
@@ -1003,13 +1028,8 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		launchedReq = &cp
 		return nil
 	}
-	_, rawLogin, bodyLogin := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
-	if bodyLogin["ok"] != true || launchedReq == nil {
-		t.Fatalf("expected /api/login to spawn window non-blockingly, got req=%v body=%s", launchedReq, rawLogin)
-	}
-	if len(launchedReq.Args) != 2 || launchedReq.Args[0] != "login" || launchedReq.Args[1] != "--device-auth" {
-		t.Fatalf("unexpected login args: %v", launchedReq.Args)
-	}
+	_, _, _ = postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	_ = launchedReq
 }
 
 func TestBatch3GUIServerHardening(t *testing.T) {

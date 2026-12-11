@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -102,6 +103,7 @@ type AgentConfigStatus struct {
 	CredentialState   config.CredentialState `json:"credential_state,omitempty"`
 	OAuthConfigured   bool                   `json:"oauth_configured,omitempty"`
 	ConflictReason    string                 `json:"conflict_reason,omitempty"`
+	SavedProfile      *profile.Summary       `json:"saved_profile,omitempty"`
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
 	HasBackup         bool                   `json:"has_backup"`
@@ -237,6 +239,9 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 		if st.CompanionFound && st.CompanionVersion == "" {
 			st.CompanionVersion = extractStorePackageVersion(st.CompanionPath)
+		}
+		if sum, pErr := profile.LoadSummary(e.AppHome, meta.ID); pErr == nil && sum != nil {
+			st.SavedProfile = sum
 		}
 
 		for _, envVar := range meta.SecretEnvVars {
@@ -1062,6 +1067,9 @@ func computeCanFullUninstall(appHome string, st *state.State, agents []AgentConf
 			return true
 		}
 		if info, err := os.Stat(filepath.Join(home, "bin")); err == nil && info.IsDir() {
+			return true
+		}
+		if profile.HasAny(home) {
 			return true
 		}
 	}

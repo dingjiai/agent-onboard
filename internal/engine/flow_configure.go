@@ -14,17 +14,19 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 type preparedConfig struct {
-	deps         agent.RuntimeDeps
-	writer       config.Writer
-	writeOpts    config.WriteOptions
-	urlCorrected bool
-	models       []string
+	deps              agent.RuntimeDeps
+	writer            config.Writer
+	writeOpts         config.WriteOptions
+	urlCorrected      bool
+	allowInsecureHTTP bool
+	models            []string
 }
 
 // DirectConfigureOptions supplies explicit connection values from trusted local
@@ -67,6 +69,23 @@ type TestConfigResult struct {
 
 const maxDiagnosticModels = 30
 
+func (e *Engine) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
+	if live := e.readLiveProfileFromWriter(w); live != nil {
+		return live, strings.HasPrefix(strings.ToLower(strings.TrimSpace(live.BaseURL)), "http://")
+	}
+	if adapter != nil {
+		if prof, err := profile.Load(e.AppHome, adapter.Meta().ID); err == nil && prof != nil {
+			return &config.CurrentConfig{
+				BaseURL:  prof.BaseURL,
+				APIKey:   prof.APIKey,
+				Model:    prof.Model,
+				AuthMode: prof.AuthMode,
+			}, prof.AllowInsecureHTTP
+		}
+	}
+	return nil, false
+}
+
 func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectConfigureOptions, dryRun bool) (*PreparedDirectConfig, error) {
 	adapter, err := e.resolveTargetAgent(req.Agent, true)
 	if err != nil {
@@ -86,12 +105,14 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 				return nil, wErr
 			}
 		} else if w != nil {
-			cur, rErr := w.ReadCurrent()
-			if rErr != nil {
+			cur, savedAllowInsecure := e.loadReusableProfile(adapter, w)
+			if cur == nil {
 				if baseURL == "" {
-					return nil, rErr
+					if _, rErr := w.ReadCurrent(); rErr != nil {
+						return nil, rErr
+					}
 				}
-			} else if cur != nil && strings.TrimSpace(cur.APIKey) != "" {
+			} else if strings.TrimSpace(cur.APIKey) != "" {
 				savedBase := strings.TrimSpace(cur.BaseURL)
 				if baseURL == "" {
 					baseURL = savedBase
@@ -119,6 +140,9 @@ func (e *Engine) prepareConfigureDirectInternal(ctx context.Context, req DirectC
 					}
 					if cur.AuthMode != "" {
 						authHint = string(cur.AuthMode)
+					}
+					if savedAllowInsecure {
+						req.AllowInsecureHTTP = true
 					}
 				}
 				if apiKey != "" && e.UI != nil {
@@ -385,6 +409,7 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
 		return false, err
 	}
+	_ = profile.Delete(e.AppHome, meta.ID)
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
@@ -485,7 +510,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 	requestedModel := strings.TrimSpace(opts.Model)
 	authHint := strings.TrimSpace(authHintOverride)
 
-	savedCfg, _ := writer.ReadCurrent()
+	savedCfg, _ := e.loadReusableProfile(adapter, writer)
 	savedBaseNorm := ""
 	if savedCfg != nil && strings.TrimSpace(savedCfg.BaseURL) != "" {
 		if nb, nbErr := normalizeBaseURLForProtocol(meta.Protocol, savedCfg.BaseURL); nbErr == nil {
@@ -803,10 +828,11 @@ func (e *Engine) prepareConfigurationWithSecret(
 	}
 
 	return &preparedConfig{
-		deps:         deps,
-		writer:       writer,
-		urlCorrected: probeRes.URLCorrected,
-		models:       probeRes.Models,
+		deps:              deps,
+		writer:            writer,
+		urlCorrected:      probeRes.URLCorrected,
+		allowInsecureHTTP: opts.AllowInsecureHTTP || strings.HasPrefix(strings.ToLower(probeRes.ResolvedBaseURL), "http://"),
+		models:            probeRes.Models,
 		writeOpts: config.WriteOptions{
 			BaseURL:     probeRes.ResolvedBaseURL,
 			APIKey:      apiKey,
@@ -828,6 +854,14 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 	if err != nil {
 		return nil, err
 	}
+	_ = profile.Save(e.AppHome, profile.SavedProfile{
+		AgentID:           meta.ID,
+		BaseURL:           writeOpts.BaseURL,
+		APIKey:            writeOpts.APIKey,
+		Model:             writeOpts.Model,
+		AuthMode:          writeOpts.AuthMode,
+		AllowInsecureHTTP: prep.allowInsecureHTTP || strings.HasPrefix(strings.ToLower(writeOpts.BaseURL), "http://"),
+	})
 	writeRes.BaseURL = writeOpts.BaseURL
 	writeRes.URLCorrected = prep.urlCorrected
 	for _, w := range writeRes.Warnings {

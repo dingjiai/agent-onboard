@@ -2706,7 +2706,6 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 
 	for _, mustRemain := range []string{
 		filepath.Join(codexHome, "config.toml"),
-		filepath.Join(codexHome, "auth.json"),
 		filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
 		claudeSettingsPath,
 		filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),

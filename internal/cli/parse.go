@@ -151,6 +151,7 @@ var subcmdSpecs = map[string]subcmdSpec{
 			var compatYes bool
 			fs.BoolVar(&inv.Login.DeviceAuth, "device-auth", false, "")
 			fs.BoolVar(&inv.Login.PrepareOnly, "prepare-only", false, "")
+			fs.BoolVar(&inv.Login.Relogin, "relogin", false, "")
 			fs.BoolVar(&compatYes, "yes", false, "")
 		},
 		finalize: func(inv *Invocation) { inv.Login.AgentID = inv.Agent },

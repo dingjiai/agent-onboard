@@ -312,7 +312,7 @@ func isDeniedEntry(entryName string, extraDenied, extraDirs []string) bool {
 	if norm == "" || strings.HasPrefix(norm, "/") {
 		return true
 	}
-	excluded := map[string]struct{}{"..": {}, "backup-agent-onboard": {}, "backups": {}}
+	excluded := map[string]struct{}{"..": {}, "backup-agent-onboard": {}, "backups": {}, "profiles": {}}
 	for _, d := range extraDirs {
 		if clean := strings.ToLower(strings.TrimSpace(d)); clean != "" {
 			excluded[clean] = struct{}{}

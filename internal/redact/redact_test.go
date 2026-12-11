@@ -199,6 +199,24 @@ func TestScrubCredentialBypassVectors(t *testing.T) {
 			t.Fatalf("ScrubText leaked %q in %q", tc.leaked, gotScrub)
 		}
 	}
+
+	// 3. TOML experimental_bearer_token without sk- prefix (double, single with backslash, triple-quoted, dotted key)
+	tomlCases := []struct {
+		in     string
+		leaked string
+	}{
+		{`experimental_bearer_token = "custom-token-without-sk-prefix-123456"`, "custom-token-without-sk-prefix-123456"},
+		{`experimental_bearer_token = 'custom-literal\token\999'`, `custom-literal\token\999`},
+		{`model_providers.custom.experimental_bearer_token = "dotted-bearer-abc987"`, "dotted-bearer-abc987"},
+		{"experimental_bearer_token = \"\"\"multi-line-custom-token-xyz\"\"\"", "multi-line-custom-token-xyz"},
+		{"experimental_bearer_token = '''multi-single-custom-token-uvw'''", "multi-single-custom-token-uvw"},
+	}
+	for _, tc := range tomlCases {
+		got := ScrubText(tc.in)
+		if strings.Contains(got, tc.leaked) {
+			t.Fatalf("ScrubText leaked TOML bearer token %q in %q", tc.leaked, got)
+		}
+	}
 	// Preserve benign emails, git SSH URLs, and scoped npm packages.
 	for _, benign := range []string{
 		"contact alice@corp.com for help",

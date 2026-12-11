@@ -21,7 +21,8 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 		t.Fatalf("Write failed: %v", err)
 	}
 
-	// Add unrelated user mcp_servers to config.toml and implant OAuth tokens into auth.json (CredConflict).
+	// Add unrelated user mcp_servers to config.toml and implant OAuth tokens into auth.json.
+	// With isolated config.toml (requires_openai_auth=false), InspectAuth reports CredAPIKey + OAuthPresent=true.
 	cfgPath := filepath.Join(home, configFileName)
 	rawCfg, _ := os.ReadFile(cfgPath)
 	doc, _ := config.ParseTOMLDoc(rawCfg, configFileName)
@@ -31,19 +32,20 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	authPath := filepath.Join(home, authFileName)
-	if err := os.WriteFile(authPath, []byte(`{"OPENAI_API_KEY":"sk-third-party-key","auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok-123"}}`), 0o600); err != nil {
+	origAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok-123"}}`
+	if err := os.WriteFile(authPath, []byte(origAuth), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := w.InspectAuth(); err != nil || st.State != config.CredConflict {
-		t.Fatalf("expected CredConflict, got st=%+v err=%v", st, err)
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent {
+		t.Fatalf("expected isolated CredAPIKey with OAuthPresent=true, got st=%+v err=%v", st, err)
 	}
 
 	res, err := w.PrepareOfficialLogin()
 	if err != nil {
 		t.Fatalf("PrepareOfficialLogin failed: %v", err)
 	}
-	if len(res.WrittenPaths) != 2 || len(res.Warnings) == 0 {
-		t.Fatalf("expected 2 written paths and warning, got %+v", res)
+	if len(res.WrittenPaths) != 1 || filepath.Base(res.WrittenPaths[0]) != configFileName || len(res.Warnings) == 0 {
+		t.Fatalf("expected 1 written path (config.toml) and warning, got %+v", res)
 	}
 
 	// Verify config.toml cleaned while preserving windows.sandbox and mcp_servers.
@@ -61,14 +63,10 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 		t.Fatalf("mcp_servers lost: %v", doc2)
 	}
 
-	// Verify auth.json cleaned, tokens preserved, auth_mode restored to chatgpt, InspectAuth -> CredOfficialOAuth.
+	// Verify auth.json remained byte-for-byte untouched and InspectAuth -> CredOfficialOAuth.
 	rawAuth2, _ := os.ReadFile(authPath)
-	authObj, _ := config.ParseJSONObject(rawAuth2, authFileName)
-	if _, exists := authObj[codexEnvKey]; exists {
-		t.Fatalf("OPENAI_API_KEY should be removed: %v", authObj)
-	}
-	if authObj["auth_mode"] != "chatgpt" {
-		t.Fatalf("auth_mode should be chatgpt, got %v", authObj["auth_mode"])
+	if string(rawAuth2) != origAuth {
+		t.Fatalf("PrepareOfficialLogin must never touch auth.json:\ngot:  %s\nwant: %s", string(rawAuth2), origAuth)
 	}
 	if st, err := w.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
 		t.Fatalf("expected CredOfficialOAuth, got st=%+v err=%v", st, err)

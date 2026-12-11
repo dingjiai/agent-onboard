@@ -48,8 +48,10 @@ var (
 	reCookieHeader       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:set[_-])?cookie\s*:\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'` + "`" + `\\]+)`)
 	reQueryParam         = regexp.MustCompile(`(?i)([?&])(` + keyPreFilter + `)(=)([^&\s#"'` + "`" + `\\]+)`)
 	reEscapedKV          = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:\\")?)(` + keyPreFilter + `)((?:\\")?\s*[:=]\s*\\")((?:[^"\\\r\n]|\\.)+)(\\")`)
+	reTripleDoubleKV     = regexp.MustCompile(`(?is)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*""")((?:[^"]|"(?:[^"]|"[^"]))+)(""")`)
+	reTripleSingleKV     = regexp.MustCompile(`(?is)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*''')((?:[^']|'(?:[^']|'[^']))+)(''')`)
 	reDoubleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*")((?:[^"\\\r\n]|\\.)+)(")`)
-	reSingleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')((?:[^'\\\r\n]|\\.)+)(')`)
+	reSingleKV           = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])["']?)(` + keyPreFilter + `)(["']?\s*[:=]\s*')([^'\r\n]+)(')`)
 	rePlainKV            = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_\\-])(` + keyPreFilter + `)(\s*[:=]\s*)(\[已脱敏\]|\[REDACTED\]|[^\s"'` + "`" + `\\,;&)}{]+)`)
 	reURIToken           = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'` + "`" + `<>()（）{}，。]+`)
 	reURLUserinfo        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s"'` + "`" + `<>,;/]+)@([A-Za-z0-9.\[\]:-]+)`)
@@ -303,7 +305,7 @@ func ScrubText(text string, secrets ...string) string {
 		}
 		return m
 	})
-	for _, reKV := range []*regexp.Regexp{reEscapedKV, reDoubleKV, reSingleKV} {
+	for _, reKV := range []*regexp.Regexp{reEscapedKV, reTripleDoubleKV, reTripleSingleKV, reDoubleKV, reSingleKV} {
 		reCur := reKV
 		out = reCur.ReplaceAllStringFunc(out, func(m string) string {
 			sub := reCur.FindStringSubmatch(m)

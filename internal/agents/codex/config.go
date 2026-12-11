@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -23,10 +22,12 @@ var (
 	_ config.BaselineWriter        = (*CodexWriter)(nil)
 	_ config.AuthInspector         = (*CodexWriter)(nil)
 	_ config.OfficialLoginPreparer = (*CodexWriter)(nil)
+	_ config.LiveProfileReader     = (*CodexWriter)(nil)
 )
 
-// CodexWriter manages ~/.codex/config.toml and ~/.codex/auth.json using standard
-// encoding/json, stable pelletier/go-toml/v2, and immutable first-touch .bak snapshots.
+// CodexWriter manages ~/.codex/config.toml using stable pelletier/go-toml/v2 and
+// immutable first-touch .bak snapshots. It never writes or mutates ~/.codex/auth.json
+// so official OAuth sessions remain physically isolated.
 type CodexWriter struct {
 	Home string
 }
@@ -76,7 +77,6 @@ func (w *CodexWriter) TargetPaths() []string {
 	}
 	return []string{
 		filepath.Join(home, configFileName),
-		filepath.Join(home, authFileName),
 	}
 }
 
@@ -116,8 +116,15 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if err := config.SetMapPath(doc, []string{"model"}, strings.TrimSpace(opts.Model)); err != nil {
-		return nil, nil, nil, err
+	model := strings.TrimSpace(opts.Model)
+	var createdKeys []string
+	if model != "" {
+		if err := config.SetMapPath(doc, []string{"model"}, model); err != nil {
+			return nil, nil, nil, err
+		}
+		createdKeys = append(createdKeys, "model")
+	} else {
+		delete(doc, "model")
 	}
 	if err := config.SetMapPath(doc, []string{"model_provider"}, CodexProviderID); err != nil {
 		return nil, nil, nil, err
@@ -129,7 +136,8 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 		{"name", CodexProviderID},
 		{"base_url", strings.TrimSpace(opts.BaseURL)},
 		{"wire_api", "responses"},
-		{"requires_openai_auth", true},
+		{"experimental_bearer_token", strings.TrimSpace(opts.APIKey)},
+		{"requires_openai_auth", false},
 	}
 	for _, field := range providerFields {
 		if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID, field.key}, field.val); err != nil {
@@ -137,7 +145,6 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 		}
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
-	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "experimental_bearer_token"})
 	applied, defaultCreatedKeys, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, strings.TrimSpace(opts.TargetOS))
 	if err != nil {
 		return nil, nil, nil, err
@@ -146,42 +153,17 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	createdKeys := append([]string{
-		"model",
+	createdKeys = append(createdKeys,
 		"model_provider",
-		"model_providers." + CodexProviderID,
-	}, defaultCreatedKeys...)
+		"model_providers."+CodexProviderID,
+	)
+	createdKeys = append(createdKeys, defaultCreatedKeys...)
 	return out, applied, createdKeys, nil
 }
 
-// MergeAuthJSON updates OPENAI_API_KEY inside auth.json while preserving unrelated keys.
-// If an existing OAuth auth_mode ("chatgpt") is present, it is switched to "apikey" so
-// Codex CLI / App uses the configured API key instead of stale OAuth tokens.
-func MergeAuthJSON(original []byte, apiKey string) ([]byte, error) {
-	out, _, err := mergeAuthJSON(original, apiKey)
-	return out, err
-}
-
-func mergeAuthJSON(original []byte, apiKey string) ([]byte, []string, error) {
-	obj, err := config.ParseJSONObject(original, authFileName)
-	if err != nil {
-		return nil, nil, err
-	}
-	obj[codexEnvKey] = strings.TrimSpace(apiKey)
-	createdKeys := []string{codexEnvKey}
-	if mode, ok := obj["auth_mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), "chatgpt") {
-		obj["auth_mode"] = "apikey"
-		createdKeys = append(createdKeys, "auth_mode")
-	}
-	out, err := config.MarshalJSONObject(obj)
-	if err != nil {
-		return nil, nil, err
-	}
-	return out, createdKeys, nil
-}
-
-// Write backs up pre-existing config.toml and auth.json on first touch (.bak), merges
-// connection settings and active DefaultRules, and atomically commits both files.
+// Write backs up pre-existing config.toml on first touch (.bak), merges isolated
+// third-party provider settings (experimental_bearer_token + requires_openai_auth=false)
+// and active DefaultRules, and atomically commits config.toml without touching auth.json.
 func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -198,17 +180,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 
-	authPath := filepath.Join(home, authFileName)
-	origAuth, authExisted, err := config.ReadOptional(authPath)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), authFileName, err)
-	}
-
 	newConfig, appliedDefaults, configCreatedKeys, err := mergeConfigTOML(origConfig, opts)
-	if err != nil {
-		return nil, err
-	}
-	newAuth, authCreatedKeys, err := mergeAuthJSON(origAuth, opts.APIKey)
 	if err != nil {
 		return nil, err
 	}
@@ -225,15 +197,6 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 				OrigExisted: configExisted,
 				NewData:     newConfig,
 				CreatedKeys: configCreatedKeys,
-			},
-			{
-				Key:         authFileName,
-				TargetPath:  authPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origAuth,
-				OrigExisted: authExisted,
-				NewData:     newAuth,
-				CreatedKeys: authCreatedKeys,
 			},
 		},
 	})
@@ -301,65 +264,77 @@ func (w *CodexWriter) EnsureBaseline(opts config.BaselineOptions) (*config.Write
 	return res, nil
 }
 
-// Restore restores config.toml and auth.json from their initial .bak snapshots (or deletes newly created files).
+// Restore restores config.toml from its initial .bak snapshot (or deletes newly created config.toml)
+// without touching auth.json.
 func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 	home, err := w.homeDir()
 	if err != nil {
 		return err
 	}
-	if err := config.RestoreFiles(config.RestoreRequest{
+	return config.RestoreFiles(config.RestoreRequest{
 		ClientDisplayName: "Codex",
 		ConfigHome:        home,
 		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Force:             opts.Force,
-	}); err != nil {
-		return err
-	}
-	if opts.Force {
-		return nil
-	}
-	authPath := filepath.Join(home, authFileName)
-	raw, exists, rErr := config.ReadOptional(authPath)
-	if rErr != nil || !exists {
-		return nil
-	}
-	obj, pErr := config.ParseJSONObject(raw, authFileName)
-	if pErr != nil {
-		return nil
-	}
-	if mapStr(obj, codexEnvKey) == "" && strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
-		tokens, _ := obj["tokens"].(map[string]any)
-		if mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != "" {
-			obj["auth_mode"] = "chatgpt"
-		} else {
-			delete(obj, "auth_mode")
-		}
-		if len(obj) == 0 {
-			if err := fsutil.RemoveAllWithRetry(authPath); err != nil {
-				return err
-			}
-			_ = os.Remove(home)
-			return nil
-		}
-		out, mErr := config.MarshalJSONObject(obj)
-		if mErr != nil {
-			return mErr
-		}
-		return fsutil.AtomicWriteFile(authPath, out, 0o600)
-	}
-	return nil
+	})
 }
 
-// ReadCurrent reads the active Codex connection settings from config.toml and auth.json.
-func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
+func (w *CodexWriter) readConfigTOMLProfile() (*config.CurrentConfig, bool, string, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 	configPath := filepath.Join(home, configFileName)
 	raw, exists, err := config.ReadOptional(configPath)
 	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
+		return nil, false, configPath, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
+	}
+	if !exists {
+		return nil, false, configPath, nil
+	}
+	doc, err := config.ParseTOMLDoc(raw, configFileName)
+	if err != nil {
+		return nil, true, configPath, err
+	}
+
+	model := mapStr(doc, "model")
+	providerID := mapStr(doc, "model_provider")
+	if providerID == "" {
+		providerID = CodexProviderID
+	}
+
+	var baseURL, bearerToken string
+	if providers, ok := doc["model_providers"].(map[string]any); ok {
+		if sec, ok := providers[providerID].(map[string]any); ok {
+			baseURL = mapStr(sec, "base_url")
+			bearerToken = mapStr(sec, "experimental_bearer_token")
+		}
+	}
+	return &config.CurrentConfig{
+		Model:   model,
+		BaseURL: baseURL,
+		APIKey:  bearerToken,
+	}, true, configPath, nil
+}
+
+// ReadLiveProfile permissively reads BaseURL + experimental_bearer_token (and optional Model)
+// strictly from config.toml without falling back to auth.json. Returns (nil, nil) if missing or incomplete.
+func (w *CodexWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
+	cfg, exists, _, err := w.readConfigTOMLProfile()
+	if err != nil || !exists || cfg == nil {
+		return nil, err
+	}
+	if cfg.BaseURL == "" || cfg.APIKey == "" {
+		return nil, nil
+	}
+	return cfg, nil
+}
+
+// ReadCurrent reads the active Codex connection settings strictly from config.toml (no auth.json fallback).
+func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	cfg, exists, configPath, err := w.readConfigTOMLProfile()
+	if err != nil {
+		return nil, err
 	}
 	if !exists {
 		return nil, &ui.UserError{
@@ -368,57 +343,10 @@ func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
 			Fix:   []string{i18n.T("请先运行 agent-onboard 或 agent-onboard configure 完成配置。", "Run agent-onboard or `agent-onboard configure` first.")},
 		}
 	}
-
-	doc, err := config.ParseTOMLDoc(raw, configFileName)
-	if err != nil {
-		return nil, err
-	}
-
-	model, _ := doc["model"].(string)
-	providerID, _ := doc["model_provider"].(string)
-	providerID = strings.TrimSpace(providerID)
-	if providerID == "" {
-		providerID = CodexProviderID
-	}
-
-	var baseURL, bearerToken string
-	if providers, ok := doc["model_providers"].(map[string]any); ok {
-		if sec, ok := providers[providerID].(map[string]any); ok {
-			if v, ok := sec["base_url"].(string); ok {
-				baseURL = strings.TrimSpace(v)
-			}
-			if v, ok := sec["experimental_bearer_token"].(string); ok {
-				bearerToken = strings.TrimSpace(v)
-			}
-		}
-	}
-
-	cfg := &config.CurrentConfig{
-		Model:   strings.TrimSpace(model),
-		BaseURL: baseURL,
-	}
-	if bearerToken != "" {
-		cfg.APIKey = bearerToken
-	} else {
-		authRaw, authExists, err := config.ReadOptional(filepath.Join(home, authFileName))
-		if err != nil {
-			return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), authFileName, err)
-		}
-		if authExists {
-			authMap, err := config.ParseJSONObject(authRaw, authFileName)
-			if err != nil {
-				return nil, err
-			}
-			if v, ok := authMap[codexEnvKey].(string); ok {
-				cfg.APIKey = strings.TrimSpace(v)
-			}
-		}
-	}
-
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
 			Title: i18n.T("Codex 配置不完整，无法执行验活", "Codex configuration is incomplete"),
-			Cause: i18n.T("未能从 config.toml / auth.json 中同时读取到接口地址、模型和 API Key。", "Could not read Base URL, Model, and API Key from config.toml / auth.json."),
+			Cause: i18n.T("未能从 config.toml 中同时读取到接口地址、模型和 API Key。", "Could not read Base URL, Model, and API Key from config.toml."),
 			Fix:   []string{i18n.T("请重新运行 agent-onboard configure 补齐配置。", "Run `agent-onboard configure` to complete the configuration.")},
 		}
 	}
@@ -454,33 +382,44 @@ func findProviderSection(providers map[string]any, providerID string) map[string
 	return nil
 }
 
-func inspectCodexTOML(doc map[string]any) (model, rawProvider, baseURL string, hasBearer, hasCustom bool) {
+func inspectCodexTOML(doc map[string]any) (model, rawProvider, baseURL string, hasBearer, isolatedAPIKey, hasCustom bool) {
 	model, rawProvider = mapStr(doc, "model"), mapStr(doc, "model_provider")
 	topBase := mapStr(doc, "openai_base_url")
+	var reqOpenAIAuthFalse bool
 	if providers, ok := doc["model_providers"].(map[string]any); ok {
 		if sec := findProviderSection(providers, rawProvider); sec != nil {
 			baseURL = mapStr(sec, "base_url")
 			hasBearer = mapStr(sec, "experimental_bearer_token") != ""
+			if v, exists := sec["requires_openai_auth"]; exists {
+				if b, isBool := v.(bool); isBool && !b {
+					reqOpenAIAuthFalse = true
+				}
+			}
 		}
 	}
 	if baseURL == "" && topBase != "" {
 		baseURL = topBase
 	}
-	hasCustom = (rawProvider != "" && !strings.EqualFold(rawProvider, "openai")) ||
+	hasTopCustom := topBase != "" && !isChatGPTBaseURL(topBase)
+	isCustomProvider := rawProvider != "" && !strings.EqualFold(rawProvider, "openai")
+	isolatedAPIKey = !hasTopCustom && isCustomProvider && hasBearer && baseURL != "" && !isChatGPTBaseURL(baseURL) && reqOpenAIAuthFalse
+	hasCustom = isCustomProvider ||
 		(baseURL != "" && !isChatGPTBaseURL(baseURL)) ||
-		(topBase != "" && !isChatGPTBaseURL(topBase)) ||
+		hasTopCustom ||
 		hasBearer
 	return
 }
 
 // InspectAuth returns a read-only, secret-free snapshot of Codex's on-disk auth state.
+// Official OAuth presence is read-only from auth.json; third-party API keys are read strictly
+// from config.toml (zero legacy auth.json OPENAI_API_KEY fallback).
 func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 	home, err := w.homeDir()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
 	var model, baseURL string
-	var hasBearer, hasCustomProvider, hasAuthAPIKey, oauthPresent bool
+	var hasBearer, isolatedAPIKey, hasCustomProvider, oauthPresent bool
 	if raw, ok, err := config.ReadOptional(filepath.Join(home, configFileName)); err != nil {
 		return config.AuthStatus{}, err
 	} else if ok {
@@ -488,7 +427,7 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 		if err != nil {
 			return config.AuthStatus{}, err
 		}
-		model, _, baseURL, hasBearer, hasCustomProvider = inspectCodexTOML(doc)
+		model, _, baseURL, hasBearer, isolatedAPIKey, hasCustomProvider = inspectCodexTOML(doc)
 	}
 	if raw, ok, err := config.ReadOptional(filepath.Join(home, authFileName)); err != nil {
 		return config.AuthStatus{}, err
@@ -497,126 +436,106 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 		if err != nil {
 			return config.AuthStatus{}, err
 		}
-		hasAuthAPIKey = mapStr(obj, codexEnvKey) != ""
 		if tokens, ok := obj["tokens"].(map[string]any); ok && !strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
 			oauthPresent = mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != ""
 		}
 	}
-	hasAPIKey := hasBearer || hasAuthAPIKey
-	st := config.AuthStatus{State: config.CredUnconfigured, BaseURL: baseURL, Model: model, KeyConfigured: hasAPIKey, OAuthPresent: oauthPresent}
+	st := config.AuthStatus{
+		State:         config.CredUnconfigured,
+		BaseURL:       baseURL,
+		Model:         model,
+		KeyConfigured: hasBearer,
+		OAuthPresent:  oauthPresent,
+	}
 	switch {
-	case oauthPresent && (hasAuthAPIKey || hasCustomProvider):
+	case isolatedAPIKey:
+		st.State = config.CredAPIKey
+	case oauthPresent && hasCustomProvider:
 		st.State = config.CredConflict
-		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 Provider / OPENAI_API_KEY 配置，可能导致官方登录报 401 或静默消耗 API Key 额度。", "Official OAuth login coexists with custom provider / OPENAI_API_KEY settings, which may cause 401 or silently bill your API key.")
+		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与非隔离的自定义 Provider 配置，可能导致官方登录报 401 或将 OAuth 凭证发送至第三方地址。", "Official OAuth login coexists with non-isolated custom provider settings in config.toml, which may cause 401 or route OAuth traffic to a third-party endpoint.")
 	case oauthPresent:
 		st.State = config.CredOfficialOAuth
-	case hasAPIKey:
+	case hasBearer:
 		st.State = config.CredAPIKey
 	}
 	return st, nil
 }
 
-// PrepareOfficialLogin clears conflicting third-party provider / OPENAI_API_KEY settings
-// while preserving platform baselines, OAuth tokens, and unrelated user keys.
+// PrepareOfficialLogin strips third-party provider routing fields strictly from config.toml
+// while preserving platform baselines and unrelated user keys. It NEVER touches auth.json.
 func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
 		return nil, err
 	}
-	configPath, authPath := filepath.Join(home, configFileName), filepath.Join(home, authFileName)
+	configPath := filepath.Join(home, configFileName)
 	origConfig, configExisted, err := config.ReadOptional(configPath)
+	if err != nil || !configExisted {
+		return &config.WriteResult{}, err
+	}
+	doc, err := config.ParseTOMLDoc(origConfig, configFileName)
 	if err != nil {
 		return nil, err
 	}
-	origAuth, authExisted, err := config.ReadOptional(authPath)
-	if err != nil {
-		return nil, err
+	_, rawProvider, _, _, _, hasCustom := inspectCodexTOML(doc)
+	if !hasCustom {
+		return &config.WriteResult{}, nil
 	}
-	var newConfig, newAuth []byte
-	var configChanged, authChanged bool
-	var configDeletedKeys, authDeletedKeys []string
-	if configExisted {
-		doc, err := config.ParseTOMLDoc(origConfig, configFileName)
-		if err != nil {
-			return nil, err
+	var configDeletedKeys []string
+	if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
+		if config.DeleteMapPath(doc, []string{"model_provider"}) {
+			configDeletedKeys = append(configDeletedKeys, "model_provider")
 		}
-		if _, rawProvider, _, _, hasCustom := inspectCodexTOML(doc); hasCustom {
-			if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
-				if config.DeleteMapPath(doc, []string{"model_provider"}) {
-					configDeletedKeys = append(configDeletedKeys, "model_provider")
+		if config.DeleteMapPath(doc, []string{"model_providers", rawProvider}) {
+			configDeletedKeys = append(configDeletedKeys, "model_providers."+rawProvider)
+		}
+	}
+	if config.DeleteMapPath(doc, []string{"model"}) {
+		configDeletedKeys = append(configDeletedKeys, "model")
+	}
+	if config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) {
+		configDeletedKeys = append(configDeletedKeys, "model_providers."+CodexProviderID)
+	}
+	if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
+		if config.DeleteMapPath(doc, []string{"openai_base_url"}) {
+			configDeletedKeys = append(configDeletedKeys, "openai_base_url")
+		}
+	}
+	if providers, ok := doc["model_providers"].(map[string]any); ok {
+		for k, v := range providers {
+			if sec, ok := v.(map[string]any); ok && strings.EqualFold(k, "openai") {
+				if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
+					configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".experimental_bearer_token")
 				}
-				if config.DeleteMapPath(doc, []string{"model_providers", rawProvider}) {
-					configDeletedKeys = append(configDeletedKeys, "model_providers."+rawProvider)
-				}
-			}
-			if config.DeleteMapPath(doc, []string{"model"}) {
-				configDeletedKeys = append(configDeletedKeys, "model")
-			}
-			if config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) {
-				configDeletedKeys = append(configDeletedKeys, "model_providers."+CodexProviderID)
-			}
-			if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
-				if config.DeleteMapPath(doc, []string{"openai_base_url"}) {
-					configDeletedKeys = append(configDeletedKeys, "openai_base_url")
-				}
-			}
-			if providers, ok := doc["model_providers"].(map[string]any); ok {
-				for k, v := range providers {
-					if sec, ok := v.(map[string]any); ok && strings.EqualFold(k, "openai") {
-						if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
-							configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".experimental_bearer_token")
-						}
-						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
-							if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
-								configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".base_url")
-							}
-						}
+				if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
+					if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
+						configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".base_url")
 					}
 				}
 			}
-			if newConfig, err = config.MarshalTOMLDoc(doc); err != nil {
-				return nil, err
-			}
-			configChanged = true
 		}
 	}
-	if authExisted {
-		obj, err := config.ParseJSONObject(origAuth, authFileName)
-		if err != nil {
-			return nil, err
-		}
-		if mapStr(obj, codexEnvKey) != "" || strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
-			if _, hadKey := obj[codexEnvKey]; hadKey {
-				delete(obj, codexEnvKey)
-				authDeletedKeys = append(authDeletedKeys, codexEnvKey)
-			}
-			if _, hadMode := obj["auth_mode"]; hadMode {
-				authDeletedKeys = append(authDeletedKeys, "auth_mode")
-			}
-			tokens, _ := obj["tokens"].(map[string]any)
-			if mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != "" {
-				obj["auth_mode"] = "chatgpt"
-			} else {
-				delete(obj, "auth_mode")
-			}
-			if newAuth, err = config.MarshalJSONObject(obj); err != nil {
-				return nil, err
-			}
-			authChanged = true
-		}
-	}
-	if !configChanged && !authChanged {
-		return &config.WriteResult{}, nil
+	newConfig, err := config.MarshalTOMLDoc(doc)
+	if err != nil {
+		return nil, err
 	}
 	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Codex", BackupDir: filepath.Join(home, config.BackupDirName),
+		ClientDisplayName: "Codex",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Files: []config.StagedWrite{
-			{Key: configFileName, TargetPath: configPath, Scope: config.ScopeConfigHome, OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig, SkipWrite: !configChanged, CreatedKeys: configDeletedKeys},
-			{Key: authFileName, TargetPath: authPath, Scope: config.ScopeConfigHome, OrigData: origAuth, OrigExisted: authExisted, NewData: newAuth, SkipWrite: !authChanged, CreatedKeys: authDeletedKeys},
+			{
+				Key:         configFileName,
+				TargetPath:  configPath,
+				Scope:       config.ScopeConfigHome,
+				OrigData:    origConfig,
+				OrigExisted: true,
+				NewData:     newConfig,
+				CreatedKeys: configDeletedKeys,
+			},
 		},
 	})
 	if err == nil {
-		res.Warnings = append(res.Warnings, i18n.T("已清理 Codex 配置中冲突的自定义 Provider / OPENAI_API_KEY，以便进行官方账号登录。", "Cleared conflicting custom provider / OPENAI_API_KEY settings from Codex config for official login."))
+		res.Warnings = append(res.Warnings, i18n.T("已清理 config.toml 中的第三方 Provider 路由配置，以便使用官方账号登录。", "Cleared third-party provider routing from config.toml for official login."))
 	}
 	return res, err
 }

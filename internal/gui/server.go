@@ -178,6 +178,8 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
+	mux.HandleFunc("/api/auth/activate-official", s.withAuth(http.MethodPost, s.handleActivateOfficial))
+	mux.HandleFunc("/api/auth/activate-apikey", s.withAuth(http.MethodPost, s.handleActivateAPIKey))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
@@ -757,11 +759,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Agent       string `json:"agent"`
 		DeviceAuth  bool   `json:"device_auth"`
 		PrepareOnly bool   `json:"prepare_only"`
+		Relogin     bool   `json:"relogin"`
 	}
 	if decodeOrBadRequest(w, r, &req) {
 		s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 			res, err := s.eng.RunOfficialLogin(r.Context(), engine.OfficialLoginOptions{
-				AgentID: req.Agent, DeviceAuth: req.DeviceAuth, PrepareOnly: req.PrepareOnly, SpawnWindow: true,
+				AgentID: req.Agent, DeviceAuth: req.DeviceAuth, PrepareOnly: req.PrepareOnly, Relogin: req.Relogin, SpawnWindow: true,
 			})
 			if err != nil {
 				writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
@@ -775,6 +778,50 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
 		})
 	}
+}
+
+func (s *Server) handleActivateOfficial(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		res, err := s.eng.ActivateOfficialAuth(r.Context(), req.Agent)
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		if res != nil {
+			for i, warn := range res.Warnings {
+				res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
+			}
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
+}
+
+func (s *Server) handleActivateAPIKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		res, err := s.eng.ActivateSavedAPIKey(r.Context(), req.Agent)
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		if res != nil {
+			for i, warn := range res.Warnings {
+				res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
+			}
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {

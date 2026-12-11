@@ -163,17 +163,26 @@ html[lang="en"] .env-k { min-width: 82px; }
         </header>
         <section id="authOAuthPane" style="display:flex;flex-direction:column;gap:8px" hidden>
           <div class="muted-xs" id="oauthDesc" data-i18n="auth.oauthDesc">使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。</div>
-          <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">启动官方登录时将自动备份并清理冲突的自定义 Base URL / API Key 配置。</div>
+          <div class="diag-banner ok" id="oauthActiveNote" style="padding:6px 8px;font-size:11.5px" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
+          <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。</div>
+          <div class="oauth-note" id="oauthRecoverNote" style="display:flex;align-items:center;justify-content:space-between;gap:8px" hidden>
+            <span id="oauthRecoverText" data-i18n="auth.recoverPrompt">尚未检测到官方登录凭证；如已取消登录，可一键恢复原 API Key 配置。</span>
+            <button class="btn" data-variant="outline" data-size="xs" id="btnRecoverAPIKey" style="flex-shrink:0" data-i18n="auth.recoverBtn">⚡ 一键恢复原 API Key</button>
+          </div>
           <label class="row-wrap muted-xs" id="deviceAuthWrap" style="cursor:pointer" hidden>
             <input class="input" type="checkbox" id="chkDeviceAuth">
             <span data-i18n="auth.deviceAuthLabel">使用设备码登录 (--device-auth)</span>
           </label>
-          <div class="row-between" style="padding-top:2px">
+          <div class="row-between" style="padding-top:2px;gap:6px">
+            <button class="btn" data-size="sm" id="btnActivateOfficial" style="flex:1" hidden data-i18n="auth.activateOfficialBtn">⚡ 切换到官方账号</button>
             <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">启动官方账号登录</button>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnCleanConflict" hidden data-i18n="auth.cleanConflictBtn">仅清理冲突</button>
           </div>
         </section>
         <section id="authAPIKeyPane" style="display:flex;flex-direction:column;gap:7px">
+          <div class="row-between" id="savedVaultRow" style="padding:6px 8px;border-radius:var(--radius);background:var(--muted);border:1px solid var(--border)" hidden>
+            <span class="muted-xs" id="savedVaultText" data-i18n="auth.savedVaultHint">本地保险箱已保存 API Key 配置，可免校验毫秒级切回。</span>
+            <button class="btn" data-size="xs" id="btnActivateAPIKey" style="flex-shrink:0" data-i18n="auth.activateAPIKeyBtn">⚡ 一键切回已保存的 API Key</button>
+          </div>
           <div class="field" style="gap:3px">
             <label class="label" for="inpBaseURL" style="font-size:12px">Base URL</label>
             <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
@@ -352,19 +361,33 @@ html[lang="en"] .env-k { min-width: 82px; }
       'auth.tabOAuth': '官方账号登录',
       'auth.tabAPIKey': 'API Key 接入',
       'auth.oauthDesc': '使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。',
-      'auth.conflictAutoClean': '启动官方登录时将自动备份并清理冲突的自定义 Base URL / API Key 配置。',
+      'auth.oauthActiveNote': '✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。',
+      'auth.conflictAutoClean': '切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。',
+      'auth.recoverPrompt': '尚未检测到官方登录凭证；如已取消登录，可一键恢复原 API Key 配置。',
+      'auth.recoverBtn': '⚡ 一键恢复原 API Key',
+      'auth.savedVaultHint': '本地保险箱已保存 API Key 配置，可免校验毫秒级切回。',
+      'auth.activateOfficialBtn': '⚡ 切换到官方账号',
+      'auth.activateOfficialConflictBtn': '⚡ 切换到官方账号（自动备份原 Key）',
+      'auth.activateAPIKeyBtn': '⚡ 一键切回已保存的 API Key',
       'auth.deviceAuthLabel': '使用设备码登录 (--device-auth)',
       'auth.loginBtn': '启动官方账号登录',
-      'auth.cleanConflictBtn': '仅清理冲突',
+      'auth.reloginBtn': '重新登录 / 切换账号',
+      'auth.reloginShortBtn': '重新登录',
+      'auth.switchingOfficial': '正在切换 {name} 至本地官方账号...',
+      'auth.switchedOfficial': '已秒切 {name} 至官方账号（原 API Key 已自动存入保险箱）',
+      'auth.switchedOfficialPlain': '已秒切 {name} 至官方账号',
+      'auth.switchingAPIKey': '正在从本地保险箱恢复 {name} API Key 配置...',
+      'auth.switchedAPIKey': '已秒切 {name} 至已保存的 API Key 配置',
+      'auth.switchFailed': '切换认证方式失败',
       'auth.launching': '正在启动 {name} 官方账号登录...',
       'auth.launchedWindow': '已弹出 {name} 登录终端，完成授权后切回窗口将自动刷新状态',
       'auth.launchedDesktop': '已打开 Codex App 桌面端，请在窗口中完成 ChatGPT 登录',
-      'auth.cleaning': '正在备份并清理 {name} 冲突密钥配置...',
-      'auth.cleaned': '已清理 {name} 冲突配置，当前为纯净官方登录态',
-      'auth.cleanNone': '{name} 未发现冲突配置',
       'auth.loginFailed': '官方登录启动失败',
       'cfg.apiKeyPlaceholder': '请输入 API Key',
       'cfg.apiKeyConfiguredPlaceholder': '已配置密钥（留空保持不变，输入新密钥则覆盖）',
+      'cfg.apiKeySavedVaultPlaceholder': '保险箱已保存密钥（留空复用，输入新密钥则覆盖）',
+      'cfg.saveEnableBtn': '保存并启用 API Key',
+      'cfg.saveOverwriteBtn': '保存并覆盖配置',
       'cfg.testBtn': '⚡ 检测',
       'cfg.testTitle': '纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）',
       'cfg.advSummary': '▸ 高级选项（模型与传输策略）',
@@ -505,19 +528,33 @@ html[lang="en"] .env-k { min-width: 82px; }
       'auth.tabOAuth': 'Official Login',
       'auth.tabAPIKey': 'API Key',
       'auth.oauthDesc': 'Sign in with an official subscription (ChatGPT Plus/Pro/Team or Claude Pro/Max/Team) via OAuth.',
-      'auth.conflictAutoClean': 'Conflicting custom Base URL / API Key settings will be backed up and cleared before login.',
+      'auth.oauthActiveNote': '✓ Currently signed in with an official account. You can switch back or re-login anytime.',
+      'auth.conflictAutoClean': 'Your active API Key profile is snapshotted to the local vault before switching or signing in, so you can restore it in one click.',
+      'auth.recoverPrompt': 'No official session detected yet; if you canceled login, restore your previous API Key in one click.',
+      'auth.recoverBtn': '⚡ Restore API Key',
+      'auth.savedVaultHint': 'Saved API Key profile available in local vault for instant switching.',
+      'auth.activateOfficialBtn': '⚡ Switch to Official Account',
+      'auth.activateOfficialConflictBtn': '⚡ Switch to Official (Auto-Save Key)',
+      'auth.activateAPIKeyBtn': '⚡ Switch to Saved API Key',
       'auth.deviceAuthLabel': 'Use device code login (--device-auth)',
       'auth.loginBtn': 'Start Official Login',
-      'auth.cleanConflictBtn': 'Clear Conflict Only',
+      'auth.reloginBtn': 'Re-login / Switch Account',
+      'auth.reloginShortBtn': 'Re-login',
+      'auth.switchingOfficial': 'Switching {name} to local official account...',
+      'auth.switchedOfficial': 'Switched {name} to official account (API Key saved to vault)',
+      'auth.switchedOfficialPlain': 'Switched {name} to official account',
+      'auth.switchingAPIKey': 'Restoring saved {name} API Key profile...',
+      'auth.switchedAPIKey': 'Switched {name} to saved API Key profile',
+      'auth.switchFailed': 'Failed to switch auth mode',
       'auth.launching': 'Starting {name} official login...',
       'auth.launchedWindow': 'Opened {name} login terminal; status will auto-refresh when you return',
       'auth.launchedDesktop': 'Opened Codex App desktop; sign in with ChatGPT in the window',
-      'auth.cleaning': 'Backing up and clearing {name} conflicting key settings...',
-      'auth.cleaned': 'Cleared {name} conflicting settings; official login state restored',
-      'auth.cleanNone': 'No conflicting settings found for {name}',
       'auth.loginFailed': 'Official login failed',
       'cfg.apiKeyPlaceholder': 'Enter API Key',
       'cfg.apiKeyConfiguredPlaceholder': 'API key saved (leave blank to keep, or enter a new key)',
+      'cfg.apiKeySavedVaultPlaceholder': 'API key in vault (leave blank to reuse, or enter a new key)',
+      'cfg.saveEnableBtn': 'Save & Enable API Key',
+      'cfg.saveOverwriteBtn': 'Save & Overwrite Config',
       'cfg.testBtn': '⚡ Test',
       'cfg.testTitle': 'In-memory test of connectivity, models, and chat reply (does not modify local config)',
       'cfg.advSummary': '▸ Advanced (Model & Transport)',
@@ -973,8 +1010,9 @@ html[lang="en"] .env-k { min-width: 82px; }
     const prevCredState = state.prevCredStateByAgent[ag.agent_id];
     if (!state.authTabByAgent[ag.agent_id]) {
       state.authTabByAgent[ag.agent_id] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
-    } else if (!state.dirty && prevCredState && prevCredState !== 'official_oauth' && credState === 'official_oauth') {
-      state.authTabByAgent[ag.agent_id] = 'oauth';
+    } else if (!state.dirty && prevCredState && prevCredState !== credState) {
+      if (credState === 'official_oauth') state.authTabByAgent[ag.agent_id] = 'oauth';
+      else if (credState === 'api_key') state.authTabByAgent[ag.agent_id] = 'apikey';
     }
     state.prevCredStateByAgent[ag.agent_id] = credState;
     const authTab = state.authTabByAgent[ag.agent_id];
@@ -984,24 +1022,63 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
     $('authOAuthPane').hidden = authTab !== 'oauth';
     $('authAPIKeyPane').hidden = authTab !== 'apikey';
+
+    const savedProf = ag.saved_profile || null;
+    const hasVaultKey = Boolean(savedProf && savedProf.has_key);
+    const hasOAuth = Boolean(ag.oauth_configured);
+    const hasReusableKey = Boolean(ag.key_configured || hasVaultKey);
+
+    $('oauthActiveNote').hidden = credState !== 'official_oauth';
     $('oauthConflictNote').hidden = !(credState === 'api_key' || credState === 'conflict');
+    $('oauthRecoverNote').hidden = !(credState === 'unconfigured' && !hasOAuth && hasVaultKey);
+    $('btnRecoverAPIKey').disabled = state.busy;
     $('deviceAuthWrap').hidden = !(ag.agent_id === 'codex' && cl.kind === 'cli');
-    $('btnCleanConflict').hidden = !(credState === 'conflict' && ag.oauth_configured);
+
+    const activateOfficialBtn = $('btnActivateOfficial');
     const loginBtn = $('btnOfficialLogin');
     const canLogin = Boolean(cl.installed);
+    if (hasOAuth && credState !== 'official_oauth') {
+      activateOfficialBtn.hidden = false;
+      activateOfficialBtn.disabled = state.busy;
+      activateOfficialBtn.textContent = credState === 'conflict'
+        ? t('auth.activateOfficialConflictBtn')
+        : t('auth.activateOfficialBtn');
+      loginBtn.dataset.variant = 'outline';
+      loginBtn.style.flex = '0 0 auto';
+      loginBtn.textContent = t('auth.reloginShortBtn');
+    } else if (credState === 'official_oauth') {
+      activateOfficialBtn.hidden = true;
+      loginBtn.dataset.variant = 'outline';
+      loginBtn.style.flex = '1';
+      loginBtn.textContent = t('auth.reloginBtn');
+    } else {
+      activateOfficialBtn.hidden = true;
+      delete loginBtn.dataset.variant;
+      loginBtn.style.flex = '1';
+      loginBtn.textContent = t('auth.loginBtn');
+    }
     loginBtn.disabled = state.busy || !canLogin;
     loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: cl.name });
 
+    $('savedVaultRow').hidden = !(credState !== 'api_key' && hasVaultKey);
+    $('btnActivateAPIKey').disabled = state.busy;
+
+    const saveBtn = $('btnSaveCfg');
+    if (credState === 'conflict') saveBtn.textContent = t('cfg.saveOverwriteBtn');
+    else if (credState !== 'api_key') saveBtn.textContent = t('cfg.saveEnableBtn');
+    else saveBtn.textContent = t('cfg.saveBtn');
+
     if (!state.dirty) {
-      $('inpBaseURL').value = ag.base_url || '';
+      $('inpBaseURL').value = ag.base_url || savedProf?.base_url || '';
       $('inpAPIKey').value = '';
-      $('inpModel').value = ag.model || '';
-      $('chkInsecure').checked = false;
+      $('inpModel').value = ag.model || savedProf?.model || '';
+      const prefillBase = $('inpBaseURL').value.trim().toLowerCase();
+      $('chkInsecure').checked = Boolean(savedProf?.allow_insecure_http || prefillBase.startsWith('http://'));
       $('insecureWrap').classList.remove('insecure-hl');
     }
     $('inpAPIKey').placeholder = ag.key_configured
       ? t('cfg.apiKeyConfiguredPlaceholder')
-      : t('cfg.apiKeyPlaceholder');
+      : (hasVaultKey ? t('cfg.apiKeySavedVaultPlaceholder') : t('cfg.apiKeyPlaceholder'));
     $('inpBaseURL').placeholder = ag.agent_id === 'claude'
       ? 'https://api.anthropic.com'
       : 'https://api.openai.com/v1';
@@ -1087,23 +1164,21 @@ html[lang="en"] .env-k { min-width: 82px; }
     render();
   });
 
-  const runOfficialLoginAction = async (prepareOnly) => {
+  const runOfficialLoginAction = async (relogin) => {
     const ag = currentAgentObj();
     if (!ag || state.busy) return;
     const cl = currentClientObj(ag);
     const targetAgent = (cl.id === 'codex-app') ? 'codex-app' : ag.agent_id;
-    const deviceAuth = !prepareOnly && ag.agent_id === 'codex' && cl.kind === 'cli' && $('chkDeviceAuth').checked;
-    const label = t(prepareOnly ? 'auth.cleaning' : 'auth.launching', { name: agentLabel(ag) });
+    const deviceAuth = ag.agent_id === 'codex' && cl.kind === 'cli' && $('chkDeviceAuth').checked;
+    const label = t('auth.launching', { name: agentLabel(ag) });
     await runLocalOp(label, async () => {
       try {
-        const res = await apiPost('/api/login', { agent: targetAgent, device_auth: deviceAuth, prepare_only: prepareOnly });
-        state.dirty = false;
-        await refresh(false);
+        const res = await apiPost('/api/login', { agent: targetAgent, device_auth: deviceAuth, relogin: Boolean(relogin) });
         if (res.ok) {
+          state.dirty = false;
+          await refresh(false);
           const r = res.result || {};
-          if (prepareOnly) {
-            setStatus(r.cleaned_conflict ? t('auth.cleaned', { name: agentLabel(ag) }) : t('auth.cleanNone', { name: agentLabel(ag) }), 'ok', false);
-          } else if (r.launched_desktop_app) {
+          if (r.launched_desktop_app) {
             setStatus(t('auth.launchedDesktop'), 'ok', false);
           } else {
             setStatus(t('auth.launchedWindow', { name: agentLabel(ag) }), 'ok', false);
@@ -1116,8 +1191,50 @@ html[lang="en"] .env-k { min-width: 82px; }
       }
     });
   };
-  $('btnOfficialLogin').addEventListener('click', () => runOfficialLoginAction(false));
-  $('btnCleanConflict').addEventListener('click', () => runOfficialLoginAction(true));
+  const runActivateOfficial = async () => {
+    const ag = currentAgentObj();
+    if (!ag || state.busy) return;
+    await runLocalOp(t('auth.switchingOfficial', { name: agentLabel(ag) }), async () => {
+      try {
+        const res = await apiPost('/api/auth/activate-official', { agent: ag.agent_id });
+        if (res.ok) {
+          state.dirty = false;
+          await refresh(false);
+          const r = res.result || {};
+          setStatus(t(r.saved_to_vault ? 'auth.switchedOfficial' : 'auth.switchedOfficialPlain', { name: agentLabel(ag) }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('auth.switchFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
+  const runActivateSavedAPIKey = async () => {
+    const ag = currentAgentObj();
+    if (!ag || state.busy) return;
+    await runLocalOp(t('auth.switchingAPIKey', { name: agentLabel(ag) }), async () => {
+      try {
+        const res = await apiPost('/api/auth/activate-apikey', { agent: ag.agent_id });
+        if (res.ok) {
+          state.dirty = false;
+          await refresh(false);
+          setStatus(t('auth.switchedAPIKey', { name: agentLabel(ag) }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('auth.switchFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
+  $('btnOfficialLogin').addEventListener('click', () => {
+    const ag = currentAgentObj();
+    runOfficialLoginAction(Boolean(ag && ag.oauth_configured));
+  });
+  $('btnActivateOfficial').addEventListener('click', runActivateOfficial);
+  $('btnActivateAPIKey').addEventListener('click', runActivateSavedAPIKey);
+  $('btnRecoverAPIKey').addEventListener('click', runActivateSavedAPIKey);
 
   ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
     $(id).addEventListener('input', () => { state.dirty = true; });
@@ -1367,7 +1484,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       $('inpBaseURL').focus();
       return;
     }
-    if (!ag.key_configured && !form.api_key) {
+    if (!ag.key_configured && !ag.saved_profile?.has_key && !form.api_key) {
       setStatus(t('status.fillTestKey'), 'err', false);
       $('inpAPIKey').focus();
       return;
@@ -1421,7 +1538,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       $('inpBaseURL').focus();
       return;
     }
-    if (!ag.key_configured && !form.api_key) {
+    if (!ag.key_configured && !ag.saved_profile?.has_key && !form.api_key) {
       setStatus(t('status.fillKey'), 'err', false);
       $('inpAPIKey').focus();
       return;

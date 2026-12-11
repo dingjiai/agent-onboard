@@ -56,12 +56,20 @@ experimental_bearer_token = "sk-legacy-plaintext"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(gotTOMLBytes), "experimental_bearer_token") || strings.Contains(string(gotTOMLBytes), "sk-first-key") {
-		t.Fatalf("config.toml must not contain bearer token or API key:\n%s", string(gotTOMLBytes))
-	}
 	doc, err := config.ParseTOMLDoc(gotTOMLBytes, "config.toml")
 	if err != nil {
 		t.Fatalf("ParseTOMLDoc written: %v", err)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "experimental_bearer_token"}); !ok || v != "sk-first-key" {
+		t.Fatalf("expected experimental_bearer_token=sk-first-key in config.toml: %+v", doc)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "requires_openai_auth"}); !ok || v != false {
+		t.Fatalf("expected requires_openai_auth=false in config.toml: %+v", doc)
+	}
+	// auth.json must remain byte-for-byte untouched by Write().
+	gotAuthBytes, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if string(gotAuthBytes) != origAuth {
+		t.Fatalf("Write() must not modify auth.json:\ngot:\n%s\nwant:\n%s", string(gotAuthBytes), origAuth)
 	}
 	if v, ok, _ := config.GetMapPath(doc, []string{"mcp_servers", "filesystem", "command"}); !ok || v != "npx" {
 		t.Fatalf("lost mcp_servers.filesystem: %+v", doc)
@@ -128,22 +136,22 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Write fresh: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("Write() must not create auth.json")
+	}
+	if paths := w.TargetPaths(); len(paths) != 1 || filepath.Base(paths[0]) != "config.toml" {
+		t.Fatalf("TargetPaths() = %v, want only [config.toml]", paths)
+	}
 	if err := w.Restore(config.RestoreOptions{}); err != nil {
 		t.Fatalf("Restore fresh: %v", err)
 	}
-	for _, f := range []string{"config.toml", "auth.json"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
-			t.Fatalf("expected newly created %s removed on Restore", f)
-		}
+	if _, err := os.Stat(filepath.Join(dir, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created config.toml removed on Restore")
 	}
 
-	// Corrupt auth.json fails closed without mutating config.toml.
+	// Corrupt config.toml fails closed; AllowEmptyModel clears stale model without writing empty string.
 	dir2 := t.TempDir()
-	origCfg := "approval_policy = \"on-request\"\n"
-	if err := os.WriteFile(filepath.Join(dir2, "config.toml"), []byte(origCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir2, "auth.json"), []byte("{corrupt"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir2, "config.toml"), []byte("[broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewCodexWriter(dir2).Write(config.WriteOptions{
@@ -151,11 +159,25 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 		APIKey:  "sk-test",
 		Model:   "gpt-5-codex",
 	}); err == nil {
-		t.Fatalf("expected corrupt auth.json to fail closed")
+		t.Fatalf("expected corrupt config.toml to fail closed")
 	}
-	afterCfg, _ := os.ReadFile(filepath.Join(dir2, "config.toml"))
-	if string(afterCfg) != origCfg {
-		t.Fatalf("config.toml mutated despite auth.json parse failure")
+
+	dir3 := t.TempDir()
+	w3 := NewCodexWriter(dir3)
+	if _, err := w3.Write(config.WriteOptions{BaseURL: "https://api.example.com/v1", APIKey: "sk-1", Model: "gpt-5-codex"}); err != nil {
+		t.Fatalf("initial write: %v", err)
+	}
+	if _, err := w3.Write(config.WriteOptions{BaseURL: "https://api.example.com/v1", APIKey: "sk-2", Model: "", AllowEmptyModel: true}); err != nil {
+		t.Fatalf("AllowEmptyModel write: %v", err)
+	}
+	raw3, _ := os.ReadFile(filepath.Join(dir3, "config.toml"))
+	doc3, _ := config.ParseTOMLDoc(raw3, "config.toml")
+	if _, hasModel := doc3["model"]; hasModel {
+		t.Fatalf("expected stale model key removed when AllowEmptyModel with empty Model, got %+v", doc3)
+	}
+	live3, err := w3.ReadLiveProfile()
+	if err != nil || live3 == nil || live3.APIKey != "sk-2" || live3.Model != "" {
+		t.Fatalf("ReadLiveProfile() = (%+v, %v), want sk-2 with empty model", live3, err)
 	}
 }
 
@@ -205,28 +227,26 @@ X-Custom-Header = "keep-me"
 	if _, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "env_key"}); ok {
 		t.Fatalf("expected conflicting env_key removed")
 	}
-	if _, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "experimental_bearer_token"}); ok {
-		t.Fatalf("expected conflicting experimental_bearer_token removed")
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "experimental_bearer_token"}); !ok || v != "sk-new-key" {
+		t.Fatalf("expected experimental_bearer_token=sk-new-key, got %v (ok=%v)", v, ok)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "requires_openai_auth"}); !ok || v != false {
+		t.Fatalf("expected requires_openai_auth=false, got %v (ok=%v)", v, ok)
 	}
 
+	// auth.json must remain completely untouched by CodexWriter.Write().
 	gotAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
-	authObj, err := config.ParseJSONObject(gotAuth, "auth.json")
-	if err != nil {
-		t.Fatalf("ParseJSONObject auth.json: %v", err)
-	}
-	if authObj["auth_mode"] != "apikey" {
-		t.Fatalf("auth_mode = %v, want apikey", authObj["auth_mode"])
-	}
-	if authObj["OPENAI_API_KEY"] != "sk-new-key" {
-		t.Fatalf("OPENAI_API_KEY = %v, want sk-new-key", authObj["OPENAI_API_KEY"])
+	if string(gotAuth) != origAuth {
+		t.Fatalf("auth.json must not be modified by Write():\ngot:  %s\nwant: %s", string(gotAuth), origAuth)
 	}
 
-	// Corrupt auth.json must surface parse error directly in ReadCurrent.
+	// ReadCurrent reads strictly from config.toml and is unaffected by corrupt auth.json.
 	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{bad-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.ReadCurrent(); err == nil || !strings.Contains(err.Error(), "auth.json") {
-		t.Fatalf("expected ReadCurrent to surface auth.json parse error, got %v", err)
+	cur, err := w.ReadCurrent()
+	if err != nil || cur.APIKey != "sk-new-key" {
+		t.Fatalf("ReadCurrent must read strictly from config.toml without touching auth.json, got cur=%+v err=%v", cur, err)
 	}
 
 	// Meta().ConflictEnvVars must include OPENAI_API_KEY and OPENAI_BASE_URL.

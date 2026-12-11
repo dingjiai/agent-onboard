@@ -19,6 +19,8 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -62,7 +64,7 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 	}
 
 	traceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "ip=1.1.1.1\ncolo=HKG\nloc=HK\n")
+		_, _ = fmt.Fprint(w, "ip=1.1.1.1\ncolo=SJC\nloc=US\n")
 	}))
 	defer traceSrv.Close()
 	origURLs := defaultProbeURLs
@@ -116,12 +118,15 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 	if _, stillSet := cmdutil.LookupEnv(gotEnv, "OPENAI_API_KEY"); stillSet {
 		t.Fatalf("expected OPENAI_API_KEY to be stripped from login env")
 	}
-	if !res.CleanedConflict || res.AuthStatus.State != config.CredOfficialOAuth {
+	if !res.CleanedConflict || !res.SavedToVault || res.AuthStatus.State != config.CredOfficialOAuth {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	joinedWarn := strings.Join(res.Warnings, "\n")
-	if !strings.Contains(joinedWarn, "reg delete") || !strings.Contains(joinedWarn, "HK") || strings.Contains(joinedWarn, "ANTHROPIC_API_KEY") {
+	if !strings.Contains(joinedWarn, "reg delete") || strings.Contains(joinedWarn, "ANTHROPIC_API_KEY") {
 		t.Fatalf("unexpected warnings: %s", joinedWarn)
+	}
+	if saved, sErr := profile.Load(eng.AppHome, "codex"); sErr != nil || saved == nil || saved.APIKey != "sk-relay" {
+		t.Fatalf("expected live API key snapshotted into vault before official login, got saved=%+v err=%v", saved, sErr)
 	}
 }
 
@@ -315,5 +320,239 @@ func TestRunLoginCLINonTTYGuard(t *testing.T) {
 	}
 	if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{AgentID: "codex", PrepareOnly: true}); err != nil {
 		t.Fatalf("expected non-TTY RunLoginCLI with --prepare-only to succeed, got %v", err)
+	}
+}
+
+func TestRunOfficialLoginNetworkAndGeoHardGateNoConfigTouch(t *testing.T) {
+	cases := []struct {
+		name      string
+		probe     netutil.EndpointProbeResult
+		wantCode  string
+		wantMatch string
+	}{
+		{
+			name:      "unreachable_no_vpn",
+			probe:     netutil.EndpointProbeResult{Reachable: false, ErrorCategory: "timeout", ErrorDetail: "i/o timeout"},
+			wantCode:  "official_login_network_blocked",
+			wantMatch: "VPN",
+		},
+		{
+			name:      "geo_blocked_hk",
+			probe:     netutil.EndpointProbeResult{Reachable: true, ExitLoc: "HK", GeoBlocked: true},
+			wantCode:  "official_login_geo_blocked",
+			wantMatch: "HK",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newLoginTestEngine(t)
+			eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "codex" {
+					return `C:\managed\codex.cmd`, "0.2.0", true
+				}
+				return "", "", false
+			}
+			cw := codex.NewCodexWriter(eng.AgentHomes["codex"])
+			if _, err := cw.Write(config.WriteOptions{
+				BaseURL:  "https://relay.example.com/v1",
+				APIKey:   "sk-must-not-touch",
+				Model:    "gpt-5.4",
+				TargetOS: "windows",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := filepath.Join(eng.AgentHomes["codex"], "config.toml")
+			beforeBytes, _ := os.ReadFile(cfgPath)
+
+			origProbe := networkProbeFn
+			t.Cleanup(func() { networkProbeFn = origProbe })
+			networkProbeFn = func(_ context.Context, _ string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
+				return tc.probe
+			}
+
+			execCalled := false
+			spawnCalled := false
+			eng.LoginExecFn = func(_ context.Context, _ string, _, _ []string) error { execCalled = true; return nil }
+			eng.LaunchWorkspaceFn = func(_ WorkspaceLaunchRequest) error { spawnCalled = true; return nil }
+
+			_, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+				AgentID:     "codex",
+				SpawnWindow: true,
+			})
+			var ue *ui.UserError
+			if !errors.As(err, &ue) || ue.Code != tc.wantCode || !strings.Contains(ue.Title+ue.Cause, tc.wantMatch) {
+				t.Fatalf("expected UserError code=%s containing %q, got %+v", tc.wantCode, tc.wantMatch, err)
+			}
+			if execCalled || spawnCalled {
+				t.Fatalf("hard gate must not spawn or exec login process")
+			}
+			afterBytes, _ := os.ReadFile(cfgPath)
+			if string(afterBytes) != string(beforeBytes) {
+				t.Fatalf("hard gate must leave config.toml untouched")
+			}
+		})
+	}
+}
+
+func TestActivateOfficialAndSavedAPIKeySymmetricSwitchWithEmptyModelAndHTTP(t *testing.T) {
+	eng := newLoginTestEngine(t)
+	codexHome := eng.AgentHomes["codex"]
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed hand-edited config.toml WITHOUT model + LAN http:// BaseURL + non-sk bearer token,
+	// alongside an existing official OAuth auth.json.
+	origAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-live-acc"}}`
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(origAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handTOML := "model_provider = \"custom\"\n[model_providers.custom]\nname = \"custom\"\nbase_url = \"http://192.168.1.99:8000/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"custom-lan-token-12345\"\nrequires_openai_auth = false\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(handTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Switch to Official (<10ms local projection): snapshots hand-edited no-model profile into vault.
+	swOff, err := eng.ActivateOfficialAuth(context.Background(), "codex")
+	if err != nil {
+		t.Fatalf("ActivateOfficialAuth failed: %v", err)
+	}
+	if !swOff.SavedToVault || swOff.AuthStatus.State != config.CredOfficialOAuth || !swOff.AuthStatus.OAuthPresent {
+		t.Fatalf("unexpected ActivateOfficialAuth result: %+v", swOff)
+	}
+	prof, err := profile.Load(eng.AppHome, "codex")
+	if err != nil || prof == nil || prof.APIKey != "custom-lan-token-12345" || prof.Model != "" || !prof.AllowInsecureHTTP {
+		t.Fatalf("expected vault snapshot with empty model & AllowInsecureHTTP=true, got prof=%+v err=%v", prof, err)
+	}
+	// auth.json must be byte-for-byte untouched.
+	gotAuth, _ := os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if string(gotAuth) != origAuth {
+		t.Fatalf("auth.json mutated during ActivateOfficialAuth")
+	}
+
+	// 2. Switch back to Saved API Key (<10ms local projection): restores without writing model="".
+	swKey, err := eng.ActivateSavedAPIKey(context.Background(), "codex-app")
+	if err != nil {
+		t.Fatalf("ActivateSavedAPIKey failed: %v", err)
+	}
+	if swKey.AuthStatus.State != config.CredAPIKey || !swKey.AuthStatus.OAuthPresent || !swKey.AuthStatus.KeyConfigured {
+		t.Fatalf("unexpected ActivateSavedAPIKey result: %+v", swKey)
+	}
+	rawCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	doc, _ := config.ParseTOMLDoc(rawCfg, "config.toml")
+	if _, hasModel := doc["model"]; hasModel {
+		t.Fatalf("ActivateSavedAPIKey must not write dirty empty model key: %+v", doc)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"model_providers", "custom", "experimental_bearer_token"}); !ok || v != "custom-lan-token-12345" {
+		t.Fatalf("restored bearer token mismatch: %+v", doc)
+	}
+}
+
+func TestConfigureRestoreDeletesVaultAndBaseURLChangeRefusesKeyReuse(t *testing.T) {
+	eng := newLoginTestEngine(t)
+	cw := codex.NewCodexWriter(eng.AgentHomes["codex"])
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL:  "https://relay-a.example.com/v1",
+		APIKey:   "sk-secret-a",
+		Model:    "gpt-5.4",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.Save(eng.AppHome, profile.SavedProfile{
+		AgentID: "codex",
+		BaseURL: "https://relay-a.example.com/v1",
+		APIKey:  "sk-secret-a",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Strip live config to verify vault fallback still enforces strict BaseURL match.
+	if _, err := cw.PrepareOfficialLogin(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.prepareConfigureDirectInternal(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: "https://relay-b.example.com/v1",
+		APIKey:  "",
+	}, true); err == nil {
+		t.Fatalf("expected BaseURL change with empty APIKey to be rejected when falling back to vault")
+	}
+
+	// Explicit configure --restore must delete profiles/codex.json.
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure(--restore) failed: %v", err)
+	}
+	if p, err := profile.Load(eng.AppHome, "codex"); err != nil || p != nil {
+		t.Fatalf("expected vault profile deleted after explicit restore, got p=%+v err=%v", p, err)
+	}
+}
+
+func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
+	eng := newLoginTestEngine(t)
+	codexHome := eng.AgentHomes["codex"]
+	cw := codex.NewCodexWriter(codexHome)
+	if _, err := cw.Write(config.WriteOptions{BaseURL: "https://relay.example.com/v1", APIKey: "sk-fast-1", Model: "gpt-5.4", TargetOS: "windows"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-fast"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-TTY `agent-onboard login --agent codex` must take <10ms fast path without invoking LoginExecFn.
+	execCalled := false
+	eng.LoginExecFn = func(_ context.Context, _ string, _, _ []string) error { execCalled = true; return nil }
+	if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{AgentID: "codex"}); err != nil {
+		t.Fatalf("RunLoginCLI fast path failed: %v", err)
+	}
+	if execCalled {
+		t.Fatalf("fast path must not invoke external login process")
+	}
+	if st, err := cw.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
+		t.Fatalf("expected CredOfficialOAuth after fast path, got st=%+v err=%v", st, err)
+	}
+	if p, _ := profile.Load(eng.AppHome, "codex"); p == nil || p.APIKey != "sk-fast-1" {
+		t.Fatalf("expected API key saved to vault during fast path, got %+v", p)
+	}
+
+	// Uninstall codex while codex-app is still installed -> must KEEP profiles/codex.json.
+	codexAdp, _ := eng.registry().Get("codex")
+	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return true, "Microsoft Store (OpenAI.Codex_1.0)" }
+	codexDir := filepath.Join(eng.AppHome, "agents", "codex", "npm")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(codexDir, "codex.cmd"), []byte("codex"), 0o755)
+	st := state.New(eng.Version)
+	ag := st.EnsureAgent("codex")
+	ag.ManagedInstall = true
+	ag.InstallDir = codexDir
+	comp := st.EnsureCompanion(ComponentIDCodexApp)
+	comp.AgentID = "codex"
+	comp.PackageName = "OpenAI.Codex_1.0"
+	if err := state.Save(eng.AppHome, st); err != nil {
+		t.Fatal(err)
+	}
+	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+		if name == "codex" {
+			return filepath.Join(codexDir, "codex.cmd"), "0.2.0", true
+		}
+		return "", "", false
+	}
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true}); err != nil {
+		t.Fatalf("uninstall --target codex failed: %v", err)
+	}
+	if p, _ := profile.Load(eng.AppHome, "codex"); p == nil {
+		t.Fatalf("expected profiles/codex.json preserved while codex-app remains installed")
+	}
+
+	// Full uninstall --all must wipe profiles/ completely.
+	eng.DetectOpts.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) { return "", "", false }
+	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return false, "" }
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("uninstall --all failed: %v", err)
+	}
+	if profile.HasAny(eng.AppHome) {
+		t.Fatalf("expected profiles/ wiped after uninstall --all")
 	}
 }

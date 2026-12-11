@@ -367,6 +367,7 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 		"agents",
 		"companions",
 		"runtimes",
+		"profiles",
 		"cache",
 		"logs",
 		"state.json",

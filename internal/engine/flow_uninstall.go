@@ -12,6 +12,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -184,6 +185,9 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		if uninstallAll || !otherVariantInstalled {
 			if err := e.restoreAdaptersBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
+			}
+			if !uninstallAll && singleAdapter != nil {
+				_ = profile.Delete(e.AppHome, singleAdapter.Meta().ID)
 			}
 		}
 
@@ -437,6 +441,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			if err := e.restoreAdaptersBackups([]agent.Adapter{cliAdapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
 			}
+			_ = profile.Delete(e.AppHome, agentID)
 		}
 		if mdir := e.managedInstallDirForAdapter(cliAdapter); mdir != "" {
 			if info, sErr := os.Stat(mdir); sErr == nil && info.IsDir() {
@@ -480,6 +485,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			if err := e.restoreAdaptersBackups([]agent.Adapter{compAdapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
 			}
+			_ = profile.Delete(e.AppHome, agentID)
 			e.UI.OK(i18n.Tf("已卸载受管 %s。", "Uninstalled managed %s.", displayName))
 		} else {
 			e.UI.OK(i18n.Tf("已卸载受管 %s（同助手 CLI 仍在机，共享配置已保留）。", "Uninstalled managed %s (shared config preserved because the CLI is still installed).", displayName))

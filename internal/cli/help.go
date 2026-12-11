@@ -257,12 +257,14 @@ Options:
 
 func printLoginHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard login [选项]
-补齐底座、备份并清理冲突第三方 Key 后启动官方 OAuth 登录：
+若本机已存在官方 OAuth 凭证则 <10ms 秒切回官方账号（原 API Key 自动快照进保险箱）；否则经 1.5s 连通性/地区检测后启动官方 OAuth 登录：
   --agent <名称>     目标助手：codex / codex-app / claude
+  --relogin          忽略本地已有官方凭证，强制重新登录或切换官方账号
   --device-auth      Codex 设备码登录（codex login --device-auth）
-  --prepare-only     仅清理冲突配置并预检，不拉起登录进程`, `Usage: agent-onboard login [options]
-Ensure baseline, clear conflicting third-party keys, and launch official OAuth login:
+  --prepare-only     仅备份并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
+Switches back to an existing local official OAuth session in <10ms (saving any active API Key to the local vault), or checks reachability/region (1.5s) and launches official OAuth login:
   --agent <name>     Target assistant: codex / codex-app / claude
+  --relogin          Ignore existing local OAuth session and force a fresh official login
   --device-auth      Use device-code auth for Codex (codex login --device-auth)
-  --prepare-only     Only clear conflicts and run preflight without launching login`))
+  --prepare-only     Only back up and clear third-party routing without launching login`))
 }

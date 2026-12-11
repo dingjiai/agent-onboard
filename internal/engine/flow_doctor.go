@@ -218,6 +218,9 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 							if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
 								snap.Configured, det.Configured = true, true
 							}
+							if authSt.OAuthPresent || authSt.KeyConfigured {
+								snap.ConfigExists = true
+							}
 							if authSt.State == config.CredConflict {
 								det.CheckItems = append(det.CheckItems, detect.CheckItem{
 									ID:     "auth_conflict:" + adapter.Meta().ID,
@@ -227,6 +230,11 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 									Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
 								})
 							}
+						}
+					}
+					if live := e.readLiveProfileFromWriter(w); live != nil {
+						if strings.TrimSpace(live.APIKey) != "" && e.UI != nil {
+							e.UI.RegisterSecret(live.APIKey)
 						}
 					}
 					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {

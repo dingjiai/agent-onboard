@@ -344,8 +344,8 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
 		t.Fatalf("expected config.toml written: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); err != nil {
-		t.Fatalf("expected auth.json written: %v", err)
+	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected auth.json NOT created by CodexWriter.Write(): %v", err)
 	}
 
 	// 2. Explicit `verify` must call /responses and succeed.
@@ -1316,5 +1316,10 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 	// 4. `login --agent claude --device-auth` must fail fast at parse time.
 	if _, err := Parse([]string{"login", "--agent", "claude", "--device-auth"}); err == nil {
 		t.Fatal("expected `login --agent claude --device-auth` to fail")
+	}
+
+	// 5. `login --relogin` parses cleanly.
+	if inv, err := Parse([]string{"login", "--agent", "codex", "--relogin"}); err != nil || !inv.Login.Relogin {
+		t.Fatalf("expected `login --relogin` to set Relogin=true, got inv=%+v err=%v", inv, err)
 	}
 }

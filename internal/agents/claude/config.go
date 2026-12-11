@@ -23,6 +23,7 @@ var (
 	_ config.BaselineWriter        = (*ClaudeWriter)(nil)
 	_ config.AuthInspector         = (*ClaudeWriter)(nil)
 	_ config.OfficialLoginPreparer = (*ClaudeWriter)(nil)
+	_ config.LiveProfileReader     = (*ClaudeWriter)(nil)
 )
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
@@ -183,7 +184,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 
 	var (
 		warnings            []string
-		settingsCreatedKeys = []string{"env.ANTHROPIC_BASE_URL", "env.ANTHROPIC_MODEL", "model"}
+		settingsCreatedKeys = []string{"env.ANTHROPIC_BASE_URL"}
 	)
 	if opts.AuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
@@ -215,11 +216,17 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
 	}
 
-	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
-		return nil, err
-	}
-	if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
-		return nil, err
+	if opts.Model != "" {
+		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
+			return nil, err
+		}
+		if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
+			return nil, err
+		}
+		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_MODEL", "model")
+	} else {
+		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
+		config.DeleteMapPath(settingsObj, []string{"model"})
 	}
 	if opts.GitBashPath != "" {
 		if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, opts.GitBashPath); err != nil {
@@ -492,42 +499,36 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	})
 }
 
-// ReadCurrent reads active Claude Code connection settings and AuthMode from settings.json.
-func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
+func (w *ClaudeWriter) readSettingsProfile() (*config.CurrentConfig, bool, string, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, err
+		return nil, false, "", err
 	}
 	settingsPath := filepath.Join(home, settingsFileName)
 	raw, exists, err := config.ReadOptional(settingsPath)
 	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+		return nil, false, settingsPath, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
 	}
 	if !exists {
-		return nil, &ui.UserError{
-			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
-			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", settingsPath),
-			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
-		}
+		return nil, false, settingsPath, nil
 	}
-
 	obj, err := config.ParseJSONObject(raw, settingsFileName)
 	if err != nil {
-		return nil, err
+		return nil, true, settingsPath, err
 	}
 	baseURL, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_BASE_URL"})
 	if err != nil {
-		return nil, err
+		return nil, true, settingsPath, err
 	}
 	apiKey, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"})
 	if err != nil {
-		return nil, err
+		return nil, true, settingsPath, err
 	}
 	authMode := config.AuthModeXAPIKey
 	if apiKey == "" {
 		apiKey, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 		if err != nil {
-			return nil, err
+			return nil, true, settingsPath, err
 		}
 		if apiKey != "" {
 			authMode = config.AuthModeBearer
@@ -536,22 +537,50 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 
 	model, err := readStringMapPath(obj, []string{"model"})
 	if err != nil {
-		return nil, err
+		return nil, true, settingsPath, err
 	}
 	if model == "" {
 		model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"})
 		if err != nil {
-			return nil, err
+			return nil, true, settingsPath, err
 		}
 	}
 	gitBashPath, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
 
-	cfg := &config.CurrentConfig{
+	return &config.CurrentConfig{
 		BaseURL:     baseURL,
 		APIKey:      apiKey,
 		Model:       model,
 		AuthMode:    authMode,
 		GitBashPath: gitBashPath,
+	}, true, settingsPath, nil
+}
+
+// ReadLiveProfile permissively reads BaseURL + APIKey/AuthToken (and optional Model)
+// from settings.json. Returns (nil, nil) if missing or incomplete.
+func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
+	cfg, exists, _, err := w.readSettingsProfile()
+	if err != nil || !exists || cfg == nil {
+		return nil, err
+	}
+	if cfg.BaseURL == "" || cfg.APIKey == "" {
+		return nil, nil
+	}
+	return cfg, nil
+}
+
+// ReadCurrent reads active Claude Code connection settings and AuthMode from settings.json.
+func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	cfg, exists, settingsPath, err := w.readSettingsProfile()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, &ui.UserError{
+			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", settingsPath),
+			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
+		}
 	}
 	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
 		return nil, &ui.UserError{
@@ -580,7 +609,7 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		return config.ParseJSONObject(raw, name)
 	}
 	var baseURL, model string
-	var hasAPIKey, oauthPresent bool
+	var hasAPIKey, envOAuth, fileOAuth bool
 	if obj, err := readJSON(filepath.Join(home, settingsFileName), settingsFileName); err != nil {
 		return config.AuthStatus{}, err
 	} else if obj != nil {
@@ -588,7 +617,7 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		envVal := func(k string) string { s, _ := env[k].(string); return strings.TrimSpace(s) }
 		baseURL = envVal("ANTHROPIC_BASE_URL")
 		hasAPIKey = envVal("ANTHROPIC_API_KEY") != "" || envVal("ANTHROPIC_AUTH_TOKEN") != ""
-		oauthPresent = envVal("CLAUDE_CODE_OAUTH_TOKEN") != ""
+		envOAuth = envVal("CLAUDE_CODE_OAUTH_TOKEN") != ""
 		if v, _ := obj["model"].(string); strings.TrimSpace(v) != "" {
 			model = strings.TrimSpace(v)
 		} else {
@@ -600,20 +629,26 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 	} else if oauth, ok := obj["claudeAiOauth"].(map[string]any); ok {
 		acc, _ := oauth["accessToken"].(string)
 		ref, _ := oauth["refreshToken"].(string)
-		oauthPresent = oauthPresent || strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
+		fileOAuth = strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
 	}
-	if !oauthPresent {
+	if !fileOAuth {
 		if obj, err := readJSON(w.stateFilePath(), stateFileName); err != nil {
 			return config.AuthStatus{}, err
 		} else if acct, ok := obj["oauthAccount"].(map[string]any); ok && hasActiveOAuthAccount(acct) {
-			oauthPresent = true
+			fileOAuth = true
 		}
 	}
+	oauthPresent := envOAuth || fileOAuth
 	st := config.AuthStatus{State: config.CredUnconfigured, BaseURL: baseURL, Model: model, KeyConfigured: hasAPIKey, OAuthPresent: oauthPresent}
 	switch {
+	case envOAuth && hasAPIKey:
+		st.State = config.CredConflict
+		st.ConflictReason = i18n.T("settings.json 中同时存在 CLAUDE_CODE_OAUTH_TOKEN 与 API Key 配置，可能导致鉴权冲突。", "settings.json contains both CLAUDE_CODE_OAUTH_TOKEN and an API Key, which may cause auth conflicts.")
+	case hasAPIKey && baseURL != "":
+		st.State = config.CredAPIKey
 	case oauthPresent && (hasAPIKey || baseURL != ""):
 		st.State = config.CredConflict
-		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
+		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与不完整的自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with incomplete custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
 	case oauthPresent:
 		st.State = config.CredOfficialOAuth
 	case hasAPIKey:

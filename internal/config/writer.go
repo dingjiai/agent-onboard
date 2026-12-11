@@ -28,16 +28,17 @@ type DefaultPreview struct {
 // WriteOptions holds the connection elements, authentication mode, and platform facts
 // to apply to a client configuration.
 type WriteOptions struct {
-	BaseURL     string
-	APIKey      string
-	Model       string
-	TargetOS    string
-	AuthMode    AuthMode
-	GitBashPath string
+	BaseURL         string
+	APIKey          string
+	Model           string
+	TargetOS        string
+	AuthMode        AuthMode
+	GitBashPath     string
+	AllowEmptyModel bool
 }
 
 // NormalizeWriteOptions trims whitespace from all WriteOptions fields and validates
-// that BaseURL, APIKey, and Model are non-empty.
+// that BaseURL and APIKey are non-empty (and Model unless AllowEmptyModel is true).
 func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
 	opts.APIKey = strings.TrimSpace(opts.APIKey)
@@ -45,7 +46,10 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
 	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
 	opts.GitBashPath = strings.TrimSpace(opts.GitBashPath)
-	if opts.BaseURL == "" || opts.APIKey == "" || opts.Model == "" {
+	if opts.BaseURL == "" || opts.APIKey == "" || (!opts.AllowEmptyModel && opts.Model == "") {
+		if opts.AllowEmptyModel {
+			return opts, errors.New(i18n.T("BaseURL 和 APIKey 均不能为空", "BaseURL and APIKey must both be non-empty"))
+		}
 		return opts, errors.New(i18n.T("BaseURL、APIKey 和 Model 均不能为空", "BaseURL, APIKey, and Model must all be non-empty"))
 	}
 	return opts, nil
@@ -116,6 +120,13 @@ type AuthInspector interface {
 // before official OAuth login while preserving platform baselines.
 type OfficialLoginPreparer interface {
 	PrepareOfficialLogin() (*WriteResult, error)
+}
+
+// LiveProfileReader reads the currently active on-disk API key profile permissively
+// (requiring BaseURL and APIKey, allowing an empty Model) so hand-edited configs can
+// be snapshotted losslessly before switching to official OAuth.
+type LiveProfileReader interface {
+	ReadLiveProfile() (*CurrentConfig, error)
 }
 
 // Writer is the unified 7-method configuration contract implemented per AI coding client.

@@ -327,8 +327,8 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		if err := os.MkdirAll(eng.AgentHomes["codex"], 0o755); err != nil {
 			t.Fatalf("mkdir codex home: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(eng.AgentHomes["codex"], "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-conflict-en-123456"}`), 0o600); err != nil {
-			t.Fatalf("write conflicting auth.json: %v", err)
+		if err := os.WriteFile(filepath.Join(eng.AgentHomes["codex"], "config.toml"), []byte("model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-conflict-en-123456\"\nrequires_openai_auth = false\n"), 0o600); err != nil {
+			t.Fatalf("write conflicting config.toml: %v", err)
 		}
 		loginRes, err := eng.RunOfficialLogin(context.Background(), engine.OfficialLoginOptions{
 			AgentID:          "codex",

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -189,7 +190,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		case "8":
 			invalidAttempts = 0
-			if err := e.RunLoginCLI(ctx, OfficialLoginOptions{}); err != nil {
+			if err := e.runMenuOfficialLogin(ctx); err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
 			}
 			e.printModularMenuReturnHint()
@@ -205,6 +206,52 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 	}
 	e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 	return nil
+}
+
+func (e *Engine) runMenuOfficialLogin(ctx context.Context) error {
+	targetID, ok, err := e.resolveCLIAgentOrPrompt("", false)
+	if err != nil || !ok {
+		return err
+	}
+	if adapter, aErr := e.resolveLoginAdapter(targetID); aErr == nil && adapter != nil {
+		deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
+		if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
+			if insp, ok := w.(config.AuthInspector); ok {
+				if st, iErr := insp.InspectAuth(); iErr == nil && st.OAuthPresent {
+					if st.State == config.CredOfficialOAuth {
+						e.UI.Info(i18n.Tf("%s 当前已处于官方账号登录状态。", "%s is already signed in with an official account.", adapter.Meta().DisplayName))
+						relogin, cErr := e.UI.Confirm(i18n.T("是否重新登录或切换其他官方账号？(y/N): ", "Sign in again or switch official account? (y/N): "))
+						if cErr != nil || !relogin {
+							return cErr
+						}
+						return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
+					}
+					e.UI.Println(i18n.Tf(
+						"\n检测到本地已有 %s 官方账号凭证，请选择操作：\n  [1] 直接秒切回本地已登录官方账号（推荐，无需重新登录，原 API Key 自动存入保险箱）\n  [2] 重新登录 / 切换其他官方账号（将进行连通性检测并打开登录流程）\n  [0] 返回",
+						"\nExisting local %s official OAuth session detected:\n  [1] Switch back immediately (recommended, no re-login; current API Key saved to vault)\n  [2] Re-login / switch official account (checks connectivity and launches login)\n  [0] Back",
+						adapter.Meta().DisplayName,
+					))
+					raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
+					if pErr != nil {
+						return nil
+					}
+					switch strings.TrimSpace(raw) {
+					case "0":
+						return nil
+					case "2":
+						return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
+					default:
+						if _, swErr := e.ActivateOfficialAuth(ctx, targetID); swErr != nil {
+							return swErr
+						}
+						e.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号。", "Saved your API Key and switched to the local %s official account.", adapter.Meta().DisplayName))
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID})
 }
 
 func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
