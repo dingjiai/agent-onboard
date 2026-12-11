@@ -1,0 +1,539 @@
+package catalog
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+)
+
+// DriverKind identifies the installation and probing backend for a GlobalCatalog component.
+type DriverKind string
+
+const (
+	DriverNpm         DriverKind = "npm"
+	DriverMSStore     DriverKind = "msstore"
+	DriverPortableZip DriverKind = "portable-zip"
+	DriverPortableGit DriverKind = "portable-git"
+)
+
+// ComponentRole distinguishes primary AI assistant targets from shared runtime/recommended tools.
+type ComponentRole string
+
+const (
+	RoleApp     ComponentRole = "app"
+	RoleRuntime ComponentRole = "runtime"
+)
+
+// TargetKind distinguishes terminal CLI targets from desktop GUI applications.
+type TargetKind string
+
+const (
+	TargetKindCLI TargetKind = "cli"
+	TargetKindApp TargetKind = "app"
+)
+
+// Canonical environment states for Card 1 (strict 3-state iron law).
+const (
+	EnvStateMissing  = "missing"
+	EnvStateOutdated = "outdated"
+	EnvStateLatest   = "latest"
+)
+
+// Canonical component / target IDs.
+const (
+	ComponentCodexCLI  = "codex-cli"
+	ComponentCodexApp  = "codex-app"
+	ComponentClaudeCLI = "claude-cli"
+	ComponentNode      = "node"
+	ComponentGit       = "git"
+	ComponentPwsh      = "pwsh"
+	ComponentWT        = "wt"
+
+	AuthScopeCodex     = "codex"
+	AuthScopeClaudeCLI = "claude-cli"
+)
+
+// Verified pinned release constants for deterministic, zero-metadata-dependency installs.
+const (
+	PinnedNodeLTSBaseline = "26.15.0"
+
+	PinnedGitTag         = "v2.56.1.windows.2"
+	PinnedGitVersion     = "2.56.1.2"
+	PinnedGitSHA256AMD64 = "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391"
+	PinnedGitSHA256ARM64 = "6f417e0941afd7fb2db81ffea2984bb77b8df23e595cb183bc38fb3b6d43e30e"
+
+	PinnedPwshTag         = "v7.7.1"
+	PinnedPwshVersion     = "7.7.1"
+	PinnedPwshSHA256AMD64 = "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48"
+	PinnedPwshSHA256ARM64 = "b0717912547d5ec7c1cf02ab61543fe1034ac6d1e91a4bba96d317cab5b9fe42"
+
+	StoreProductIDCodexApp = "9PLM9XGG6VKS"
+	StoreProductIDWT       = "9N0DX20HK701"
+
+	AppxNameCodexApp = "OpenAI.Codex"
+	AppxNameWT       = "Microsoft.WindowsTerminal"
+)
+
+// Mirror pools for portable runtime downloads (single source of truth).
+var (
+	DefaultNodeMirrors = []string{
+		"https://nodejs.org/dist",
+		"https://npmmirror.com/mirrors/node",
+		"https://mirrors.cloud.tencent.com/nodejs-release",
+		"https://mirrors.tuna.tsinghua.edu.cn/nodejs-release",
+	}
+	DefaultGitMirrors = []string{
+		"https://github.com/git-for-windows/git/releases/download",
+		"https://registry.npmmirror.com/-/binary/git-for-windows",
+		"https://npmmirror.com/mirrors/git-for-windows",
+	}
+	DefaultPwshMirrors = []string{
+		"https://github.com/PowerShell/PowerShell/releases/download",
+		"https://ghfast.top/https://github.com/PowerShell/PowerShell/releases/download",
+		"https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download",
+	}
+)
+
+// ComponentSpec defines a single component in GlobalCatalog (single source of truth
+// for probing, version comparison, mirror racing, installation, update, and uninstall).
+type ComponentSpec struct {
+	ID            string
+	DisplayName   string
+	Role          ComponentRole
+	Driver        DriverKind
+	Platforms     []string
+	BinaryName    string
+	ManagedSubdir string
+
+	// npm driver fields
+	NpmPackage string
+
+	// portable-zip / portable-git driver fields
+	PinnedVersion    string
+	PinnedTag        string
+	Mirrors          []string
+	PinnedSHA256     map[string]string
+	StripTopDir      bool
+	PathSubdir       string
+	DynamicRemoteVer bool
+
+	// msstore driver fields
+	StoreProductID      string
+	AppxPackageName     string
+	MainPackageKeywords []string
+	DirectFallbackBase  string
+}
+
+// SupportsPlatform reports whether this component is applicable on goos (empty means all).
+func (c ComponentSpec) SupportsPlatform(goos string) bool {
+	return supportsPlatform(c.Platforms, goos)
+}
+
+// DepRequirement declares a required runtime dependency and its minimum launch version floor.
+type DepRequirement struct {
+	ComponentID string
+	MinVersion  string
+}
+
+// RecommendedDep declares an optional recommended dependency and its rationale for a Target.
+type RecommendedDep struct {
+	ComponentID string
+	ReasonZH    string
+	ReasonEN    string
+}
+
+// Reason returns the localized recommendation rationale.
+func (r RecommendedDep) Reason() string {
+	return i18n.T(r.ReasonZH, r.ReasonEN)
+}
+
+// TargetRecipe defines a first-class flat target_id, its visual group metadata,
+// authentication scope, required dependencies, and orthogonal recommended dependencies.
+type TargetRecipe struct {
+	ID              string
+	GroupID         string
+	GroupName       string
+	DisplayName     string
+	ShortDescZH     string
+	ShortDescEN     string
+	Kind            TargetKind
+	Platforms       []string
+	MainComponentID string
+	AuthScope       string
+	SharedAuthNote  bool
+	SupportsDevAuth bool
+	RequiredDeps    []DepRequirement
+	RecommendedDeps []RecommendedDep
+}
+
+// ShortDesc returns the localized short description of the target.
+func (t TargetRecipe) ShortDesc() string {
+	return i18n.T(t.ShortDescZH, t.ShortDescEN)
+}
+
+// SupportsPlatform reports whether this target is applicable on goos (empty means all).
+func (t TargetRecipe) SupportsPlatform(goos string) bool {
+	return supportsPlatform(t.Platforms, goos)
+}
+
+func supportsPlatform(platforms []string, goos string) bool {
+	if len(platforms) == 0 {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(goos))
+	if norm == "" {
+		return true
+	}
+	for _, p := range platforms {
+		if strings.EqualFold(strings.TrimSpace(p), norm) {
+			return true
+		}
+	}
+	return false
+}
+
+// ComponentEval is the minimal evaluation snapshot of a single component used by
+// ComputeTargetEnvState.
+type ComponentEval struct {
+	Installed       bool
+	Version         string
+	UpdateAvailable bool
+}
+
+// RequiredDepEval pairs a required dependency's detected state with its MinVersion floor.
+type RequiredDepEval struct {
+	ComponentEval
+	MinVersion string
+}
+
+// MeetsMin reports whether this required dependency is installed and satisfies MinVersion.
+func (d RequiredDepEval) MeetsMin() bool {
+	if !d.Installed {
+		return false
+	}
+	return MeetsMinVersion(d.Version, d.MinVersion)
+}
+
+// TargetEvalInput aggregates main program, required dependencies, and recommended dependencies
+// for pure 3-state Card 1 computation. RecommendedDeps are intentionally ignored by the state machine.
+type TargetEvalInput struct {
+	Main            ComponentEval
+	RequiredDeps    []RequiredDepEval
+	RecommendedDeps []ComponentEval
+}
+
+// ComputeTargetEnvState implements the strict 3-state Card 1 iron law over
+// R = RequiredDeps ∪ {Main}. Recommended dependencies are strictly orthogonal and
+// never affect envState or canLaunch.
+func ComputeTargetEnvState(in TargetEvalInput) (envState string, canLaunch bool) {
+	if !in.Main.Installed {
+		return EnvStateMissing, false
+	}
+	for _, dep := range in.RequiredDeps {
+		if !dep.MeetsMin() {
+			return EnvStateMissing, false
+		}
+	}
+	if in.Main.UpdateAvailable {
+		return EnvStateOutdated, true
+	}
+	for _, dep := range in.RequiredDeps {
+		if dep.UpdateAvailable {
+			return EnvStateOutdated, true
+		}
+	}
+	return EnvStateLatest, true
+}
+
+// ResolveAlias maps short CLI aliases ("codex", "claude", "git-bash") to canonical
+// catalog / target IDs ("codex-cli", "claude-cli", "git").
+func ResolveAlias(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "codex":
+		return ComponentCodexCLI
+	case "claude":
+		return ComponentClaudeCLI
+	case "git-bash":
+		return ComponentGit
+	default:
+		return norm
+	}
+}
+
+var (
+	catalogOrder = []string{
+		ComponentCodexCLI,
+		ComponentClaudeCLI,
+		ComponentCodexApp,
+		ComponentNode,
+		ComponentGit,
+		ComponentPwsh,
+		ComponentWT,
+	}
+
+	globalCatalog = map[string]ComponentSpec{
+		ComponentCodexCLI: {
+			ID:               ComponentCodexCLI,
+			DisplayName:      "Codex CLI",
+			Role:             RoleApp,
+			Driver:           DriverNpm,
+			BinaryName:       "codex",
+			ManagedSubdir:    "agents/codex-cli/npm",
+			NpmPackage:       "@openai/codex",
+			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			DynamicRemoteVer: true,
+		},
+		ComponentClaudeCLI: {
+			ID:               ComponentClaudeCLI,
+			DisplayName:      "Claude Code",
+			Role:             RoleApp,
+			Driver:           DriverNpm,
+			BinaryName:       "claude",
+			ManagedSubdir:    "agents/claude-cli/npm",
+			NpmPackage:       "@anthropic-ai/claude-code",
+			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			DynamicRemoteVer: true,
+		},
+		ComponentCodexApp: {
+			ID:                  ComponentCodexApp,
+			DisplayName:         "Codex App",
+			Role:                RoleApp,
+			Driver:              DriverMSStore,
+			Platforms:           []string{"windows"},
+			StoreProductID:      StoreProductIDCodexApp,
+			AppxPackageName:     AppxNameCodexApp,
+			MainPackageKeywords: []string{"openai", "codex", "chatgpt"},
+			DirectFallbackBase:  "https://persistent.oaistatic.com/codex-app-prod",
+			DynamicRemoteVer:    true,
+		},
+		ComponentNode: {
+			ID:               ComponentNode,
+			DisplayName:      "Node.js",
+			Role:             RoleRuntime,
+			Driver:           DriverPortableZip,
+			BinaryName:       "node",
+			ManagedSubdir:    "runtimes/node",
+			PinnedVersion:    PinnedNodeLTSBaseline,
+			Mirrors:          slices.Clone(DefaultNodeMirrors),
+			StripTopDir:      true,
+			DynamicRemoteVer: true,
+		},
+		ComponentGit: {
+			ID:            ComponentGit,
+			DisplayName:   "Git",
+			Role:          RoleRuntime,
+			Driver:        DriverPortableGit,
+			Platforms:     []string{"windows"},
+			BinaryName:    "git",
+			ManagedSubdir: "runtimes/git",
+			PathSubdir:    "cmd",
+			PinnedTag:     PinnedGitTag,
+			PinnedVersion: PinnedGitVersion,
+			Mirrors:       slices.Clone(DefaultGitMirrors),
+			PinnedSHA256: map[string]string{
+				"amd64": PinnedGitSHA256AMD64,
+				"arm64": PinnedGitSHA256ARM64,
+			},
+		},
+		ComponentPwsh: {
+			ID:            ComponentPwsh,
+			DisplayName:   "PowerShell 7",
+			Role:          RoleRuntime,
+			Driver:        DriverPortableZip,
+			Platforms:     []string{"windows"},
+			BinaryName:    "pwsh",
+			ManagedSubdir: "runtimes/pwsh",
+			PinnedTag:     PinnedPwshTag,
+			PinnedVersion: PinnedPwshVersion,
+			Mirrors:       slices.Clone(DefaultPwshMirrors),
+			PinnedSHA256: map[string]string{
+				"amd64": PinnedPwshSHA256AMD64,
+				"arm64": PinnedPwshSHA256ARM64,
+			},
+			StripTopDir: false,
+		},
+		ComponentWT: {
+			ID:                  ComponentWT,
+			DisplayName:         "Windows Terminal",
+			Role:                RoleRuntime,
+			Driver:              DriverMSStore,
+			Platforms:           []string{"windows"},
+			BinaryName:          "wt",
+			StoreProductID:      StoreProductIDWT,
+			AppxPackageName:     AppxNameWT,
+			MainPackageKeywords: []string{"microsoft.windowsterminal"},
+			DynamicRemoteVer:    true,
+		},
+	}
+
+	targetRecipes = []TargetRecipe{
+		{
+			ID:              ComponentCodexCLI,
+			GroupID:         "codex",
+			GroupName:       "Codex",
+			DisplayName:     "Codex CLI",
+			ShortDescZH:     "OpenAI 协议 · 终端代码生成与编辑",
+			ShortDescEN:     "OpenAI protocol · Terminal code generation & editing",
+			Kind:            TargetKindCLI,
+			MainComponentID: ComponentCodexCLI,
+			AuthScope:       AuthScopeCodex,
+			SharedAuthNote:  true,
+			SupportsDevAuth: true,
+			RequiredDeps: []DepRequirement{
+				{ComponentID: ComponentNode, MinVersion: "18.0.0"},
+			},
+			RecommendedDeps: []RecommendedDep{
+				{
+					ComponentID: ComponentGit,
+					ReasonZH:    "提供 Git 版本控制与 diff 审查能力，让 Codex CLI 更好地管理代码变更。",
+					ReasonEN:    "Provides Git version control and diff inspection so Codex CLI can manage code changes cleanly.",
+				},
+				{
+					ComponentID: ComponentPwsh,
+					ReasonZH:    "原生 UTF-8 编码并支持 && 链式命令，彻底避免旧版 Windows PowerShell 5.1 乱码与语法报错。",
+					ReasonEN:    "Native UTF-8 encoding and && chaining, avoiding legacy Windows PowerShell 5.1 garbled text and syntax errors.",
+				},
+				{
+					ComponentID: ComponentWT,
+					ReasonZH:    "现代 GPU 加速终端，完整支持 Unicode 图标、真彩色渲染与多标签页工作区。",
+					ReasonEN:    "Modern GPU-accelerated terminal with full Unicode, true-color, and multi-tab workspace support.",
+				},
+			},
+		},
+		{
+			ID:              ComponentCodexApp,
+			GroupID:         "codex",
+			GroupName:       "Codex",
+			DisplayName:     "Codex App",
+			ShortDescZH:     "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
+			ShortDescEN:     "Official OpenAI desktop GUI app sharing ~/.codex config with Codex CLI",
+			Kind:            TargetKindApp,
+			Platforms:       []string{"windows"},
+			MainComponentID: ComponentCodexApp,
+			AuthScope:       AuthScopeCodex,
+			SharedAuthNote:  true,
+			SupportsDevAuth: false,
+			RequiredDeps:    nil,
+			RecommendedDeps: []RecommendedDep{
+				{
+					ComponentID: ComponentGit,
+					ReasonZH:    "为 Codex App 内置工作树、代码对比与提交操作提供完整的 Git 工具链。",
+					ReasonEN:    "Provides the full Git toolchain for Codex App worktrees, diffs, and commits.",
+				},
+				{
+					ComponentID: ComponentPwsh,
+					ReasonZH:    "原生 UTF-8 与 && 语法支持，让 Codex App 执行本地命令更稳定、无乱码。",
+					ReasonEN:    "Native UTF-8 and && syntax support for more reliable local command execution inside Codex App.",
+				},
+			},
+		},
+		{
+			ID:              ComponentClaudeCLI,
+			GroupID:         "claude",
+			GroupName:       "Claude Code",
+			DisplayName:     "Claude Code",
+			ShortDescZH:     "Anthropic 协议 · 长上下文终端编程助手",
+			ShortDescEN:     "Anthropic protocol · Long-context terminal coding assistant",
+			Kind:            TargetKindCLI,
+			MainComponentID: ComponentClaudeCLI,
+			AuthScope:       AuthScopeClaudeCLI,
+			SharedAuthNote:  false,
+			SupportsDevAuth: false,
+			RequiredDeps: []DepRequirement{
+				{ComponentID: ComponentNode, MinVersion: "22.0.0"},
+			},
+			RecommendedDeps: []RecommendedDep{
+				{
+					ComponentID: ComponentGit,
+					ReasonZH:    "提供 Git 版本管理与便携 Git Bash，增强 Claude Code 执行 shell 脚本与仓库操作的兼容性。",
+					ReasonEN:    "Provides Git version control and portable Git Bash for enhanced shell and repository compatibility.",
+				},
+				{
+					ComponentID: ComponentPwsh,
+					ReasonZH:    "原生 UTF-8 编码并支持 && 链式命令，彻底避免旧版 Windows PowerShell 5.1 乱码与语法报错。",
+					ReasonEN:    "Native UTF-8 encoding and && chaining, avoiding legacy Windows PowerShell 5.1 garbled text and syntax errors.",
+				},
+				{
+					ComponentID: ComponentWT,
+					ReasonZH:    "现代 GPU 加速终端，提供更流畅的 Claude Code TUI 界面渲染与中文显示。",
+					ReasonEN:    "Modern GPU-accelerated terminal for smoother Claude Code TUI rendering and Unicode display.",
+				},
+			},
+		},
+	}
+)
+
+// GetComponent returns a defensive copy of the ComponentSpec for id (resolving aliases).
+func GetComponent(id string) (ComponentSpec, bool) {
+	spec, ok := globalCatalog[ResolveAlias(id)]
+	if !ok {
+		return ComponentSpec{}, false
+	}
+	return cloneComponent(spec), true
+}
+
+// AllComponents returns all registered GlobalCatalog components in deterministic order.
+func AllComponents() []ComponentSpec {
+	out := make([]ComponentSpec, 0, len(catalogOrder))
+	for _, id := range catalogOrder {
+		if spec, ok := globalCatalog[id]; ok {
+			out = append(out, cloneComponent(spec))
+		}
+	}
+	return out
+}
+
+// GetTargetRecipe returns a defensive copy of the TargetRecipe for id (resolving aliases).
+func GetTargetRecipe(id string) (TargetRecipe, bool) {
+	want := ResolveAlias(id)
+	for _, r := range targetRecipes {
+		if r.ID == want {
+			return cloneRecipe(r), true
+		}
+	}
+	return TargetRecipe{}, false
+}
+
+// AllTargetRecipes returns all registered TargetRecipes in deterministic order.
+func AllTargetRecipes() []TargetRecipe {
+	out := make([]TargetRecipe, 0, len(targetRecipes))
+	for _, r := range targetRecipes {
+		out = append(out, cloneRecipe(r))
+	}
+	return out
+}
+
+// TargetRecipesForOS returns TargetRecipes supported on goos in deterministic order.
+func TargetRecipesForOS(goos string) []TargetRecipe {
+	out := make([]TargetRecipe, 0, len(targetRecipes))
+	for _, r := range targetRecipes {
+		if r.SupportsPlatform(goos) {
+			out = append(out, cloneRecipe(r))
+		}
+	}
+	return out
+}
+
+func cloneComponent(c ComponentSpec) ComponentSpec {
+	c.Platforms = slices.Clone(c.Platforms)
+	c.Mirrors = slices.Clone(c.Mirrors)
+	c.MainPackageKeywords = slices.Clone(c.MainPackageKeywords)
+	if c.PinnedSHA256 != nil {
+		m := make(map[string]string, len(c.PinnedSHA256))
+		for k, v := range c.PinnedSHA256 {
+			m[k] = v
+		}
+		c.PinnedSHA256 = m
+	}
+	return c
+}
+
+func cloneRecipe(r TargetRecipe) TargetRecipe {
+	r.Platforms = slices.Clone(r.Platforms)
+	r.RequiredDeps = slices.Clone(r.RequiredDeps)
+	r.RecommendedDeps = slices.Clone(r.RecommendedDeps)
+	return r
+}

@@ -267,3 +267,114 @@ func TestValidateCustomMSIXURLAndMonikerVersionCompare(t *testing.T) {
 		t.Fatal("expected newer VCLibs version to compare greater")
 	}
 }
+
+func TestWindowsTerminalInstallerFE3AndVersionAntiLoop(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			if r.URL.Query().Get("bigIds") != WTProductID {
+				t.Errorf("expected bigIds=%s, got %q", WTProductID, r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>WT_COOKIE</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			if strings.Contains(body, "SyncUpdates") {
+				// Include Preview (must be excluded), neutral bundle (2026.x), arch x64 (1.22.10731.0), and UI.Xaml dependency.
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.WindowsTerminalPreview_1.24.0.0_x64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-wt-preview" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.WindowsTerminal_2026.215.100.0_neutral_~_8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-wt-bundle" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-wt-arch" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="Microsoft.UI.Xaml.2.8_8.2310.30001.0_x64__8wekyb3d8bbwe" /&gt;&lt;UpdateIdentity UpdateID="uid-xaml-dep" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+				return
+			}
+		case r.URL.Path == "/fe3/secured":
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>` + srv.URL + `/cdn/wt.msix</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case r.URL.Path == "/cdn/wt.msix":
+			_, _ = w.Write([]byte("MOCK_WT_MSIX"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "amd64",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		HTTPClient:         srv.Client(),
+		Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+	})
+
+	// 1. ResolveLatestVersion must prefer arch-specific 1.22.10731.0 over neutral bundle 2026.x and ignore Preview.
+	rem, err := inst.ResolveLatestVersion(context.Background())
+	if err != nil {
+		t.Fatalf("ResolveLatestVersion failed: %v", err)
+	}
+	if rem.Version != "1.22.10731.0" || rem.IsBundle {
+		t.Fatalf("unexpected RemoteVersionInfo: %+v", rem)
+	}
+
+	// 2. EvaluateStoreUpdate same-dimension & anti-loop cross-magnitude guards.
+	if ver, avail := EvaluateStoreUpdate("1.22.10352.0", "2026.215.100.0", rem); !avail || ver != "1.22.10731.0" {
+		t.Fatalf("expected arch update available, got ver=%q avail=%v", ver, avail)
+	}
+	if _, avail := EvaluateStoreUpdate("1.22.10731.0", "", rem); avail {
+		t.Fatal("equal arch versions must not report update available")
+	}
+	bundleOnlyRem := RemoteVersionInfo{Version: "2026.215.100.0", IsBundle: true}
+	if _, avail := EvaluateStoreUpdate("1.22.10352.0", "", bundleOnlyRem); avail {
+		t.Fatal("cross-magnitude date-based bundle 2026.x vs app 1.22.x must NOT trigger update loop")
+	}
+	if _, avail := EvaluateStoreUpdate("1.22.10352.0", "2026.215.100.0", bundleOnlyRem); avail {
+		t.Fatal("matching bundle versions must not report update available")
+	}
+	if ver, avail := EvaluateStoreUpdate("1.22.10352.0", "2026.100.1.0", bundleOnlyRem); !avail || ver != "2026.215.100.0" {
+		t.Fatalf("expected newer bundle version to report update when local bundle present, got ver=%q avail=%v", ver, avail)
+	}
+
+	// 3. Tier 1 install succeeds with Microsoft CDN.
+	res, err := inst.Install(context.Background())
+	if err != nil || res.Channel != ChannelMicrosoftCDN {
+		t.Fatalf("WT Install got res=%+v err=%v, want microsoft-cdn", res, err)
+	}
+}
+
+func TestWindowsTerminalSkipsBareBundleWhenNotAllowed(t *testing.T) {
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wt.msixbundle" {
+			t.Errorf("bare bundle fallback must not be fetched when AllowBareBundleFallback is false")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+
+	var storeURI string
+	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:                 t.TempDir(),
+		TargetOS:                "windows",
+		TargetArch:              "amd64",
+		DisplayCatalogBase:      failSrv.URL,
+		FE3Endpoint:             failSrv.URL + "/fe3",
+		DirectFallbackURL:       failSrv.URL + "/wt.msixbundle",
+		AllowBareBundleFallback: false,
+		HTTPClient:              failSrv.Client(),
+		LookPath:                func(string) (string, error) { return "", errors.New("no winget") },
+		OpenStoreFn:             func(uri string) error { storeURI = uri; return nil },
+	})
+
+	res, err := inst.Install(context.Background())
+	if err != nil || !res.StoreOpened || storeURI != "ms-windows-store://pdp/?productid="+WTProductID {
+		t.Fatalf("expected cascade straight to Store deep link, got res=%+v uri=%q err=%v", res, storeURI, err)
+	}
+}

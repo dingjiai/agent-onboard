@@ -28,6 +28,7 @@ import (
 
 const (
 	CodexProductID            = "9PLM9XGG6VKS"
+	WTProductID               = "9N0DX20HK701"
 	DefaultDisplayCatalogBase = "https://displaycatalog.mp.microsoft.com"
 	DefaultFE3Endpoint        = "https://fe3.delivery.mp.microsoft.com/ClientWebService/client.asmx"
 	DefaultOpenAICDNBase      = "https://persistent.oaistatic.com/codex-app-prod"
@@ -41,6 +42,7 @@ const (
 	ChannelMicrosoftCDN Channel = "microsoft-cdn"
 	ChannelWinget       Channel = "winget"
 	ChannelOpenAICDN    Channel = "openai-cdn"
+	ChannelDirectBundle Channel = "direct-bundle"
 	ChannelStoreLaunch  Channel = "store-launch"
 )
 
@@ -51,96 +53,267 @@ type InstallResult struct {
 	Attempts    []string
 }
 
-type CodexAppInstaller struct {
-	AppHome            string
-	ProductID          string
-	TargetOS           string
-	TargetArch         string
-	CustomMSIXURL      string
-	DisplayCatalogBase string
-	FE3Endpoint        string
-	OpenAICDNBase      string
-	StoreDeepLink      string
-	HTTPClient         *http.Client
-	Runner             install.CommandRunner
-	LookPath           func(string) (string, error)
-	OpenStoreFn        func(uri string) error
-	Progress           func(done, total int64)
-	LogInfo            func(msg string)
-	LogWarn            func(msg string)
+// RemoteVersionInfo holds the latest Store/FE3 package version resolved without downloading.
+type RemoteVersionInfo struct {
+	Version        string
+	IsBundle       bool
+	PackageMoniker string
 }
 
-func (c *CodexAppInstaller) info(msg string) {
+// StoreAppInstaller is the generic 4-tier per-user (zero-UAC) Microsoft Store / MSIX
+// installer and version resolver supporting Codex App, Windows Terminal, and future apps.
+type StoreAppInstaller struct {
+	AppID                   string
+	DisplayName             string
+	AppHome                 string
+	ProductID               string
+	MainPackageKeywords     []string
+	ExcludePackageKeywords  []string
+	TargetOS                string
+	TargetArch              string
+	CustomMSIXURL           string
+	DisplayCatalogBase      string
+	FE3Endpoint             string
+	OpenAICDNBase           string
+	DirectFallbackURL       string
+	AllowBareBundleFallback bool
+	StoreDeepLink           string
+	HTTPClient              *http.Client
+	Runner                  install.CommandRunner
+	LookPath                func(string) (string, error)
+	OpenStoreFn             func(uri string) error
+	Progress                func(done, total int64)
+	LogInfo                 func(msg string)
+	LogWarn                 func(msg string)
+}
+
+// CodexAppInstaller is a zero-cost alias preserving compatibility with existing Batch 0/1 callers.
+type CodexAppInstaller = StoreAppInstaller
+
+// NewCodexAppInstaller returns a StoreAppInstaller pre-configured for OpenAI Codex App.
+func NewCodexAppInstaller(base StoreAppInstaller) *StoreAppInstaller {
+	inst := base
+	if strings.TrimSpace(inst.AppID) == "" {
+		inst.AppID = "codex-app"
+	}
+	if strings.TrimSpace(inst.DisplayName) == "" {
+		inst.DisplayName = "Codex App"
+	}
+	if strings.TrimSpace(inst.ProductID) == "" {
+		inst.ProductID = CodexProductID
+	}
+	if len(inst.MainPackageKeywords) == 0 {
+		inst.MainPackageKeywords = []string{"openai", "codex", "chatgpt"}
+	}
+	if len(inst.ExcludePackageKeywords) == 0 {
+		inst.ExcludePackageKeywords = []string{"runtime"}
+	}
+	return &inst
+}
+
+// NewWindowsTerminalInstaller returns a StoreAppInstaller pre-configured for Windows Terminal.
+func NewWindowsTerminalInstaller(base StoreAppInstaller) *StoreAppInstaller {
+	inst := base
+	if strings.TrimSpace(inst.AppID) == "" {
+		inst.AppID = "wt"
+	}
+	if strings.TrimSpace(inst.DisplayName) == "" {
+		inst.DisplayName = "Windows Terminal"
+	}
+	if strings.TrimSpace(inst.ProductID) == "" {
+		inst.ProductID = WTProductID
+	}
+	if len(inst.MainPackageKeywords) == 0 {
+		inst.MainPackageKeywords = []string{"microsoft.windowsterminal"}
+	}
+	if len(inst.ExcludePackageKeywords) == 0 {
+		inst.ExcludePackageKeywords = []string{"preview", "runtime"}
+	}
+	return &inst
+}
+
+func (c *StoreAppInstaller) info(msg string) {
 	if c.LogInfo != nil {
 		c.LogInfo(msg)
 	}
 }
 
-func (c *CodexAppInstaller) warn(msg string) {
+func (c *StoreAppInstaller) warn(msg string) {
 	if c.LogWarn != nil {
 		c.LogWarn(msg)
 	}
 }
 
-func (c *CodexAppInstaller) targetOS() string {
+func (c *StoreAppInstaller) appID() string {
+	if s := strings.ToLower(strings.TrimSpace(c.AppID)); s != "" {
+		return s
+	}
+	if strings.EqualFold(c.productID(), WTProductID) {
+		return "wt"
+	}
+	return "codex-app"
+}
+
+func (c *StoreAppInstaller) displayName() string {
+	if s := strings.TrimSpace(c.DisplayName); s != "" {
+		return s
+	}
+	if c.appID() == "wt" {
+		return "Windows Terminal"
+	}
+	return "Codex App"
+}
+
+func (c *StoreAppInstaller) isCodexPreset() bool {
+	return c.appID() == "codex-app" && strings.EqualFold(c.productID(), CodexProductID)
+}
+
+func (c *StoreAppInstaller) mainPackageKeywords() []string {
+	if len(c.MainPackageKeywords) > 0 {
+		return c.MainPackageKeywords
+	}
+	if c.appID() == "wt" {
+		return []string{"microsoft.windowsterminal"}
+	}
+	return []string{"openai", "codex", "chatgpt"}
+}
+
+func (c *StoreAppInstaller) excludePackageKeywords() []string {
+	if len(c.ExcludePackageKeywords) > 0 {
+		return c.ExcludePackageKeywords
+	}
+	if c.appID() == "wt" {
+		return []string{"preview", "runtime"}
+	}
+	return []string{"runtime"}
+}
+
+func (c *StoreAppInstaller) targetOS() string {
 	if s := strings.TrimSpace(c.TargetOS); s != "" {
 		return strings.ToLower(s)
 	}
 	return runtime.GOOS
 }
 
-func (c *CodexAppInstaller) targetArch() string {
+func (c *StoreAppInstaller) targetArch() string {
 	if s := strings.TrimSpace(c.TargetArch); s != "" {
 		return strings.ToLower(s)
 	}
 	return runtime.GOARCH
 }
 
-func (c *CodexAppInstaller) productID() string {
+func (c *StoreAppInstaller) productID() string {
 	if s := strings.TrimSpace(c.ProductID); s != "" {
 		return s
 	}
 	return CodexProductID
 }
 
-func (c *CodexAppInstaller) httpClient() *http.Client {
+func (c *StoreAppInstaller) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
 	return &http.Client{Timeout: 5 * time.Minute}
 }
 
-func (c *CodexAppInstaller) runner() install.CommandRunner {
+func (c *StoreAppInstaller) runner() install.CommandRunner {
 	if c.Runner != nil {
 		return c.Runner
 	}
 	return install.DefaultCommandRunner
 }
 
-func (c *CodexAppInstaller) lookPath() func(string) (string, error) {
+func (c *StoreAppInstaller) lookPath() func(string) (string, error) {
 	if c.LookPath != nil {
 		return c.LookPath
 	}
 	return defaultLookPath
 }
 
-func (c *CodexAppInstaller) openStore() func(string) error {
+func (c *StoreAppInstaller) openStore() func(string) error {
 	if c.OpenStoreFn != nil {
 		return c.OpenStoreFn
 	}
 	return defaultOpenStoreURI
 }
 
-// Install runs the 4-tier cascading per-user installer pipeline for Codex App.
-func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
+// ResolveLatestVersion queries DisplayCatalog + FE3 SyncUpdates read-only (no binary download)
+// and returns the highest matching package version for this app and target architecture.
+func (c *StoreAppInstaller) ResolveLatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
+	wuCategoryID, err := c.fetchWuCategoryID(ctx)
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	cookie, err := c.fetchFE3Cookie(ctx)
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	revisions, err := c.fetchFE3UpdateRevisions(ctx, cookie, wuCategoryID)
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	if len(revisions) == 0 {
+		return RemoteVersionInfo{}, errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture"))
+	}
+	mainRev := revisions[0]
+	ver := extractMonikerVersion(mainRev.PackageName)
+	if ver == "" {
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("无法从包名解析版本号：%s", "unable to parse version from package moniker: %s"), mainRev.PackageName)
+	}
+	return RemoteVersionInfo{
+		Version:        ver,
+		IsBundle:       mainRev.IsBundle,
+		PackageMoniker: mainRev.PackageName,
+	}, nil
+}
+
+// EvaluateStoreUpdate compares a local Appx installation (archVersion + optional bundleVersion)
+// against a remote FE3 RemoteVersionInfo on the same dimension, refusing cross-magnitude
+// mismatches (such as date-based bundle 2026.x vs app-based 1.x) to prevent infinite update loops.
+func EvaluateStoreUpdate(localArchVer, localBundleVer string, remote RemoteVersionInfo) (latestVer string, updateAvail bool) {
+	remVer := strings.TrimSpace(remote.Version)
+	if remVer == "" {
+		return "", false
+	}
+
+	localVer := strings.TrimSpace(localArchVer)
+	if remote.IsBundle && strings.TrimSpace(localBundleVer) != "" {
+		localVer = strings.TrimSpace(localBundleVer)
+	}
+	if localVer == "" {
+		return remVer, false
+	}
+
+	lv, okL := parseDotVersionParts(localVer)
+	rv, okR := parseDotVersionParts(remVer)
+	if !okL || !okR || len(lv) == 0 || len(rv) == 0 {
+		return "", false
+	}
+
+	// Guard against comparing date-based bundle versions (e.g. 2026.x) against app versions (e.g. 1.x).
+	localDateBased := lv[0] >= 2000
+	remoteDateBased := rv[0] >= 2000
+	if localDateBased != remoteDateBased {
+		return "", false
+	}
+
+	if compareIntSlices(rv, lv) > 0 {
+		return remVer, true
+	}
+	return remVer, false
+}
+
+// Install runs the 4-tier cascading per-user installer pipeline for this Microsoft Store app.
+func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
+	label := c.displayName()
 	if c.targetOS() != "windows" {
-		return nil, fmt.Errorf(i18n.T("Codex App 自动安装目前仅支持 Windows 10/11（当前系统：%s）", "Automatic Codex App installation currently supports Windows 10/11 only (current OS: %s)"), c.targetOS())
+		return nil, fmt.Errorf(i18n.T("%s 自动安装目前仅支持 Windows 10/11（当前系统：%s）", "Automatic %s installation currently supports Windows 10/11 only (current OS: %s)"), label, c.targetOS())
 	}
 
 	res := &InstallResult{}
-	cacheDir := filepath.Join(c.AppHome, "cache", "codex-app")
+	cacheDir := filepath.Join(c.AppHome, "cache", c.appID())
 	if strings.TrimSpace(c.AppHome) == "" {
-		cacheDir = filepath.Join(os.TempDir(), "agent-onboard-codex-app")
+		cacheDir = filepath.Join(os.TempDir(), "agent-onboard-"+c.appID())
 	}
 
 	if customURL := strings.TrimSpace(c.CustomMSIXURL); customURL != "" {
@@ -148,9 +321,9 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 			res.Attempts = append(res.Attempts, i18n.T("自定义镜像：", "Custom mirror: ")+err.Error())
 			c.warn(i18n.T("自定义镜像地址未通过安全校验，将自动切换下一级官方通道：", "Custom mirror URL failed security validation; falling back to the next official channel: ") + err.Error())
 		} else {
-			c.info(i18n.T("正在从自定义镜像下载 Codex App 安装包...", "Downloading Codex App installer from custom mirror..."))
+			c.info(i18n.Tf("正在从自定义镜像下载 %s 安装包...", "Downloading %s installer from custom mirror...", label))
 			if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir); err == nil {
-				res.Channel, res.Detail = ChannelCustomMirror, i18n.T("已通过自定义镜像安装 Codex App（免管理员）", "Installed Codex App via custom mirror (no admin required)")
+				res.Channel, res.Detail = ChannelCustomMirror, i18n.Tf("已通过自定义镜像安装 %s（免管理员）", "Installed %s via custom mirror (no admin required)", label)
 				return res, nil
 			} else {
 				res.Attempts = append(res.Attempts, i18n.T("自定义镜像：", "Custom mirror: ")+err.Error())
@@ -163,7 +336,7 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	if mainURL, depURLs, err := c.resolveMicrosoftCDNPackages(ctx); err == nil && mainURL != "" {
 		c.info(i18n.T("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...", "Resolved signed Microsoft CDN package URL; downloading and installing (no admin required)..."))
 		if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir); instErr == nil {
-			res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.T("已通过微软官方 CDN 高速安装 Codex App（免管理员）", "Installed Codex App via Microsoft CDN (no admin required)")
+			res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.Tf("已通过微软官方 CDN 高速安装 %s（免管理员）", "Installed %s via Microsoft CDN (no admin required)", label)
 			return res, nil
 		} else {
 			res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
@@ -180,16 +353,21 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 		return res, nil
 	} else {
 		res.Attempts = append(res.Attempts, i18n.T("winget：", "winget: ")+err.Error())
-		c.warn(i18n.T("winget 通道未成功，正在自动切换第 3 级 OpenAI 官方直链：", "winget channel failed; falling back to Tier 3 OpenAI direct MSIX URL: ") + err.Error())
+		c.warn(i18n.T("winget 通道未成功，正在自动切换下一级官方通道：", "winget channel failed; falling back to next official channel: ") + err.Error())
 	}
 
-	c.info(i18n.T("第 3 级通道：正在尝试 OpenAI 官方 MSIX 直链...", "Tier 3 channel: trying OpenAI official MSIX direct URL..."))
-	if err := c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir); err == nil {
-		res.Channel, res.Detail = ChannelOpenAICDN, i18n.T("已通过 OpenAI 官方 MSIX 直链完成安装（免管理员）", "Installed via OpenAI official MSIX direct URL (no admin required)")
-		return res, nil
-	} else {
-		res.Attempts = append(res.Attempts, i18n.T("OpenAI 官方直链：", "OpenAI direct URL: ")+err.Error())
-		c.warn(i18n.T("OpenAI 官方直链未连通，正在切换第 4 级微软商店页面兜底：", "OpenAI direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
+	// Tier 3: Direct MSIX/MSIXBundle fallback (OpenAI CDN for Codex App; opt-in bare bundle for others
+	// so clean Win10 machines never hit 0x80073CF3 missing-framework errors on bare bundles).
+	if directURL, ch, ok := c.resolveDirectFallback(); ok {
+		c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
+		if err := c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir); err == nil {
+			res.Channel = ch
+			res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
+			return res, nil
+		} else {
+			res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
+			c.warn(i18n.T("官方直链未连通，正在切换第 4 级微软商店页面兜底：", "Official direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
+		}
 	}
 
 	deepLink := strings.TrimSpace(c.StoreDeepLink)
@@ -198,7 +376,7 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	}
 	if err := c.openStore()(deepLink); err == nil {
 		res.Channel, res.StoreOpened = ChannelStoreLaunch, true
-		res.Detail = i18n.T("已为你打开 Microsoft Store 的 Codex App 页面，请在商店窗口中点击「获取」完成安装", "Opened the Codex App page in Microsoft Store; click 'Get' in the Store window to complete installation")
+		res.Detail = i18n.Tf("已为你打开 Microsoft Store 的 %s 页面，请在商店窗口中点击「获取」完成安装", "Opened the %s page in Microsoft Store; click 'Get' in the Store window to complete installation", label)
 		return res, nil
 	} else {
 		res.Attempts = append(res.Attempts, i18n.T("唤起微软商店：", "Launch Microsoft Store: ")+err.Error())
@@ -207,7 +385,17 @@ func (c *CodexAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	return res, fmt.Errorf(i18n.T("所有自动安装通道均未成功（%s）", "All automatic installation channels failed (%s)"), strings.Join(res.Attempts, i18n.T("；", "; ")))
 }
 
-func (c *CodexAppInstaller) openAIMSIXURL() string {
+func (c *StoreAppInstaller) resolveDirectFallback() (string, Channel, bool) {
+	if c.isCodexPreset() {
+		return c.openAIMSIXURL(), ChannelOpenAICDN, true
+	}
+	if direct := strings.TrimSpace(c.DirectFallbackURL); direct != "" && c.AllowBareBundleFallback {
+		return direct, ChannelDirectBundle, true
+	}
+	return "", "", false
+}
+
+func (c *StoreAppInstaller) openAIMSIXURL() string {
 	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
 	if base == "" {
 		base = DefaultOpenAICDNBase
@@ -218,7 +406,7 @@ func (c *CodexAppInstaller) openAIMSIXURL() string {
 	return base + "/ChatGPT-x64.msix"
 }
 
-func (c *CodexAppInstaller) installViaWinget(ctx context.Context) error {
+func (c *StoreAppInstaller) installViaWinget(ctx context.Context) error {
 	wingetBin, err := c.lookPath()("winget")
 	if err != nil {
 		return errors.New(i18n.T("当前系统未安装 winget", "winget is not installed on this system"))
@@ -234,11 +422,17 @@ func (c *CodexAppInstaller) installViaWinget(ctx context.Context) error {
 	return nil
 }
 
-func (c *CodexAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL string, depURLs []string, cacheDir string) error {
+func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL string, depURLs []string, cacheDir string) error {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return fmt.Errorf(i18n.T("创建缓存目录失败：%w", "failed to create cache directory: %w"), err)
 	}
-	mainPath := filepath.Join(cacheDir, "codex-app.msix")
+	ext := ".msix"
+	if strings.Contains(strings.ToLower(mainURL), ".msixbundle") {
+		ext = ".msixbundle"
+	} else if strings.Contains(strings.ToLower(mainURL), ".appxbundle") {
+		ext = ".appxbundle"
+	}
+	mainPath := filepath.Join(cacheDir, c.appID()+ext)
 	defer os.Remove(mainPath)
 	defer os.Remove(mainPath + ".part")
 
@@ -286,7 +480,7 @@ func buildAddAppxCommand(mainPath string, depPaths []string) string {
 	return cmd
 }
 
-func (c *CodexAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, error) {
+func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, error) {
 	wuCategoryID, err := c.fetchWuCategoryID(ctx)
 	if err != nil {
 		return "", nil, err
@@ -321,7 +515,7 @@ func (c *CodexAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (st
 	return mainURL, depURLs, nil
 }
 
-func (c *CodexAppInstaller) fetchWuCategoryID(ctx context.Context) (string, error) {
+func (c *StoreAppInstaller) fetchWuCategoryID(ctx context.Context) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.DisplayCatalogBase), "/")
 	if base == "" {
 		base = DefaultDisplayCatalogBase
@@ -365,14 +559,14 @@ func extractWuCategoryID(raw []byte) string {
 	return ""
 }
 
-func (c *CodexAppInstaller) fe3Base() string {
+func (c *StoreAppInstaller) fe3Base() string {
 	if base := strings.TrimRight(strings.TrimSpace(c.FE3Endpoint), "/"); base != "" {
 		return base
 	}
 	return DefaultFE3Endpoint
 }
 
-func (c *CodexAppInstaller) postSOAP(ctx context.Context, endpoint, body string) ([]byte, error) {
+func (c *StoreAppInstaller) postSOAP(ctx context.Context, endpoint, body string) ([]byte, error) {
 	soapCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(soapCtx, http.MethodPost, endpoint, bytes.NewBufferString(body))
@@ -414,7 +608,7 @@ func fe3SOAPEnvelope(action, msgID, to, bodyXML string) string {
 
 var encryptedDataRegex = regexp.MustCompile(`<EncryptedData>([^<]+)</EncryptedData>`)
 
-func (c *CodexAppInstaller) fetchFE3Cookie(ctx context.Context) (string, error) {
+func (c *StoreAppInstaller) fetchFE3Cookie(ctx context.Context) (string, error) {
 	body := `<GetCookie xmlns="http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService"/>`
 	raw, err := c.postSOAP(ctx, c.fe3Base(), fe3SOAPEnvelope("GetCookie", "11111111-2222-3333-4444-555555555555", c.fe3Base(), body))
 	if err != nil {
@@ -432,6 +626,7 @@ type fe3Revision struct {
 	RevisionNumber string
 	PackageName    string
 	IsDependency   bool
+	IsBundle       bool
 }
 
 var (
@@ -442,7 +637,22 @@ var (
 	xmlPackageMoniker  = regexp.MustCompile(`PackageMoniker="([^"]+)"`)
 )
 
-func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie, wuCategoryID string) ([]fe3Revision, error) {
+func (c *StoreAppInstaller) matchesMainPackage(lowerMoniker string) bool {
+	pkgName, _, _ := strings.Cut(lowerMoniker, "_")
+	for _, excl := range c.excludePackageKeywords() {
+		if e := strings.ToLower(strings.TrimSpace(excl)); e != "" && strings.Contains(pkgName, e) {
+			return false
+		}
+	}
+	for _, kw := range c.mainPackageKeywords() {
+		if k := strings.ToLower(strings.TrimSpace(kw)); k != "" && strings.Contains(pkgName, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *StoreAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie, wuCategoryID string) ([]fe3Revision, error) {
 	expires := time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339)
 	procID, wantArch := "Intel64", "x64"
 	if c.targetArch() == "arm64" {
@@ -467,7 +677,8 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 		return nil, err
 	}
 
-	var mainRev *fe3Revision
+	var bestArchRev *fe3Revision
+	var bestBundleRev *fe3Revision
 	bestDeps := map[string]fe3Revision{}
 	var depOrder []string
 	for _, match := range xmlUpdateInfoRegex.FindAllSubmatch(raw, -1) {
@@ -481,14 +692,26 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 			continue
 		}
 		lower := strings.ToLower(monM[1])
-		if !strings.Contains(lower, "_"+wantArch+"_") && !strings.Contains(lower, "_neutral_") {
+		isArchMatch := strings.Contains(lower, "_"+wantArch+"_") && !strings.Contains(lower, "_~_")
+		isBundleMatch := strings.Contains(lower, "_neutral_") || strings.Contains(lower, "_~_")
+		if !isArchMatch && !isBundleMatch {
 			continue
 		}
-		rev := fe3Revision{UpdateID: uidM[1], RevisionNumber: revM[1], PackageName: monM[1]}
-		if strings.Contains(lower, "openai") || strings.Contains(lower, "codex") || strings.Contains(lower, "chatgpt") {
-			if mainRev == nil || (strings.Contains(lower, "_"+wantArch+"_") && compareMonikerVersion(rev.PackageName, mainRev.PackageName) >= 0) {
+		rev := fe3Revision{
+			UpdateID:       uidM[1],
+			RevisionNumber: revM[1],
+			PackageName:    monM[1],
+			IsBundle:       isBundleMatch && !isArchMatch,
+		}
+		if c.matchesMainPackage(lower) {
+			if isArchMatch {
+				if bestArchRev == nil || compareMonikerVersion(rev.PackageName, bestArchRev.PackageName) >= 0 {
+					copyRev := rev
+					bestArchRev = &copyRev
+				}
+			} else if bestBundleRev == nil || compareMonikerVersion(rev.PackageName, bestBundleRev.PackageName) >= 0 {
 				copyRev := rev
-				mainRev = &copyRev
+				bestBundleRev = &copyRev
 			}
 		} else if strings.Contains(lower, "vclibs") || strings.Contains(lower, "windowsappruntime") || strings.Contains(lower, "ui.xaml") || strings.Contains(lower, "net.native") {
 			rev.IsDependency = true
@@ -500,6 +723,13 @@ func (c *CodexAppInstaller) fetchFE3UpdateRevisions(ctx context.Context, cookie,
 				bestDeps[familyKey] = rev
 			}
 		}
+	}
+
+	// Prefer arch-specific revision over neutral bundle revision so version comparisons
+	// stay on the same dimension as local AppModel ArchVersion.
+	mainRev := bestArchRev
+	if mainRev == nil {
+		mainRev = bestBundleRev
 	}
 	if mainRev == nil {
 		return nil, nil
@@ -541,20 +771,36 @@ func monikerFamilyKey(moniker string) string {
 	return strings.ToLower(parts[0])
 }
 
-func compareMonikerVersion(a, b string) int {
-	parse := func(m string) []int {
-		parts := strings.Split(m, "_")
-		if len(parts) < 2 {
-			return nil
-		}
-		segs := strings.Split(parts[1], ".")
-		out := make([]int, len(segs))
-		for i, s := range segs {
-			out[i], _ = strconv.Atoi(s)
-		}
-		return out
+func extractMonikerVersion(moniker string) string {
+	parts := strings.Split(strings.TrimSpace(moniker), "_")
+	if len(parts) < 2 {
+		return ""
 	}
-	va, vb := parse(a), parse(b)
+	ver := strings.TrimSpace(parts[1])
+	if _, ok := parseDotVersionParts(ver); !ok {
+		return ""
+	}
+	return ver
+}
+
+func parseDotVersionParts(ver string) ([]int, bool) {
+	s := strings.TrimSpace(ver)
+	if s == "" || s[0] < '0' || s[0] > '9' || !strings.Contains(s, ".") {
+		return nil, false
+	}
+	segs := strings.Split(s, ".")
+	out := make([]int, len(segs))
+	for i, seg := range segs {
+		n, err := strconv.Atoi(seg)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func compareIntSlices(va, vb []int) int {
 	n := max(len(va), len(vb))
 	for i := 0; i < n; i++ {
 		var ai, bi int
@@ -574,11 +820,17 @@ func compareMonikerVersion(a, b string) int {
 	return 0
 }
 
+func compareMonikerVersion(a, b string) int {
+	va, _ := parseDotVersionParts(extractMonikerVersion(a))
+	vb, _ := parseDotVersionParts(extractMonikerVersion(b))
+	return compareIntSlices(va, vb)
+}
+
 type fileLocationResp struct {
 	URL string `xml:"Url"`
 }
 
-func (c *CodexAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revision) (string, error) {
+func (c *StoreAppInstaller) fetchFE3RevisionURL(ctx context.Context, rev fe3Revision) (string, error) {
 	endpoint := c.fe3Base() + "/secured"
 	body := fmt.Sprintf(`<GetExtendedUpdateInfo2 xmlns="http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService">
       <updateIDs><UpdateIdentity><UpdateID>%s</UpdateID><RevisionNumber>%s</RevisionNumber></UpdateIdentity></updateIDs>

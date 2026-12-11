@@ -1,0 +1,91 @@
+//go:build windows
+
+package detect
+
+import (
+	"context"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"golang.org/x/sys/windows/registry"
+)
+
+const appModelPackagesSubkey = `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
+
+// DetectAppxPackage performs a fast (<5ms) read-only AppModel registry lookup for
+// an installed Microsoft Store / MSIX package, falling back to Get-AppxPackage only
+// when the AppModel registry key cannot be opened.
+func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageInfo, bool) {
+	listSubkeys := func() ([]string, error) {
+		k, err := registry.OpenKey(
+			registry.CURRENT_USER,
+			appModelPackagesSubkey,
+			registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE,
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer k.Close()
+		return k.ReadSubKeyNames(-1)
+	}
+	readRoot := func(subkey string) string {
+		return ReadRegistryStringValue(
+			registry.CURRENT_USER,
+			appModelPackagesSubkey+`\`+subkey,
+			"PackageRootFolder",
+		)
+	}
+	if info, found, err := detectAppxFromAppModel(opts, listSubkeys, readRoot, os.Stat); err == nil {
+		return info, found
+	}
+
+	// Fallback: bounded PowerShell Get-AppxPackage lookup.
+	filter := buildAppxPSFilter(opts)
+	if filter == "" {
+		return AppxPackageInfo{}, false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
+	psArgs := []string{
+		"-NoProfile",
+		"-NonInteractive",
+		"-Command",
+		filter,
+	}
+	cmd, err := cmdutil.PrepareCommand(qCtx, psExe, psArgs, nil)
+	if err != nil {
+		return AppxPackageInfo{}, false
+	}
+	out, err := cmdutil.Output(cmd)
+	if err != nil {
+		return AppxPackageInfo{}, false
+	}
+	fullName := strings.TrimSpace(string(out))
+	if fullName == "" {
+		return AppxPackageInfo{}, false
+	}
+	parts := strings.Split(fullName, "_")
+	info := AppxPackageInfo{PackageFullName: fullName}
+	if len(parts) >= 2 {
+		info.PackageName = parts[0]
+		info.ArchVersion = parts[1]
+	}
+	return info, true
+}
+
+func buildAppxPSFilter(opts AppxMatchOptions) string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	if exact := strings.TrimSpace(opts.ExactName); exact != "" {
+		return "Get-AppxPackage -Name " + quote(exact) + " | Where-Object { -not $_.IsFramework -and $_.Name -eq " + quote(exact) + " } | Select-Object -First 1 -ExpandProperty PackageFullName"
+	}
+	if len(opts.NameContains) > 0 {
+		needle := strings.TrimSpace(opts.NameContains[0])
+		if needle != "" {
+			return "Get-AppxPackage -Name " + quote("*"+needle+"*") + " | Where-Object { -not $_.IsFramework } | Select-Object -First 1 -ExpandProperty PackageFullName"
+		}
+	}
+	return ""
+}
