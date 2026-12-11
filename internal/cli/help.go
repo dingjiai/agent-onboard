@@ -72,8 +72,6 @@ func printRootHelp(w io.Writer) {
 
 常用选项：
   --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）
-  --base-url <URL>               提前指定 API 接口地址
-  --model <ID>                   手动指定默认模型（不填则自动挑选）
   -h, --help                     显示本帮助信息
   -v, --version                  显示版本号
 
@@ -96,8 +94,6 @@ Usage:
 
 Common Options:
   --target / --agent <name>      Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)
-  --base-url <URL>               Pre-specify the API base URL
-  --model <ID>                   Manually specify the default model (auto-selected if omitted)
   -h, --help                     Show this help message
   -v, --version                  Show version information
 
@@ -185,6 +181,7 @@ func printVerifyHelp(w io.Writer) {
   --agent <名称>         指定目标助手：codex（默认）或 claude
   --base-url <URL>       指定临时待测接口地址（纯内存检测，不写入本地文件）
   --model <ID>           指定待测模型（留空自动挑选）
+  --auth-mode <模式>     Claude 鉴权头偏好：x_api_key（默认）或 bearer
   --allow-insecure-http  允许公网明文 http:// 接口地址进行检测
 
 安全：禁止通过命令行参数传入 API Key；临时检测请通过环境变量 AGENT_ONBOARD_API_KEY 或交互无回显输入提供密钥。`, `Usage: agent-onboard verify [options]
@@ -196,6 +193,7 @@ Options:
   --agent <name>         Target assistant: codex (default) or claude
   --base-url <URL>       Specify a temporary API URL to test (in-memory only; does not write local files)
   --model <ID>           Specify the model to test (auto-selected if omitted)
+  --auth-mode <mode>     Claude auth header hint: x_api_key (default) or bearer
   --allow-insecure-http  Allow testing public plaintext http:// API URLs
 
 Security: Passing API Keys via CLI flags is forbidden; for temporary checks, provide the key via AGENT_ONBOARD_API_KEY or hidden interactive input.`))

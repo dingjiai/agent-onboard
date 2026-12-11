@@ -514,23 +514,3 @@ func (e *Engine) installNpmTargetLocked(
 	}
 	return rep, det, detail, false, nil
 }
-
-func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
-	if e.registry().Len() < 2 {
-		return ""
-	}
-	var others []string
-	for _, a := range e.registry().List() {
-		if a.Meta().ID != currentID {
-			others = append(others, a.Meta().DisplayName)
-		}
-	}
-	if len(others) == 0 {
-		return ""
-	}
-	return i18n.Tf(
-		"如需再配置 %s，重新运行 agent-onboard 即可，便携 Node.js 会自动复用。",
-		"To set up %s later, just run agent-onboard again; portable Node.js will be reused automatically.",
-		strings.Join(others, " / "),
-	)
-}

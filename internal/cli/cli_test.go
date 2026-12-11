@@ -1035,12 +1035,6 @@ func (s *spyEngineRunner) RunDefault(context.Context) error {
 	return nil
 }
 
-func (s *spyEngineRunner) RunOnboarding(_ context.Context, opts engine.ConfigureOptions) error {
-	s.called = "onboarding"
-	s.gotConfigureOpts = opts
-	return nil
-}
-
 func (s *spyEngineRunner) RunDoctor(_ context.Context, opts engine.DoctorOptions) error {
 	s.called = "doctor"
 	s.gotDoctorOpts = opts
@@ -1119,19 +1113,23 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("`doctor --bundle-out -h` must treat `-h` as bundle-out path, got %+v err=%v", invBundleDashH, err)
 	}
 
-	// 4. `configure --allow-insecure-http` parses cleanly into typed ConfigureOptions and dispatches through narrow EngineRunner.
-	invInsecure, err := Parse([]string{"configure", "--agent", "codex", "--base-url", "http://example.com/v1", "--yes", "--allow-insecure-http"})
-	if err != nil || !invInsecure.Configure.AllowInsecureHTTP {
-		t.Fatalf("expected --allow-insecure-http parsed cleanly into ConfigureOptions, got %+v err=%v", invInsecure, err)
+	// 4. `configure --auth-mode` parses cleanly into typed ConfigureOptions and dispatches through narrow EngineRunner,
+	//    while removed `--allow-insecure-http` is rejected on offline configure.
+	if _, err := Parse([]string{"configure", "--agent", "codex", "--base-url", "http://example.com/v1", "--yes", "--allow-insecure-http"}); err == nil {
+		t.Fatalf("expected removed --allow-insecure-http on configure to be rejected")
+	}
+	invCfg, err := Parse([]string{"configure", "--agent", "claude", "--base-url", "http://example.com/v1", "--auth-mode", "bearer", "--yes"})
+	if err != nil || invCfg.Configure.AuthMode != "bearer" {
+		t.Fatalf("expected --auth-mode parsed cleanly into ConfigureOptions, got %+v err=%v", invCfg, err)
 	}
 
 	spy := &spyEngineRunner{}
 	var out bytes.Buffer
 	app := &App{Runner: spy, Out: &out}
-	if err := app.RunInvocation(context.Background(), invInsecure); err != nil {
+	if err := app.RunInvocation(context.Background(), invCfg); err != nil {
 		t.Fatalf("RunInvocation configure failed: %v", err)
 	}
-	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "codex" || !spy.gotConfigureOpts.Yes || !spy.gotConfigureOpts.AllowInsecureHTTP {
+	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "claude" || !spy.gotConfigureOpts.Yes || spy.gotConfigureOpts.AuthMode != "bearer" {
 		t.Fatalf("unexpected spy state: %+v", spy)
 	}
 
@@ -1154,13 +1152,16 @@ func TestCLIVerifyInMemoryFlagsAndSecretRedline(t *testing.T) {
 		t.Fatalf("verify --api-key must be rejected by security red-line, got %v", err)
 	}
 
-	// 2. verify --base-url --model --allow-insecure-http parses cleanly into VerifyOptions.
-	inv, err := Parse([]string{"verify", "--agent", "codex", "--base-url", "http://127.0.0.1:8080/v1", "--model", "gpt-5.4", "--allow-insecure-http"})
+	// 2. verify --base-url --model --auth-mode --allow-insecure-http parses cleanly into VerifyOptions.
+	inv, err := Parse([]string{"verify", "--agent", "claude", "--base-url", "http://127.0.0.1:8080/v1", "--model", "claude-sonnet-4-5", "--auth-mode", "bearer", "--allow-insecure-http"})
 	if err != nil {
 		t.Fatalf("Parse verify flags failed: %v", err)
 	}
-	if inv.Command != CommandVerify || inv.Verify.BaseURL != "http://127.0.0.1:8080/v1" || inv.Verify.Model != "gpt-5.4" || !inv.Verify.AllowInsecureHTTP {
+	if inv.Command != CommandVerify || inv.Verify.BaseURL != "http://127.0.0.1:8080/v1" || inv.Verify.Model != "claude-sonnet-4-5" || inv.Verify.AuthMode != "bearer" || !inv.Verify.AllowInsecureHTTP {
 		t.Fatalf("unexpected verify invocation: %+v", inv)
+	}
+	if _, err := Parse([]string{"verify", "--agent", "claude", "--auth-mode", "invalid"}); err == nil {
+		t.Fatalf("expected invalid --auth-mode on verify to be rejected")
 	}
 
 	// 3. End-to-end pure in-memory verify using AGENT_ONBOARD_API_KEY:

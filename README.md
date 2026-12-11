@@ -67,9 +67,11 @@ irm https://get.dingjiai.com/install.ps1 | iex
 
 ```powershell
 $env:AGENT_ONBOARD_API_KEY = "sk-..."
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --yes --base-url https://api.example.com/v1
-# For unattended Claude Code onboarding, pass --agent claude:
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --agent claude --yes --base-url https://api.anthropic.example.com
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent codex
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent codex --yes --base-url https://api.example.com/v1
+# For unattended Claude Code install + offline configure, pass --agent claude:
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent claude
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent claude --yes --base-url https://api.anthropic.example.com
 ```
 
 **DNS-over-HTTPS (DoH) fallback** (Windows 11 / `curl 7.62+`):
@@ -99,15 +101,15 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | Command | Description |
 | --- | --- |
-| `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI; passing `--target` / `--agent` or flags runs the onboarding wizard directly) |
+| `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI) |
 | `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench |
 | `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, Git, PowerShell 7, Windows Terminal, `codex-cli`, `codex-app`, and `claude-cli`; supports `codex\|claude` shorthand & `--agent`) |
 | `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | Install required dependencies (portable Node.js LTS) and the selected target via multi-mirror racing & ordered failover, plus credential-free baseline setup (supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | Install required dependencies (portable Node.js LTS) and the selected target via multi-mirror racing & ordered failover with zero user config writes (supports `codex\|claude` shorthand & `--agent`) |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (1.5s) and launch official OAuth login (`--relogin` to force fresh login, `--device-auth` for `codex-cli`, `--prepare-only` to strip third-party routing only) |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | Configure or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`; supports `codex\|claude` shorthand & `--agent`) |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | Run unified two-phase connectivity diagnosis (model discovery + minimal live dialogue probe) |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`; supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | Launch the Desktop `AI-Workspace` terminal (preferring `wt.exe` + `pwsh.exe`) or open the `codex-app` desktop app |
 | `agent-onboard uninstall [--target <id> \| --all]` | Remove a single managed target or component (`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`, `--agent` supported) or perform full zero-trace teardown (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |

@@ -809,13 +809,3 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	}
 	return actionChoices[idx-1], true, false
 }
-
-func (e *Engine) quickAgentStatus(ctx context.Context, a agent.Adapter) (string, ui.StatusKind) {
-	if e.isAgentConfigured(a) {
-		return i18n.T("已配置", "Configured"), ui.StatusOK
-	}
-	if pr := e.ProbeComponent(ctx, a.Meta().ID); pr.Installed {
-		return i18n.T("已安装", "Installed"), ui.StatusOK
-	}
-	return i18n.T("未安装", "Not installed"), ui.StatusMuted
-}

@@ -132,16 +132,6 @@ func resolveExplicitAgent(flagVal string) string {
 	return ""
 }
 
-func (e *Engine) agentDisplayName(id string) string {
-	if a, ok := e.registry().Get(id); ok && a != nil {
-		return a.Meta().DisplayName
-	}
-	if spec, ok := catalog.GetComponent(id); ok {
-		return spec.DisplayName
-	}
-	return id
-}
-
 func (e *Engine) defaultAgentIDForHint() string {
 	if def := e.registry().Default(); def != nil {
 		return def.Meta().ID

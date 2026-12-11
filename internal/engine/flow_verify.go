@@ -43,6 +43,7 @@ func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) e
 		Agent:             adapter.Meta().ID,
 		BaseURL:           baseURL,
 		Model:             strings.TrimSpace(opts.Model),
+		AuthMode:          strings.TrimSpace(opts.AuthMode),
 		AllowInsecureHTTP: opts.AllowInsecureHTTP,
 	}
 

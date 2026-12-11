@@ -67,9 +67,11 @@ irm https://get.dingjiai.com/install.ps1 | iex
 
 ```powershell
 $env:AGENT_ONBOARD_API_KEY = "sk-..."
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --yes --base-url https://api.example.com/v1
-# 如需无交互配置 Claude Code，附加 --agent claude：
-& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) --agent claude --yes --base-url https://api.anthropic.example.com
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent codex
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent codex --yes --base-url https://api.example.com/v1
+# 如需无交互安装并离线配置 Claude Code，附加 --agent claude：
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) install --agent claude
+& ([ScriptBlock]::Create((irm https://get.dingjiai.com))) configure --agent claude --yes --base-url https://api.anthropic.example.com
 ```
 
 **DNS-over-HTTPS（DoH）兜底方案**（Windows 11 / `curl 7.62+`）：
@@ -99,15 +101,15 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | 命令 | 说明 |
 | --- | --- |
-| `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开中英双语模块化主菜单（`--cli` 强制终端模式；传 `--target` / `--agent` 或参数直接执行一键向导） |
+| `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开中英双语模块化主菜单（`--cli` 强制终端模式） |
 | `agent-onboard gui` | 显式启动本地回环 Web GUI 工作台 |
 | `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、Git、PowerShell 7、Windows Terminal、`codex-cli`、`codex-app` 与 `claude-cli`；支持简写 `codex\|claude`，兼容 `--agent`） |
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | 按目标配方并发竞速安装必装依赖（便携版 Node.js LTS）与目标主程序，并自动初始化无凭证平台底座（支持简写 `codex\|claude`，兼容 `--agent`） |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | 按目标配方并发竞速安装必装依赖（便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude`，兼容 `--agent`） |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin` 强制重登、`codex-cli` 支持 `--device-auth`、`--prepare-only` 仅清理第三方路由） |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | 配置或恢复目标 API Key 设置（`--base-url`、`--model`、`--yes`、`--restore`、`--force`、`--allow-insecure-http`；支持简写 `codex\|claude`，兼容 `--agent`） |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | 执行统一两阶段连通性诊断（可用模型探测 + 极小额真实对话验活） |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`；支持简写 `codex\|claude`，兼容 `--agent`） |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | 优选 `wt.exe` + `pwsh.exe` 启动桌面 `AI-Workspace` 终端，或直接拉起 `codex-app` 桌面端 |
 | `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |

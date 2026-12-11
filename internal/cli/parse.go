@@ -118,10 +118,20 @@ var subcmdSpecs = map[string]subcmdSpec{
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
 			fs.StringVar(&inv.Verify.BaseURL, "base-url", "", "")
 			fs.StringVar(&inv.Verify.Model, "model", "", "")
+			fs.StringVar(&inv.Verify.AuthMode, "auth-mode", "", "")
 			fs.BoolVar(&inv.Verify.AllowInsecureHTTP, "allow-insecure-http", false, "")
 		},
 		finalize: func(inv *Invocation) {
 			inv.Verify.Agent = inv.Agent
+			inv.Verify.AuthMode = strings.ToLower(strings.TrimSpace(inv.Verify.AuthMode))
+		},
+		validate: func(inv *Invocation) error {
+			switch inv.Verify.AuthMode {
+			case "", "x_api_key", "bearer":
+				return nil
+			default:
+				return flagError("verify", errors.New(i18n.T("--auth-mode 仅支持 x_api_key 或 bearer", "--auth-mode must be x_api_key or bearer")))
+			}
 		},
 	},
 	"workspace": {
@@ -319,7 +329,6 @@ func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 	fs.BoolVar(&inv.Configure.Yes, "yes", false, "")
 	fs.BoolVar(&inv.Configure.Restore, "restore", false, "")
 	fs.BoolVar(&inv.Configure.Force, "force", false, "")
-	fs.BoolVar(&inv.Configure.AllowInsecureHTTP, "allow-insecure-http", false, "")
 }
 
 // ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--agent=<id>` placed before any subcommand.

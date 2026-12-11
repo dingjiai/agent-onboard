@@ -228,7 +228,7 @@ try {
     Start-Sleep -Seconds 2
 
     $env:AGENT_ONBOARD_API_KEY = 'sk-win-vm-test-key-1234567890'
-    & $exe configure --base-url http://127.0.0.1:18999 --yes
+    & $exe configure --base-url http://127.0.0.1:18999/v1 --yes
     if ($LASTEXITCODE -ne 0) { throw "configure 失败" }
     Write-Output ">>> REAL WINDOWS CODEX EXEC (STANDARD auth_json)"
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -973,7 +973,7 @@ try {
     Start-Sleep -Seconds 2
 
     $env:AGENT_ONBOARD_API_KEY = $codexKey
-    & $exe configure --agent codex --base-url 'http://127.0.0.1:18997' --yes
+    & $exe configure --agent codex --base-url 'http://127.0.0.1:18997/v1' --yes
     if ($LASTEXITCODE -ne 0) { throw "configure --agent codex 失败" }
 
     $codexTomlPath = "$env:USERPROFILE\.codex\config.toml"
