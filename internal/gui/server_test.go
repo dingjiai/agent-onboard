@@ -1015,7 +1015,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("expected /api/auth/activate-official ok=true, got %s", rawActOff)
 	}
 
-	// 7. /api/login without prepare_only: network gate blocks when unreachable without spawning window.
+	// 7. /api/login without prepare_only: deterministic network gate checks + spawn window on US exit.
 	var launchedReq *engine.WorkspaceLaunchRequest
 	srv.eng.DetectOpts.LookToolFn = func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
 		if bin == "codex" {
@@ -1028,8 +1028,36 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		launchedReq = &cp
 		return nil
 	}
-	_, _, _ = postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
-	_ = launchedReq
+
+	// 7a. Unreachable endpoint -> blocked without spawning window.
+	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+		return netutil.EndpointProbeResult{Reachable: false, ErrorDetail: "i/o timeout"}
+	}
+	_, rawNetErr, bodyNetErr := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	if bodyNetErr["ok"] != false || bodyNetErr["code"] != "official_login_network_blocked" || launchedReq != nil {
+		t.Fatalf("expected official_login_network_blocked without spawn, got req=%v body=%s", launchedReq, rawNetErr)
+	}
+
+	// 7b. Geo-blocked exit (HK) -> blocked without spawning window.
+	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+		return netutil.EndpointProbeResult{Reachable: true, ExitLoc: "HK", GeoBlocked: true}
+	}
+	_, rawGeoErr, bodyGeoErr := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	if bodyGeoErr["ok"] != false || bodyGeoErr["code"] != "official_login_geo_blocked" || launchedReq != nil {
+		t.Fatalf("expected official_login_geo_blocked without spawn, got req=%v body=%s", launchedReq, rawGeoErr)
+	}
+
+	// 7c. Reachable US exit -> spawns window with device_auth args.
+	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+		return netutil.EndpointProbeResult{Reachable: true, ExitLoc: "US", GeoBlocked: false}
+	}
+	_, rawLogin, bodyLogin := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	if bodyLogin["ok"] != true || launchedReq == nil {
+		t.Fatalf("expected /api/login to spawn window on US exit, got req=%v body=%s", launchedReq, rawLogin)
+	}
+	if len(launchedReq.Args) != 2 || launchedReq.Args[0] != "login" || launchedReq.Args[1] != "--device-auth" {
+		t.Fatalf("unexpected login args: %v", launchedReq.Args)
+	}
 }
 
 func TestBatch3GUIServerHardening(t *testing.T) {

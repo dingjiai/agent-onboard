@@ -513,7 +513,11 @@ func (e *Engine) checkOfficialLoginNetworkGate(ctx context.Context, adapter agen
 	if traceURL == "" {
 		traceURL = defaultProbeURLs["codex"][0]
 	}
-	pr := networkProbeFn(probeCtx, traceURL, e.resolveProxy(probeCtx), true)
+	probeFn := networkProbeFn
+	if e.NetworkProbeFn != nil {
+		probeFn = e.NetworkProbeFn
+	}
+	pr := probeFn(probeCtx, traceURL, e.resolveProxy(probeCtx), true)
 	if !pr.Reachable {
 		cause := i18n.T("1.5 秒内无法连通官方登录端点，当前网络可能未开启 VPN / 系统代理或节点不可用。", "Could not reach the official login endpoint within 1.5s; your VPN or system proxy may be off or unreachable.")
 		if detail := strings.TrimSpace(pr.ErrorDetail); detail != "" {

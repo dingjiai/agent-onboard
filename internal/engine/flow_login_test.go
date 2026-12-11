@@ -546,12 +546,19 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 		t.Fatalf("expected profiles/codex.json preserved while codex-app remains installed")
 	}
 
-	// Full uninstall --all must wipe profiles/ completely.
-	eng.Runner = func(context.Context, string, []string, []string) (string, error) { return "", nil }
+	// Full uninstall --all must wipe profiles/ completely and invoke managed Codex App removal via eng.Runner.
+	var runnerCalls []string
+	eng.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
+		runnerCalls = append(runnerCalls, name+" "+strings.Join(args, " "))
+		return "", nil
+	}
 	eng.DetectOpts.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) { return "", "", false }
 	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return false, "" }
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("uninstall --all failed: %v", err)
+	}
+	if !slices.ContainsFunc(runnerCalls, func(c string) bool { return strings.Contains(c, "OpenAI.Codex_1.0") }) {
+		t.Fatalf("expected managed Codex App uninstall via eng.Runner for OpenAI.Codex_1.0, got calls=%v", runnerCalls)
 	}
 	if profile.HasAny(eng.AppHome) {
 		t.Fatalf("expected profiles/ wiped after uninstall --all")

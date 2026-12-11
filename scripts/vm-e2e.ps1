@@ -600,8 +600,11 @@ try {
     if ($bakToml -ne $origToml) {
         throw "首次备份未完整保留原始 config.toml（含中文注释）：$bakToml"
     }
-    if ($mergedAuth -notmatch '"keep_me"' -or $mergedAuth -notmatch 'sk-reg-test-key-1234567890') {
-        throw "auth.json 合并异常：$mergedAuth"
+    if ($mergedAuth -ne $origAuth) {
+        throw "auth.json 必须保持字节级零改动：$mergedAuth"
+    }
+    if ($mergedToml -notmatch 'experimental_bearer_token' -or $mergedToml -notmatch 'sk-reg-test-key-1234567890' -or $mergedToml -notmatch 'requires_openai_auth\s*=\s*false') {
+        throw "config.toml 物理隔离字段写入异常：$mergedToml"
     }
     $verifyOut = (& $selfExe verify) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyOut -notmatch '回归通过') { throw "verify 失败：$verifyOut" }
@@ -609,9 +612,17 @@ try {
     Write-Output ">>> SCENARIO 3B: LOGIN (--prepare-only) NON-INTERACTIVE REGRESSION"
     & $selfExe login --agent codex --prepare-only
     if ($LASTEXITCODE -ne 0) { throw "login --prepare-only 失败" }
+    $postPrepareToml = [System.IO.File]::ReadAllText("$codexDir\config.toml", (New-Object System.Text.UTF8Encoding($false)))
     $postPrepareAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
-    if ($postPrepareAuth -match 'sk-reg-test-key-1234567890') {
-        throw "login --prepare-only 未清理冲突第三方 OPENAI_API_KEY：$postPrepareAuth"
+    if ($postPrepareToml -match 'sk-reg-test-key-1234567890') {
+        throw "login --prepare-only 未剥离 config.toml 中的第三方凭证：$postPrepareToml"
+    }
+    if ($postPrepareAuth -ne $origAuth) {
+        throw "login --prepare-only 不得修改 auth.json：$postPrepareAuth"
+    }
+    $vaultFile = "$env:LOCALAPPDATA\agent-onboard\profiles\codex.json"
+    if (-not (Test-Path $vaultFile)) {
+        throw "login --prepare-only 后未生成本地密钥保险箱快照：$vaultFile"
     }
 
     # v0.2 .bak restore: even after editing live config.toml, configure --restore --yes restores exact original bytes
@@ -625,6 +636,7 @@ try {
     $restoredAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
     if ($restoredToml -ne $origToml) { throw "还原后 config.toml 与原文件不一致！" }
     if ($restoredAuth -ne $origAuth) { throw "还原后 auth.json 与原文件不一致！" }
+    if (Test-Path $vaultFile) { throw "configure --restore --yes 后未同步删除本地密钥保险箱：$vaultFile" }
     Remove-Item -Recurse -Force $codexDir -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
 

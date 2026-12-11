@@ -59,6 +59,7 @@ type Engine struct {
 	LaunchWorkspaceFn    func(req WorkspaceLaunchRequest) error
 	LaunchAppFn          func(ctx context.Context, location string) error
 	LoginExecFn          func(ctx context.Context, bin string, args []string, env []string) error
+	NetworkProbeFn       func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit
