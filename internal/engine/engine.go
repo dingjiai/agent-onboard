@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -692,4 +693,55 @@ func (e *Engine) LaunchTargetWithMode(ctx context.Context, targetID, launchMode 
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (res string, err error) {
 	err = e.withDefaults(func() error { res, err = e.launchRunner().LaunchClient(ctx, agentID, clientID, false); return err })
 	return
+}
+
+// SetWorkspaceDir persists a custom CLI workspace directory in state.json (or clears it when dir is empty)
+// and returns the effective workspace directory along with whether a custom directory is active.
+func (e *Engine) SetWorkspaceDir(dir string) (string, bool, error) {
+	var (
+		effective string
+		custom    bool
+	)
+	err := e.withInstanceLock(func() error {
+		trimmed := strings.TrimSpace(dir)
+		clean := ""
+		if trimmed != "" {
+			abs, aErr := filepath.Abs(trimmed)
+			if aErr != nil {
+				return fmt.Errorf(i18n.T("无法解析目录路径：%w", "failed to resolve directory path: %w"), aErr)
+			}
+			clean = filepath.Clean(abs)
+			info, sErr := os.Stat(clean)
+			if sErr != nil || !info.IsDir() {
+				return &ui.UserError{
+					Title: i18n.T("所选目录不存在或不是文件夹", "Selected path does not exist or is not a folder"),
+					Cause: clean,
+					Fix:   []string{i18n.T("请选择一个已存在的本地文件夹。", "Choose an existing local folder.")},
+				}
+			}
+		}
+		st, stErr := e.loadOrRecoverState()
+		if stErr != nil {
+			return stErr
+		}
+		st.WorkspaceDir = clean
+		if saveErr := state.Save(e.AppHome, st); saveErr != nil {
+			return saveErr
+		}
+		var rErr error
+		effective, custom, rErr = e.launchRunner().ResolveEffectiveWorkspaceDir()
+		return rErr
+	})
+	return effective, custom, err
+}
+
+// ReadSavedAPIKey retrieves the locally saved API key for targetID (live config or 0600 profile vault)
+// strictly offline for on-demand GUI reveal without emitting any logs.
+func (e *Engine) ReadSavedAPIKey(targetID string) (string, bool, error) {
+	a, err := e.lookupFor(targetID)
+	if err != nil {
+		return "", false, err
+	}
+	key, ok := e.cfgflowRunner().ReadSavedAPIKey(a)
+	return key, ok, nil
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -166,6 +167,22 @@ func (r *Runner) ResolveDefaultWorkspaceDir() (string, error) {
 		return filepath.Join(desktop, DefaultWorkspaceFolderName), nil
 	}
 	return filepath.Join(filepath.Clean(home), DefaultWorkspaceFolderName), nil
+}
+
+// ResolveEffectiveWorkspaceDir returns the user's custom workspace directory from state.json
+// if it still exists on disk as a directory; otherwise it falls back to ResolveDefaultWorkspaceDir.
+func (r *Runner) ResolveEffectiveWorkspaceDir() (string, bool, error) {
+	if strings.TrimSpace(r.AppHome) != "" {
+		if st, err := state.LoadReadOnly(r.AppHome, ""); err == nil && st != nil {
+			if custom := strings.TrimSpace(st.WorkspaceDir); custom != "" {
+				if info, statErr := os.Stat(custom); statErr == nil && info.IsDir() {
+					return filepath.Clean(custom), true, nil
+				}
+			}
+		}
+	}
+	defDir, err := r.ResolveDefaultWorkspaceDir()
+	return defDir, false, err
 }
 
 // BuildWorkspaceEnv synthesizes a clean child environment block with newly managed
@@ -454,7 +471,7 @@ func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.De
 			Fix:   []string{i18n.Tf("请手动在终端中输入 %s 启动。", "Run `%s` directly in your terminal.", adapter.Meta().BinaryName)},
 		}
 	}
-	workspaceDir, err := r.ResolveDefaultWorkspaceDir()
+	workspaceDir, isCustom, err := r.ResolveEffectiveWorkspaceDir()
 	if err != nil || strings.TrimSpace(workspaceDir) == "" {
 		return "", &ui.UserError{
 			Title: i18n.T("无法确定桌面工作区目录", "Failed to resolve Desktop workspace directory"),
@@ -462,11 +479,13 @@ func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.De
 			Fix:   []string{i18n.T("请手动打开新终端并运行对应 AI 助手命令。", "Open a new terminal manually and run the assistant command.")},
 		}
 	}
-	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
-		return "", &ui.UserError{
-			Title: i18n.Tf("创建工作文件夹失败：%s", "Failed to create workspace folder: %s", workspaceDir),
-			Cause: err.Error(),
-			Fix:   []string{i18n.T("请检查桌面目录写入权限，或手动打开终端进入目标项目目录。", "Check Desktop write permissions, or open a terminal in your project directory manually.")},
+	if !isCustom {
+		if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+			return "", &ui.UserError{
+				Title: i18n.Tf("创建工作文件夹失败：%s", "Failed to create workspace folder: %s", workspaceDir),
+				Cause: err.Error(),
+				Fix:   []string{i18n.T("请检查桌面目录写入权限，或手动打开终端进入目标项目目录。", "Check Desktop write permissions, or open a terminal in your project directory manually.")},
+			}
 		}
 	}
 

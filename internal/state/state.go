@@ -95,6 +95,7 @@ type State struct {
 	UpdatedAt       time.Time                  `json:"updated_at"`
 	SelfBinDir      string                     `json:"self_bin_dir,omitempty"`
 	SelfPathEntries []string                   `json:"self_path_entries,omitempty"`
+	WorkspaceDir    string                     `json:"workspace_dir,omitempty"`
 	CompletedSteps  []string                   `json:"completed_steps,omitempty"`
 	Runtimes        map[string]*ManagedRuntime `json:"runtimes,omitempty"`
 	Targets         map[string]*ManagedTarget  `json:"targets,omitempty"`
@@ -265,6 +266,7 @@ func (s *State) normalize() {
 	}
 	s.SelfBinDir = cleanNonEmptyPath(s.SelfBinDir)
 	s.SelfPathEntries = dedupePaths(s.SelfPathEntries)
+	s.WorkspaceDir = cleanNonEmptyPath(s.WorkspaceDir)
 	s.CompletedSteps = dedupeStrings(s.CompletedSteps)
 	for id, rt := range s.Runtimes {
 		if rt == nil {

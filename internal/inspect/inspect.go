@@ -16,6 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -34,6 +35,8 @@ const (
 
 	EnvTierRequired    = "required"
 	EnvTierRecommended = "recommended"
+
+	defaultWorkspaceFolderName = "AI-Workspace"
 
 	inspectUpdateCheckTimeout = 4 * time.Second
 )
@@ -195,6 +198,8 @@ type DeviceSummary struct {
 	Components        map[string]ComponentStatus `json:"components"`
 	InstalledEnv      []InstalledEnvItem         `json:"installed_env,omitempty"`
 	CanFullUninstall  bool                       `json:"can_full_uninstall"`
+	WorkspaceDir      string                     `json:"workspace_dir,omitempty"`
+	CustomWorkspace   bool                       `json:"custom_workspace,omitempty"`
 	CoreItems         []SummaryItem              `json:"core_items"`
 	AdvancedItems     []detect.CheckItem         `json:"advanced_items"`
 	AdvancedWarnCount int                        `json:"advanced_warn_count"`
@@ -454,7 +459,45 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 
 	summary.InstalledEnv = buildInstalledEnv(summary.Components, summary.Targets)
 	summary.CanFullUninstall = computeCanFullUninstall(r.AppHome, stState, summary.Targets, summary.InstalledEnv)
+	summary.WorkspaceDir, summary.CustomWorkspace = r.resolveEffectiveWorkspaceDir(stState)
 	return summary, nil
+}
+
+func (r *Runner) resolveDefaultWorkspaceDir() string {
+	if r.BundlePaths != nil && r.BundlePaths.DesktopDirFn != nil {
+		if d, err := r.BundlePaths.DesktopDirFn(); err == nil && strings.TrimSpace(d) != "" {
+			return filepath.Join(filepath.Clean(strings.TrimSpace(d)), defaultWorkspaceFolderName)
+		}
+	}
+	if r.BundlePaths != nil && r.BundlePaths.UserHomeDirFn != nil {
+		if h, err := r.BundlePaths.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
+			return filepath.Join(filepath.Clean(strings.TrimSpace(h)), "Desktop", defaultWorkspaceFolderName)
+		}
+	}
+	if desktop, err := diagbundle.DefaultDesktopDir(); err == nil && strings.TrimSpace(desktop) != "" {
+		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
+			return filepath.Join(filepath.Clean(desktop), defaultWorkspaceFolderName)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		desktop := filepath.Join(filepath.Clean(home), "Desktop")
+		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
+			return filepath.Join(desktop, defaultWorkspaceFolderName)
+		}
+		return filepath.Join(filepath.Clean(home), defaultWorkspaceFolderName)
+	}
+	return ""
+}
+
+func (r *Runner) resolveEffectiveWorkspaceDir(st *state.State) (string, bool) {
+	if st != nil {
+		if custom := strings.TrimSpace(st.WorkspaceDir); custom != "" {
+			if info, err := os.Stat(custom); err == nil && info.IsDir() {
+				return filepath.Clean(custom), true
+			}
+		}
+	}
+	return r.resolveDefaultWorkspaceDir(), false
 }
 
 func evaluateTargetEnvState(ts TargetStatus) (string, bool) {

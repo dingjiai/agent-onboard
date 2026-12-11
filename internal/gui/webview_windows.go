@@ -181,6 +181,10 @@ type win32NativeWindow struct {
 	hwnd atomic.Uintptr
 }
 
+func (w *win32NativeWindow) HWND() uintptr {
+	return w.hwnd.Load()
+}
+
 func (w *win32NativeWindow) Close() {
 	if h := w.hwnd.Load(); h != 0 {
 		_, _, _ = procPostMessageW.Call(h, wmClose, 0, 0)

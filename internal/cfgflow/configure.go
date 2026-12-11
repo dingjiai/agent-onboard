@@ -133,6 +133,25 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 	return nil, false
 }
 
+// ReadSavedAPIKey returns the persisted API key for adapter from its active local config
+// or the 0600 local profile vault without modifying disk or logging secrets.
+func (r *Runner) ReadSavedAPIKey(adapter agent.Adapter) (string, bool) {
+	if adapter == nil {
+		return "", false
+	}
+	deps := r.offlineDeps(adapter)
+	w, err := adapter.Config(deps)
+	if err != nil {
+		w = nil
+	}
+	saved, _ := r.loadReusableProfile(adapter, w)
+	if saved == nil {
+		return "", false
+	}
+	key := strings.TrimSpace(saved.APIKey)
+	return key, key != ""
+}
+
 func changedBaseURLErr(fix string) *ui.UserError {
 	return &ui.UserError{
 		Title: i18n.T("已更换接口地址，请重新输入 API Key", "Base URL changed; please enter API Key"),

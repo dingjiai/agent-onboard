@@ -62,6 +62,10 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 		HTTPClient:    mockMirror.Client(),
 		ProxyOverride: &direct,
 		LookupEnvFn:   os.Getenv,
+		BundlePaths: &engine.BundlePathHooks{
+			DesktopDirFn:  func() (string, error) { return filepath.Join(root, "Desktop"), nil },
+			UserHomeDirFn: func() (string, error) { return root, nil },
+		},
 		DetectOpts: &detect.Options{
 			AppHome:        appHome,
 			TargetHome:     codexHome,
@@ -1231,6 +1235,19 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"hasAdvConfig",
 		"scheduleStatusFade",
 		"envBtn.className = 'btn hdr-pill'",
+		"id=\"btnPickWorkspace\"",
+		"id=\"btnResetWorkspace\"",
+		"id=\"btnToggleKeyVis\"",
+		"id=\"launchBtnMain\"",
+		"id=\"launchBtnDir\"",
+		"MASKED_KEY_SENTINEL",
+		"saveConfigAction",
+		"resolveConfigPayload",
+		"cfg.advSave",
+		"用官方账号打开 {name} ↗",
+		"用 API Key 打开 {name} ↗",
+		"Open {name} with Official Account ↗",
+		"Open {name} with API Key ↗",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
@@ -1339,5 +1356,248 @@ func TestEmbeddedIconMatchesWinresAndSelectsFrames(t *testing.T) {
 	}
 	if _, ok := selectICOFrame([]byte{0, 0, 1, 0, 1, 0}, 32); ok {
 		t.Fatalf("expected truncated ICO header/table to fail")
+	}
+}
+
+func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
+	root := t.TempDir()
+	desktopDir := filepath.Join(root, "Desktop")
+	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	customDir := filepath.Join(root, "my-project")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defaultWs := filepath.Join(desktopDir, engine.DefaultWorkspaceFolderName)
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	ok := true
+	var launched []engine.WorkspaceLaunchRequest
+
+	eng := &engine.Engine{
+		Version:  "0.5.0-test",
+		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
+		AppHome:  filepath.Join(root, "app"),
+		AgentHomes: map[string]string{
+			"codex":  filepath.Join(root, "codex"),
+			"claude": filepath.Join(root, "claude"),
+		},
+		ProxyOverride: &direct,
+		BundlePaths: &engine.BundlePathHooks{
+			DesktopDirFn: func() (string, error) { return desktopDir, nil },
+		},
+		DetectOpts: &detect.Options{
+			OSOverride:    &win11,
+			ProxyOverride: &direct,
+			FreeDiskFn:    func(string) (uint64, error) { return 40 << 30, nil },
+			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+				if bin == "codex" {
+					return filepath.Join(root, "codex.cmd"), "0.9.0", true
+				}
+				return "", "", false
+			},
+			EnvAuditFn: func(_, _ string) detect.EnvAudit {
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+			},
+		},
+		LaunchWorkspaceFn: func(req engine.WorkspaceLaunchRequest) error {
+			launched = append(launched, req)
+			return nil
+		},
+	}
+
+	pickResult := ""
+	pickCancelled := true
+	srv, err := NewServer(Options{
+		Engine: eng,
+		NoOpen: true,
+		PickFolderFn: func(_ uintptr, _, _ string) (string, bool, error) {
+			return pickResult, pickCancelled, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); _ = srv.Close() }()
+	go func() { _ = srv.Serve(ctx) }()
+	time.Sleep(30 * time.Millisecond)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	postJSON := func(ep string, payload any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	getInspect := func() engine.DeviceSummary {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/inspect: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			OK      bool                 `json:"ok"`
+			Summary engine.DeviceSummary `json:"summary"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || !out.OK {
+			t.Fatalf("decode inspect: err=%v ok=%v", err, out.OK)
+		}
+		return out.Summary
+	}
+
+	// 1. Unauthenticated /api/workspace/dir must return 401.
+	respUnauth, err := client.Post(srv.BaseURL()+"/api/workspace/dir", "application/json", strings.NewReader(`{"reset":true}`))
+	if err != nil {
+		t.Fatalf("unauth POST /api/workspace/dir: %v", err)
+	}
+	respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/workspace/dir status = %d, want 401", respUnauth.StatusCode)
+	}
+
+	// 2. Default inspect returns Desktop/AI-Workspace and custom_workspace=false.
+	sum0 := getInspect()
+	if !fsutil.SamePath(sum0.WorkspaceDir, defaultWs) || sum0.CustomWorkspace {
+		t.Fatalf("default inspect workspace = %q (custom=%v), want %q (false)", sum0.WorkspaceDir, sum0.CustomWorkspace, defaultWs)
+	}
+
+	// 3. Pick cancelled returns ok=true, cancelled=true without modifying state.
+	_, cancelRes := postJSON("/api/workspace/dir", map[string]any{"pick": true})
+	if cancelRes["ok"] != true || cancelRes["cancelled"] != true {
+		t.Fatalf("expected cancelled pick response, got %+v", cancelRes)
+	}
+
+	// 4. Pick valid folder persists to state.json, updates inspect, and launches CLI in customDir.
+	pickResult, pickCancelled = customDir, false
+	_, pickRes := postJSON("/api/workspace/dir", map[string]any{"pick": true, "initial_dir": defaultWs})
+	if pickRes["ok"] != true || pickRes["custom_workspace"] != true || !fsutil.SamePath(pickRes["workspace_dir"].(string), customDir) {
+		t.Fatalf("unexpected pick response: %+v", pickRes)
+	}
+	sum1 := getInspect()
+	if !fsutil.SamePath(sum1.WorkspaceDir, customDir) || !sum1.CustomWorkspace {
+		t.Fatalf("inspect after pick = %q (custom=%v), want %q (true)", sum1.WorkspaceDir, sum1.CustomWorkspace, customDir)
+	}
+	_, wsRes1 := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli"})
+	if wsRes1["ok"] != true || !fsutil.SamePath(wsRes1["workspace_dir"].(string), customDir) || len(launched) != 1 || !fsutil.SamePath(launched[0].WorkspaceDir, customDir) {
+		t.Fatalf("expected CLI launch in customDir %q, got res=%+v launched=%+v", customDir, wsRes1, launched)
+	}
+
+	// 5. Deleting customDir on disk transparently falls back to defaultWs in both inspect and launch.
+	if err := os.RemoveAll(customDir); err != nil {
+		t.Fatalf("remove customDir: %v", err)
+	}
+	sum2 := getInspect()
+	if !fsutil.SamePath(sum2.WorkspaceDir, defaultWs) || sum2.CustomWorkspace {
+		t.Fatalf("inspect after deleting customDir = %q (custom=%v), want fallback %q (false)", sum2.WorkspaceDir, sum2.CustomWorkspace, defaultWs)
+	}
+	_, wsRes2 := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli"})
+	if wsRes2["ok"] != true || !fsutil.SamePath(wsRes2["workspace_dir"].(string), defaultWs) {
+		t.Fatalf("launch after deleting customDir = %+v, want fallback %q", wsRes2, defaultWs)
+	}
+
+	// 6. Explicit nonexistent directory is rejected; explicit existing directory + reset succeeds.
+	_, badRes := postJSON("/api/workspace/dir", map[string]any{"workspace_dir": filepath.Join(root, "does-not-exist")})
+	if badRes["ok"] != false {
+		t.Fatalf("expected ok=false for nonexistent workspace_dir, got %+v", badRes)
+	}
+	customDir2 := filepath.Join(root, "project-2")
+	_ = os.MkdirAll(customDir2, 0o755)
+	_, setRes := postJSON("/api/workspace/dir", map[string]any{"workspace_dir": customDir2})
+	if setRes["ok"] != true || setRes["custom_workspace"] != true {
+		t.Fatalf("expected set workspace_dir ok=true, got %+v", setRes)
+	}
+	_, resetRes := postJSON("/api/workspace/dir", map[string]any{"reset": true})
+	if resetRes["ok"] != true || resetRes["custom_workspace"] != false || !fsutil.SamePath(resetRes["workspace_dir"].(string), defaultWs) {
+		t.Fatalf("expected reset to %q, got %+v", defaultWs, resetRes)
+	}
+}
+
+func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
+	srv, mockURL, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Unauthenticated /api/profile/key must return 401.
+	respUnauth, err := client.Post(srv.BaseURL()+"/api/profile/key", "application/json", strings.NewReader(`{"target_id":"codex-cli"}`))
+	if err != nil {
+		t.Fatalf("unauth POST /api/profile/key: %v", err)
+	}
+	respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/profile/key status = %d, want 401", respUnauth.StatusCode)
+	}
+
+	postJSON := func(ep string, payload any) (int, string, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, string(raw), out
+	}
+
+	// 2. Missing target_id returns 400.
+	if st, raw, _ := postJSON("/api/profile/key", map[string]any{}); st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing target_id, got %d: %s", st, raw)
+	}
+
+	// 3. Configure a secret key, then fetch via POST /api/profile/key.
+	secretKey := "sk-reveal-test-998877665544"
+	_, rawCfg, cfgOut := postJSON("/api/configure", map[string]any{
+		"target_id": "codex-cli",
+		"base_url":  mockURL + "/v1",
+		"api_key":   secretKey,
+	})
+	if cfgOut["ok"] != true {
+		t.Fatalf("configure failed: %s", rawCfg)
+	}
+
+	stKey, rawKey, keyOut := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"})
+	if stKey != http.StatusOK || keyOut["ok"] != true || keyOut["found"] != true || keyOut["api_key"] != secretKey {
+		t.Fatalf("unexpected /api/profile/key response: status=%d body=%s", stKey, rawKey)
+	}
+
+	// 4. GET /api/inspect and logHub must still contain ZERO plaintext secret.
+	reqInsp, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	reqInsp.Header.Set(sessionHeaderName, srv.Token())
+	respInsp, err := client.Do(reqInsp)
+	if err != nil {
+		t.Fatalf("GET /api/inspect: %v", err)
+	}
+	inspBytes, _ := io.ReadAll(respInsp.Body)
+	respInsp.Body.Close()
+	if strings.Contains(string(inspBytes), secretKey) {
+		t.Fatalf("GET /api/inspect leaked secretKey!")
+	}
+	_, history := srv.hub.Subscribe()
+	for _, line := range history {
+		if strings.Contains(line, secretKey) {
+			t.Fatalf("logHub leaked secretKey: %s", line)
+		}
 	}
 }

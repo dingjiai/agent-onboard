@@ -48,6 +48,7 @@ const (
 type nativeWindow interface {
 	Close()
 	Pos() (x, y int, ok bool)
+	HWND() uintptr
 }
 
 type Options struct {
@@ -60,6 +61,7 @@ type Options struct {
 	EnableAutoUpdate    *bool
 	AutoUpdateDelay     time.Duration
 	RestartSpawner      func(exePath string, x, y int, hasPos bool) error
+	PickFolderFn        func(ownerHWND uintptr, initialDir, title string) (dir string, cancelled bool, err error)
 }
 
 type Server struct {
@@ -73,6 +75,7 @@ type Server struct {
 	enableAutoUpdate bool
 	autoUpdateDelay  time.Duration
 	restartSpawner   func(exePath string, x, y int, hasPos bool) error
+	pickFolderFn     func(ownerHWND uintptr, initialDir, title string) (dir string, cancelled bool, err error)
 	httpServer       *http.Server
 	listener         net.Listener
 	browserClean     func()
@@ -153,6 +156,10 @@ func NewServer(opts Options) (*Server, error) {
 	if restartSpawner == nil {
 		restartSpawner = spawnRestartedGUIWorker
 	}
+	pickFolderFn := opts.PickFolderFn
+	if pickFolderFn == nil {
+		pickFolderFn = pickWorkspaceFolder
+	}
 
 	s := &Server{
 		eng:              opts.Engine,
@@ -165,6 +172,7 @@ func NewServer(opts Options) (*Server, error) {
 		enableAutoUpdate: enableAutoUpdate,
 		autoUpdateDelay:  autoUpdateDelay,
 		restartSpawner:   restartSpawner,
+		pickFolderFn:     pickFolderFn,
 		listener:         ln,
 		shutdownCh:       make(chan struct{}),
 		hub:              newLogHub(maxLogHistoryLines),
@@ -181,6 +189,8 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
+	mux.HandleFunc("/api/workspace/dir", s.withAuth(http.MethodPost, s.handleWorkspaceDir))
+	mux.HandleFunc("/api/profile/key", s.withAuth(http.MethodPost, s.handleProfileKey))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
 	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
@@ -217,6 +227,16 @@ func (s *Server) captureNativeWindowPos() (int, int, bool) {
 		return 0, 0, false
 	}
 	return win.Pos()
+}
+
+func (s *Server) nativeWindowHWND() uintptr {
+	s.nativeMu.Lock()
+	win := s.nativeWin
+	s.nativeMu.Unlock()
+	if win == nil {
+		return 0
+	}
+	return win.HWND()
 }
 
 func (s *Server) Close() error {
@@ -865,6 +885,72 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 			"target":        target,
 			"switched":      switched,
 		})
+	})
+}
+
+func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pick         bool   `json:"pick"`
+		Reset        bool   `json:"reset"`
+		WorkspaceDir string `json:"workspace_dir"`
+		InitialDir   string `json:"initial_dir"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		targetDir := strings.TrimSpace(req.WorkspaceDir)
+		switch {
+		case req.Reset:
+			targetDir = ""
+		case req.Pick:
+			title := i18n.T("选择 CLI 项目启动目录", "Choose CLI Project Workspace Folder")
+			picked, cancelled, err := s.pickFolderFn(s.nativeWindowHWND(), strings.TrimSpace(req.InitialDir), title)
+			if err != nil {
+				writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+				return
+			}
+			if cancelled || strings.TrimSpace(picked) == "" {
+				writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "cancelled": true})
+				return
+			}
+			targetDir = picked
+		}
+		effective, custom, err := s.eng.SetWorkspaceDir(targetDir)
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{
+			"ok":               true,
+			"workspace_dir":    effective,
+			"custom_workspace": custom,
+		})
+	})
+}
+
+func (s *Server) handleProfileKey(w http.ResponseWriter, r *http.Request) {
+	var req targetIDReq
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	tid := catalog.ResolveAlias(req.TargetID)
+	if strings.TrimSpace(tid) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少 target_id 参数", "Missing target_id")})
+		return
+	}
+	key, found, err := s.eng.ReadSavedAPIKey(tid)
+	if err != nil {
+		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		return
+	}
+	if found && key != "" && s.eng.UI != nil {
+		s.eng.UI.RegisterSecret(key)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"found":   found,
+		"api_key": key,
 	})
 }
 
