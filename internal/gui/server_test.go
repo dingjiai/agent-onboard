@@ -924,7 +924,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	for _, reqID := range []string{
 		`id="regConflictBar"`, `id="btnCopyRegCmd"`,
 		`id="authModeSeg"`, `id="btnOfficialLogin"`,
-		`id="btnLaunchClient"`, `id="cfgBadge"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
+		`id="btnLaunchClient"`, `id="pillOAuthStatus"`, `id="pillKeyStatus"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
 			t.Fatalf("index.html missing expected element %s", reqID)
@@ -1225,16 +1225,23 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"ao-codex-grad",
 		"#D97757",
 		"id=\"envQueueDialog\"",
+		"id=\"advConfigDialog\"",
+		"id=\"btnAdvOptions\"",
+		"hasAdvConfig",
 		"scheduleStatusFade",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
 		}
 	}
-	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 4 {
-		t.Fatalf("expected 4 dialog-close-btn elements (one per dialog), got %d", cnt)
+	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 5 {
+		t.Fatalf("expected 5 dialog-close-btn elements (one per dialog), got %d", cnt)
 	}
 	for _, forbidden := range []string{
+		`id="cfgBadge"`,
+		`id="advDetails"`,
+		`id="sharedConfigNote"`,
+		`id="authConflictReason"`,
 		"localOpRefreshed",
 		"summary.agents",
 		"prevCredStateByAgent",
@@ -1310,5 +1317,24 @@ func TestGUII18NKeySymmetryAndEnglishPurity(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestEmbeddedIconMatchesWinresAndSelectsFrames(t *testing.T) {
+	winresIcon, err := os.ReadFile(filepath.Join("..", "..", "winres", "icon.ico"))
+	if err != nil {
+		t.Fatalf("read winres/icon.ico: %v", err)
+	}
+	if !bytes.Equal(appIconICO, winresIcon) {
+		t.Fatalf("internal/gui/assets/icon.ico (%d bytes) differs from winres/icon.ico (%d bytes)", len(appIconICO), len(winresIcon))
+	}
+	for _, sz := range []int{16, 32, 48, 256} {
+		frame, ok := selectICOFrame(appIconICO, sz)
+		if !ok || len(frame) < 16 {
+			t.Fatalf("selectICOFrame(%d) failed: ok=%v len=%d", sz, ok, len(frame))
+		}
+	}
+	if _, ok := selectICOFrame([]byte{0, 0, 1, 0, 1, 0}, 32); ok {
+		t.Fatalf("expected truncated ICO header/table to fail")
 	}
 }

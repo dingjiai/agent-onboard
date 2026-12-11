@@ -58,10 +58,17 @@ const (
 	swpFrameChg   = 0x0020
 
 	spiGetWorkArea    = 0x0030
+	smCXIcon          = 11
+	smCXSmIcon        = 49
 	smXVirtualScreen  = 76
 	smYVirtualScreen  = 77
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
+
+	wmSetIcon      = 0x0080
+	iconSmall      = 0
+	iconBig        = 1
+	lrDefaultColor = 0x00000000
 
 	idcArrow       = 32512
 	idiApplication = 32512
@@ -95,6 +102,7 @@ var (
 	procTranslateMessage              = modUser32.NewProc("TranslateMessage")
 	procDispatchMessageW              = modUser32.NewProc("DispatchMessageW")
 	procPostMessageW                  = modUser32.NewProc("PostMessageW")
+	procSendMessageW                  = modUser32.NewProc("SendMessageW")
 	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
 	procSetWindowPos                  = modUser32.NewProc("SetWindowPos")
 	procGetWindowRect                 = modUser32.NewProc("GetWindowRect")
@@ -103,6 +111,8 @@ var (
 	procGetSystemMetrics              = modUser32.NewProc("GetSystemMetrics")
 	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
 	procLoadIconW                     = modUser32.NewProc("LoadIconW")
+	procCreateIconFromResourceEx      = modUser32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon                   = modUser32.NewProc("DestroyIcon")
 
 	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
 
@@ -278,6 +288,24 @@ func initialWindowOrigin(w, h int) (int, int) {
 	return 120, 80
 }
 
+func createIconFromICO(icoData []byte, targetSize int) uintptr {
+	frame, ok := selectICOFrame(icoData, targetSize)
+	if !ok || len(frame) == 0 {
+		return 0
+	}
+	hIcon, _, _ := procCreateIconFromResourceEx.Call(
+		uintptr(unsafe.Pointer(&frame[0])),
+		uintptr(len(frame)),
+		1,
+		0x00030000,
+		uintptr(targetSize),
+		uintptr(targetSize),
+		lrDefaultColor,
+	)
+	runtime.KeepAlive(frame)
+	return hIcon
+}
+
 func registerNativeWindowClass(hInstance uintptr) error {
 	wndClassOnce.Do(func() {
 		className, err := windows.UTF16PtrFromString(nativeWindowClass)
@@ -287,8 +315,24 @@ func registerNativeWindowClass(hInstance uintptr) error {
 		}
 		hCursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 		hIcon, _, _ := procLoadIconW.Call(hInstance, 1)
+		hIconSm := hIcon
 		if hIcon == 0 {
-			hIcon, _, _ = procLoadIconW.Call(0, idiApplication)
+			bigSz, _, _ := procGetSystemMetrics.Call(smCXIcon)
+			if bigSz == 0 {
+				bigSz = 32
+			}
+			smSz, _, _ := procGetSystemMetrics.Call(smCXSmIcon)
+			if smSz == 0 {
+				smSz = 16
+			}
+			hIcon = createIconFromICO(appIconICO, int(bigSz))
+			hIconSm = createIconFromICO(appIconICO, int(smSz))
+			if hIcon == 0 {
+				hIcon, _, _ = procLoadIconW.Call(0, idiApplication)
+			}
+			if hIconSm == 0 {
+				hIconSm = hIcon
+			}
 		}
 		wc := wndClassExW{
 			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
@@ -296,7 +340,7 @@ func registerNativeWindowClass(hInstance uintptr) error {
 			LpfnWndProc:   wndProcPtr,
 			HInstance:     hInstance,
 			HIcon:         hIcon,
-			HIconSm:       hIcon,
+			HIconSm:       hIconSm,
 			HCursor:       hCursor,
 			LpszClassName: className,
 		}
@@ -429,11 +473,20 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 	}
 
 	// Adjust size if the target monitor has a different DPI than the primary system DPI.
-	if winDPI := windowDPI(hwnd); winDPI != dpi {
+	winDPI := windowDPI(hwnd)
+	if winDPI != dpi {
 		width = scaleLogical(nativeLogicalWidth, winDPI)
 		height = scaleLogical(nativeLogicalHeight, winDPI)
 	}
 	_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpFrameChg)
+	if hBig := createIconFromICO(appIconICO, scaleLogical(32, winDPI)); hBig != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
+		defer func() { _, _, _ = procDestroyIcon.Call(hBig) }()
+	}
+	if hSm := createIconFromICO(appIconICO, scaleLogical(16, winDPI)); hSm != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
+		defer func() { _, _, _ = procDestroyIcon.Call(hSm) }()
+	}
 	applyWin11FrameEffects(hwnd)
 
 	chromium := edge.NewChromium()

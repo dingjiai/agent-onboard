@@ -32,7 +32,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .folder-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 3px; background: var(--background); }
 .folder-tab:disabled { opacity: .6; cursor: default; }
 .folder-tab .tab-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.agent-folder-panel { position: relative; z-index: 1; background: var(--background); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
+.agent-folder-panel { position: relative; z-index: 1; background: var(--background); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; display: flex; flex-direction: column; gap: 5px; }
 .agent-folder-panel.is-first-tab { border-top-left-radius: 0; }
 .agent-folder-panel.is-last-tab { border-top-right-radius: 0; }
 .agent-folder-panel .compact-card { box-shadow: none; border: 1px solid var(--border); }
@@ -67,7 +67,15 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .rec-pill.badge-update:hover:not(:disabled) { filter: brightness(0.95); border-color: #f59e0b !important; }
 .rec-pill:disabled { opacity: .6; cursor: default; }
 .launch-footer { display: flex; }
-.launch-btn { width: 100%; height: 32px; font-size: 13px; font-weight: 600; }
+.launch-btn { width: 100%; height: 58px; font-size: 14.5px; font-weight: 700; border-radius: var(--radius); }
+.hdr-pill { height: 24px !important; padding: 0 9px !important; border-radius: 999px !important; font-size: 11.5px !important; line-height: 1 !important; }
+.auth-pane { height: 128px; display: flex; flex-direction: column; justify-content: space-between; }
+.auth-row { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.auth-row .input { flex: 1; min-width: 0; height: 28px; }
+.adv-opt-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px !important; padding: 0 10px !important; font-size: 11.5px !important; }
+.adv-chk { width: 13px; height: 13px; border-radius: 3px; border: 1.5px solid currentColor; display: inline-grid; place-items: center; font-size: 9.5px; line-height: 1; flex-shrink: 0; }
+.adv-opt-btn.is-checked { background: #ecfdf5 !important; border-color: #a7f3d0 !important; color: #047857 !important; font-weight: 500; }
+.adv-opt-btn.is-checked .adv-chk { background: #047857; border-color: #047857; color: #fff; }
 .dialog-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dialog-head-main { min-width: 0; flex: 1; }
 .dialog-close-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; font-size: 14px; line-height: 1; cursor: pointer; flex-shrink: 0; margin: -4px -4px 0 0; transition: background .12s, color .12s; }
@@ -79,10 +87,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
 .compact-card .input:not([type="checkbox"]) { height: 28px; }
 .compact-card .btn[data-size="sm"] { height: 28px; }
-#btnEnvAction { height: 26px; }
 .reg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.35; }
 .reg-bar-text { min-width: 0; flex: 1; word-break: break-all; }
-.oauth-note { padding: 6px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
+.oauth-note { padding: 4px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11px; line-height: 1.35; }
 .env-line { display: flex; align-items: center; gap: 6px; min-height: 21px; }
 .env-k { font-size: 11.5px; color: var(--muted-foreground); min-width: 48px; width: auto; white-space: nowrap; flex-shrink: 0; }
 html[lang="en"] .env-k { min-width: 78px; }
@@ -172,7 +179,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       <div class="card compact-card" data-size="sm">
         <header class="row-between">
           <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
-          <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
+          <button class="btn hdr-pill" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
         </header>
         <section style="display:flex;flex-direction:column;gap:3px">
           <div class="env-line" id="reqDepRow">
@@ -191,61 +198,48 @@ html[lang="en"] .env-k { min-width: 78px; }
       </div>
 
       <div class="card compact-card" data-size="sm">
-        <header style="display:flex;flex-direction:column;gap:3px">
+        <header style="display:flex;flex-direction:column;gap:4px">
           <div class="row-between">
-            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">账号与密钥认证</h2>
-            <span class="badge" data-variant="outline" id="cfgBadge" data-i18n="cfg.unconfigured">未配置</span>
+            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">登录认证</h2>
+            <div class="row-wrap" style="gap:4px">
+              <button type="button" class="rec-pill hdr-pill" id="pillOAuthStatus"></button>
+              <button type="button" class="rec-pill hdr-pill" id="pillKeyStatus"></button>
+            </div>
           </div>
-          <div class="muted-xs" id="sharedConfigNote" hidden></div>
-          <div class="oauth-note" id="authConflictReason" hidden></div>
           <div class="sub-seg" id="authModeSeg">
             <button type="button" class="sub-pill" data-auth-tab="oauth" data-i18n="auth.tabOAuth">官方账号登录</button>
             <button type="button" class="sub-pill" data-auth-tab="apikey" data-i18n="auth.tabAPIKey">API Key 接入</button>
           </div>
         </header>
-        <section id="authOAuthPane" style="display:flex;flex-direction:column;gap:8px" hidden>
-          <div class="muted-xs" id="oauthDesc"></div>
-          <div class="diag-banner ok" id="oauthActiveNote" style="padding:6px 8px;font-size:11.5px" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
-          <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。</div>
-          <label class="row-wrap muted-xs" id="deviceAuthWrap" style="cursor:pointer" hidden>
-            <input class="input" type="checkbox" id="chkDeviceAuth">
-            <span data-i18n="auth.deviceAuthLabel">使用设备码登录 (--device-auth)</span>
-          </label>
-          <div class="row-between" style="padding-top:2px;gap:6px">
-            <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">官方账号登录</button>
+        <section id="authOAuthPane" class="auth-pane" hidden>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="muted-xs" id="oauthDesc"></div>
+            <div class="diag-banner ok" id="oauthActiveNote" style="padding:4px 8px;font-size:11px;line-height:1.35" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
+            <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。</div>
+            <label class="row-wrap muted-xs" id="deviceAuthWrap" style="cursor:pointer" hidden>
+              <input class="input" type="checkbox" id="chkDeviceAuth">
+              <span data-i18n="auth.deviceAuthLabel">使用设备码登录 (--device-auth)</span>
+            </label>
           </div>
+          <button class="btn" data-size="sm" id="btnOfficialLogin" style="width:100%" data-i18n="auth.loginBtn">官方账号登录</button>
         </section>
-        <section id="authAPIKeyPane" style="display:flex;flex-direction:column;gap:5px">
-          <div class="field" style="gap:2px">
-            <label class="label" for="inpBaseURL" style="font-size:11.5px">Base URL</label>
+        <section id="authAPIKeyPane" class="auth-pane">
+          <div class="auth-row">
+            <label class="env-k" for="inpBaseURL">Base URL</label>
             <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
           </div>
-          <div class="field" style="gap:2px">
-            <label class="label" for="inpAPIKey" style="font-size:11.5px">API Key</label>
-            <div class="key-row">
-              <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
-              <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex-shrink:0" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
-            </div>
+          <div class="auth-row">
+            <label class="env-k" for="inpAPIKey">API Key</label>
+            <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
           </div>
-          <details class="adv-details" id="advDetails">
-            <summary data-i18n="cfg.advSummary">▸ 高级选项（模型与鉴权）</summary>
-            <div class="adv-body">
-              <div class="field" style="gap:3px">
-                <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
-                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
-              </div>
-              <div class="field" id="authModeWrap" style="gap:3px" hidden>
-                <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
-                <select class="input" id="selAuthMode">
-                  <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
-                  <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
-                </select>
-              </div>
-            </div>
-          </details>
-          <footer class="row-between" style="padding-top:1px">
+          <div class="auth-row">
+            <span class="env-k" data-i18n="cfg.advLabel">高级选项</span>
+            <button type="button" class="btn adv-opt-btn" data-variant="outline" data-size="sm" id="btnAdvOptions"><span class="adv-chk" id="advChkIcon" aria-hidden="true"></span><span data-i18n="cfg.advBtn">高级选项</span></button>
+          </div>
+          <div class="row-between" style="gap:6px">
+            <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex:1" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
             <button class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
-          </footer>
+          </div>
         </section>
       </div>
 
@@ -410,6 +404,34 @@ html[lang="en"] .env-k { min-width: 78px; }
   </div>
 </dialog>
 
+<dialog class="dialog" id="advConfigDialog">
+  <div style="max-width:416px;width:90vw">
+    <header style="padding-bottom:6px">
+      <div class="dialog-head-row">
+        <div class="dialog-head-main"><h2 style="font-size:15px;margin:0" data-i18n="cfg.advTitle">高级选项</h2></div>
+        <button type="button" class="dialog-close-btn" id="btnCloseAdvConfig" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+      </div>
+    </header>
+    <section style="display:flex;flex-direction:column;gap:8px">
+      <div class="field" style="gap:3px">
+        <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
+        <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
+      </div>
+      <div class="field" id="authModeWrap" style="gap:3px" hidden>
+        <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
+        <select class="input" id="selAuthMode">
+          <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
+          <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
+        </select>
+      </div>
+    </section>
+    <footer class="row-between" style="padding-top:10px;gap:8px">
+      <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAdvReset" data-i18n="cfg.advReset">恢复默认</button>
+      <button type="button" class="btn" data-size="sm" id="btnAdvDone" data-i18n="cfg.advDone">确定</button>
+    </footer>
+  </div>
+</dialog>
+
 <dialog class="dialog" id="envQueueDialog">
   <div style="max-width:416px;width:90vw">
     <header style="padding-bottom:6px">
@@ -480,12 +502,12 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.reqGenericDesc': '{name} 的必装运行依赖（最低要求 ≥ {ver}）。',
       'comp.reqGenericDescNoMin': '{name} 的必装运行依赖。',
       'comp.belowMinWarn': '当前版本（{cur}）低于最低运行要求（需 ≥ {min}），请先升级。',
-      'cfg.title': '账号与密钥认证',
-      'cfg.configured': '✓ API Key 已配置',
-      'cfg.oauthConfigured': '✓ 官方账号已登录',
-      'cfg.conflict': '⚠ 双凭证冲突',
-      'cfg.partial': '待完善',
-      'cfg.unconfigured': '未配置',
+      'cfg.title': '登录认证',
+      'cfg.oauthPillOk': '✓ 官方已登录',
+      'cfg.oauthPillMissing': '官方未登录',
+      'cfg.oauthPillConflict': '! 凭证冲突',
+      'cfg.keyPillOk': '✓ Key 已配置',
+      'cfg.keyPillMissing': 'Key 未配置',
       'reg.banner': '检测到注册表冲突变量：{vars}',
       'reg.copyBtn': '复制清理命令',
       'reg.copied': '已复制清理命令，请在终端执行',
@@ -506,7 +528,11 @@ html[lang="en"] .env-k { min-width: 78px; }
       'cfg.apiKeyConfiguredPlaceholder': '已保存 API Key（留空保持不变）',
       'cfg.testBtn': '⚡ 检测',
       'cfg.testTitle': '纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）',
-      'cfg.advSummary': '▸ 高级选项（模型与鉴权）',
+      'cfg.advLabel': '高级选项',
+      'cfg.advBtn': '高级选项',
+      'cfg.advTitle': '高级选项',
+      'cfg.advReset': '恢复默认',
+      'cfg.advDone': '确定',
       'cfg.modelLabel': 'Model（可选，留空自动挑选）',
       'cfg.modelPlaceholderCodex': '例如 gpt-5.4-codex',
       'cfg.modelPlaceholderClaude': '例如 claude-sonnet-4-5',
@@ -670,12 +696,12 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.reqGenericDesc': 'Required runtime dependency for {name} (requires ≥ {ver}).',
       'comp.reqGenericDescNoMin': 'Required runtime dependency for {name}.',
       'comp.belowMinWarn': 'Current version ({cur}) is below the minimum required ({min}); please upgrade first.',
-      'cfg.title': 'Account & Credentials',
-      'cfg.configured': '✓ API Key Configured',
-      'cfg.oauthConfigured': '✓ Official Account Signed In',
-      'cfg.conflict': '⚠ Credential Conflict',
-      'cfg.partial': 'Incomplete',
-      'cfg.unconfigured': 'Not configured',
+      'cfg.title': 'Authentication',
+      'cfg.oauthPillOk': '✓ Official',
+      'cfg.oauthPillMissing': 'No Official',
+      'cfg.oauthPillConflict': '! Conflict',
+      'cfg.keyPillOk': '✓ API Key',
+      'cfg.keyPillMissing': 'No API Key',
       'reg.banner': 'Registry env conflict: {vars}',
       'reg.copyBtn': 'Copy Fix Cmd',
       'reg.copied': 'Copied cleanup command; run it in your terminal',
@@ -696,7 +722,11 @@ html[lang="en"] .env-k { min-width: 78px; }
       'cfg.apiKeyConfiguredPlaceholder': 'API key saved (leave blank to keep)',
       'cfg.testBtn': '⚡ Test',
       'cfg.testTitle': 'In-memory test of connectivity, models, and chat reply (does not modify local config)',
-      'cfg.advSummary': '▸ Advanced (Model & Auth)',
+      'cfg.advLabel': 'Advanced',
+      'cfg.advBtn': 'Advanced',
+      'cfg.advTitle': 'Advanced Options',
+      'cfg.advReset': 'Reset Default',
+      'cfg.advDone': 'OK',
       'cfg.modelLabel': 'Model (optional, auto-selected if empty)',
       'cfg.modelPlaceholderCodex': 'e.g. gpt-5.4-codex',
       'cfg.modelPlaceholderClaude': 'e.g. claude-sonnet-4-5',
@@ -889,7 +919,7 @@ html[lang="en"] .env-k { min-width: 78px; }
   });
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open) {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
       e.preventDefault();
       setView('main');
     }
@@ -1148,7 +1178,6 @@ html[lang="en"] .env-k { min-width: 78px; }
         const nextTg = currentTargetObj();
         if (scopeOf(nextTg) !== prevScope) {
           state.dirty = false;
-          $('advDetails').open = false;
         }
         render();
       });
@@ -1169,7 +1198,6 @@ html[lang="en"] .env-k { min-width: 78px; }
         state.activeTargetByGroup[grp.id] = item.target_id;
         if (scopeOf(item) !== prevScope) {
           state.dirty = false;
-          $('advDetails').open = false;
         }
         render();
       });
@@ -1259,42 +1287,34 @@ html[lang="en"] .env-k { min-width: 78px; }
       envBtn.disabled = true;
     }
 
-    // Card 2: Account & Credentials (4-state badge + Official Login / API Key tabs keyed by auth_scope)
+    // Card 2: Authentication + dual-channel status pills
     const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
-    const cfgBadge = $('cfgBadge');
-    cfgBadge.className = 'badge';
-    cfgBadge.dataset.variant = 'outline';
-    if (credState === 'official_oauth') {
-      cfgBadge.textContent = t('cfg.oauthConfigured');
-      cfgBadge.classList.add('badge-ok');
-    } else if (credState === 'api_key') {
-      cfgBadge.textContent = t('cfg.configured');
-      cfgBadge.classList.add('badge-ok');
-    } else if (credState === 'conflict') {
-      cfgBadge.textContent = t('cfg.conflict');
-      cfgBadge.classList.add('badge-update');
-    } else if (tg.base_url || tg.key_configured) {
-      cfgBadge.textContent = t('cfg.partial');
-      cfgBadge.classList.add('badge-update');
-    } else {
-      cfgBadge.textContent = t('cfg.unconfigured');
-    }
+    const savedProf = tg.saved_profile || null;
+    const hasVaultKey = Boolean(savedProf && savedProf.has_key);
+    const hasAPIKey = Boolean(tg.key_configured) || hasVaultKey;
+    const hasOAuth = Boolean(tg.oauth_configured);
 
-    const noteEl = $('sharedConfigNote');
-    if (tg.shared_auth_note) {
-      noteEl.textContent = t('env.sharedAuthNote');
-      noteEl.hidden = false;
+    const oauthPill = $('pillOAuthStatus');
+    oauthPill.className = 'rec-pill hdr-pill';
+    if (credState === 'conflict') {
+      oauthPill.classList.add('badge-update');
+      oauthPill.textContent = t('cfg.oauthPillConflict');
+      oauthPill.title = tg.conflict_reason || '';
+    } else if (hasOAuth) {
+      oauthPill.classList.add('badge-ok');
+      oauthPill.textContent = t('cfg.oauthPillOk');
+      oauthPill.title = '';
     } else {
-      noteEl.hidden = true;
+      oauthPill.classList.add('badge-update');
+      oauthPill.textContent = t('cfg.oauthPillMissing');
+      oauthPill.title = '';
     }
+    oauthPill.disabled = state.busy;
 
-    const conflictEl = $('authConflictReason');
-    if (credState === 'conflict' && tg.conflict_reason) {
-      conflictEl.textContent = tg.conflict_reason;
-      conflictEl.hidden = false;
-    } else {
-      conflictEl.hidden = true;
-    }
+    const keyPill = $('pillKeyStatus');
+    keyPill.className = 'rec-pill hdr-pill ' + (hasAPIKey ? 'badge-ok' : 'badge-update');
+    keyPill.textContent = t(hasAPIKey ? 'cfg.keyPillOk' : 'cfg.keyPillMissing');
+    keyPill.disabled = state.busy;
 
     const prevCredState = state.prevCredStateByScope[scope];
     if (!state.authTabByScope[scope]) {
@@ -1315,12 +1335,17 @@ html[lang="en"] .env-k { min-width: 78px; }
     const isClaude = tg.group_id === 'claude' || tg.target_id === 'claude-cli';
     $('oauthDesc').textContent = isClaude ? t('auth.oauthDescClaude') : t('auth.oauthDescCodex');
 
-    const savedProf = tg.saved_profile || null;
-    const hasVaultKey = Boolean(savedProf && savedProf.has_key);
-    const hasOAuth = Boolean(tg.oauth_configured);
-
     $('oauthActiveNote').hidden = credState !== 'official_oauth';
-    $('oauthConflictNote').hidden = !(credState === 'api_key' || credState === 'conflict');
+    const conflictNoteEl = $('oauthConflictNote');
+    if (credState === 'conflict' && tg.conflict_reason) {
+      conflictNoteEl.textContent = tg.conflict_reason;
+      conflictNoteEl.hidden = false;
+    } else if (credState === 'api_key' || credState === 'conflict') {
+      conflictNoteEl.textContent = t('auth.conflictAutoClean');
+      conflictNoteEl.hidden = false;
+    } else {
+      conflictNoteEl.hidden = true;
+    }
     $('deviceAuthWrap').hidden = !tg.supports_dev_auth;
 
     const loginBtn = $('btnOfficialLogin');
@@ -1347,7 +1372,8 @@ html[lang="en"] .env-k { min-width: 78px; }
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
     }
-    $('inpAPIKey').placeholder = (tg.key_configured || hasVaultKey)
+    updateAdvButton(tg);
+    $('inpAPIKey').placeholder = hasAPIKey
       ? t('cfg.apiKeyConfiguredPlaceholder')
       : t('cfg.apiKeyPlaceholder');
     $('inpBaseURL').placeholder = isClaude
@@ -1509,6 +1535,43 @@ html[lang="en"] .env-k { min-width: 78px; }
     }
   };
 
+  const hasAdvConfig = (tg = currentTargetObj()) => {
+    const isClaude = Boolean(tg && ((tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli'));
+    return $('inpModel').value.trim() !== '' || (isClaude && $('selAuthMode').value === 'bearer');
+  };
+  const updateAdvButton = (tg = currentTargetObj()) => {
+    const checked = hasAdvConfig(tg);
+    const btn = $('btnAdvOptions');
+    if (btn) btn.classList.toggle('is-checked', checked);
+    const chk = $('advChkIcon');
+    if (chk) chk.textContent = checked ? '✓' : '';
+  };
+
+  $('pillOAuthStatus').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = 'oauth';
+    render();
+  });
+  $('pillKeyStatus').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = 'apikey';
+    render();
+  });
+
+  const advDlg = $('advConfigDialog');
+  $('btnAdvOptions').addEventListener('click', () => { if (!state.busy) advDlg.showModal(); });
+  $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
+  $('btnAdvDone').addEventListener('click', () => advDlg.close());
+  $('btnAdvReset').addEventListener('click', () => {
+    $('inpModel').value = '';
+    $('selAuthMode').value = 'x_api_key';
+    state.dirty = true;
+    updateAdvButton();
+    updateLaunchButton();
+  });
+
   $('btnOfficialLogin').addEventListener('click', () => {
     const tg = currentTargetObj();
     runOfficialLoginAction(Boolean(tg && tg.oauth_configured));
@@ -1517,8 +1580,9 @@ html[lang="en"] .env-k { min-width: 78px; }
   ['inpBaseURL', 'inpAPIKey', 'inpModel', 'selAuthMode'].forEach((id) => {
     const el = $(id);
     if (!el) return;
-    el.addEventListener('input', () => { state.dirty = true; updateLaunchButton(); });
-    el.addEventListener('change', () => { state.dirty = true; updateLaunchButton(); });
+    const onMod = () => { state.dirty = true; updateAdvButton(); updateLaunchButton(); };
+    el.addEventListener('input', onMod);
+    el.addEventListener('change', onMod);
   });
 
   const mergeComponentUpdate = (obj, u) => {
@@ -1721,8 +1785,8 @@ html[lang="en"] .env-k { min-width: 78px; }
         chip.textContent = m;
         chip.addEventListener('click', () => {
           $('inpModel').value = m;
-          $('advDetails').open = true;
           state.dirty = true;
+          updateAdvButton();
           updateLaunchButton();
           diagDlg.close();
           setStatus(t('status.modelFilled', { model: m }), 'ok', false);
@@ -2144,6 +2208,7 @@ html[lang="en"] .env-k { min-width: 78px; }
             if ($('selAuthMode').value !== res.auth_mode) {
               $('selAuthMode').value = res.auth_mode;
               state.dirty = true;
+              updateAdvButton(tg);
             }
           }
           if (res.chat_ok) {
@@ -2518,7 +2583,7 @@ html[lang="en"] .env-k { min-width: 78px; }
   }
 
   window.addEventListener('focus', () => {
-    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });
