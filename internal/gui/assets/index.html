@@ -21,7 +21,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .view { display: flex; flex-direction: column; gap: 6px; }
 #mainView { gap: 0; }
 .view[hidden], [hidden] { display: none !important; }
-.row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.row-between { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .folder-tabs-row { display: flex; align-items: flex-end; gap: 6px; }
 .folder-tabs { flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 4px; }
@@ -76,6 +76,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .adv-chk { width: 13px; height: 13px; border-radius: 3px; border: 1.5px solid currentColor; display: inline-grid; place-items: center; font-size: 9.5px; line-height: 1; flex-shrink: 0; }
 .adv-opt-btn.is-checked { background: #ecfdf5 !important; border-color: #a7f3d0 !important; color: #047857 !important; font-weight: 500; }
 .adv-opt-btn.is-checked .adv-chk { background: #047857; border-color: #047857; color: #fff; }
+.dev-code-chk { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); font-size: 11.5px; color: var(--foreground); cursor: pointer; flex-shrink: 0; white-space: nowrap; }
+.dev-code-chk:hover { background: var(--muted); }
 .dialog-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dialog-head-main { min-width: 0; flex: 1; }
 .dialog-close-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; font-size: 14px; line-height: 1; cursor: pointer; flex-shrink: 0; margin: -4px -4px 0 0; transition: background .12s, color .12s; }
@@ -84,6 +86,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .comp-min-warn { margin-top: 4px; padding: 5px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
 .tier-tag { font-size: 10.5px; font-weight: 400; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--muted); }
 .compact-card { gap: 5px; padding: 6px 9px; }
+.compact-card > header { align-items: stretch; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
 .compact-card .input:not([type="checkbox"]) { height: 28px; }
 .compact-card .btn[data-size="sm"] { height: 28px; }
@@ -212,16 +215,24 @@ html[lang="en"] .env-k { min-width: 78px; }
           </div>
         </header>
         <section id="authOAuthPane" class="auth-pane" hidden>
-          <div style="display:flex;flex-direction:column;gap:5px">
+          <div style="display:flex;flex-direction:column;gap:4px">
             <div class="muted-xs" id="oauthDesc"></div>
             <div class="diag-banner ok" id="oauthActiveNote" style="padding:4px 8px;font-size:11px;line-height:1.35" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
-            <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。</div>
-            <label class="row-wrap muted-xs" id="deviceAuthWrap" style="cursor:pointer" hidden>
-              <input class="input" type="checkbox" id="chkDeviceAuth">
-              <span data-i18n="auth.deviceAuthLabel">使用设备码登录 (--device-auth)</span>
-            </label>
+            <div class="oauth-note" id="oauthConflictNote" hidden></div>
           </div>
-          <button class="btn" data-size="sm" id="btnOfficialLogin" style="width:100%" data-i18n="auth.loginBtn">官方账号登录</button>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="auth-row">
+              <span class="env-k" data-i18n="cfg.advLabel">高级选项</span>
+              <button type="button" class="btn adv-opt-btn" data-variant="outline" data-size="sm" id="btnOAuthAdvOptions"><span class="adv-chk" aria-hidden="true"></span><span data-i18n="cfg.advBtn">高级选项</span></button>
+            </div>
+            <div class="row-between" style="gap:6px">
+              <label class="dev-code-chk" id="deviceAuthWrap" title="启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关" data-i18n-title="auth.deviceAuthTitle" hidden>
+                <input class="input" type="checkbox" id="chkDeviceAuth">
+                <span data-i18n="auth.deviceAuthLabel">设备码</span>
+              </label>
+              <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">官方账号登录</button>
+            </div>
+          </div>
         </section>
         <section id="authAPIKeyPane" class="auth-pane">
           <div class="auth-row">
@@ -413,17 +424,20 @@ html[lang="en"] .env-k { min-width: 78px; }
       </div>
     </header>
     <section style="display:flex;flex-direction:column;gap:8px">
-      <div class="field" style="gap:3px">
-        <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
-        <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
+      <div id="advAPIKeyFields" style="display:flex;flex-direction:column;gap:8px">
+        <div class="field" style="gap:3px">
+          <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
+          <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
+        </div>
+        <div class="field" id="authModeWrap" style="gap:3px" hidden>
+          <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
+          <select class="input" id="selAuthMode">
+            <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
+            <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
+          </select>
+        </div>
       </div>
-      <div class="field" id="authModeWrap" style="gap:3px" hidden>
-        <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
-        <select class="input" id="selAuthMode">
-          <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
-          <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
-        </select>
-      </div>
+      <div class="muted-xs" id="advOAuthNote" style="padding:4px 0;line-height:1.45" data-i18n="cfg.advOAuthNote" hidden>当前官方账号登录暂无额外高级参数，后续版本将逐步扩展更多高级配置。</div>
     </section>
     <footer class="row-between" style="padding-top:10px;gap:8px">
       <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAdvReset" data-i18n="cfg.advReset">恢复默认</button>
@@ -504,10 +518,10 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.belowMinWarn': '当前版本（{cur}）低于最低运行要求（需 ≥ {min}），请先升级。',
       'cfg.title': '登录认证',
       'cfg.oauthPillOk': '✓ 官方已登录',
-      'cfg.oauthPillMissing': '官方未登录',
+      'cfg.oauthPillMissing': '? 官方未登录',
       'cfg.oauthPillConflict': '! 凭证冲突',
       'cfg.keyPillOk': '✓ Key 已配置',
-      'cfg.keyPillMissing': 'Key 未配置',
+      'cfg.keyPillMissing': '? Key 未配置',
       'reg.banner': '检测到注册表冲突变量：{vars}',
       'reg.copyBtn': '复制清理命令',
       'reg.copied': '已复制清理命令，请在终端执行',
@@ -516,8 +530,8 @@ html[lang="en"] .env-k { min-width: 78px; }
       'auth.oauthDescCodex': '使用 ChatGPT 官方账号（Free / Plus / Pro / Team / Enterprise）OAuth 授权登录。',
       'auth.oauthDescClaude': '使用 Claude 官方订阅账号（Pro / Max / Team / Enterprise）OAuth 授权登录。',
       'auth.oauthActiveNote': '✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。',
-      'auth.conflictAutoClean': '切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可切回使用。',
-      'auth.deviceAuthLabel': '使用设备码登录 (--device-auth)',
+      'auth.deviceAuthLabel': '设备码',
+      'auth.deviceAuthTitle': '启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关',
       'auth.loginBtn': '官方账号登录',
       'auth.reloginBtn': '重新登录 / 切换账号',
       'auth.launching': '正在启动 {name} 官方账号登录...',
@@ -531,6 +545,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'cfg.advLabel': '高级选项',
       'cfg.advBtn': '高级选项',
       'cfg.advTitle': '高级选项',
+      'cfg.advOAuthNote': '当前官方账号登录暂无额外高级参数，后续版本将逐步扩展更多高级配置。',
       'cfg.advReset': '恢复默认',
       'cfg.advDone': '确定',
       'cfg.modelLabel': 'Model（可选，留空自动挑选）',
@@ -698,10 +713,10 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.belowMinWarn': 'Current version ({cur}) is below the minimum required ({min}); please upgrade first.',
       'cfg.title': 'Authentication',
       'cfg.oauthPillOk': '✓ Official',
-      'cfg.oauthPillMissing': 'No Official',
+      'cfg.oauthPillMissing': '? No Official',
       'cfg.oauthPillConflict': '! Conflict',
       'cfg.keyPillOk': '✓ API Key',
-      'cfg.keyPillMissing': 'No API Key',
+      'cfg.keyPillMissing': '? No API Key',
       'reg.banner': 'Registry env conflict: {vars}',
       'reg.copyBtn': 'Copy Fix Cmd',
       'reg.copied': 'Copied cleanup command; run it in your terminal',
@@ -710,8 +725,8 @@ html[lang="en"] .env-k { min-width: 78px; }
       'auth.oauthDescCodex': 'Sign in with your ChatGPT account (Free / Plus / Pro / Team / Enterprise) via OAuth.',
       'auth.oauthDescClaude': 'Sign in with your Claude subscription (Pro / Max / Team / Enterprise) via OAuth.',
       'auth.oauthActiveNote': '✓ Currently signed in with an official account. You can switch back or re-login anytime.',
-      'auth.conflictAutoClean': 'Your active API Key profile is snapshotted to the local vault before switching or signing in.',
-      'auth.deviceAuthLabel': 'Use device code login (--device-auth)',
+      'auth.deviceAuthLabel': 'Device Code',
+      'auth.deviceAuthTitle': 'Use device code login (--device-auth); requires enabling device code login in your ChatGPT account security settings',
       'auth.loginBtn': 'Official Account Login',
       'auth.reloginBtn': 'Re-login / Switch Account',
       'auth.launching': 'Starting {name} official login...',
@@ -725,6 +740,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'cfg.advLabel': 'Advanced',
       'cfg.advBtn': 'Advanced',
       'cfg.advTitle': 'Advanced Options',
+      'cfg.advOAuthNote': 'No extra advanced parameters are available for Official Login yet; more options will be added in future releases.',
       'cfg.advReset': 'Reset Default',
       'cfg.advDone': 'OK',
       'cfg.modelLabel': 'Model (optional, auto-selected if empty)',
@@ -1340,9 +1356,6 @@ html[lang="en"] .env-k { min-width: 78px; }
     if (credState === 'conflict' && tg.conflict_reason) {
       conflictNoteEl.textContent = tg.conflict_reason;
       conflictNoteEl.hidden = false;
-    } else if (credState === 'api_key' || credState === 'conflict') {
-      conflictNoteEl.textContent = t('auth.conflictAutoClean');
-      conflictNoteEl.hidden = false;
     } else {
       conflictNoteEl.hidden = true;
     }
@@ -1561,7 +1574,16 @@ html[lang="en"] .env-k { min-width: 78px; }
   });
 
   const advDlg = $('advConfigDialog');
-  $('btnAdvOptions').addEventListener('click', () => { if (!state.busy) advDlg.showModal(); });
+  const openAdvDialog = (mode) => {
+    if (state.busy) return;
+    const isOAuth = mode === 'oauth';
+    $('advAPIKeyFields').hidden = isOAuth;
+    $('advOAuthNote').hidden = !isOAuth;
+    $('btnAdvReset').hidden = isOAuth;
+    advDlg.showModal();
+  };
+  $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
+  $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
   $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
   $('btnAdvDone').addEventListener('click', () => advDlg.close());
   $('btnAdvReset').addEventListener('click', () => {
