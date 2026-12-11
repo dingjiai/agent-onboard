@@ -15,7 +15,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -39,38 +38,37 @@ type ComponentProbe struct {
 // Runner manages runtime & CLI/app installation, updates, self-update, and pure binary uninstallation.
 // It strictly never reads or writes user config files (~/.codex, ~/.claude, ~/.claude.json) or profile vaults.
 type Runner struct {
-	Version                   string
-	UI                        *ui.Printer
-	Registry                  *agent.Registry
-	AppHome                   string
-	AgentHomes                map[string]string
-	AgentHomeRoot             string
-	HTTPClient                *http.Client
-	NodeMirrorBase            string
-	GitMirrorBase             string
-	GitSHA256Override         string
-	PwshMirrorBase            string
-	PwshSHA256Override        string
-	NpmRegistry               string
-	UpdateBaseURL             string
-	UpdateBases               []string
-	UpdateManifestURL         string
-	AllowLoopbackHTTP         bool
-	TargetOS                  string
-	TargetArch                string
-	PathStore                 install.PathStore
-	MachinePathStore          install.PathStore
-	CmdRunner                 install.CommandRunner
-	GitExtractFn              func(ctx context.Context, sfxExe, stageDir string) error
-	DetectOpts                *detect.Options
-	ProxyOverride             *netutil.ProxyConfig
-	LookupEnvFn               func(name string) string
-	NowFn                     func() time.Time
-	ExePathFn                 func() (string, error)
-	DeferredSelfDeleteFn      func(exePath, binDir, appHome string) error
-	CodexAppInstallerFn       func(ctx context.Context) (channel string, detail string, err error)
-	StoreAppInstallerFn       func(ctx context.Context, componentID string) (channel string, detail string, err error)
-	CodexAppVersionResolverFn func(ctx context.Context) (msstore.RemoteVersionInfo, error)
+	Version              string
+	UI                   *ui.Printer
+	Registry             *agent.Registry
+	AppHome              string
+	AgentHomes           map[string]string
+	AgentHomeRoot        string
+	HTTPClient           *http.Client
+	NodeMirrorBase       string
+	GitMirrorBase        string
+	GitSHA256Override    string
+	PwshMirrorBase       string
+	PwshSHA256Override   string
+	NpmRegistry          string
+	UpdateBaseURL        string
+	UpdateBases          []string
+	UpdateManifestURL    string
+	AllowLoopbackHTTP    bool
+	TargetOS             string
+	TargetArch           string
+	PathStore            install.PathStore
+	MachinePathStore     install.PathStore
+	CmdRunner            install.CommandRunner
+	GitExtractFn         func(ctx context.Context, sfxExe, stageDir string) error
+	DetectOpts           *detect.Options
+	ProxyOverride        *netutil.ProxyConfig
+	LookupEnvFn          func(name string) string
+	NowFn                func() time.Time
+	ExePathFn            func() (string, error)
+	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
+	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
+	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
 
 	// Narrow coordinator hooks (avoiding sibling package imports).
 	WithLock         func(fn func() error) error

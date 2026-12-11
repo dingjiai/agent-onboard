@@ -112,7 +112,6 @@ type ComponentDepStatus struct {
 	Name            string `json:"name"`
 	Installed       bool   `json:"installed"`
 	Managed         bool   `json:"managed"`
-	DynamicRemote   bool   `json:"dynamic_remote"`
 	Version         string `json:"version,omitempty"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
@@ -375,7 +374,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				}
 				c := summary.Components[reqDep.ComponentID]
 				ts.RequiredDeps = append(ts.RequiredDeps, ComponentDepStatus{
-					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed, DynamicRemote: spec.DynamicRemoteVer,
+					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
 					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
 					MinVersion: reqDep.MinVersion, MeetsMin: c.Installed && catalog.MeetsMinVersion(c.Version, reqDep.MinVersion), Location: c.Location,
 				})
@@ -387,7 +386,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				}
 				c := summary.Components[recDep.ComponentID]
 				ts.RecommendedDeps = append(ts.RecommendedDeps, ComponentDepStatus{
-					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed, DynamicRemote: spec.DynamicRemoteVer,
+					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
 					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
 					MeetsMin: c.Installed, Location: c.Location, Reason: recDep.Reason(),
 				})

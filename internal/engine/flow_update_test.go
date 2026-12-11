@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -199,6 +200,27 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
+	mockCodexHTTPClient := func(manifestStatus int, manifestBody string) *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/windows-store-update.json") {
+					return &http.Response{
+						StatusCode: manifestStatus,
+						Body:       io.NopCloser(strings.NewReader(manifestBody)),
+						Header:     make(http.Header),
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       http.NoBody,
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}),
+		}
+	}
+
 	t.Run("upgrades managed codex-app automatically", func(t *testing.T) {
 		appHome := t.TempDir()
 		st := state.New("0.6.0-test")
@@ -217,6 +239,7 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
 			Registry:      agent.NewRegistry(codex.NewApp()),
 			AppHome:       appHome,
+			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`),
 			ProxyOverride: &direct,
 			DetectOpts: &detect.Options{
 				OSOverride: &win11,
@@ -231,9 +254,6 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 					}, true
 				}
 				return detect.AppxPackageInfo{}, false
-			},
-			CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
-				return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
 			},
 			CodexAppInstallerFn: func(context.Context) (string, string, error) {
 				appInstallHits.Add(1)
@@ -262,6 +282,7 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
 			Registry:      agent.NewRegistry(codex.NewApp()),
 			AppHome:       appHome,
+			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`),
 			ProxyOverride: &direct,
 			DetectOpts: &detect.Options{
 				OSOverride: &win11,
@@ -276,9 +297,6 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 					}, true
 				}
 				return detect.AppxPackageInfo{}, false
-			},
-			CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
-				return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
 			},
 			CodexAppInstallerFn: func(context.Context) (string, string, error) {
 				appInstallHits.Add(1)
@@ -295,6 +313,41 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 		}
 		if appInstallHits.Load() != 0 {
 			t.Fatalf("external codex-app must NEVER be silently taken over, got %d install calls", appInstallHits.Load())
+		}
+	})
+
+	t.Run("external codex-app remote 503 never fails global update", func(t *testing.T) {
+		appHome := t.TempDir()
+		var out bytes.Buffer
+		eng := &Engine{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:      agent.NewRegistry(codex.NewApp()),
+			AppHome:       appHome,
+			HTTPClient:    mockCodexHTTPClient(http.StatusServiceUnavailable, ""),
+			ProxyOverride: &direct,
+			DetectOpts: &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			},
+			DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				if opts.ExactName == catalog.AppxNameCodexApp {
+					return detect.AppxPackageInfo{
+						PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+						PackageName:     "OpenAI.Codex",
+						ArchVersion:     "26.1201.5006.0",
+					}, true
+				}
+				return detect.AppxPackageInfo{}, false
+			},
+		}
+
+		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		if err != nil {
+			t.Fatalf("external codex-app 503 must NOT fail UpdateInstalledCLIs, got err=%v", err)
+		}
+		if len(items) != 0 {
+			t.Fatalf("expected 0 items when external codex-app check is skipped on 503, got %+v", items)
 		}
 	})
 }

@@ -1218,7 +1218,6 @@ html[lang="en"] .env-k { min-width: 78px; }
     const pa = parse(a);
     const pb = parse(b);
     if (!pa || !pb) return null;
-    if ((pa[0] >= 2000) !== (pb[0] >= 2000)) return null;
     const len = Math.max(pa.length, pb.length);
     for (let i = 0; i < len; i++) {
       const va = pa[i] || 0;
@@ -1403,26 +1402,8 @@ html[lang="en"] .env-k { min-width: 78px; }
       envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      const mainComp = s.components?.[tg.target_id] || null;
-      const isConfirmedLatest = (cur, latest, dynamicRemote) => {
-        if (dynamicRemote === false) return true;
-        if (!latest) return false;
-        const cmp = compareDotVer(cur, latest);
-        return cmp !== null && cmp >= 0;
-      };
-      let allConfirmedLatest = isConfirmedLatest(tg.version, tg.latest_version || mainComp?.latest_version || '', mainComp?.dynamic_remote);
-      if (allConfirmedLatest) {
-        for (const d of reqDeps) {
-          if (d.managed && d.dynamic_remote !== false) {
-            const dc = s.components?.[d.id] || null;
-            if (!isConfirmedLatest(d.version, d.latest_version || dc?.latest_version || '', d.dynamic_remote)) {
-              allConfirmedLatest = false;
-              break;
-            }
-          }
-        }
-      }
-      envBtn.textContent = allConfirmedLatest ? t('env.upToDate') : t('env.installedBtn');
+      const allConfirmed = Boolean(tg.latest_version) && reqDeps.every((d) => !d.managed || Boolean(d.latest_version));
+      envBtn.textContent = t(allConfirmed ? 'env.upToDate' : 'env.installedBtn');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-installed');
       envBtn.disabled = true;
@@ -2158,6 +2139,7 @@ html[lang="en"] .env-k { min-width: 78px; }
     const tg = currentTargetObj();
     const c = state.summary?.components?.[sel.id] || null;
     const driver = c?.driver || '';
+    const dynamicRemote = c ? c.dynamic_remote !== false : true;
 
     if (sel.role === 'required') {
       const dep = (tg?.required_deps || []).find((d) => d.id === sel.id);
@@ -2177,7 +2159,7 @@ html[lang="en"] .env-k { min-width: 78px; }
           driver,
           installed: Boolean(dep.installed),
           managed: Boolean(dep.managed),
-          dynamic_remote: dep.dynamic_remote !== undefined ? Boolean(dep.dynamic_remote) : (c?.dynamic_remote !== false),
+          dynamic_remote: dynamicRemote,
           version: dep.version || '',
           latest_version: dep.latest_version || c?.latest_version || '',
           update_available: Boolean(dep.update_available),
@@ -2200,7 +2182,7 @@ html[lang="en"] .env-k { min-width: 78px; }
           driver,
           installed: Boolean(dep.installed),
           managed: Boolean(dep.managed),
-          dynamic_remote: dep.dynamic_remote !== undefined ? Boolean(dep.dynamic_remote) : (c?.dynamic_remote !== false),
+          dynamic_remote: dynamicRemote,
           version: dep.version || '',
           latest_version: dep.latest_version || c?.latest_version || '',
           update_available: Boolean(dep.update_available),
@@ -2221,7 +2203,7 @@ html[lang="en"] .env-k { min-width: 78px; }
         driver,
         installed: Boolean(tg.installed),
         managed: Boolean(tg.managed),
-        dynamic_remote: c?.dynamic_remote !== false,
+        dynamic_remote: dynamicRemote,
         version: tg.version || '',
         latest_version: tg.latest_version || c?.latest_version || '',
         update_available: Boolean(tg.update_available),
@@ -2241,7 +2223,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       driver: c.driver || '',
       installed: Boolean(c.installed),
       managed: Boolean(c.managed),
-      dynamic_remote: c.dynamic_remote !== false,
+      dynamic_remote: dynamicRemote,
       version: c.version || '',
       latest_version: c.latest_version || '',
       update_available: Boolean(c.update_available),

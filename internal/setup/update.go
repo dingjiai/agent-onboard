@@ -323,22 +323,18 @@ func (r *Runner) updateInstalledCodexApp(
 		Managed:        managed,
 	}
 
-	var (
-		info msstore.RemoteVersionInfo
-		err  error
-	)
-	if r.CodexAppVersionResolverFn != nil {
-		info, err = r.CodexAppVersionResolverFn(ctx)
-	} else {
-		inst := msstore.NewCodexAppInstaller(msstore.StoreAppInstaller{
-			AppHome:    r.AppHome,
-			TargetOS:   "windows",
-			TargetArch: r.targetArch(),
-			HTTPClient: client,
-		})
-		info, err = inst.ResolveLatestVersion(ctx)
-	}
+	inst := msstore.NewCodexAppInstaller(msstore.StoreAppInstaller{
+		AppHome:    r.AppHome,
+		TargetOS:   "windows",
+		TargetArch: r.targetArch(),
+		HTTPClient: client,
+	})
+	info, err := inst.ResolveLatestVersion(ctx)
 	if err != nil {
+		if !managed {
+			r.UI.Warn(i18n.Tf("检查电脑原有 Codex App 最新版本失败，已跳过：%v", "Failed to check updates for existing PC Codex App (skipped): %v", err))
+			return CLIUpdateItem{}, false
+		}
 		item.Error = fmt.Errorf(i18n.T("检查 Codex App 最新版本失败：%w", "failed to check latest version of Codex App: %w"), err)
 		r.UI.Warn(item.Error.Error())
 		return item, true

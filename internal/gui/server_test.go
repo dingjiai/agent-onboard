@@ -1614,6 +1614,10 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 	}
 }
 
+type guiRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f guiRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
 	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1631,13 +1635,36 @@ func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	var appInstallCalled bool
 
+	baseRT := npmSrv.Client().Transport
+	mockClient := &http.Client{
+		Transport: guiRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == strings.TrimPrefix(npmSrv.URL, "http://") {
+				return baseRT.RoundTrip(req)
+			}
+			if strings.HasSuffix(req.URL.Path, "/windows-store-update.json") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`)),
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       http.NoBody,
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+
 	eng := &engine.Engine{
 		Version:       "0.6.0-dev",
 		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
 		Registry:      agent.NewRegistry(codex.NewApp(), claude.NewCLI()),
 		AppHome:       appHome,
 		NpmRegistry:   npmSrv.URL,
-		HTTPClient:    npmSrv.Client(),
+		HTTPClient:    mockClient,
 		ProxyOverride: &direct,
 		DetectOpts: &detect.Options{
 			AppHome:    appHome,
@@ -1658,9 +1685,6 @@ func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
 				}, true
 			}
 			return detect.AppxPackageInfo{}, false
-		},
-		CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
-			return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
 		},
 		CodexAppInstallerFn: func(context.Context) (string, string, error) {
 			appInstallCalled = true

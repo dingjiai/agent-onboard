@@ -239,30 +239,18 @@ func (c *StoreAppInstaller) openStore() func(string) error {
 	return defaultOpenStoreURI
 }
 
-func isStrictDotVersion(ver string) bool {
-	if ver == "" {
-		return false
+func compareSameMagnitude(a, b string) (int, bool) {
+	va, okA := parseDotVersionParts(a)
+	vb, okB := parseDotVersionParts(b)
+	if !okA || !okB || (va[0] >= 2000) != (vb[0] >= 2000) {
+		return 0, false
 	}
-	for i := 0; i < len(ver); i++ {
-		ch := ver[i]
-		if (ch < '0' || ch > '9') && ch != '.' {
-			return false
-		}
-	}
-	parts, ok := parseDotVersionParts(ver)
-	return ok && len(parts) >= 2
+	return compareIntSlices(va, vb), true
 }
 
 func isVersionNewer(current, candidate string) bool {
-	cv, okC := parseDotVersionParts(current)
-	nv, okN := parseDotVersionParts(candidate)
-	if !okC || !okN || len(cv) == 0 || len(nv) == 0 {
-		return false
-	}
-	if (cv[0] >= 2000) != (nv[0] >= 2000) {
-		return false
-	}
-	return compareIntSlices(nv, cv) > 0
+	cmp, ok := compareSameMagnitude(candidate, current)
+	return ok && cmp > 0
 }
 
 // FetchOpenAIUpdateManifest queries OpenAI's official Codex App update manifest
@@ -298,7 +286,7 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("解析 OpenAI 更新清单失败：%w", "failed to parse OpenAI update manifest: %w"), err)
 	}
 	ver := strings.TrimSpace(payload.BuildVersion)
-	if !isStrictDotVersion(ver) {
+	if _, ok := parseDotVersionParts(ver); !ok {
 		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 更新清单中的 buildVersion 非法：%q", "invalid buildVersion in OpenAI update manifest: %q"), payload.BuildVersion)
 	}
 	return RemoteVersionInfo{
@@ -395,23 +383,12 @@ func EvaluateStoreUpdate(localArchVer, localBundleVer string, remote RemoteVersi
 		return remVer, false
 	}
 
-	lv, okL := parseDotVersionParts(localVer)
-	rv, okR := parseDotVersionParts(remVer)
-	if !okL || !okR || len(lv) == 0 || len(rv) == 0 {
-		return "", false
-	}
-
 	// Guard against comparing date-based bundle versions (e.g. 2026.x) against app versions (e.g. 1.x).
-	localDateBased := lv[0] >= 2000
-	remoteDateBased := rv[0] >= 2000
-	if localDateBased != remoteDateBased {
+	cmp, ok := compareSameMagnitude(remVer, localVer)
+	if !ok {
 		return "", false
 	}
-
-	if compareIntSlices(rv, lv) > 0 {
-		return remVer, true
-	}
-	return remVer, false
+	return remVer, cmp > 0
 }
 
 // Install runs the 4-tier cascading per-user installer pipeline for this Microsoft Store app.
@@ -451,28 +428,8 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	)
 
 	if c.isCodexPreset() && isUpgrade {
-		type verOut struct {
-			info RemoteVersionInfo
-			err  error
-		}
-		oaiCh := make(chan verOut, 1)
-		fe3Ch := make(chan verOut, 1)
-		go func() {
-			info, err := c.FetchOpenAIUpdateManifest(ctx)
-			oaiCh <- verOut{info: info, err: err}
-		}()
-		go func() {
-			info, err := c.resolveFE3LatestVersion(ctx)
-			fe3Ch <- verOut{info: info, err: err}
-		}()
-		oaiRes := <-oaiCh
-		fe3Res := <-fe3Ch
-		if oaiRes.err == nil {
-			oaiManifestVer = oaiRes.info.Version
-		}
-		if oaiManifestVer != "" && isVersionNewer(installedVer, oaiManifestVer) &&
-			(fe3Res.err != nil || isVersionNewer(fe3Res.info.Version, oaiManifestVer)) {
-			triedOpenAICDN = true
+		if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil && isVersionNewer(installedVer, info.Version) {
+			oaiManifestVer, triedOpenAICDN = info.Version, true
 			c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 增量升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", oaiManifestVer, label))
 			if err := c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir); err == nil {
 				res.Channel = ChannelOpenAICDN
@@ -517,25 +474,28 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 
 	// Tier 3: Direct MSIX/MSIXBundle fallback (OpenAI CDN for Codex App; opt-in bare bundle for others
 	// so clean Win10 machines never hit 0x80073CF3 missing-framework errors on bare bundles).
-	if c.isCodexPreset() && !triedOpenAICDN {
-		c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
-		if oaiManifestVer == "" {
-			if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
-				oaiManifestVer = info.Version
+	if !(c.isCodexPreset() && triedOpenAICDN) {
+		var (
+			ch        Channel
+			installFn func() error
+		)
+		if c.isCodexPreset() {
+			ch = ChannelOpenAICDN
+			installFn = func() error {
+				if oaiManifestVer == "" {
+					if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
+						oaiManifestVer = info.Version
+					}
+				}
+				return c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir)
 			}
+		} else if directURL, directCh, ok := c.resolveDirectFallback(); ok {
+			ch = directCh
+			installFn = func() error { return c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir) }
 		}
-		if err := c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir); err == nil {
-			res.Channel = ChannelOpenAICDN
-			res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
-			return res, nil
-		} else {
-			res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
-			c.warn(i18n.T("官方直链未连通，正在切换第 4 级微软商店页面兜底：", "Official direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
-		}
-	} else if !c.isCodexPreset() {
-		if directURL, ch, ok := c.resolveDirectFallback(); ok {
+		if installFn != nil {
 			c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
-			if err := c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir); err == nil {
+			if err := installFn(); err == nil {
 				res.Channel = ch
 				res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
 				return res, nil
@@ -588,7 +548,7 @@ func (c *StoreAppInstaller) openAIMSIXURL() string {
 
 func (c *StoreAppInstaller) openAIVersionedMSIXURL(buildVer string) string {
 	ver := strings.TrimSpace(buildVer)
-	if !isStrictDotVersion(ver) {
+	if _, ok := parseDotVersionParts(ver); !ok {
 		return ""
 	}
 	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
@@ -987,12 +947,20 @@ func extractMonikerVersion(moniker string) string {
 
 func parseDotVersionParts(ver string) ([]int, bool) {
 	s := strings.TrimSpace(ver)
-	if s == "" || s[0] < '0' || s[0] > '9' || !strings.Contains(s, ".") {
+	segs := strings.Split(s, ".")
+	if len(segs) < 2 {
 		return nil, false
 	}
-	segs := strings.Split(s, ".")
 	out := make([]int, len(segs))
 	for i, seg := range segs {
+		if seg == "" {
+			return nil, false
+		}
+		for j := 0; j < len(seg); j++ {
+			if seg[j] < '0' || seg[j] > '9' {
+				return nil, false
+			}
+		}
 		n, err := strconv.Atoi(seg)
 		if err != nil || n < 0 {
 			return nil, false
