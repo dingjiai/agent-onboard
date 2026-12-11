@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -56,13 +56,13 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 
 func TestParseComponentSelectionMultiSelect(t *testing.T) {
 	comps := []InstallComponentInfo{
-		{ID: "codex", DisplayName: "Codex CLI"},
-		{ID: ComponentIDCodexApp, DisplayName: "Codex App"},
-		{ID: "claude", DisplayName: "Claude Code"},
+		{ID: catalog.ComponentCodexCLI, DisplayName: "Codex CLI"},
+		{ID: catalog.ComponentCodexApp, DisplayName: "Codex App"},
+		{ID: catalog.ComponentClaudeCLI, DisplayName: "Claude Code"},
 	}
 
 	got, ok := parseComponentSelection("1, 2，1", comps)
-	if !ok || len(got) != 2 || got[0] != "codex" || got[1] != ComponentIDCodexApp {
+	if !ok || len(got) != 2 || got[0] != catalog.ComponentCodexCLI || got[1] != catalog.ComponentCodexApp {
 		t.Fatalf("parseComponentSelection(1, 2, 1) = %v, %v", got, ok)
 	}
 
@@ -346,17 +346,18 @@ func TestLaunchClientDispatchesDesktopApp(t *testing.T) {
 			return nil
 		}
 	})
-	// Default testEngineBuilder uses DetectAppFn returning false -> uninstalled error.
-	if _, err := eng.LaunchClient(context.Background(), "codex", ComponentIDCodexApp); err == nil || !strings.Contains(err.Error(), "尚未安装") {
+	if _, err := eng.LaunchClient(context.Background(), "codex", catalog.ComponentCodexApp); err == nil || !strings.Contains(err.Error(), "尚未安装") {
 		t.Fatalf("expected uninstalled error for codex-app, got %v", err)
 	}
 	// Inject installed Codex App location and verify LaunchClient dispatches LaunchAppFn.
 	wantLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
-	eng.Registry = agent.NewRegistry(
-		&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return true, wantLoc }},
-		claude.New(),
-	)
-	gotTarget, err := eng.LaunchClient(context.Background(), "codex", ComponentIDCodexApp)
+	eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexApp {
+			return ComponentProbeResult{ID: id, Installed: true, Version: "1.2.3.0", Location: wantLoc}, true
+		}
+		return ComponentProbeResult{}, false
+	}
+	gotTarget, err := eng.LaunchClient(context.Background(), "codex", catalog.ComponentCodexApp)
 	if err != nil {
 		t.Fatalf("LaunchClient(codex, codex-app) failed: %v", err)
 	}
@@ -576,11 +577,13 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 	var menuOut, menuErr bytes.Buffer
 	menuPrinter := ui.NewPrinter(strings.NewReader("5\n0\n"), &menuOut, &menuErr)
 	menuPrinter.IsTTYFunc = func() bool { return true }
-	codexAdapter := codex.New()
-	codexAdapter.DetectAppFn = func(context.Context) (bool, string) {
-		return true, `C:\Apps\Codex.exe`
+	codexAppAdapter := &codex.AppAdapter{
+		FileCandidatesFn: func() []string { return nil },
+		DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+		},
 	}
-	reg := agent.NewRegistry(codexAdapter)
+	reg := agent.NewRegistry(codex.NewCLI(), codexAppAdapter)
 	engApp := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.6.0-test"
 		e.UI = menuPrinter
@@ -588,6 +591,12 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 		e.AppHome = appHome
 		e.SetAgentHome("codex", codexHome)
 		e.ProxyOverride = &direct
+		e.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+			if id == catalog.ComponentCodexApp {
+				return ComponentProbeResult{ID: id, Installed: true, Version: "1.0", Location: `C:\Apps\Codex.exe`}, true
+			}
+			return ComponentProbeResult{}, false
+		}
 		e.DetectOpts = &detect.Options{
 			OSOverride: &win11,
 			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
@@ -604,11 +613,11 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 		t.Fatalf("expected Codex App launched via menu [5], got %q (out=%s)", launchedApp, menuOut.String())
 	}
 
-	// 3. syncDiscoveredAgentsIntoState does not re-inject uninstalled CLI when companion still shares backup.
+	// 3. syncDiscoveredAgentsIntoState does not re-inject uninstalled CLI when sibling target owns backup.
 	sharedState := state.New("v0.6.0-test")
-	sharedState.Companions = map[string]*state.ManagedCompanion{
-		"codex-app": {ID: "codex-app", AgentID: "codex"},
-	}
+	tgApp := sharedState.EnsureTarget(catalog.ComponentCodexApp)
+	tgApp.AuthScope = catalog.AuthScopeCodex
+	tgApp.ManagedInstall = true
 	backupDir := filepath.Join(codexHome, ".agent-onboard-backup")
 	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -617,7 +626,7 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	engApp.syncDiscoveredAgentsIntoState(sharedState)
-	if sharedState.Agents["codex"] != nil {
-		t.Fatalf("expected uninstalled codex CLI not re-injected when codex-app companion owns backup, got %+v", sharedState.Agents["codex"])
+	if sharedState.Targets[catalog.ComponentCodexCLI] != nil {
+		t.Fatalf("expected uninstalled codex-cli not re-injected when codex-app owns backup, got %+v", sharedState.Targets[catalog.ComponentCodexCLI])
 	}
 }

@@ -263,18 +263,16 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 	}
 	var choices []launchChoice
 	if summary, iErr := e.InspectDevice(ctx); iErr == nil && summary != nil {
-		for _, ag := range summary.Agents {
-			for _, cl := range ag.Clients {
-				if !cl.Installed {
-					continue
-				}
-				choices = append(choices, launchChoice{
-					agentID:  ag.AgentID,
-					clientID: cl.ID,
-					kind:     cl.Kind,
-					name:     cl.Name,
-				})
+		for _, tg := range summary.Targets {
+			if !tg.Installed {
+				continue
 			}
+			choices = append(choices, launchChoice{
+				agentID:  tg.TargetID,
+				clientID: tg.TargetID,
+				kind:     tg.Kind,
+				name:     tg.DisplayName,
+			})
 		}
 	}
 	if len(choices) == 0 {
@@ -451,30 +449,29 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 	var components []InstallComponentInfo
 	var items []ui.MenuItem
 
-	if sErr == nil && summary != nil && len(summary.Agents) > 0 {
+	if sErr == nil && summary != nil && len(summary.Targets) > 0 {
 		rich := e.UI.RichStyle()
 		idx := 0
-		for _, ag := range summary.Agents {
-			for _, cl := range ag.Clients {
-				idx++
-				components = append(components, InstallComponentInfo{
-					ID:          cl.ID,
-					Kind:        cl.Kind,
-					AgentID:     ag.AgentID,
-					DisplayName: cl.Name,
-					Installed:   cl.Installed,
-					Version:     cl.Version,
-					Location:    cl.Location,
-				})
-				badge, badgeSt := clientMenuBadge(cl)
-				items = append(items, ui.MenuItem{
-					Key:         strconv.Itoa(idx),
-					Title:       cl.Name,
-					Desc:        formatClientDepsSummary(cl.Dependencies, rich),
-					Badge:       badge,
-					BadgeStatus: badgeSt,
-				})
-			}
+		for _, tg := range summary.Targets {
+			idx++
+			components = append(components, InstallComponentInfo{
+				ID:          tg.TargetID,
+				Kind:        tg.Kind,
+				TargetID:    tg.TargetID,
+				DisplayName: tg.DisplayName,
+				Installed:   tg.Installed,
+				Managed:     tg.Managed,
+				Version:     tg.Version,
+				Location:    tg.Location,
+			})
+			badge, badgeSt := targetMenuBadge(tg)
+			items = append(items, ui.MenuItem{
+				Key:         strconv.Itoa(idx),
+				Title:       tg.DisplayName,
+				Desc:        formatTargetDepsSummary(tg.RequiredDeps, rich),
+				Badge:       badge,
+				BadgeStatus: badgeSt,
+			})
 		}
 	} else {
 		components = e.ListInstallableComponents(ctx)
@@ -542,30 +539,24 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 	return false, false, nil
 }
 
-func clientMenuBadge(cl AgentClientStatus) (string, ui.StatusKind) {
-	ver := strings.TrimSpace(cl.Version)
-	switch cl.EnvState {
+func targetMenuBadge(tg TargetStatus) (string, ui.StatusKind) {
+	ver := strings.TrimSpace(tg.Version)
+	switch tg.EnvState {
 	case EnvStateOutdated:
-		if cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
-			return i18n.T("↑ 可更新至 ", "↑ Update to ") + cl.LatestVersion, ui.StatusWarn
+		if tg.UpdateAvailable && tg.LatestVersion != "" {
+			return i18n.T("↑ 可更新至 ", "↑ Update to ") + tg.LatestVersion, ui.StatusWarn
 		}
 		if ver != "" {
-			return ver + i18n.T(" · 依赖需升级", " · Dep update"), ui.StatusWarn
+			return ver + i18n.T(" · 依赖可升", " · Dep update"), ui.StatusWarn
 		}
-		return i18n.T("依赖需升级", "Dep update"), ui.StatusWarn
+		return i18n.T("依赖可升", "Dep update"), ui.StatusWarn
 	case EnvStateLatest:
-		if !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "" {
-			if ver != "" {
-				return i18n.Tf("%s（新版 %s）", "%s (new %s)", ver, cl.LatestVersion), ui.StatusWarn
-			}
-			return i18n.T("新版 ", "New ") + cl.LatestVersion, ui.StatusWarn
-		}
 		if ver != "" {
 			return i18n.T("已安装 ", "Installed ") + ver, ui.StatusOK
 		}
 		return i18n.T("已安装", "Installed"), ui.StatusOK
 	default:
-		if cl.Installed {
+		if tg.Installed {
 			return i18n.T("缺必需依赖", "Missing dep"), ui.StatusWarn
 		}
 		return i18n.T("未安装", "Not installed"), ui.StatusMuted

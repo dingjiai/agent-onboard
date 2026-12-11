@@ -1268,8 +1268,8 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 			t.Fatalf("expected relative managed node pin for claude.cmd, got:\n%s", string(patched))
 		}
 	}
-	if len(st.Runtimes["node"].UsedBy) != 2 {
-		t.Fatalf("expected node UsedBy=[alpha, claude], got %v", st.Runtimes["node"].UsedBy)
+	if len(st.Targets) != 2 {
+		t.Fatalf("expected 2 managed targets [alpha, claude], got %v", st.Targets)
 	}
 
 	// 3. Uninstall ONLY alpha -> shared Node & Claude MUST survive!
@@ -1738,8 +1738,8 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 		pkg     string
 		bin     string
 	}{
-		{agentID: "codex", subdir: "agents/codex/npm", pkg: "@openai/codex", bin: "codex"},
-		{agentID: "claude", subdir: "agents/claude/npm", pkg: "@anthropic-ai/claude-code", bin: "claude"},
+		{agentID: "codex-cli", subdir: "agents/codex-cli/npm", pkg: "@openai/codex", bin: "codex"},
+		{agentID: "claude-cli", subdir: "agents/claude-cli/npm", pkg: "@anthropic-ai/claude-code", bin: "claude"},
 	}
 
 	setupManagedNode := func(t *testing.T, appHome string) {
@@ -1796,7 +1796,7 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
-			ag := loaded.Agents[tc.agentID]
+			ag := loaded.Targets[tc.agentID]
 			if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
 				t.Fatalf("expected persisted agent InstallDir for cleanup, got %+v", ag)
 			}
@@ -1838,7 +1838,7 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
-			ag := loaded.Agents[tc.agentID]
+			ag := loaded.Targets[tc.agentID]
 			if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
 				t.Fatalf("expected persisted agent InstallDir on PATH failure, got %+v", ag)
 			}
@@ -1884,7 +1884,7 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 				if err != nil {
 					t.Fatalf("state.Load: %v", err)
 				}
-				ag := loaded.Agents[tc.agentID]
+				ag := loaded.Targets[tc.agentID]
 				if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
 					t.Fatalf("expected persisted agent InstallDir on pin failure, got %+v", ag)
 				}

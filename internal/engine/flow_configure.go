@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -415,15 +416,15 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
 	}
 	changed := false
-	ag := st.Agents[meta.ID]
-	replayBaseline := !opts.Force && ag != nil && ag.ManagedInstall
-	if ag != nil {
-		if ag.BackupDir != "" {
-			ag.BackupDir = ""
+	tg := st.Targets[meta.ID]
+	replayBaseline := !opts.Force && tg != nil && tg.ManagedInstall
+	if tg != nil {
+		if tg.BackupDir != "" {
+			tg.BackupDir = ""
 			changed = true
 		}
-		if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
-			delete(st.Agents, meta.ID)
+		if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
+			delete(st.Targets, meta.ID)
 			changed = true
 		}
 	}
@@ -839,7 +840,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 			Model:       selectedModel,
 			TargetOS:    targetOS,
 			AuthMode:    config.AuthMode(probeRes.AuthMode),
-			GitBashPath: e.managedGitBashForWrite(targetOS, meta.NeedsGitBash),
+			GitBashPath: e.managedGitBashForWrite(targetOS, meta.ID == catalog.ComponentClaudeCLI),
 		},
 	}, false, nil
 }
@@ -848,7 +849,7 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 	meta := adapter.Meta()
 	writeOpts := prep.writeOpts
 	if writeOpts.GitBashPath == "" {
-		writeOpts.GitBashPath = e.managedGitBashForWrite(writeOpts.TargetOS, meta.NeedsGitBash)
+		writeOpts.GitBashPath = e.managedGitBashForWrite(writeOpts.TargetOS, meta.ID == catalog.ComponentClaudeCLI)
 	}
 	writeRes, err := prep.writer.Write(writeOpts)
 	if err != nil {
@@ -874,14 +875,17 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 	if stErr != nil {
 		return nil, fmt.Errorf(i18n.T("配置已写入，但加载托管状态文件失败：%w", "config written, but failed to load state file: %w"), stErr)
 	}
-	ag := st.EnsureAgent(meta.ID)
+	tg := st.EnsureTarget(meta.ID)
+	if tg.AuthScope == "" {
+		tg.AuthScope = authScopeForAdapter(adapter)
+	}
 	if cfgHome, hErr := adapter.ConfigHome(prep.deps); hErr == nil && cfgHome != "" {
-		ag.ConfigHome = cfgHome
+		tg.ConfigHome = cfgHome
 	}
 	if writeRes.BackupDir != "" {
-		ag.BackupDir = writeRes.BackupDir
+		tg.BackupDir = writeRes.BackupDir
 	}
-	st.MarkAgentStep(meta.ID, "configure")
+	st.MarkTargetStep(meta.ID, "configure")
 	st.MarkStep("configure")
 	if saveErr := state.Save(e.AppHome, st); saveErr != nil {
 		return nil, fmt.Errorf(i18n.T("配置已写入，但保存托管状态文件失败：%w", "config written, but failed to save state file: %w"), saveErr)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -156,8 +157,11 @@ var subcmdSpecs = map[string]subcmdSpec{
 		},
 		finalize: func(inv *Invocation) { inv.Login.AgentID = inv.Agent },
 		validate: func(inv *Invocation) error {
-			if inv.Login.DeviceAuth && strings.EqualFold(strings.TrimSpace(inv.Agent), "claude") {
-				return flagError("login", errors.New(i18n.T("--device-auth 仅支持 Codex CLI，Claude Code 不支持设备码登录", "--device-auth is only supported for Codex CLI, not Claude Code")))
+			resolved := catalog.ResolveAlias(inv.Agent)
+			if inv.Login.DeviceAuth && resolved != "" {
+				if recipe, ok := catalog.GetTargetRecipe(resolved); ok && !recipe.SupportsDevAuth {
+					return flagError("login", errors.New(i18n.T("--device-auth 仅支持 Codex CLI，当前目标不支持设备码登录", "--device-auth is only supported for Codex CLI")))
+				}
 			}
 			return nil
 		},
@@ -186,6 +190,9 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 	showHelp, err := runSubcommandFlagSet(name, flagArgs, spec.excess, func(fs *flag.FlagSet) {
 		if !spec.noAgent {
 			fs.Var(&agentFlag, "agent", "")
+			if name != "uninstall" {
+				fs.Var(&agentFlag, "target", "")
+			}
 		}
 		if spec.bind != nil {
 			spec.bind(fs, &inv)
@@ -330,12 +337,12 @@ func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err 
 		var val string
 		var step int
 		switch {
-		case lower == "--agent" || lower == "-agent":
+		case lower == "--agent" || lower == "-agent" || lower == "--target" || lower == "-target":
 			if i+1 < len(args) {
 				val = args[i+1]
 			}
 			step = 2
-		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent="):
+		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent=") || strings.HasPrefix(lower, "--target=") || strings.HasPrefix(lower, "-target="):
 			_, val, _ = strings.Cut(a, "=")
 			step = 1
 		default:

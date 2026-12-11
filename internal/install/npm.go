@@ -343,8 +343,8 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 
 	agentID, managedNode := strings.TrimSpace(n.AgentID), n.managedNodeDir()
 	if n.State != nil && agentID != "" {
-		ag := n.State.EnsureAgent(agentID)
-		ag.InstallKind, ag.ManagedInstall, ag.InstallDir = state.InstallKindNpm, true, installDir
+		tg := n.State.EnsureTarget(agentID)
+		tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
 	}
 	saveBestEffort := func() {
 		if n.State != nil && appHome != "" {
@@ -397,7 +397,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	added, err := AddUserPathEntries(pathStore, []string{binDir})
+	added, err := PromoteUserPathEntries(pathStore, []string{binDir})
 	if err != nil {
 		saveBestEffort()
 		return &ui.UserError{
@@ -409,15 +409,12 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	}
 	if n.State != nil {
 		if agentID != "" {
-			ag := n.State.EnsureAgent(agentID)
-			ag.InstalledAt = time.Now().UTC()
+			tg := n.State.EnsureTarget(agentID)
+			tg.InstalledAt = time.Now().UTC()
 			for _, p := range added {
-				n.State.AddAgentPathEntry(agentID, p)
+				n.State.AddTargetPathEntry(agentID, p)
 			}
-			n.State.AddAgentPathEntry(agentID, binDir)
-			if managedNode != "" {
-				n.State.AddRuntimeUser("node", agentID)
-			}
+			n.State.AddTargetPathEntry(agentID, binDir)
 		}
 		if appHome != "" {
 			if err := state.Save(appHome, n.State); err != nil {
@@ -426,6 +423,52 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 	}
 	return nil
+}
+
+// RebindAllManagedNpmShims scans <appHome>/agents/*/npm, removes any leftover *.ps1 shims,
+// and re-pins every *.cmd shim to managedNodeDir via PinNpmCmdToManagedNode.
+func RebindAllManagedNpmShims(appHome, managedNodeDir string) error {
+	appHome = strings.TrimSpace(appHome)
+	managedNodeDir = strings.TrimSpace(managedNodeDir)
+	if appHome == "" || managedNodeDir == "" {
+		return nil
+	}
+	agentsRoot := filepath.Join(filepath.Clean(appHome), "agents")
+	entries, err := os.ReadDir(agentsRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		npmDir := filepath.Join(agentsRoot, entry.Name(), "npm")
+		files, rErr := os.ReadDir(npmDir)
+		if rErr != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() {
+				continue
+			}
+			name := f.Name()
+			low := strings.ToLower(name)
+			full := filepath.Join(npmDir, name)
+			switch {
+			case strings.HasSuffix(low, ".ps1"):
+				_ = fsutil.RemoveStrictDescendant(appHome, full)
+			case strings.HasSuffix(low, ".cmd"):
+				if pErr := PinNpmCmdToManagedNode(full, managedNodeDir); pErr != nil {
+					errs = append(errs, pErr)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (n *NpmPackageInstaller) fixWindowsShims(appHome, installDir, binName, managedNode string) error {
@@ -468,21 +511,18 @@ func (n *NpmPackageInstaller) ReconcileManagedInstall(targetOS, detectedBinaryPa
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	added, err := AddUserPathEntries(pathStore, []string{binDir})
+	added, err := PromoteUserPathEntries(pathStore, []string{binDir})
 	if err != nil {
 		return "", false, err
 	}
 	if n.State != nil {
 		if agentID := strings.TrimSpace(n.AgentID); agentID != "" {
-			ag := n.State.EnsureAgent(agentID)
-			ag.InstallKind, ag.ManagedInstall, ag.InstallDir = state.InstallKindNpm, true, installDir
+			tg := n.State.EnsureTarget(agentID)
+			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
 			for _, p := range added {
-				n.State.AddAgentPathEntry(agentID, p)
+				n.State.AddTargetPathEntry(agentID, p)
 			}
-			n.State.AddAgentPathEntry(agentID, binDir)
-			if usingManagedNode {
-				n.State.AddRuntimeUser("node", agentID)
-			}
+			n.State.AddTargetPathEntry(agentID, binDir)
 		}
 	}
 	return binDir, true, nil

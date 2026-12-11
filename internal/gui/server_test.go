@@ -53,7 +53,7 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 	eng := &engine.Engine{
 		Version:  "0.5.0-test",
 		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
 		AppHome:  appHome,
 		AgentHomes: map[string]string{
 			"codex":  codexHome,
@@ -244,10 +244,10 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
 	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
 
-	// Seed state with two managed agents (codex + claude).
+	// Seed state with two managed targets (codex-cli + claude-cli).
 	st := state.New("0.5.0-test")
-	st.EnsureAgent("codex").ManagedInstall = true
-	st.EnsureAgent("claude").ManagedInstall = true
+	st.EnsureTarget("codex-cli").ManagedInstall = true
+	st.EnsureTarget("claude-cli").ManagedInstall = true
 	if err := state.Save(srv.eng.AppHome, st); err != nil {
 		t.Fatalf("state.Save: %v", err)
 	}
@@ -338,7 +338,7 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 	eng := &engine.Engine{
 		Version:           "0.1.8",
 		UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry:          agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		Registry:          agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
 		AppHome:           appHome,
 		UpdateManifestURL: updateSrv.URL + "/manifest.json",
 		AllowLoopbackHTTP: true,
@@ -487,7 +487,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 	eng := &engine.Engine{
 		Version:  "0.5.0-test",
 		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
 		AppHome:  filepath.Join(root, "app"),
 		AgentHomes: map[string]string{
 			"codex": codexHome,
@@ -600,7 +600,7 @@ func TestSlowBackgroundAutoUpdateNeverBlocksInspectOrClose(t *testing.T) {
 	eng := &engine.Engine{
 		Version:           "0.1.12",
 		UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry:          agent.NewRegistry(&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }}, claude.New()),
+		Registry:          agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
 		AppHome:           filepath.Join(root, "app"),
 		AgentHomes:        map[string]string{"codex": filepath.Join(root, "codex"), "claude": filepath.Join(root, "claude")},
 		HTTPClient:        slowManifest.Client(),
@@ -785,9 +785,9 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 		t.Fatalf("mkdir managed codex dir: %v", err)
 	}
 	st := state.New(srv.eng.Version)
-	ag := st.EnsureAgent("codex")
-	ag.ManagedInstall = true
-	ag.InstallDir = managedCodexDir
+	tg := st.EnsureTarget("codex-cli")
+	tg.ManagedInstall = true
+	tg.InstallDir = managedCodexDir
 	if err := state.Save(srv.eng.AppHome, st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
@@ -874,10 +874,10 @@ func TestGUIIndexAndInspectEnglishLocaleZeroFOUCAndReadOnly(t *testing.T) {
 	if !body.OK || body.Summary.Locale != i18n.LocaleEN {
 		t.Fatalf("expected ok=true and summary.locale=en, got ok=%v locale=%q", body.OK, body.Summary.Locale)
 	}
-	if len(body.Summary.Agents) == 0 || len(body.Summary.Agents[0].Clients) == 0 {
-		t.Fatalf("expected populated agents/clients in summary")
+	if len(body.Summary.Targets) == 0 {
+		t.Fatalf("expected populated targets in summary")
 	}
-	if got := body.Summary.Agents[0].Clients[0].LaunchLabel; !strings.HasPrefix(got, "Open ") {
+	if got := body.Summary.Targets[0].LaunchLabel; !strings.HasPrefix(got, "Open ") {
 		t.Fatalf("expected English launch_label starting with 'Open ', got %q", got)
 	}
 	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
@@ -961,14 +961,14 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := json.NewDecoder(respInsp.Body).Decode(&insp); err != nil || !insp.OK {
 		t.Fatalf("decode /api/inspect failed: %v", err)
 	}
-	var claudeAg *engine.AgentConfigStatus
-	for i := range insp.Summary.Agents {
-		if insp.Summary.Agents[i].AgentID == "claude" {
-			claudeAg = &insp.Summary.Agents[i]
+	var claudeTg *engine.TargetStatus
+	for i := range insp.Summary.Targets {
+		if insp.Summary.Targets[i].TargetID == "claude-cli" {
+			claudeTg = &insp.Summary.Targets[i]
 		}
 	}
-	if claudeAg == nil || len(claudeAg.RegistryConflicts) != 1 || !strings.Contains(claudeAg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
-		t.Fatalf("unexpected claude inspect status: %+v", claudeAg)
+	if claudeTg == nil || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
+		t.Fatalf("unexpected claude inspect status: %+v", claudeTg)
 	}
 
 	// 5. /api/login with prepare_only clears conflicting Codex API key config without launching.

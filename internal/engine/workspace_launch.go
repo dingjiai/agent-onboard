@@ -2,15 +2,20 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
@@ -25,6 +30,7 @@ const DefaultWorkspaceFolderName = "AI-Workspace"
 // WorkspaceLaunchRequest describes a post-onboarding request to create/open a workspace
 // folder and spawn a fresh terminal session running the newly onboarded AI coding agent.
 type WorkspaceLaunchRequest struct {
+	AppHome      string
 	WorkspaceDir string
 	BinaryName   string
 	BinaryPath   string
@@ -37,12 +43,137 @@ type WorkspaceLaunchRequest struct {
 	MergedEnv    []string
 }
 
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 func formatPowerShellLaunchCommand(targetBin string, args []string) string {
-	parts := []string{"&", "'" + strings.ReplaceAll(targetBin, "'", "''") + "'"}
+	parts := []string{"&", psSingleQuote(targetBin)}
 	for _, a := range args {
-		parts = append(parts, "'"+strings.ReplaceAll(a, "'", "''")+"'")
+		parts = append(parts, psSingleQuote(a))
 	}
 	return strings.Join(parts, " ")
+}
+
+// resolveWindowsLaunchShell selects the best available Windows shell in priority order:
+//  1. Managed pwsh.exe (<AppHome>/runtimes/pwsh/pwsh.exe)
+//  2. System pwsh.exe on PATH
+//  3. Windows PowerShell 5.1 (powershell.exe)
+//  4. cmd.exe fallback
+func resolveWindowsLaunchShell(
+	appHome string,
+	lookPath func(string) (string, error),
+	statFn func(string) (os.FileInfo, error),
+	resolveSysExe func(rel string) string,
+) (kind string, exePath string) {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	if managedPwsh := install.PwshExePath(appHome); managedPwsh != "" {
+		if info, err := statFn(managedPwsh); err == nil && !info.IsDir() {
+			return "pwsh", managedPwsh
+		}
+	}
+	if lookPath != nil {
+		if found, err := lookPath("pwsh.exe"); err == nil && strings.TrimSpace(found) != "" {
+			return "pwsh", filepath.Clean(strings.TrimSpace(found))
+		}
+	}
+	if resolveSysExe != nil {
+		if sysPS := strings.TrimSpace(resolveSysExe(`WindowsPowerShell\v1.0\powershell.exe`)); sysPS != "" {
+			if info, err := statFn(sysPS); err == nil && !info.IsDir() {
+				return "powershell", sysPS
+			}
+		}
+	}
+	if lookPath != nil {
+		if found, err := lookPath("powershell.exe"); err == nil && strings.TrimSpace(found) != "" {
+			return "powershell", filepath.Clean(strings.TrimSpace(found))
+		}
+	}
+	if resolveSysExe != nil {
+		if cmdExe := strings.TrimSpace(resolveSysExe("cmd.exe")); cmdExe != "" {
+			return "cmd", cmdExe
+		}
+	}
+	return "cmd", "cmd.exe"
+}
+
+// buildPowerShellBootstrapScript builds a self-contained PowerShell bootstrap script
+// that prepends req.ExtraPaths to $env:PATH, removes UnsetEnv (including NODE_OPTIONS),
+// sets req.ExtraEnv, and invokes targetBin with req.Args.
+func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string) string {
+	var lines []string
+	var cleanPaths []string
+	for _, p := range req.ExtraPaths {
+		if t := strings.TrimSpace(p); t != "" {
+			cleanPaths = append(cleanPaths, t)
+		}
+	}
+	if len(cleanPaths) > 0 {
+		lines = append(lines, fmt.Sprintf("$env:PATH = %s + ';' + $env:PATH", psSingleQuote(strings.Join(cleanPaths, ";"))))
+	}
+
+	seenUnset := map[string]struct{}{}
+	var unsetKeys []string
+	for _, k := range append([]string{"NODE_OPTIONS"}, req.UnsetEnv...) {
+		tk := strings.TrimSpace(k)
+		if tk == "" {
+			continue
+		}
+		low := strings.ToLower(tk)
+		if _, dup := seenUnset[low]; dup {
+			continue
+		}
+		seenUnset[low] = struct{}{}
+		unsetKeys = append(unsetKeys, tk)
+	}
+	for _, k := range unsetKeys {
+		lines = append(lines, fmt.Sprintf("Remove-Item -Path ('Env:' + %s) -ErrorAction SilentlyContinue", psSingleQuote(k)))
+	}
+
+	keys := make([]string, 0, len(req.ExtraEnv))
+	for k := range req.ExtraEnv {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		tk, tv := strings.TrimSpace(k), strings.TrimSpace(req.ExtraEnv[k])
+		if tk != "" && tv != "" {
+			lines = append(lines, fmt.Sprintf("Set-Item -Path ('Env:' + %s) -Value %s", psSingleQuote(tk), psSingleQuote(tv)))
+		}
+	}
+
+	lines = append(lines, formatPowerShellLaunchCommand(targetBin, req.Args))
+	return strings.Join(lines, "\n")
+}
+
+// encodePowerShellUTF16LEBase64 encodes script into the UTF-16LE Base64 format accepted
+// by PowerShell's -EncodedCommand flag. The resulting token contains only [A-Za-z0-9+/=]
+// and never contains bare semicolons, preventing wt.exe from splitting commands into tabs.
+func encodePowerShellUTF16LEBase64(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[i*2:], v)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// buildWTLaunchArgs builds the argument vector for launching Windows Terminal in a new window
+// with an encoded PowerShell bootstrap command.
+func buildWTLaunchArgs(workspaceDir, shellExe, encodedCmd string) []string {
+	args := []string{"-w", "new"}
+	if d := strings.TrimSpace(workspaceDir); d != "" {
+		args = append(args, "-d", d)
+	}
+	args = append(args,
+		"--", shellExe,
+		"-NoLogo", "-NoProfile", "-NoExit",
+		"-ExecutionPolicy", "Bypass",
+		"-EncodedCommand", encodedCmd,
+	)
+	return args
 }
 
 func quoteCmdArg(arg string) (string, error) {
@@ -231,13 +362,14 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 	var extraPaths []string
 	if strings.TrimSpace(e.AppHome) != "" {
 		binDir := filepath.Join(e.AppHome, "bin")
-		nodeDir := install.RuntimeDir(e.AppHome, "node")
+		nodeDir := install.RuntimeDir(e.AppHome, catalog.ComponentNode)
 		gitCmdDir := install.GitCmdDir(e.AppHome)
+		pwshDir := install.RuntimeDir(e.AppHome, catalog.ComponentPwsh)
 		agentDir := e.managedInstallDirForAdapter(adapter)
 		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
 			agentDir = filepath.Join(agentDir, "bin")
 		}
-		for _, p := range []string{agentDir, nodeDir, gitCmdDir, binDir} {
+		for _, p := range []string{agentDir, nodeDir, gitCmdDir, pwshDir, binDir} {
 			if strings.TrimSpace(p) != "" {
 				extraPaths = append(extraPaths, p)
 			}
@@ -245,12 +377,17 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 	}
 
 	extraEnv := map[string]string{}
-	if strings.EqualFold(targetOS, "windows") && meta.NeedsGitBash {
-		if det != nil && det.CompanionFound && strings.TrimSpace(det.CompanionPath) != "" {
-			extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = strings.TrimSpace(det.CompanionPath)
-		} else if managedBash := install.GitBashPath(e.AppHome); managedBash != "" {
-			if info, err := os.Stat(managedBash); err == nil && !info.IsDir() {
-				extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = managedBash
+	if strings.EqualFold(targetOS, "windows") && meta.ID == catalog.ComponentClaudeCLI {
+		if gitProbe := e.ProbeComponent(context.Background(), catalog.ComponentGit); gitProbe.Installed && strings.TrimSpace(gitProbe.Location) != "" {
+			if strings.EqualFold(filepath.Base(gitProbe.Location), "bash.exe") {
+				extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = strings.TrimSpace(gitProbe.Location)
+			}
+		}
+		if extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] == "" {
+			if managedBash := install.GitBashPath(e.AppHome); managedBash != "" {
+				if info, err := os.Stat(managedBash); err == nil && !info.IsDir() {
+					extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = managedBash
+				}
 			}
 		}
 	}
@@ -262,11 +399,12 @@ func (e *Engine) buildWorkspaceLaunchRequest(
 	}
 
 	binPath := ""
-	if det != nil && strings.TrimSpace(det.BinaryPath) != "" {
-		binPath = strings.TrimSpace(det.BinaryPath)
+	if det != nil && strings.TrimSpace(det.Location) != "" {
+		binPath = strings.TrimSpace(det.Location)
 	}
 
 	req := WorkspaceLaunchRequest{
+		AppHome:      e.AppHome,
 		WorkspaceDir: workspaceDir,
 		BinaryName:   launchCmd,
 		BinaryPath:   binPath,
@@ -366,8 +504,12 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 	return e.launchWorkspaceWithAdapter(adapter, nil, det)
 }
 
-// LaunchClient launches either the CLI workspace terminal (default) or a companion
-// desktop application (e.g. clientID="codex-app") for the specified agent.
+// LaunchTarget launches a first-class target (CLI terminal workspace or desktop GUI app).
+func (e *Engine) LaunchTarget(ctx context.Context, targetID string) (string, error) {
+	return e.launchClientInternal(ctx, targetID, targetID, false)
+}
+
+// LaunchClient launches either a CLI workspace terminal or a desktop application target.
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (string, error) {
 	return e.launchClientInternal(ctx, agentID, clientID, false)
 }
@@ -376,61 +518,60 @@ func (e *Engine) launchClientInternal(ctx context.Context, agentID, clientID str
 	if err := e.ensureDefaults(); err != nil {
 		return "", err
 	}
-	normClient := strings.ToLower(strings.TrimSpace(clientID))
-	normAgent := strings.ToLower(strings.TrimSpace(agentID))
-	if normClient == "" || normClient == normAgent {
-		return e.LaunchWorkspace(ctx, agentID)
+	targetRaw := strings.TrimSpace(clientID)
+	if targetRaw == "" {
+		targetRaw = strings.TrimSpace(agentID)
+	}
+	if targetRaw == "" {
+		return e.LaunchWorkspace(ctx, "")
 	}
 
-	// Check if clientID matches a registered companion desktop app.
-	if adapter, comp, ok := e.lookupCompanion(normClient); ok {
-		if normAgent != "" && !strings.EqualFold(adapter.Meta().ID, normAgent) {
-			return "", &ui.UserError{
-				Title: i18n.Tf("客户端 %s 不属于助手 %s", "Client %s does not belong to agent %s", clientID, agentID),
-				Cause: i18n.Tf("%s 是 %s 的桌面端应用。", "%s is the desktop app for %s.", comp.Name, adapter.Meta().DisplayName),
-				Fix:   []string{i18n.Tf("请使用 --agent %s --client %s 启动。", "Launch with `--agent %s --client %s`.", adapter.Meta().ID, comp.ID)},
+	resolved := catalog.ResolveAlias(targetRaw)
+	adapter, err := e.lookupAgent(resolved)
+	if err != nil {
+		return "", err
+	}
+	meta := adapter.Meta()
+	if meta.Kind == catalog.TargetKindApp {
+		probe := e.ProbeComponent(ctx, meta.ID)
+		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
+			// Fallback to adapter.Detect if ProbeComponentFn wasn't mocked for custom test adapters
+			if det := e.detectAgentForWorkspace(ctx, adapter); det != nil && det.Installed && strings.TrimSpace(det.Location) != "" {
+				probe.Installed = true
+				probe.Location = det.Location
 			}
 		}
-		found, loc := detectCompanionForAdapter(ctx, adapter)
-		if !found || strings.TrimSpace(loc) == "" {
+		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
 			return "", &ui.UserError{
-				Title: i18n.Tf("尚未安装 %s", "%s is not installed", comp.Name),
-				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", comp.Name),
-				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", comp.Name)},
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
+				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
 			}
 		}
-		var err error
+		var lErr error
 		if e.LaunchAppFn != nil {
-			err = e.LaunchAppFn(ctx, loc)
+			lErr = e.LaunchAppFn(ctx, probe.Location)
 		} else {
 			req := e.buildWorkspaceLaunchRequest(adapter, nil, nil, "")
 			if stripConflicts {
-				for _, v := range adapter.Meta().ConflictEnvVars {
+				for _, v := range meta.ConflictEnvVars {
 					req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
 				}
 				req.MergedEnv = e.BuildWorkspaceEnv(req)
 			}
-			err = defaultLaunchDesktopAppWithEnv(ctx, loc, req.MergedEnv)
+			lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
 		}
-		if err != nil {
+		if lErr != nil {
 			return "", &ui.UserError{
-				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", comp.Name),
-				Cause: err.Error(),
-				Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", comp.Name)},
+				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
+				Cause: lErr.Error(),
+				Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
 			}
 		}
-		return loc, nil
+		return probe.Location, nil
 	}
 
-	// Fallback: treat clientID as explicit agent CLI ID if it matches a registered adapter.
-	if _, ok := e.registry().Get(normClient); ok {
-		return e.LaunchWorkspace(ctx, normClient)
-	}
-	return "", &ui.UserError{
-		Title: i18n.Tf("不支持的客户端类型：%s", "Unsupported client type: %s", strings.TrimSpace(clientID)),
-		Cause: i18n.T("未找到对应的 CLI 或桌面应用客户端。", "No matching CLI or desktop app client found."),
-		Fix:   []string{i18n.T("请检查 --client 参数（例如 codex、codex-app 或 claude）。", "Check the --client flag (e.g. codex, codex-app, or claude).")},
-	}
+	return e.LaunchWorkspace(ctx, meta.ID)
 }
 
 func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) (string, error) {

@@ -207,11 +207,11 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	return recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
 		RuntimeID:   "git",
+		InstallKind: state.InstallKindPortableGit,
 		Label:       i18n.T("便携版 Git", "Portable Git"),
 		InstallDir:  paths.runtimeDir,
 		PathDir:     filepath.Join(paths.runtimeDir, "cmd"),
 		Version:     ver,
-		UsedByAgent: g.UsedByAgent,
 		State:       g.State,
 		PathStore:   g.PathStore,
 	})

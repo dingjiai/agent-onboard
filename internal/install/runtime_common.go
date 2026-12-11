@@ -159,11 +159,11 @@ func replaceDirectoryAtomically(stageDir, targetDir string, renameFn func(oldpat
 type runtimeRegistration struct {
 	AppHome     string
 	RuntimeID   string
+	InstallKind string
 	Label       string
 	InstallDir  string
 	PathDir     string
 	Version     string
-	UsedByAgent string
 	State       *state.State
 	PathStore   PathStore
 }
@@ -173,8 +173,11 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 		rt := reg.State.EnsureRuntime(reg.RuntimeID)
 		rt.InstallDir = reg.InstallDir
 		rt.Version = reg.Version
-		if agentID := strings.TrimSpace(reg.UsedByAgent); agentID != "" {
-			reg.State.AddRuntimeUser(reg.RuntimeID, agentID)
+		if strings.TrimSpace(reg.InstallKind) != "" {
+			rt.InstallKind = strings.TrimSpace(reg.InstallKind)
+		}
+		if rt.InstalledAt.IsZero() {
+			rt.InstalledAt = time.Now().UTC()
 		}
 	}
 
@@ -182,7 +185,7 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	added, err := AddUserPathEntries(pathStore, []string{reg.PathDir})
+	added, err := PromoteUserPathEntries(pathStore, []string{reg.PathDir})
 	if err != nil {
 		if reg.State != nil && reg.AppHome != "" {
 			_ = state.Save(reg.AppHome, reg.State)

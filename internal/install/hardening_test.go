@@ -89,9 +89,9 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 
 	t.Run("CleanUninstallRejectsAppHomeItselfAsAgentInstallDir", func(t *testing.T) {
 		st := state.New("0.2.0")
-		ag := st.EnsureAgent("codex")
-		ag.ManagedInstall = true
-		ag.InstallDir = appHome
+		tg := st.EnsureTarget("codex-cli")
+		tg.ManagedInstall = true
+		tg.InstallDir = appHome
 		store := &spyPathStore{val: appHome}
 
 		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
@@ -115,15 +115,15 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 
 	t.Run("UninstallAgentRejectsOutOfBoundsAgentInstallDir", func(t *testing.T) {
 		st := state.New("0.1.5")
-		st.Agents["claude"] = &state.ManagedAgent{
-			ID:             "claude",
+		st.Targets["claude-cli"] = &state.ManagedTarget{
+			ID:             "claude-cli",
 			ManagedInstall: true,
 			InstallDir:     outsideVictim,
 			PathEntries:    []string{outsideVictim},
 		}
 		store := &spyPathStore{val: outsideVictim}
 
-		full, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: store})
+		full, err := UninstallTarget(context.Background(), appHome, "claude-cli", st, UninstallOptions{PathStore: store})
 		if full || !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected (false, ErrContainmentViolation), got (%v, %v)", full, err)
 		}
@@ -138,10 +138,10 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		}
 
 		stNpm := state.New("0.2.0")
-		ag := stNpm.EnsureAgent("alpha")
-		ag.ManagedInstall = true
-		ag.InstallDir = siblingPrefix
-		if err := UninstallAgentOnly(appHome, "alpha", stNpm, UninstallOptions{PathStore: &spyPathStore{}}); !errors.Is(err, fsutil.ErrContainmentViolation) {
+		tg := stNpm.EnsureTarget("alpha")
+		tg.ManagedInstall = true
+		tg.InstallDir = siblingPrefix
+		if err := UninstallTargetOnly(appHome, "alpha", stNpm, UninstallOptions{PathStore: &spyPathStore{}}); !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("UninstallAgentOnly expected ErrContainmentViolation, got %v", err)
 		}
 		assertUntouched(t, &spyPathStore{})

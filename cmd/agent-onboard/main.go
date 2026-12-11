@@ -62,9 +62,9 @@ type runDeps struct {
 	runApp                func(ctx context.Context, printer *ui.Printer, inv cli.Invocation, parseErr error) error
 }
 
-// newDefaultRegistry wires all concrete AI coding agent adapters at the Composition Root.
+// newDefaultRegistry wires all concrete first-class AI target adapters at the Composition Root.
 func newDefaultRegistry() *agent.Registry {
-	return agent.NewRegistry(codex.New(), claude.New())
+	return agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI())
 }
 
 func defaultRunDeps() runDeps {

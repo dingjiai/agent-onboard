@@ -33,24 +33,24 @@ func TestWave3_UCI6_ManagedSubdirFreezeAndIdempotentAdapterRepair(t *testing.T) 
 	origPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
-	if got := codex.New().Meta().ManagedSubdir; got != "agents/codex/npm" {
-		t.Fatalf("codex ManagedSubdir = %q, want %q", got, "agents/codex/npm")
+	if got := codex.New().Meta().ManagedSubdir; got != "agents/codex-cli/npm" {
+		t.Fatalf("codex ManagedSubdir = %q, want %q", got, "agents/codex-cli/npm")
 	}
-	if got := claude.New().Meta().ManagedSubdir; got != "agents/claude/npm" {
-		t.Fatalf("claude ManagedSubdir = %q, want %q", got, "agents/claude/npm")
+	if got := claude.New().Meta().ManagedSubdir; got != "agents/claude-cli/npm" {
+		t.Fatalf("claude ManagedSubdir = %q, want %q", got, "agents/claude-cli/npm")
 	}
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	if got := install.ManagedInstallDir(appHome, codex.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "codex", "npm") {
-		t.Fatalf("codex ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "codex", "npm"))
+	if got := install.ManagedInstallDir(appHome, codex.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "codex-cli", "npm") {
+		t.Fatalf("codex ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "codex-cli", "npm"))
 	}
-	if got := install.ManagedInstallDir(appHome, claude.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "claude", "npm") {
-		t.Fatalf("claude ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "claude", "npm"))
+	if got := install.ManagedInstallDir(appHome, claude.New().Meta().ManagedSubdir); got != filepath.Join(appHome, "agents", "claude-cli", "npm") {
+		t.Fatalf("claude ManagedInstallDir = %q, want %q", got, filepath.Join(appHome, "agents", "claude-cli", "npm"))
 	}
 
 	// Seed an existing managed Node + managed Codex install needing .ps1 removal, .cmd Node pin, and PATH repair.
 	nodeDir := install.RuntimeDir(appHome, "node")
-	npmGlobalDir := filepath.Join(appHome, "agents", "codex", "npm")
+	npmGlobalDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 	for _, d := range []string{nodeDir, npmGlobalDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -196,8 +196,8 @@ func TestWave3_UCI7_And_ENG_P1_8_ReadOnlyDoctorFutureSchemaAndDetectErrors(t *te
 		e.SetAgentHome("claude", claudeHome)
 		e.EnvAuditFn = nil // Exercise real read-only directory inspection (ENG-P1-8)!
 		e.Registry = agent.NewRegistry(
-			codex.New(),
-			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+			codex.NewCLI(),
+			claude.NewCLI(),
 			&failingDetectAdapter{home: brokenHome},
 		)
 		e.HTTPClient = srv.Client()
@@ -264,7 +264,7 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	codexHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(appHome, "agents", "codex", "npm"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(appHome, "agents", "codex-cli", "npm"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
@@ -277,11 +277,12 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 	}
 
 	st := state.New("0.2.0-test")
-	ag := st.EnsureAgent("codex")
-	ag.ManagedInstall = true
-	ag.InstallDir = filepath.Join(appHome, "agents", "codex", "npm")
-	ag.ConfigHome = codexHome
-	ag.BackupDir = filepath.Join(codexHome, config.BackupDirName)
+	tg := st.EnsureTarget("codex-cli")
+	tg.AuthScope = "codex"
+	tg.ManagedInstall = true
+	tg.InstallDir = filepath.Join(appHome, "agents", "codex-cli", "npm")
+	tg.ConfigHome = codexHome
+	tg.BackupDir = filepath.Join(codexHome, config.BackupDirName)
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatal(err)
 	}
@@ -483,8 +484,14 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
 		e.Registry = agent.NewRegistry(
-			codex.New(),
-			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+			codex.NewCLI(),
+			&codex.AppAdapter{
+				FileCandidatesFn: func() []string { return nil },
+				DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
+					return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+				},
+			},
+			claude.NewCLI(),
 		)
 		e.HTTPClient = srv.Client()
 		e.NpmRegistry = srv.URL
@@ -515,11 +522,6 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 				return "", "", false
 			},
 		}
-		if ca, ok := e.Registry.Get("codex"); ok {
-			if codexAd, ok := ca.(*codex.Adapter); ok {
-				codexAd.DetectAppFn = func(context.Context) (bool, string) { return true, `C:\CodexApp\Codex.exe` }
-			}
-		}
 	})
 
 	if _, err := eng.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
@@ -530,8 +532,8 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &root); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, out.String())
 	}
-	if root["schema_version"] != float64(2) {
-		t.Fatalf("schema_version = %v, want 2", root["schema_version"])
+	if root["schema_version"] != float64(state.CurrentSchemaVersion) {
+		t.Fatalf("schema_version = %v, want %d", root["schema_version"], state.CurrentSchemaVersion)
 	}
 	repMap, ok := root["report"].(map[string]any)
 	if !ok {
@@ -539,16 +541,20 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 	}
 	for _, legacyKey := range []string{"codex_cli_found", "codex_cli_version", "codex_cli_path", "codex_app_found", "codex_app_path"} {
 		if _, exists := repMap[legacyKey]; exists {
-			t.Fatalf("legacy v1 top-level field %q must not appear in v0.2 doctor --json", legacyKey)
+			t.Fatalf("legacy v1 top-level field %q must not appear in doctor --json", legacyKey)
 		}
 	}
 	agentsMap, ok := repMap["agents"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing report.agents object: %+v", repMap)
 	}
-	codexMap, ok := agentsMap["codex"].(map[string]any)
-	if !ok || codexMap["installed"] != true || codexMap["companion_found"] != true || codexMap["companion_path"] != `C:\CodexApp\Codex.exe` {
-		t.Fatalf("unexpected report.agents.codex: %#v", codexMap)
+	codexMap, ok := agentsMap["codex-cli"].(map[string]any)
+	if !ok || codexMap["installed"] != true {
+		t.Fatalf("unexpected report.agents.codex-cli: %#v", codexMap)
+	}
+	codexAppMap, ok := agentsMap["codex-app"].(map[string]any)
+	if !ok || codexAppMap["installed"] != true {
+		t.Fatalf("unexpected report.agents.codex-app: %#v", codexAppMap)
 	}
 	envAuditMap, ok := repMap["env_audit"].(map[string]any)
 	if !ok || envAuditMap["target_home_writable"] != true {
@@ -700,7 +706,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 	t.Run("ENG_P1_2_UninstallFailsClosedOnAdapterConfigError", func(t *testing.T) {
 		appHome := t.TempDir()
 		st := state.New("0.2.0-test")
-		st.EnsureAgent("broken").ManagedInstall = true
+		st.EnsureTarget("broken").ManagedInstall = true
 		if err := state.Save(appHome, st); err != nil {
 			t.Fatal(err)
 		}
@@ -747,7 +753,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
 		nodeDir := install.RuntimeDir(appHome, "node")
 		binDir := filepath.Join(appHome, "bin")
-		codexNpmDir := filepath.Join(appHome, "agents", "codex", "npm")
+		codexNpmDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 		for _, d := range []string{nodeDir, binDir, codexNpmDir} {
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				t.Fatal(err)
@@ -776,12 +782,12 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		// Save state.json mentioning ONLY codex (omitting claude to simulate prior drift).
 		st := state.New("0.2.0-test")
 		st.EnsureRuntime("node").InstallDir = nodeDir
-		st.AddRuntimeUser("node", "codex")
-		ag := st.EnsureAgent("codex")
-		ag.ManagedInstall = true
-		ag.InstallDir = codexNpmDir
-		ag.ConfigHome = codexHome
-		ag.BackupDir = filepath.Join(codexHome, config.BackupDirName)
+		tg := st.EnsureTarget("codex-cli")
+		tg.AuthScope = "codex"
+		tg.ManagedInstall = true
+		tg.InstallDir = codexNpmDir
+		tg.ConfigHome = codexHome
+		tg.BackupDir = filepath.Join(codexHome, config.BackupDirName)
 		if err := state.Save(appHome, st); err != nil {
 			t.Fatal(err)
 		}

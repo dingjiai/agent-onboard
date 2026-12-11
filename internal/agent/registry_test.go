@@ -18,7 +18,7 @@ type stubAdapter struct {
 func (s *stubAdapter) Meta() Meta                             { return s.meta }
 func (s *stubAdapter) ConfigHome(RuntimeDeps) (string, error) { return "", nil }
 func (s *stubAdapter) Detect(context.Context, RuntimeDeps, *detect.Report) (*DetectResult, error) {
-	return &DetectResult{AgentID: s.meta.ID}, nil
+	return &DetectResult{TargetID: s.meta.ID}, nil
 }
 func (s *stubAdapter) Install(context.Context, RuntimeDeps, *DetectResult, *state.State) error {
 	return nil

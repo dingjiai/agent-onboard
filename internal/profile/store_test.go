@@ -14,8 +14,11 @@ import (
 func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
 	appHome := t.TempDir()
 
-	if CanonicalAgentID("codex-app") != "codex" || CanonicalAgentID("  Codex-App ") != "codex" {
-		t.Fatalf("expected codex-app canonicalized to codex")
+	if AuthScopeForTarget("codex-app") != "codex" || AuthScopeForTarget("  Codex-CLI ") != "codex" || AuthScopeForTarget("codex") != "codex" {
+		t.Fatalf("expected codex targets mapped to codex auth_scope")
+	}
+	if AuthScopeForTarget("claude") != "claude-cli" || AuthScopeForTarget("claude-cli") != "claude-cli" {
+		t.Fatalf("expected claude targets mapped to claude-cli auth_scope")
 	}
 	if HasAny(appHome) {
 		t.Fatalf("expected HasAny=false on empty appHome")

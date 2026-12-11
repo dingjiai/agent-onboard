@@ -1,8 +1,12 @@
 package agent
 
-import "strings"
+import (
+	"strings"
 
-// Registry holds the ordered set of supported AI coding agent adapters.
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+)
+
+// Registry holds the ordered set of supported first-class AI target adapters.
 type Registry struct {
 	order []string
 	byID  map[string]Adapter
@@ -19,7 +23,7 @@ func NewRegistry(adapters ...Adapter) *Registry {
 		if a == nil {
 			continue
 		}
-		id := normalizeAgentID(a.Meta().ID)
+		id := normalizeTargetID(a.Meta().ID)
 		if id == "" {
 			continue
 		}
@@ -31,32 +35,49 @@ func NewRegistry(adapters ...Adapter) *Registry {
 	return r
 }
 
-// Get returns the adapter matching id (case-insensitive) and whether it was found.
+// Get returns the adapter matching id (case-insensitive, resolving aliases such as
+// "codex" -> "codex-cli" and "claude" -> "claude-cli") and whether it was found.
 func (r *Registry) Get(id string) (Adapter, bool) {
 	if r == nil {
 		return nil, false
 	}
-	a, ok := r.byID[normalizeAgentID(id)]
-	return a, ok
-}
-
-// FindByCompanionID returns the first registered adapter whose Meta().Companion
-// declares a matching component ID (case-insensitive).
-func (r *Registry) FindByCompanionID(id string) (Adapter, bool) {
-	if r == nil {
-		return nil, false
+	norm := normalizeTargetID(id)
+	if a, ok := r.byID[norm]; ok {
+		return a, true
 	}
-	want := normalizeAgentID(id)
-	if want == "" {
-		return nil, false
-	}
-	for _, agentID := range r.order {
-		a := r.byID[agentID]
-		if comp := a.Meta().Companion; comp != nil && normalizeAgentID(comp.ID) == want {
-			return a, true
-		}
+	resolved := catalog.ResolveAlias(norm)
+	if resolved != norm {
+		a, ok := r.byID[resolved]
+		return a, ok
 	}
 	return nil, false
+}
+
+// ByAuthScope returns all registered adapters sharing the specified authScope
+// in deterministic registration order.
+func (r *Registry) ByAuthScope(scope string) []Adapter {
+	if r == nil || len(r.order) == 0 {
+		return nil
+	}
+	want := strings.ToLower(strings.TrimSpace(scope))
+	if want == "" {
+		return nil
+	}
+	var out []Adapter
+	for _, id := range r.order {
+		a := r.byID[id]
+		if a == nil {
+			continue
+		}
+		s := strings.ToLower(strings.TrimSpace(a.Meta().AuthScope))
+		if s == "" {
+			s = id
+		}
+		if s == want {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // List returns all registered adapters in registration order.
@@ -97,6 +118,6 @@ func (r *Registry) Len() int {
 	return len(r.order)
 }
 
-func normalizeAgentID(id string) string {
+func normalizeTargetID(id string) string {
 	return strings.ToLower(strings.TrimSpace(id))
 }

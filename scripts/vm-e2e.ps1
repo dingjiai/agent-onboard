@@ -674,12 +674,12 @@ exit /b 0
     Write-Output $inst20Out
     if ($inst20Out -notmatch '复用本机已有的 Node\.js') { throw "未复用已有的 Node 20：$inst20Out" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node") { throw "复用 Node 20 时不应下载托管 node 目录！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
 
     & $selfExe uninstall --yes
     if ($LASTEXITCODE -ne 0) { throw "Node 20 场景 uninstall 失败" }
     if (-not (Test-Path "$node20Dir\node.cmd")) { throw "卸载误删了用户原有的 Node 20 目录！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm") { throw "卸载未清理托管 agents\codex\npm 目录！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm") { throw "卸载未清理托管 agents\codex-cli\npm 目录！" }
 
     Write-Output ">>> SCENARIO 4B: EXISTING OLD NODE < 18 SHADOWED BY PORTABLE NODE LTS"
     $node16Dir = "$aoDir\user-node16"
@@ -700,7 +700,7 @@ exit /b 0
     Write-Output "ResolvedNodeAfterShadow=$resolvedNodeVer"
     if ($resolvedNodeVer -match '^v16\.') { throw "托管便携 Node 未成功覆盖旧版 Node 16：$resolvedNodeVer" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node\npm.ps1") { throw "托管 Node 的 npm.ps1 shim 未被清理！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm\codex.ps1") { throw "托管 Codex 的 codex.ps1 shim 未被清理！" }
+    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm\codex.ps1") { throw "托管 Codex 的 codex.ps1 shim 未被清理！" }
     $resolvedCodexVer = (& codex --version) -join "`n"
     Write-Output "ResolvedCodexAfterShadow=$resolvedCodexVer"
     if ($LASTEXITCODE -ne 0) { throw "接管后 codex --version 失败" }
@@ -954,7 +954,7 @@ try {
     $codexInstOut = (& $exe install --agent codex) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "install --agent codex 失败：$codexInstOut" }
     $managedNodeExe = "$env:LOCALAPPDATA\agent-onboard\runtimes\node\node.exe"
-    $managedCodexDir = "$env:LOCALAPPDATA\agent-onboard\agents\codex\npm"
+    $managedCodexDir = "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm"
     if (-not (Test-Path $managedNodeExe)) { throw "未安装便携版 Node：$managedNodeExe" }
     if (-not (Test-Path "$managedCodexDir\codex.cmd")) { throw "未安装托管 codex.cmd！" }
     if (Test-Path "$managedCodexDir\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
@@ -1008,7 +1008,7 @@ try {
         throw "安装 Claude 未复用共享便携 Node：$claudeInstOut"
     }
 
-    $managedClaudeDir = "$env:LOCALAPPDATA\agent-onboard\agents\claude\npm"
+    $managedClaudeDir = "$env:LOCALAPPDATA\agent-onboard\agents\claude-cli\npm"
     if (-not (Test-Path "$managedClaudeDir\claude.cmd")) { throw "未在隔离目录找到 claude.cmd：$managedClaudeDir" }
     if (Test-Path "$managedClaudeDir\claude.ps1") { throw "claude.ps1 shim 未被清理！" }
 

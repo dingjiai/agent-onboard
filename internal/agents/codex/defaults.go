@@ -1,15 +1,20 @@
 package codex
 
 import (
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 const (
-	// AgentID is the canonical identifier for the Codex CLI adapter and writer.
-	AgentID = "codex"
-	// CompanionAppID is the component identifier for the Codex Desktop companion app.
-	CompanionAppID = "codex-app"
+	// TargetID is the canonical first-class target identifier for Codex CLI.
+	TargetID = catalog.ComponentCodexCLI
+	// AppTargetID is the canonical first-class target identifier for Codex App (Desktop).
+	AppTargetID = catalog.ComponentCodexApp
+	// AuthScope is the shared authentication/configuration scope for Codex CLI and Codex App.
+	AuthScope = catalog.AuthScopeCodex
+	// AgentID is retained as a package-internal alias for TargetID.
+	AgentID = TargetID
 	// BinaryName is the CLI executable name for Codex CLI.
 	BinaryName = "codex"
 	// CodexProviderID is the custom model provider table ID written in config.toml.
@@ -17,9 +22,7 @@ const (
 	// NpmPackage is the npm package installed for Codex CLI.
 	NpmPackage = "@openai/codex"
 	// ManagedSubdir is the isolated managed npm prefix relative to AppHome.
-	ManagedSubdir = "agents/codex/npm"
-	// MinNodeMajor is the minimum Node.js major version required by Codex CLI.
-	MinNodeMajor = 18
+	ManagedSubdir = "agents/codex-cli/npm"
 	// FallbackModel is the conservative default Codex model when probing returns no match.
 	FallbackModel = "gpt-5-codex"
 

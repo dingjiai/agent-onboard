@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -25,23 +26,17 @@ const officialLoginProbeTimeout = 1500 * time.Millisecond
 var (
 	networkProbeFn   = netutil.ProbeEndpoint
 	defaultProbeURLs = map[string][2]string{
-		"codex":  {"https://chatgpt.com/cdn-cgi/trace", "https://api.openai.com/cdn-cgi/trace"},
-		"claude": {"https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"},
+		catalog.AuthScopeCodex:     {"https://chatgpt.com/cdn-cgi/trace", "https://api.openai.com/cdn-cgi/trace"},
+		catalog.AuthScopeClaudeCLI: {"https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"},
 	}
 )
 
 func (e *Engine) resolveLoginAdapter(agentID string) (agent.Adapter, error) {
-	if a, _, ok := e.lookupCompanion(strings.ToLower(strings.TrimSpace(agentID))); ok && a != nil {
-		return a, nil
-	}
 	return e.lookupAgent(agentID)
 }
 
 func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (string, bool, error) {
 	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
-		if _, _, ok := e.lookupCompanion(explicit); ok {
-			return explicit, true, nil
-		}
 		a, err := e.lookupAgent(explicit)
 		if err != nil {
 			return "", false, err
@@ -244,7 +239,7 @@ func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*Auth
 			Model:           prof.Model,
 			TargetOS:        targetOS,
 			AuthMode:        prof.AuthMode,
-			GitBashPath:     e.managedGitBashForWrite(targetOS, meta.NeedsGitBash),
+			GitBashPath:     e.managedGitBashForWrite(targetOS, meta.ID == catalog.ComponentClaudeCLI),
 			AllowEmptyModel: true,
 		})
 		if wrErr != nil {
@@ -279,22 +274,21 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	}
 	meta, targetOS := adapter.Meta(), e.resolvedTargetOS(nil)
 	det := e.detectAgentForWorkspace(ctx, adapter)
-	wantDesktop := strings.EqualFold(strings.TrimSpace(opts.AgentID), ComponentIDCodexApp)
-	useDesktop := meta.ID == "codex" && strings.EqualFold(targetOS, "windows") && !opts.DeviceAuth && det != nil && det.CompanionFound && (wantDesktop || !det.Installed)
+	useDesktop := meta.Kind == catalog.TargetKindApp && strings.EqualFold(targetOS, "windows") && !opts.DeviceAuth
 
 	args := []string{"login"}
-	if meta.ID == "claude" {
+	if meta.ID == catalog.ComponentClaudeCLI {
 		args = []string{"auth", "login"}
 	} else if useDesktop {
 		args = nil
 	} else if opts.DeviceAuth {
 		args = append(args, "--device-auth")
 	}
-	if !opts.PrepareOnly && !useDesktop && (det == nil || !det.Installed) {
+	if !opts.PrepareOnly && (det == nil || !det.Installed) {
 		return nil, &ui.UserError{
 			Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
-			Cause: i18n.Tf("未在本机检测到可用的 %s 命令，无法执行官方账号登录。", "Could not find `%s` on this machine to run official login.", meta.BinaryName),
-			Fix:   []string{i18n.Tf("请先运行 agent-onboard install --agent %s 完成安装。", "Run `agent-onboard install --agent %s` first.", meta.ID)},
+			Cause: i18n.Tf("未在本机检测到已安装的 %s，无法执行官方账号登录。", "Could not find `%s` on this machine to run official login.", meta.DisplayName),
+			Fix:   []string{i18n.Tf("请先运行 agent-onboard install --target %s 完成安装。", "Run `agent-onboard install --target %s` first.", meta.ID)},
 		}
 	}
 
@@ -386,7 +380,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 
 	var runErr error
 	if !opts.PrepareOnly && useDesktop {
-		if _, runErr = e.launchClientInternal(ctx, meta.ID, ComponentIDCodexApp, true); runErr == nil {
+		if _, runErr = e.launchClientInternal(ctx, meta.ID, meta.ID, true); runErr == nil {
 			res.LaunchedDesktopApp = true
 			e.UI.Info(i18n.T("已打开 Codex App 桌面端，请在窗口中点击「Sign in with ChatGPT」完成官方账号登录。", "Opened Codex App desktop; click 'Sign in with ChatGPT' in the window to complete official login."))
 		}
@@ -444,10 +438,10 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 					if !snap.hadBackupDir {
 						_ = fsutil.RemoveAllWithRetry(snap.backupDir)
 						if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
-							if ag := st.Agents[meta.ID]; ag != nil && ag.BackupDir == snap.backupDir {
-								ag.BackupDir = ""
-								if !ag.ManagedInstall && strings.TrimSpace(ag.InstallDir) == "" && len(ag.PathEntries) == 0 {
-									delete(st.Agents, meta.ID)
+							if tg := st.Targets[meta.ID]; tg != nil && tg.BackupDir == snap.backupDir {
+								tg.BackupDir = ""
+								if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
+									delete(st.Targets, meta.ID)
 								}
 								_ = state.Save(e.AppHome, st)
 							}
@@ -509,9 +503,9 @@ func (e *Engine) appendOfficialLoginRegistryWarnings(adapter agent.Adapter, res 
 func (e *Engine) checkOfficialLoginNetworkGate(ctx context.Context, adapter agent.Adapter) error {
 	probeCtx, cancel := context.WithTimeout(ctx, officialLoginProbeTimeout)
 	defer cancel()
-	traceURL := defaultProbeURLs[adapter.Meta().ID][0]
+	traceURL := defaultProbeURLs[authScopeForAdapter(adapter)][0]
 	if traceURL == "" {
-		traceURL = defaultProbeURLs["codex"][0]
+		traceURL = defaultProbeURLs[catalog.AuthScopeCodex][0]
 	}
 	probeFn := networkProbeFn
 	if e.NetworkProbeFn != nil {

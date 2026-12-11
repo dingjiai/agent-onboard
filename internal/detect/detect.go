@@ -92,8 +92,6 @@ type AgentReport struct {
 	Installed       bool   `json:"installed"`
 	Version         string `json:"version,omitempty"`
 	BinaryPath      string `json:"binary_path,omitempty"`
-	CompanionFound  bool   `json:"companion_found,omitempty"`
-	CompanionPath   string `json:"companion_path,omitempty"`
 	Configured      bool   `json:"configured,omitempty"`
 	CredentialState string `json:"credential_state,omitempty"`
 	OAuthConfigured bool   `json:"oauth_configured,omitempty"`

@@ -2,8 +2,8 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,27 +11,27 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/profile"
-	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const (
-	EnvStateMissing  = "missing"
-	EnvStateOutdated = "outdated"
-	EnvStateLatest   = "latest"
+	EnvStateMissing  = catalog.EnvStateMissing
+	EnvStateOutdated = catalog.EnvStateOutdated
+	EnvStateLatest   = catalog.EnvStateLatest
 
 	EnvCategoryClient     = "client"
 	EnvCategoryDependency = "dependency"
 
-	EnvTierRequired = "required"
+	EnvTierRequired    = "required"
+	EnvTierRecommended = "recommended"
 
 	inspectUpdateCheckTimeout = 4 * time.Second
 )
@@ -39,37 +39,39 @@ const (
 // InspectOptions configures read-only device inspection behavior.
 type InspectOptions struct {
 	// CheckUpdates enables a bounded (4s), silent-fallback concurrent check for newer
-	// npm versions of installed AI assistant CLIs.
+	// remote versions of installed components.
 	CheckUpdates bool
 }
 
-// ClientDepStatus summarizes a single runtime dependency required by a client variant.
-type ClientDepStatus struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Ready   bool   `json:"ready"`
-	Warn    bool   `json:"warn,omitempty"`
-	Version string `json:"version,omitempty"`
-	Detail  string `json:"detail"`
+// ComponentStatus is the top-level read-only snapshot of a GlobalCatalog component.
+type ComponentStatus struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Role            string `json:"role"`
+	Driver          string `json:"driver"`
+	Installed       bool   `json:"installed"`
+	Managed         bool   `json:"managed"`
+	Version         string `json:"version,omitempty"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	Location        string `json:"location,omitempty"`
+	PackageFullName string `json:"package_full_name,omitempty"`
+	BundleVersion   string `json:"bundle_version,omitempty"`
 }
 
-// AgentClientStatus summarizes a user-selectable client variant (CLI or desktop App)
-// along with its runtime dependencies, version/update state, and launch metadata.
-type AgentClientStatus struct {
-	ID               string            `json:"id"`
-	Kind             string            `json:"kind"` // "cli" or "app"
-	Name             string            `json:"name"`
-	LaunchLabel      string            `json:"launch_label"`
-	Installed        bool              `json:"installed"`
-	Managed          bool              `json:"managed,omitempty"`
-	Version          string            `json:"version,omitempty"`
-	LatestVersion    string            `json:"latest_version,omitempty"`
-	UpdateAvailable  bool              `json:"update_available,omitempty"`
-	EnvState         string            `json:"env_state"` // "missing", "outdated", or "latest"
-	Location         string            `json:"location,omitempty"`
-	SupportsUpdate   bool              `json:"supports_update"`
-	SharedConfigNote string            `json:"shared_config_note,omitempty"`
-	Dependencies     []ClientDepStatus `json:"dependencies"`
+// ComponentDepStatus summarizes a single required or recommended dependency of a Target.
+type ComponentDepStatus struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Installed       bool   `json:"installed"`
+	Managed         bool   `json:"managed"`
+	Version         string `json:"version,omitempty"`
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	MinVersion      string `json:"min_version,omitempty"`
+	MeetsMin        bool   `json:"meets_min"`
+	Location        string `json:"location,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 // RegistryConflictItem describes a read-only Windows registry env conflict and its manual delete command.
@@ -79,20 +81,30 @@ type RegistryConflictItem struct {
 	DeleteCmd string `json:"delete_cmd"`
 }
 
-// AgentConfigStatus summarizes read-only installation, configuration, and key presence
-// for a single AI coding agent. Plaintext API keys are NEVER populated or emitted.
-type AgentConfigStatus struct {
-	AgentID           string                 `json:"agent_id"`
-	ShortName         string                 `json:"short_name"`
+// TargetStatus summarizes a first-class flat target_id (codex-cli, codex-app, claude-cli)
+// along with its strict 3-state Card 1 env_state, required/recommended dependencies,
+// and secret-free configuration/auth status.
+type TargetStatus struct {
+	TargetID          string                 `json:"target_id"`
+	GroupID           string                 `json:"group_id"`
+	GroupName         string                 `json:"group_name"`
+	Kind              string                 `json:"kind"` // "cli" or "app"
 	DisplayName       string                 `json:"display_name"`
 	ShortDesc         string                 `json:"short_desc"`
+	AuthScope         string                 `json:"auth_scope"`
+	SharedAuthNote    bool                   `json:"shared_auth_note,omitempty"`
+	SupportsDevAuth   bool                   `json:"supports_dev_auth,omitempty"`
+	LaunchLabel       string                 `json:"launch_label"`
 	Installed         bool                   `json:"installed"`
+	Managed           bool                   `json:"managed"`
 	Version           string                 `json:"version,omitempty"`
-	BinaryPath        string                 `json:"binary_path,omitempty"`
-	CompanionName     string                 `json:"companion_name,omitempty"`
-	CompanionFound    bool                   `json:"companion_found"`
-	CompanionPath     string                 `json:"companion_path,omitempty"`
-	CompanionVersion  string                 `json:"companion_version,omitempty"`
+	LatestVersion     string                 `json:"latest_version,omitempty"`
+	UpdateAvailable   bool                   `json:"update_available"`
+	EnvState          string                 `json:"env_state"` // "missing", "outdated", or "latest"
+	CanLaunch         bool                   `json:"can_launch"`
+	Location          string                 `json:"location,omitempty"`
+	RequiredDeps      []ComponentDepStatus   `json:"required_deps"`
+	RecommendedDeps   []ComponentDepStatus   `json:"recommended_deps"`
 	ConfigDir         string                 `json:"config_dir,omitempty"`
 	ConfigPaths       []string               `json:"config_paths,omitempty"`
 	ConfigExists      bool                   `json:"config_exists"`
@@ -107,10 +119,9 @@ type AgentConfigStatus struct {
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
 	HasBackup         bool                   `json:"has_backup"`
-	Clients           []AgentClientStatus    `json:"clients,omitempty"`
 }
 
-// SummaryItem is one row in the concise 6-item read-only device overview.
+// SummaryItem is one row in the concise read-only device overview.
 type SummaryItem struct {
 	Key     string `json:"key"`
 	Label   string `json:"label"`
@@ -119,7 +130,7 @@ type SummaryItem struct {
 	Subtext string `json:"subtext,omitempty"`
 }
 
-// InstalledEnvItem represents one currently installed client or runtime dependency
+// InstalledEnvItem represents one currently installed client or runtime/recommended dependency
 // on the machine, including ownership and safe per-component uninstall eligibility.
 type InstalledEnvItem struct {
 	ID           string   `json:"id"`
@@ -136,17 +147,24 @@ type InstalledEnvItem struct {
 // DeviceSummary is the strictly read-only, secret-free device snapshot shared by
 // both the CLI modular menu and the lightweight GUI workbench.
 type DeviceSummary struct {
-	Version           string              `json:"version"`
-	Locale            string              `json:"locale"`
-	Agents            []AgentConfigStatus `json:"agents"`
-	InstalledEnv      []InstalledEnvItem  `json:"installed_env,omitempty"`
-	CanFullUninstall  bool                `json:"can_full_uninstall"`
-	CoreItems         []SummaryItem       `json:"core_items"`
-	AdvancedItems     []detect.CheckItem  `json:"advanced_items"`
-	AdvancedWarnCount int                 `json:"advanced_warn_count"`
-	AdvancedFailCount int                 `json:"advanced_fail_count"`
-	PrimaryFix        string              `json:"primary_fix,omitempty"`
-	OtherFixes        []string            `json:"other_fixes,omitempty"`
+	Version           string                     `json:"version"`
+	Locale            string                     `json:"locale"`
+	Targets           []TargetStatus             `json:"targets"`
+	Components        map[string]ComponentStatus `json:"components"`
+	InstalledEnv      []InstalledEnvItem         `json:"installed_env,omitempty"`
+	CanFullUninstall  bool                       `json:"can_full_uninstall"`
+	CoreItems         []SummaryItem              `json:"core_items"`
+	AdvancedItems     []detect.CheckItem         `json:"advanced_items"`
+	AdvancedWarnCount int                        `json:"advanced_warn_count"`
+	AdvancedFailCount int                        `json:"advanced_fail_count"`
+	PrimaryFix        string                     `json:"primary_fix,omitempty"`
+	OtherFixes        []string                   `json:"other_fixes,omitempty"`
+}
+
+// ComponentUpdateInfo holds lightweight remote-only update status for a single installed component.
+type ComponentUpdateInfo struct {
+	LatestVersion   string `json:"latest_version,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
 }
 
 // InspectDevice performs a fast, strictly read-only inspection of the current machine
@@ -156,18 +174,19 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 }
 
 // InspectDeviceWithOptions performs a strictly read-only inspection of the current machine:
-// OS, Node.js, registered AI agents (Codex CLI, Codex App, Claude Code), versions,
-// existing configuration files, key presence (never plaintext), optional bounded update checks
-// for installed npm CLIs, and collapsible advanced diagnostics.
+// OS, GlobalCatalog components, platform-filtered flat Targets, strict 3-state Card 1 env_state,
+// existing configuration files, key presence (never plaintext), optional bounded update checks,
+// and collapsible advanced diagnostics.
 func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptions) (*DeviceSummary, error) {
-	rep, agentDets, _, err := e.collectDoctor(ctx, DoctorOptions{})
+	rep, targetDets, _, err := e.collectDoctor(ctx, DoctorOptions{})
 	if err != nil {
 		return nil, err
 	}
 
 	summary := &DeviceSummary{
-		Version: e.Version,
-		Locale:  i18n.Current(),
+		Version:    e.Version,
+		Locale:     i18n.Current(),
+		Components: map[string]ComponentStatus{},
 	}
 	osName := strings.TrimSpace(rep.OS.Display)
 	if osName == "" {
@@ -175,22 +194,57 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	targetOS := rep.OS.GOOS
-	var stState *state.State
-	if strings.TrimSpace(e.AppHome) != "" {
-		statePath := filepath.Join(e.AppHome, "state.json")
-		if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && state.HasManagedDirs(e.AppHome) {
-			stState = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
+	stState := e.loadStateReadOnlyBestEffort()
+
+	// 1. Probe all GlobalCatalog components supported on targetOS.
+	for _, spec := range catalog.AllComponents() {
+		if !spec.SupportsPlatform(targetOS) {
+			continue
+		}
+		var pr ComponentProbeResult
+		if det, ok := targetDets[spec.ID]; ok && det != nil && e.ProbeComponentFn == nil {
+			pr = ComponentProbeResult{
+				ID:        spec.ID,
+				Installed: det.Installed,
+				Managed:   det.Managed,
+				Version:   det.Version,
+				Location:  det.Location,
+			}
+			if spec.Driver == catalog.DriverMSStore {
+				pr.Managed = isStoreComponentManaged(spec.ID, stState)
+				if inner, ok := extractStorePackageInner(det.Location); ok {
+					pr.PackageFullName = inner
+				}
+			}
 		} else {
-			loaded, stErr := state.LoadReadOnly(e.AppHome, e.Version)
-			if errors.Is(stErr, state.ErrCorruptState) {
-				stState = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-			} else if stErr == nil {
-				stState = loaded
+			pr = e.probeComponentWithState(ctx, spec, targetOS, stState, rep)
+		}
+
+		cs := ComponentStatus{
+			ID:              spec.ID,
+			Name:            spec.DisplayName,
+			Role:            string(spec.Role),
+			Driver:          string(spec.Driver),
+			Installed:       pr.Installed,
+			Managed:         pr.Managed,
+			Version:         strings.TrimSpace(pr.Version),
+			Location:        strings.TrimSpace(pr.Location),
+			PackageFullName: strings.TrimSpace(pr.PackageFullName),
+			BundleVersion:   strings.TrimSpace(pr.BundleVersion),
+		}
+		// Immediately populate pinned LatestVersion + UpdateAvailable for pinned components (node baseline, git, pwsh)
+		// without any network request so Card 1 renders offline-first.
+		if pinned := strings.TrimSpace(spec.PinnedVersion); pinned != "" {
+			cs.LatestVersion = pinned
+			if cs.Installed && cs.Version != "" {
+				cs.UpdateAvailable = catalog.IsUpdateAvailable(cs.Version, pinned)
 			}
 		}
+		summary.Components[spec.ID] = cs
 	}
 
-	var agentCoreItems []SummaryItem
+	// 2. Build flat Targets filtered by targetOS, in deterministic registry/recipe order.
+	var targetCoreItems []SummaryItem
 	coreDupIDs := map[string]struct{}{
 		detect.CheckIDOS:   {},
 		detect.CheckIDNode: {},
@@ -202,101 +256,146 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 
 	for _, a := range e.registry().List() {
 		meta := a.Meta()
-		det := agentDets[meta.ID]
+		recipe, hasRecipe := catalog.GetTargetRecipe(meta.ID)
+		if hasRecipe && !recipe.SupportsPlatform(targetOS) {
+			continue
+		}
 
-		st := AgentConfigStatus{
-			AgentID:     meta.ID,
-			ShortName:   strings.TrimSpace(strings.TrimSuffix(meta.DisplayName, " CLI")),
-			DisplayName: meta.DisplayName,
-			ShortDesc:   meta.ShortDesc,
+		det := targetDets[meta.ID]
+		compSt, hasComp := summary.Components[meta.ID]
+
+		ts := TargetStatus{
+			TargetID:        meta.ID,
+			Kind:            string(meta.Kind),
+			DisplayName:     meta.DisplayName,
+			ShortDesc:       meta.ShortDesc,
+			AuthScope:       authScopeForAdapter(a),
+			LaunchLabel:     i18n.T("打开 ", "Open ") + meta.DisplayName,
+			RequiredDeps:    []ComponentDepStatus{},
+			RecommendedDeps: []ComponentDepStatus{},
 		}
-		if meta.Companion != nil {
-			st.CompanionName = meta.Companion.Name
+		if hasRecipe {
+			ts.GroupID = recipe.GroupID
+			ts.GroupName = recipe.GroupName
+			ts.SharedAuthNote = recipe.SharedAuthNote
+			ts.SupportsDevAuth = recipe.SupportsDevAuth
+			if ts.ShortDesc == "" {
+				ts.ShortDesc = recipe.ShortDesc()
+			}
+		} else {
+			ts.GroupID = meta.ID
+			ts.GroupName = meta.DisplayName
 		}
+
+		if hasComp {
+			ts.Installed = compSt.Installed
+			ts.Managed = compSt.Managed
+			ts.Version = compSt.Version
+			ts.LatestVersion = compSt.LatestVersion
+			ts.UpdateAvailable = compSt.UpdateAvailable
+			ts.Location = compSt.Location
+		} else if det != nil {
+			ts.Installed = det.Installed
+			ts.Managed = det.Managed
+			ts.Version = det.Version
+			ts.Location = det.Location
+		}
+
 		if det != nil {
-			st.Installed = det.Installed
-			st.Version = det.Version
-			st.BinaryPath = det.BinaryPath
-			st.CompanionFound = det.CompanionFound
-			st.CompanionPath = det.CompanionPath
-			st.CompanionVersion = det.CompanionVersion
-			st.Configured = det.Configured
+			ts.Configured = det.Configured
 			if snap := det.ConfigSnapshot; snap != nil {
-				st.ConfigDir = snap.ConfigDir
-				st.ConfigPaths = snap.ConfigPaths
-				st.ConfigExists = snap.ConfigExists
-				st.HasBackup = snap.HasBackup
+				ts.ConfigDir = snap.ConfigDir
+				ts.ConfigPaths = snap.ConfigPaths
+				ts.ConfigExists = snap.ConfigExists
+				ts.HasBackup = snap.HasBackup
 				if snap.Configured {
-					st.Configured = true
+					ts.Configured = true
 				}
-				st.BaseURL = snap.BaseURL
-				st.Model = snap.Model
-				st.KeyConfigured = snap.KeyConfigured
-				st.CredentialState = snap.CredentialState
-				st.OAuthConfigured = snap.OAuthConfigured
-				st.ConflictReason = snap.ConflictReason
+				ts.BaseURL = snap.BaseURL
+				ts.Model = snap.Model
+				ts.KeyConfigured = snap.KeyConfigured
+				ts.CredentialState = snap.CredentialState
+				ts.OAuthConfigured = snap.OAuthConfigured
+				ts.ConflictReason = snap.ConflictReason
 			}
 		}
-		if st.CompanionFound && st.CompanionVersion == "" {
-			st.CompanionVersion = extractStorePackageVersion(st.CompanionPath)
-		}
-		if sum, pErr := profile.LoadSummary(e.AppHome, meta.ID); pErr == nil && sum != nil {
-			st.SavedProfile = sum
+
+		if sum, pErr := profile.LoadSummary(e.AppHome, ts.AuthScope); pErr == nil && sum != nil {
+			ts.SavedProfile = sum
 		}
 
 		for _, envVar := range meta.SecretEnvVars {
 			if trimmed := strings.TrimSpace(envVar); trimmed != "" && strings.TrimSpace(os.Getenv(trimmed)) != "" {
-				st.EnvKeyVars = append(st.EnvKeyVars, trimmed)
+				ts.EnvKeyVars = append(ts.EnvKeyVars, trimmed)
 			}
 		}
-		st.RegistryConflicts = filterRegistryConflicts(rep.EnvAudit.RegistryEnvConflicts, meta.ConflictEnvVars)
+		ts.RegistryConflicts = filterRegistryConflicts(rep.EnvAudit.RegistryEnvConflicts, meta.ConflictEnvVars)
 
-		managedDir := e.managedInstallDirForAdapter(a)
-		st.Clients = buildAgentClientStatuses(meta, targetOS, managedDir, stState, rep, st)
-		summary.Agents = append(summary.Agents, st)
+		// Populate RequiredDeps & RecommendedDeps from GlobalCatalog recipe.
+		if hasRecipe {
+			for _, reqDep := range recipe.RequiredDeps {
+				spec, ok := catalog.GetComponent(reqDep.ComponentID)
+				if !ok || !spec.SupportsPlatform(targetOS) {
+					continue
+				}
+				c := summary.Components[reqDep.ComponentID]
+				meetsMin := c.Installed && catalog.MeetsMinVersion(c.Version, reqDep.MinVersion)
+				ts.RequiredDeps = append(ts.RequiredDeps, ComponentDepStatus{
+					ID:              reqDep.ComponentID,
+					Name:            spec.DisplayName,
+					Installed:       c.Installed,
+					Managed:         c.Managed,
+					Version:         c.Version,
+					LatestVersion:   c.LatestVersion,
+					UpdateAvailable: c.UpdateAvailable,
+					MinVersion:      reqDep.MinVersion,
+					MeetsMin:        meetsMin,
+					Location:        c.Location,
+				})
+			}
+			for _, recDep := range recipe.RecommendedDeps {
+				spec, ok := catalog.GetComponent(recDep.ComponentID)
+				if !ok || !spec.SupportsPlatform(targetOS) {
+					continue
+				}
+				c := summary.Components[recDep.ComponentID]
+				ts.RecommendedDeps = append(ts.RecommendedDeps, ComponentDepStatus{
+					ID:              recDep.ComponentID,
+					Name:            spec.DisplayName,
+					Installed:       c.Installed,
+					Managed:         c.Managed,
+					Version:         c.Version,
+					LatestVersion:   c.LatestVersion,
+					UpdateAvailable: c.UpdateAvailable,
+					MeetsMin:        c.Installed,
+					Location:        c.Location,
+					Reason:          recDep.Reason(),
+				})
+			}
+		}
 
-		coreDupIDs["agent_cli:"+meta.ID] = struct{}{}
+		ts.EnvState, ts.CanLaunch = evaluateTargetEnvState(ts)
+		summary.Targets = append(summary.Targets, ts)
+
+		coreDupIDs["target_cli:"+meta.ID] = struct{}{}
+		coreDupIDs["target_app:"+meta.ID] = struct{}{}
 		coreDupNames[meta.DisplayName] = struct{}{}
 		if !strings.HasSuffix(meta.DisplayName, " CLI") {
 			coreDupNames[meta.DisplayName+" CLI"] = struct{}{}
 		}
-		cliItem := SummaryItem{Key: meta.ID + "_cli", Label: meta.DisplayName}
-		if st.Installed {
-			cliItem.Status = string(ui.StatusOK)
-			cliItem.Value = formatInstalledVersion(st.Version)
-			cliItem.Subtext = st.BinaryPath
+		item := SummaryItem{Key: strings.ReplaceAll(meta.ID, "-", "_"), Label: meta.DisplayName}
+		if ts.Installed {
+			item.Status = string(ui.StatusOK)
+			item.Value = formatInstalledVersion(ts.Version)
+			item.Subtext = ts.Location
 		} else {
-			cliItem.Status = string(ui.StatusMuted)
-			cliItem.Value = i18n.T("未安装", "Not installed")
+			item.Status = string(ui.StatusMuted)
+			item.Value = i18n.T("未安装", "Not installed")
 		}
-		agentCoreItems = append(agentCoreItems, cliItem)
-
-		if comp := meta.Companion; comp != nil {
-			coreDupIDs["agent_companion:"+comp.ID] = struct{}{}
-			coreDupNames[comp.DisplayName] = struct{}{}
-			coreDupNames[comp.Name] = struct{}{}
-			compItem := SummaryItem{
-				Key:   strings.ReplaceAll(comp.ID, "-", "_"),
-				Label: comp.Name,
-			}
-			if st.CompanionFound {
-				compItem.Status = string(ui.StatusOK)
-				if st.CompanionVersion != "" {
-					compItem.Value = i18n.Tf("已安装 %s（桌面端）", "Installed %s (Desktop)", st.CompanionVersion)
-				} else {
-					compItem.Value = i18n.T("已安装（桌面端）", "Installed (Desktop)")
-				}
-				compItem.Subtext = st.CompanionPath
-			} else {
-				compItem.Status = string(ui.StatusMuted)
-				compItem.Value = i18n.T("未安装", "Not installed")
-			}
-			agentCoreItems = append(agentCoreItems, compItem)
-		}
+		targetCoreItems = append(targetCoreItems, item)
 	}
 
-	// Build the concise core summary table:
-	// OS, Node.js, each registered agent (+ optional companion app), Config & API Key.
+	// 3. Build concise core summary rows: OS, Node.js, each Target, Config & API Key.
 	osStatus := string(ui.StatusOK)
 	osValue := osName
 	if rep.OS.GOARCH != "" && !strings.Contains(strings.ToLower(osValue), strings.ToLower(rep.OS.GOARCH)) {
@@ -312,26 +411,27 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		Value:  osValue,
 	})
 
+	nodeComp := summary.Components[catalog.ComponentNode]
 	nodeItem := SummaryItem{Key: "node", Label: "Node.js"}
-	if rep.NodeFound {
-		if rep.NodeMajor >= 18 {
+	if nodeComp.Installed {
+		if catalog.MeetsMinVersion(nodeComp.Version, "18.0.0") {
 			nodeItem.Status = string(ui.StatusOK)
-			nodeItem.Value = rep.NodeVersion
+			nodeItem.Value = nodeComp.Version
 		} else {
 			nodeItem.Status = string(ui.StatusWarn)
-			nodeItem.Value = i18n.Tf("%s（低于推荐 v18）", "%s (below recommended v18)", rep.NodeVersion)
+			nodeItem.Value = i18n.Tf("%s（低于推荐 v18）", "%s (below recommended v18)", nodeComp.Version)
 		}
-		nodeItem.Subtext = rep.NodePath
+		nodeItem.Subtext = nodeComp.Location
 	} else {
 		nodeItem.Status = string(ui.StatusMuted)
 		nodeItem.Value = i18n.T("未安装", "Not installed")
 		nodeItem.Subtext = i18n.T("安装 CLI 时会自动补齐便携版", "Portable Node LTS will be installed automatically with the CLI")
 	}
 	summary.CoreItems = append(summary.CoreItems, nodeItem)
-	summary.CoreItems = append(summary.CoreItems, agentCoreItems...)
-	summary.CoreItems = append(summary.CoreItems, buildConfigKeySummaryItem(summary.Agents))
+	summary.CoreItems = append(summary.CoreItems, targetCoreItems...)
+	summary.CoreItems = append(summary.CoreItems, buildConfigKeySummaryItem(summary.Targets))
 
-	// Collect collapsible advanced details (disk, clock, proxy, mirror, permissions, Windows security, Git Bash, etc.)
+	// 4. Collect collapsible advanced details.
 	for _, item := range rep.Items {
 		if item.ID != "" {
 			if _, dup := coreDupIDs[item.ID]; dup {
@@ -351,80 +451,97 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 	summary.PrimaryFix, summary.OtherFixes = selectDoctorFixes(summary.AdvancedItems)
 
-	summary.InstalledEnv = buildInstalledEnv(e.AppHome, stState, rep, summary.Agents)
-	summary.CanFullUninstall = computeCanFullUninstall(e.AppHome, stState, summary.Agents, summary.InstalledEnv)
-
+	// 5. Optional bounded concurrent remote update checks (4s silent fallback).
 	if opts.CheckUpdates {
-		e.populateCLIUpdateStates(ctx, summary, rep)
+		e.populateComponentUpdateStates(ctx, summary, rep)
 	}
+
+	// 6. Build InstalledEnv & CanFullUninstall (after update states are applied).
+	summary.InstalledEnv = buildInstalledEnv(e.AppHome, stState, summary.Components, summary.Targets)
+	summary.CanFullUninstall = computeCanFullUninstall(e.AppHome, stState, summary.Targets, summary.InstalledEnv)
 
 	return summary, nil
 }
 
-// CLIUpdateInfo holds lightweight remote-only update status for a single installed CLI agent.
-type CLIUpdateInfo struct {
-	LatestVersion   string `json:"latest_version,omitempty"`
-	UpdateAvailable bool   `json:"update_available"`
+func evaluateTargetEnvState(ts TargetStatus) (envState string, canLaunch bool) {
+	reqEvals := make([]catalog.RequiredDepEval, 0, len(ts.RequiredDeps))
+	for _, d := range ts.RequiredDeps {
+		reqEvals = append(reqEvals, catalog.RequiredDepEval{
+			ComponentEval: catalog.ComponentEval{
+				Installed:       d.Installed,
+				Version:         d.Version,
+				UpdateAvailable: d.UpdateAvailable,
+			},
+			MinVersion: d.MinVersion,
+		})
+	}
+	return catalog.ComputeTargetEnvState(catalog.TargetEvalInput{
+		Main: catalog.ComponentEval{
+			Installed:       ts.Installed,
+			Version:         ts.Version,
+			UpdateAvailable: ts.UpdateAvailable,
+		},
+		RequiredDeps: reqEvals,
+	})
 }
 
-// CheckCLIUpdatesOnly concurrently queries remote npm registries for installed npm CLIs
-// without re-running host environment detection or local disk inspection.
-func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]CLIUpdateInfo {
-	out := map[string]CLIUpdateInfo{}
+// CheckComponentUpdatesOnly concurrently queries remote versions for all installed
+// DynamicRemoteVer components (codex-cli, claude-cli, node, codex-app, wt) within a 4s budget.
+func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
+	out := map[string]ComponentUpdateInfo{}
 	if err := e.ensureDefaults(); err != nil {
 		return out
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 	defer cancel()
 
+	targetOS := e.resolvedTargetOS(nil)
 	proxyCfg := e.resolveProxy(checkCtx)
 	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
 	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
-	targetOS := e.resolvedTargetOS(nil)
+	st := e.loadStateReadOnlyBestEffort()
 
-	type target struct {
-		agentID string
-		pkg     string
-		curVer  string
+	type probeTask struct {
+		spec  catalog.ComponentSpec
+		probe ComponentProbeResult
 	}
-	var targets []target
-	for _, a := range e.registry().List() {
-		meta := a.Meta()
-		pkg := strings.TrimSpace(meta.NpmPackage)
-		if pkg == "" {
+	var tasks []probeTask
+	for _, spec := range catalog.AllComponents() {
+		if !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		deps := e.agentRuntimeDeps(a, nil, nil, targetOS, e.DetectOpts)
-		lookFn := deps.LookToolFn
-		if lookFn == nil {
-			lookFn = detect.LookTool
+		pr := e.probeComponentWithState(checkCtx, spec, targetOS, st, nil)
+		if !pr.Installed {
+			continue
 		}
-		var extraDirs []string
-		if mdir := e.managedInstallDirForAdapter(a); mdir != "" {
-			extraDirs = []string{mdir, filepath.Join(mdir, "bin")}
+		if !spec.DynamicRemoteVer {
+			if spec.PinnedVersion != "" {
+				out[spec.ID] = ComponentUpdateInfo{
+					LatestVersion:   spec.PinnedVersion,
+					UpdateAvailable: catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion),
+				}
+			}
+			continue
 		}
-		if _, ver, ok := lookFn(checkCtx, meta.BinaryName, extraDirs, "--version"); ok {
-			targets = append(targets, target{agentID: meta.ID, pkg: pkg, curVer: ver})
-		}
+		tasks = append(tasks, probeTask{spec: spec, probe: pr})
 	}
-	if len(targets) == 0 {
+	if len(tasks) == 0 {
 		return out
 	}
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for _, t := range targets {
+	for _, t := range tasks {
 		wg.Add(1)
-		go func(tr target) {
+		go func(tk probeTask) {
 			defer wg.Done()
-			remoteVer, _, err := install.FetchLatestNpmVersion(checkCtx, client, registries, tr.pkg)
-			if err != nil || strings.TrimSpace(remoteVer) == "" {
+			remoteVer, avail := e.fetchRemoteComponentUpdate(checkCtx, tk.spec, tk.probe, client, registries, targetOS)
+			if remoteVer == "" {
 				return
 			}
-			avail := isRemoteVersionNewer(tr.curVer, remoteVer)
 			mu.Lock()
-			out[tr.agentID] = CLIUpdateInfo{
-				LatestVersion:   strings.TrimSpace(remoteVer),
+			out[tk.spec.ID] = ComponentUpdateInfo{
+				LatestVersion:   remoteVer,
 				UpdateAvailable: avail,
 			}
 			mu.Unlock()
@@ -434,89 +551,150 @@ func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]CLIUpdateIn
 	return out
 }
 
-func (e *Engine) populateCLIUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {
-	if summary == nil || len(summary.Agents) == 0 {
+// CheckCLIUpdatesOnly is an alias for CheckComponentUpdatesOnly.
+func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
+	return e.CheckComponentUpdatesOnly(ctx)
+}
+
+func (e *Engine) populateComponentUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {
+	if summary == nil || len(summary.Components) == 0 {
 		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 	defer cancel()
 
-	var proxyCfg = e.resolveProxy(checkCtx)
+	proxyCfg := e.resolveProxy(checkCtx)
 	if rep != nil && rep.Proxy.Mode != "" {
 		proxyCfg = rep.Proxy
 	}
 	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
 	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
+	targetOS := e.resolvedTargetOS(rep)
 
-	type targetRef struct {
-		agentIdx  int
-		clientIdx int
-		pkg       string
-		curVer    string
+	type checkItem struct {
+		spec catalog.ComponentSpec
+		comp ComponentStatus
 	}
-	var targets []targetRef
-	for ai := range summary.Agents {
-		ag := &summary.Agents[ai]
-		a, ok := e.registry().Get(ag.AgentID)
-		if !ok || a == nil {
+	var toCheck []checkItem
+	for _, spec := range catalog.AllComponents() {
+		if !spec.DynamicRemoteVer || !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		pkg := strings.TrimSpace(a.Meta().NpmPackage)
-		if pkg == "" {
+		c, ok := summary.Components[spec.ID]
+		if !ok || !c.Installed {
 			continue
 		}
-		for ci := range ag.Clients {
-			cl := &ag.Clients[ci]
-			if cl.Kind == "cli" && cl.Installed && cl.SupportsUpdate {
-				targets = append(targets, targetRef{
-					agentIdx:  ai,
-					clientIdx: ci,
-					pkg:       pkg,
-					curVer:    cl.Version,
-				})
-			}
-		}
+		toCheck = append(toCheck, checkItem{spec: spec, comp: c})
 	}
-	if len(targets) == 0 {
+	if len(toCheck) == 0 {
 		return
 	}
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for _, t := range targets {
+	for _, item := range toCheck {
 		wg.Add(1)
-		go func(tr targetRef) {
+		go func(ci checkItem) {
 			defer wg.Done()
-			remoteVer, _, err := install.FetchLatestNpmVersion(checkCtx, client, registries, tr.pkg)
-			if err != nil || strings.TrimSpace(remoteVer) == "" {
+			pr := ComponentProbeResult{
+				ID:              ci.comp.ID,
+				Installed:       ci.comp.Installed,
+				Managed:         ci.comp.Managed,
+				Version:         ci.comp.Version,
+				Location:        ci.comp.Location,
+				PackageFullName: ci.comp.PackageFullName,
+				BundleVersion:   ci.comp.BundleVersion,
+			}
+			remoteVer, avail := e.fetchRemoteComponentUpdate(checkCtx, ci.spec, pr, client, registries, targetOS)
+			if remoteVer == "" {
 				return
 			}
-			avail := isRemoteVersionNewer(tr.curVer, remoteVer)
 
 			mu.Lock()
-			cl := &summary.Agents[tr.agentIdx].Clients[tr.clientIdx]
-			cl.LatestVersion = remoteVer
-			cl.UpdateAvailable = avail
-			cl.EnvState = computeClientEnvState(*cl)
+			c := summary.Components[ci.spec.ID]
+			c.LatestVersion = remoteVer
+			c.UpdateAvailable = avail
+			summary.Components[ci.spec.ID] = c
 			mu.Unlock()
-		}(t)
+		}(item)
 	}
 	wg.Wait()
+
+	// Re-sync Targets and their RequiredDeps / RecommendedDeps / EnvState from updated Components.
+	for i := range summary.Targets {
+		ts := &summary.Targets[i]
+		if c, ok := summary.Components[ts.TargetID]; ok {
+			ts.LatestVersion = c.LatestVersion
+			ts.UpdateAvailable = c.UpdateAvailable
+		}
+		for di := range ts.RequiredDeps {
+			if c, ok := summary.Components[ts.RequiredDeps[di].ID]; ok {
+				ts.RequiredDeps[di].LatestVersion = c.LatestVersion
+				ts.RequiredDeps[di].UpdateAvailable = c.UpdateAvailable
+			}
+		}
+		for di := range ts.RecommendedDeps {
+			if c, ok := summary.Components[ts.RecommendedDeps[di].ID]; ok {
+				ts.RecommendedDeps[di].LatestVersion = c.LatestVersion
+				ts.RecommendedDeps[di].UpdateAvailable = c.UpdateAvailable
+			}
+		}
+		ts.EnvState, ts.CanLaunch = evaluateTargetEnvState(*ts)
+	}
+}
+
+func (e *Engine) fetchRemoteComponentUpdate(
+	ctx context.Context,
+	spec catalog.ComponentSpec,
+	pr ComponentProbeResult,
+	client *http.Client,
+	registries []string,
+	targetOS string,
+) (string, bool) {
+	switch spec.Driver {
+	case catalog.DriverNpm:
+		if strings.TrimSpace(spec.NpmPackage) == "" {
+			return "", false
+		}
+		remoteVer, _, err := install.FetchLatestNpmVersion(ctx, client, registries, spec.NpmPackage)
+		if err != nil {
+			return "", false
+		}
+		remoteVer = strings.TrimSpace(remoteVer)
+		return remoteVer, catalog.IsUpdateAvailable(pr.Version, remoteVer)
+
+	case catalog.DriverMSStore:
+		if !strings.EqualFold(targetOS, "windows") || strings.TrimSpace(spec.StoreProductID) == "" {
+			return "", false
+		}
+		if e.HTTPClient == nil && e.Runner != nil {
+			// Avoid live internet requests in isolated mock-runner unit tests.
+			return "", false
+		}
+		var inst *msstore.StoreAppInstaller
+		base := msstore.StoreAppInstaller{
+			AppHome:    e.AppHome,
+			TargetOS:   targetOS,
+			TargetArch: e.resolvedTargetArch(),
+			HTTPClient: client,
+		}
+		if spec.ID == catalog.ComponentWT {
+			inst = msstore.NewWindowsTerminalInstaller(base)
+		} else {
+			inst = msstore.NewCodexAppInstaller(base)
+		}
+		info, err := inst.ResolveLatestVersion(ctx)
+		if err != nil {
+			return "", false
+		}
+		return msstore.EvaluateStoreUpdate(pr.Version, pr.BundleVersion, info)
+	}
+	pinned := strings.TrimSpace(spec.PinnedVersion)
+	return pinned, catalog.IsUpdateAvailable(pr.Version, pinned)
 }
 
 func isRemoteVersionNewer(curVer, remoteVer string) bool {
-	remoteVer = strings.TrimSpace(remoteVer)
-	if remoteVer == "" {
-		return false
-	}
-	if curSemVer, hasSemVer := selfupdate.ExtractSemVer(curVer); hasSemVer {
-		if upd, evalErr := selfupdate.EvaluateUpdate(curSemVer, remoteVer, false); evalErr == nil {
-			return upd
-		}
-		return strings.TrimPrefix(remoteVer, "v") != strings.TrimPrefix(curSemVer, "v")
-	}
-	curTrim := strings.TrimSpace(curVer)
-	return curTrim != "" && remoteVer != curTrim
+	return catalog.IsUpdateAvailable(curVer, remoteVer)
 }
 
 func extractStorePackageInner(location string) (string, bool) {
@@ -547,102 +725,6 @@ func extractStorePackageVersion(location string) string {
 	return ver
 }
 
-func computeClientEnvState(cs AgentClientStatus) string {
-	if !cs.Installed {
-		return EnvStateMissing
-	}
-	hasDepWarn := false
-	for _, d := range cs.Dependencies {
-		if d.Warn {
-			hasDepWarn = true
-			continue
-		}
-		if !d.Ready {
-			return EnvStateMissing
-		}
-	}
-	if hasDepWarn {
-		return EnvStateOutdated
-	}
-	// Only managed CLIs can be upgraded in-place by agent-onboard; external global
-	// installs surface UpdateAvailable/LatestVersion as informational badges without
-	// lighting up an ineffectual "点击更新" action button.
-	if cs.Managed && cs.UpdateAvailable {
-		return EnvStateOutdated
-	}
-	return EnvStateLatest
-}
-
-func buildAgentClientStatuses(meta agent.Meta, targetOS, managedDir string, stState *state.State, rep *detect.Report, st AgentConfigStatus) []AgentClientStatus {
-	variants := meta.EffectiveClients(targetOS)
-	out := make([]AgentClientStatus, 0, len(variants))
-	isWin := strings.EqualFold(strings.TrimSpace(targetOS), "windows")
-
-	for _, v := range variants {
-		cs := AgentClientStatus{
-			ID:               v.ID,
-			Kind:             v.Kind,
-			Name:             v.Name,
-			LaunchLabel:      v.LaunchLabel,
-			SupportsUpdate:   v.SupportsUpdate,
-			SharedConfigNote: v.SharedConfigNote,
-			Dependencies:     []ClientDepStatus{},
-		}
-		if v.Kind == "app" {
-			cs.Installed = st.CompanionFound
-			cs.Version = st.CompanionVersion
-			cs.Location = st.CompanionPath
-			if cs.Installed && stState != nil && stState.HasManagedCompanion(v.ID) {
-				if pkg := extractStorePackageName(cs.Location); pkg == "" || isSafeCodexAppxPackageName(pkg) {
-					cs.Managed = true
-				}
-			}
-		} else {
-			cs.Installed = st.Installed
-			cs.Version = st.Version
-			cs.Location = st.BinaryPath
-			cs.Managed = st.Installed && managedDir != "" && fsutil.IsSameOrDescendant(managedDir, st.BinaryPath)
-		}
-		if v.RequiresNode {
-			dep := ClientDepStatus{ID: "node", Label: "Node.js"}
-			if rep != nil && rep.NodeFound {
-				dep.Version = strings.TrimSpace(rep.NodeVersion)
-				if rep.NodeMajor >= meta.MinNodeMajor || meta.MinNodeMajor == 0 {
-					dep.Ready = true
-					dep.Detail = dep.Version
-					if dep.Detail == "" {
-						dep.Detail = i18n.T("已就绪", "Ready")
-					}
-				} else {
-					dep.Warn = true
-					dep.Detail = i18n.Tf("%s（需 ≥v%d）", "%s (requires v%d+)", dep.Version, meta.MinNodeMajor)
-				}
-			} else {
-				dep.Detail = i18n.T("未安装", "Not installed")
-			}
-			cs.Dependencies = append(cs.Dependencies, dep)
-		}
-		if v.RequiresGitBash && isWin {
-			dep := ClientDepStatus{ID: "git-bash", Label: "Git Bash"}
-			if st.CompanionFound {
-				dep.Ready = true
-				dep.Version = strings.TrimSpace(st.CompanionVersion)
-				if dep.Version != "" {
-					dep.Detail = dep.Version
-				} else {
-					dep.Detail = i18n.T("已就绪", "Ready")
-				}
-			} else {
-				dep.Detail = i18n.T("未安装", "Not installed")
-			}
-			cs.Dependencies = append(cs.Dependencies, dep)
-		}
-		cs.EnvState = computeClientEnvState(cs)
-		out = append(out, cs)
-	}
-	return out
-}
-
 func formatInstalledVersion(ver string) string {
 	trimmed := strings.TrimSpace(ver)
 	if trimmed == "" {
@@ -651,7 +733,7 @@ func formatInstalledVersion(ver string) string {
 	return i18n.T("已安装 ", "Installed ") + trimmed
 }
 
-func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
+func buildConfigKeySummaryItem(targets []TargetStatus) SummaryItem {
 	item := SummaryItem{
 		Key:   "config_key",
 		Label: i18n.T("配置与密钥", "Config & API Key"),
@@ -659,28 +741,41 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 	var readyParts []string
 	var partialParts []string
 	var subParts []string
+	seenScope := map[string]struct{}{}
 
-	for _, ag := range agents {
-		short := strings.TrimSpace(strings.TrimSuffix(ag.DisplayName, " CLI"))
+	for _, tg := range targets {
+		scope := tg.AuthScope
+		if scope == "" {
+			scope = tg.TargetID
+		}
+		if _, dup := seenScope[scope]; dup {
+			continue
+		}
+		seenScope[scope] = struct{}{}
+
+		short := strings.TrimSpace(tg.GroupName)
+		if short == "" {
+			short = strings.TrimSpace(strings.TrimSuffix(tg.DisplayName, " CLI"))
+		}
 		switch {
-		case ag.CredentialState == config.CredConflict:
+		case tg.CredentialState == config.CredConflict:
 			partialParts = append(partialParts, short+i18n.T(" 凭证冲突", " Auth Conflict"))
-		case ag.CredentialState == config.CredOfficialOAuth || (ag.Configured && ag.OAuthConfigured && !ag.KeyConfigured):
+		case tg.CredentialState == config.CredOfficialOAuth || (tg.Configured && tg.OAuthConfigured && !tg.KeyConfigured):
 			readyParts = append(readyParts, short+i18n.T(" 已就绪（官方登录）", " Ready (Official Login)"))
 			subParts = append(subParts, short+i18n.T(" 官方账号 OAuth", " Official OAuth"))
-		case ag.Configured && ag.KeyConfigured:
+		case tg.Configured && tg.KeyConfigured:
 			readyParts = append(readyParts, short+i18n.T(" 已就绪", " Ready"))
 			desc := short
-			if ag.Model != "" {
-				desc += " " + ag.Model
+			if tg.Model != "" {
+				desc += " " + tg.Model
 			}
-			if ag.BaseURL != "" {
-				desc += " @ " + ag.BaseURL
+			if tg.BaseURL != "" {
+				desc += " @ " + tg.BaseURL
 			}
 			subParts = append(subParts, desc)
-		case ag.BaseURL != "" || ag.KeyConfigured || len(ag.EnvKeyVars) > 0:
-			if len(ag.EnvKeyVars) > 0 && !ag.ConfigExists && ag.BaseURL == "" && !ag.KeyConfigured {
-				partialParts = append(partialParts, short+i18n.T(" 仅环境变量(", " env only (")+strings.Join(ag.EnvKeyVars, ",")+")")
+		case tg.BaseURL != "" || tg.KeyConfigured || len(tg.EnvKeyVars) > 0:
+			if len(tg.EnvKeyVars) > 0 && !tg.ConfigExists && tg.BaseURL == "" && !tg.KeyConfigured {
+				partialParts = append(partialParts, short+i18n.T(" 仅环境变量(", " env only (")+strings.Join(tg.EnvKeyVars, ",")+")")
 			} else {
 				partialParts = append(partialParts, short+i18n.T(" 配置不完整", " incomplete"))
 			}
@@ -709,8 +804,7 @@ func buildConfigKeySummaryItem(agents []AgentConfigStatus) SummaryItem {
 }
 
 // RenderDeviceSummary renders the concise read-only device card in the CLI,
-// symmetrically consuming Agents[].Clients[] and EnvState (runtime dependencies +
-// main program versions & update state) alongside optional advanced diagnostics.
+// consuming flat Targets[] and EnvState alongside optional advanced diagnostics.
 func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) {
 	if summary == nil || e.UI == nil {
 		return
@@ -729,11 +823,9 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 		}
 	}
 
-	if len(summary.Agents) > 0 {
-		for _, ag := range summary.Agents {
-			for _, cl := range ag.Clients {
-				rows = append(rows, buildClientSummaryCardRow(cl, e.UI.RichStyle()))
-			}
+	if len(summary.Targets) > 0 {
+		for _, tg := range summary.Targets {
+			rows = append(rows, buildTargetSummaryCardRow(tg, e.UI.RichStyle()))
 		}
 	} else {
 		for _, it := range summary.CoreItems {
@@ -762,14 +854,34 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 	}
 
 	e.UI.CardStart(i18n.T("设备环境检测（纯只读）", "Device Environment (Read-Only)"))
-	for _, ag := range summary.Agents {
-		rows = append(rows, buildAgentAuthRow(ag))
+	seenScope := map[string]struct{}{}
+	for _, tg := range summary.Targets {
+		scope := tg.AuthScope
+		if scope == "" {
+			scope = tg.TargetID
+		}
+		if _, dup := seenScope[scope]; dup {
+			continue
+		}
+		seenScope[scope] = struct{}{}
+		rows = append(rows, buildTargetAuthRow(tg))
 	}
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
-	for _, ag := range summary.Agents {
-		if names, cmds, adminHint := formatRegistryConflicts(ag.RegistryConflicts); len(names) > 0 {
-			e.UI.Warn(i18n.Tf("%s 检测到注册表冲突变量（%s），手动清理%s：%s", "%s registry env conflicts (%s); remove manually%s: %s", ag.ShortName, names, adminHint, cmds))
+
+	seenConflict := map[string]struct{}{}
+	for _, tg := range summary.Targets {
+		scope := tg.AuthScope
+		if _, dup := seenConflict[scope]; dup {
+			continue
+		}
+		seenConflict[scope] = struct{}{}
+		if names, cmds, adminHint := formatRegistryConflicts(tg.RegistryConflicts); len(names) > 0 {
+			label := tg.GroupName
+			if label == "" {
+				label = tg.DisplayName
+			}
+			e.UI.Warn(i18n.Tf("%s 检测到注册表冲突变量（%s），手动清理%s：%s", "%s registry env conflicts (%s); remove manually%s: %s", label, names, adminHint, cmds))
 		}
 	}
 
@@ -859,50 +971,51 @@ func formatRegistryConflicts(items []RegistryConflictItem) (namesStr, cmdsStr, a
 	return strings.Join(names, ", "), "\n  " + strings.Join(cmds, "\n  "), adminHint
 }
 
-func buildAgentAuthRow(ag AgentConfigStatus) ui.CardRow {
+func buildTargetAuthRow(tg TargetStatus) ui.CardRow {
 	auth, st := i18n.T("未配置", "Unconfigured"), ui.StatusMuted
-	if ag.CredentialState == config.CredOfficialOAuth {
+	if tg.CredentialState == config.CredOfficialOAuth {
 		auth, st = i18n.T("官方 OAuth", "Official OAuth"), ui.StatusOK
-	} else if ag.CredentialState == config.CredAPIKey {
+	} else if tg.CredentialState == config.CredAPIKey {
 		auth, st = i18n.T("API Key", "API Key"), ui.StatusOK
-	} else if ag.CredentialState == config.CredConflict {
+	} else if tg.CredentialState == config.CredConflict {
 		auth, st = i18n.T("双凭证冲突", "Auth Conflict"), ui.StatusWarn
 	}
-	if len(ag.RegistryConflicts) > 0 && st != ui.StatusFail {
+	if len(tg.RegistryConflicts) > 0 && st != ui.StatusFail {
 		st = ui.StatusWarn
 	}
-	return ui.CardRow{Label: ag.ShortName + i18n.T(" 认证状态", " Auth"), Value: auth, Status: st, Subtext: ag.ConflictReason}
+	label := tg.GroupName
+	if label == "" {
+		label = tg.DisplayName
+	}
+	return ui.CardRow{Label: label + i18n.T(" 认证状态", " Auth"), Value: auth, Status: st, Subtext: tg.ConflictReason}
 }
 
-func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
+func buildTargetSummaryCardRow(tg TargetStatus, rich bool) ui.CardRow {
 	var val string
 	st := ui.StatusMuted
 
-	if !cl.Installed {
+	if !tg.Installed {
 		val = i18n.T("未安装", "Not installed")
 		st = ui.StatusMuted
 	} else {
-		ver := strings.TrimSpace(cl.Version)
+		ver := strings.TrimSpace(tg.Version)
 		baseLabel := i18n.T("已安装", "Installed")
 		if ver != "" {
 			baseLabel = ver + i18n.T(" [已安装]", " [Installed]")
 		}
 		switch {
-		case cl.EnvState == EnvStateOutdated && cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
+		case tg.EnvState == EnvStateOutdated && tg.UpdateAvailable && tg.LatestVersion != "":
 			if ver != "" {
-				val = i18n.Tf("%s  ↑ 可更新至 %s", "%s  ↑ Update to %s", ver, cl.LatestVersion)
+				val = i18n.Tf("%s  ↑ 可更新至 %s", "%s  ↑ Update to %s", ver, tg.LatestVersion)
 			} else {
-				val = i18n.Tf("已安装  ↑ 可更新至 %s", "Installed  ↑ Update to %s", cl.LatestVersion)
+				val = i18n.Tf("已安装  ↑ 可更新至 %s", "Installed  ↑ Update to %s", tg.LatestVersion)
 			}
 			st = ui.StatusWarn
-		case cl.EnvState == EnvStateOutdated:
-			val = baseLabel + i18n.T("（运行依赖需升级）", " (dependency update needed)")
+		case tg.EnvState == EnvStateOutdated:
+			val = baseLabel + i18n.T("（运行依赖可更新）", " (dependency update available)")
 			st = ui.StatusWarn
-		case cl.EnvState == EnvStateMissing:
+		case tg.EnvState == EnvStateMissing:
 			val = baseLabel + i18n.T("（缺少必需运行依赖）", " (missing required dependency)")
-			st = ui.StatusWarn
-		case !cl.Managed && cl.UpdateAvailable && cl.LatestVersion != "":
-			val = i18n.Tf("%s（外部安装，新版 %s）", "%s (external, latest %s)", baseLabel, cl.LatestVersion)
 			st = ui.StatusWarn
 		default:
 			val = baseLabel
@@ -911,14 +1024,14 @@ func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
 	}
 
 	return ui.CardRow{
-		Label:   cl.Name,
+		Label:   tg.DisplayName,
 		Value:   val,
 		Status:  st,
-		Subtext: formatClientDepsSummary(cl.Dependencies, rich),
+		Subtext: formatTargetDepsSummary(tg.RequiredDeps, rich),
 	}
 }
 
-func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
+func formatTargetDepsSummary(deps []ComponentDepStatus, rich bool) string {
 	if len(deps) == 0 {
 		return i18n.T("运行依赖：免额外依赖", "Dependencies: none required")
 	}
@@ -929,114 +1042,118 @@ func formatClientDepsSummary(deps []ClientDepStatus, rich bool) string {
 			icon = i18n.T("[未装]", "[Missing]")
 		}
 		switch {
-		case d.Ready:
+		case d.MeetsMin && !d.UpdateAvailable:
 			if rich {
 				icon = "✓"
 			} else {
 				icon = i18n.T("[就绪]", "[Ready]")
 			}
-		case d.Warn:
+		case d.Installed:
 			if rich {
 				icon = "⚠"
 			} else {
-				icon = i18n.T("[偏低]", "[Outdated]")
+				icon = i18n.T("[可升]", "[Update]")
 			}
 		}
-		detail := strings.TrimSpace(d.Detail)
-		if detail != "" {
-			parts = append(parts, fmt.Sprintf("%s %s %s", icon, d.Label, detail))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s %s", icon, d.Label))
+		detail := strings.TrimSpace(d.Version)
+		if detail == "" {
+			if d.Installed {
+				detail = i18n.T("已就绪", "Ready")
+			} else {
+				detail = i18n.T("未安装", "Not installed")
+			}
 		}
+		parts = append(parts, fmt.Sprintf("%s %s %s", icon, d.Name, detail))
 	}
 	return i18n.T("运行依赖：", "Dependencies: ") + strings.Join(parts, " · ")
 }
 
-func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agents []AgentConfigStatus) []InstalledEnvItem {
+// computeRuntimeProtection dynamically evaluates whether a runtime component is protected
+// by any installed managed Target's RequiredDeps. RecommendedDeps (git, pwsh, wt) are NEVER
+// protected and may be uninstalled individually whenever managed.
+func computeRuntimeProtection(rtID string, managed bool, targets []TargetStatus) (usedBy []string, tier string, canUninstall bool, blockReason string) {
+	isRequiredByAnyRecipe := false
+	for _, r := range catalog.AllTargetRecipes() {
+		for _, req := range r.RequiredDeps {
+			if req.ComponentID == rtID {
+				isRequiredByAnyRecipe = true
+				break
+			}
+		}
+	}
+	if isRequiredByAnyRecipe {
+		tier = EnvTierRequired
+	} else {
+		tier = EnvTierRecommended
+	}
+
+	if !managed {
+		return nil, tier, false, i18n.T("系统已有", "Pre-existing on system")
+	}
+	if tier == EnvTierRequired {
+		for _, tg := range targets {
+			if !tg.Installed || !tg.Managed {
+				continue
+			}
+			recipe, ok := catalog.GetTargetRecipe(tg.TargetID)
+			if !ok {
+				continue
+			}
+			for _, req := range recipe.RequiredDeps {
+				if req.ComponentID == rtID && !slices.Contains(usedBy, tg.DisplayName) {
+					usedBy = append(usedBy, tg.DisplayName)
+				}
+			}
+		}
+		if len(usedBy) > 0 {
+			return usedBy, tier, false, i18n.Tf("供 %s 使用中", "Used by %s", strings.Join(usedBy, " / "))
+		}
+	}
+	return nil, tier, true, ""
+}
+
+func buildInstalledEnv(_ string, _ *state.State, components map[string]ComponentStatus, targets []TargetStatus) []InstalledEnvItem {
 	var clients []InstalledEnvItem
 	var deps []InstalledEnvItem
-	depIndex := map[string]int{}
 
-	managedNodeDir := ""
-	managedGitDir := ""
-	if strings.TrimSpace(appHome) != "" {
-		managedNodeDir = install.RuntimeDir(appHome, "node")
-		managedGitDir = install.RuntimeDir(appHome, "git")
-	}
-
-	for _, ag := range agents {
-		for _, cl := range ag.Clients {
-			if cl.Installed {
-				item := InstalledEnvItem{
-					ID:           cl.ID,
-					Category:     EnvCategoryClient,
-					Name:         cl.Name,
-					Version:      strings.TrimSpace(cl.Version),
-					Managed:      cl.Managed,
-					CanUninstall: cl.Managed,
-				}
-				if !item.Managed {
-					item.BlockReason = i18n.T("系统已有", "Pre-existing on system")
-				}
-				clients = append(clients, item)
-			}
-
-			for _, d := range cl.Dependencies {
-				if !d.Ready && !d.Warn {
-					continue
-				}
-				depID := strings.TrimSpace(d.ID)
-				if depID == "" {
-					continue
-				}
-
-				managed := false
-				switch depID {
-				case "node":
-					managed = rep != nil && rep.NodeFound && managedNodeDir != "" && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath)
-				case "git-bash":
-					managed = ag.CompanionFound && managedGitDir != "" && fsutil.IsSameOrDescendant(managedGitDir, ag.CompanionPath)
-				}
-
-				idx, exists := depIndex[depID]
-				if !exists {
-					idx = len(deps)
-					depIndex[depID] = idx
-					deps = append(deps, InstalledEnvItem{
-						ID:       depID,
-						Category: EnvCategoryDependency,
-						Tier:     EnvTierRequired,
-						Name:     strings.TrimSpace(d.Label),
-						Version:  strings.TrimSpace(d.Version),
-						Managed:  managed,
-					})
-				} else {
-					if managed {
-						deps[idx].Managed = true
-					}
-					if deps[idx].Version == "" && strings.TrimSpace(d.Version) != "" {
-						deps[idx].Version = strings.TrimSpace(d.Version)
-					}
-				}
-
-				if deps[idx].Tier == EnvTierRequired && cl.Installed && cl.Managed && !slices.Contains(deps[idx].UsedBy, cl.Name) {
-					deps[idx].UsedBy = append(deps[idx].UsedBy, cl.Name)
-				}
-			}
-		}
-	}
-
-	for i := range deps {
-		if !deps[i].Managed {
-			deps[i].UsedBy = nil
-			deps[i].CanUninstall = false
-			deps[i].BlockReason = i18n.T("系统已有", "Pre-existing on system")
+	for _, tg := range targets {
+		if !tg.Installed {
 			continue
 		}
-		deps[i].CanUninstall = len(deps[i].UsedBy) == 0
-		if len(deps[i].UsedBy) > 0 {
-			deps[i].BlockReason = i18n.Tf("供 %s 使用中", "Used by %s", strings.Join(deps[i].UsedBy, " / "))
+		item := InstalledEnvItem{
+			ID:           tg.TargetID,
+			Category:     EnvCategoryClient,
+			Name:         tg.DisplayName,
+			Version:      strings.TrimSpace(tg.Version),
+			Managed:      tg.Managed,
+			CanUninstall: tg.Managed,
 		}
+		if !item.Managed {
+			item.BlockReason = i18n.T("系统已有", "Pre-existing on system")
+		}
+		clients = append(clients, item)
+	}
+
+	for _, spec := range catalog.AllComponents() {
+		if spec.Role != catalog.RoleRuntime {
+			continue
+		}
+		c, ok := components[spec.ID]
+		if !ok || !c.Installed {
+			continue
+		}
+		usedBy, tier, canUninstall, blockReason := computeRuntimeProtection(spec.ID, c.Managed, targets)
+		deps = append(deps, InstalledEnvItem{
+			ID:           spec.ID,
+			Category:     EnvCategoryDependency,
+			Tier:         tier,
+			Name:         spec.DisplayName,
+			Version:      strings.TrimSpace(c.Version),
+			Managed:      c.Managed,
+			UsedBy:       usedBy,
+			CanUninstall: canUninstall,
+			BlockReason:  blockReason,
+		})
 	}
 
 	out := make([]InstalledEnvItem, 0, len(clients)+len(deps))
@@ -1045,19 +1162,19 @@ func buildInstalledEnv(appHome string, _ *state.State, rep *detect.Report, agent
 	return out
 }
 
-func computeCanFullUninstall(appHome string, st *state.State, agents []AgentConfigStatus, installed []InstalledEnvItem) bool {
+func computeCanFullUninstall(appHome string, st *state.State, targets []TargetStatus, installed []InstalledEnvItem) bool {
 	for _, it := range installed {
 		if it.Managed {
 			return true
 		}
 	}
-	for _, ag := range agents {
-		if ag.HasBackup {
+	for _, tg := range targets {
+		if tg.HasBackup {
 			return true
 		}
 	}
 	if st != nil {
-		if len(st.Agents) > 0 || len(st.Runtimes) > 0 || len(st.Companions) > 0 ||
+		if len(st.Targets) > 0 || len(st.Runtimes) > 0 ||
 			strings.TrimSpace(st.SelfBinDir) != "" || len(st.SelfPathEntries) > 0 {
 			return true
 		}

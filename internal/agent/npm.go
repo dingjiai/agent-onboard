@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -34,14 +34,14 @@ func ResolveConfigHome(deps RuntimeDeps, defaultFn func() (string, error)) (stri
 
 // NpmAgentSpec configures shared npm-backed CLI detection, installation, and state recording.
 type NpmAgentSpec struct {
-	AgentID       string
+	TargetID      string
+	AuthScope     string
 	DisplayName   string
 	CLILabel      string // CheckItem & error label; defaults to DisplayName when empty
 	BinaryName    string
 	NpmPackage    string
 	ManagedSubdir string
 	ConfigHome    func(RuntimeDeps) (string, error)
-	AfterRecord   func(deps RuntimeDeps, ag *state.ManagedAgent)
 }
 
 func (s NpmAgentSpec) cliLabel() string {
@@ -51,16 +51,17 @@ func (s NpmAgentSpec) cliLabel() string {
 	return s.DisplayName
 }
 
-// DetectCLI probes for the npm-backed CLI binary in PATH and the managed install prefix,
-// returning an initialized DetectResult with the CLI status check item populated.
+// DetectCLI probes for the npm-backed CLI binary with managed-first precedence
+// (<AppHome>/<ManagedSubdir> before system PATH), returning an initialized DetectResult.
 func (s NpmAgentSpec) DetectCLI(ctx context.Context, deps RuntimeDeps) *DetectResult {
 	res := &DetectResult{
-		AgentID: s.AgentID,
+		TargetID: s.TargetID,
 	}
 
+	managedDir := ManagedInstallDir(deps.AppHome, s.ManagedSubdir)
 	var extraDirs []string
-	if dir := ManagedInstallDir(deps.AppHome, s.ManagedSubdir); dir != "" {
-		extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
+	if managedDir != "" {
+		extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
 	}
 
 	lookFn := deps.LookToolFn
@@ -69,12 +70,13 @@ func (s NpmAgentSpec) DetectCLI(ctx context.Context, deps RuntimeDeps) *DetectRe
 	}
 
 	label := s.cliLabel()
-	checkID := "agent_cli:" + s.AgentID
+	checkID := "target_cli:" + s.TargetID
 	if binPath, ver, ok := lookFn(ctx, s.BinaryName, extraDirs, "--version"); ok {
 		res.Installed = true
-		res.BinaryPath = binPath
+		res.Location = binPath
 		res.Version = ver
 		res.NeedsInstall = false
+		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, binPath)
 		res.CheckItems = append(res.CheckItems, detect.CheckItem{
 			ID:     checkID,
 			Name:   label,
@@ -107,7 +109,7 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 		PackageName:    s.NpmPackage,
 		BinaryName:     s.BinaryName,
 		DisplayNameStr: s.DisplayName,
-		AgentID:        s.AgentID,
+		AgentID:        s.TargetID,
 		State:          st,
 		NpmRegistry:    deps.NpmRegistry,
 		NpmRegistries:  deps.NpmRegistries,
@@ -119,12 +121,12 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 	}
 
 	if det != nil && det.Installed && !det.NeedsInstall {
-		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.BinaryPath, deps.UsingManagedNode)
+		_, reconciled, err := installer.ReconcileManagedInstall(deps.TargetOS, det.Location, deps.UsingManagedNode)
 		if err != nil {
 			return err
 		}
 		if reconciled && st != nil {
-			s.recordAgentState(deps, st)
+			s.recordTargetState(deps, st)
 			if appHome != "" {
 				if err := state.Save(appHome, st); err != nil {
 					return err
@@ -142,7 +144,7 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 	}
 
 	if st != nil {
-		s.recordAgentState(deps, st)
+		s.recordTargetState(deps, st)
 		if err := state.Save(appHome, st); err != nil {
 			return err
 		}
@@ -150,18 +152,15 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 	return nil
 }
 
-func (s NpmAgentSpec) recordAgentState(deps RuntimeDeps, st *state.State) {
-	ag := st.EnsureAgent(s.AgentID)
-	if ag.ConfigHome == "" && s.ConfigHome != nil {
+func (s NpmAgentSpec) recordTargetState(deps RuntimeDeps, st *state.State) {
+	tg := st.EnsureTarget(s.TargetID)
+	if tg.AuthScope == "" && strings.TrimSpace(s.AuthScope) != "" {
+		tg.AuthScope = strings.TrimSpace(s.AuthScope)
+	}
+	if tg.ConfigHome == "" && s.ConfigHome != nil {
 		if cfgHome, err := s.ConfigHome(deps); err == nil && cfgHome != "" {
-			ag.ConfigHome = cfgHome
+			tg.ConfigHome = cfgHome
 		}
 	}
-	if !slices.Contains(ag.RequiredRuntimes, "node") {
-		ag.RequiredRuntimes = append(ag.RequiredRuntimes, "node")
-	}
-	if s.AfterRecord != nil {
-		s.AfterRecord(deps, ag)
-	}
-	st.MarkAgentStep(s.AgentID, "install")
+	st.MarkTargetStep(s.TargetID, "install")
 }

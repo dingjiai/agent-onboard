@@ -35,7 +35,7 @@ func TestUpdateInstalledCLIsIncrementalAndSkipAndExternal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	managedCodexBin := filepath.Join(appHome, "agents", "codex", "npm", "codex")
+	managedCodexBin := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex")
 	externalClaudeBin := filepath.Join(root, "external-bin", "claude")
 
 	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

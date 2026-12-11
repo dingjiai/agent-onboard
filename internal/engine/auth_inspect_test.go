@@ -56,10 +56,10 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InspectDevice() error = %v", err)
 		}
-		var codexAg *AgentConfigStatus
-		for i := range sum.Agents {
-			if sum.Agents[i].AgentID == "codex" {
-				codexAg = &sum.Agents[i]
+		var codexAg *TargetStatus
+		for i := range sum.Targets {
+			if sum.Targets[i].TargetID == "codex-cli" {
+				codexAg = &sum.Targets[i]
 			}
 		}
 		if codexAg == nil || !codexAg.Configured || !codexAg.OAuthConfigured || codexAg.CredentialState != config.CredOfficialOAuth {
@@ -88,10 +88,10 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &env); err != nil {
 			t.Fatalf("unmarshal doctor json: %v", err)
 		}
-		if env.SchemaVersion != 2 {
-			t.Fatalf("schema_version = %d, want 2", env.SchemaVersion)
+		if env.SchemaVersion != 3 {
+			t.Fatalf("schema_version = %d, want 3", env.SchemaVersion)
 		}
-		agRep := env.Report.Agents["codex"]
+		agRep := env.Report.Agents["codex-cli"]
 		if !agRep.Configured || !agRep.OAuthConfigured || agRep.CredentialState != string(config.CredOfficialOAuth) {
 			t.Fatalf("doctor report codex = %+v, want configured official_oauth", agRep)
 		}
@@ -120,7 +120,7 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 		}
 		var conflictItem *detect.CheckItem
 		for i := range sum.AdvancedItems {
-			if sum.AdvancedItems[i].ID == "auth_conflict:claude" {
+			if sum.AdvancedItems[i].ID == "auth_conflict:claude-cli" {
 				conflictItem = &sum.AdvancedItems[i]
 			}
 		}

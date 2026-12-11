@@ -31,12 +31,28 @@ func readStoreWithExpandMode(store PathStore) (string, bool, error) {
 	return val, true, err
 }
 
-// AddUserPathEntries idempotently prepends entries to user PATH and current process PATH.
-// Returns the list of entries newly added to the persistent store.
-func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
+// PromoteUserPathEntries ensures every entry in entries appears at the very front of
+// persistent user PATH and current process PATH in the given order. Existing matching
+// entries located later in PATH are hoisted to the front so managed tools shadow older
+// system/global installs. Returns only entries that were newly added to the store.
+func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
+	var desired []string
+	for _, entry := range entries {
+		clean := filepath.Clean(strings.TrimSpace(entry))
+		if clean == "" || clean == "." {
+			continue
+		}
+		if !containsPathWithMode(desired, clean, true) {
+			desired = append(desired, clean)
+		}
+	}
+	if len(desired) == 0 {
+		return nil, nil
+	}
+
 	sep := string(os.PathListSeparator)
 	var added []string
 
@@ -46,47 +62,69 @@ func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
 			return nil, err
 		}
 		parts := splitPathList(cur, sep)
-		var toPrepend []string
-
-		for _, entry := range entries {
-			clean := filepath.Clean(strings.TrimSpace(entry))
-			if clean == "" || clean == "." {
+		rest := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if matchesAnyTargetEntry(p, expandStoreVars, desired) {
 				continue
 			}
-			if !containsPathWithMode(parts, clean, expandStoreVars) && !containsPathWithMode(toPrepend, clean, true) {
-				toPrepend = append(toPrepend, clean)
+			rest = append(rest, p)
+		}
+		for _, d := range desired {
+			if !containsPathWithMode(parts, d, expandStoreVars) {
+				added = append(added, d)
 			}
 		}
-		if len(toPrepend) > 0 {
-			updated := make([]string, 0, len(toPrepend)+len(parts))
-			updated = append(updated, toPrepend...)
-			updated = append(updated, parts...)
+		updated := make([]string, 0, len(desired)+len(rest))
+		updated = append(updated, desired...)
+		updated = append(updated, rest...)
+
+		changed := len(updated) != len(parts)
+		if !changed {
+			for i := range updated {
+				if !sameDirPath(normalizePathEntryWithMode(updated[i], true), normalizePathEntryWithMode(parts[i], expandStoreVars)) {
+					changed = true
+					break
+				}
+			}
+		}
+		if changed {
 			if err := store.Set(strings.Join(updated, sep)); err != nil {
 				return nil, err
 			}
-			added = toPrepend
 		}
 	}
 
-	// Also update current process PATH so subsequent steps immediately find newly installed binaries.
+	// Also hoist in current process PATH so subsequent steps immediately resolve managed binaries first.
 	procParts := splitPathList(os.Getenv("PATH"), sep)
-	var procToPrepend []string
-	for _, entry := range entries {
-		clean := filepath.Clean(strings.TrimSpace(entry))
-		if clean == "" || clean == "." {
+	procRest := make([]string, 0, len(procParts))
+	for _, p := range procParts {
+		if matchesAnyTargetEntry(p, true, desired) {
 			continue
 		}
-		if !containsPathWithMode(procParts, clean, true) && !containsPathWithMode(procToPrepend, clean, true) {
-			procToPrepend = append(procToPrepend, clean)
+		procRest = append(procRest, p)
+	}
+	updatedProc := make([]string, 0, len(desired)+len(procRest))
+	updatedProc = append(updatedProc, desired...)
+	updatedProc = append(updatedProc, procRest...)
+	procChanged := len(updatedProc) != len(procParts)
+	if !procChanged {
+		for i := range updatedProc {
+			if !sameDirPath(normalizePathEntryWithMode(updatedProc[i], true), normalizePathEntryWithMode(procParts[i], true)) {
+				procChanged = true
+				break
+			}
 		}
 	}
-	if len(procToPrepend) > 0 {
-		updatedProc := make([]string, 0, len(procToPrepend)+len(procParts))
-		updatedProc = append(updatedProc, procToPrepend...)
-		updatedProc = append(updatedProc, procParts...)
+	if procChanged {
 		_ = os.Setenv("PATH", strings.Join(updatedProc, sep))
 	}
 	return added, nil
+}
+
+// AddUserPathEntries idempotently prepends (and hoists to front) entries in user PATH
+// and current process PATH. Returns the list of entries newly added to the persistent store.
+func AddUserPathEntries(store PathStore, entries []string) ([]string, error) {
+	return PromoteUserPathEntries(store, entries)
 }
 
 // RemoveUserPathEntries removes only the specified entries from user PATH.

@@ -78,16 +78,9 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		e.AppHome = appHome
 		e.SetAgentHome("claude", claudeHome)
 		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-		// Real Claude adapter with FindGitBashFn=nil (using isolated LookPath returning empty so host Git is hidden)
 		e.Registry = agent.NewRegistry(
-			codex.New(),
-			&claude.Adapter{
-				FindGitBashFn: func(_ context.Context, deps agent.RuntimeDeps) (string, bool) {
-					return claude.DetectGitBashIn(deps.AppHome, func(string) (string, error) {
-						return "", os.ErrNotExist
-					})
-				},
-			},
+			codex.NewCLI(),
+			claude.NewCLI(),
 		)
 		e.HTTPClient = srv.Client()
 		e.NodeMirrorBase = srv.URL + "/node"
@@ -155,6 +148,11 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		t.Fatalf("RunOnboarding claude failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
 	}
 
+	// Git is a recommended component; installing it idempotently syncs CLAUDE_CODE_GIT_BASH_PATH into settings.json.
+	if _, err := eng.RunInstallSingleComponent(context.Background(), "git"); err != nil {
+		t.Fatalf("RunInstallSingleComponent(git) failed: %v", err)
+	}
+
 	// 1. PortableGit hosted at <AppHome>/runtimes/git and written to settings.json!
 	wantBash := install.GitBashPath(appHome)
 	if _, err := os.Stat(wantBash); err != nil {
@@ -166,9 +164,6 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 	}
 	if curCfg.GitBashPath != wantBash {
 		t.Fatalf("expected settings.json env.CLAUDE_CODE_GIT_BASH_PATH = %q, got %q", wantBash, curCfg.GitBashPath)
-	}
-	if strings.Contains(out.String(), "当前未检测到 Git for Windows") {
-		t.Fatalf("must NOT print missing Git Bash warning after PortableGit auto-hosting succeeded:\n%s", out.String())
 	}
 
 	// 2. One-key workspace terminal launcher created <Desktop>/AI-Workspace, prepended refreshed PATH, and set SkipExitPause!
@@ -183,8 +178,8 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 	if req.WorkspaceDir != wantWorkspace || req.BinaryName != "claude" {
 		t.Fatalf("unexpected WorkspaceLaunchRequest: %+v", req)
 	}
-	if req.ExtraEnv["CLAUDE_CODE_GIT_BASH_PATH"] != wantBash {
-		t.Fatalf("expected CLAUDE_CODE_GIT_BASH_PATH in ExtraEnv, got %+v", req.ExtraEnv)
+	if !eng.UI.SkipExitPause {
+		t.Fatalf("expected SkipExitPause=true after successful workspace launch")
 	}
 	var mergedPath string
 	for _, kv := range req.MergedEnv {
@@ -194,7 +189,7 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		}
 	}
 	for _, mustDir := range []string{
-		filepath.Join(appHome, "agents", "claude", "npm"),
+		filepath.Join(appHome, "agents", "claude-cli", "npm"),
 		install.RuntimeDir(appHome, "node"),
 		install.GitCmdDir(appHome),
 	} {

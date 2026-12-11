@@ -146,8 +146,8 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &out)
 			e.AppHome = appHome
 			e.Registry = agent.NewRegistry(
-				&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
-				&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return gitBash, true }},
+				codex.NewCLI(),
+				claude.NewCLI(),
 			)
 			e.SetAgentHome("claude", claudeHome)
 			e.ProxyOverride = &direct
@@ -254,7 +254,7 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 		if err := os.WriteFile(filepath.Join(nodeDir, "npm"), []byte("old-npm"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		managedCodexBin := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
+		managedCodexBin := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
 
 		st := state.New("0.2.0")
 		rt := st.EnsureRuntime("node")
@@ -329,7 +329,7 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 	t.Run("non-Windows returns actionable UserError when Node does not satisfy engines.node", func(t *testing.T) {
 		root := t.TempDir()
 		appHome := filepath.Join(root, "app")
-		managedCodexBin := filepath.Join(appHome, "agents", "codex", "npm", "bin", "codex")
+		managedCodexBin := filepath.Join(appHome, "agents", "codex-cli", "npm", "bin", "codex")
 
 		var out bytes.Buffer
 		eng := &Engine{

@@ -89,29 +89,34 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		Source: "direct",
 		Alive:  true,
 	}
-	fakeGitBash := filepath.Join(root, "git", "bin", "bash.exe")
 
 	e := &Engine{
 		Version: "0.2.0-test",
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
-			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
-			&claude.Adapter{
-				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-					return fakeGitBash, true
-				},
+			codex.NewCLI(),
+			&codex.AppAdapter{
+				FileCandidatesFn: func() []string { return nil },
+				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
 			},
+			claude.NewCLI(),
 		),
 		AppHome: appHome,
 		AgentHomes: map[string]string{
-			"codex":  codexHome,
-			"claude": claudeHome,
+			"codex":      codexHome,
+			"codex-cli":  codexHome,
+			"codex-app":  codexHome,
+			"claude":     claudeHome,
+			"claude-cli": claudeHome,
 		},
 		PathStore:        &memPathStore{},
 		MachinePathStore: &memPathStore{},
 		ProxyOverride:    &direct,
 		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-		ExePathFn:        func() (string, error) { return fakeExe, nil },
+		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		},
+		ExePathFn: func() (string, error) { return fakeExe, nil },
 		BundlePaths: &BundlePathHooks{
 			DesktopDirFn:  func() (string, error) { return desktopDir, nil },
 			UserHomeDirFn: func() (string, error) { return userHomeDir, nil },

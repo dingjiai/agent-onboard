@@ -773,7 +773,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	_ = os.WriteFile(preNodeExe, []byte("pre-existing-node"), 0o755)
 	_ = os.WriteFile(filepath.Join(preNodeDir, "npm.cmd"), []byte("pre-existing-npm"), 0o755)
 
-	preNpmDir := filepath.Join(appHome2, "agents", "codex", "npm")
+	preNpmDir := filepath.Join(appHome2, "agents", "codex-cli", "npm")
 	preCodexCmd := filepath.Join(preNpmDir, "codex.cmd")
 	preCodexPS1 := filepath.Join(preNpmDir, "codex.ps1")
 	_ = os.MkdirAll(preNpmDir, 0o755)
@@ -826,8 +826,8 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.Load after recovery: %v", err)
 	}
-	if recSt.Runtimes["node"] == nil || recSt.Runtimes["node"].InstallDir != preNodeDir || recSt.Agents["codex"] == nil || !recSt.Agents["codex"].ManagedInstall {
-		t.Fatalf("expected recovered Runtimes[node] and Agents[codex], got %+v", recSt)
+	if recSt.Runtimes["node"] == nil || recSt.Runtimes["node"].InstallDir != preNodeDir || recSt.Targets["codex-cli"] == nil || !recSt.Targets["codex-cli"].ManagedInstall {
+		t.Fatalf("expected recovered Runtimes[node] and Targets[codex-cli], got %+v", recSt)
 	}
 	if _, err := os.Stat(preCodexPS1); !os.IsNotExist(err) {
 		t.Fatalf("expected recovered codex.ps1 removed")
@@ -1304,7 +1304,7 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, raw)
 	}
-	if env.SchemaVersion != 2 || env.Version != "1.2.3-test" {
+	if env.SchemaVersion != 3 || env.Version != "1.2.3-test" {
 		t.Fatalf("unexpected envelope header: schema=%d version=%q", env.SchemaVersion, env.Version)
 	}
 	if env.Report.OS.Display != "Windows 11 (Build 22631, amd64)" || env.Report.Proxy.Mode != netutil.ProxyModeDirect {
@@ -1821,7 +1821,7 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 
 	// Verify printWrapUpForAgent reminds the user to use the installed binary going forward.
 	out.Reset()
-	eng.printWrapUpForAgent(codex.New(), rep, &agent.DetectResult{AgentID: "codex", Installed: true}, nil)
+	eng.printWrapUpForAgent(codex.NewCLI(), rep, &agent.DetectResult{TargetID: "codex-cli", Installed: true}, nil)
 	if !strings.Contains(out.String(), rescuedExe) || !strings.Contains(out.String(), "请勿继续从压缩包预览窗口") {
 		t.Fatalf("expected ZIP-preview reminder in wrap-up:\n%s", out.String())
 	}
@@ -2014,8 +2014,8 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		e.Version = "0.3.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.Registry = agent.NewRegistry(
-			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
-			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+			codex.NewCLI(),
+			claude.NewCLI(),
 		)
 		e.AppHome = appHome
 		e.SetAgentHome("codex", codexHome)
@@ -2041,12 +2041,12 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 						return p, "v22.14.0", true
 					}
 				case "codex":
-					p := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
+					p := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
 					if _, err := os.Stat(p); err == nil {
 						return p, "0.174.0", true
 					}
 				case "claude":
-					p := filepath.Join(appHome, "agents", "claude", "npm", "claude.cmd")
+					p := filepath.Join(appHome, "agents", "claude-cli", "npm", "claude.cmd")
 					if _, err := os.Stat(p); err == nil {
 						return p, "1.0.20", true
 					}
@@ -2057,13 +2057,13 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "@openai/codex") {
-				dir := filepath.Join(appHome, "agents", "codex", "npm")
+				dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "installed codex", nil
 			}
 			if strings.Contains(joined, "@anthropic-ai/claude-code") {
-				dir := filepath.Join(appHome, "agents", "claude", "npm")
+				dir := filepath.Join(appHome, "agents", "claude-cli", "npm")
 				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "installed claude", nil
@@ -2106,8 +2106,8 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.Load: %v", err)
 	}
-	if st.Runtimes["node"] == nil || len(st.Runtimes["node"].UsedBy) != 2 {
-		t.Fatalf("expected node UsedBy=[codex claude], got %+v", st.Runtimes["node"])
+	if st.Runtimes["node"] == nil || st.Targets["codex-cli"] == nil || st.Targets["claude-cli"] == nil {
+		t.Fatalf("expected node runtime and both targets recorded, got runtimes=%+v targets=%+v", st.Runtimes, st.Targets)
 	}
 
 	// Verify both agents via live probes.
@@ -2215,22 +2215,20 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = nodeDir
 	st.AddRuntimePathEntry("node", nodeDir)
-	st.AddRuntimeUser("node", "codex")
-	st.AddRuntimeUser("node", "claude")
 
-	agCodex := st.EnsureAgent("codex")
+	agCodex := st.EnsureTarget("codex-cli")
 	agCodex.ManagedInstall = true
 	agCodex.InstallDir = codexDir
 	agCodex.ConfigHome = codexHome
 	agCodex.BackupDir = codexRes.BackupDir
-	st.AddAgentPathEntry("codex", codexDir)
+	st.AddTargetPathEntry("codex-cli", codexDir)
 
-	agClaude := st.EnsureAgent("claude")
+	agClaude := st.EnsureTarget("claude-cli")
 	agClaude.ManagedInstall = true
 	agClaude.InstallDir = claudeDir
 	agClaude.ConfigHome = claudeHome
 	agClaude.BackupDir = claudeRes.BackupDir
-	st.AddAgentPathEntry("claude", claudeDir)
+	st.AddTargetPathEntry("claude-cli", claudeDir)
 
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatal(err)
@@ -2376,8 +2374,8 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		if !strings.Contains(got, "已默认启用免管理员沙箱") {
 			t.Fatalf("expected wrap-up sandbox hint when default was applied, got:\n%s", got)
 		}
-		if !strings.Contains(got, "如需再配置 Claude Code，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。") {
-			t.Fatalf("expected multi-agent hint appended in section 4 for Codex without desktop app, got:\n%s", got)
+		if !strings.Contains(got, "如需再配置") || !strings.Contains(got, "便携 Node.js 会自动复用") {
+			t.Fatalf("expected multi-agent hint appended in section 4 for Codex, got:\n%s", got)
 		}
 	})
 
@@ -2426,13 +2424,11 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		appHome := t.TempDir()
 		claudeHome := t.TempDir()
 		var out, errOut bytes.Buffer
-		claudeAdapter := &claude.Adapter{
-			FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false },
-		}
+		claudeAdapter := claude.NewCLI()
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.Version = "0.3.0-test"
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-			e.Registry = agent.NewRegistry(codex.New(), claudeAdapter)
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claudeAdapter)
 			e.AppHome = appHome
 			e.SetAgentHome("claude", claudeHome)
 			e.HTTPClient = srv.Client()
@@ -2465,10 +2461,7 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		if !strings.Contains(got, "已为你跳过首次英文登录引导") {
 			t.Fatalf("expected onboarding wrap-up hint, got:\n%s", got)
 		}
-		if !strings.Contains(got, "https://git-scm.com/downloads/win") {
-			t.Fatalf("expected non-blocking Windows Git Bash warning in wrap-up, got:\n%s", got)
-		}
-		if !strings.Contains(got, "agent-onboard verify --agent claude") {
+		if !strings.Contains(got, "agent-onboard verify --target claude-cli") {
 			t.Fatalf("expected claude-specific verify command in wrap-up, got:\n%s", got)
 		}
 	})
@@ -2551,8 +2544,12 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		e.Version = "v0.3.0-test"
 		e.UI = pDoc
 		e.Registry = agent.NewRegistry(
-			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
-			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return `C:\Git\bin\bash.exe`, true }},
+			codex.NewCLI(),
+			&codex.AppAdapter{
+				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
+				FileCandidatesFn: func() []string { return nil },
+			},
+			claude.NewCLI(),
 		)
 		e.AppHome = appHome
 		e.SetAgentHome("codex", codexHome)
@@ -2580,9 +2577,11 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 				return "", "", false
 			},
 		}
-		if ca, ok := e.Registry.Get("codex"); ok {
-			if codexAd, ok := ca.(*codex.Adapter); ok {
-				codexAd.DetectAppFn = func(context.Context) (bool, string) { return true, `C:\CodexApp` }
+		if ca, ok := e.Registry.Get("codex-app"); ok {
+			if appAd, ok := ca.(*codex.AppAdapter); ok {
+				appAd.DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
+					return detect.AppxPackageInfo{ArchVersion: "1.2.3.0", PackageFullName: "OpenAI.Codex_1.2.3.0_x64__test", InstallLocation: `C:\CodexApp`}, true
+				}
 			}
 		}
 	})
@@ -2597,14 +2596,14 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(outDoc.String())), &env); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, outDoc.String())
 	}
-	if !env.Report.Agents["codex"].CompanionFound {
-		t.Fatalf("expected report.agents[codex].companion_found=true: %+v", env.Report.Agents["codex"])
+	if !env.Report.Agents["codex-app"].Installed {
+		t.Fatalf("expected report.agents[codex-app].installed=true: %+v", env.Report.Agents["codex-app"])
 	}
-	if !env.Report.Agents["codex"].Installed || !env.Report.Agents["codex"].Configured {
-		t.Fatalf("expected report.agents[codex] installed & configured, got %+v", env.Report.Agents["codex"])
+	if !env.Report.Agents["codex-cli"].Installed || !env.Report.Agents["codex-cli"].Configured {
+		t.Fatalf("expected report.agents[codex-cli] installed & configured, got %+v", env.Report.Agents["codex-cli"])
 	}
-	if !env.Report.Agents["claude"].Installed || !env.Report.Agents["claude"].Configured {
-		t.Fatalf("expected report.agents[claude] installed & configured, got %+v", env.Report.Agents["claude"])
+	if !env.Report.Agents["claude-cli"].Installed || !env.Report.Agents["claude-cli"].Configured {
+		t.Fatalf("expected report.agents[claude-cli] installed & configured, got %+v", env.Report.Agents["claude-cli"])
 	}
 
 	files := inspectBundleZip(t, env.BundlePath)
@@ -2666,22 +2665,20 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	rt := st.EnsureRuntime("node")
 	rt.InstallDir = nodeDir
 	st.AddRuntimePathEntry("node", nodeDir)
-	st.AddRuntimeUser("node", "codex")
-	st.AddRuntimeUser("node", "claude")
 
-	agCodex := st.EnsureAgent("codex")
+	agCodex := st.EnsureTarget("codex-cli")
 	agCodex.ManagedInstall = true
 	agCodex.InstallDir = codexDir
 	agCodex.ConfigHome = codexHome
 	agCodex.BackupDir = codexRes.BackupDir
-	st.AddAgentPathEntry("codex", codexDir)
+	st.AddTargetPathEntry("codex-cli", codexDir)
 
-	agClaude := st.EnsureAgent("claude")
+	agClaude := st.EnsureTarget("claude-cli")
 	agClaude.ManagedInstall = true
 	agClaude.InstallDir = claudeDir
 	agClaude.ConfigHome = claudeHome
 	agClaude.BackupDir = claudeRes.BackupDir
-	st.AddAgentPathEntry("claude", claudeDir)
+	st.AddTargetPathEntry("claude-cli", claudeDir)
 
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatal(err)
@@ -2731,9 +2728,7 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 
 	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	claudeNoGitBash := &claude.Adapter{
-		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false },
-	}
+	claudeNoGitBash := claude.NewCLI()
 
 	newEng := func(out, errOut *bytes.Buffer) *Engine {
 		// Isolate ALL agents via DefaultAgentHomeRoot alone (no CodexHome / ClaudeHome set).
@@ -2767,11 +2762,11 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("doctor --agent codex failed: %v", err)
 	}
-	if _, ok := repCodex.Agents["codex"]; !ok {
-		t.Fatalf("expected codex in rep.Agents")
+	if _, ok := repCodex.Agents["codex-cli"]; !ok {
+		t.Fatalf("expected codex-cli in rep.Agents")
 	}
-	if _, ok := repCodex.Agents["claude"]; ok {
-		t.Fatalf("claude must NOT be detected when scoped to codex")
+	if _, ok := repCodex.Agents["claude-cli"]; ok {
+		t.Fatalf("claude-cli must NOT be detected when scoped to codex-cli")
 	}
 	if strings.Contains(outCodex.String(), "Claude Code") || strings.Contains(outCodex.String(), "Git Bash") || strings.Contains(outCodex.String(), "git-scm.com") {
 		t.Fatalf("codex-scoped doctor leaked unrelated Claude/Git Bash items:\n%s", outCodex.String())
@@ -2783,11 +2778,11 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("doctor --agent claude failed: %v", err)
 	}
-	if _, ok := repClaude.Agents["claude"]; !ok {
-		t.Fatalf("expected claude in rep.Agents")
+	if _, ok := repClaude.Agents["claude-cli"]; !ok {
+		t.Fatalf("expected claude-cli in rep.Agents")
 	}
-	if _, ok := repClaude.Agents["codex"]; ok {
-		t.Fatalf("codex must NOT be detected when scoped to claude")
+	if _, ok := repClaude.Agents["codex-cli"]; ok {
+		t.Fatalf("codex-cli must NOT be detected when scoped to claude-cli")
 	}
 	if strings.Contains(outClaude.String(), "Codex CLI") || strings.Contains(outClaude.String(), "Codex App") {
 		t.Fatalf("claude-scoped doctor leaked unrelated Codex items:\n%s", outClaude.String())
@@ -2799,11 +2794,11 @@ func TestDoctorScopedToTargetAgentDoesNotLeakUnrelatedWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("global doctor failed: %v", err)
 	}
-	if _, ok := repAll.Agents["codex"]; !ok {
-		t.Fatalf("expected codex in global rep.Agents")
+	if _, ok := repAll.Agents["codex-cli"]; !ok {
+		t.Fatalf("expected codex-cli in global rep.Agents")
 	}
-	if _, ok := repAll.Agents["claude"]; !ok {
-		t.Fatalf("expected claude in global rep.Agents")
+	if _, ok := repAll.Agents["claude-cli"]; !ok {
+		t.Fatalf("expected claude-cli in global rep.Agents")
 	}
 }
 
@@ -2814,11 +2809,11 @@ type stubNonNodeAdapter struct {
 
 func (s *stubNonNodeAdapter) Meta() agent.Meta {
 	return agent.Meta{
-		ID:           "opencode",
-		DisplayName:  "OpenCode",
-		ShortDesc:    "原生二进制助手",
-		BinaryName:   "opencode",
-		MinNodeMajor: 0, // Explicitly does NOT require Node.js
+		ID:          "opencode",
+		DisplayName: "OpenCode",
+		ShortDesc:   "原生二进制助手",
+		BinaryName:  "opencode",
+		AuthScope:   "opencode",
 	}
 }
 
@@ -2829,7 +2824,7 @@ func (s *stubNonNodeAdapter) ConfigHome(deps agent.RuntimeDeps) (string, error) 
 func (s *stubNonNodeAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
 	s.seenHome = deps.ConfigHomeOverride
 	return &agent.DetectResult{
-		AgentID:      "opencode",
+		TargetID:     "opencode",
 		Installed:    false,
 		NeedsInstall: true,
 		CheckItems: []detect.CheckItem{
@@ -2841,7 +2836,7 @@ func (s *stubNonNodeAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _
 func (s *stubNonNodeAdapter) Install(_ context.Context, deps agent.RuntimeDeps, _ *agent.DetectResult, st *state.State) error {
 	s.installCalled = true
 	s.seenHome = deps.ConfigHomeOverride
-	ag := st.EnsureAgent("opencode")
+	ag := st.EnsureTarget("opencode")
 	ag.ManagedInstall = true
 	return nil
 }
@@ -2879,8 +2874,8 @@ func TestNonNodeAdapterSkipsNodeInstallAndDefaultAgentHomeRootIsolatesAll(t *tes
 		e.Version = "0.3.0-test"
 		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		e.Registry = agent.NewRegistry(
-			codex.New(),
-			&claude.Adapter{FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) { return "", false }},
+			codex.NewCLI(),
+			claude.NewCLI(),
 			stub,
 		)
 		e.AgentHomeRoot = homeRoot
@@ -2971,7 +2966,7 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
 		t.Fatalf("RunInstallWithOptions(codex) failed: %v", err)
 	}
-	managedCodexDir := filepath.Join(appHome, "agents", "codex", "npm")
+	managedCodexDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 	if _, err := os.Stat(managedCodexDir); !os.IsNotExist(err) {
 		t.Fatalf("must NOT create empty managed codex dir when reusing system Codex outside appHome")
 	}
@@ -2982,8 +2977,8 @@ func TestReuseManagedNodeWithSystemCodexDoesNotCreateEmptyNpmGlobal(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ag := st.Agents["codex"]; ag != nil && ag.InstallDir != "" {
-		t.Fatalf("expected Agents[codex].InstallDir empty, got %q", ag.InstallDir)
+	if ag := st.Targets["codex-cli"]; ag != nil && ag.InstallDir != "" {
+		t.Fatalf("expected Targets[codex-cli].InstallDir empty, got %q", ag.InstallDir)
 	}
 }
 
@@ -3095,8 +3090,8 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, exists := st.Agents["claude"]; exists {
-			t.Fatalf("expected config-only Agents[claude] cleared after configure --restore")
+		if _, exists := st.Targets["claude-cli"]; exists {
+			t.Fatalf("expected config-only Targets[claude-cli] cleared after configure --restore")
 		}
 	})
 }
@@ -3109,7 +3104,7 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	nodePath := filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")
-	codexPath := filepath.Join(appHome, "agents", "codex", "npm", "codex.cmd")
+	codexPath := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
 	const exactFreeBytes uint64 = 9007199254740993 // 2^53 + 1: loses precision if decoded as float64
 
 	registeredSecret := "custom-registered-secret-token-xyz"
@@ -3195,8 +3190,8 @@ func TestRunDoctorJSONScrubsSecretsPreservesPathsAndUint64(t *testing.T) {
 	if env.Report.NodePath != nodePath {
 		t.Fatalf("expected unmasked local NodePath %q, got %q", nodePath, env.Report.NodePath)
 	}
-	if env.Report.Agents["codex"].BinaryPath != codexPath {
-		t.Fatalf("expected unmasked local BinaryPath %q, got %q", codexPath, env.Report.Agents["codex"].BinaryPath)
+	if env.Report.Agents["codex-cli"].BinaryPath != codexPath {
+		t.Fatalf("expected unmasked local BinaryPath %q, got %q", codexPath, env.Report.Agents["codex-cli"].BinaryPath)
 	}
 }
 
@@ -3207,7 +3202,7 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 	t.Run("RunUninstall recovers cleanly from corrupt state.json via FallbackFromDisk", func(t *testing.T) {
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
 		nodeDir := install.RuntimeDir(appHome, "node")
-		npmDir := filepath.Join(appHome, "agents", "codex", "npm")
+		npmDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 		binDir := filepath.Join(appHome, "bin")
 		for _, dir := range []string{nodeDir, npmDir, binDir} {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -3273,7 +3268,7 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 		defer srv.Close()
 
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
-		claudeNpmDir := filepath.Join(appHome, "agents", "claude", "npm")
+		claudeNpmDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
 		if err := os.MkdirAll(claudeNpmDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -3341,8 +3336,8 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected valid rebuilt state.json after recovery: %v", err)
 		}
-		if rebuilt.Agents["claude"] == nil || rebuilt.Agents["claude"].InstallDir != claudeNpmDir {
-			t.Fatalf("expected FallbackFromDisk to preserve on-disk claude agent dir %q, got %+v", claudeNpmDir, rebuilt.Agents["claude"])
+		if rebuilt.Targets["claude-cli"] == nil || rebuilt.Targets["claude-cli"].InstallDir != claudeNpmDir {
+			t.Fatalf("expected FallbackFromDisk to preserve on-disk claude-cli dir %q, got %+v", claudeNpmDir, rebuilt.Targets["claude-cli"])
 		}
 	})
 }

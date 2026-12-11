@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -158,7 +159,7 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		return runner.RunUpdate(ctx, inv.Update)
 
 	case CommandLogin:
-		if err := a.validateResolvedAgent(inv.Login.AgentID, true); err != nil {
+		if err := a.validateResolvedAgent(inv.Login.AgentID); err != nil {
 			return err
 		}
 		return runner.RunLogin(ctx, inv.Login)
@@ -208,7 +209,7 @@ func (a *App) resolveRuntime() (runner EngineRunner, out io.Writer, ver string) 
 	return engineRunnerAdapter{eng: a.Engine}, out, a.Engine.Version
 }
 
-func (a *App) validateResolvedAgent(flagVal string, allowCompanion ...bool) error {
+func (a *App) validateResolvedAgent(flagVal string) error {
 	candidate := strings.TrimSpace(flagVal)
 	if candidate == "" {
 		candidate = strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT"))
@@ -216,30 +217,23 @@ func (a *App) validateResolvedAgent(flagVal string, allowCompanion ...bool) erro
 	if candidate == "" {
 		return nil
 	}
-	return a.validateExplicitAgent(candidate, allowCompanion...)
+	return a.validateExplicitAgent(candidate)
 }
 
-func (a *App) validateExplicitAgent(candidate string, allowCompanion ...bool) error {
-	norm := strings.ToLower(strings.TrimSpace(candidate))
+func (a *App) validateExplicitAgent(candidate string) error {
+	norm := catalog.ResolveAlias(candidate)
 	if norm == "" || a.Engine == nil || a.Engine.Registry == nil {
 		return nil
 	}
 	if _, ok := a.Engine.Registry.Get(norm); ok {
 		return nil
 	}
-	if len(allowCompanion) > 0 && allowCompanion[0] {
-		for _, ad := range a.Engine.Registry.List() {
-			if c := ad.Meta().Companion; c != nil && strings.EqualFold(c.ID, norm) {
-				return nil
-			}
-		}
-	}
 	supportedIDs := a.Engine.Registry.IDs()
 	return &ui.UserError{
 		Title: i18n.T("不支持的 AI 助手（未知参数值已隐藏）", "Unsupported AI assistant (unknown value hidden)"),
 		Cause: i18n.Tf("当前支持的助手为：%s。", "Currently supported assistants: %s.", strings.Join(supportedIDs, i18n.T("、", ", "))),
 		Fix: []string{
-			i18n.Tf("请使用 --agent 指定目标助手（可选：%s）。", "Use --agent to specify a target assistant (options: %s).", strings.Join(supportedIDs, " / ")),
+			i18n.Tf("请使用 --target 指定目标助手（可选：%s）。", "Use --target to specify a target assistant (options: %s).", strings.Join(supportedIDs, " / ")),
 			i18n.T("运行 agent-onboard --help 查看完整用法。", "Run agent-onboard --help to see full usage."),
 		},
 	}

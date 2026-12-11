@@ -404,6 +404,119 @@ func (w *ClaudeWriter) EnsureBaseline(opts config.BaselineOptions) (*config.Writ
 	return res, nil
 }
 
+func existingRegularFile(path string) bool {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return false
+	}
+	info, err := os.Stat(trimmed)
+	return err == nil && !info.IsDir()
+}
+
+// EnsureGitBashPath idempotently writes env.CLAUDE_CODE_GIT_BASH_PATH into settings.json
+// ONLY when the current value is empty or points to a non-existent path on disk.
+// A valid existing user-customized path is never overwritten.
+func (w *ClaudeWriter) EnsureGitBashPath(bashPath string) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	bashPath = strings.TrimSpace(bashPath)
+	if bashPath == "" {
+		return &config.WriteResult{}, nil
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
+	if err != nil {
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+	}
+	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
+	if err != nil {
+		return nil, err
+	}
+	if curGitBash != "" && existingRegularFile(curGitBash) {
+		return &config.WriteResult{}, nil
+	}
+	if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, bashPath); err != nil {
+		return nil, err
+	}
+	newSettings, err := config.MarshalJSONObject(settingsObj)
+	if err != nil {
+		return nil, err
+	}
+	return config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{
+			{
+				Key:         settingsFileName,
+				TargetPath:  settingsPath,
+				Scope:       config.ScopeConfigHome,
+				OrigData:    origSettings,
+				OrigExisted: settingsExisted,
+				NewData:     newSettings,
+				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
+			},
+		},
+	})
+}
+
+// ClearManagedGitBashPath removes env.CLAUDE_CODE_GIT_BASH_PATH from settings.json
+// ONLY when the current value lies strictly inside managedGitDir. User-customized
+// or system Git Bash paths outside managedGitDir are left untouched.
+func (w *ClaudeWriter) ClearManagedGitBashPath(managedGitDir string) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	managedGitDir = strings.TrimSpace(managedGitDir)
+	if managedGitDir == "" {
+		return &config.WriteResult{}, nil
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
+	if err != nil || !settingsExisted {
+		return &config.WriteResult{}, err
+	}
+	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
+	if err != nil || curGitBash == "" {
+		return &config.WriteResult{}, err
+	}
+	if !fsutil.IsSameOrDescendant(managedGitDir, curGitBash) {
+		return &config.WriteResult{}, nil
+	}
+	if !config.DeleteMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}) {
+		return &config.WriteResult{}, nil
+	}
+	newSettings, err := config.MarshalJSONObject(settingsObj)
+	if err != nil {
+		return nil, err
+	}
+	return config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{
+			{
+				Key:         settingsFileName,
+				TargetPath:  settingsPath,
+				Scope:       config.ScopeConfigHome,
+				OrigData:    origSettings,
+				OrigExisted: true,
+				NewData:     newSettings,
+				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
+			},
+		},
+	})
+}
+
 // approveCustomAPIKeyTail20 records the last 20 characters of apiKey in
 // stateObj["customApiKeyResponses"]["approved"] (matching Claude Code's slice(-20) key fingerprint)
 // so first launch never interrupts the user with an English custom-key confirmation screen.

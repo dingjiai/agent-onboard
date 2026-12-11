@@ -130,14 +130,13 @@ func TestGitInstallerMirrorFailoverSHA256AndUninstallGC(t *testing.T) {
 		t.Fatalf("expected %s added to user PATH, got %q", gitCmdDir, store.val)
 	}
 	rt := st.Runtimes["git"]
-	if rt == nil || len(rt.UsedBy) != 1 || rt.UsedBy[0] != "claude" {
-		t.Fatalf("expected state runtimes[git].UsedBy=[claude], got %+v", rt)
+	if rt == nil || rt.InstallDir != RuntimeDir(appHome, "git") {
+		t.Fatalf("expected state runtimes[git] recorded, got %+v", rt)
 	}
 
-	// 3. Uninstalling Claude garbage-collects runtimes/git and removes gitCmdDir from user PATH!
-	st.EnsureAgent("claude").RequiredRuntimes = []string{"git"}
-	if _, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: store}); err != nil {
-		t.Fatalf("UninstallAgent(claude): %v", err)
+	// 3. Uninstalling managed git removes runtimes/git and removes gitCmdDir from user PATH!
+	if err := UninstallRuntimeOnly(appHome, "git", "", nil, st, UninstallOptions{PathStore: store}); err != nil {
+		t.Fatalf("UninstallRuntimeOnly(git): %v", err)
 	}
 	if _, err := os.Stat(RuntimeDir(appHome, "git")); !os.IsNotExist(err) {
 		t.Fatalf("expected runtimes/git removed on Claude uninstall")

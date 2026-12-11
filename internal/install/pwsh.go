@@ -177,11 +177,11 @@ func (p *PwshInstaller) Install(ctx context.Context) error {
 	return recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
 		RuntimeID:   "pwsh",
+		InstallKind: state.InstallKindPortableZip,
 		Label:       "PowerShell 7",
 		InstallDir:  paths.runtimeDir,
 		PathDir:     paths.runtimeDir,
 		Version:     ver,
-		UsedByAgent: p.UsedByAgent,
 		State:       p.State,
 		PathStore:   p.PathStore,
 	})

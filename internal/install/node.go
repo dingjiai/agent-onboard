@@ -165,14 +165,18 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, zipPath)
 
+	if err := RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir); err != nil {
+		return fmt.Errorf(i18n.T("重绑托管 CLI 启动脚本失败：%w", "failed to rebind managed CLI shims: %w"), err)
+	}
+
 	return recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
 		RuntimeID:   "node",
+		InstallKind: state.InstallKindPortableZip,
 		Label:       "Node.js",
 		InstallDir:  paths.runtimeDir,
 		PathDir:     paths.runtimeDir,
 		Version:     strings.TrimSpace(out),
-		UsedByAgent: n.UsedByAgent,
 		State:       n.State,
 		PathStore:   n.PathStore,
 	})

@@ -145,7 +145,6 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := New()
-		a.DetectAppFn = func(context.Context) (bool, string) { return false, "" }
 		det, err := a.Detect(context.Background(), agent.RuntimeDeps{
 			ConfigHomeOverride: dir,
 			LookToolFn:         func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },

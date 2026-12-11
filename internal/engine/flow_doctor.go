@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/diagbundle"
@@ -280,13 +281,11 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		id := slot.adapter.Meta().ID
 		agentDets[id] = det
 		agRep := detect.AgentReport{
-			AgentID:        id,
-			Installed:      det.Installed,
-			Version:        det.Version,
-			BinaryPath:     det.BinaryPath,
-			CompanionFound: det.CompanionFound,
-			CompanionPath:  det.CompanionPath,
-			Configured:     det.Configured,
+			AgentID:    id,
+			Installed:  det.Installed,
+			Version:    det.Version,
+			BinaryPath: det.Location,
+			Configured: det.Configured,
 		}
 		if det.ConfigSnapshot != nil {
 			agRep.CredentialState = string(det.ConfigSnapshot.CredentialState)
@@ -315,18 +314,20 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 
 	needsInstall := false
 	if targetAdapter != nil {
-		minNode := targetAdapter.Meta().MinNodeMajor
-		needsNode := minNode > 0 && (!rep.NodeFound || rep.NodeMajor < minNode)
+		minNodeVer := targetRequiredNodeMinVersion(targetAdapter.Meta().ID)
+		needsNode := minNodeVer != "" && (!rep.NodeFound || !catalog.MeetsMinVersion(rep.NodeVersion, minNodeVer))
 		det := agentDets[targetAdapter.Meta().ID]
 		needsInstall = needsNode || det == nil || !det.Installed || det.NeedsInstall
 	} else {
-		maxMinNode := 0
+		maxMinVer := ""
 		for _, a := range adaptersToDetect {
-			if m := a.Meta().MinNodeMajor; m > maxMinNode {
-				maxMinNode = m
+			if mv := targetRequiredNodeMinVersion(a.Meta().ID); mv != "" {
+				if maxMinVer == "" || catalog.IsUpdateAvailable(maxMinVer, mv) {
+					maxMinVer = mv
+				}
 			}
 		}
-		needsNode := maxMinNode > 0 && (!rep.NodeFound || rep.NodeMajor < maxMinNode)
+		needsNode := maxMinVer != "" && (!rep.NodeFound || !catalog.MeetsMinVersion(rep.NodeVersion, maxMinVer))
 		needsInstall = needsNode || !anyInstalled
 	}
 	if needsInstall {

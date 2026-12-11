@@ -63,18 +63,17 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 	}
 
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	fakeGitBash := filepath.Join(root, "git", "bin", "bash.exe")
 
 	eng := &engine.Engine{
 		Version: "0.1.0-test",
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
-			&codex.Adapter{DetectAppFn: func(context.Context) (bool, string) { return false, "" }},
-			&claude.Adapter{
-				FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-					return fakeGitBash, true
-				},
+			codex.NewCLI(),
+			&codex.AppAdapter{
+				FileCandidatesFn: func() []string { return nil },
+				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
 			},
+			claude.NewCLI(),
 		),
 		AppHome: filepath.Join(root, "app-home"),
 		AgentHomes: map[string]string{
@@ -560,8 +559,8 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
 		t.Fatalf("failed to parse doctor --json output: %v\nraw:\n%s", err, trimmed)
 	}
-	if payload.SchemaVersion != 2 {
-		t.Fatalf("schema_version = %d, want 2", payload.SchemaVersion)
+	if payload.SchemaVersion != 3 {
+		t.Fatalf("schema_version = %d, want 3", payload.SchemaVersion)
 	}
 	if payload.Version != "0.2.0-test" {
 		t.Fatalf("version = %q, want 0.2.0-test", payload.Version)

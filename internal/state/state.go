@@ -23,8 +23,12 @@ var (
 
 const (
 	stateFileName        = "state.json"
-	CurrentSchemaVersion = 2
-	InstallKindNpm       = "npm"
+	CurrentSchemaVersion = 3
+
+	InstallKindNpm         = "npm"
+	InstallKindMSStore     = "msstore"
+	InstallKindPortableZip = "portable-zip"
+	InstallKindPortableGit = "portable-git"
 )
 
 type FutureSchemaError struct {
@@ -57,47 +61,43 @@ func (e *FutureSchemaError) Error() string {
 
 func (e *FutureSchemaError) Unwrap() error { return ErrFutureSchemaVersion }
 
+// ManagedRuntime records a managed shared runtime or recommended tool (node, git, pwsh, wt).
 type ManagedRuntime struct {
-	ID          string   `json:"id"`
-	Version     string   `json:"version,omitempty"`
-	InstallDir  string   `json:"install_dir,omitempty"`
-	PathEntries []string `json:"path_entries,omitempty"`
-	UsedBy      []string `json:"used_by,omitempty"`
-}
-
-type ManagedAgent struct {
-	ID               string    `json:"id"`
-	InstallKind      string    `json:"install_kind,omitempty"`
-	ManagedInstall   bool      `json:"managed_install,omitempty"`
-	InstallDir       string    `json:"install_dir,omitempty"`
-	PathEntries      []string  `json:"path_entries,omitempty"`
-	RequiredRuntimes []string  `json:"required_runtimes,omitempty"`
-	ConfigHome       string    `json:"config_home,omitempty"`
-	BackupDir        string    `json:"backup_dir,omitempty"`
-	CompletedSteps   []string  `json:"completed_steps,omitempty"`
-	InstalledAt      time.Time `json:"installed_at,omitempty"`
-}
-
-// ManagedCompanion records an app companion (such as Windows Codex App MSIX)
-// installed by agent-onboard without mixing it into managed filesystem Runtimes.
-type ManagedCompanion struct {
 	ID          string    `json:"id"`
-	AgentID     string    `json:"agent_id,omitempty"`
+	Version     string    `json:"version,omitempty"`
+	InstallKind string    `json:"install_kind,omitempty"`
+	InstallDir  string    `json:"install_dir,omitempty"`
 	PackageName string    `json:"package_name,omitempty"`
-	Channel     string    `json:"channel,omitempty"`
+	PathEntries []string  `json:"path_entries,omitempty"`
 	InstalledAt time.Time `json:"installed_at,omitempty"`
 }
 
+// ManagedTarget records a first-class managed AI assistant target (codex-cli, codex-app, claude-cli).
+type ManagedTarget struct {
+	ID             string    `json:"id"`
+	AuthScope      string    `json:"auth_scope,omitempty"`
+	InstallKind    string    `json:"install_kind,omitempty"`
+	ManagedInstall bool      `json:"managed_install,omitempty"`
+	InstallDir     string    `json:"install_dir,omitempty"`
+	PackageName    string    `json:"package_name,omitempty"`
+	Channel        string    `json:"channel,omitempty"`
+	PathEntries    []string  `json:"path_entries,omitempty"`
+	ConfigHome     string    `json:"config_home,omitempty"`
+	BackupDir      string    `json:"backup_dir,omitempty"`
+	CompletedSteps []string  `json:"completed_steps,omitempty"`
+	InstalledAt    time.Time `json:"installed_at,omitempty"`
+}
+
+// State is the v3 persisted installation state stored at <AppHome>/state.json.
 type State struct {
-	SchemaVersion   int                          `json:"schema_version"`
-	ToolVersion     string                       `json:"tool_version"`
-	UpdatedAt       time.Time                    `json:"updated_at"`
-	SelfBinDir      string                       `json:"self_bin_dir,omitempty"`
-	SelfPathEntries []string                     `json:"self_path_entries,omitempty"`
-	CompletedSteps  []string                     `json:"completed_steps,omitempty"`
-	Runtimes        map[string]*ManagedRuntime   `json:"runtimes,omitempty"`
-	Agents          map[string]*ManagedAgent     `json:"agents,omitempty"`
-	Companions      map[string]*ManagedCompanion `json:"companions,omitempty"`
+	SchemaVersion   int                        `json:"schema_version"`
+	ToolVersion     string                     `json:"tool_version"`
+	UpdatedAt       time.Time                  `json:"updated_at"`
+	SelfBinDir      string                     `json:"self_bin_dir,omitempty"`
+	SelfPathEntries []string                   `json:"self_path_entries,omitempty"`
+	CompletedSteps  []string                   `json:"completed_steps,omitempty"`
+	Runtimes        map[string]*ManagedRuntime `json:"runtimes,omitempty"`
+	Targets         map[string]*ManagedTarget  `json:"targets,omitempty"`
 }
 
 func AppHome() (string, error) {
@@ -128,8 +128,7 @@ func New(toolVersion string) *State {
 		SchemaVersion: CurrentSchemaVersion,
 		ToolVersion:   toolVersion,
 		Runtimes:      map[string]*ManagedRuntime{},
-		Agents:        map[string]*ManagedAgent{},
-		Companions:    map[string]*ManagedCompanion{},
+		Targets:       map[string]*ManagedTarget{},
 	}
 }
 
@@ -169,13 +168,13 @@ func parseStateBytes(home string, data []byte) (*State, error) {
 }
 
 // HasManagedDirs reports whether appHome already contains any managed subdirectories
-// (bin, runtimes, agents, companions) even when state.json is missing.
+// (bin, runtimes, agents) even when state.json is missing.
 func HasManagedDirs(appHome string) bool {
 	appHome = cleanNonEmptyPath(appHome)
 	if appHome == "" {
 		return false
 	}
-	for _, rel := range []string{"bin", "runtimes", "agents", "companions"} {
+	for _, rel := range []string{"bin", "runtimes", "agents"} {
 		if dirExists(filepath.Join(appHome, rel)) {
 			return true
 		}
@@ -183,9 +182,9 @@ func HasManagedDirs(appHome string) bool {
 	return false
 }
 
-// FallbackFromDisk reconstructs a best-effort State by scanning managed directories under appHome
-// (bin, runtimes/node, runtimes/git, agents/<id>/npm, companions) when state.json is missing or corrupt.
-func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
+// FallbackFromDisk reconstructs a best-effort v3 State by scanning managed directories under appHome
+// (bin, runtimes/node, runtimes/git, runtimes/pwsh, agents/<target_id>/npm) when state.json is missing or corrupt.
+func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 	s := New(toolVersion)
 	appHome = cleanNonEmptyPath(appHome)
 	if appHome == "" {
@@ -193,19 +192,27 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 	}
 
 	nodeDir := filepath.Join(appHome, "runtimes", "node")
-	hasNode := dirExists(nodeDir)
-	if hasNode {
+	if dirExists(nodeDir) {
 		rt := s.EnsureRuntime("node")
+		rt.InstallKind = InstallKindPortableZip
 		rt.InstallDir = nodeDir
 		s.AddRuntimePathEntry("node", nodeDir)
 	}
 
 	gitDir := filepath.Join(appHome, "runtimes", "git")
-	hasGit := dirExists(gitDir)
-	if hasGit {
+	if dirExists(gitDir) {
 		rt := s.EnsureRuntime("git")
+		rt.InstallKind = InstallKindPortableGit
 		rt.InstallDir = gitDir
 		s.AddRuntimePathEntry("git", filepath.Join(gitDir, "cmd"))
+	}
+
+	pwshDir := filepath.Join(appHome, "runtimes", "pwsh")
+	if dirExists(pwshDir) {
+		rt := s.EnsureRuntime("pwsh")
+		rt.InstallKind = InstallKindPortableZip
+		rt.InstallDir = pwshDir
+		s.AddRuntimePathEntry("pwsh", pwshDir)
 	}
 
 	if binDir := filepath.Join(appHome, "bin"); dirExists(binDir) {
@@ -218,7 +225,7 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 	}
 
 	seen := map[string]struct{}{}
-	for _, rawID := range agentIDs {
+	for _, rawID := range targetIDs {
 		id := strings.ToLower(strings.TrimSpace(rawID))
 		if id == "" {
 			continue
@@ -227,41 +234,19 @@ func FallbackFromDisk(appHome, toolVersion string, agentIDs []string) *State {
 			continue
 		}
 		seen[id] = struct{}{}
-		agentNpmDir := filepath.Join(appHome, "agents", id, "npm")
-		if !dirExists(agentNpmDir) {
+		targetNpmDir := filepath.Join(appHome, "agents", id, "npm")
+		if !dirExists(targetNpmDir) {
 			continue
 		}
-		ag := s.EnsureAgent(id)
-		ag.InstallKind = InstallKindNpm
-		ag.ManagedInstall = true
-		ag.InstallDir = agentNpmDir
-		pathEntry := agentNpmDir
-		if !isWinPath(agentNpmDir) {
-			pathEntry = filepath.Join(agentNpmDir, "bin")
+		tg := s.EnsureTarget(id)
+		tg.InstallKind = InstallKindNpm
+		tg.ManagedInstall = true
+		tg.InstallDir = targetNpmDir
+		pathEntry := targetNpmDir
+		if !isWinPath(targetNpmDir) {
+			pathEntry = filepath.Join(targetNpmDir, "bin")
 		}
-		s.AddAgentPathEntry(id, pathEntry)
-		if hasNode {
-			s.AddRuntimeUser("node", id)
-		}
-		if hasGit && id == "claude" {
-			s.AddRuntimeUser("git", id)
-		}
-	}
-	if entries, err := os.ReadDir(filepath.Join(appHome, "companions")); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			raw, rErr := os.ReadFile(filepath.Join(appHome, "companions", entry.Name()))
-			if rErr != nil {
-				continue
-			}
-			var comp ManagedCompanion
-			if json.Unmarshal(raw, &comp) == nil && strings.TrimSpace(comp.ID) != "" {
-				c := comp
-				s.Companions[c.ID] = &c
-			}
-		}
+		s.AddTargetPathEntry(id, pathEntry)
 	}
 	return s
 }
@@ -275,11 +260,8 @@ func (s *State) normalize() {
 	if s.Runtimes == nil {
 		s.Runtimes = map[string]*ManagedRuntime{}
 	}
-	if s.Agents == nil {
-		s.Agents = map[string]*ManagedAgent{}
-	}
-	if s.Companions == nil {
-		s.Companions = map[string]*ManagedCompanion{}
+	if s.Targets == nil {
+		s.Targets = map[string]*ManagedTarget{}
 	}
 	s.SelfBinDir = cleanNonEmptyPath(s.SelfBinDir)
 	s.SelfPathEntries = dedupePaths(s.SelfPathEntries)
@@ -292,32 +274,24 @@ func (s *State) normalize() {
 		if rt.ID == "" {
 			rt.ID = id
 		}
-		rt.UsedBy = dedupeStrings(rt.UsedBy)
+		rt.InstallKind = strings.TrimSpace(rt.InstallKind)
+		rt.PackageName = strings.TrimSpace(rt.PackageName)
 		rt.PathEntries = dedupePaths(rt.PathEntries)
 	}
-	for id, ag := range s.Agents {
-		if ag == nil {
-			delete(s.Agents, id)
+	for id, tg := range s.Targets {
+		if tg == nil {
+			delete(s.Targets, id)
 			continue
 		}
-		if ag.ID == "" {
-			ag.ID = id
+		if tg.ID == "" {
+			tg.ID = id
 		}
-		ag.RequiredRuntimes = dedupeStrings(ag.RequiredRuntimes)
-		ag.CompletedSteps = dedupeStrings(ag.CompletedSteps)
-		ag.PathEntries = dedupePaths(ag.PathEntries)
-	}
-	for id, comp := range s.Companions {
-		if comp == nil {
-			delete(s.Companions, id)
-			continue
-		}
-		if comp.ID == "" {
-			comp.ID = id
-		}
-		comp.AgentID = strings.TrimSpace(comp.AgentID)
-		comp.PackageName = strings.TrimSpace(comp.PackageName)
-		comp.Channel = strings.TrimSpace(comp.Channel)
+		tg.AuthScope = strings.TrimSpace(tg.AuthScope)
+		tg.InstallKind = strings.TrimSpace(tg.InstallKind)
+		tg.PackageName = strings.TrimSpace(tg.PackageName)
+		tg.Channel = strings.TrimSpace(tg.Channel)
+		tg.CompletedSteps = dedupeStrings(tg.CompletedSteps)
+		tg.PathEntries = dedupePaths(tg.PathEntries)
 	}
 }
 
@@ -340,40 +314,7 @@ func Save(home string, s *State) error {
 	if err != nil {
 		return fmt.Errorf(i18n.T("序列化状态失败：%w", "failed to serialize state: %w"), err)
 	}
-	if err := fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	syncCompanionMarkers(home, s.Companions)
-	return nil
-}
-
-func syncCompanionMarkers(home string, companions map[string]*ManagedCompanion) {
-	dir := filepath.Join(home, "companions")
-	if len(companions) == 0 {
-		_ = os.RemoveAll(dir)
-		return
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	active := map[string]struct{}{}
-	for id, comp := range companions {
-		if comp == nil || strings.TrimSpace(id) == "" {
-			continue
-		}
-		name := id + ".json"
-		active[name] = struct{}{}
-		if raw, err := json.Marshal(comp); err == nil {
-			_ = fsutil.AtomicWriteFile(filepath.Join(dir, name), append(raw, '\n'), 0o600)
-		}
-	}
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if _, ok := active[e.Name()]; !ok {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
-			}
-		}
-	}
+	return fsutil.AtomicWriteFile(statePath, append(data, '\n'), 0o600)
 }
 
 func (s *State) MarkStep(step string) { s.CompletedSteps = appendUniqueString(s.CompletedSteps, step) }
@@ -381,22 +322,30 @@ func (s *State) AddSelfPathEntry(e string) {
 	s.SelfPathEntries = appendUniquePath(s.SelfPathEntries, e)
 }
 
-func (s *State) EnsureAgent(id string) *ManagedAgent {
+func (s *State) EnsureTarget(id string) *ManagedTarget {
 	if id = strings.TrimSpace(id); id == "" {
 		return nil
 	}
-	if s.Agents == nil {
-		s.Agents = map[string]*ManagedAgent{}
+	if s.Targets == nil {
+		s.Targets = map[string]*ManagedTarget{}
 	}
-	if ag := s.Agents[id]; ag != nil {
-		if ag.ID == "" {
-			ag.ID = id
+	if tg := s.Targets[id]; tg != nil {
+		if tg.ID == "" {
+			tg.ID = id
 		}
-		return ag
+		return tg
 	}
-	ag := &ManagedAgent{ID: id}
-	s.Agents[id] = ag
-	return ag
+	tg := &ManagedTarget{ID: id}
+	s.Targets[id] = tg
+	return tg
+}
+
+func (s *State) HasManagedTarget(id string) bool {
+	if s == nil {
+		return false
+	}
+	tg := s.Targets[strings.TrimSpace(id)]
+	return tg != nil && tg.ManagedInstall
 }
 
 func (s *State) EnsureRuntime(id string) *ManagedRuntime {
@@ -417,37 +366,9 @@ func (s *State) EnsureRuntime(id string) *ManagedRuntime {
 	return rt
 }
 
-func (s *State) AddRuntimeUser(runtimeID, agentID string) {
-	runtimeID, agentID = strings.TrimSpace(runtimeID), strings.TrimSpace(agentID)
-	if runtimeID == "" || agentID == "" {
-		return
-	}
-	rt := s.EnsureRuntime(runtimeID)
-	rt.UsedBy = appendUniqueString(rt.UsedBy, agentID)
-	if ag := s.Agents[agentID]; ag != nil {
-		ag.RequiredRuntimes = appendUniqueString(ag.RequiredRuntimes, runtimeID)
-	}
-}
-
-func (s *State) RemoveRuntimeUser(runtimeID, agentID string) int {
-	runtimeID, agentID = strings.TrimSpace(runtimeID), strings.TrimSpace(agentID)
-	if runtimeID == "" || agentID == "" {
-		return 0
-	}
-	if ag := s.Agents[agentID]; ag != nil {
-		ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
-	}
-	rt := s.Runtimes[runtimeID]
-	if rt == nil {
-		return 0
-	}
-	rt.UsedBy = removeString(rt.UsedBy, agentID)
-	return len(rt.UsedBy)
-}
-
-func (s *State) AddAgentPathEntry(agentID, entry string) {
-	if ag := s.EnsureAgent(agentID); ag != nil {
-		ag.PathEntries = appendUniquePath(ag.PathEntries, entry)
+func (s *State) AddTargetPathEntry(targetID, entry string) {
+	if tg := s.EnsureTarget(targetID); tg != nil {
+		tg.PathEntries = appendUniquePath(tg.PathEntries, entry)
 	}
 }
 
@@ -457,70 +378,28 @@ func (s *State) AddRuntimePathEntry(runtimeID, entry string) {
 	}
 }
 
-func (s *State) MarkAgentStep(agentID, step string) {
-	if ag := s.EnsureAgent(agentID); ag != nil {
-		ag.CompletedSteps = appendUniqueString(ag.CompletedSteps, step)
+func (s *State) MarkTargetStep(targetID, step string) {
+	if tg := s.EnsureTarget(targetID); tg != nil {
+		tg.CompletedSteps = appendUniqueString(tg.CompletedSteps, step)
 	}
 	s.MarkStep(step)
 }
 
-func (s *State) RemoveAgent(agentID string) {
-	if agentID = strings.TrimSpace(agentID); agentID == "" {
+func (s *State) RemoveTarget(targetID string) {
+	if targetID = strings.TrimSpace(targetID); targetID == "" {
 		return
 	}
-	for _, rt := range s.Runtimes {
-		if rt != nil {
-			rt.UsedBy = removeString(rt.UsedBy, agentID)
-		}
-	}
-	delete(s.Agents, agentID)
+	delete(s.Targets, targetID)
 }
 
 func (s *State) RemoveRuntime(runtimeID string) {
 	if runtimeID = strings.TrimSpace(runtimeID); runtimeID == "" {
 		return
 	}
-	for _, ag := range s.Agents {
-		if ag != nil {
-			ag.RequiredRuntimes = removeString(ag.RequiredRuntimes, runtimeID)
-		}
-	}
 	delete(s.Runtimes, runtimeID)
 }
 
-func (s *State) EnsureCompanion(id string) *ManagedCompanion {
-	if id = strings.TrimSpace(id); id == "" {
-		return nil
-	}
-	if s.Companions == nil {
-		s.Companions = map[string]*ManagedCompanion{}
-	}
-	if comp := s.Companions[id]; comp != nil {
-		if comp.ID == "" {
-			comp.ID = id
-		}
-		return comp
-	}
-	comp := &ManagedCompanion{ID: id}
-	s.Companions[id] = comp
-	return comp
-}
-
-func (s *State) RemoveCompanion(id string) {
-	if id = strings.TrimSpace(id); id == "" {
-		return
-	}
-	delete(s.Companions, id)
-}
-
-func (s *State) HasManagedCompanion(id string) bool {
-	if s == nil {
-		return false
-	}
-	return s.Companions[strings.TrimSpace(id)] != nil
-}
-
-func (s *State) exclusivePaths(target []string, skipAgent, skipRuntime string) []string {
+func (s *State) exclusivePaths(target []string, skipTarget, skipRuntime string) []string {
 	if len(target) == 0 {
 		return nil
 	}
@@ -528,9 +407,9 @@ func (s *State) exclusivePaths(target []string, skipAgent, skipRuntime string) [
 	if bin := cleanNonEmptyPath(s.SelfBinDir); bin != "" {
 		kept = append(kept, bin)
 	}
-	for id, ag := range s.Agents {
-		if ag != nil && id != skipAgent {
-			kept = append(kept, ag.PathEntries...)
+	for id, tg := range s.Targets {
+		if tg != nil && id != skipTarget {
+			kept = append(kept, tg.PathEntries...)
 		}
 	}
 	for id, rt := range s.Runtimes {
@@ -547,10 +426,10 @@ func (s *State) exclusivePaths(target []string, skipAgent, skipRuntime string) [
 	return out
 }
 
-func (s *State) ExclusivePathEntriesForAgent(agentID string) []string {
-	agentID = strings.TrimSpace(agentID)
-	if ag := s.Agents[agentID]; ag != nil {
-		return s.exclusivePaths(ag.PathEntries, agentID, "")
+func (s *State) ExclusivePathEntriesForTarget(targetID string) []string {
+	targetID = strings.TrimSpace(targetID)
+	if tg := s.Targets[targetID]; tg != nil {
+		return s.exclusivePaths(tg.PathEntries, targetID, "")
 	}
 	return nil
 }
@@ -578,9 +457,9 @@ func (s *State) AllTrackedPathEntries() []string {
 			}
 		}
 	}
-	for _, ag := range s.Agents {
-		if ag != nil {
-			for _, p := range ag.PathEntries {
+	for _, tg := range s.Targets {
+		if tg != nil {
+			for _, p := range tg.PathEntries {
 				all = appendUniquePath(all, p)
 			}
 		}
@@ -633,14 +512,6 @@ func appendUniqueString(list []string, item string) []string {
 		return list
 	}
 	return append(list, item)
-}
-
-func removeString(list []string, target string) []string {
-	out := slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == target })
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func dedupeStrings(list []string) []string {

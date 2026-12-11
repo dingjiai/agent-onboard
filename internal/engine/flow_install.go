@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -18,6 +18,19 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
+
+func targetRequiredNodeMinVersion(targetID string) string {
+	recipe, ok := catalog.GetTargetRecipe(targetID)
+	if !ok {
+		return ""
+	}
+	for _, dep := range recipe.RequiredDeps {
+		if dep.ComponentID == catalog.ComponentNode {
+			return strings.TrimSpace(dep.MinVersion)
+		}
+	}
+	return ""
+}
 
 // RunOnboarding executes the novice onboarding wizard with fail-fast upfront key/protocol
 // validation BEFORE any lengthy runtime/CLI downloads, followed by one-key workspace launch.
@@ -68,7 +81,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 			i18n.Tf("agent-onboard — %s 一键上手工具", "agent-onboard — %s Quick Onboarding", meta.DisplayName),
 			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 智能优选高速源", "Version %s | Open Source · No Admin", e.Version),
 		)
-		if meta.MinNodeMajor > 0 {
+		if targetRequiredNodeMinVersion(meta.ID) != "" {
 			e.UI.Info(i18n.Tf(
 				"接下来将自动完成：环境体检 → 前置校验 Key 与选模 → 自动安装 Node.js / %s 并写入配置。",
 				"Steps: Environment check -> Validate API Key & model -> Install Node.js / %s -> Write config.",
@@ -112,9 +125,10 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(e.resolvedTargetOS(rep), "windows") && meta.NeedsGitBash && det != nil && det.CompanionFound &&
-		isInsideDir(det.CompanionPath, install.RuntimeDir(e.AppHome, "git")) {
-		prep.writeOpts.GitBashPath = det.CompanionPath
+	if strings.EqualFold(e.resolvedTargetOS(rep), "windows") && meta.ID == catalog.ComponentClaudeCLI {
+		if managedBash := e.managedGitBashForWrite("windows", true); managedBash != "" {
+			prep.writeOpts.GitBashPath = managedBash
+		}
 	}
 	writeRes, err := e.commitConfiguration(adapter, prep)
 	if err != nil {
@@ -127,12 +141,16 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	return nil
 }
 
-// RunInstallWithOptions detects missing components and installs portable runtimes and the selected agent CLI.
+// RunInstallWithOptions detects missing components and installs required runtimes and the selected target.
 func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions) (*detect.Report, error) {
 	var rep *detect.Report
 	err := e.withInstanceLock(func() error {
 		adapter, err := e.resolveTargetAgent(opts.Agent, true)
 		if err != nil {
+			return err
+		}
+		if adapter.Meta().Kind == catalog.TargetKindApp {
+			_, err = e.installStoreAppComponent(ctx, adapter.Meta().ID)
 			return err
 		}
 		var dets map[string]*agent.DetectResult
@@ -152,10 +170,9 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 }
 
 // ensureAgentBaselineAfterInstall idempotently initializes credential-free platform
-// defaults (e.g. Claude Git Bash path / hasCompletedOnboarding, Codex Windows sandbox)
-// after standalone install flows. Errors (such as corrupt pre-existing user configs)
-// emit a warning rather than failing an already-completed CLI installation.
-func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult) {
+// defaults (e.g. Claude hasCompletedOnboarding & existing Git Bash path, Codex Windows sandbox)
+// after standalone install flows.
+func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *detect.Report, _ *agent.DetectResult) {
 	if adapter == nil {
 		return
 	}
@@ -175,11 +192,12 @@ func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *det
 	}
 
 	var gitBashPath string
-	if strings.EqualFold(targetOS, "windows") && meta.NeedsGitBash {
-		if det != nil && det.CompanionFound && strings.TrimSpace(det.CompanionPath) != "" {
-			gitBashPath = strings.TrimSpace(det.CompanionPath)
-		} else {
-			gitBashPath = e.managedGitBashForWrite(targetOS, meta.NeedsGitBash)
+	if strings.EqualFold(targetOS, "windows") && meta.ID == catalog.ComponentClaudeCLI {
+		gitBashPath = e.managedGitBashForWrite(targetOS, true)
+		if gitBashPath == "" {
+			if gp := e.ProbeComponent(context.Background(), catalog.ComponentGit); gp.Installed && strings.EqualFold(filepath.Base(gp.Location), "bash.exe") {
+				gitBashPath = gp.Location
+			}
 		}
 	}
 
@@ -198,24 +216,32 @@ func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *det
 	if res == nil || len(res.WrittenPaths) == 0 {
 		return
 	}
-	e.recordAgentBackupDir(adapter, deps, res.BackupDir)
+	e.recordTargetBackupDir(adapter, deps, res.BackupDir)
 	e.UI.OK(i18n.Tf("已初始化 %s 平台底座配置（卸载时自动还原）", "Initialized %s baseline configuration (automatically reverted on uninstall)", meta.DisplayName))
 }
 
-func (e *Engine) recordAgentBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
+func (e *Engine) recordTargetBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
 	if backupDir == "" || adapter == nil {
 		return
 	}
 	if st, stErr := e.loadOrRecoverState(); stErr == nil && st != nil {
-		ag := st.EnsureAgent(adapter.Meta().ID)
-		if ag.ConfigHome == "" {
+		tg := st.EnsureTarget(adapter.Meta().ID)
+		if tg.AuthScope == "" {
+			tg.AuthScope = authScopeForAdapter(adapter)
+		}
+		if tg.ConfigHome == "" {
 			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-				ag.ConfigHome = cfgHome
+				tg.ConfigHome = cfgHome
 			}
 		}
-		ag.BackupDir = backupDir
+		tg.BackupDir = backupDir
 		_ = state.Save(e.AppHome, st)
 	}
+}
+
+// recordAgentBackupDir is an internal alias for recordTargetBackupDir.
+func (e *Engine) recordAgentBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
+	e.recordTargetBackupDir(adapter, deps, backupDir)
 }
 
 func (e *Engine) progressLogger(label string) func(done, total int64) {
@@ -234,7 +260,7 @@ func (e *Engine) progressLogger(label string) func(done, total int64) {
 
 func (e *Engine) recordManagedRuntimePath(
 	st *state.State,
-	runtimeName, installDir, pathDir, version, agentID string,
+	runtimeName, installDir, pathDir, version string,
 	added []string,
 ) error {
 	rt := st.EnsureRuntime(runtimeName)
@@ -246,7 +272,6 @@ func (e *Engine) recordManagedRuntimePath(
 		st.AddRuntimePathEntry(runtimeName, p)
 	}
 	st.AddRuntimePathEntry(runtimeName, pathDir)
-	st.AddRuntimeUser(runtimeName, agentID)
 	return state.Save(e.AppHome, st)
 }
 
@@ -287,7 +312,6 @@ func (e *Engine) installOrUpgradeManagedNode(
 	nodeInst := &install.NodeInstaller{
 		AppHome:        e.AppHome,
 		State:          st,
-		UsedByAgent:    meta.ID,
 		MirrorBaseURL:  e.NodeMirrorBase,
 		HTTPClient:     client,
 		ProxyConfig:    &proxyCfg,
@@ -298,7 +322,6 @@ func (e *Engine) installOrUpgradeManagedNode(
 		RequiredEngine: requiredEngine,
 		Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
 	}
-	// NodeInstaller.Install already calls AddRuntimeUser("node", meta.ID) and state.Save.
 	return nodeInst.Install(ctx)
 }
 
@@ -314,7 +337,7 @@ func (e *Engine) runInstallForAgent(
 	}
 	meta := adapter.Meta()
 	st.MarkStep("doctor")
-	st.MarkAgentStep(meta.ID, "doctor")
+	st.MarkTargetStep(meta.ID, "doctor")
 
 	userStore := e.userPathStore()
 	machineStore := e.machinePathStore()
@@ -339,12 +362,12 @@ func (e *Engine) runInstallForAgent(
 		}
 	}
 
-	minNode := meta.MinNodeMajor
-	managedNodeDir := install.RuntimeDir(e.AppHome, "node")
+	minNodeVer := targetRequiredNodeMinVersion(meta.ID)
+	managedNodeDir := install.RuntimeDir(e.AppHome, catalog.ComponentNode)
 	managedAgentDir := e.managedInstallDirForAdapter(adapter)
 	usingManagedNode := false
 
-	if minNode > 0 {
+	if minNodeVer != "" {
 		var requiredEngine string
 		needNpmInstall := meta.NpmPackage != "" && (det == nil || !det.Installed || det.NeedsInstall)
 		if needNpmInstall && (e.Runner == nil || strings.TrimSpace(e.NpmRegistry) != "") {
@@ -353,7 +376,7 @@ func (e *Engine) runInstallForAgent(
 			}
 		}
 
-		needNodeInstall := !rep.NodeFound || rep.NodeMajor < minNode
+		needNodeInstall := !rep.NodeFound || !catalog.MeetsMinVersion(rep.NodeVersion, minNodeVer)
 		needNodeUpgrade := false
 		if !needNodeInstall && requiredEngine != "" {
 			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, rep.NodeVersion); parseOK && !matched {
@@ -379,7 +402,7 @@ func (e *Engine) runInstallForAgent(
 				return rep, det, err
 			}
 			usingManagedNode = true
-			nodeRT := st.EnsureRuntime("node")
+			nodeRT := st.EnsureRuntime(catalog.ComponentNode)
 			nodeDir := nodeRT.InstallDir
 			if nodeDir == "" {
 				nodeDir = managedNodeDir
@@ -407,7 +430,7 @@ func (e *Engine) runInstallForAgent(
 		} else {
 			if isInsideDir(rep.NodePath, managedNodeDir) {
 				usingManagedNode = true
-				added, addErr := install.AddUserPathEntries(userStore, []string{managedNodeDir})
+				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeDir})
 				if addErr != nil {
 					return rep, det, &ui.UserError{
 						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
@@ -416,7 +439,7 @@ func (e *Engine) runInstallForAgent(
 						Err:   addErr,
 					}
 				}
-				if err := e.recordManagedRuntimePath(st, "node", managedNodeDir, managedNodeDir, rep.NodeVersion, meta.ID, added); err != nil {
+				if err := e.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeDir, rep.NodeVersion, added); err != nil {
 					return rep, det, err
 				}
 				if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
@@ -432,68 +455,7 @@ func (e *Engine) runInstallForAgent(
 	}
 
 	if det == nil {
-		det = &agent.DetectResult{AgentID: meta.ID, NeedsInstall: true}
-	}
-
-	// Wave 5 (B3): Auto-host domestic-mirror portable Git Bash on Windows when required by agent (e.g. Claude Code).
-	managedGitDir := install.RuntimeDir(e.AppHome, "git")
-	if targetOS == "windows" && meta.NeedsGitBash {
-		if !det.CompanionFound {
-			e.UI.Info(i18n.T("正在下载并配置便携版 Git Bash（自动优选高速源 · 免管理员权限）...", "Downloading and setting up portable Git Bash (no admin privileges required)..."))
-			targetArch := ""
-			if rep != nil {
-				targetArch = rep.OS.GOARCH
-			}
-			gitInst := &install.GitInstaller{
-				AppHome:        e.AppHome,
-				State:          st,
-				UsedByAgent:    meta.ID,
-				MirrorBaseURL:  e.GitMirrorBase,
-				ExpectedSHA256: e.GitSHA256Override,
-				HTTPClient:     dlClient,
-				ProxyConfig:    &proxyCfg,
-				PathStore:      userStore,
-				Runner:         e.Runner,
-				ExtractFn:      e.GitExtractFn,
-				TargetOS:       targetOS,
-				TargetArch:     targetArch,
-				Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
-			}
-			if err := gitInst.Install(ctx); err != nil {
-				if ctx.Err() != nil {
-					return rep, det, err
-				}
-				e.UI.Warn(i18n.Tf(
-					"自动配置便携版 Git Bash 未成功（%v），将继续完成 %s 安装；稍后手动安装 Git for Windows 即可使用。",
-					"Portable Git Bash setup failed (%v); continuing %s installation. Install Git for Windows manually later.",
-					err, meta.DisplayName,
-				))
-			} else {
-				bashExe := install.GitBashPath(e.AppHome)
-				det.CompanionFound = true
-				det.CompanionPath = bashExe
-				det.InstallNotice = nil
-				det.ExtraNotes = nil
-				ag := st.EnsureAgent(meta.ID)
-				if !slices.Contains(ag.RequiredRuntimes, "git") {
-					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
-				}
-				if err := state.Save(e.AppHome, st); err != nil {
-					return rep, det, err
-				}
-				e.UI.OK(i18n.T("便携版 Git Bash 安装并校验通过：", "Portable Git Bash installed and verified: ") + bashExe)
-			}
-		} else if isInsideDir(det.CompanionPath, managedGitDir) {
-			gitCmdDir := install.GitCmdDir(e.AppHome)
-			if added, addErr := install.AddUserPathEntries(userStore, []string{gitCmdDir}); addErr == nil {
-				ag := st.EnsureAgent(meta.ID)
-				if !slices.Contains(ag.RequiredRuntimes, "git") {
-					ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
-				}
-				_ = e.recordManagedRuntimePath(st, "git", managedGitDir, gitCmdDir, install.PinnedGitVersion, meta.ID, added)
-			}
-			e.UI.OK(i18n.T("复用托管便携版 Git Bash：", "Reusing managed portable Git Bash: ") + det.CompanionPath)
-		}
+		det = &agent.DetectResult{TargetID: meta.ID, NeedsInstall: true}
 	}
 
 	deps := e.agentRuntimeDeps(adapter, dlClient, proxyConfigPtr(proxyCfg), targetOS, nil)
@@ -514,40 +476,36 @@ func (e *Engine) runInstallForAgent(
 	}
 
 	if needInstall {
-		ag := st.EnsureAgent(meta.ID)
-		if ag.ConfigHome == "" {
+		tg := st.EnsureTarget(meta.ID)
+		if tg.AuthScope == "" {
+			tg.AuthScope = authScopeForAdapter(adapter)
+		}
+		if tg.ConfigHome == "" {
 			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-				ag.ConfigHome = cfgHome
+				tg.ConfigHome = cfgHome
 			}
 		}
-		if usingManagedNode {
-			st.AddRuntimeUser("node", meta.ID)
-		}
-		if det.CompanionFound && isInsideDir(det.CompanionPath, managedGitDir) {
-			st.AddRuntimeUser("git", meta.ID)
-			if !slices.Contains(ag.RequiredRuntimes, "git") {
-				ag.RequiredRuntimes = append(ag.RequiredRuntimes, "git")
-			}
-		}
-		st.MarkAgentStep(meta.ID, "install")
+		st.MarkTargetStep(meta.ID, "install")
 		if err := state.Save(e.AppHome, st); err != nil {
 			return rep, det, err
 		}
 		e.UI.OK(meta.DisplayName + i18n.T(" 安装并自检通过", " installed and verified"))
 
-		expectedBinDir := ag.InstallDir
+		expectedBinDir := tg.InstallDir
 		if expectedBinDir == "" {
 			expectedBinDir = managedAgentDir
 		}
 		if targetOS != "windows" && expectedBinDir != "" {
 			expectedBinDir = filepath.Join(expectedBinDir, "bin")
 		}
-		if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, expectedBinDir, machineStore, userStore); shadowed {
-			e.UI.Warn(i18n.Tf(
-				"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
-				"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",
-				meta.BinaryName, shadow,
-			))
+		if meta.BinaryName != "" && expectedBinDir != "" {
+			if shadow, shadowed := install.CheckPathShadowingWithStores(meta.BinaryName, expectedBinDir, machineStore, userStore); shadowed {
+				e.UI.Warn(i18n.Tf(
+					"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
+					"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",
+					meta.BinaryName, shadow,
+				))
+			}
 		}
 		det.Installed = true
 		det.NeedsInstall = false
@@ -561,7 +519,7 @@ func (e *Engine) runInstallForAgent(
 			rep.Agents[meta.ID] = ar
 		}
 	} else {
-		if managedAgentDir != "" && isInsideDir(det.BinaryPath, managedAgentDir) {
+		if managedAgentDir != "" && isInsideDir(det.Location, managedAgentDir) && meta.BinaryName != "" {
 			binDir := managedAgentDir
 			if targetOS != "windows" {
 				binDir = filepath.Join(managedAgentDir, "bin")
@@ -589,7 +547,7 @@ func (e *Engine) runInstallForAgent(
 	}
 
 	st.MarkStep("install")
-	st.MarkAgentStep(meta.ID, "install")
+	st.MarkTargetStep(meta.ID, "install")
 	if err := state.Save(e.AppHome, st); err != nil {
 		return rep, det, err
 	}
@@ -610,7 +568,7 @@ func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
 		return ""
 	}
 	return i18n.Tf(
-		"如需再配置 %s，重新双击 agent-onboard 即可，便携 Node.js 会自动复用。",
+		"如需再配置 %s，重新运行 agent-onboard 即可，便携 Node.js 会自动复用。",
 		"To set up %s later, just run agent-onboard again; portable Node.js will be reused automatically.",
 		strings.Join(others, " / "),
 	)
@@ -661,13 +619,6 @@ func (e *Engine) printWrapUpForAgent(
 			e.UI.Printf("   • %s\n", trimmed)
 		}
 	}
-	if det != nil && det.CompanionFound && len(hints.CompanionLines) > 0 {
-		for _, line := range hints.CompanionLines {
-			if trimmed := strings.TrimSpace(line); trimmed != "" {
-				e.UI.Printf("   • %s\n", trimmed)
-			}
-		}
-	}
 
 	if len(hints.PrereqWarnings) > 0 {
 		e.UI.Println()
@@ -681,25 +632,13 @@ func (e *Engine) printWrapUpForAgent(
 
 	suffix := ""
 	if def := e.registry().Default(); def != nil && meta.ID != def.Meta().ID {
-		suffix = " --agent " + meta.ID
+		suffix = " --target " + meta.ID
 	}
 	e.UI.Println(i18n.T("\n3. 常用命令：", "\n3. Useful commands:"))
 	e.UI.Printf(i18n.T("   • 真实发一条消息验活：agent-onboard verify%s\n", "   • Live chat verification: agent-onboard verify%s\n"), suffix)
 	e.UI.Printf(i18n.T("   • 更换 Key/地址/模型 ：agent-onboard configure%s\n", "   • Change Key/URL/Model:   agent-onboard configure%s\n"), suffix)
 	e.UI.Printf(i18n.T("   • 还原配置或彻底卸载：agent-onboard uninstall%s\n", "   • Restore or uninstall:   agent-onboard uninstall%s\n"), suffix)
 	e.UI.Println(i18n.T("   • 检查工具自身新版本：agent-onboard update", "   • Check for updates:      agent-onboard update"))
-
-	companionTitle := strings.TrimSpace(hints.CompanionTitle)
-	if (det == nil || !det.CompanionFound) && companionTitle != "" && len(hints.CompanionLines) > 0 {
-		e.UI.Printf(i18n.T("\n4. %s：\n", "\n4. %s:\n"), companionTitle)
-		for _, line := range hints.CompanionLines {
-			e.UI.Println("   " + line)
-		}
-		if otherNote := e.otherAgentsWrapUpLine(meta.ID); otherNote != "" {
-			e.UI.Println("   • " + otherNote)
-		}
-		return
-	}
 
 	if otherNote := e.otherAgentsWrapUpLine(meta.ID); otherNote != "" {
 		e.UI.Println(i18n.T("\n4. 补充说明：", "\n4. Additional notes:"))

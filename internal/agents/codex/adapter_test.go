@@ -31,14 +31,14 @@ func (m *memPathStore) Broadcast() error     { return nil }
 func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	a := New()
 	meta := a.Meta()
-	if meta.ID != "codex" || meta.DisplayName != "Codex CLI" || meta.BinaryName != "codex" {
+	if meta.ID != "codex-cli" || meta.DisplayName != "Codex CLI" || meta.BinaryName != "codex" {
 		t.Fatalf("unexpected meta identity: %+v", meta)
 	}
-	if meta.ManagedSubdir != "agents/codex/npm" {
-		t.Fatalf("ManagedSubdir = %q, want agents/codex/npm", meta.ManagedSubdir)
+	if meta.ManagedSubdir != "agents/codex-cli/npm" {
+		t.Fatalf("ManagedSubdir = %q, want agents/codex-cli/npm", meta.ManagedSubdir)
 	}
-	if meta.MinNodeMajor != 18 {
-		t.Fatalf("MinNodeMajor = %d, want 18", meta.MinNodeMajor)
+	if meta.AuthScope != "codex" {
+		t.Fatalf("AuthScope = %q, want codex", meta.AuthScope)
 	}
 	if meta.Protocol != provider.ProtocolOpenAIResponses {
 		t.Fatalf("Protocol = %q, want %q", meta.Protocol, provider.ProtocolOpenAIResponses)
@@ -51,16 +51,6 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	}
 	if !meta.SupportsLiveVerify {
 		t.Fatalf("expected SupportsLiveVerify=true")
-	}
-	if meta.Companion == nil || meta.Companion.ID != CompanionAppID || meta.Companion.Name != "Codex App" || len(meta.Companion.ManualGuide) == 0 {
-		t.Fatalf("unexpected Meta.Companion: %+v", meta.Companion)
-	}
-
-	aWithStub := &Adapter{
-		DetectAppFn: func(context.Context) (bool, string) { return true, `C:\Apps\Codex.exe` },
-	}
-	if found, loc := aWithStub.DetectCompanion(context.Background()); !found || loc != `C:\Apps\Codex.exe` {
-		t.Fatalf("DetectCompanion = (%v, %q), want (true, C:\\Apps\\Codex.exe)", found, loc)
 	}
 
 	overrideDir := filepath.Join(t.TempDir(), "custom-codex")
@@ -89,9 +79,9 @@ func TestCodexAdapterDetect(t *testing.T) {
 	a := New()
 	appHome := t.TempDir()
 	cfgHome := t.TempDir()
-	wantPrefix := filepath.Join(appHome, "agents", "codex", "npm")
+	wantPrefix := filepath.Join(appHome, "agents", "codex-cli", "npm")
 
-	// Case 1: Missing CLI, missing desktop app, unconfigured.
+	// Case 1: Missing CLI, unconfigured.
 	det1, err := a.Detect(context.Background(), agent.RuntimeDeps{
 		AppHome:            appHome,
 		ConfigHomeOverride: cfgHome,
@@ -104,21 +94,15 @@ func TestCodexAdapterDetect(t *testing.T) {
 			}
 			return "", "", false
 		},
-		DetectAppFn: func(_ context.Context) (bool, string) {
-			return false, ""
-		},
 	}, nil)
 	if err != nil {
 		t.Fatalf("Detect missing: %v", err)
 	}
-	if det1.Installed || !det1.NeedsInstall || det1.CompanionFound || det1.Configured {
+	if det1.Installed || !det1.NeedsInstall || det1.Configured {
 		t.Fatalf("unexpected DetectResult (missing): %+v", det1)
 	}
-	if len(det1.CheckItems) != 2 {
-		t.Fatalf("expected 2 CheckItems, got %+v", det1.CheckItems)
-	}
-	if det1.InstallNotice == nil || det1.InstallNotice.Status != detect.StatusWarn || !strings.Contains(det1.InstallNotice.Detail, "未检测到 Codex App") {
-		t.Fatalf("unexpected InstallNotice (missing): %+v", det1.InstallNotice)
+	if len(det1.CheckItems) != 1 {
+		t.Fatalf("expected 1 CheckItem, got %+v", det1.CheckItems)
 	}
 
 	// Write valid config so Configured becomes true.
@@ -131,25 +115,19 @@ func TestCodexAdapterDetect(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Case 2: Installed CLI, desktop app found, configured.
+	// Case 2: Installed managed CLI, configured.
 	det2, err := a.Detect(context.Background(), agent.RuntimeDeps{
 		AppHome:            appHome,
 		ConfigHomeOverride: cfgHome,
 		LookToolFn: func(_ context.Context, _ string, _ []string, _ string) (string, string, bool) {
 			return filepath.Join(wantPrefix, "codex.cmd"), "0.99.0", true
 		},
-		DetectAppFn: func(_ context.Context) (bool, string) {
-			return true, `C:\Apps\Codex.exe`
-		},
 	}, &detect.Report{NodeFound: true, NodeMajor: 22})
 	if err != nil {
 		t.Fatalf("Detect installed: %v", err)
 	}
-	if !det2.Installed || det2.NeedsInstall || det2.Version != "0.99.0" || !det2.CompanionFound || !det2.Configured {
+	if !det2.Installed || !det2.Managed || det2.NeedsInstall || det2.Version != "0.99.0" || !det2.Configured {
 		t.Fatalf("unexpected DetectResult (installed): %+v", det2)
-	}
-	if det2.InstallNotice == nil || det2.InstallNotice.Status != detect.StatusPass || !strings.Contains(det2.InstallNotice.Detail, "已检测到 Codex App") {
-		t.Fatalf("unexpected InstallNotice (found): %+v", det2.InstallNotice)
 	}
 }
 
@@ -171,7 +149,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 			ran = true
 			return "", nil
 		},
-	}, &agent.DetectResult{Installed: true, NeedsInstall: false, BinaryPath: filepath.Join(t.TempDir(), "codex.exe")}, state.New("test"))
+	}, &agent.DetectResult{Installed: true, NeedsInstall: false, Location: filepath.Join(t.TempDir(), "codex.exe")}, state.New("test"))
 	if err != nil {
 		t.Fatalf("Install skip external: %v", err)
 	}
@@ -213,7 +191,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 
-	expectedDir := filepath.Join(appHome, "agents", "codex", "npm")
+	expectedDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
 	if len(seenArgs) < 2 {
 		t.Fatalf("expected npm install + --version calls, got %v", seenArgs)
 	}
@@ -222,15 +200,12 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		t.Fatalf("unexpected npm install args: %v", seenArgs[0])
 	}
 
-	ag := st.Agents["codex"]
-	if ag == nil || !ag.ManagedInstall || ag.InstallDir != expectedDir || ag.ConfigHome != filepath.Clean(cfgHome) {
-		t.Fatalf("unexpected state.Agents[codex]: %+v", ag)
+	tg := st.Targets["codex-cli"]
+	if tg == nil || !tg.ManagedInstall || tg.InstallDir != expectedDir || tg.ConfigHome != filepath.Clean(cfgHome) || tg.AuthScope != AuthScope {
+		t.Fatalf("unexpected state.Targets[codex-cli]: %+v", tg)
 	}
-	if !slices.Contains(st.Runtimes["node"].UsedBy, "codex") {
-		t.Fatalf("expected codex registered in node runtime UsedBy: %v", st.Runtimes["node"].UsedBy)
-	}
-	if !slices.Contains(ag.CompletedSteps, "install") {
-		t.Fatalf("expected codex install step recorded")
+	if !slices.Contains(tg.CompletedSteps, "install") {
+		t.Fatalf("expected codex-cli install step recorded")
 	}
 
 	// 3. Reconcile when already installed INSIDE managed prefix repairs .ps1/.cmd/PATH without invoking npm.
@@ -254,7 +229,7 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		}, &agent.DetectResult{
 			Installed:    true,
 			NeedsInstall: false,
-			BinaryPath:   filepath.Join(expectedDir, "codex.cmd"),
+			Location:     filepath.Join(expectedDir, "codex.cmd"),
 		}, repairSt); err != nil {
 			t.Fatalf("Install reconcile: %v", err)
 		}
@@ -319,30 +294,21 @@ func TestCodexAdapterWrapUpHints(t *testing.T) {
 	a := New()
 
 	info1 := a.WrapUpHints(
-		&agent.DetectResult{CompanionFound: false},
+		&agent.DetectResult{},
 		&config.WriteResult{AppliedDefaults: []string{WindowsSandboxDefaultKey}},
 	)
 	if info1.LaunchCommand != "codex" {
 		t.Fatalf("LaunchCommand = %q, want codex", info1.LaunchCommand)
 	}
-	if info1.CompanionTitle != "如需图形界面（Codex App）" {
-		t.Fatalf("CompanionTitle = %q, want 如需图形界面（Codex App）", info1.CompanionTitle)
-	}
 	if len(info1.ExtraLaunchNotes) != 1 || info1.ExtraLaunchNotes[0] != windowsSandboxWrapUpHint {
 		t.Fatalf("ExtraLaunchNotes = %v, want [%q]", info1.ExtraLaunchNotes, windowsSandboxWrapUpHint)
 	}
-	if len(info1.CompanionLines) != len(CodexAppManualGuide()) {
-		t.Fatalf("expected CodexAppManualGuide lines, got %v", info1.CompanionLines)
-	}
 
 	info2 := a.WrapUpHints(
-		&agent.DetectResult{CompanionFound: true, CompanionPath: `C:\Apps\Codex.exe`},
+		&agent.DetectResult{},
 		&config.WriteResult{AppliedDefaults: nil},
 	)
 	if len(info2.ExtraLaunchNotes) != 0 {
 		t.Fatalf("expected empty ExtraLaunchNotes when sandbox was not applied, got %v", info2.ExtraLaunchNotes)
-	}
-	if len(info2.CompanionLines) != 1 || !strings.Contains(info2.CompanionLines[0], "桌面端") {
-		t.Fatalf("unexpected companion lines when found: %v", info2.CompanionLines)
 	}
 }

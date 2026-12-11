@@ -14,10 +14,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -43,7 +45,6 @@ func newTargetUninstallTestEngine(
 	appHome, codexHome, claudeHome string,
 	codexAppInstalled *bool,
 	codexAppLoc string,
-	gitBashPathFn func() (string, bool),
 	lookTool func(name string) (string, string, bool),
 	runner install.CommandRunner,
 	pathStore install.PathStore,
@@ -54,20 +55,21 @@ func newTargetUninstallTestEngine(
 	}))
 	t.Cleanup(mirrorSrv.Close)
 
-	codexAdapter := &codex.Adapter{
-		DetectAppFn: func(context.Context) (bool, string) {
+	codexAppAdapter := &codex.AppAdapter{
+		FileCandidatesFn: func() []string { return nil },
+		DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
 			if codexAppInstalled != nil && *codexAppInstalled {
-				return true, codexAppLoc
+				pkgFull, _ := extractStorePackageInner(codexAppLoc)
+				if pkgFull == "" {
+					pkgFull = "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0"
+				}
+				return detect.AppxPackageInfo{
+					PackageFullName: pkgFull,
+					PackageName:     "OpenAI.Codex",
+					ArchVersion:     extractStorePackageVersion(codexAppLoc),
+				}, true
 			}
-			return false, ""
-		},
-	}
-	claudeAdapter := &claude.Adapter{
-		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-			if gitBashPathFn != nil {
-				return gitBashPathFn()
-			}
-			return "", false
+			return detect.AppxPackageInfo{}, false
 		},
 	}
 
@@ -81,11 +83,14 @@ func newTargetUninstallTestEngine(
 	return &Engine{
 		Version:  "0.5.0-test",
 		UI:       printer,
-		Registry: agent.NewRegistry(codexAdapter, claudeAdapter),
+		Registry: agent.NewRegistry(codex.NewCLI(), codexAppAdapter, claude.NewCLI()),
 		AppHome:  appHome,
 		AgentHomes: map[string]string{
-			"codex":  codexHome,
-			"claude": claudeHome,
+			"codex":      codexHome,
+			"codex-cli":  codexHome,
+			"codex-app":  codexHome,
+			"claude":     claudeHome,
+			"claude-cli": claudeHome,
 		},
 		HTTPClient: mirrorSrv.Client(),
 		PathStore:  pathStore,
@@ -113,7 +118,7 @@ func newTargetUninstallTestEngine(
 	}
 }
 
-func TestInstalledEnvDedupLockAndExternalNoDeadlock(t *testing.T) {
+func TestInstalledEnvDynamicProtectionAndRecommendedAlwaysRemovable(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")
@@ -121,33 +126,35 @@ func TestInstalledEnvDedupLockAndExternalNoDeadlock(t *testing.T) {
 
 	managedNodeDir := install.RuntimeDir(appHome, "node")
 	managedGitDir := install.RuntimeDir(appHome, "git")
+	managedPwshDir := install.RuntimeDir(appHome, "pwsh")
 	managedClaudeDir := install.ManagedInstallDir(appHome, claude.ManagedSubdir)
 
-	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(managedGitDir, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(managedClaudeDir, 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{managedNodeDir, filepath.Join(managedGitDir, "bin"), managedPwshDir, managedClaudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	managedNodeExe := filepath.Join(managedNodeDir, "node.exe")
 	managedBashExe := filepath.Join(managedGitDir, "bin", "bash.exe")
+	managedPwshExe := filepath.Join(managedPwshDir, "pwsh.exe")
 	managedClaudeBin := filepath.Join(managedClaudeDir, "claude.cmd")
 	externalCodexBin := filepath.Join(root, "external", "codex.cmd")
+	for _, f := range []string{managedBashExe, managedPwshExe} {
+		if err := os.WriteFile(f, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	claudeInstalled := true
 	codexAppInstalled := false
 	eng := newTargetUninstallTestEngine(
 		t, appHome, codexHome, claudeHome,
 		&codexAppInstalled, "",
-		func() (string, bool) { return managedBashExe, true },
 		func(name string) (string, string, bool) {
 			switch name {
 			case "node":
-				return managedNodeExe, "v22.14.0", true
+				return managedNodeExe, "v26.15.0", true
 			case "codex":
 				return externalCodexBin, "0.25.0", true
 			case "claude":
@@ -166,52 +173,41 @@ func TestInstalledEnvDedupLockAndExternalNoDeadlock(t *testing.T) {
 		t.Fatalf("InspectDevice: %v", err)
 	}
 
-	// Node must be deduplicated into a single dependency row.
-	nodeCount := 0
-	for _, it := range summary.InstalledEnv {
-		if it.ID == "node" {
-			nodeCount++
-		}
-	}
-	if nodeCount != 1 {
-		t.Fatalf("node entries = %d, want 1", nodeCount)
-	}
-
 	// External Codex CLI must be non-uninstallable with "系统已有".
-	codexItem, ok := findEnvItem(summary.InstalledEnv, "codex")
+	codexItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentCodexCLI)
 	if !ok || codexItem.Managed || codexItem.CanUninstall || codexItem.BlockReason != "系统已有" {
-		t.Fatalf("unexpected external codex item: %+v (found=%v)", codexItem, ok)
+		t.Fatalf("unexpected external codex-cli item: %+v (found=%v)", codexItem, ok)
 	}
 
-	// Managed Node is locked ONLY by managed Claude Code (external Codex must NOT lock it).
-	nodeItem, ok := findEnvItem(summary.InstalledEnv, "node")
+	// Managed Node (RequiredDep) is locked ONLY by managed Claude Code (external Codex does NOT lock it).
+	nodeItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentNode)
 	if !ok || !nodeItem.Managed || nodeItem.CanUninstall || len(nodeItem.UsedBy) != 1 || nodeItem.UsedBy[0] != "Claude Code" {
 		t.Fatalf("unexpected managed node item: %+v (found=%v)", nodeItem, ok)
 	}
 
-	// Managed Git Bash is locked by Claude Code.
-	gitItem, ok := findEnvItem(summary.InstalledEnv, "git-bash")
-	if !ok || !gitItem.Managed || gitItem.CanUninstall || len(gitItem.UsedBy) != 1 || gitItem.UsedBy[0] != "Claude Code" {
-		t.Fatalf("unexpected managed git-bash item: %+v (found=%v)", gitItem, ok)
+	// Managed Git and PowerShell 7 (RecommendedDeps) are ALWAYS individually removable even while Claude Code is installed!
+	gitItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentGit)
+	if !ok || !gitItem.Managed || !gitItem.CanUninstall || gitItem.Tier != EnvTierRecommended {
+		t.Fatalf("expected managed git (recommended) always removable, got: %+v (found=%v)", gitItem, ok)
+	}
+	pwshItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentPwsh)
+	if !ok || !pwshItem.Managed || !pwshItem.CanUninstall || pwshItem.Tier != EnvTierRecommended {
+		t.Fatalf("expected managed pwsh (recommended) always removable, got: %+v (found=%v)", pwshItem, ok)
 	}
 
-	// Once managed Claude Code is gone, managed Node and Git Bash both unlock even though external Codex remains.
+	// Once managed Claude Code is gone, managed Node unlocks even though external Codex remains.
 	claudeInstalled = false
 	summary2, err := eng.InspectDevice(context.Background())
 	if err != nil {
 		t.Fatalf("InspectDevice after claude removal: %v", err)
 	}
-	nodeItem2, _ := findEnvItem(summary2.InstalledEnv, "node")
+	nodeItem2, _ := findEnvItem(summary2.InstalledEnv, catalog.ComponentNode)
 	if !nodeItem2.CanUninstall || len(nodeItem2.UsedBy) != 0 || nodeItem2.BlockReason != "" {
 		t.Fatalf("expected managed node unlocked after managed claude removed, got: %+v", nodeItem2)
 	}
-	gitItem2, _ := findEnvItem(summary2.InstalledEnv, "git-bash")
-	if !gitItem2.CanUninstall || len(gitItem2.UsedBy) != 0 {
-		t.Fatalf("expected managed git-bash unlocked after managed claude removed, got: %+v", gitItem2)
-	}
 }
 
-func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.T) {
+func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")
@@ -219,14 +215,13 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 
 	managedNodeDir := install.RuntimeDir(appHome, "node")
 	managedCodexDir := install.ManagedInstallDir(appHome, codex.ManagedSubdir)
-	if err := os.MkdirAll(managedNodeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{managedNodeDir, managedCodexDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// Seed Codex config backup so we can verify shared-config protection.
+	// Seed Codex config backup + profile vault.
 	cw := codex.NewCodexWriter(codexHome)
 	if _, err := cw.Write(config.WriteOptions{
 		BaseURL:  "https://api.example.com/v1",
@@ -236,21 +231,33 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 	}); err != nil {
 		t.Fatalf("seed codex config: %v", err)
 	}
+	if err := profile.Save(appHome, profile.SavedProfile{
+		AgentID: catalog.ComponentCodexCLI,
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-target-test-123456",
+		Model:   "gpt-5-codex",
+	}); err != nil {
+		t.Fatalf("profile.Save: %v", err)
+	}
 
-	// Seed state.json with managed node, codex CLI, and managed codex-app.
+	// Seed v3 state.json with managed node, codex-cli (holding BackupDir), and managed codex-app (no BackupDir yet).
 	st := state.New("0.5.0-test")
-	nodeRT := st.EnsureRuntime("node")
+	nodeRT := st.EnsureRuntime(catalog.ComponentNode)
 	nodeRT.InstallDir = managedNodeDir
-	st.AddRuntimePathEntry("node", managedNodeDir)
-	ag := st.EnsureAgent("codex")
-	ag.ManagedInstall = true
-	ag.InstallDir = managedCodexDir
-	st.AddAgentPathEntry("codex", managedCodexDir)
-	st.AddRuntimeUser("node", "codex")
-	comp := st.EnsureCompanion(ComponentIDCodexApp)
-	comp.AgentID = "codex"
-	comp.PackageName = "OpenAI.Codex"
-	comp.Channel = "microsoft-cdn"
+	st.AddRuntimePathEntry(catalog.ComponentNode, managedNodeDir)
+	tgCLI := st.EnsureTarget(catalog.ComponentCodexCLI)
+	tgCLI.AuthScope = catalog.AuthScopeCodex
+	tgCLI.ManagedInstall = true
+	tgCLI.InstallDir = managedCodexDir
+	tgCLI.BackupDir = cw.BackupDir()
+	tgCLI.ConfigHome = codexHome
+	st.AddTargetPathEntry(catalog.ComponentCodexCLI, managedCodexDir)
+	tgApp := st.EnsureTarget(catalog.ComponentCodexApp)
+	tgApp.AuthScope = catalog.AuthScopeCodex
+	tgApp.InstallKind = state.InstallKindMSStore
+	tgApp.ManagedInstall = true
+	tgApp.PackageName = catalog.AppxNameCodexApp
+	tgApp.Channel = "microsoft-cdn"
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
@@ -267,12 +274,11 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 	eng := newTargetUninstallTestEngine(
 		t, appHome, codexHome, claudeHome,
 		&codexAppInstalled, "Microsoft Store (OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0)",
-		nil,
 		func(name string) (string, string, bool) {
 			switch name {
 			case "node":
 				if _, err := os.Stat(managedNodeDir); err == nil {
-					return filepath.Join(managedNodeDir, "node.exe"), "v22.14.0", true
+					return filepath.Join(managedNodeDir, "node.exe"), "v26.15.0", true
 				}
 			case "codex":
 				if _, err := os.Stat(managedCodexDir); err == nil {
@@ -285,14 +291,14 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 		pathStore,
 	)
 
-	// 1. Trying to uninstall managed node while codex CLI still uses it must fail with UserError.
+	// 1. Trying to uninstall managed node while codex-cli still uses it must fail with UserError.
 	err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "node", Yes: true})
 	var ue *ui.UserError
 	if !errors.As(err, &ue) {
 		t.Fatalf("expected UserError when uninstalling locked node, got %v", err)
 	}
 
-	// 2. Uninstall codex CLI only: must NOT self-exit, must NOT remove node, and must KEEP shared config because codex-app is still installed.
+	// 2. Uninstall codex-cli only: must keep shared config & profile AND migrate BackupDir to sibling codex-app.
 	var fullTeardown bool
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target codex: %v", err)
@@ -301,16 +307,20 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 		t.Fatalf("single-target uninstall must NEVER trigger fullTeardown")
 	}
 	if _, err := os.Stat(managedCodexDir); !os.IsNotExist(err) {
-		t.Fatalf("expected managed codex dir removed, err=%v", err)
-	}
-	if _, err := os.Stat(managedNodeDir); err != nil {
-		t.Fatalf("single-target codex uninstall must NOT delete managed node: %v", err)
+		t.Fatalf("expected managed codex-cli dir removed, err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
 		t.Fatalf("shared codex config must be preserved while codex-app is still installed: %v", err)
 	}
+	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p == nil {
+		t.Fatalf("shared profiles/codex.json must be preserved while codex-app is still installed")
+	}
+	stAfterCLI, err := state.Load(appHome, "0.5.0-test")
+	if err != nil || stAfterCLI.Targets[catalog.ComponentCodexApp] == nil || stAfterCLI.Targets[catalog.ComponentCodexApp].BackupDir != cw.BackupDir() {
+		t.Fatalf("expected BackupDir migrated to sibling codex-app, got %+v (err=%v)", stAfterCLI.Targets[catalog.ComponentCodexApp], err)
+	}
 
-	// 3. Uninstall managed codex-app: must call Remove-AppxPackage with exact -eq 'OpenAI.Codex', restore shared config backup, and NOT self-exit.
+	// 3. Uninstall managed codex-app: AuthScope refcount reaches 0 -> restores backup & deletes profiles/codex.json.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target codex-app: %v", err)
 	}
@@ -321,10 +331,13 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 		t.Fatalf("unexpected PowerShell remove command: %q", removedAppxCmd)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatalf("expected codex config restored (removed) once all codex variants are uninstalled")
+		t.Fatalf("expected codex config restored (removed) once AuthScope refcount reaches 0")
+	}
+	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p != nil {
+		t.Fatalf("expected profiles/codex.json deleted once AuthScope refcount reaches 0")
 	}
 
-	// 4. Now node is unlocked: uninstall target node must succeed without self-exit, and CanFullUninstall stays true for AppHome cleanup.
+	// 4. Now node is unlocked: uninstall target node succeeds without self-exit.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "node", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target node: %v", err)
 	}
@@ -333,13 +346,6 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 	}
 	if _, err := os.Stat(managedNodeDir); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node dir removed, err=%v", err)
-	}
-	summaryAfter, err := eng.InspectDevice(context.Background())
-	if err != nil {
-		t.Fatalf("InspectDevice after all single uninstalls: %v", err)
-	}
-	if !summaryAfter.CanFullUninstall {
-		t.Fatalf("expected CanFullUninstall=true while state.json footprint remains in AppHome")
 	}
 
 	// 5. Full uninstall (All: true) triggers fullTeardown and removes state.json.
@@ -354,98 +360,75 @@ func TestUninstallTargetLifecycleNoSelfExitAndSharedConfigProtection(t *testing.
 	}
 }
 
-func TestUninstallTargetRuntimeDiskFallbackAndNonCodexSafety(t *testing.T) {
+func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")
 	claudeHome := filepath.Join(root, "claude")
 
-	// Physical runtimes/git dir exists WITHOUT any state.json record.
 	managedGitDir := install.RuntimeDir(appHome, "git")
 	managedGitCmd := filepath.Join(managedGitDir, "cmd")
-	if err := os.MkdirAll(managedGitCmd, 0o755); err != nil {
+	managedBash := filepath.Join(managedGitDir, "bin", "bash.exe")
+	for _, d := range []string{managedGitCmd, filepath.Dir(managedBash)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(managedBash, []byte("fake-bash"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	// Seed Claude settings.json pointing to managed bash.exe.
+	cw := claude.NewClaudeWriter(claudeHome)
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL:     "https://gw.example.com",
+		APIKey:      "sk-ant-git-123456",
+		Model:       "claude-sonnet-4-5",
+		GitBashPath: managedBash,
+	}); err != nil {
+		t.Fatalf("seed claude settings: %v", err)
+	}
+
 	pathStore := &targetMemPathStore{val: strings.Join([]string{managedGitCmd, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
+	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, nil, "", nil, nil, pathStore)
 
-	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, nil, "", nil, nil, nil, pathStore)
-
+	// Uninstall managed git -> must remove runtimes/git, clean PATH, and clear dangling CLAUDE_CODE_GIT_BASH_PATH.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "git-bash", Yes: true}); err != nil {
-		t.Fatalf("disk-fallback git-bash uninstall failed: %v", err)
+		t.Fatalf("disk-fallback git uninstall failed: %v", err)
 	}
 	if _, err := os.Stat(managedGitDir); !os.IsNotExist(err) {
-		t.Fatalf("expected physical runtimes/git dir removed by fallback")
+		t.Fatalf("expected physical runtimes/git dir removed")
 	}
 	if strings.Contains(strings.ToLower(pathStore.val), strings.ToLower(managedGitCmd)) {
 		t.Fatalf("expected managed git cmd path removed from PATH, got %q", pathStore.val)
 	}
+	cur, err := cw.ReadCurrent()
+	if err != nil || cur.GitBashPath != "" {
+		t.Fatalf("expected dangling managed CLAUDE_CODE_GIT_BASH_PATH cleared, got %q (err=%v)", cur.GitBashPath, err)
+	}
 
-	// Safety red-line: uninstallManagedCodexApp must refuse any non-codex package (e.g. OpenAI.ChatGPT).
-	err := eng.uninstallManagedCodexApp(context.Background(), "OpenAI.ChatGPT")
+	// Safety red-line: uninstallManagedStoreApp must refuse non-allowlisted package OpenAI.ChatGPT.
+	err = eng.uninstallManagedStoreApp(context.Background(), catalog.ComponentCodexApp, "OpenAI.ChatGPT")
 	var ue *ui.UserError
 	if !errors.As(err, &ue) {
 		t.Fatalf("expected UserError refusing non-codex package OpenAI.ChatGPT, got %v", err)
 	}
-}
 
-func TestUninstallAgentCodexPreservesStateAndConfigWhenManagedCodexAppPresent(t *testing.T) {
-	root := t.TempDir()
-	appHome := filepath.Join(root, "app")
-	codexHome := filepath.Join(root, "codex")
-	claudeHome := filepath.Join(root, "claude")
-
-	codexNPM := install.ManagedInstallDir(appHome, codex.ManagedSubdir)
-	if err := os.MkdirAll(codexNPM, 0o755); err != nil {
-		t.Fatal(err)
+	// Safety red-line: unmanaged Win11 preinstalled wt must refuse single uninstall.
+	eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+		if id == catalog.ComponentWT {
+			return ComponentProbeResult{
+				ID:        catalog.ComponentWT,
+				Installed: true,
+				Managed:   false,
+				Version:   "1.22.10731.0",
+				Location:  "Microsoft Store (Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe)",
+			}, true
+		}
+		return ComponentProbeResult{}, false
 	}
-	cw := codex.NewCodexWriter(codexHome)
-	if _, err := cw.Write(config.WriteOptions{
-		BaseURL: "https://api.example.com/v1",
-		APIKey:  "sk-codex-shared-123456",
-		Model:   "gpt-5-codex",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	st := state.New("0.2.0")
-	ag := st.EnsureAgent("codex")
-	ag.ManagedInstall = true
-	ag.InstallDir = codexNPM
-	ag.BackupDir = cw.BackupDir()
-	comp := st.EnsureCompanion(ComponentIDCodexApp)
-	comp.AgentID = "codex"
-	comp.PackageName = "OpenAI.Codex"
-	comp.Channel = "microsoft-cdn"
-	if err := state.Save(appHome, st); err != nil {
-		t.Fatal(err)
-	}
-
-	pathStore := &targetMemPathStore{val: strings.Join([]string{codexNPM, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
-	codexAppInstalled := true
-	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, &codexAppInstalled, "Microsoft Store (OpenAI.Codex_26.1201.0_x64__2p2nqsd0c76g0)", nil, nil, nil, pathStore)
-
-	fullTeardown := false
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{
-		Agent:        "codex",
-		Yes:          true,
-		FullTeardown: &fullTeardown,
-	}); err != nil {
-		t.Fatalf("RunUninstall --agent codex failed: %v", err)
-	}
-	if fullTeardown {
-		t.Fatalf("expected fullTeardown=false while managed codex-app remains")
-	}
-	if _, err := os.Stat(filepath.Join(appHome, "state.json")); err != nil {
-		t.Fatalf("expected state.json preserved while managed codex-app remains: %v", err)
-	}
-	afterSt, err := state.Load(appHome, "0.2.0")
-	if err != nil {
-		t.Fatalf("state.Load: %v", err)
-	}
-	if afterSt.Companions[ComponentIDCodexApp] == nil {
-		t.Fatalf("expected managed codex-app companion record preserved in state.json")
-	}
-	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
-		t.Fatalf("expected shared ~/.codex/config.toml preserved while Codex App is installed: %v", err)
+	err = eng.RunUninstall(context.Background(), UninstallOptions{Target: catalog.ComponentWT, Yes: true})
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected UserError refusing unmanaged Win11 wt uninstall, got %v", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -249,8 +250,10 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	}
 
 	// Codex App desktop route on Windows.
-	codexAdp, _ := eng.registry().Get("codex")
-	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return true, "Microsoft Store (OpenAI.Codex_1.0)" }
+	codexAppAdp, _ := eng.registry().Get(catalog.ComponentCodexApp)
+	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
+		return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+	}
 	launchedLoc := ""
 	eng.LaunchAppFn = func(_ context.Context, loc string) error { launchedLoc = loc; return nil }
 	appRes, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
@@ -268,7 +271,7 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 		PrepareOnly:      true,
 		SkipNetworkProbe: true,
 	})
-	if err != nil || prepRes.AgentID != "claude" {
+	if err != nil || prepRes.AgentID != "claude-cli" {
 		t.Fatalf("PrepareOnly should succeed without installed CLI: res=%+v err=%v", prepRes, err)
 	}
 }
@@ -515,21 +518,26 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 		t.Fatalf("expected API key saved to vault during fast path, got %+v", p)
 	}
 
-	// Uninstall codex while codex-app is still installed -> must KEEP profiles/codex.json.
-	codexAdp, _ := eng.registry().Get("codex")
-	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return true, "Microsoft Store (OpenAI.Codex_1.0)" }
-	codexDir := filepath.Join(eng.AppHome, "agents", "codex", "npm")
+	// Uninstall codex-cli while codex-app is still installed -> must KEEP profiles/codex.json.
+	codexAppAdp, _ := eng.registry().Get(catalog.ComponentCodexApp)
+	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
+		return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+	}
+	codexDir := filepath.Join(eng.AppHome, "agents", "codex-cli", "npm")
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(codexDir, "codex.cmd"), []byte("codex"), 0o755)
 	st := state.New(eng.Version)
-	ag := st.EnsureAgent("codex")
-	ag.ManagedInstall = true
-	ag.InstallDir = codexDir
-	comp := st.EnsureCompanion(ComponentIDCodexApp)
-	comp.AgentID = "codex"
-	comp.PackageName = "OpenAI.Codex_1.0"
+	tgCLI := st.EnsureTarget(catalog.ComponentCodexCLI)
+	tgCLI.AuthScope = catalog.AuthScopeCodex
+	tgCLI.ManagedInstall = true
+	tgCLI.InstallDir = codexDir
+	tgApp := st.EnsureTarget(catalog.ComponentCodexApp)
+	tgApp.AuthScope = catalog.AuthScopeCodex
+	tgApp.InstallKind = state.InstallKindMSStore
+	tgApp.ManagedInstall = true
+	tgApp.PackageName = "OpenAI.Codex_1.0"
 	if err := state.Save(eng.AppHome, st); err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +561,7 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 		return "", nil
 	}
 	eng.DetectOpts.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) { return "", "", false }
-	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return false, "" }
+	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false }
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("uninstall --all failed: %v", err)
 	}

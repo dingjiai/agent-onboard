@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -40,16 +41,22 @@ type Summary struct {
 	UpdatedAt         string          `json:"updated_at,omitempty"`
 }
 
-// CanonicalAgentID normalizes client variant IDs that share a config directory
-// (for example, codex-app -> codex) into a single canonical profile ID.
-func CanonicalAgentID(agentID string) string {
-	norm := strings.ToLower(strings.TrimSpace(agentID))
-	switch norm {
-	case "codex-app":
-		return "codex"
-	default:
-		return norm
+// AuthScopeForTarget normalizes any target ID, alias, or auth scope into the canonical
+// profile vault scope (e.g. codex-cli / codex-app / codex -> codex; claude-cli / claude -> claude-cli).
+func AuthScopeForTarget(id string) string {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "" {
+		return ""
 	}
+	if recipe, ok := catalog.GetTargetRecipe(norm); ok && strings.TrimSpace(recipe.AuthScope) != "" {
+		return strings.ToLower(strings.TrimSpace(recipe.AuthScope))
+	}
+	return norm
+}
+
+// CanonicalAgentID is a thin alias for AuthScopeForTarget retained for call-site clarity.
+func CanonicalAgentID(agentID string) string {
+	return AuthScopeForTarget(agentID)
 }
 
 func validateCanonicalID(id string) error {

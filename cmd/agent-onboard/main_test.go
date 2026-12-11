@@ -125,12 +125,12 @@ func TestCompositionRootDefaultRegistryAndSinglePassParse(t *testing.T) {
 	if reg == nil {
 		t.Fatal("expected non-nil default agent.Registry")
 	}
-	wantIDs := []string{"codex", "claude"}
+	wantIDs := []string{"codex-cli", "codex-app", "claude-cli"}
 	if got := reg.IDs(); !reflect.DeepEqual(got, wantIDs) {
 		t.Fatalf("newDefaultRegistry().IDs() = %v, want %v", got, wantIDs)
 	}
-	if def := reg.Default(); def == nil || def.Meta().ID != "codex" {
-		t.Fatalf("expected default adapter codex, got %v", def)
+	if def := reg.Default(); def == nil || def.Meta().ID != "codex-cli" {
+		t.Fatalf("expected default adapter codex-cli, got %v", def)
 	}
 
 	appHome := t.TempDir()

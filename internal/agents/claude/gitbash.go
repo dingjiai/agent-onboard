@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -93,13 +92,6 @@ func extractFirstSemVer(raw string) string {
 		return m[1]
 	}
 	return ""
-}
-
-func (a *Adapter) findGitBash(ctx context.Context, deps agent.RuntimeDeps) (string, bool) {
-	if a.FindGitBashFn != nil {
-		return a.FindGitBashFn(ctx, deps)
-	}
-	return DetectGitBashIn(deps.AppHome, deps.LookPath)
 }
 
 // DetectGitBashIn probes for Git Bash on Windows, also checking managed PortableGit under

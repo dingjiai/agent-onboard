@@ -32,8 +32,8 @@ func TestClaudeAdapterMetaAndConfigHome(t *testing.T) {
 	a := New()
 	meta := a.Meta()
 
-	if meta.ID != "claude" {
-		t.Fatalf("Meta.ID = %q, want claude", meta.ID)
+	if meta.ID != "claude-cli" {
+		t.Fatalf("Meta.ID = %q, want claude-cli", meta.ID)
 	}
 	if meta.DisplayName != "Claude Code" {
 		t.Fatalf("Meta.DisplayName = %q, want Claude Code", meta.DisplayName)
@@ -41,8 +41,8 @@ func TestClaudeAdapterMetaAndConfigHome(t *testing.T) {
 	if meta.BinaryName != "claude" {
 		t.Fatalf("Meta.BinaryName = %q, want claude", meta.BinaryName)
 	}
-	if meta.MinNodeMajor != 18 {
-		t.Fatalf("Meta.MinNodeMajor = %d, want 18", meta.MinNodeMajor)
+	if meta.AuthScope != "claude-cli" {
+		t.Fatalf("Meta.AuthScope = %q, want claude-cli", meta.AuthScope)
 	}
 	if meta.Protocol != provider.ProtocolAnthropicMessages {
 		t.Fatalf("Meta.Protocol = %q, want %q", meta.Protocol, provider.ProtocolAnthropicMessages)
@@ -62,7 +62,7 @@ func TestClaudeAdapterMetaAndConfigHome(t *testing.T) {
 	}
 
 	appHome := t.TempDir()
-	wantInstallDir := filepath.Join(appHome, "agents", "claude", "npm")
+	wantInstallDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
 	if got := agent.ManagedInstallDir(appHome, ManagedSubdir); got != wantInstallDir {
 		t.Fatalf("InstallDir = %q, want %q", got, wantInstallDir)
 	}
@@ -265,11 +265,7 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	appHome := t.TempDir()
 	cfgHome := t.TempDir()
 
-	aMissing := &Adapter{
-		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-			return "", false
-		},
-	}
+	a := NewCLI()
 	deps := agent.RuntimeDeps{
 		AppHome:            appHome,
 		ConfigHomeOverride: cfgHome,
@@ -278,53 +274,22 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 		},
 	}
 	winHost := &detect.Report{OS: detect.OSInfo{GOOS: "windows"}}
-	det, err := aMissing.Detect(ctx, deps, winHost)
+	det, err := a.Detect(ctx, deps, winHost)
 	if err != nil {
 		t.Fatalf("Detect (windows missing): %v", err)
 	}
-	if det.Installed || !det.NeedsInstall || det.Configured || det.CompanionFound {
+	if det.Installed || !det.NeedsInstall || det.Configured {
 		t.Fatalf("unexpected DetectResult: %+v", det)
 	}
-	var gitWarnFound bool
-	for _, item := range det.CheckItems {
-		if item.Name == gitBashCheckName {
-			if item.Status != detect.StatusWarn || item.Blocking {
-				t.Fatalf("Git Bash item must be non-blocking StatusWarn, got %+v", item)
-			}
-			gitWarnFound = true
-		}
-	}
-	if !gitWarnFound {
-		t.Fatalf("expected Git Bash StatusWarn CheckItem, got %+v", det.CheckItems)
-	}
-	if det.InstallNotice == nil || det.InstallNotice.Status != detect.StatusWarn || det.InstallNotice.Blocking ||
-		!strings.Contains(det.InstallNotice.Fix, "https://git-scm.com/downloads/win") {
-		t.Fatalf("expected non-blocking StatusWarn InstallNotice with Git Bash guidance, got %+v", det.InstallNotice)
-	}
 
-	hintsApplied := aMissing.WrapUpHints(det, &config.WriteResult{AppliedDefaults: []string{DefaultKeyOnboarding}})
+	hintsApplied := a.WrapUpHints(det, &config.WriteResult{AppliedDefaults: []string{DefaultKeyOnboarding}})
 	if hintsApplied.LaunchCommand != "claude" {
 		t.Fatalf("LaunchCommand = %q, want claude", hintsApplied.LaunchCommand)
 	}
 	if len(hintsApplied.ExtraLaunchNotes) != 1 || !strings.Contains(hintsApplied.ExtraLaunchNotes[0], "跳过首次英文登录引导") {
 		t.Fatalf("ExtraLaunchNotes = %v", hintsApplied.ExtraLaunchNotes)
 	}
-	if len(hintsApplied.PrereqWarnings) == 0 || !strings.Contains(strings.Join(hintsApplied.PrereqWarnings, "\n"), "https://git-scm.com/downloads/win") {
-		t.Fatalf("PrereqWarnings = %v", hintsApplied.PrereqWarnings)
-	}
-
-	hintsTagOnly := aMissing.WrapUpHints(&agent.DetectResult{ExtraNotes: []string{noteWindowsMissingGitBash}}, nil)
-	if len(hintsTagOnly.PrereqWarnings) == 0 {
-		t.Fatalf("expected PrereqWarnings from ExtraNotes tag alone")
-	}
-	hintsItemOnly := aMissing.WrapUpHints(&agent.DetectResult{
-		CheckItems: []detect.CheckItem{{Name: gitBashCheckName, Status: detect.StatusWarn}},
-	}, nil)
-	if len(hintsItemOnly.PrereqWarnings) != 0 {
-		t.Fatalf("expected WrapUpHints not to match CheckItems by Chinese name, got %v", hintsItemOnly.PrereqWarnings)
-	}
-
-	hintsSkipped := aMissing.WrapUpHints(det, &config.WriteResult{})
+	hintsSkipped := a.WrapUpHints(det, &config.WriteResult{})
 	if len(hintsSkipped.ExtraLaunchNotes) != 0 {
 		t.Fatalf("expected empty ExtraLaunchNotes when default not applied, got %v", hintsSkipped.ExtraLaunchNotes)
 	}
@@ -336,48 +301,16 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	aPresent := &Adapter{
-		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-			return `C:\Program Files\Git\bin\bash.exe`, true
-		},
-	}
 	depsInstalled := deps
 	depsInstalled.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) {
 		return filepath.Join(agent.ManagedInstallDir(appHome, ManagedSubdir), "claude.cmd"), "1.0.51", true
 	}
-	detOK, err := aPresent.Detect(ctx, depsInstalled, winHost)
+	detOK, err := a.Detect(ctx, depsInstalled, winHost)
 	if err != nil {
 		t.Fatalf("Detect (windows present): %v", err)
 	}
-	if !detOK.Installed || detOK.NeedsInstall || !detOK.Configured || !detOK.CompanionFound {
+	if !detOK.Installed || !detOK.Managed || detOK.NeedsInstall || !detOK.Configured {
 		t.Fatalf("unexpected DetectResult when present: %+v", detOK)
-	}
-	if detOK.InstallNotice != nil {
-		t.Fatalf("expected nil InstallNotice when Git Bash found, got %+v", detOK.InstallNotice)
-	}
-	if hints := aPresent.WrapUpHints(detOK, &config.WriteResult{}); len(hints.PrereqWarnings) != 0 {
-		t.Fatalf("expected no PrereqWarnings when Git Bash found, got %v", hints.PrereqWarnings)
-	}
-
-	gitBashCalled := false
-	aLinux := &Adapter{
-		FindGitBashFn: func(context.Context, agent.RuntimeDeps) (string, bool) {
-			gitBashCalled = true
-			return "", false
-		},
-	}
-	detLinux, err := aLinux.Detect(ctx, deps, &detect.Report{OS: detect.OSInfo{GOOS: "linux"}})
-	if err != nil {
-		t.Fatalf("Detect (linux): %v", err)
-	}
-	if gitBashCalled {
-		t.Fatalf("Git Bash probe must not run on non-Windows host")
-	}
-	if detLinux.InstallNotice != nil {
-		t.Fatalf("expected nil InstallNotice on linux, got %+v", detLinux.InstallNotice)
-	}
-	if hints := aLinux.WrapUpHints(detLinux, &config.WriteResult{}); len(hints.PrereqWarnings) != 0 {
-		t.Fatalf("expected no PrereqWarnings on linux, got %v", hints.PrereqWarnings)
 	}
 }
 
@@ -454,21 +387,12 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("unexpected npm install command: %s", installCmd)
 	}
 
-	ag := st.Agents[AgentID]
-	if ag == nil || !ag.ManagedInstall || ag.InstallDir != agent.ManagedInstallDir(appHome, ManagedSubdir) || ag.ConfigHome != deps.ConfigHomeOverride {
-		t.Fatalf("unexpected st.Agents[claude]: %+v", ag)
+	tg := st.Targets[TargetID]
+	if tg == nil || !tg.ManagedInstall || tg.InstallDir != agent.ManagedInstallDir(appHome, ManagedSubdir) || tg.ConfigHome != deps.ConfigHomeOverride || tg.AuthScope != AuthScope {
+		t.Fatalf("unexpected st.Targets[claude-cli]: %+v", tg)
 	}
-	if !slices.Contains(ag.CompletedSteps, "install") {
-		t.Fatalf("expected claude install step recorded")
-	}
-	foundNodeUser := false
-	for _, u := range st.Runtimes["node"].UsedBy {
-		if u == AgentID {
-			foundNodeUser = true
-		}
-	}
-	if !foundNodeUser {
-		t.Fatalf("expected claude recorded in Runtimes[node].UsedBy, got %v", st.Runtimes["node"].UsedBy)
+	if !slices.Contains(tg.CompletedSteps, "install") {
+		t.Fatalf("expected claude-cli install step recorded")
 	}
 	if runtime.GOOS == "windows" {
 		if _, err := os.Stat(filepath.Join(agent.ManagedInstallDir(appHome, ManagedSubdir), "claude.ps1")); !os.IsNotExist(err) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -47,6 +48,8 @@ type Engine struct {
 	NodeMirrorBase       string
 	GitMirrorBase        string
 	GitSHA256Override    string
+	PwshMirrorBase       string
+	PwshSHA256Override   string
 	NpmRegistry          string
 	UpdateBaseURL        string
 	UpdateBases          []string
@@ -60,6 +63,7 @@ type Engine struct {
 	LaunchAppFn          func(ctx context.Context, location string) error
 	LoginExecFn          func(ctx context.Context, bin string, args []string, env []string) error
 	NetworkProbeFn       func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
+	ProbeComponentFn     func(ctx context.Context, componentID string) (ComponentProbeResult, bool)
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit
@@ -69,6 +73,8 @@ type Engine struct {
 	ConfigWriterFn       func(home string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
+	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
+	DetectAppxFn         func(ctx context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool)
 
 	defaultsMu   sync.Mutex
 	lockMu       sync.Mutex
@@ -76,7 +82,8 @@ type Engine struct {
 	proxyNoticed atomic.Bool
 }
 
-// SetAgentHome records a per-agent config home override on e.AgentHomes.
+// SetAgentHome records a per-agent config home override on e.AgentHomes,
+// keeping aliases and targets sharing the same AuthScope synchronized.
 func (e *Engine) SetAgentHome(agentID, dir string) {
 	id := strings.ToLower(strings.TrimSpace(agentID))
 	if id == "" {
@@ -85,11 +92,29 @@ func (e *Engine) SetAgentHome(agentID, dir string) {
 	if e.AgentHomes == nil {
 		e.AgentHomes = map[string]string{}
 	}
+	keys := []string{id}
+	resolved := catalog.ResolveAlias(id)
+	if resolved != id {
+		keys = append(keys, resolved)
+	}
+	if recipe, ok := catalog.GetTargetRecipe(resolved); ok && strings.TrimSpace(recipe.AuthScope) != "" {
+		scope := strings.ToLower(strings.TrimSpace(recipe.AuthScope))
+		keys = append(keys, scope)
+		for _, r := range catalog.AllTargetRecipes() {
+			if strings.EqualFold(r.AuthScope, scope) {
+				keys = append(keys, strings.ToLower(r.ID))
+			}
+		}
+	}
 	if strings.TrimSpace(dir) == "" {
-		delete(e.AgentHomes, id)
+		for _, k := range keys {
+			delete(e.AgentHomes, k)
+		}
 		return
 	}
-	e.AgentHomes[id] = dir
+	for _, k := range keys {
+		e.AgentHomes[k] = dir
+	}
 }
 
 // DoctorOptions controls doctor output formatting and diagnostic bundle export.
