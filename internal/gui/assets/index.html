@@ -9,21 +9,32 @@
 html, body { height: 100%; margin: 0; overflow: hidden; background: var(--background); color: var(--foreground); user-select: none; font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
 input, textarea, [data-allow-copy] { user-select: text; }
 .app-shell { display: flex; flex-direction: column; height: 100vh; }
-.titlebar { height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding-left: 12px; border-bottom: 1px solid var(--border); background: var(--background); }
+.titlebar { height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding-left: 12px; border-bottom: 1px solid var(--border); background: var(--background); }
 .title-drag { flex: 1; height: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand-mark { width: 20px; height: 20px; border-radius: 5px; background: var(--primary); color: var(--primary-foreground); display: grid; place-items: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
 .title-name { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .win-ctrls { display: flex; align-items: stretch; height: 100%; flex-shrink: 0; }
-.win-btn { width: 42px; height: 40px; border: 0; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; cursor: pointer; font-size: 14px; transition: background .12s, color .12s; }
+.win-btn { width: 40px; height: 36px; border: 0; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; cursor: pointer; font-size: 14px; transition: background .12s, color .12s; }
 .win-btn:hover, .win-btn.is-active { background: var(--accent); color: var(--foreground); }
 .win-close:hover { background: #e81123; color: #fff; }
-.workspace { flex: 1; overflow-y: auto; padding: 6px 14px; display: flex; flex-direction: column; gap: 6px; }
+.workspace { flex: 1; overflow-y: auto; padding: 6px 10px; background: var(--muted); display: flex; flex-direction: column; gap: 6px; }
 .view { display: flex; flex-direction: column; gap: 6px; }
+#mainView { gap: 0; }
 .view[hidden], [hidden] { display: none !important; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.top-tabs-row { display: flex; align-items: center; gap: 6px; }
-.top-tabs-row .seg-track { flex: 1; min-width: 0; }
+.row-wrap { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.folder-tabs-row { display: flex; align-items: flex-end; gap: 6px; }
+.folder-tabs { flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 4px; }
+.folder-tab { flex: 0 0 38px; height: 29px; padding: 0; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: color-mix(in oklab, var(--foreground) 4%, var(--muted)); color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background .12s, color .12s; }
+.folder-tab:hover:not([aria-selected="true"]):not(:disabled) { color: var(--foreground); background: color-mix(in oklab, var(--background) 65%, var(--muted)); }
+.folder-tab:not([aria-selected="true"]) .tab-label { display: none; }
+.folder-tab[aria-selected="true"] { flex: 1; min-width: 0; height: 31px; padding: 0 12px; margin-bottom: -1px; position: relative; z-index: 2; background: var(--background); color: var(--foreground); font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--background); }
+.folder-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 3px; background: var(--background); }
+.folder-tab:disabled { opacity: .6; cursor: default; }
+.folder-tab .tab-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.agent-folder-panel { position: relative; z-index: 1; background: var(--background); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
+.agent-folder-panel.is-first-tab { border-top-left-radius: 0; }
+.agent-folder-panel .compact-card { box-shadow: none; border: 1px solid var(--border); }
 .settings-head { display: flex; align-items: center; gap: 6px; }
 .uninstall-group { display: flex; flex-direction: column; gap: 4px; }
 .uninstall-group-title { font-size: 11.5px; font-weight: 600; color: var(--muted-foreground); padding-bottom: 2px; border-bottom: 1px solid var(--border); }
@@ -37,14 +48,9 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .uninstall-notice.ok { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
 .uninstall-notice.info { color: var(--foreground); background: var(--muted); border-color: var(--border); }
 .uninstall-notice.err { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); border-color: color-mix(in oklab, var(--destructive) 35%, transparent); }
-/* High-contrast pill segment controls */
-.seg-track { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
-.seg-pill { height: 30px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .12s, color .12s; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px; }
-.seg-pill:hover:not([aria-selected="true"]):not(:disabled) { color: var(--foreground); background: color-mix(in oklab, var(--foreground) 5%, transparent); }
-.seg-pill[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-.seg-pill:disabled { opacity: .6; cursor: default; }
-.sub-seg { display: inline-flex; align-self: flex-start; gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
-.sub-pill { height: 24px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; cursor: pointer; padding: 0 10px; transition: background .12s, color .12s; }
+/* Sub-segment controls */
+.sub-seg { display: inline-flex; align-self: flex-start; gap: 3px; padding: 2px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }
+.sub-pill { height: 22px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; cursor: pointer; padding: 0 9px; transition: background .12s, color .12s; }
 .sub-pill:hover:not(.is-active):not(:disabled) { color: var(--foreground); }
 .sub-pill.is-active { background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
 .sub-pill:disabled { opacity: .6; cursor: default; }
@@ -54,13 +60,13 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .btn-update-accent { border-color: #f59e0b !important; color: #b45309 !important; background: #fffbeb !important; font-weight: 600; }
 .btn-update-accent:hover:not(:disabled) { background: #fef3c7 !important; }
 .btn-installed { border-color: #a7f3d0 !important; color: #047857 !important; background: #ecfdf5 !important; opacity: .9 !important; cursor: default !important; }
-.rec-pill { height: 21px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1; transition: background .12s, border-color .12s, filter .12s; }
+.rec-pill { height: 21px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1; transition: background .12s, border-color .12s, filter .12s; }
 .rec-pill:hover:not(:disabled) { border-color: var(--primary); background: var(--accent); }
 .rec-pill.badge-ok:hover:not(:disabled) { filter: brightness(0.95); border-color: #34d399 !important; }
 .rec-pill.badge-update:hover:not(:disabled) { filter: brightness(0.95); border-color: #f59e0b !important; }
 .rec-pill:disabled { opacity: .6; cursor: default; }
 .launch-footer { display: flex; }
-.launch-btn { width: 100%; height: 34px; font-size: 13px; font-weight: 600; }
+.launch-btn { width: 100%; height: 32px; font-size: 13px; font-weight: 600; }
 .dialog-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dialog-head-main { min-width: 0; flex: 1; }
 .dialog-close-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; font-size: 14px; line-height: 1; cursor: pointer; flex-shrink: 0; margin: -4px -4px 0 0; transition: background .12s, color .12s; }
@@ -68,18 +74,21 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .dialog-close-btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
 .comp-min-warn { margin-top: 4px; padding: 5px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
 .tier-tag { font-size: 10.5px; font-weight: 400; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--muted); }
-.compact-card { gap: 5px; padding: 8px 11px; }
+.compact-card { gap: 5px; padding: 6px 9px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
+.compact-card .input:not([type="checkbox"]) { height: 28px; }
+.compact-card .btn[data-size="sm"] { height: 28px; }
+#btnEnvAction { height: 26px; }
 .reg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.35; }
 .reg-bar-text { min-width: 0; flex: 1; word-break: break-all; }
 .oauth-note { padding: 6px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
-.env-line { display: flex; align-items: center; gap: 7px; min-height: 21px; }
-.env-k { font-size: 11.5px; color: var(--muted-foreground); min-width: 52px; width: auto; white-space: nowrap; flex-shrink: 0; }
-html[lang="en"] .env-k { min-width: 82px; }
-.muted-xs { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; }
+.env-line { display: flex; align-items: center; gap: 6px; min-height: 21px; }
+.env-k { font-size: 11.5px; color: var(--muted-foreground); min-width: 48px; width: auto; white-space: nowrap; flex-shrink: 0; }
+html[lang="en"] .env-k { min-width: 78px; }
+.muted-xs { font-size: 11px; color: var(--muted-foreground); line-height: 1.3; }
 .key-row { display: flex; align-items: center; gap: 6px; }
 .key-row .input { flex: 1; min-width: 0; }
-.adv-details { border-top: 1px solid var(--border); padding-top: 7px; }
+.adv-details { border-top: 1px solid var(--border); padding-top: 5px; }
 .adv-details > summary { cursor: pointer; font-size: 12px; color: var(--muted-foreground); list-style: none; display: flex; align-items: center; gap: 4px; }
 .adv-details > summary::-webkit-details-marker { display: none; }
 .adv-body { display: flex; flex-direction: column; gap: 7px; padding-top: 7px; }
@@ -88,7 +97,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 .maint-row:first-child { padding-top: 0; }
 /* Persistent 28px bottom status & log bar */
 .ao-status-bar { flex-shrink: 0; border-top: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; }
-.ao-status-head { min-height: 28px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ao-status-head { min-height: 26px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ao-status-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
 .status-dot.busy { background: var(--primary); animation: pulse 1s infinite; }
@@ -140,11 +149,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       <button class="btn" data-variant="outline" data-size="sm" id="btnBootRetry" data-i18n="boot.retry" hidden>重试</button>
     </div>
     <section class="view" id="mainView" hidden>
-      <div class="top-tabs-row">
-        <div role="tablist" class="seg-track" id="groupTabs"></div>
-        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+      <div class="folder-tabs-row">
+        <div role="tablist" class="folder-tabs" id="groupTabs"></div>
+        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0;width:28px;height:28px;margin-bottom:2px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       </div>
 
+      <div class="agent-folder-panel" id="agentPanel">
       <div class="sub-seg" id="targetRow"></div>
 
       <div class="reg-bar" id="regConflictBar" hidden>
@@ -157,7 +167,7 @@ html[lang="en"] .env-k { min-width: 82px; }
           <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
           <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
         </header>
-        <section style="display:flex;flex-direction:column;gap:4px">
+        <section style="display:flex;flex-direction:column;gap:3px">
           <div class="env-line" id="reqDepRow">
             <span class="env-k" data-i18n="env.requiredDeps">必装依赖</span>
             <div class="row-wrap" id="reqDepBadges"></div>
@@ -174,7 +184,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       </div>
 
       <div class="card compact-card" data-size="sm">
-        <header style="display:flex;flex-direction:column;gap:4px">
+        <header style="display:flex;flex-direction:column;gap:3px">
           <div class="row-between">
             <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">账号与密钥认证</h2>
             <span class="badge" data-variant="outline" id="cfgBadge" data-i18n="cfg.unconfigured">未配置</span>
@@ -198,13 +208,13 @@ html[lang="en"] .env-k { min-width: 82px; }
             <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">官方账号登录</button>
           </div>
         </section>
-        <section id="authAPIKeyPane" style="display:flex;flex-direction:column;gap:7px">
-          <div class="field" style="gap:3px">
-            <label class="label" for="inpBaseURL" style="font-size:12px">Base URL</label>
+        <section id="authAPIKeyPane" style="display:flex;flex-direction:column;gap:5px">
+          <div class="field" style="gap:2px">
+            <label class="label" for="inpBaseURL" style="font-size:11.5px">Base URL</label>
             <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
           </div>
-          <div class="field" style="gap:3px">
-            <label class="label" for="inpAPIKey" style="font-size:12px">API Key</label>
+          <div class="field" style="gap:2px">
+            <label class="label" for="inpAPIKey" style="font-size:11.5px">API Key</label>
             <div class="key-row">
               <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
               <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex-shrink:0" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
@@ -226,7 +236,7 @@ html[lang="en"] .env-k { min-width: 82px; }
               </div>
             </div>
           </details>
-          <footer class="row-between" style="padding-top:2px">
+          <footer class="row-between" style="padding-top:1px">
             <button class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
           </footer>
         </section>
@@ -234,6 +244,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 
       <div class="launch-footer">
         <button class="btn launch-btn" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开客户端</button>
+      </div>
       </div>
     </section>
 
@@ -303,7 +314,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 </div>
 
 <dialog class="dialog" id="diagDialog">
-  <div style="max-width:440px;width:92vw">
+  <div style="max-width:416px;width:90vw">
     <header style="padding-bottom:6px">
       <div class="dialog-head-row">
         <div class="dialog-head-main">
@@ -337,7 +348,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 </dialog>
 
 <dialog class="dialog" id="compDetailDialog">
-  <div style="max-width:420px;width:92vw">
+  <div style="max-width:416px;width:90vw">
     <header style="padding-bottom:6px">
       <div class="dialog-head-row">
         <div class="dialog-head-main row-wrap" style="gap:7px">
@@ -371,7 +382,7 @@ html[lang="en"] .env-k { min-width: 82px; }
 </dialog>
 
 <dialog class="dialog" id="uninstallDialog">
-  <div style="max-width:440px;width:92vw">
+  <div style="max-width:416px;width:90vw">
     <header style="padding-bottom:6px">
       <div class="dialog-head-row">
         <div class="dialog-head-main">
@@ -1037,15 +1048,36 @@ html[lang="en"] .env-k { min-width: 82px; }
     state.activeTargetByGroup[grp.id] = tg.target_id;
     const scope = scopeOf(tg);
 
-    // Row 1: Group Tabs (Codex / Claude Code)
+    // Row 1: Connected Folder Tabs (Codex / Claude Code)
+    const brandIconSVG = (gid) => {
+      if (gid === 'codex') {
+        const p = '<path d="M12 2.8c2.1 0 3.7 1.6 3.7 3.6v4.1L12 12.6"/>';
+        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${[0,60,120,180,240,300].map((a) => `<g transform="rotate(${a} 12 12)">${p}</g>`).join('')}</svg>`;
+      }
+      if (gid === 'claude') {
+        const r = [0,30,60,90,120,150].map((a, i) => `<line x1="12" y1="${i % 2 === 0 ? 2.5 : 4.8}" x2="12" y2="${i % 2 === 0 ? 21.5 : 19.2}" transform="rotate(${a} 12 12)"/>`).join('');
+        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">${r}</svg>`;
+      }
+      return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>';
+    };
     const tabList = $('groupTabs');
     tabList.innerHTML = '';
+    $('agentPanel').classList.toggle('is-first-tab', groups[0].id === grp.id);
     for (const g of groups) {
       const btn = document.createElement('button');
-      btn.className = 'seg-pill';
+      btn.type = 'button';
+      btn.className = 'folder-tab';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', g.id === grp.id ? 'true' : 'false');
-      btn.textContent = g.name;
+      btn.title = g.name;
+      btn.setAttribute('aria-label', g.name);
+      const ico = document.createElement('span');
+      ico.className = 'tab-icon';
+      ico.innerHTML = brandIconSVG(g.id);
+      const lbl = document.createElement('span');
+      lbl.className = 'tab-label';
+      lbl.textContent = g.name;
+      btn.append(ico, lbl);
       btn.disabled = state.busy;
       btn.addEventListener('click', () => {
         if (state.busy || state.activeGroup === g.id) return;

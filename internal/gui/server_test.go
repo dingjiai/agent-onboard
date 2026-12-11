@@ -1217,6 +1217,10 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"cfg.launchOAuth",
 		"cfg.launchAPIKey",
 		"hasAPIKey && !state.dirty",
+		"agent-folder-panel",
+		"folder-tab",
+		"brandIconSVG",
+		"is-first-tab",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
