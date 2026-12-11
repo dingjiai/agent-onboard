@@ -56,15 +56,30 @@ func ResolveClaudeStateFile(configDir string) string {
 type ClaudeWriter struct {
 	Home      string
 	StatePath string
+	LookupEnv func(name string) string
 }
 
 // NewClaudeWriter constructs a ClaudeWriter targeting home.
+// LookupEnv defaults to os.Getenv so isolated package tests never touch host registries;
+// Engine injects detect.LookupEffectiveEnv in production.
 func NewClaudeWriter(home string) *ClaudeWriter {
 	trimmed := strings.TrimSpace(home)
 	if trimmed != "" {
 		trimmed = filepath.Clean(trimmed)
 	}
-	return &ClaudeWriter{Home: trimmed}
+	return &ClaudeWriter{Home: trimmed, LookupEnv: os.Getenv}
+}
+
+func (w *ClaudeWriter) lookupEnv(name string) string {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return ""
+	}
+	fn := w.LookupEnv
+	if fn == nil {
+		fn = os.Getenv
+	}
+	return strings.TrimSpace(fn(key))
 }
 
 func (w *ClaudeWriter) homeDir() (string, error) {
@@ -612,108 +627,68 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 	})
 }
 
-func (w *ClaudeWriter) readSettingsProfile() (*config.CurrentConfig, bool, string, error) {
+const defaultAnthropicBaseURL = "https://api.anthropic.com"
+
+type claudeReadOnlyState struct {
+	settingsPath   string
+	settingsExists bool
+	baseURL        string
+	apiKey         string
+	model          string
+	authMode       config.AuthMode
+	gitBashPath    string
+	envOAuth       bool
+	fileOAuth      bool
+}
+
+func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, false, "", err
+		return claudeReadOnlyState{}, err
 	}
-	settingsPath := filepath.Join(home, settingsFileName)
-	raw, exists, err := config.ReadOptional(settingsPath)
-	if err != nil {
-		return nil, false, settingsPath, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+	st := claudeReadOnlyState{
+		settingsPath: filepath.Join(home, settingsFileName),
+		authMode:     config.AuthModeXAPIKey,
 	}
-	if !exists {
-		return nil, false, settingsPath, nil
-	}
-	obj, err := config.ParseJSONObject(raw, settingsFileName)
-	if err != nil {
-		return nil, true, settingsPath, err
-	}
-	baseURL, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_BASE_URL"})
-	if err != nil {
-		return nil, true, settingsPath, err
-	}
-	apiKey, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"})
-	if err != nil {
-		return nil, true, settingsPath, err
-	}
-	authMode := config.AuthModeXAPIKey
-	if apiKey == "" {
-		apiKey, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
+
+	// 1. Read settings.json (primary source).
+	if raw, exists, err := config.ReadOptional(st.settingsPath); err != nil {
+		return st, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+	} else if exists {
+		st.settingsExists = true
+		obj, err := config.ParseJSONObject(raw, settingsFileName)
 		if err != nil {
-			return nil, true, settingsPath, err
+			return st, err
 		}
-		if apiKey != "" {
-			authMode = config.AuthModeBearer
+		if st.baseURL, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_BASE_URL"}); err != nil {
+			return st, err
 		}
+		if st.apiKey, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_API_KEY"}); err != nil {
+			return st, err
+		}
+		if st.apiKey == "" {
+			if tok, err := readStringMapPath(obj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); err != nil {
+				return st, err
+			} else if tok != "" {
+				st.apiKey = tok
+				st.authMode = config.AuthModeBearer
+			}
+		}
+		if tok, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_OAUTH_TOKEN"}); tok != "" {
+			st.envOAuth = true
+		}
+		if st.model, err = readStringMapPath(obj, []string{"model"}); err != nil {
+			return st, err
+		}
+		if st.model == "" {
+			if st.model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"}); err != nil {
+				return st, err
+			}
+		}
+		st.gitBashPath, _ = readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
 	}
 
-	model, err := readStringMapPath(obj, []string{"model"})
-	if err != nil {
-		return nil, true, settingsPath, err
-	}
-	if model == "" {
-		model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"})
-		if err != nil {
-			return nil, true, settingsPath, err
-		}
-	}
-	gitBashPath, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
-
-	return &config.CurrentConfig{
-		BaseURL:     baseURL,
-		APIKey:      apiKey,
-		Model:       model,
-		AuthMode:    authMode,
-		GitBashPath: gitBashPath,
-	}, true, settingsPath, nil
-}
-
-// ReadLiveProfile permissively reads BaseURL + APIKey/AuthToken (and optional Model)
-// from settings.json. Returns (nil, nil) if missing or incomplete.
-func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
-	cfg, exists, _, err := w.readSettingsProfile()
-	if err != nil || !exists || cfg == nil {
-		return nil, err
-	}
-	if cfg.BaseURL == "" || cfg.APIKey == "" {
-		return nil, nil
-	}
-	return cfg, nil
-}
-
-// ReadCurrent reads active Claude Code connection settings and AuthMode from settings.json.
-func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	cfg, exists, settingsPath, err := w.readSettingsProfile()
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, &ui.UserError{
-			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
-			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", settingsPath),
-			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
-		}
-	}
-	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
-		return nil, &ui.UserError{
-			Title: i18n.T("Claude Code 配置不完整，无法执行验活", "Claude Code configuration is incomplete"),
-			Cause: i18n.T(
-				"未能从 settings.json 中同时读取到接口地址（ANTHROPIC_BASE_URL）、模型（model / ANTHROPIC_MODEL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
-				"Could not read ANTHROPIC_BASE_URL, model (model / ANTHROPIC_MODEL), and credentials (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) from settings.json.",
-			),
-			Fix: []string{i18n.T("请重新运行 agent-onboard configure --agent claude 补齐配置。", "Run `agent-onboard configure --agent claude` to complete the configuration.")},
-		}
-	}
-	return cfg, nil
-}
-
-// InspectAuth returns a read-only, secret-free snapshot of Claude Code's on-disk auth state.
-func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return config.AuthStatus{}, err
-	}
+	// 2. Read .credentials.json and .claude.json (OAuth + optional primaryApiKey fallback).
 	readJSON := func(path, name string) (map[string]any, error) {
 		raw, ok, err := config.ReadOptional(path)
 		if err != nil || !ok {
@@ -721,45 +696,138 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		}
 		return config.ParseJSONObject(raw, name)
 	}
-	var baseURL, model string
-	var hasAPIKey, envOAuth, fileOAuth bool
-	if obj, err := readJSON(filepath.Join(home, settingsFileName), settingsFileName); err != nil {
-		return config.AuthStatus{}, err
-	} else if obj != nil {
-		env, _ := obj["env"].(map[string]any)
-		envVal := func(k string) string { s, _ := env[k].(string); return strings.TrimSpace(s) }
-		baseURL = envVal("ANTHROPIC_BASE_URL")
-		hasAPIKey = envVal("ANTHROPIC_API_KEY") != "" || envVal("ANTHROPIC_AUTH_TOKEN") != ""
-		envOAuth = envVal("CLAUDE_CODE_OAUTH_TOKEN") != ""
-		if v, _ := obj["model"].(string); strings.TrimSpace(v) != "" {
-			model = strings.TrimSpace(v)
-		} else {
-			model = envVal("ANTHROPIC_MODEL")
-		}
-	}
 	if obj, err := readJSON(filepath.Join(home, credentialsFileName), credentialsFileName); err != nil {
-		return config.AuthStatus{}, err
+		return st, err
 	} else if oauth, ok := obj["claudeAiOauth"].(map[string]any); ok {
 		acc, _ := oauth["accessToken"].(string)
 		ref, _ := oauth["refreshToken"].(string)
-		fileOAuth = strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
+		st.fileOAuth = strings.TrimSpace(acc) != "" || strings.TrimSpace(ref) != ""
 	}
-	if !fileOAuth {
-		if obj, err := readJSON(w.stateFilePath(), stateFileName); err != nil {
-			return config.AuthStatus{}, err
-		} else if acct, ok := obj["oauthAccount"].(map[string]any); ok && hasActiveOAuthAccount(acct) {
-			fileOAuth = true
+	var statePrimaryKey string
+	if obj, err := readJSON(w.stateFilePath(), stateFileName); err != nil {
+		return st, err
+	} else if obj != nil {
+		if !st.fileOAuth {
+			if acct, ok := obj["oauthAccount"].(map[string]any); ok && hasActiveOAuthAccount(acct) {
+				st.fileOAuth = true
+			}
+		}
+		if pk, ok := obj["primaryApiKey"].(string); ok && strings.TrimSpace(pk) != "" {
+			statePrimaryKey = strings.TrimSpace(pk)
 		}
 	}
-	oauthPresent := envOAuth || fileOAuth
-	st := config.AuthStatus{State: config.CredUnconfigured, BaseURL: baseURL, Model: model, KeyConfigured: hasAPIKey, OAuthPresent: oauthPresent}
+
+	// 3. Fallback to process / Windows registry env vars and .claude.json primaryApiKey
+	// when no clean OAuth session is active (or when settings.json already carries custom routing).
+	settingsHasCustom := st.baseURL != "" || st.apiKey != ""
+	allowAmbientFallback := !st.fileOAuth || settingsHasCustom
+	if allowAmbientFallback {
+		if st.baseURL == "" {
+			st.baseURL = w.lookupEnv("ANTHROPIC_BASE_URL")
+		}
+		if st.apiKey == "" {
+			if k := w.lookupEnv("ANTHROPIC_API_KEY"); k != "" {
+				st.apiKey = k
+				st.authMode = config.AuthModeXAPIKey
+			} else if tok := w.lookupEnv("ANTHROPIC_AUTH_TOKEN"); tok != "" {
+				st.apiKey = tok
+				st.authMode = config.AuthModeBearer
+			} else if statePrimaryKey != "" {
+				st.apiKey = statePrimaryKey
+				st.authMode = config.AuthModeXAPIKey
+			}
+		}
+	}
+	if !st.envOAuth && w.lookupEnv("CLAUDE_CODE_OAUTH_TOKEN") != "" {
+		st.envOAuth = true
+	}
+
+	return st, nil
+}
+
+// ReadLiveProfile permissively reads active Claude Code BaseURL + APIKey/AuthToken
+// (and optional Model) from settings.json, effective env vars, or .claude.json.
+// Returns (nil, nil) if no API key is present.
+func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
+	st, err := w.resolveReadOnlyState()
+	if err != nil {
+		return nil, err
+	}
+	if st.apiKey == "" {
+		return nil, nil
+	}
+	baseURL := st.baseURL
+	if baseURL == "" {
+		baseURL = defaultAnthropicBaseURL
+	}
+	return &config.CurrentConfig{
+		BaseURL:     baseURL,
+		APIKey:      st.apiKey,
+		Model:       st.model,
+		AuthMode:    st.authMode,
+		GitBashPath: st.gitBashPath,
+	}, nil
+}
+
+// ReadCurrent reads active Claude Code connection settings and AuthMode (allowing an empty
+// Model so callers such as in-memory connectivity tests can auto-select or fall back).
+func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	st, err := w.resolveReadOnlyState()
+	if err != nil {
+		return nil, err
+	}
+	if !st.settingsExists && st.apiKey == "" {
+		return nil, &ui.UserError{
+			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", st.settingsPath),
+			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
+		}
+	}
+	baseURL := st.baseURL
+	if baseURL == "" && st.apiKey != "" {
+		baseURL = defaultAnthropicBaseURL
+	}
+	if baseURL == "" || st.apiKey == "" {
+		return nil, &ui.UserError{
+			Title: i18n.T("Claude Code 配置不完整，无法执行验活", "Claude Code configuration is incomplete"),
+			Cause: i18n.T(
+				"未能从 settings.json、.claude.json 或环境变量中同时读取到接口地址（ANTHROPIC_BASE_URL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
+				"Could not read both ANTHROPIC_BASE_URL and credentials (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) from settings.json, .claude.json, or environment variables.",
+			),
+			Fix: []string{i18n.T("请重新运行 agent-onboard configure --agent claude 补齐配置。", "Run `agent-onboard configure --agent claude` to complete the configuration.")},
+		}
+	}
+	return &config.CurrentConfig{
+		BaseURL:     baseURL,
+		APIKey:      st.apiKey,
+		Model:       st.model,
+		AuthMode:    st.authMode,
+		GitBashPath: st.gitBashPath,
+	}, nil
+}
+
+// InspectAuth returns a read-only, secret-free snapshot of Claude Code's effective auth state.
+func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
+	ro, err := w.resolveReadOnlyState()
+	if err != nil {
+		return config.AuthStatus{}, err
+	}
+	hasAPIKey := ro.apiKey != ""
+	oauthPresent := ro.envOAuth || ro.fileOAuth
+	st := config.AuthStatus{
+		State:         config.CredUnconfigured,
+		BaseURL:       ro.baseURL,
+		Model:         ro.model,
+		KeyConfigured: hasAPIKey,
+		OAuthPresent:  oauthPresent,
+	}
 	switch {
-	case envOAuth && hasAPIKey:
+	case ro.envOAuth && hasAPIKey:
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("settings.json 中同时存在 CLAUDE_CODE_OAUTH_TOKEN 与 API Key 配置，可能导致鉴权冲突。", "settings.json contains both CLAUDE_CODE_OAUTH_TOKEN and an API Key, which may cause auth conflicts.")
-	case hasAPIKey && baseURL != "":
+	case hasAPIKey && ro.baseURL != "":
 		st.State = config.CredAPIKey
-	case oauthPresent && (hasAPIKey || baseURL != ""):
+	case oauthPresent && (hasAPIKey || ro.baseURL != ""):
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与不完整的自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with incomplete custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
 	case oauthPresent:

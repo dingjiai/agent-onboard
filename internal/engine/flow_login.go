@@ -171,7 +171,7 @@ func (e *Engine) ActivateOfficialAuth(ctx context.Context, agentID string) (*Aut
 				Fix:   []string{i18n.Tf("请先执行官方账号登录（如 agent-onboard login --agent %s）。", "Run official login first (e.g. `agent-onboard login --agent %s`).", meta.ID)},
 			}
 		}
-		saved, sErr := e.snapshotLiveProfileToVault(writer, meta.ID)
+		saved, sErr := e.snapshotLiveProfileToVault(writer, authScopeForAdapter(adapter))
 		if sErr != nil {
 			return sErr
 		}
@@ -211,7 +211,7 @@ func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*Auth
 		return nil, err
 	}
 	meta, targetOS := adapter.Meta(), e.resolvedTargetOS(nil)
-	prof, err := profile.Load(e.AppHome, meta.ID)
+	prof, err := profile.Load(e.AppHome, authScopeForAdapter(adapter))
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		if writer, wErr = adapter.Config(deps); wErr != nil {
 			return wErr
 		}
-		if saved, sErr := e.snapshotLiveProfileToVault(writer, meta.ID); sErr != nil {
+		if saved, sErr := e.snapshotLiveProfileToVault(writer, authScopeForAdapter(adapter)); sErr != nil {
 			return sErr
 		} else {
 			res.SavedToVault = saved

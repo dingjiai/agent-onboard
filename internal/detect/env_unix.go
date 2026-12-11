@@ -4,8 +4,21 @@ package detect
 
 import (
 	"os"
+	"strings"
 	"syscall"
 )
+
+// LookupEffectiveEnv resolves an environment variable from the current process environment.
+func LookupEffectiveEnv(name string) string {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return ""
+	}
+	if val, ok := os.LookupEnv(key); ok {
+		return strings.TrimSpace(val)
+	}
+	return ""
+}
 
 // RunEnvAudit runs cross-platform directory writability probes on Unix hosts.
 func RunEnvAudit(appHome, targetHome string) EnvAudit {

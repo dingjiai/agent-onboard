@@ -106,3 +106,22 @@ func ReadRegistryStringValue(root registry.Key, subkey, name string) string {
 	}
 	return strings.TrimSpace(val)
 }
+
+// LookupEffectiveEnv resolves an environment variable value strictly read-only.
+// If the variable is explicitly defined in the current process environment (even as
+// an empty string, e.g. via t.Setenv(name, "") in tests), it returns immediately
+// without touching the Windows registry. Otherwise it falls back to HKCU\Environment
+// and then HKLM\...\Environment.
+func LookupEffectiveEnv(name string) string {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return ""
+	}
+	if val, ok := os.LookupEnv(key); ok {
+		return strings.TrimSpace(val)
+	}
+	if val := ReadRegistryStringValue(registry.CURRENT_USER, `Environment`, key); val != "" {
+		return val
+	}
+	return ReadRegistryStringValue(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, key)
+}

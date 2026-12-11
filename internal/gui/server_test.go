@@ -61,6 +61,7 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 		},
 		HTTPClient:    mockMirror.Client(),
 		ProxyOverride: &direct,
+		LookupEnvFn:   os.Getenv,
 		DetectOpts: &detect.Options{
 			AppHome:        appHome,
 			TargetHome:     codexHome,
@@ -1128,23 +1129,37 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 	}
 	srv.closing.Store(false)
 
-	// 6. Frontend static asset invariants (Batch 3 flat-target contract & zero legacy fields).
+	// 6. Frontend static asset invariants (flat-target contract, unified modal, ✕ close buttons, zero cross-brand copy).
 	html := string(indexHTML)
 	for _, want := range []string{
 		"const canLogin = Boolean(tg.installed);",
 		"prevCredStateByScope",
 		"parseAPIResp",
-		"id=\"recDepDialog\"",
+		"id=\"compDetailDialog\"",
 		"computeTargetEnvState",
 		"target_id:",
 		"component_id:",
-		"recDep.storeLatestFallback",
+		"comp.storeLatestFallback",
+		"env.oneClickInstall",
+		"env.oneClickUpdate",
+		"env.upToDate",
+		"auth.oauthDescCodex",
+		"auth.oauthDescClaude",
+		"cfg.modelPlaceholderCodex",
+		"cfg.modelPlaceholderClaude",
+		"class=\"launch-footer\"",
+		"id=\"btnCloseDiag\"",
+		"id=\"btnCloseCompDetail\"",
+		"id=\"btnCancelUninstall\"",
 		"clearRemoteUpdates",
 		"targetTabLabel",
 	} {
 		if !strings.Contains(html, want) {
-			t.Fatalf("index.html missing expected Batch 3 invariant %q", want)
+			t.Fatalf("index.html missing expected GUI invariant %q", want)
 		}
+	}
+	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 3 {
+		t.Fatalf("expected 3 dialog-close-btn elements (one per dialog), got %d", cnt)
 	}
 	for _, forbidden := range []string{
 		"localOpRefreshed",
@@ -1155,9 +1170,70 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"{ agent:",
 		"{ target:",
 		"client: cl.id",
+		"ChatGPT Plus/Pro/Team 或 Claude",
+		"ChatGPT Plus/Pro/Team or Claude",
+		"gpt-5.4-codex 或 claude-sonnet-4-5",
+		"gpt-5.4-codex or claude-sonnet-4-5",
 	} {
 		if strings.Contains(html, forbidden) {
-			t.Fatalf("index.html must not contain legacy/removed symbol %q", forbidden)
+			t.Fatalf("index.html must not contain legacy/cross-brand string %q", forbidden)
+		}
+	}
+}
+
+func TestGUII18NKeySymmetryAndEnglishPurity(t *testing.T) {
+	html := strings.ReplaceAll(string(indexHTML), "\r\n", "\n")
+	zhStart := strings.Index(html, "'zh-CN': {")
+	enStart := strings.Index(html, "'en': {")
+	if zhStart < 0 || enStart < 0 || enStart <= zhStart {
+		t.Fatalf("could not locate I18N zh-CN/en blocks in index.html")
+	}
+	enEnd := strings.Index(html[enStart:], "\n    },\n  };")
+	if enEnd < 0 {
+		t.Fatalf("could not locate end of I18N en block in index.html")
+	}
+	zhBlock := html[zhStart:enStart]
+	enBlock := html[enStart : enStart+enEnd]
+
+	extractKeys := func(block string) map[string]string {
+		out := map[string]string{}
+		for _, line := range strings.Split(block, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "'") {
+				continue
+			}
+			colon := strings.Index(trimmed, "':")
+			if colon <= 1 {
+				continue
+			}
+			k := trimmed[1:colon]
+			if k == "zh-CN" || k == "en" {
+				continue
+			}
+			out[k] = strings.TrimSpace(trimmed[colon+2:])
+		}
+		return out
+	}
+
+	zhKeys := extractKeys(zhBlock)
+	enKeys := extractKeys(enBlock)
+	if len(zhKeys) == 0 || len(enKeys) == 0 {
+		t.Fatalf("parsed empty I18N dictionaries: zh=%d en=%d", len(zhKeys), len(enKeys))
+	}
+	for k := range zhKeys {
+		if _, ok := enKeys[k]; !ok {
+			t.Errorf("I18N key %q present in zh-CN but missing in en", k)
+		}
+	}
+	for k, val := range enKeys {
+		if _, ok := zhKeys[k]; !ok {
+			t.Errorf("I18N key %q present in en but missing in zh-CN", k)
+		}
+		for _, r := range val {
+			if r >= 0x4E00 && r <= 0x9FFF {
+				t.Errorf("I18N.en[%q] contains CJK character %q in %s", k, r, val)
+				break
+			}
 		}
 	}
 }

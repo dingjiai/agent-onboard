@@ -118,7 +118,10 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	}
 
 	e.UI.Step(3, 4, i18n.Tf("准备运行环境、安装 %s 并写入配置（自动优选高速源）", "Install runtime & %s, then write configuration", meta.DisplayName))
-	rep, det, _, _, err := e.installNpmTargetLocked(ctx, adapter, rep, dets[meta.ID], false)
+	rep, det, _, _, err := e.installNpmTargetLocked(ctx, adapter, rep, dets[meta.ID], npmInstallPolicy{
+		allowHotUpdate: false,
+		manageNodeDep:  true,
+	})
 	if err != nil {
 		return err
 	}
@@ -156,7 +159,10 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 			return err
 		}
 		var det *agent.DetectResult
-		rep, det, _, _, err = e.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], false)
+		rep, det, _, _, err = e.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
+			allowHotUpdate: false,
+			manageNodeDep:  true,
+		})
 		if err != nil {
 			return err
 		}
@@ -309,14 +315,21 @@ func (e *Engine) ensureManagedNodeLocked(ctx context.Context, st *state.State, r
 	return nodeInst.Install(ctx)
 }
 
+type npmInstallPolicy struct {
+	allowHotUpdate bool
+	manageNodeDep  bool
+}
+
 // installNpmTargetLocked is the single unified pipeline for installing or updating an
-// npm-backed (or custom) Target along with its RequiredDeps (Node.js).
+// npm-backed (or custom) Target. When policy.manageNodeDep is true, missing/outdated
+// RequiredDep Node.js is installed or upgraded automatically; when false (single-component
+// install/update), Node.js is strictly read-only and never downloaded or upgraded.
 func (e *Engine) installNpmTargetLocked(
 	ctx context.Context,
 	adapter agent.Adapter,
 	rep *detect.Report,
 	det *agent.DetectResult,
-	allowHotUpdate bool,
+	policy npmInstallPolicy,
 ) (*detect.Report, *agent.DetectResult, string, bool, error) {
 	st, err := e.loadOrRecoverState()
 	if err != nil {
@@ -347,16 +360,55 @@ func (e *Engine) installNpmTargetLocked(
 		}
 	}
 
+	if det == nil {
+		det = &agent.DetectResult{TargetID: meta.ID, NeedsInstall: true}
+	}
+
 	minNodeVer := targetRequiredNodeMinVersion(meta.ID)
 	managedNodeDir := install.RuntimeDir(e.AppHome, catalog.ComponentNode)
 	managedAgentDir := e.managedInstallDirForAdapter(adapter)
 	usingManagedNode := false
 
+	// Determine whether an external (non-managed) npm CLI is outdated and needs managed takeover.
+	var (
+		fetchedNpmMeta     *install.NpmLatestMeta
+		externalUpToDate   bool
+		externalTakeover   bool
+		externalTakeoverTo string
+	)
+	isExternalInstalled := det.Installed && !det.NeedsInstall &&
+		strings.TrimSpace(meta.NpmPackage) != "" &&
+		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
+
+	if policy.allowHotUpdate && isExternalInstalled {
+		if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, e.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
+			metaCopy := npmMeta
+			fetchedNpmMeta = &metaCopy
+			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
+			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
+				det.NeedsInstall = true
+				externalTakeover = true
+				externalTakeoverTo = remoteVer
+				e.UI.Info(i18n.Tf(
+					"检测到外部旧版 %s（%s），将安装托管最新版（%s）并置顶用户 PATH 接管...",
+					"Detected older external %s (%s); installing managed latest (%s) and prioritizing it in user PATH...",
+					meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer,
+				))
+			} else if remoteVer != "" {
+				externalUpToDate = true
+			}
+		}
+	}
+
 	if minNodeVer != "" {
 		var requiredEngine string
-		needNpmInstall := meta.NpmPackage != "" && (det == nil || !det.Installed || det.NeedsInstall)
-		if needNpmInstall {
+		needNpmInstall := meta.NpmPackage != "" && (!det.Installed || det.NeedsInstall)
+		if fetchedNpmMeta != nil {
+			requiredEngine = strings.TrimSpace(fetchedNpmMeta.NodeEngine)
+		} else if needNpmInstall {
 			if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, e.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
+				metaCopy := npmMeta
+				fetchedNpmMeta = &metaCopy
 				requiredEngine = strings.TrimSpace(npmMeta.NodeEngine)
 			}
 		}
@@ -368,9 +420,44 @@ func (e *Engine) installNpmTargetLocked(
 				needNodeUpgrade = true
 			}
 		}
-		// When running explicit target install/update (Card 1), also upgrade outdated RequiredDep Node
-		// on Windows to the latest managed LTS baseline without touching RecommendedDeps.
-		if !needNodeInstall && !needNodeUpgrade && allowHotUpdate && strings.EqualFold(targetOS, "windows") {
+
+		if !policy.manageNodeDep {
+			if needNodeInstall {
+				curDesc := i18n.T("未安装", "not installed")
+				if rep.NodeFound && strings.TrimSpace(rep.NodeVersion) != "" {
+					curDesc = catalog.NormalizeVersion(rep.NodeVersion)
+				}
+				return rep, det, "", false, &ui.UserError{
+					Title: i18n.T("缺少满足要求的 Node.js 运行环境", "Compatible Node.js runtime required"),
+					Cause: i18n.Tf(
+						"单独安装或更新 %s 需要 Node.js >= %s（当前：%s）。",
+						"Installing or updating %s individually requires Node.js >= %s (current: %s).",
+						meta.DisplayName, minNodeVer, curDesc,
+					),
+					Fix: []string{
+						i18n.T("请先点击「Node.js」胶囊完成安装或升级，或点击右上角「一键下载」自动补齐必装依赖。", "Click the Node.js pill to install/upgrade it first, or use One-Click Install in the top-right corner."),
+					},
+				}
+			}
+			if needNodeUpgrade {
+				return rep, det, "", false, &ui.UserError{
+					Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", meta.DisplayName),
+					Cause: i18n.Tf(
+						"%s 需要 Node.js %s，但当前本机版本为 %s。",
+						"%s requires Node.js %s, but local version is %s.",
+						meta.DisplayName, requiredEngine, catalog.NormalizeVersion(rep.NodeVersion),
+					),
+					Fix: []string{
+						i18n.T("请先点击「Node.js」胶囊升级后再更新该组件，或点击右上角「一键更新」。", "Upgrade Node.js via its pill first, or use One-Click Update in the top-right corner."),
+					},
+				}
+			}
+		}
+
+		// When running explicit target install/update (manageNodeDep=true, allowHotUpdate=true),
+		// also upgrade outdated RequiredDep Node on Windows to the latest managed LTS baseline
+		// without touching RecommendedDeps.
+		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && strings.EqualFold(targetOS, "windows") {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok && nodeSpec.PinnedVersion != "" {
 				if catalog.IsUpdateAvailable(rep.NodeVersion, nodeSpec.PinnedVersion) {
 					needNodeUpgrade = true
@@ -378,7 +465,7 @@ func (e *Engine) installNpmTargetLocked(
 			}
 		}
 
-		if needNodeInstall || needNodeUpgrade {
+		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
 			if needNodeUpgrade && strings.EqualFold(targetOS, "windows") {
 				e.UI.Info(i18n.Tf(
 					"%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...",
@@ -453,14 +540,20 @@ func (e *Engine) installNpmTargetLocked(
 		}
 	}
 
-	if det == nil {
-		det = &agent.DetectResult{TargetID: meta.ID, NeedsInstall: true}
+	if externalUpToDate {
+		ver := catalog.NormalizeVersion(det.Version)
+		detail := i18n.T("已是最新版本", "Already up to date")
+		if ver != "" {
+			detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+		}
+		e.UI.OK(meta.DisplayName + ": " + detail)
+		return rep, det, detail, true, nil
 	}
 
-	// Incremental hot-update path for already-installed managed npm CLIs during explicit target install/update.
-	if allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
+	// Incremental hot-update path for already-installed managed npm CLIs during explicit install/update.
+	if policy.allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
-			item, _ := e.updateSingleInstalledCLI(ctx, adapter, dlClient, proxyCfg, st, false)
+			item, _ := e.updateSingleInstalledCLI(ctx, adapter, dlClient, proxyCfg, st, false, policy.manageNodeDep)
 			if item.Error != nil {
 				return rep, det, "", false, item.Error
 			}
@@ -469,9 +562,9 @@ func (e *Engine) installNpmTargetLocked(
 				return rep, det, i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion, false, nil
 			}
 			if !item.Available {
-				ver := strings.TrimSpace(item.CurrentVersion)
+				ver := catalog.NormalizeVersion(item.CurrentVersion)
 				if ver == "" {
-					ver = strings.TrimSpace(det.Version)
+					ver = catalog.NormalizeVersion(det.Version)
 				}
 				detail := i18n.T("已是最新版本", "Already up to date")
 				if ver != "" {
@@ -533,6 +626,15 @@ func (e *Engine) installNpmTargetLocked(
 		}
 		det.Installed = true
 		det.NeedsInstall = false
+		if externalTakeover {
+			det.Managed = true
+			if externalTakeoverTo != "" {
+				det.Version = externalTakeoverTo
+			}
+			if expectedBinDir != "" && meta.BinaryName != "" {
+				det.Location = filepath.Join(expectedBinDir, meta.BinaryName)
+			}
+		}
 		if rep != nil {
 			if rep.Agents == nil {
 				rep.Agents = map[string]detect.AgentReport{}
@@ -577,8 +679,10 @@ func (e *Engine) installNpmTargetLocked(
 	}
 
 	detail := i18n.T("安装并自检通过", "Installed and verified")
-	if strings.TrimSpace(det.Version) != "" {
-		detail = i18n.Tf("就绪（%s）", "Ready (%s)", strings.TrimSpace(det.Version))
+	if externalTakeover && externalTakeoverTo != "" {
+		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + externalTakeoverTo
+	} else if strings.TrimSpace(det.Version) != "" {
+		detail = i18n.Tf("就绪（%s）", "Ready (%s)", catalog.NormalizeVersion(det.Version))
 	}
 	return rep, det, detail, false, nil
 }

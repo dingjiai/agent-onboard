@@ -144,7 +144,7 @@ func TestInspectDeviceReadOnlySixCoreItemsAndZeroSecretLeak(t *testing.T) {
 	if strings.Contains(rendered, secretKey) {
 		t.Fatalf("RenderDeviceSummary leaked plaintext secret!")
 	}
-	for _, want := range []string{"设备环境检测（纯只读）", "Windows 11", "v26.15.0", "Codex App", "高级检测详情"} {
+	for _, want := range []string{"设备环境检测（纯只读）", "Windows 11", "26.15.0", "Codex App", "高级检测详情"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered output missing %q:\n%s", want, rendered)
 		}

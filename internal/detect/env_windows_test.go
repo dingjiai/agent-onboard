@@ -30,3 +30,16 @@ func TestInspectDirWritableReadOnlyExtendedLongPath(t *testing.T) {
 		t.Fatalf("InspectDirWritableReadOnly(%d chars) = %v, want true", len(cur), got)
 	}
 }
+
+func TestLookupEffectiveEnvRespectsExplicitEmptyProcessEnv(t *testing.T) {
+	// Even if a variable exists in Windows registry (like PATH or USERNAME),
+	// explicitly setting it to "" in the process env must short-circuit without touching registry.
+	t.Setenv("USERNAME", "")
+	if got := LookupEffectiveEnv("USERNAME"); got != "" {
+		t.Fatalf("LookupEffectiveEnv(USERNAME) with explicit empty process env = %q, want empty", got)
+	}
+	t.Setenv("AO_TEST_LOOKUP_ENV", "  hello-world  ")
+	if got := LookupEffectiveEnv("AO_TEST_LOOKUP_ENV"); got != "hello-world" {
+		t.Fatalf("LookupEffectiveEnv(AO_TEST_LOOKUP_ENV) = %q, want hello-world", got)
+	}
+}

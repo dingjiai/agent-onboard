@@ -182,13 +182,70 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatalf("unreferenced [model_providers.custom] + OAuth: got %+v err=%v, want official_oauth", st, err)
 		}
 
-		// 3. auth.json OPENAI_API_KEY without config.toml is NOT read (zero legacy fallback -> CredUnconfigured)
+		// 3. auth.json OPENAI_API_KEY without config.toml is read-only compatible -> CredAPIKey
 		dir3 := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir3, authFileName), []byte(`{"OPENAI_API_KEY":"sk-direct-openai"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if st, err := NewCodexWriter(dir3).InspectAuth(); err != nil || st.State != config.CredUnconfigured || st.KeyConfigured {
-			t.Fatalf("legacy auth.json OPENAI_API_KEY: got %+v err=%v, want unconfigured", st, err)
+		if st, err := NewCodexWriter(dir3).InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.KeyConfigured {
+			t.Fatalf("direct auth.json OPENAI_API_KEY: got %+v err=%v, want api_key", st, err)
+		}
+	})
+
+	t.Run("manual_config_toml_plus_auth_json_key_empty_model", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"dingji\"\n[model_providers.dingji]\nbase_url = \"https://dingjiai.com/v1\"\nwire_api = \"responses\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"OPENAI_API_KEY":"sk-manual-dingji"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(string) string { return "" }
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredAPIKey || !st.KeyConfigured || st.BaseURL != "https://dingjiai.com/v1" || st.Model != "" {
+			t.Fatalf("got %+v, want CredAPIKey with BaseURL and empty Model", st)
+		}
+		live, err := w.ReadLiveProfile()
+		if err != nil || live == nil || live.APIKey != "sk-manual-dingji" || live.BaseURL != "https://dingjiai.com/v1" {
+			t.Fatalf("ReadLiveProfile() = %+v, err=%v", live, err)
+		}
+		cur, err := w.ReadCurrent()
+		if err != nil || cur == nil || cur.APIKey != "sk-manual-dingji" || cur.BaseURL != "https://dingjiai.com/v1" || cur.Model != "" {
+			t.Fatalf("ReadCurrent() with empty model = %+v, err=%v", cur, err)
+		}
+	})
+
+	t.Run("isolated_env_key_with_requires_openai_auth_false_and_oauth", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nenv_key = \"MY_CUSTOM_CODEX_KEY\"\nrequires_openai_auth = false\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(k string) string {
+			if k == "MY_CUSTOM_CODEX_KEY" {
+				return "sk-from-env-key"
+			}
+			return ""
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.State != config.CredAPIKey || !st.KeyConfigured || !st.OAuthPresent {
+			t.Fatalf("got %+v, want physically isolated CredAPIKey with OAuthPresent=true", st)
+		}
+		live, err := w.ReadLiveProfile()
+		if err != nil || live == nil || live.APIKey != "sk-from-env-key" {
+			t.Fatalf("ReadLiveProfile() = %+v, err=%v", live, err)
 		}
 	})
 }

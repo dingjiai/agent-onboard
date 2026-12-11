@@ -53,9 +53,19 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .btn-update-accent { border-color: #f59e0b !important; color: #b45309 !important; background: #fffbeb !important; font-weight: 600; }
 .btn-update-accent:hover:not(:disabled) { background: #fef3c7 !important; }
 .btn-installed { border-color: #a7f3d0 !important; color: #047857 !important; background: #ecfdf5 !important; opacity: .9 !important; cursor: default !important; }
-.rec-pill { height: 21px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1; transition: background .12s, border-color .12s; }
+.rec-pill { height: 21px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1; transition: background .12s, border-color .12s, filter .12s; }
 .rec-pill:hover:not(:disabled) { border-color: var(--primary); background: var(--accent); }
+.rec-pill.badge-ok:hover:not(:disabled) { filter: brightness(0.95); border-color: #34d399 !important; }
+.rec-pill.badge-update:hover:not(:disabled) { filter: brightness(0.95); border-color: #f59e0b !important; }
 .rec-pill:disabled { opacity: .6; cursor: default; }
+.launch-footer { display: flex; }
+.launch-btn { width: 100%; height: 34px; font-size: 13px; font-weight: 600; }
+.dialog-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.dialog-head-main { min-width: 0; flex: 1; }
+.dialog-close-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; font-size: 14px; line-height: 1; cursor: pointer; flex-shrink: 0; margin: -4px -4px 0 0; transition: background .12s, color .12s; }
+.dialog-close-btn:hover:not(:disabled) { background: var(--accent); color: var(--foreground); }
+.dialog-close-btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
+.comp-min-warn { margin-top: 4px; padding: 5px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
 .tier-tag { font-size: 10.5px; font-weight: 400; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--muted); }
 .compact-card { gap: 5px; padding: 8px 11px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
@@ -135,10 +145,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       <div class="card compact-card" data-size="sm">
         <header class="row-between">
           <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
-          <div class="row-wrap">
-            <button class="btn" data-variant="outline" data-size="sm" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开 Codex CLI</button>
-            <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.install">点击安装</button>
-          </div>
+          <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
         </header>
         <section style="display:flex;flex-direction:column;gap:4px">
           <div class="env-line" id="reqDepRow">
@@ -170,7 +177,7 @@ html[lang="en"] .env-k { min-width: 82px; }
           </div>
         </header>
         <section id="authOAuthPane" style="display:flex;flex-direction:column;gap:8px" hidden>
-          <div class="muted-xs" id="oauthDesc" data-i18n="auth.oauthDesc">使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。</div>
+          <div class="muted-xs" id="oauthDesc"></div>
           <div class="diag-banner ok" id="oauthActiveNote" style="padding:6px 8px;font-size:11.5px" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
           <div class="oauth-note" id="oauthConflictNote" hidden data-i18n="auth.conflictAutoClean">切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。</div>
           <div class="oauth-note" id="oauthRecoverNote" style="display:flex;align-items:center;justify-content:space-between;gap:8px" hidden>
@@ -207,7 +214,7 @@ html[lang="en"] .env-k { min-width: 82px; }
             <div class="adv-body">
               <div class="field" style="gap:3px">
                 <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
-                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 gpt-5.4-codex 或 claude-sonnet-4-5" data-i18n-placeholder="cfg.modelPlaceholder">
+                <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
               </div>
               <label class="row-wrap muted-xs" id="insecureWrap" style="cursor:pointer">
                 <input class="input" type="checkbox" id="chkInsecure">
@@ -216,9 +223,13 @@ html[lang="en"] .env-k { min-width: 82px; }
             </div>
           </details>
           <footer class="row-between" style="padding-top:2px">
-            <button class="btn" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
+            <button class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
           </footer>
         </section>
+      </div>
+
+      <div class="launch-footer">
+        <button class="btn launch-btn" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开客户端</button>
       </div>
     </section>
 
@@ -290,8 +301,13 @@ html[lang="en"] .env-k { min-width: 82px; }
 <dialog class="dialog" id="diagDialog">
   <div style="max-width:440px;width:92vw">
     <header style="padding-bottom:6px">
-      <h2 style="font-size:15px" data-i18n="diag.title">连通性诊断结果</h2>
-      <p class="muted-xs" style="margin:2px 0 0" data-i18n="diag.subtitle">纯内存检测 · 未修改本地配置文件</p>
+      <div class="dialog-head-row">
+        <div class="dialog-head-main">
+          <h2 style="font-size:15px" data-i18n="diag.title">连通性诊断结果</h2>
+          <p class="muted-xs" style="margin:2px 0 0" data-i18n="diag.subtitle">纯内存检测 · 未修改本地配置文件</p>
+        </div>
+        <button type="button" class="dialog-close-btn" id="btnCloseDiag" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+      </div>
     </header>
     <section style="display:flex;flex-direction:column;gap:6px">
       <div class="diag-banner ok" id="diagBanner"></div>
@@ -312,39 +328,39 @@ html[lang="en"] .env-k { min-width: 82px; }
         </div>
       </div>
     </section>
-    <footer>
-      <button class="btn" data-size="sm" id="btnCloseDiag" data-i18n="common.close">关闭</button>
-    </footer>
   </div>
 </dialog>
 
-<dialog class="dialog" id="recDepDialog">
+<dialog class="dialog" id="compDetailDialog">
   <div style="max-width:420px;width:92vw">
     <header style="padding-bottom:6px">
-      <div class="row-between">
-        <h2 id="recDepTitle" style="font-size:15px;margin:0"></h2>
-        <span class="badge" data-variant="outline" id="recDepStatusBadge"></span>
+      <div class="dialog-head-row">
+        <div class="dialog-head-main row-wrap" style="gap:7px">
+          <h2 id="compDetailTitle" style="font-size:15px;margin:0"></h2>
+          <span class="badge" data-variant="outline" id="compDetailStatusBadge"></span>
+        </div>
+        <button type="button" class="dialog-close-btn" id="btnCloseCompDetail" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
-    <div class="uninstall-notice" id="recDepNotice" hidden></div>
+    <div class="uninstall-notice" id="compDetailNotice" hidden></div>
     <section style="display:flex;flex-direction:column;gap:4px">
       <div class="diag-kv">
-        <div class="diag-k" data-i18n="recDep.reasonLabel">推荐原因</div>
-        <div class="diag-v" id="recDepReason" style="font-size:12px;line-height:1.45"></div>
+        <div class="diag-k" id="compDetailDescLabel" data-i18n="comp.aboutLabel">组件说明</div>
+        <div class="diag-v" id="compDetailDesc" style="font-size:12px;line-height:1.45"></div>
       </div>
       <div class="diag-kv">
-        <div class="diag-k" data-i18n="recDep.localLabel">本机状态</div>
-        <div class="diag-v" id="recDepLocal"></div>
-        <div class="muted-xs" id="recDepLocation" data-allow-copy style="word-break:break-all"></div>
+        <div class="diag-k" data-i18n="comp.localLabel">本机状态</div>
+        <div class="diag-v" id="compDetailLocal"></div>
+        <div class="comp-min-warn" id="compDetailMinWarn" hidden></div>
+        <div class="muted-xs" id="compDetailLocation" data-allow-copy style="word-break:break-all"></div>
       </div>
       <div class="diag-kv">
-        <div class="diag-k" data-i18n="recDep.targetVerLabel">目标版本</div>
-        <div class="diag-v" id="recDepTargetVer"></div>
+        <div class="diag-k" data-i18n="comp.targetVerLabel">目标版本</div>
+        <div class="diag-v" id="compDetailTargetVer"></div>
       </div>
     </section>
-    <footer class="row-between" style="padding-top:8px">
-      <button class="btn" data-variant="ghost" data-size="sm" id="btnCloseRecDep" data-i18n="common.close">关闭</button>
-      <button class="btn" data-size="sm" id="btnRecDepAction" data-i18n="env.install">点击安装</button>
+    <footer style="padding-top:8px">
+      <button class="btn" data-size="sm" id="btnCompDetailAction" data-i18n="env.install">点击安装</button>
     </footer>
   </div>
 </dialog>
@@ -352,13 +368,17 @@ html[lang="en"] .env-k { min-width: 82px; }
 <dialog class="dialog" id="uninstallDialog">
   <div style="max-width:440px;width:92vw">
     <header style="padding-bottom:6px">
-      <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
-      <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
+      <div class="dialog-head-row">
+        <div class="dialog-head-main">
+          <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
+          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
+        </div>
+        <button type="button" class="dialog-close-btn" id="btnCancelUninstall" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+      </div>
     </header>
     <div class="uninstall-notice" id="uninstallNotice" hidden></div>
     <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto"></section>
-    <footer class="row-between" style="padding-top:8px">
-      <button class="btn" data-variant="ghost" data-size="sm" id="btnCancelUninstall" data-i18n="common.close">关闭</button>
+    <footer style="padding-top:8px">
       <button class="btn" data-variant="destructive" data-size="sm" id="btnUninstallAll" data-i18n="uninstall.allBtn">一键卸载全部</button>
     </footer>
   </div>
@@ -384,23 +404,30 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.noDeps': '无需额外依赖',
       'env.minVerReq': '需 ≥{ver}',
       'env.sharedAuthNote': '与同组客户端共用同一认证配置',
+      'env.oneClickInstall': '一键下载',
+      'env.oneClickUpdate': '一键更新',
+      'env.upToDate': '✓ 已最新',
       'env.install': '点击安装',
       'env.update': '点击更新',
       'env.installedBtn': '✓ 已安装',
-      'env.installedSuffix': ' 已安装',
-      'env.notInstalledSuffix': ' 未安装',
-      'env.canUpdateTo': '可更新至 {ver}',
-      'env.externalNote': '（外部）',
-      'recDep.statusInstalled': '✓ 已安装',
-      'recDep.statusUpdate': '↑ 可更新',
-      'recDep.statusMissing': '未安装',
-      'recDep.reasonLabel': '推荐原因',
-      'recDep.localLabel': '本机状态',
-      'recDep.targetVerLabel': '目标版本',
-      'recDep.managedTag': '托管',
-      'recDep.externalTag': '系统已有',
-      'recDep.notInstalledVal': '本机尚未安装',
-      'recDep.storeLatestFallback': '最新稳定版（Microsoft Store）',
+      'comp.statusInstalled': '✓ 已最新',
+      'comp.statusUpdate': '↑ 可更新',
+      'comp.statusMissing': '未安装',
+      'comp.statusBelowMin': '低于最低版本',
+      'comp.aboutLabel': '组件说明',
+      'comp.reqLabel': '依赖说明',
+      'comp.reasonLabel': '推荐原因',
+      'comp.localLabel': '本机状态',
+      'comp.targetVerLabel': '目标版本',
+      'comp.managedTag': '托管',
+      'comp.externalTag': '系统已有',
+      'comp.notInstalledVal': '本机尚未安装',
+      'comp.storeLatestFallback': '最新稳定版（Microsoft Store）',
+      'comp.npmLatestFallback': '最新稳定版（npm）',
+      'comp.reqNodeDesc': '为 {name} 提供 JavaScript 运行时与包管理环境（最低要求 ≥ {ver}）。',
+      'comp.reqGenericDesc': '{name} 的必装运行依赖（最低要求 ≥ {ver}）。',
+      'comp.reqGenericDescNoMin': '{name} 的必装运行依赖。',
+      'comp.belowMinWarn': '当前版本（{cur}）低于最低运行要求（需 ≥ {min}），请先升级。',
       'cfg.title': '账号与密钥认证',
       'cfg.configured': '✓ API Key 已配置',
       'cfg.oauthConfigured': '✓ 官方账号已登录',
@@ -412,7 +439,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'reg.copied': '已复制清理命令，请在终端执行',
       'auth.tabOAuth': '官方账号登录',
       'auth.tabAPIKey': 'API Key 接入',
-      'auth.oauthDesc': '使用官方订阅账号（ChatGPT Plus/Pro/Team 或 Claude Pro/Max/Team）OAuth 授权登录。',
+      'auth.oauthDescCodex': '使用 ChatGPT 官方订阅账号（Plus / Pro / Team / Enterprise）OAuth 授权登录。',
+      'auth.oauthDescClaude': '使用 Claude 官方订阅账号（Pro / Max / Team / Enterprise）OAuth 授权登录。',
       'auth.oauthActiveNote': '✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。',
       'auth.conflictAutoClean': '切换或启动官方登录时，当前 API Key 配置将自动安全快照至本地保险箱，随时可一键恢复。',
       'auth.recoverPrompt': '尚未检测到官方登录凭证；如已取消登录，可一键恢复原 API Key 配置。',
@@ -444,10 +472,11 @@ html[lang="en"] .env-k { min-width: 82px; }
       'cfg.testTitle': '纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）',
       'cfg.advSummary': '▸ 高级选项（模型与传输策略）',
       'cfg.modelLabel': 'Model（可选，留空自动挑选）',
-      'cfg.modelPlaceholder': '例如 gpt-5.4-codex 或 claude-sonnet-4-5',
+      'cfg.modelPlaceholderCodex': '例如 gpt-5.4-codex',
+      'cfg.modelPlaceholderClaude': '例如 claude-sonnet-4-5',
       'cfg.insecureLabel': '允许明文 HTTP 接口（仅限可信内网或确认风险后开启）',
       'cfg.saveBtn': '保存配置',
-      'cfg.launchDefault': '打开 Codex CLI',
+      'cfg.launchDefault': '打开客户端',
       'cfg.openPrefix': '打开 {name}',
       'cfg.installFirst': '请先安装 {name}',
       'maint.bundleTitle': '环境深度体检 & 导出诊断包',
@@ -566,23 +595,30 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.noDeps': 'No extra dependencies',
       'env.minVerReq': 'requires ≥{ver}',
       'env.sharedAuthNote': 'Shares auth config with other targets in this group',
+      'env.oneClickInstall': 'One-Click Install',
+      'env.oneClickUpdate': 'One-Click Update',
+      'env.upToDate': '✓ Up to Date',
       'env.install': 'Install',
       'env.update': 'Update',
       'env.installedBtn': '✓ Installed',
-      'env.installedSuffix': ' Installed',
-      'env.notInstalledSuffix': ' Not installed',
-      'env.canUpdateTo': 'Update to {ver}',
-      'env.externalNote': ' (External)',
-      'recDep.statusInstalled': '✓ Installed',
-      'recDep.statusUpdate': '↑ Update Available',
-      'recDep.statusMissing': 'Not Installed',
-      'recDep.reasonLabel': 'Why recommended',
-      'recDep.localLabel': 'Local status',
-      'recDep.targetVerLabel': 'Target version',
-      'recDep.managedTag': 'Managed',
-      'recDep.externalTag': 'System',
-      'recDep.notInstalledVal': 'Not installed on this machine',
-      'recDep.storeLatestFallback': 'Latest Stable (Microsoft Store)',
+      'comp.statusInstalled': '✓ Up to Date',
+      'comp.statusUpdate': '↑ Update Available',
+      'comp.statusMissing': 'Not Installed',
+      'comp.statusBelowMin': 'Below Minimum',
+      'comp.aboutLabel': 'About',
+      'comp.reqLabel': 'Requirement',
+      'comp.reasonLabel': 'Why recommended',
+      'comp.localLabel': 'Local status',
+      'comp.targetVerLabel': 'Target version',
+      'comp.managedTag': 'Managed',
+      'comp.externalTag': 'System',
+      'comp.notInstalledVal': 'Not installed on this machine',
+      'comp.storeLatestFallback': 'Latest Stable (Microsoft Store)',
+      'comp.npmLatestFallback': 'Latest Stable (npm)',
+      'comp.reqNodeDesc': 'Provides the JavaScript runtime and package environment for {name} (requires ≥ {ver}).',
+      'comp.reqGenericDesc': 'Required runtime dependency for {name} (requires ≥ {ver}).',
+      'comp.reqGenericDescNoMin': 'Required runtime dependency for {name}.',
+      'comp.belowMinWarn': 'Current version ({cur}) is below the minimum required ({min}); please upgrade first.',
       'cfg.title': 'Account & Credentials',
       'cfg.configured': '✓ API Key Configured',
       'cfg.oauthConfigured': '✓ Official Account Signed In',
@@ -594,7 +630,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'reg.copied': 'Copied cleanup command; run it in your terminal',
       'auth.tabOAuth': 'Official Login',
       'auth.tabAPIKey': 'API Key',
-      'auth.oauthDesc': 'Sign in with an official subscription (ChatGPT Plus/Pro/Team or Claude Pro/Max/Team) via OAuth.',
+      'auth.oauthDescCodex': 'Sign in with your ChatGPT subscription (Plus / Pro / Team / Enterprise) via OAuth.',
+      'auth.oauthDescClaude': 'Sign in with your Claude subscription (Pro / Max / Team / Enterprise) via OAuth.',
       'auth.oauthActiveNote': '✓ Currently signed in with an official account. You can switch back or re-login anytime.',
       'auth.conflictAutoClean': 'Your active API Key profile is snapshotted to the local vault before switching or signing in, so you can restore it in one click.',
       'auth.recoverPrompt': 'No official session detected yet; if you canceled login, restore your previous API Key in one click.',
@@ -626,10 +663,11 @@ html[lang="en"] .env-k { min-width: 82px; }
       'cfg.testTitle': 'In-memory test of connectivity, models, and chat reply (does not modify local config)',
       'cfg.advSummary': '▸ Advanced (Model & Transport)',
       'cfg.modelLabel': 'Model (optional, auto-selected if empty)',
-      'cfg.modelPlaceholder': 'e.g. gpt-5.4-codex or claude-sonnet-4-5',
+      'cfg.modelPlaceholderCodex': 'e.g. gpt-5.4-codex',
+      'cfg.modelPlaceholderClaude': 'e.g. claude-sonnet-4-5',
       'cfg.insecureLabel': 'Allow plaintext HTTP endpoint (trusted LAN only)',
       'cfg.saveBtn': 'Save Config',
-      'cfg.launchDefault': 'Open Codex CLI',
+      'cfg.launchDefault': 'Open Client',
       'cfg.openPrefix': 'Open {name}',
       'cfg.installFirst': 'Install {name} first',
       'maint.bundleTitle': 'Diagnostics & Export Bundle',
@@ -763,7 +801,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     activeTargetByGroup: {},
     authTabByScope: {},
     prevCredStateByScope: {},
-    activeRecDepId: '',
+    activeCompDetail: null,
     lastInspectAt: 0,
     view: 'main',
     busy: false,
@@ -803,7 +841,7 @@ html[lang="en"] .env-k { min-width: 82px; }
   $('btnOpenSettings').addEventListener('click', () => setView('maint'));
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('recDepDialog').open && !$('uninstallDialog').open) {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open) {
       e.preventDefault();
       setView('main');
     }
@@ -927,6 +965,26 @@ html[lang="en"] .env-k { min-width: 82px; }
     return span;
   };
 
+  const makeCompPill = ({ name, installed, meetsMin = true, updateAvailable = false, title = '', onClick }) => {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'rec-pill';
+    if (!installed || !meetsMin) {
+      pill.classList.add('badge-update');
+      pill.textContent = `? ${name}`;
+    } else if (updateAvailable) {
+      pill.classList.add('badge-update');
+      pill.textContent = `↑ ${name}`;
+    } else {
+      pill.classList.add('badge-ok');
+      pill.textContent = `✓ ${name}`;
+    }
+    pill.disabled = state.busy;
+    pill.title = title || name;
+    pill.addEventListener('click', onClick);
+    return pill;
+  };
+
   const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
 
   // Isomorphic to Go internal/catalog.ComputeTargetEnvState:
@@ -1018,7 +1076,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       regBar.hidden = true;
     }
 
-    // Card 1 Row 1: Required Dependencies
+    // Card 1 Row 1: Required Dependencies (unified 3-state clickable pills; version hidden on main view)
     const reqBox = $('reqDepBadges');
     reqBox.innerHTML = '';
     const reqDeps = tg.required_deps || [];
@@ -1026,22 +1084,18 @@ html[lang="en"] .env-k { min-width: 82px; }
       reqBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
     } else {
       for (const d of reqDeps) {
-        if (!d.installed) {
-          reqBox.appendChild(makeBadge(`${d.name}${t('env.notInstalledSuffix')}`, 'outline'));
-        } else if (!d.meets_min) {
-          const minHint = d.min_version ? ` (${t('env.minVerReq', { ver: d.min_version })})` : '';
-          reqBox.appendChild(makeBadge(`⚠ ${d.name} ${d.version || ''}${minHint}`.trim(), 'outline', 'badge-update'));
-        } else if (d.update_available && d.latest_version) {
-          const verStr = d.version ? `${d.version} → ${d.latest_version}` : t('env.canUpdateTo', { ver: d.latest_version });
-          reqBox.appendChild(makeBadge(`↑ ${d.name} ${verStr}`, 'outline', 'badge-update'));
-        } else {
-          const verStr = d.version ? ` ${d.version}` : t('env.installedSuffix');
-          reqBox.appendChild(makeBadge(`✓ ${d.name}${verStr}`, 'outline', 'badge-ok'));
-        }
+        reqBox.appendChild(makeCompPill({
+          name: d.name,
+          installed: Boolean(d.installed),
+          meetsMin: Boolean(d.meets_min),
+          updateAvailable: Boolean(d.update_available),
+          title: d.min_version ? `${d.name} (${t('env.minVerReq', { ver: d.min_version })})` : d.name,
+          onClick: () => openCompDetailDialog('required', d.id),
+        }));
       }
     }
 
-    // Card 1 Row 2: Recommended Dependencies (clickable capsule pills -> #recDepDialog)
+    // Card 1 Row 2: Recommended Dependencies (unified 3-state clickable pills)
     const recDeps = tg.recommended_deps || [];
     const recRow = $('recDepRow');
     const recBox = $('recDepBadges');
@@ -1049,67 +1103,57 @@ html[lang="en"] .env-k { min-width: 82px; }
     if (recDeps.length > 0) {
       recRow.hidden = false;
       for (const d of recDeps) {
-        const pill = document.createElement('button');
-        pill.type = 'button';
-        pill.className = 'rec-pill';
-        if (!d.installed) {
-          pill.textContent = `+ ${d.name}`;
-        } else if (d.update_available) {
-          pill.classList.add('badge-update');
-          pill.textContent = `↑ ${d.name}`;
-        } else {
-          pill.classList.add('badge-ok');
-          pill.textContent = `✓ ${d.name}`;
-        }
-        pill.disabled = state.busy;
-        pill.title = d.reason || d.name;
-        pill.addEventListener('click', () => openRecDepDialog(d.id));
-        recBox.appendChild(pill);
+        recBox.appendChild(makeCompPill({
+          name: d.name,
+          installed: Boolean(d.installed),
+          meetsMin: true,
+          updateAvailable: Boolean(d.update_available),
+          title: d.reason || d.name,
+          onClick: () => openCompDetailDialog('recommended', d.id),
+        }));
       }
     } else {
       recRow.hidden = true;
     }
 
-    // Card 1 Row 3: Main Program
+    // Card 1 Row 3: Main Program (unified 3-state clickable pill; version hidden on main view)
     const cliBox = $('clientBadges');
     cliBox.innerHTML = '';
-    if (tg.installed) {
-      if (tg.update_available && tg.latest_version) {
-        const verStr = tg.version ? `${tg.version} → ${tg.latest_version}` : t('env.canUpdateTo', { ver: tg.latest_version });
-        const extNote = tg.managed ? '' : t('env.externalNote');
-        cliBox.appendChild(makeBadge(`↑ ${tg.display_name} ${verStr}${extNote}`, 'outline', 'badge-update'));
-      } else {
-        const verStr = tg.version ? ' ' + tg.version : t('env.installedSuffix');
-        cliBox.appendChild(makeBadge(`✓ ${tg.display_name}${verStr}`, 'outline', 'badge-ok'));
-      }
-    } else {
-      cliBox.appendChild(makeBadge(`${tg.display_name}${t('env.notInstalledSuffix')}`, 'outline'));
-    }
+    cliBox.appendChild(makeCompPill({
+      name: tg.display_name,
+      installed: Boolean(tg.installed),
+      meetsMin: true,
+      updateAvailable: Boolean(tg.update_available),
+      title: tg.short_desc || tg.display_name,
+      onClick: () => openCompDetailDialog('main', tg.target_id),
+    }));
 
-    // Card 1 Header Actions: Launch button (bound to can_launch) + EnvState button (bound to env_state)
-    const launchBtn = $('btnLaunchClient');
-    launchBtn.textContent = tg.launch_label || t('cfg.openPrefix', { name: tg.display_name });
-    launchBtn.disabled = state.busy || !tg.can_launch;
-    launchBtn.title = tg.can_launch ? launchBtn.textContent : t('cfg.installFirst', { name: tg.display_name });
-
+    // Card 1 Header Action: Novice One-Click button (bound strictly to env_state)
     const envBtn = $('btnEnvAction');
     envBtn.className = 'btn';
     delete envBtn.dataset.variant;
     const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
     if (envState === 'missing') {
-      envBtn.textContent = t('env.install');
+      envBtn.textContent = t('env.oneClickInstall');
       envBtn.disabled = state.busy;
     } else if (envState === 'outdated') {
-      envBtn.textContent = t('env.update');
+      envBtn.textContent = t('env.oneClickUpdate');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      envBtn.textContent = t('env.installedBtn');
+      envBtn.textContent = t('env.upToDate');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-installed');
       envBtn.disabled = true;
     }
+
+    // Bottom Primary CTA: Launch button (bound strictly to can_launch)
+    const launchBtn = $('btnLaunchClient');
+    const launchLabel = tg.launch_label || t('cfg.openPrefix', { name: tg.display_name });
+    launchBtn.textContent = `${launchLabel} ↗`;
+    launchBtn.disabled = state.busy || !tg.can_launch;
+    launchBtn.title = tg.can_launch ? launchLabel : t('cfg.installFirst', { name: tg.display_name });
 
     // Card 2: Account & Credentials (4-state badge + Official Login / API Key tabs keyed by auth_scope)
     const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
@@ -1163,6 +1207,9 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
     $('authOAuthPane').hidden = authTab !== 'oauth';
     $('authAPIKeyPane').hidden = authTab !== 'apikey';
+
+    const isClaude = tg.group_id === 'claude' || tg.target_id === 'claude-cli';
+    $('oauthDesc').textContent = isClaude ? t('auth.oauthDescClaude') : t('auth.oauthDescCodex');
 
     const savedProf = tg.saved_profile || null;
     const hasVaultKey = Boolean(savedProf && savedProf.has_key);
@@ -1219,9 +1266,12 @@ html[lang="en"] .env-k { min-width: 82px; }
     $('inpAPIKey').placeholder = tg.key_configured
       ? t('cfg.apiKeyConfiguredPlaceholder')
       : (hasVaultKey ? t('cfg.apiKeySavedVaultPlaceholder') : t('cfg.apiKeyPlaceholder'));
-    $('inpBaseURL').placeholder = tg.target_id === 'claude-cli'
+    $('inpBaseURL').placeholder = isClaude
       ? 'https://api.anthropic.com'
       : 'https://api.openai.com/v1';
+    $('inpModel').placeholder = isClaude
+      ? t('cfg.modelPlaceholderClaude')
+      : t('cfg.modelPlaceholderCodex');
 
     // Settings view: restore backup buttons deduplicated by auth_scope
     const restoreBox = $('restoreBtns');
@@ -1255,7 +1305,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       restoreBox.appendChild(btn);
     }
 
-    if ($('recDepDialog').open) renderRecDepDialog();
+    if ($('compDetailDialog').open) renderCompDetailDialog();
     renderUninstallDialog();
 
     const adv = s.advanced_items || [];
@@ -1616,10 +1666,10 @@ html[lang="en"] .env-k { min-width: 82px; }
     diagDlg.showModal();
   };
 
-  // Recommended dependency modal (#recDepDialog)
-  const recDepDlg = $('recDepDialog');
-  const setRecDepNotice = (text, kind = 'ok') => {
-    const el = $('recDepNotice');
+  // Unified component detail modal (#compDetailDialog: required deps, recommended deps, and main program)
+  const compDetailDlg = $('compDetailDialog');
+  const setCompDetailNotice = (text, kind = 'ok') => {
+    const el = $('compDetailNotice');
     if (!el) return;
     if (!text) {
       el.hidden = true;
@@ -1632,125 +1682,219 @@ html[lang="en"] .env-k { min-width: 82px; }
     el.hidden = false;
   };
 
-  const findActiveRecDep = () => {
-    const id = state.activeRecDepId;
-    if (!id) return null;
+  const findActiveCompDetail = () => {
+    const sel = state.activeCompDetail;
+    if (!sel || !sel.id) return null;
     const tg = currentTargetObj();
-    const dep = (tg?.recommended_deps || []).find((d) => d.id === id);
-    if (dep) return dep;
-    const c = state.summary?.components?.[id];
+    const c = state.summary?.components?.[sel.id] || null;
+    const driver = c?.driver || '';
+
+    if (sel.role === 'required') {
+      const dep = (tg?.required_deps || []).find((d) => d.id === sel.id);
+      if (dep) {
+        let desc = '';
+        if (dep.id === 'node' && dep.min_version) {
+          desc = t('comp.reqNodeDesc', { name: tg?.display_name || '', ver: dep.min_version });
+        } else if (dep.min_version) {
+          desc = t('comp.reqGenericDesc', { name: tg?.display_name || '', ver: dep.min_version });
+        } else {
+          desc = t('comp.reqGenericDescNoMin', { name: tg?.display_name || '' });
+        }
+        return {
+          role: 'required',
+          id: dep.id,
+          name: dep.name,
+          driver,
+          installed: Boolean(dep.installed),
+          managed: Boolean(dep.managed),
+          version: dep.version || '',
+          latest_version: dep.latest_version || c?.latest_version || '',
+          update_available: Boolean(dep.update_available),
+          meets_min: Boolean(dep.meets_min),
+          min_version: dep.min_version || '',
+          location: dep.location || '',
+          descLabel: t('comp.reqLabel'),
+          desc,
+        };
+      }
+    }
+
+    if (sel.role === 'recommended') {
+      const dep = (tg?.recommended_deps || []).find((d) => d.id === sel.id);
+      if (dep) {
+        return {
+          role: 'recommended',
+          id: dep.id,
+          name: dep.name,
+          driver,
+          installed: Boolean(dep.installed),
+          managed: Boolean(dep.managed),
+          version: dep.version || '',
+          latest_version: dep.latest_version || c?.latest_version || '',
+          update_available: Boolean(dep.update_available),
+          meets_min: true,
+          min_version: '',
+          location: dep.location || '',
+          descLabel: t('comp.reasonLabel'),
+          desc: dep.reason || dep.name,
+        };
+      }
+    }
+
+    if (sel.role === 'main' && tg && tg.target_id === sel.id) {
+      return {
+        role: 'main',
+        id: tg.target_id,
+        name: tg.display_name,
+        driver,
+        installed: Boolean(tg.installed),
+        managed: Boolean(tg.managed),
+        version: tg.version || '',
+        latest_version: tg.latest_version || c?.latest_version || '',
+        update_available: Boolean(tg.update_available),
+        meets_min: true,
+        min_version: '',
+        location: tg.location || '',
+        descLabel: t('comp.aboutLabel'),
+        desc: tg.short_desc || tg.display_name,
+      };
+    }
+
     if (!c) return null;
     return {
+      role: sel.role || 'recommended',
       id: c.id,
       name: c.name,
-      installed: c.installed,
-      managed: c.managed,
-      version: c.version,
-      latest_version: c.latest_version,
-      update_available: c.update_available,
-      location: c.location,
-      reason: '',
+      driver: c.driver || '',
+      installed: Boolean(c.installed),
+      managed: Boolean(c.managed),
+      version: c.version || '',
+      latest_version: c.latest_version || '',
+      update_available: Boolean(c.update_available),
+      meets_min: true,
+      min_version: '',
+      location: c.location || '',
+      descLabel: t('comp.aboutLabel'),
+      desc: c.name,
     };
   };
 
-  const renderRecDepDialog = () => {
-    const dep = findActiveRecDep();
-    if (!dep) return;
-    $('recDepTitle').textContent = dep.name;
+  const renderCompDetailDialog = () => {
+    const comp = findActiveCompDetail();
+    if (!comp) return;
+    $('compDetailTitle').textContent = comp.name;
 
-    const badge = $('recDepStatusBadge');
+    const belowMin = comp.installed && !comp.meets_min;
+    const badge = $('compDetailStatusBadge');
     badge.className = 'badge';
     badge.dataset.variant = 'outline';
-    if (!dep.installed) {
-      badge.textContent = t('recDep.statusMissing');
-    } else if (dep.update_available) {
-      badge.textContent = t('recDep.statusUpdate');
+    if (!comp.installed) {
+      badge.textContent = t('comp.statusMissing');
+      badge.classList.add('badge-update');
+    } else if (belowMin) {
+      badge.textContent = t('comp.statusBelowMin');
+      badge.classList.add('badge-update');
+    } else if (comp.update_available) {
+      badge.textContent = t('comp.statusUpdate');
       badge.classList.add('badge-update');
     } else {
-      badge.textContent = t('recDep.statusInstalled');
+      badge.textContent = t('comp.statusInstalled');
       badge.classList.add('badge-ok');
     }
 
-    $('recDepReason').textContent = dep.reason || dep.name;
+    $('compDetailDescLabel').textContent = comp.descLabel || t('comp.aboutLabel');
+    $('compDetailDesc').textContent = comp.desc || comp.name;
 
-    if (dep.installed) {
-      const ownerTag = dep.managed ? t('recDep.managedTag') : t('recDep.externalTag');
-      const verText = dep.version ? `${dep.version} (${ownerTag})` : ownerTag;
-      $('recDepLocal').textContent = verText;
-      $('recDepLocation').textContent = dep.location || '';
+    const curVer = normalizeVer(comp.version);
+    const latestVer = normalizeVer(comp.latest_version);
+    const minWarnEl = $('compDetailMinWarn');
+    if (comp.installed) {
+      const ownerTag = comp.managed ? t('comp.managedTag') : t('comp.externalTag');
+      $('compDetailLocal').textContent = curVer ? `${curVer} (${ownerTag})` : ownerTag;
+      $('compDetailLocation').textContent = comp.location || '';
+      if (belowMin && comp.min_version) {
+        minWarnEl.textContent = t('comp.belowMinWarn', { cur: curVer || '?', min: normalizeVer(comp.min_version) });
+        minWarnEl.hidden = false;
+      } else {
+        minWarnEl.hidden = true;
+      }
     } else {
-      $('recDepLocal').textContent = t('recDep.notInstalledVal');
-      $('recDepLocation').textContent = '';
+      $('compDetailLocal').textContent = t('comp.notInstalledVal');
+      $('compDetailLocation').textContent = '';
+      minWarnEl.hidden = true;
     }
 
-    const targetVer = dep.latest_version || t('recDep.storeLatestFallback');
-    $('recDepTargetVer').textContent = (dep.installed && dep.update_available && dep.version && dep.latest_version)
-      ? `${dep.version} → ${dep.latest_version}`
+    let fallbackTarget = t('comp.storeLatestFallback');
+    if (comp.driver === 'npm') fallbackTarget = t('comp.npmLatestFallback');
+    const targetVer = latestVer || fallbackTarget;
+    $('compDetailTargetVer').textContent = (comp.installed && (comp.update_available || belowMin) && curVer && latestVer && curVer !== latestVer)
+      ? `${curVer} → ${latestVer}`
       : targetVer;
 
-    const actBtn = $('btnRecDepAction');
+    const actBtn = $('btnCompDetailAction');
     actBtn.className = 'btn';
     delete actBtn.dataset.variant;
-    if (!dep.installed) {
+    if (!comp.installed) {
       actBtn.textContent = t('env.install');
       actBtn.disabled = state.busy;
-    } else if (dep.update_available) {
+    } else if (belowMin || comp.update_available) {
       actBtn.textContent = t('env.update');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-update-accent');
       actBtn.disabled = state.busy;
     } else {
-      actBtn.textContent = t('env.installedBtn');
+      actBtn.textContent = t('comp.statusInstalled');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-installed');
       actBtn.disabled = true;
     }
-    $('btnCloseRecDep').disabled = state.busy;
+    $('btnCloseCompDetail').disabled = state.busy;
   };
 
-  const openRecDepDialog = (depId) => {
-    if (state.busy || !depId) return;
-    state.activeRecDepId = depId;
-    setRecDepNotice('');
-    renderRecDepDialog();
-    recDepDlg.showModal();
+  const openCompDetailDialog = (role, id) => {
+    if (state.busy || !id) return;
+    state.activeCompDetail = { role, id };
+    setCompDetailNotice('');
+    renderCompDetailDialog();
+    compDetailDlg.showModal();
   };
 
-  $('btnCloseRecDep').addEventListener('click', () => {
+  $('btnCloseCompDetail').addEventListener('click', () => {
     if (state.busy) return;
-    recDepDlg.close();
+    compDetailDlg.close();
   });
-  recDepDlg.addEventListener('cancel', (e) => {
+  compDetailDlg.addEventListener('cancel', (e) => {
     if (state.busy) e.preventDefault();
   });
 
-  $('btnRecDepAction').addEventListener('click', async () => {
-    const dep = findActiveRecDep();
-    if (!dep || state.busy) return;
-    if (dep.installed && !dep.update_available) return;
-    setRecDepNotice('');
-    const labelKey = dep.installed ? 'status.updating' : 'status.installing';
-    await runLocalOp(t(labelKey, { name: dep.name }), async () => {
+  $('btnCompDetailAction').addEventListener('click', async () => {
+    const comp = findActiveCompDetail();
+    if (!comp || state.busy) return;
+    const belowMin = comp.installed && !comp.meets_min;
+    if (comp.installed && !belowMin && !comp.update_available) return;
+    setCompDetailNotice('');
+    const labelKey = comp.installed ? 'status.updating' : 'status.installing';
+    await runLocalOp(t(labelKey, { name: comp.name }), async () => {
       try {
-        const res = await apiPost('/api/install', { component_id: dep.id });
+        const res = await apiPost('/api/install', { component_id: comp.id });
         clearRemoteUpdates();
         await refresh(true);
         if (res.ok) {
           const sep = locale === 'en' ? '; ' : '；';
           const colon = locale === 'en' ? ': ' : '：';
           const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
-          const msg = detail || t('status.opDone', { name: dep.name });
+          const msg = detail || t('status.opDone', { name: comp.name });
           setStatus(msg, 'ok', false);
-          setRecDepNotice('✓ ' + msg, 'ok');
+          setCompDetailNotice('✓ ' + msg, 'ok');
         } else {
-          const errMsg = res.error || t('status.installFailed', { name: dep.name });
+          const errMsg = res.error || t('status.installFailed', { name: comp.name });
           setStatus(errMsg, 'err', true);
-          setRecDepNotice(errMsg, 'err');
+          setCompDetailNotice(errMsg, 'err');
         }
       } catch (e) {
         const errMsg = t('status.reqFailed', { msg: e.message });
         setStatus(errMsg, 'err', true);
-        setRecDepNotice(errMsg, 'err');
+        setCompDetailNotice(errMsg, 'err');
       }
     });
   });
@@ -1785,7 +1929,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
     const form = readConfigForm(tg);
-    if (!form.base_url) {
+    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
@@ -1839,7 +1983,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
     const form = readConfigForm(tg);
-    if (!form.base_url) {
+    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
@@ -2185,7 +2329,7 @@ html[lang="en"] .env-k { min-width: 82px; }
   }
 
   window.addEventListener('focus', () => {
-    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('recDepDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });

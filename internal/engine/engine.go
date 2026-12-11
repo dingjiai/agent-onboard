@@ -67,6 +67,7 @@ type Engine struct {
 	DetectOpts           *detect.Options
 	ProxyOverride        *netutil.ProxyConfig
 	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit
+	LookupEnvFn          func(name string) string
 	NowFn                func() time.Time
 	ExePathFn            func() (string, error)
 	BundlePaths          *BundlePathHooks

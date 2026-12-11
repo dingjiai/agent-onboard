@@ -75,7 +75,7 @@ func (e *Engine) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 		return live, strings.HasPrefix(strings.ToLower(strings.TrimSpace(live.BaseURL)), "http://")
 	}
 	if adapter != nil {
-		if prof, err := profile.Load(e.AppHome, adapter.Meta().ID); err == nil && prof != nil {
+		if prof, err := profile.Load(e.AppHome, authScopeForAdapter(adapter)); err == nil && prof != nil {
 			return &config.CurrentConfig{
 				BaseURL:  prof.BaseURL,
 				APIKey:   prof.APIKey,
@@ -410,7 +410,7 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
 		return false, err
 	}
-	_ = profile.Delete(e.AppHome, meta.ID)
+	_ = profile.Delete(e.AppHome, authScopeForAdapter(adapter))
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
@@ -856,7 +856,7 @@ func (e *Engine) commitConfiguration(adapter agent.Adapter, prep *preparedConfig
 		return nil, err
 	}
 	_ = profile.Save(e.AppHome, profile.SavedProfile{
-		AgentID:           meta.ID,
+		AgentID:           authScopeForAdapter(adapter),
 		BaseURL:           writeOpts.BaseURL,
 		APIKey:            writeOpts.APIKey,
 		Model:             writeOpts.Model,

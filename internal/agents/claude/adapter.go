@@ -99,7 +99,7 @@ func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.
 				res.Configured = true
 			}
 		} else if cfg, err := w.ReadCurrent(); err == nil && cfg != nil &&
-			cfg.BaseURL != "" && cfg.APIKey != "" && cfg.Model != "" {
+			cfg.BaseURL != "" && cfg.APIKey != "" {
 			res.Configured = true
 		}
 	}
@@ -123,7 +123,11 @@ func (a *Adapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewClaudeWriter(home), nil
+	w := NewClaudeWriter(home)
+	if deps.LookupEnv != nil {
+		w.LookupEnv = deps.LookupEnv
+	}
+	return w, nil
 }
 
 // SelectModel picks the best available Claude or domestic coding model from models,

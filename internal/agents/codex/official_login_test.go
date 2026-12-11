@@ -91,11 +91,16 @@ func TestCodexPrepareOfficialLoginAPIKeyOnlyAndCaseInsensitiveOpenAI(t *testing.
 	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey {
 		t.Fatalf("expected CredAPIKey before prepare, got st=%+v err=%v", st, err)
 	}
-	if _, err := w.PrepareOfficialLogin(); err != nil {
+	prepRes, err := w.PrepareOfficialLogin()
+	if err != nil {
 		t.Fatalf("PrepareOfficialLogin failed: %v", err)
 	}
-	if st, err := w.InspectAuth(); err != nil || st.State != config.CredUnconfigured {
-		t.Fatalf("expected CredUnconfigured after prepare, got st=%+v err=%v", st, err)
+	// config.toml third-party routing is stripped while auth.json remains untouched (read-only compatible).
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || st.BaseURL != "" || !st.KeyConfigured {
+		t.Fatalf("expected stripped BaseURL with untouched auth.json API key, got st=%+v err=%v", st, err)
+	}
+	if len(prepRes.Warnings) < 2 {
+		t.Fatalf("expected manual auth.json warning in PrepareOfficialLogin result, got %v", prepRes.Warnings)
 	}
 }
 

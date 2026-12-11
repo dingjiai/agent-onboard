@@ -23,8 +23,10 @@ import (
 var ambientHostSecretEnvVars = []string{
 	"AGENT_ONBOARD_API_KEY",
 	"OPENAI_API_KEY",
+	"OPENAI_BASE_URL",
 	"ANTHROPIC_API_KEY",
 	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 }
 
@@ -161,6 +163,7 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		HTTPClient:       wrapLoopbackHTTPClient(nil),
 		ProxyOverride:    &direct,
 		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		LookupEnvFn:      os.Getenv,
 		DetectOpts: &detect.Options{
 			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 		},

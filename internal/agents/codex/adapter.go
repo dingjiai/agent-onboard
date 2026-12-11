@@ -104,7 +104,11 @@ func (a *Adapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewCodexWriter(home), nil
+	w := NewCodexWriter(home)
+	if deps.LookupEnv != nil {
+		w.LookupEnv = deps.LookupEnv
+	}
+	return w, nil
 }
 
 // SelectModel picks the best Codex model from the provider's model list, or falls back to

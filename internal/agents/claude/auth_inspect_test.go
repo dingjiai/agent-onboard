@@ -178,4 +178,45 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 			t.Fatalf("expected Detect().Configured = true for official_oauth")
 		}
 	})
+
+	t.Run("env_and_primary_api_key_read_only_compat_and_empty_model", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewClaudeWriter(dir)
+		w.StatePath = filepath.Join(dir, stateFileName)
+		w.LookupEnv = func(k string) string {
+			switch k {
+			case "ANTHROPIC_AUTH_TOKEN":
+				return "sk-bearer-env"
+			case "ANTHROPIC_BASE_URL":
+				return "https://relay.anthropic.test"
+			default:
+				return ""
+			}
+		}
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredAPIKey || !st.KeyConfigured || st.BaseURL != "https://relay.anthropic.test" {
+			t.Fatalf("env fallback InspectAuth() = %+v, err=%v", st, err)
+		}
+		cur, err := w.ReadCurrent()
+		if err != nil || cur == nil || cur.APIKey != "sk-bearer-env" || cur.AuthMode != config.AuthModeBearer || cur.Model != "" {
+			t.Fatalf("env fallback ReadCurrent() = %+v, err=%v", cur, err)
+		}
+
+		// .claude.json primaryApiKey fallback with default official Anthropic Base URL
+		dir2 := t.TempDir()
+		w2 := NewClaudeWriter(dir2)
+		w2.StatePath = filepath.Join(dir2, stateFileName)
+		w2.LookupEnv = func(string) string { return "" }
+		if err := os.WriteFile(w2.StatePath, []byte(`{"primaryApiKey":"sk-ant-primary-json"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st2, err := w2.InspectAuth()
+		if err != nil || st2.State != config.CredAPIKey || !st2.KeyConfigured {
+			t.Fatalf("primaryApiKey InspectAuth() = %+v, err=%v", st2, err)
+		}
+		live2, err := w2.ReadLiveProfile()
+		if err != nil || live2 == nil || live2.APIKey != "sk-ant-primary-json" || live2.BaseURL != "https://api.anthropic.com" {
+			t.Fatalf("primaryApiKey ReadLiveProfile() = %+v, err=%v", live2, err)
+		}
+	})
 }

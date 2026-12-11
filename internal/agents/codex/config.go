@@ -29,7 +29,8 @@ var (
 // immutable first-touch .bak snapshots. It never writes or mutates ~/.codex/auth.json
 // so official OAuth sessions remain physically isolated.
 type CodexWriter struct {
-	Home string
+	Home      string
+	LookupEnv func(name string) string
 }
 
 // CodexHome resolves the Codex config directory, honoring CODEX_HOME.
@@ -45,12 +46,26 @@ func CodexHome() (string, error) {
 }
 
 // NewCodexWriter constructs a CodexWriter targeting home.
+// LookupEnv defaults to os.Getenv so isolated package tests never touch host registries;
+// Engine injects detect.LookupEffectiveEnv in production.
 func NewCodexWriter(home string) *CodexWriter {
 	trimmed := strings.TrimSpace(home)
 	if trimmed != "" {
 		trimmed = filepath.Clean(trimmed)
 	}
-	return &CodexWriter{Home: trimmed}
+	return &CodexWriter{Home: trimmed, LookupEnv: os.Getenv}
+}
+
+func (w *CodexWriter) lookupEnv(name string) string {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return ""
+	}
+	fn := w.LookupEnv
+	if fn == nil {
+		fn = os.Getenv
+	}
+	return strings.TrimSpace(fn(key))
 }
 
 func (w *CodexWriter) homeDir() (string, error) {
@@ -279,78 +294,184 @@ func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 	})
 }
 
-func (w *CodexWriter) readConfigTOMLProfile() (*config.CurrentConfig, bool, string, error) {
+const defaultOpenAIBaseURL = "https://api.openai.com/v1"
+
+type codexReadOnlyState struct {
+	configPath       string
+	configExists     bool
+	model            string
+	rawProvider      string
+	baseURL          string
+	effectiveKey     string
+	authJSONKey      string
+	authJSONErr      error
+	oauthPresent     bool
+	isolatedAPIKey   bool
+	hasCustomRouting bool
+}
+
+func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 	home, err := w.homeDir()
 	if err != nil {
-		return nil, false, "", err
+		return codexReadOnlyState{}, err
 	}
-	configPath := filepath.Join(home, configFileName)
-	raw, exists, err := config.ReadOptional(configPath)
-	if err != nil {
-		return nil, false, configPath, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
-	}
-	if !exists {
-		return nil, false, configPath, nil
-	}
-	doc, err := config.ParseTOMLDoc(raw, configFileName)
-	if err != nil {
-		return nil, true, configPath, err
+	st := codexReadOnlyState{
+		configPath: filepath.Join(home, configFileName),
 	}
 
-	model := mapStr(doc, "model")
-	providerID := mapStr(doc, "model_provider")
-	if providerID == "" {
-		providerID = CodexProviderID
-	}
-
-	var baseURL, bearerToken string
-	if providers, ok := doc["model_providers"].(map[string]any); ok {
-		if sec, ok := providers[providerID].(map[string]any); ok {
-			baseURL = mapStr(sec, "base_url")
-			bearerToken = mapStr(sec, "experimental_bearer_token")
+	// 1. Read ~/.codex/auth.json strictly read-only (defer parse errors so valid config.toml
+	// bearer credentials remain readable by ReadCurrent even if auth.json is corrupt).
+	if raw, ok, err := config.ReadOptional(filepath.Join(home, authFileName)); err != nil {
+		st.authJSONErr = err
+	} else if ok {
+		obj, err := config.ParseJSONObject(raw, authFileName)
+		if err != nil {
+			st.authJSONErr = err
+		} else {
+			if tokens, ok := obj["tokens"].(map[string]any); ok && !strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
+				st.oauthPresent = mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != ""
+			}
+			st.authJSONKey = mapStr(obj, codexEnvKey)
 		}
 	}
-	return &config.CurrentConfig{
-		Model:   model,
-		BaseURL: baseURL,
-		APIKey:  bearerToken,
-	}, true, configPath, nil
+
+	// 2. Read ~/.codex/config.toml strictly read-only.
+	var (
+		topBase            string
+		secBaseURL         string
+		bearerToken        string
+		envKeyName         string
+		reqOpenAIAuthFalse bool
+	)
+	if raw, ok, err := config.ReadOptional(st.configPath); err != nil {
+		return st, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
+	} else if ok {
+		st.configExists = true
+		doc, err := config.ParseTOMLDoc(raw, configFileName)
+		if err != nil {
+			return st, err
+		}
+		st.model = mapStr(doc, "model")
+		st.rawProvider = mapStr(doc, "model_provider")
+		topBase = mapStr(doc, "openai_base_url")
+		if providers, ok := doc["model_providers"].(map[string]any); ok {
+			sec := findProviderSection(providers, st.rawProvider)
+			// When model_provider is omitted and no OAuth session is present, fall back to a sole
+			// custom provider table containing connection settings so hand-edited configs work out of the box.
+			if sec == nil && st.rawProvider == "" && !st.oauthPresent && len(providers) == 1 {
+				for _, v := range providers {
+					if cand, ok := v.(map[string]any); ok && (mapStr(cand, "base_url") != "" || mapStr(cand, "experimental_bearer_token") != "" || mapStr(cand, "env_key") != "") {
+						sec = cand
+					}
+				}
+			}
+			if sec != nil {
+				secBaseURL = mapStr(sec, "base_url")
+				bearerToken = mapStr(sec, "experimental_bearer_token")
+				envKeyName = mapStr(sec, "env_key")
+				if v, exists := sec["requires_openai_auth"]; exists {
+					if b, isBool := v.(bool); isBool && !b {
+						reqOpenAIAuthFalse = true
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Resolve effective Base URL and API Key across config.toml, auth.json, and env.
+	envKeyVal := ""
+	if envKeyName != "" {
+		envKeyVal = w.lookupEnv(envKeyName)
+	}
+	envBaseURL := w.lookupEnv("OPENAI_BASE_URL")
+	envOpenAIKey := w.lookupEnv(codexEnvKey)
+
+	switch {
+	case secBaseURL != "":
+		st.baseURL = secBaseURL
+	case topBase != "":
+		st.baseURL = topBase
+	case envBaseURL != "":
+		st.baseURL = envBaseURL
+	}
+
+	hasTopCustom := topBase != "" && !isChatGPTBaseURL(topBase)
+	isCustomProvider := st.rawProvider != "" && !strings.EqualFold(st.rawProvider, "openai")
+	st.isolatedAPIKey = !hasTopCustom && isCustomProvider &&
+		(bearerToken != "" || envKeyVal != "") &&
+		st.baseURL != "" && !isChatGPTBaseURL(st.baseURL) &&
+		reqOpenAIAuthFalse
+	st.hasCustomRouting = isCustomProvider ||
+		(secBaseURL != "" && !isChatGPTBaseURL(secBaseURL)) ||
+		hasTopCustom ||
+		bearerToken != ""
+
+	switch {
+	case bearerToken != "":
+		st.effectiveKey = bearerToken
+	case envKeyVal != "":
+		st.effectiveKey = envKeyVal
+	case st.authJSONKey != "" && (!st.oauthPresent || st.hasCustomRouting):
+		st.effectiveKey = st.authJSONKey
+	case envOpenAIKey != "" && (!st.oauthPresent || st.hasCustomRouting):
+		st.effectiveKey = envOpenAIKey
+	}
+
+	return st, nil
 }
 
-// ReadLiveProfile permissively reads BaseURL + experimental_bearer_token (and optional Model)
-// strictly from config.toml without falling back to auth.json. Returns (nil, nil) if missing or incomplete.
+// ReadLiveProfile permissively reads active Codex BaseURL + API Key (and optional Model)
+// from config.toml, auth.json, and effective environment variables without mutating disk.
+// Returns (nil, nil) when no active API key is present.
 func (w *CodexWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
-	cfg, exists, _, err := w.readConfigTOMLProfile()
-	if err != nil || !exists || cfg == nil {
-		return nil, err
-	}
-	if cfg.BaseURL == "" || cfg.APIKey == "" {
-		return nil, nil
-	}
-	return cfg, nil
-}
-
-// ReadCurrent reads the active Codex connection settings strictly from config.toml (no auth.json fallback).
-func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	cfg, exists, configPath, err := w.readConfigTOMLProfile()
+	st, err := w.resolveReadOnlyState()
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
+	if st.effectiveKey == "" {
+		return nil, nil
+	}
+	baseURL := st.baseURL
+	if baseURL == "" {
+		baseURL = defaultOpenAIBaseURL
+	}
+	return &config.CurrentConfig{
+		Model:   st.model,
+		BaseURL: baseURL,
+		APIKey:  st.effectiveKey,
+	}, nil
+}
+
+// ReadCurrent reads active Codex connection settings (allowing an empty Model so callers
+// such as in-memory connectivity tests can auto-select or fall back to a default model).
+func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	st, err := w.resolveReadOnlyState()
+	if err != nil {
+		return nil, err
+	}
+	if !st.configExists && st.effectiveKey == "" {
 		return nil, &ui.UserError{
 			Title: i18n.T("未找到 Codex 配置文件", "Codex configuration file not found"),
-			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", configPath),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", st.configPath),
 			Fix:   []string{i18n.T("请先运行 agent-onboard 或 agent-onboard configure 完成配置。", "Run agent-onboard or `agent-onboard configure` first.")},
 		}
 	}
-	if cfg.BaseURL == "" || cfg.Model == "" || cfg.APIKey == "" {
+	baseURL := st.baseURL
+	if baseURL == "" && st.effectiveKey != "" {
+		baseURL = defaultOpenAIBaseURL
+	}
+	if baseURL == "" || st.effectiveKey == "" {
 		return nil, &ui.UserError{
 			Title: i18n.T("Codex 配置不完整，无法执行验活", "Codex configuration is incomplete"),
-			Cause: i18n.T("未能从 config.toml 中同时读取到接口地址、模型和 API Key。", "Could not read Base URL, Model, and API Key from config.toml."),
+			Cause: i18n.T("未能从 Codex 配置、auth.json 或环境变量中同时读取到接口地址和 API Key。", "Could not read both Base URL and API Key from Codex config, auth.json, or environment variables."),
 			Fix:   []string{i18n.T("请重新运行 agent-onboard configure 补齐配置。", "Run `agent-onboard configure` to complete the configuration.")},
 		}
 	}
-	return cfg, nil
+	return &config.CurrentConfig{
+		Model:   st.model,
+		BaseURL: baseURL,
+		APIKey:  st.effectiveKey,
+	}, nil
 }
 
 func mapStr(m map[string]any, k string) string { s, _ := m[k].(string); return strings.TrimSpace(s) }
@@ -410,53 +531,37 @@ func inspectCodexTOML(doc map[string]any) (model, rawProvider, baseURL string, h
 	return
 }
 
-// InspectAuth returns a read-only, secret-free snapshot of Codex's on-disk auth state.
-// Official OAuth presence is read-only from auth.json; third-party API keys are read strictly
-// from config.toml (zero legacy auth.json OPENAI_API_KEY fallback).
+// InspectAuth returns a read-only, secret-free snapshot of Codex's effective auth state
+// across config.toml, auth.json, and environment variables (never exposing secret values).
 func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
-	home, err := w.homeDir()
+	ro, err := w.resolveReadOnlyState()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
-	var model, baseURL string
-	var hasBearer, isolatedAPIKey, hasCustomProvider, oauthPresent bool
-	if raw, ok, err := config.ReadOptional(filepath.Join(home, configFileName)); err != nil {
-		return config.AuthStatus{}, err
-	} else if ok {
-		doc, err := config.ParseTOMLDoc(raw, configFileName)
-		if err != nil {
-			return config.AuthStatus{}, err
-		}
-		model, _, baseURL, hasBearer, isolatedAPIKey, hasCustomProvider = inspectCodexTOML(doc)
+	if ro.authJSONErr != nil {
+		return config.AuthStatus{}, ro.authJSONErr
 	}
-	if raw, ok, err := config.ReadOptional(filepath.Join(home, authFileName)); err != nil {
-		return config.AuthStatus{}, err
-	} else if ok {
-		obj, err := config.ParseJSONObject(raw, authFileName)
-		if err != nil {
-			return config.AuthStatus{}, err
-		}
-		if tokens, ok := obj["tokens"].(map[string]any); ok && !strings.EqualFold(mapStr(obj, "auth_mode"), "apikey") {
-			oauthPresent = mapStr(tokens, "access_token") != "" || mapStr(tokens, "refresh_token") != ""
-		}
-	}
+	hasKey := ro.effectiveKey != ""
 	st := config.AuthStatus{
 		State:         config.CredUnconfigured,
-		BaseURL:       baseURL,
-		Model:         model,
-		KeyConfigured: hasBearer,
-		OAuthPresent:  oauthPresent,
+		BaseURL:       ro.baseURL,
+		Model:         ro.model,
+		KeyConfigured: hasKey,
+		OAuthPresent:  ro.oauthPresent,
 	}
 	switch {
-	case isolatedAPIKey:
+	case ro.isolatedAPIKey:
 		st.State = config.CredAPIKey
-	case oauthPresent && hasCustomProvider:
+		st.KeyConfigured = true
+	case ro.oauthPresent && ro.hasCustomRouting:
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与非隔离的自定义 Provider 配置，可能导致官方登录报 401 或将 OAuth 凭证发送至第三方地址。", "Official OAuth login coexists with non-isolated custom provider settings in config.toml, which may cause 401 or route OAuth traffic to a third-party endpoint.")
-	case oauthPresent:
+	case ro.oauthPresent:
 		st.State = config.CredOfficialOAuth
-	case hasBearer:
+		st.KeyConfigured = false
+	case hasKey:
 		st.State = config.CredAPIKey
+		st.KeyConfigured = true
 	}
 	return st, nil
 }
@@ -536,6 +641,9 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	})
 	if err == nil {
 		res.Warnings = append(res.Warnings, i18n.T("已清理 config.toml 中的第三方 Provider 路由配置，以便使用官方账号登录。", "Cleared third-party provider routing from config.toml for official login."))
+		if ro, roErr := w.resolveReadOnlyState(); roErr == nil && ro.authJSONKey != "" {
+			res.Warnings = append(res.Warnings, i18n.T("检测到 ~/.codex/auth.json 中存在手动配置的 OPENAI_API_KEY（已保持原样未修改）；如切换后仍走 API Key，请点击「重新登录」刷新官方凭证。", "Detected a manually configured OPENAI_API_KEY in ~/.codex/auth.json (left untouched); click Re-login if Codex still uses the API key."))
+		}
 	}
 	return res, err
 }

@@ -34,6 +34,7 @@ func (e *Engine) ProbeComponent(ctx context.Context, componentID string) Compone
 	if e.ProbeComponentFn != nil {
 		if res, handled := e.ProbeComponentFn(ctx, id); handled {
 			res.ID = id
+			res.Version = catalog.NormalizeVersion(res.Version)
 			return res
 		}
 	}
@@ -87,6 +88,18 @@ func (e *Engine) loadStateReadOnlyBestEffort() *state.State {
 }
 
 func (e *Engine) probeComponentWithState(
+	ctx context.Context,
+	spec catalog.ComponentSpec,
+	targetOS string,
+	st *state.State,
+	rep *detect.Report,
+) ComponentProbeResult {
+	res := e.probeComponentRaw(ctx, spec, targetOS, st, rep)
+	res.Version = catalog.NormalizeVersion(res.Version)
+	return res
+}
+
+func (e *Engine) probeComponentRaw(
 	ctx context.Context,
 	spec catalog.ComponentSpec,
 	targetOS string,

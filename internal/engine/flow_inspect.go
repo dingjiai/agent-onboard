@@ -209,12 +209,12 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			Driver:          string(spec.Driver),
 			Installed:       pr.Installed,
 			Managed:         pr.Managed,
-			Version:         strings.TrimSpace(pr.Version),
+			Version:         catalog.NormalizeVersion(pr.Version),
 			Location:        strings.TrimSpace(pr.Location),
 			PackageFullName: strings.TrimSpace(pr.PackageFullName),
 			BundleVersion:   strings.TrimSpace(pr.BundleVersion),
 		}
-		if pinned := strings.TrimSpace(spec.PinnedVersion); pinned != "" {
+		if pinned := catalog.NormalizeVersion(spec.PinnedVersion); pinned != "" {
 			cs.LatestVersion = pinned
 			if cs.Installed && cs.Version != "" {
 				cs.UpdateAvailable = catalog.IsUpdateAvailable(cs.Version, pinned)
@@ -607,7 +607,7 @@ func (e *Engine) fetchRemoteComponentUpdate(
 		if err != nil {
 			return "", false
 		}
-		remoteVer = strings.TrimSpace(remoteVer)
+		remoteVer = catalog.NormalizeVersion(remoteVer)
 		return remoteVer, catalog.IsUpdateAvailable(pr.Version, remoteVer)
 
 	case catalog.DriverMSStore:
@@ -632,7 +632,7 @@ func (e *Engine) fetchRemoteComponentUpdate(
 		}
 		return msstore.EvaluateStoreUpdate(pr.Version, pr.BundleVersion, info)
 	}
-	pinned := strings.TrimSpace(spec.PinnedVersion)
+	pinned := catalog.NormalizeVersion(spec.PinnedVersion)
 	return pinned, catalog.IsUpdateAvailable(pr.Version, pinned)
 }
 

@@ -95,17 +95,23 @@ func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallCompone
 // RunInstallTarget installs or updates a first-class Target together with ALL of its
 // RequiredDeps (including upgrading outdated RequiredDeps), while NEVER touching RecommendedDeps.
 func (e *Engine) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
-	return e.RunInstallComponents(ctx, []string{catalog.ResolveAlias(targetID)})
+	return e.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(targetID)}, true)
 }
 
 // RunInstallSingleComponent installs or updates a single GlobalCatalog component under the engine lock.
+// For npm CLIs, it NEVER installs or upgrades Node.js automatically; if local Node.js is missing or
+// incompatible, it returns a clear UserError directing the user to install/upgrade Node.js first.
 func (e *Engine) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
-	return e.RunInstallComponents(ctx, []string{catalog.ResolveAlias(componentID)})
+	return e.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(componentID)}, false)
 }
 
 // RunInstallComponents installs or updates the selected component IDs via the single
 // GlobalCatalog-driven installComponentLocked pipeline under one instance lock.
 func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
+	return e.runInstallComponentsWithPolicy(ctx, componentIDs, true)
+}
+
+func (e *Engine) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, manageNodeDep bool) (*InstallComponentsResult, error) {
 	if len(componentIDs) == 0 {
 		return &InstallComponentsResult{}, &ui.UserError{
 			Title: i18n.T("未选择任何要安装的组件", "No components selected"),
@@ -164,7 +170,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			res, updatedRep, updatedDet, err := e.installComponentLocked(ctx, id, ensureDoctor)
+			res, updatedRep, updatedDet, err := e.installComponentLocked(ctx, id, manageNodeDep, ensureDoctor)
 			if updatedRep != nil {
 				hostRep = updatedRep
 			}
@@ -190,6 +196,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 func (e *Engine) installComponentLocked(
 	ctx context.Context,
 	id string,
+	manageNodeDep bool,
 	ensureDoctor func(targetID string) (*detect.Report, *agent.DetectResult, error),
 ) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
 	if spec, ok := catalog.GetComponent(id); ok {
@@ -230,7 +237,10 @@ func (e *Engine) installComponentLocked(
 		}, nil, nil, dErr
 	}
 
-	updatedRep, updatedDet, detail, skipped, iErr := e.installNpmTargetLocked(ctx, adapter, rep, det, true)
+	updatedRep, updatedDet, detail, skipped, iErr := e.installNpmTargetLocked(ctx, adapter, rep, det, npmInstallPolicy{
+		allowHotUpdate: true,
+		manageNodeDep:  manageNodeDep,
+	})
 	if iErr != nil {
 		return ComponentInstallResult{
 			ID:          id,

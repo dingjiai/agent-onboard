@@ -85,6 +85,10 @@ func (e *Engine) agentRuntimeDeps(
 	if strings.TrimSpace(targetOS) == "" {
 		targetOS = e.resolvedTargetOS(nil)
 	}
+	lookupEnv := e.LookupEnvFn
+	if lookupEnv == nil {
+		lookupEnv = detect.LookupEffectiveEnv
+	}
 	deps := agent.RuntimeDeps{
 		AppHome:          e.AppHome,
 		NpmRegistry:      e.NpmRegistry,
@@ -95,6 +99,7 @@ func (e *Engine) agentRuntimeDeps(
 		PathStore:        e.userPathStore(),
 		MachinePathStore: e.machinePathStore(),
 		Runner:           e.Runner,
+		LookupEnv:        lookupEnv,
 	}
 	if a != nil {
 		id := a.Meta().ID

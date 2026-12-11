@@ -56,6 +56,7 @@ type RuntimeDeps struct {
 	Runner               install.CommandRunner
 	LookPath             func(file string) (string, error)
 	LookToolFn           func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool)
+	LookupEnv            func(name string) string
 	ConfigWriterOverride config.Writer
 }
 

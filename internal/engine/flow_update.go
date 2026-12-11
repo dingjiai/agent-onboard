@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 // updateRetryBaseDelay controls retry backoff for manifest.json fetches;
@@ -177,7 +178,7 @@ func (e *Engine) updateInstalledCLIsWithClient(ctx context.Context, client *http
 	var items []CLIUpdateItem
 	var errs []error
 	for _, a := range e.registry().List() {
-		item, installed := e.updateSingleInstalledCLI(ctx, a, client, proxyCfg, st, checkOnly)
+		item, installed := e.updateSingleInstalledCLI(ctx, a, client, proxyCfg, st, checkOnly, true)
 		if !installed {
 			continue
 		}
@@ -227,6 +228,7 @@ func (e *Engine) updateSingleInstalledCLI(
 	proxyCfg netutil.ProxyConfig,
 	st *state.State,
 	checkOnly bool,
+	allowNodeUpgrade bool,
 ) (CLIUpdateItem, bool) {
 	meta := a.Meta()
 	if strings.TrimSpace(meta.NpmPackage) == "" {
@@ -293,6 +295,21 @@ func (e *Engine) updateSingleInstalledCLI(
 	if requiredEngine := strings.TrimSpace(npmMeta.NodeEngine); requiredEngine != "" {
 		if _, curNodeVer, nodeFound := e.probeActiveNodeVersion(ctx, st); nodeFound && strings.TrimSpace(curNodeVer) != "" {
 			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, curNodeVer); parseOK && !matched {
+				if !allowNodeUpgrade {
+					item.Error = &ui.UserError{
+						Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", meta.DisplayName),
+						Cause: i18n.Tf(
+							"%s %s 需要 Node.js %s，但当前本机版本为 %s。",
+							"%s %s requires Node.js %s, but local version is %s.",
+							meta.DisplayName, remoteVer, requiredEngine, catalog.NormalizeVersion(curNodeVer),
+						),
+						Fix: []string{
+							i18n.T("请先点击「Node.js」胶囊升级后再更新该组件，或点击右上角「一键更新」。", "Upgrade Node.js via its pill first, or use One-Click Update in the top-right corner."),
+						},
+					}
+					e.UI.Warn(item.Error.Error())
+					return item, true
+				}
 				targetOS := e.resolvedTargetOS(nil)
 				if strings.EqualFold(targetOS, "windows") {
 					e.UI.Info(i18n.Tf(
