@@ -420,8 +420,14 @@ func (r *Runner) installNpmTargetLocked(
 		}
 
 		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && strings.EqualFold(targetOS, "windows") {
-			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok && nodeSpec.PinnedVersion != "" {
-				if catalog.IsUpdateAvailable(rep.NodeVersion, nodeSpec.PinnedVersion) {
+			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
+				targetNodeVer := nodeSpec.PinnedVersion
+				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				if dynVer, err := install.FetchLatestNodeLTSVersion(nodeCtx, dlClient, r.NodeMirrorBase, nodeSpec.Mirrors, targetOS, r.targetArch()); err == nil && dynVer != "" {
+					targetNodeVer = dynVer
+				}
+				cancel()
+				if targetNodeVer != "" && catalog.IsUpdateAvailable(rep.NodeVersion, targetNodeVer) {
 					needNodeUpgrade = true
 				}
 			}

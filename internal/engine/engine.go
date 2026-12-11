@@ -365,7 +365,7 @@ func (e *Engine) configuredAgents() []agent.Adapter {
 func (e *Engine) inspectRunner() *inspect.Runner {
 	return &inspect.Runner{
 		Version: e.Version, UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
-		HTTPClient: e.HTTPClient, NpmRegistry: e.NpmRegistry, PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner,
+		HTTPClient: e.HTTPClient, NodeMirrorBase: e.NodeMirrorBase, NpmRegistry: e.NpmRegistry, PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner,
 		ProbeComponentFn: e.ProbeComponentFn, DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, EnvAuditFn: e.EnvAuditFn,
 		LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn, BundlePaths: e.BundlePaths, ConfigWriterFn: e.ConfigWriterFn, DetectAppxFn: e.DetectAppxFn,
 	}

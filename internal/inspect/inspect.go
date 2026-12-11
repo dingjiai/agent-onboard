@@ -69,6 +69,7 @@ type Runner struct {
 	AgentHomes       map[string]string
 	AgentHomeRoot    string
 	HTTPClient       *http.Client
+	NodeMirrorBase   string
 	NpmRegistry      string
 	PathStore        install.PathStore
 	MachinePathStore install.PathStore
@@ -591,6 +592,14 @@ func (r *Runner) fetchRemoteComponentUpdate(
 	case catalog.DriverMSStore:
 		ver, avail := r.fetchStoreComponentUpdate(ctx, spec, pr, client, targetOS)
 		return ver, pr.Installed && avail
+	case catalog.DriverPortableZip:
+		if spec.ID == catalog.ComponentNode {
+			nodeCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+			defer cancel()
+			if ver, err := install.FetchLatestNodeLTSVersion(nodeCtx, client, r.NodeMirrorBase, spec.Mirrors, targetOS, r.resolvedTargetArch()); err == nil && ver != "" {
+				return ver, pr.Installed && catalog.IsUpdateAvailable(pr.Version, ver)
+			}
+		}
 	}
 	pinned := catalog.NormalizeVersion(spec.PinnedVersion)
 	return pinned, pr.Installed && catalog.IsUpdateAvailable(pr.Version, pinned)

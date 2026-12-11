@@ -62,12 +62,40 @@ func (e nodeIndexEntry) isLTS() bool {
 }
 
 func (e nodeIndexEntry) hasFile(tag string) bool {
+	if tag == "" {
+		return true
+	}
 	for _, f := range e.Files {
 		if f == tag {
 			return true
 		}
 	}
 	return false
+}
+
+// FetchLatestNodeLTSVersion queries Node.js /index.json across mirrors in priority order
+// and returns the normalized latest LTS version (without leading "v").
+func FetchLatestNodeLTSVersion(ctx context.Context, client *http.Client, explicitBase string, mirrors []string, targetOS, targetArch string) (string, error) {
+	fileTag := ""
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		archTag := "x64"
+		if strings.EqualFold(strings.TrimSpace(targetArch), "arm64") {
+			archTag = "arm64"
+		}
+		fileTag = "win-" + archTag + "-zip"
+	}
+	var lastErr error
+	for _, m := range resolveMirrors(explicitBase, mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		ver, err := fetchLatestNodeLTS(ctx, client, m, fileTag)
+		if err == nil && strings.TrimSpace(ver) != "" {
+			return strings.TrimLeft(strings.TrimSpace(ver), "vV"), nil
+		}
+		lastErr = err
+	}
+	return "", lastErr
 }
 
 // Install downloads, verifies SHA-256, extracts portable Node LTS into <AppHome>/runtimes/node,

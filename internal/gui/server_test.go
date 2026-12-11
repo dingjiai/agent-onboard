@@ -1222,15 +1222,17 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"brandIconSVG",
 		"is-first-tab",
 		"is-last-tab",
-		"#10A37F",
+		"ao-codex-grad",
 		"#D97757",
+		"id=\"envQueueDialog\"",
+		"scheduleStatusFade",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
 		}
 	}
-	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 3 {
-		t.Fatalf("expected 3 dialog-close-btn elements (one per dialog), got %d", cnt)
+	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 4 {
+		t.Fatalf("expected 4 dialog-close-btn elements (one per dialog), got %d", cnt)
 	}
 	for _, forbidden := range []string{
 		"localOpRefreshed",

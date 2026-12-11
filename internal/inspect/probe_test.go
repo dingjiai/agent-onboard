@@ -2,6 +2,8 @@ package inspect
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,5 +115,29 @@ func TestProbeComponentManagedBeatsSystemPATH(t *testing.T) {
 	}
 	if !strings.Contains(pr.Version, "0.200.0") {
 		t.Fatalf("Version = %q, want 0.200.0 (managed) instead of 0.100.0 (system)", pr.Version)
+	}
+}
+
+func TestFetchRemoteNodeLTSAndOfflineFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/node/index.json" {
+			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip"]},{"version":"v28.2.0","lts":"Argon","files":["win-x64-zip"]}]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	nodeSpec, _ := catalog.GetComponent(catalog.ComponentNode)
+	r := &Runner{NodeMirrorBase: srv.URL + "/node", HTTPClient: srv.Client()}
+	ver, avail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Version: "24.14.0"}, srv.Client(), nil, "windows")
+	if ver != "28.2.0" || !avail {
+		t.Fatalf("dynamic Node LTS = (%q, %v), want (28.2.0, true)", ver, avail)
+	}
+
+	rOffline := &Runner{NodeMirrorBase: srv.URL + "/missing", HTTPClient: srv.Client()}
+	fbVer, fbAvail := rOffline.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Version: "22.0.0"}, srv.Client(), nil, "windows")
+	if fbVer != catalog.NormalizeVersion(nodeSpec.PinnedVersion) || !fbAvail {
+		t.Fatalf("offline Node fallback = (%q, %v), want (%q, true)", fbVer, fbAvail, catalog.NormalizeVersion(nodeSpec.PinnedVersion))
 	}
 }
