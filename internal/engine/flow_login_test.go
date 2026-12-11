@@ -547,6 +547,7 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	}
 
 	// Full uninstall --all must wipe profiles/ completely.
+	eng.Runner = func(context.Context, string, []string, []string) (string, error) { return "", nil }
 	eng.DetectOpts.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) { return "", "", false }
 	codexAdp.(*codex.Adapter).DetectAppFn = func(context.Context) (bool, string) { return false, "" }
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
