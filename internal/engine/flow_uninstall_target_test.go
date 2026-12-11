@@ -81,14 +81,18 @@ func newTargetUninstallTestEngine(
 		Runner:     runner,
 		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 			if opts.ExactName == catalog.AppxNameCodexApp && codexAppInstalled != nil && *codexAppInstalled {
-				pkgFull, _ := extractStorePackageInner(codexAppLoc)
+				pkgFull, _ := catalog.ExtractStorePackageInner(codexAppLoc)
 				if pkgFull == "" {
 					pkgFull = "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0"
+				}
+				archVer := ""
+				if parts := strings.Split(pkgFull, "_"); len(parts) >= 2 {
+					archVer = parts[1]
 				}
 				return detect.AppxPackageInfo{
 					PackageFullName: pkgFull,
 					PackageName:     catalog.AppxNameCodexApp,
-					ArchVersion:     extractStorePackageVersion(codexAppLoc),
+					ArchVersion:     archVer,
 				}, true
 			}
 			return detect.AppxPackageInfo{}, false
@@ -409,7 +413,7 @@ func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing
 	}
 
 	// Safety red-line: uninstallManagedStoreApp must refuse non-allowlisted package OpenAI.ChatGPT.
-	err = eng.uninstallManagedStoreApp(context.Background(), catalog.ComponentCodexApp, "OpenAI.ChatGPT")
+	err = eng.setupRunner().UninstallManagedStoreApp(context.Background(), catalog.ComponentCodexApp, "OpenAI.ChatGPT")
 	var ue *ui.UserError
 	if !errors.As(err, &ue) {
 		t.Fatalf("expected UserError refusing non-codex package OpenAI.ChatGPT, got %v", err)

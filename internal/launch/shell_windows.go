@@ -1,0 +1,268 @@
+//go:build windows
+
+package launch
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"unicode/utf16"
+
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"golang.org/x/sys/windows"
+)
+
+func expandPlatformEnvVars(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '%' {
+			if end := strings.IndexByte(s[i+1:], '%'); end > 0 {
+				name := s[i+1 : i+1+end]
+				if val, ok := os.LookupEnv(name); ok {
+					b.WriteString(val)
+					i += end + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func detectSystemGitBash(appHome string) (string, bool) {
+	return install.DetectGitBashIn(appHome, nil)
+}
+
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func formatPowerShellLaunchCommand(targetBin string, args []string) string {
+	parts := []string{"&", psSingleQuote(targetBin)}
+	for _, a := range args {
+		parts = append(parts, psSingleQuote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+func resolveWindowsLaunchShell(
+	appHome string,
+	lookPath func(string) (string, error),
+	statFn func(string) (os.FileInfo, error),
+	resolveSysExe func(rel string) string,
+) (kind string, exePath string) {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	if managedPwsh := install.PwshExePath(appHome); managedPwsh != "" {
+		if info, err := statFn(managedPwsh); err == nil && !info.IsDir() {
+			return "pwsh", managedPwsh
+		}
+	}
+	if lookPath != nil {
+		if found, err := lookPath("pwsh.exe"); err == nil && strings.TrimSpace(found) != "" {
+			return "pwsh", filepath.Clean(strings.TrimSpace(found))
+		}
+	}
+	if resolveSysExe != nil {
+		if sysPS := strings.TrimSpace(resolveSysExe(`WindowsPowerShell\v1.0\powershell.exe`)); sysPS != "" {
+			if info, err := statFn(sysPS); err == nil && !info.IsDir() {
+				return "powershell", sysPS
+			}
+		}
+	}
+	if lookPath != nil {
+		if found, err := lookPath("powershell.exe"); err == nil && strings.TrimSpace(found) != "" {
+			return "powershell", filepath.Clean(strings.TrimSpace(found))
+		}
+	}
+	if resolveSysExe != nil {
+		if cmdExe := strings.TrimSpace(resolveSysExe("cmd.exe")); cmdExe != "" {
+			return "cmd", cmdExe
+		}
+	}
+	return "cmd", "cmd.exe"
+}
+
+func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string) string {
+	var lines, cleanPaths []string
+	for _, p := range req.ExtraPaths {
+		if t := strings.TrimSpace(p); t != "" {
+			cleanPaths = append(cleanPaths, t)
+		}
+	}
+	if len(cleanPaths) > 0 {
+		lines = append(lines, fmt.Sprintf("$env:PATH = %s + ';' + $env:PATH", psSingleQuote(strings.Join(cleanPaths, ";"))))
+	}
+	seenUnset := map[string]struct{}{}
+	for _, k := range append([]string{"NODE_OPTIONS"}, req.UnsetEnv...) {
+		tk := strings.TrimSpace(k)
+		if tk == "" {
+			continue
+		}
+		low := strings.ToLower(tk)
+		if _, dup := seenUnset[low]; dup {
+			continue
+		}
+		seenUnset[low] = struct{}{}
+		lines = append(lines, fmt.Sprintf("Remove-Item -Path ('Env:' + %s) -ErrorAction SilentlyContinue", psSingleQuote(tk)))
+	}
+	keys := make([]string, 0, len(req.ExtraEnv))
+	for k := range req.ExtraEnv {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		tk, tv := strings.TrimSpace(k), strings.TrimSpace(req.ExtraEnv[k])
+		if tk != "" && tv != "" {
+			lines = append(lines, fmt.Sprintf("Set-Item -Path ('Env:' + %s) -Value %s", psSingleQuote(tk), psSingleQuote(tv)))
+		}
+	}
+	lines = append(lines, formatPowerShellLaunchCommand(targetBin, req.Args))
+	return strings.Join(lines, "\n")
+}
+
+func encodePowerShellUTF16LEBase64(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(buf[i*2:], v)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func buildWTLaunchArgs(workspaceDir, shellExe, encodedCmd string) []string {
+	args := []string{"-w", "new"}
+	if d := strings.TrimSpace(workspaceDir); d != "" {
+		args = append(args, "-d", d)
+	}
+	return append(args,
+		"--", shellExe,
+		"-NoLogo", "-NoProfile", "-NoExit",
+		"-ExecutionPolicy", "Bypass",
+		"-EncodedCommand", encodedCmd,
+	)
+}
+
+func quoteCmdArg(arg string) (string, error) {
+	if strings.ContainsAny(arg, "\r\n\x00") {
+		return "", errors.New(i18n.T("启动参数包含非法换行或空字符", "launch argument contains illegal newline or NUL byte"))
+	}
+	return `"` + strings.ReplaceAll(arg, `"`, `""`) + `"`, nil
+}
+
+func formatCmdLaunchCommandLine(cmdExe, targetBin string, args []string) (string, error) {
+	quotedExe, err := quoteCmdArg(cmdExe)
+	if err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(args)+1)
+	quotedBin, err := quoteCmdArg(targetBin)
+	if err != nil {
+		return "", err
+	}
+	parts = append(parts, quotedBin)
+	for _, a := range args {
+		qa, aErr := quoteCmdArg(a)
+		if aErr != nil {
+			return "", aErr
+		}
+		parts = append(parts, qa)
+	}
+	return quotedExe + ` /d /s /k "` + strings.Join(parts, " ") + `"`, nil
+}
+
+func findWindowsTerminalExe(
+	lookPath func(string) (string, error),
+	statFn func(string) (os.FileInfo, error),
+	localAppData string,
+) (string, bool) {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	if lookPath != nil {
+		if found, err := lookPath("wt.exe"); err == nil && strings.TrimSpace(found) != "" {
+			clean := filepath.Clean(strings.TrimSpace(found))
+			if info, sErr := statFn(clean); sErr == nil && !info.IsDir() {
+				return clean, true
+			}
+		}
+	}
+	if base := strings.TrimSpace(localAppData); base != "" {
+		cand := filepath.Join(base, "Microsoft", "WindowsApps", "wt.exe")
+		if info, sErr := statFn(cand); sErr == nil && !info.IsDir() {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
+	targetBin := strings.TrimSpace(req.BinaryPath)
+	if targetBin == "" {
+		targetBin = strings.TrimSpace(req.BinaryName)
+	}
+	if targetBin == "" {
+		targetBin = "codex"
+	}
+
+	shellKind, shellExe := resolveWindowsLaunchShell(
+		req.AppHome,
+		exec.LookPath,
+		os.Stat,
+		func(rel string) string { return cmdutil.ResolveSystemExe(nil, rel) },
+	)
+
+	if shellKind == "pwsh" || shellKind == "powershell" {
+		encoded := encodePowerShellUTF16LEBase64(buildPowerShellBootstrapScript(req, targetBin))
+		if wtExe, ok := findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA")); ok {
+			wtCmd := exec.Command(wtExe, buildWTLaunchArgs(req.WorkspaceDir, shellExe, encoded)...)
+			wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
+			if err := wtCmd.Start(); err == nil {
+				if wtCmd.Process != nil {
+					_ = wtCmd.Process.Release()
+				}
+				return nil
+			}
+		}
+		c := exec.Command(shellExe, "-NoLogo", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded)
+		c.Dir, c.Env, c.SysProcAttr = req.WorkspaceDir, req.MergedEnv, &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
+		return startDetachedTerminal(c)
+	}
+
+	if shellExe == "" {
+		shellExe = cmdutil.ResolveSystemExe(nil, "cmd.exe")
+	}
+	cmdLine, err := formatCmdLaunchCommandLine(shellExe, targetBin, req.Args)
+	if err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	c := exec.Command(shellExe)
+	c.Dir, c.Env, c.SysProcAttr = req.WorkspaceDir, req.MergedEnv, &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, CmdLine: cmdLine}
+	return startDetachedTerminal(c)
+}
+
+func startDetachedTerminal(c *exec.Cmd) error {
+	if err := c.Start(); err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	if c.Process != nil {
+		_ = c.Process.Release()
+	}
+	return nil
+}

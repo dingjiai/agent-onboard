@@ -82,7 +82,10 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 		if strings.Contains(out.String(), secretToken) {
 			t.Fatalf("doctor --json leaked OAuth secret")
 		}
-		var env doctorJSONEnvelope
+		var env struct {
+			SchemaVersion int            `json:"schema_version"`
+			Report        *detect.Report `json:"report"`
+		}
 		if err := json.Unmarshal(out.Bytes(), &env); err != nil {
 			t.Fatalf("unmarshal doctor json: %v", err)
 		}

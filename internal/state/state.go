@@ -524,3 +524,23 @@ func dedupeStrings(list []string) []string {
 	}
 	return out
 }
+
+// LoadOrRecover loads state.json, recovering from disk if missing (with managed dirs) or corrupt.
+func LoadOrRecover(appHome, version string, ids []string, onCorrupt func()) (*State, error) {
+	statePath := filepath.Join(appHome, "state.json")
+	if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && HasManagedDirs(appHome) {
+		return FallbackFromDisk(appHome, version, ids), nil
+	}
+	st, err := Load(appHome, version)
+	if err != nil {
+		if errors.Is(err, ErrCorruptState) {
+			_ = fsutil.ReplaceFile(statePath, filepath.Join(appHome, "state.json.corrupt"))
+			if onCorrupt != nil {
+				onCorrupt()
+			}
+			return FallbackFromDisk(appHome, version, ids), nil
+		}
+		return nil, err
+	}
+	return st, nil
+}

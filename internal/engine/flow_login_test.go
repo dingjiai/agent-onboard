@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/netprobe"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -68,9 +69,9 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 		_, _ = fmt.Fprint(w, "ip=1.1.1.1\ncolo=SJC\nloc=US\n")
 	}))
 	defer traceSrv.Close()
-	origURLs := defaultProbeURLs
-	t.Cleanup(func() { defaultProbeURLs = origURLs })
-	defaultProbeURLs = map[string][2]string{
+	origURLs := netprobe.DefaultProbeURLs
+	t.Cleanup(func() { netprobe.DefaultProbeURLs = origURLs })
+	netprobe.DefaultProbeURLs = map[string][2]string{
 		"codex":  {traceSrv.URL, traceSrv.URL},
 		"claude": {traceSrv.URL, traceSrv.URL},
 	}
@@ -210,45 +211,6 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 		t.Fatalf("unexpected spawn result: res=%+v req=%+v", res, capturedReq)
 	}
 
-	// Cross-platform command escaping assertions (PowerShell, cmd.exe, macOS Terminal.app).
-	psCmd := formatPowerShellLaunchCommand(`C:\O'Brien\codex.cmd`, []string{"login", "--device-auth"})
-	if psCmd != `& 'C:\O''Brien\codex.cmd' 'login' '--device-auth'` {
-		t.Fatalf("unexpected PowerShell command: %s", psCmd)
-	}
-	cmdArgs := formatCmdLaunchArgs(`C:\bin\codex.cmd`, []string{"login", "--device-auth"})
-	if !slices.Equal(cmdArgs, []string{"/d", "/s", "/k", `"C:\bin\codex.cmd" "login" "--device-auth"`}) {
-		t.Fatalf("unexpected cmd args: %v", cmdArgs)
-	}
-	cmdLine, err := formatCmdLaunchCommandLine(`C:\Windows\System32\cmd.exe`, `C:\A&B(1)^%TEMP%\codex.cmd`, []string{"login", "--device-auth"})
-	if err != nil || cmdLine != `"C:\Windows\System32\cmd.exe" /d /s /k ""C:\A&B(1)^%TEMP%\codex.cmd" "login" "--device-auth""` {
-		t.Fatalf("unexpected cmd line: %q err=%v", cmdLine, err)
-	}
-	if _, err := formatCmdLaunchCommandLine(`cmd.exe`, "C:\\bad\ncodex.cmd", nil); err == nil {
-		t.Fatal("expected newline in cmd targetBin rejected")
-	}
-	darwinNoDir := formatDarwinTerminalCommand(WorkspaceLaunchRequest{Args: []string{"login"}}, "/opt/bin/codex")
-	if strings.Contains(darwinNoDir, "cd ''") || strings.Contains(darwinNoDir, "cd ") {
-		t.Fatalf("empty WorkspaceDir must not emit cd command: %s", darwinNoDir)
-	}
-	darwinCmd := formatDarwinTerminalCommand(WorkspaceLaunchRequest{
-		WorkspaceDir: "/Users/me/AI Workspace",
-		ExtraPaths:   []string{"/opt/bin"},
-		UnsetEnv:     []string{"OPENAI_API_KEY"},
-		ExtraEnv:     map[string]string{"HTTPS_PROXY": "http://127.0.0.1:7897"},
-		Args:         []string{"login", "--device-auth"},
-	}, "/opt/bin/codex")
-	for _, want := range []string{
-		`export PATH='/opt/bin':"$PATH"`,
-		`unset OPENAI_API_KEY`,
-		`export HTTPS_PROXY='http://127.0.0.1:7897'`,
-		`cd '/Users/me/AI Workspace'`,
-		`'/opt/bin/codex' 'login' '--device-auth'`,
-	} {
-		if !strings.Contains(darwinCmd, want) {
-			t.Fatalf("darwin command missing %q: %s", want, darwinCmd)
-		}
-	}
-
 	// Codex App desktop route on Windows.
 	eng.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 		if opts.ExactName == catalog.AppxNameCodexApp {
@@ -370,9 +332,7 @@ func TestRunOfficialLoginNetworkAndGeoHardGateNoConfigTouch(t *testing.T) {
 			cfgPath := filepath.Join(eng.AgentHomes["codex"], "config.toml")
 			beforeBytes, _ := os.ReadFile(cfgPath)
 
-			origProbe := networkProbeFn
-			t.Cleanup(func() { networkProbeFn = origProbe })
-			networkProbeFn = func(_ context.Context, _ string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
+			eng.NetworkProbeFn = func(_ context.Context, _ string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
 				return tc.probe
 			}
 

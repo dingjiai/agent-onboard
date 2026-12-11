@@ -1,0 +1,294 @@
+package inspect
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/state"
+)
+
+// ComponentProbeResult is the unified read-only detection snapshot for any GlobalCatalog component.
+type ComponentProbeResult struct {
+	ID              string
+	Installed       bool
+	Managed         bool
+	Version         string
+	Location        string
+	PackageFullName string
+	BundleVersion   string
+}
+
+// ProbeComponent performs managed-first read-only detection for any GlobalCatalog component.
+func (r *Runner) ProbeComponent(ctx context.Context, componentID string) ComponentProbeResult {
+	id := catalog.ResolveAlias(componentID)
+	if r.ProbeComponentFn != nil {
+		if res, handled := r.ProbeComponentFn(ctx, id); handled {
+			res.ID = id
+			res.Version = catalog.NormalizeVersion(res.Version)
+			return res
+		}
+	}
+	spec, ok := catalog.GetComponent(id)
+	if !ok {
+		return ComponentProbeResult{ID: id}
+	}
+	targetOS := r.resolvedTargetOS(nil)
+	if !spec.SupportsPlatform(targetOS) {
+		return ComponentProbeResult{ID: id}
+	}
+	return r.probeComponentWithState(ctx, spec, targetOS, r.loadStateReadOnlyBestEffort(), nil)
+}
+
+func (r *Runner) probeAllComponentsOnce(
+	ctx context.Context,
+	targetOS string,
+	st *state.State,
+	rep *detect.Report,
+) map[string]ComponentProbeResult {
+	out := make(map[string]ComponentProbeResult, len(catalog.AllComponents()))
+	for _, spec := range catalog.AllComponents() {
+		if !spec.SupportsPlatform(targetOS) {
+			continue
+		}
+		out[spec.ID] = r.probeComponentWithState(ctx, spec, targetOS, st, rep)
+	}
+	return out
+}
+
+func (r *Runner) loadStateReadOnlyBestEffort() *state.State {
+	if strings.TrimSpace(r.AppHome) == "" {
+		return nil
+	}
+	statePath := filepath.Join(r.AppHome, "state.json")
+	if _, statErr := os.Stat(statePath); os.IsNotExist(statErr) && state.HasManagedDirs(r.AppHome) {
+		return state.FallbackFromDisk(r.AppHome, r.Version, r.registry().IDs())
+	}
+	loaded, err := state.LoadReadOnly(r.AppHome, r.Version)
+	if err != nil {
+		if loaded != nil {
+			return loaded
+		}
+		if state.HasManagedDirs(r.AppHome) {
+			return state.FallbackFromDisk(r.AppHome, r.Version, r.registry().IDs())
+		}
+		return nil
+	}
+	return loaded
+}
+
+func (r *Runner) probeComponentWithState(
+	ctx context.Context,
+	spec catalog.ComponentSpec,
+	targetOS string,
+	st *state.State,
+	rep *detect.Report,
+) ComponentProbeResult {
+	res := r.probeComponentRaw(ctx, spec, targetOS, st, rep)
+	res.Version = catalog.NormalizeVersion(res.Version)
+	return res
+}
+
+func (r *Runner) probeComponentRaw(
+	ctx context.Context,
+	spec catalog.ComponentSpec,
+	targetOS string,
+	st *state.State,
+	rep *detect.Report,
+) ComponentProbeResult {
+	if r.ProbeComponentFn != nil {
+		if res, handled := r.ProbeComponentFn(ctx, spec.ID); handled {
+			res.ID = spec.ID
+			return res
+		}
+	}
+	res := ComponentProbeResult{ID: spec.ID}
+	if !spec.SupportsPlatform(targetOS) {
+		return res
+	}
+
+	lookFn := detect.LookTool
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		lookFn = r.DetectOpts.LookToolFn
+	}
+
+	switch spec.Driver {
+	case catalog.DriverNpm:
+		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
+		var extraDirs []string
+		if managedDir != "" {
+			extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
+		}
+		if bin, ver, ok := lookFn(ctx, spec.BinaryName, extraDirs, "--version"); ok {
+			res.Installed = true
+			res.Location = bin
+			res.Version = ver
+			res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+		}
+		return res
+
+	case catalog.DriverPortableZip:
+		if spec.ID == catalog.ComponentNode {
+			return r.probeNodeComponent(ctx, targetOS, st, rep, lookFn)
+		}
+		if spec.ID == catalog.ComponentPwsh {
+			return r.probePwshComponent(ctx, targetOS, st)
+		}
+	case catalog.DriverPortableGit:
+		return r.probeGitComponent(ctx, targetOS, st)
+	case catalog.DriverMSStore:
+		return r.probeStoreComponent(ctx, spec, targetOS, st)
+	}
+	return res
+}
+
+func (r *Runner) probePwshComponent(ctx context.Context, targetOS string, st *state.State) ComponentProbeResult {
+	res := ComponentProbeResult{ID: catalog.ComponentPwsh}
+	if !strings.EqualFold(targetOS, "windows") {
+		return res
+	}
+	managedDir := install.RuntimeDir(r.AppHome, catalog.ComponentPwsh)
+	if managedDir != "" {
+		exe := filepath.Join(managedDir, "pwsh.exe")
+		if info, err := os.Stat(exe); err == nil && !info.IsDir() {
+			res.Installed, res.Managed, res.Location = true, true, exe
+			if ver, ok := readBinaryProductVersion(exe); ok && ver != "" {
+				res.Version = ver
+			} else if st != nil && st.Runtimes[catalog.ComponentPwsh] != nil {
+				res.Version = strings.TrimSpace(st.Runtimes[catalog.ComponentPwsh].Version)
+			}
+			return res
+		}
+	}
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		if bin, ver, ok := r.DetectOpts.LookToolFn(ctx, "pwsh", nil, "--version"); ok {
+			res.Installed, res.Location, res.Version = true, bin, catalog.NormalizeVersion(ver)
+			res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+		}
+		return res
+	}
+	return probeSystemPwsh(managedDir)
+}
+
+func (r *Runner) probeGitComponent(ctx context.Context, targetOS string, st *state.State) ComponentProbeResult {
+	res := ComponentProbeResult{ID: catalog.ComponentGit}
+	if !strings.EqualFold(targetOS, "windows") {
+		return res
+	}
+	managedDir := install.RuntimeDir(r.AppHome, catalog.ComponentGit)
+	if managedDir != "" {
+		for _, cand := range []string{
+			filepath.Join(managedDir, "bin", "bash.exe"),
+			filepath.Join(managedDir, "usr", "bin", "bash.exe"),
+			filepath.Join(managedDir, "cmd", "git.exe"),
+		} {
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				res.Installed, res.Managed, res.Location = true, true, cand
+				res.Version = probeGitVersionFast(ctx, r.AppHome, cand, st)
+				return res
+			}
+		}
+	}
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		if bin, ver, ok := r.DetectOpts.LookToolFn(ctx, "git", nil, "--version"); ok {
+			res.Installed, res.Location, res.Version = true, bin, catalog.NormalizeVersion(ver)
+			res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+		}
+		return res
+	}
+	return probeSystemGit(ctx, r.AppHome, st)
+}
+
+func (r *Runner) probeStoreComponent(ctx context.Context, spec catalog.ComponentSpec, targetOS string, st *state.State) ComponentProbeResult {
+	res := ComponentProbeResult{ID: spec.ID}
+	if !strings.EqualFold(targetOS, "windows") {
+		return res
+	}
+	appxOpts := detect.AppxMatchOptions{ExactName: spec.AppxPackageName}
+	if spec.ID == catalog.ComponentCodexApp {
+		appxOpts.NameContains = []string{"codex"}
+		appxOpts.ExcludeSubstrings = []string{"runtime"}
+	}
+	var (
+		pkg detect.AppxPackageInfo
+		ok  bool
+	)
+	if r.DetectAppxFn != nil {
+		pkg, ok = r.DetectAppxFn(ctx, appxOpts)
+	} else {
+		pkg, ok = detect.DetectAppxPackage(ctx, appxOpts)
+	}
+	if ok {
+		res.Installed = true
+		res.Location = "Microsoft Store (" + pkg.PackageFullName + ")"
+		res.PackageFullName, res.BundleVersion = pkg.PackageFullName, pkg.BundleVersion
+		res.Version = strings.TrimSpace(pkg.ArchVersion)
+		if res.Version == "" {
+			res.Version = strings.TrimSpace(pkg.BundleVersion)
+		}
+		res.Managed = isStoreComponentManaged(spec.ID, st)
+		return res
+	}
+	if r.DetectAppxFn != nil {
+		return res
+	}
+	return probeStoreFallback(spec.ID, st)
+}
+
+func (r *Runner) probeNodeComponent(ctx context.Context, targetOS string, st *state.State, rep *detect.Report, lookFn func(context.Context, string, []string, string) (string, string, bool)) ComponentProbeResult {
+	res := ComponentProbeResult{ID: catalog.ComponentNode}
+	isWin := strings.EqualFold(targetOS, "windows")
+	managedDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+	if managedDir != "" && r.DetectOpts == nil {
+		exe := filepath.Join(managedDir, "bin", "node")
+		if isWin {
+			exe = filepath.Join(managedDir, "node.exe")
+		}
+		if info, err := os.Stat(exe); err == nil && !info.IsDir() {
+			res.Installed, res.Managed, res.Location = true, true, exe
+			if isWin {
+				if ver, ok := readBinaryProductVersion(exe); ok && ver != "" {
+					res.Version = "v" + ver
+					return res
+				}
+			}
+			if st != nil && st.Runtimes[catalog.ComponentNode] != nil && strings.TrimSpace(st.Runtimes[catalog.ComponentNode].Version) != "" {
+				res.Version = strings.TrimSpace(st.Runtimes[catalog.ComponentNode].Version)
+				return res
+			}
+			if bin, ver, ok := detect.LookTool(ctx, "node", []string{filepath.Dir(exe)}, "-v"); ok && fsutil.IsSameOrDescendant(managedDir, bin) {
+				res.Location, res.Version = bin, ver
+			}
+			return res
+		}
+	}
+	if rep != nil && rep.NodeFound {
+		res.Installed, res.Version, res.Location = true, strings.TrimSpace(rep.NodeVersion), strings.TrimSpace(rep.NodePath)
+		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, res.Location)
+		return res
+	}
+	var extraDirs []string
+	if managedDir != "" {
+		extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
+	}
+	if bin, ver, ok := lookFn(ctx, "node", extraDirs, "-v"); ok {
+		res.Installed, res.Location, res.Version = true, bin, ver
+		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+	}
+	return res
+}
+
+func isStoreComponentManaged(componentID string, st *state.State) bool {
+	if st == nil {
+		return false
+	}
+	if componentID == catalog.ComponentCodexApp {
+		return st.HasManagedTarget(catalog.ComponentCodexApp)
+	}
+	return st.Runtimes[componentID] != nil
+}

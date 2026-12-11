@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"unicode/utf16"
 )
 
 const (
@@ -20,7 +20,19 @@ const (
 // isEN holds the active process locale (false => zh-CN, true => en).
 // Zero value is false (zh-CN) so existing unit tests calling internal packages directly
 // remain deterministic on English hosts and CI runners.
-var isEN atomic.Bool
+var (
+	isEN               atomic.Bool
+	systemLocaleMu     sync.RWMutex
+	systemLocaleDetect func() string
+)
+
+// RegisterSystemLocaleDetector registers a platform-specific OS UI locale detector
+// (such as Win32 MUI APIs in internal/detect) without importing OS packages into i18n.
+func RegisterSystemLocaleDetector(fn func() string) {
+	systemLocaleMu.Lock()
+	systemLocaleDetect = fn
+	systemLocaleMu.Unlock()
+}
 
 // NormalizeLocale normalizes a BCP-47 / POSIX locale string into either LocaleZHCN or LocaleEN.
 // Any valid "zh" primary language subtag (e.g. "zh", "zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-TW", "zh-HK")
@@ -45,7 +57,18 @@ func DetectLocale() string {
 	if override := strings.TrimSpace(os.Getenv(EnvLangOverride)); override != "" {
 		return NormalizeLocale(override)
 	}
-	return detectSystemLocale()
+	systemLocaleMu.RLock()
+	fn := systemLocaleDetect
+	systemLocaleMu.RUnlock()
+	if fn != nil {
+		if tag := strings.TrimSpace(fn()); tag != "" {
+			return NormalizeLocale(tag)
+		}
+	}
+	if tag, ok := detectLocaleFromEnv(os.Getenv); ok {
+		return NormalizeLocale(tag)
+	}
+	return LocaleEN
 }
 
 // Set updates the active process locale after normalizing it.
@@ -107,22 +130,4 @@ func detectLocaleFromEnv(getenv func(string) string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// parseFirstMultiSZ extracts the first NUL-terminated UTF-16 string from a REG_MULTI_SZ buffer.
-func parseFirstMultiSZ(buf []uint16) string {
-	if len(buf) == 0 {
-		return ""
-	}
-	end := len(buf)
-	for i, u := range buf {
-		if u == 0 {
-			end = i
-			break
-		}
-	}
-	if end == 0 {
-		return ""
-	}
-	return strings.TrimSpace(string(utf16.Decode(buf[:end])))
 }

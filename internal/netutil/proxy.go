@@ -58,6 +58,31 @@ func ResolveProxy(ctx context.Context) ProxyConfig {
 	return ResolveProxyWith(ctx, os.Getenv, readWinINETSettings, dialer.DialContext)
 }
 
+// ResolveOrOverride returns *override when non-nil, otherwise resolves host proxy settings.
+func ResolveOrOverride(ctx context.Context, override *ProxyConfig) ProxyConfig {
+	if override != nil {
+		return *override
+	}
+	return ResolveProxy(ctx)
+}
+
+// ClientOrDefault returns custom when non-nil, otherwise constructs a proxy-aware HTTP client.
+func ClientOrDefault(custom *http.Client, timeout time.Duration, cfg ProxyConfig) *http.Client {
+	if custom != nil {
+		return custom
+	}
+	return NewHTTPClient(timeout, cfg)
+}
+
+// Ptr returns a pointer copy of c when any proxy field is populated, or nil otherwise.
+func (c ProxyConfig) Ptr() *ProxyConfig {
+	if c.Mode != "" || c.HTTPProxy != "" || c.HTTPSProxy != "" {
+		cp := c
+		return &cp
+	}
+	return nil
+}
+
 func ResolveProxyWith(
 	ctx context.Context,
 	getenv func(string) string,

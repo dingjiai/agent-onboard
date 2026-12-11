@@ -137,3 +137,22 @@ type Writer interface {
 	Restore(opts RestoreOptions) error
 	ReadCurrent() (*CurrentConfig, error)
 }
+
+// ReadLiveProfile reads the active API key profile from w permissively (requiring BaseURL + APIKey).
+func ReadLiveProfile(w Writer) *CurrentConfig {
+	if w == nil {
+		return nil
+	}
+	if lr, ok := w.(LiveProfileReader); ok {
+		if cfg, err := lr.ReadLiveProfile(); err == nil && cfg != nil &&
+			strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" {
+			return cfg
+		}
+		return nil
+	}
+	if cfg, err := w.ReadCurrent(); err == nil && cfg != nil &&
+		strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" {
+		return cfg
+	}
+	return nil
+}

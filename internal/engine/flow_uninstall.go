@@ -2,38 +2,32 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/setup"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// RunUninstall restores configuration backups (when AuthScope reference count reaches 0)
-// and cleans up managed targets, runtimes, PATH entries, and self-installed bin directory.
+// RunUninstall orchestrates read-only protection checks (inspect), optional config backup restore
+// (cfgflow), and pure binary/runtime/PATH teardown (setup).
 func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
 	return e.withInstanceLockExt(func(markUnlinkLock func()) error {
 		targetID := catalog.ResolveAlias(opts.Target)
 		rawAgentFlag := strings.TrimSpace(opts.Agent)
 
 		conflictCount := 0
-		if targetID != "" {
-			conflictCount++
-		}
-		if rawAgentFlag != "" {
-			conflictCount++
-		}
-		if opts.All {
-			conflictCount++
+		for _, set := range []bool{targetID != "", rawAgentFlag != "", opts.All} {
+			if set {
+				conflictCount++
+			}
 		}
 		if conflictCount > 1 {
 			return &ui.UserError{
@@ -46,23 +40,10 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
-		var st *state.State
-		statePath := filepath.Join(e.AppHome, "state.json")
-		if _, statErr := os.Stat(statePath); errors.Is(statErr, os.ErrNotExist) && state.HasManagedDirs(e.AppHome) {
-			st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-		} else {
-			var err error
-			st, err = state.Load(e.AppHome, e.Version)
-			if err != nil {
-				if errors.Is(err, state.ErrCorruptState) {
-					e.UI.Warn(i18n.T("检测到状态文件 state.json 已损坏，已按磁盘现状回退重建卸载范围。", "state.json is corrupt; reconstructed uninstall scope from disk."))
-					st = state.FallbackFromDisk(e.AppHome, e.Version, e.registry().IDs())
-				} else {
-					return err
-				}
-			}
+		st, err := e.loadOrRecoverState()
+		if err != nil {
+			return err
 		}
-
 		e.syncDiscoveredAgentsIntoState(st)
 
 		if targetID != "" {
@@ -73,7 +54,6 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		if !opts.All {
 			explicit = resolveExplicitAgent(opts.Agent)
 		}
-
 		if !opts.All && explicit == "" && !opts.Yes && e.UI.IsTTY() {
 			pickedOpts, ok, _ := e.promptInstalledEnvUninstall(ctx)
 			if !ok {
@@ -94,8 +74,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			if err != nil {
 				return err
 			}
-			singleAdapter = a
-			explicit = a.Meta().ID
+			singleAdapter, explicit = a, a.Meta().ID
 		}
 
 		managed := e.discoverManagedAgents(st)
@@ -108,19 +87,14 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		case singleAdapter != nil:
 			targetAdapters = []agent.Adapter{singleAdapter}
 		case len(managed) >= 2:
-			var names []string
-			var examples []string
+			var names, examples []string
 			for _, a := range managed {
 				names = append(names, a.Meta().DisplayName)
 				examples = append(examples, "--target "+a.Meta().ID+" --yes")
 			}
 			return &ui.UserError{
 				Title: i18n.T("检测到本机已托管多个 AI 助手，已拒绝模糊卸载", "Multiple managed AI assistants detected; refused ambiguous uninstall"),
-				Cause: i18n.Tf(
-					"当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。",
-					"Multiple assistants are managed (%s); specify an explicit uninstall scope in non-interactive --yes mode.",
-					strings.Join(names, i18n.T("、", ", ")),
-				),
+				Cause: i18n.Tf("当前本机同时托管了 %s；为防止误删其他助手的配置或共享运行环境，--yes 非交互模式下必须明确指定卸载范围。", "Multiple assistants are managed (%s); specify an explicit uninstall scope in non-interactive --yes mode.", strings.Join(names, i18n.T("、", ", "))),
 				Fix: []string{
 					i18n.Tf("仅卸载单个助手：agent-onboard uninstall %s", "Uninstall one assistant: agent-onboard uninstall %s", strings.Join(examples, i18n.T("（或 ", " (or "))+strings.Repeat(i18n.T("）", ")"), len(examples)-1)),
 					i18n.T("全部还原并彻底卸载：agent-onboard uninstall --all --yes", "Restore all and uninstall everything: agent-onboard uninstall --all --yes"),
@@ -137,16 +111,9 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 
 		if !opts.Yes {
-			confirmPrompt := i18n.T(
-				"将还原配置备份并移除由 agent-onboard 安装的便携运行环境、CLI 与用户 PATH，确认继续？(y/N): ",
-				"This will restore config backups and remove managed portable runtimes, CLI, and user PATH entries. Continue? (y/N): ",
-			)
+			confirmPrompt := i18n.T("将还原配置备份并移除由 agent-onboard 安装的便携运行环境、CLI 与用户 PATH，确认继续？(y/N): ", "This will restore config backups and remove managed portable runtimes, CLI, and user PATH entries. Continue? (y/N): ")
 			if !uninstallAll && singleAdapter != nil {
-				confirmPrompt = i18n.Tf(
-					"将卸载 %s 并清理其托管目录与独占用户 PATH，确认继续？(y/N): ",
-					"Uninstall %s and remove its managed directory and exclusive user PATH? (y/N): ",
-					singleAdapter.Meta().DisplayName,
-				)
+				confirmPrompt = i18n.Tf("将卸载 %s 并清理其托管目录与独占用户 PATH，确认继续？(y/N): ", "Uninstall %s and remove its managed directory and exclusive user PATH? (y/N): ", singleAdapter.Meta().DisplayName)
 			}
 			ok, cErr := e.UI.Confirm(confirmPrompt)
 			if cErr != nil {
@@ -165,40 +132,19 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			}
 		}
 
+		// Stage 1: Config backup restore (cfgflow) — only when --all or AuthScope refcount reaches 0.
 		if uninstallAll || !otherInScope {
-			if err := e.restoreAdaptersBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}); err != nil {
+			if err := e.cfgflowRunner().ValidateAndRestoreBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}, !uninstallAll); err != nil {
 				return err
 			}
-			if !uninstallAll && singleAdapter != nil {
-				_ = profile.Delete(e.AppHome, authScopeForAdapter(singleAdapter))
-			}
 		} else if singleAdapter != nil {
-			preserveSiblingAuthScopeBackup(st, explicit, authScopeForAdapter(singleAdapter))
+			setup.PreserveSiblingAuthScopeBackup(st, explicit, authScopeForAdapter(singleAdapter))
 		}
 
-		installOpts := install.UninstallOptions{
-			PathStore:          e.PathStore,
-			CurrentExe:         e.resolveCurrentExe(),
-			DeferredSelfDelete: e.DeferredSelfDeleteFn,
-		}
-
+		// Stage 2: Pure binary / runtime / PATH teardown (setup).
+		sr := e.setupRunner()
 		if uninstallAll {
-			if tg := st.Targets[catalog.ComponentCodexApp]; tg != nil && tg.ManagedInstall {
-				if err := e.uninstallManagedStoreApp(ctx, catalog.ComponentCodexApp, tg.PackageName); err != nil {
-					return err
-				}
-				st.RemoveTarget(catalog.ComponentCodexApp)
-				e.UI.OK(i18n.T("已卸载受管 Codex App（桌面端）。", "Uninstalled managed Codex App (Desktop)."))
-			}
-			if rt := st.Runtimes[catalog.ComponentWT]; rt != nil {
-				if err := e.uninstallManagedStoreApp(ctx, catalog.ComponentWT, rt.PackageName); err != nil {
-					return err
-				}
-				st.RemoveRuntime(catalog.ComponentWT)
-				e.UI.OK(i18n.T("已卸载受管 Windows Terminal。", "Uninstalled managed Windows Terminal."))
-			}
-			e.UI.CloseLogger()
-			if err := install.CleanUninstallWithOptions(ctx, e.AppHome, st, installOpts); err != nil {
+			if err := sr.CleanTeardownAll(ctx, st); err != nil {
 				return err
 			}
 			markUnlinkLock()
@@ -209,19 +155,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			return nil
 		}
 
-		if singleAdapter != nil && singleAdapter.Meta().Kind == catalog.TargetKindApp {
-			if tg := st.Targets[explicit]; tg != nil && tg.ManagedInstall {
-				if err := e.uninstallManagedStoreApp(ctx, explicit, tg.PackageName); err != nil {
-					return err
-				}
-			}
-		}
-
-		willFullTeardown := !hasOtherTargetInState(st, explicit)
-		if willFullTeardown {
-			e.UI.CloseLogger()
-		}
-		fullTeardown, err := install.UninstallTarget(ctx, e.AppHome, explicit, st, installOpts)
+		fullTeardown, err := sr.UninstallAgentTargetWithTeardown(ctx, st, explicit, singleAdapter)
 		if err != nil {
 			return err
 		}
@@ -263,61 +197,10 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 	})
 }
 
-func (e *Engine) restoreAdaptersBackups(adapters []agent.Adapter, st *state.State, restoreOpts config.RestoreOptions) error {
-	type restoreTarget struct {
-		adapter agent.Adapter
-		writer  config.Writer
-	}
-	var toRestore []restoreTarget
-	seenBackupDir := map[string]struct{}{}
-	for _, a := range adapters {
-		deps := e.agentRuntimeDeps(a, nil, nil, e.resolvedTargetOS(nil), nil)
-		w, wErr := a.Config(deps)
-		if wErr != nil {
-			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：%w", "failed to initialize config restorer for %s: %w"), a.Meta().DisplayName, wErr)
-		}
-		if w == nil {
-			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：返回空 Writer", "failed to initialize config restorer for %s: nil writer"), a.Meta().DisplayName)
-		}
-		bdir := strings.TrimSpace(w.BackupDir())
-		if bdir == "" {
-			bdir = e.agentBackupDir(a, st)
-		}
-		if bdir == "" {
-			return fmt.Errorf(i18n.T("无法定位 %s 的配置备份目录", "cannot locate config backup directory for %s"), a.Meta().DisplayName)
-		}
-		key := normalizePathKey(bdir)
-		if _, dup := seenBackupDir[key]; dup {
-			continue
-		}
-		manifestPath := filepath.Join(bdir, config.ManifestFile)
-		if _, statErr := os.Stat(manifestPath); statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				continue
-			}
-			return fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
-		}
-		if err := config.ValidateBackupDir(bdir, a.Meta().DisplayName); err != nil {
-			return err
-		}
-		seenBackupDir[key] = struct{}{}
-		toRestore = append(toRestore, restoreTarget{adapter: a, writer: w})
-	}
-
-	for _, item := range toRestore {
-		if err := item.writer.Restore(restoreOpts); err != nil {
-			return err
-		}
-		e.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
-	}
-	return nil
-}
-
 func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, targetID string, opts UninstallOptions) error {
 	targetID = catalog.ResolveAlias(targetID)
 	spec, hasSpec := catalog.GetComponent(targetID)
 	adapter, hasAdapter := e.registry().Get(targetID)
-
 	if !hasSpec && !hasAdapter {
 		return &ui.UserError{
 			Title: i18n.Tf("不支持的卸载目标：%s", "Unsupported uninstall target: %s", targetID),
@@ -333,7 +216,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	if displayName == "" && hasAdapter {
 		displayName = adapter.Meta().DisplayName
 	}
-
 	isRuntime := hasSpec && spec.Role == catalog.RoleRuntime
 	isStoreApp := hasSpec && spec.Driver == catalog.DriverMSStore
 
@@ -341,7 +223,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	if err != nil {
 		return err
 	}
-
 	var envItem *InstalledEnvItem
 	for i := range summary.InstalledEnv {
 		if summary.InstalledEnv[i].ID == targetID {
@@ -350,17 +231,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		}
 	}
 
-	fallbackDir := ""
-	var fallbackPaths []string
-	if isRuntime && !isStoreApp {
-		fallbackDir = install.RuntimeDir(e.AppHome, targetID)
-		if spec.PathSubdir != "" {
-			fallbackPaths = []string{filepath.Join(fallbackDir, spec.PathSubdir)}
-		} else if fallbackDir != "" {
-			fallbackPaths = []string{fallbackDir}
-		}
-	}
-
+	sr := e.setupRunner()
 	if envItem != nil {
 		if !envItem.Managed {
 			return &ui.UserError{
@@ -380,39 +251,23 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		hasFallback := false
 		switch {
 		case isRuntime && isStoreApp:
-			// Unmanaged WT or missing WT: only proceed if state.Runtimes[wt] exists.
-			if st != nil && st.Runtimes[targetID] != nil {
-				hasFallback = true
-			}
+			hasFallback = st != nil && st.Runtimes[targetID] != nil
 		case isRuntime:
-			if fallbackDir != "" {
-				if info, sErr := os.Stat(fallbackDir); sErr == nil && info.IsDir() {
-					hasFallback = true
-				}
-			}
-			if st != nil && st.Runtimes[targetID] != nil {
-				hasFallback = true
-			}
+			d := install.RuntimeDir(e.AppHome, targetID)
+			info, sErr := os.Stat(d)
+			hasFallback = (d != "" && sErr == nil && info.IsDir()) || (st != nil && st.Runtimes[targetID] != nil)
 		case isStoreApp:
-			if st != nil && st.HasManagedTarget(targetID) {
-				hasFallback = true
-			}
+			hasFallback = st != nil && st.HasManagedTarget(targetID)
 		case hasAdapter:
-			if mdir := e.managedInstallDirForAdapter(adapter); mdir != "" {
-				if info, sErr := os.Stat(mdir); sErr == nil && info.IsDir() {
-					hasFallback = true
-				}
-			}
-			if st != nil && st.Targets[targetID] != nil {
-				hasFallback = true
-			}
+			_, hasDir := sr.HasManagedInstallDirOnDisk(adapter)
+			hasFallback = hasDir || (st != nil && st.Targets[targetID] != nil)
 		}
 		if !hasFallback {
 			e.UI.Info(i18n.Tf("未检测到已安装的 %s，无需卸载。", "%s is not installed; nothing to uninstall.", displayName))
 			return nil
 		}
 		if isRuntime {
-			if usedBy, tier, _, _ := computeRuntimeProtection(targetID, true, summary.Targets); tier == EnvTierRequired && len(usedBy) > 0 {
+			if usedBy, tier, _, _ := inspect.ComputeRuntimeProtection(targetID, true, summary.Targets); tier == EnvTierRequired && len(usedBy) > 0 {
 				return &ui.UserError{
 					Title: i18n.Tf("无法卸载 %s：仍有受管主程序正在使用", "Cannot uninstall %s: still used by managed targets", displayName),
 					Cause: i18n.Tf("%s 当前正供 %s 使用中，请先卸载对应主程序。", "%s is currently used by %s; uninstall those targets first.", displayName, strings.Join(usedBy, " / ")),
@@ -423,11 +278,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	}
 
 	if !opts.Yes {
-		ok, cErr := e.UI.Confirm(i18n.Tf(
-			"将仅卸载受管组件 %s（不移除其他组件与运行依赖，也不卸载工具本体），确认继续？(y/N): ",
-			"Uninstall managed component %s only (other components and agent-onboard remain intact)? (y/N): ",
-			displayName,
-		))
+		ok, cErr := e.UI.Confirm(i18n.Tf("将仅卸载受管组件 %s（不移除其他组件与运行依赖，也不卸载工具本体），确认继续？(y/N): ", "Uninstall managed component %s only (other components and agent-onboard remain intact)? (y/N): ", displayName))
 		if cErr != nil {
 			return cErr
 		}
@@ -437,105 +288,98 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		}
 	}
 
-	installOpts := install.UninstallOptions{
-		PathStore:          e.PathStore,
-		CurrentExe:         e.resolveCurrentExe(),
-		DeferredSelfDelete: e.DeferredSelfDeleteFn,
+	// Runtime uninstall: 100% pure setup (ZERO cfgflow / user config touches).
+	if isRuntime {
+		return sr.UninstallRuntime(ctx, st, targetID)
 	}
 
-	switch {
-	case isRuntime && isStoreApp:
-		// Managed Windows Terminal (wt)
-		rt := st.Runtimes[targetID]
-		if rt == nil {
-			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", displayName),
-				Cause: i18n.T("该组件并非由 agent-onboard 托管安装，已拒绝卸载。", "This component was not installed by agent-onboard; removal refused."),
-			}
-		}
-		if err := e.uninstallManagedStoreApp(ctx, targetID, rt.PackageName); err != nil {
+	// Target uninstall (Store app or npm CLI): coordinate AuthScope refcount with cfgflow + setup.
+	otherInScope := hasOtherInstalledTargetInAuthScope(summary, targetID)
+	if otherInScope {
+		setup.PreserveSiblingAuthScopeBackup(st, targetID, authScopeForAdapter(adapter))
+	} else if !isStoreApp && adapter != nil {
+		if err := e.cfgflowRunner().ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}, true); err != nil {
 			return err
 		}
-		st.RemoveRuntime(targetID)
-		if err := state.Save(e.AppHome, st); err != nil {
-			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save state after uninstall: %w"), err)
+	}
+
+	if err := sr.UninstallTargetBinary(ctx, st, targetID, adapter, isStoreApp); err != nil {
+		return err
+	}
+
+	if isStoreApp && !otherInScope && adapter != nil {
+		if err := e.cfgflowRunner().ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}, true); err != nil {
+			return err
 		}
+	}
+
+	if otherInScope {
+		e.UI.OK(i18n.Tf("已卸载 %s（共享同一认证配置的其他目标仍在机，配置已保留）。", "Uninstalled %s (shared config preserved because another target in the same auth scope is still installed).", displayName))
+	} else if isStoreApp {
 		e.UI.OK(i18n.Tf("已卸载受管 %s。", "Uninstalled managed %s.", displayName))
-		return nil
+	} else {
+		e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", displayName))
+	}
+	return nil
+}
 
-	case isRuntime:
-		if err := install.UninstallRuntimeOnly(e.AppHome, targetID, fallbackDir, fallbackPaths, st, installOpts); err != nil {
-			return err
+func (e *Engine) discoverManagedAgents(st *state.State) []agent.Adapter {
+	var out []agent.Adapter
+	cfg, sr := e.cfgflowRunner(), e.setupRunner()
+	for _, a := range e.registry().List() {
+		id := a.Meta().ID
+		if st != nil && st.Targets[id] != nil {
+			out = append(out, a)
+			continue
 		}
-		e.UI.OK(i18n.Tf("已卸载托管组件 %s 并清理其独占用户级 PATH。", "Uninstalled managed component %s and cleaned up its user PATH entry.", displayName))
-		return nil
+		if _, hasInst := sr.HasManagedInstallDirOnDisk(a); hasInst {
+			out = append(out, a)
+			continue
+		}
+		if _, hasBak := cfg.HasBackupOnDisk(a, st); hasBak && !hasSiblingInState(st, id, authScopeForAdapter(a)) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
 
-	case isStoreApp:
-		// Managed Codex App
-		tg := st.Targets[targetID]
-		if tg == nil || !tg.ManagedInstall {
-			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", displayName),
-				Cause: i18n.T("未在状态文件中找到由 agent-onboard 安装该桌面端的受管记录，已拒绝执行卸载。", "No managed install record found for this desktop app; removal refused."),
-				Fix:   []string{i18n.T("如需卸载系统原有桌面应用，请在 Windows「设置 -> 应用」中手动卸载。", "Uninstall pre-existing desktop apps manually in Windows Settings -> Apps.")},
-			}
+func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
+	if st == nil {
+		return
+	}
+	cfg, sr := e.cfgflowRunner(), e.setupRunner()
+	for _, a := range e.registry().List() {
+		id := a.Meta().ID
+		bdir, hasBak := cfg.HasBackupOnDisk(a, st)
+		mdir, hasInst := sr.HasManagedInstallDirOnDisk(a)
+		if (!hasBak && !hasInst) || (!hasInst && st.Targets[id] == nil && hasSiblingInState(st, id, authScopeForAdapter(a))) {
+			continue
 		}
-		if err := e.uninstallManagedStoreApp(ctx, targetID, tg.PackageName); err != nil {
-			return err
+		tg := st.EnsureTarget(id)
+		if tg.AuthScope == "" {
+			tg.AuthScope = authScopeForAdapter(a)
 		}
-		otherInScope := hasOtherInstalledTargetInAuthScope(summary, targetID)
-		if otherInScope {
-			preserveSiblingAuthScopeBackup(st, targetID, authScopeForAdapter(adapter))
+		if hasBak && strings.TrimSpace(tg.BackupDir) == "" {
+			tg.BackupDir = bdir
 		}
-		st.RemoveTarget(targetID)
-		if err := state.Save(e.AppHome, st); err != nil {
-			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save state after uninstall: %w"), err)
+		if hasInst && !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" {
+			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, mdir
 		}
-		if !otherInScope && adapter != nil {
-			if err := e.restoreAdaptersBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
-				return err
-			}
-			_ = profile.Delete(e.AppHome, authScopeForAdapter(adapter))
-			e.UI.OK(i18n.Tf("已卸载受管 %s。", "Uninstalled managed %s.", displayName))
-		} else {
-			e.UI.OK(i18n.Tf("已卸载受管 %s（共享同一认证配置的其他目标仍在机，配置已保留）。", "Uninstalled managed %s (shared config preserved because another target in the same auth scope is still installed).", displayName))
-		}
-		return nil
-
-	default:
-		// Managed npm CLI target (codex-cli, claude-cli)
-		otherInScope := hasOtherInstalledTargetInAuthScope(summary, targetID)
-		if !otherInScope {
-			if err := e.restoreAdaptersBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
-				return err
-			}
-			_ = profile.Delete(e.AppHome, authScopeForAdapter(adapter))
-		} else {
-			preserveSiblingAuthScopeBackup(st, targetID, authScopeForAdapter(adapter))
-		}
-		if mdir := e.managedInstallDirForAdapter(adapter); mdir != "" {
-			if info, sErr := os.Stat(mdir); sErr == nil && info.IsDir() {
-				tg := st.EnsureTarget(targetID)
-				tg.ManagedInstall = true
-				if strings.TrimSpace(tg.InstallDir) == "" {
-					tg.InstallDir = mdir
-				}
-			}
-		}
-		if err := install.UninstallTargetOnly(e.AppHome, targetID, st, installOpts); err != nil {
-			return err
-		}
-		if otherInScope {
-			e.UI.OK(i18n.Tf("已卸载 %s（共享同一认证配置的其他目标仍在机，配置已保留）。", "Uninstalled %s (shared config preserved because another target in the same auth scope is still installed).", displayName))
-		} else {
-			e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", displayName))
-		}
-		return nil
 	}
 }
 
-// hasOtherInstalledTargetInAuthScope checks whether another Target sharing the same
-// AuthScope as removingTargetID is still installed on this machine.
+func hasSiblingInState(st *state.State, id, scope string) bool {
+	if st == nil {
+		return false
+	}
+	for otherID, otherTG := range st.Targets {
+		if otherTG != nil && otherID != id && strings.EqualFold(otherTG.AuthScope, scope) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasOtherInstalledTargetInAuthScope(summary *DeviceSummary, removingTargetID string) bool {
 	if summary == nil {
 		return false
@@ -558,51 +402,6 @@ func hasOtherInstalledTargetInAuthScope(summary *DeviceSummary, removingTargetID
 	}
 	for _, tg := range summary.Targets {
 		if tg.TargetID != removingTargetID && tg.Installed && strings.EqualFold(strings.TrimSpace(tg.AuthScope), scope) {
-			return true
-		}
-	}
-	return false
-}
-
-// preserveSiblingAuthScopeBackup migrates BackupDir and ConfigHome from a target being
-// uninstalled to any remaining managed sibling target sharing the same AuthScope so
-// step-by-step uninstalls never lose backup metadata.
-func preserveSiblingAuthScopeBackup(st *state.State, removingTargetID, authScope string) {
-	if st == nil || strings.TrimSpace(authScope) == "" {
-		return
-	}
-	src := st.Targets[removingTargetID]
-	if src == nil || (strings.TrimSpace(src.BackupDir) == "" && strings.TrimSpace(src.ConfigHome) == "") {
-		return
-	}
-	for id, sib := range st.Targets {
-		if id == removingTargetID || sib == nil {
-			continue
-		}
-		sibScope := strings.TrimSpace(sib.AuthScope)
-		if sibScope == "" {
-			if r, ok := catalog.GetTargetRecipe(id); ok {
-				sibScope = r.AuthScope
-			}
-		}
-		if !strings.EqualFold(sibScope, authScope) {
-			continue
-		}
-		if strings.TrimSpace(sib.BackupDir) == "" && strings.TrimSpace(src.BackupDir) != "" {
-			sib.BackupDir = src.BackupDir
-		}
-		if strings.TrimSpace(sib.ConfigHome) == "" && strings.TrimSpace(src.ConfigHome) != "" {
-			sib.ConfigHome = src.ConfigHome
-		}
-	}
-}
-
-func hasOtherTargetInState(st *state.State, removingID string) bool {
-	if st == nil {
-		return false
-	}
-	for id, tg := range st.Targets {
-		if tg != nil && id != removingID {
 			return true
 		}
 	}

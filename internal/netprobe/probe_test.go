@@ -1,0 +1,43 @@
+package netprobe
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+func TestCheckOfficialLoginGateBlocksUnreachableAndGeoBlocked(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+
+	t.Run("unreachable", func(t *testing.T) {
+		r := &Runner{
+			ProxyOverride: &direct,
+			NetworkProbeFn: func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+				return netutil.EndpointProbeResult{Reachable: false, ErrorDetail: "timeout"}
+			},
+		}
+		err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeCodex)
+		var ue *ui.UserError
+		if !errors.As(err, &ue) || ue.Code != "official_login_network_blocked" {
+			t.Fatalf("expected official_login_network_blocked, got %v", err)
+		}
+	})
+
+	t.Run("geo_blocked", func(t *testing.T) {
+		r := &Runner{
+			ProxyOverride: &direct,
+			NetworkProbeFn: func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+				return netutil.EndpointProbeResult{Reachable: true, GeoBlocked: true, ExitLoc: "HK"}
+			},
+		}
+		err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeClaudeCLI)
+		var ue *ui.UserError
+		if !errors.As(err, &ue) || ue.Code != "official_login_geo_blocked" {
+			t.Fatalf("expected official_login_geo_blocked, got %v", err)
+		}
+	})
+}

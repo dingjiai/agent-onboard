@@ -10,6 +10,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -52,9 +53,7 @@ func (e *Engine) RunDefault(ctx context.Context) error {
 		return &ui.UserError{
 			Title: i18n.T("非交互终端请使用明确子命令", "Use an explicit subcommand in non-interactive mode"),
 			Cause: i18n.T("当前标准输入不是交互式终端，无法打开交互主菜单。", "Standard input is not a TTY; interactive menu cannot be displayed."),
-			Fix: []string{
-				i18n.T("运行 agent-onboard --help 查看所有独立子命令（doctor / install / configure / verify / login / workspace / uninstall）。", "Run `agent-onboard --help` to see all subcommands (doctor / install / configure / verify / login / workspace / uninstall)."),
-			},
+			Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有独立子命令（doctor / install / configure / verify / login / workspace / uninstall）。", "Run `agent-onboard --help` to see all subcommands (doctor / install / configure / verify / login / workspace / uninstall).")},
 		}
 	}
 	return e.runModularMenu(ctx)
@@ -102,92 +101,49 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 		if err != nil {
 			return nil
 		}
+		var (
+			eof        bool
+			shouldExit bool
+			opErr      error
+		)
 		switch strings.TrimSpace(choice) {
 		case "1":
-			invalidAttempts = 0
-			if err := e.runMenuInspect(ctx); err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
+			opErr = e.runMenuInspect(ctx)
 		case "2":
-			invalidAttempts = 0
-			acted, eof, err := e.runMenuInstall(ctx)
-			if eof {
-				return nil
+			var acted bool
+			acted, eof, opErr = e.runMenuInstall(ctx)
+			if !eof && opErr == nil && acted {
+				e.UI.Info(i18n.T("安装步骤已完成。如需写入接口与密钥，请在主菜单选择 [3] 配置密钥。", "Installation finished. Select [3] Configure API Key from the main menu to set up your endpoint and key."))
 			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			} else if acted {
-				e.UI.Info(i18n.T(
-					"安装步骤已完成。如需写入接口与密钥，请在主菜单选择 [3] 配置密钥。",
-					"Installation finished. Select [3] Configure API Key from the main menu to set up your endpoint and key.",
-				))
-			}
-			e.printModularMenuReturnHint()
-
 		case "3":
-			invalidAttempts = 0
-			_, eof, err := e.runMenuConfigure(ctx)
-			if eof {
-				return nil
-			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
+			_, eof, opErr = e.runMenuConfigure(ctx)
 		case "4":
-			invalidAttempts = 0
-			eof, err := e.runMenuVerify(ctx, false)
-			if eof {
-				return nil
-			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
+			eof, opErr = e.runMenuVerify(ctx, false)
 		case "5":
-			invalidAttempts = 0
-			eof, err := e.runMenuWorkspace(ctx)
-			if eof {
-				return nil
-			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
+			eof, opErr = e.runMenuWorkspace(ctx)
 		case "6":
-			invalidAttempts = 0
-			shouldExit, eof, err := e.runMenuMaintenance(ctx)
-			if eof {
-				return nil
-			}
-			if err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			if shouldExit {
-				return nil
-			}
-			e.printModularMenuReturnHint()
-
+			shouldExit, eof, opErr = e.runMenuMaintenance(ctx)
 		case "7":
-			invalidAttempts = 0
-			if err := e.runMenuOfficialLogin(ctx); err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
+			opErr = e.runMenuOfficialLogin(ctx)
 		case "0", "", "q", "Q", "quit":
 			e.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
-
 		default:
 			invalidAttempts++
 			e.UI.Warn(i18n.T("请输入 0 到 8 之间的数字编号。", "Please enter a number between 0 and 8."))
+			continue
 		}
+		invalidAttempts = 0
+		if eof {
+			return nil
+		}
+		if opErr != nil {
+			ui.RenderError(e.UI.Err, opErr, e.UI.Secrets()...)
+		}
+		if shouldExit {
+			return nil
+		}
+		e.printModularMenuReturnHint()
 	}
 	e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 	return nil
@@ -198,41 +154,36 @@ func (e *Engine) runMenuOfficialLogin(ctx context.Context) error {
 	if err != nil || !ok {
 		return err
 	}
-	if adapter, aErr := e.resolveLoginAdapter(targetID); aErr == nil && adapter != nil {
-		deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
-		if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
-			if insp, ok := w.(config.AuthInspector); ok {
-				if st, iErr := insp.InspectAuth(); iErr == nil && st.OAuthPresent {
-					if st.State == config.CredOfficialOAuth {
-						e.UI.Info(i18n.Tf("%s 当前已处于官方账号登录状态。", "%s is already signed in with an official account.", adapter.Meta().DisplayName))
-						relogin, cErr := e.UI.Confirm(i18n.T("是否重新登录或切换其他官方账号？(y/N): ", "Sign in again or switch official account? (y/N): "))
-						if cErr != nil || !relogin {
-							return cErr
-						}
-						return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
-					}
-					e.UI.Println(i18n.Tf(
-						"\n检测到本地已有 %s 官方账号凭证，请选择操作：\n  [1] 直接秒切回本地已登录官方账号（推荐，无需重新登录，原 API Key 自动存入保险箱）\n  [2] 重新登录 / 切换其他官方账号（将进行连通性检测并打开登录流程）\n  [0] 返回",
-						"\nExisting local %s official OAuth session detected:\n  [1] Switch back immediately (recommended, no re-login; current API Key saved to vault)\n  [2] Re-login / switch official account (checks connectivity and launches login)\n  [0] Back",
-						adapter.Meta().DisplayName,
-					))
-					raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
-					if pErr != nil {
-						return nil
-					}
-					switch strings.TrimSpace(raw) {
-					case "0":
-						return nil
-					case "2":
-						return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
-					default:
-						if _, swErr := e.ActivateOfficialAuth(ctx, targetID); swErr != nil {
-							return swErr
-						}
-						e.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号。", "Saved your API Key and switched to the local %s official account.", adapter.Meta().DisplayName))
-						return nil
-					}
+	if adapter, aErr := e.lookupAgent(targetID); aErr == nil && adapter != nil {
+		if st, ok := e.cfgflowRunner().InspectAuth(adapter); ok && st.OAuthPresent {
+			if st.State == config.CredOfficialOAuth {
+				e.UI.Info(i18n.Tf("%s 当前已处于官方账号登录状态。", "%s is already signed in with an official account.", adapter.Meta().DisplayName))
+				relogin, cErr := e.UI.Confirm(i18n.T("是否重新登录或切换其他官方账号？(y/N): ", "Sign in again or switch official account? (y/N): "))
+				if cErr != nil || !relogin {
+					return cErr
 				}
+				return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
+			}
+			e.UI.Println(i18n.Tf(
+				"\n检测到本地已有 %s 官方账号凭证，请选择操作：\n  [1] 直接秒切回本地已登录官方账号（推荐，无需重新登录，原 API Key 自动存入保险箱）\n  [2] 重新登录 / 切换其他官方账号（将进行连通性检测并打开登录流程）\n  [0] 返回",
+				"\nExisting local %s official OAuth session detected:\n  [1] Switch back immediately (recommended, no re-login; current API Key saved to vault)\n  [2] Re-login / switch official account (checks connectivity and launches login)\n  [0] Back",
+				adapter.Meta().DisplayName,
+			))
+			raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
+			if pErr != nil {
+				return nil
+			}
+			switch strings.TrimSpace(raw) {
+			case "0":
+				return nil
+			case "2":
+				return e.RunLoginCLI(ctx, OfficialLoginOptions{AgentID: targetID, Relogin: true})
+			default:
+				if _, swErr := e.ActivateOfficialAuth(ctx, targetID); swErr != nil {
+					return swErr
+				}
+				e.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号。", "Saved your API Key and switched to the local %s official account.", adapter.Meta().DisplayName))
+				return nil
 			}
 		}
 	}
@@ -249,26 +200,17 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 	var choices []launchChoice
 	if summary, iErr := e.InspectDevice(ctx); iErr == nil && summary != nil {
 		for _, tg := range summary.Targets {
-			if !tg.Installed {
-				continue
+			if tg.Installed {
+				choices = append(choices, launchChoice{agentID: tg.TargetID, clientID: tg.TargetID, kind: tg.Kind, name: tg.DisplayName})
 			}
-			choices = append(choices, launchChoice{
-				agentID:  tg.TargetID,
-				clientID: tg.TargetID,
-				kind:     tg.Kind,
-				name:     tg.DisplayName,
-			})
 		}
 	}
 	if len(choices) == 0 {
-		installed, _ := e.installedAgentsForWorkspace(ctx)
-		for _, a := range installed {
-			choices = append(choices, launchChoice{
-				agentID:  a.Meta().ID,
-				clientID: a.Meta().ID,
-				kind:     "cli",
-				name:     a.Meta().DisplayName,
-			})
+		launcher := e.launchRunner()
+		for _, a := range e.registry().List() {
+			if det := launcher.DetectAgentForWorkspace(ctx, a); det != nil && det.Installed {
+				choices = append(choices, launchChoice{agentID: a.Meta().ID, clientID: a.Meta().ID, kind: "cli", name: a.Meta().DisplayName})
+			}
 		}
 	}
 	if len(choices) == 0 {
@@ -365,32 +307,9 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 		}
 	}
 
-	allAgents := e.registry().List()
-	if len(allAgents) == 0 {
-		return false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
-	}
-	var target agent.Adapter
-	if len(allAgents) == 1 {
-		target = allAgents[0]
-	} else {
-		var items []ui.MenuItem
-		for i, a := range allAgents {
-			items = append(items, ui.MenuItem{
-				Key:   strconv.Itoa(i + 1),
-				Title: a.Meta().DisplayName,
-				Desc:  a.Meta().ShortDesc,
-			})
-		}
-		items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
-		e.UI.Menu(i18n.T("纯内存临时检测 — 请选择助手协议", "In-Memory Test — Select Assistant Protocol"), "", items)
-		idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(allAgents)), len(allAgents))
-		if isEOF {
-			return true, nil
-		}
-		if idx == 0 {
-			return false, nil
-		}
-		target = allAgents[idx-1]
+	target, isEOF, pErr := e.promptMenuAdapter(i18n.T("纯内存临时检测 — 请选择助手协议", "In-Memory Test — Select Assistant Protocol"), false)
+	if pErr != nil || isEOF || target == nil {
+		return isEOF, pErr
 	}
 
 	rawBase, bErr := e.UI.PromptLine(i18n.T("请输入待测接口地址（BaseURL，纯内存检测不落盘）：", "Enter Base URL to test (in-memory, not saved): "))
@@ -416,12 +335,7 @@ func (e *Engine) runMenuVerify(ctx context.Context, forceTemp bool) (eof bool, e
 	if mErr != nil {
 		return true, nil
 	}
-	res, err := e.TestConfigDirect(ctx, DirectConfigureOptions{
-		Agent:   target.Meta().ID,
-		BaseURL: rawBase,
-		APIKey:  rawKey,
-		Model:   strings.TrimSpace(rawModel),
-	})
+	res, err := e.TestConfigDirect(ctx, DirectConfigureOptions{Agent: target.Meta().ID, BaseURL: rawBase, APIKey: rawKey, Model: strings.TrimSpace(rawModel)})
 	if err != nil {
 		return false, err
 	}
@@ -436,47 +350,25 @@ func (e *Engine) runMenuInstall(ctx context.Context) (acted bool, eof bool, err 
 
 	if sErr == nil && summary != nil && len(summary.Targets) > 0 {
 		rich := e.UI.RichStyle()
-		idx := 0
-		for _, tg := range summary.Targets {
-			idx++
+		for idx, tg := range summary.Targets {
 			components = append(components, InstallComponentInfo{
-				ID:          tg.TargetID,
-				Kind:        tg.Kind,
-				TargetID:    tg.TargetID,
-				DisplayName: tg.DisplayName,
-				Installed:   tg.Installed,
-				Managed:     tg.Managed,
-				Version:     tg.Version,
-				Location:    tg.Location,
+				ID: tg.TargetID, Kind: tg.Kind, TargetID: tg.TargetID, DisplayName: tg.DisplayName,
+				Installed: tg.Installed, Managed: tg.Managed, Version: tg.Version, Location: tg.Location,
 			})
 			badge, badgeSt := targetMenuBadge(tg)
-			items = append(items, ui.MenuItem{
-				Key:         strconv.Itoa(idx),
-				Title:       tg.DisplayName,
-				Desc:        formatTargetDepsSummary(tg.RequiredDeps, rich),
-				Badge:       badge,
-				BadgeStatus: badgeSt,
-			})
+			items = append(items, ui.MenuItem{Key: strconv.Itoa(idx + 1), Title: tg.DisplayName, Desc: inspect.FormatTargetDepsSummary(tg.RequiredDeps, rich), Badge: badge, BadgeStatus: badgeSt})
 		}
 	} else {
 		components = e.ListInstallableComponents(ctx)
 		for i, c := range components {
-			badge := i18n.T("未安装", "Not installed")
-			badgeSt := ui.StatusMuted
+			badge, badgeSt := i18n.T("未安装", "Not installed"), ui.StatusMuted
 			if c.Installed {
-				badge = i18n.T("已安装", "Installed")
+				badge, badgeSt = i18n.T("已安装", "Installed"), ui.StatusOK
 				if c.Version != "" {
 					badge = i18n.T("已安装 ", "Installed ") + c.Version
 				}
-				badgeSt = ui.StatusOK
 			}
-			items = append(items, ui.MenuItem{
-				Key:         strconv.Itoa(i + 1),
-				Title:       c.DisplayName,
-				Desc:        c.Description,
-				Badge:       badge,
-				BadgeStatus: badgeSt,
-			})
+			items = append(items, ui.MenuItem{Key: strconv.Itoa(i + 1), Title: c.DisplayName, Desc: c.Description, Badge: badge, BadgeStatus: badgeSt})
 		}
 	}
 	if len(components) == 0 {
@@ -579,42 +471,38 @@ func parseComponentSelection(raw string, components []InstallComponentInfo) ([]s
 	return selected, len(selected) > 0
 }
 
-func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, err error) {
+func (e *Engine) promptMenuAdapter(title string, showConfigBadge bool) (agent.Adapter, bool, error) {
 	allAgents := e.registry().List()
 	if len(allAgents) == 0 {
-		return false, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
+		return nil, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
-
-	var target agent.Adapter
 	if len(allAgents) == 1 {
-		target = allAgents[0]
-	} else {
-		var items []ui.MenuItem
-		for i, a := range allAgents {
-			badge := i18n.T("未配置", "Not configured")
-			st := ui.StatusMuted
-			if e.isAgentConfigured(a) {
-				badge = i18n.T("已配置", "Configured")
-				st = ui.StatusOK
+		return allAgents[0], false, nil
+	}
+	items := make([]ui.MenuItem, 0, len(allAgents)+1)
+	for i, a := range allAgents {
+		it := ui.MenuItem{Key: strconv.Itoa(i + 1), Title: a.Meta().DisplayName, Desc: a.Meta().ShortDesc}
+		if showConfigBadge {
+			it.Badge, it.BadgeStatus = i18n.T("未配置", "Not configured"), ui.StatusMuted
+			if e.cfgflowRunner().IsConfigured(a) {
+				it.Badge, it.BadgeStatus = i18n.T("已配置", "Configured"), ui.StatusOK
 			}
-			items = append(items, ui.MenuItem{
-				Key:         strconv.Itoa(i + 1),
-				Title:       a.Meta().DisplayName,
-				Desc:        a.Meta().ShortDesc,
-				Badge:       badge,
-				BadgeStatus: st,
-			})
 		}
-		items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
-		e.UI.Menu(i18n.T("配置接口与密钥 — 请选择助手", "Configure API & Key — Select Assistant"), "", items)
-		idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(allAgents)), len(allAgents))
-		if isEOF {
-			return false, true, nil
-		}
-		if idx == 0 {
-			return false, false, nil
-		}
-		target = allAgents[idx-1]
+		items = append(items, it)
+	}
+	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
+	e.UI.Menu(title, "", items)
+	idx, _, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(allAgents)), len(allAgents))
+	if isEOF || idx == 0 {
+		return nil, isEOF, nil
+	}
+	return allAgents[idx-1], false, nil
+}
+
+func (e *Engine) runMenuConfigure(ctx context.Context) (acted bool, eof bool, err error) {
+	target, isEOF, pErr := e.promptMenuAdapter(i18n.T("配置接口与密钥 — 请选择助手", "Configure API & Key — Select Assistant"), true)
+	if pErr != nil || isEOF || target == nil {
+		return false, isEOF, pErr
 	}
 
 	meta := target.Meta()
@@ -650,16 +538,7 @@ func (e *Engine) PrintManualConfigPaths(adapter agent.Adapter) {
 		return
 	}
 	meta := adapter.Meta()
-	deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
-	var paths []string
-	if w, err := adapter.Config(deps); err == nil && w != nil {
-		paths = w.TargetPaths()
-	}
-	if len(paths) == 0 {
-		if home, err := adapter.ConfigHome(deps); err == nil && home != "" {
-			paths = []string{home}
-		}
-	}
+	paths := e.cfgflowRunner().ConfigPaths(adapter)
 
 	e.UI.CardStart(i18n.Tf("%s 配置文件路径（已跳过自动配置）", "%s Config Paths (Auto-Setup Skipped)", meta.DisplayName))
 	for _, p := range paths {
@@ -737,9 +616,6 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	var menuItems []ui.MenuItem
 
 	appendSection := func(sectionTitle string, list []InstalledEnvItem) {
-		if len(list) == 0 {
-			return
-		}
 		for _, it := range list {
 			title := it.Name
 			if ver := strings.TrimSpace(it.Version); ver != "" {
@@ -747,30 +623,18 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 			}
 			if it.CanUninstall {
 				actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
-				menuItems = append(menuItems, ui.MenuItem{
-					Key:         strconv.Itoa(len(actionChoices)),
-					Title:       title,
-					Desc:        sectionTitle + i18n.T(" · 本工具托管，可单项卸载（不自删本体）", " · Managed; can uninstall individually"),
-					Badge:       i18n.T("可卸载", "Removable"),
-					BadgeStatus: ui.StatusOK,
-				})
-			} else {
-				reason := strings.TrimSpace(it.BlockReason)
-				if reason == "" {
-					reason = i18n.T("不可单卸", "Protected")
-				}
-				badgeSt := ui.StatusMuted
-				if it.Managed {
-					badgeSt = ui.StatusWarn
-				}
-				menuItems = append(menuItems, ui.MenuItem{
-					Key:         "-",
-					Title:       title,
-					Desc:        sectionTitle + " · " + reason,
-					Badge:       reason,
-					BadgeStatus: badgeSt,
-				})
+				menuItems = append(menuItems, ui.MenuItem{Key: strconv.Itoa(len(actionChoices)), Title: title, Desc: sectionTitle + i18n.T(" · 本工具托管，可单项卸载（不自删本体）", " · Managed; can uninstall individually"), Badge: i18n.T("可卸载", "Removable"), BadgeStatus: ui.StatusOK})
+				continue
 			}
+			reason := strings.TrimSpace(it.BlockReason)
+			if reason == "" {
+				reason = i18n.T("不可单卸", "Protected")
+			}
+			badgeSt := ui.StatusMuted
+			if it.Managed {
+				badgeSt = ui.StatusWarn
+			}
+			menuItems = append(menuItems, ui.MenuItem{Key: "-", Title: title, Desc: sectionTitle + " · " + reason, Badge: reason, BadgeStatus: badgeSt})
 		}
 	}
 

@@ -1,0 +1,328 @@
+package cfgflow
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// AuthSwitchResult reports the outcome of a <10ms local credential projection
+// (ActivateOfficialAuth or ActivateSavedAPIKey) with zero network requests.
+type AuthSwitchResult struct {
+	AgentID         string            `json:"agent_id"`
+	AuthStatus      config.AuthStatus `json:"auth_status"`
+	SavedToVault    bool              `json:"saved_to_vault,omitempty"`
+	CleanedConflict bool              `json:"cleaned_conflict,omitempty"`
+	BackupDir       string            `json:"backup_dir,omitempty"`
+	Warnings        []string          `json:"warnings,omitempty"`
+}
+
+type fileSnap struct {
+	path    string
+	data    []byte
+	existed bool
+}
+
+// PreLoginSnapshot captures pre-login target files and backup directory metadata for atomic rollback.
+type PreLoginSnapshot struct {
+	targets         []fileSnap
+	backupDir       string
+	hadBackupDir    bool
+	manifestPath    string
+	manifestData    []byte
+	manifestExisted bool
+	existingBaks    map[string]struct{}
+}
+
+// PrepareLoginResult summarizes the offline preparation step before launching an official login process.
+type PrepareLoginResult struct {
+	SavedToVault    bool
+	CleanedConflict bool
+	BackupDir       string
+	Warnings        []string
+	Snapshot        *PreLoginSnapshot
+}
+
+func (r *Runner) recordTargetBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
+	if backupDir == "" || adapter == nil {
+		return
+	}
+	if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
+		tg := st.EnsureTarget(adapter.Meta().ID)
+		if tg.AuthScope == "" {
+			tg.AuthScope = agent.AuthScope(adapter)
+		}
+		if tg.ConfigHome == "" {
+			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+				tg.ConfigHome = cfgHome
+			}
+		}
+		tg.BackupDir = backupDir
+		_ = state.Save(r.AppHome, st)
+	}
+}
+
+func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (bool, error) {
+	cfg := config.ReadLiveProfile(w)
+	if cfg == nil {
+		return false, nil
+	}
+	if r.UI != nil {
+		r.UI.RegisterSecret(cfg.APIKey)
+	}
+	if err := profile.Save(r.AppHome, profile.SavedProfile{
+		AgentID:           authScope,
+		BaseURL:           cfg.BaseURL,
+		APIKey:            cfg.APIKey,
+		Model:             cfg.Model,
+		AuthMode:          cfg.AuthMode,
+		AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://"),
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// InspectAuth reads the current local AuthStatus for adapter without network I/O.
+func (r *Runner) InspectAuth(adapter agent.Adapter) (config.AuthStatus, bool) {
+	if adapter == nil {
+		return config.AuthStatus{}, false
+	}
+	deps := r.offlineDeps(adapter)
+	w, err := adapter.Config(deps)
+	if err != nil || w == nil {
+		return config.AuthStatus{}, false
+	}
+	insp, ok := w.(config.AuthInspector)
+	if !ok {
+		return config.AuthStatus{}, false
+	}
+	st, err := insp.InspectAuth()
+	if err != nil {
+		return config.AuthStatus{}, false
+	}
+	return st, true
+}
+
+// ActivateOfficialAuth performs a pure-local (<10ms, zero network) switch to an
+// already-present official OAuth session.
+func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+	meta := adapter.Meta()
+	deps := r.offlineDeps(adapter)
+	res := &AuthSwitchResult{AgentID: meta.ID}
+
+	if err := r.withLock(func() error {
+		writer, wErr := adapter.Config(deps)
+		if wErr != nil {
+			return wErr
+		}
+		insp, ok := writer.(config.AuthInspector)
+		if !ok {
+			return &ui.UserError{Title: i18n.Tf("%s 暂不支持官方账号切换", "%s does not support official account switching", meta.DisplayName), Cause: i18n.T("当前适配器未实现凭证状态检查接口。", "The adapter does not implement AuthInspector.")}
+		}
+		st, aErr := insp.InspectAuth()
+		if aErr != nil {
+			return aErr
+		}
+		if !st.OAuthPresent {
+			return &ui.UserError{
+				Title: i18n.Tf("未检测到本地 %s 官方账号凭证", "No local %s official OAuth session found", meta.DisplayName),
+				Cause: i18n.T("当前机器尚未完成该助手的官方 OAuth 登录，无法直接切换。", "Official OAuth credentials are not present on disk yet."),
+				Fix:   []string{i18n.Tf("请先执行官方账号登录（如 agent-onboard login --agent %s）。", "Run official login first (e.g. `agent-onboard login --agent %s`).", meta.ID)},
+			}
+		}
+		saved, sErr := r.snapshotLiveProfileToVault(writer, agent.AuthScope(adapter))
+		if sErr != nil {
+			return sErr
+		}
+		res.SavedToVault = saved
+		if prep, ok := writer.(config.OfficialLoginPreparer); ok {
+			prepRes, pErr := prep.PrepareOfficialLogin()
+			if pErr != nil {
+				return pErr
+			}
+			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+				res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
+				res.Warnings = append(res.Warnings, prepRes.Warnings...)
+				r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+			}
+		}
+		res.AuthStatus = st
+		if updated, uErr := insp.InspectAuth(); uErr == nil {
+			res.AuthStatus = updated
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// ActivateSavedAPIKey performs a pure-local (<10ms, zero network) switch back to the
+// API key profile stored in <AppHome>/profiles/<scope>.json.
+func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+	meta := adapter.Meta()
+	prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter))
+	if err != nil {
+		return nil, err
+	}
+	if prof == nil {
+		return nil, &ui.UserError{
+			Title: i18n.Tf("未找到已保存的 %s API Key 配置", "No saved %s API Key profile found", meta.DisplayName),
+			Cause: i18n.T("本地密钥保险箱中没有可恢复的 API Key 快照。", "The local profile vault does not contain a saved API Key snapshot."),
+			Fix:   []string{i18n.Tf("请先填写 Base URL 与 API Key 并保存配置（或运行 agent-onboard configure --agent %s）。", "Enter your Base URL and API Key and save config (or run `agent-onboard configure --agent %s`).", meta.ID)},
+		}
+	}
+	if r.UI != nil {
+		r.UI.RegisterSecret(prof.APIKey)
+	}
+	deps := r.offlineDeps(adapter)
+	res := &AuthSwitchResult{AgentID: meta.ID}
+
+	if err := r.withLock(func() error {
+		writer, wErr := adapter.Config(deps)
+		if wErr != nil {
+			return wErr
+		}
+		writeRes, wrErr := writer.Write(config.WriteOptions{
+			BaseURL: prof.BaseURL, APIKey: prof.APIKey, Model: prof.Model,
+			TargetOS: r.targetOS(), AuthMode: prof.AuthMode, AllowEmptyModel: true,
+		})
+		if wrErr != nil {
+			return wrErr
+		}
+		if writeRes != nil {
+			res.BackupDir = writeRes.BackupDir
+			res.Warnings = append(res.Warnings, writeRes.Warnings...)
+			if writeRes.BackupDir != "" {
+				r.recordTargetBackupDir(adapter, deps, writeRes.BackupDir)
+			}
+		}
+		if insp, ok := writer.(config.AuthInspector); ok {
+			if st, aErr := insp.InspectAuth(); aErr == nil {
+				res.AuthStatus = st
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// PrepareOfficialLogin snapshots any live third-party profile into the 0600 vault and
+// strips conflicting API key fields from live config, returning a PreLoginSnapshot for rollback.
+func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResult, error) {
+	deps := r.offlineDeps(adapter)
+	out := &PrepareLoginResult{}
+
+	if err := r.withLock(func() error {
+		writer, wErr := adapter.Config(deps)
+		if wErr != nil {
+			return wErr
+		}
+		saved, sErr := r.snapshotLiveProfileToVault(writer, agent.AuthScope(adapter))
+		if sErr != nil {
+			return sErr
+		}
+		out.SavedToVault = saved
+		prep, ok := writer.(config.OfficialLoginPreparer)
+		if !ok {
+			return nil
+		}
+		bDir := strings.TrimSpace(writer.BackupDir())
+		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}}
+		for _, tp := range writer.TargetPaths() {
+			if strings.TrimSpace(tp) == "" {
+				continue
+			}
+			if raw, existed, rErr := config.ReadOptional(tp); rErr == nil {
+				curSnap.targets = append(curSnap.targets, fileSnap{path: tp, data: raw, existed: existed})
+			}
+		}
+		if bDir != "" {
+			if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
+				curSnap.hadBackupDir, curSnap.manifestPath = true, filepath.Join(bDir, config.ManifestFile)
+				if raw, existed, rErr := config.ReadOptional(curSnap.manifestPath); rErr == nil {
+					curSnap.manifestData, curSnap.manifestExisted = raw, existed
+				}
+				if entries, dErr := os.ReadDir(bDir); dErr == nil {
+					for _, entry := range entries {
+						if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
+							curSnap.existingBaks[entry.Name()] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+		prepRes, pErr := prep.PrepareOfficialLogin()
+		if pErr != nil {
+			return pErr
+		}
+		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+			out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
+			out.Warnings = append(out.Warnings, prepRes.Warnings...)
+			r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RollbackOfficialLogin atomically restores the pre-login config files and backup dir snapshot.
+func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnapshot) {
+	if snap == nil || adapter == nil {
+		return
+	}
+	meta := adapter.Meta()
+	_ = r.withLock(func() error {
+		for _, t := range snap.targets {
+			if t.existed {
+				_ = fsutil.AtomicWriteFile(t.path, t.data, 0o600)
+			} else {
+				_ = fsutil.RemoveAllWithRetry(t.path)
+			}
+		}
+		if snap.backupDir != "" {
+			if !snap.hadBackupDir {
+				_ = fsutil.RemoveAllWithRetry(snap.backupDir)
+				if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
+					if tg := st.Targets[meta.ID]; tg != nil && tg.BackupDir == snap.backupDir {
+						tg.BackupDir = ""
+						if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
+							delete(st.Targets, meta.ID)
+						}
+						_ = state.Save(r.AppHome, st)
+					}
+				}
+			} else {
+				if snap.manifestExisted {
+					_ = fsutil.AtomicWriteFile(snap.manifestPath, snap.manifestData, 0o600)
+				} else if snap.manifestPath != "" {
+					_ = fsutil.RemoveAllWithRetry(snap.manifestPath)
+				}
+				if entries, dErr := os.ReadDir(snap.backupDir); dErr == nil {
+					for _, entry := range entries {
+						if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
+							if _, existed := snap.existingBaks[entry.Name()]; !existed {
+								_ = fsutil.RemoveAllWithRetry(filepath.Join(snap.backupDir, entry.Name()))
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+}

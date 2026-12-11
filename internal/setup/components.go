@@ -1,0 +1,257 @@
+package setup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// ComponentInstallResult records the outcome of installing or updating a single component.
+type ComponentInstallResult struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Success     bool   `json:"success"`
+	Skipped     bool   `json:"skipped,omitempty"`
+	Detail      string `json:"detail"`
+	Channel     string `json:"channel,omitempty"`
+}
+
+// InstallComponentsResult summarizes a multi-select component installation run.
+type InstallComponentsResult struct {
+	Results []ComponentInstallResult `json:"results"`
+}
+
+// RunInstallTarget installs or updates a first-class Target together with its RequiredDeps.
+func (r *Runner) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
+	return r.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(targetID)}, true)
+}
+
+// RunInstallSingleComponent installs or updates a single component without auto-installing Node.js for CLIs.
+func (r *Runner) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
+	return r.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(componentID)}, false)
+}
+
+// RunInstallComponents installs or updates the selected component IDs under one instance lock.
+func (r *Runner) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
+	return r.runInstallComponentsWithPolicy(ctx, componentIDs, true)
+}
+
+func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, manageNodeDep bool) (*InstallComponentsResult, error) {
+	if len(componentIDs) == 0 {
+		return &InstallComponentsResult{}, &ui.UserError{Title: i18n.T("未选择任何要安装的组件", "No components selected"), Cause: i18n.T("请至少勾选一个组件后再开始安装。", "Select at least one component before installing.")}
+	}
+
+	seen := map[string]struct{}{}
+	var ordered []string
+	for _, raw := range componentIDs {
+		id := catalog.ResolveAlias(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ordered = append(ordered, id)
+	}
+	if len(ordered) == 0 {
+		return &InstallComponentsResult{}, &ui.UserError{Title: i18n.T("未选择任何有效组件", "No valid components selected"), Cause: i18n.T("请至少勾选一个有效组件。", "Select at least one valid component.")}
+	}
+
+	out := &InstallComponentsResult{}
+	var firstErr error
+
+	lockErr := r.withLock(func() error {
+		var hostRep *detect.Report
+		var allDets map[string]*agent.DetectResult
+
+		ensureDoctor := func(targetID string) (*detect.Report, *agent.DetectResult, error) {
+			if hostRep == nil {
+				if r.PreflightFn == nil {
+					return nil, nil, errors.New("preflight callback not configured")
+				}
+				rep, dets, err := r.PreflightFn(ctx, "")
+				if err != nil {
+					return nil, nil, err
+				}
+				if rep.HasBlockingFailure() {
+					return nil, nil, &ui.UserError{
+						Title:    i18n.T("环境预检未通过，已暂停安装", "Preflight checks failed; installation paused"),
+						Cause:    blockingFailureSummary(rep),
+						Fix:      []string{i18n.T("请根据体检提示解决阻塞项后重试（如释放磁盘空间或修复目录写权限）。", "Resolve the blocking issues shown in diagnostics (such as free disk space or directory write permissions) and retry.")},
+						ExitCode: ui.ExitEnvBlocked,
+					}
+				}
+				hostRep = rep
+				allDets = dets
+			}
+			return hostRep, allDets[targetID], nil
+		}
+
+		for _, id := range ordered {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			res, updatedRep, updatedDet, err := r.installComponentLocked(ctx, id, manageNodeDep, ensureDoctor)
+			if updatedRep != nil {
+				hostRep = updatedRep
+			}
+			if updatedDet != nil && allDets != nil {
+				allDets[id] = updatedDet
+			}
+			out.Results = append(out.Results, res)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	})
+
+	if lockErr != nil && !errors.Is(lockErr, firstErr) {
+		return out, lockErr
+	}
+	return out, firstErr
+}
+
+func (r *Runner) installComponentLocked(
+	ctx context.Context,
+	id string,
+	manageNodeDep bool,
+	ensureDoctor func(targetID string) (*detect.Report, *agent.DetectResult, error),
+) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
+	if spec, ok := catalog.GetComponent(id); ok {
+		switch spec.Driver {
+		case catalog.DriverMSStore:
+			res, err := r.installStoreAppComponent(ctx, id)
+			return res, nil, nil, err
+		case catalog.DriverPortableGit:
+			res, err := r.installManagedGitLocked(ctx)
+			return res, nil, nil, err
+		case catalog.DriverPortableZip:
+			if id == catalog.ComponentPwsh {
+				res, err := r.installManagedPwshLocked(ctx)
+				return res, nil, nil, err
+			}
+			res, err := r.installStandaloneNodeLocked(ctx)
+			return res, nil, nil, err
+		}
+	}
+
+	adapter, err := r.lookupAgent(id)
+	if err != nil {
+		return ComponentInstallResult{ID: id, DisplayName: id, Success: false, Detail: i18n.T("不支持的组件标识", "Unsupported component ID")}, nil, nil, err
+	}
+
+	rep, det, dErr := ensureDoctor(adapter.Meta().ID)
+	if dErr != nil {
+		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: dErr.Error()}, nil, nil, dErr
+	}
+
+	updatedRep, updatedDet, detail, skipped, iErr := r.installNpmTargetLocked(ctx, adapter, rep, det, npmInstallPolicy{
+		allowHotUpdate: true,
+		manageNodeDep:  manageNodeDep,
+	})
+	if iErr != nil {
+		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: iErr.Error()}, updatedRep, updatedDet, iErr
+	}
+	return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: true, Skipped: skipped, Detail: detail}, updatedRep, updatedDet, nil
+}
+
+func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInstallResult, error) {
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	r.emitProxy(proxyCfg)
+	if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+		client: r.httpClientFor(0, proxyCfg), proxyCfg: proxyCfg,
+		targetOS: r.targetOS(nil), targetArch: r.targetArch(), label: "Node.js",
+	}); err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
+	}
+	ver := ""
+	if rt := st.Runtimes[catalog.ComponentNode]; rt != nil {
+		ver = rt.Version
+	}
+	detail := i18n.T("便携版 Node.js 已就绪", "Portable Node.js is ready")
+	if ver != "" {
+		detail = i18n.Tf("就绪（%s）", "Ready (%s)", ver)
+	}
+	r.UI.OK("Node.js: " + detail)
+	return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Detail: detail}, nil
+}
+
+func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallResult, error) {
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	r.emitProxy(proxyCfg)
+	gitInst := &install.GitInstaller{
+		AppHome: r.AppHome, State: st, MirrorBaseURL: r.GitMirrorBase, ExpectedSHA256: r.GitSHA256Override,
+		HTTPClient: r.httpClientFor(0, proxyCfg), ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
+		Runner: r.CmdRunner, ExtractFn: r.GitExtractFn, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
+		Progress: r.progressLogger(i18n.T("Git 下载进度", "Git download progress")),
+	}
+	if err := gitInst.Install(ctx); err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
+	}
+	ver := install.PinnedGitVersion
+	if rt := st.Runtimes[catalog.ComponentGit]; rt != nil && strings.TrimSpace(rt.Version) != "" {
+		ver = rt.Version
+	}
+	detail := i18n.Tf("便携版 Git 已就绪（%s）", "Portable Git ready (%s)", ver)
+	r.UI.OK(detail)
+	return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: true, Detail: detail}, nil
+}
+
+func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstallResult, error) {
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	r.emitProxy(proxyCfg)
+	pwshInst := &install.PwshInstaller{
+		AppHome: r.AppHome, State: st, MirrorBaseURL: r.PwshMirrorBase, ExpectedSHA256: r.PwshSHA256Override,
+		HTTPClient: r.httpClientFor(0, proxyCfg), ProxyConfig: &proxyCfg, PathStore: r.userPathStore(),
+		Runner: r.CmdRunner, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
+		Progress: r.progressLogger(i18n.T("PowerShell 7 下载进度", "PowerShell 7 download progress")),
+	}
+	if err := pwshInst.Install(ctx); err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
+	}
+	ver := install.PinnedPwshVersion
+	if rt := st.Runtimes[catalog.ComponentPwsh]; rt != nil && strings.TrimSpace(rt.Version) != "" {
+		ver = rt.Version
+	}
+	detail := i18n.Tf("便携版 PowerShell 7 已就绪（%s）", "Portable PowerShell 7 ready (%s)", ver)
+	r.UI.OK(detail)
+	return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: true, Detail: detail}, nil
+}
+
+func blockingFailureSummary(rep *detect.Report) string {
+	if rep == nil {
+		return i18n.T("本机环境存在阻塞性异常", "Blocking environment issues detected")
+	}
+	var parts []string
+	for _, it := range rep.Items {
+		if it.Blocking && it.Status == detect.StatusFail {
+			parts = append(parts, fmt.Sprintf("%s%s%s", it.Name, i18n.T("：", ": "), it.Detail))
+		}
+	}
+	if len(parts) == 0 {
+		return i18n.T("本机环境存在阻塞性异常", "Blocking environment issues detected")
+	}
+	return strings.Join(parts, i18n.T("；", "; "))
+}

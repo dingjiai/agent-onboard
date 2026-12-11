@@ -537,3 +537,16 @@ func cloneRecipe(r TargetRecipe) TargetRecipe {
 	r.RecommendedDeps = slices.Clone(r.RecommendedDeps)
 	return r
 }
+
+// ExtractStorePackageInner extracts the package full name from a "Microsoft Store (<pkgFullName>)" location string.
+func ExtractStorePackageInner(location string) (string, bool) {
+	s := strings.TrimSpace(location)
+	if !strings.HasPrefix(s, "Microsoft Store (") || !strings.HasSuffix(s, ")") {
+		return "", false
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "Microsoft Store ("), ")"))
+	if inner == "" {
+		return "", false
+	}
+	return inner, true
+}

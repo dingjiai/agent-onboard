@@ -1,0 +1,542 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/diagbundle"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// DefaultWorkspaceFolderName is the dedicated novice coding workspace folder created on Desktop.
+const DefaultWorkspaceFolderName = "AI-Workspace"
+
+// WorkspaceLaunchRequest describes a request to create/open a workspace folder and spawn
+// a fresh terminal session running the selected AI coding agent.
+type WorkspaceLaunchRequest struct {
+	AppHome      string
+	WorkspaceDir string
+	BinaryName   string
+	BinaryPath   string
+	Args         []string
+	DisplayName  string
+	TargetOS     string
+	ExtraPaths   []string
+	ExtraEnv     map[string]string
+	UnsetEnv     []string
+	MergedEnv    []string
+}
+
+// TargetProbe is the minimal installation probe result needed by the pure launcher.
+type TargetProbe struct {
+	Installed bool
+	Managed   bool
+	Version   string
+	Location  string
+}
+
+// Runner is a pure process & terminal launcher with zero config/API-key/network dependencies.
+type Runner struct {
+	UI                *ui.Printer
+	Registry          *agent.Registry
+	AppHome           string
+	TargetOS          string
+	TargetArch        string
+	PathStore         install.PathStore
+	MachinePathStore  install.PathStore
+	CmdRunner         install.CommandRunner
+	DetectOpts        *detect.Options
+	ProxyOverride     *netutil.ProxyConfig
+	LookupEnvFn       func(name string) string
+	DesktopDirFn      func() (string, error)
+	UserHomeDirFn     func() (string, error)
+	LaunchWorkspaceFn func(req WorkspaceLaunchRequest) error
+	LaunchAppFn       func(ctx context.Context, location string) error
+	LoginExecFn       func(ctx context.Context, bin string, args []string, env []string) error
+	ProbeComponentFn  func(ctx context.Context, componentID string) TargetProbe
+}
+
+func (r *Runner) registry() *agent.Registry {
+	if r.Registry != nil {
+		return r.Registry
+	}
+	return agent.NewRegistry()
+}
+
+func (r *Runner) targetOS() string {
+	if strings.TrimSpace(r.TargetOS) != "" {
+		return strings.TrimSpace(r.TargetOS)
+	}
+	return runtime.GOOS
+}
+
+func (r *Runner) userPathStore() install.PathStore {
+	if r.PathStore != nil {
+		return r.PathStore
+	}
+	return install.DefaultUserPathStore()
+}
+
+func (r *Runner) machinePathStore() install.PathStore {
+	if r.MachinePathStore != nil {
+		return r.MachinePathStore
+	}
+	return install.DefaultMachinePathStore()
+}
+
+func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
+	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
+}
+
+func (r *Runner) managedInstallDirForAdapter(a agent.Adapter) string {
+	if a == nil || strings.TrimSpace(r.AppHome) == "" {
+		return ""
+	}
+	meta := a.Meta()
+	if meta.Kind == catalog.TargetKindApp {
+		return ""
+	}
+	sub := strings.TrimSpace(meta.ManagedSubdir)
+	if sub == "" {
+		id := strings.ToLower(strings.TrimSpace(meta.ID))
+		if id == "" {
+			id = "default"
+		}
+		sub = "agents/" + id + "/npm"
+	}
+	return install.ManagedInstallDir(r.AppHome, sub)
+}
+
+func (r *Runner) detectDeps(a agent.Adapter) agent.RuntimeDeps {
+	lookupEnv := r.LookupEnvFn
+	if lookupEnv == nil {
+		lookupEnv = detect.LookupEffectiveEnv
+	}
+	deps := agent.RuntimeDeps{
+		AppHome: r.AppHome, TargetOS: r.targetOS(), TargetArch: r.TargetArch,
+		PathStore: r.userPathStore(), MachinePathStore: r.machinePathStore(), Runner: r.CmdRunner, LookupEnv: lookupEnv,
+	}
+	if r.DetectOpts != nil {
+		deps.LookToolFn = r.DetectOpts.LookToolFn
+	}
+	return deps
+}
+
+func (r *Runner) lookupAgent(id string) (agent.Adapter, error) {
+	return r.registry().LookupOrUserError(id)
+}
+
+// ResolveDefaultWorkspaceDir resolves Desktop/AI-Workspace (or Home/AI-Workspace fallback).
+func (r *Runner) ResolveDefaultWorkspaceDir() (string, error) {
+	if r.DesktopDirFn != nil {
+		if d, err := r.DesktopDirFn(); err == nil && strings.TrimSpace(d) != "" {
+			return filepath.Join(filepath.Clean(strings.TrimSpace(d)), DefaultWorkspaceFolderName), nil
+		}
+	}
+	if r.UserHomeDirFn != nil {
+		if h, err := r.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
+			return filepath.Join(filepath.Clean(strings.TrimSpace(h)), "Desktop", DefaultWorkspaceFolderName), nil
+		}
+	}
+	if desktop, err := diagbundle.DefaultDesktopDir(); err == nil && strings.TrimSpace(desktop) != "" {
+		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
+			return filepath.Join(filepath.Clean(desktop), DefaultWorkspaceFolderName), nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New(i18n.T("无法解析当前用户主目录", "failed to resolve user home directory"))
+	}
+	desktop := filepath.Join(filepath.Clean(home), "Desktop")
+	if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
+		return filepath.Join(desktop, DefaultWorkspaceFolderName), nil
+	}
+	return filepath.Join(filepath.Clean(home), DefaultWorkspaceFolderName), nil
+}
+
+// BuildWorkspaceEnv synthesizes a clean child environment block with newly managed
+// runtime/agent PATH directories placed upfront, bypassing stale parent shell PATH caches.
+func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
+	sep := string(os.PathListSeparator)
+	isWin := strings.EqualFold(req.TargetOS, "windows")
+	if isWin {
+		sep = ";"
+	}
+
+	var ordered []string
+	seen := map[string]struct{}{}
+	addEntries := func(entries ...string) {
+		for _, raw := range entries {
+			for _, part := range strings.Split(raw, sep) {
+				trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(part), `"`))
+				if trimmed == "" {
+					continue
+				}
+				if isWin {
+					trimmed = expandPlatformEnvVars(trimmed)
+				}
+				clean := filepath.Clean(trimmed)
+				key := clean
+				if isWin {
+					key = strings.ToLower(strings.ReplaceAll(clean, "/", `\`))
+				}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				ordered = append(ordered, clean)
+			}
+		}
+	}
+
+	addEntries(req.ExtraPaths...)
+	if userPath, err := r.userPathStore().Get(); err == nil && userPath != "" {
+		addEntries(userPath)
+	}
+	if machinePath, err := r.machinePathStore().Get(); err == nil && machinePath != "" {
+		addEntries(machinePath)
+	}
+	addEntries(os.Getenv("PATH"))
+
+	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
+	base := cmdutil.UnsetEnv(os.Environ(), unset...)
+	overrides := make([]string, 0, len(req.ExtraEnv)+1)
+	if len(ordered) > 0 {
+		overrides = append(overrides, "PATH="+strings.Join(ordered, sep))
+	}
+	for k, v := range req.ExtraEnv {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			overrides = append(overrides, strings.TrimSpace(k)+"="+strings.TrimSpace(v))
+		}
+	}
+	return cmdutil.MergeEnv(base, overrides)
+}
+
+// BuildWorkspaceLaunchRequest prepares the launch request and child process environment.
+func (r *Runner) BuildWorkspaceLaunchRequest(
+	adapter agent.Adapter,
+	det *agent.DetectResult,
+	workspaceDir string,
+) WorkspaceLaunchRequest {
+	meta := adapter.Meta()
+	targetOS := r.targetOS()
+	hints := adapter.WrapUpHints(det, nil)
+	launchCmd := strings.TrimSpace(hints.LaunchCommand)
+	if launchCmd == "" {
+		launchCmd = meta.BinaryName
+	}
+
+	var extraPaths []string
+	if strings.TrimSpace(r.AppHome) != "" {
+		binDir := filepath.Join(r.AppHome, "bin")
+		nodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+		gitCmdDir := install.GitCmdDir(r.AppHome)
+		pwshDir := install.RuntimeDir(r.AppHome, catalog.ComponentPwsh)
+		agentDir := r.managedInstallDirForAdapter(adapter)
+		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
+			agentDir = filepath.Join(agentDir, "bin")
+		}
+		for _, p := range []string{agentDir, nodeDir, gitCmdDir, pwshDir, binDir} {
+			if strings.TrimSpace(p) != "" {
+				extraPaths = append(extraPaths, p)
+			}
+		}
+	}
+
+	extraEnv := map[string]string{}
+	if strings.EqualFold(targetOS, "windows") && meta.ID == catalog.ComponentClaudeCLI {
+		r.injectGitBashEnv(extraEnv)
+	}
+
+	for _, kv := range r.resolveProxy(context.Background()).ChildProxyEnv() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			extraEnv[k] = v
+		}
+	}
+
+	binPath := ""
+	if det != nil && strings.TrimSpace(det.Location) != "" {
+		binPath = strings.TrimSpace(det.Location)
+	}
+
+	req := WorkspaceLaunchRequest{
+		AppHome: r.AppHome, WorkspaceDir: workspaceDir, BinaryName: launchCmd, BinaryPath: binPath,
+		DisplayName: meta.DisplayName, TargetOS: targetOS, ExtraPaths: extraPaths, ExtraEnv: extraEnv,
+	}
+	req.MergedEnv = r.BuildWorkspaceEnv(req)
+	return req
+}
+
+func (r *Runner) injectGitBashEnv(extraEnv map[string]string) {
+	if r.ProbeComponentFn != nil {
+		if gp := r.ProbeComponentFn(context.Background(), catalog.ComponentGit); gp.Installed && strings.EqualFold(filepath.Base(strings.TrimSpace(gp.Location)), "bash.exe") {
+			extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = strings.TrimSpace(gp.Location)
+			return
+		}
+	}
+	if managedBash := install.GitBashPath(r.AppHome); managedBash != "" {
+		if info, err := os.Stat(managedBash); err == nil && !info.IsDir() {
+			extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = managedBash
+			return
+		}
+	}
+	if bashPath, ok := detectSystemGitBash(r.AppHome); ok {
+		extraEnv["CLAUDE_CODE_GIT_BASH_PATH"] = bashPath
+	}
+}
+
+// DetectAgentForWorkspace checks whether the target binary/app is installed without inspecting config.
+func (r *Runner) DetectAgentForWorkspace(ctx context.Context, a agent.Adapter) *agent.DetectResult {
+	if a == nil {
+		return nil
+	}
+	det, err := a.Detect(ctx, r.detectDeps(a), nil)
+	if err != nil || det == nil {
+		det = &agent.DetectResult{TargetID: a.Meta().ID}
+	}
+	if (a.Meta().Kind == catalog.TargetKindApp || !det.Installed) && r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, a.Meta().ID); pr.Installed {
+			det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = true, pr.Managed, pr.Version, pr.Location, false
+		}
+	}
+	return det
+}
+
+func (r *Runner) installedAgentsForWorkspace(ctx context.Context) ([]agent.Adapter, map[string]*agent.DetectResult) {
+	var installed []agent.Adapter
+	dets := make(map[string]*agent.DetectResult)
+	for _, a := range r.registry().List() {
+		det := r.DetectAgentForWorkspace(ctx, a)
+		dets[a.Meta().ID] = det
+		if det != nil && det.Installed {
+			installed = append(installed, a)
+		}
+	}
+	return installed, dets
+}
+
+func resolveExplicitAgent(flagVal string) string {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return catalog.ResolveAlias(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT")); v != "" {
+		return catalog.ResolveAlias(v)
+	}
+	return ""
+}
+
+// LaunchWorkspace creates Desktop/AI-Workspace and spawns a fresh terminal running the target CLI.
+func (r *Runner) LaunchWorkspace(ctx context.Context, agentID string) (string, error) {
+	var (
+		adapter agent.Adapter
+		det     *agent.DetectResult
+	)
+	if explicit := resolveExplicitAgent(agentID); explicit != "" {
+		a, err := r.lookupAgent(explicit)
+		if err != nil {
+			return "", err
+		}
+		adapter = a
+		det = r.DetectAgentForWorkspace(ctx, a)
+		if det == nil || !det.Installed {
+			meta := a.Meta()
+			return "", &ui.UserError{
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
+				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID)},
+			}
+		}
+	} else {
+		installed, dets := r.installedAgentsForWorkspace(ctx)
+		switch len(installed) {
+		case 0:
+			return "", &ui.UserError{
+				Title: i18n.T("尚未检测到已安装的 AI 助手", "No installed AI assistant detected"),
+				Cause: i18n.T("本机未找到可用的 Codex CLI 或 Claude Code 命令。", "Neither Codex CLI nor Claude Code was found on this machine."),
+				Fix:   []string{i18n.T("请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。", "Install at least one assistant first (e.g. `agent-onboard install --agent codex` or `--agent claude`).")},
+			}
+		case 1:
+			adapter, det = installed[0], dets[installed[0].Meta().ID]
+		default:
+			var names, ids []string
+			for _, a := range installed {
+				names, ids = append(names, a.Meta().DisplayName), append(ids, a.Meta().ID)
+			}
+			return "", &ui.UserError{
+				Title: i18n.T("检测到多个已安装的 AI 助手，请指定要启动的助手", "Multiple AI assistants installed; specify which to launch"),
+				Cause: i18n.Tf("当前本机已安装：%s。", "Installed assistants: %s.", strings.Join(names, i18n.T("、", ", "))),
+				Fix:   []string{i18n.Tf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", "Pass --agent (%s), e.g. `agent-onboard workspace --agent %s`.", strings.Join(ids, " / "), ids[0])},
+			}
+		}
+	}
+	return r.launchWorkspaceWithAdapter(adapter, det)
+}
+
+// LaunchClient launches either a CLI workspace terminal or a desktop application target.
+func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, stripConflicts bool) (string, error) {
+	targetRaw := strings.TrimSpace(clientID)
+	if targetRaw == "" {
+		targetRaw = strings.TrimSpace(agentID)
+	}
+	if targetRaw == "" {
+		return r.LaunchWorkspace(ctx, "")
+	}
+
+	resolved := catalog.ResolveAlias(targetRaw)
+	adapter, err := r.lookupAgent(resolved)
+	if err != nil {
+		return "", err
+	}
+	meta := adapter.Meta()
+	if meta.Kind == catalog.TargetKindApp {
+		var probe TargetProbe
+		if r.ProbeComponentFn != nil {
+			probe = r.ProbeComponentFn(ctx, meta.ID)
+		}
+		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
+			if det := r.DetectAgentForWorkspace(ctx, adapter); det != nil && det.Installed && strings.TrimSpace(det.Location) != "" {
+				probe.Installed = true
+				probe.Location = det.Location
+			}
+		}
+		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
+			return "", &ui.UserError{
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
+				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
+			}
+		}
+		var lErr error
+		if r.LaunchAppFn != nil {
+			lErr = r.LaunchAppFn(ctx, probe.Location)
+		} else {
+			req := r.BuildWorkspaceLaunchRequest(adapter, nil, "")
+			if stripConflicts {
+				for _, v := range meta.ConflictEnvVars {
+					req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
+				}
+				req.MergedEnv = r.BuildWorkspaceEnv(req)
+			}
+			lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
+		}
+		if lErr != nil {
+			return "", &ui.UserError{
+				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
+				Cause: lErr.Error(),
+				Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
+			}
+		}
+		return probe.Location, nil
+	}
+	return r.LaunchWorkspace(ctx, meta.ID)
+}
+
+func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.DetectResult) (string, error) {
+	launchFn := r.LaunchWorkspaceFn
+	if launchFn == nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return "", &ui.UserError{
+			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
+			Cause: i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"),
+			Fix:   []string{i18n.Tf("请手动在终端中输入 %s 启动。", "Run `%s` directly in your terminal.", adapter.Meta().BinaryName)},
+		}
+	}
+	workspaceDir, err := r.ResolveDefaultWorkspaceDir()
+	if err != nil || strings.TrimSpace(workspaceDir) == "" {
+		return "", &ui.UserError{
+			Title: i18n.T("无法确定桌面工作区目录", "Failed to resolve Desktop workspace directory"),
+			Cause: i18n.Tf("解析默认工作文件夹路径失败：%v", "Failed to resolve default workspace path: %v", err),
+			Fix:   []string{i18n.T("请手动打开新终端并运行对应 AI 助手命令。", "Open a new terminal manually and run the assistant command.")},
+		}
+	}
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		return "", &ui.UserError{
+			Title: i18n.Tf("创建工作文件夹失败：%s", "Failed to create workspace folder: %s", workspaceDir),
+			Cause: err.Error(),
+			Fix:   []string{i18n.T("请检查桌面目录写入权限，或手动打开终端进入目标项目目录。", "Check Desktop write permissions, or open a terminal in your project directory manually.")},
+		}
+	}
+
+	req := r.BuildWorkspaceLaunchRequest(adapter, det, workspaceDir)
+	if launchFn == nil {
+		launchFn = defaultLaunchWorkspace
+	}
+	if err := launchFn(req); err != nil {
+		return "", &ui.UserError{
+			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
+			Cause: err.Error(),
+			Fix:   []string{i18n.Tf("请手动新开终端，切换到 %s 后输入 %s 启动。", "Open a new terminal, cd into %s, and run `%s`.", workspaceDir, req.BinaryName)},
+		}
+	}
+	return workspaceDir, nil
+}
+
+// ExecOfficialLogin spawns the official login command either in a new terminal window
+// or attached to the current TTY with conflicting third-party env vars masked.
+func (r *Runner) ExecOfficialLogin(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, args []string, spawnWindow bool) (command []string, spawned bool, err error) {
+	wsDir := ""
+	if spawnWindow {
+		if dir, dErr := r.ResolveDefaultWorkspaceDir(); dErr == nil && strings.TrimSpace(dir) != "" && os.MkdirAll(dir, 0o755) == nil {
+			wsDir = dir
+		}
+	}
+	req := r.BuildWorkspaceLaunchRequest(adapter, det, wsDir)
+	req.Args = args
+	for _, v := range adapter.Meta().ConflictEnvVars {
+		req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
+	}
+	req.MergedEnv = r.BuildWorkspaceEnv(req)
+	bin := strings.TrimSpace(req.BinaryPath)
+	if bin == "" {
+		bin = strings.TrimSpace(req.BinaryName)
+	}
+	command = append([]string{bin}, args...)
+
+	if spawnWindow {
+		launchFn := defaultLaunchWorkspace
+		if r.LaunchWorkspaceFn != nil {
+			launchFn = r.LaunchWorkspaceFn
+		}
+		if err = launchFn(req); err == nil {
+			spawned = true
+		}
+		return command, spawned, err
+	}
+
+	if r.UI != nil {
+		r.UI.Info(i18n.T("正在启动官方账号登录（若浏览器未自动打开，可复制终端中的链接完成授权，或按提示粘贴授权码）。", "Starting official login (if your browser does not open automatically, copy the URL from the terminal and complete authorization)."))
+	}
+	execFn := r.defaultLoginExec
+	if r.LoginExecFn != nil {
+		execFn = r.LoginExecFn
+	}
+	return command, false, execFn(ctx, bin, args, req.MergedEnv)
+}
+
+func (r *Runner) defaultLoginExec(ctx context.Context, bin string, args, env []string) error {
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(ctx, bin, args, env, nil)
+	if err != nil {
+		return err
+	}
+	tty := func(v any, def *os.File) *os.File {
+		if f, ok := v.(*os.File); ok {
+			return f
+		}
+		return def
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if r.UI != nil {
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = tty(r.UI.In, os.Stdin), tty(r.UI.Out, os.Stdout), tty(r.UI.Err, os.Stderr)
+	}
+	return cmd.Run()
+}

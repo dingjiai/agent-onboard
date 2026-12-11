@@ -1,0 +1,357 @@
+package netprobe
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// DirectConfigureOptions supplies explicit connection values from trusted local
+// interactive surfaces (such as the loopback GUI) without CLI secret flags.
+type DirectConfigureOptions struct {
+	Agent             string `json:"agent"`
+	BaseURL           string `json:"base_url"`
+	APIKey            string `json:"api_key"`
+	Model             string `json:"model"`
+	AuthMode          string `json:"auth_mode,omitempty"`
+	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty"`
+}
+
+// TestConfigResult summarizes a two-phase pure in-memory connectivity & live chat probe.
+type TestConfigResult struct {
+	AgentID        string   `json:"agent_id"`
+	GatewayOK      bool     `json:"gateway_ok"`
+	ChatOK         bool     `json:"chat_ok"`
+	BaseURL        string   `json:"base_url"`
+	URLCorrected   bool     `json:"url_corrected,omitempty"`
+	AuthMode       string   `json:"auth_mode,omitempty"`
+	Models         []string `json:"models,omitempty"`
+	ModelCount     int      `json:"model_count"`
+	TestedModel    string   `json:"tested_model"`
+	ReplyText      string   `json:"reply_text,omitempty"`
+	LatencyMs      int64    `json:"latency_ms"`
+	ChatStatusCode int      `json:"chat_status_code,omitempty"`
+	QuotaLikely    bool     `json:"quota_likely,omitempty"`
+	ChatError      string   `json:"chat_error,omitempty"`
+}
+
+// Runner performs strictly read-only, in-memory active network probes (never writes config or state).
+type Runner struct {
+	UI             *ui.Printer
+	Registry       *agent.Registry
+	AppHome        string
+	AgentHomes     map[string]string
+	AgentHomeRoot  string
+	TargetOS       string
+	HTTPClient     *http.Client
+	ProxyOverride  *netutil.ProxyConfig
+	EmitProxyOnce  func(netutil.ProxyConfig)
+	ConfigWriterFn func(home string) config.Writer
+	NetworkProbeFn func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
+}
+
+const maxDiagnosticModels = 30
+
+func (r *Runner) registry() *agent.Registry {
+	if r.Registry != nil {
+		return r.Registry
+	}
+	return agent.NewRegistry()
+}
+
+func (r *Runner) targetOS() string {
+	if strings.TrimSpace(r.TargetOS) != "" {
+		return strings.TrimSpace(r.TargetOS)
+	}
+	return runtime.GOOS
+}
+
+func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
+	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
+}
+func (r *Runner) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
+	return netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+}
+
+func (r *Runner) probeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *netutil.ProxyConfig) agent.RuntimeDeps {
+	deps := agent.RuntimeDeps{
+		AppHome:     r.AppHome,
+		TargetOS:    r.targetOS(),
+		HTTPClient:  httpClient,
+		ProxyConfig: proxyCfg,
+	}
+	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, r.ConfigWriterFn)
+	return deps
+}
+
+func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
+	if live := config.ReadLiveProfile(w); live != nil {
+		return live, strings.HasPrefix(strings.ToLower(strings.TrimSpace(live.BaseURL)), "http://")
+	}
+	if adapter != nil {
+		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {
+			return &config.CurrentConfig{
+				BaseURL:  prof.BaseURL,
+				APIKey:   prof.APIKey,
+				Model:    prof.Model,
+				AuthMode: prof.AuthMode,
+			}, prof.AllowInsecureHTTP
+		}
+	}
+	return nil, false
+}
+
+func normalizeBaseURLForProtocol(protocol provider.Protocol, raw string) (string, error) {
+	if protocol == provider.ProtocolAnthropicMessages {
+		return provider.NormalizeAnthropicBaseURL(raw)
+	}
+	return provider.NormalizeBaseURL(raw)
+}
+
+// TestConfigDirect performs a unified two-phase pure in-memory connectivity & live chat probe
+// without writing any local configuration files or backups.
+func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, req DirectConfigureOptions) (*TestConfigResult, error) {
+	meta := adapter.Meta()
+
+	if r.UI != nil {
+		r.UI.Info(i18n.T("正在执行纯内存连通性检测（不修改本地配置文件）...", "Running in-memory connectivity test (no local config files modified)..."))
+	}
+
+	rawBase := strings.TrimSpace(req.BaseURL)
+	rawKey := strings.TrimSpace(req.APIKey)
+	requestedModel := strings.TrimSpace(req.Model)
+	authHint := strings.TrimSpace(req.AuthMode)
+	allowInsecure := req.AllowInsecureHTTP
+
+	if rawKey == "" {
+		deps := r.probeDeps(adapter, nil, nil)
+		w, wErr := adapter.Config(deps)
+		if wErr != nil {
+			if rawBase == "" {
+				return nil, wErr
+			}
+		} else if w != nil {
+			cur, savedAllowInsecure := r.loadReusableProfile(adapter, w)
+			if cur == nil {
+				if rawBase == "" {
+					if _, rErr := w.ReadCurrent(); rErr != nil {
+						return nil, rErr
+					}
+				}
+			} else if strings.TrimSpace(cur.APIKey) != "" {
+				savedBase := strings.TrimSpace(cur.BaseURL)
+				if rawBase == "" {
+					rawBase = savedBase
+					rawKey = strings.TrimSpace(cur.APIKey)
+				} else {
+					curNorm, curErr := normalizeBaseURLForProtocol(meta.Protocol, savedBase)
+					newNorm, newErr := normalizeBaseURLForProtocol(meta.Protocol, rawBase)
+					if newErr != nil {
+						return nil, newErr
+					}
+					if curErr != nil || curNorm == "" || !strings.EqualFold(newNorm, curNorm) {
+						return nil, &ui.UserError{
+							Title: i18n.T("更换接口地址时请重新输入对应的 API Key", "Re-enter API Key when changing Base URL"),
+							Cause: i18n.T("出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。", "For security, the saved API Key is not reused automatically when switching to a different Base URL."),
+							Fix:   []string{i18n.T("请填写新接口地址对应的 API Key 后再检测。", "Enter the API Key for the new Base URL before testing.")},
+						}
+					}
+					rawKey = strings.TrimSpace(cur.APIKey)
+				}
+				if requestedModel == "" && strings.TrimSpace(cur.Model) != "" {
+					requestedModel = strings.TrimSpace(cur.Model)
+				}
+				if authHint == "" && cur.AuthMode != "" {
+					authHint = string(cur.AuthMode)
+				}
+				if savedAllowInsecure {
+					allowInsecure = true
+				}
+			}
+		}
+	}
+
+	if rawKey != "" && r.UI != nil {
+		r.UI.RegisterSecret(rawKey)
+	}
+
+	normBase, bErr := normalizeBaseURLForProtocol(meta.Protocol, rawBase)
+	if bErr != nil {
+		return nil, bErr
+	}
+	switch provider.ClassifyBaseURLTransport(normBase) {
+	case provider.TransportPrivateHTTP:
+		if r.UI != nil {
+			r.UI.Info(i18n.Tf("[提示] 当前接口地址（%s）使用局域网/内网明文 HTTP（未加密），请确认处于可信内网环境。", "[Note] Endpoint %s uses unencrypted LAN/private HTTP; make sure you trust this network.", normBase))
+		}
+	case provider.TransportPublicPlaintextHTTP:
+		if !allowInsecure {
+			return nil, &ui.UserError{
+				Code: "insecure_http_required", Title: i18n.T("安全红线：已拒绝通过公网明文 HTTP 传输 API Key", "Security Block: Refused plaintext HTTP over public network"),
+				Cause: i18n.Tf("接口地址 %q 使用未加密的公网 http:// 协议，直接请求会导致 API Key 在公网明文暴露。", "Endpoint %q uses unencrypted public http://, which would expose your API Key in plaintext.", normBase),
+				Fix: []string{
+					i18n.T("请将接口地址改为 https:// 加密地址（推荐）。", "Switch the Base URL to https:// (recommended)."),
+					i18n.T("若确需在受控测试环境检测公网明文 HTTP 接口，请传入 --allow-insecure-http。", "If plaintext HTTP is strictly required in a controlled test environment, pass --allow-insecure-http."),
+				},
+			}
+		}
+	}
+
+	apiKey, kErr := provider.NormalizeKey(rawKey)
+	if kErr != nil {
+		return nil, kErr
+	}
+	if r.UI != nil {
+		r.UI.RegisterSecret(apiKey)
+	}
+
+	proxyCfg := r.resolveProxy(ctx)
+	if r.EmitProxyOnce != nil {
+		r.EmitProxyOnce(proxyCfg)
+	}
+	probeClient := r.httpClientFor(15*time.Second, proxyCfg)
+	fallbackModel, _ := adapter.SelectModel(nil)
+
+	probeRes, pErr := provider.ProbeModelsWithOptions(ctx, probeClient, provider.ProbeModelsOptions{
+		Protocol: meta.Protocol, BaseURL: rawBase, APIKey: apiKey, RequestedModel: requestedModel, AuthModeHint: authHint,
+		SelectModel: func(models []string) string {
+			if picked, isFallback := adapter.SelectModel(models); !isFallback {
+				return picked
+			}
+			return ""
+		},
+		FallbackModel: fallbackModel, ProxyConfig: &proxyCfg,
+	})
+	if pErr != nil {
+		return nil, pErr
+	}
+	selectedModel := requestedModel
+	if selectedModel == "" {
+		selectedModel = probeRes.SelectedModel
+	}
+	tempCfg := &config.CurrentConfig{BaseURL: probeRes.ResolvedBaseURL, APIKey: apiKey, Model: selectedModel, AuthMode: config.AuthMode(probeRes.AuthMode)}
+
+	rankedModels, modelCount := rankAndCapModels(adapter, probeRes.Models, maxDiagnosticModels)
+	verifyClient := r.httpClientFor(30*time.Second, proxyCfg)
+	verifyDeps := r.probeDeps(adapter, verifyClient, proxyCfg.Ptr())
+
+	if r.UI != nil {
+		r.UI.Info(i18n.Tf("即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...", "Sending a minimal live chat probe to %s (model: %s, no local config modified)...", tempCfg.BaseURL, tempCfg.Model))
+	}
+	stageBStart := time.Now()
+	res, err := adapter.Verify(ctx, verifyDeps, tempCfg)
+	if err != nil {
+		latencyMs := time.Since(stageBStart).Milliseconds()
+		var apiErr *provider.APIError
+		if errors.As(err, &apiErr) && apiErr != nil && apiErr.AuthMode != "" {
+			tempCfg.AuthMode = config.AuthMode(apiErr.AuthMode)
+		}
+		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, r.secretList())
+		if r.UI != nil {
+			if statusCode > 0 {
+				r.UI.Warn(i18n.Tf("接口与密钥连通正常，但大模型对话返回 HTTP %d：%s", "Endpoint & API key OK, but live chat returned HTTP %d: %s", statusCode, chatErrMsg))
+			} else {
+				r.UI.Warn(i18n.Tf("接口与密钥连通正常，但大模型对话检测失败：%s", "Endpoint & API key OK, but live chat probe failed: %s", chatErrMsg))
+			}
+		}
+		return &TestConfigResult{
+			AgentID: meta.ID, GatewayOK: true, ChatOK: false, BaseURL: tempCfg.BaseURL,
+			URLCorrected: probeRes.URLCorrected, AuthMode: string(tempCfg.AuthMode),
+			Models: rankedModels, ModelCount: modelCount, TestedModel: tempCfg.Model,
+			LatencyMs: latencyMs, ChatStatusCode: statusCode, QuotaLikely: quotaLikely, ChatError: chatErrMsg,
+		}, nil
+	}
+	if res != nil && res.AuthMode != "" {
+		tempCfg.AuthMode = res.AuthMode
+	}
+	if r.UI != nil {
+		r.UI.OK(i18n.Tf("纯内存连通性检测通过！（耗时 %dms）", "In-memory connectivity test passed! (%dms)", res.Latency.Milliseconds()))
+		r.UI.Printf(i18n.T("  模型回复：%s\n", "  Model reply: %s\n"), res.ReplyText)
+	}
+	return &TestConfigResult{
+		AgentID: meta.ID, GatewayOK: true, ChatOK: true, BaseURL: tempCfg.BaseURL,
+		URLCorrected: probeRes.URLCorrected, AuthMode: string(tempCfg.AuthMode),
+		Models: rankedModels, ModelCount: modelCount, TestedModel: tempCfg.Model,
+		ReplyText: res.ReplyText, LatencyMs: res.Latency.Milliseconds(),
+	}, nil
+}
+
+func (r *Runner) secretList() []string {
+	if r == nil || r.UI == nil {
+		return nil
+	}
+	return r.UI.Secrets()
+}
+
+func rankAndCapModels(adapter agent.Adapter, raw []string, limit int) ([]string, int) {
+	if len(raw) == 0 {
+		return nil, 0
+	}
+	dedup, seen := make([]string, 0, len(raw)), make(map[string]struct{}, len(raw))
+	for _, m := range raw {
+		id := strings.TrimSpace(m)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			dedup = append(dedup, id)
+		}
+	}
+	total := len(dedup)
+	if total == 0 {
+		return nil, 0
+	}
+	ordered := dedup
+	if ranker, ok := adapter.(agent.ModelRanker); ok && ranker != nil {
+		if r := ranker.RankModels(dedup); len(r) > 0 {
+			ordered = r
+		}
+	}
+	if limit > 0 && len(ordered) > limit {
+		ordered = ordered[:limit]
+	}
+	return ordered, total
+}
+
+func classifyStageBError(err error, secrets []string) (statusCode int, summary string, quotaLikely bool) {
+	var apiErr *provider.APIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		statusCode = apiErr.StatusCode
+		upstream := strings.TrimSpace(apiErr.UpstreamMessage)
+		quotaLikely = provider.IsQuotaLikelyError(statusCode, upstream)
+		switch {
+		case upstream != "":
+			summary = upstream
+		case apiErr.UserErr != nil && strings.TrimSpace(apiErr.UserErr.Cause) != "":
+			summary = strings.TrimSpace(apiErr.UserErr.Cause)
+		case apiErr.UserErr != nil && strings.TrimSpace(apiErr.UserErr.Title) != "":
+			summary = strings.TrimSpace(apiErr.UserErr.Title)
+		default:
+			summary = err.Error()
+		}
+		return statusCode, ui.ScrubLogText(summary, secrets...), quotaLikely
+	}
+	var ue *ui.UserError
+	if errors.As(err, &ue) && ue != nil {
+		msg := strings.TrimSpace(ue.Cause)
+		if msg == "" {
+			msg = strings.TrimSpace(ue.Title)
+		}
+		scrubbed := ui.ScrubLogText(msg, secrets...)
+		return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
+	}
+	scrubbed := ui.ScrubLogText(strings.TrimSpace(err.Error()), secrets...)
+	return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
+}

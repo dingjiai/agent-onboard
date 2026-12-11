@@ -1,0 +1,612 @@
+package setup
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
+)
+
+// InstallOptions controls agent installation behavior.
+type InstallOptions struct {
+	Agent string
+}
+
+// ComponentProbe is the minimal read-only probe result injected by the coordinator.
+type ComponentProbe struct {
+	Installed bool
+	Managed   bool
+	Version   string
+	Location  string
+}
+
+// Runner manages runtime & CLI/app installation, updates, self-update, and pure binary uninstallation.
+// It strictly never reads or writes user config files (~/.codex, ~/.claude, ~/.claude.json) or profile vaults.
+type Runner struct {
+	Version              string
+	UI                   *ui.Printer
+	Registry             *agent.Registry
+	AppHome              string
+	AgentHomes           map[string]string
+	AgentHomeRoot        string
+	HTTPClient           *http.Client
+	NodeMirrorBase       string
+	GitMirrorBase        string
+	GitSHA256Override    string
+	PwshMirrorBase       string
+	PwshSHA256Override   string
+	NpmRegistry          string
+	UpdateBaseURL        string
+	UpdateBases          []string
+	UpdateManifestURL    string
+	AllowLoopbackHTTP    bool
+	TargetOS             string
+	TargetArch           string
+	PathStore            install.PathStore
+	MachinePathStore     install.PathStore
+	CmdRunner            install.CommandRunner
+	GitExtractFn         func(ctx context.Context, sfxExe, stageDir string) error
+	DetectOpts           *detect.Options
+	ProxyOverride        *netutil.ProxyConfig
+	LookupEnvFn          func(name string) string
+	NowFn                func() time.Time
+	ExePathFn            func() (string, error)
+	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
+	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
+	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
+
+	// Narrow coordinator hooks (avoiding sibling package imports).
+	WithLock         func(fn func() error) error
+	EmitProxyOnce    func(netutil.ProxyConfig)
+	PreflightFn      func(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error)
+	DoctorFn         func(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error)
+	ProbeComponentFn func(ctx context.Context, componentID string) ComponentProbe
+}
+
+func (r *Runner) withLock(fn func() error) error {
+	if r.WithLock != nil {
+		return r.WithLock(fn)
+	}
+	return fn()
+}
+
+func (r *Runner) registry() *agent.Registry {
+	if r.Registry != nil {
+		return r.Registry
+	}
+	return agent.NewRegistry()
+}
+
+func (r *Runner) targetOS(rep *detect.Report) string {
+	if rep != nil && strings.TrimSpace(rep.OS.GOOS) != "" {
+		return strings.TrimSpace(rep.OS.GOOS)
+	}
+	if strings.TrimSpace(r.TargetOS) != "" {
+		return strings.TrimSpace(r.TargetOS)
+	}
+	if r.DetectOpts != nil && r.DetectOpts.OSOverride != nil && strings.TrimSpace(r.DetectOpts.OSOverride.GOOS) != "" {
+		return strings.TrimSpace(r.DetectOpts.OSOverride.GOOS)
+	}
+	return runtime.GOOS
+}
+func (r *Runner) targetArch() string {
+	if strings.TrimSpace(r.TargetArch) != "" {
+		return strings.TrimSpace(r.TargetArch)
+	}
+	if r.DetectOpts != nil && r.DetectOpts.OSOverride != nil && strings.TrimSpace(r.DetectOpts.OSOverride.GOARCH) != "" {
+		return strings.TrimSpace(r.DetectOpts.OSOverride.GOARCH)
+	}
+	return runtime.GOARCH
+}
+func (r *Runner) resolveCurrentExe() string {
+	fn := r.ExePathFn
+	if fn == nil {
+		fn = os.Executable
+	}
+	if p, err := fn(); err == nil {
+		return strings.TrimSpace(p)
+	}
+	return ""
+}
+
+func (r *Runner) userPathStore() install.PathStore {
+	if r.PathStore != nil {
+		return r.PathStore
+	}
+	return install.DefaultUserPathStore()
+}
+
+func (r *Runner) machinePathStore() install.PathStore {
+	if r.MachinePathStore != nil {
+		return r.MachinePathStore
+	}
+	return install.DefaultMachinePathStore()
+}
+
+func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
+	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
+}
+func (r *Runner) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
+	return netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
+}
+func (r *Runner) emitProxy(cfg netutil.ProxyConfig) {
+	if r.EmitProxyOnce != nil {
+		r.EmitProxyOnce(cfg)
+	}
+}
+
+func (r *Runner) loadOrRecoverState() (*state.State, error) {
+	return state.LoadOrRecover(r.AppHome, r.Version, r.registry().IDs(), func() {
+		if r.UI != nil {
+			r.UI.Warn(i18n.T(
+				"检测到状态文件 state.json 已损坏，已备份为 state.json.corrupt 并按磁盘现状重建托管状态。",
+				"state.json is corrupt; backed up to state.json.corrupt and rebuilt managed state from disk.",
+			))
+		}
+	})
+}
+
+func (r *Runner) installDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *netutil.ProxyConfig, targetOS string) agent.RuntimeDeps {
+	if strings.TrimSpace(targetOS) == "" {
+		targetOS = r.targetOS(nil)
+	}
+	lookupEnv := r.LookupEnvFn
+	if lookupEnv == nil {
+		lookupEnv = detect.LookupEffectiveEnv
+	}
+	deps := agent.RuntimeDeps{
+		AppHome: r.AppHome, NpmRegistry: r.NpmRegistry, TargetOS: targetOS, TargetArch: r.targetArch(),
+		HTTPClient: httpClient, ProxyConfig: proxyCfg, PathStore: r.userPathStore(),
+		MachinePathStore: r.machinePathStore(), Runner: r.CmdRunner, LookupEnv: lookupEnv,
+	}
+	if a != nil {
+		deps.ConfigHomeOverride = agent.ResolveConfigHomeOverride(r.AgentHomes, r.AgentHomeRoot, a.Meta().ID)
+	}
+	return deps
+}
+
+// ManagedInstallDirForAdapter computes the managed npm install directory for a CLI adapter.
+func (r *Runner) ManagedInstallDirForAdapter(a agent.Adapter) string {
+	if a == nil || strings.TrimSpace(r.AppHome) == "" {
+		return ""
+	}
+	meta := a.Meta()
+	if meta.Kind == catalog.TargetKindApp {
+		return ""
+	}
+	sub := strings.TrimSpace(meta.ManagedSubdir)
+	if sub == "" {
+		id := strings.ToLower(strings.TrimSpace(meta.ID))
+		if id == "" {
+			id = "default"
+		}
+		sub = "agents/" + id + "/npm"
+	}
+	return install.ManagedInstallDir(r.AppHome, sub)
+}
+
+func (r *Runner) lookupAgent(id string) (agent.Adapter, error) {
+	return r.registry().LookupOrUserError(id)
+}
+
+func (r *Runner) progressLogger(label string) func(done, total int64) {
+	lastPct := -1
+	return func(done, total int64) {
+		if total <= 0 {
+			return
+		}
+		pct := int(done * 100 / total)
+		if pct/20 != lastPct/20 || pct == 100 {
+			lastPct = pct
+			r.UI.Printf("  %s%s%d%% (%.1f / %.1f MB)\n", label, i18n.T("：", ": "), pct, float64(done)/(1024*1024), float64(total)/(1024*1024))
+		}
+	}
+}
+
+func (r *Runner) recordManagedRuntimePath(st *state.State, runtimeName, installDir, pathDir, version string, added []string) error {
+	rt := st.EnsureRuntime(runtimeName)
+	rt.InstallDir = installDir
+	if v := strings.TrimSpace(version); v != "" {
+		rt.Version = v
+	}
+	for _, p := range added {
+		st.AddRuntimePathEntry(runtimeName, p)
+	}
+	st.AddRuntimePathEntry(runtimeName, pathDir)
+	return state.Save(r.AppHome, st)
+}
+
+func (r *Runner) warnNodeShadowing(nodeDir string, machineStore, userStore install.PathStore) {
+	if shadow, shadowed := install.CheckPathShadowingWithStores("node", nodeDir, machineStore, userStore); shadowed {
+		r.UI.Warn(i18n.Tf(
+			"检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。",
+			"An older node binary (%s) has higher precedence in system PATH; adjust PATH order if new terminals still pick it up.",
+			shadow,
+		))
+	}
+}
+
+func (r *Runner) warnBinaryShadowing(binaryName, binDir string, machineStore, userStore install.PathStore) {
+	if binaryName == "" || binDir == "" {
+		return
+	}
+	if shadow, shadowed := install.CheckPathShadowingWithStores(binaryName, binDir, machineStore, userStore); shadowed {
+		r.UI.Warn(i18n.Tf(
+			"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
+			"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",
+			binaryName, shadow,
+		))
+	}
+}
+
+// RunInstallWithOptions detects missing components and installs required runtimes and the selected target.
+func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapter) (*detect.Report, error) {
+	var rep *detect.Report
+	err := r.withLock(func() error {
+		if adapter.Meta().Kind == catalog.TargetKindApp {
+			_, err := r.installStoreAppComponent(ctx, adapter.Meta().ID)
+			return err
+		}
+		var dets map[string]*agent.DetectResult
+		var err error
+		if r.DoctorFn != nil {
+			rep, dets, err = r.DoctorFn(ctx, adapter.Meta().ID)
+			if err != nil {
+				return err
+			}
+		}
+		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
+			allowHotUpdate: false,
+			manageNodeDep:  true,
+		})
+		return err
+	})
+	return rep, err
+}
+
+type managedNodeReq struct {
+	client         *http.Client
+	proxyCfg       netutil.ProxyConfig
+	targetOS       string
+	targetArch     string
+	requiredEngine string
+	currentNodeVer string
+	label          string
+	upgrade        bool
+}
+
+func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, req managedNodeReq) error {
+	if req.upgrade && !strings.EqualFold(req.targetOS, "windows") {
+		label := strings.TrimSpace(req.label)
+		if label == "" {
+			label = "Node.js"
+		}
+		return &ui.UserError{
+			Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", label),
+			Cause: i18n.Tf("%s 要求 Node.js %s，但当前检测到 %s。", "%s requires Node.js %s, but %s was detected.", label, req.requiredEngine, req.currentNodeVer),
+			Fix:   []string{i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", req.requiredEngine)},
+		}
+	}
+	nodeInst := &install.NodeInstaller{
+		AppHome: r.AppHome, State: st, MirrorBaseURL: r.NodeMirrorBase, HTTPClient: req.client,
+		ProxyConfig: &req.proxyCfg, PathStore: r.userPathStore(), Runner: r.CmdRunner,
+		TargetOS: req.targetOS, TargetArch: req.targetArch, RequiredEngine: req.requiredEngine,
+		Progress: r.progressLogger(i18n.T("Node.js 下载进度", "Node.js download progress")),
+	}
+	return nodeInst.Install(ctx)
+}
+
+type npmInstallPolicy struct {
+	allowHotUpdate bool
+	manageNodeDep  bool
+}
+
+func (r *Runner) installNpmTargetLocked(
+	ctx context.Context,
+	adapter agent.Adapter,
+	rep *detect.Report,
+	det *agent.DetectResult,
+	policy npmInstallPolicy,
+) (*detect.Report, *agent.DetectResult, string, bool, error) {
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return rep, det, "", false, err
+	}
+	meta := adapter.Meta()
+	st.MarkStep("doctor")
+	st.MarkTargetStep(meta.ID, "doctor")
+
+	userStore := r.userPathStore()
+	machineStore := r.machinePathStore()
+	proxyCfg := r.resolveProxy(ctx)
+	if r.ProxyOverride == nil && rep != nil && rep.Proxy.Mode != "" {
+		proxyCfg = rep.Proxy
+	}
+	r.emitProxy(proxyCfg)
+	dlClient := r.httpClientFor(0, proxyCfg)
+	targetOS := r.targetOS(rep)
+
+	if det == nil {
+		det = &agent.DetectResult{TargetID: meta.ID, NeedsInstall: true}
+	}
+
+	minNodeVer := agent.RequiredNodeMinVersion(meta.ID)
+	managedNodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+	managedAgentDir := r.ManagedInstallDirForAdapter(adapter)
+	usingManagedNode := false
+
+	var (
+		fetchedNpmMeta     *install.NpmLatestMeta
+		externalUpToDate   bool
+		externalTakeover   bool
+		externalTakeoverTo string
+	)
+	isExternalInstalled := det.Installed && !det.NeedsInstall &&
+		strings.TrimSpace(meta.NpmPackage) != "" &&
+		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
+
+	if policy.allowHotUpdate && isExternalInstalled {
+		if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
+			metaCopy := npmMeta
+			fetchedNpmMeta = &metaCopy
+			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
+			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
+				det.NeedsInstall, externalTakeover, externalTakeoverTo = true, true, remoteVer
+				r.UI.Info(i18n.Tf("检测到外部旧版 %s（%s），将安装托管最新版（%s）并置顶用户 PATH 接管...", "Detected older external %s (%s); installing managed latest (%s) and prioritizing it in user PATH...", meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer))
+			} else if remoteVer != "" {
+				externalUpToDate = true
+			}
+		}
+	}
+
+	if minNodeVer != "" {
+		var requiredEngine string
+		needNpmInstall := meta.NpmPackage != "" && (!det.Installed || det.NeedsInstall)
+		if fetchedNpmMeta != nil {
+			requiredEngine = strings.TrimSpace(fetchedNpmMeta.NodeEngine)
+		} else if needNpmInstall {
+			if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
+				metaCopy := npmMeta
+				fetchedNpmMeta = &metaCopy
+				requiredEngine = strings.TrimSpace(npmMeta.NodeEngine)
+			}
+		}
+
+		needNodeInstall := !rep.NodeFound || !catalog.MeetsMinVersion(rep.NodeVersion, minNodeVer)
+		needNodeUpgrade := false
+		if !needNodeInstall && requiredEngine != "" {
+			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, rep.NodeVersion); parseOK && !matched {
+				needNodeUpgrade = true
+			}
+		}
+
+		if !policy.manageNodeDep {
+			if needNodeInstall {
+				curDesc := i18n.T("未安装", "not installed")
+				if rep.NodeFound && strings.TrimSpace(rep.NodeVersion) != "" {
+					curDesc = catalog.NormalizeVersion(rep.NodeVersion)
+				}
+				return rep, det, "", false, &ui.UserError{
+					Title: i18n.T("缺少满足要求的 Node.js 运行环境", "Compatible Node.js runtime required"),
+					Cause: i18n.Tf("单独安装或更新 %s 需要 Node.js >= %s（当前：%s）。", "Installing or updating %s individually requires Node.js >= %s (current: %s).", meta.DisplayName, minNodeVer, curDesc),
+					Fix:   []string{i18n.T("请先点击「Node.js」胶囊完成安装或升级，或点击右上角「一键下载」自动补齐必装依赖。", "Click the Node.js pill to install/upgrade it first, or use One-Click Install in the top-right corner.")},
+				}
+			}
+			if needNodeUpgrade {
+				return rep, det, "", false, nodeVersionMismatchErr(meta.DisplayName, "", requiredEngine, rep.NodeVersion)
+			}
+		}
+
+		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && strings.EqualFold(targetOS, "windows") {
+			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok && nodeSpec.PinnedVersion != "" {
+				if catalog.IsUpdateAvailable(rep.NodeVersion, nodeSpec.PinnedVersion) {
+					needNodeUpgrade = true
+				}
+			}
+		}
+
+		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
+			if needNodeUpgrade && strings.EqualFold(targetOS, "windows") {
+				r.UI.Info(i18n.Tf("%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...", "%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...", meta.DisplayName, rep.NodeVersion))
+			} else if !needNodeUpgrade {
+				r.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
+			}
+			if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+				client: dlClient, proxyCfg: proxyCfg, targetOS: rep.OS.GOOS, targetArch: rep.OS.GOARCH,
+				requiredEngine: requiredEngine, currentNodeVer: rep.NodeVersion, label: meta.DisplayName, upgrade: needNodeUpgrade,
+			}); err != nil {
+				return rep, det, "", false, err
+			}
+			usingManagedNode = true
+			nodeRT := st.EnsureRuntime(catalog.ComponentNode)
+			nodeDir := nodeRT.InstallDir
+			if nodeDir == "" {
+				nodeDir = managedNodeDir
+			}
+			if needNodeUpgrade {
+				r.UI.OK(i18n.T("托管便携版 Node.js 已升级并校验通过：", "Managed portable Node.js upgraded and verified: ") + nodeRT.Version)
+			} else {
+				r.UI.OK(i18n.T("便携版 Node.js 安装并校验通过：", "Portable Node.js installed and verified: ") + nodeRT.Version)
+			}
+			r.warnNodeShadowing(nodeDir, machineStore, userStore)
+			rep.NodeFound, rep.NodeVersion, rep.NodeMajor = true, nodeRT.Version, detect.ParseNodeMajor(nodeRT.Version)
+			nodeBin := "node"
+			if targetOS == "windows" {
+				nodeBin = "node.exe"
+			}
+			rep.NodePath = filepath.Join(nodeDir, nodeBin)
+		} else {
+			if fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
+				usingManagedNode = true
+				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeDir})
+				if addErr != nil {
+					return rep, det, "", false, &ui.UserError{
+						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
+						Cause: addErr.Error(),
+						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeDir},
+						Err:   addErr,
+					}
+				}
+				if err := r.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeDir, rep.NodeVersion, added); err != nil {
+					return rep, det, "", false, err
+				}
+				r.warnNodeShadowing(managedNodeDir, machineStore, userStore)
+			}
+			r.UI.OK(i18n.T("复用本机已有的 Node.js：", "Reusing existing Node.js: ") + rep.NodeVersion)
+		}
+	}
+
+	if externalUpToDate {
+		ver := catalog.NormalizeVersion(det.Version)
+		detail := i18n.T("已是最新版本", "Already up to date")
+		if ver != "" {
+			detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+		}
+		r.UI.OK(meta.DisplayName + ": " + detail)
+		return rep, det, detail, true, nil
+	}
+
+	if policy.allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
+		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
+			item, _ := r.updateSingleInstalledCLI(ctx, adapter, dlClient, proxyCfg, st, false, policy.manageNodeDep)
+			if item.Error != nil {
+				return rep, det, "", false, item.Error
+			}
+			if item.Updated {
+				det.Version = item.RemoteVersion
+				return rep, det, i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion, false, nil
+			}
+			if !item.Available {
+				ver := catalog.NormalizeVersion(item.CurrentVersion)
+				if ver == "" {
+					ver = catalog.NormalizeVersion(det.Version)
+				}
+				detail := i18n.T("已是最新版本", "Already up to date")
+				if ver != "" {
+					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+				}
+				return rep, det, detail, true, nil
+			}
+		}
+	}
+
+	deps := r.installDeps(adapter, dlClient, proxyCfg.Ptr(), targetOS)
+	deps.UsingManagedNode = usingManagedNode
+
+	needInstall := !det.Installed || det.NeedsInstall
+	if needInstall {
+		srcLabel := strings.TrimSpace(meta.InstallSourceLabel)
+		if srcLabel == "" {
+			srcLabel = i18n.T("npm 软件源", "npm registry")
+		}
+		r.UI.Info(i18n.Tf("正在通过%s安装 %s...", "Installing %s via %s...",
+			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
+	}
+
+	if err := adapter.Install(ctx, deps, det, st); err != nil {
+		return rep, det, "", false, err
+	}
+
+	if needInstall {
+		tg := st.EnsureTarget(meta.ID)
+		if tg.AuthScope == "" {
+			tg.AuthScope = agent.AuthScope(adapter)
+		}
+		if tg.ConfigHome == "" {
+			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+				tg.ConfigHome = cfgHome
+			}
+		}
+		st.MarkTargetStep(meta.ID, "install")
+		if err := state.Save(r.AppHome, st); err != nil {
+			return rep, det, "", false, err
+		}
+		r.UI.OK(meta.DisplayName + i18n.T(" 安装并自检通过", " installed and verified"))
+
+		expectedBinDir := tg.InstallDir
+		if expectedBinDir == "" {
+			expectedBinDir = managedAgentDir
+		}
+		if targetOS != "windows" && expectedBinDir != "" {
+			expectedBinDir = filepath.Join(expectedBinDir, "bin")
+		}
+		r.warnBinaryShadowing(meta.BinaryName, expectedBinDir, machineStore, userStore)
+		det.Installed, det.NeedsInstall = true, false
+		if externalTakeover {
+			det.Managed = true
+			if externalTakeoverTo != "" {
+				det.Version = externalTakeoverTo
+			}
+			if expectedBinDir != "" && meta.BinaryName != "" {
+				det.Location = filepath.Join(expectedBinDir, meta.BinaryName)
+			}
+		}
+		if rep != nil {
+			if rep.Agents == nil {
+				rep.Agents = map[string]detect.AgentReport{}
+			}
+			ar := rep.Agents[meta.ID]
+			ar.AgentID, ar.Installed = meta.ID, true
+			rep.Agents[meta.ID] = ar
+		}
+	} else {
+		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
+			binDir := managedAgentDir
+			if targetOS != "windows" {
+				binDir = filepath.Join(managedAgentDir, "bin")
+			}
+			r.warnBinaryShadowing(meta.BinaryName, binDir, machineStore, userStore)
+		}
+		r.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", meta.DisplayName, det.Version))
+	}
+
+	if det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {
+		switch det.InstallNotice.Status {
+		case detect.StatusPass:
+			r.UI.OK(det.InstallNotice.Detail)
+		case detect.StatusFail:
+			r.UI.Fail(det.InstallNotice.Detail)
+		default:
+			r.UI.Warn(det.InstallNotice.Detail)
+		}
+	}
+
+	st.MarkStep("install")
+	st.MarkTargetStep(meta.ID, "install")
+	if err := state.Save(r.AppHome, st); err != nil {
+		return rep, det, "", false, err
+	}
+
+	detail := i18n.T("安装并自检通过", "Installed and verified")
+	if externalTakeover && externalTakeoverTo != "" {
+		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + externalTakeoverTo
+	} else if strings.TrimSpace(det.Version) != "" {
+		detail = i18n.Tf("就绪（%s）", "Ready (%s)", catalog.NormalizeVersion(det.Version))
+	}
+	return rep, det, detail, false, nil
+}
+
+func nodeVersionMismatchErr(displayName, remoteVer, requiredEngine, currentNodeVer string) *ui.UserError {
+	nameVer := displayName
+	if strings.TrimSpace(remoteVer) != "" {
+		nameVer += " " + strings.TrimSpace(remoteVer)
+	}
+	return &ui.UserError{
+		Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", displayName),
+		Cause: i18n.Tf("%s 需要 Node.js %s，但当前本机版本为 %s。", "%s requires Node.js %s, but local version is %s.", nameVer, requiredEngine, catalog.NormalizeVersion(currentNodeVer)),
+		Fix:   []string{i18n.T("请先点击「Node.js」胶囊升级后再更新该组件，或点击右上角「一键更新」。", "Upgrade Node.js via its pill first, or use One-Click Update in the top-right corner.")},
+	}
+}
