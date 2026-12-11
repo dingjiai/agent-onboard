@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -89,6 +90,16 @@ func TestReadPEProductVersionHandlesInvalidAndSystemExe(t *testing.T) {
 	if v, ok := ReadPEProductVersion(junk); ok || v != "" {
 		t.Fatalf("expected corrupt file to return empty/false, got %q %v", v, ok)
 	}
+	zero := filepath.Join(t.TempDir(), "zero-wt.exe")
+	if err := os.WriteFile(zero, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ReadPEProductVersionQuad(zero); ok || v != "" {
+		t.Fatalf("expected 0-byte stub to return empty/false for Quad, got %q %v", v, ok)
+	}
+	if v, ok := ReadPEProductVersionQuad(junk); ok || v != "" {
+		t.Fatalf("expected corrupt file to return empty/false for Quad, got %q %v", v, ok)
+	}
 
 	if runtime.GOOS == "windows" {
 		sysRoot := os.Getenv("SystemRoot")
@@ -98,8 +109,12 @@ func TestReadPEProductVersionHandlesInvalidAndSystemExe(t *testing.T) {
 		cmdExe := filepath.Join(sysRoot, "System32", "cmd.exe")
 		if _, err := os.Stat(cmdExe); err == nil {
 			v, ok := ReadPEProductVersion(cmdExe)
-			if !ok || v == "" {
-				t.Fatalf("expected valid PE product version for %s, got %q %v", cmdExe, v, ok)
+			if !ok || v == "" || strings.Count(v, ".") != 2 {
+				t.Fatalf("expected valid 3-part PE product version for %s, got %q %v", cmdExe, v, ok)
+			}
+			vq, okQ := ReadPEProductVersionQuad(cmdExe)
+			if !okQ || vq == "" || strings.Count(vq, ".") != 3 || !strings.HasPrefix(vq, v+".") {
+				t.Fatalf("expected valid 4-part PE product version starting with %q for %s, got %q %v", v+".", cmdExe, vq, okQ)
 			}
 		}
 	}

@@ -41,8 +41,10 @@ func probeSystemGit(ctx context.Context, appHome string, st *state.State) Compon
 	}
 	if gitExe, err := exec.LookPath("git.exe"); err == nil && strings.TrimSpace(gitExe) != "" {
 		res.Installed, res.Location = true, filepath.Clean(gitExe)
-		if ver, ok := detect.ReadPEProductVersion(res.Location); ok {
+		if ver, ok := detect.ReadPEProductVersionQuad(res.Location); ok && ver != "" {
 			res.Version = ver
+		} else {
+			res.Version = install.ProbeGitBashVersion(ctx, appHome, res.Location)
 		}
 	}
 	return res
@@ -55,7 +57,7 @@ func probeStoreFallback(componentID string, st *state.State) ComponentProbeResul
 		for _, cand := range codexAppExeFallbacks() {
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 				res.Installed, res.Location = true, cand
-				if ver, ok := detect.ReadPEProductVersion(cand); ok {
+				if ver, ok := detect.ReadPEProductVersionQuad(cand); ok {
 					res.Version = ver
 				}
 				res.Managed = isStoreComponentManaged(componentID, st)
@@ -65,6 +67,9 @@ func probeStoreFallback(componentID string, st *state.State) ComponentProbeResul
 	case catalog.ComponentWT:
 		if wtExe, ok := findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA")); ok {
 			res.Installed, res.Location = true, wtExe
+			if ver, ok := detect.ReadPEProductVersionQuad(wtExe); ok {
+				res.Version = ver
+			}
 			res.Managed = isStoreComponentManaged(componentID, st)
 		}
 	}
@@ -84,7 +89,7 @@ func probeGitVersionFast(ctx context.Context, appHome, bashOrGitPath string, st 
 	if strings.EqualFold(filepath.Base(bashOrGitPath), "git.exe") {
 		gitExe = bashOrGitPath
 	}
-	if ver, ok := detect.ReadPEProductVersion(gitExe); ok && ver != "" {
+	if ver, ok := detect.ReadPEProductVersionQuad(gitExe); ok && ver != "" {
 		return ver
 	}
 	return install.ProbeGitBashVersion(ctx, appHome, bashOrGitPath)

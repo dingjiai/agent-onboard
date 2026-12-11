@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/detect"
 )
 
 func TestFindWindowsTerminalExeAcceptsZeroByteAppExecLink(t *testing.T) {
@@ -20,5 +22,8 @@ func TestFindWindowsTerminalExeAcceptsZeroByteAppExecLink(t *testing.T) {
 	got, ok := findWindowsTerminalExe(func(string) (string, error) { return "", os.ErrNotExist }, os.Stat, localAppData)
 	if !ok || got != wtPath {
 		t.Fatalf("findWindowsTerminalExe must accept 0-byte wt.exe, got (%q, %v)", got, ok)
+	}
+	if ver, okVer := detect.ReadPEProductVersionQuad(got); okVer || ver != "" {
+		t.Fatalf("0-byte wt.exe stub must return empty version safely, got (%q, %v)", ver, okVer)
 	}
 }

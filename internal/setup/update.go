@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -169,6 +170,12 @@ func (r *Runner) updateInstalledCLIsWithClient(ctx context.Context, client *http
 			errs = append(errs, item.Error)
 		}
 	}
+	if appItem, installed := r.updateInstalledCodexApp(ctx, client, st, checkOnly); installed {
+		items = append(items, appItem)
+		if appItem.Error != nil {
+			errs = append(errs, appItem.Error)
+		}
+	}
 	if len(errs) == 1 {
 		return items, errs[0]
 	}
@@ -287,6 +294,94 @@ func (r *Runner) updateSingleInstalledCLI(
 	}
 	item.Updated = true
 	r.UI.OK(i18n.Tf("%s 已增量热更新至 %s", "Updated %s to %s", meta.DisplayName, remoteVer))
+	return item, true
+}
+
+func (r *Runner) updateInstalledCodexApp(
+	ctx context.Context,
+	client *http.Client,
+	st *state.State,
+	checkOnly bool,
+) (CLIUpdateItem, bool) {
+	if !strings.EqualFold(r.targetOS(nil), "windows") || r.ProbeComponentFn == nil {
+		return CLIUpdateItem{}, false
+	}
+	if _, hasCodexApp := r.registry().Get(catalog.ComponentCodexApp); !hasCodexApp {
+		return CLIUpdateItem{}, false
+	}
+	pr := r.ProbeComponentFn(ctx, catalog.ComponentCodexApp)
+	if !pr.Installed {
+		return CLIUpdateItem{}, false
+	}
+
+	managed := pr.Managed || (st != nil && st.HasManagedTarget(catalog.ComponentCodexApp))
+	curVer := catalog.NormalizeVersion(pr.Version)
+	item := CLIUpdateItem{
+		AgentID:        catalog.ComponentCodexApp,
+		DisplayName:    "Codex App",
+		CurrentVersion: curVer,
+		Managed:        managed,
+	}
+
+	var (
+		info msstore.RemoteVersionInfo
+		err  error
+	)
+	if r.CodexAppVersionResolverFn != nil {
+		info, err = r.CodexAppVersionResolverFn(ctx)
+	} else {
+		inst := msstore.NewCodexAppInstaller(msstore.StoreAppInstaller{
+			AppHome:    r.AppHome,
+			TargetOS:   "windows",
+			TargetArch: r.targetArch(),
+			HTTPClient: client,
+		})
+		info, err = inst.ResolveLatestVersion(ctx)
+	}
+	if err != nil {
+		item.Error = fmt.Errorf(i18n.T("检查 Codex App 最新版本失败：%w", "failed to check latest version of Codex App: %w"), err)
+		r.UI.Warn(item.Error.Error())
+		return item, true
+	}
+
+	remoteVer, avail := msstore.EvaluateStoreUpdate(pr.Version, pr.BundleVersion, info)
+	item.RemoteVersion = remoteVer
+	item.Available = avail
+
+	if !avail {
+		if curVer != "" {
+			r.UI.OK(i18n.Tf("Codex App 已是最新版本：%s", "Codex App is already up to date: %s", curVer))
+		} else {
+			r.UI.OK(i18n.T("Codex App 已是最新版本", "Codex App is already up to date"))
+		}
+		return item, true
+	}
+	if !managed {
+		item.Skipped = true
+		r.UI.Warn(i18n.Tf(
+			"Codex App 发现新版本 %s（当前：%s，电脑原有安装）；未自动接管，请在主界面点击 Codex App 更新或通过 Microsoft Store 更新。",
+			"Codex App update available: %s (current: %s, existing PC install); skipped automatic takeover—update via the main panel or Microsoft Store.",
+			remoteVer, curVer,
+		))
+		return item, true
+	}
+	if checkOnly {
+		r.UI.Info(i18n.Tf("Codex App 发现新版本：%s（当前：%s）", "Codex App update available: %s (current: %s)", remoteVer, curVer))
+		return item, true
+	}
+
+	r.UI.Info(i18n.Tf("正在更新托管 Codex App：%s → %s...", "Updating managed Codex App: %s -> %s...", curVer, remoteVer))
+	res, err := r.installStoreAppComponent(ctx, catalog.ComponentCodexApp)
+	if err != nil {
+		item.Error = err
+		r.UI.Warn(i18n.Tf("Codex App 更新失败：%v", "Failed to update Codex App: %v", err))
+		return item, true
+	}
+	if strings.EqualFold(strings.TrimSpace(res.Channel), string(msstore.ChannelStoreLaunch)) {
+		item.Skipped = true
+		return item, true
+	}
+	item.Updated = true
 	return item, true
 }
 

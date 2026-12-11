@@ -153,3 +153,18 @@ func TestWave5DetectGitBashRejectsWSLSystem32AndFindsManagedPortableGit(t *testi
 		t.Fatalf("DetectGitBashIn = (%q, %v), want (%q, true)", got, ok, managedBash)
 	}
 }
+
+func TestExtractFirstSemVerPreservesGitWindowsQuadVersion(t *testing.T) {
+	cases := map[string]string{
+		"git version 2.56.1.windows.2":                       "2.56.1.2",
+		"git version 2.56.1.windows.1\n":                     "2.56.1.1",
+		"2.49.0.windows.1":                                   "2.49.0.1",
+		"GNU bash, version 5.2.37(1)-release (x86_64-pc-ms)": "5.2.37",
+		"": "",
+	}
+	for in, want := range cases {
+		if got := extractFirstSemVer(in); got != want {
+			t.Errorf("extractFirstSemVer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

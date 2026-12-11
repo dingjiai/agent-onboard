@@ -327,7 +327,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	if opts.LookToolFn != nil {
 		nodePath, nodeVer, nodeOK = opts.LookToolFn(ctx, "node", extraNodeDirs, "-v")
 	} else {
-		nodePath, nodeVer, nodeOK = lookBestNode(ctx, extraNodeDirs)
+		nodePath, nodeVer, nodeOK = LookBestNode(ctx, extraNodeDirs)
 	}
 
 	mr := <-mirrorCh
@@ -613,7 +613,9 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 	return lookToolMatching(ctx, name, extraDirs, versionArg, nil)
 }
 
-func lookBestNode(ctx context.Context, extraDirs []string) (string, string, bool) {
+// LookBestNode searches extraDirs and PATH for the best available Node.js binary,
+// preferring the first binary meeting MinNodeMajor or otherwise the highest major version found.
+func LookBestNode(ctx context.Context, extraDirs []string) (string, string, bool) {
 	var bestPath, bestVer string
 	bestMajor := -1
 	path, ver, ok := lookToolMatching(ctx, "node", extraDirs, "-v", func(p, v string) bool {

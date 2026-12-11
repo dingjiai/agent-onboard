@@ -411,7 +411,7 @@ html[lang="en"] .env-k { min-width: 78px; }
         <div class="muted-xs" id="compDetailLocation" data-allow-copy style="word-break:break-all"></div>
       </div>
       <div class="diag-kv">
-        <div class="diag-k" data-i18n="comp.targetVerLabel">目标版本</div>
+        <div class="diag-k" id="compDetailTargetVerLabel" data-i18n="comp.targetVerLabel">目标版本</div>
         <div class="diag-v" id="compDetailTargetVer"></div>
       </div>
     </section>
@@ -533,6 +533,9 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.reasonLabel': '推荐原因',
       'comp.localLabel': '当前版本',
       'comp.targetVerLabel': '最新版本',
+      'comp.bundledVerLabel': '内置稳定版',
+      'comp.latestUnavailable': '暂未获取',
+      'comp.externalTakeoverHint': '提示：当前为电脑原有版本，点击更新将安装本软件托管新版并置顶用户 PATH。',
       'comp.managedTag': '本软件安装',
       'comp.externalTag': '电脑原有',
       'comp.notInstalledVal': '未安装',
@@ -653,6 +656,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'status.checkingUpdate': '正在检查组件与客户端更新...',
       'status.updateReadyMsg': '新版本 {ver} 已就绪，请点击顶部重启更新',
       'status.updateSynced': '已检查并完成最新组件同步',
+      'status.updateSkippedExternal': '已检查更新；电脑原有 {names} 有新版本未自动接管，请在主界面点击对应组件更新',
       'status.updateFailed': '检查更新时出现异常',
       'status.modelFilled': '已填入模型：{model}（点击「保存配置」后生效）',
       'status.restartingTo': '正在重启切换至 {ver}...',
@@ -742,6 +746,9 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.reasonLabel': 'Why recommended',
       'comp.localLabel': 'Current version',
       'comp.targetVerLabel': 'Latest version',
+      'comp.bundledVerLabel': 'Bundled version',
+      'comp.latestUnavailable': 'Unavailable',
+      'comp.externalTakeoverHint': 'Note: Currently using an existing PC install; updating will install a managed copy and prioritize it in user PATH.',
       'comp.managedTag': 'Installed by app',
       'comp.externalTag': 'Already on PC',
       'comp.notInstalledVal': 'Not installed',
@@ -862,6 +869,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'status.checkingUpdate': 'Checking for client and app updates...',
       'status.updateReadyMsg': 'Version {ver} is ready; click Restart & Update above',
       'status.updateSynced': 'Components are up to date',
+      'status.updateSkippedExternal': 'Update check complete; existing PC install(s) {names} have updates not auto-taken over—update from the main view',
       'status.updateFailed': 'Update check encountered an error',
       'status.modelFilled': 'Selected model: {model} (click Save Config to apply)',
       'status.restartingTo': 'Restarting to apply {ver}...',
@@ -1201,6 +1209,25 @@ html[lang="en"] .env-k { min-width: 78px; }
 
   const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
 
+  const compareDotVer = (a, b) => {
+    const parse = (raw) => {
+      const s = normalizeVer(raw);
+      if (!/^\d+(?:\.\d+)+$/.test(s)) return null;
+      return s.split('.').map((p) => Number(p));
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    if (!pa || !pb) return null;
+    if ((pa[0] >= 2000) !== (pb[0] >= 2000)) return null;
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va !== vb) return va > vb ? 1 : -1;
+    }
+    return 0;
+  };
+
   // Isomorphic to Go internal/catalog.ComputeTargetEnvState:
   // RecommendedDeps NEVER affect env_state or can_launch.
   const computeTargetEnvState = (tg) => {
@@ -1376,7 +1403,26 @@ html[lang="en"] .env-k { min-width: 78px; }
       envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      envBtn.textContent = t('env.upToDate');
+      const mainComp = s.components?.[tg.target_id] || null;
+      const isConfirmedLatest = (cur, latest, dynamicRemote) => {
+        if (dynamicRemote === false) return true;
+        if (!latest) return false;
+        const cmp = compareDotVer(cur, latest);
+        return cmp !== null && cmp >= 0;
+      };
+      let allConfirmedLatest = isConfirmedLatest(tg.version, tg.latest_version || mainComp?.latest_version || '', mainComp?.dynamic_remote);
+      if (allConfirmedLatest) {
+        for (const d of reqDeps) {
+          if (d.managed && d.dynamic_remote !== false) {
+            const dc = s.components?.[d.id] || null;
+            if (!isConfirmedLatest(d.version, d.latest_version || dc?.latest_version || '', d.dynamic_remote)) {
+              allConfirmedLatest = false;
+              break;
+            }
+          }
+        }
+      }
+      envBtn.textContent = allConfirmedLatest ? t('env.upToDate') : t('env.installedBtn');
       envBtn.dataset.variant = 'outline';
       envBtn.classList.add('btn-installed');
       envBtn.disabled = true;
@@ -2131,6 +2177,7 @@ html[lang="en"] .env-k { min-width: 78px; }
           driver,
           installed: Boolean(dep.installed),
           managed: Boolean(dep.managed),
+          dynamic_remote: dep.dynamic_remote !== undefined ? Boolean(dep.dynamic_remote) : (c?.dynamic_remote !== false),
           version: dep.version || '',
           latest_version: dep.latest_version || c?.latest_version || '',
           update_available: Boolean(dep.update_available),
@@ -2153,6 +2200,7 @@ html[lang="en"] .env-k { min-width: 78px; }
           driver,
           installed: Boolean(dep.installed),
           managed: Boolean(dep.managed),
+          dynamic_remote: dep.dynamic_remote !== undefined ? Boolean(dep.dynamic_remote) : (c?.dynamic_remote !== false),
           version: dep.version || '',
           latest_version: dep.latest_version || c?.latest_version || '',
           update_available: Boolean(dep.update_available),
@@ -2173,6 +2221,7 @@ html[lang="en"] .env-k { min-width: 78px; }
         driver,
         installed: Boolean(tg.installed),
         managed: Boolean(tg.managed),
+        dynamic_remote: c?.dynamic_remote !== false,
         version: tg.version || '',
         latest_version: tg.latest_version || c?.latest_version || '',
         update_available: Boolean(tg.update_available),
@@ -2192,6 +2241,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       driver: c.driver || '',
       installed: Boolean(c.installed),
       managed: Boolean(c.managed),
+      dynamic_remote: c.dynamic_remote !== false,
       version: c.version || '',
       latest_version: c.latest_version || '',
       update_available: Boolean(c.update_available),
@@ -2208,6 +2258,11 @@ html[lang="en"] .env-k { min-width: 78px; }
     if (!comp) return;
     $('compDetailTitle').textContent = comp.name;
 
+    const curVer = normalizeVer(comp.version);
+    const latestVer = normalizeVer(comp.latest_version);
+    const verCmp = compareDotVer(curVer, latestVer);
+    const confirmedLatest = comp.dynamic_remote !== false && Boolean(latestVer) && verCmp !== null && verCmp >= 0;
+
     const belowMin = comp.installed && !comp.meets_min;
     const badge = $('compDetailStatusBadge');
     badge.className = 'badge';
@@ -2222,15 +2277,13 @@ html[lang="en"] .env-k { min-width: 78px; }
       badge.textContent = t('comp.statusUpdate');
       badge.classList.add('badge-update');
     } else {
-      badge.textContent = t('comp.statusInstalled');
+      badge.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
       badge.classList.add('badge-ok');
     }
 
     $('compDetailDescLabel').textContent = comp.descLabel || t('comp.aboutLabel');
     $('compDetailDesc').textContent = comp.desc || comp.name;
 
-    const curVer = normalizeVer(comp.version);
-    const latestVer = normalizeVer(comp.latest_version);
     const minWarnEl = $('compDetailMinWarn');
     if (comp.installed) {
       const ownerTag = comp.managed ? t('comp.managedTag') : t('comp.externalTag');
@@ -2248,7 +2301,12 @@ html[lang="en"] .env-k { min-width: 78px; }
       minWarnEl.hidden = true;
     }
 
-    $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : (curVer || '—'));
+    $('compDetailTargetVerLabel').textContent = comp.dynamic_remote === false ? t('comp.bundledVerLabel') : t('comp.targetVerLabel');
+    $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : t('comp.latestUnavailable'));
+
+    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver === 'npm') {
+      setCompDetailNotice(t('comp.externalTakeoverHint'), 'info');
+    }
 
     const actBtn = $('btnCompDetailAction');
     actBtn.className = 'btn';
@@ -2262,7 +2320,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       actBtn.classList.add('btn-update-accent');
       actBtn.disabled = state.busy;
     } else {
-      actBtn.textContent = t('comp.statusInstalled');
+      actBtn.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-installed');
       actBtn.disabled = true;
@@ -2623,7 +2681,15 @@ html[lang="en"] .env-k { min-width: 78px; }
         if (res.self_update_ready) setUpdateReady(res.self_update_ready);
         await refresh(true);
         if (res.ok) {
-          setStatus(res.self_update_ready ? t('status.updateReadyMsg', { ver: res.self_update_ready }) : t('status.updateSynced'), 'ok', false);
+          const skipped = Array.isArray(res.skipped_external) ? res.skipped_external.filter(Boolean) : [];
+          if (res.self_update_ready) {
+            setStatus(t('status.updateReadyMsg', { ver: res.self_update_ready }), 'ok', false);
+          } else if (skipped.length > 0) {
+            const sep = locale === 'en' ? ', ' : '、';
+            setStatus(t('status.updateSkippedExternal', { names: skipped.join(sep) }), 'warn', false);
+          } else {
+            setStatus(t('status.updateSynced'), 'ok', false);
+          }
         } else {
           setStatus(res.title || res.error || t('status.updateFailed'), 'err', true);
         }

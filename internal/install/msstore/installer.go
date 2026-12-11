@@ -53,11 +53,12 @@ type InstallResult struct {
 	Attempts    []string
 }
 
-// RemoteVersionInfo holds the latest Store/FE3 package version resolved without downloading.
+// RemoteVersionInfo holds the latest Store/FE3 or OpenAI CDN package version resolved without downloading.
 type RemoteVersionInfo struct {
 	Version        string
 	IsBundle       bool
 	PackageMoniker string
+	SourceChannel  Channel
 }
 
 // StoreAppInstaller is the generic 4-tier per-user (zero-UAC) Microsoft Store / MSIX
@@ -71,6 +72,7 @@ type StoreAppInstaller struct {
 	ExcludePackageKeywords  []string
 	TargetOS                string
 	TargetArch              string
+	InstalledVersion        string
 	CustomMSIXURL           string
 	DisplayCatalogBase      string
 	FE3Endpoint             string
@@ -237,9 +239,76 @@ func (c *StoreAppInstaller) openStore() func(string) error {
 	return defaultOpenStoreURI
 }
 
-// ResolveLatestVersion queries DisplayCatalog + FE3 SyncUpdates read-only (no binary download)
-// and returns the highest matching package version for this app and target architecture.
-func (c *StoreAppInstaller) ResolveLatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
+func isStrictDotVersion(ver string) bool {
+	if ver == "" {
+		return false
+	}
+	for i := 0; i < len(ver); i++ {
+		ch := ver[i]
+		if (ch < '0' || ch > '9') && ch != '.' {
+			return false
+		}
+	}
+	parts, ok := parseDotVersionParts(ver)
+	return ok && len(parts) >= 2
+}
+
+func isVersionNewer(current, candidate string) bool {
+	cv, okC := parseDotVersionParts(current)
+	nv, okN := parseDotVersionParts(candidate)
+	if !okC || !okN || len(cv) == 0 || len(nv) == 0 {
+		return false
+	}
+	if (cv[0] >= 2000) != (nv[0] >= 2000) {
+		return false
+	}
+	return compareIntSlices(nv, cv) > 0
+}
+
+// FetchOpenAIUpdateManifest queries OpenAI's official Codex App update manifest
+// (<OpenAICDNBase>/windows-store-update.json) and returns the validated 4-part buildVersion.
+func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (RemoteVersionInfo, error) {
+	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
+	if base == "" {
+		base = DefaultOpenAICDNBase
+	}
+	u := base + "/windows-store-update.json"
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 更新清单返回 HTTP %d", "OpenAI update manifest returned HTTP %d"), resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return RemoteVersionInfo{}, err
+	}
+	var payload struct {
+		BuildVersion string `json:"buildVersion"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("解析 OpenAI 更新清单失败：%w", "failed to parse OpenAI update manifest: %w"), err)
+	}
+	ver := strings.TrimSpace(payload.BuildVersion)
+	if !isStrictDotVersion(ver) {
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 更新清单中的 buildVersion 非法：%q", "invalid buildVersion in OpenAI update manifest: %q"), payload.BuildVersion)
+	}
+	return RemoteVersionInfo{
+		Version:       ver,
+		IsBundle:      false,
+		SourceChannel: ChannelOpenAICDN,
+	}, nil
+}
+
+func (c *StoreAppInstaller) resolveFE3LatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
 	wuCategoryID, err := c.fetchWuCategoryID(ctx)
 	if err != nil {
 		return RemoteVersionInfo{}, err
@@ -264,7 +333,49 @@ func (c *StoreAppInstaller) ResolveLatestVersion(ctx context.Context) (RemoteVer
 		Version:        ver,
 		IsBundle:       mainRev.IsBundle,
 		PackageMoniker: mainRev.PackageName,
+		SourceChannel:  ChannelMicrosoftCDN,
 	}, nil
+}
+
+// ResolveLatestVersion queries Store/FE3 (and concurrently OpenAI's update manifest for Codex App)
+// read-only (no binary download) and returns the highest matching package version for this app.
+func (c *StoreAppInstaller) ResolveLatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
+	if !c.isCodexPreset() {
+		return c.resolveFE3LatestVersion(ctx)
+	}
+	type probeOut struct {
+		info RemoteVersionInfo
+		err  error
+	}
+	fe3Ch := make(chan probeOut, 1)
+	oaiCh := make(chan probeOut, 1)
+	go func() {
+		fe3Ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		info, err := c.resolveFE3LatestVersion(fe3Ctx)
+		fe3Ch <- probeOut{info: info, err: err}
+	}()
+	go func() {
+		oaiCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		info, err := c.FetchOpenAIUpdateManifest(oaiCtx)
+		oaiCh <- probeOut{info: info, err: err}
+	}()
+	fe3Res := <-fe3Ch
+	oaiRes := <-oaiCh
+	switch {
+	case fe3Res.err == nil && oaiRes.err == nil:
+		if isVersionNewer(fe3Res.info.Version, oaiRes.info.Version) {
+			return oaiRes.info, nil
+		}
+		return fe3Res.info, nil
+	case oaiRes.err == nil:
+		return oaiRes.info, nil
+	case fe3Res.err == nil:
+		return fe3Res.info, nil
+	default:
+		return RemoteVersionInfo{}, errors.Join(fe3Res.err, oaiRes.err)
+	}
 }
 
 // EvaluateStoreUpdate compares a local Appx installation (archVersion + optional bundleVersion)
@@ -332,15 +443,63 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 		}
 	}
 
+	installedVer := strings.TrimSpace(c.InstalledVersion)
+	isUpgrade := installedVer != ""
+	var (
+		oaiManifestVer string
+		triedOpenAICDN bool
+	)
+
+	if c.isCodexPreset() && isUpgrade {
+		type verOut struct {
+			info RemoteVersionInfo
+			err  error
+		}
+		oaiCh := make(chan verOut, 1)
+		fe3Ch := make(chan verOut, 1)
+		go func() {
+			info, err := c.FetchOpenAIUpdateManifest(ctx)
+			oaiCh <- verOut{info: info, err: err}
+		}()
+		go func() {
+			info, err := c.resolveFE3LatestVersion(ctx)
+			fe3Ch <- verOut{info: info, err: err}
+		}()
+		oaiRes := <-oaiCh
+		fe3Res := <-fe3Ch
+		if oaiRes.err == nil {
+			oaiManifestVer = oaiRes.info.Version
+		}
+		if oaiManifestVer != "" && isVersionNewer(installedVer, oaiManifestVer) &&
+			(fe3Res.err != nil || isVersionNewer(fe3Res.info.Version, oaiManifestVer)) {
+			triedOpenAICDN = true
+			c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 增量升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", oaiManifestVer, label))
+			if err := c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir); err == nil {
+				res.Channel = ChannelOpenAICDN
+				res.Detail = i18n.Tf("已通过 OpenAI 官方直链将 %s 升级至 %s（免管理员）", "Upgraded %s to %s via OpenAI official CDN (no admin required)", label, oaiManifestVer)
+				return res, nil
+			} else {
+				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 优先升级：", "OpenAI CDN priority upgrade: ")+err.Error())
+				c.warn(i18n.T("OpenAI 官方直链升级未成功，将自动回退微软商店通道：", "OpenAI official CDN upgrade failed; falling back to Microsoft Store channels: ") + err.Error())
+			}
+		}
+	}
+
 	c.info(i18n.T("第 1 级通道：正在解析微软官方 CDN 直链（绕过国区商店限制）...", "Tier 1 channel: resolving direct Microsoft CDN package URL..."))
-	if mainURL, depURLs, err := c.resolveMicrosoftCDNPackages(ctx); err == nil && mainURL != "" {
-		c.info(i18n.T("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...", "Resolved signed Microsoft CDN package URL; downloading and installing (no admin required)..."))
-		if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir); instErr == nil {
-			res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.Tf("已通过微软官方 CDN 高速安装 %s（免管理员）", "Installed %s via Microsoft CDN (no admin required)", label)
-			return res, nil
+	if mainURL, depURLs, mainVer, err := c.resolveMicrosoftCDNPackages(ctx); err == nil && mainURL != "" {
+		if isUpgrade && mainVer != "" && !isVersionNewer(installedVer, mainVer) {
+			msg := i18n.Tf("微软 CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "Microsoft CDN version (%s) is not newer than installed version (%s); skipped reinstall", mainVer, installedVer)
+			res.Attempts = append(res.Attempts, i18n.T("微软 CDN：", "Microsoft CDN: ")+msg)
+			c.warn(msg)
 		} else {
-			res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
-			c.warn(i18n.T("微软官方 CDN 安装未成功，正在自动切换第 2 级 winget 通道：", "Microsoft CDN installation failed; falling back to Tier 2 winget channel: ") + instErr.Error())
+			c.info(i18n.T("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...", "Resolved signed Microsoft CDN package URL; downloading and installing (no admin required)..."))
+			if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir); instErr == nil {
+				res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.Tf("已通过微软官方 CDN 高速安装 %s（免管理员）", "Installed %s via Microsoft CDN (no admin required)", label)
+				return res, nil
+			} else {
+				res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
+				c.warn(i18n.T("微软官方 CDN 安装未成功，正在自动切换第 2 级 winget 通道：", "Microsoft CDN installation failed; falling back to Tier 2 winget channel: ") + instErr.Error())
+			}
 		}
 	} else if err != nil {
 		res.Attempts = append(res.Attempts, i18n.T("微软 CDN 解析：", "Microsoft CDN resolution: ")+err.Error())
@@ -358,15 +517,32 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 
 	// Tier 3: Direct MSIX/MSIXBundle fallback (OpenAI CDN for Codex App; opt-in bare bundle for others
 	// so clean Win10 machines never hit 0x80073CF3 missing-framework errors on bare bundles).
-	if directURL, ch, ok := c.resolveDirectFallback(); ok {
+	if c.isCodexPreset() && !triedOpenAICDN {
 		c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
-		if err := c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir); err == nil {
-			res.Channel = ch
+		if oaiManifestVer == "" {
+			if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
+				oaiManifestVer = info.Version
+			}
+		}
+		if err := c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir); err == nil {
+			res.Channel = ChannelOpenAICDN
 			res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
 			return res, nil
 		} else {
 			res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
 			c.warn(i18n.T("官方直链未连通，正在切换第 4 级微软商店页面兜底：", "Official direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
+		}
+	} else if !c.isCodexPreset() {
+		if directURL, ch, ok := c.resolveDirectFallback(); ok {
+			c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
+			if err := c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir); err == nil {
+				res.Channel = ch
+				res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
+				return res, nil
+			} else {
+				res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
+				c.warn(i18n.T("官方直链未连通，正在切换第 4 级微软商店页面兜底：", "Official direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
+			}
 		}
 	}
 
@@ -395,15 +571,40 @@ func (c *StoreAppInstaller) resolveDirectFallback() (string, Channel, bool) {
 	return "", "", false
 }
 
+func (c *StoreAppInstaller) openAIMSIXFileName() string {
+	if c.targetArch() == "arm64" {
+		return "ChatGPT-arm64.msix"
+	}
+	return "ChatGPT-x64.msix"
+}
+
 func (c *StoreAppInstaller) openAIMSIXURL() string {
 	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
 	if base == "" {
 		base = DefaultOpenAICDNBase
 	}
-	if c.targetArch() == "arm64" {
-		return base + "/ChatGPT-arm64.msix"
+	return base + "/" + c.openAIMSIXFileName()
+}
+
+func (c *StoreAppInstaller) openAIVersionedMSIXURL(buildVer string) string {
+	ver := strings.TrimSpace(buildVer)
+	if !isStrictDotVersion(ver) {
+		return ""
 	}
-	return base + "/ChatGPT-x64.msix"
+	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
+	if base == "" {
+		base = DefaultOpenAICDNBase
+	}
+	return base + "/releases/" + ver + "/" + c.openAIMSIXFileName()
+}
+
+func (c *StoreAppInstaller) installViaOpenAICDN(ctx context.Context, buildVer, cacheDir string) error {
+	if versionedURL := c.openAIVersionedMSIXURL(buildVer); versionedURL != "" {
+		if err := c.downloadAndInstallMSIX(ctx, versionedURL, nil, cacheDir); err == nil {
+			return nil
+		}
+	}
+	return c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir)
 }
 
 func (c *StoreAppInstaller) installViaWinget(ctx context.Context) error {
@@ -480,31 +681,32 @@ func buildAddAppxCommand(mainPath string, depPaths []string) string {
 	return cmd
 }
 
-func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, error) {
+func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, string, error) {
 	wuCategoryID, err := c.fetchWuCategoryID(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	cookie, err := c.fetchFE3Cookie(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	revisions, err := c.fetchFE3UpdateRevisions(ctx, cookie, wuCategoryID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if len(revisions) == 0 {
-		return "", nil, errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture"))
+		return "", nil, "", errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture"))
 	}
 
+	mainVer := extractMonikerVersion(revisions[0].PackageName)
 	// Resolve each revision individually so multiple CDN mirrors for one revision
 	// can never spill over into -DependencyPath or corrupt main/dep ordering.
 	mainURL, err := c.fetchFE3RevisionURL(ctx, revisions[0])
 	if err != nil || mainURL == "" {
 		if err != nil {
-			return "", nil, err
+			return "", nil, mainVer, err
 		}
-		return "", nil, errors.New(i18n.T("FE3 未返回主包有效下载直链", "FE3 returned no valid direct download URL for the main package"))
+		return "", nil, mainVer, errors.New(i18n.T("FE3 未返回主包有效下载直链", "FE3 returned no valid direct download URL for the main package"))
 	}
 	var depURLs []string
 	for _, dep := range revisions[1:] {
@@ -512,7 +714,7 @@ func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (st
 			depURLs = append(depURLs, du)
 		}
 	}
-	return mainURL, depURLs, nil
+	return mainURL, depURLs, mainVer, nil
 }
 
 func (c *StoreAppInstaller) fetchWuCategoryID(ctx context.Context) (string, error) {

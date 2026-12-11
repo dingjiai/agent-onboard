@@ -141,93 +141,114 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 	}))
 	defer srv.Close()
 
-	root := t.TempDir()
-	appHome := filepath.Join(root, "app")
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	ok := true
+	runCase := func(t *testing.T, name string, managedInitial bool, initialVer string, wantNodeDownloads int32, wantManagedNodeInState bool) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			nodeDownloads.Store(0)
+			root := t.TempDir()
+			appHome := filepath.Join(root, "app")
+			win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+			direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+			ok := true
 
-	var out, errOut bytes.Buffer
-	var npmInstallHits atomic.Int32
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "0.6.0-test"
-		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-		e.AppHome = appHome
-		e.HTTPClient = srv.Client()
-		e.NodeMirrorBase = srv.URL + "/node"
-		e.NpmRegistry = srv.URL + "/npm/"
-		e.ProxyOverride = &direct
-		e.DetectOpts = &detect.Options{
-			AppHome:        appHome,
-			MirrorCheckURL: srv.URL + "/npm/",
-			HTTPClient:     srv.Client(),
-			OSOverride:     &win11,
-			ProxyOverride:  &direct,
-			FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
-			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
-				switch name {
-				case "node":
-					managedNode := filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")
-					if _, err := os.Stat(managedNode); err == nil {
-						return managedNode, "v24.14.0", true
-					}
-					// Simulate pre-existing external Node v20.18.0 (meets min v18, but UpdateAvailable == true against v24.14.0)
-					return `C:\Program Files\nodejs\node.exe`, "v20.18.0", true
-				case "codex":
-					managedCodex := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
-					if _, err := os.Stat(managedCodex); err == nil {
-						return managedCodex, "0.200.0", true
-					}
-					return "", "", false
-				default:
-					return "", "", false
+			managedNode := filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")
+			if managedInitial {
+				if err := os.MkdirAll(filepath.Dir(managedNode), 0o755); err != nil {
+					t.Fatal(err)
 				}
-			},
-			EnvAuditFn: func(_, _ string) detect.EnvAudit {
-				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
-			},
-		}
-		e.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
-			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "@openai/codex") {
-				npmInstallHits.Add(1)
-				dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
-				_ = os.MkdirAll(dir, 0o755)
-				_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
-				return "added 1 package", nil
+				if err := os.WriteFile(managedNode, []byte("old-managed-node"), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if strings.Contains(joined, "-v") {
-				return "v24.14.0\n", nil
-			}
-			return "0.200.0\n", nil
-		}
-	})
 
-	res, err := eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
-	if err != nil {
-		t.Fatalf("RunInstallTarget(codex-cli) failed: %v\nout:\n%s", err, out.String())
+			var out, errOut bytes.Buffer
+			var npmInstallHits atomic.Int32
+			eng := testEngineBuilder(t, func(e *Engine) {
+				e.Version = "0.6.0-test"
+				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+				e.AppHome = appHome
+				e.HTTPClient = srv.Client()
+				e.NodeMirrorBase = srv.URL + "/node"
+				e.NpmRegistry = srv.URL + "/npm/"
+				e.ProxyOverride = &direct
+				e.DetectOpts = &detect.Options{
+					AppHome:        appHome,
+					MirrorCheckURL: srv.URL + "/npm/",
+					HTTPClient:     srv.Client(),
+					OSOverride:     &win11,
+					ProxyOverride:  &direct,
+					FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
+					LookToolFn: func(_ context.Context, tool string, _ []string, _ string) (string, string, bool) {
+						switch tool {
+						case "node":
+							if nodeDownloads.Load() > 0 {
+								return managedNode, "v24.14.0", true
+							}
+							if managedInitial {
+								return managedNode, initialVer, true
+							}
+							return `C:\Program Files\nodejs\node.exe`, initialVer, true
+						case "codex":
+							managedCodex := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
+							if _, err := os.Stat(managedCodex); err == nil {
+								return managedCodex, "0.200.0", true
+							}
+							return "", "", false
+						default:
+							return "", "", false
+						}
+					},
+					EnvAuditFn: func(_, _ string) detect.EnvAudit {
+						return detect.EnvAudit{System32InPath: true, AppHomeWritable: &ok, TargetHomeWritable: &ok}
+					},
+				}
+				e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+					joined := strings.Join(args, " ")
+					if strings.Contains(joined, "@openai/codex") {
+						npmInstallHits.Add(1)
+						dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+						_ = os.MkdirAll(dir, 0o755)
+						_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
+						return "added 1 package", nil
+					}
+					if strings.Contains(joined, "-v") {
+						return "v24.14.0\n", nil
+					}
+					return "0.200.0\n", nil
+				}
+			})
+
+			res, err := eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
+			if err != nil {
+				t.Fatalf("RunInstallTarget(codex-cli) failed: %v\nout:\n%s", err, out.String())
+			}
+			if len(res.Results) != 1 || !res.Results[0].Success {
+				t.Fatalf("expected successful codex-cli result, got %+v", res.Results)
+			}
+			if nodeDownloads.Load() != wantNodeDownloads {
+				t.Fatalf("nodeDownloads = %d, want %d", nodeDownloads.Load(), wantNodeDownloads)
+			}
+			if npmInstallHits.Load() != 1 {
+				t.Fatalf("expected codex-cli npm install called once, got %d", npmInstallHits.Load())
+			}
+			st, err := state.Load(appHome, eng.Version)
+			if err != nil {
+				t.Fatalf("state.Load: %v", err)
+			}
+			if (st.Runtimes[catalog.ComponentNode] != nil) != wantManagedNodeInState {
+				t.Fatalf("managed node in state = %v, want %v", st.Runtimes[catalog.ComponentNode] != nil, wantManagedNodeInState)
+			}
+			for _, rec := range []string{catalog.ComponentGit, catalog.ComponentPwsh, catalog.ComponentWT} {
+				if st.Runtimes[rec] != nil {
+					t.Fatalf("installing target must NOT install RecommendedDep %s", rec)
+				}
+			}
+		})
 	}
-	if len(res.Results) != 1 || !res.Results[0].Success {
-		t.Fatalf("expected successful codex-cli result, got %+v", res.Results)
-	}
-	if nodeDownloads.Load() != 1 {
-		t.Fatalf("expected outdated RequiredDep Node (v20.18.0 < v24.14.0) to be upgraded via managed LTS, got downloads=%d", nodeDownloads.Load())
-	}
-	if npmInstallHits.Load() != 1 {
-		t.Fatalf("expected codex-cli npm install called once, got %d", npmInstallHits.Load())
-	}
-	st, err := state.Load(appHome, eng.Version)
-	if err != nil {
-		t.Fatalf("state.Load: %v", err)
-	}
-	if st.Runtimes[catalog.ComponentNode] == nil {
-		t.Fatalf("expected managed node recorded in state.Runtimes")
-	}
-	for _, rec := range []string{catalog.ComponentGit, catalog.ComponentPwsh, catalog.ComponentWT} {
-		if st.Runtimes[rec] != nil {
-			t.Fatalf("installing target must NOT install RecommendedDep %s", rec)
-		}
-	}
+
+	runCase(t, "external compliant Node is reused without downloading managed LTS", false, "v20.18.0", 0, false)
+	runCase(t, "managed outdated Node upgrades to latest LTS without touching RecommendedDeps", true, "v20.18.0", 1, true)
+	runCase(t, "external below-min Node installs managed LTS without touching RecommendedDeps", false, "v16.20.2", 1, true)
 }
 
 func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) {

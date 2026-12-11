@@ -990,8 +990,23 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var errs []error
-		if _, cliErr := s.eng.UpdateInstalledCLIs(opCtx, false); cliErr != nil {
+		items, cliErr := s.eng.UpdateInstalledCLIs(opCtx, false)
+		if cliErr != nil {
 			errs = append(errs, cliErr)
+		}
+		updatedCount := 0
+		var skippedExternal []string
+		for _, it := range items {
+			if it.Updated {
+				updatedCount++
+			}
+			if it.Skipped && it.Available && !it.Managed {
+				name := strings.TrimSpace(it.DisplayName)
+				if name == "" {
+					name = it.AgentID
+				}
+				skippedExternal = append(skippedExternal, name)
+			}
 		}
 
 		var selfReady string
@@ -1019,14 +1034,27 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			if len(errs) > 1 {
 				joined = errors.Join(errs...)
 			}
-			resp := map[string]any{"ok": false, "error": ui.ScrubLogText(joined.Error(), s.eng.UI.Secrets()...)}
+			resp := map[string]any{
+				"ok":            false,
+				"error":         ui.ScrubLogText(joined.Error(), s.eng.UI.Secrets()...),
+				"updated_count": updatedCount,
+			}
+			if len(skippedExternal) > 0 {
+				resp["skipped_external"] = skippedExternal
+			}
 			if selfReady != "" {
 				resp["self_update_ready"] = selfReady
 			}
 			writeJSON(rw, http.StatusOK, resp)
 			return
 		}
-		resp := map[string]any{"ok": true}
+		resp := map[string]any{
+			"ok":            true,
+			"updated_count": updatedCount,
+		}
+		if len(skippedExternal) > 0 {
+			resp["skipped_external"] = skippedExternal
+		}
 		if selfReady != "" {
 			resp["self_update_ready"] = selfReady
 		}

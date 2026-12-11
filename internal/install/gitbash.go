@@ -14,7 +14,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
-var reSimpleSemVer = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)
+var (
+	reGitWindowsVer = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)\.windows\.(\d+)\b`)
+	reSimpleSemVer  = regexp.MustCompile(`\b(\d+\.\d+(?:\.\d+)?)\b`)
+)
 
 // ProbeGitBashVersion extracts a concise SemVer version (e.g. "2.56.1") for a detected
 // Windows Git Bash installation:
@@ -84,7 +87,11 @@ func runVersionProbeSemVer(ctx context.Context, exePath, arg string) string {
 }
 
 func extractFirstSemVer(raw string) string {
-	m := reSimpleSemVer.FindStringSubmatch(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if m := reGitWindowsVer.FindStringSubmatch(trimmed); len(m) == 5 {
+		return m[1] + "." + m[2] + "." + m[3] + "." + m[4]
+	}
+	m := reSimpleSemVer.FindStringSubmatch(trimmed)
 	if len(m) >= 2 {
 		return m[1]
 	}

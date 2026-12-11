@@ -19,10 +19,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -1248,6 +1250,12 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"用 API Key 打开 {name} ↗",
 		"Open {name} with Official Account ↗",
 		"Open {name} with API Key ↗",
+		"id=\"compDetailTargetVerLabel\"",
+		"comp.bundledVerLabel",
+		"comp.latestUnavailable",
+		"comp.externalTakeoverHint",
+		"compareDotVer",
+		"status.updateSkippedExternal",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
@@ -1276,6 +1284,7 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"gpt-5.4-codex or claude-sonnet-4-5",
 		"comp.storeLatestFallback",
 		"comp.npmLatestFallback",
+		"curVer || '—'",
 	} {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("index.html must not contain legacy/cross-brand string %q", forbidden)
@@ -1591,6 +1600,9 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 	}
 	inspBytes, _ := io.ReadAll(respInsp.Body)
 	respInsp.Body.Close()
+	if !strings.Contains(string(inspBytes), `"dynamic_remote":true`) {
+		t.Fatalf("GET /api/inspect missing dynamic_remote field in JSON")
+	}
 	if strings.Contains(string(inspBytes), secretKey) {
 		t.Fatalf("GET /api/inspect leaked secretKey!")
 	}
@@ -1599,5 +1611,104 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 		if strings.Contains(line, secretKey) {
 			t.Fatalf("logHub leaked secretKey: %s", line)
 		}
+	}
+}
+
+func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@anthropic-ai/claude-code/latest":
+			_, _ = w.Write([]byte(`{"version":"2.5.0"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer npmSrv.Close()
+
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	var appInstallCalled bool
+
+	eng := &engine.Engine{
+		Version:       "0.6.0-dev",
+		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:      agent.NewRegistry(codex.NewApp(), claude.NewCLI()),
+		AppHome:       appHome,
+		NpmRegistry:   npmSrv.URL,
+		HTTPClient:    npmSrv.Client(),
+		ProxyOverride: &direct,
+		DetectOpts: &detect.Options{
+			AppHome:    appHome,
+			OSOverride: &win11,
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "claude" {
+					return filepath.Join(root, "external", "claude.cmd"), "2.1.0", true
+				}
+				return "", "", false
+			},
+		},
+		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == catalog.AppxNameCodexApp {
+				return detect.AppxPackageInfo{
+					PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+					PackageName:     "OpenAI.Codex",
+					ArchVersion:     "26.1201.5006.0",
+				}, true
+			}
+			return detect.AppxPackageInfo{}, false
+		},
+		CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
+			return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
+		},
+		CodexAppInstallerFn: func(context.Context) (string, string, error) {
+			appInstallCalled = true
+			return string(msstore.ChannelOpenAICDN), "should not run", nil
+		},
+	}
+
+	srv, err := NewServer(Options{
+		Engine:              eng,
+		NoOpen:              true,
+		IdleShutdownTimeout: 0,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = srv.Close()
+	})
+	go func() { _ = srv.Serve(ctx) }()
+
+	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Header.Set("Origin", srv.BaseURL())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/update: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out struct {
+		OK              bool     `json:"ok"`
+		UpdatedCount    int      `json:"updated_count"`
+		SkippedExternal []string `json:"skipped_external"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode /api/update response: %v (raw=%s)", err, string(raw))
+	}
+	if !out.OK || out.UpdatedCount != 0 {
+		t.Fatalf("unexpected /api/update result: %+v (raw=%s)", out, string(raw))
+	}
+	if appInstallCalled {
+		t.Fatal("external Codex App must not be silently upgraded by /api/update")
+	}
+	joined := strings.Join(out.SkippedExternal, ",")
+	if !strings.Contains(joined, "Claude Code") || !strings.Contains(joined, "Codex App") {
+		t.Fatalf("expected skipped_external to include Claude Code and Codex App, got %v", out.SkippedExternal)
 	}
 }

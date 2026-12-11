@@ -378,3 +378,183 @@ func TestWindowsTerminalSkipsBareBundleWhenNotAllowed(t *testing.T) {
 		t.Fatalf("expected cascade straight to Store deep link, got res=%+v uri=%q err=%v", res, storeURI, err)
 	}
 }
+
+func TestCodexAppResolveLatestVersionConcurrentAndManifestValidation(t *testing.T) {
+	var fe3OK, oaiOK bool
+	var oaiPayload string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/openai/windows-store-update.json":
+			if !oaiOK {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(oaiPayload))
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			if !fe3OK {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			if !fe3OK {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			b, _ := io.ReadAll(r.Body)
+			body := string(b)
+			if strings.Contains(body, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>C</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-codex-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	makeInst := func() *StoreAppInstaller {
+		return NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+		})
+	}
+
+	t.Run("FE3 503 falls back to OpenAI manifest buildVersion ignoring releaseVersion", func(t *testing.T) {
+		fe3OK, oaiOK = false, true
+		oaiPayload = `{"schemaVersion":1,"releaseVersion":"99.0.0","buildVersion":"26.1209.2433.0","storeProductId":"9PLM9XGG6VKS"}`
+		info, err := makeInst().ResolveLatestVersion(context.Background())
+		if err != nil || info.Version != "26.1209.2433.0" || info.SourceChannel != ChannelOpenAICDN {
+			t.Fatalf("got info=%+v err=%v, want 26.1209.2433.0 via openai-cdn", info, err)
+		}
+	})
+
+	t.Run("OpenAI 503 falls back to FE3", func(t *testing.T) {
+		fe3OK, oaiOK = true, false
+		info, err := makeInst().ResolveLatestVersion(context.Background())
+		if err != nil || info.Version != "26.1201.5006.0" || info.SourceChannel != ChannelMicrosoftCDN {
+			t.Fatalf("got info=%+v err=%v, want 26.1201.5006.0 via microsoft-cdn", info, err)
+		}
+	})
+
+	t.Run("Both reachable picks strictly newer version", func(t *testing.T) {
+		fe3OK, oaiOK = true, true
+		oaiPayload = `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`
+		info, err := makeInst().ResolveLatestVersion(context.Background())
+		if err != nil || info.Version != "26.1209.2433.0" || info.SourceChannel != ChannelOpenAICDN {
+			t.Fatalf("got info=%+v err=%v, want 26.1209.2433.0 via openai-cdn", info, err)
+		}
+	})
+
+	t.Run("Rejects invalid or traversal buildVersion in manifest", func(t *testing.T) {
+		fe3OK, oaiOK = false, true
+		for _, bad := range []string{
+			`{"releaseVersion":"26.1209.2433.0"}`,
+			`{"buildVersion":"../26.1209.2433.0"}`,
+			`{"buildVersion":"26.1209.2433.0-beta"}`,
+			`{"buildVersion":"not-a-version"}`,
+		} {
+			oaiPayload = bad
+			if info, err := makeInst().FetchOpenAIUpdateManifest(context.Background()); err == nil {
+				t.Fatalf("expected invalid manifest %s rejected, got %+v", bad, info)
+			}
+		}
+	})
+}
+
+func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *testing.T) {
+	var fe3BinaryHits int
+	var oaiVersionedHits int
+	var oaiManifestOK bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/openai/windows-store-update.json":
+			if !oaiManifestOK {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`))
+		case r.URL.Path == "/openai/releases/26.1209.2433.0/ChatGPT-x64.msix":
+			oaiVersionedHits++
+			_, _ = w.Write([]byte("OPENAI_NEWER_MSIX"))
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>C</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>
+<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>
+</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+		case r.URL.Path == "/fe3/secured":
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>
+<FileLocation><Url>` + srv.URL + `/cdn/old-codex.msix</Url></FileLocation>
+</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		case r.URL.Path == "/cdn/old-codex.msix":
+			fe3BinaryHits++
+			_, _ = w.Write([]byte("OLD_FE3_MSIX"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("Upgrade routes to newer OpenAI versioned MSIX without touching stale FE3 binary", func(t *testing.T) {
+		fe3BinaryHits, oaiVersionedHits, oaiManifestOK = 0, 0, true
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1201.5006.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelOpenAICDN {
+			t.Fatalf("got res=%+v err=%v, want openai-cdn", res, err)
+		}
+		if oaiVersionedHits != 1 || fe3BinaryHits != 0 {
+			t.Fatalf("hits: oaiVersioned=%d fe3Binary=%d, want 1 and 0", oaiVersionedHits, fe3BinaryHits)
+		}
+	})
+
+	t.Run("Upgrade skips stale FE3 package when FE3 version is not newer than installed", func(t *testing.T) {
+		fe3BinaryHits, oaiVersionedHits, oaiManifestOK = 0, 0, false
+		var openedStore bool
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1201.5006.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+			OpenStoreFn:        func(string) error { openedStore = true; return nil },
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
+			t.Fatalf("expected stale FE3 skipped and cascaded to store-launch, got res=%+v err=%v", res, err)
+		}
+		if fe3BinaryHits != 0 {
+			t.Fatalf("stale FE3 binary must never be downloaded during upgrade, got %d hits", fe3BinaryHits)
+		}
+	})
+}

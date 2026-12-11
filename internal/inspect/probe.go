@@ -276,7 +276,16 @@ func (r *Runner) probeNodeComponent(ctx context.Context, targetOS string, st *st
 	if managedDir != "" {
 		extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
 	}
-	if bin, ver, ok := lookFn(ctx, "node", extraDirs, "-v"); ok {
+	var (
+		bin, ver string
+		ok       bool
+	)
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		bin, ver, ok = lookFn(ctx, "node", extraDirs, "-v")
+	} else {
+		bin, ver, ok = detect.LookBestNode(ctx, extraDirs)
+	}
+	if ok {
 		res.Installed, res.Location, res.Version = true, bin, ver
 		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
 	}

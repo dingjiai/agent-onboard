@@ -186,6 +186,21 @@ func TestInspectDeviceEnvStateAndFlatTargets(t *testing.T) {
 	}))
 	defer npmSrv.Close()
 
+	baseRT := npmSrv.Client().Transport
+	isolatedClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host != strings.TrimPrefix(npmSrv.URL, "http://") {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       http.NoBody,
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}
+			return baseRT.RoundTrip(req)
+		}),
+	}
+
 	var out, errOut bytes.Buffer
 	ok := true
 	eng := &Engine{
@@ -193,7 +208,7 @@ func TestInspectDeviceEnvStateAndFlatTargets(t *testing.T) {
 		UI:          ui.NewPrinter(strings.NewReader(""), &out, &errOut),
 		AppHome:     appHome,
 		NpmRegistry: npmSrv.URL,
-		HTTPClient:  npmSrv.Client(),
+		HTTPClient:  isolatedClient,
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
 			codex.NewApp(),

@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netprobe"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -86,45 +87,46 @@ type UninstallOptions struct {
 
 // Engine is the thin top-level coordinator composing inspect, setup, cfgflow, netprobe, and launch.
 type Engine struct {
-	Version              string
-	UI                   *ui.Printer
-	Registry             *agent.Registry
-	AppHome              string
-	AgentHomes           map[string]string
-	AgentHomeRoot        string
-	HTTPClient           *http.Client
-	NodeMirrorBase       string
-	GitMirrorBase        string
-	GitSHA256Override    string
-	PwshMirrorBase       string
-	PwshSHA256Override   string
-	NpmRegistry          string
-	UpdateBaseURL        string
-	UpdateBases          []string
-	UpdateManifestURL    string
-	AllowLoopbackHTTP    bool
-	PathStore            install.PathStore
-	MachinePathStore     install.PathStore
-	Runner               install.CommandRunner
-	GitExtractFn         func(ctx context.Context, sfxExe, stageDir string) error
-	LaunchWorkspaceFn    func(req WorkspaceLaunchRequest) error
-	LaunchAppFn          func(ctx context.Context, location string) error
-	LoginExecFn          func(ctx context.Context, bin string, args []string, env []string) error
-	DaemonStopFn         func(ctx context.Context, bin string, args []string, env []string) error
-	NetworkProbeFn       func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
-	ProbeComponentFn     func(ctx context.Context, componentID string) (ComponentProbeResult, bool)
-	DetectOpts           *detect.Options
-	ProxyOverride        *netutil.ProxyConfig
-	EnvAuditFn           func(appHome, targetHome string) detect.EnvAudit
-	LookupEnvFn          func(name string) string
-	NowFn                func() time.Time
-	ExePathFn            func() (string, error)
-	BundlePaths          *BundlePathHooks
-	ConfigWriterFn       func(home string) config.Writer
-	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
-	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
-	StoreAppInstallerFn  func(ctx context.Context, componentID string) (channel string, detail string, err error)
-	DetectAppxFn         func(ctx context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool)
+	Version                   string
+	UI                        *ui.Printer
+	Registry                  *agent.Registry
+	AppHome                   string
+	AgentHomes                map[string]string
+	AgentHomeRoot             string
+	HTTPClient                *http.Client
+	NodeMirrorBase            string
+	GitMirrorBase             string
+	GitSHA256Override         string
+	PwshMirrorBase            string
+	PwshSHA256Override        string
+	NpmRegistry               string
+	UpdateBaseURL             string
+	UpdateBases               []string
+	UpdateManifestURL         string
+	AllowLoopbackHTTP         bool
+	PathStore                 install.PathStore
+	MachinePathStore          install.PathStore
+	Runner                    install.CommandRunner
+	GitExtractFn              func(ctx context.Context, sfxExe, stageDir string) error
+	LaunchWorkspaceFn         func(req WorkspaceLaunchRequest) error
+	LaunchAppFn               func(ctx context.Context, location string) error
+	LoginExecFn               func(ctx context.Context, bin string, args []string, env []string) error
+	DaemonStopFn              func(ctx context.Context, bin string, args []string, env []string) error
+	NetworkProbeFn            func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
+	ProbeComponentFn          func(ctx context.Context, componentID string) (ComponentProbeResult, bool)
+	DetectOpts                *detect.Options
+	ProxyOverride             *netutil.ProxyConfig
+	EnvAuditFn                func(appHome, targetHome string) detect.EnvAudit
+	LookupEnvFn               func(name string) string
+	NowFn                     func() time.Time
+	ExePathFn                 func() (string, error)
+	BundlePaths               *BundlePathHooks
+	ConfigWriterFn            func(home string) config.Writer
+	DeferredSelfDeleteFn      func(exePath, binDir, appHome string) error
+	CodexAppInstallerFn       func(ctx context.Context) (channel string, detail string, err error)
+	StoreAppInstallerFn       func(ctx context.Context, componentID string) (channel string, detail string, err error)
+	CodexAppVersionResolverFn func(ctx context.Context) (msstore.RemoteVersionInfo, error)
+	DetectAppxFn              func(ctx context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool)
 
 	defaultsMu   sync.Mutex
 	lockMu       sync.Mutex
@@ -410,7 +412,8 @@ func (e *Engine) setupRunner() *setup.Runner {
 		PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner, GitExtractFn: e.GitExtractFn,
 		DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn,
 		DeferredSelfDeleteFn: e.DeferredSelfDeleteFn, CodexAppInstallerFn: e.CodexAppInstallerFn, StoreAppInstallerFn: e.StoreAppInstallerFn,
-		WithLock: e.withInstanceLock, EmitProxyOnce: e.emitProxyNoticeOnce,
+		CodexAppVersionResolverFn: e.CodexAppVersionResolverFn,
+		WithLock:                  e.withInstanceLock, EmitProxyOnce: e.emitProxyNoticeOnce,
 		PreflightFn: func(ctx context.Context, id string) (*detect.Report, map[string]*agent.DetectResult, error) {
 			rep, dets, _, err := e.inspectRunner().CollectDoctor(ctx, DoctorOptions{Agent: id})
 			return rep, dets, err
@@ -421,7 +424,10 @@ func (e *Engine) setupRunner() *setup.Runner {
 		},
 		ProbeComponentFn: func(ctx context.Context, id string) setup.ComponentProbe {
 			pr := e.inspectRunner().ProbeComponent(ctx, id)
-			return setup.ComponentProbe{Installed: pr.Installed, Managed: pr.Managed, Version: pr.Version, Location: pr.Location}
+			return setup.ComponentProbe{
+				Installed: pr.Installed, Managed: pr.Managed, Version: pr.Version,
+				Location: pr.Location, PackageFullName: pr.PackageFullName, BundleVersion: pr.BundleVersion,
+			}
 		},
 	}
 }

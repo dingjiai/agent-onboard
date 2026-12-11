@@ -46,9 +46,17 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 	r.emitProxy(proxyCfg)
 	dlClient := r.httpClientFor(0, proxyCfg)
 
+	var installedVer string
+	if r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
+			installedVer = strings.TrimSpace(pr.Version)
+		}
+	}
+
 	base := msstore.StoreAppInstaller{
 		AppHome: r.AppHome, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
-		HTTPClient: dlClient, Runner: r.CmdRunner,
+		InstalledVersion: installedVer,
+		HTTPClient:       dlClient, Runner: r.CmdRunner,
 		Progress: r.progressLogger(i18n.Tf("%s 下载进度", "%s download progress", displayName)),
 		LogInfo:  func(msg string) { r.UI.Info(msg) }, LogWarn: func(msg string) { r.UI.Warn(msg) },
 	}

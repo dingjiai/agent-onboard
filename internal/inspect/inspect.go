@@ -97,6 +97,7 @@ type ComponentStatus struct {
 	Driver          string `json:"driver"`
 	Installed       bool   `json:"installed"`
 	Managed         bool   `json:"managed"`
+	DynamicRemote   bool   `json:"dynamic_remote"`
 	Version         string `json:"version,omitempty"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
@@ -111,6 +112,7 @@ type ComponentDepStatus struct {
 	Name            string `json:"name"`
 	Installed       bool   `json:"installed"`
 	Managed         bool   `json:"managed"`
+	DynamicRemote   bool   `json:"dynamic_remote"`
 	Version         string `json:"version,omitempty"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
@@ -290,12 +292,14 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		pr := probes[spec.ID]
 		cs := ComponentStatus{
 			ID: spec.ID, Name: spec.DisplayName, Role: string(spec.Role), Driver: string(spec.Driver),
-			Installed: pr.Installed, Managed: pr.Managed, Version: catalog.NormalizeVersion(pr.Version),
+			Installed: pr.Installed, Managed: pr.Managed, DynamicRemote: spec.DynamicRemoteVer, Version: catalog.NormalizeVersion(pr.Version),
 			Location: strings.TrimSpace(pr.Location), PackageFullName: strings.TrimSpace(pr.PackageFullName), BundleVersion: strings.TrimSpace(pr.BundleVersion),
 		}
-		if pinned := catalog.NormalizeVersion(spec.PinnedVersion); pinned != "" {
-			cs.LatestVersion = pinned
-			cs.UpdateAvailable = cs.Installed && cs.Version != "" && catalog.IsUpdateAvailable(cs.Version, pinned)
+		if !spec.DynamicRemoteVer {
+			if pinned := catalog.NormalizeVersion(spec.PinnedVersion); pinned != "" {
+				cs.LatestVersion = pinned
+				cs.UpdateAvailable = cs.Installed && cs.Version != "" && catalog.IsUpdateAvailable(cs.Version, pinned)
+			}
 		}
 		summary.Components[spec.ID] = cs
 	}
@@ -371,7 +375,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				}
 				c := summary.Components[reqDep.ComponentID]
 				ts.RequiredDeps = append(ts.RequiredDeps, ComponentDepStatus{
-					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
+					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed, DynamicRemote: spec.DynamicRemoteVer,
 					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
 					MinVersion: reqDep.MinVersion, MeetsMin: c.Installed && catalog.MeetsMinVersion(c.Version, reqDep.MinVersion), Location: c.Location,
 				})
@@ -383,7 +387,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				}
 				c := summary.Components[recDep.ComponentID]
 				ts.RecommendedDeps = append(ts.RecommendedDeps, ComponentDepStatus{
-					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
+					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed, DynamicRemote: spec.DynamicRemoteVer,
 					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
 					MeetsMin: c.Installed, Location: c.Location, Reason: recDep.Reason(),
 				})
@@ -640,8 +644,9 @@ func (r *Runner) fetchRemoteComponentUpdate(
 			nodeCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 			defer cancel()
 			if ver, err := install.FetchLatestNodeLTSVersion(nodeCtx, client, r.NodeMirrorBase, spec.Mirrors, targetOS, r.resolvedTargetArch()); err == nil && ver != "" {
-				return ver, pr.Installed && catalog.IsUpdateAvailable(pr.Version, ver)
+				return ver, pr.Installed && pr.Managed && catalog.IsUpdateAvailable(pr.Version, ver)
 			}
+			return "", false
 		}
 	}
 	pinned := catalog.NormalizeVersion(spec.PinnedVersion)

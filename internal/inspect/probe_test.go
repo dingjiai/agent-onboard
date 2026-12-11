@@ -130,14 +130,59 @@ func TestFetchRemoteNodeLTSAndOfflineFallback(t *testing.T) {
 
 	nodeSpec, _ := catalog.GetComponent(catalog.ComponentNode)
 	r := &Runner{NodeMirrorBase: srv.URL + "/node", HTTPClient: srv.Client()}
-	ver, avail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Version: "24.14.0"}, srv.Client(), nil, "windows")
+
+	// Managed outdated Node reports update available against dynamic LTS.
+	ver, avail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "24.14.0"}, srv.Client(), nil, "windows")
 	if ver != "28.2.0" || !avail {
-		t.Fatalf("dynamic Node LTS = (%q, %v), want (28.2.0, true)", ver, avail)
+		t.Fatalf("managed dynamic Node LTS = (%q, %v), want (28.2.0, true)", ver, avail)
 	}
 
+	// External compliant Node still returns latest remote version for display, but UpdateAvailable=false.
+	extVer, extAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "22.14.0"}, srv.Client(), nil, "windows")
+	if extVer != "28.2.0" || extAvail {
+		t.Fatalf("external dynamic Node LTS = (%q, %v), want (28.2.0, false)", extVer, extAvail)
+	}
+
+	// Offline/failed Node mirror returns empty LatestVersion and UpdateAvailable=false (no fake pinned fallback).
 	rOffline := &Runner{NodeMirrorBase: srv.URL + "/missing", HTTPClient: srv.Client()}
-	fbVer, fbAvail := rOffline.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Version: "22.0.0"}, srv.Client(), nil, "windows")
-	if fbVer != catalog.NormalizeVersion(nodeSpec.PinnedVersion) || !fbAvail {
-		t.Fatalf("offline Node fallback = (%q, %v), want (%q, true)", fbVer, fbAvail, catalog.NormalizeVersion(nodeSpec.PinnedVersion))
+	fbVer, fbAvail := rOffline.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: true, Version: "22.0.0"}, srv.Client(), nil, "windows")
+	if fbVer != "" || fbAvail {
+		t.Fatalf("offline Node fallback = (%q, %v), want (\"\", false)", fbVer, fbAvail)
+	}
+}
+
+func TestProbeNodeComponentUsesLookBestNodeWhenReportIsNil(t *testing.T) {
+	root := t.TempDir()
+	oldDir := filepath.Join(root, "node-old")
+	newDir := filepath.Join(root, "node-new")
+	for _, d := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFakeNode := func(dir, ver string) string {
+		if runtime.GOOS == "windows" {
+			p := filepath.Join(dir, "node.cmd")
+			_ = os.WriteFile(p, []byte("@echo off\r\necho "+ver+"\r\n"), 0o755)
+			return p
+		}
+		p := filepath.Join(dir, "node")
+		_ = os.WriteFile(p, []byte("#!/bin/sh\necho "+ver+"\n"), 0o755)
+		return p
+	}
+	_ = writeFakeNode(oldDir, "v16.20.2")
+	bestBin := writeFakeNode(newDir, "v22.14.0")
+	t.Setenv("PATH", oldDir+string(os.PathListSeparator)+newDir)
+
+	r := &Runner{AppHome: filepath.Join(root, "app")}
+	pr := r.ProbeComponent(context.Background(), catalog.ComponentNode)
+	if !pr.Installed || pr.Managed {
+		t.Fatalf("expected external installed node, got %+v", pr)
+	}
+	if pr.Version != "22.14.0" {
+		t.Fatalf("ProbeComponent(node).Version = %q, want 22.14.0 via LookBestNode", pr.Version)
+	}
+	if !strings.EqualFold(filepath.Clean(pr.Location), filepath.Clean(bestBin)) {
+		t.Fatalf("ProbeComponent(node).Location = %q, want %q", pr.Location, bestBin)
 	}
 }

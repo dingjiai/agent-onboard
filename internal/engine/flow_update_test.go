@@ -14,8 +14,11 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -188,6 +191,110 @@ func TestUpdateInstalledCLIsIncrementalAndSkipAndExternal(t *testing.T) {
 		}
 		if npmCalls.Load() != 1 {
 			t.Fatalf("expected RunUpdate to still upgrade managed CLI despite self-update failure, got npmCalls=%d", npmCalls.Load())
+		}
+	})
+}
+
+func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	t.Run("upgrades managed codex-app automatically", func(t *testing.T) {
+		appHome := t.TempDir()
+		st := state.New("0.6.0-test")
+		tg := st.EnsureTarget(catalog.ComponentCodexApp)
+		tg.InstallKind = state.InstallKindMSStore
+		tg.ManagedInstall = true
+		tg.PackageName = catalog.AppxNameCodexApp
+		if err := state.Save(appHome, st); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		var appInstallHits atomic.Int32
+		eng := &Engine{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:      agent.NewRegistry(codex.NewApp()),
+			AppHome:       appHome,
+			ProxyOverride: &direct,
+			DetectOpts: &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			},
+			DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				if opts.ExactName == catalog.AppxNameCodexApp {
+					return detect.AppxPackageInfo{
+						PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+						PackageName:     "OpenAI.Codex",
+						ArchVersion:     "26.1201.5006.0",
+					}, true
+				}
+				return detect.AppxPackageInfo{}, false
+			},
+			CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
+				return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
+			},
+			CodexAppInstallerFn: func(context.Context) (string, string, error) {
+				appInstallHits.Add(1)
+				return string(msstore.ChannelOpenAICDN), "upgraded to 26.1209.2433.0", nil
+			},
+		}
+
+		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		if err != nil {
+			t.Fatalf("UpdateInstalledCLIs failed: %v", err)
+		}
+		if len(items) != 1 || items[0].AgentID != catalog.ComponentCodexApp || !items[0].Managed || !items[0].Updated || items[0].Skipped {
+			t.Fatalf("expected updated managed codex-app item, got %+v", items)
+		}
+		if appInstallHits.Load() != 1 {
+			t.Fatalf("expected CodexAppInstallerFn called once, got %d", appInstallHits.Load())
+		}
+	})
+
+	t.Run("skips external codex-app without silent takeover", func(t *testing.T) {
+		appHome := t.TempDir()
+		var out bytes.Buffer
+		var appInstallHits atomic.Int32
+		eng := &Engine{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+			Registry:      agent.NewRegistry(codex.NewApp()),
+			AppHome:       appHome,
+			ProxyOverride: &direct,
+			DetectOpts: &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			},
+			DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				if opts.ExactName == catalog.AppxNameCodexApp {
+					return detect.AppxPackageInfo{
+						PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+						PackageName:     "OpenAI.Codex",
+						ArchVersion:     "26.1201.5006.0",
+					}, true
+				}
+				return detect.AppxPackageInfo{}, false
+			},
+			CodexAppVersionResolverFn: func(context.Context) (msstore.RemoteVersionInfo, error) {
+				return msstore.RemoteVersionInfo{Version: "26.1209.2433.0", SourceChannel: msstore.ChannelOpenAICDN}, nil
+			},
+			CodexAppInstallerFn: func(context.Context) (string, string, error) {
+				appInstallHits.Add(1)
+				return string(msstore.ChannelOpenAICDN), "should not run", nil
+			},
+		}
+
+		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		if err != nil {
+			t.Fatalf("UpdateInstalledCLIs failed: %v", err)
+		}
+		if len(items) != 1 || items[0].AgentID != catalog.ComponentCodexApp || items[0].Managed || !items[0].Available || !items[0].Skipped || items[0].Updated {
+			t.Fatalf("expected skipped external codex-app item, got %+v", items)
+		}
+		if appInstallHits.Load() != 0 {
+			t.Fatalf("external codex-app must NEVER be silently taken over, got %d install calls", appInstallHits.Load())
 		}
 	})
 }
