@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"runtime"
@@ -108,6 +109,7 @@ type Engine struct {
 	LaunchWorkspaceFn    func(req WorkspaceLaunchRequest) error
 	LaunchAppFn          func(ctx context.Context, location string) error
 	LoginExecFn          func(ctx context.Context, bin string, args []string, env []string) error
+	DaemonStopFn         func(ctx context.Context, bin string, args []string, env []string) error
 	NetworkProbeFn       func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
 	ProbeComponentFn     func(ctx context.Context, componentID string) (ComponentProbeResult, bool)
 	DetectOpts           *detect.Options
@@ -390,7 +392,7 @@ func (e *Engine) launchRunner() *launch.Runner {
 		UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, TargetOS: e.resolvedTargetOS(), TargetArch: e.resolvedTargetArch(),
 		PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner, DetectOpts: e.DetectOpts,
 		ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, DesktopDirFn: desktopFn, UserHomeDirFn: homeFn,
-		LaunchWorkspaceFn: e.LaunchWorkspaceFn, LaunchAppFn: e.LaunchAppFn, LoginExecFn: e.LoginExecFn,
+		LaunchWorkspaceFn: e.LaunchWorkspaceFn, LaunchAppFn: e.LaunchAppFn, LoginExecFn: e.LoginExecFn, DaemonStopFn: e.DaemonStopFn,
 		ProbeComponentFn: func(ctx context.Context, id string) launch.TargetProbe {
 			pr := e.inspectRunner().ProbeComponent(ctx, id)
 			return launch.TargetProbe{Installed: pr.Installed, Managed: pr.Managed, Version: pr.Version, Location: pr.Location}
@@ -513,35 +515,64 @@ func (e *Engine) UpdateInstalledCLIs(ctx context.Context, checkOnly bool) (items
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	return e.withDefaults(func() error { return e.setupRunner().RunUpdate(ctx, opts) })
 }
+func (e *Engine) stopCodexDaemonIfNeeded(ctx context.Context, adapter agent.Adapter) {
+	if adapter == nil || authScopeForAdapter(adapter) != catalog.AuthScopeCodex {
+		return
+	}
+	// Host-machine protection (testing hygiene): when Codex config home is redirected
+	// to an isolated test directory (via AgentHomes / AgentHomeRoot) and no DaemonStopFn
+	// mock is injected, never shell out to the host machine's real `codex` daemon.
+	if e.DaemonStopFn == nil && strings.TrimSpace(agent.ResolveConfigHomeOverride(e.AgentHomes, e.AgentHomeRoot, catalog.ComponentCodexCLI)) != "" {
+		return
+	}
+	e.launchRunner().StopCodexDaemonBestEffort(ctx)
+}
+
 func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*config.WriteResult, error) {
 	a, err := e.resolveFor(req.Agent)
 	if err != nil {
 		return nil, err
 	}
-	return e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
+	res, err := e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
 		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model, AuthMode: req.AuthMode,
 	})
+	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
+		e.stopCodexDaemonIfNeeded(ctx, a)
+	}
+	return res, err
 }
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	a, err := e.resolveFor(opts.Agent)
 	if err != nil {
 		return err
 	}
-	return e.cfgflowRunner().RunConfigure(ctx, a, opts)
+	if err := e.cfgflowRunner().RunConfigure(ctx, a, opts); err != nil {
+		return err
+	}
+	e.stopCodexDaemonIfNeeded(ctx, a)
+	return nil
 }
 func (e *Engine) ActivateOfficialAuth(ctx context.Context, agentID string) (*AuthSwitchResult, error) {
 	a, err := e.lookupFor(agentID)
 	if err != nil {
 		return nil, err
 	}
-	return e.cfgflowRunner().ActivateOfficialAuth(ctx, a)
+	res, err := e.cfgflowRunner().ActivateOfficialAuth(ctx, a)
+	if err == nil && res != nil && res.CleanedConflict {
+		e.stopCodexDaemonIfNeeded(ctx, a)
+	}
+	return res, err
 }
 func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*AuthSwitchResult, error) {
 	a, err := e.lookupFor(agentID)
 	if err != nil {
 		return nil, err
 	}
-	return e.cfgflowRunner().ActivateSavedAPIKey(ctx, a)
+	res, err := e.cfgflowRunner().ActivateSavedAPIKey(ctx, a)
+	if err == nil {
+		e.stopCodexDaemonIfNeeded(ctx, a)
+	}
+	return res, err
 }
 func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOptions) (*TestConfigResult, error) {
 	a, err := e.resolveFor(req.Agent)
@@ -579,6 +610,84 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (dir strin
 }
 func (e *Engine) LaunchTarget(ctx context.Context, targetID string) (string, error) {
 	return e.LaunchClient(ctx, targetID, targetID)
+}
+
+// LaunchTargetWithMode reconciles the target's active on-disk credential mode ("oauth" or
+// "api_key") before launching the client. Empty launchMode preserves pure launcher semantics.
+func (e *Engine) LaunchTargetWithMode(ctx context.Context, targetID, launchMode string) (string, bool, error) {
+	mode := strings.ToLower(strings.TrimSpace(launchMode))
+	if mode == "" {
+		target, err := e.LaunchTarget(ctx, targetID)
+		return target, false, err
+	}
+	a, err := e.lookupFor(targetID)
+	if err != nil {
+		return "", false, err
+	}
+	meta := a.Meta()
+	cfg := e.cfgflowRunner()
+	switched := false
+
+	switch mode {
+	case "oauth":
+		st, ok := cfg.InspectAuth(a)
+		if !ok || !st.OAuthPresent {
+			return "", false, &ui.UserError{
+				Title: i18n.Tf("未检测到本地 %s 官方账号凭证", "No local %s official OAuth session found", meta.DisplayName),
+				Cause: i18n.T("当前机器尚未完成官方账号登录，无法以官方模式启动。", "Official OAuth credentials are not present on disk yet."),
+				Fix:   []string{i18n.T("请先点击上方「官方账号登录」完成授权后再启动。", "Complete Official Account Login above before launching.")},
+			}
+		}
+		if st.State != config.CredOfficialOAuth {
+			swRes, swErr := e.ActivateOfficialAuth(ctx, targetID)
+			if swErr != nil {
+				return "", false, swErr
+			}
+			if swRes != nil {
+				switched = swRes.CleanedConflict
+				st = swRes.AuthStatus
+			}
+		}
+		if st.State == config.CredConflict {
+			reason := strings.TrimSpace(st.ConflictReason)
+			if reason == "" {
+				reason = i18n.T("检测到系统/进程环境变量与官方 OAuth 冲突，请先清理冲突环境变量后再启动。", "Conflicting OS/process environment variables prevent clean official OAuth launch; remove them first.")
+			}
+			return "", switched, &ui.UserError{
+				Title: i18n.Tf("%s 存在凭证冲突，已中止启动", "%s has conflicting credentials; launch aborted", meta.DisplayName),
+				Cause: reason,
+				Fix:   []string{i18n.T("请先清理上述冲突环境变量并重启终端后重试。", "Remove the conflicting environment variable(s) and reopen your terminal, then try again.")},
+			}
+		}
+	case "api_key":
+		st, _ := cfg.InspectAuth(a)
+		if st.State != config.CredAPIKey {
+			swRes, swErr := e.ActivateSavedAPIKey(ctx, targetID)
+			if swErr != nil {
+				return "", false, swErr
+			}
+			switched = true
+			if swRes != nil {
+				st = swRes.AuthStatus
+			}
+		}
+		if st.State == config.CredConflict {
+			reason := strings.TrimSpace(st.ConflictReason)
+			if reason == "" {
+				reason = i18n.T("检测到凭证冲突，无法以 API Key 模式启动，请先清理冲突配置。", "Conflicting credentials prevent API Key mode launch; resolve the conflict first.")
+			}
+			return "", switched, &ui.UserError{
+				Title: i18n.Tf("%s 存在凭证冲突，已中止启动", "%s has conflicting credentials; launch aborted", meta.DisplayName),
+				Cause: reason,
+				Fix:   []string{i18n.T("请清理冲突的 OAuth 环境变量或配置后重试。", "Remove the conflicting OAuth env vars or config and try again.")},
+			}
+		}
+	default:
+		return "", false, fmt.Errorf("unsupported launch_mode: %q", launchMode)
+	}
+
+	target, err := e.LaunchTarget(ctx, targetID)
+	return target, switched, err
 }
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (res string, err error) {
 	err = e.withDefaults(func() error { res, err = e.launchRunner().LaunchClient(ctx, agentID, clientID, false); return err })

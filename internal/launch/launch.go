@@ -3,10 +3,12 @@ package launch
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -64,6 +66,7 @@ type Runner struct {
 	LaunchWorkspaceFn func(req WorkspaceLaunchRequest) error
 	LaunchAppFn       func(ctx context.Context, location string) error
 	LoginExecFn       func(ctx context.Context, bin string, args []string, env []string) error
+	DaemonStopFn      func(ctx context.Context, bin string, args []string, env []string) error
 	ProbeComponentFn  func(ctx context.Context, componentID string) TargetProbe
 }
 
@@ -539,4 +542,47 @@ func (r *Runner) defaultLoginExec(ctx context.Context, bin string, args, env []s
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = tty(r.UI.In, os.Stdin), tty(r.UI.Out, os.Stdout), tty(r.UI.Err, os.Stderr)
 	}
 	return cmd.Run()
+}
+
+// StopCodexDaemonBestEffort silently stops any lingering Codex CLI v0.157+ background
+// app-server daemon (`codex app-server daemon stop`) with a 3s timeout and no console window
+// so updated config.toml / auth.json credentials take effect immediately on next launch.
+// Missing binaries, older CLI versions, or non-running daemons are silently ignored.
+func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	codexAdapter, err := r.lookupAgent(catalog.ComponentCodexCLI)
+	if err != nil || codexAdapter == nil {
+		return
+	}
+	det := r.DetectAgentForWorkspace(stopCtx, codexAdapter)
+	if det == nil || !det.Installed {
+		return
+	}
+	req := r.BuildWorkspaceLaunchRequest(codexAdapter, det, "")
+	env := r.BuildWorkspaceEnv(req)
+	bin := strings.TrimSpace(req.BinaryPath)
+	if bin == "" {
+		bin = strings.TrimSpace(req.BinaryName)
+	}
+	if bin == "" {
+		return
+	}
+	args := []string{"app-server", "daemon", "stop"}
+	if r.DaemonStopFn != nil {
+		_ = r.DaemonStopFn(stopCtx, bin, args, env)
+		return
+	}
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(stopCtx, bin, args, env, nil)
+	if err != nil {
+		return
+	}
+	applyHiddenWindowAttr(cmd)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	_ = cmdutil.Run(cmd)
 }

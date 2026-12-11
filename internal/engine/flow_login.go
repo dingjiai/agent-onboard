@@ -115,6 +115,9 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	res.CleanedConflict = prepRes.CleanedConflict
 	res.BackupDir = prepRes.BackupDir
 	res.Warnings = append(res.Warnings, prepRes.Warnings...)
+	if !opts.PrepareOnly && prepRes.CleanedConflict {
+		e.stopCodexDaemonIfNeeded(ctx, adapter)
+	}
 
 	// Stage 3: pure process / desktop app launch (launch).
 	var runErr error

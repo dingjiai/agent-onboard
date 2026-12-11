@@ -1,0 +1,138 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+)
+
+func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+
+	eng := newLoginTestEngine(t)
+	eng.DetectOpts = &detect.Options{
+		LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+			switch bin {
+			case "codex":
+				return `C:\managed\codex.cmd`, "0.157.0", true
+			case "claude":
+				return `C:\managed\claude.cmd`, "1.0.0", true
+			case "node":
+				return `C:\managed\node.exe`, "22.0.0", true
+			case "git":
+				return `C:\managed\git.exe`, "2.47.0", true
+			}
+			return "", "", false
+		},
+	}
+
+	daemonStops := 0
+	eng.DaemonStopFn = func(context.Context, string, []string, []string) error {
+		daemonStops++
+		return nil
+	}
+	launchedCount := 0
+	eng.LaunchWorkspaceFn = func(WorkspaceLaunchRequest) error {
+		launchedCount++
+		return nil
+	}
+	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return t.TempDir(), nil }}
+
+	// Seed Codex with API key config + OAuth tokens in auth.json.
+	codexHome := eng.AgentHomes["codex"]
+	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay.example.com/v1",
+		APIKey:  "sk-relay-launch-test",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect failed: %v", err)
+	}
+	if daemonStops != 1 {
+		t.Fatalf("expected ConfigureDirect to stop codex daemon once, got %d", daemonStops)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-acc"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Launch in oauth mode from api_key -> switches to official_oauth, stops daemon once, launches.
+	daemonStops, launchedCount = 0, 0
+	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || !switched {
+		t.Fatalf("LaunchTargetWithMode(oauth) from api_key: switched=%v err=%v", switched, err)
+	}
+	if daemonStops != 1 || launchedCount != 1 {
+		t.Fatalf("expected 1 daemon stop and 1 launch on oauth switch, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+
+	// 2. Launch in oauth mode again when already official_oauth -> NO switch, NO daemon stop.
+	daemonStops, launchedCount = 0, 0
+	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || switched {
+		t.Fatalf("LaunchTargetWithMode(oauth) already oauth: switched=%v err=%v", switched, err)
+	}
+	if daemonStops != 0 || launchedCount != 1 {
+		t.Fatalf("expected 0 daemon stops on plain launch, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+
+	// 3. Launch in oauth mode with conflicting OPENAI_API_KEY env var -> abort launch with error.
+	t.Setenv("OPENAI_API_KEY", "sk-env-conflict")
+	launchedCount = 0
+	if _, _, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
+		t.Fatalf("expected conflict error mentioning OPENAI_API_KEY, got %v", err)
+	}
+	if launchedCount != 0 {
+		t.Fatalf("must not launch client when oauth conflict remains, launchedCount=%d", launchedCount)
+	}
+	t.Setenv("OPENAI_API_KEY", "")
+
+	// 4. Launch in api_key mode from official_oauth -> restores vault profile, stops daemon once, launches.
+	daemonStops, launchedCount = 0, 0
+	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || !switched {
+		t.Fatalf("LaunchTargetWithMode(api_key) from oauth: switched=%v err=%v", switched, err)
+	}
+	if daemonStops != 1 || launchedCount != 1 {
+		t.Fatalf("expected 1 daemon stop and 1 launch on api_key switch, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+
+	// 5. Launch in api_key mode again when already api_key -> NO switch, NO daemon stop.
+	daemonStops, launchedCount = 0, 0
+	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || switched {
+		t.Fatalf("LaunchTargetWithMode(api_key) already api_key: switched=%v err=%v", switched, err)
+	}
+	if daemonStops != 0 || launchedCount != 1 {
+		t.Fatalf("expected 0 daemon stops on plain api_key launch, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+
+	// 6. Symmetric conflict check on api_key launch (Claude settings.json with CLAUDE_CODE_OAUTH_TOKEN + API key).
+	claudeHome := eng.AgentHomes["claude"]
+	cw := claude.NewClaudeWriter(claudeHome)
+	if _, err := cw.Write(config.WriteOptions{BaseURL: "https://relay.example.com", APIKey: "sk-ant-relay", Model: "claude-sonnet-4-5", TargetOS: "windows"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeHome, "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_API_KEY":"sk-ant-relay","CLAUDE_CODE_OAUTH_TOKEN":"oat-conflict"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchedCount = 0
+	if _, _, err := eng.LaunchTargetWithMode(context.Background(), "claude-cli", "api_key"); err == nil {
+		t.Fatalf("expected CredConflict error on Claude api_key launch with CLAUDE_CODE_OAUTH_TOKEN")
+	}
+	if launchedCount != 0 {
+		t.Fatalf("must not launch Claude when api_key conflict exists, launchedCount=%d", launchedCount)
+	}
+
+	// 7. Verify CodexWriter state stayed clean and isolated inside TempDir.
+	if st, err := codex.NewCodexWriter(codexHome).InspectAuth(); err != nil || st.State != config.CredAPIKey {
+		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
+	}
+}

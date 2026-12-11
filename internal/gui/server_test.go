@@ -894,17 +894,27 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	html := string(indexHTML)
 	for _, reqID := range []string{
 		`id="regConflictBar"`, `id="btnCopyRegCmd"`,
-		`id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnActivateOfficial"`, `id="btnActivateAPIKey"`, `id="btnRecoverAPIKey"`,
+		`id="authModeSeg"`, `id="btnOfficialLogin"`,
 		`id="btnLaunchClient"`, `id="cfgBadge"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
 			t.Fatalf("index.html missing expected element %s", reqID)
 		}
 	}
-	for _, removedID := range []string{`id="netCard"`, `id="btnNetProbe"`, `id="btnSaveNet"`} {
+	for _, removedID := range []string{
+		`id="netCard"`, `id="btnNetProbe"`, `id="btnSaveNet"`,
+		`id="btnActivateOfficial"`, `id="btnActivateAPIKey"`, `id="btnRecoverAPIKey"`,
+		`id="savedVaultRow"`, `id="oauthRecoverNote"`,
+	} {
 		if strings.Contains(html, removedID) {
-			t.Fatalf("index.html must not contain removed network element %s", removedID)
+			t.Fatalf("index.html must not contain removed element %s", removedID)
 		}
+	}
+	if !strings.Contains(html, "Free / Plus / Pro / Team") {
+		t.Fatalf("index.html Codex official login copy must mention Free / Plus / Pro / Team")
+	}
+	if strings.Contains(html, "Claude 官方订阅账号（Free") || strings.Contains(html, "Claude subscription (Free") {
+		t.Fatalf("index.html Claude official login copy must NOT claim Free tier support")
 	}
 
 	// 1. Unauthorized POST to /api/login must return 401.
@@ -1007,20 +1017,22 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("/api/inspect missing saved_profile summary: %s", string(rawInsp2))
 	}
 
-	_, rawActKey, bodyActKey := postJSON("/api/auth/activate-apikey", map[string]any{"target_id": "codex-cli"})
-	if bodyActKey["ok"] != true {
-		t.Fatalf("expected /api/auth/activate-apikey ok=true, got %s", rawActKey)
+	// 6b. Removed /api/auth/activate-* dead routes must return 404.
+	if stDel, _, _ := postJSON("/api/auth/activate-official", map[string]any{"target_id": "codex-cli"}); stDel != http.StatusNotFound {
+		t.Fatalf("expected removed /api/auth/activate-official to return 404, got %d", stDel)
 	}
-	_, rawActOff, bodyActOff := postJSON("/api/auth/activate-official", map[string]any{"target_id": "codex-cli"})
-	if bodyActOff["ok"] != true {
-		t.Fatalf("expected /api/auth/activate-official ok=true, got %s", rawActOff)
+	if stDel, _, _ := postJSON("/api/auth/activate-apikey", map[string]any{"target_id": "codex-cli"}); stDel != http.StatusNotFound {
+		t.Fatalf("expected removed /api/auth/activate-apikey to return 404, got %d", stDel)
 	}
 
-	// 7. /api/login without prepare_only: deterministic network gate checks + spawn window on US exit.
+	// 7. /api/workspace with launch_mode ("api_key" / "oauth") switches cleanly and rejects invalid modes.
 	var launchedReq *engine.WorkspaceLaunchRequest
 	srv.eng.DetectOpts.LookToolFn = func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
-		if bin == "codex" {
-			return filepath.Join(srv.eng.AppHome, "codex.cmd"), "0.1.0", true
+		switch bin {
+		case "codex":
+			return filepath.Join(srv.eng.AppHome, "codex.cmd"), "0.157.0", true
+		case "node":
+			return filepath.Join(srv.eng.AppHome, "node.exe"), "22.0.0", true
 		}
 		return "", "", false
 	}
@@ -1029,6 +1041,21 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		launchedReq = &cp
 		return nil
 	}
+
+	if stBad, _, _ := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "invalid"}); stBad != http.StatusBadRequest {
+		t.Fatalf("expected invalid launch_mode to return 400, got %d", stBad)
+	}
+	_, rawWsKey, bodyWsKey := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "api_key"})
+	if bodyWsKey["ok"] != true || bodyWsKey["switched"] != true {
+		t.Fatalf("expected /api/workspace(api_key) ok=true switched=true, got %s", rawWsKey)
+	}
+	_, rawWsOff, bodyWsOff := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "oauth"})
+	if bodyWsOff["ok"] != true || bodyWsOff["switched"] != true {
+		t.Fatalf("expected /api/workspace(oauth) ok=true switched=true, got %s", rawWsOff)
+	}
+
+	// 8. /api/login without prepare_only: deterministic network gate checks + spawn window on US exit.
+	launchedReq = nil
 
 	// 7a. Unreachable endpoint -> blocked without spawning window.
 	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {

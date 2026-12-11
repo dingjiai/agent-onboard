@@ -179,8 +179,6 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
-	mux.HandleFunc("/api/auth/activate-official", s.withAuth(http.MethodPost, s.handleActivateOfficial))
-	mux.HandleFunc("/api/auth/activate-apikey", s.withAuth(http.MethodPost, s.handleActivateAPIKey))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
@@ -826,35 +824,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleActivateAuth(w http.ResponseWriter, r *http.Request, activate func(context.Context, string) (*engine.AuthSwitchResult, error)) {
-	var req targetIDReq
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	targetID := catalog.ResolveAlias(req.TargetID)
-	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		res, err := activate(r.Context(), targetID)
-		if err != nil {
-			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
-		if res != nil {
-			for i, warn := range res.Warnings {
-				res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
-			}
-		}
-		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
-}
-
-func (s *Server) handleActivateOfficial(w http.ResponseWriter, r *http.Request) {
-	s.handleActivateAuth(w, r, s.eng.ActivateOfficialAuth)
-}
-
-func (s *Server) handleActivateAPIKey(w http.ResponseWriter, r *http.Request) {
-	s.handleActivateAuth(w, r, s.eng.ActivateSavedAPIKey)
-}
-
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID string `json:"target_id"`
@@ -871,18 +840,31 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
-	var req targetIDReq
+	var req struct {
+		TargetID   string `json:"target_id"`
+		LaunchMode string `json:"launch_mode"`
+	}
 	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.LaunchMode))
+	if mode != "" && mode != "oauth" && mode != "api_key" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid launch_mode"})
 		return
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		target, err := s.eng.LaunchTarget(r.Context(), targetID)
+		target, switched, err := s.eng.LaunchTargetWithMode(r.Context(), targetID, mode)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "workspace_dir": target, "target": target})
+		writeJSON(rw, http.StatusOK, map[string]any{
+			"ok":            true,
+			"workspace_dir": target,
+			"target":        target,
+			"switched":      switched,
+		})
 	})
 }
 
