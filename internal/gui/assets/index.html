@@ -1269,7 +1269,7 @@ html[lang="en"] .env-k { min-width: 78px; }
 
     // Card 1 Header Action: Novice One-Click button (bound strictly to env_state)
     const envBtn = $('btnEnvAction');
-    envBtn.className = 'btn';
+    envBtn.className = 'btn hdr-pill';
     delete envBtn.dataset.variant;
     const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
     if (envState === 'missing') {

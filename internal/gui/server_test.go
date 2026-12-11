@@ -1229,6 +1229,7 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"id=\"btnAdvOptions\"",
 		"hasAdvConfig",
 		"scheduleStatusFade",
+		"envBtn.className = 'btn hdr-pill'",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
