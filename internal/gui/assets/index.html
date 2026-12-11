@@ -17,8 +17,8 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .win-btn { width: 42px; height: 40px; border: 0; background: transparent; color: var(--muted-foreground); display: grid; place-items: center; cursor: pointer; font-size: 14px; transition: background .12s, color .12s; }
 .win-btn:hover, .win-btn.is-active { background: var(--accent); color: var(--foreground); }
 .win-close:hover { background: #e81123; color: #fff; }
-.workspace { flex: 1; overflow-y: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 7px; }
-.view { display: flex; flex-direction: column; gap: 7px; }
+.workspace { flex: 1; overflow-y: auto; padding: 6px 14px; display: flex; flex-direction: column; gap: 6px; }
+.view { display: flex; flex-direction: column; gap: 6px; }
 .view[hidden], [hidden] { display: none !important; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -53,13 +53,17 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .btn-update-accent { border-color: #f59e0b !important; color: #b45309 !important; background: #fffbeb !important; font-weight: 600; }
 .btn-update-accent:hover:not(:disabled) { background: #fef3c7 !important; }
 .btn-installed { border-color: #a7f3d0 !important; color: #047857 !important; background: #ecfdf5 !important; opacity: .9 !important; cursor: default !important; }
-.compact-card { gap: 6px; padding: 9px 12px; }
+.rec-pill { height: 21px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; line-height: 1; transition: background .12s, border-color .12s; }
+.rec-pill:hover:not(:disabled) { border-color: var(--primary); background: var(--accent); }
+.rec-pill:disabled { opacity: .6; cursor: default; }
+.tier-tag { font-size: 10.5px; font-weight: 400; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted-foreground); background: var(--muted); }
+.compact-card { gap: 5px; padding: 8px 11px; }
 .compact-card > header, .compact-card > section, .compact-card > footer { padding: 0; }
 .reg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.35; }
 .reg-bar-text { min-width: 0; flex: 1; word-break: break-all; }
 .oauth-note { padding: 6px 8px; border-radius: var(--radius); background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 11.5px; line-height: 1.4; }
-.env-line { display: flex; align-items: center; gap: 8px; min-height: 22px; }
-.env-k { font-size: 12px; color: var(--muted-foreground); min-width: 52px; width: auto; white-space: nowrap; flex-shrink: 0; }
+.env-line { display: flex; align-items: center; gap: 7px; min-height: 21px; }
+.env-k { font-size: 11.5px; color: var(--muted-foreground); min-width: 52px; width: auto; white-space: nowrap; flex-shrink: 0; }
 html[lang="en"] .env-k { min-width: 82px; }
 .muted-xs { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; }
 .key-row { display: flex; align-items: center; gap: 6px; }
@@ -117,11 +121,11 @@ html[lang="en"] .env-k { min-width: 82px; }
   <main class="workspace">
     <section class="view" id="mainView">
       <div class="top-tabs-row">
-        <div role="tablist" class="seg-track" id="agentTabs"></div>
+        <div role="tablist" class="seg-track" id="groupTabs"></div>
         <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       </div>
 
-      <div class="sub-seg" id="clientRow" hidden></div>
+      <div class="sub-seg" id="targetRow"></div>
 
       <div class="reg-bar" id="regConflictBar" hidden>
         <span class="reg-bar-text" id="regConflictText"></span>
@@ -136,10 +140,14 @@ html[lang="en"] .env-k { min-width: 82px; }
             <button class="btn" data-size="sm" id="btnEnvAction" data-i18n="env.install">点击安装</button>
           </div>
         </header>
-        <section style="display:flex;flex-direction:column;gap:5px">
-          <div class="env-line">
-            <span class="env-k" data-i18n="env.deps">运行依赖</span>
-            <div class="row-wrap" id="depBadges"></div>
+        <section style="display:flex;flex-direction:column;gap:4px">
+          <div class="env-line" id="reqDepRow">
+            <span class="env-k" data-i18n="env.requiredDeps">必装依赖</span>
+            <div class="row-wrap" id="reqDepBadges"></div>
+          </div>
+          <div class="env-line" id="recDepRow" hidden>
+            <span class="env-k" data-i18n="env.recommendedDeps">推荐依赖</span>
+            <div class="row-wrap" id="recDepBadges"></div>
           </div>
           <div class="env-line">
             <span class="env-k" data-i18n="env.client">主程序</span>
@@ -310,6 +318,37 @@ html[lang="en"] .env-k { min-width: 82px; }
   </div>
 </dialog>
 
+<dialog class="dialog" id="recDepDialog">
+  <div style="max-width:420px;width:92vw">
+    <header style="padding-bottom:6px">
+      <div class="row-between">
+        <h2 id="recDepTitle" style="font-size:15px;margin:0"></h2>
+        <span class="badge" data-variant="outline" id="recDepStatusBadge"></span>
+      </div>
+    </header>
+    <div class="uninstall-notice" id="recDepNotice" hidden></div>
+    <section style="display:flex;flex-direction:column;gap:4px">
+      <div class="diag-kv">
+        <div class="diag-k" data-i18n="recDep.reasonLabel">推荐原因</div>
+        <div class="diag-v" id="recDepReason" style="font-size:12px;line-height:1.45"></div>
+      </div>
+      <div class="diag-kv">
+        <div class="diag-k" data-i18n="recDep.localLabel">本机状态</div>
+        <div class="diag-v" id="recDepLocal"></div>
+        <div class="muted-xs" id="recDepLocation" data-allow-copy style="word-break:break-all"></div>
+      </div>
+      <div class="diag-kv">
+        <div class="diag-k" data-i18n="recDep.targetVerLabel">目标版本</div>
+        <div class="diag-v" id="recDepTargetVer"></div>
+      </div>
+    </section>
+    <footer class="row-between" style="padding-top:8px">
+      <button class="btn" data-variant="ghost" data-size="sm" id="btnCloseRecDep" data-i18n="common.close">关闭</button>
+      <button class="btn" data-size="sm" id="btnRecDepAction" data-i18n="env.install">点击安装</button>
+    </footer>
+  </div>
+</dialog>
+
 <dialog class="dialog" id="uninstallDialog">
   <div style="max-width:440px;width:92vw">
     <header style="padding-bottom:6px">
@@ -339,9 +378,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       'nav.back': '返回',
       'common.close': '关闭',
       'env.title': '运行环境',
-      'env.deps': '运行依赖',
+      'env.requiredDeps': '必装依赖',
+      'env.recommendedDeps': '推荐依赖',
       'env.client': '主程序',
-      'env.noDeps': '免额外依赖',
+      'env.noDeps': '无需额外依赖',
+      'env.minVerReq': '需 ≥{ver}',
+      'env.sharedAuthNote': '与同组客户端共用同一认证配置',
       'env.install': '点击安装',
       'env.update': '点击更新',
       'env.installedBtn': '✓ 已安装',
@@ -349,6 +391,16 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.notInstalledSuffix': ' 未安装',
       'env.canUpdateTo': '可更新至 {ver}',
       'env.externalNote': '（外部）',
+      'recDep.statusInstalled': '✓ 已安装',
+      'recDep.statusUpdate': '↑ 可更新',
+      'recDep.statusMissing': '未安装',
+      'recDep.reasonLabel': '推荐原因',
+      'recDep.localLabel': '本机状态',
+      'recDep.targetVerLabel': '目标版本',
+      'recDep.managedTag': '托管',
+      'recDep.externalTag': '系统已有',
+      'recDep.notInstalledVal': '本机尚未安装',
+      'recDep.storeLatestFallback': '最新稳定版（Microsoft Store）',
       'cfg.title': '账号与密钥认证',
       'cfg.configured': '✓ API Key 已配置',
       'cfg.oauthConfigured': '✓ 官方账号已登录',
@@ -496,6 +548,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'uninstall.empty': '本机暂未检测到已安装的主程序或运行依赖',
       'uninstall.groupClients': '主程序',
       'uninstall.groupDeps': '运行依赖',
+      'uninstall.tierRequired': '必装',
+      'uninstall.tierRecommended': '推荐',
       'uninstall.allCanTitle': '还原全部备份并彻底卸载本工具及所有受管环境',
       'uninstall.allCannotTitle': '当前没有可清理的受管环境或配置备份',
     },
@@ -506,9 +560,12 @@ html[lang="en"] .env-k { min-width: 82px; }
       'nav.back': 'Back',
       'common.close': 'Close',
       'env.title': 'Environment',
-      'env.deps': 'Dependencies',
+      'env.requiredDeps': 'Required',
+      'env.recommendedDeps': 'Recommended',
       'env.client': 'Client',
       'env.noDeps': 'No extra dependencies',
+      'env.minVerReq': 'requires ≥{ver}',
+      'env.sharedAuthNote': 'Shares auth config with other targets in this group',
       'env.install': 'Install',
       'env.update': 'Update',
       'env.installedBtn': '✓ Installed',
@@ -516,6 +573,16 @@ html[lang="en"] .env-k { min-width: 82px; }
       'env.notInstalledSuffix': ' Not installed',
       'env.canUpdateTo': 'Update to {ver}',
       'env.externalNote': ' (External)',
+      'recDep.statusInstalled': '✓ Installed',
+      'recDep.statusUpdate': '↑ Update Available',
+      'recDep.statusMissing': 'Not Installed',
+      'recDep.reasonLabel': 'Why recommended',
+      'recDep.localLabel': 'Local status',
+      'recDep.targetVerLabel': 'Target version',
+      'recDep.managedTag': 'Managed',
+      'recDep.externalTag': 'System',
+      'recDep.notInstalledVal': 'Not installed on this machine',
+      'recDep.storeLatestFallback': 'Latest Stable (Microsoft Store)',
       'cfg.title': 'Account & Credentials',
       'cfg.configured': '✓ API Key Configured',
       'cfg.oauthConfigured': '✓ Official Account Signed In',
@@ -663,6 +730,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'uninstall.empty': 'No installed clients or runtime dependencies detected',
       'uninstall.groupClients': 'Clients',
       'uninstall.groupDeps': 'Dependencies',
+      'uninstall.tierRequired': 'Required',
+      'uninstall.tierRecommended': 'Recommended',
       'uninstall.allCanTitle': 'Restore all backups and remove this tool and all managed components',
       'uninstall.allCannotTitle': 'No managed components or backups to remove',
     },
@@ -690,10 +759,11 @@ html[lang="en"] .env-k { min-width: 82px; }
   applyStaticI18n();
 
   const state = {
-    agent: '',
-    clientByAgent: {},
-    authTabByAgent: {},
-    prevCredStateByAgent: {},
+    activeGroup: '',
+    activeTargetByGroup: {},
+    authTabByScope: {},
+    prevCredStateByScope: {},
+    activeRecDepId: '',
     lastInspectAt: 0,
     view: 'main',
     busy: false,
@@ -733,38 +803,45 @@ html[lang="en"] .env-k { min-width: 82px; }
   $('btnOpenSettings').addEventListener('click', () => setView('maint'));
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('uninstallDialog').open) {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('recDepDialog').open && !$('uninstallDialog').open) {
       e.preventDefault();
       setView('main');
     }
   });
 
-  const currentAgentObj = () => {
-    const list = state.summary?.agents || [];
-    if (!list.length) return null;
-    return list.find((a) => a.agent_id === state.agent) || list[0];
-  };
+  const allTargets = () => state.summary?.targets || [];
 
-  const currentClientObj = (ag) => {
-    const clients = ag?.clients || [];
-    if (!clients.length) {
-      return {
-        id: ag.agent_id,
-        kind: 'cli',
-        name: ag.display_name,
-        launch_label: t('cfg.openPrefix', { name: ag.display_name }),
-        installed: ag.installed,
-        version: ag.version,
-        env_state: ag.installed ? 'latest' : 'missing',
-        supports_update: true,
-        dependencies: [],
-      };
+  const targetGroups = () => {
+    const groups = [];
+    const byId = {};
+    for (const tg of allTargets()) {
+      const gid = tg.group_id || tg.target_id;
+      if (!byId[gid]) {
+        byId[gid] = { id: gid, name: tg.group_name || tg.display_name, targets: [] };
+        groups.push(byId[gid]);
+      }
+      byId[gid].targets.push(tg);
     }
-    const sel = state.clientByAgent[ag.agent_id];
-    return clients.find((c) => c.id === sel) || clients[0];
+    return groups;
   };
 
-  const agentLabel = (ag) => ag?.short_name || ag?.display_name || ag?.agent_id || '';
+  const currentTargetObj = () => {
+    const groups = targetGroups();
+    if (!groups.length) return null;
+    const grp = groups.find((g) => g.id === state.activeGroup) || groups[0];
+    const wanted = state.activeTargetByGroup[grp.id];
+    return grp.targets.find((tg) => tg.target_id === wanted) || grp.targets[0];
+  };
+
+  const scopeOf = (tg) => tg?.auth_scope || tg?.target_id || '';
+  const groupLabel = (tg) => tg?.group_name || tg?.display_name || tg?.target_id || '';
+  const targetTabLabel = (tg) => {
+    const name = tg?.display_name || tg?.target_id || '';
+    if (tg?.kind === 'cli' && !name.toLowerCase().endsWith('cli')) {
+      return `${name} CLI`;
+    }
+    return name;
+  };
 
   const updateLogToggleLabel = () => {
     $('btnToggleLog').textContent = state.logOpen ? t('log.hide') : t('log.show');
@@ -850,65 +927,88 @@ html[lang="en"] .env-k { min-width: 82px; }
     return span;
   };
 
+  const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
+
+  // Isomorphic to Go internal/catalog.ComputeTargetEnvState:
+  // RecommendedDeps NEVER affect env_state or can_launch.
+  const computeTargetEnvState = (tg) => {
+    if (!tg || !tg.installed) return { env_state: 'missing', can_launch: false };
+    const reqs = tg.required_deps || [];
+    for (const d of reqs) {
+      if (!d.installed || !d.meets_min) return { env_state: 'missing', can_launch: false };
+    }
+    const depOutdated = reqs.some((d) => Boolean(d.update_available));
+    if (tg.update_available || depOutdated) return { env_state: 'outdated', can_launch: true };
+    return { env_state: 'latest', can_launch: true };
+  };
+
+  const clearRemoteUpdates = () => {
+    Object.keys(remoteUpdates).forEach((k) => delete remoteUpdates[k]);
+  };
+
   const render = () => {
     const s = state.summary;
     if (!s) return;
     $('verBadge').textContent = s.version || 'dev';
 
-    const agents = s.agents || [];
-    if (!agents.length) return;
-    if (!state.agent || !agents.some((a) => a.agent_id === state.agent)) {
-      state.agent = agents[0].agent_id;
+    const groups = targetGroups();
+    if (!groups.length) return;
+    if (!state.activeGroup || !groups.some((g) => g.id === state.activeGroup)) {
+      state.activeGroup = groups[0].id;
     }
-    const ag = currentAgentObj();
-    const cl = currentClientObj(ag);
-    state.clientByAgent[ag.agent_id] = cl.id;
+    const grp = groups.find((g) => g.id === state.activeGroup) || groups[0];
+    const tg = currentTargetObj();
+    if (!tg) return;
+    state.activeTargetByGroup[grp.id] = tg.target_id;
+    const scope = scopeOf(tg);
 
-    // Row 1: High-contrast Agent Tabs
-    const tabList = $('agentTabs');
+    // Row 1: Group Tabs (Codex / Claude Code)
+    const tabList = $('groupTabs');
     tabList.innerHTML = '';
-    for (const a of agents) {
+    for (const g of groups) {
       const btn = document.createElement('button');
       btn.className = 'seg-pill';
       btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', a.agent_id === ag.agent_id ? 'true' : 'false');
-      btn.textContent = agentLabel(a);
+      btn.setAttribute('aria-selected', g.id === grp.id ? 'true' : 'false');
+      btn.textContent = g.name;
       btn.disabled = state.busy;
       btn.addEventListener('click', () => {
-        if (state.busy || state.agent === a.agent_id) return;
-        state.agent = a.agent_id;
-        state.dirty = false;
-        $('advDetails').open = false;
+        if (state.busy || state.activeGroup === g.id) return;
+        const prevScope = scopeOf(currentTargetObj());
+        state.activeGroup = g.id;
+        const nextTg = currentTargetObj();
+        if (scopeOf(nextTg) !== prevScope) {
+          state.dirty = false;
+          $('advDetails').open = false;
+        }
         render();
       });
       tabList.appendChild(btn);
     }
 
-    // Row 2: High-contrast Client Variant Switcher (only shown when agent offers >= 2 variants)
-    const clients = ag.clients || [];
-    const clientRow = $('clientRow');
-    if (clients.length >= 2) {
-      clientRow.hidden = false;
-      clientRow.innerHTML = '';
-      for (const c of clients) {
-        const b = document.createElement('button');
-        b.className = 'sub-pill' + (c.id === cl.id ? ' is-active' : '');
-        b.textContent = c.name;
-        b.disabled = state.busy;
-        b.addEventListener('click', () => {
-          if (state.busy || cl.id === c.id) return;
-          state.clientByAgent[ag.agent_id] = c.id;
-          render();
-        });
-        clientRow.appendChild(b);
-      }
-    } else {
-      clientRow.hidden = true;
-      clientRow.innerHTML = '';
+    // Row 2: Persistent Target Switcher (ALWAYS visible even for single-target groups -> zero vertical jump)
+    const targetRow = $('targetRow');
+    targetRow.innerHTML = '';
+    for (const item of grp.targets) {
+      const b = document.createElement('button');
+      b.className = 'sub-pill' + (item.target_id === tg.target_id ? ' is-active' : '');
+      b.textContent = targetTabLabel(item);
+      b.disabled = state.busy;
+      b.addEventListener('click', () => {
+        if (state.busy || tg.target_id === item.target_id) return;
+        const prevScope = scopeOf(tg);
+        state.activeTargetByGroup[grp.id] = item.target_id;
+        if (scopeOf(item) !== prevScope) {
+          state.dirty = false;
+          $('advDetails').open = false;
+        }
+        render();
+      });
+      targetRow.appendChild(b);
     }
 
     // Top read-only registry conflict alert bar
-    const regConflicts = ag.registry_conflicts || [];
+    const regConflicts = tg.registry_conflicts || [];
     const regBar = $('regConflictBar');
     if (regConflicts.length > 0) {
       const names = regConflicts.map((c) => `${c.scope}\\${c.name}`).join(', ');
@@ -918,43 +1018,84 @@ html[lang="en"] .env-k { min-width: 82px; }
       regBar.hidden = true;
     }
 
-    // Card 1: Runtime Environment (Dependencies row + Main Program row + Independent Launch & EnvState button)
-    const depBox = $('depBadges');
-    depBox.innerHTML = '';
-    const deps = cl.dependencies || [];
-    if (!deps.length) {
-      depBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
+    // Card 1 Row 1: Required Dependencies
+    const reqBox = $('reqDepBadges');
+    reqBox.innerHTML = '';
+    const reqDeps = tg.required_deps || [];
+    if (!reqDeps.length) {
+      reqBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
     } else {
-      for (const d of deps) {
-        if (d.ready) {
-          depBox.appendChild(makeBadge(`✓ ${d.label} ${d.detail}`, 'outline', 'badge-ok'));
-        } else if (d.warn) {
-          depBox.appendChild(makeBadge(`↑ ${d.label} ${d.detail}`, 'outline', 'badge-update'));
+      for (const d of reqDeps) {
+        if (!d.installed) {
+          reqBox.appendChild(makeBadge(`${d.name}${t('env.notInstalledSuffix')}`, 'outline'));
+        } else if (!d.meets_min) {
+          const minHint = d.min_version ? ` (${t('env.minVerReq', { ver: d.min_version })})` : '';
+          reqBox.appendChild(makeBadge(`⚠ ${d.name} ${d.version || ''}${minHint}`.trim(), 'outline', 'badge-update'));
+        } else if (d.update_available && d.latest_version) {
+          const verStr = d.version ? `${d.version} → ${d.latest_version}` : t('env.canUpdateTo', { ver: d.latest_version });
+          reqBox.appendChild(makeBadge(`↑ ${d.name} ${verStr}`, 'outline', 'badge-update'));
         } else {
-          depBox.appendChild(makeBadge(`${d.label} ${d.detail}`, 'outline'));
+          const verStr = d.version ? ` ${d.version}` : t('env.installedSuffix');
+          reqBox.appendChild(makeBadge(`✓ ${d.name}${verStr}`, 'outline', 'badge-ok'));
         }
       }
     }
 
-    const cliBox = $('clientBadges');
-    cliBox.innerHTML = '';
-    if (cl.installed) {
-      if (cl.update_available && cl.latest_version) {
-        const verStr = cl.version ? `${cl.version} → ${cl.latest_version}` : t('env.canUpdateTo', { ver: cl.latest_version });
-        const extNote = cl.managed ? '' : t('env.externalNote');
-        cliBox.appendChild(makeBadge(`↑ ${cl.name} ${verStr}${extNote}`, 'outline', 'badge-update'));
-      } else {
-        const verStr = cl.version ? ' ' + cl.version : t('env.installedSuffix');
-        cliBox.appendChild(makeBadge(`✓ ${cl.name}${verStr}`, 'outline', 'badge-ok'));
+    // Card 1 Row 2: Recommended Dependencies (clickable capsule pills -> #recDepDialog)
+    const recDeps = tg.recommended_deps || [];
+    const recRow = $('recDepRow');
+    const recBox = $('recDepBadges');
+    recBox.innerHTML = '';
+    if (recDeps.length > 0) {
+      recRow.hidden = false;
+      for (const d of recDeps) {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'rec-pill';
+        if (!d.installed) {
+          pill.textContent = `+ ${d.name}`;
+        } else if (d.update_available) {
+          pill.classList.add('badge-update');
+          pill.textContent = `↑ ${d.name}`;
+        } else {
+          pill.classList.add('badge-ok');
+          pill.textContent = `✓ ${d.name}`;
+        }
+        pill.disabled = state.busy;
+        pill.title = d.reason || d.name;
+        pill.addEventListener('click', () => openRecDepDialog(d.id));
+        recBox.appendChild(pill);
       }
     } else {
-      cliBox.appendChild(makeBadge(`${cl.name}${t('env.notInstalledSuffix')}`, 'outline'));
+      recRow.hidden = true;
     }
+
+    // Card 1 Row 3: Main Program
+    const cliBox = $('clientBadges');
+    cliBox.innerHTML = '';
+    if (tg.installed) {
+      if (tg.update_available && tg.latest_version) {
+        const verStr = tg.version ? `${tg.version} → ${tg.latest_version}` : t('env.canUpdateTo', { ver: tg.latest_version });
+        const extNote = tg.managed ? '' : t('env.externalNote');
+        cliBox.appendChild(makeBadge(`↑ ${tg.display_name} ${verStr}${extNote}`, 'outline', 'badge-update'));
+      } else {
+        const verStr = tg.version ? ' ' + tg.version : t('env.installedSuffix');
+        cliBox.appendChild(makeBadge(`✓ ${tg.display_name}${verStr}`, 'outline', 'badge-ok'));
+      }
+    } else {
+      cliBox.appendChild(makeBadge(`${tg.display_name}${t('env.notInstalledSuffix')}`, 'outline'));
+    }
+
+    // Card 1 Header Actions: Launch button (bound to can_launch) + EnvState button (bound to env_state)
+    const launchBtn = $('btnLaunchClient');
+    launchBtn.textContent = tg.launch_label || t('cfg.openPrefix', { name: tg.display_name });
+    launchBtn.disabled = state.busy || !tg.can_launch;
+    launchBtn.title = tg.can_launch ? launchBtn.textContent : t('cfg.installFirst', { name: tg.display_name });
 
     const envBtn = $('btnEnvAction');
     envBtn.className = 'btn';
     delete envBtn.dataset.variant;
-    const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
+    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
     if (envState === 'missing') {
       envBtn.textContent = t('env.install');
       envBtn.disabled = state.busy;
@@ -970,8 +1111,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       envBtn.disabled = true;
     }
 
-    // Card 2: Account & Credentials (4-state badge + Official Login / API Key tabs)
-    const credState = ag.credential_state || ((ag.configured && ag.key_configured) ? 'api_key' : 'unconfigured');
+    // Card 2: Account & Credentials (4-state badge + Official Login / API Key tabs keyed by auth_scope)
+    const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
     const cfgBadge = $('cfgBadge');
     cfgBadge.className = 'badge';
     cfgBadge.dataset.variant = 'outline';
@@ -984,7 +1125,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     } else if (credState === 'conflict') {
       cfgBadge.textContent = t('cfg.conflict');
       cfgBadge.classList.add('badge-update');
-    } else if (ag.base_url || ag.key_configured) {
+    } else if (tg.base_url || tg.key_configured) {
       cfgBadge.textContent = t('cfg.partial');
       cfgBadge.classList.add('badge-update');
     } else {
@@ -992,30 +1133,30 @@ html[lang="en"] .env-k { min-width: 82px; }
     }
 
     const noteEl = $('sharedConfigNote');
-    if (cl.shared_config_note) {
-      noteEl.textContent = cl.shared_config_note;
+    if (tg.shared_auth_note) {
+      noteEl.textContent = t('env.sharedAuthNote');
       noteEl.hidden = false;
     } else {
       noteEl.hidden = true;
     }
 
     const conflictEl = $('authConflictReason');
-    if (credState === 'conflict' && ag.conflict_reason) {
-      conflictEl.textContent = ag.conflict_reason;
+    if (credState === 'conflict' && tg.conflict_reason) {
+      conflictEl.textContent = tg.conflict_reason;
       conflictEl.hidden = false;
     } else {
       conflictEl.hidden = true;
     }
 
-    const prevCredState = state.prevCredStateByAgent[ag.agent_id];
-    if (!state.authTabByAgent[ag.agent_id]) {
-      state.authTabByAgent[ag.agent_id] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
+    const prevCredState = state.prevCredStateByScope[scope];
+    if (!state.authTabByScope[scope]) {
+      state.authTabByScope[scope] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
     } else if (!state.dirty && prevCredState && prevCredState !== credState) {
-      if (credState === 'official_oauth') state.authTabByAgent[ag.agent_id] = 'oauth';
-      else if (credState === 'api_key') state.authTabByAgent[ag.agent_id] = 'apikey';
+      if (credState === 'official_oauth') state.authTabByScope[scope] = 'oauth';
+      else if (credState === 'api_key') state.authTabByScope[scope] = 'apikey';
     }
-    state.prevCredStateByAgent[ag.agent_id] = credState;
-    const authTab = state.authTabByAgent[ag.agent_id];
+    state.prevCredStateByScope[scope] = credState;
+    const authTab = state.authTabByScope[scope];
     $('authModeSeg').querySelectorAll('[data-auth-tab]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.authTab === authTab);
       b.disabled = state.busy;
@@ -1023,20 +1164,19 @@ html[lang="en"] .env-k { min-width: 82px; }
     $('authOAuthPane').hidden = authTab !== 'oauth';
     $('authAPIKeyPane').hidden = authTab !== 'apikey';
 
-    const savedProf = ag.saved_profile || null;
+    const savedProf = tg.saved_profile || null;
     const hasVaultKey = Boolean(savedProf && savedProf.has_key);
-    const hasOAuth = Boolean(ag.oauth_configured);
-    const hasReusableKey = Boolean(ag.key_configured || hasVaultKey);
+    const hasOAuth = Boolean(tg.oauth_configured);
 
     $('oauthActiveNote').hidden = credState !== 'official_oauth';
     $('oauthConflictNote').hidden = !(credState === 'api_key' || credState === 'conflict');
     $('oauthRecoverNote').hidden = !(credState === 'unconfigured' && !hasOAuth && hasVaultKey);
     $('btnRecoverAPIKey').disabled = state.busy;
-    $('deviceAuthWrap').hidden = !(ag.agent_id === 'codex' && cl.kind === 'cli');
+    $('deviceAuthWrap').hidden = !tg.supports_dev_auth;
 
     const activateOfficialBtn = $('btnActivateOfficial');
     const loginBtn = $('btnOfficialLogin');
-    const canLogin = Boolean(cl.installed);
+    const canLogin = Boolean(tg.installed);
     if (hasOAuth && credState !== 'official_oauth') {
       activateOfficialBtn.hidden = false;
       activateOfficialBtn.disabled = state.busy;
@@ -1058,7 +1198,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       loginBtn.textContent = t('auth.loginBtn');
     }
     loginBtn.disabled = state.busy || !canLogin;
-    loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: cl.name });
+    loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: tg.display_name });
 
     $('savedVaultRow').hidden = !(credState !== 'api_key' && hasVaultKey);
     $('btnActivateAPIKey').disabled = state.busy;
@@ -1069,42 +1209,53 @@ html[lang="en"] .env-k { min-width: 82px; }
     else saveBtn.textContent = t('cfg.saveBtn');
 
     if (!state.dirty) {
-      $('inpBaseURL').value = ag.base_url || savedProf?.base_url || '';
+      $('inpBaseURL').value = tg.base_url || savedProf?.base_url || '';
       $('inpAPIKey').value = '';
-      $('inpModel').value = ag.model || savedProf?.model || '';
+      $('inpModel').value = tg.model || savedProf?.model || '';
       const prefillBase = $('inpBaseURL').value.trim().toLowerCase();
       $('chkInsecure').checked = Boolean(savedProf?.allow_insecure_http || prefillBase.startsWith('http://'));
       $('insecureWrap').classList.remove('insecure-hl');
     }
-    $('inpAPIKey').placeholder = ag.key_configured
+    $('inpAPIKey').placeholder = tg.key_configured
       ? t('cfg.apiKeyConfiguredPlaceholder')
       : (hasVaultKey ? t('cfg.apiKeySavedVaultPlaceholder') : t('cfg.apiKeyPlaceholder'));
-    $('inpBaseURL').placeholder = ag.agent_id === 'claude'
+    $('inpBaseURL').placeholder = tg.target_id === 'claude-cli'
       ? 'https://api.anthropic.com'
       : 'https://api.openai.com/v1';
 
-    const launchBtn = $('btnLaunchClient');
-    launchBtn.textContent = cl.launch_label || t('cfg.openPrefix', { name: cl.name });
-    launchBtn.disabled = state.busy || !cl.installed;
-    launchBtn.title = cl.installed ? launchBtn.textContent : t('cfg.installFirst', { name: cl.name });
-
-    // Settings view: per-agent restore backup buttons
+    // Settings view: restore backup buttons deduplicated by auth_scope
     const restoreBox = $('restoreBtns');
     restoreBox.innerHTML = '';
-    for (const a of agents) {
+    const scopeMap = new Map();
+    for (const item of allTargets()) {
+      const sc = scopeOf(item);
+      if (!scopeMap.has(sc)) {
+        scopeMap.set(sc, {
+          scope: sc,
+          repTargetId: item.target_id,
+          label: groupLabel(item),
+          hasBackup: Boolean(item.has_backup),
+        });
+      } else if (item.has_backup) {
+        scopeMap.get(sc).hasBackup = true;
+      }
+    }
+    for (const scObj of scopeMap.values()) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn';
       btn.dataset.variant = 'outline';
       btn.dataset.size = 'xs';
-      const lbl = agentLabel(a);
-      btn.textContent = lbl;
-      btn.disabled = state.busy || !a.has_backup;
-      btn.title = a.has_backup ? t('maint.restoreHasBackup', { name: lbl }) : t('maint.restoreNoBackup', { name: lbl });
-      btn.addEventListener('click', () => runRestoreForAgent(a));
+      btn.textContent = scObj.label;
+      btn.disabled = state.busy || !scObj.hasBackup;
+      btn.title = scObj.hasBackup
+        ? t('maint.restoreHasBackup', { name: scObj.label })
+        : t('maint.restoreNoBackup', { name: scObj.label });
+      btn.addEventListener('click', () => runRestoreForScope(scObj));
       restoreBox.appendChild(btn);
     }
 
+    if ($('recDepDialog').open) renderRecDepDialog();
     renderUninstallDialog();
 
     const adv = s.advanced_items || [];
@@ -1148,8 +1299,8 @@ html[lang="en"] .env-k { min-width: 82px; }
   };
 
   $('btnCopyRegCmd').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    const list = ag?.registry_conflicts || [];
+    const tg = currentTargetObj();
+    const list = tg?.registry_conflicts || [];
     if (!list.length) return;
     const cmd = list.map((c) => c.delete_cmd).join('\n');
     await copyText(cmd);
@@ -1158,22 +1309,20 @@ html[lang="en"] .env-k { min-width: 82px; }
 
   $('authModeSeg').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-auth-tab]');
-    const ag = currentAgentObj();
-    if (!btn || !ag || state.busy) return;
-    state.authTabByAgent[ag.agent_id] = btn.dataset.authTab;
+    const tg = currentTargetObj();
+    if (!btn || !tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
     render();
   });
 
   const runOfficialLoginAction = async (relogin) => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    const cl = currentClientObj(ag);
-    const targetAgent = (cl.id === 'codex-app') ? 'codex-app' : ag.agent_id;
-    const deviceAuth = ag.agent_id === 'codex' && cl.kind === 'cli' && $('chkDeviceAuth').checked;
-    const label = t('auth.launching', { name: agentLabel(ag) });
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const deviceAuth = Boolean(tg.supports_dev_auth) && $('chkDeviceAuth').checked;
+    const label = t('auth.launching', { name: tg.display_name });
     await runLocalOp(label, async () => {
       try {
-        const res = await apiPost('/api/login', { agent: targetAgent, device_auth: deviceAuth, relogin: Boolean(relogin) });
+        const res = await apiPost('/api/login', { target_id: tg.target_id, device_auth: deviceAuth, relogin: Boolean(relogin) });
         if (res.ok) {
           state.dirty = false;
           await refresh(false);
@@ -1181,7 +1330,7 @@ html[lang="en"] .env-k { min-width: 82px; }
           if (r.launched_desktop_app) {
             setStatus(t('auth.launchedDesktop'), 'ok', false);
           } else {
-            setStatus(t('auth.launchedWindow', { name: agentLabel(ag) }), 'ok', false);
+            setStatus(t('auth.launchedWindow', { name: tg.display_name }), 'ok', false);
           }
         } else {
           setStatus(res.title || res.error || t('auth.loginFailed'), 'err', true);
@@ -1192,16 +1341,17 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   };
   const runActivateOfficial = async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    await runLocalOp(t('auth.switchingOfficial', { name: agentLabel(ag) }), async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const lbl = groupLabel(tg);
+    await runLocalOp(t('auth.switchingOfficial', { name: lbl }), async () => {
       try {
-        const res = await apiPost('/api/auth/activate-official', { agent: ag.agent_id });
+        const res = await apiPost('/api/auth/activate-official', { target_id: tg.target_id });
         if (res.ok) {
           state.dirty = false;
           await refresh(false);
           const r = res.result || {};
-          setStatus(t(r.saved_to_vault ? 'auth.switchedOfficial' : 'auth.switchedOfficialPlain', { name: agentLabel(ag) }), 'ok', false);
+          setStatus(t(r.saved_to_vault ? 'auth.switchedOfficial' : 'auth.switchedOfficialPlain', { name: lbl }), 'ok', false);
         } else {
           setStatus(res.title || res.error || t('auth.switchFailed'), 'err', true);
         }
@@ -1211,15 +1361,16 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   };
   const runActivateSavedAPIKey = async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    await runLocalOp(t('auth.switchingAPIKey', { name: agentLabel(ag) }), async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const lbl = groupLabel(tg);
+    await runLocalOp(t('auth.switchingAPIKey', { name: lbl }), async () => {
       try {
-        const res = await apiPost('/api/auth/activate-apikey', { agent: ag.agent_id });
+        const res = await apiPost('/api/auth/activate-apikey', { target_id: tg.target_id });
         if (res.ok) {
           state.dirty = false;
           await refresh(false);
-          setStatus(t('auth.switchedAPIKey', { name: agentLabel(ag) }), 'ok', false);
+          setStatus(t('auth.switchedAPIKey', { name: lbl }), 'ok', false);
         } else {
           setStatus(res.title || res.error || t('auth.switchFailed'), 'err', true);
         }
@@ -1229,8 +1380,8 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   };
   $('btnOfficialLogin').addEventListener('click', () => {
-    const ag = currentAgentObj();
-    runOfficialLoginAction(Boolean(ag && ag.oauth_configured));
+    const tg = currentTargetObj();
+    runOfficialLoginAction(Boolean(tg && tg.oauth_configured));
   });
   $('btnActivateOfficial').addEventListener('click', runActivateOfficial);
   $('btnActivateAPIKey').addEventListener('click', runActivateSavedAPIKey);
@@ -1246,18 +1397,36 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   });
 
+  const mergeComponentUpdate = (obj, u) => {
+    if (!obj || !u) return;
+    if (u.latest_version) obj.latest_version = u.latest_version;
+    if (!obj.installed) {
+      obj.update_available = false;
+      return;
+    }
+    // Equal-version guard: never show "0.177.0 -> 0.177.0" ghost update.
+    if (u.latest_version && normalizeVer(obj.version) !== '' && normalizeVer(obj.version) === normalizeVer(u.latest_version)) {
+      obj.update_available = false;
+      return;
+    }
+    obj.update_available = Boolean(u.update_available);
+  };
+
   const applyRemoteUpdates = (summary) => {
-    if (!summary || !Array.isArray(summary.agents)) return;
-    for (const ag of summary.agents) {
-      const u = remoteUpdates[ag.agent_id];
-      if (!u) continue;
-      for (const cl of (ag.clients || [])) {
-        if (cl.id === ag.agent_id && cl.installed && cl.supports_update) {
-          if (u.latest_version) cl.latest_version = u.latest_version;
-          cl.update_available = !!u.update_available;
-          if (u.update_available && cl.managed && cl.env_state !== 'missing') cl.env_state = 'outdated';
-        }
+    if (!summary) return;
+    const comps = summary.components || {};
+    for (const [id, u] of Object.entries(remoteUpdates)) {
+      if (comps[id]) mergeComponentUpdate(comps[id], u);
+    }
+    for (const tg of (summary.targets || [])) {
+      if (remoteUpdates[tg.target_id]) mergeComponentUpdate(tg, remoteUpdates[tg.target_id]);
+      for (const d of (tg.required_deps || [])) {
+        if (remoteUpdates[d.id]) mergeComponentUpdate(d, remoteUpdates[d.id]);
       }
+      for (const d of (tg.recommended_deps || [])) {
+        if (remoteUpdates[d.id]) mergeComponentUpdate(d, remoteUpdates[d.id]);
+      }
+      Object.assign(tg, computeTargetEnvState(tg));
     }
   };
 
@@ -1290,20 +1459,18 @@ html[lang="en"] .env-k { min-width: 82px; }
       if (data.ok && data.summary) {
         state.lastInspectAt = Date.now();
         if (checkUpdates) {
-          for (const ag of (data.summary.agents || [])) {
-            const cl = (ag.clients || []).find((c) => c.id === ag.agent_id);
-            if (cl && (cl.latest_version || cl.update_available)) {
-              remoteUpdates[ag.agent_id] = {
-                latest_version: cl.latest_version || '',
-                update_available: !!cl.update_available,
+          clearRemoteUpdates();
+          const comps = data.summary.components || {};
+          for (const [id, c] of Object.entries(comps)) {
+            if (c && (c.latest_version || c.update_available)) {
+              remoteUpdates[id] = {
+                latest_version: c.latest_version || '',
+                update_available: Boolean(c.update_available),
               };
-            } else {
-              delete remoteUpdates[ag.agent_id];
             }
           }
-        } else {
-          applyRemoteUpdates(data.summary);
         }
+        applyRemoteUpdates(data.summary);
         state.summary = data.summary;
         if (data.summary.locale) {
           const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
@@ -1328,7 +1495,7 @@ html[lang="en"] .env-k { min-width: 82px; }
         Object.entries(data.updates).forEach(([id, info]) => {
           remoteUpdates[id] = {
             latest_version: info.latest_version || '',
-            update_available: !!info.update_available,
+            update_available: Boolean(info.update_available),
           };
         });
         if (data.update_ready_version) setUpdateReady(data.update_ready_version);
@@ -1340,8 +1507,8 @@ html[lang="en"] .env-k { min-width: 82px; }
     } catch (_) {}
   };
 
-  const readConfigForm = (ag) => ({
-    agent: ag.agent_id,
+  const readConfigForm = (tg) => ({
+    target_id: tg.target_id,
     base_url: $('inpBaseURL').value.trim(),
     api_key: $('inpAPIKey').value.trim(),
     model: $('inpModel').value.trim(),
@@ -1449,24 +1616,163 @@ html[lang="en"] .env-k { min-width: 82px; }
     diagDlg.showModal();
   };
 
-  // Card 1: Install or update the selected client variant (bound to Core EnvState)
-  $('btnEnvAction').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    const cl = currentClientObj(ag);
-    const envState = cl.env_state || (cl.installed ? 'latest' : 'missing');
-    if (envState === 'latest') return;
-    await runLocalOp(t(envState === 'outdated' ? 'status.updating' : 'status.installing', { name: cl.name }), async () => {
+  // Recommended dependency modal (#recDepDialog)
+  const recDepDlg = $('recDepDialog');
+  const setRecDepNotice = (text, kind = 'ok') => {
+    const el = $('recDepNotice');
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'uninstall-notice';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : 'ok');
+    el.hidden = false;
+  };
+
+  const findActiveRecDep = () => {
+    const id = state.activeRecDepId;
+    if (!id) return null;
+    const tg = currentTargetObj();
+    const dep = (tg?.recommended_deps || []).find((d) => d.id === id);
+    if (dep) return dep;
+    const c = state.summary?.components?.[id];
+    if (!c) return null;
+    return {
+      id: c.id,
+      name: c.name,
+      installed: c.installed,
+      managed: c.managed,
+      version: c.version,
+      latest_version: c.latest_version,
+      update_available: c.update_available,
+      location: c.location,
+      reason: '',
+    };
+  };
+
+  const renderRecDepDialog = () => {
+    const dep = findActiveRecDep();
+    if (!dep) return;
+    $('recDepTitle').textContent = dep.name;
+
+    const badge = $('recDepStatusBadge');
+    badge.className = 'badge';
+    badge.dataset.variant = 'outline';
+    if (!dep.installed) {
+      badge.textContent = t('recDep.statusMissing');
+    } else if (dep.update_available) {
+      badge.textContent = t('recDep.statusUpdate');
+      badge.classList.add('badge-update');
+    } else {
+      badge.textContent = t('recDep.statusInstalled');
+      badge.classList.add('badge-ok');
+    }
+
+    $('recDepReason').textContent = dep.reason || dep.name;
+
+    if (dep.installed) {
+      const ownerTag = dep.managed ? t('recDep.managedTag') : t('recDep.externalTag');
+      const verText = dep.version ? `${dep.version} (${ownerTag})` : ownerTag;
+      $('recDepLocal').textContent = verText;
+      $('recDepLocation').textContent = dep.location || '';
+    } else {
+      $('recDepLocal').textContent = t('recDep.notInstalledVal');
+      $('recDepLocation').textContent = '';
+    }
+
+    const targetVer = dep.latest_version || t('recDep.storeLatestFallback');
+    $('recDepTargetVer').textContent = (dep.installed && dep.update_available && dep.version && dep.latest_version)
+      ? `${dep.version} → ${dep.latest_version}`
+      : targetVer;
+
+    const actBtn = $('btnRecDepAction');
+    actBtn.className = 'btn';
+    delete actBtn.dataset.variant;
+    if (!dep.installed) {
+      actBtn.textContent = t('env.install');
+      actBtn.disabled = state.busy;
+    } else if (dep.update_available) {
+      actBtn.textContent = t('env.update');
+      actBtn.dataset.variant = 'outline';
+      actBtn.classList.add('btn-update-accent');
+      actBtn.disabled = state.busy;
+    } else {
+      actBtn.textContent = t('env.installedBtn');
+      actBtn.dataset.variant = 'outline';
+      actBtn.classList.add('btn-installed');
+      actBtn.disabled = true;
+    }
+    $('btnCloseRecDep').disabled = state.busy;
+  };
+
+  const openRecDepDialog = (depId) => {
+    if (state.busy || !depId) return;
+    state.activeRecDepId = depId;
+    setRecDepNotice('');
+    renderRecDepDialog();
+    recDepDlg.showModal();
+  };
+
+  $('btnCloseRecDep').addEventListener('click', () => {
+    if (state.busy) return;
+    recDepDlg.close();
+  });
+  recDepDlg.addEventListener('cancel', (e) => {
+    if (state.busy) e.preventDefault();
+  });
+
+  $('btnRecDepAction').addEventListener('click', async () => {
+    const dep = findActiveRecDep();
+    if (!dep || state.busy) return;
+    if (dep.installed && !dep.update_available) return;
+    setRecDepNotice('');
+    const labelKey = dep.installed ? 'status.updating' : 'status.installing';
+    await runLocalOp(t(labelKey, { name: dep.name }), async () => {
       try {
-        const res = await apiPost('/api/install', { components: [cl.id] });
+        const res = await apiPost('/api/install', { component_id: dep.id });
+        clearRemoteUpdates();
         await refresh(true);
         if (res.ok) {
           const sep = locale === 'en' ? '; ' : '；';
           const colon = locale === 'en' ? ': ' : '：';
           const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
-          setStatus(detail || t('status.opDone', { name: cl.name }), 'ok', false);
+          const msg = detail || t('status.opDone', { name: dep.name });
+          setStatus(msg, 'ok', false);
+          setRecDepNotice('✓ ' + msg, 'ok');
         } else {
-          setStatus(res.error || t('status.installFailed', { name: cl.name }), 'err', true);
+          const errMsg = res.error || t('status.installFailed', { name: dep.name });
+          setStatus(errMsg, 'err', true);
+          setRecDepNotice(errMsg, 'err');
+        }
+      } catch (e) {
+        const errMsg = t('status.reqFailed', { msg: e.message });
+        setStatus(errMsg, 'err', true);
+        setRecDepNotice(errMsg, 'err');
+      }
+    });
+  });
+
+  // Card 1: Install or update the selected target + its RequiredDeps (bound to env_state)
+  $('btnEnvAction').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
+    if (envState === 'latest') return;
+    await runLocalOp(t(envState === 'outdated' ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+      try {
+        const res = await apiPost('/api/install', { target_id: tg.target_id });
+        clearRemoteUpdates();
+        await refresh(true);
+        if (res.ok) {
+          const sep = locale === 'en' ? '; ' : '；';
+          const colon = locale === 'en' ? ': ' : '：';
+          const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
+          setStatus(detail || t('status.opDone', { name: tg.display_name }), 'ok', false);
+        } else {
+          setStatus(res.error || t('status.installFailed', { name: tg.display_name }), 'err', true);
         }
       } catch (e) {
         setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
@@ -1476,20 +1782,20 @@ html[lang="en"] .env-k { min-width: 82px; }
 
   // Card 2 [⚡ Test]: Pure in-memory two-phase diagnosis + structured dialog (NEVER writes config)
   $('btnTestConn').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    const form = readConfigForm(ag);
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const form = readConfigForm(tg);
     if (!form.base_url) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
     }
-    if (!ag.key_configured && !ag.saved_profile?.has_key && !form.api_key) {
+    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
       setStatus(t('status.fillTestKey'), 'err', false);
       $('inpAPIKey').focus();
       return;
     }
-    await runLocalOp(t('status.testingConn', { name: agentLabel(ag) }), async () => {
+    await runLocalOp(t('status.testingConn', { name: groupLabel(tg) }), async () => {
       try {
         const res = await apiPost('/api/test', form);
         if (res.code === 'insecure_http_required') {
@@ -1530,20 +1836,21 @@ html[lang="en"] .env-k { min-width: 82px; }
 
   // Card 2 [Save Config]: Free protocol preflight + atomic backup & write
   $('btnSaveCfg').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    const form = readConfigForm(ag);
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const form = readConfigForm(tg);
     if (!form.base_url) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
       return;
     }
-    if (!ag.key_configured && !ag.saved_profile?.has_key && !form.api_key) {
+    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
       setStatus(t('status.fillKey'), 'err', false);
       $('inpAPIKey').focus();
       return;
     }
-    await runLocalOp(t('status.savingCfg', { name: agentLabel(ag) }), async () => {
+    const lbl = groupLabel(tg);
+    await runLocalOp(t('status.savingCfg', { name: lbl }), async () => {
       try {
         const res = await apiPost('/api/configure', form);
         if (res.code === 'insecure_http_required') {
@@ -1560,8 +1867,8 @@ html[lang="en"] .env-k { min-width: 82px; }
           }
           await refresh(false);
           const msg = res.url_corrected && res.base_url
-            ? t('status.savedCorrected', { name: agentLabel(ag), url: res.base_url })
-            : t('status.savedOk', { name: agentLabel(ag) });
+            ? t('status.savedCorrected', { name: lbl, url: res.base_url })
+            : t('status.savedOk', { name: lbl });
           setStatus(msg, 'ok', false);
         } else {
           setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
@@ -1572,17 +1879,15 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   });
 
-  // Card 2 [Open xxx]: Launch the selected CLI terminal or desktop App
+  // Card 1 [Open xxx]: Launch the selected CLI terminal or desktop App (gated by can_launch)
   $('btnLaunchClient').addEventListener('click', async () => {
-    const ag = currentAgentObj();
-    if (!ag || state.busy) return;
-    const cl = currentClientObj(ag);
-    if (!cl.installed) return;
-    await runLocalOp(t('status.launching', { name: cl.name }), async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy || !tg.can_launch) return;
+    await runLocalOp(t('status.launching', { name: tg.display_name }), async () => {
       try {
-        const res = await apiPost('/api/workspace', { agent: ag.agent_id, client: cl.id });
+        const res = await apiPost('/api/workspace', { target_id: tg.target_id });
         if (res.ok) {
-          setStatus(t('status.launched', { name: cl.name }), 'ok', false);
+          setStatus(t('status.launched', { name: tg.display_name }), 'ok', false);
         } else {
           setStatus(res.title || res.error || t('status.launchFailed'), 'err', true);
         }
@@ -1604,14 +1909,14 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   });
 
-  const runRestoreForAgent = async (ag) => {
-    if (!ag || state.busy || !ag.has_backup) return;
-    await runLocalOp(t('status.restoring', { name: agentLabel(ag) }), async () => {
+  const runRestoreForScope = async (scObj) => {
+    if (!scObj || state.busy || !scObj.hasBackup) return;
+    await runLocalOp(t('status.restoring', { name: scObj.label }), async () => {
       try {
-        const res = await apiPost('/api/restore', { agent: ag.agent_id });
+        const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
         state.dirty = false;
         await refresh(false);
-        setStatus(res.ok ? t('status.restoredOk', { name: agentLabel(ag) }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
+        setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
       } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
     });
   };
@@ -1679,6 +1984,12 @@ html[lang="en"] .env-k { min-width: 82px; }
           verSpan.className = 'uninstall-ver';
           verSpan.textContent = it.version;
           nameLine.appendChild(verSpan);
+        }
+        if (it.category === 'dependency' && it.tier) {
+          const tierSpan = document.createElement('span');
+          tierSpan.className = 'tier-tag';
+          tierSpan.textContent = it.tier === 'required' ? t('uninstall.tierRequired') : t('uninstall.tierRecommended');
+          nameLine.appendChild(tierSpan);
         }
         meta.appendChild(nameLine);
         if (it.block_reason) {
@@ -1761,9 +2072,10 @@ html[lang="en"] .env-k { min-width: 82px; }
     setUninstallNotice('');
     await runLocalOp(t('status.uninstallingOne', { name: item.name }), async () => {
       try {
-        const res = await apiPost('/api/uninstall', { target: item.id });
+        const res = await apiPost('/api/uninstall', { target_id: item.id });
         state.dirty = false;
-        await refresh(false);
+        clearRemoteUpdates();
+        await refresh(true);
         if (res.ok) {
           setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);
           setUninstallNotice('✓ ' + t('status.uninstalledOne', { name: item.name }), 'ok');
@@ -1873,7 +2185,7 @@ html[lang="en"] .env-k { min-width: 82px; }
   }
 
   window.addEventListener('focus', () => {
-    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (!state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('recDepDialog').open && !$('uninstallDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });

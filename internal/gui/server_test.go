@@ -1128,18 +1128,36 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 	}
 	srv.closing.Store(false)
 
-	// 6. Frontend static asset invariants (B3-3).
+	// 6. Frontend static asset invariants (Batch 3 flat-target contract & zero legacy fields).
 	html := string(indexHTML)
 	for _, want := range []string{
-		"const canLogin = Boolean(cl.installed);",
-		"prevCredStateByAgent",
+		"const canLogin = Boolean(tg.installed);",
+		"prevCredStateByScope",
 		"parseAPIResp",
+		"id=\"recDepDialog\"",
+		"computeTargetEnvState",
+		"target_id:",
+		"component_id:",
+		"recDep.storeLatestFallback",
+		"clearRemoteUpdates",
+		"targetTabLabel",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected Batch 3 invariant %q", want)
 		}
 	}
-	if strings.Contains(html, "localOpRefreshed") {
-		t.Fatal("index.html must not contain removed dead variable localOpRefreshed")
+	for _, forbidden := range []string{
+		"localOpRefreshed",
+		"summary.agents",
+		"prevCredStateByAgent",
+		"authTabByAgent",
+		"clientByAgent",
+		"{ agent:",
+		"{ target:",
+		"client: cl.id",
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("index.html must not contain legacy/removed symbol %q", forbidden)
+		}
 	}
 }
