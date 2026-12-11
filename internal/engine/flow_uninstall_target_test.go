@@ -175,9 +175,9 @@ func TestInstalledEnvDynamicProtectionAndRecommendedAlwaysRemovable(t *testing.T
 		t.Fatalf("InspectDevice: %v", err)
 	}
 
-	// External Codex CLI must be non-uninstallable with "系统已有".
+	// External Codex CLI must be non-uninstallable with "电脑原有".
 	codexItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentCodexCLI)
-	if !ok || codexItem.Managed || codexItem.CanUninstall || codexItem.BlockReason != "系统已有" {
+	if !ok || codexItem.Managed || codexItem.CanUninstall || codexItem.BlockReason != "电脑原有" {
 		t.Fatalf("unexpected external codex-cli item: %+v (found=%v)", codexItem, ok)
 	}
 

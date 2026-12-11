@@ -34,6 +34,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .folder-tab .tab-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .agent-folder-panel { position: relative; z-index: 1; background: var(--background); border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
 .agent-folder-panel.is-first-tab { border-top-left-radius: 0; }
+.agent-folder-panel.is-last-tab { border-top-right-radius: 0; }
 .agent-folder-panel .compact-card { box-shadow: none; border: 1px solid var(--border); }
 .settings-head { display: flex; align-items: center; gap: 6px; }
 .uninstall-group { display: flex; flex-direction: column; gap: 4px; }
@@ -104,7 +105,9 @@ html[lang="en"] .env-k { min-width: 78px; }
 .status-dot.warn { background: #d97706; }
 .status-dot.err { background: var(--destructive); }
 .log-toggle-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; cursor: pointer; flex-shrink: 0; }
-.log-toggle-btn:hover { background: var(--accent); color: var(--foreground); }
+.log-toggle-btn:hover:not(:disabled), .log-toggle-btn.is-active { background: var(--accent); color: var(--foreground); font-weight: 500; }
+.log-toggle-btn:disabled { opacity: .45; cursor: default; }
+.status-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .log-box { margin: 0 10px 8px; height: 120px; overflow-y: auto; padding: 7px 9px; border-radius: var(--radius); background: var(--muted); color: var(--foreground); font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 /* Diagnostic result dialog */
 .diag-banner { padding: 9px 11px; border-radius: var(--radius); font-size: 12.5px; line-height: 1.45; }
@@ -151,7 +154,6 @@ html[lang="en"] .env-k { min-width: 78px; }
     <section class="view" id="mainView" hidden>
       <div class="folder-tabs-row">
         <div role="tablist" class="folder-tabs" id="groupTabs"></div>
-        <button class="btn" data-variant="ghost" data-size="icon-sm" id="btnOpenSettings" title="设置" aria-label="设置" data-i18n-title="nav.settings" data-i18n-aria="nav.settings" style="flex-shrink:0;width:28px;height:28px;margin-bottom:2px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       </div>
 
       <div class="agent-folder-panel" id="agentPanel">
@@ -307,7 +309,10 @@ html[lang="en"] .env-k { min-width: 78px; }
         <span class="status-dot" id="drawerDot"></span>
         <span id="drawerText" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-i18n="status.ready">就绪</span>
       </div>
-      <button class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
+      <div class="status-actions">
+        <button class="log-toggle-btn" id="btnOpenSettings" data-i18n="nav.settings" disabled>设置</button>
+        <button class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
+      </div>
     </div>
     <pre class="log-box" id="logBox" data-allow-copy hidden></pre>
   </section>
@@ -438,13 +443,12 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.aboutLabel': '组件说明',
       'comp.reqLabel': '依赖说明',
       'comp.reasonLabel': '推荐原因',
-      'comp.localLabel': '本机状态',
-      'comp.targetVerLabel': '目标版本',
-      'comp.managedTag': '托管',
-      'comp.externalTag': '系统已有',
-      'comp.notInstalledVal': '本机尚未安装',
-      'comp.storeLatestFallback': '最新稳定版（Microsoft Store）',
-      'comp.npmLatestFallback': '最新稳定版（npm）',
+      'comp.localLabel': '当前版本',
+      'comp.targetVerLabel': '最新版本',
+      'comp.managedTag': '本软件安装',
+      'comp.externalTag': '电脑原有',
+      'comp.notInstalledVal': '未安装',
+      'comp.checkingLatest': '获取中...',
       'comp.reqNodeDesc': '为 {name} 提供 JavaScript 运行时与包管理环境（最低要求 ≥ {ver}）。',
       'comp.reqGenericDesc': '{name} 的必装运行依赖（最低要求 ≥ {ver}）。',
       'comp.reqGenericDescNoMin': '{name} 的必装运行依赖。',
@@ -501,7 +505,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'maint.updateDesc': '更新已装助手 CLI 并检查工具本体新版本',
       'maint.updateBtn': '检查更新',
       'maint.uninstallTitle': '卸载与彻底清理',
-      'maint.uninstallDesc': '按组件单项卸载受管主程序/运行依赖，或一键卸载全部并退出',
+      'maint.uninstallDesc': '单项卸载本软件安装的组件（电脑原有软件不受影响），或一键清理退出',
       'maint.uninstallBtn': '卸载...',
       'maint.diagSummaryDefault': '▸ 查看高级体检明细',
       'maint.diagSummaryIssues': '▸ 查看高级体检明细（{fails} 异常 / {warns} 提醒，共 {total} 项）',
@@ -580,7 +584,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'diag.errFixDefaultLabel': '排查建议',
       'diag.errFixDefaultText': '请核对 Base URL、API Key 及网络代理设置后重试。',
       'uninstall.title': '卸载与环境管理',
-      'uninstall.subtitle': '单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。',
+      'uninstall.subtitle': '单项卸载仅移除本软件安装的组件，电脑原有软件与本工具不受影响；一键卸载全部将还原配置并清理退出。',
       'uninstall.allBtn': '一键卸载全部',
       'uninstall.allConfirmBtn': '再次点击确认彻底卸载',
       'uninstall.oneBtn': '卸载',
@@ -623,13 +627,12 @@ html[lang="en"] .env-k { min-width: 78px; }
       'comp.aboutLabel': 'About',
       'comp.reqLabel': 'Requirement',
       'comp.reasonLabel': 'Why recommended',
-      'comp.localLabel': 'Local status',
-      'comp.targetVerLabel': 'Target version',
-      'comp.managedTag': 'Managed',
-      'comp.externalTag': 'System',
-      'comp.notInstalledVal': 'Not installed on this machine',
-      'comp.storeLatestFallback': 'Latest Stable (Microsoft Store)',
-      'comp.npmLatestFallback': 'Latest Stable (npm)',
+      'comp.localLabel': 'Current version',
+      'comp.targetVerLabel': 'Latest version',
+      'comp.managedTag': 'Installed by app',
+      'comp.externalTag': 'Already on PC',
+      'comp.notInstalledVal': 'Not installed',
+      'comp.checkingLatest': 'Checking...',
       'comp.reqNodeDesc': 'Provides the JavaScript runtime and package environment for {name} (requires ≥ {ver}).',
       'comp.reqGenericDesc': 'Required runtime dependency for {name} (requires ≥ {ver}).',
       'comp.reqGenericDescNoMin': 'Required runtime dependency for {name}.',
@@ -686,7 +689,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'maint.updateDesc': 'Update installed agent CLIs and check for agent-onboard updates',
       'maint.updateBtn': 'Check Updates',
       'maint.uninstallTitle': 'Uninstall & Cleanup',
-      'maint.uninstallDesc': 'Remove individual managed components, or uninstall all and exit',
+      'maint.uninstallDesc': 'Remove individual components installed by this app (existing PC apps stay intact), or uninstall all and exit',
       'maint.uninstallBtn': 'Uninstall...',
       'maint.diagSummaryDefault': '▸ View Advanced Diagnostics',
       'maint.diagSummaryIssues': '▸ Advanced Diagnostics ({fails} failed / {warns} warnings, {total} total)',
@@ -765,7 +768,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       'diag.errFixDefaultLabel': 'Troubleshooting',
       'diag.errFixDefaultText': 'Check Base URL, API Key, and network proxy settings, then retry.',
       'uninstall.title': 'Uninstall & Environment',
-      'uninstall.subtitle': 'Item uninstall removes only that managed component; Uninstall All restores backups and exits.',
+      'uninstall.subtitle': 'Item uninstall removes only components installed by this app (existing PC apps stay intact); Uninstall All restores backups and exits.',
       'uninstall.allBtn': 'Uninstall All',
       'uninstall.allConfirmBtn': 'Click again to confirm',
       'uninstall.oneBtn': 'Uninstall',
@@ -817,6 +820,7 @@ html[lang="en"] .env-k { min-width: 78px; }
     restarting: false,
     inspectSeq: 0,
     booted: false,
+    updatesChecked: false,
     diagTesting: false,
     activeInstallBtn: '',
   };
@@ -844,8 +848,12 @@ html[lang="en"] .env-k { min-width: 78px; }
     state.view = v;
     $('mainView').hidden = v !== 'main';
     $('maintView').hidden = v !== 'maint';
+    $('btnOpenSettings').classList.toggle('is-active', v === 'maint');
   };
-  $('btnOpenSettings').addEventListener('click', () => setView('maint'));
+  $('btnOpenSettings').addEventListener('click', () => {
+    if (!state.booted) return;
+    setView(state.view === 'maint' ? 'main' : 'maint');
+  });
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open) {
@@ -1051,18 +1059,17 @@ html[lang="en"] .env-k { min-width: 78px; }
     // Row 1: Connected Folder Tabs (Codex / Claude Code)
     const brandIconSVG = (gid) => {
       if (gid === 'codex') {
-        const p = '<path d="M12 2.8c2.1 0 3.7 1.6 3.7 3.6v4.1L12 12.6"/>';
-        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${[0,60,120,180,240,300].map((a) => `<g transform="rotate(${a} 12 12)">${p}</g>`).join('')}</svg>`;
+        return '<svg width="15" height="15" viewBox="0 0 24 24" fill="#10A37F" aria-hidden="true"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></svg>';
       }
       if (gid === 'claude') {
-        const r = [0,30,60,90,120,150].map((a, i) => `<line x1="12" y1="${i % 2 === 0 ? 2.5 : 4.8}" x2="12" y2="${i % 2 === 0 ? 21.5 : 19.2}" transform="rotate(${a} 12 12)"/>`).join('');
-        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">${r}</svg>`;
+        return '<svg width="15" height="15" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg>';
       }
       return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>';
     };
     const tabList = $('groupTabs');
     tabList.innerHTML = '';
     $('agentPanel').classList.toggle('is-first-tab', groups[0].id === grp.id);
+    $('agentPanel').classList.toggle('is-last-tab', groups[groups.length - 1].id === grp.id);
     for (const g of groups) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1521,6 +1528,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       if (data.ok && data.summary) {
         state.lastInspectAt = Date.now();
         if (checkUpdates) {
+          state.updatesChecked = true;
           clearRemoteUpdates();
           const comps = data.summary.components || {};
           for (const [id, c] of Object.entries(comps)) {
@@ -1568,7 +1576,11 @@ html[lang="en"] .env-k { min-width: 78px; }
           render();
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      state.updatesChecked = true;
+      if ($('compDetailDialog').open) renderCompDetailDialog();
+    }
   };
 
   const readConfigForm = (tg) => {
@@ -1867,12 +1879,7 @@ html[lang="en"] .env-k { min-width: 78px; }
       minWarnEl.hidden = true;
     }
 
-    let fallbackTarget = t('comp.storeLatestFallback');
-    if (comp.driver === 'npm') fallbackTarget = t('comp.npmLatestFallback');
-    const targetVer = latestVer || fallbackTarget;
-    $('compDetailTargetVer').textContent = (comp.installed && (comp.update_available || belowMin) && curVer && latestVer && curVer !== latestVer)
-      ? `${curVer} → ${latestVer}`
-      : targetVer;
+    $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : (curVer || '—'));
 
     const actBtn = $('btnCompDetailAction');
     actBtn.className = 'btn';
@@ -2399,6 +2406,7 @@ html[lang="en"] .env-k { min-width: 78px; }
     const ok = await refresh(false);
     if (ok) {
       state.booted = true;
+      $('btnOpenSettings').disabled = false;
       $('bootOverlay').hidden = true;
       $('mainView').hidden = state.view !== 'main';
       if (!state.busy && !exiting) refreshUpdatesOnly();

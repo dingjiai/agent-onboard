@@ -1195,7 +1195,7 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"computeTargetEnvState",
 		"target_id:",
 		"component_id:",
-		"comp.storeLatestFallback",
+		"comp.checkingLatest",
 		"env.oneClickInstall",
 		"env.oneClickUpdate",
 		"env.upToDate",
@@ -1221,6 +1221,9 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"folder-tab",
 		"brandIconSVG",
 		"is-first-tab",
+		"is-last-tab",
+		"#10A37F",
+		"#D97757",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing expected GUI invariant %q", want)
@@ -1242,6 +1245,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"ChatGPT Plus/Pro/Team or Claude",
 		"gpt-5.4-codex 或 claude-sonnet-4-5",
 		"gpt-5.4-codex or claude-sonnet-4-5",
+		"comp.storeLatestFallback",
+		"comp.npmLatestFallback",
 	} {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("index.html must not contain legacy/cross-brand string %q", forbidden)

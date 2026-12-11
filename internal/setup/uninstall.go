@@ -46,8 +46,8 @@ func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID
 		rt := st.Runtimes[targetID]
 		if rt == nil {
 			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", displayName),
-				Cause: i18n.T("该组件并非由 agent-onboard 托管安装，已拒绝卸载。", "This component was not installed by agent-onboard; removal refused."),
+				Title: i18n.Tf("拒绝卸载电脑原有组件：%s", "Refused to uninstall existing PC component: %s", displayName),
+				Cause: i18n.T("该组件并非由本软件安装，已拒绝卸载。", "This component was not installed by this app; removal refused."),
 			}
 		}
 		if err := r.UninstallManagedStoreApp(ctx, targetID, rt.PackageName); err != nil {
@@ -87,8 +87,8 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 		tg := st.Targets[targetID]
 		if tg == nil || !tg.ManagedInstall {
 			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", displayName),
-				Cause: i18n.T("未在状态文件中找到由 agent-onboard 安装该桌面端的受管记录，已拒绝执行卸载。", "No managed install record found for this desktop app; removal refused."),
+				Title: i18n.Tf("拒绝卸载电脑原有组件：%s", "Refused to uninstall existing PC component: %s", displayName),
+				Cause: i18n.T("该桌面端并非由本软件安装，已拒绝执行卸载。", "This desktop app was not installed by this app; removal refused."),
 				Fix:   []string{i18n.T("如需卸载系统原有桌面应用，请在 Windows「设置 -> 应用」中手动卸载。", "Uninstall pre-existing desktop apps manually in Windows Settings -> Apps.")},
 			}
 		}

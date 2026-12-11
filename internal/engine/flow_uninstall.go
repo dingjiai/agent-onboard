@@ -235,8 +235,8 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	if envItem != nil {
 		if !envItem.Managed {
 			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载非托管组件：%s", "Refused to uninstall unmanaged component: %s", envItem.Name),
-				Cause: i18n.T("该组件为系统已有环境，并非由 agent-onboard 托管安装；为保护本机原有环境，已拒绝删除。", "This component was pre-existing on your system and not installed by agent-onboard; removal refused to protect your environment."),
+				Title: i18n.Tf("拒绝卸载电脑原有组件：%s", "Refused to uninstall existing PC component: %s", envItem.Name),
+				Cause: i18n.T("该组件为电脑原有软件，并非由本软件安装；为保护电脑原有环境，已拒绝删除。", "This component was already on your PC and not installed by this app; removal refused to protect your environment."),
 				Fix:   []string{i18n.T("如需卸载系统原有软件，请通过系统应用管理或对应包管理器自行操作。", "Uninstall pre-existing software via your OS app manager or package manager.")},
 			}
 		}

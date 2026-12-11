@@ -532,12 +532,12 @@ func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, probes map
 	var tasks []checkTask
 	for _, spec := range catalog.AllComponents() {
 		pr, ok := probes[spec.ID]
-		if !spec.SupportsPlatform(targetOS) || !ok || !pr.Installed {
+		if !spec.SupportsPlatform(targetOS) || !ok {
 			continue
 		}
 		if !spec.DynamicRemoteVer {
 			if spec.PinnedVersion != "" {
-				out[spec.ID] = ComponentUpdateInfo{LatestVersion: spec.PinnedVersion, UpdateAvailable: catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion)}
+				out[spec.ID] = ComponentUpdateInfo{LatestVersion: spec.PinnedVersion, UpdateAvailable: pr.Installed && catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion)}
 			}
 			continue
 		}
@@ -587,12 +587,13 @@ func (r *Runner) fetchRemoteComponentUpdate(
 			return "", false
 		}
 		remoteVer = catalog.NormalizeVersion(remoteVer)
-		return remoteVer, catalog.IsUpdateAvailable(pr.Version, remoteVer)
+		return remoteVer, pr.Installed && catalog.IsUpdateAvailable(pr.Version, remoteVer)
 	case catalog.DriverMSStore:
-		return r.fetchStoreComponentUpdate(ctx, spec, pr, client, targetOS)
+		ver, avail := r.fetchStoreComponentUpdate(ctx, spec, pr, client, targetOS)
+		return ver, pr.Installed && avail
 	}
 	pinned := catalog.NormalizeVersion(spec.PinnedVersion)
-	return pinned, catalog.IsUpdateAvailable(pr.Version, pinned)
+	return pinned, pr.Installed && catalog.IsUpdateAvailable(pr.Version, pinned)
 }
 
 func formatInstalledVersion(ver string) string {
@@ -884,7 +885,7 @@ func ComputeRuntimeProtection(rtID string, managed bool, targets []TargetStatus)
 		tier = EnvTierRecommended
 	}
 	if !managed {
-		return nil, tier, false, i18n.T("系统已有", "Pre-existing on system")
+		return nil, tier, false, i18n.T("电脑原有", "Already on PC")
 	}
 	if tier == EnvTierRequired {
 		for _, tg := range targets {
@@ -916,7 +917,7 @@ func buildInstalledEnv(components map[string]ComponentStatus, targets []TargetSt
 		}
 		item := InstalledEnvItem{ID: tg.TargetID, Category: EnvCategoryClient, Name: tg.DisplayName, Version: strings.TrimSpace(tg.Version), Managed: tg.Managed, CanUninstall: tg.Managed}
 		if !item.Managed {
-			item.BlockReason = i18n.T("系统已有", "Pre-existing on system")
+			item.BlockReason = i18n.T("电脑原有", "Already on PC")
 		}
 		clients = append(clients, item)
 	}
