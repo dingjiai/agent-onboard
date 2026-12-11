@@ -178,9 +178,9 @@ $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
     "https://github.com/$Repo/releases/tag/$verTrimmed"
 }
 $repoUrl = "https://github.com/$Repo"
-$canonicalUrl = "$base/"
 
 if ($Beta) {
+    $canonicalUrl = "$base/beta"
     $titlePrefix = '[Beta] '
     $robotsMeta = 'noindex, nofollow'
     $channelBadge = 'Beta Pre-release'
@@ -195,6 +195,7 @@ if ($Beta) {
         "https://github.com/$Repo/releases/download/$verTrimmed"
     }
 } else {
+    $canonicalUrl = "$base/"
     $titlePrefix = ''
     $robotsMeta = 'index, follow, max-snippet:-1, max-image-preview:large'
     $channelBadge = 'Stable'

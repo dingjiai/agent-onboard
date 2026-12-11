@@ -522,7 +522,8 @@ try {
     if ($badCode -eq 0) { throw "install.ps1 应该在 SHA-256 不匹配时失败！" }
     if ($badOut -notmatch 'SHA-256') { throw "install.ps1 缺少 SHA-256 失败提示：$badOut" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\bin\agent-onboard.exe") { throw "SHA-256 失败后不应残留目标 exe！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\bin\agent-onboard.exe.part") { throw "SHA-256 失败后不应残留 .part 临时文件！" }
+    $badShaParts = @(Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\agent-onboard\bin" -Filter '*.part*' -ErrorAction SilentlyContinue)
+    if ($badShaParts.Count -gt 0) { throw "SHA-256 失败后不应残留 .part 临时文件：$($badShaParts.Name -join ', ')" }
 
     $env:AGENT_ONBOARD_MIRROR = 'http://127.0.0.1:18998/good'
     $goodOut = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installPs1 version 2>&1) -join "`n"
@@ -604,6 +605,26 @@ try {
     }
     $verifyOut = (& $selfExe verify) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyOut -notmatch '回归通过') { throw "verify 失败：$verifyOut" }
+
+    Write-Output ">>> SCENARIO 3B: NETWORK (--proxy / --json / --inherit) & LOGIN (--prepare-only) NON-INTERACTIVE REGRESSION"
+    & $selfExe network --agent codex --proxy 'http://127.0.0.1:7897'
+    if ($LASTEXITCODE -ne 0) { throw "network --proxy 失败" }
+    $netProxyJson = (& $selfExe network --agent codex --json) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $netProxyJson -notmatch '"mode"\s*:\s*"proxy"' -or $netProxyJson -notmatch '127\.0\.0\.1:7897') {
+        throw "network --json 未反映 proxy 落盘状态：$netProxyJson"
+    }
+    & $selfExe network --agent codex --inherit
+    if ($LASTEXITCODE -ne 0) { throw "network --inherit 失败" }
+    $netInheritJson = (& $selfExe network --agent codex --json) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $netInheritJson -notmatch '"mode"\s*:\s*"inherit"') {
+        throw "network --inherit 未还原为 inherit：$netInheritJson"
+    }
+    & $selfExe login --agent codex --prepare-only
+    if ($LASTEXITCODE -ne 0) { throw "login --prepare-only 失败" }
+    $postPrepareAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
+    if ($postPrepareAuth -match 'sk-reg-test-key-1234567890') {
+        throw "login --prepare-only 未清理冲突第三方 OPENAI_API_KEY：$postPrepareAuth"
+    }
 
     # v0.2 .bak restore: even after editing live config.toml, configure --restore --yes restores exact original bytes
     $tamperedToml = $mergedToml -replace "model = ['""]gpt-5\.4-codex['""]", "model = 'tampered-by-user'"

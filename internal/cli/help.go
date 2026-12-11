@@ -59,11 +59,11 @@ func printRootHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`agent-onboard — AI 编程助手一键安装与配置工具（开源 · 免管理员 · 智能优选高速源）
 
 用法：
-  agent-onboard                  在终端打开模块化主菜单；在 Windows 直接双击启动轻量图形界面
-  agent-onboard gui              强制启动轻量图形界面工作台（Edge 独立窗口 / 浏览器）
+  agent-onboard                  在终端打开模块化主菜单；在 Windows 直接双击启动原生图形界面工作台
+  agent-onboard gui              强制启动原生 WebView2 图形界面工作台（自动降级 Edge/浏览器独立窗口）
   agent-onboard --cli            强制使用命令行模式（即使双击启动）
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
-  agent-onboard install          仅安装便携版 Node.js 与指定 AI 助手 CLI
+  agent-onboard install          安装便携版 Node.js/Git Bash（按需）、助手 CLI 并初始化免 Key 平台底座
   agent-onboard network          嗅探本机代理、检测官方锁区并为单个助手绑定代理或直连
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
   agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
@@ -84,11 +84,11 @@ func printRootHelp(w io.Writer) {
 安全：API Key 仅保存在本机对应助手配置目录，支持交互隐藏输入或环境变量 AGENT_ONBOARD_API_KEY。`, `agent-onboard — One-click installer & configurator for AI coding assistants (Open-source · No admin required · Fast mirrors)
 
 Usage:
-  agent-onboard                  Open the modular interactive menu in terminal; double-click on Windows to launch the lightweight GUI
-  agent-onboard gui              Launch the lightweight GUI workbench (standalone Edge window / browser)
+  agent-onboard                  Open the modular interactive menu in terminal; double-click on Windows to launch the native GUI workbench
+  agent-onboard gui              Launch the native WebView2 GUI workbench (auto-fallback to standalone Edge/browser window)
   agent-onboard --cli            Force CLI mode (even when double-clicked)
   agent-onboard doctor           Read-only environment diagnostics (supports --json and --bundle to export a redacted diagnostic bundle)
-  agent-onboard install          Install portable Node.js and the specified AI assistant CLI only
+  agent-onboard install          Install portable Node.js/Git Bash (as needed), target assistant CLI, and credential-free platform baseline
   agent-onboard network          Sniff local proxies, probe geo-blocking, and bind per-agent proxy or direct mode
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
   agent-onboard configure        Configure API base URL, API Key, or default model (supports --restore)
@@ -113,10 +113,10 @@ func printGUIHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard gui
 
 启动轻量图形界面工作台（纯本地 127.0.0.1 回环服务 + 随机一次性会话密钥），
-优先使用系统自带 Microsoft Edge 独立应用窗口打开，关闭窗口后自动退出且零后台残留。`, `Usage: agent-onboard gui
+在 Windows 下默认打开无边框原生 WebView2 桌面工作台（不可用时自动降级为 Edge/系统浏览器独立窗口），关闭窗口后自动退出且零后台残留。`, `Usage: agent-onboard gui
 
 Launch the lightweight GUI workbench (local-only 127.0.0.1 loopback server + random one-time session token).
-Prefers opening in a standalone Microsoft Edge app window, automatically exiting with zero background residue when closed.`))
+On Windows, defaults to a frameless native WebView2 desktop workbench (automatically falling back to a standalone Edge/browser window), exiting with zero background residue when closed.`))
 }
 
 func printDoctorHelp(w io.Writer) {
@@ -142,12 +142,12 @@ Options:
 func printInstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard install [选项]
 
-自动优选高速软件源安装便携版 Node.js LTS（如缺失或 <18）与指定 AI 助手 CLI，仅修改当前用户级目录与 PATH。
+自动并发竞速优选高速源，按目标包 engines.node 要求部署或升级便携版 Node.js LTS、在 Windows 为 Claude 按需部署 PortableGit Bash，安装指定 AI 助手 CLI 并初始化免 Key 平台安全底座；仅修改当前用户级目录与 PATH。
 
 选项：
   --agent <名称>       指定目标助手：codex（默认）或 claude`, `Usage: agent-onboard install [options]
 
-Automatically install portable Node.js LTS (if missing or <18) and the specified AI assistant CLI, modifying only user-level directories and PATH.
+Automatically race fast mirrors to provision or upgrade portable Node.js LTS per target package engines.node requirements, provision PortableGit Bash on Windows for Claude when needed, install the specified AI assistant CLI, and initialize the credential-free platform baseline — modifying only user-level directories and PATH.
 
 Options:
   --agent <name>       Target assistant: codex (default) or claude`))

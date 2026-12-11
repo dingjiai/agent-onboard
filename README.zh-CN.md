@@ -28,8 +28,8 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备与注册表冲突检测、按需安装/更新/单项卸载、独立启动客户端、单助手网络测速/锁区探测、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断；终端内运行提供全中文模块化主菜单（`0–9`，`--cli` 可强制终端模式）。 |
-| **免翻墙极速安装 & 底座解耦初始化** | 通过国内镜像自动故障切换按需安装便携版 Node.js LTS（按包 `engines.node` 自动升级并多助手共享）、Windows 便携版 Git Bash（供 Claude Code 使用）、`@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（微软官方 CDN / winget / OpenAI CDN / Store 4 级免管理员自动安装），安装即完成无凭证平台底座初始化，并智能识别 WinINET 失效代理自动直连回退。 |
+| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备与注册表冲突检测、按需安装/更新/单项卸载、独立启动客户端、单助手网络测速/锁区探测、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断；支持无状态中英双语（`zh-CN` / `en`）自动切换，终端内运行提供模块化主菜单（`0–9`，`--cli` 可强制终端模式）。 |
+| **免翻墙极速安装 & 底座解耦初始化** | 通过多源并发镜像竞速与有序故障切换按需安装便携版 Node.js LTS（按包 `engines.node` 自动升级并多助手共享）、Windows 便携版 Git Bash（供 Claude Code 使用）、`@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（微软官方 CDN / winget / OpenAI CDN / Store 4 级免管理员自动安装），安装即完成无凭证平台底座初始化，并智能识别 WinINET 失效代理自动直连回退。 |
 | **单助手网络通道 & 官方 OAuth 账号登录** | 静默嗅探本机代理端口（自动区分可用 HTTP/混合端口与不兼容 SOCKS5）、通过 `cdn-cgi/trace` 探测官方出口与锁区（`CN/HK/MO`），支持按单个助手绑定 `inherit` / `proxy` / `direct`（含 `--offline-tuning`）且不改系统全局代理；支持 ChatGPT / Claude 官方 OAuth 登录（`--device-auth`、`--prepare-only`），自动备份清理冲突第三方 Key 并提供只读 Windows `HKCU`/`HKLM` 注册表冲突告警与一键复制清理命令。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
@@ -52,7 +52,7 @@
 irm https://get.dingjiai.com | iex
 ```
 
-在浏览器中打开 `https://get.dingjiai.com` 会展示中文安装指引页面，在 PowerShell 中通过 `irm ... | iex` 运行则会直接执行带校验的安装脚本。
+在浏览器中打开 `https://get.dingjiai.com` 会展示中英双语安装指引页面，在 PowerShell 中通过 `irm ... | iex` 运行则会直接执行带校验的安装脚本。
 
 **直接 `.ps1` 脚本入口兜底**：
 
@@ -96,12 +96,12 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 | 命令 | 说明 |
 | --- | --- |
-| `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开模块化中文主菜单（`--cli` 强制终端模式；传 `--agent` 或参数直接执行一键向导） |
+| `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开中英双语模块化主菜单（`--cli` 强制终端模式；传 `--agent` 或参数直接执行一键向导） |
 | `agent-onboard gui` | 显式启动本地回环 Web GUI 工作台 |
-| `agent-onboard doctor [--agent codex\|claude]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、国内镜像、Node.js、Git Bash、Codex CLI/App 与 Claude Code） |
+| `agent-onboard doctor [--agent codex\|claude]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、Git Bash、Codex CLI/App 与 Claude Code） |
 | `agent-onboard doctor --json [--agent codex\|claude]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 2`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
-| `agent-onboard install [--agent codex\|claude]` | 通过国内镜像在用户目录安装便携版 Node.js LTS、PortableGit Bash（按需）与目标助手 CLI，并自动初始化无凭证平台底座 |
+| `agent-onboard install [--agent codex\|claude]` | 通过多源并发镜像竞速与有序故障切换在用户目录安装便携版 Node.js LTS、PortableGit Bash（按需）与目标助手 CLI，并自动初始化无凭证平台底座 |
 | `agent-onboard network [--agent codex\|codex-app\|claude]` | 嗅探本机代理、探测官方出口与锁区（支持 `--json`），或为单个助手绑定 `--proxy <URL>`（`--no-proxy`）、`--direct`（`--offline-tuning`）与 `--inherit` |
 | `agent-onboard login [--agent codex\|codex-app\|claude]` | 自动备份清理冲突的第三方 BaseURL/API Key 并启动官方 OAuth 登录（Codex 支持 `--device-auth`，`--prepare-only` 仅清理冲突） |
 | `agent-onboard configure [--agent codex\|claude]` | 配置或恢复目标助手 API Key 设置（`--base-url`、`--model`、`--yes`、`--restore`、`--force`、`--allow-insecure-http`） |
@@ -139,7 +139,8 @@ internal/
   diagbundle/              白名单采集、凭据与路径统一脱敏的诊断 .zip 导出器
   download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、配额保护 ZIP 解压、本机代理嗅探、锁区探针、WinINET 与 NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、引用计数 v2 状态存储
-  ui/, fsutil/, redact/    中文终端交互与 UserError、原子写/文件锁/目录围栏、全仓唯一脱敏底座
+  i18n/                    无状态中英双语（zh-CN / en）自动检测与文案目录
+  ui/, fsutil/, redact/    中英双语终端交互与 UserError、原子写/文件锁/目录围栏、全仓唯一脱敏底座
 scripts/, web/, winres/    引导脚本 install.ps1、发布/R2 脚本、Cloudflare Worker 边缘分流、test-delivery.ps1、PE 资源
 ```
 

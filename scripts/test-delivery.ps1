@@ -447,9 +447,21 @@ try {
         }
     }
     [Net.ServicePointManager]::SecurityProtocol = $origSecProto
+    $progCheckCode = @"
+`$global:ProgressPreference = 'Continue'
+`$sb = [scriptblock]::Create(@'
+$installScriptText
+'@)
+& `$sb --version | Out-Null
+"`$global:ProgressPreference"
+"@
+    $progRes = Invoke-ScriptInRunspace -ScriptText $progCheckCode -StrictModeLatest
+    if ($progRes['HadErrors'] -or $progRes['Output'].Trim() -ne 'Continue') {
+        throw "install.ps1 failed to restore global:ProgressPreference: Output='$($progRes['Output'])' Errors='$($progRes['Errors'])'"
+    }
     $strictBinReqs = @($srvState['ReqLog'] | Where-Object { $_ -notlike '*/manifest.json' })
     if ($strictBinReqs.Count -ne 1) {
-        throw "Expected 1 binary download + 1 cache hit across 2 runs, got $($strictBinReqs.Count) downloads."
+        throw "Expected 1 binary download + 2 cache hits across 3 runs, got $($strictBinReqs.Count) downloads."
     }
 
     # ========================================================================
@@ -828,8 +840,9 @@ if (-not `$threwDowngrade) { throw 'Assert-SafeResponseUri failed to block HTTPS
         if (Test-Path -LiteralPath (Join-Path $redirLocal 'agent-onboard\bin\agent-onboard.exe')) {
             throw "302 redirect to non-allowlisted host 127.0.0.2 should have been blocked!"
         }
-        if (Test-Path -LiteralPath (Join-Path $redirLocal 'agent-onboard\bin\agent-onboard.exe.part')) {
-            throw "Blocked 302 redirect left .part file behind!"
+        $redirParts = @(Get-ChildItem -LiteralPath (Join-Path $redirLocal 'agent-onboard\bin') -Filter '*.part*' -ErrorAction SilentlyContinue)
+        if ($redirParts.Count -gt 0) {
+            throw "Blocked 302 redirect left .part file(s) behind: $($redirParts.Name -join ', ')"
         }
     } finally {
         $srvState['ExeRedirect'] = ''
@@ -1037,8 +1050,9 @@ try {
     }
     $okBinReqs = @($srvState['ReqLog'] | Where-Object { $_ -notlike '*/manifest.json' })
     $clmExeOk = Join-Path $clmLocalOk 'agent-onboard\bin\agent-onboard.exe'
-    if ($okBinReqs.Count -ne 1 -or -not (Test-Path -LiteralPath $clmExeOk) -or (Test-Path -LiteralPath "$clmExeOk.part")) {
-        throw "CLM download+cache hit check failed (downloads=$($okBinReqs.Count))."
+    $clmOkParts = @(Get-ChildItem -LiteralPath (Join-Path $clmLocalOk 'agent-onboard\bin') -Filter '*.part*' -ErrorAction SilentlyContinue)
+    if ($okBinReqs.Count -ne 1 -or -not (Test-Path -LiteralPath $clmExeOk) -or $clmOkParts.Count -gt 0) {
+        throw "CLM download+cache hit check failed (downloads=$($okBinReqs.Count), parts=$($clmOkParts.Count))."
     }
 
     $blockedScript = $installScriptText.Replace('System32\certutil.exe', 'System32\nonexistent-certutil.exe')
@@ -1056,8 +1070,9 @@ try {
     $fRes = Invoke-ScriptInRunspace -ScriptText $blockedScript -Arguments @('--version') -LanguageMode 'ConstrainedLanguage'
     $failBinReqs = @($srvState['ReqLog'] | Where-Object { $_ -notlike '*/manifest.json' })
     $clmExeFail = Join-Path $clmLocalFail 'agent-onboard\bin\agent-onboard.exe'
-    if ($failBinReqs.Count -ne 1 -or (Test-Path -LiteralPath "$clmExeFail.part") -or (Test-Path -LiteralPath $clmExeFail)) {
-        throw "CLM blocked-certutil fast-fail failed (downloads=$($failBinReqs.Count))."
+    $clmFailParts = @(Get-ChildItem -LiteralPath (Join-Path $clmLocalFail 'agent-onboard\bin') -Filter '*.part*' -ErrorAction SilentlyContinue)
+    if ($failBinReqs.Count -ne 1 -or $clmFailParts.Count -gt 0 -or (Test-Path -LiteralPath $clmExeFail)) {
+        throw "CLM blocked-certutil fast-fail failed (downloads=$($failBinReqs.Count), parts=$($clmFailParts.Count))."
     }
     if ($fRes['Info'] -notmatch '\[Restricted Shell\]') {
         throw "CLM blocked-certutil fast-fail missing [Restricted Shell] guidance: $($fRes['Info'])"
@@ -1240,14 +1255,22 @@ exit /b 0
         }
     }
     $stableHtmlText = [System.IO.File]::ReadAllText($stableHtml, [System.Text.Encoding]::UTF8)
-    foreach ($seoMarker in @('application/ld+json', 'Codex CLI', 'Claude Code', 'index, follow', '<table', '<details', '/llms.txt')) {
+    foreach ($seoMarker in @('application/ld+json', 'Codex CLI', 'Claude Code', 'index, follow', '<table', '<details', '/llms.txt', 'data-i18n="dlArm64"', 'aria-pressed="true"')) {
         if ($stableHtmlText.IndexOf($seoMarker, [System.StringComparison]::Ordinal) -lt 0) {
-            throw "Stable landing page missing required SEO/GEO marker '$seoMarker'."
+            throw "Stable landing page missing required SEO/GEO/a11y marker '$seoMarker'."
         }
     }
     $betaHtmlText = [System.IO.File]::ReadAllText($betaHtml, [System.Text.Encoding]::UTF8)
-    if ($betaHtmlText.IndexOf('noindex, nofollow', [System.StringComparison]::Ordinal) -lt 0) {
-        throw "Beta landing page missing 'noindex, nofollow' robots meta."
+    foreach ($betaMarker in @('noindex, nofollow', 'rel="canonical" href="https://get.dingjiai.com/beta"', 'property="og:url" content="https://get.dingjiai.com/beta"')) {
+        if ($betaHtmlText.IndexOf($betaMarker, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Beta landing page missing required marker '$betaMarker'."
+        }
+    }
+    $workerJsText = [System.IO.File]::ReadAllText($workerJsPath, [System.Text.Encoding]::UTF8)
+    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'agent-onboard network', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
+        if ($workerJsText.IndexOf($workerMarker, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "web/worker.js missing required contract marker '$workerMarker'."
+        }
     }
     foreach ($psFile in @($stablePs1, $betaPs1)) {
         [void](Assert-AsciiNoBomFile -Path $psFile -Label $psFile)

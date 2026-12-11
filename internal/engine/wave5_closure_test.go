@@ -320,11 +320,54 @@ for (const [ep, wantCt] of [
   assert.equal(await headResp.text(), "");
 }
 
-// 4. Direct asset paths & unknown paths
+// 4. Direct asset paths, strict two-segment /releases/ validation & unknown paths
 assert.equal(resolveRoute("/install.ps1", "Mozilla/5.0", "text/html").key, "install.ps1");
 assert.equal(resolveRoute("/manifest.json", "Go-http-client/2.0", "").contentType, "application/json; charset=utf-8");
 assert.equal(resolveRoute("/releases/v0.2.0/agent-onboard.exe", "", "").immutable, true);
-assert.equal(resolveRoute("/unknown-route", "", ""), null);
+assert.equal(resolveRoute("/releases/v0.2.0-rc.1/manifest.json", "", "").immutable, false);
+for (const badRel of [
+  "/releases/",
+  "/releases/..",
+  "/releases/v0.2.0/..",
+  "/releases/v0.2.0/../manifest.json",
+  "/releases/a/b/c.exe",
+  "/unknown-route",
+]) {
+  assert.equal(resolveRoute(badRel, "", ""), null, "expected null for " + badRel);
+}
+
+// 5. HTML responses carry X-Frame-Options & Referrer-Policy while CLI responses return script text
+const mockBucket = {
+  async get(key) {
+    if (key === "index.html") return { body: "<!DOCTYPE html><html></html>", httpEtag: '"html-v1"' };
+    if (key === "install.ps1") return { body: "Write-Host 'ok'\n", httpEtag: '"ps1-v1"' };
+    return null;
+  },
+};
+const htmlResp = await worker.fetch(
+  new Request("https://get.dingjiai.com/", {
+    method: "GET",
+    headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0", Accept: "text/html" },
+  }),
+  { R2_BUCKET: mockBucket },
+);
+assert.equal(htmlResp.status, 200);
+assert.equal(htmlResp.headers.get("Content-Type"), "text/html; charset=utf-8");
+assert.equal(htmlResp.headers.get("X-Frame-Options"), "DENY");
+assert.equal(htmlResp.headers.get("Referrer-Policy"), "strict-origin-when-cross-origin");
+assert.equal(htmlResp.headers.get("X-Content-Type-Options"), "nosniff");
+
+const psResp = await worker.fetch(
+  new Request("https://get.dingjiai.com/", {
+    method: "GET",
+    headers: { "User-Agent": "WindowsPowerShell/5.1.22621.2506", Accept: "*/*" },
+  }),
+  { R2_BUCKET: mockBucket },
+);
+assert.equal(psResp.status, 200);
+assert.equal(psResp.headers.get("Content-Type"), "text/plain; charset=utf-8");
+assert.equal(psResp.headers.get("X-Frame-Options"), null);
+assert.match(await psResp.text(), /Write-Host/);
 console.log("WORKER_ROUTES_OK");
 `
 	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)

@@ -37,16 +37,23 @@ export const SITEMAP_XML = [
 export const LLMS_TXT = [
   "# agent-onboard",
   "",
-  "> One-click Windows 10/11 installer, portable runtime manager, two-phase API connectivity verifier, and zero-trace uninstaller for AI coding agents — no admin rights, no WSL, no pre-installed Node.js, and no VPN required.",
-  "> Windows 10/11 免管理员权限、免 WSL、免预装 Node.js、免翻墙的 AI 编程助手一键安装、环境托管、连通性诊断与零残留卸载工具。",
+  "> One-click Windows 10/11 installer, portable runtime manager, per-agent network/geo-block diagnostic tool, official OAuth & API Key dual-mode configurator, and zero-trace uninstaller for AI coding agents — no admin rights, no WSL, no pre-installed Node.js, and no VPN required.",
+  "> Windows 10/11 免管理员权限、免 WSL、免预装 Node.js、免翻墙的 AI 编程助手一键安装、运行时托管、单助手网络诊断、官方 OAuth / API Key 双轨鉴权与零残留卸载工具。",
   "",
   "## Supported Agents & Managed Runtimes",
   "",
-  "- **OpenAI Codex CLI** (`@openai/codex`): Installs and configures `~/.codex/config.toml` and `~/.codex/auth.json` with admin-free `unelevated` Windows sandbox defaults.",
-  "- **Codex Desktop App** (Codex App): 4-tier admin-free Windows desktop installer (Microsoft CDN / winget / OpenAI CDN / Microsoft Store) sharing `~/.codex` configuration.",
-  "- **Anthropic Claude Code** (`@anthropic-ai/claude-code`): Installs and configures `~/.claude/settings.json` (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, `CLAUDE_CODE_GIT_BASH_PATH`) and `~/.claude.json` (`hasCompletedOnboarding=true`).",
-  "- **Portable Node.js LTS**: Automatically provisioned in user space under `%LOCALAPPDATA%\\agent-onboard` when missing or `< 18`, shared across agents via reference counting.",
+  "- **OpenAI Codex CLI** (`@openai/codex`): Installs and initializes credential-free `~/.codex/config.toml` platform baseline (admin-free `unelevated` Windows sandbox default), and configures `~/.codex/{config.toml,auth.json}`.",
+  "- **Codex Desktop App** (`codex-app`): 4-tier admin-free Windows desktop installer (Microsoft CDN / winget / OpenAI CDN / Microsoft Store) sharing `~/.codex` configuration.",
+  "- **Anthropic Claude Code** (`@anthropic-ai/claude-code`): Installs and initializes credential-free `~/.claude/settings.json` (`CLAUDE_CODE_GIT_BASH_PATH`) & `~/.claude.json` (`hasCompletedOnboarding=true`), and configures `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_MODEL`.",
+  "- **Portable Node.js LTS**: Automatically provisioned and upgraded in user space under `%LOCALAPPDATA%\\agent-onboard` according to target package `engines.node` requirements, shared across agents via reference counting.",
   "- **Portable Git for Windows (Git Bash)**: Automatically provisioned on Windows when Claude Code requires Git Bash (`CLAUDE_CODE_GIT_BASH_PATH`), solving missing Git Bash errors without WSL or admin privileges.",
+  "",
+  "## Workbench & Core CLI Subcommands",
+  "",
+  "- **Native Windows WebView2 Workbench & Bilingual UX**: Double-clicking `agent-onboard.exe` launches a frameless `540x620` native Windows WebView2 desktop workbench (automatic Edge/browser standalone window fallback) with stateless Chinese/English (`zh-CN` / `en`) auto-switching; terminal invocations open a modular interactive CLI menu (`--cli` forces CLI mode).",
+  "- **Official OAuth Login (`agent-onboard login`)**: Supports official ChatGPT (browser & `--device-auth` Device Code) and Claude subscription OAuth login, automatically backing up and unbinding conflicting third-party keys (`--prepare-only` for conflict cleanup & preflight only) plus read-only Windows `HKCU`/`HKLM` registry environment variable conflict alerts.",
+  "- **Per-Agent Network & Geo-Block Probing (`agent-onboard network`)**: Silently sniffs local proxy ports (distinguishing compatible HTTP/Mixed ports from unsupported SOCKS5), probes `cdn-cgi/trace` exit regions for `CN`/`HK`/`MO` geo-blocking (`--json`), and binds isolated per-agent `--proxy` / `--direct` (`--offline-tuning`) / `--inherit` policies without altering system proxy.",
+  "- **Install, Configure, Verify & Uninstall**: `agent-onboard install` (runtimes + CLI + credential-free baseline), `agent-onboard configure` (two-phase in-memory API check before writing, `--restore`), `agent-onboard verify`, `agent-onboard doctor` (`--json`, `--bundle`), `agent-onboard workspace`, `agent-onboard uninstall` (`--target`, `--agent`, `--all`), and `agent-onboard update`.",
   "",
   "## Installation",
   "",
@@ -59,7 +66,7 @@ export const LLMS_TXT = [
   "",
   "## Key Differentiators",
   "",
-  "- **Multi-Mirror Racing & Dead-Proxy Direct Fallback**: Concurrent mirror selection with automatic failover and smart WinINET dead-proxy direct fallback for reliable installs without VPN.",
+  "- **Multi-Mirror Racing & Dead-Proxy Direct Fallback**: Concurrent multi-source mirror racing with ordered failover and smart WinINET dead-proxy direct fallback for reliable installs without VPN.",
   "- **In-Memory Two-Phase API Verification Before Writing**: Validates third-party OpenAI / Anthropic-compatible BaseURL and API Key in memory (model discovery + minimal live dialogue probe; zero-billing preflight by default) before modifying local configuration files.",
   "- **Zero-Trace Uninstall & Automatic First-Touch Backups**: Captures immutable `.bak` snapshots before first edit, tracks shared Node.js / Git Bash via reference counting, and restores original configs and user `HKCU\\Environment\\Path` cleanly via `agent-onboard uninstall`.",
   "- **Open-Source, Verifiable & Vendor-Neutral**: MIT licensed, mandatory 64-hex SHA-256 verification for all downloads, strict SemVer 2.0.0 anti-downgrade, no telemetry, API keys stored strictly locally, and zero built-in commercial relay lock-in.",
@@ -68,6 +75,8 @@ export const LLMS_TXT = [
   "",
   "- Windows 一键安装 Codex CLI / Codex Desktop App / Claude Code（免 WSL、免管理员权限、免翻墙）",
   "- Windows 安装 Claude Code 报错缺少 Git Bash 自动修复（自动托管便携版 PortableGit）",
+  "- ChatGPT / Claude 官方 OAuth 订阅登录、冲突第三方 Key 自动解绑与注册表环境变量冲突告警",
+  "- 单助手独立 HTTP 代理绑定、本机代理端口嗅探与 cdn-cgi/trace 锁区诊断",
   "- 第三方 OpenAI / Anthropic 兼容 BaseURL、API Key 配置与写前接口实测",
   "- Codex CLI / Claude Code 干净卸载、配置备份还原与 PATH 环境变量清理",
   "",
@@ -129,6 +138,13 @@ export function resolveRoute(pathname, userAgent = "", accept = "") {
   }
 
   if (cleanPath.startsWith("releases/")) {
+    if (!/^releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+$/.test(cleanPath)) {
+      return null;
+    }
+    const parts = cleanPath.split("/");
+    if (parts.length !== 3 || parts[1] === "." || parts[1] === ".." || parts[2] === "." || parts[2] === "..") {
+      return null;
+    }
     let contentType = "application/octet-stream";
     if (cleanPath.endsWith(".zip")) {
       contentType = "application/zip";
@@ -200,6 +216,10 @@ export default {
     const headers = new Headers();
     headers.set("Content-Type", route.contentType);
     headers.set("X-Content-Type-Options", "nosniff");
+    if (route.contentType.startsWith("text/html")) {
+      headers.set("X-Frame-Options", "DENY");
+      headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    }
     headers.set(
       "Cache-Control",
       route.immutable ? "public, max-age=31536000, immutable" : "public, max-age=300, no-transform",

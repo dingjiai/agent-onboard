@@ -445,8 +445,8 @@ details.faq-item p {
         <span class="badge {{CHANNEL_CLASS}}">{{CHANNEL_BADGE}}</span>
         <span class="badge badge-ver">{{VERSION_DISPLAY}}</span>
         <div class="lang-switch" role="group" aria-label="Language">
-          <button id="lang-zh" type="button" class="lang-btn active">中文</button>
-          <button id="lang-en" type="button" class="lang-btn">EN</button>
+          <button id="lang-zh" type="button" class="lang-btn active" aria-pressed="true">中文</button>
+          <button id="lang-en" type="button" class="lang-btn" aria-pressed="false">EN</button>
         </div>
       </div>
     </header>
@@ -466,7 +466,7 @@ details.faq-item p {
 
       <div class="actions">
         <a class="link-btn link-primary" href="{{DOWNLOAD_X64_URL}}" data-i18n="dlX64">直接下载 agent-onboard.exe (x64)</a>
-        <a class="link-btn link-secondary" href="{{DOWNLOAD_ARM64_URL}}">agent-onboard-arm64.exe</a>
+        <a class="link-btn link-secondary" href="{{DOWNLOAD_ARM64_URL}}" data-i18n="dlArm64">直接下载 agent-onboard-arm64.exe (ARM64)</a>
         <a class="link-btn link-secondary" href="{{RELEASES_URL}}" target="_blank" rel="noopener noreferrer" data-i18n="releasesLink">GitHub Releases (.zip / checksums.txt)</a>
         <a class="link-btn link-secondary" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer" data-i18n="repoLink">GitHub 开源仓库</a>
       </div>
@@ -584,6 +584,7 @@ details.faq-item p {
     copyBtn: 'Copy',
     psHint: 'Press Win + X, open Terminal or Windows PowerShell, paste the command, and press Enter.',
     dlX64: 'Download agent-onboard.exe (x64)',
+    dlArm64: 'Download agent-onboard-arm64.exe (ARM64)',
     releasesLink: 'GitHub Releases (.zip / checksums.txt)',
     repoLink: 'GitHub Repository',
     stackTitle: 'Supported Agents & Managed Runtimes',
@@ -651,6 +652,8 @@ details.faq-item p {
     if (zhBtn && enBtn) {
       zhBtn.className = lang === 'zh' ? 'lang-btn active' : 'lang-btn';
       enBtn.className = lang === 'en' ? 'lang-btn active' : 'lang-btn';
+      zhBtn.setAttribute('aria-pressed', lang === 'zh' ? 'true' : 'false');
+      enBtn.setAttribute('aria-pressed', lang === 'en' ? 'true' : 'false');
     }
   }
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -118,10 +119,13 @@ func TestBatch3DiagnoseAgentNetworkModeOverride(t *testing.T) {
 	})
 	networkSniffFn = func(context.Context, string, []int) []netutil.LocalProxyCandidate { return nil }
 
-	var seenProxy netutil.ProxyConfig
+	var mu sync.Mutex
+	var seenProxies []netutil.ProxyConfig
 	networkProbeFn = func(_ context.Context, targetURL string, proxy netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
 		if strings.Contains(targetURL, "cdn-cgi/trace") {
-			seenProxy = proxy
+			mu.Lock()
+			seenProxies = append(seenProxies, proxy)
+			mu.Unlock()
 		}
 		return netutil.EndpointProbeResult{URL: targetURL, Reachable: true, ExitLoc: "US", LatencyMs: 12}
 	}
@@ -130,8 +134,16 @@ func TestBatch3DiagnoseAgentNetworkModeOverride(t *testing.T) {
 	if _, err := eng.DiagnoseAgentNetworkWithOptions(context.Background(), "claude", "direct", ""); err != nil {
 		t.Fatalf("DiagnoseAgentNetworkWithOptions(direct): %v", err)
 	}
-	if seenProxy.Mode != netutil.ProxyModeDirect {
-		t.Fatalf("expected direct probe proxy on mode=direct, got %+v", seenProxy)
+	mu.Lock()
+	gotProxies := append([]netutil.ProxyConfig(nil), seenProxies...)
+	mu.Unlock()
+	if len(gotProxies) != 2 {
+		t.Fatalf("expected 2 cdn-cgi/trace probes, got %d (%+v)", len(gotProxies), gotProxies)
+	}
+	for i, p := range gotProxies {
+		if p.Mode != netutil.ProxyModeDirect {
+			t.Fatalf("probe[%d]: expected direct proxy on mode=direct, got %+v", i, p)
+		}
 	}
 
 	// Unsaved override to proxy with empty URL must fail cleanly.

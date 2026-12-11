@@ -627,15 +627,22 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
 
     $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $rawArch = "$rawArch" -replace '^\s+|\s+$', ''
+    $rtArch = ''
+    try {
+        $rtArch = "$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)" -replace '^\s+|\s+$', ''
+    } catch {
+        $rtArch = ''
+    }
     $arch = $null
-    switch ($rawArch) {
-        'ARM64' { $arch = 'arm64' }
-        'AMD64' { $arch = 'amd64' }
-        default {
-            Write-Host "`n[Unsupported Arch] Detected '$rawArch'. Only 64-bit Windows (amd64 / arm64) is supported." -ForegroundColor Red
-            if ($isFileInvoke) { exit 1 }
-            return
-        }
+    if ($rawArch -ieq 'ARM64' -or $rtArch -ieq 'Arm64') {
+        $arch = 'arm64'
+    } elseif ($rawArch -ieq 'AMD64' -or $rtArch -ieq 'X64') {
+        $arch = 'amd64'
+    } else {
+        $detectedArch = if ($rawArch) { $rawArch } elseif ($rtArch) { $rtArch } else { 'unknown' }
+        Write-Host "`n[Unsupported Arch] Detected '$detectedArch'. Only 64-bit Windows (amd64 / arm64) is supported." -ForegroundColor Red
+        if ($isFileInvoke) { exit 1 }
+        return
     }
 
     $channel = 'stable'
@@ -782,10 +789,13 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
 
         $destDir = Join-Path $appHome 'bin'
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+        $tmpTag = "$PID-$(Get-Random -Minimum 10000 -Maximum 99999)"
+        $exePartName = "agent-onboard.$tmpTag.exe.part"
+        $zipPartName = "agent-onboard.$tmpTag.part.zip"
         $exePath = Join-Path $destDir 'agent-onboard.exe'
-        $tmpPath = "$exePath.part"
-        $zipTmpPath = Join-Path $destDir 'agent-onboard.part.zip'
-        $zipExtractDir = Join-Path $destDir 'zip-extract.tmp'
+        $tmpPath = Join-Path $destDir $exePartName
+        $zipTmpPath = Join-Path $destDir $zipPartName
+        $zipExtractDir = Join-Path $destDir "zip-extract-$tmpTag.tmp"
         $oldPath = "$exePath.old"
 
         $needDownload = $true
@@ -823,7 +833,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             $downloadErrors = @()
 
             if ($zipUrls.Count -gt 0 -and $expectedZipSha256) {
-                $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.part.zip' -Label 'ZIP download' -Validate {
+                $zipRes = Invoke-MirrorFetchWithRetry -Urls $zipUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName $zipPartName -Label 'ZIP download' -Validate {
                     param($dlPath, $reqUrl)
                     $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
                     if (-not $hashRes['Ok']) {
@@ -868,7 +878,7 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
             }
 
             if (-not $downloaded) {
-                $exeRes = Invoke-MirrorFetchWithRetry -Urls $candidateUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName 'agent-onboard.exe.part' -Label 'Download' -Validate {
+                $exeRes = Invoke-MirrorFetchWithRetry -Urls $candidateUrls -TimeoutSec 300 -AllowLocalHttp $allowLocalHttp -LangMode $langMode -NetState $netState -OutDir $destDir -OutFileName $exePartName -Label 'Download' -Validate {
                     param($dlPath, $reqUrl)
                     $hashRes = Get-FileSha256 -Path $dlPath -LangMode $langMode
                     if (-not $hashRes['Ok']) {

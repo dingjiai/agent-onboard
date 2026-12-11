@@ -29,7 +29,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | Capability | What `agent-onboard` Does |
 | --- | --- |
 | **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless `540×620` native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device & registry-conflict inspection, selective component install/update/uninstall, independent client launch, per-agent network/geo-block probing, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis; terminal runs open a decoupled modular menu (`0–9`, `--cli` forces CLI mode). |
-| **No-VPN Installation & Baseline Decoupling** | Provisions portable Node.js LTS (auto-upgraded via package `engines.node`, shared across agents), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with domestic mirror failover, credential-free baseline initialization on install, and smart WinINET dead-proxy direct fallback. |
+| **No-VPN Installation & Baseline Decoupling** | Provisions portable Node.js LTS (auto-upgraded via package `engines.node`, shared across agents), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with multi-mirror racing & ordered failover, credential-free baseline initialization on install, and smart WinINET dead-proxy direct fallback. |
 | **Per-Agent Network & Official OAuth Login** | Silently sniffs local proxy ports (distinguishing compatible HTTP/Mixed ports from unsupported SOCKS5), probes `cdn-cgi/trace` exit regions for geo-blocking (`CN/HK/MO`), and binds per-agent `inherit` / `proxy` / `direct` (`--offline-tuning`) policies without altering system proxy. Supports official ChatGPT / Claude OAuth login (`--device-auth`, `--prepare-only`) with automatic backup & cleanup of conflicting third-party keys and read-only Windows `HKCU`/`HKLM` registry env conflict alerts. |
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
@@ -101,7 +101,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor [--agent codex\|claude]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, Git Bash, Codex CLI/App, and Claude Code) |
 | `agent-onboard doctor --json [--agent codex\|claude]` | Output structured, secret-free JSON diagnostics (`schema_version: 2`) |
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
-| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS, PortableGit Bash (when needed), and target agent CLI via domestic mirrors, plus credential-free baseline setup |
+| `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS, PortableGit Bash (when needed), and target agent CLI via multi-mirror racing & ordered failover, plus credential-free baseline setup |
 | `agent-onboard network [--agent codex\|codex-app\|claude]` | Sniff local proxies, probe official exit/geo-blocking (`--json`), or bind per-agent `--proxy <URL>` (`--no-proxy`), `--direct` (`--offline-tuning`), or `--inherit` |
 | `agent-onboard login [--agent codex\|codex-app\|claude]` | Back up & clear conflicting third-party BaseURL/API Key settings and launch official OAuth login (`--device-auth` for Codex, `--prepare-only` to clean conflicts only) |
 | `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent API Key settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`) |
@@ -139,7 +139,8 @@ internal/
   diagbundle/              Allowlisted, credential- & PII-scrubbed diagnostic .zip bundle exporter
   download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, local proxy sniffer, geo-block probe, WinINET & NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, reference-counted v2 state store
-  ui/, fsutil/, redact/    Chinese terminal UX & UserError, atomic writes/locks/containment, unified redaction
+  i18n/                    Stateless bilingual (zh-CN / en) locale auto-detection & message catalog
+  ui/, fsutil/, redact/    Bilingual terminal UX & UserError, atomic writes/locks/containment, unified redaction
 scripts/, web/, winres/    Bootstrap install.ps1, release/R2 builders, Cloudflare Worker router, test-delivery.ps1, PE winres
 ```
 

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -304,6 +307,127 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 			if strings.Contains(rendered, "sk-live-secret-1234567890") {
 				t.Fatalf("EN flag error leaked secret-like flag name:\n%s", rendered)
 			}
+		}
+	}
+
+	// 12. Batch 1-3 EN Zero-Han regression: network CLI, official login (prepare-only & not-installed UserError),
+	// and ExportDiagnosticBundle README.txt + [REDACTED] scrubbing.
+	{
+		eng, out, errOut := newEnglishTestEngine(t, "", false)
+
+		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
+			Agent:    "codex",
+			ProxyURL: "http://127.0.0.1:7897",
+		}); err != nil {
+			t.Fatalf("RunNetworkCLI(--proxy) EN failed: %v", err)
+		}
+		assertNoHan(t, "EN network --proxy", out.String()+errOut.String())
+
+		out.Reset()
+		errOut.Reset()
+		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
+			Agent:   "codex",
+			Inherit: true,
+		}); err != nil {
+			t.Fatalf("RunNetworkCLI(--inherit) EN failed: %v", err)
+		}
+		assertNoHan(t, "EN network --inherit", out.String()+errOut.String())
+
+		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
+			Agent:    "codex",
+			ProxyURL: "socks5://127.0.0.1:1080",
+		}); err == nil {
+			t.Fatal("expected SOCKS5 proxy rejection in RunNetworkCLI")
+		} else {
+			assertNoHan(t, "EN network socks5 error", renderErrToString(err))
+		}
+
+		// Official login: not-installed error path (claude has no companion desktop app) & prepare-only conflict cleanup.
+		if _, err := eng.RunOfficialLogin(context.Background(), engine.OfficialLoginOptions{
+			AgentID:          "claude",
+			SkipNetworkProbe: true,
+		}); err == nil {
+			t.Fatal("expected not-installed UserError for RunOfficialLogin")
+		} else {
+			assertNoHan(t, "EN login not-installed error", renderErrToString(err))
+		}
+
+		if err := os.MkdirAll(eng.AgentHomes["codex"], 0o755); err != nil {
+			t.Fatalf("mkdir codex home: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(eng.AgentHomes["codex"], "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-conflict-en-123456"}`), 0o600); err != nil {
+			t.Fatalf("write conflicting auth.json: %v", err)
+		}
+		loginRes, err := eng.RunOfficialLogin(context.Background(), engine.OfficialLoginOptions{
+			AgentID:          "codex",
+			PrepareOnly:      true,
+			SkipNetworkProbe: true,
+		})
+		if err != nil {
+			t.Fatalf("RunOfficialLogin(--prepare-only) EN failed: %v", err)
+		}
+		if !loginRes.CleanedConflict {
+			t.Fatalf("expected CleanedConflict=true, got %+v", loginRes)
+		}
+		for i, w := range loginRes.Warnings {
+			assertNoHan(t, "EN login warning", w)
+			_ = i
+		}
+
+		// ExportDiagnosticBundle: verify EN README.txt & [REDACTED] log scrubbing.
+		logsDir := filepath.Join(eng.AppHome, "logs")
+		if err := os.MkdirAll(logsDir, 0o755); err != nil {
+			t.Fatalf("mkdir logs: %v", err)
+		}
+		secretVal := "sk-bundle-en-secret-999999"
+		if err := os.WriteFile(filepath.Join(logsDir, "run-test.jsonl"), []byte(`{"msg":"Authorization: Bearer `+secretVal+`"}`+"\n"), 0o600); err != nil {
+			t.Fatalf("write test log: %v", err)
+		}
+		bundleOut := filepath.Join(t.TempDir(), "diag-en.zip")
+		eng.BundlePaths = &engine.BundlePathHooks{
+			DesktopDirFn:  func() (string, error) { return filepath.Dir(bundleOut), nil },
+			UserHomeDirFn: func() (string, error) { return filepath.Dir(bundleOut), nil },
+			CwdFn:         func() (string, error) { return filepath.Dir(bundleOut), nil },
+			TempDirFn:     func() string { return filepath.Dir(bundleOut) },
+		}
+		gotBundle, err := eng.ExportDiagnosticBundle(context.Background(), engine.DoctorOptions{BundleOut: bundleOut})
+		if err != nil {
+			t.Fatalf("ExportDiagnosticBundle EN failed: %v", err)
+		}
+		zr, err := zip.OpenReader(gotBundle)
+		if err != nil {
+			t.Fatalf("open diagnostic bundle zip: %v", err)
+		}
+		defer zr.Close()
+		var sawReadme, sawLog bool
+		for _, f := range zr.File {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open zip entry %s: %v", f.Name, err)
+			}
+			raw, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatalf("read zip entry %s: %v", f.Name, err)
+			}
+			content := string(raw)
+			if strings.Contains(content, secretVal) {
+				t.Fatalf("bundle entry %s leaked secret %q", f.Name, secretVal)
+			}
+			if f.Name == "README.txt" {
+				sawReadme = true
+				assertNoHan(t, "EN bundle README.txt", content)
+			}
+			if strings.HasSuffix(f.Name, "run-test.jsonl") {
+				sawLog = true
+				assertNoHan(t, "EN bundle run-test.jsonl", content)
+				if !strings.Contains(content, "[REDACTED]") {
+					t.Fatalf("expected [REDACTED] in EN bundle log, got:\n%s", content)
+				}
+			}
+		}
+		if !sawReadme || !sawLog {
+			t.Fatalf("expected README.txt (%v) and run-test.jsonl (%v) in EN diagnostic bundle", sawReadme, sawLog)
 		}
 	}
 }
