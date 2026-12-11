@@ -121,7 +121,7 @@ func TestProbeComponentManagedBeatsSystemPATH(t *testing.T) {
 func TestFetchRemoteNodeLTSAndOfflineFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/node/index.json" {
-			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip"]},{"version":"v28.2.0","lts":"Argon","files":["win-x64-zip"]}]`))
+			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]},{"version":"v28.2.0","lts":"Argon","files":["win-x64-zip","win-arm64-zip"]}]`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
