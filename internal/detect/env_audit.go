@@ -25,7 +25,7 @@ type EnvAudit struct {
 }
 
 var (
-	conflictRegistryEnvVars    = []string{"OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}
+	conflictRegistryEnvVars    = []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}
 	readRegistryEnvConflictsFn func() []RegistryEnvConflict
 )
 

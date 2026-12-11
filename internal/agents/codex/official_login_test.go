@@ -81,6 +81,7 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 func TestCodexPrepareOfficialLoginAPIKeyOnlyAndCaseInsensitiveOpenAI(t *testing.T) {
 	home := t.TempDir()
 	w := NewCodexWriter(home)
+	w.LookupEnv = func(string) string { return "" }
 	cfg := "model = \"gpt-5.4\"\nmodel_provider = \"OpenAI\"\n[model_providers.OpenAI]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"tok-secret\"\n"
 	if err := os.WriteFile(filepath.Join(home, configFileName), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -95,12 +96,91 @@ func TestCodexPrepareOfficialLoginAPIKeyOnlyAndCaseInsensitiveOpenAI(t *testing.
 	if err != nil {
 		t.Fatalf("PrepareOfficialLogin failed: %v", err)
 	}
-	// config.toml third-party routing is stripped while auth.json remains untouched (read-only compatible).
-	if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || st.BaseURL != "" || !st.KeyConfigured {
-		t.Fatalf("expected stripped BaseURL with untouched auth.json API key, got st=%+v err=%v", st, err)
+	// Both config.toml third-party routing and auth.json OPENAI_API_KEY/auth_mode are cleaned.
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredUnconfigured || st.BaseURL != "" || st.KeyConfigured {
+		t.Fatalf("expected clean CredUnconfigured after prepare, got st=%+v err=%v", st, err)
 	}
-	if len(prepRes.Warnings) < 2 {
-		t.Fatalf("expected manual auth.json warning in PrepareOfficialLogin result, got %v", prepRes.Warnings)
+	if len(prepRes.WrittenPaths) != 2 || len(prepRes.Warnings) < 2 {
+		t.Fatalf("expected 2 written paths (config.toml + auth.json) and warnings, got %+v", prepRes)
+	}
+	// auth.json must NOT be recorded in backup-agent-onboard/manifest.json or .bak.
+	idx, err := config.ReadBackupIndex(w.BackupDir())
+	if err != nil {
+		t.Fatalf("ReadBackupIndex failed: %v", err)
+	}
+	if _, indexed := idx.Files[authFileName]; indexed {
+		t.Fatalf("auth.json must NOT be indexed in manifest.json: %+v", idx.Files)
+	}
+	if _, err := os.Stat(filepath.Join(w.BackupDir(), authFileName+".bak")); !os.IsNotExist(err) {
+		t.Fatalf("auth.json.bak must NOT be created")
+	}
+}
+
+func TestCodexPrepareOfficialLoginCleansAuthJSONPreferredAuthAndAllCustomProviders(t *testing.T) {
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	w.LookupEnv = func(string) string { return "" }
+
+	cfgPath := filepath.Join(home, configFileName)
+	authPath := filepath.Join(home, authFileName)
+	rawCfg := "preferred_auth_method = \"apikey\"\nmodel = \"gpt-5.4\"\nmodel_provider = \"dingji\"\n[model_providers.dingji]\nbase_url = \"https://relay.example.com/v1\"\n[model_providers.legacy_relay]\nbase_url = \"https://old.example.com/v1\"\n[mcp_servers.demo]\ncommand = \"npx\"\n"
+	if err := os.WriteFile(cfgPath, []byte(rawCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawAuth := `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-relay-xyz","last_refresh":"2026-01-01T00:00:00Z","tokens":{"access_token":"oauth-acc","refresh_token":"oauth-ref"}}`
+	if err := os.WriteFile(authPath, []byte(rawAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredConflict || !st.OAuthPresent {
+		t.Fatalf("expected CredConflict before prepare, got st=%+v err=%v", st, err)
+	}
+	res, err := w.PrepareOfficialLogin()
+	if err != nil {
+		t.Fatalf("PrepareOfficialLogin failed: %v", err)
+	}
+	if len(res.WrittenPaths) != 2 {
+		t.Fatalf("expected 2 written paths, got %v", res.WrittenPaths)
+	}
+
+	// Verify config.toml cleaned preferred_auth_method and ALL non-openai providers while preserving mcp_servers.
+	afterCfg, _ := os.ReadFile(cfgPath)
+	doc, _ := config.ParseTOMLDoc(afterCfg, configFileName)
+	for _, removed := range []string{"preferred_auth_method", "model_provider", "model_providers", "model"} {
+		if _, exists := doc[removed]; exists {
+			t.Fatalf("expected %s removed from config.toml, got %v", removed, doc)
+		}
+	}
+	if _, ok := doc["mcp_servers"].(map[string]any); !ok {
+		t.Fatalf("mcp_servers lost: %v", doc)
+	}
+
+	// Verify auth.json cleaned to OPENAI_API_KEY: null + auth_mode: "chatgpt", preserving tokens & last_refresh.
+	afterAuth, _ := os.ReadFile(authPath)
+	authObj, err := config.ParseJSONObject(afterAuth, authFileName)
+	if err != nil {
+		t.Fatalf("parse cleaned auth.json: %v", err)
+	}
+	if val, exists := authObj["OPENAI_API_KEY"]; !exists || val != nil {
+		t.Fatalf("expected OPENAI_API_KEY=null in auth.json, got exists=%v val=%#v", exists, val)
+	}
+	if authObj["auth_mode"] != "chatgpt" {
+		t.Fatalf("expected auth_mode=chatgpt, got %#v", authObj["auth_mode"])
+	}
+	if authObj["last_refresh"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("last_refresh lost: %#v", authObj["last_refresh"])
+	}
+	tokens, _ := authObj["tokens"].(map[string]any)
+	if tokens["access_token"] != "oauth-acc" || tokens["refresh_token"] != "oauth-ref" {
+		t.Fatalf("tokens altered: %#v", tokens)
+	}
+
+	if st, err := w.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth || st.KeyConfigured {
+		t.Fatalf("expected clean CredOfficialOAuth after prepare, got st=%+v err=%v", st, err)
+	}
+	// Second PrepareOfficialLogin must be an idempotent zero-write no-op.
+	if res2, err := w.PrepareOfficialLogin(); err != nil || len(res2.WrittenPaths) != 0 {
+		t.Fatalf("second PrepareOfficialLogin should no-op: res=%+v err=%v", res2, err)
 	}
 }
 

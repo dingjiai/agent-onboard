@@ -61,8 +61,8 @@ func (a *Adapter) Meta() agent.Meta {
 		Protocol:           provider.ProtocolOpenAIResponses,
 		SensitiveFileNames: []string{authFileName, configFileName},
 		ExcludedDirNames:   []string{config.BackupDirName},
-		SecretEnvVars:      []string{codexEnvKey},
-		ConflictEnvVars:    []string{codexEnvKey, "OPENAI_BASE_URL"},
+		SecretEnvVars:      []string{codexEnvKey, codexAPIKeyEnv},
+		ConflictEnvVars:    []string{codexEnvKey, codexAPIKeyEnv, "OPENAI_BASE_URL"},
 		SupportsLiveVerify: true,
 	}
 }

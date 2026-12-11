@@ -72,18 +72,90 @@ func TestCodexInspectAuthStates(t *testing.T) {
 		}
 	})
 
-	t.Run("auth_json_openai_api_key_ignored_no_legacy_fallback", func(t *testing.T) {
+	t.Run("conflict_auth_json_openai_api_key_and_auth_mode_with_oauth", func(t *testing.T) {
 		dir := t.TempDir()
-		auth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-legacy-ignored","tokens":{"access_token":"oauth-tok"}}`
+		auth := `{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-legacy-conflict","tokens":{"access_token":"oauth-tok"}}`
 		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(auth), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		st, err := NewCodexWriter(dir).InspectAuth()
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(string) string { return "" }
+		st, err := w.InspectAuth()
 		if err != nil {
 			t.Fatalf("InspectAuth() error = %v", err)
 		}
-		if st.State != config.CredOfficialOAuth || !st.OAuthPresent || st.KeyConfigured {
-			t.Fatalf("got %+v, want official_oauth (zero legacy auth.json key fallback)", st)
+		if st.State != config.CredConflict || !st.OAuthPresent || !st.KeyConfigured || st.ConflictReason == "" {
+			t.Fatalf("got %+v, want conflict with OAuthPresent=true and KeyConfigured=true", st)
+		}
+		live, err := w.ReadLiveProfile()
+		if err != nil || live == nil || live.APIKey != "sk-legacy-conflict" {
+			t.Fatalf("ReadLiveProfile() = (%+v, %v), want sk-legacy-conflict for vault snapshot", live, err)
+		}
+
+		// auth_mode="apikey" with tokens also reports CredConflict with OAuthPresent=true.
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"apikey","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st2, err := w.InspectAuth()
+		if err != nil || st2.State != config.CredConflict || !st2.OAuthPresent || st2.ConflictReason == "" {
+			t.Fatalf("auth_mode=apikey + tokens: got %+v err=%v, want conflict", st2, err)
+		}
+	})
+
+	t.Run("conflict_preferred_auth_method_apikey_and_env_vars", func(t *testing.T) {
+		// 1. preferred_auth_method = "apikey" with OAuth -> CredConflict
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("preferred_auth_method = \"apikey\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(string) string { return "" }
+		if st, err := w.InspectAuth(); err != nil || st.State != config.CredConflict || st.ConflictReason == "" {
+			t.Fatalf("preferred_auth_method=apikey + OAuth: got %+v err=%v, want conflict", st, err)
+		}
+
+		// 2. isolatedAPIKey with leftover preferred_auth_method="apikey" stays CredAPIKey (no false conflict).
+		dirIso := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dirIso, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		isoToml := "preferred_auth_method = \"apikey\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-iso\"\nrequires_openai_auth = false\n"
+		if err := os.WriteFile(filepath.Join(dirIso, configFileName), []byte(isoToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wIso := NewCodexWriter(dirIso)
+		wIso.LookupEnv = func(string) string { return "" }
+		if st, err := wIso.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent {
+			t.Fatalf("isolatedAPIKey + preferred_auth_method=apikey: got %+v err=%v, want CredAPIKey", st, err)
+		}
+
+		// 3. Env vars (OPENAI_API_KEY, CODEX_API_KEY, OPENAI_BASE_URL) with clean OAuth -> CredConflict
+		for _, tc := range []struct {
+			envKey string
+			envVal string
+		}{
+			{"OPENAI_API_KEY", "sk-env-openai"},
+			{"CODEX_API_KEY", "sk-env-codex"},
+			{"OPENAI_BASE_URL", "https://relay.example.com/v1"},
+		} {
+			dirEnv := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dirEnv, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wEnv := NewCodexWriter(dirEnv)
+			wEnv.LookupEnv = func(k string) string {
+				if k == tc.envKey {
+					return tc.envVal
+				}
+				return ""
+			}
+			st, err := wEnv.InspectAuth()
+			if err != nil || st.State != config.CredConflict || !strings.Contains(st.ConflictReason, tc.envKey) {
+				t.Fatalf("env %s + OAuth: got %+v err=%v, want CredConflict mentioning %s", tc.envKey, st, err, tc.envKey)
+			}
 		}
 	})
 

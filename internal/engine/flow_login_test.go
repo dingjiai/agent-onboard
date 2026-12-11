@@ -120,8 +120,12 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 	if _, stillSet := cmdutil.LookupEnv(gotEnv, "OPENAI_API_KEY"); stillSet {
 		t.Fatalf("expected OPENAI_API_KEY to be stripped from login env")
 	}
-	if !res.CleanedConflict || !res.SavedToVault || res.AuthStatus.State != config.CredOfficialOAuth {
-		t.Fatalf("unexpected result: %+v", res)
+	if !res.CleanedConflict || !res.SavedToVault || res.AuthStatus.State != config.CredConflict || !res.AuthStatus.OAuthPresent || !strings.Contains(res.AuthStatus.ConflictReason, "OPENAI_API_KEY") {
+		t.Fatalf("expected CredConflict due to parent OPENAI_API_KEY env var, got: %+v", res)
+	}
+	t.Setenv("OPENAI_API_KEY", "")
+	if st, err := cw.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
+		t.Fatalf("expected CredOfficialOAuth after clearing parent OPENAI_API_KEY, got st=%+v err=%v", st, err)
 	}
 	joinedWarn := strings.Join(res.Warnings, "\n")
 	if !strings.Contains(joinedWarn, "reg delete") || strings.Contains(joinedWarn, "ANTHROPIC_API_KEY") {
@@ -178,8 +182,12 @@ func TestRunOfficialLoginClaudeAuthLoginAndEnvStripping(t *testing.T) {
 	if proxyVal, ok := cmdutil.LookupEnv(gotEnv, "HTTPS_PROXY"); !ok || proxyVal != "http://127.0.0.1:7890" {
 		t.Fatalf("expected per-agent HTTPS_PROXY in claude login env, got %q", proxyVal)
 	}
-	if !res.CleanedConflict || res.AuthStatus.State != config.CredOfficialOAuth {
-		t.Fatalf("unexpected claude login result: %+v", res)
+	if !res.CleanedConflict || res.AuthStatus.State != config.CredConflict || !res.AuthStatus.OAuthPresent || !strings.Contains(res.AuthStatus.ConflictReason, "ANTHROPIC_API_KEY") {
+		t.Fatalf("expected CredConflict due to parent ANTHROPIC_API_KEY env var, got: %+v", res)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	if st, err := cw.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
+		t.Fatalf("expected CredOfficialOAuth after clearing parent ANTHROPIC_API_KEY, got st=%+v err=%v", st, err)
 	}
 }
 

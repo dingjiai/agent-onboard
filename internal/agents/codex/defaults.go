@@ -34,6 +34,7 @@ const (
 	configFileName = "config.toml"
 	authFileName   = "auth.json"
 	codexEnvKey    = "OPENAI_API_KEY"
+	codexAPIKeyEnv = "CODEX_API_KEY"
 
 	windowsSandboxWrapUpHint = "已默认启用免管理员沙箱，首次打开即可直接中文对话（如需更强隔离，后续可用管理员权限重新初始化沙箱）"
 )

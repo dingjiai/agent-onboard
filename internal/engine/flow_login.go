@@ -182,8 +182,17 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 					e.UI.OK(i18n.Tf("%s 当前已处于官方账号登录状态（如需重新登录或切换账号，请附加 --relogin）。", "%s is already signed in with an official account (pass --relogin to sign in again).", adapter.Meta().DisplayName))
 					return nil
 				}
-				if _, swErr := e.ActivateOfficialAuth(ctx, targetID); swErr != nil {
+				swRes, swErr := e.ActivateOfficialAuth(ctx, targetID)
+				if swErr != nil {
 					return swErr
+				}
+				if swRes != nil && swRes.AuthStatus.State == config.CredConflict {
+					reason := strings.TrimSpace(swRes.AuthStatus.ConflictReason)
+					if reason == "" {
+						reason = i18n.T("本地配置文件冲突已清理，但仍存在环境变量冲突，请手动清理后重试。", "Local file conflicts were cleaned, but conflicting environment variables remain; please remove them manually.")
+					}
+					e.UI.Warn(reason)
+					return nil
 				}
 				e.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号（如需重新登录，请运行 agent-onboard login --agent %s --relogin）。", "Saved your API Key and switched to the local %s official account (run `agent-onboard login --agent %s --relogin` to sign in again).", adapter.Meta().DisplayName, adapter.Meta().ID))
 				return nil

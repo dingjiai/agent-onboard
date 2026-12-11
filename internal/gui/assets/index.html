@@ -1405,7 +1405,11 @@ html[lang="en"] .env-k { min-width: 82px; }
           state.dirty = false;
           await refresh(false);
           const r = res.result || {};
-          setStatus(t(r.saved_to_vault ? 'auth.switchedOfficial' : 'auth.switchedOfficialPlain', { name: lbl }), 'ok', false);
+          if (r.auth_status && r.auth_status.state === 'conflict') {
+            setStatus(r.auth_status.conflict_reason || t('cfg.conflict'), 'warn', true);
+          } else {
+            setStatus(t(r.saved_to_vault ? 'auth.switchedOfficial' : 'auth.switchedOfficialPlain', { name: lbl }), 'ok', false);
+          }
         } else {
           setStatus(res.title || res.error || t('auth.switchFailed'), 'err', true);
         }

@@ -120,6 +120,41 @@ type OfficialLoginPreparer interface {
 	PrepareOfficialLogin() (*WriteResult, error)
 }
 
+// OfficialLoginPathProvider optionally reports all file paths that PrepareOfficialLogin
+// may mutate (including files intentionally excluded from TargetPaths/manifest.json such as
+// Codex's auth.json) so callers can capture an in-memory PreLoginSnapshot for rollback.
+type OfficialLoginPathProvider interface {
+	OfficialLoginPaths() []string
+}
+
+// OfficialLoginSnapshotPaths returns the deduplicated list of paths to snapshot in memory
+// before running PrepareOfficialLogin.
+func OfficialLoginSnapshotPaths(w Writer) []string {
+	if w == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(paths []string) {
+		for _, p := range paths {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	add(w.TargetPaths())
+	if prov, ok := w.(OfficialLoginPathProvider); ok {
+		add(prov.OfficialLoginPaths())
+	}
+	return out
+}
+
 // LiveProfileReader reads the currently active on-disk API key profile permissively
 // (requiring BaseURL and APIKey, allowing an empty Model) so hand-edited configs can
 // be snapshotted losslessly before switching to official OAuth.

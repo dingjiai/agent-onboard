@@ -219,4 +219,43 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 			t.Fatalf("primaryApiKey ReadLiveProfile() = %+v, err=%v", live2, err)
 		}
 	})
+
+	t.Run("conflict_oauth_with_env_vars_and_primary_api_key_guard", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			env  map[string]string
+			want string
+		}{
+			{"api_key_only", map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env"}, "ANTHROPIC_API_KEY"},
+			{"auth_token_only", map[string]string{"ANTHROPIC_AUTH_TOKEN": "tok-env"}, "ANTHROPIC_AUTH_TOKEN"},
+			{"base_url_only", map[string]string{"ANTHROPIC_BASE_URL": "https://relay.example.com"}, "ANTHROPIC_BASE_URL"},
+			{"both_key_and_base_url", map[string]string{"ANTHROPIC_API_KEY": "sk-ant-env", "ANTHROPIC_BASE_URL": "https://relay.example.com"}, "ANTHROPIC_API_KEY"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"oat-valid"}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				w := NewClaudeWriter(dir)
+				w.StatePath = filepath.Join(dir, stateFileName)
+				w.LookupEnv = func(k string) string { return tc.env[k] }
+				st, err := w.InspectAuth()
+				if err != nil || st.State != config.CredConflict || !st.OAuthPresent || !strings.Contains(st.ConflictReason, tc.want) {
+					t.Fatalf("%s: got %+v err=%v, want CredConflict mentioning %s", tc.name, st, err, tc.want)
+				}
+			})
+		}
+
+		// .claude.json primaryApiKey with fileOAuth (no settings.json, no env vars) must NOT trigger unresolvable CredConflict.
+		dirPK := t.TempDir()
+		wPK := NewClaudeWriter(dirPK)
+		wPK.StatePath = filepath.Join(dirPK, stateFileName)
+		wPK.LookupEnv = func(string) string { return "" }
+		if err := os.WriteFile(wPK.StatePath, []byte(`{"oauthAccount":{"emailAddress":"user@example.com"},"primaryApiKey":"sk-ant-stale"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := wPK.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
+			t.Fatalf("oauthAccount + primaryApiKey: got %+v err=%v, want CredOfficialOAuth", st, err)
+		}
+	})
 }

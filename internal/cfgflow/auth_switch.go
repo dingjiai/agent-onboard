@@ -241,7 +241,7 @@ func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResul
 		}
 		bDir := strings.TrimSpace(writer.BackupDir())
 		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}}
-		for _, tp := range writer.TargetPaths() {
+		for _, tp := range config.OfficialLoginSnapshotPaths(writer) {
 			if strings.TrimSpace(tp) == "" {
 				continue
 			}

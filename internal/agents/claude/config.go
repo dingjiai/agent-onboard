@@ -400,15 +400,18 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 const defaultAnthropicBaseURL = "https://api.anthropic.com"
 
 type claudeReadOnlyState struct {
-	settingsPath   string
-	settingsExists bool
-	baseURL        string
-	apiKey         string
-	model          string
-	authMode       config.AuthMode
-	gitBashPath    string
-	envOAuth       bool
-	fileOAuth      bool
+	settingsPath       string
+	settingsExists     bool
+	settingsHasBaseURL bool
+	settingsHasAPIKey  bool
+	baseURL            string
+	apiKey             string
+	model              string
+	authMode           config.AuthMode
+	gitBashPath        string
+	envOAuth           bool
+	fileOAuth          bool
+	envConflictVars    []string
 }
 
 func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
@@ -458,6 +461,9 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 		st.gitBashPath, _ = readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
 	}
 
+	st.settingsHasBaseURL = st.baseURL != ""
+	st.settingsHasAPIKey = st.apiKey != ""
+
 	// 2. Read .credentials.json and .claude.json (OAuth + optional primaryApiKey fallback).
 	readJSON := func(path, name string) (map[string]any, error) {
 		raw, ok, err := config.ReadOptional(path)
@@ -487,25 +493,36 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 		}
 	}
 
-	// 3. Fallback to process / Windows registry env vars and .claude.json primaryApiKey
-	// when no clean OAuth session is active (or when settings.json already carries custom routing).
-	settingsHasCustom := st.baseURL != "" || st.apiKey != ""
-	allowAmbientFallback := !st.fileOAuth || settingsHasCustom
-	if allowAmbientFallback {
-		if st.baseURL == "" {
-			st.baseURL = w.lookupEnv("ANTHROPIC_BASE_URL")
-		}
-		if st.apiKey == "" {
-			if k := w.lookupEnv("ANTHROPIC_API_KEY"); k != "" {
-				st.apiKey = k
-				st.authMode = config.AuthModeXAPIKey
-			} else if tok := w.lookupEnv("ANTHROPIC_AUTH_TOKEN"); tok != "" {
-				st.apiKey = tok
-				st.authMode = config.AuthModeBearer
-			} else if statePrimaryKey != "" {
-				st.apiKey = statePrimaryKey
-				st.authMode = config.AuthModeXAPIKey
-			}
+	// 3. Unconditionally inspect effective process / Windows registry env vars so residual
+	// ANTHROPIC_* overrides never hide behind local OAuth as a false green light.
+	// Keep the !st.fileOAuth guard on .claude.json primaryApiKey because PrepareOfficialLogin
+	// intentionally only clears settings.json and does not mutate .claude.json.
+	envBaseURL := w.lookupEnv("ANTHROPIC_BASE_URL")
+	envAPIKey := w.lookupEnv("ANTHROPIC_API_KEY")
+	envAuthToken := w.lookupEnv("ANTHROPIC_AUTH_TOKEN")
+	if envAPIKey != "" {
+		st.envConflictVars = append(st.envConflictVars, "ANTHROPIC_API_KEY")
+	}
+	if envAuthToken != "" {
+		st.envConflictVars = append(st.envConflictVars, "ANTHROPIC_AUTH_TOKEN")
+	}
+	if envBaseURL != "" {
+		st.envConflictVars = append(st.envConflictVars, "ANTHROPIC_BASE_URL")
+	}
+	if st.baseURL == "" {
+		st.baseURL = envBaseURL
+	}
+	if st.apiKey == "" {
+		switch {
+		case envAPIKey != "":
+			st.apiKey = envAPIKey
+			st.authMode = config.AuthModeXAPIKey
+		case envAuthToken != "":
+			st.apiKey = envAuthToken
+			st.authMode = config.AuthModeBearer
+		case !st.fileOAuth && statePrimaryKey != "":
+			st.apiKey = statePrimaryKey
+			st.authMode = config.AuthModeXAPIKey
 		}
 	}
 	if !st.envOAuth && w.lookupEnv("CLAUDE_CODE_OAUTH_TOKEN") != "" {
@@ -584,6 +601,8 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 	}
 	hasAPIKey := ro.apiKey != ""
 	oauthPresent := ro.envOAuth || ro.fileOAuth
+	settingsCompleteAPIKey := ro.settingsHasAPIKey && ro.settingsHasBaseURL
+	hasEnvConflict := len(ro.envConflictVars) > 0
 	st := config.AuthStatus{
 		State:         config.CredUnconfigured,
 		BaseURL:       ro.baseURL,
@@ -596,8 +615,24 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 	case ro.envOAuth && hasAPIKey:
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("settings.json 中同时存在 CLAUDE_CODE_OAUTH_TOKEN 与 API Key 配置，可能导致鉴权冲突。", "settings.json contains both CLAUDE_CODE_OAUTH_TOKEN and an API Key, which may cause auth conflicts.")
-	case hasAPIKey && ro.baseURL != "":
+	case settingsCompleteAPIKey:
 		st.State = config.CredAPIKey
+	case oauthPresent && hasEnvConflict:
+		st.State = config.CredConflict
+		envList := strings.Join(ro.envConflictVars, ", ")
+		if ro.settingsHasAPIKey || ro.settingsHasBaseURL {
+			st.ConflictReason = i18n.Tf(
+				"同时存在官方 OAuth 登录、settings.json 残留配置以及冲突环境变量（%s）；切换官方账号可清理 settings.json，但仍需手动清理上述系统/用户环境变量并重启终端。",
+				"Official OAuth coexists with residual settings.json entries and conflicting environment variable(s) (%s); switching cleans settings.json, but you still need to remove those OS/user env vars manually and reopen your terminal.",
+				envList,
+			)
+		} else {
+			st.ConflictReason = i18n.Tf(
+				"检测到环境变量（%s）与本地官方 OAuth 会话冲突，可能导致 Claude Code 走旧 API Key 或报 401；请先清理系统/用户环境变量并重启终端。",
+				"Environment variable(s) (%s) conflict with your local official OAuth session and may cause Claude Code to use a stale API key or return 401; remove them from your OS/user environment and reopen your terminal.",
+				envList,
+			)
+		}
 	case oauthPresent && (hasAPIKey || ro.baseURL != ""):
 		st.State = config.CredConflict
 		st.ConflictReason = i18n.T("同时存在官方 OAuth 登录与不完整的自定义 API Key / Base URL 配置，可能导致官方登录报 401 或鉴权冲突。", "Official OAuth login coexists with incomplete custom API Key / Base URL settings, which may cause 401 or auth conflicts.")
