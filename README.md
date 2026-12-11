@@ -34,7 +34,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
 | **Zero Surprise Billing & Two-Phase Diagnosis** | Default configuration validates your API Key using zero-cost probes: `GET /models` + zero-token `POST /responses` preflight for **Codex CLI**, and adaptive `x-api-key` / `Bearer` dual-auth `POST /v1/messages/count_tokens` (with zero-billing `POST /v1/messages` preflight fallback when `count_tokens` returns `404/405`) for **Claude Code**. Both GUI (`Test`) and CLI (`verify`) support unified two-phase in-memory diagnostics (model list + live dialogue check without mutating local files). |
-| **Safe Backup & Granular Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/{config.toml,auth.json}` or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting single-component `--target <id>` uninstall, single-agent `--agent codex\|claude` uninstall (retaining shared Node/Git while referenced), and full zero-trace `--all` teardown. |
+| **Safe Backup & Granular Zero-Trace Uninstall** | Captures immutable first-touch `.bak` snapshots before modifying `~/.codex/config.toml` (`~/.codex/auth.json` is reserved exclusively for official OAuth and never modified) or `~/.claude/settings.json` & `~/.claude.json` (structured `go-toml/v2` + `encoding/json` merge with atomic rollback), supporting single-component `--target <id>` uninstall, single-agent `--agent codex\|claude` uninstall (retaining shared Node/Git while referenced), and full zero-trace `--all` teardown. |
 
 ## v1 Scope (Windows)
 
@@ -132,6 +132,7 @@ internal/
   agents/{codex,claude}/   Agent implementations (defaults, config writers, model selectors, Codex App & Git Bash detection)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
   config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
+  profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<id>.json) for <10ms lossless switching
   install/                 Portable Node.js LTS, PortableGit Bash, npm mirror failover, deterministic .cmd shim, msstore Codex App installer
   detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, and archive-preview diagnostics
   provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic dual-auth preflight, live probes
@@ -158,7 +159,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 ## Security & Verification
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
-- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex` / `~/.claude`) and are never uploaded or logged.
+- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), physically excluded from diagnostic bundles at the directory level, and never uploaded or logged.
 - **Zero-trace uninstallation**: Run `agent-onboard uninstall --target <id>` for a single managed component, `--agent codex` / `--agent claude` for a single agent, or `agent-onboard uninstall --all` for full zero-trace teardown.
 
 ## FAQ & Windows Common Issues
@@ -176,7 +177,7 @@ Before modifying `~/.codex` or `~/.claude`, `agent-onboard` runs two-phase in-me
 `agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
 
 **Can I use my official ChatGPT / Claude subscription instead of a third-party API Key?**
-Yes. Run `agent-onboard login` (or switch to **Official Login** in the GUI) to automatically back up & clear conflicting third-party keys and sign in via official OAuth. `agent-onboard` automatically respects your active system proxy (or VPN) and falls back to direct connection if a dead WinINET proxy is detected.
+Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 1.5s reachability/geo-block preflight).
 
 **How do I completely uninstall and restore my original configs and PATH?**
 Run `agent-onboard uninstall --all` (or `--agent codex` / `--agent claude` / `--target <id>`). Immutable first-touch `.bak` backups are restored automatically, shared portable Node.js / Git Bash runtimes are cleaned up via reference counting, and user `PATH` is reverted cleanly.

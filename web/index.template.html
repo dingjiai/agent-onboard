@@ -80,7 +80,7 @@
           "name": "Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Run 'agent-onboard login' (or click Official Login in the GUI) to safely clear conflicting third-party keys and sign in via official OAuth. agent-onboard automatically respects your active system proxy and falls back to direct connection when a dead WinINET proxy is detected."
+            "text": "Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. When switching to Official OAuth via 'agent-onboard login' or the GUI, your active API Key is automatically snapshotted into a local private vault so you can switch back and forth in under 10ms without re-entering keys or re-logging in."
           }
         },
         {
@@ -512,7 +512,7 @@ details.faq-item p {
             <tr>
               <td data-i18n="cmpR3Dim">登录与 API 校验</td>
               <td data-i18n="cmpR3Old">手改 TOML / JSON 易出错，官方 OAuth 与第三方 Key / 注册表环境变量常冲突</td>
-              <td data-i18n="cmpR3New">支持官方 OAuth 一键登录（自动清理冲突 Key）与 API Key 写前两阶段纯内存实测，附只读注册表冲突告警</td>
+              <td data-i18n="cmpR3New">Codex 第三方凭证物理隔离至 config.toml（不碰 auth.json），官方 OAuth 与第三方 API Key 毫秒级无损互切，写前两阶段纯内存实测附只读注册表冲突告警</td>
             </tr>
             <tr>
               <td data-i18n="cmpR4Dim">卸载与清理</td>
@@ -547,7 +547,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq5Q">可以直接用官方 ChatGPT / Claude 订阅账号登录吗？</summary>
-          <p data-i18n="faq5A">可以。通过图形工作台「官方账号登录」或运行 agent-onboard login 即可自动备份清理冲突第三方 Key 并完成官方 OAuth 登录；工具自动适配已开启的系统代理，并在检测到坏死代理时自动回退直连。</p>
+          <p data-i18n="faq5A">可以。Codex 第三方凭证物理隔离在 config.toml（绝不改写官方 auth.json）。通过图形工作台「官方账号登录」或运行 agent-onboard login 切换官方登录时，原 API Key 会自动安全存入本机私密保险箱，支持官方账号与第三方 API Key 毫秒级一键无损互切，无需重复输入密钥或重新登录。</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq6Q">如何彻底卸载并还原原始配置与环境变量？</summary>
@@ -599,7 +599,7 @@ details.faq-item p {
     cmpR2New: 'Concurrent multi-mirror racing & failover, plus automatic direct fallback when a dead WinINET proxy is detected',
     cmpR3Dim: 'Auth & API Check',
     cmpR3Old: 'Hand-editing TOML/JSON breaks easily; OAuth vs third-party keys & registry env vars often conflict',
-    cmpR3New: 'Official OAuth login (auto-clears conflicting keys), two-phase in-memory API check, and read-only registry conflict alerts',
+    cmpR3New: 'Isolates Codex keys in config.toml (untouched auth.json), <10ms lossless Official OAuth / API Key switching, two-phase in-memory API check, and read-only registry conflict alerts',
     cmpR4Dim: 'Uninstall & Cleanup',
     cmpR4Old: 'Global npm packages, stray configs, and PATH entries are hard to revert cleanly',
     cmpR4New: 'Immutable first-touch .bak backups, ref-counted runtime cleanup, and clean PATH restore',
@@ -613,7 +613,7 @@ details.faq-item p {
     faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
     faq4A: 'MIT open-source, vendor-neutral, and zero telemetry. API keys are stored strictly locally and never uploaded or logged. All binaries and runtimes enforce 64-hex SHA-256 verification.',
     faq5Q: 'Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?',
-    faq5A: 'Yes. Use Official Login in the GUI or run agent-onboard login to back up & clear conflicting third-party keys and sign in via official OAuth. agent-onboard automatically respects your active system proxy and falls back to direct connection when a dead WinINET proxy is detected.',
+    faq5A: 'Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. Switching to Official OAuth via the GUI or agent-onboard login automatically snapshots your active API Key into a local private vault, enabling <10ms lossless one-click switching between Official OAuth and API Key without re-entering keys or re-logging in.',
     faq6Q: 'How do I completely uninstall and restore original configs and PATH?',
     faq6A: 'Run agent-onboard uninstall --all (or --agent codex / --agent claude / --target <id>). It restores first-touch .bak backups, cleans ref-counted Node.js/Git Bash runtimes, and reverts user PATH cleanly.',
     altTitle: 'Fallback Script Entries',

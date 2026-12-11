@@ -30,11 +30,11 @@
 | --- | --- |
 | **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备与注册表冲突检测、按需安装/更新/单项卸载、独立启动客户端、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断（`⚡ 检测`）；支持无状态中英双语（`zh-CN` / `en`）自动切换，终端内运行提供模块化主菜单（`0–8`，`--cli` 可强制终端模式）。 |
 | **免翻墙极速安装 & 底座解耦初始化** | 通过多源并发镜像竞速与有序故障切换按需安装便携版 Node.js LTS（按包 `engines.node` 自动升级并多助手共享）、Windows 便携版 Git Bash（供 Claude Code 使用）、`@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（微软官方 CDN / winget / OpenAI CDN / Store 4 级免管理员自动安装），安装即完成无凭证平台底座初始化，并智能识别 WinINET 失效代理自动直连回退。 |
-| **官方 OAuth 登录 & 注册表冲突告警** | 支持 ChatGPT / Claude 官方 OAuth 登录（`--device-auth`、`--prepare-only`），自动备份清理冲突第三方 Key 并提供只读 Windows `HKCU`/`HKLM` 注册表冲突告警与一键复制清理命令。 |
+| **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<id>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
-| **写前备份 & 组件级无痕精准卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 合并及失败回滚），支持 `--target <id>` 组件级单项卸载、`--agent codex\|claude` 单助手卸载（共享 Node/Git 按引用计数保留）与 `--all` 全量无痕卸载。 |
+| **写前备份 & 组件级无痕精准卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占、工具绝不改写；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 合并及失败回滚），支持 `--target <id>` 组件级单项卸载、`--agent codex\|claude` 单助手卸载（共享 Node/Git 按引用计数保留）与 `--all` 全量无痕卸载。 |
 
 ## v1 支持范围（Windows）
 
@@ -132,6 +132,7 @@ internal/
   agents/{codex,claude}/   对称助手实现（默认规则、配置读写、模型选择、Codex App / Git Bash 检测）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
   config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、不可变 .bak 备份与原子提交
+  profile/                 本机 0600 私密 API Key 保险箱（<AppHome>/profiles/<id>.json），支撑 <10ms 无损切换
   install/                 便携版 Node.js LTS、PortableGit Bash、npm 镜像故障切换、确定性 .cmd 垫片、msstore Codex App 安装器
   detect/                  助手无关的只读系统、代理、时钟、镜像连通性与压缩包预览检测
   provider/ & verify/      BaseURL 传输安全分级、OpenAI/Anthropic 双鉴权零扣费预检、真实对话验活探针
@@ -158,7 +159,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 ## 安全与校验说明
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
-- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机对应助手配置目录，绝不上传或写入日志。
+- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），诊断包采用目录级物理排除，永不上传或写入日志。
 - **零残留卸载**：随时运行 `agent-onboard uninstall --target <id>` 单项卸载托管组件、`--agent codex` / `--agent claude` 单助手卸载或 `agent-onboard uninstall --all` 全量无痕卸载。
 
 ## 常见问题与 Windows 排障
@@ -176,7 +177,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
 
 **可以直接使用官方 ChatGPT / Claude 订阅账号登录吗？**
-可以。运行 `agent-onboard login`（或在图形工作台切换到「官方账号登录」）即可自动备份清理冲突的第三方密钥并拉起官方 OAuth 登录；工具自动识别已开启的系统代理（并在检测到死代理时自动回退直连）。
+可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 1.5s 连通性/锁区预检后重新登录）。
 
 **如何彻底卸载并还原原始配置与环境变量？**
 运行 `agent-onboard uninstall --all`（或 `--agent codex` / `--agent claude` / `--target <id>`）。程序会自动还原首次修改前的 `.bak` 不可变备份，按引用计数清理共享便携版 Node.js / Git Bash，并精确恢复用户 `PATH`。
