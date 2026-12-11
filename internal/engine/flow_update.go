@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -231,12 +232,13 @@ func (e *Engine) updateSingleInstalledCLI(
 	if strings.TrimSpace(meta.NpmPackage) == "" {
 		return CLIUpdateItem{}, false
 	}
-	binPath, curRawVer, ok := e.probeAgentBinary(ctx, a)
-	if !ok {
+	pr := e.ProbeComponent(ctx, meta.ID)
+	if !pr.Installed {
 		return CLIUpdateItem{}, false
 	}
+	curRawVer := pr.Version
 	managedDir := e.managedInstallDirForAdapter(a)
-	managed := managedDir != "" && fsutil.IsSameOrDescendant(managedDir, binPath)
+	managed := pr.Managed
 
 	curDisplay := strings.TrimSpace(curRawVer)
 	curSemVer, hasCurSemVer := selfupdate.ExtractSemVer(curRawVer)
@@ -261,7 +263,7 @@ func (e *Engine) updateSingleInstalledCLI(
 	remoteVer := npmMeta.Version
 	item.RemoteVersion = remoteVer
 
-	available := isRemoteVersionNewer(curDisplay, remoteVer)
+	available := catalog.IsUpdateAvailable(curDisplay, remoteVer)
 	if !hasCurSemVer && curDisplay == "" {
 		available = strings.TrimSpace(remoteVer) != ""
 	}
@@ -302,11 +304,16 @@ func (e *Engine) updateSingleInstalledCLI(
 				if st == nil {
 					st = state.New(e.Version)
 				}
-				if err := e.installOrUpgradeManagedNode(
-					ctx, st, meta, client, proxyCfg,
-					targetOS, e.resolvedTargetArch(), requiredEngine, curNodeVer, meta.DisplayName+" "+remoteVer,
-					true,
-				); err != nil {
+				if err := e.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+					client:         client,
+					proxyCfg:       proxyCfg,
+					targetOS:       targetOS,
+					targetArch:     e.resolvedTargetArch(),
+					requiredEngine: requiredEngine,
+					currentNodeVer: curNodeVer,
+					label:          meta.DisplayName + " " + remoteVer,
+					upgrade:        true,
+				}); err != nil {
 					item.Error = err
 					e.UI.Warn(item.Error.Error())
 					return item, true

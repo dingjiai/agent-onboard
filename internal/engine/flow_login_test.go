@@ -250,9 +250,11 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	}
 
 	// Codex App desktop route on Windows.
-	codexAppAdp, _ := eng.registry().Get(catalog.ComponentCodexApp)
-	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
-		return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+	eng.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+		if opts.ExactName == catalog.AppxNameCodexApp {
+			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+		}
+		return detect.AppxPackageInfo{}, false
 	}
 	launchedLoc := ""
 	eng.LaunchAppFn = func(_ context.Context, loc string) error { launchedLoc = loc; return nil }
@@ -519,9 +521,11 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	}
 
 	// Uninstall codex-cli while codex-app is still installed -> must KEEP profiles/codex.json.
-	codexAppAdp, _ := eng.registry().Get(catalog.ComponentCodexApp)
-	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
-		return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+	eng.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+		if opts.ExactName == catalog.AppxNameCodexApp {
+			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+		}
+		return detect.AppxPackageInfo{}, false
 	}
 	codexDir := filepath.Join(eng.AppHome, "agents", "codex-cli", "npm")
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
@@ -561,7 +565,9 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 		return "", nil
 	}
 	eng.DetectOpts.LookToolFn = func(context.Context, string, []string, string) (string, string, bool) { return "", "", false }
-	codexAppAdp.(*codex.AppAdapter).DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false }
+	eng.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+		return detect.AppxPackageInfo{}, false
+	}
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("uninstall --all failed: %v", err)
 	}

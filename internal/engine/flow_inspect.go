@@ -178,7 +178,7 @@ func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 // existing configuration files, key presence (never plaintext), optional bounded update checks,
 // and collapsible advanced diagnostics.
 func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptions) (*DeviceSummary, error) {
-	rep, targetDets, _, err := e.collectDoctor(ctx, DoctorOptions{})
+	rep, targetDets, probes, _, err := e.collectDoctorWithProbes(ctx, DoctorOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -196,30 +196,12 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	targetOS := rep.OS.GOOS
 	stState := e.loadStateReadOnlyBestEffort()
 
-	// 1. Probe all GlobalCatalog components supported on targetOS.
+	// 1. Materialize GlobalCatalog components directly from single-pass probes (zero second scan).
 	for _, spec := range catalog.AllComponents() {
 		if !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		var pr ComponentProbeResult
-		if det, ok := targetDets[spec.ID]; ok && det != nil && e.ProbeComponentFn == nil {
-			pr = ComponentProbeResult{
-				ID:        spec.ID,
-				Installed: det.Installed,
-				Managed:   det.Managed,
-				Version:   det.Version,
-				Location:  det.Location,
-			}
-			if spec.Driver == catalog.DriverMSStore {
-				pr.Managed = isStoreComponentManaged(spec.ID, stState)
-				if inner, ok := extractStorePackageInner(det.Location); ok {
-					pr.PackageFullName = inner
-				}
-			}
-		} else {
-			pr = e.probeComponentWithState(ctx, spec, targetOS, stState, rep)
-		}
-
+		pr := probes[spec.ID]
 		cs := ComponentStatus{
 			ID:              spec.ID,
 			Name:            spec.DisplayName,
@@ -232,8 +214,6 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			PackageFullName: strings.TrimSpace(pr.PackageFullName),
 			BundleVersion:   strings.TrimSpace(pr.BundleVersion),
 		}
-		// Immediately populate pinned LatestVersion + UpdateAvailable for pinned components (node baseline, git, pwsh)
-		// without any network request so Card 1 renders offline-first.
 		if pinned := strings.TrimSpace(spec.PinnedVersion); pinned != "" {
 			cs.LatestVersion = pinned
 			if cs.Installed && cs.Version != "" {
@@ -486,7 +466,7 @@ func evaluateTargetEnvState(ts TargetStatus) (envState string, canLaunch bool) {
 }
 
 // CheckComponentUpdatesOnly concurrently queries remote versions for all installed
-// DynamicRemoteVer components (codex-cli, claude-cli, node, codex-app, wt) within a 4s budget.
+// GlobalCatalog components within a 4s budget.
 func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
 	out := map[string]ComponentUpdateInfo{}
 	if err := e.ensureDefaults(); err != nil {
@@ -496,64 +476,8 @@ func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context) map[string]Compo
 	defer cancel()
 
 	targetOS := e.resolvedTargetOS(nil)
-	proxyCfg := e.resolveProxy(checkCtx)
-	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
-	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
-	st := e.loadStateReadOnlyBestEffort()
-
-	type probeTask struct {
-		spec  catalog.ComponentSpec
-		probe ComponentProbeResult
-	}
-	var tasks []probeTask
-	for _, spec := range catalog.AllComponents() {
-		if !spec.SupportsPlatform(targetOS) {
-			continue
-		}
-		pr := e.probeComponentWithState(checkCtx, spec, targetOS, st, nil)
-		if !pr.Installed {
-			continue
-		}
-		if !spec.DynamicRemoteVer {
-			if spec.PinnedVersion != "" {
-				out[spec.ID] = ComponentUpdateInfo{
-					LatestVersion:   spec.PinnedVersion,
-					UpdateAvailable: catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion),
-				}
-			}
-			continue
-		}
-		tasks = append(tasks, probeTask{spec: spec, probe: pr})
-	}
-	if len(tasks) == 0 {
-		return out
-	}
-
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, t := range tasks {
-		wg.Add(1)
-		go func(tk probeTask) {
-			defer wg.Done()
-			remoteVer, avail := e.fetchRemoteComponentUpdate(checkCtx, tk.spec, tk.probe, client, registries, targetOS)
-			if remoteVer == "" {
-				return
-			}
-			mu.Lock()
-			out[tk.spec.ID] = ComponentUpdateInfo{
-				LatestVersion:   remoteVer,
-				UpdateAvailable: avail,
-			}
-			mu.Unlock()
-		}(t)
-	}
-	wg.Wait()
-	return out
-}
-
-// CheckCLIUpdatesOnly is an alias for CheckComponentUpdatesOnly.
-func (e *Engine) CheckCLIUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
-	return e.CheckComponentUpdatesOnly(ctx)
+	probes := e.probeAllComponentsOnce(checkCtx, targetOS, e.loadStateReadOnlyBestEffort(), nil)
+	return e.fetchComponentUpdatesConcurrent(checkCtx, probes, targetOS, nil)
 }
 
 func (e *Engine) populateComponentUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {
@@ -563,62 +487,24 @@ func (e *Engine) populateComponentUpdateStates(ctx context.Context, summary *Dev
 	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 	defer cancel()
 
-	proxyCfg := e.resolveProxy(checkCtx)
-	if rep != nil && rep.Proxy.Mode != "" {
-		proxyCfg = rep.Proxy
+	probes := make(map[string]ComponentProbeResult, len(summary.Components))
+	for id, c := range summary.Components {
+		probes[id] = ComponentProbeResult{
+			ID: c.ID, Installed: c.Installed, Managed: c.Managed,
+			Version: c.Version, Location: c.Location,
+			PackageFullName: c.PackageFullName, BundleVersion: c.BundleVersion,
+		}
 	}
-	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
-	registries := e.resolvedNpmRegistries(checkCtx, client, proxyCfg)
-	targetOS := e.resolvedTargetOS(rep)
-
-	type checkItem struct {
-		spec catalog.ComponentSpec
-		comp ComponentStatus
-	}
-	var toCheck []checkItem
-	for _, spec := range catalog.AllComponents() {
-		if !spec.DynamicRemoteVer || !spec.SupportsPlatform(targetOS) {
+	updates := e.fetchComponentUpdatesConcurrent(checkCtx, probes, e.resolvedTargetOS(rep), rep)
+	for id, upd := range updates {
+		c, ok := summary.Components[id]
+		if !ok {
 			continue
 		}
-		c, ok := summary.Components[spec.ID]
-		if !ok || !c.Installed {
-			continue
-		}
-		toCheck = append(toCheck, checkItem{spec: spec, comp: c})
+		c.LatestVersion = upd.LatestVersion
+		c.UpdateAvailable = upd.UpdateAvailable
+		summary.Components[id] = c
 	}
-	if len(toCheck) == 0 {
-		return
-	}
-
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, item := range toCheck {
-		wg.Add(1)
-		go func(ci checkItem) {
-			defer wg.Done()
-			pr := ComponentProbeResult{
-				ID:              ci.comp.ID,
-				Installed:       ci.comp.Installed,
-				Managed:         ci.comp.Managed,
-				Version:         ci.comp.Version,
-				Location:        ci.comp.Location,
-				PackageFullName: ci.comp.PackageFullName,
-				BundleVersion:   ci.comp.BundleVersion,
-			}
-			remoteVer, avail := e.fetchRemoteComponentUpdate(checkCtx, ci.spec, pr, client, registries, targetOS)
-			if remoteVer == "" {
-				return
-			}
-
-			mu.Lock()
-			c := summary.Components[ci.spec.ID]
-			c.LatestVersion = remoteVer
-			c.UpdateAvailable = avail
-			summary.Components[ci.spec.ID] = c
-			mu.Unlock()
-		}(item)
-	}
-	wg.Wait()
 
 	// Re-sync Targets and their RequiredDeps / RecommendedDeps / EnvState from updated Components.
 	for i := range summary.Targets {
@@ -641,6 +527,67 @@ func (e *Engine) populateComponentUpdateStates(ctx context.Context, summary *Dev
 		}
 		ts.EnvState, ts.CanLaunch = evaluateTargetEnvState(*ts)
 	}
+}
+
+func (e *Engine) fetchComponentUpdatesConcurrent(
+	ctx context.Context,
+	probes map[string]ComponentProbeResult,
+	targetOS string,
+	rep *detect.Report,
+) map[string]ComponentUpdateInfo {
+	out := map[string]ComponentUpdateInfo{}
+	type checkTask struct {
+		spec  catalog.ComponentSpec
+		probe ComponentProbeResult
+	}
+	var tasks []checkTask
+	for _, spec := range catalog.AllComponents() {
+		if !spec.SupportsPlatform(targetOS) {
+			continue
+		}
+		pr, ok := probes[spec.ID]
+		if !ok || !pr.Installed {
+			continue
+		}
+		if !spec.DynamicRemoteVer {
+			if spec.PinnedVersion != "" {
+				out[spec.ID] = ComponentUpdateInfo{
+					LatestVersion:   spec.PinnedVersion,
+					UpdateAvailable: catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion),
+				}
+			}
+			continue
+		}
+		tasks = append(tasks, checkTask{spec: spec, probe: pr})
+	}
+	if len(tasks) == 0 {
+		return out
+	}
+
+	proxyCfg := e.resolveProxy(ctx)
+	if rep != nil && rep.Proxy.Mode != "" {
+		proxyCfg = rep.Proxy
+	}
+	client := e.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
+	registries := e.resolvedNpmRegistries(ctx, client, proxyCfg)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, tk := range tasks {
+		wg.Add(1)
+		go func(t checkTask) {
+			defer wg.Done()
+			remoteVer, avail := e.fetchRemoteComponentUpdate(ctx, t.spec, t.probe, client, registries, targetOS)
+			if remoteVer == "" {
+				return
+			}
+			mu.Lock()
+			out[t.spec.ID] = ComponentUpdateInfo{LatestVersion: remoteVer, UpdateAvailable: avail}
+			mu.Unlock()
+		}(tk)
+	}
+	wg.Wait()
+	return out
 }
 
 func (e *Engine) fetchRemoteComponentUpdate(
@@ -667,17 +614,13 @@ func (e *Engine) fetchRemoteComponentUpdate(
 		if !strings.EqualFold(targetOS, "windows") || strings.TrimSpace(spec.StoreProductID) == "" {
 			return "", false
 		}
-		if e.HTTPClient == nil && e.Runner != nil {
-			// Avoid live internet requests in isolated mock-runner unit tests.
-			return "", false
-		}
-		var inst *msstore.StoreAppInstaller
 		base := msstore.StoreAppInstaller{
 			AppHome:    e.AppHome,
 			TargetOS:   targetOS,
 			TargetArch: e.resolvedTargetArch(),
 			HTTPClient: client,
 		}
+		var inst *msstore.StoreAppInstaller
 		if spec.ID == catalog.ComponentWT {
 			inst = msstore.NewWindowsTerminalInstaller(base)
 		} else {
@@ -691,10 +634,6 @@ func (e *Engine) fetchRemoteComponentUpdate(
 	}
 	pinned := strings.TrimSpace(spec.PinnedVersion)
 	return pinned, catalog.IsUpdateAvailable(pr.Version, pinned)
-}
-
-func isRemoteVersionNewer(curVer, remoteVer string) bool {
-	return catalog.IsUpdateAvailable(curVer, remoteVer)
 }
 
 func extractStorePackageInner(location string) (string, bool) {
@@ -823,22 +762,8 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 		}
 	}
 
-	if len(summary.Targets) > 0 {
-		for _, tg := range summary.Targets {
-			rows = append(rows, buildTargetSummaryCardRow(tg, e.UI.RichStyle()))
-		}
-	} else {
-		for _, it := range summary.CoreItems {
-			if it.Key == "os" || it.Key == "config_key" {
-				continue
-			}
-			rows = append(rows, ui.CardRow{
-				Label:   it.Label,
-				Value:   it.Value,
-				Status:  ui.StatusKind(it.Status),
-				Subtext: it.Subtext,
-			})
-		}
+	for _, tg := range summary.Targets {
+		rows = append(rows, buildTargetSummaryCardRow(tg, e.UI.RichStyle()))
 	}
 
 	for _, it := range summary.CoreItems {

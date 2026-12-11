@@ -185,7 +185,7 @@ func (e *Engine) ActivateOfficialAuth(ctx context.Context, agentID string) (*Aut
 				res.CleanedConflict = true
 				res.BackupDir = prepRes.BackupDir
 				res.Warnings = append(res.Warnings, prepRes.Warnings...)
-				e.recordAgentBackupDir(adapter, deps, prepRes.BackupDir)
+				e.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
 			}
 		}
 		if updated, uErr := insp.InspectAuth(); uErr == nil {
@@ -249,7 +249,7 @@ func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*Auth
 			res.BackupDir = writeRes.BackupDir
 			res.Warnings = append(res.Warnings, writeRes.Warnings...)
 			if writeRes.BackupDir != "" {
-				e.recordAgentBackupDir(adapter, deps, writeRes.BackupDir)
+				e.recordTargetBackupDir(adapter, deps, writeRes.BackupDir)
 			}
 		}
 		if insp, ok := writer.(config.AuthInspector); ok {
@@ -370,7 +370,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 				snap = curSnap
 				res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
 				res.Warnings = append(res.Warnings, prepRes.Warnings...)
-				e.recordAgentBackupDir(adapter, deps, prepRes.BackupDir)
+				e.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
 			}
 		}
 		return nil

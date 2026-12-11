@@ -55,18 +55,19 @@ func TestInspectDeviceReadOnlySixCoreItemsAndZeroSecretLeak(t *testing.T) {
 		UI:      printer,
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
-					return detect.AppxPackageInfo{
-						PackageFullName: "OpenAI.Codex_1.0.0.0_x64__abc",
-						PackageName:     "OpenAI.Codex",
-						ArchVersion:     "1.0.0.0",
-					}, true
-				},
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		),
+		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == catalog.AppxNameCodexApp {
+				return detect.AppxPackageInfo{
+					PackageFullName: "OpenAI.Codex_1.0.0.0_x64__abc",
+					PackageName:     "OpenAI.Codex",
+					ArchVersion:     "1.0.0.0",
+				}, true
+			}
+			return detect.AppxPackageInfo{}, false
+		},
 		AppHome: appHome,
 		AgentHomes: map[string]string{
 			"codex":  codexHome,
@@ -195,18 +196,19 @@ func TestInspectDeviceEnvStateAndFlatTargets(t *testing.T) {
 		HTTPClient:  npmSrv.Client(),
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
-					return detect.AppxPackageInfo{
-						PackageFullName: "OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0",
-						PackageName:     "OpenAI.Codex",
-						ArchVersion:     "1.2.3.0",
-					}, true
-				},
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		),
+		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == catalog.AppxNameCodexApp {
+				return detect.AppxPackageInfo{
+					PackageFullName: "OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0",
+					PackageName:     "OpenAI.Codex",
+					ArchVersion:     "1.2.3.0",
+				}, true
+			}
+			return detect.AppxPackageInfo{}, false
+		},
 		AgentHomes: map[string]string{
 			"codex":  filepath.Join(root, "codex"),
 			"claude": filepath.Join(root, "claude"),
@@ -294,12 +296,12 @@ func TestInspectDeviceEnglishLocaleDedupAndReadOnly(t *testing.T) {
 		UI:          ui.NewPrinter(strings.NewReader(""), &out, &out),
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		),
+		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		},
 		AgentHomes: map[string]string{
 			"codex":  codexHome,
 			"claude": claudeHome,

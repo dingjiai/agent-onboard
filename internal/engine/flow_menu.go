@@ -829,7 +829,7 @@ func (e *Engine) quickAgentStatus(ctx context.Context, a agent.Adapter) (string,
 	if e.isAgentConfigured(a) {
 		return i18n.T("已配置", "Configured"), ui.StatusOK
 	}
-	if _, _, ok := e.probeAgentBinary(ctx, a); ok {
+	if pr := e.ProbeComponent(ctx, a.Meta().ID); pr.Installed {
 		return i18n.T("已安装", "Installed"), ui.StatusOK
 	}
 	return i18n.T("未安装", "Not installed"), ui.StatusMuted

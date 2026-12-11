@@ -91,7 +91,7 @@ func TestRunInstallComponentsMultiSelectCLIAndApp(t *testing.T) {
 			FreeDiskFn:     func(string) (uint64, error) { return 40 << 30, nil },
 			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 				if name == "node" {
-					return `C:\node\node.exe`, "v22.14.0", true
+					return `C:\node\node.exe`, "v" + catalog.PinnedNodeLTSBaseline, true
 				}
 				if name == "codex" {
 					return `C:\npm\codex.cmd`, "0.174.0", true

@@ -11,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -57,15 +58,11 @@ func (e *Engine) RunOnboarding(ctx context.Context, opts ConfigureOptions) error
 		} else {
 			var cancelled bool
 			adapter, cancelled, err = e.selectAgentForOnboarding(ctx, true)
-			if err != nil {
+			if err != nil || cancelled {
 				return err
-			}
-			if cancelled {
-				return nil
 			}
 			usedSelector = true
 		}
-
 		if adapter == nil {
 			return fmt.Errorf("%s", i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 		}
@@ -121,7 +118,7 @@ func (e *Engine) runOnboardingForAgentLocked(ctx context.Context, adapter agent.
 	}
 
 	e.UI.Step(3, 4, i18n.Tf("准备运行环境、安装 %s 并写入配置（自动优选高速源）", "Install runtime & %s, then write configuration", meta.DisplayName))
-	rep, det, err := e.runInstallForAgent(ctx, adapter, rep, dets[meta.ID])
+	rep, det, _, _, err := e.installNpmTargetLocked(ctx, adapter, rep, dets[meta.ID], false)
 	if err != nil {
 		return err
 	}
@@ -159,7 +156,7 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 			return err
 		}
 		var det *agent.DetectResult
-		rep, det, err = e.runInstallForAgent(ctx, adapter, rep, dets[adapter.Meta().ID])
+		rep, det, _, _, err = e.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], false)
 		if err != nil {
 			return err
 		}
@@ -169,9 +166,7 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 	return rep, err
 }
 
-// ensureAgentBaselineAfterInstall idempotently initializes credential-free platform
-// defaults (e.g. Claude hasCompletedOnboarding & existing Git Bash path, Codex Windows sandbox)
-// after standalone install flows.
+// ensureAgentBaselineAfterInstall idempotently initializes credential-free platform defaults.
 func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *detect.Report, _ *agent.DetectResult) {
 	if adapter == nil {
 		return
@@ -201,10 +196,7 @@ func (e *Engine) ensureAgentBaselineAfterInstall(adapter agent.Adapter, rep *det
 		}
 	}
 
-	res, err := bw.EnsureBaseline(config.BaselineOptions{
-		TargetOS:    targetOS,
-		GitBashPath: gitBashPath,
-	})
+	res, err := bw.EnsureBaseline(config.BaselineOptions{TargetOS: targetOS, GitBashPath: gitBashPath})
 	if err != nil {
 		e.UI.Warn(i18n.Tf(
 			"未能自动初始化 %s 平台底座配置（不影响 CLI 安装）：%v",
@@ -239,11 +231,6 @@ func (e *Engine) recordTargetBackupDir(adapter agent.Adapter, deps agent.Runtime
 	}
 }
 
-// recordAgentBackupDir is an internal alias for recordTargetBackupDir.
-func (e *Engine) recordAgentBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
-	e.recordTargetBackupDir(adapter, deps, backupDir)
-}
-
 func (e *Engine) progressLogger(label string) func(done, total int64) {
 	lastPct := -1
 	return func(done, total int64) {
@@ -258,11 +245,7 @@ func (e *Engine) progressLogger(label string) func(done, total int64) {
 	}
 }
 
-func (e *Engine) recordManagedRuntimePath(
-	st *state.State,
-	runtimeName, installDir, pathDir, version string,
-	added []string,
-) error {
+func (e *Engine) recordManagedRuntimePath(st *state.State, runtimeName, installDir, pathDir, version string, added []string) error {
 	rt := st.EnsureRuntime(runtimeName)
 	rt.InstallDir = installDir
 	if v := strings.TrimSpace(version); v != "" {
@@ -283,29 +266,30 @@ func proxyConfigPtr(cfg netutil.ProxyConfig) *netutil.ProxyConfig {
 	return nil
 }
 
-func (e *Engine) installOrUpgradeManagedNode(
-	ctx context.Context,
-	st *state.State,
-	meta agent.Meta,
-	client *http.Client,
-	proxyCfg netutil.ProxyConfig,
-	targetOS, targetArch, requiredEngine, currentNodeVer, targetLabel string,
-	upgrade bool,
-) error {
-	if upgrade && !strings.EqualFold(targetOS, "windows") {
-		label := strings.TrimSpace(targetLabel)
+type managedNodeReq struct {
+	client         *http.Client
+	proxyCfg       netutil.ProxyConfig
+	targetOS       string
+	targetArch     string
+	requiredEngine string
+	currentNodeVer string
+	label          string
+	upgrade        bool
+}
+
+// ensureManagedNodeLocked is the single Node.js installation/upgrade driver shared by
+// standalone component install, target install/update, onboarding, and CLI hot-update.
+func (e *Engine) ensureManagedNodeLocked(ctx context.Context, st *state.State, req managedNodeReq) error {
+	if req.upgrade && !strings.EqualFold(req.targetOS, "windows") {
+		label := strings.TrimSpace(req.label)
 		if label == "" {
-			label = meta.DisplayName
+			label = "Node.js"
 		}
 		return &ui.UserError{
 			Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", label),
-			Cause: i18n.Tf(
-				"%s 要求 Node.js %s，但当前检测到 %s。",
-				"%s requires Node.js %s, but %s was detected.",
-				label, requiredEngine, currentNodeVer,
-			),
+			Cause: i18n.Tf("%s 要求 Node.js %s，但当前检测到 %s。", "%s requires Node.js %s, but %s was detected.", label, req.requiredEngine, req.currentNodeVer),
 			Fix: []string{
-				i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", requiredEngine),
+				i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", req.requiredEngine),
 			},
 		}
 	}
@@ -313,27 +297,30 @@ func (e *Engine) installOrUpgradeManagedNode(
 		AppHome:        e.AppHome,
 		State:          st,
 		MirrorBaseURL:  e.NodeMirrorBase,
-		HTTPClient:     client,
-		ProxyConfig:    &proxyCfg,
+		HTTPClient:     req.client,
+		ProxyConfig:    &req.proxyCfg,
 		PathStore:      e.userPathStore(),
 		Runner:         e.Runner,
-		TargetOS:       targetOS,
-		TargetArch:     targetArch,
-		RequiredEngine: requiredEngine,
-		Progress:       e.progressLogger(i18n.T("下载进度", "Download progress")),
+		TargetOS:       req.targetOS,
+		TargetArch:     req.targetArch,
+		RequiredEngine: req.requiredEngine,
+		Progress:       e.progressLogger(i18n.T("Node.js 下载进度", "Node.js download progress")),
 	}
 	return nodeInst.Install(ctx)
 }
 
-func (e *Engine) runInstallForAgent(
+// installNpmTargetLocked is the single unified pipeline for installing or updating an
+// npm-backed (or custom) Target along with its RequiredDeps (Node.js).
+func (e *Engine) installNpmTargetLocked(
 	ctx context.Context,
 	adapter agent.Adapter,
 	rep *detect.Report,
 	det *agent.DetectResult,
-) (*detect.Report, *agent.DetectResult, error) {
+	allowHotUpdate bool,
+) (*detect.Report, *agent.DetectResult, string, bool, error) {
 	st, err := e.loadOrRecoverState()
 	if err != nil {
-		return rep, det, err
+		return rep, det, "", false, err
 	}
 	meta := adapter.Meta()
 	st.MarkStep("doctor")
@@ -341,11 +328,9 @@ func (e *Engine) runInstallForAgent(
 
 	userStore := e.userPathStore()
 	machineStore := e.machinePathStore()
-	var proxyCfg netutil.ProxyConfig
+	proxyCfg := e.resolveProxy(ctx)
 	if e.ProxyOverride == nil && rep != nil && rep.Proxy.Mode != "" {
 		proxyCfg = rep.Proxy
-	} else {
-		proxyCfg = e.resolveProxy(ctx)
 	}
 	e.emitProxyNoticeOnce(proxyCfg)
 	dlClient := e.httpClientFor(0, proxyCfg)
@@ -354,10 +339,10 @@ func (e *Engine) runInstallForAgent(
 	if targetOS == "windows" {
 		if curExe := e.resolveCurrentExe(); curExe != "" {
 			if err := install.EnsureSelfInstalledWithVersion(e.AppHome, curExe, e.Version, st, userStore); err != nil {
-				return rep, det, err
+				return rep, det, "", false, err
 			}
 			if err := state.Save(e.AppHome, st); err != nil {
-				return rep, det, err
+				return rep, det, "", false, err
 			}
 		}
 	}
@@ -370,7 +355,7 @@ func (e *Engine) runInstallForAgent(
 	if minNodeVer != "" {
 		var requiredEngine string
 		needNpmInstall := meta.NpmPackage != "" && (det == nil || !det.Installed || det.NeedsInstall)
-		if needNpmInstall && (e.Runner == nil || strings.TrimSpace(e.NpmRegistry) != "") {
+		if needNpmInstall {
 			if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, e.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
 				requiredEngine = strings.TrimSpace(npmMeta.NodeEngine)
 			}
@@ -383,23 +368,37 @@ func (e *Engine) runInstallForAgent(
 				needNodeUpgrade = true
 			}
 		}
+		// When running explicit target install/update (Card 1), also upgrade outdated RequiredDep Node
+		// on Windows to the latest managed LTS baseline without touching RecommendedDeps.
+		if !needNodeInstall && !needNodeUpgrade && allowHotUpdate && strings.EqualFold(targetOS, "windows") {
+			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok && nodeSpec.PinnedVersion != "" {
+				if catalog.IsUpdateAvailable(rep.NodeVersion, nodeSpec.PinnedVersion) {
+					needNodeUpgrade = true
+				}
+			}
+		}
 
 		if needNodeInstall || needNodeUpgrade {
 			if needNodeUpgrade && strings.EqualFold(targetOS, "windows") {
 				e.UI.Info(i18n.Tf(
-					"%s 最新版要求 Node.js %s（当前为 %s），正在自动升级托管便携版 Node.js...",
-					"%s requires Node.js %s (current: %s); automatically upgrading managed portable Node.js...",
-					meta.DisplayName, requiredEngine, rep.NodeVersion,
+					"%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...",
+					"%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...",
+					meta.DisplayName, rep.NodeVersion,
 				))
 			} else if !needNodeUpgrade {
 				e.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
 			}
-			if err := e.installOrUpgradeManagedNode(
-				ctx, st, meta, dlClient, proxyCfg,
-				rep.OS.GOOS, rep.OS.GOARCH, requiredEngine, rep.NodeVersion, meta.DisplayName,
-				needNodeUpgrade,
-			); err != nil {
-				return rep, det, err
+			if err := e.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+				client:         dlClient,
+				proxyCfg:       proxyCfg,
+				targetOS:       rep.OS.GOOS,
+				targetArch:     rep.OS.GOARCH,
+				requiredEngine: requiredEngine,
+				currentNodeVer: rep.NodeVersion,
+				label:          meta.DisplayName,
+				upgrade:        needNodeUpgrade,
+			}); err != nil {
+				return rep, det, "", false, err
 			}
 			usingManagedNode = true
 			nodeRT := st.EnsureRuntime(catalog.ComponentNode)
@@ -432,7 +431,7 @@ func (e *Engine) runInstallForAgent(
 				usingManagedNode = true
 				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeDir})
 				if addErr != nil {
-					return rep, det, &ui.UserError{
+					return rep, det, "", false, &ui.UserError{
 						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
 						Cause: addErr.Error(),
 						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeDir},
@@ -440,7 +439,7 @@ func (e *Engine) runInstallForAgent(
 					}
 				}
 				if err := e.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeDir, rep.NodeVersion, added); err != nil {
-					return rep, det, err
+					return rep, det, "", false, err
 				}
 				if shadow, shadowed := install.CheckPathShadowingWithStores("node", managedNodeDir, machineStore, userStore); shadowed {
 					e.UI.Warn(i18n.Tf(
@@ -458,6 +457,31 @@ func (e *Engine) runInstallForAgent(
 		det = &agent.DetectResult{TargetID: meta.ID, NeedsInstall: true}
 	}
 
+	// Incremental hot-update path for already-installed managed npm CLIs during explicit target install/update.
+	if allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
+		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
+			item, _ := e.updateSingleInstalledCLI(ctx, adapter, dlClient, proxyCfg, st, false)
+			if item.Error != nil {
+				return rep, det, "", false, item.Error
+			}
+			if item.Updated {
+				det.Version = item.RemoteVersion
+				return rep, det, i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion, false, nil
+			}
+			if !item.Available {
+				ver := strings.TrimSpace(item.CurrentVersion)
+				if ver == "" {
+					ver = strings.TrimSpace(det.Version)
+				}
+				detail := i18n.T("已是最新版本", "Already up to date")
+				if ver != "" {
+					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+				}
+				return rep, det, detail, true, nil
+			}
+		}
+	}
+
 	deps := e.agentRuntimeDeps(adapter, dlClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 	deps.UsingManagedNode = usingManagedNode
 
@@ -472,7 +496,7 @@ func (e *Engine) runInstallForAgent(
 	}
 
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
-		return rep, det, err
+		return rep, det, "", false, err
 	}
 
 	if needInstall {
@@ -487,7 +511,7 @@ func (e *Engine) runInstallForAgent(
 		}
 		st.MarkTargetStep(meta.ID, "install")
 		if err := state.Save(e.AppHome, st); err != nil {
-			return rep, det, err
+			return rep, det, "", false, err
 		}
 		e.UI.OK(meta.DisplayName + i18n.T(" 安装并自检通过", " installed and verified"))
 
@@ -535,7 +559,7 @@ func (e *Engine) runInstallForAgent(
 		e.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", meta.DisplayName, det.Version))
 	}
 
-	if det != nil && det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {
+	if det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {
 		switch det.InstallNotice.Status {
 		case detect.StatusPass:
 			e.UI.OK(det.InstallNotice.Detail)
@@ -549,9 +573,14 @@ func (e *Engine) runInstallForAgent(
 	st.MarkStep("install")
 	st.MarkTargetStep(meta.ID, "install")
 	if err := state.Save(e.AppHome, st); err != nil {
-		return rep, det, err
+		return rep, det, "", false, err
 	}
-	return rep, det, nil
+
+	detail := i18n.T("安装并自检通过", "Installed and verified")
+	if strings.TrimSpace(det.Version) != "" {
+		detail = i18n.Tf("就绪（%s）", "Ready (%s)", strings.TrimSpace(det.Version))
+	}
+	return rep, det, detail, false, nil
 }
 
 func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
@@ -574,12 +603,7 @@ func (e *Engine) otherAgentsWrapUpLine(currentID string) string {
 	)
 }
 
-func (e *Engine) printWrapUpForAgent(
-	adapter agent.Adapter,
-	rep *detect.Report,
-	det *agent.DetectResult,
-	writeRes *config.WriteResult,
-) {
+func (e *Engine) printWrapUpForAgent(adapter agent.Adapter, rep *detect.Report, det *agent.DetectResult, writeRes *config.WriteResult) {
 	targetOS := e.resolvedTargetOS(rep)
 	if rep != nil && rep.EnvAudit.ZipPreview.Detected {
 		installedExe := filepath.Join(e.AppHome, "bin", install.SelfBinaryName(targetOS))
@@ -619,7 +643,6 @@ func (e *Engine) printWrapUpForAgent(
 			e.UI.Printf("   • %s\n", trimmed)
 		}
 	}
-
 	if len(hints.PrereqWarnings) > 0 {
 		e.UI.Println()
 		for _, line := range hints.PrereqWarnings {

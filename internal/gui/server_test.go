@@ -179,9 +179,9 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	// 2. Authenticated /api/configure writes config and NEVER echoes the secret in HTTP response or SSE logs.
 	secretKey := "sk-gui-test-secret-000111222333"
 	payload, _ := json.Marshal(map[string]any{
-		"agent":    "codex",
-		"base_url": mockURL + "/v1",
-		"api_key":  secretKey,
+		"target_id": "codex-cli",
+		"base_url":  mockURL + "/v1",
+		"api_key":   secretKey,
 	})
 	reqCfg, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/configure", bytes.NewReader(payload))
 	reqCfg.Header.Set(sessionHeaderName, srv.Token())
@@ -223,7 +223,7 @@ func TestConfigureAndTestRejectPublicInsecureHTTP(t *testing.T) {
 	defer srv.Close()
 
 	for _, endpoint := range []string{"/api/configure", "/api/test"} {
-		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"agent":"codex","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
+		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"target_id":"codex-cli","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
 		req.Header.Set(sessionHeaderName, srv.Token())
 		req.Host = srv.boundAddr
 		rec := httptest.NewRecorder()
@@ -271,7 +271,7 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	}
 
 	// 1. Uninstalling one of two managed agents must NOT trigger self_exit.
-	res1 := postUninstall(`{"agent":"codex"}`)
+	res1 := postUninstall(`{"target_id":"codex-cli"}`)
 	if res1["ok"] != true {
 		t.Fatalf("first uninstall failed: %+v", res1)
 	}
@@ -279,13 +279,13 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 		t.Fatalf("unexpected self_exit=true when another managed agent remains: %+v", res1)
 	}
 
-	// 2. Uninstalling the last remaining managed agent (with all=false) triggers fullTeardown and MUST return self_exit=true.
-	res2 := postUninstall(`{"agent":"claude"}`)
+	// 2. Full uninstall (all=true) triggers fullTeardown and MUST return self_exit=true.
+	res2 := postUninstall(`{"all":true}`)
 	if res2["ok"] != true {
-		t.Fatalf("second uninstall failed: %+v", res2)
+		t.Fatalf("full uninstall failed: %+v", res2)
 	}
 	if res2["self_exit"] != true {
-		t.Fatalf("expected self_exit=true when removing the last managed agent, got %+v", res2)
+		t.Fatalf("expected self_exit=true on full uninstall, got %+v", res2)
 	}
 }
 
@@ -539,7 +539,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 	}
 
 	// 1. POST /api/workspace launches desktop AI-Workspace terminal.
-	wsOut := postJSON("/api/workspace", `{"agent":"codex"}`)
+	wsOut := postJSON("/api/workspace", `{"target_id":"codex-cli"}`)
 	if wsOut["ok"] != true || wsOut["workspace_dir"] != filepath.Join(desktopDir, engine.DefaultWorkspaceFolderName) {
 		t.Fatalf("unexpected /api/workspace response: %+v", wsOut)
 	}
@@ -548,7 +548,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 	}
 
 	// 1b. POST /api/test runs pure in-memory connectivity + live chat check without writing files.
-	testOut := postJSON("/api/test", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-mem-only-123456"}`)
+	testOut := postJSON("/api/test", `{"target_id":"codex-cli","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-mem-only-123456"}`)
 	if testOut["ok"] != true || testOut["reply_text"] != "pong" {
 		t.Fatalf("unexpected /api/test response: %+v", testOut)
 	}
@@ -557,7 +557,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 	}
 
 	// 2. POST /api/configure saves configuration atomically.
-	cfgOK := postJSON("/api/configure", `{"agent":"codex","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456"}`)
+	cfgOK := postJSON("/api/configure", `{"target_id":"codex-cli","base_url":"`+mockAPI.URL+`/v1","api_key":"sk-verify-ok-123456"}`)
 	if cfgOK["ok"] != true {
 		t.Fatalf("expected /api/configure ok=true, got %+v", cfgOK)
 	}
@@ -735,9 +735,9 @@ func TestGUITestConfigTwoPhaseHalfPassAndURLCorrected(t *testing.T) {
 	go func() { _ = srv.Serve(ctx) }()
 
 	payload, _ := json.Marshal(map[string]any{
-		"agent":    "codex",
-		"base_url": apiSrv.URL + "/v1/chat/completions",
-		"api_key":  secret,
+		"target_id": "codex-cli",
+		"base_url":  apiSrv.URL + "/v1/chat/completions",
+		"api_key":   secret,
 	})
 	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/test", bytes.NewReader(payload))
 	req.Header.Set(sessionHeaderName, srv.Token())
@@ -792,7 +792,7 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 		t.Fatalf("save state: %v", err)
 	}
 
-	payload, _ := json.Marshal(map[string]any{"target": "codex"})
+	payload, _ := json.Marshal(map[string]any{"target_id": "codex-cli"})
 	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", bytes.NewReader(payload))
 	req.Header.Set(sessionHeaderName, srv.Token())
 	req.Header.Set("Origin", srv.BaseURL())
@@ -978,7 +978,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-old-conflict\"\nrequires_openai_auth = false\n"), 0o600); err != nil {
 		t.Fatalf("write config.toml: %v", err)
 	}
-	_, rawPrep, bodyPrep := postJSON("/api/login", map[string]any{"agent": "codex", "prepare_only": true})
+	_, rawPrep, bodyPrep := postJSON("/api/login", map[string]any{"target_id": "codex-cli", "prepare_only": true})
 	if bodyPrep["ok"] != true {
 		t.Fatalf("expected /api/login prepare_only ok=true, got %s", rawPrep)
 	}
@@ -1006,11 +1006,11 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("/api/inspect missing saved_profile summary: %s", string(rawInsp2))
 	}
 
-	_, rawActKey, bodyActKey := postJSON("/api/auth/activate-apikey", map[string]any{"agent": "codex"})
+	_, rawActKey, bodyActKey := postJSON("/api/auth/activate-apikey", map[string]any{"target_id": "codex-cli"})
 	if bodyActKey["ok"] != true {
 		t.Fatalf("expected /api/auth/activate-apikey ok=true, got %s", rawActKey)
 	}
-	_, rawActOff, bodyActOff := postJSON("/api/auth/activate-official", map[string]any{"agent": "codex"})
+	_, rawActOff, bodyActOff := postJSON("/api/auth/activate-official", map[string]any{"target_id": "codex-cli"})
 	if bodyActOff["ok"] != true {
 		t.Fatalf("expected /api/auth/activate-official ok=true, got %s", rawActOff)
 	}
@@ -1033,7 +1033,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
 		return netutil.EndpointProbeResult{Reachable: false, ErrorDetail: "i/o timeout"}
 	}
-	_, rawNetErr, bodyNetErr := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	_, rawNetErr, bodyNetErr := postJSON("/api/login", map[string]any{"target_id": "codex-cli", "device_auth": true})
 	if bodyNetErr["ok"] != false || bodyNetErr["code"] != "official_login_network_blocked" || launchedReq != nil {
 		t.Fatalf("expected official_login_network_blocked without spawn, got req=%v body=%s", launchedReq, rawNetErr)
 	}
@@ -1042,7 +1042,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
 		return netutil.EndpointProbeResult{Reachable: true, ExitLoc: "HK", GeoBlocked: true}
 	}
-	_, rawGeoErr, bodyGeoErr := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	_, rawGeoErr, bodyGeoErr := postJSON("/api/login", map[string]any{"target_id": "codex-cli", "device_auth": true})
 	if bodyGeoErr["ok"] != false || bodyGeoErr["code"] != "official_login_geo_blocked" || launchedReq != nil {
 		t.Fatalf("expected official_login_geo_blocked without spawn, got req=%v body=%s", launchedReq, rawGeoErr)
 	}
@@ -1051,7 +1051,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	srv.eng.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
 		return netutil.EndpointProbeResult{Reachable: true, ExitLoc: "US", GeoBlocked: false}
 	}
-	_, rawLogin, bodyLogin := postJSON("/api/login", map[string]any{"agent": "codex", "device_auth": true})
+	_, rawLogin, bodyLogin := postJSON("/api/login", map[string]any{"target_id": "codex-cli", "device_auth": true})
 	if bodyLogin["ok"] != true || launchedReq == nil {
 		t.Fatalf("expected /api/login to spawn window on US exit, got req=%v body=%s", launchedReq, rawLogin)
 	}

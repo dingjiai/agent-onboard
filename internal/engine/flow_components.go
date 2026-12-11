@@ -12,7 +12,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -48,18 +47,6 @@ type InstallComponentsResult struct {
 	Results []ComponentInstallResult `json:"results"`
 }
 
-func (e *Engine) probeAgentBinary(ctx context.Context, a agent.Adapter) (binPath, version string, ok bool) {
-	lookFn := detect.LookTool
-	if e.DetectOpts != nil && e.DetectOpts.LookToolFn != nil {
-		lookFn = e.DetectOpts.LookToolFn
-	}
-	var extraDirs []string
-	if dir := e.managedInstallDirForAdapter(a); dir != "" {
-		extraDirs = append(extraDirs, dir, filepath.Join(dir, "bin"))
-	}
-	return lookFn(ctx, a.Meta().BinaryName, extraDirs, "--version")
-}
-
 // ListInstallableComponents returns the ordered list of selectable components
 // (flat Targets + recommended tools for the current OS) along with read-only status.
 func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {
@@ -73,15 +60,6 @@ func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallCompone
 			continue
 		}
 		pr := e.ProbeComponent(ctx, meta.ID)
-		reqNode := false
-		if hasRecipe {
-			for _, d := range recipe.RequiredDeps {
-				if d.ComponentID == catalog.ComponentNode {
-					reqNode = true
-					break
-				}
-			}
-		}
 		list = append(list, InstallComponentInfo{
 			ID:           meta.ID,
 			Kind:         string(meta.Kind),
@@ -92,7 +70,7 @@ func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallCompone
 			Managed:      pr.Managed,
 			Version:      pr.Version,
 			Location:     pr.Location,
-			RequiresNode: reqNode,
+			RequiresNode: targetRequiredNodeMinVersion(meta.ID) != "",
 		})
 	}
 	for _, id := range []string{catalog.ComponentGit, catalog.ComponentPwsh, catalog.ComponentWT} {
@@ -114,23 +92,19 @@ func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallCompone
 	return list
 }
 
-// RunInstallTarget installs or updates a first-class Target (codex-cli, codex-app, claude-cli)
-// together with ALL of its RequiredDeps (including upgrading any RequiredDep that has
-// UpdateAvailable == true), while NEVER touching RecommendedDeps.
+// RunInstallTarget installs or updates a first-class Target together with ALL of its
+// RequiredDeps (including upgrading outdated RequiredDeps), while NEVER touching RecommendedDeps.
 func (e *Engine) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
-	resolved := catalog.ResolveAlias(targetID)
-	return e.RunInstallComponents(ctx, []string{resolved})
+	return e.RunInstallComponents(ctx, []string{catalog.ResolveAlias(targetID)})
 }
 
-// RunInstallSingleComponent installs or updates a single GlobalCatalog component (e.g. git, pwsh, wt, node,
-// or a single target) under the engine instance lock.
+// RunInstallSingleComponent installs or updates a single GlobalCatalog component under the engine lock.
 func (e *Engine) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
-	resolved := catalog.ResolveAlias(componentID)
-	return e.RunInstallComponents(ctx, []string{resolved})
+	return e.RunInstallComponents(ctx, []string{catalog.ResolveAlias(componentID)})
 }
 
-// RunInstallComponents installs or updates the user-selected component IDs (resolving aliases)
-// under a single instance lock.
+// RunInstallComponents installs or updates the selected component IDs via the single
+// GlobalCatalog-driven installComponentLocked pipeline under one instance lock.
 func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
 	if len(componentIDs) == 0 {
 		return &InstallComponentsResult{}, &ui.UserError{
@@ -190,176 +164,17 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-
-			switch id {
-			case catalog.ComponentCodexApp:
-				res, err := e.installStoreAppComponent(ctx, catalog.ComponentCodexApp)
-				out.Results = append(out.Results, res)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				continue
-
-			case catalog.ComponentWT:
-				res, err := e.installStoreAppComponent(ctx, catalog.ComponentWT)
-				out.Results = append(out.Results, res)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				continue
-
-			case catalog.ComponentGit:
-				res, err := e.installManagedGitComponent(ctx)
-				out.Results = append(out.Results, res)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				continue
-
-			case catalog.ComponentPwsh:
-				res, err := e.installManagedPwshComponent(ctx)
-				out.Results = append(out.Results, res)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				continue
-
-			case catalog.ComponentNode:
-				res, err := e.installManagedNodeComponent(ctx)
-				out.Results = append(out.Results, res)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-
-			adapter, err := e.lookupAgent(id)
-			if err != nil {
-				out.Results = append(out.Results, ComponentInstallResult{
-					ID:          id,
-					DisplayName: id,
-					Success:     false,
-					Detail:      i18n.T("不支持的组件标识", "Unsupported component ID"),
-				})
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-
-			rep, det, dErr := ensureDoctor(adapter.Meta().ID)
-			if dErr != nil {
-				out.Results = append(out.Results, ComponentInstallResult{
-					ID:          id,
-					DisplayName: adapter.Meta().DisplayName,
-					Success:     false,
-					Detail:      dErr.Error(),
-				})
-				if firstErr == nil {
-					firstErr = dErr
-				}
-				continue
-			}
-
-			// First ensure RequiredDeps are installed AND upgraded if UpdateAvailable == true (Amendment 2),
-			// without touching any RecommendedDeps.
-			if reqErr := e.ensureRequiredDepsUpToDate(ctx, adapter, rep); reqErr != nil {
-				out.Results = append(out.Results, ComponentInstallResult{
-					ID:          id,
-					DisplayName: adapter.Meta().DisplayName,
-					Success:     false,
-					Detail:      reqErr.Error(),
-				})
-				if firstErr == nil {
-					firstErr = reqErr
-				}
-				continue
-			}
-
-			// If the user selected an already-installed managed npm CLI, attempt an incremental hot-update.
-			if det != nil && det.Installed && !det.NeedsInstall && strings.TrimSpace(adapter.Meta().NpmPackage) != "" {
-				if managedDir := e.managedInstallDirForAdapter(adapter); managedDir != "" && fsutil.IsSameOrDescendant(managedDir, det.Location) {
-					proxyCfg := e.resolveProxy(ctx)
-					client := e.httpClientFor(0, proxyCfg)
-					st, _ := e.loadOrRecoverState()
-					item, _ := e.updateSingleInstalledCLI(ctx, adapter, client, proxyCfg, st, false)
-					if item.Error != nil {
-						out.Results = append(out.Results, ComponentInstallResult{
-							ID:          id,
-							DisplayName: adapter.Meta().DisplayName,
-							Success:     false,
-							Detail:      item.Error.Error(),
-						})
-						if firstErr == nil {
-							firstErr = item.Error
-						}
-						continue
-					}
-					if item.Updated {
-						det.Version = item.RemoteVersion
-						e.ensureAgentBaselineAfterInstall(adapter, rep, det)
-						out.Results = append(out.Results, ComponentInstallResult{
-							ID:          id,
-							DisplayName: adapter.Meta().DisplayName,
-							Success:     true,
-							Detail:      i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion,
-						})
-						continue
-					}
-					if !item.Available && item.Error == nil {
-						e.ensureAgentBaselineAfterInstall(adapter, rep, det)
-						ver := strings.TrimSpace(item.CurrentVersion)
-						if ver == "" {
-							ver = strings.TrimSpace(det.Version)
-						}
-						detail := i18n.T("已是最新版本", "Already up to date")
-						if ver != "" {
-							detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
-						}
-						out.Results = append(out.Results, ComponentInstallResult{
-							ID:          id,
-							DisplayName: adapter.Meta().DisplayName,
-							Success:     true,
-							Skipped:     true,
-							Detail:      detail,
-						})
-						continue
-					}
-				}
-			}
-
-			updatedRep, updatedDet, iErr := e.runInstallForAgent(ctx, adapter, rep, det)
+			res, updatedRep, updatedDet, err := e.installComponentLocked(ctx, id, ensureDoctor)
 			if updatedRep != nil {
 				hostRep = updatedRep
 			}
 			if updatedDet != nil && allDets != nil {
-				allDets[adapter.Meta().ID] = updatedDet
+				allDets[id] = updatedDet
 			}
-			if iErr != nil {
-				out.Results = append(out.Results, ComponentInstallResult{
-					ID:          id,
-					DisplayName: adapter.Meta().DisplayName,
-					Success:     false,
-					Detail:      iErr.Error(),
-				})
-				if firstErr == nil {
-					firstErr = iErr
-				}
-				continue
+			out.Results = append(out.Results, res)
+			if err != nil && firstErr == nil {
+				firstErr = err
 			}
-
-			e.ensureAgentBaselineAfterInstall(adapter, updatedRep, updatedDet)
-
-			detail := i18n.T("安装并自检通过", "Installed and verified")
-			if updatedDet != nil && strings.TrimSpace(updatedDet.Version) != "" {
-				detail = i18n.Tf("就绪（%s）", "Ready (%s)", strings.TrimSpace(updatedDet.Version))
-			}
-			out.Results = append(out.Results, ComponentInstallResult{
-				ID:          id,
-				DisplayName: adapter.Meta().DisplayName,
-				Success:     true,
-				Detail:      detail,
-			})
 		}
 		return firstErr
 	})
@@ -370,89 +185,85 @@ func (e *Engine) RunInstallComponents(ctx context.Context, componentIDs []string
 	return out, firstErr
 }
 
-// ensureRequiredDepsUpToDate upgrades any RequiredDep of adapter that is installed but has
-// UpdateAvailable == true (e.g. Node v20 < PinnedNodeLTSBaseline) on Windows, while never
-// touching RecommendedDeps.
-func (e *Engine) ensureRequiredDepsUpToDate(ctx context.Context, adapter agent.Adapter, rep *detect.Report) error {
-	if adapter == nil {
-		return nil
-	}
-	recipe, ok := catalog.GetTargetRecipe(adapter.Meta().ID)
-	if !ok || len(recipe.RequiredDeps) == 0 {
-		return nil
-	}
-	targetOS := e.resolvedTargetOS(rep)
-	if !strings.EqualFold(targetOS, "windows") {
-		return nil
-	}
-	for _, req := range recipe.RequiredDeps {
-		if req.ComponentID != catalog.ComponentNode {
-			continue
-		}
-		nodeSpec, hasSpec := catalog.GetComponent(catalog.ComponentNode)
-		if !hasSpec || nodeSpec.PinnedVersion == "" {
-			continue
-		}
-		curVer := ""
-		if rep != nil && rep.NodeFound {
-			curVer = rep.NodeVersion
-		}
-		if curVer == "" || !catalog.MeetsMinVersion(curVer, req.MinVersion) || catalog.IsUpdateAvailable(curVer, nodeSpec.PinnedVersion) {
-			// Skip live download in isolated tests that didn't configure NodeMirrorBase or HTTPClient when Node already meets MinVersion.
-			if curVer != "" && catalog.MeetsMinVersion(curVer, req.MinVersion) && e.NodeMirrorBase == "" && e.HTTPClient == nil && e.Runner != nil {
-				continue
+// installComponentLocked is the single catalog-driven dispatcher for installing or updating
+// any component (MSStore app, portable zip runtime, portable Git, or npm/adapter target).
+func (e *Engine) installComponentLocked(
+	ctx context.Context,
+	id string,
+	ensureDoctor func(targetID string) (*detect.Report, *agent.DetectResult, error),
+) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
+	if spec, ok := catalog.GetComponent(id); ok {
+		switch spec.Driver {
+		case catalog.DriverMSStore:
+			res, err := e.installStoreAppComponent(ctx, id)
+			return res, nil, nil, err
+		case catalog.DriverPortableGit:
+			res, err := e.installManagedGitLocked(ctx)
+			return res, nil, nil, err
+		case catalog.DriverPortableZip:
+			if id == catalog.ComponentPwsh {
+				res, err := e.installManagedPwshLocked(ctx)
+				return res, nil, nil, err
 			}
-			st, err := e.loadOrRecoverState()
-			if err != nil {
-				return err
-			}
-			proxyCfg := e.resolveProxy(ctx)
-			client := e.httpClientFor(0, proxyCfg)
-			targetArch := e.resolvedTargetArch()
-			if rep != nil && strings.TrimSpace(rep.OS.GOARCH) != "" {
-				targetArch = rep.OS.GOARCH
-			}
-			if err := e.installOrUpgradeManagedNode(
-				ctx, st, adapter.Meta(), client, proxyCfg,
-				targetOS, targetArch, "", curVer, adapter.Meta().DisplayName,
-				curVer != "",
-			); err != nil {
-				return err
-			}
-			if rt := st.Runtimes[catalog.ComponentNode]; rt != nil && rep != nil {
-				rep.NodeFound = true
-				rep.NodeVersion = rt.Version
-				rep.NodeMajor = detect.ParseNodeMajor(rt.Version)
-				rep.NodePath = filepath.Join(rt.InstallDir, "node.exe")
-			}
+			res, err := e.installStandaloneNodeLocked(ctx)
+			return res, nil, nil, err
 		}
 	}
-	return nil
+
+	adapter, err := e.lookupAgent(id)
+	if err != nil {
+		return ComponentInstallResult{
+			ID:          id,
+			DisplayName: id,
+			Success:     false,
+			Detail:      i18n.T("不支持的组件标识", "Unsupported component ID"),
+		}, nil, nil, err
+	}
+
+	rep, det, dErr := ensureDoctor(adapter.Meta().ID)
+	if dErr != nil {
+		return ComponentInstallResult{
+			ID:          id,
+			DisplayName: adapter.Meta().DisplayName,
+			Success:     false,
+			Detail:      dErr.Error(),
+		}, nil, nil, dErr
+	}
+
+	updatedRep, updatedDet, detail, skipped, iErr := e.installNpmTargetLocked(ctx, adapter, rep, det, true)
+	if iErr != nil {
+		return ComponentInstallResult{
+			ID:          id,
+			DisplayName: adapter.Meta().DisplayName,
+			Success:     false,
+			Detail:      iErr.Error(),
+		}, updatedRep, updatedDet, iErr
+	}
+
+	e.ensureAgentBaselineAfterInstall(adapter, updatedRep, updatedDet)
+	return ComponentInstallResult{
+		ID:          id,
+		DisplayName: adapter.Meta().DisplayName,
+		Success:     true,
+		Skipped:     skipped,
+		Detail:      detail,
+	}, updatedRep, updatedDet, nil
 }
 
-func (e *Engine) installManagedNodeComponent(ctx context.Context) (ComponentInstallResult, error) {
+func (e *Engine) installStandaloneNodeLocked(ctx context.Context) (ComponentInstallResult, error) {
 	st, err := e.loadOrRecoverState()
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}
 	proxyCfg := e.resolveProxy(ctx)
 	e.emitProxyNoticeOnce(proxyCfg)
-	client := e.httpClientFor(0, proxyCfg)
-	targetOS := e.resolvedTargetOS(nil)
-	targetArch := e.resolvedTargetArch()
-	nodeInst := &install.NodeInstaller{
-		AppHome:       e.AppHome,
-		State:         st,
-		MirrorBaseURL: e.NodeMirrorBase,
-		HTTPClient:    client,
-		ProxyConfig:   &proxyCfg,
-		PathStore:     e.userPathStore(),
-		Runner:        e.Runner,
-		TargetOS:      targetOS,
-		TargetArch:    targetArch,
-		Progress:      e.progressLogger(i18n.T("Node.js 下载进度", "Node.js download progress")),
-	}
-	if err := nodeInst.Install(ctx); err != nil {
+	if err := e.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+		client:     e.httpClientFor(0, proxyCfg),
+		proxyCfg:   proxyCfg,
+		targetOS:   e.resolvedTargetOS(nil),
+		targetArch: e.resolvedTargetArch(),
+		label:      "Node.js",
+	}); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}
 	ver := ""
@@ -467,37 +278,33 @@ func (e *Engine) installManagedNodeComponent(ctx context.Context) (ComponentInst
 	return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Detail: detail}, nil
 }
 
-func (e *Engine) installManagedGitComponent(ctx context.Context) (ComponentInstallResult, error) {
+func (e *Engine) installManagedGitLocked(ctx context.Context) (ComponentInstallResult, error) {
 	st, err := e.loadOrRecoverState()
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
 	proxyCfg := e.resolveProxy(ctx)
 	e.emitProxyNoticeOnce(proxyCfg)
-	client := e.httpClientFor(0, proxyCfg)
 	targetOS := e.resolvedTargetOS(nil)
-	targetArch := e.resolvedTargetArch()
 
 	gitInst := &install.GitInstaller{
 		AppHome:        e.AppHome,
 		State:          st,
 		MirrorBaseURL:  e.GitMirrorBase,
 		ExpectedSHA256: e.GitSHA256Override,
-		HTTPClient:     client,
+		HTTPClient:     e.httpClientFor(0, proxyCfg),
 		ProxyConfig:    &proxyCfg,
 		PathStore:      e.userPathStore(),
 		Runner:         e.Runner,
 		ExtractFn:      e.GitExtractFn,
 		TargetOS:       targetOS,
-		TargetArch:     targetArch,
+		TargetArch:     e.resolvedTargetArch(),
 		Progress:       e.progressLogger(i18n.T("Git 下载进度", "Git download progress")),
 	}
 	if err := gitInst.Install(ctx); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
 
-	// Bidirectional sync with Claude Code: if claude-cli settings.json exists (or claude-cli is installed),
-	// idempotently populate env.CLAUDE_CODE_GIT_BASH_PATH when empty or stale without overwriting a valid custom path.
 	if strings.EqualFold(targetOS, "windows") {
 		e.syncManagedGitBashToClaudeSettings(st)
 	}
@@ -529,7 +336,6 @@ func (e *Engine) syncManagedGitBashToClaudeSettings(st *state.State) {
 	if !ok {
 		return
 	}
-	// Only write when Claude config dir or settings.json already exists, or claude-cli is installed.
 	cfgHome, hErr := claudeAdapter.ConfigHome(deps)
 	settingsExists := false
 	if hErr == nil && cfgHome != "" {
@@ -537,8 +343,7 @@ func (e *Engine) syncManagedGitBashToClaudeSettings(st *state.State) {
 			settingsExists = true
 		}
 	}
-	claudeInstalled := st != nil && st.Targets[catalog.ComponentClaudeCLI] != nil
-	if !settingsExists && !claudeInstalled {
+	if !settingsExists && (st == nil || st.Targets[catalog.ComponentClaudeCLI] == nil) {
 		return
 	}
 	if res, err := cw.EnsureGitBashPath(managedBash); err == nil && res != nil && len(res.WrittenPaths) > 0 {
@@ -547,28 +352,25 @@ func (e *Engine) syncManagedGitBashToClaudeSettings(st *state.State) {
 	}
 }
 
-func (e *Engine) installManagedPwshComponent(ctx context.Context) (ComponentInstallResult, error) {
+func (e *Engine) installManagedPwshLocked(ctx context.Context) (ComponentInstallResult, error) {
 	st, err := e.loadOrRecoverState()
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
 	proxyCfg := e.resolveProxy(ctx)
 	e.emitProxyNoticeOnce(proxyCfg)
-	client := e.httpClientFor(0, proxyCfg)
-	targetOS := e.resolvedTargetOS(nil)
-	targetArch := e.resolvedTargetArch()
 
 	pwshInst := &install.PwshInstaller{
 		AppHome:        e.AppHome,
 		State:          st,
 		MirrorBaseURL:  e.PwshMirrorBase,
 		ExpectedSHA256: e.PwshSHA256Override,
-		HTTPClient:     client,
+		HTTPClient:     e.httpClientFor(0, proxyCfg),
 		ProxyConfig:    &proxyCfg,
 		PathStore:      e.userPathStore(),
 		Runner:         e.Runner,
-		TargetOS:       targetOS,
-		TargetArch:     targetArch,
+		TargetOS:       e.resolvedTargetOS(nil),
+		TargetArch:     e.resolvedTargetArch(),
 		Progress:       e.progressLogger(i18n.T("PowerShell 7 下载进度", "PowerShell 7 download progress")),
 	}
 	if err := pwshInst.Install(ctx); err != nil {

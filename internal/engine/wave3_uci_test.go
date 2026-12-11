@@ -485,14 +485,15 @@ func TestWave3_UCI10_DoctorJSONSchemaV1ExactKeys(t *testing.T) {
 		e.SetAgentHome("claude", claudeHome)
 		e.Registry = agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
-					return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
-				},
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		)
+		e.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == "OpenAI.Codex" {
+				return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
+			}
+			return detect.AppxPackageInfo{}, false
+		}
 		e.HTTPClient = srv.Client()
 		e.NpmRegistry = srv.URL
 		e.ProxyOverride = &direct

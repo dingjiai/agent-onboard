@@ -640,13 +640,16 @@ func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
 	_, _ = s.stageSelfUpdateOnce(ctx)
 }
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
+type targetIDReq struct {
+	TargetID string `json:"target_id"`
+}
+
+type configureReq struct {
+	TargetID          string `json:"target_id"`
+	BaseURL           string `json:"base_url"`
+	APIKey            string `json:"api_key"`
+	Model             string `json:"model"`
+	AllowInsecureHTTP bool   `json:"allow_insecure_http"`
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -722,16 +725,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID          string `json:"target_id"`
-		Target            string `json:"target"`
-		Client            string `json:"client"`
-		Agent             string `json:"agent"`
-		BaseURL           string `json:"base_url"`
-		APIKey            string `json:"api_key"`
-		Model             string `json:"model"`
-		AllowInsecureHTTP bool   `json:"allow_insecure_http"`
-	}
+	var req configureReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
@@ -739,7 +733,7 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:             catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent)),
+		Agent:             catalog.ResolveAlias(req.TargetID),
 		BaseURL:           req.BaseURL,
 		APIKey:            req.APIKey,
 		Model:             req.Model,
@@ -764,16 +758,7 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID          string `json:"target_id"`
-		Target            string `json:"target"`
-		Client            string `json:"client"`
-		Agent             string `json:"agent"`
-		BaseURL           string `json:"base_url"`
-		APIKey            string `json:"api_key"`
-		Model             string `json:"model"`
-		AllowInsecureHTTP bool   `json:"allow_insecure_http"`
-	}
+	var req configureReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
@@ -781,7 +766,7 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:             catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent)),
+		Agent:             catalog.ResolveAlias(req.TargetID),
 		BaseURL:           req.BaseURL,
 		APIKey:            req.APIKey,
 		Model:             req.Model,
@@ -794,11 +779,8 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
-		reply := ui.ScrubLogText(res.ReplyText, secrets...)
-		chatErr := ui.ScrubLogText(res.ChatError, secrets...)
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":               true,
-			"agent_id":         res.AgentID,
 			"target_id":        res.AgentID,
 			"gateway_ok":       res.GatewayOK,
 			"chat_ok":          res.ChatOK,
@@ -808,11 +790,11 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"models":           res.Models,
 			"model_count":      res.ModelCount,
 			"tested_model":     res.TestedModel,
-			"reply_text":       reply,
+			"reply_text":       ui.ScrubLogText(res.ReplyText, secrets...),
 			"latency_ms":       res.LatencyMs,
 			"chat_status_code": res.ChatStatusCode,
 			"quota_likely":     res.QuotaLikely,
-			"chat_error":       chatErr,
+			"chat_error":       ui.ScrubLogText(res.ChatError, secrets...),
 		})
 	})
 }
@@ -820,15 +802,12 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID    string `json:"target_id"`
-		Target      string `json:"target"`
-		Client      string `json:"client"`
-		Agent       string `json:"agent"`
 		DeviceAuth  bool   `json:"device_auth"`
 		PrepareOnly bool   `json:"prepare_only"`
 		Relogin     bool   `json:"relogin"`
 	}
 	if decodeOrBadRequest(w, r, &req) {
-		targetID := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent))
+		targetID := catalog.ResolveAlias(req.TargetID)
 		s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 			res, err := s.eng.RunOfficialLogin(r.Context(), engine.OfficialLoginOptions{
 				AgentID: targetID, DeviceAuth: req.DeviceAuth, PrepareOnly: req.PrepareOnly, Relogin: req.Relogin, SpawnWindow: true,
@@ -847,19 +826,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleActivateOfficial(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		Target   string `json:"target"`
-		Client   string `json:"client"`
-		Agent    string `json:"agent"`
-	}
+func (s *Server) handleActivateAuth(w http.ResponseWriter, r *http.Request, activate func(context.Context, string) (*engine.AuthSwitchResult, error)) {
+	var req targetIDReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	targetID := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent))
+	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		res, err := s.eng.ActivateOfficialAuth(r.Context(), targetID)
+		res, err := activate(r.Context(), targetID)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
@@ -873,44 +847,23 @@ func (s *Server) handleActivateOfficial(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func (s *Server) handleActivateOfficial(w http.ResponseWriter, r *http.Request) {
+	s.handleActivateAuth(w, r, s.eng.ActivateOfficialAuth)
+}
+
 func (s *Server) handleActivateAPIKey(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		Target   string `json:"target"`
-		Client   string `json:"client"`
-		Agent    string `json:"agent"`
-	}
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	targetID := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent))
-	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		res, err := s.eng.ActivateSavedAPIKey(r.Context(), targetID)
-		if err != nil {
-			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
-		if res != nil {
-			for i, warn := range res.Warnings {
-				res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
-			}
-		}
-		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
+	s.handleActivateAuth(w, r, s.eng.ActivateSavedAPIKey)
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID string `json:"target_id"`
-		Target   string `json:"target"`
-		Client   string `json:"client"`
-		Agent    string `json:"agent"`
 		Force    bool   `json:"force"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	targetID := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent))
+	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: targetID, Restore: true, Force: req.Force, Yes: true})
 		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
@@ -918,16 +871,11 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		Target   string `json:"target"`
-		Agent    string `json:"agent"`
-		Client   string `json:"client"`
-	}
+	var req targetIDReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	targetID := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target, req.Client, req.Agent))
+	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		target, err := s.eng.LaunchTarget(r.Context(), targetID)
 		if err != nil {
@@ -1021,25 +969,17 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID string `json:"target_id"`
-		Target   string `json:"target"`
-		Client   string `json:"client"`
-		Agent    string `json:"agent"`
 		All      bool   `json:"all"`
 		Force    bool   `json:"force"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	resolvedTarget := catalog.ResolveAlias(firstNonEmpty(req.TargetID, req.Target))
-	resolvedAgent := ""
-	if resolvedTarget == "" {
-		resolvedAgent = catalog.ResolveAlias(firstNonEmpty(req.Client, req.Agent))
-	}
+	resolvedTarget := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
 			Target:       resolvedTarget,
-			Agent:        resolvedAgent,
 			All:          req.All,
 			Force:        req.Force,
 			Yes:          true,

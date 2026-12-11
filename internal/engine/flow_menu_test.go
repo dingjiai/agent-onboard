@@ -577,13 +577,7 @@ func TestCLISymmetryEmptyKeyReuseAndMenuDesktopLaunch(t *testing.T) {
 	var menuOut, menuErr bytes.Buffer
 	menuPrinter := ui.NewPrinter(strings.NewReader("5\n0\n"), &menuOut, &menuErr)
 	menuPrinter.IsTTYFunc = func() bool { return true }
-	codexAppAdapter := &codex.AppAdapter{
-		FileCandidatesFn: func() []string { return nil },
-		DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
-			return detect.AppxPackageInfo{PackageFullName: "OpenAI.Codex_1.0", PackageName: "OpenAI.Codex", ArchVersion: "1.0"}, true
-		},
-	}
-	reg := agent.NewRegistry(codex.NewCLI(), codexAppAdapter)
+	reg := agent.NewRegistry(codex.NewCLI(), codex.NewApp())
 	engApp := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.6.0-test"
 		e.UI = menuPrinter

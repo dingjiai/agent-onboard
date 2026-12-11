@@ -2545,10 +2545,7 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		e.UI = pDoc
 		e.Registry = agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
-				FileCandidatesFn: func() []string { return nil },
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		)
 		e.AppHome = appHome
@@ -2577,12 +2574,11 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 				return "", "", false
 			},
 		}
-		if ca, ok := e.Registry.Get("codex-app"); ok {
-			if appAd, ok := ca.(*codex.AppAdapter); ok {
-				appAd.DetectAppxFn = func(context.Context) (detect.AppxPackageInfo, bool) {
-					return detect.AppxPackageInfo{ArchVersion: "1.2.3.0", PackageFullName: "OpenAI.Codex_1.2.3.0_x64__test", InstallLocation: `C:\CodexApp`}, true
-				}
+		e.DetectAppxFn = func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			if opts.ExactName == "OpenAI.Codex" {
+				return detect.AppxPackageInfo{ArchVersion: "1.2.3.0", PackageFullName: "OpenAI.Codex_1.2.3.0_x64__test", InstallLocation: `C:\CodexApp`}, true
 			}
+			return detect.AppxPackageInfo{}, false
 		}
 	})
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -25,18 +26,16 @@ func (e *Engine) installStoreAppComponent(ctx context.Context, componentID strin
 	}
 	displayName := spec.DisplayName
 
+	var customFn func(context.Context) (string, string, error)
 	if e.StoreAppInstallerFn != nil {
-		channel, detail, err := e.StoreAppInstallerFn(ctx, componentID)
-		if err != nil {
-			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
+		customFn = func(ctx context.Context) (string, string, error) {
+			return e.StoreAppInstallerFn(ctx, componentID)
 		}
-		if !strings.EqualFold(strings.TrimSpace(channel), "store-launch") {
-			e.recordManagedStoreApp(ctx, componentID, channel)
-		}
-		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: channel, Detail: detail}, nil
+	} else if componentID == catalog.ComponentCodexApp && e.CodexAppInstallerFn != nil {
+		customFn = e.CodexAppInstallerFn
 	}
-	if componentID == catalog.ComponentCodexApp && e.CodexAppInstallerFn != nil {
-		channel, detail, err := e.CodexAppInstallerFn(ctx)
+	if customFn != nil {
+		channel, detail, err := customFn(ctx)
 		if err != nil {
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
 		}
@@ -228,24 +227,24 @@ func (e *Engine) uninstallManagedStoreApp(ctx context.Context, componentID, pkgN
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", buildRemoveStoreAppxCommand(pkg)}
 
+	var (
+		out string
+		err error
+	)
 	if e.Runner != nil {
-		out, err := e.Runner(ctx, psExe, psArgs, nil)
+		out, err = e.Runner(ctx, psExe, psArgs, nil)
+	} else {
+		var cmd *exec.Cmd
+		cmd, err = cmdutil.PrepareCommand(ctx, psExe, psArgs, nil)
 		if err != nil {
-			if trimmed := strings.TrimSpace(out); trimmed != "" {
-				return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w (%s)", "failed to uninstall %s (%s): %w (%s)"), displayName, pkg, err, trimmed)
-			}
-			return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w", "failed to uninstall %s (%s): %w"), displayName, pkg, err)
+			return fmt.Errorf(i18n.T("准备卸载 %s 命令失败：%w", "failed to prepare %s uninstall command: %w"), displayName, err)
 		}
-		return nil
+		var raw []byte
+		raw, err = cmdutil.Output(cmd)
+		out = string(raw)
 	}
-
-	cmd, err := cmdutil.PrepareCommand(ctx, psExe, psArgs, nil)
 	if err != nil {
-		return fmt.Errorf(i18n.T("准备卸载 %s 命令失败：%w", "failed to prepare %s uninstall command: %w"), displayName, err)
-	}
-	out, err := cmdutil.Output(cmd)
-	if err != nil {
-		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
 			return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w (%s)", "failed to uninstall %s (%s): %w (%s)"), displayName, pkg, err, trimmed)
 		}
 		return fmt.Errorf(i18n.T("卸载 %s（%s）失败：%w", "failed to uninstall %s (%s): %w"), displayName, pkg, err)

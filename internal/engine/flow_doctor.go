@@ -68,15 +68,20 @@ func (e *Engine) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) str
 }
 
 func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, agent.Adapter, error) {
+	rep, dets, _, targetAdapter, err := e.collectDoctorWithProbes(ctx, opts)
+	return rep, dets, targetAdapter, err
+}
+
+func (e *Engine) collectDoctorWithProbes(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, map[string]ComponentProbeResult, agent.Adapter, error) {
 	if err := e.ensureDefaults(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	var targetAdapter agent.Adapter
 	if trimmedAgent := strings.TrimSpace(opts.Agent); trimmedAgent != "" {
 		a, err := e.lookupAgent(trimmedAgent)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		targetAdapter = a
 	}
@@ -142,6 +147,9 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		adaptersToDetect = []agent.Adapter{targetAdapter}
 	}
 
+	stReadOnly := e.loadStateReadOnlyBestEffort()
+	probes := e.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep)
+
 	var proxyPtr *netutil.ProxyConfig
 	if rep.Proxy.Mode != "" {
 		pc := rep.Proxy
@@ -193,6 +201,35 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 
 			det, err := adapter.Detect(ctx, deps, rep)
 			if err == nil && det != nil {
+				if pr, ok := probes[adapter.Meta().ID]; ok {
+					if adapter.Meta().Kind == catalog.TargetKindApp {
+						det.Installed = pr.Installed
+						det.Managed = pr.Managed
+						det.Version = pr.Version
+						det.Location = pr.Location
+						det.NeedsInstall = !pr.Installed
+						if strings.EqualFold(rep.OS.GOOS, "windows") {
+							checkID := "target_app:" + adapter.Meta().ID
+							if pr.Installed {
+								det.CheckItems = append(det.CheckItems, detect.CheckItem{
+									ID:     checkID,
+									Name:   adapter.Meta().DisplayName,
+									Status: detect.StatusPass,
+									Detail: i18n.Tf("已安装 %s（%s）", "Installed %s (%s)", pr.Version, pr.Location),
+								})
+							} else {
+								det.CheckItems = append(det.CheckItems, detect.CheckItem{
+									ID:     checkID,
+									Name:   adapter.Meta().DisplayName,
+									Status: detect.StatusWarn,
+									Detail: i18n.Tf("未检测到 %s 桌面端。", "%s desktop not detected.", adapter.Meta().DisplayName),
+								})
+							}
+						}
+					} else if !det.Installed && pr.Installed {
+						det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = pr.Installed, pr.Managed, pr.Version, pr.Location, false
+					}
+				}
 				snap := &agent.ConfigSnapshot{Configured: det.Configured}
 				if hErr == nil {
 					snap.ConfigDir = cfgHome
@@ -334,7 +371,7 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 		rep.PromoteMirrorFailureBlocking()
 	}
 
-	return rep, agentDets, targetAdapter, nil
+	return rep, agentDets, probes, targetAdapter, nil
 }
 
 func (e *Engine) runDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, string, error) {

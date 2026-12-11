@@ -55,23 +55,7 @@ func newTargetUninstallTestEngine(
 	}))
 	t.Cleanup(mirrorSrv.Close)
 
-	codexAppAdapter := &codex.AppAdapter{
-		FileCandidatesFn: func() []string { return nil },
-		DetectAppxFn: func(context.Context) (detect.AppxPackageInfo, bool) {
-			if codexAppInstalled != nil && *codexAppInstalled {
-				pkgFull, _ := extractStorePackageInner(codexAppLoc)
-				if pkgFull == "" {
-					pkgFull = "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0"
-				}
-				return detect.AppxPackageInfo{
-					PackageFullName: pkgFull,
-					PackageName:     "OpenAI.Codex",
-					ArchVersion:     extractStorePackageVersion(codexAppLoc),
-				}, true
-			}
-			return detect.AppxPackageInfo{}, false
-		},
-	}
+	codexAppAdapter := codex.NewApp()
 
 	var out, errOut bytes.Buffer
 	printer := ui.NewPrinter(strings.NewReader(""), &out, &errOut)

@@ -26,10 +26,9 @@ type ComponentProbeResult struct {
 	BundleVersion   string
 }
 
-// ProbeComponent performs managed-first read-only detection for any GlobalCatalog component
-// ("codex-cli", "codex-app", "claude-cli", "node", "git", "pwsh", "wt").
+// ProbeComponent performs managed-first read-only detection for any GlobalCatalog component.
 // Managed locations under <AppHome>/runtimes/<id> or <AppHome>/agents/<target_id>/npm are
-// always checked first; when hit, Managed=true is returned immediately without scanning system PATH.
+// always checked BEFORE system PATH; when hit, Managed=true is returned immediately.
 func (e *Engine) ProbeComponent(ctx context.Context, componentID string) ComponentProbeResult {
 	id := catalog.ResolveAlias(componentID)
 	if e.ProbeComponentFn != nil {
@@ -38,19 +37,32 @@ func (e *Engine) ProbeComponent(ctx context.Context, componentID string) Compone
 			return res
 		}
 	}
-
 	spec, ok := catalog.GetComponent(id)
 	if !ok {
 		return ComponentProbeResult{ID: id}
 	}
-
 	targetOS := e.resolvedTargetOS(nil)
 	if !spec.SupportsPlatform(targetOS) {
 		return ComponentProbeResult{ID: id}
 	}
+	return e.probeComponentWithState(ctx, spec, targetOS, e.loadStateReadOnlyBestEffort(), nil)
+}
 
-	st := e.loadStateReadOnlyBestEffort()
-	return e.probeComponentWithState(ctx, spec, targetOS, st, nil)
+// probeAllComponentsOnce probes every platform-supported GlobalCatalog component in a single pass.
+func (e *Engine) probeAllComponentsOnce(
+	ctx context.Context,
+	targetOS string,
+	st *state.State,
+	rep *detect.Report,
+) map[string]ComponentProbeResult {
+	out := make(map[string]ComponentProbeResult, len(catalog.AllComponents()))
+	for _, spec := range catalog.AllComponents() {
+		if !spec.SupportsPlatform(targetOS) {
+			continue
+		}
+		out[spec.ID] = e.probeComponentWithState(ctx, spec, targetOS, st, rep)
+	}
+	return out
 }
 
 func (e *Engine) loadStateReadOnlyBestEffort() *state.State {
@@ -104,17 +116,9 @@ func (e *Engine) probeComponentWithState(
 		managedDir := install.ManagedInstallDir(e.AppHome, spec.ManagedSubdir)
 		var extraDirs []string
 		if managedDir != "" {
+			// detect.LookTool searches extraDirs strictly BEFORE os.Getenv("PATH"),
+			// guaranteeing managed binaries always take precedence over system PATH.
 			extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
-		}
-		// Managed-first: check managed prefix directly before falling back to system PATH.
-		if managedDir != "" && e.DetectOpts == nil {
-			if bin, ver, ok := probeManagedBinaryDirect(ctx, spec.BinaryName, managedDir, isWin, "--version"); ok {
-				res.Installed = true
-				res.Managed = true
-				res.Location = bin
-				res.Version = ver
-				return res
-			}
 		}
 		if bin, ver, ok := lookFn(ctx, spec.BinaryName, extraDirs, "--version"); ok {
 			res.Installed = true
@@ -129,11 +133,25 @@ func (e *Engine) probeComponentWithState(
 		case catalog.ComponentNode:
 			managedDir := install.RuntimeDir(e.AppHome, catalog.ComponentNode)
 			if managedDir != "" && e.DetectOpts == nil {
-				if bin, ver, ok := probeManagedNodeDirect(ctx, managedDir, isWin, st); ok {
-					res.Installed = true
-					res.Managed = true
-					res.Location = bin
-					res.Version = ver
+				exe := filepath.Join(managedDir, "bin", "node")
+				if isWin {
+					exe = filepath.Join(managedDir, "node.exe")
+				}
+				if info, err := os.Stat(exe); err == nil && !info.IsDir() {
+					res.Installed, res.Managed, res.Location = true, true, exe
+					if isWin {
+						if ver, ok := detect.ReadPEProductVersion(exe); ok && ver != "" {
+							res.Version = "v" + ver
+							return res
+						}
+					}
+					if st != nil && st.Runtimes[catalog.ComponentNode] != nil && strings.TrimSpace(st.Runtimes[catalog.ComponentNode].Version) != "" {
+						res.Version = strings.TrimSpace(st.Runtimes[catalog.ComponentNode].Version)
+						return res
+					}
+					if bin, ver, ok := detect.LookTool(ctx, "node", []string{filepath.Dir(exe)}, "-v"); ok && fsutil.IsSameOrDescendant(managedDir, bin) {
+						res.Location, res.Version = bin, ver
+					}
 					return res
 				}
 			}
@@ -164,9 +182,7 @@ func (e *Engine) probeComponentWithState(
 			if managedDir != "" {
 				exe := filepath.Join(managedDir, "pwsh.exe")
 				if info, err := os.Stat(exe); err == nil && !info.IsDir() {
-					res.Installed = true
-					res.Managed = true
-					res.Location = exe
+					res.Installed, res.Managed, res.Location = true, true, exe
 					if ver, ok := detect.ReadPEProductVersion(exe); ok && ver != "" {
 						res.Version = ver
 					} else if st != nil && st.Runtimes[catalog.ComponentPwsh] != nil {
@@ -207,9 +223,7 @@ func (e *Engine) probeComponentWithState(
 				filepath.Join(managedDir, "cmd", "git.exe"),
 			} {
 				if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-					res.Installed = true
-					res.Managed = true
-					res.Location = cand
+					res.Installed, res.Managed, res.Location = true, true, cand
 					res.Version = probeGitVersionFast(ctx, e.AppHome, cand, st)
 					return res
 				}
@@ -225,16 +239,12 @@ func (e *Engine) probeComponentWithState(
 			return res
 		}
 		if bashPath, ok := claude.DetectGitBashIn("", nil); ok {
-			res.Installed = true
-			res.Managed = false
-			res.Location = bashPath
+			res.Installed, res.Location = true, bashPath
 			res.Version = probeGitVersionFast(ctx, e.AppHome, bashPath, st)
 			return res
 		}
 		if gitExe, err := exec.LookPath("git.exe"); err == nil && strings.TrimSpace(gitExe) != "" {
-			res.Installed = true
-			res.Managed = false
-			res.Location = filepath.Clean(gitExe)
+			res.Installed, res.Location = true, filepath.Clean(gitExe)
 			if ver, ok := detect.ReadPEProductVersion(res.Location); ok {
 				res.Version = ver
 			}
@@ -245,10 +255,7 @@ func (e *Engine) probeComponentWithState(
 		if !isWin {
 			return res
 		}
-		// 1. Check AppModel / AppX package
-		appxOpts := detect.AppxMatchOptions{
-			ExactName: spec.AppxPackageName,
-		}
+		appxOpts := detect.AppxMatchOptions{ExactName: spec.AppxPackageName}
 		if spec.ID == catalog.ComponentCodexApp {
 			appxOpts.NameContains = []string{"codex"}
 			appxOpts.ExcludeSubstrings = []string{"runtime"}
@@ -274,19 +281,15 @@ func (e *Engine) probeComponentWithState(
 			res.Managed = isStoreComponentManaged(spec.ID, st)
 			return res
 		}
-
-		// When DetectAppxFn is explicitly injected (isolated tests), skip host filesystem fallbacks.
 		if e.DetectAppxFn != nil {
 			return res
 		}
 
-		// 2. Fallback checks
 		switch spec.ID {
 		case catalog.ComponentCodexApp:
 			for _, cand := range codexAppExeFallbacks() {
 				if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-					res.Installed = true
-					res.Location = cand
+					res.Installed, res.Location = true, cand
 					if ver, ok := detect.ReadPEProductVersion(cand); ok {
 						res.Version = ver
 					}
@@ -295,11 +298,9 @@ func (e *Engine) probeComponentWithState(
 				}
 			}
 		case catalog.ComponentWT:
-			// CRITICAL: WindowsApps\wt.exe is an APPEXECLINK reparse point whose os.Stat().Size() is ALWAYS 0.
-			// NEVER filter by Size() == 0; check only err == nil && !info.IsDir().
+			// WindowsApps\wt.exe is an APPEXECLINK reparse point whose os.Stat().Size() is always 0.
 			if wtExe, ok := findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA")); ok {
-				res.Installed = true
-				res.Location = wtExe
+				res.Installed, res.Location = true, wtExe
 				res.Managed = isStoreComponentManaged(spec.ID, st)
 			}
 		}
@@ -317,59 +318,6 @@ func isStoreComponentManaged(componentID string, st *state.State) bool {
 		return st.HasManagedTarget(catalog.ComponentCodexApp)
 	}
 	return st.Runtimes[componentID] != nil
-}
-
-func probeManagedBinaryDirect(ctx context.Context, binName, managedDir string, isWin bool, versionArg string) (string, string, bool) {
-	var cands []string
-	if isWin {
-		cands = []string{
-			filepath.Join(managedDir, binName+".exe"),
-			filepath.Join(managedDir, binName+".cmd"),
-			filepath.Join(managedDir, binName+".bat"),
-		}
-	} else {
-		cands = []string{
-			filepath.Join(managedDir, "bin", binName),
-			filepath.Join(managedDir, binName),
-		}
-	}
-	for _, p := range cands {
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if bin, ver, ok := detect.LookTool(ctx, binName, []string{filepath.Dir(p)}, versionArg); ok && fsutil.IsSameOrDescendant(managedDir, bin) {
-			return bin, ver, true
-		}
-	}
-	return "", "", false
-}
-
-func probeManagedNodeDirect(ctx context.Context, managedDir string, isWin bool, st *state.State) (string, string, bool) {
-	var exe string
-	if isWin {
-		exe = filepath.Join(managedDir, "node.exe")
-	} else {
-		exe = filepath.Join(managedDir, "bin", "node")
-	}
-	info, err := os.Stat(exe)
-	if err != nil || info.IsDir() {
-		return "", "", false
-	}
-	if isWin {
-		if ver, ok := detect.ReadPEProductVersion(exe); ok && ver != "" {
-			return exe, "v" + ver, true
-		}
-	}
-	if st != nil && st.Runtimes[catalog.ComponentNode] != nil {
-		if v := strings.TrimSpace(st.Runtimes[catalog.ComponentNode].Version); v != "" {
-			return exe, v, true
-		}
-	}
-	if bin, ver, ok := detect.LookTool(ctx, "node", []string{filepath.Dir(exe)}, "-v"); ok && fsutil.IsSameOrDescendant(managedDir, bin) {
-		return bin, ver, true
-	}
-	return exe, "", true
 }
 
 func probeGitVersionFast(ctx context.Context, appHome, bashOrGitPath string, st *state.State) string {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -80,5 +82,54 @@ func TestProbeComponentManagedFirstAndUnmanagedWT(t *testing.T) {
 	st.EnsureRuntime(catalog.ComponentWT).PackageName = catalog.AppxNameWT
 	if !isStoreComponentManaged(catalog.ComponentWT, st) {
 		t.Fatal("expected wt with state.Runtimes[wt] to be managed")
+	}
+}
+
+func TestProbeComponentManagedBeatsSystemPATH(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	sysBinDir := filepath.Join(root, "sys-bin")
+	managedDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+	if runtime.GOOS != "windows" {
+		managedDir = filepath.Join(managedDir, "bin")
+	}
+	if err := os.MkdirAll(sysBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeShim := func(dir, ver string) string {
+		if runtime.GOOS == "windows" {
+			p := filepath.Join(dir, "codex.cmd")
+			if err := os.WriteFile(p, []byte("@echo off\r\necho codex-cli "+ver+"\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		p := filepath.Join(dir, "codex")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho \"codex-cli "+ver+"\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	_ = writeFakeShim(sysBinDir, "0.100.0")
+	managedShim := writeFakeShim(managedDir, "0.200.0")
+
+	// Put old system shim at the very front of PATH; managed dir must still win.
+	t.Setenv("PATH", sysBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	eng := &Engine{AppHome: appHome}
+	pr := eng.ProbeComponent(context.Background(), catalog.ComponentCodexCLI)
+	if !pr.Installed || !pr.Managed {
+		t.Fatalf("expected managed codex-cli to win over system PATH, got %+v", pr)
+	}
+	if !strings.EqualFold(filepath.Clean(pr.Location), filepath.Clean(managedShim)) {
+		t.Fatalf("Location = %q, want managed %q", pr.Location, managedShim)
+	}
+	if !strings.Contains(pr.Version, "0.200.0") {
+		t.Fatalf("Version = %q, want 0.200.0 (managed) instead of 0.100.0 (system)", pr.Version)
 	}
 }

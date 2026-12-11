@@ -423,10 +423,15 @@ func (e *Engine) detectAgentForWorkspace(ctx context.Context, a agent.Adapter) *
 	}
 	deps := e.agentRuntimeDeps(a, nil, nil, e.resolvedTargetOS(nil), e.DetectOpts)
 	det, err := a.Detect(ctx, deps, nil)
-	if err == nil && det != nil {
-		return det
+	if err != nil || det == nil {
+		det = &agent.DetectResult{TargetID: a.Meta().ID}
 	}
-	return &agent.DetectResult{}
+	if a.Meta().Kind == catalog.TargetKindApp || !det.Installed {
+		if pr := e.ProbeComponent(ctx, a.Meta().ID); pr.Installed {
+			det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = true, pr.Managed, pr.Version, pr.Location, false
+		}
+	}
+	return det
 }
 
 func (e *Engine) installedAgentsForWorkspace(ctx context.Context) ([]agent.Adapter, map[string]*agent.DetectResult) {

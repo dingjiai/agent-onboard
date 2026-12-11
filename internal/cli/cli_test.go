@@ -69,12 +69,12 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		),
+		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		},
 		AppHome: filepath.Join(root, "app-home"),
 		AgentHomes: map[string]string{
 			"codex":  filepath.Join(root, "codex-home"),

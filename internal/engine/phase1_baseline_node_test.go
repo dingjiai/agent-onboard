@@ -54,6 +54,11 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mirrorSrv.Close()
+
 	t.Run("codex install initializes windows.sandbox baseline without auth.json and uninstalls cleanly", func(t *testing.T) {
 		root := t.TempDir()
 		appHome := filepath.Join(root, "app")
@@ -73,6 +78,8 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &out)
 			e.AppHome = appHome
 			e.SetAgentHome("codex", codexHome)
+			e.NpmRegistry = mirrorSrv.URL
+			e.HTTPClient = mirrorSrv.Client()
 			e.ProxyOverride = &direct
 			e.PathStore = &updateTestPathStore{}
 			e.MachinePathStore = &updateTestPathStore{}
@@ -150,6 +157,8 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 				claude.NewCLI(),
 			)
 			e.SetAgentHome("claude", claudeHome)
+			e.NpmRegistry = mirrorSrv.URL
+			e.HTTPClient = mirrorSrv.Client()
 			e.ProxyOverride = &direct
 			e.PathStore = &updateTestPathStore{}
 			e.MachinePathStore = &updateTestPathStore{}

@@ -3,6 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +28,56 @@ var ambientHostSecretEnvVars = []string{
 	"CLAUDE_CODE_OAUTH_TOKEN",
 }
 
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func wrapLoopbackDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if base == nil {
+		base = (&net.Dialer{}).DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !isLoopbackAddr(addr) {
+			return nil, fmt.Errorf("blocked non-loopback network dial in unit test: %s", addr)
+		}
+		return base(ctx, network, addr)
+	}
+}
+
+func wrapLoopbackHTTPClient(c *http.Client) *http.Client {
+	if c == nil {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = wrapLoopbackDialContext(tr.DialContext)
+		return &http.Client{Transport: tr}
+	}
+	cp := *c
+	if tr, ok := c.Transport.(*http.Transport); ok && tr != nil {
+		cloned := tr.Clone()
+		cloned.DialContext = wrapLoopbackDialContext(cloned.DialContext)
+		cp.Transport = cloned
+	}
+	return &cp
+}
+
 func TestMain(m *testing.M) {
 	for _, k := range ambientHostSecretEnvVars {
 		_ = os.Setenv(k, "")
+	}
+	// Enforce loopback-only dialing on http.DefaultTransport in-place while preserving
+	// its concrete *http.Transport type so http.DefaultTransport.(*http.Transport).Clone() never panics.
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
+		tr.DialContext = wrapLoopbackDialContext(tr.DialContext)
 	}
 	os.Exit(m.Run())
 }
@@ -95,10 +145,7 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		UI:      ui.NewPrinter(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}),
 		Registry: agent.NewRegistry(
 			codex.NewCLI(),
-			&codex.AppAdapter{
-				FileCandidatesFn: func() []string { return nil },
-				DetectAppxFn:     func(context.Context) (detect.AppxPackageInfo, bool) { return detect.AppxPackageInfo{}, false },
-			},
+			codex.NewApp(),
 			claude.NewCLI(),
 		),
 		AppHome: appHome,
@@ -111,8 +158,12 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		},
 		PathStore:        &memPathStore{},
 		MachinePathStore: &memPathStore{},
+		HTTPClient:       wrapLoopbackHTTPClient(nil),
 		ProxyOverride:    &direct,
 		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+		DetectOpts: &detect.Options{
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		},
 		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 			return detect.AppxPackageInfo{}, false
 		},
@@ -129,6 +180,9 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 		if fn != nil {
 			fn(e)
 		}
+	}
+	if e.HTTPClient != nil {
+		e.HTTPClient = wrapLoopbackHTTPClient(e.HTTPClient)
 	}
 
 	if strings.TrimSpace(e.AgentHomeRoot) != "" &&
