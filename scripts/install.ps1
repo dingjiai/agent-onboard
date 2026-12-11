@@ -927,6 +927,50 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                 throw "Downloaded binary disappeared immediately after install ($exePath). Antivirus or Windows Defender may have quarantined it. Please allowlist '$destDir' or download manually from https://github.com/$repo/releases"
             }
         }
+        if ($env:AGENT_ONBOARD_SKIP_PATH -ne '1' -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+            try {
+                $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+                try {
+                    $userPath = ''
+                    if ($null -ne $envKey) {
+                        $rawVal = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                        if ($null -ne $rawVal) { $userPath = [string]$rawVal }
+                    }
+                    $entries = @()
+                    if ($userPath) { $entries = @($userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }) }
+                    $normDest = $destDir.TrimEnd('\')
+                    $existsInPath = $false
+                    foreach ($entry in $entries) {
+                        $expandedEntry = [System.Environment]::ExpandEnvironmentVariables($entry.Trim()).TrimEnd('\')
+                        if ($entry.Trim().TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $expandedEntry.Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $existsInPath = $true
+                            break
+                        }
+                    }
+                    if (-not $existsInPath -and $null -ne $envKey) {
+                        $newUserPath = if ($entries.Count -gt 0) { ($entries + $destDir) -join ';' } else { $destDir }
+                        $envKey.SetValue('Path', $newUserPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+                    }
+                } finally {
+                    if ($null -ne $envKey) { $envKey.Dispose() }
+                }
+                $procEntries = @()
+                if ($env:PATH) { $procEntries = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }) }
+                $existsInProc = $false
+                foreach ($pe in $procEntries) {
+                    if ($pe.Trim().TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $existsInProc = $true
+                        break
+                    }
+                }
+                if (-not $existsInProc) {
+                    $env:PATH = if ($env:PATH) { "$destDir;$env:PATH" } else { $destDir }
+                }
+            } catch {
+                Write-Host "[PATH Warning] Could not add '$destDir' to user PATH: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
     } catch {
         $failed = $true
         $errMsg = $_.Exception.Message

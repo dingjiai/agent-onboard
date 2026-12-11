@@ -11,7 +11,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -20,7 +19,6 @@ var userHomeDirFn = os.UserHomeDir
 
 var (
 	_ config.Writer                = (*ClaudeWriter)(nil)
-	_ config.BaselineWriter        = (*ClaudeWriter)(nil)
 	_ config.AuthInspector         = (*ClaudeWriter)(nil)
 	_ config.OfficialLoginPreparer = (*ClaudeWriter)(nil)
 	_ config.LiveProfileReader     = (*ClaudeWriter)(nil)
@@ -173,10 +171,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	normalizedBase, err := provider.NormalizeAnthropicBaseURL(opts.BaseURL)
-	if err != nil {
-		return nil, err
-	}
 
 	settingsPath := filepath.Join(home, settingsFileName)
 	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
@@ -193,7 +187,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, normalizedBase); err != nil {
+	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, opts.BaseURL); err != nil {
 		return nil, err
 	}
 
@@ -242,12 +236,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	} else {
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
 		config.DeleteMapPath(settingsObj, []string{"model"})
-	}
-	if opts.GitBashPath != "" {
-		if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, opts.GitBashPath); err != nil {
-			return nil, err
-		}
-		settingsCreatedKeys = append(settingsCreatedKeys, "env.CLAUDE_CODE_GIT_BASH_PATH")
 	}
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
@@ -312,224 +300,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	res.AppliedDefaults = appliedDefaults
 	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
-}
-
-// EnsureBaseline idempotently initializes credential-free Claude Code platform defaults
-// using Set-if-Absent semantics (.claude.json hasCompletedOnboarding=true and, on Windows,
-// settings.json env.CLAUDE_CODE_GIT_BASH_PATH). When nothing changes, no files or backup
-// manifests are created.
-func (w *ClaudeWriter) EnsureBaseline(opts config.BaselineOptions) (*config.WriteResult, error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return nil, err
-	}
-	targetOS := strings.TrimSpace(opts.TargetOS)
-	gitBashPath := strings.TrimSpace(opts.GitBashPath)
-
-	statePath := w.stateFilePath()
-	origState, stateExisted, err := config.ReadOptional(statePath)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
-	}
-	stateObj, err := config.ParseJSONObject(origState, stateFileName)
-	if err != nil {
-		return nil, err
-	}
-	appliedDefaults, stateCreatedKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules(), stateFileName, targetOS)
-	if err != nil {
-		return nil, err
-	}
-	stateModified := len(appliedDefaults) > 0
-	var newState []byte
-	if stateModified {
-		newState, err = config.MarshalJSONObject(stateObj)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	settingsPath := filepath.Join(home, settingsFileName)
-	var (
-		origSettings        []byte
-		settingsExisted     bool
-		newSettings         []byte
-		settingsModified    bool
-		settingsCreatedKeys []string
-	)
-	if strings.EqualFold(targetOS, "windows") && gitBashPath != "" {
-		origSettings, settingsExisted, err = config.ReadOptional(settingsPath)
-		if err != nil {
-			return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
-		}
-		settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
-		if err != nil {
-			return nil, err
-		}
-		curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
-		if err != nil {
-			return nil, err
-		}
-		if curGitBash == "" {
-			if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, gitBashPath); err != nil {
-				return nil, err
-			}
-			newSettings, err = config.MarshalJSONObject(settingsObj)
-			if err != nil {
-				return nil, err
-			}
-			settingsModified = true
-			settingsCreatedKeys = []string{"env.CLAUDE_CODE_GIT_BASH_PATH"}
-		}
-	}
-
-	if !stateModified && !settingsModified {
-		return &config.WriteResult{}, nil
-	}
-
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{
-			{
-				Key:         settingsFileName,
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origSettings,
-				OrigExisted: settingsExisted,
-				NewData:     newSettings,
-				SkipWrite:   !settingsModified,
-				CreatedKeys: settingsCreatedKeys,
-			},
-			{
-				Key:         stateFileName,
-				TargetPath:  statePath,
-				Scope:       w.stateScope(home, statePath),
-				OrigData:    origState,
-				OrigExisted: stateExisted,
-				NewData:     newState,
-				SkipWrite:   !stateModified,
-				CreatedKeys: stateCreatedKeys,
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	res.AppliedDefaults = appliedDefaults
-	return res, nil
-}
-
-func existingRegularFile(path string) bool {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return false
-	}
-	info, err := os.Stat(trimmed)
-	return err == nil && !info.IsDir()
-}
-
-// EnsureGitBashPath idempotently writes env.CLAUDE_CODE_GIT_BASH_PATH into settings.json
-// ONLY when the current value is empty or points to a non-existent path on disk.
-// A valid existing user-customized path is never overwritten.
-func (w *ClaudeWriter) EnsureGitBashPath(bashPath string) (*config.WriteResult, error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return nil, err
-	}
-	bashPath = strings.TrimSpace(bashPath)
-	if bashPath == "" {
-		return &config.WriteResult{}, nil
-	}
-	settingsPath := filepath.Join(home, settingsFileName)
-	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
-	}
-	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
-	if err != nil {
-		return nil, err
-	}
-	curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
-	if err != nil {
-		return nil, err
-	}
-	if curGitBash != "" && existingRegularFile(curGitBash) {
-		return &config.WriteResult{}, nil
-	}
-	if err := config.SetMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}, bashPath); err != nil {
-		return nil, err
-	}
-	newSettings, err := config.MarshalJSONObject(settingsObj)
-	if err != nil {
-		return nil, err
-	}
-	return config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{
-			{
-				Key:         settingsFileName,
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origSettings,
-				OrigExisted: settingsExisted,
-				NewData:     newSettings,
-				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
-			},
-		},
-	})
-}
-
-// ClearManagedGitBashPath removes env.CLAUDE_CODE_GIT_BASH_PATH from settings.json
-// ONLY when the current value lies strictly inside managedGitDir. User-customized
-// or system Git Bash paths outside managedGitDir are left untouched.
-func (w *ClaudeWriter) ClearManagedGitBashPath(managedGitDir string) (*config.WriteResult, error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return nil, err
-	}
-	managedGitDir = strings.TrimSpace(managedGitDir)
-	if managedGitDir == "" {
-		return &config.WriteResult{}, nil
-	}
-	settingsPath := filepath.Join(home, settingsFileName)
-	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
-	if err != nil || !settingsExisted {
-		return &config.WriteResult{}, err
-	}
-	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
-	if err != nil {
-		return nil, err
-	}
-	curGitBash, err := readStringMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
-	if err != nil || curGitBash == "" {
-		return &config.WriteResult{}, err
-	}
-	if !fsutil.IsSameOrDescendant(managedGitDir, curGitBash) {
-		return &config.WriteResult{}, nil
-	}
-	if !config.DeleteMapPath(settingsObj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"}) {
-		return &config.WriteResult{}, nil
-	}
-	newSettings, err := config.MarshalJSONObject(settingsObj)
-	if err != nil {
-		return nil, err
-	}
-	return config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{
-			{
-				Key:         settingsFileName,
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origSettings,
-				OrigExisted: true,
-				NewData:     newSettings,
-				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
-			},
-		},
-	})
 }
 
 // approveCustomAPIKeyTail20 records the last 20 characters of apiKey in
@@ -818,6 +588,7 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		State:         config.CredUnconfigured,
 		BaseURL:       ro.baseURL,
 		Model:         ro.model,
+		AuthMode:      ro.authMode,
 		KeyConfigured: hasAPIKey,
 		OAuthPresent:  oauthPresent,
 	}

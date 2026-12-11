@@ -81,7 +81,7 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
-	if cur.BaseURL != "https://api.anthropic-relay.com" || cur.APIKey != fullKey || cur.Model != "claude-sonnet-4-5" || cur.AuthMode != config.AuthModeXAPIKey {
+	if cur.BaseURL != "https://api.anthropic-relay.com/v1" || cur.APIKey != fullKey || cur.Model != "claude-sonnet-4-5" || cur.AuthMode != config.AuthModeXAPIKey {
 		t.Fatalf("ReadCurrent = %+v", cur)
 	}
 

@@ -578,7 +578,30 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 		}),
 	}
 
-	// 1. Private LAN HTTP -> non-blocking [提示] note, allowed in --yes mode.
+	// 1. Offline RunConfigure saves public plaintext HTTP verbatim with ZERO network packets!
+	t.Run("OfflineConfigureSavesPublicHTTPWithZeroPackets", func(t *testing.T) {
+		networkHits.Store(0)
+		codexHome := t.TempDir()
+		var out, errOut bytes.Buffer
+		eng := testEngineBuilder(t, func(e *Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.SetAgentHome("codex", codexHome)
+			e.HTTPClient = mockClient
+		})
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{
+			Agent:   "codex",
+			BaseURL: "http://api.public-relay.example.com/v1",
+			Yes:     true,
+		}); err != nil {
+			t.Fatalf("offline configure must save verbatim without network block: %v", err)
+		}
+		if networkHits.Load() != 0 {
+			t.Fatalf("offline configure must send 0 network packets, got %d", networkHits.Load())
+		}
+	})
+
+	// 2. Private LAN HTTP during active probe -> non-blocking [提示] note, allowed.
 	t.Run("PrivateLANHTTPPrintsHintAndProceeds", func(t *testing.T) {
 		networkHits.Store(0)
 		var out, errOut bytes.Buffer
@@ -586,13 +609,12 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 			e.HTTPClient = mockClient
 		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		if _, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
 			Agent:   "codex",
 			BaseURL: "http://192.168.1.50:11434/v1",
-			Yes:     true,
+			APIKey:  "sk-rt-new-2-transport-guard-123456",
 		}); err != nil {
-			t.Fatalf("expected private LAN HTTP to succeed with hint, got: %v", err)
+			t.Fatalf("expected private LAN HTTP probe to succeed with hint, got: %v", err)
 		}
 		if !strings.Contains(out.String(), "[提示]") || !strings.Contains(out.String(), "192.168.1.50") {
 			t.Fatalf("expected non-blocking LAN HTTP [提示] in output, got:\n%s", out.String())
@@ -602,8 +624,8 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 		}
 	})
 
-	// 2. Public internet plaintext HTTP in --yes mode WITHOUT AllowInsecureHTTP -> Fail-Closed with ZERO network packets!
-	t.Run("PublicHTTPYesModeFailsClosedBeforeTransmittingKey", func(t *testing.T) {
+	// 3. Public internet plaintext HTTP during active probe WITHOUT AllowInsecureHTTP -> Fail-Closed with ZERO network packets!
+	t.Run("PublicHTTPProbeFailsClosedBeforeTransmittingKey", func(t *testing.T) {
 		networkHits.Store(0)
 		codexHome := t.TempDir()
 		var out, errOut bytes.Buffer
@@ -612,93 +634,37 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 			e.SetAgentHome("codex", codexHome)
 			e.HTTPClient = mockClient
 		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
-		err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		_, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
 			Agent:   "codex",
 			BaseURL: "http://api.public-relay.example.com/v1",
-			Yes:     true,
+			APIKey:  "sk-rt-new-2-transport-guard-123456",
 		})
 		if err == nil {
-			t.Fatalf("expected public plaintext HTTP in --yes mode to fail closed")
+			t.Fatalf("expected public plaintext HTTP probe to fail closed")
 		}
 		if networkHits.Load() != 0 {
 			t.Fatalf("API key was transmitted (%d requests) before public HTTP block!", networkHits.Load())
 		}
-		if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(statErr) {
-			t.Fatalf("config.toml must not be written when public HTTP is blocked")
-		}
 	})
 
-	// 3. Public internet plaintext HTTP in --yes mode WITH AllowInsecureHTTP -> succeeds.
-	t.Run("PublicHTTPYesModeWithAllowInsecureHTTPSucceeds", func(t *testing.T) {
+	// 4. Public internet plaintext HTTP during active probe WITH AllowInsecureHTTP -> succeeds.
+	t.Run("PublicHTTPProbeWithAllowInsecureHTTPSucceeds", func(t *testing.T) {
 		networkHits.Store(0)
 		var out, errOut bytes.Buffer
 		eng := testEngineBuilder(t, func(e *Engine) {
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 			e.HTTPClient = mockClient
 		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{
+		if _, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
 			Agent:             "codex",
 			BaseURL:           "http://api.public-relay.example.com/v1",
-			Yes:               true,
+			APIKey:            "sk-rt-new-2-transport-guard-123456",
 			AllowInsecureHTTP: true,
 		}); err != nil {
-			t.Fatalf("expected AllowInsecureHTTP=true to permit public HTTP in --yes mode: %v", err)
+			t.Fatalf("expected AllowInsecureHTTP=true to permit public HTTP probe: %v", err)
 		}
 		if networkHits.Load() == 0 {
 			t.Fatalf("expected probe executed when AllowInsecureHTTP=true")
-		}
-	})
-
-	// 4. Interactive TTY mode declining public HTTP Confirm -> cancels cleanly with ZERO network packets!
-	t.Run("PublicHTTPInteractiveDeclineSendsZeroPackets", func(t *testing.T) {
-		networkHits.Store(0)
-		codexHome := t.TempDir()
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("n\n"), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.UI = p
-			e.SetAgentHome("codex", codexHome)
-			e.HTTPClient = mockClient
-		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{
-			Agent:   "codex",
-			BaseURL: "http://api.public-relay.example.com/v1",
-			Yes:     false,
-		}); err != nil {
-			t.Fatalf("declining public HTTP confirm should cancel cleanly, got: %v", err)
-		}
-		if networkHits.Load() != 0 {
-			t.Fatalf("API key was transmitted (%d requests) despite declining public HTTP confirmation!", networkHits.Load())
-		}
-		if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(statErr) {
-			t.Fatalf("config.toml must not be written after declining public HTTP confirmation")
-		}
-	})
-
-	// 5. Interactive TTY mode explicitly approving public HTTP Confirm -> succeeds.
-	t.Run("PublicHTTPInteractiveConfirmProceeds", func(t *testing.T) {
-		networkHits.Store(0)
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("y\n\ny\n"), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.UI = p
-			e.HTTPClient = mockClient
-		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rt-new-2-transport-guard-123456")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{
-			Agent:   "codex",
-			BaseURL: "http://api.public-relay.example.com/v1",
-			Yes:     false,
-		}); err != nil {
-			t.Fatalf("expected interactive public HTTP approval to succeed, got: %v", err)
-		}
-		if networkHits.Load() == 0 {
-			t.Fatalf("expected probe executed after interactive approval")
 		}
 	})
 }
@@ -893,7 +859,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("ENG_P1_4_TTYCtrlCDuringProbeModelsAbortsImmediately", func(t *testing.T) {
+	t.Run("ENG_P1_4_CtrlCDuringProbeModelsAbortsImmediately", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancelClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -902,25 +868,16 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			}),
 		}
 
-		promptCalls := 0
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("https://api.example.com/v1\nSHOULD_NOT_BE_READ\n"), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-		p.ReadSecretFn = func(string) (string, error) {
-			promptCalls++
-			return "sk-ctrlc-probe-abort-123456", nil
-		}
-
 		eng := testEngineBuilder(t, func(e *Engine) {
-			e.UI = p
 			e.HTTPClient = cancelClient
 		})
-		err := eng.RunConfigure(ctx, ConfigureOptions{Agent: "codex"})
+		_, err := eng.TestConfigDirect(ctx, DirectConfigureOptions{
+			Agent:   "codex",
+			BaseURL: "https://api.example.com/v1",
+			APIKey:  "sk-ctrlc-probe-abort-123456",
+		})
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected immediate context.Canceled return on 1st Ctrl+C, got: %v", err)
-		}
-		if promptCalls != 1 {
-			t.Fatalf("ENG-P1-4 violated: expected 1 secret prompt call (no retry loop after Ctrl+C), got %d", promptCalls)
+			t.Fatalf("expected immediate context.Canceled return on Ctrl+C during probe, got: %v", err)
 		}
 	})
 

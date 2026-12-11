@@ -299,6 +299,9 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	}
 
 	pathEntries := st.AllTrackedPathEntries()
+	if strings.TrimSpace(binDir) != "" && !containsPath(pathEntries, binDir) {
+		pathEntries = append(pathEntries, binDir)
+	}
 	if strings.TrimSpace(st.SelfBinDir) != "" && !containsPath(pathEntries, st.SelfBinDir) {
 		pathEntries = append(pathEntries, st.SelfBinDir)
 	}
@@ -368,4 +371,46 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	}
 	_ = os.Remove(appHome)
 	return nil
+}
+
+// CleanupStaleOldBinaries performs best-effort cleanup of leftover .old/.new/.part/.tmp/.stage artifacts.
+func CleanupStaleOldBinaries(appHome, currentExe string) {
+	if cleanExe := strings.TrimSpace(currentExe); cleanExe != "" {
+		p := filepath.Clean(cleanExe)
+		sweepStaleDir(filepath.Dir(p), strings.ToLower(filepath.Base(p)))
+	}
+	if cleanHome := strings.TrimSpace(appHome); cleanHome != "" {
+		for _, rtID := range []string{"node", "git", "pwsh"} {
+			if rtDir := RuntimeDir(cleanHome, rtID); rtDir != "" {
+				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".old")
+				_ = fsutil.RemoveStrictDescendant(cleanHome, rtDir+".staging")
+			}
+		}
+		sweepStaleManagedBinDir(cleanHome, filepath.Join(cleanHome, "bin"))
+	}
+}
+
+func sweepStaleManagedBinDir(appHome, binDir string) {
+	if exists, err := fsutil.EnsureStrictDescendant(appHome, binDir); err == nil && exists {
+		sweepStaleDir(binDir, "agent-onboard.exe")
+		sweepStaleDir(binDir, "agent-onboard")
+	}
+}
+
+func sweepStaleDir(dir, baseLower string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		l := strings.ToLower(e.Name())
+		if l == baseLower {
+			continue
+		}
+		isStale := l == baseLower+".old" || l == baseLower+".new" || l == baseLower+".new.part" || l == baseLower+".part" ||
+			strings.HasPrefix(l, baseLower+".tmp.") || strings.HasPrefix(l, "."+baseLower+".stage-") || strings.HasPrefix(l, ".agent-onboard-")
+		if isStale {
+			_ = fsutil.RemoveAllWithRetry(filepath.Join(dir, e.Name()))
+		}
+	}
 }

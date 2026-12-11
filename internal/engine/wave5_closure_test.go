@@ -93,7 +93,15 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 			HTTPClient:     srv.Client(),
 			OSOverride:     &winOS,
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
-			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "claude" {
+					p := filepath.Join(appHome, "agents", "claude", "npm", "claude.cmd")
+					if _, err := os.Stat(p); err == nil {
+						return p, "1.0.0", true
+					}
+				}
+				return "", "", false
+			},
 		}
 		e.GitExtractFn = func(_ context.Context, _ string, stageDir string) error {
 			for _, rel := range []string{
@@ -140,33 +148,42 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 	// let's wire Engine.GitSHA256Override so end-to-end Engine tests can test real HTTP download + SHA-256 verification!
 	eng.GitSHA256Override = gitHash
 
-	t.Setenv("AGENT_ONBOARD_API_KEY", claudeKey)
-	if err := eng.RunOnboarding(context.Background(), ConfigureOptions{
-		Agent:   "claude",
-		BaseURL: srv.URL + "/anthropic",
-	}); err != nil {
-		t.Fatalf("RunOnboarding claude failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	// 1. Install claude-cli and managed git -> zero touches to ~/.claude/settings.json or ~/.claude.json!
+	if _, err := eng.RunInstallTarget(context.Background(), "claude-cli"); err != nil {
+		t.Fatalf("RunInstallTarget(claude-cli) failed: %v", err)
 	}
-
-	// Git is a recommended component; installing it idempotently syncs CLAUDE_CODE_GIT_BASH_PATH into settings.json.
 	if _, err := eng.RunInstallSingleComponent(context.Background(), "git"); err != nil {
 		t.Fatalf("RunInstallSingleComponent(git) failed: %v", err)
 	}
-
-	// 1. PortableGit hosted at <AppHome>/runtimes/git and written to settings.json!
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("installing claude-cli and git must not create settings.json")
+	}
 	wantBash := install.GitBashPath(appHome)
 	if _, err := os.Stat(wantBash); err != nil {
 		t.Fatalf("expected managed bash.exe at %s: %v", wantBash, err)
+	}
+
+	// 2. Offline verbatim configure writes settings.json WITHOUT CLAUDE_CODE_GIT_BASH_PATH.
+	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "claude",
+		BaseURL: srv.URL + "/anthropic",
+		APIKey:  claudeKey,
+		Model:   "claude-sonnet-4-5",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect claude failed: %v", err)
 	}
 	curCfg, err := claude.NewClaudeWriter(claudeHome).ReadCurrent()
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
-	if curCfg.GitBashPath != wantBash {
-		t.Fatalf("expected settings.json env.CLAUDE_CODE_GIT_BASH_PATH = %q, got %q", wantBash, curCfg.GitBashPath)
+	if curCfg.GitBashPath != "" {
+		t.Fatalf("ConfigureDirect must not write CLAUDE_CODE_GIT_BASH_PATH to settings.json, got %q", curCfg.GitBashPath)
 	}
 
-	// 2. One-key workspace terminal launcher created <Desktop>/AI-Workspace, prepended refreshed PATH, and set SkipExitPause!
+	// 3. Explicit LaunchWorkspace creates <Desktop>/AI-Workspace and injects CLAUDE_CODE_GIT_BASH_PATH in child env!
+	if _, err := eng.LaunchWorkspace(context.Background(), "claude-cli"); err != nil {
+		t.Fatalf("LaunchWorkspace(claude-cli) failed: %v", err)
+	}
 	wantWorkspace := filepath.Join(desktopDir, DefaultWorkspaceFolderName)
 	if info, err := os.Stat(wantWorkspace); err != nil || !info.IsDir() {
 		t.Fatalf("expected workspace folder created at %s: %v", wantWorkspace, err)
@@ -178,8 +195,8 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 	if req.WorkspaceDir != wantWorkspace || req.BinaryName != "claude" {
 		t.Fatalf("unexpected WorkspaceLaunchRequest: %+v", req)
 	}
-	if !eng.UI.SkipExitPause {
-		t.Fatalf("expected SkipExitPause=true after successful workspace launch")
+	if req.ExtraEnv["CLAUDE_CODE_GIT_BASH_PATH"] != wantBash {
+		t.Fatalf("expected child process ExtraEnv[CLAUDE_CODE_GIT_BASH_PATH] = %q, got %q", wantBash, req.ExtraEnv["CLAUDE_CODE_GIT_BASH_PATH"])
 	}
 	var mergedPath string
 	for _, kv := range req.MergedEnv {
@@ -198,9 +215,6 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		if idxManaged < 0 || (idxSys >= 0 && idxManaged > idxSys) {
 			t.Fatalf("expected managed dir %s prepended BEFORE stale system PATH (%s) in MergedEnv PATH=%s", mustDir, staleSysPath, mergedPath)
 		}
-	}
-	if !eng.UI.SkipExitPause {
-		t.Fatalf("expected UI.SkipExitPause=true after launching new workspace terminal")
 	}
 
 	// 3. Uninstall cleans up Claude, shared Node, AND PortableGit zero-trace!
@@ -370,68 +384,5 @@ console.log("WORKER_ROUTES_OK");
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil || !strings.Contains(string(out), "WORKER_ROUTES_OK") {
 		t.Fatalf("web/worker.js routing contract failed: err=%v\nout:\n%s", runErr, string(out))
-	}
-}
-
-func TestCommitConfigureDirectRefreshesManagedGitBashAfterPrepare(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/anthropic/v1/models":
-			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
-		case "/anthropic/v1/messages/count_tokens":
-			_, _ = w.Write([]byte(`{"input_tokens":8}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	claudeHome := t.TempDir()
-	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
-
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.AppHome = appHome
-		e.SetAgentHome("claude", claudeHome)
-		e.HTTPClient = srv.Client()
-		e.DetectOpts = &detect.Options{
-			AppHome:    appHome,
-			HTTPClient: srv.Client(),
-			OSOverride: &winOS,
-		}
-	})
-
-	// 1. Prepare before PortableGit is installed: managed bash.exe does not exist yet.
-	prepared, err := eng.prepareConfigureDirectInternal(context.Background(), DirectConfigureOptions{
-		Agent:   "claude",
-		BaseURL: srv.URL + "/anthropic",
-		APIKey:  "sk-ant-prepare-then-install-1234567890",
-	}, false)
-	if err != nil {
-		t.Fatalf("prepareConfigureDirectInternal failed: %v", err)
-	}
-	if prepared.prep.writeOpts.GitBashPath != "" {
-		t.Fatalf("expected empty GitBashPath at prepare time, got %q", prepared.prep.writeOpts.GitBashPath)
-	}
-
-	// 2. Simulate PortableGit landing between Prepare and Commit (as in GUI handleOnboard).
-	wantBash := install.GitBashPath(appHome)
-	if err := os.MkdirAll(filepath.Dir(wantBash), 0o755); err != nil {
-		t.Fatalf("mkdir git bin: %v", err)
-	}
-	if err := os.WriteFile(wantBash, []byte("exe"), 0o755); err != nil {
-		t.Fatalf("write fake bash.exe: %v", err)
-	}
-
-	// 3. Commit must re-resolve managedGitBashForWrite and persist CLAUDE_CODE_GIT_BASH_PATH.
-	if _, err := eng.commitConfiguration(prepared.adapter, prepared.prep); err != nil {
-		t.Fatalf("commitConfiguration failed: %v", err)
-	}
-	curCfg, err := claude.NewClaudeWriter(claudeHome).ReadCurrent()
-	if err != nil {
-		t.Fatalf("ReadCurrent: %v", err)
-	}
-	if curCfg.GitBashPath != wantBash {
-		t.Fatalf("expected settings.json env.CLAUDE_CODE_GIT_BASH_PATH = %q, got %q", wantBash, curCfg.GitBashPath)
 	}
 }

@@ -1,0 +1,21 @@
+# `agent-onboard` Repository Agent Guide
+
+Before modifying code, follow both repository-wide rule constitutions:
+- [`.agents/rules/architecture-decoupling.md`](.agents/rules/architecture-decoupling.md) — Orthogonal module boundaries, zero cross-boundary config writes, offline verbatim save, pure in-memory probing, and cross-platform isolation.
+- [`.agents/rules/testing-hygiene.md`](.agents/rules/testing-hygiene.md) — Host machine protection (`~/.codex`, `~/.claude`, `~/.claude.json`, `HKCU\Environment\Path`) and zero-trace cleanup.
+
+## Module Responsibility Quick Reference
+
+| Area | Allowed Responsibility | Strictly Forbidden |
+|---|---|---|
+| **Inspect / Doctor** | Read-only environment detection, version/update checks, diagnostic bundle export | Writing user config files or mutating PATH |
+| **Install / Update / Uninstall** | Managing runtimes (`node`, `git`, `pwsh`), CLIs, Store apps, `state.json`, managed PATH | Reading/writing `~/.codex`, `~/.claude`, `~/.claude.json`; implicit self-copy of `agent-onboard.exe` |
+| **Configure / Official Login** | Offline verbatim config write, `.bak` backup/restore, `0600` profile vault, OAuth/API-key switching | Any HTTP request, URL rewriting (`/v1` add/strip), writing `CLAUDE_CODE_GIT_BASH_PATH`, installing runtimes |
+| **Active Probe (`⚡ 检测` / `verify`)** | Pure in-memory URL/auth probing, model discovery, minimal chat & 402/quota diagnosis | Writing config files or modifying installation state |
+| **Launch (`workspace` / GUI Launch)** | Checking main binary + required deps, launching terminal/app, injecting child-process env (`CLAUDE_CODE_GIT_BASH_PATH`) | Checking Card 2 config/API keys/network connectivity |
+
+## Verification Gates Before Committing
+1. `gofmt -l .` returns empty
+2. `go vet ./...` passes
+3. `go test -count=1 ./...` passes with zero host-machine side effects
+4. `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1` passes (when touching delivery/installer/GUI/CLI entrypoints)

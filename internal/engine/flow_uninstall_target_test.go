@@ -376,21 +376,24 @@ func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing
 		t.Fatal(err)
 	}
 
-	// Seed Claude settings.json pointing to managed bash.exe.
+	// Seed Claude settings.json (must never be touched when uninstalling Git).
 	cw := claude.NewClaudeWriter(claudeHome)
 	if _, err := cw.Write(config.WriteOptions{
-		BaseURL:     "https://gw.example.com",
-		APIKey:      "sk-ant-git-123456",
-		Model:       "claude-sonnet-4-5",
-		GitBashPath: managedBash,
+		BaseURL: "https://gw.example.com",
+		APIKey:  "sk-ant-git-123456",
+		Model:   "claude-sonnet-4-5",
 	}); err != nil {
 		t.Fatalf("seed claude settings: %v", err)
+	}
+	settingsBefore, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
+	if err != nil {
+		t.Fatalf("read claude settings: %v", err)
 	}
 
 	pathStore := &targetMemPathStore{val: strings.Join([]string{managedGitCmd, filepath.Join(root, "sysbin")}, string(os.PathListSeparator))}
 	eng := newTargetUninstallTestEngine(t, appHome, codexHome, claudeHome, nil, "", nil, nil, pathStore)
 
-	// Uninstall managed git -> must remove runtimes/git, clean PATH, and clear dangling CLAUDE_CODE_GIT_BASH_PATH.
+	// Uninstall managed git -> must remove runtimes/git and clean PATH without touching Claude settings.json.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "git-bash", Yes: true}); err != nil {
 		t.Fatalf("disk-fallback git uninstall failed: %v", err)
 	}
@@ -400,9 +403,9 @@ func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing
 	if strings.Contains(strings.ToLower(pathStore.val), strings.ToLower(managedGitCmd)) {
 		t.Fatalf("expected managed git cmd path removed from PATH, got %q", pathStore.val)
 	}
-	cur, err := cw.ReadCurrent()
-	if err != nil || cur.GitBashPath != "" {
-		t.Fatalf("expected dangling managed CLAUDE_CODE_GIT_BASH_PATH cleared, got %q (err=%v)", cur.GitBashPath, err)
+	settingsAfter, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
+	if err != nil || string(settingsAfter) != string(settingsBefore) {
+		t.Fatalf("uninstalling git must not touch Claude settings.json")
 	}
 
 	// Safety red-line: uninstallManagedStoreApp must refuse non-allowlisted package OpenAI.ChatGPT.

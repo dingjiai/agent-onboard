@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -42,29 +41,23 @@ func quickMenuAgentLabel(a agent.Adapter) string {
 	return strings.TrimSpace(strings.TrimSuffix(a.Meta().DisplayName, " CLI"))
 }
 
-// RunDefault handles zero-argument invocation: in any interactive terminal (whether
-// first-time or returning user, via `irm ... | iex` or direct CLI execution), it opens
-// the decoupled modular main menu so the user can inspect, install selected components,
-// configure (assisted or manual skip), verify, or run maintenance independently.
-// Non-TTY / env-pinned invocations retain the scripted onboarding fallback.
+// RunDefault handles zero-argument invocation: in an interactive terminal it opens
+// the decoupled modular main menu; in non-TTY scripts it prompts the caller to use
+// explicit subcommands (doctor, install, configure, verify, login, workspace, uninstall).
 func (e *Engine) RunDefault(ctx context.Context) error {
 	if err := e.ensureDefaults(); err != nil {
 		return err
 	}
-	if e.shouldShowModularMenu() {
-		return e.runModularMenu(ctx)
-	}
-	return e.RunOnboarding(ctx, ConfigureOptions{})
-}
-
-func (e *Engine) shouldShowModularMenu() bool {
 	if !e.UI.IsTTY() {
-		return false
+		return &ui.UserError{
+			Title: i18n.T("非交互终端请使用明确子命令", "Use an explicit subcommand in non-interactive mode"),
+			Cause: i18n.T("当前标准输入不是交互式终端，无法打开交互主菜单。", "Standard input is not a TTY; interactive menu cannot be displayed."),
+			Fix: []string{
+				i18n.T("运行 agent-onboard --help 查看所有独立子命令（doctor / install / configure / verify / login / workspace / uninstall）。", "Run `agent-onboard --help` to see all subcommands (doctor / install / configure / verify / login / workspace / uninstall)."),
+			},
+		}
 	}
-	if strings.TrimSpace(os.Getenv("AGENT_ONBOARD_AGENT")) != "" {
-		return false
-	}
-	return true
+	return e.runModularMenu(ctx)
 }
 
 func (e *Engine) printModularMenu(configured []agent.Adapter) {
@@ -84,8 +77,7 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 		{Key: "4", Title: i18n.T("检测连通", "Test Connectivity"), Desc: i18n.T("测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）", "Test saved config or run in-memory check with temporary URL + Key")},
 		{Key: "5", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant")},
 		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 还原并卸载", "Export diagnostic bundle / check updates / restore & uninstall")},
-		{Key: "7", Title: i18n.T("一键向导", "Quick Wizard"), Desc: i18n.T("新手全自动流程（体检 → 安装 → 配置）", "All-in-one guided flow (Inspect -> Install -> Configure)"), Badge: i18n.T("可选", "Optional"), BadgeStatus: ui.StatusMuted},
-		{Key: "8", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude")},
+		{Key: "7", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude")},
 		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard")},
 	}
 	e.UI.Menu(i18n.T("agent-onboard — AI 编程助手工作台", "agent-onboard — AI Coding Assistant Workbench"), subtitle, items)
@@ -93,8 +85,8 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 
 func (e *Engine) printModularMenuReturnHint() {
 	e.UI.Info(i18n.T(
-		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7向导 8官方登录 0退出）。",
-		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Wizard · 8 Login · 0 Exit).",
+		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7官方登录 0退出）。",
+		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Login · 0 Exit).",
 	))
 }
 
@@ -106,7 +98,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		choice, err := e.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-8）：", "\nEnter option number (0-8): "))
+		choice, err := e.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-7）：", "\nEnter option number (0-7): "))
 		if err != nil {
 			return nil
 		}
@@ -182,13 +174,6 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 			e.printModularMenuReturnHint()
 
 		case "7":
-			invalidAttempts = 0
-			if err := e.RunOnboarding(ctx, ConfigureOptions{}); err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
-		case "8":
 			invalidAttempts = 0
 			if err := e.runMenuOfficialLogin(ctx); err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
@@ -833,55 +818,4 @@ func (e *Engine) quickAgentStatus(ctx context.Context, a agent.Adapter) (string,
 		return i18n.T("已安装", "Installed"), ui.StatusOK
 	}
 	return i18n.T("未安装", "Not installed"), ui.StatusMuted
-}
-
-func (e *Engine) selectAgentForOnboarding(ctx context.Context, showBanner bool) (selected agent.Adapter, cancelled bool, err error) {
-	adapters := e.registry().List()
-	if len(adapters) == 0 {
-		return nil, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
-	}
-	if len(adapters) == 1 {
-		return adapters[0], false, nil
-	}
-
-	if showBanner {
-		e.UI.Banner(
-			i18n.T("agent-onboard — AI 编程助手一键上手工具", "agent-onboard — AI Coding Assistant Onboarding"),
-			i18n.Tf("版本 %s | 纯开源 · 免管理员 · 智能优选高速源", "Version %s | Open Source · No Admin", e.Version),
-		)
-		e.UI.Info(i18n.T("接下来将自动完成：环境体检 → 安装运行环境与所选助手 → 写入配置。", "Next steps: Environment check -> Install runtime & assistant -> Write config."))
-		e.UI.Info(i18n.T("全程不需要管理员权限、不修改系统目录，API Key 仅保存在本机，绝不上传。", "No admin privileges required. Your API Key stays local and is never uploaded."))
-	}
-	var items []ui.MenuItem
-	for i, a := range adapters {
-		meta := a.Meta()
-		statusTag, st := e.quickAgentStatus(ctx, a)
-		items = append(items, ui.MenuItem{
-			Key:         strconv.Itoa(i + 1),
-			Title:       meta.DisplayName,
-			Desc:        meta.ShortDesc,
-			Badge:       statusTag,
-			BadgeStatus: st,
-		})
-	}
-	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
-	e.UI.Menu(
-		i18n.T("请选择本次要安装或配置的 AI 助手", "Select an AI Coding Assistant"),
-		i18n.T("便携 Node.js 会自动复用", "Portable Node.js is reused automatically"),
-		items,
-	)
-
-	idx, exhausted, isEOF := e.promptNumberChoice(i18n.Tf("\n请输入数字编号并按回车（0-%d）：", "\nEnter option number (0-%d): ", len(adapters)), len(adapters))
-	if isEOF {
-		return nil, true, nil
-	}
-	if idx == 0 {
-		if exhausted {
-			e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
-		} else {
-			e.UI.Info(i18n.T("已退出。", "Exited."))
-		}
-		return nil, true, nil
-	}
-	return adapters[idx-1], false, nil
 }

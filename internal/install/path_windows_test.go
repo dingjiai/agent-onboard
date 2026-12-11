@@ -143,17 +143,9 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 		t.Fatalf("expected sameFilePath(%q, %q) == true for file inside NTFS junction", junctionExe, realExe)
 	}
 
-	// Self-install via junction path must recognize it is the same file and skip copy/swap.
+	// CleanUninstallWithOptions must detect runningFromBinDir via junction and invoke DeferredSelfDelete.
 	st := state.New("0.1.0")
 	pathStore := &memPathStore{val: filepath.Join(base, "existing")}
-	if err := ensureSelfInstalled(appHome, junctionExe, "", st, pathStore); err != nil {
-		t.Fatalf("EnsureSelfInstalledExplicit via junction: %v", err)
-	}
-	if got, err := os.ReadFile(realExe); err != nil || string(got) != "self-binary-v1" {
-		t.Fatalf("expected binary untouched when running via junction, err=%v got=%q", err, string(got))
-	}
-
-	// CleanUninstallWithOptions must detect runningFromBinDir via junction and invoke DeferredSelfDelete.
 	var deferredCalled bool
 	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
 		PathStore:  pathStore,

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
-	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -131,33 +129,6 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 			if it.Key == "config_key" && it.Status != string(ui.StatusWarn) {
 				t.Fatalf("config_key status = %q, want warn on conflict", it.Status)
 			}
-		}
-	})
-
-	t.Run("ensure_baseline_only_not_reported_incomplete", func(t *testing.T) {
-		var out bytes.Buffer
-		e := newAuthInspectTestEngine(t, &out)
-		if _, err := codex.NewCodexWriter(e.AgentHomes["codex"]).EnsureBaseline(config.BaselineOptions{TargetOS: "windows"}); err != nil {
-			t.Fatalf("codex EnsureBaseline: %v", err)
-		}
-		cw := claude.NewClaudeWriter(e.AgentHomes["claude"])
-		cw.StatePath = filepath.Join(e.AgentHomes["claude"], ".claude.json")
-		if _, err := cw.EnsureBaseline(config.BaselineOptions{TargetOS: "windows", GitBashPath: `C:\Git\bin\bash.exe`}); err != nil {
-			t.Fatalf("claude EnsureBaseline: %v", err)
-		}
-
-		sum, err := e.InspectDevice(context.Background())
-		if err != nil {
-			t.Fatalf("InspectDevice() error = %v", err)
-		}
-		var cfgItem *SummaryItem
-		for i := range sum.CoreItems {
-			if sum.CoreItems[i].Key == "config_key" {
-				cfgItem = &sum.CoreItems[i]
-			}
-		}
-		if cfgItem == nil || cfgItem.Status != string(ui.StatusMuted) {
-			t.Fatalf("baseline-only config_key = %+v, want muted unconfigured (not incomplete)", cfgItem)
 		}
 	})
 }

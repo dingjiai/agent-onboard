@@ -188,18 +188,18 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		}
 	}
 
-	// 6. Configure error paths (public plaintext HTTP rejection)
+	// 6. Active network probe error paths (public plaintext HTTP rejection)
 	{
 		eng, _, _ := newEnglishTestEngine(t, "", false)
-		_, err := eng.ConfigureDirect(context.Background(), engine.DirectConfigureOptions{
+		_, err := eng.TestConfigDirect(context.Background(), engine.DirectConfigureOptions{
 			Agent:   "codex",
 			BaseURL: "http://api.example.com/v1",
 			APIKey:  "sk-test-1234567890",
 		})
 		if err == nil {
-			t.Fatal("expected public plaintext HTTP rejection")
+			t.Fatal("expected public plaintext HTTP rejection during active probe")
 		}
-		assertNoHan(t, "configure insecure http", renderErrToString(err, "sk-test-1234567890"))
+		assertNoHan(t, "verify insecure http", renderErrToString(err, "sk-test-1234567890"))
 	}
 
 	// 7. Verify error path & RenderTestConfigResult (pass + quota fail)

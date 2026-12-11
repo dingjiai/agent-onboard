@@ -958,61 +958,33 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	origProcPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
 
-	// 1. Go test binary names are skipped by EnsureSelfInstalled.
-	appHomeSkip := t.TempDir()
-	stSkip := state.New("0.1.0")
-	if err := EnsureSelfInstalledWithVersion(appHomeSkip, filepath.Join(t.TempDir(), "install.test.exe"), "", stSkip, &memPathStore{}); err != nil {
-		t.Fatalf("EnsureSelfInstalled skip test binary: %v", err)
-	}
-	if stSkip.SelfBinDir != "" {
-		t.Fatalf("expected Go test binary to be skipped, got SelfBinDir=%q", stSkip.SelfBinDir)
-	}
-
-	// 2. Self-install copies exe into <appHome>\bin\agent-onboard.exe and registers PATH.
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	srcDir := t.TempDir()
-	srcExe := filepath.Join(srcDir, "agent-onboard.exe")
-	if err := os.WriteFile(srcExe, []byte("v1-binary"), 0o755); err != nil {
+	binDir := filepath.Join(appHome, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetExe := filepath.Join(binDir, "agent-onboard.exe")
+	if err := os.WriteFile(targetExe, []byte("v2-binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	existingPath := filepath.Join(t.TempDir(), "existing")
-	pathStore := &memPathStore{val: existingPath}
+	pathStore := &memPathStore{val: existingPath + string(os.PathListSeparator) + binDir}
 	st := state.New("0.1.0")
+	// Intentionally leave st.SelfBinDir empty to verify CleanUninstallWithOptions still cleans <appHome>/bin from PATH.
 
-	if err := EnsureSelfInstalledWithVersion(appHome, srcExe, "", st, pathStore); err != nil {
-		t.Fatalf("EnsureSelfInstalled: %v", err)
-	}
-	binDir := filepath.Join(appHome, "bin")
-	targetExe := filepath.Join(binDir, "agent-onboard.exe")
-	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v1-binary" {
-		t.Fatalf("expected copied binary v1-binary, err=%v got=%q", err, string(got))
-	}
-	if st.SelfBinDir != binDir || !strings.Contains(pathStore.val, binDir) {
-		t.Fatalf("expected SelfBinDir and PATH updated, st=%+v path=%q", st, pathStore.val)
-	}
-
-	// Re-running with updated source replaces target atomically and leaves no .old.
-	if err := os.WriteFile(srcExe, []byte("v2-binary"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSelfInstalledWithVersion(appHome, srcExe, "", st, pathStore); err != nil {
-		t.Fatalf("second EnsureSelfInstalled: %v", err)
-	}
-	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "v2-binary" {
-		t.Fatalf("expected swapped binary v2-binary, err=%v got=%q", err, string(got))
-	}
-	if _, err := os.Stat(targetExe + ".old"); !os.IsNotExist(err) {
-		t.Fatalf("expected .old removed after swap")
-	}
-
-	// 3. CleanupStaleOldBinaries removes leftover .old files and node.old.
+	// CleanupStaleOldBinaries removes leftover .old files and node/pwsh .old dirs.
 	staleBinOld := targetExe + ".old"
 	staleNodeOld := RuntimeDir(appHome, "node") + ".old"
+	stalePwshOld := RuntimeDir(appHome, "pwsh") + ".old"
 	_ = os.WriteFile(staleBinOld, []byte("old"), 0o644)
 	_ = os.MkdirAll(staleNodeOld, 0o755)
+	_ = os.MkdirAll(stalePwshOld, 0o755)
 	CleanupStaleOldBinaries(appHome, targetExe)
 	if _, err := os.Stat(staleBinOld); !os.IsNotExist(err) {
 		t.Fatalf("expected stale bin .old cleaned up")
+	}
+	if _, err := os.Stat(stalePwshOld); !os.IsNotExist(err) {
+		t.Fatalf("expected stale pwsh .old cleaned up")
 	}
 	if _, err := os.Stat(staleNodeOld); !os.IsNotExist(err) {
 		t.Fatalf("expected stale node.old cleaned up")
@@ -1054,7 +1026,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	deferredCalled = false
 	if err := CleanUninstallWithOptions(context.Background(), appHome, stDirect, UninstallOptions{
 		PathStore:  pathStore,
-		CurrentExe: srcExe,
+		CurrentExe: filepath.Join(t.TempDir(), "agent-onboard.exe"),
 		DeferredSelfDelete: func(string, string, string) error {
 			deferredCalled = true
 			return nil
@@ -1994,40 +1966,6 @@ func TestNpmPackageInstallerNodeUseSystemCA(t *testing.T) {
 			t.Fatalf("expected NODE_USE_SYSTEM_CA=1 in merged env, got (%q, ok=%v)", v, ok)
 		}
 	})
-}
-
-func TestSelfInstallSavesManagedBinDirOnPathFailureAndUsesSelfPathEntry(t *testing.T) {
-	origProcPath := os.Getenv("PATH")
-	t.Cleanup(func() { _ = os.Setenv("PATH", origProcPath) })
-
-	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	srcExe := filepath.Join(t.TempDir(), "agent-onboard.exe")
-	if err := os.WriteFile(srcExe, []byte("self-bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	stFail := state.New("0.1.0")
-	badStore := &failingPathStore{setErr: errors.New("HKCU write blocked")}
-	if err := ensureSelfInstalled(appHome, srcExe, "", stFail, badStore); err == nil {
-		t.Fatalf("expected EnsureSelfInstalledExplicit to fail on PathStore error")
-	}
-	wantBinDir := filepath.Join(appHome, "bin")
-	loaded, err := state.Load(appHome, "0.1.0")
-	if err != nil {
-		t.Fatalf("state.Load: %v", err)
-	}
-	if loaded.SelfBinDir != wantBinDir {
-		t.Fatalf("expected persisted SelfBinDir=%q on PATH failure, got %q", wantBinDir, loaded.SelfBinDir)
-	}
-
-	stOK := state.New("0.1.0")
-	goodStore := &memPathStore{val: filepath.Join(t.TempDir(), "existing")}
-	if err := ensureSelfInstalled(appHome, srcExe, "", stOK, goodStore); err != nil {
-		t.Fatalf("EnsureSelfInstalledExplicit: %v", err)
-	}
-	if !containsPath(stOK.SelfPathEntries, wantBinDir) {
-		t.Fatalf("expected binDir recorded in SelfPathEntries, got %v", stOK.SelfPathEntries)
-	}
 }
 
 func TestAddUserPathEntriesPreservesPrependOrder(t *testing.T) {

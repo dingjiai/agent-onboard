@@ -476,11 +476,11 @@ func TestConfigureRestoreDeletesVaultAndBaseURLChangeRefusesKeyReuse(t *testing.
 	if _, err := cw.PrepareOfficialLogin(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.prepareConfigureDirectInternal(context.Background(), DirectConfigureOptions{
+	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
 		Agent:   "codex",
 		BaseURL: "https://relay-b.example.com/v1",
 		APIKey:  "",
-	}, true); err == nil {
+	}); err == nil {
 		t.Fatalf("expected BaseURL change with empty APIKey to be rejected when falling back to vault")
 	}
 

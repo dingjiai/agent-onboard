@@ -645,11 +645,11 @@ type targetIDReq struct {
 }
 
 type configureReq struct {
-	TargetID          string `json:"target_id"`
-	BaseURL           string `json:"base_url"`
-	APIKey            string `json:"api_key"`
-	Model             string `json:"model"`
-	AllowInsecureHTTP bool   `json:"allow_insecure_http"`
+	TargetID string `json:"target_id"`
+	BaseURL  string `json:"base_url"`
+	APIKey   string `json:"api_key"`
+	Model    string `json:"model"`
+	AuthMode string `json:"auth_mode,omitempty"`
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -733,11 +733,11 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:             catalog.ResolveAlias(req.TargetID),
-		BaseURL:           req.BaseURL,
-		APIKey:            req.APIKey,
-		Model:             req.Model,
-		AllowInsecureHTTP: req.AllowInsecureHTTP,
+		Agent:    catalog.ResolveAlias(req.TargetID),
+		BaseURL:  req.BaseURL,
+		APIKey:   req.APIKey,
+		Model:    req.Model,
+		AuthMode: req.AuthMode,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), directReq)
@@ -752,7 +752,6 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			"backup_dir":    res.BackupDir,
 			"warnings":      res.Warnings,
 			"base_url":      ui.ScrubLogText(res.BaseURL, secrets...),
-			"url_corrected": res.URLCorrected,
 		})
 	})
 }
@@ -770,7 +769,8 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		BaseURL:           req.BaseURL,
 		APIKey:            req.APIKey,
 		Model:             req.Model,
-		AllowInsecureHTTP: req.AllowInsecureHTTP,
+		AuthMode:          req.AuthMode,
+		AllowInsecureHTTP: true,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.TestConfigDirect(r.Context(), directReq)

@@ -239,7 +239,6 @@ func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*Auth
 			Model:           prof.Model,
 			TargetOS:        targetOS,
 			AuthMode:        prof.AuthMode,
-			GitBashPath:     e.managedGitBashForWrite(targetOS, meta.ID == catalog.ComponentClaudeCLI),
 			AllowEmptyModel: true,
 		})
 		if wrErr != nil {
@@ -321,7 +320,6 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		snap   *preLoginSnapshot
 	)
 	if err := e.withInstanceLock(func() error {
-		e.ensureAgentBaselineAfterInstall(adapter, nil, det)
 		var wErr error
 		if writer, wErr = adapter.Config(deps); wErr != nil {
 			return wErr

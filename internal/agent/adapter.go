@@ -70,6 +70,7 @@ type ConfigSnapshot struct {
 	Configured      bool
 	BaseURL         string
 	Model           string
+	AuthMode        config.AuthMode
 	KeyConfigured   bool
 	CredentialState config.CredentialState
 	OAuthConfigured bool

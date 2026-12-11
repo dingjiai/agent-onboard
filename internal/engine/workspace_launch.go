@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -616,61 +615,6 @@ func (e *Engine) launchWorkspaceWithAdapter(adapter agent.Adapter, rep *detect.R
 		}
 	}
 	return workspaceDir, nil
-}
-
-func (e *Engine) offerWorkspaceLaunch(
-	ctx context.Context,
-	adapter agent.Adapter,
-	rep *detect.Report,
-	det *agent.DetectResult,
-	opts ConfigureOptions,
-) {
-	if opts.Yes || !e.UI.IsTTY() {
-		return
-	}
-	if dir, err := e.resolveDefaultWorkspaceDir(); err != nil || strings.TrimSpace(dir) == "" {
-		return
-	}
-
-	meta := adapter.Meta()
-	e.UI.Println(i18n.T("\n5. 立即开始体验：", "\n5. Get started now:"))
-	e.UI.Printf(i18n.T(
-		"   [1] 在桌面打开 %s 工作文件夹并新开终端启动 %s（推荐，直接按回车）\n",
-		"   [1] Open Desktop/%s and launch %s in a new terminal (Recommended, press Enter)\n",
-	), DefaultWorkspaceFolderName, meta.DisplayName)
-	e.UI.Println(i18n.T("   [0] 稍后自行打开终端启动（退出向导）", "   [0] Open a terminal manually later (exit wizard)"))
-
-	ans, pErr := e.UI.PromptLine(i18n.T("请选择（1/0，默认 1）：", "Choose (1/0, default 1): "))
-	if pErr != nil {
-		if errors.Is(pErr, io.EOF) {
-			return
-		}
-		return
-	}
-	trimmed := strings.ToLower(strings.TrimSpace(ans))
-	if trimmed == "0" || trimmed == "n" || trimmed == "no" || trimmed == "q" {
-		return
-	}
-	if trimmed != "" && trimmed != "1" && trimmed != "y" && trimmed != "yes" {
-		return
-	}
-
-	var (
-		workspaceDir string
-		err          error
-	)
-	if det != nil && det.Installed {
-		workspaceDir, err = e.launchWorkspaceWithAdapter(adapter, rep, det)
-	} else {
-		workspaceDir, err = e.LaunchWorkspace(ctx, meta.ID)
-	}
-	if err != nil {
-		e.UI.Warn(i18n.Tf("自动拉起新终端窗口未成功（%v），请手动新开终端输入 %s 使用。", "Could not open a new terminal automatically (%v); open one manually and run `%s`.", err, meta.BinaryName))
-		return
-	}
-
-	e.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", workspaceDir))
-	e.UI.SkipExitPause = true
 }
 
 func expandWindowsEnvVars(s string) string {

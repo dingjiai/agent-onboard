@@ -205,8 +205,13 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 		}),
 	}
 
-	if err := app.Run(context.Background(), []string{"--restore", "--yes"}); err != nil {
-		t.Fatalf("root --restore --yes failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	// Root command no longer accepts implicit configure/restore flags.
+	if err := app.Run(context.Background(), []string{"--restore", "--yes"}); err == nil {
+		t.Fatalf("expected root --restore --yes to be rejected without configure subcommand")
+	}
+
+	if err := app.Run(context.Background(), []string{"configure", "--restore", "--yes"}); err != nil {
+		t.Fatalf("configure --restore --yes failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
 	}
 	gotCodex, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	if err != nil {
@@ -216,15 +221,15 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 		t.Fatalf("codex config.toml not restored: got %q want %q", string(gotCodex), origCodex)
 	}
 
-	if err := app.Run(context.Background(), []string{"--agent", "claude", "--restore", "--yes"}); err != nil {
-		t.Fatalf("root --agent claude --restore --yes failed: %v", err)
+	if err := app.Run(context.Background(), []string{"configure", "--agent", "claude", "--restore", "--yes"}); err != nil {
+		t.Fatalf("configure --agent claude --restore --yes failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created claude settings.json deleted by root --restore")
+		t.Fatalf("expected newly created claude settings.json deleted by configure --restore")
 	}
 
 	if netHits != 0 || runnerCalls != 0 {
-		t.Fatalf("root --restore must bypass onboarding/install completely: netHits=%d runnerCalls=%d", netHits, runnerCalls)
+		t.Fatalf("configure --restore must perform zero network/install calls: netHits=%d runnerCalls=%d", netHits, runnerCalls)
 	}
 }
 
@@ -330,12 +335,18 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 
 	app := &App{Engine: eng}
 
-	// 1. Default zero-arg onboarding must NOT call /responses (zero billing by default!).
-	if err := app.Run(context.Background(), nil); err != nil {
-		t.Fatalf("onboarding failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	// 1. Explicit install + offline configure must NOT touch config on install and must NOT call /responses.
+	if err := app.Run(context.Background(), []string{"install", "--agent", "codex"}); err != nil {
+		t.Fatalf("install failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("install must not create config.toml")
+	}
+	if err := app.Run(context.Background(), []string{"configure", "--agent", "codex", "--base-url", srv.URL + "/v1", "--yes"}); err != nil {
+		t.Fatalf("configure failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
 	}
 	if responsesHitCount != 0 {
-		t.Fatalf("default onboarding must not invoke /responses, hit count = %d", responsesHitCount)
+		t.Fatalf("offline configure must not invoke /responses, hit count = %d", responsesHitCount)
 	}
 	if strings.Contains(out.String(), secret) || strings.Contains(errOut.String(), secret) {
 		t.Fatalf("terminal output leaked plaintext secret!")
@@ -845,13 +856,19 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 	})
 	app := &App{Engine: eng}
 
-	// 1. Pre-subcommand `--agent claude` onboarding writes Claude config with zero /v1/messages calls.
+	// 1. Explicit install + offline configure writes Claude config with zero /v1/messages calls.
 	t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
-	if err := app.Run(context.Background(), []string{"--agent", "claude", "--base-url", srv.URL + "/v1", "--yes"}); err != nil {
-		t.Fatalf("claude onboarding failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	if err := app.Run(context.Background(), []string{"install", "--agent", "claude"}); err != nil {
+		t.Fatalf("claude install failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("install must not create Claude settings.json")
+	}
+	if err := app.Run(context.Background(), []string{"configure", "--agent", "claude", "--base-url", srv.URL, "--yes"}); err != nil {
+		t.Fatalf("claude configure failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
 	}
 	if messagesHits != 0 {
-		t.Fatalf("onboarding must not hit /v1/messages, got %d", messagesHits)
+		t.Fatalf("offline configure must not hit /v1/messages, got %d", messagesHits)
 	}
 	if strings.Contains(out.String(), claudeSecret) || strings.Contains(errOut.String(), claudeSecret) {
 		t.Fatalf("output leaked claude secret!")

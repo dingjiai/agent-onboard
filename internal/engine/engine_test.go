@@ -294,18 +294,15 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("config.toml must not be written when user cancelled")
 	}
 
-	// 3. Interactive 401 retry: first attempt wrong key, second attempt valid key; secrets must NEVER leak.
+	// 3. Interactive offline configure with --model override; secrets must NEVER leak.
 	t.Setenv("AGENT_ONBOARD_API_KEY", "")
 	codexHome3 := t.TempDir()
 	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader(srv.URL+"\n"+srv.URL+"\ny\n"), &out3, &errOut3)
+	p3 := ui.NewPrinter(strings.NewReader(srv.URL+"\ny\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
 	secretCall := 0
 	p3.ReadSecretFn = func(_ string) (string, error) {
 		secretCall++
-		if secretCall == 1 {
-			return badSecret, nil
-		}
 		return goodSecret, nil
 	}
 	eng3 := testEngineBuilder(t, func(e *Engine) {
@@ -315,14 +312,14 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		e.HTTPClient = srv.Client()
 	})
 	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Model: "gpt-4.1"}); err != nil {
-		t.Fatalf("configure retry failed: %v", err)
+		t.Fatalf("offline configure failed: %v", err)
 	}
-	if secretCall != 2 {
-		t.Fatalf("expected 2 secret prompts (1 retry), got %d", secretCall)
+	if secretCall != 1 {
+		t.Fatalf("expected 1 secret prompt, got %d", secretCall)
 	}
 	combined := out3.String() + "\n" + errOut3.String()
 	if strings.Contains(combined, badSecret) || strings.Contains(combined, goodSecret) {
-		t.Fatalf("terminal output leaked secret during retry:\n%s", combined)
+		t.Fatalf("terminal output leaked secret:\n%s", combined)
 	}
 	cur, err := codex.NewCodexWriter(codexHome3).ReadCurrent()
 	if err != nil {
@@ -357,7 +354,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("expected freshly created config.toml removed after restore")
 	}
 
-	// 5. /models 404 fallback uses default model gracefully.
+	// 5. Offline configure writes verbatim URL even when endpoint has no /models route.
 	codexHome5 := t.TempDir()
 	var out5, errOut5 bytes.Buffer
 	eng5 := testEngineBuilder(t, func(e *Engine) {
@@ -371,10 +368,11 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		BaseURL: srv.URL + "/no-models",
 		Yes:     true,
 	}); err != nil {
-		t.Fatalf("404 /models fallback configure failed: %v", err)
+		t.Fatalf("offline configure failed: %v", err)
 	}
-	if !strings.Contains(out5.String(), "未开放 /models") {
-		t.Fatalf("expected 404 fallback warning in output:\n%s", out5.String())
+	cur5, err := codex.NewCodexWriter(codexHome5).ReadCurrent()
+	if err != nil || cur5.BaseURL != srv.URL+"/no-models" {
+		t.Fatalf("expected verbatim BaseURL %q, got %+v err=%v", srv.URL+"/no-models", cur5, err)
 	}
 }
 
@@ -735,14 +733,17 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		t.Fatalf("expected HKLM shadowing warning for %s, got:\n%s", sysNodeDir, out1.String())
 	}
 
-	// Verify incremental checkpoint saved self-bin + managed node BEFORE Codex failed.
+	// Verify incremental checkpoint saved managed node BEFORE Codex failed (without implicit self-copy).
 	savedSt, err := state.Load(appHome, "0.1.0-test")
 	if err != nil {
 		t.Fatalf("state.Load after partial failure: %v", err)
 	}
 	wantNodeDir := install.RuntimeDir(appHome, "node")
-	if savedSt.Runtimes["node"] == nil || savedSt.Runtimes["node"].InstallDir != wantNodeDir || savedSt.SelfBinDir != filepath.Join(appHome, "bin") {
-		t.Fatalf("expected checkpointed Runtimes[node] & SelfBinDir, got %+v", savedSt)
+	if savedSt.Runtimes["node"] == nil || savedSt.Runtimes["node"].InstallDir != wantNodeDir {
+		t.Fatalf("expected checkpointed Runtimes[node], got %+v", savedSt)
+	}
+	if savedSt.SelfBinDir != "" {
+		t.Fatalf("install must not implicitly self-copy into SelfBinDir, got %q", savedSt.SelfBinDir)
 	}
 	if len(savedSt.AllTrackedPathEntries()) == 0 {
 		t.Fatalf("expected checkpointed tracked PATH entries, got empty")
@@ -894,15 +895,21 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
 		t.Fatalf("RunInstall: %v", err)
 	}
+	// RunInstall must NOT implicitly self-copy agent-onboard.exe into <appHome>/bin.
 	installedExe := filepath.Join(appHome, "bin", "agent-onboard.exe")
-	if got, err := os.ReadFile(installedExe); err != nil || string(got) != "self-exe-v1" {
-		t.Fatalf("expected self-installed exe at %s, err=%v got=%q", installedExe, err, string(got))
-	}
-	if !strings.Contains(userStore.val, filepath.Join(appHome, "bin")) {
-		t.Fatalf("expected binDir in user PATH, got %q", userStore.val)
+	if _, err := os.Stat(installedExe); !os.IsNotExist(err) {
+		t.Fatalf("RunInstall must not implicitly self-copy to %s", installedExe)
 	}
 
-	// Now simulate running uninstall FROM the installed bin\agent-onboard.exe -> DeferredSelfDeleteFn must be called.
+	// Simulate install.ps1 having placed agent-onboard.exe in <appHome>/bin and added it to PATH,
+	// then running uninstall FROM bin\agent-onboard.exe -> DeferredSelfDeleteFn must be called and bin PATH cleaned.
+	if err := os.MkdirAll(filepath.Dir(installedExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installedExe, []byte("self-exe-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userStore.val = userStore.val + string(os.PathListSeparator) + filepath.Dir(installedExe)
 	var deferredExe, deferredBin, deferredHome string
 	{
 		exeVal := installedExe
@@ -1125,7 +1132,6 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 	}
 
 	engLocked := newEng()
-	assertLocked("RunOnboarding", engLocked.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
 	_, installErr := engLocked.RunInstallWithOptions(context.Background(), InstallOptions{})
 	assertLocked("RunInstall", installErr)
 	assertLocked("RunConfigure", engLocked.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
@@ -1143,21 +1149,23 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 		t.Fatalf("RunUpdate(CheckOnly) should stay unlocked, got: %v", err)
 	}
 
-	// 3. Release lock -> RunOnboarding (nested unlocked doctor + locked install/configure)
-	// must succeed cleanly without deadlocking, and release the lock afterward.
+	// 3. Release lock -> RunInstall + RunConfigure must succeed cleanly without deadlocking, and release the lock afterward.
 	if err := lk.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-lock-test-1234567890")
 	engReentrant := newEng()
-	if err := engReentrant.RunOnboarding(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
-		t.Fatalf("RunOnboarding failed: %v", err)
+	if _, err := engReentrant.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
+		t.Fatalf("RunInstallWithOptions failed: %v", err)
+	}
+	if err := engReentrant.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure failed: %v", err)
 	}
 
-	// Lock must be released after RunOnboarding returns.
+	// Lock must be released after RunConfigure returns.
 	lkAfter, err := fsutil.AcquireInstanceLock(appHome)
 	if err != nil {
-		t.Fatalf("expected instance lock released after RunOnboarding, got: %v", err)
+		t.Fatalf("expected instance lock released after RunConfigure, got: %v", err)
 	}
 	_ = lkAfter.Release()
 }
@@ -1343,12 +1351,15 @@ func TestEngineProxyNoticeInInstallConfigureAndUpdate(t *testing.T) {
 		e.HTTPClient = srv.Client()
 		e.ProxyOverride = &aliveProxy
 	})
-	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-notice-12345678")
-	if err := engCfg.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
-		t.Fatalf("RunConfigure: %v", err)
+	if _, err := engCfg.TestConfigDirect(context.Background(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL,
+		APIKey:  "sk-proxy-notice-12345678",
+	}); err != nil {
+		t.Fatalf("TestConfigDirect: %v", err)
 	}
 	if !strings.Contains(outCfg.String(), "已自动识别并复用 Windows 系统代理") {
-		t.Fatalf("expected WinINET proxy info notice in RunConfigure, got:\n%s", outCfg.String())
+		t.Fatalf("expected WinINET proxy info notice in TestConfigDirect, got:\n%s", outCfg.String())
 	}
 
 	// 2. ProxyModeWinINETDead emits Warn notice once in RunUpdate.
@@ -1814,16 +1825,10 @@ func TestRunInstallRescuesFromZipPreviewAndWrapUpRemindsUser(t *testing.T) {
 	if !strings.Contains(out.String(), "运行位置") {
 		t.Fatalf("expected ZIP-preview warning item in doctor output:\n%s", out.String())
 	}
+	// Install must NOT implicitly self-copy agent-onboard.exe into <appHome>/bin.
 	rescuedExe := filepath.Join(appHome, "bin", "agent-onboard.exe")
-	if got, err := os.ReadFile(rescuedExe); err != nil || string(got) != "zip-preview-binary-v1" {
-		t.Fatalf("expected static exe rescued to %s, err=%v got=%q", rescuedExe, err, string(got))
-	}
-
-	// Verify printWrapUpForAgent reminds the user to use the installed binary going forward.
-	out.Reset()
-	eng.printWrapUpForAgent(codex.NewCLI(), rep, &agent.DetectResult{TargetID: "codex-cli", Installed: true}, nil)
-	if !strings.Contains(out.String(), rescuedExe) || !strings.Contains(out.String(), "请勿继续从压缩包预览窗口") {
-		t.Fatalf("expected ZIP-preview reminder in wrap-up:\n%s", out.String())
+	if _, err := os.Stat(rescuedExe); !os.IsNotExist(err) {
+		t.Fatalf("RunInstall must not implicitly self-copy to %s", rescuedExe)
 	}
 }
 
@@ -2075,14 +2080,18 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		}
 	})
 
-	// 1. Install + Configure Codex (downloads portable Node once).
+	// 1. Install + Configure Codex (downloads portable Node once; install touches zero config files).
 	t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
-	if err := eng.RunOnboarding(context.Background(), ConfigureOptions{
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("Codex install failed: %v\nstdout:\n%s", err, out.String())
+	}
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{
 		Agent:   "codex",
-		BaseURL: srv.URL + "/openai",
+		BaseURL: srv.URL + "/openai/v1",
+		Model:   "gpt-5.4-codex",
 		Yes:     true,
 	}); err != nil {
-		t.Fatalf("Codex onboarding failed: %v\nstdout:\n%s", err, out.String())
+		t.Fatalf("Codex configure failed: %v\nstdout:\n%s", err, out.String())
 	}
 	if nodeDownloadHits.Load() != 1 {
 		t.Fatalf("expected 1 portable Node download, got %d", nodeDownloadHits.Load())
@@ -2090,12 +2099,16 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 
 	// 2. Install + Configure Claude Code (MUST reuse managed Node without re-downloading).
 	t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
-	if err := eng.RunOnboarding(context.Background(), ConfigureOptions{
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "claude"}); err != nil {
+		t.Fatalf("Claude install failed: %v\nstdout:\n%s", err, out.String())
+	}
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{
 		Agent:   "claude",
-		BaseURL: srv.URL + "/anthropic/v1",
+		BaseURL: srv.URL + "/anthropic",
+		Model:   "claude-sonnet-4-5",
 		Yes:     true,
 	}); err != nil {
-		t.Fatalf("Claude onboarding failed: %v\nstdout:\n%s", err, out.String())
+		t.Fatalf("Claude configure failed: %v\nstdout:\n%s", err, out.String())
 	}
 	if nodeDownloadHits.Load() != 1 {
 		t.Fatalf("expected managed Node reused (still 1 download), got %d", nodeDownloadHits.Load())
@@ -2357,8 +2370,8 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
-		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
-			t.Fatalf("RunOnboarding codex failed: %v", err)
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
+			t.Fatalf("RunConfigure codex failed: %v", err)
 		}
 		rawCfg, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 		if err != nil {
@@ -2371,15 +2384,9 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		if !strings.Contains(got, "开箱优化：Windows 免管理员沙箱（unelevated") {
 			t.Fatalf("expected confirmation preview for Windows sandbox, got:\n%s", got)
 		}
-		if !strings.Contains(got, "已默认启用免管理员沙箱") {
-			t.Fatalf("expected wrap-up sandbox hint when default was applied, got:\n%s", got)
-		}
-		if !strings.Contains(got, "如需再配置") || !strings.Contains(got, "便携 Node.js 会自动复用") {
-			t.Fatalf("expected multi-agent hint appended in section 4 for Codex, got:\n%s", got)
-		}
 	})
 
-	t.Run("Codex Windows existing elevated sandbox is preserved without wrap-up applied hint", func(t *testing.T) {
+	t.Run("Codex Windows existing elevated sandbox is preserved", func(t *testing.T) {
 		appHome := t.TempDir()
 		codexHome := t.TempDir()
 		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[windows]\nsandbox = \"elevated\"\n"), 0o600); err != nil {
@@ -2404,8 +2411,8 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
-		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
-			t.Fatalf("RunOnboarding codex existing sandbox failed: %v", err)
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL + "/openai", Yes: true}); err != nil {
+			t.Fatalf("RunConfigure codex existing sandbox failed: %v", err)
 		}
 		rawCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 		if !strings.Contains(string(rawCfg), `sandbox = "elevated"`) && !strings.Contains(string(rawCfg), "sandbox = 'elevated'") {
@@ -2415,12 +2422,9 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		if !strings.Contains(got, "开箱优化：检测到你已配置过 Windows 沙箱模式，将保持原样不修改") {
 			t.Fatalf("expected preserved sandbox preview line, got:\n%s", got)
 		}
-		if strings.Contains(got, "已默认启用免管理员沙箱") {
-			t.Fatalf("wrap-up must NOT claim sandbox was newly applied when already set:\n%s", got)
-		}
 	})
 
-	t.Run("Claude Windows missing Git Bash applies hasCompletedOnboarding and prints Git Bash warning", func(t *testing.T) {
+	t.Run("Claude Windows applies hasCompletedOnboarding on configure", func(t *testing.T) {
 		appHome := t.TempDir()
 		claudeHome := t.TempDir()
 		var out, errOut bytes.Buffer
@@ -2444,8 +2448,8 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 			}
 		})
 		t.Setenv("AGENT_ONBOARD_API_KEY", claudeSecret)
-		if err := eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic/v1", Yes: true}); err != nil {
-			t.Fatalf("RunOnboarding claude failed: %v", err)
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic/v1", Yes: true}); err != nil {
+			t.Fatalf("RunConfigure claude failed: %v", err)
 		}
 		rawState, err := os.ReadFile(filepath.Join(claudeHome, ".claude.json"))
 		if err != nil {
@@ -2457,12 +2461,6 @@ func TestConfigurePreviewAndWrapUpForCodexWindowsAndClaudeGitBash(t *testing.T) 
 		got := out.String()
 		if !strings.Contains(got, "开箱优化：跳过首次英文引导（hasCompletedOnboarding=true") {
 			t.Fatalf("expected onboarding default preview in confirmation, got:\n%s", got)
-		}
-		if !strings.Contains(got, "已为你跳过首次英文登录引导") {
-			t.Fatalf("expected onboarding wrap-up hint, got:\n%s", got)
-		}
-		if !strings.Contains(got, "agent-onboard verify --target claude-cli") {
-			t.Fatalf("expected claude-specific verify command in wrap-up, got:\n%s", got)
 		}
 	})
 }
@@ -3013,7 +3011,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if strings.Contains(got, "多次输入无效") {
 		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7向导 8官方登录 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7官方登录 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {
@@ -3537,13 +3535,13 @@ func TestRunConfigureForwardsProxyConfigToProbeErrors(t *testing.T) {
 	})
 	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-proxy-hint-test-123456")
 
-	err := eng.RunConfigure(context.Background(), ConfigureOptions{
+	_, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
 		Agent:   "codex",
 		BaseURL: "https://api.example.com/v1",
-		Yes:     true,
+		APIKey:  "sk-proxy-hint-test-123456",
 	})
 	if err == nil {
-		t.Fatalf("expected configure probe failure")
+		t.Fatalf("expected TestConfigDirect probe failure")
 	}
 	var ue *ui.UserError
 	if !errors.As(err, &ue) {
@@ -3666,15 +3664,15 @@ func TestCompareSemverAndRunUpdatePreventsStaleMirrorDowngrade(t *testing.T) {
 	}
 }
 
-func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testing.T) {
+func TestRunConfigureOfflineZeroHTTPAndProbeDefersError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
 	}))
 	defer srv.Close()
 
-	// (a1) Non-TTY invalid key format -> returns error with zero inline RenderError output.
-	t.Run("NonTTYInvalidKeyDefersRenderToMain", func(t *testing.T) {
+	// (a) Offline RunConfigure succeeds verbatim even when remote endpoint would return 401.
+	t.Run("OfflineConfigureNeverCallsServer", func(t *testing.T) {
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		p.IsTTYFunc = func() bool { return false }
@@ -3683,17 +3681,17 @@ func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testi
 			e.UI = p
 			e.HTTPClient = srv.Client()
 		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "bad")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
-			t.Fatalf("expected error for invalid key")
+		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-offline-verbatim-1234")
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err != nil {
+			t.Fatalf("offline RunConfigure should succeed without hitting server: %v", err)
 		}
 		if errOut.Len() != 0 {
-			t.Fatalf("non-TTY terminal key failure must not render error inline (would duplicate main.go), got:\n%s", errOut.String())
+			t.Fatalf("unexpected stderr on offline configure: %s", errOut.String())
 		}
 	})
 
-	// (a2) Non-TTY 401 probe failure -> returns error with zero inline RenderError output.
-	t.Run("NonTTY401ProbeDefersRenderToMain", func(t *testing.T) {
+	// (b) Active TestConfigDirect returns 401 probe error cleanly without duplicate inline render.
+	t.Run("ActiveProbe401DefersRenderToCaller", func(t *testing.T) {
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 		p.IsTTYFunc = func() bool { return false }
@@ -3702,34 +3700,15 @@ func TestRunConfigureRenderErrorOnceOnRetryAndDeferredOnTerminalFailure(t *testi
 			e.UI = p
 			e.HTTPClient = srv.Client()
 		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-non-tty-401-test-1234")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}); err == nil {
-			t.Fatalf("expected 401 probe error")
+		if _, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
+			Agent:   "codex",
+			BaseURL: srv.URL,
+			APIKey:  "sk-non-tty-401-test-1234",
+		}); err == nil {
+			t.Fatalf("expected 401 probe error from TestConfigDirect")
 		}
 		if errOut.Len() != 0 {
-			t.Fatalf("non-TTY terminal probe failure must not render error inline (would duplicate main.go), got:\n%s", errOut.String())
-		}
-	})
-
-	// (b) TTY 3 failed attempts -> renders inline only on attempts 1 & 2 (count == 2); attempt 3 deferred to main.go.
-	t.Run("TTYThreeFailedAttemptsRenderTwiceInline", func(t *testing.T) {
-		in := strings.NewReader(srv.URL + "\n" + srv.URL + "\n" + srv.URL + "\n")
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(in, &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-		p.ReadSecretFn = func(string) (string, error) { return "sk-tty-401-retry-1234", nil }
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.Version = "0.1.0-test"
-			e.UI = p
-			e.HTTPClient = srv.Client()
-		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "")
-		t.Setenv("AGENT_ONBOARD_BASE_URL", "")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Yes: true}); err == nil {
-			t.Fatalf("expected 401 probe error after 3 attempts")
-		}
-		if got := strings.Count(errOut.String(), "[失败]"); got != 2 {
-			t.Fatalf("expected exactly 2 inline [失败] renders (attempts 1 & 2), got %d:\n%s", got, errOut.String())
+			t.Fatalf("TestConfigDirect failure must not render error inline, got:\n%s", errOut.String())
 		}
 	})
 }
@@ -3775,47 +3754,16 @@ func TestConfigureAndOnboardingProtocolAwareWording(t *testing.T) {
 		return eng
 	}
 
-	// Claude RunConfigure & RunOnboarding: must mention /v1/messages/count_tokens, never /models wording.
-	for _, mode := range []string{"configure", "onboarding"} {
+	// Both Claude and Codex RunConfigure are strictly offline verbatim writes with zero HTTP requests.
+	for _, agentID := range []string{"claude", "codex"} {
 		var out, errOut bytes.Buffer
 		eng := newEng(&out, &errOut)
-		var err error
-		if mode == "configure" {
-			err = eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL, Yes: true})
-		} else {
-			err = eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL, Yes: true})
-		}
-		if err != nil {
-			t.Fatalf("claude %s: %v", mode, err)
+		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: agentID, BaseURL: srv.URL, Yes: true}); err != nil {
+			t.Fatalf("%s configure: %v", agentID, err)
 		}
 		got := out.String()
-		if !strings.Contains(got, "/v1/messages/count_tokens") {
-			t.Fatalf("claude %s expected /v1/messages/count_tokens wording, got:\n%s", mode, got)
-		}
-		if strings.Contains(got, "免费模型列表接口") || strings.Contains(got, "免费 /models") {
-			t.Fatalf("claude %s must not contain stale /models wording, got:\n%s", mode, got)
-		}
-	}
-
-	// Codex RunConfigure & RunOnboarding: must preserve existing /models wording.
-	for _, mode := range []string{"configure", "onboarding"} {
-		var out, errOut bytes.Buffer
-		eng := newEng(&out, &errOut)
-		var err error
-		if mode == "configure" {
-			err = eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL, Yes: true})
-		} else {
-			err = eng.RunOnboarding(context.Background(), ConfigureOptions{Agent: "codex", BaseURL: srv.URL, Yes: true})
-		}
-		if err != nil {
-			t.Fatalf("codex %s: %v", mode, err)
-		}
-		got := out.String()
-		if !strings.Contains(got, "免费模型列表接口") {
-			t.Fatalf("codex %s expected 免费模型列表接口 wording, got:\n%s", mode, got)
-		}
-		if mode == "onboarding" && !strings.Contains(got, "免费 /models") {
-			t.Fatalf("codex onboarding expected 免费 /models step title, got:\n%s", got)
+		if !strings.Contains(got, "离线") {
+			t.Fatalf("%s configure expected offline wording, got:\n%s", agentID, got)
 		}
 	}
 }

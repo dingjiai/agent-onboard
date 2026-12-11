@@ -210,28 +210,28 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	}
 }
 
-func TestConfigureAndTestRejectPublicInsecureHTTP(t *testing.T) {
+func TestConfigureSavesOfflineVerbatimWithoutHTTP(t *testing.T) {
 	eng := &engine.Engine{
 		Version:  "0.2.0-test",
 		AppHome:  t.TempDir(),
 		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
 		Registry: agent.NewRegistry(codex.New(), claude.New()),
 	}
+	eng.SetAgentHome("codex", t.TempDir())
+	eng.SetAgentHome("claude", t.TempDir())
 	srv, err := NewServer(Options{Engine: eng, NoOpen: true})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
 	defer srv.Close()
 
-	for _, endpoint := range []string{"/api/configure", "/api/test"} {
-		req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"target_id":"codex-cli","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
-		req.Header.Set(sessionHeaderName, srv.Token())
-		req.Host = srv.boundAddr
-		rec := httptest.NewRecorder()
-		srv.httpServer.Handler.ServeHTTP(rec, req)
-		if !strings.Contains(rec.Body.String(), `"insecure_http_required"`) {
-			t.Fatalf("%s expected insecure_http_required code, got %s", endpoint, rec.Body.String())
-		}
+	req := httptest.NewRequest(http.MethodPost, "/api/configure", strings.NewReader(`{"target_id":"codex-cli","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Host = srv.boundAddr
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), `"http://8.8.8.8/v1"`) {
+		t.Fatalf("/api/configure expected offline verbatim ok, got %s", rec.Body.String())
 	}
 }
 

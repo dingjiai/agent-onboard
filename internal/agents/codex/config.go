@@ -19,7 +19,6 @@ var userHomeDirFn = os.UserHomeDir
 // Compile-time interface assertions.
 var (
 	_ config.Writer                = (*CodexWriter)(nil)
-	_ config.BaselineWriter        = (*CodexWriter)(nil)
 	_ config.AuthInspector         = (*CodexWriter)(nil)
 	_ config.OfficialLoginPreparer = (*CodexWriter)(nil)
 	_ config.LiveProfileReader     = (*CodexWriter)(nil)
@@ -212,63 +211,6 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 				OrigExisted: configExisted,
 				NewData:     newConfig,
 				CreatedKeys: configCreatedKeys,
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	res.AppliedDefaults = appliedDefaults
-	return res, nil
-}
-
-// EnsureBaseline idempotently initializes credential-free Codex platform defaults
-// (e.g. windows.sandbox="unelevated" on Windows) in config.toml using Set-if-Absent
-// semantics without touching auth.json. When no rules apply, no files or backup
-// manifests are created.
-func (w *CodexWriter) EnsureBaseline(opts config.BaselineOptions) (*config.WriteResult, error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return nil, err
-	}
-	targetOS := strings.TrimSpace(opts.TargetOS)
-	if len(config.ActiveDefaultRules(DefaultRules(), configFileName, targetOS)) == 0 {
-		return &config.WriteResult{}, nil
-	}
-
-	configPath := filepath.Join(home, configFileName)
-	origConfig, configExisted, err := config.ReadOptional(configPath)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
-	}
-	doc, err := config.ParseTOMLDoc(origConfig, configFileName)
-	if err != nil {
-		return nil, err
-	}
-	appliedDefaults, createdKeys, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, targetOS)
-	if err != nil {
-		return nil, err
-	}
-	if len(appliedDefaults) == 0 {
-		return &config.WriteResult{}, nil
-	}
-	newConfig, err := config.MarshalTOMLDoc(doc)
-	if err != nil {
-		return nil, err
-	}
-
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{
-			{
-				Key:         configFileName,
-				TargetPath:  configPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origConfig,
-				OrigExisted: configExisted,
-				NewData:     newConfig,
-				CreatedKeys: createdKeys,
 			},
 		},
 	})

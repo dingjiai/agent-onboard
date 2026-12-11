@@ -33,24 +33,35 @@ type WriteOptions struct {
 	Model           string
 	TargetOS        string
 	AuthMode        AuthMode
-	GitBashPath     string
 	AllowEmptyModel bool
 }
 
+func containsControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeWriteOptions trims whitespace from all WriteOptions fields and validates
-// that BaseURL and APIKey are non-empty (and Model unless AllowEmptyModel is true).
+// that BaseURL and APIKey are non-empty (and Model unless AllowEmptyModel is true)
+// without rewriting URLs or performing network checks.
 func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
 	opts.APIKey = strings.TrimSpace(opts.APIKey)
 	opts.Model = strings.TrimSpace(opts.Model)
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
 	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
-	opts.GitBashPath = strings.TrimSpace(opts.GitBashPath)
 	if opts.BaseURL == "" || opts.APIKey == "" || (!opts.AllowEmptyModel && opts.Model == "") {
 		if opts.AllowEmptyModel {
 			return opts, errors.New(i18n.T("BaseURL 和 APIKey 均不能为空", "BaseURL and APIKey must both be non-empty"))
 		}
 		return opts, errors.New(i18n.T("BaseURL、APIKey 和 Model 均不能为空", "BaseURL, APIKey, and Model must all be non-empty"))
+	}
+	if containsControlChar(opts.BaseURL) || containsControlChar(opts.APIKey) || containsControlChar(opts.Model) {
+		return opts, errors.New(i18n.T("配置字段不能包含换行符或控制字符", "Configuration fields must not contain newlines or control characters"))
 	}
 	return opts, nil
 }
@@ -62,7 +73,6 @@ type WriteResult struct {
 	Warnings        []string
 	AppliedDefaults []string
 	BaseURL         string
-	URLCorrected    bool
 }
 
 // RestoreOptions controls configuration rollback behavior.
@@ -79,19 +89,6 @@ type CurrentConfig struct {
 	GitBashPath string
 }
 
-// BaselineOptions holds platform-level facts used to initialize credential-free
-// baseline configuration (such as onboarding flags, sandbox defaults, and Git Bash path).
-type BaselineOptions struct {
-	TargetOS    string
-	GitBashPath string
-}
-
-// BaselineWriter is an optional interface implemented by Writers that support
-// idempotent, Set-if-Absent platform baseline initialization without credentials.
-type BaselineWriter interface {
-	EnsureBaseline(opts BaselineOptions) (*WriteResult, error)
-}
-
 type CredentialState string
 
 const (
@@ -106,6 +103,7 @@ type AuthStatus struct {
 	State          CredentialState `json:"state"`
 	BaseURL        string          `json:"base_url,omitempty"`
 	Model          string          `json:"model,omitempty"`
+	AuthMode       AuthMode        `json:"auth_mode,omitempty"`
 	KeyConfigured  bool            `json:"key_configured,omitempty"`
 	OAuthPresent   bool            `json:"oauth_present,omitempty"`
 	ConflictReason string          `json:"conflict_reason,omitempty"`

@@ -23,17 +23,16 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 
 	// Seed pre-existing user settings with custom mcpServers so Restore() can be verified.
 	settingsPath := filepath.Join(home, settingsFileName)
-	origUser := `{"mcpServers":{"demo":{"command":"npx"}}}` + "\n"
+	origUser := `{"mcpServers":{"demo":{"command":"npx"}},"env":{"CLAUDE_CODE_GIT_BASH_PATH":"C:\\PortableGit\\bin\\bash.exe"}}` + "\n"
 	if err := os.WriteFile(settingsPath, []byte(origUser), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := w.Write(config.WriteOptions{
-		BaseURL:     "https://relay.example.com",
-		APIKey:      "sk-ant-third-party-1234567890",
-		Model:       "deepseek-chat",
-		TargetOS:    "windows",
-		GitBashPath: `C:\PortableGit\bin\bash.exe`,
+		BaseURL:  "https://relay.example.com",
+		APIKey:   "sk-ant-third-party-1234567890",
+		Model:    "deepseek-chat",
+		TargetOS: "windows",
 	}); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}

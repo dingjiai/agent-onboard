@@ -111,6 +111,7 @@ type TargetStatus struct {
 	Configured        bool                   `json:"configured"`
 	BaseURL           string                 `json:"base_url,omitempty"`
 	Model             string                 `json:"model,omitempty"`
+	AuthMode          config.AuthMode        `json:"auth_mode,omitempty"`
 	KeyConfigured     bool                   `json:"key_configured"`
 	CredentialState   config.CredentialState `json:"credential_state,omitempty"`
 	OAuthConfigured   bool                   `json:"oauth_configured,omitempty"`
@@ -293,6 +294,7 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				}
 				ts.BaseURL = snap.BaseURL
 				ts.Model = snap.Model
+				ts.AuthMode = snap.AuthMode
 				ts.KeyConfigured = snap.KeyConfigured
 				ts.CredentialState = snap.CredentialState
 				ts.OAuthConfigured = snap.OAuthConfigured

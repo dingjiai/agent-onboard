@@ -104,26 +104,20 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			t.Fatalf("RunInstallWithOptions(codex) failed: %v", err)
 		}
 
+		// Iron law: install must NEVER touch ~/.codex/config.toml or auth.json.
 		cfgPath := filepath.Join(codexHome, "config.toml")
-		raw, err := os.ReadFile(cfgPath)
-		if err != nil {
-			t.Fatalf("expected baseline config.toml to be written: %v", err)
-		}
-		if !strings.Contains(string(raw), `sandbox = "unelevated"`) && !strings.Contains(string(raw), `sandbox = 'unelevated'`) {
-			t.Fatalf("expected windows.sandbox=unelevated in config.toml, got:\n%s", string(raw))
+		if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+			t.Fatalf("install must not create config.toml, stat err=%v", err)
 		}
 		if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
-			t.Fatalf("install without API key must not create auth.json, stat err=%v", err)
+			t.Fatalf("install must not create auth.json, stat err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(codexHome, "backup-agent-onboard")); !os.IsNotExist(err) {
+			t.Fatalf("install must not create backup-agent-onboard, stat err=%v", err)
 		}
 
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", Yes: true}); err != nil {
 			t.Fatalf("RunUninstall(codex) failed: %v", err)
-		}
-		if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-			t.Fatalf("expected baseline config.toml to be removed on uninstall, stat err=%v", err)
-		}
-		if _, err := os.Stat(filepath.Join(codexHome, "backup-agent-onboard")); !os.IsNotExist(err) {
-			t.Fatalf("expected backup-agent-onboard to be removed on uninstall, stat err=%v", err)
 		}
 	})
 
@@ -187,21 +181,14 @@ func TestRunInstallWithOptionsInitializesBaselineAndUninstallsCleanly(t *testing
 			t.Fatalf("RunInstallWithOptions(claude) failed: %v", err)
 		}
 
+		// Iron law: install must NEVER touch ~/.claude/settings.json or ~/.claude.json.
 		settingsPath := filepath.Join(claudeHome, "settings.json")
 		statePath := filepath.Join(claudeHome, ".claude.json")
-		settingsRaw, err := os.ReadFile(settingsPath)
-		if err != nil {
-			t.Fatalf("expected baseline settings.json: %v", err)
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Fatalf("install must not create settings.json, stat err=%v", err)
 		}
-		if !strings.Contains(string(settingsRaw), "CLAUDE_CODE_GIT_BASH_PATH") {
-			t.Fatalf("expected CLAUDE_CODE_GIT_BASH_PATH in settings.json, got:\n%s", string(settingsRaw))
-		}
-		stateRaw, err := os.ReadFile(statePath)
-		if err != nil {
-			t.Fatalf("expected baseline .claude.json: %v", err)
-		}
-		if !strings.Contains(string(stateRaw), `"hasCompletedOnboarding": true`) {
-			t.Fatalf("expected hasCompletedOnboarding=true in .claude.json, got:\n%s", string(stateRaw))
+		if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+			t.Fatalf("install must not create .claude.json, stat err=%v", err)
 		}
 
 		if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "claude", Yes: true}); err != nil {

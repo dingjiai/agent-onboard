@@ -1017,16 +1017,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "claude --version 失败：$claudeVer" }
     Write-Output "ClaudeVersion=$claudeVer"
 
-    $env:AGENT_ONBOARD_API_KEY = $claudeKey
-    # Pass trailing /v1 intentionally to verify NormalizeAnthropicBaseURL strips /v1
-    & $exe configure --agent claude --base-url 'http://127.0.0.1:18997/v1' --yes
-    if ($LASTEXITCODE -ne 0) { throw "configure --agent claude 失败" }
-
     $claudeSettingsPath = "$env:USERPROFILE\.claude\settings.json"
     $claudeStatePath = "$env:USERPROFILE\.claude.json"
+    if ((Test-Path -LiteralPath $claudeSettingsPath) -or (Test-Path -LiteralPath $claudeStatePath)) {
+        throw "install --agent claude 不得触碰 ~/.claude/settings.json 或 ~/.claude.json！"
+    }
+
+    $env:AGENT_ONBOARD_API_KEY = $claudeKey
+    # Offline verbatim configure: must write verbatim BaseURL without issuing any network requests
+    & $exe configure --agent claude --base-url 'http://127.0.0.1:18997' --model 'claude-sonnet-4-5' --yes
+    if ($LASTEXITCODE -ne 0) { throw "configure --agent claude 失败" }
+    $spyBeforeVerify = if (Test-Path -LiteralPath $spyLog) { Get-Content $spyLog -Raw } else { '' }
+    if ($spyBeforeVerify -match 'POST /v1/messages') {
+        throw "离线 configure --agent claude 竟然发起了网络请求：$spyBeforeVerify"
+    }
+
     $claudeSettings = ([System.IO.File]::ReadAllText($claudeSettingsPath, $utf8NoBom)) | ConvertFrom-Json
     if ($claudeSettings.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18997') {
-        throw "Claude ANTHROPIC_BASE_URL 未剥离 /v1：$($claudeSettings.env.ANTHROPIC_BASE_URL)"
+        throw "Claude ANTHROPIC_BASE_URL 原样写入异常：$($claudeSettings.env.ANTHROPIC_BASE_URL)"
     }
     if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5') {
         throw "Claude ANTHROPIC_MODEL 异常：$($claudeSettings.env.ANTHROPIC_MODEL)"
@@ -1763,28 +1771,36 @@ try {
         throw "H4: doctor --json report.agents['codex-cli'] 字段值异常：$($docJsonRes.Output)"
     }
 
-    # NS-P1-8: BaseURL embedded userinfo rejection
+    # NS-P1-8: BaseURL embedded userinfo rejection during active network probe (verify)
     $env:AGENT_ONBOARD_API_KEY = 'sk-h4-canary-key-1234567890'
-    $userinfoRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://u:CanaryUrl555@127.0.0.1:18996', '--yes')
+    $userinfoRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('verify', '--agent', 'codex', '--base-url', 'http://u:CanaryUrl555@127.0.0.1:18996')
     if ($userinfoRes.Code -eq 0 -or $userinfoRes.Output -notmatch '不允许包含账号密码') {
-        throw "H4 (NS-P1-8): BaseURL 内嵌 userinfo 未被拒绝：$($userinfoRes.Output)"
+        throw "H4 (NS-P1-8): BaseURL 内嵌 userinfo 未被 verify 拒绝：$($userinfoRes.Output)"
     }
     if ($userinfoRes.Output.IndexOf('CanaryUrl555', [System.StringComparison]::Ordinal) -ge 0) {
         throw "H4 (NS-P1-8): 报错信息回显了 BaseURL 中的密码 CanaryUrl555！"
     }
 
-    # RT-NEW-2: Public plaintext HTTP BaseURL blocked under --yes, allowed with --allow-insecure-http
+    # RT-NEW-2: Offline configure saves public HTTP verbatim with zero network requests;
+    # active verify blocks public plaintext HTTP unless --allow-insecure-http is passed.
     $env:HTTP_PROXY = 'http://127.0.0.1:18996'
-    $pubBlockRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://example.com', '--yes')
+    $pubOfflineCfg = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://example.com', '--yes')
+    if ($pubOfflineCfg.Code -ne 0) {
+        throw "H4 (RT-NEW-2): 离线 configure 应原样放行公网明文 HTTP：$($pubOfflineCfg.Output)"
+    }
+    if ((Get-Content -LiteralPath $mockLogPath -Raw) -match 'http://example\.com') {
+        throw "H4 (RT-NEW-2): 离线 configure 竟然发出了网络请求！"
+    }
+    $pubBlockRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('verify', '--agent', 'codex', '--base-url', 'http://example.com')
     if ($pubBlockRes.Code -eq 0 -or $pubBlockRes.Output -notmatch '拒绝通过公网明文 HTTP') {
-        throw "H4 (RT-NEW-2): 公网明文 http://example.com --yes 未被拦截：$($pubBlockRes.Output)"
+        throw "H4 (RT-NEW-2): verify 公网明文 http://example.com 未被拦截：$($pubBlockRes.Output)"
     }
     if ((Get-Content -LiteralPath $mockLogPath -Raw) -match 'http://example\.com') {
         throw "H4 (RT-NEW-2): 公网明文 HTTP 被拦截前竟然已发出了网络请求！"
     }
-    $pubAllowRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('configure', '--agent', 'codex', '--base-url', 'http://example.com', '--allow-insecure-http', '--yes')
+    $pubAllowRes = Invoke-AoCapture -FilePath $exe015 -ArgList @('verify', '--agent', 'codex', '--base-url', 'http://example.com', '--allow-insecure-http')
     if ($pubAllowRes.Code -ne 0) {
-        throw "H4 (RT-NEW-2): --allow-insecure-http 放行失败：$($pubAllowRes.Output)"
+        throw "H4 (RT-NEW-2): verify --allow-insecure-http 放行失败：$($pubAllowRes.Output)"
     }
     Remove-Item Env:\HTTP_PROXY -ErrorAction SilentlyContinue
 

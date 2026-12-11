@@ -139,15 +139,16 @@ type VerifyOptions struct {
 	AllowInsecureHTTP bool
 }
 
-// ConfigureOptions controls configure and onboarding behavior.
+// ConfigureOptions controls offline local configuration and restore behavior.
 type ConfigureOptions struct {
 	Agent             string
 	BaseURL           string
 	Model             string
+	AuthMode          string
 	Yes               bool
 	Restore           bool
 	Force             bool
-	AllowInsecureHTTP bool
+	AllowInsecureHTTP bool // Compatibility no-op; configure is strictly offline.
 }
 
 // UninstallOptions controls uninstall behavior.

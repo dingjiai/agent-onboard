@@ -61,9 +61,9 @@ func printRootHelp(w io.Writer) {
   agent-onboard gui              强制启动原生 WebView2 图形界面工作台（自动降级 Edge/浏览器独立窗口）
   agent-onboard --cli            强制使用命令行模式（即使双击启动）
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
-  agent-onboard install          按目标配方安装必装依赖（Node.js LTS）与目标主程序，并初始化免 Key 平台底座
+  agent-onboard install          按目标配方安装必装依赖（Node.js LTS）与目标主程序（零触碰用户配置目录）
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
-  agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
+  agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网，支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
   agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
@@ -85,9 +85,9 @@ Usage:
   agent-onboard gui              Launch the native WebView2 GUI workbench (auto-fallback to standalone Edge/browser window)
   agent-onboard --cli            Force CLI mode (even when double-clicked)
   agent-onboard doctor           Read-only environment diagnostics (supports --json and --bundle to export a redacted diagnostic bundle)
-  agent-onboard install          Install required dependencies (portable Node.js LTS) and target app/CLI with credential-free baseline
+  agent-onboard install          Install required dependencies (portable Node.js LTS) and target app/CLI (zero user config writes)
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
-  agent-onboard configure        Configure API base URL, API Key, or default model (supports --restore)
+  agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests; supports --restore)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
   agent-onboard workspace        Open a new terminal in Desktop/AI-Workspace and launch the installed AI assistant
   agent-onboard uninstall        Restore configuration backups and completely uninstall environments installed by this tool
@@ -138,12 +138,12 @@ Options:
 func printInstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard install [选项]
 
-自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序，并初始化免 Key 平台安全底座；仅修改当前用户级目录与 PATH（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
+自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex 或 ~/.claude（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
   --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）`, `Usage: agent-onboard install [options]
 
-Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target, and initialize the credential-free platform baseline — modifying only user-level directories and PATH (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
+Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex or ~/.claude (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
   --target / --agent <name>   Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)`))
@@ -152,27 +152,27 @@ Options:
 func printConfigureHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard configure [选项]
 
-配置或还原指定 AI 助手的接入参数（写前自动备份原配置）。
+离线原样写入或还原指定 AI 助手的接入参数（零网络请求、不改写 URL，写前自动备份原配置）。
 
 选项：
   --agent <名称>         指定目标助手：codex（默认）或 claude
-  --base-url <URL>       指定 API 接口地址
-  --model <ID>           手动覆盖自动选择的默认模型
+  --base-url <URL>       指定 API 接口地址（原样写入）
+  --model <ID>           指定默认模型（可留空）
+  --auth-mode <模式>     Claude 鉴权头模式：x_api_key（默认）或 bearer
   --restore              还原首次写入前的配置备份
   --force                配合 --restore 使用，忽略手动修改校验强制还原
-  --yes                  跳过交互确认（脚本无交互运行时必需）
-  --allow-insecure-http  在 --yes 非交互模式下显式允许公网明文 http:// 接口地址`, `Usage: agent-onboard configure [options]
+  --yes                  跳过交互确认（脚本无交互运行时必需）`, `Usage: agent-onboard configure [options]
 
-Configure or restore connection settings for the specified AI assistant (automatically backs up existing config before writing).
+Write or restore connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting, automatic backup before writing).
 
 Options:
   --agent <name>         Target assistant: codex (default) or claude
-  --base-url <URL>       Specify the API base URL
-  --model <ID>           Manually override the auto-selected default model
+  --base-url <URL>       Specify the API base URL (written verbatim)
+  --model <ID>           Specify the default model (optional)
+  --auth-mode <mode>     Claude auth header mode: x_api_key (default) or bearer
   --restore              Restore the configuration backup from before the first write
   --force                Use with --restore to bypass manual-edit check and force restore
-  --yes                  Skip interactive confirmation (required for non-interactive scripts)
-  --allow-insecure-http  Explicitly allow public plaintext http:// API URLs in --yes non-interactive mode`))
+  --yes                  Skip interactive confirmation (required for non-interactive scripts)`))
 }
 
 func printVerifyHelp(w io.Writer) {

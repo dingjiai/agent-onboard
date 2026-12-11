@@ -258,7 +258,8 @@ $managedEnvNames = @(
     'AWS_ACCESS_KEY_ID',
     'AWS_SECRET_ACCESS_KEY',
     'AWS_DEFAULT_REGION',
-    'GITHUB_OUTPUT'
+    'GITHUB_OUTPUT',
+    'AGENT_ONBOARD_SKIP_PATH'
 )
 foreach ($evName in $managedEnvNames) {
     $savedEnv[$evName] = [System.Environment]::GetEnvironmentVariable($evName, 'Process')
@@ -266,6 +267,18 @@ foreach ($evName in $managedEnvNames) {
 
 $origSecProto = [Net.ServicePointManager]::SecurityProtocol
 $origWebProxy = [Net.WebRequest]::DefaultWebProxy
+$getRawUserPath = {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    try {
+        if ($null -eq $k) { return '' }
+        $v = $k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $v) { return '' }
+        return [string]$v
+    } finally {
+        if ($null -ne $k) { $k.Dispose() }
+    }
+}
+$origUserPath = & $getRawUserPath
 
 $srvListener = $null
 $srvPs = $null
@@ -291,6 +304,7 @@ try {
     $env:HOME = $sandboxProfile
     $env:LOCALAPPDATA = $sandboxLocalAppData
     $env:AGENT_ONBOARD_NO_PAUSE = '1'
+    $env:AGENT_ONBOARD_SKIP_PATH = '1'
 
     $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = if ($rawArch -eq 'ARM64') { 'arm64' } else { 'amd64' }
@@ -1352,6 +1366,11 @@ exit /b 0
         try { $edgeListener.Stop() } catch {}
         try { $edgeListener.Close() } catch {}
         try { $edgePs.Dispose() } catch {}
+    }
+
+    $finalUserPath = & $getRawUserPath
+    if ($finalUserPath -cne $origUserPath) {
+        throw "Host HKCU\Environment\Path was mutated during delivery tests! Before='$origUserPath' After='$finalUserPath'"
     }
 
     Write-Host "[$psEditionLabel] ALL 10 DELIVERY & BOOTSTRAP VERIFICATION SUITES PASSED WITH ZERO HOST TRACES!" -ForegroundColor Green

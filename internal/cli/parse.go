@@ -18,19 +18,18 @@ import (
 type CommandKind string
 
 const (
-	CommandDefault    CommandKind = "default"
-	CommandOnboarding CommandKind = "onboarding"
-	CommandHelp       CommandKind = "help"
-	CommandVersion    CommandKind = "version"
-	CommandDoctor     CommandKind = "doctor"
-	CommandInstall    CommandKind = "install"
-	CommandConfigure  CommandKind = "configure"
-	CommandVerify     CommandKind = "verify"
-	CommandWorkspace  CommandKind = "workspace"
-	CommandUninstall  CommandKind = "uninstall"
-	CommandUpdate     CommandKind = "update"
-	CommandLogin      CommandKind = "login"
-	CommandGUI        CommandKind = "gui"
+	CommandDefault   CommandKind = "default"
+	CommandHelp      CommandKind = "help"
+	CommandVersion   CommandKind = "version"
+	CommandDoctor    CommandKind = "doctor"
+	CommandInstall   CommandKind = "install"
+	CommandConfigure CommandKind = "configure"
+	CommandVerify    CommandKind = "verify"
+	CommandWorkspace CommandKind = "workspace"
+	CommandUninstall CommandKind = "uninstall"
+	CommandUpdate    CommandKind = "update"
+	CommandLogin     CommandKind = "login"
+	CommandGUI       CommandKind = "gui"
 )
 
 // Invocation is the single-pass parsed representation of CLI arguments.
@@ -103,6 +102,15 @@ var subcmdSpecs = map[string]subcmdSpec{
 		bind: bindConfigureFlags,
 		finalize: func(inv *Invocation) {
 			inv.Configure.Agent = inv.Agent
+			inv.Configure.AuthMode = strings.ToLower(strings.TrimSpace(inv.Configure.AuthMode))
+		},
+		validate: func(inv *Invocation) error {
+			switch inv.Configure.AuthMode {
+			case "", "x_api_key", "bearer":
+				return nil
+			default:
+				return flagError("configure", errors.New(i18n.T("--auth-mode 仅支持 x_api_key 或 bearer", "--auth-mode must be x_api_key or bearer")))
+			}
 		},
 	},
 	"verify": {
@@ -169,18 +177,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"gui": {
 		kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
 		finalize: func(inv *Invocation) { inv.ShowBundleHint = false },
-	},
-}
-
-var rootFlagsSpec = subcmdSpec{
-	kind: CommandOnboarding, helpCmd: CommandHelp, helpTopic: CommandDefault,
-	diagOnErr: true, excess: excessArgsConfigure,
-	bind: bindConfigureFlags,
-	finalize: func(inv *Invocation) {
-		inv.Configure.Agent = inv.Agent
-		if inv.Configure.Restore {
-			inv.Command = CommandConfigure
-		}
 	},
 }
 
@@ -265,14 +261,11 @@ func Parse(args []string) (Invocation, error) {
 
 	if len(rest) == 0 {
 		if leadingAgent != "" {
-			return Invocation{
-				Command:        CommandOnboarding,
-				Agent:          leadingAgent,
-				ForceCLI:       forceCLI,
-				EnableDiagLog:  true,
-				ShowBundleHint: true,
-				Configure:      engine.ConfigureOptions{Agent: leadingAgent},
-			}, nil
+			return errInvocation("", true, true), &ui.UserError{
+				Title: i18n.T("缺少子命令", "Missing subcommand"),
+				Cause: i18n.T("指定 --target / --agent 时需要配合具体子命令（如 install / configure / verify / login / workspace）。", "Specifying --target / --agent requires a subcommand (such as install / configure / verify / login / workspace)."),
+				Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用子命令。", "Run agent-onboard --help to see all available subcommands.")},
+			}
 		}
 		return Invocation{Command: CommandDefault, ForceCLI: forceCLI, EnableDiagLog: true, ShowBundleHint: true}, nil
 	}
@@ -309,7 +302,7 @@ func Parse(args []string) (Invocation, error) {
 		return parseWithSpec(first, leadingAgent, rest[1:], spec)
 	}
 	if strings.HasPrefix(first, "-") {
-		return parseWithSpec("agent-onboard", leadingAgent, rest, rootFlagsSpec)
+		return errInvocation("", true, true), flagError("agent-onboard", errors.New(i18n.T("顶层命令不接受配置参数，请先指定子命令（如 configure / install / verify）", "root command does not accept subcommand flags; specify a subcommand such as configure, install, or verify")))
 	}
 
 	return errInvocation("", true, true), &ui.UserError{
@@ -322,6 +315,7 @@ func Parse(args []string) (Invocation, error) {
 func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 	fs.StringVar(&inv.Configure.BaseURL, "base-url", "", "")
 	fs.StringVar(&inv.Configure.Model, "model", "", "")
+	fs.StringVar(&inv.Configure.AuthMode, "auth-mode", "", "")
 	fs.BoolVar(&inv.Configure.Yes, "yes", false, "")
 	fs.BoolVar(&inv.Configure.Restore, "restore", false, "")
 	fs.BoolVar(&inv.Configure.Force, "force", false, "")

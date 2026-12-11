@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -468,9 +467,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		if err := install.UninstallRuntimeOnly(e.AppHome, targetID, fallbackDir, fallbackPaths, st, installOpts); err != nil {
 			return err
 		}
-		if targetID == catalog.ComponentGit {
-			e.clearManagedGitBashFromClaudeSettings()
-		}
 		e.UI.OK(i18n.Tf("已卸载托管组件 %s 并清理其独占用户级 PATH。", "Uninstalled managed component %s and cleaned up its user PATH entry.", displayName))
 		return nil
 
@@ -535,25 +531,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", displayName))
 		}
 		return nil
-	}
-}
-
-func (e *Engine) clearManagedGitBashFromClaudeSettings() {
-	managedGitDir := install.RuntimeDir(e.AppHome, catalog.ComponentGit)
-	if managedGitDir == "" {
-		return
-	}
-	claudeAdapter, ok := e.registry().Get(catalog.ComponentClaudeCLI)
-	if !ok || claudeAdapter == nil {
-		return
-	}
-	deps := e.agentRuntimeDeps(claudeAdapter, nil, nil, "windows", nil)
-	w, err := claudeAdapter.Config(deps)
-	if err != nil || w == nil {
-		return
-	}
-	if cw, ok := w.(*claude.ClaudeWriter); ok {
-		_, _ = cw.ClearManagedGitBashPath(managedGitDir)
 	}
 }
 

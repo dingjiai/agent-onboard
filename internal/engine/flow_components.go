@@ -4,17 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -250,7 +246,6 @@ func (e *Engine) installComponentLocked(
 		}, updatedRep, updatedDet, iErr
 	}
 
-	e.ensureAgentBaselineAfterInstall(adapter, updatedRep, updatedDet)
 	return ComponentInstallResult{
 		ID:          id,
 		DisplayName: adapter.Meta().DisplayName,
@@ -315,10 +310,6 @@ func (e *Engine) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
 
-	if strings.EqualFold(targetOS, "windows") {
-		e.syncManagedGitBashToClaudeSettings(st)
-	}
-
 	ver := install.PinnedGitVersion
 	if rt := st.Runtimes[catalog.ComponentGit]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version
@@ -326,40 +317,6 @@ func (e *Engine) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	detail := i18n.Tf("便携版 Git 已就绪（%s）", "Portable Git ready (%s)", ver)
 	e.UI.OK(detail)
 	return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: true, Detail: detail}, nil
-}
-
-func (e *Engine) syncManagedGitBashToClaudeSettings(st *state.State) {
-	managedBash := install.GitBashPath(e.AppHome)
-	if managedBash == "" {
-		return
-	}
-	claudeAdapter, ok := e.registry().Get(catalog.ComponentClaudeCLI)
-	if !ok || claudeAdapter == nil {
-		return
-	}
-	deps := e.agentRuntimeDeps(claudeAdapter, nil, nil, "windows", nil)
-	w, err := claudeAdapter.Config(deps)
-	if err != nil || w == nil {
-		return
-	}
-	cw, ok := w.(*claude.ClaudeWriter)
-	if !ok {
-		return
-	}
-	cfgHome, hErr := claudeAdapter.ConfigHome(deps)
-	settingsExists := false
-	if hErr == nil && cfgHome != "" {
-		if _, sErr := os.Stat(filepath.Join(cfgHome, "settings.json")); sErr == nil {
-			settingsExists = true
-		}
-	}
-	if !settingsExists && (st == nil || st.Targets[catalog.ComponentClaudeCLI] == nil) {
-		return
-	}
-	if res, err := cw.EnsureGitBashPath(managedBash); err == nil && res != nil && len(res.WrittenPaths) > 0 {
-		e.recordTargetBackupDir(claudeAdapter, deps, res.BackupDir)
-		e.UI.Info(i18n.T("已自动为 Claude Code 补全便携 Git Bash 路径。", "Automatically configured portable Git Bash path for Claude Code."))
-	}
 }
 
 func (e *Engine) installManagedPwshLocked(ctx context.Context) (ComponentInstallResult, error) {

@@ -210,16 +210,19 @@ html[lang="en"] .env-k { min-width: 82px; }
             </div>
           </div>
           <details class="adv-details" id="advDetails">
-            <summary data-i18n="cfg.advSummary">▸ 高级选项（模型与传输策略）</summary>
+            <summary data-i18n="cfg.advSummary">▸ 高级选项（模型与鉴权）</summary>
             <div class="adv-body">
               <div class="field" style="gap:3px">
                 <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
                 <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
               </div>
-              <label class="row-wrap muted-xs" id="insecureWrap" style="cursor:pointer">
-                <input class="input" type="checkbox" id="chkInsecure">
-                <span data-i18n="cfg.insecureLabel">允许明文 HTTP 接口（仅限可信内网或确认风险后开启）</span>
-              </label>
+              <div class="field" id="authModeWrap" style="gap:3px" hidden>
+                <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
+                <select class="input" id="selAuthMode">
+                  <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
+                  <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
+                </select>
+              </div>
             </div>
           </details>
           <footer class="row-between" style="padding-top:2px">
@@ -470,11 +473,13 @@ html[lang="en"] .env-k { min-width: 82px; }
       'cfg.saveOverwriteBtn': '保存并覆盖配置',
       'cfg.testBtn': '⚡ 检测',
       'cfg.testTitle': '纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）',
-      'cfg.advSummary': '▸ 高级选项（模型与传输策略）',
+      'cfg.advSummary': '▸ 高级选项（模型与鉴权）',
       'cfg.modelLabel': 'Model（可选，留空自动挑选）',
       'cfg.modelPlaceholderCodex': '例如 gpt-5.4-codex',
       'cfg.modelPlaceholderClaude': '例如 claude-sonnet-4-5',
-      'cfg.insecureLabel': '允许明文 HTTP 接口（仅限可信内网或确认风险后开启）',
+      'cfg.authModeLabel': '鉴权头（Claude）',
+      'cfg.authModeXAPIKey': 'x-api-key（ANTHROPIC_API_KEY，默认）',
+      'cfg.authModeBearer': 'Bearer Token（ANTHROPIC_AUTH_TOKEN）',
       'cfg.saveBtn': '保存配置',
       'cfg.launchDefault': '打开客户端',
       'cfg.openPrefix': '打开 {name}',
@@ -509,7 +514,6 @@ html[lang="en"] .env-k { min-width: 82px; }
       'status.fillTestKey': '请先填写待测 API Key',
       'status.fillKey': '请先填写 API Key',
       'status.testingConn': '正在检测 {name} 连通性（纯内存，不改本地配置）...',
-      'status.insecureRequired': '明文 HTTP 地址需在高级选项中勾选确认',
       'status.connPass': '连通通过（{model}，{ms}ms{reply}）',
       'status.connPassNoModel': '连通通过（{ms}ms{reply}）',
       'status.replySuffix': '，回复：{text}',
@@ -517,9 +521,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'status.gatewayOkChatFail': '网关已通但大模型 {hint}{quota}',
       'status.quotaHint': '（请检查账户余额）',
       'status.connFailed': '连通性检测未通过',
-      'status.savingCfg': '正在校验并保存 {name} 配置...',
-      'status.savedCorrected': '{name} 已保存（地址已自动补全为 {url}）',
-      'status.savedOk': '{name} 配置已校验并安全保存',
+      'status.savingCfg': '正在离线保存 {name} 配置...',
+      'status.savedOk': '{name} 配置已离线保存',
       'status.saveFailed': '保存配置失败',
       'status.launching': '正在打开 {name}...',
       'status.launched': '已打开 {name}',
@@ -661,11 +664,13 @@ html[lang="en"] .env-k { min-width: 82px; }
       'cfg.saveOverwriteBtn': 'Save & Overwrite Config',
       'cfg.testBtn': '⚡ Test',
       'cfg.testTitle': 'In-memory test of connectivity, models, and chat reply (does not modify local config)',
-      'cfg.advSummary': '▸ Advanced (Model & Transport)',
+      'cfg.advSummary': '▸ Advanced (Model & Auth)',
       'cfg.modelLabel': 'Model (optional, auto-selected if empty)',
       'cfg.modelPlaceholderCodex': 'e.g. gpt-5.4-codex',
       'cfg.modelPlaceholderClaude': 'e.g. claude-sonnet-4-5',
-      'cfg.insecureLabel': 'Allow plaintext HTTP endpoint (trusted LAN only)',
+      'cfg.authModeLabel': 'Auth Header (Claude)',
+      'cfg.authModeXAPIKey': 'x-api-key (ANTHROPIC_API_KEY, default)',
+      'cfg.authModeBearer': 'Bearer Token (ANTHROPIC_AUTH_TOKEN)',
       'cfg.saveBtn': 'Save Config',
       'cfg.launchDefault': 'Open Client',
       'cfg.openPrefix': 'Open {name}',
@@ -700,7 +705,6 @@ html[lang="en"] .env-k { min-width: 82px; }
       'status.fillTestKey': 'Please enter an API Key to test',
       'status.fillKey': 'Please enter API Key first',
       'status.testingConn': 'Testing {name} connectivity (in-memory, no config written)...',
-      'status.insecureRequired': 'Enable plaintext HTTP in Advanced options to continue',
       'status.connPass': 'Connected ({model}, {ms}ms{reply})',
       'status.connPassNoModel': 'Connected ({ms}ms{reply})',
       'status.replySuffix': ', reply: {text}',
@@ -708,9 +712,8 @@ html[lang="en"] .env-k { min-width: 82px; }
       'status.gatewayOkChatFail': 'Gateway OK, model {hint}{quota}',
       'status.quotaHint': ' (check account balance)',
       'status.connFailed': 'Connectivity test failed',
-      'status.savingCfg': 'Validating and saving {name} config...',
-      'status.savedCorrected': '{name} saved (URL normalized to {url})',
-      'status.savedOk': '{name} config validated and saved',
+      'status.savingCfg': 'Saving {name} config offline...',
+      'status.savedOk': '{name} config saved offline',
       'status.saveFailed': 'Failed to save config',
       'status.launching': 'Opening {name}...',
       'status.launched': 'Opened {name}',
@@ -923,7 +926,7 @@ html[lang="en"] .env-k { min-width: 82px; }
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure', 'chkDeviceAuth'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'selAuthMode', 'chkDeviceAuth'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -1255,13 +1258,15 @@ html[lang="en"] .env-k { min-width: 82px; }
     else if (credState !== 'api_key') saveBtn.textContent = t('cfg.saveEnableBtn');
     else saveBtn.textContent = t('cfg.saveBtn');
 
+    $('authModeWrap').hidden = !isClaude;
     if (!state.dirty) {
       $('inpBaseURL').value = tg.base_url || savedProf?.base_url || '';
       $('inpAPIKey').value = '';
       $('inpModel').value = tg.model || savedProf?.model || '';
-      const prefillBase = $('inpBaseURL').value.trim().toLowerCase();
-      $('chkInsecure').checked = Boolean(savedProf?.allow_insecure_http || prefillBase.startsWith('http://'));
-      $('insecureWrap').classList.remove('insecure-hl');
+      if (isClaude) {
+        const mode = tg.auth_mode || savedProf?.auth_mode || 'x_api_key';
+        $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
+      }
     }
     $('inpAPIKey').placeholder = tg.key_configured
       ? t('cfg.apiKeyConfiguredPlaceholder')
@@ -1437,14 +1442,11 @@ html[lang="en"] .env-k { min-width: 82px; }
   $('btnActivateAPIKey').addEventListener('click', runActivateSavedAPIKey);
   $('btnRecoverAPIKey').addEventListener('click', runActivateSavedAPIKey);
 
-  ['inpBaseURL', 'inpAPIKey', 'inpModel', 'chkInsecure'].forEach((id) => {
-    $(id).addEventListener('input', () => { state.dirty = true; });
-    $(id).addEventListener('change', () => {
-      state.dirty = true;
-      if (id === 'chkInsecure' && $('chkInsecure').checked) {
-        $('insecureWrap').classList.remove('insecure-hl');
-      }
-    });
+  ['inpBaseURL', 'inpAPIKey', 'inpModel', 'selAuthMode'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', () => { state.dirty = true; });
+    el.addEventListener('change', () => { state.dirty = true; });
   });
 
   const mergeComponentUpdate = (obj, u) => {
@@ -1557,13 +1559,19 @@ html[lang="en"] .env-k { min-width: 82px; }
     } catch (_) {}
   };
 
-  const readConfigForm = (tg) => ({
-    target_id: tg.target_id,
-    base_url: $('inpBaseURL').value.trim(),
-    api_key: $('inpAPIKey').value.trim(),
-    model: $('inpModel').value.trim(),
-    allow_insecure_http: $('chkInsecure').checked,
-  });
+  const readConfigForm = (tg) => {
+    const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
+    const payload = {
+      target_id: tg.target_id,
+      base_url: $('inpBaseURL').value.trim(),
+      api_key: $('inpAPIKey').value.trim(),
+      model: $('inpModel').value.trim(),
+    };
+    if (isClaude) {
+      payload.auth_mode = $('selAuthMode').value || 'x_api_key';
+    }
+    return payload;
+  };
 
   // Diagnostic result dialog
   const diagDlg = $('diagDialog');
@@ -1942,17 +1950,17 @@ html[lang="en"] .env-k { min-width: 82px; }
     await runLocalOp(t('status.testingConn', { name: groupLabel(tg) }), async () => {
       try {
         const res = await apiPost('/api/test', form);
-        if (res.code === 'insecure_http_required') {
-          $('advDetails').open = true;
-          $('insecureWrap').classList.add('insecure-hl');
-          setStatus(res.title || t('status.insecureRequired'), 'err', false);
-          return;
-        }
-        $('insecureWrap').classList.remove('insecure-hl');
         if (res.ok) {
           if (res.url_corrected && res.base_url) {
             $('inpBaseURL').value = res.base_url;
             state.dirty = true;
+          }
+          const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
+          if (isClaude && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
+            if ($('selAuthMode').value !== res.auth_mode) {
+              $('selAuthMode').value = res.auth_mode;
+              state.dirty = true;
+            }
           }
           if (res.chat_ok) {
             const replyText = res.reply_text || res.reply || '';
@@ -1978,7 +1986,7 @@ html[lang="en"] .env-k { min-width: 82px; }
     });
   });
 
-  // Card 2 [Save Config]: Free protocol preflight + atomic backup & write
+  // Card 2 [Save Config]: Pure offline verbatim atomic backup & write (zero HTTP)
   $('btnSaveCfg').addEventListener('click', async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
@@ -1997,23 +2005,10 @@ html[lang="en"] .env-k { min-width: 82px; }
     await runLocalOp(t('status.savingCfg', { name: lbl }), async () => {
       try {
         const res = await apiPost('/api/configure', form);
-        if (res.code === 'insecure_http_required') {
-          $('advDetails').open = true;
-          $('insecureWrap').classList.add('insecure-hl');
-          setStatus(res.title || t('status.insecureRequired'), 'err', false);
-          return;
-        }
-        $('insecureWrap').classList.remove('insecure-hl');
         if (res.ok) {
           state.dirty = false;
-          if (res.url_corrected && res.base_url) {
-            $('inpBaseURL').value = res.base_url;
-          }
           await refresh(false);
-          const msg = res.url_corrected && res.base_url
-            ? t('status.savedCorrected', { name: lbl, url: res.base_url })
-            : t('status.savedOk', { name: lbl });
-          setStatus(msg, 'ok', false);
+          setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
         } else {
           setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
         }

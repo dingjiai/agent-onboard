@@ -16,7 +16,6 @@ import (
 // EngineRunner is the narrow command execution boundary between CLI parsing and Engine flows.
 type EngineRunner interface {
 	RunDefault(ctx context.Context) error
-	RunOnboarding(ctx context.Context, opts engine.ConfigureOptions) error
 	RunDoctor(ctx context.Context, opts engine.DoctorOptions) error
 	RunInstall(ctx context.Context, opts engine.InstallOptions) error
 	RunConfigure(ctx context.Context, opts engine.ConfigureOptions) error
@@ -33,10 +32,6 @@ type engineRunnerAdapter struct {
 
 func (r engineRunnerAdapter) RunDefault(ctx context.Context) error {
 	return r.eng.RunDefault(ctx)
-}
-
-func (r engineRunnerAdapter) RunOnboarding(ctx context.Context, opts engine.ConfigureOptions) error {
-	return r.eng.RunOnboarding(ctx, opts)
 }
 
 func (r engineRunnerAdapter) RunDoctor(ctx context.Context, opts engine.DoctorOptions) error {
@@ -108,12 +103,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 			return err
 		}
 		return runner.RunDefault(ctx)
-
-	case CommandOnboarding:
-		if err := a.validateResolvedAgent(inv.Configure.Agent); err != nil {
-			return err
-		}
-		return runner.RunOnboarding(ctx, inv.Configure)
 
 	case CommandDoctor:
 		if strings.TrimSpace(inv.Doctor.Agent) != "" {

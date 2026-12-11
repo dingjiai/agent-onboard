@@ -252,7 +252,7 @@ func (e *Engine) collectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 						if authSt, aErr := insp.InspectAuth(); aErr == nil {
 							inspected = true
 							snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
-							snap.BaseURL, snap.Model, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.KeyConfigured
+							snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.AuthMode, authSt.KeyConfigured
 							if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
 								snap.Configured, det.Configured = true, true
 							}
@@ -283,6 +283,7 @@ func (e *Engine) collectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 							snap.Configured = true
 							snap.BaseURL = strings.TrimSpace(cur.BaseURL)
 							snap.Model = strings.TrimSpace(cur.Model)
+							snap.AuthMode = cur.AuthMode
 							snap.KeyConfigured = strings.TrimSpace(cur.APIKey) != ""
 						}
 					}

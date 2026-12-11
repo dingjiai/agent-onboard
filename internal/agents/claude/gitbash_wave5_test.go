@@ -49,17 +49,15 @@ func TestWave5DetectGitBashRejectsWSLSystem32AndFindsManagedPortableGit(t *testi
 	}
 }
 
-func TestWave5ClaudeWriterPersistsGitBashPath(t *testing.T) {
+func TestClaudeWriterNeverWritesGitBashPath(t *testing.T) {
 	home := t.TempDir()
 	w := NewClaudeWriter(home)
-	wantBash := `C:\Users\Alice\AppData\Local\agent-onboard\runtimes\git\bin\bash.exe`
 
 	if _, err := w.Write(config.WriteOptions{
-		BaseURL:     "https://api.anthropic.com",
-		APIKey:      "sk-ant-gitbash-path-1234567890",
-		Model:       "claude-sonnet-4-5",
-		TargetOS:    "windows",
-		GitBashPath: wantBash,
+		BaseURL:  "https://api.anthropic.com/v1",
+		APIKey:   "sk-ant-gitbash-path-1234567890",
+		Model:    "claude-sonnet-4-5",
+		TargetOS: "windows",
 	}); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -68,7 +66,10 @@ func TestWave5ClaudeWriterPersistsGitBashPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadCurrent: %v", err)
 	}
-	if cur.GitBashPath != wantBash {
-		t.Fatalf("cur.GitBashPath = %q, want %q", cur.GitBashPath, wantBash)
+	if cur.GitBashPath != "" {
+		t.Fatalf("ClaudeWriter.Write must not write CLAUDE_CODE_GIT_BASH_PATH, got %q", cur.GitBashPath)
+	}
+	if cur.BaseURL != "https://api.anthropic.com/v1" {
+		t.Fatalf("ClaudeWriter.Write must preserve BaseURL verbatim, got %q", cur.BaseURL)
 	}
 }
