@@ -23,7 +23,6 @@ type EngineRunner interface {
 	RunWorkspace(ctx context.Context, agentID, clientID string) error
 	RunUninstall(ctx context.Context, opts engine.UninstallOptions) error
 	RunUpdate(ctx context.Context, opts engine.UpdateOptions) error
-	RunNetwork(ctx context.Context, opts engine.NetworkCLIOptions) error
 	RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error
 }
 
@@ -79,9 +78,6 @@ func (r engineRunnerAdapter) RunUninstall(ctx context.Context, opts engine.Unins
 
 func (r engineRunnerAdapter) RunUpdate(ctx context.Context, opts engine.UpdateOptions) error {
 	return r.eng.RunUpdate(ctx, opts)
-}
-func (r engineRunnerAdapter) RunNetwork(ctx context.Context, opts engine.NetworkCLIOptions) error {
-	return r.eng.RunNetworkCLI(ctx, opts)
 }
 func (r engineRunnerAdapter) RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error {
 	return r.eng.RunLoginCLI(ctx, opts)
@@ -160,12 +156,6 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 
 	case CommandUpdate:
 		return runner.RunUpdate(ctx, inv.Update)
-
-	case CommandNetwork:
-		if err := a.validateResolvedAgent(inv.Network.Agent, true); err != nil {
-			return err
-		}
-		return runner.RunNetwork(ctx, inv.Network)
 
 	case CommandLogin:
 		if err := a.validateResolvedAgent(inv.Login.AgentID, true); err != nil {

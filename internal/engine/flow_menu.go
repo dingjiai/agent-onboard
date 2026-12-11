@@ -84,8 +84,7 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 		{Key: "5", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant")},
 		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 还原并卸载", "Export diagnostic bundle / check updates / restore & uninstall")},
 		{Key: "7", Title: i18n.T("一键向导", "Quick Wizard"), Desc: i18n.T("新手全自动流程（体检 → 安装 → 配置）", "All-in-one guided flow (Inspect -> Install -> Configure)"), Badge: i18n.T("可选", "Optional"), BadgeStatus: ui.StatusMuted},
-		{Key: "8", Title: i18n.T("网络设置", "Network & Proxy"), Desc: i18n.T("嗅探本机代理 / 锁区检测 / 单助手绑定代理或直连", "Sniff local proxy / geo-block probe / bind per-agent proxy or direct")},
-		{Key: "9", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude")},
+		{Key: "8", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude")},
 		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard")},
 	}
 	e.UI.Menu(i18n.T("agent-onboard — AI 编程助手工作台", "agent-onboard — AI Coding Assistant Workbench"), subtitle, items)
@@ -93,8 +92,8 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 
 func (e *Engine) printModularMenuReturnHint() {
 	e.UI.Info(i18n.T(
-		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7向导 8网络 9官方登录 0退出）。",
-		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Wizard · 8 Network · 9 Login · 0 Exit).",
+		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7向导 8官方登录 0退出）。",
+		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Wizard · 8 Login · 0 Exit).",
 	))
 }
 
@@ -106,7 +105,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		choice, err := e.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-9）：", "\nEnter option number (0-9): "))
+		choice, err := e.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-8）：", "\nEnter option number (0-8): "))
 		if err != nil {
 			return nil
 		}
@@ -190,13 +189,6 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		case "8":
 			invalidAttempts = 0
-			if err := e.RunNetworkCLI(ctx, NetworkCLIOptions{}); err != nil {
-				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
-			}
-			e.printModularMenuReturnHint()
-
-		case "9":
-			invalidAttempts = 0
 			if err := e.RunLoginCLI(ctx, OfficialLoginOptions{}); err != nil {
 				ui.RenderError(e.UI.Err, err, e.UI.Secrets()...)
 			}
@@ -208,7 +200,7 @@ func (e *Engine) runModularMenu(ctx context.Context) error {
 
 		default:
 			invalidAttempts++
-			e.UI.Warn(i18n.T("请输入 0 到 9 之间的数字编号。", "Please enter a number between 0 and 9."))
+			e.UI.Warn(i18n.T("请输入 0 到 8 之间的数字编号。", "Please enter a number between 0 and 8."))
 		}
 	}
 	e.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))

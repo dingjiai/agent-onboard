@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -178,8 +177,6 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
-	mux.HandleFunc("/api/network/diagnose", s.withAuth(http.MethodPost, s.handleNetworkDiagnose))
-	mux.HandleFunc("/api/network/configure", s.withAuth(http.MethodPost, s.handleNetworkConfigure))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
@@ -753,47 +750,6 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"chat_error":       chatErr,
 		})
 	})
-}
-
-func (s *Server) handleNetworkDiagnose(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent    string `json:"agent"`
-		Mode     string `json:"mode"`
-		ProxyURL string `json:"proxy_url"`
-	}
-	if decodeOrBadRequest(w, r, &req) {
-		s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-			if diag, err := s.eng.DiagnoseAgentNetworkWithOptions(r.Context(), req.Agent, req.Mode, req.ProxyURL); err != nil {
-				writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-			} else {
-				writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "diagnosis": diag})
-			}
-		})
-	}
-}
-
-func (s *Server) handleNetworkConfigure(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Agent string `json:"agent"`
-		config.NetworkOptions
-	}
-	if decodeOrBadRequest(w, r, &req) {
-		s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-			res, err := s.eng.ConfigureAgentNetwork(r.Context(), req.Agent, req.NetworkOptions)
-			if err != nil {
-				writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-				return
-			}
-			resp := map[string]any{"ok": true}
-			if res != nil {
-				for i, warn := range res.Warnings {
-					res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
-				}
-				resp["written_paths"], resp["backup_dir"], resp["warnings"] = res.WrittenPaths, res.BackupDir, res.Warnings
-			}
-			writeJSON(rw, http.StatusOK, resp)
-		})
-	}
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

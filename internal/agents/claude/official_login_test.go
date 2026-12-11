@@ -37,12 +37,6 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
-	if _, err := w.WriteNetwork(config.NetworkOptions{
-		Mode:     config.NetworkModeProxy,
-		ProxyURL: "http://127.0.0.1:7897",
-	}); err != nil {
-		t.Fatalf("WriteNetwork failed: %v", err)
-	}
 	// Implant OAuth credentials to create CredConflict.
 	if err := os.WriteFile(filepath.Join(home, credentialsFileName), []byte(`{"claudeAiOauth":{"accessToken":"tok-official"}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -79,8 +73,8 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 			t.Fatalf("conflict key %s should be removed", removed)
 		}
 	}
-	if env["CLAUDE_CODE_GIT_BASH_PATH"] != `C:\PortableGit\bin\bash.exe` || env["HTTPS_PROXY"] != "http://127.0.0.1:7897" {
-		t.Fatalf("baseline/proxy env lost: %v", env)
+	if env["CLAUDE_CODE_GIT_BASH_PATH"] != `C:\PortableGit\bin\bash.exe` {
+		t.Fatalf("baseline env lost: %v", env)
 	}
 	if st, err := w.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
 		t.Fatalf("expected CredOfficialOAuth after prepare, got st=%+v err=%v", st, err)

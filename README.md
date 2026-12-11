@@ -28,9 +28,9 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless `540×620` native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device & registry-conflict inspection, selective component install/update/uninstall, independent client launch, per-agent network/geo-block probing, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis; terminal runs open a decoupled modular menu (`0–9`, `--cli` forces CLI mode). |
+| **Native WebView2 Workbench & Modular CLI** | Double-clicking `agent-onboard.exe` opens a frameless `540×620` native Windows WebView2 workbench (automatic Edge `--app` fallback) with read-only device & registry-conflict inspection, selective component install/update/uninstall, independent client launch, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis (`⚡ Test`); terminal runs open a decoupled modular menu (`0–8`, `--cli` forces CLI mode). |
 | **No-VPN Installation & Baseline Decoupling** | Provisions portable Node.js LTS (auto-upgraded via package `engines.node`, shared across agents), portable Git Bash on Windows (for Claude Code), `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (4-tier admin-free Microsoft CDN / winget / OpenAI CDN / Store pipeline) with multi-mirror racing & ordered failover, credential-free baseline initialization on install, and smart WinINET dead-proxy direct fallback. |
-| **Per-Agent Network & Official OAuth Login** | Silently sniffs local proxy ports (distinguishing compatible HTTP/Mixed ports from unsupported SOCKS5), probes `cdn-cgi/trace` exit regions for geo-blocking (`CN/HK/MO`), and binds per-agent `inherit` / `proxy` / `direct` (`--offline-tuning`) policies without altering system proxy. Supports official ChatGPT / Claude OAuth login (`--device-auth`, `--prepare-only`) with automatic backup & cleanup of conflicting third-party keys and read-only Windows `HKCU`/`HKLM` registry env conflict alerts. |
+| **Official OAuth Login & Registry Conflict Alerts** | Supports official ChatGPT / Claude OAuth login (`--device-auth`, `--prepare-only`) with automatic backup & cleanup of conflicting third-party keys and read-only Windows `HKCU`/`HKLM` registry env conflict alerts. |
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and updates user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
 | **Zero Surprise Billing & Two-Phase Diagnosis** | Default configuration validates your API Key using zero-cost probes: `GET /models` + zero-token `POST /responses` preflight for **Codex CLI**, and adaptive `x-api-key` / `Bearer` dual-auth `POST /v1/messages/count_tokens` (with zero-billing `POST /v1/messages` preflight fallback when `count_tokens` returns `404/405`) for **Claude Code**. Both GUI (`Test`) and CLI (`verify`) support unified two-phase in-memory diagnostics (model list + live dialogue check without mutating local files). |
@@ -102,7 +102,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--agent codex\|claude]` | Output structured, secret-free JSON diagnostics (`schema_version: 2`) |
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
 | `agent-onboard install [--agent codex\|claude]` | Install portable Node.js LTS, PortableGit Bash (when needed), and target agent CLI via multi-mirror racing & ordered failover, plus credential-free baseline setup |
-| `agent-onboard network [--agent codex\|codex-app\|claude]` | Sniff local proxies, probe official exit/geo-blocking (`--json`), or bind per-agent `--proxy <URL>` (`--no-proxy`), `--direct` (`--offline-tuning`), or `--inherit` |
 | `agent-onboard login [--agent codex\|codex-app\|claude]` | Back up & clear conflicting third-party BaseURL/API Key settings and launch official OAuth login (`--device-auth` for Codex, `--prepare-only` to clean conflicts only) |
 | `agent-onboard configure [--agent codex\|claude]` | Configure or restore target agent API Key settings (`--base-url <URL>`, `--model <ID>`, `--yes`, `--restore`, `--force`, `--allow-insecure-http`) |
 | `agent-onboard verify [--agent codex\|claude]` | Run unified two-phase connectivity diagnosis (model discovery + minimal live dialogue probe) |
@@ -128,7 +127,7 @@ cmd/agent-onboard/         Composition root, console/signal lifecycle, post-paus
 internal/
   cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
   gui/                     Loopback-only authenticated native WebView2 workbench (Edge --app fallback + embedded HTML + SSE logs)
-  engine/                  Multi-agent workflow orchestration (inspect/doctor/install/network/login/configure/verify/uninstall/update/menu)
+  engine/                  Multi-agent workflow orchestration (inspect/doctor/install/login/configure/verify/uninstall/update/menu)
   agent/                   Adapter contract, declarative Meta, and agent Registry
   agents/{codex,claude}/   Agent implementations (defaults, config writers, model selectors, Codex App & Git Bash detection)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
@@ -176,8 +175,8 @@ Before modifying `~/.codex` or `~/.claude`, `agent-onboard` runs two-phase in-me
 **Is my API Key safe? Are there built-in commercial relays or telemetry?**
 `agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
 
-**Can I use my official ChatGPT / Claude subscription instead of a third-party API Key, and bind a proxy for just one assistant?**
-Yes. Run `agent-onboard network --agent <codex|codex-app|claude>` (or use the GUI Network card) to sniff local HTTP proxy ports, check `cdn-cgi/trace` geo-blocking, and bind a per-agent proxy or direct mode without changing your system proxy. Then run `agent-onboard login` (or switch to **Official Login** in the GUI) to automatically back up & clear conflicting third-party keys and sign in via official OAuth.
+**Can I use my official ChatGPT / Claude subscription instead of a third-party API Key?**
+Yes. Run `agent-onboard login` (or switch to **Official Login** in the GUI) to automatically back up & clear conflicting third-party keys and sign in via official OAuth. `agent-onboard` automatically respects your active system proxy (or VPN) and falls back to direct connection if a dead WinINET proxy is detected.
 
 **How do I completely uninstall and restore my original configs and PATH?**
 Run `agent-onboard uninstall --all` (or `--agent codex` / `--agent claude` / `--target <id>`). Immutable first-touch `.bak` backups are restored automatically, shared portable Node.js / Git Bash runtimes are cleaned up via reference counting, and user `PATH` is reverted cleanly.

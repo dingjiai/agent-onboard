@@ -358,16 +358,16 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 
 	t.Run("StagedWrite Delete unbinds newly created file and removes empty BackupDir", func(t *testing.T) {
 		home := t.TempDir()
-		netPath := filepath.Join(home, "agent-onboard-network.json")
+		sidecarPath := filepath.Join(home, "custom-sidecar.json")
 		backupDir := filepath.Join(home, config.BackupDirName)
 
-		data := []byte("{\"mode\":\"proxy\"}\n")
+		data := []byte("{\"enabled\":true}\n")
 		if _, err := config.CommitFiles(config.CommitRequest{
 			ClientDisplayName: "Codex",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "agent-onboard-network.json",
-				TargetPath:  netPath,
+				Key:         "custom-sidecar.json",
+				TargetPath:  sidecarPath,
 				Scope:       config.ScopeConfigHome,
 				OrigExisted: false,
 				NewData:     data,
@@ -379,8 +379,8 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			ClientDisplayName: "Codex",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "agent-onboard-network.json",
-				TargetPath:  netPath,
+				Key:         "custom-sidecar.json",
+				TargetPath:  sidecarPath,
 				Scope:       config.ScopeConfigHome,
 				OrigData:    data,
 				OrigExisted: true,
@@ -393,7 +393,7 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 		if res.BackupDir != "" {
 			t.Fatalf("expected empty BackupDir after unbinding last file, got %q", res.BackupDir)
 		}
-		if _, err := os.Stat(netPath); !os.IsNotExist(err) {
+		if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
 			t.Fatalf("expected target file removed, err=%v", err)
 		}
 		if _, err := os.Stat(backupDir); !os.IsNotExist(err) {

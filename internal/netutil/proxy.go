@@ -17,7 +17,6 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
-	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 type ProxyMode string
@@ -27,10 +26,8 @@ const (
 	ProxyModeEnv         ProxyMode = "env"
 	ProxyModeWinINET     ProxyMode = "wininet"
 	ProxyModeWinINETDead ProxyMode = "wininet_dead"
-	ProxyModeExplicit    ProxyMode = "explicit"
 
-	DefaultLoopbackNoProxy = "localhost,127.0.0.1,::1"
-	proxyProbeTimeout      = 500 * time.Millisecond
+	proxyProbeTimeout = 500 * time.Millisecond
 )
 
 type ProxyConfig struct {
@@ -144,40 +141,10 @@ func ResolveProxyWith(
 	return ProxyConfig{Mode: ProxyModeDirect, Source: "direct", Alive: true}
 }
 
-func NewExplicitProxyConfig(rawProxyURL, bypass string) (ProxyConfig, error) {
-	if strings.ContainsAny(rawProxyURL, "\r\n\"\x00") || strings.ContainsAny(bypass, "\r\n\"\x00") {
-		return ProxyConfig{}, fmt.Errorf("%s", i18n.T("代理配置包含非法控制字符或引号", "proxy configuration contains illegal control characters or quotes"))
-	}
-	u, err := parseProxyURL(rawProxyURL)
-	if err != nil {
-		return ProxyConfig{}, err
-	}
-	if u == nil || u.Hostname() == "" {
-		return ProxyConfig{}, fmt.Errorf(i18n.T("无效的代理地址：%s", "invalid proxy address: %s"), redact.StripURLCredentials(strings.TrimSpace(rawProxyURL)))
-	}
-	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
-		return ProxyConfig{}, &ui.UserError{
-			Title: i18n.T("暂不支持 SOCKS5 代理协议", "SOCKS5 proxy protocol is not supported"),
-			Cause: i18n.T("AI 编程助手运行环境（Node.js / Claude Code / Codex）仅支持 HTTP/HTTPS 代理，不支持 socks5:// 或 socks5h://。", "AI coding assistant runtimes (Node.js / Claude Code / Codex) only support HTTP/HTTPS proxies and do not support socks5:// or socks5h://."),
-			Fix:   []string{i18n.T("请改用代理客户端的 HTTP/混合端口（例如 http://127.0.0.1:7897、7890、10808 或 10809）。", "Use your proxy client's HTTP/Mixed port instead (e.g. http://127.0.0.1:7897, 7890, 10808, or 10809).")},
-		}
-	}
-	norm := u.String()
-	safe := redact.StripURLCredentials(norm)
-	return ProxyConfig{
-		Mode: ProxyModeExplicit, Source: "explicit",
-		HTTPProxy: safe, HTTPSProxy: safe, Bypass: firstNonEmpty(bypass, DefaultLoopbackNoProxy), Alive: true,
-		rawHTTPProxy: norm, rawHTTPSProxy: norm,
-	}, nil
-}
-func (c ProxyConfig) RawProxyURL() string {
-	return firstNonEmpty(c.rawHTTPSProxy, c.rawHTTPProxy, c.rawAllProxy, c.HTTPSProxy, c.HTTPProxy)
-}
-
 func (c ProxyConfig) ProxyFunc() func(*http.Request) (*url.URL, error) {
 	direct := func(*http.Request) (*url.URL, error) { return nil, nil }
 	switch c.Mode {
-	case ProxyModeEnv, ProxyModeExplicit:
+	case ProxyModeEnv:
 		rawHTTP, rawHTTPS, rawAll := c.rawHTTPProxy, c.rawHTTPSProxy, c.rawAllProxy
 		if rawHTTP == "" && rawHTTPS == "" && rawAll == "" {
 			rawHTTP, rawHTTPS = c.HTTPProxy, c.HTTPSProxy
@@ -237,7 +204,7 @@ func (c ProxyConfig) CacheKey() string {
 }
 
 func (c ProxyConfig) ChildProxyEnv() []string {
-	if (c.Mode != ProxyModeWinINET && c.Mode != ProxyModeExplicit) || !c.Alive {
+	if c.Mode != ProxyModeWinINET || !c.Alive {
 		return nil
 	}
 	httpVal, httpsVal := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy), firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
@@ -258,49 +225,6 @@ func (c ProxyConfig) ChildProxyEnv() []string {
 		env = append(env, "HTTPS_PROXY="+httpsVal)
 	}
 	return append(env, "NO_PROXY="+buildChildNoProxy(c.Bypass))
-}
-
-func (c ProxyConfig) EffectiveProxyEnv() []string {
-	if !c.Alive || c.Mode == ProxyModeDirect || c.Mode == ProxyModeWinINETDead || c.Mode == "" {
-		return nil
-	}
-	rawH := firstNonEmpty(c.rawHTTPProxy, c.HTTPProxy)
-	rawHS := firstNonEmpty(c.rawHTTPSProxy, c.HTTPSProxy)
-	a := strings.TrimSpace(c.rawAllProxy)
-	var h, hs string
-	if isHTTPProxyScheme(rawH) {
-		h = rawH
-	} else if a == "" && strings.HasPrefix(strings.ToLower(rawH), "socks5") {
-		a = rawH
-	}
-	if isHTTPProxyScheme(rawHS) {
-		hs = rawHS
-	} else if a == "" && strings.HasPrefix(strings.ToLower(rawHS), "socks5") {
-		a = rawHS
-	}
-	if h == "" && isHTTPProxyScheme(a) {
-		h = a
-	}
-	if hs == "" && isHTTPProxyScheme(a) {
-		hs = a
-	}
-	if h == "" && hs == "" && a == "" {
-		return nil
-	}
-	var env []string
-	for _, kv := range [][2]string{{"HTTP_PROXY", h}, {"HTTPS_PROXY", hs}, {"ALL_PROXY", a}} {
-		if kv[1] != "" {
-			env = append(env, kv[0]+"="+kv[1])
-		}
-	}
-	env = append(env, "NO_PROXY="+buildChildNoProxy(c.Bypass))
-	isHTTP := func(s string) bool {
-		return s == "" || isHTTPProxyScheme(s)
-	}
-	if a == "" && isHTTP(h) && isHTTP(hs) {
-		env = append(env, "NODE_USE_ENV_PROXY=1")
-	}
-	return env
 }
 
 func NewTransport(cfg ProxyConfig) *http.Transport {

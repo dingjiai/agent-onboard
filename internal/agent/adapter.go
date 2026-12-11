@@ -163,9 +163,6 @@ type ConfigSnapshot struct {
 	CredentialState config.CredentialState
 	OAuthConfigured bool
 	ConflictReason  string
-	NetworkMode     config.NetworkMode
-	ProxyURL        string
-	OfflineTuning   bool
 }
 
 // DetectResult summarizes per-agent environment detection findings.

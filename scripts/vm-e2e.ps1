@@ -606,19 +606,7 @@ try {
     $verifyOut = (& $selfExe verify) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $verifyOut -notmatch '回归通过') { throw "verify 失败：$verifyOut" }
 
-    Write-Output ">>> SCENARIO 3B: NETWORK (--proxy / --json / --inherit) & LOGIN (--prepare-only) NON-INTERACTIVE REGRESSION"
-    & $selfExe network --agent codex --proxy 'http://127.0.0.1:7897'
-    if ($LASTEXITCODE -ne 0) { throw "network --proxy 失败" }
-    $netProxyJson = (& $selfExe network --agent codex --json) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $netProxyJson -notmatch '"mode"\s*:\s*"proxy"' -or $netProxyJson -notmatch '127\.0\.0\.1:7897') {
-        throw "network --json 未反映 proxy 落盘状态：$netProxyJson"
-    }
-    & $selfExe network --agent codex --inherit
-    if ($LASTEXITCODE -ne 0) { throw "network --inherit 失败" }
-    $netInheritJson = (& $selfExe network --agent codex --json) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $netInheritJson -notmatch '"mode"\s*:\s*"inherit"') {
-        throw "network --inherit 未还原为 inherit：$netInheritJson"
-    }
+    Write-Output ">>> SCENARIO 3B: LOGIN (--prepare-only) NON-INTERACTIVE REGRESSION"
     & $selfExe login --agent codex --prepare-only
     if ($LASTEXITCODE -ne 0) { throw "login --prepare-only 失败" }
     $postPrepareAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))

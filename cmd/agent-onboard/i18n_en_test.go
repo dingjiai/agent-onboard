@@ -93,7 +93,6 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		{"gui", "--help"},
 		{"doctor", "--help"},
 		{"install", "--help"},
-		{"network", "--help"},
 		{"login", "--help"},
 		{"configure", "--help"},
 		{"verify", "--help"},
@@ -310,37 +309,10 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		}
 	}
 
-	// 12. Batch 1-3 EN Zero-Han regression: network CLI, official login (prepare-only & not-installed UserError),
+	// 12. Batch 1-3 EN Zero-Han regression: official login (prepare-only & not-installed UserError),
 	// and ExportDiagnosticBundle README.txt + [REDACTED] scrubbing.
 	{
-		eng, out, errOut := newEnglishTestEngine(t, "", false)
-
-		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
-			Agent:    "codex",
-			ProxyURL: "http://127.0.0.1:7897",
-		}); err != nil {
-			t.Fatalf("RunNetworkCLI(--proxy) EN failed: %v", err)
-		}
-		assertNoHan(t, "EN network --proxy", out.String()+errOut.String())
-
-		out.Reset()
-		errOut.Reset()
-		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
-			Agent:   "codex",
-			Inherit: true,
-		}); err != nil {
-			t.Fatalf("RunNetworkCLI(--inherit) EN failed: %v", err)
-		}
-		assertNoHan(t, "EN network --inherit", out.String()+errOut.String())
-
-		if err := eng.RunNetworkCLI(context.Background(), engine.NetworkCLIOptions{
-			Agent:    "codex",
-			ProxyURL: "socks5://127.0.0.1:1080",
-		}); err == nil {
-			t.Fatal("expected SOCKS5 proxy rejection in RunNetworkCLI")
-		} else {
-			assertNoHan(t, "EN network socks5 error", renderErrToString(err))
-		}
+		eng, _, _ := newEnglishTestEngine(t, "", false)
 
 		// Official login: not-installed error path (claude has no companion desktop app) & prepare-only conflict cleanup.
 		if _, err := eng.RunOfficialLogin(context.Background(), engine.OfficialLoginOptions{

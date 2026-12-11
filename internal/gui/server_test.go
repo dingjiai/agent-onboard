@@ -889,28 +889,31 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	srv, _, codexHome := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// 0. Verify indexHTML exposes new workbench DOM IDs while preserving existing ones.
+	// 0. Verify indexHTML exposes workbench DOM IDs and excludes removed network card.
 	html := string(indexHTML)
 	for _, reqID := range []string{
-		`id="regConflictBar"`, `id="btnCopyRegCmd"`, `id="netCard"`, `id="btnNetProbe"`,
-		`id="btnSaveNet"`, `id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnCleanConflict"`,
+		`id="regConflictBar"`, `id="btnCopyRegCmd"`,
+		`id="authModeSeg"`, `id="btnOfficialLogin"`, `id="btnCleanConflict"`,
 		`id="btnLaunchClient"`, `id="cfgBadge"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
 			t.Fatalf("index.html missing expected element %s", reqID)
 		}
 	}
+	for _, removedID := range []string{`id="netCard"`, `id="btnNetProbe"`, `id="btnSaveNet"`} {
+		if strings.Contains(html, removedID) {
+			t.Fatalf("index.html must not contain removed network element %s", removedID)
+		}
+	}
 
-	// 1. Unauthorized POST to all 3 new endpoints must return 401.
-	for _, ep := range []string{"/api/network/diagnose", "/api/network/configure", "/api/login"} {
-		resp, err := client.Post(srv.BaseURL()+ep, "application/json", strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatalf("unauth POST %s: %v", ep, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("unauth %s status = %d, want 401", ep, resp.StatusCode)
-		}
+	// 1. Unauthorized POST to /api/login must return 401.
+	resp, err := client.Post(srv.BaseURL()+"/api/login", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("unauth POST /api/login: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/login status = %d, want 401", resp.StatusCode)
 	}
 
 	postJSON := func(ep string, payload any) (int, string, map[string]any) {
@@ -931,45 +934,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		return resp.StatusCode, string(raw), out
 	}
 
-	// 2. /api/network/configure rejects socks5 with structured UserError and redacts proxy password.
-	_, rawSocks, bodySocks := postJSON("/api/network/configure", map[string]any{
-		"agent":     "claude",
-		"mode":      "proxy",
-		"proxy_url": "socks5://user:supersecretpw@127.0.0.1:1080",
-	})
-	if bodySocks["ok"] != false || strings.TrimSpace(rawSocks) == "" {
-		t.Fatalf("expected socks5 error response, got %s", rawSocks)
-	}
-	if strings.Contains(rawSocks, "supersecretpw") {
-		t.Fatalf("socks5 error leaked proxy password: %s", rawSocks)
-	}
-	if _, hasTitle := bodySocks["title"]; !hasTitle {
-		t.Fatalf("expected structured UserError title for socks5, got %s", rawSocks)
-	}
-
-	// 3. /api/network/configure succeeds for HTTP proxy with password (redacted) and direct+offline_tuning.
-	_, rawProxy, bodyProxy := postJSON("/api/network/configure", map[string]any{
-		"agent":     "claude",
-		"mode":      "proxy",
-		"proxy_url": "http://alice:myproxypw99@127.0.0.1:7897",
-	})
-	if bodyProxy["ok"] != true {
-		t.Fatalf("expected proxy configure ok=true, got %s", rawProxy)
-	}
-	if strings.Contains(rawProxy, "myproxypw99") {
-		t.Fatalf("proxy configure response leaked password: %s", rawProxy)
-	}
-
-	// 3b. /api/network/diagnose returns structured diagnosis without leaking proxy password.
-	_, rawDiag, bodyDiag := postJSON("/api/network/diagnose", map[string]any{"agent": "claude"})
-	if bodyDiag["ok"] != true || bodyDiag["diagnosis"] == nil {
-		t.Fatalf("expected /api/network/diagnose ok=true, got %s", rawDiag)
-	}
-	if strings.Contains(rawDiag, "myproxypw99") {
-		t.Fatalf("diagnose response leaked proxy password: %s", rawDiag)
-	}
-
-	// 4. /api/inspect surfaces registry_conflicts, network_mode, and credential_state.
+	// 2. /api/inspect surfaces registry_conflicts and credential_state.
 	ok := true
 	srv.eng.DetectOpts.EnvAuditFn = func(_, _ string) detect.EnvAudit {
 		return detect.EnvAudit{
@@ -1002,11 +967,8 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 			claudeAg = &insp.Summary.Agents[i]
 		}
 	}
-	if claudeAg == nil || claudeAg.NetworkMode != "proxy" || len(claudeAg.RegistryConflicts) != 1 || !strings.Contains(claudeAg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
+	if claudeAg == nil || len(claudeAg.RegistryConflicts) != 1 || !strings.Contains(claudeAg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
 		t.Fatalf("unexpected claude inspect status: %+v", claudeAg)
-	}
-	if strings.Contains(claudeAg.ProxyURL, "myproxypw99") {
-		t.Fatalf("inspect leaked proxy password: %q", claudeAg.ProxyURL)
 	}
 
 	// 5. /api/login with prepare_only clears conflicting Codex API key config without launching.
@@ -1050,7 +1012,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	}
 }
 
-func TestBatch3GUIServerHardeningAndNetworkModeOverride(t *testing.T) {
+func TestBatch3GUIServerHardening(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	defer func() { _ = srv.Close() }()
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -1098,13 +1060,7 @@ func TestBatch3GUIServerHardeningAndNetworkModeOverride(t *testing.T) {
 		t.Fatalf("expected bundle_path %q to exist on disk: %v", bp, err)
 	}
 
-	// 3. /api/network/diagnose rejects mode=proxy with empty proxy_url cleanly.
-	codeDiag, rawDiag, bodyDiag := postRaw("/api/network/diagnose", `{"agent":"claude","mode":"proxy","proxy_url":""}`)
-	if codeDiag != http.StatusOK || bodyDiag["ok"] != false {
-		t.Fatalf("expected ok=false for mode=proxy with empty proxy_url, got %d: %s", codeDiag, rawDiag)
-	}
-
-	// 4. /api/shutdown returns 409 when an exclusive op is busy.
+	// 3. /api/shutdown returns 409 when an exclusive op is busy.
 	srv.opMu.Lock()
 	srv.opBusy.Store(true)
 	srv.opMu.Unlock()

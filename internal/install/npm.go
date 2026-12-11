@@ -25,10 +25,6 @@ import (
 
 const (
 	managedNodeShimMarker     = "REM agent-onboard:managed-node"
-	proxyShimBeginMarker      = "REM agent-onboard:proxy-begin"
-	proxyShimEndMarker        = "REM agent-onboard:proxy-end"
-	shProxyShimBeginMarker    = "# agent-onboard:proxy-begin"
-	shProxyShimEndMarker      = "# agent-onboard:proxy-end"
 	utf8BOM                   = "\xef\xbb\xbf"
 	npmLatestProbeTimeout     = 8 * time.Second
 	maxNpmLatestMetadataBytes = 128 << 10
@@ -516,148 +512,16 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		return nil
 	}
 
-	_, existingProxyBlock := splitProxyShimBlock(strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n"))
 	nodeRef := resolveBatchNodeRef(cmdPath, managedNodeDir)
 	managedLine := fmt.Sprintf(`IF EXIST "%s" SET "_prog=%s"`, nodeRef, nodeRef)
-	patched := buildNpmCmdShim(managedLine, existingProxyBlock, launchTail)
+	patched := buildNpmCmdShim(managedLine, launchTail)
 	if patched == string(raw) {
 		return nil
 	}
 	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
 }
 
-func SyncNpmCmdProxy(cmdPath, mode, proxyURL, noProxy string) error {
-	cmdPath = strings.TrimSpace(cmdPath)
-	raw, err := os.ReadFile(cmdPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || cmdPath == "" {
-			return nil
-		}
-		return err
-	}
-	content, normMode := strings.TrimPrefix(string(raw), utf8BOM), strings.ToLower(strings.TrimSpace(mode))
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	cleaned, _ := splitProxyShimBlock(lines)
-	var patched string
-	if normMode == "" || normMode == "inherit" {
-		if !strings.Contains(content, proxyShimBeginMarker) {
-			return nil
-		}
-		patched = strings.Join(cleaned, "\r\n")
-	} else {
-		block := []string{proxyShimBeginMarker}
-		switch normMode {
-		case "proxy":
-			cfg, err := netutil.NewExplicitProxyConfig(proxyURL, noProxy)
-			if err != nil {
-				return err
-			}
-			for _, kv := range cfg.EffectiveProxyEnv() {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					block = append(block, fmt.Sprintf(`SET "%s=%s"`, k, strings.ReplaceAll(v, "%", "%%")))
-				}
-			}
-		case "direct":
-			block = append(block, `SET "HTTP_PROXY="`, `SET "HTTPS_PROXY="`, `SET "ALL_PROXY="`, `SET "NODE_USE_ENV_PROXY="`, `SET "NO_PROXY=*"`)
-		default:
-			return fmt.Errorf(i18n.T("不支持的代理垫片模式：%q", "unsupported proxy shim mode: %q"), mode)
-		}
-		block = append(block, proxyShimEndMarker)
-		launchTail := extractNpmLaunchTail(content)
-		if launchTail == "" {
-			return fmt.Errorf(i18n.T("无法识别 npm 启动脚本格式（%s），未注入代理环境变量", "unrecognized npm launcher shim format (%s); proxy env block was not injected"), cmdPath)
-		}
-		managedLine := ""
-		if strings.Contains(content, managedNodeShimMarker) {
-			for _, line := range cleaned {
-				tr := strings.TrimSpace(line)
-				if strings.HasPrefix(strings.ToUpper(tr), `IF EXIST "`) && !strings.EqualFold(tr, `IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`) {
-					managedLine = tr
-					break
-				}
-			}
-		}
-		patched = buildNpmCmdShim(managedLine, block, launchTail)
-	}
-	if patched == string(raw) {
-		return nil
-	}
-	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
-}
-
-// SyncNpmShProxy idempotently injects or removes a LF-only proxy env block in
-// regular npm-generated POSIX shell shims (e.g. Windows Git Bash `<managedDir>/codex`).
-// Symlinks (standard on macOS/Linux) and non-#!/bin/sh files are never modified.
-func SyncNpmShProxy(shPath, mode, proxyURL, noProxy string) error {
-	shPath = strings.TrimSpace(shPath)
-	if shPath == "" {
-		return nil
-	}
-	info, err := os.Lstat(shPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-	raw, err := os.ReadFile(shPath)
-	if err != nil {
-		return err
-	}
-	content := strings.ReplaceAll(strings.TrimPrefix(string(raw), utf8BOM), "\r\n", "\n")
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 {
-		return nil
-	}
-	shebang := strings.TrimSpace(lines[0])
-	if shebang != "#!/bin/sh" && shebang != "#!/usr/bin/env sh" {
-		return nil
-	}
-	cleaned, _ := splitMarkedShimBlock(lines, shProxyShimBeginMarker, shProxyShimEndMarker)
-	normMode := strings.ToLower(strings.TrimSpace(mode))
-	var patched string
-	if normMode == "" || normMode == "inherit" {
-		if !strings.Contains(content, shProxyShimBeginMarker) {
-			return nil
-		}
-		patched = strings.Join(cleaned, "\n")
-	} else {
-		block := []string{shProxyShimBeginMarker}
-		switch normMode {
-		case "proxy":
-			cfg, err := netutil.NewExplicitProxyConfig(proxyURL, noProxy)
-			if err != nil {
-				return err
-			}
-			block = append(block, "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY NODE_USE_ENV_PROXY http_proxy https_proxy all_proxy no_proxy")
-			for _, kv := range cfg.EffectiveProxyEnv() {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					escaped := strings.ReplaceAll(v, "'", `'\''`)
-					block = append(block, fmt.Sprintf("export %s='%s'", k, escaped))
-				}
-			}
-		case "direct":
-			block = append(block, "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NODE_USE_ENV_PROXY http_proxy https_proxy all_proxy no_proxy", "export NO_PROXY='*'")
-		default:
-			return fmt.Errorf(i18n.T("不支持的代理垫片模式：%q", "unsupported proxy shim mode: %q"), mode)
-		}
-		block = append(block, shProxyShimEndMarker)
-		outLines := make([]string, 0, len(cleaned)+len(block))
-		outLines = append(outLines, cleaned[0])
-		outLines = append(outLines, block...)
-		outLines = append(outLines, cleaned[1:]...)
-		patched = strings.Join(outLines, "\n")
-	}
-	if patched == string(raw) {
-		return nil
-	}
-	return fsutil.AtomicWriteFile(shPath, []byte(patched), 0o755)
-}
-
-func buildNpmCmdShim(managedNodeLine string, proxyBlock []string, launchTail string) string {
+func buildNpmCmdShim(managedNodeLine, launchTail string) string {
 	lines := []string{
 		"@ECHO off",
 		"SETLOCAL DISABLEDELAYEDEXPANSION",
@@ -669,29 +533,8 @@ func buildNpmCmdShim(managedNodeLine string, proxyBlock []string, launchTail str
 		lines = append(lines, `SET "_prog=node"`)
 	}
 	lines = append(lines, `IF EXIST "%dp0%\node.exe" SET "_prog=%dp0%\node.exe"`)
-	lines = append(lines, proxyBlock...)
 	lines = append(lines, `"%_prog%"  `+launchTail, "")
 	return strings.Join(lines, "\r\n")
-}
-
-func splitProxyShimBlock(lines []string) (stripped, block []string) {
-	return splitMarkedShimBlock(lines, proxyShimBeginMarker, proxyShimEndMarker)
-}
-
-func splitMarkedShimBlock(lines []string, beginMarker, endMarker string) (stripped, block []string) {
-	inBlock := false
-	for _, line := range lines {
-		if tr := strings.TrimSpace(line); tr == beginMarker {
-			inBlock = true
-		}
-		if inBlock {
-			block = append(block, line)
-			inBlock = strings.TrimSpace(line) != endMarker
-		} else {
-			stripped = append(stripped, line)
-		}
-	}
-	return stripped, block
 }
 
 func extractNpmLaunchTail(content string) string {

@@ -44,8 +44,6 @@ func renderHelp(w io.Writer, topic CommandKind) {
 		printUninstallHelp(w)
 	case CommandUpdate:
 		printUpdateHelp(w)
-	case CommandNetwork:
-		printNetworkHelp(w)
 	case CommandLogin:
 		printLoginHelp(w)
 	case CommandGUI:
@@ -64,7 +62,6 @@ func printRootHelp(w io.Writer) {
   agent-onboard --cli            强制使用命令行模式（即使双击启动）
   agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
   agent-onboard install          安装便携版 Node.js/Git Bash（按需）、助手 CLI 并初始化免 Key 平台底座
-  agent-onboard network          嗅探本机代理、检测官方锁区并为单个助手绑定代理或直连
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
   agent-onboard configure        配置接口地址、API Key 或默认模型（支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
@@ -89,7 +86,6 @@ Usage:
   agent-onboard --cli            Force CLI mode (even when double-clicked)
   agent-onboard doctor           Read-only environment diagnostics (supports --json and --bundle to export a redacted diagnostic bundle)
   agent-onboard install          Install portable Node.js/Git Bash (as needed), target assistant CLI, and credential-free platform baseline
-  agent-onboard network          Sniff local proxies, probe geo-blocking, and bind per-agent proxy or direct mode
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
   agent-onboard configure        Configure API base URL, API Key, or default model (supports --restore)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
@@ -257,24 +253,6 @@ Check for and update the agent-onboard binary (enforces SHA-256 verification bef
 Options:
   --check             Check whether a newer version is available without downloading or replacing
   --manifest <URL>    Specify a custom update manifest URL`))
-}
-
-func printNetworkHelp(w io.Writer) {
-	fmt.Fprintln(w, i18n.T(`用法：agent-onboard network [选项]
-诊断单个助手的出口锁区与本机代理，或绑定独立代理/直连策略：
-  --agent <名称>     目标助手：codex / codex-app / claude
-  --proxy <URL>      绑定 HTTP/HTTPS 代理（不支持 SOCKS5）
-  --no-proxy <列表>  配合 --proxy 指定绕过列表
-  --direct           显式直连模式（可配 --offline-tuning 启用国内直连调优）
-  --inherit          恢复跟随系统默认代理
-  --json             纯 JSON 输出只读网络诊断报告`, `Usage: agent-onboard network [options]
-Diagnose per-agent exit/geo-blocking and local proxies, or bind proxy/direct mode:
-  --agent <name>     Target assistant: codex / codex-app / claude
-  --proxy <URL>      Bind HTTP/HTTPS proxy (SOCKS5 unsupported)
-  --no-proxy <list>  Optional NO_PROXY bypass list (with --proxy)
-  --direct           Force direct mode (optional --offline-tuning for domestic gateways)
-  --inherit          Restore system/terminal proxy inheritance
-  --json             Output read-only network diagnosis as pure JSON`))
 }
 
 func printLoginHelp(w io.Writer) {

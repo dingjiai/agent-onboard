@@ -54,7 +54,7 @@ func (a *Adapter) Meta() agent.Meta {
 		InstallSourceLabel: i18n.T("npm 软件源", "npm registry"),
 		MinNodeMajor:       MinNodeMajor,
 		Protocol:           provider.ProtocolOpenAIResponses,
-		SensitiveFileNames: []string{authFileName, configFileName, networkFileName},
+		SensitiveFileNames: []string{authFileName, configFileName},
 		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{codexEnvKey},
 		ConflictEnvVars:    []string{codexEnvKey, "OPENAI_BASE_URL"},

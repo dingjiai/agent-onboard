@@ -20,12 +20,6 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
-	if _, err := w.WriteNetwork(config.NetworkOptions{
-		Mode:     config.NetworkModeProxy,
-		ProxyURL: "http://127.0.0.1:7897",
-	}); err != nil {
-		t.Fatalf("WriteNetwork failed: %v", err)
-	}
 
 	// Add unrelated user mcp_servers to config.toml and implant OAuth tokens into auth.json (CredConflict).
 	cfgPath := filepath.Join(home, configFileName)
@@ -65,11 +59,6 @@ func TestCodexPrepareOfficialLoginConflictToOAuthAndIdempotent(t *testing.T) {
 	}
 	if _, ok := doc2["mcp_servers"].(map[string]any); !ok {
 		t.Fatalf("mcp_servers lost: %v", doc2)
-	}
-
-	// Verify agent-onboard-network.json untouched.
-	if netSt, err := w.ReadNetwork(); err != nil || netSt.Mode != config.NetworkModeProxy || netSt.ProxyURL != "http://127.0.0.1:7897" {
-		t.Fatalf("network config lost: st=%+v err=%v", netSt, err)
 	}
 
 	// Verify auth.json cleaned, tokens preserved, auth_mode restored to chatgpt, InspectAuth -> CredOfficialOAuth.

@@ -28,9 +28,9 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备与注册表冲突检测、按需安装/更新/单项卸载、独立启动客户端、单助手网络测速/锁区探测、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断；支持无状态中英双语（`zh-CN` / `en`）自动切换，终端内运行提供模块化主菜单（`0–9`，`--cli` 可强制终端模式）。 |
+| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），支持只读设备与注册表冲突检测、按需安装/更新/单项卸载、独立启动客户端、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断（`⚡ 检测`）；支持无状态中英双语（`zh-CN` / `en`）自动切换，终端内运行提供模块化主菜单（`0–8`，`--cli` 可强制终端模式）。 |
 | **免翻墙极速安装 & 底座解耦初始化** | 通过多源并发镜像竞速与有序故障切换按需安装便携版 Node.js LTS（按包 `engines.node` 自动升级并多助手共享）、Windows 便携版 Git Bash（供 Claude Code 使用）、`@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（微软官方 CDN / winget / OpenAI CDN / Store 4 级免管理员自动安装），安装即完成无凭证平台底座初始化，并智能识别 WinINET 失效代理自动直连回退。 |
-| **单助手网络通道 & 官方 OAuth 账号登录** | 静默嗅探本机代理端口（自动区分可用 HTTP/混合端口与不兼容 SOCKS5）、通过 `cdn-cgi/trace` 探测官方出口与锁区（`CN/HK/MO`），支持按单个助手绑定 `inherit` / `proxy` / `direct`（含 `--offline-tuning`）且不改系统全局代理；支持 ChatGPT / Claude 官方 OAuth 登录（`--device-auth`、`--prepare-only`），自动备份清理冲突第三方 Key 并提供只读 Windows `HKCU`/`HKLM` 注册表冲突告警与一键复制清理命令。 |
+| **官方 OAuth 登录 & 注册表冲突告警** | 支持 ChatGPT / Claude 官方 OAuth 登录（`--device-auth`、`--prepare-only`），自动备份清理冲突第三方 Key 并提供只读 Windows `HKCU`/`HKLM` 注册表冲突告警与一键复制清理命令。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
@@ -102,7 +102,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--agent codex\|claude]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 2`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
 | `agent-onboard install [--agent codex\|claude]` | 通过多源并发镜像竞速与有序故障切换在用户目录安装便携版 Node.js LTS、PortableGit Bash（按需）与目标助手 CLI，并自动初始化无凭证平台底座 |
-| `agent-onboard network [--agent codex\|codex-app\|claude]` | 嗅探本机代理、探测官方出口与锁区（支持 `--json`），或为单个助手绑定 `--proxy <URL>`（`--no-proxy`）、`--direct`（`--offline-tuning`）与 `--inherit` |
 | `agent-onboard login [--agent codex\|codex-app\|claude]` | 自动备份清理冲突的第三方 BaseURL/API Key 并启动官方 OAuth 登录（Codex 支持 `--device-auth`，`--prepare-only` 仅清理冲突） |
 | `agent-onboard configure [--agent codex\|claude]` | 配置或恢复目标助手 API Key 设置（`--base-url`、`--model`、`--yes`、`--restore`、`--force`、`--allow-insecure-http`） |
 | `agent-onboard verify [--agent codex\|claude]` | 执行统一两阶段连通性诊断（可用模型探测 + 极小额真实对话验活） |
@@ -128,7 +127,7 @@ cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI
 internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
   gui/                     本地回环鉴权原生 WebView2 图形工作台（Edge --app 兜底 + 内嵌页面 + SSE 实时日志）
-  engine/                  多助手工作流编排（inspect/doctor/install/network/login/configure/verify/uninstall/update/模块化菜单）
+  engine/                  多助手工作流编排（inspect/doctor/install/login/configure/verify/uninstall/update/模块化菜单）
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude}/   对称助手实现（默认规则、配置读写、模型选择、Codex App / Git Bash 检测）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
@@ -137,7 +136,7 @@ internal/
   detect/                  助手无关的只读系统、代理、时钟、镜像连通性与压缩包预览检测
   provider/ & verify/      BaseURL 传输安全分级、OpenAI/Anthropic 双鉴权零扣费预检、真实对话验活探针
   diagbundle/              白名单采集、凭据与路径统一脱敏的诊断 .zip 导出器
-  download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、配额保护 ZIP 解压、本机代理嗅探、锁区探针、WinINET 与 NO_PROXY
+  download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、配额保护 ZIP 解压、多源并发镜像竞速、WinINET 死代理回退与 NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、引用计数 v2 状态存储
   i18n/                    无状态中英双语（zh-CN / en）自动检测与文案目录
   ui/, fsutil/, redact/    中英双语终端交互与 UserError、原子写/文件锁/目录围栏、全仓唯一脱敏底座
@@ -176,8 +175,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 **API Key 安全吗？是否内置商业中转或遥测？**
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
 
-**可以直接使用官方 ChatGPT / Claude 订阅账号登录，或只为单个助手绑定代理吗？**
-可以。运行 `agent-onboard network --agent <codex|codex-app|claude>`（或在图形工作台「网络通道」卡片）即可静默嗅探本机 HTTP 代理端口、检测 `cdn-cgi/trace` 官方锁区，并仅对单个助手绑定独立代理或直连模式（不影响系统全局代理）；随后运行 `agent-onboard login`（或在图形工作台切换到「官方账号登录」）即可自动备份清理冲突的第三方密钥并拉起官方 OAuth 登录。
+**可以直接使用官方 ChatGPT / Claude 订阅账号登录吗？**
+可以。运行 `agent-onboard login`（或在图形工作台切换到「官方账号登录」）即可自动备份清理冲突的第三方密钥并拉起官方 OAuth 登录；工具自动识别已开启的系统代理（并在检测到死代理时自动回退直连）。
 
 **如何彻底卸载并还原原始配置与环境变量？**
 运行 `agent-onboard uninstall --all`（或 `--agent codex` / `--agent claude` / `--target <id>`）。程序会自动还原首次修改前的 `.bak` 不可变备份，按引用计数清理共享便携版 Node.js / Git Bash，并精确恢复用户 `PATH`。

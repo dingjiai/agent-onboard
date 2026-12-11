@@ -1267,7 +1267,7 @@ exit /b 0
         }
     }
     $workerJsText = [System.IO.File]::ReadAllText($workerJsPath, [System.Text.Encoding]::UTF8)
-    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'agent-onboard network', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
+    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
         if ($workerJsText.IndexOf($workerMarker, [System.StringComparison]::Ordinal) -lt 0) {
             throw "web/worker.js missing required contract marker '$workerMarker'."
         }

@@ -185,8 +185,6 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			if err := e.restoreAdaptersBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
 			}
-		} else if singleAdapter != nil {
-			e.cleanupPrivateNetworkSidecar(singleAdapter)
 		}
 
 		installOpts := install.UninstallOptions{
@@ -286,7 +284,6 @@ func (e *Engine) restoreAdaptersBackups(adapters []agent.Adapter, st *state.Stat
 		if err := item.writer.Restore(restoreOpts); err != nil {
 			return err
 		}
-		e.syncManagedAgentLauncherProxy(item.adapter)
 		e.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
 	}
 	return nil
@@ -440,8 +437,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			if err := e.restoreAdaptersBackups([]agent.Adapter{cliAdapter}, st, config.RestoreOptions{Force: opts.Force}); err != nil {
 				return err
 			}
-		} else {
-			e.cleanupPrivateNetworkSidecar(cliAdapter)
 		}
 		if mdir := e.managedInstallDirForAdapter(cliAdapter); mdir != "" {
 			if info, sErr := os.Stat(mdir); sErr == nil && info.IsDir() {
@@ -500,20 +495,6 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	}
 
 	return nil
-}
-
-func (e *Engine) cleanupPrivateNetworkSidecar(adapter agent.Adapter) {
-	if adapter == nil || adapter.Meta().ID != "codex" {
-		return
-	}
-	deps := e.agentRuntimeDeps(adapter, nil, nil, e.resolvedTargetOS(nil), nil)
-	w, err := adapter.Config(deps)
-	if err != nil || w == nil {
-		return
-	}
-	if nc, ok := w.(config.NetworkConfigurator); ok {
-		_, _ = nc.WriteNetwork(config.NetworkOptions{Mode: config.NetworkModeInherit})
-	}
 }
 
 func hasOtherInstalledClientVariant(summary *DeviceSummary, agentID, removingClientID string) bool {

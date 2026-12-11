@@ -512,7 +512,6 @@ func (e *Engine) runInstallForAgent(
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
 		return rep, det, err
 	}
-	e.syncManagedAgentLauncherProxy(adapter)
 
 	if needInstall {
 		ag := st.EnsureAgent(meta.ID)

@@ -175,7 +175,7 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 	rankedModels, modelCount := rankAndCapModels(prepared.adapter, prepared.prep.models, maxDiagnosticModels)
 
 	targetOS := e.resolvedTargetOS(nil)
-	proxyCfg := e.resolveEffectiveAgentProxy(ctx, prepared.adapter, targetOS)
+	proxyCfg := e.resolveProxy(ctx)
 	verifyClient := e.httpClientFor(30*time.Second, proxyCfg)
 	verifyDeps := e.agentRuntimeDeps(prepared.adapter, verifyClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 
@@ -385,7 +385,6 @@ func (e *Engine) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
 		return false, err
 	}
-	e.syncManagedAgentLauncherProxy(adapter)
 	st, stErr := e.loadOrRecoverState()
 	if stErr != nil {
 		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
@@ -434,7 +433,7 @@ func (e *Engine) prepareConfigurationWithSecret(
 	meta := adapter.Meta()
 	targetOS := e.resolvedTargetOS(nil)
 
-	proxyCfg := e.resolveEffectiveAgentProxy(ctx, adapter, targetOS)
+	proxyCfg := e.resolveProxy(ctx)
 	probeClient := e.httpClientFor(15*time.Second, proxyCfg)
 	deps := e.agentRuntimeDeps(adapter, probeClient, proxyConfigPtr(proxyCfg), targetOS, nil)
 

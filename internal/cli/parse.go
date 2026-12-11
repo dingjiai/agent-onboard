@@ -28,7 +28,6 @@ const (
 	CommandWorkspace  CommandKind = "workspace"
 	CommandUninstall  CommandKind = "uninstall"
 	CommandUpdate     CommandKind = "update"
-	CommandNetwork    CommandKind = "network"
 	CommandLogin      CommandKind = "login"
 	CommandGUI        CommandKind = "gui"
 )
@@ -52,7 +51,6 @@ type Invocation struct {
 	Verify    engine.VerifyOptions
 	Uninstall engine.UninstallOptions
 	Update    engine.UpdateOptions
-	Network   engine.NetworkCLIOptions
 	Login     engine.OfficialLoginOptions
 }
 
@@ -147,24 +145,6 @@ var subcmdSpecs = map[string]subcmdSpec{
 			fs.StringVar(&inv.Update.ManifestURL, "manifest", "", "")
 		},
 	},
-	"network": {
-		kind: CommandNetwork, diagOnErr: true, excess: excessArgsSubcommand,
-		bind: func(fs *flag.FlagSet, inv *Invocation) {
-			var compatYes bool
-			fs.Var(&nonEmptyStringFlag{target: &inv.Network.ProxyURL, name: "--proxy"}, "proxy", "")
-			fs.StringVar(&inv.Network.NoProxy, "no-proxy", "", "")
-			fs.BoolVar(&inv.Network.Direct, "direct", false, "")
-			fs.BoolVar(&inv.Network.OfflineTuning, "offline-tuning", false, "")
-			fs.BoolVar(&inv.Network.Inherit, "inherit", false, "")
-			fs.BoolVar(&inv.Network.JSON, "json", false, "")
-			fs.BoolVar(&compatYes, "yes", false, "")
-		},
-		finalize: func(inv *Invocation) {
-			inv.Network.Agent, inv.Network.ProxyURL, inv.Network.NoProxy = inv.Agent, strings.TrimSpace(inv.Network.ProxyURL), strings.TrimSpace(inv.Network.NoProxy)
-			inv.JSONMode, inv.EnableDiagLog, inv.ShowBundleHint = inv.Network.JSON, !inv.Network.JSON, !inv.Network.JSON
-		},
-		validate: validateNetworkInvocation,
-	},
 	"login": {
 		kind: CommandLogin, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
@@ -238,44 +218,6 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 		}
 	}
 	return inv, nil
-}
-
-type nonEmptyStringFlag struct {
-	target *string
-	name   string
-}
-
-func (f *nonEmptyStringFlag) String() string {
-	if f == nil || f.target == nil {
-		return ""
-	}
-	return *f.target
-}
-
-func (f *nonEmptyStringFlag) Set(raw string) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return errors.New(i18n.Tf("%s 参数值不能为空", "%s value cannot be empty", f.name))
-	}
-	*f.target = trimmed
-	return nil
-}
-
-func validateNetworkInvocation(inv *Invocation) error {
-	n, hasProxy := inv.Network, inv.Network.ProxyURL != ""
-	if (hasProxy && (n.Direct || n.Inherit)) || (n.Direct && n.Inherit) {
-		return flagError("network", errors.New(i18n.T("--proxy、--direct 与 --inherit 最多只能指定其一", "at most one of --proxy, --direct, and --inherit may be specified")))
-	}
-	if n.OfflineTuning && !n.Direct {
-		return flagError("network", errors.New(i18n.T("--offline-tuning 仅允许配合 --direct 使用", "--offline-tuning can only be used with --direct")))
-	}
-	if n.NoProxy != "" && !hasProxy {
-		return flagError("network", errors.New(i18n.T("--no-proxy 仅允许配合 --proxy 使用", "--no-proxy can only be used with --proxy")))
-	}
-	if n.JSON && (hasProxy || n.Direct || n.Inherit || n.NoProxy != "" || n.OfflineTuning) {
-		return flagError("network", errors.New(i18n.T("--json 不能与网络写入参数同时使用", "--json cannot be combined with network write flags")))
-	}
-	return nil
 }
 
 func helpInvocation(cmd, topic CommandKind) Invocation {

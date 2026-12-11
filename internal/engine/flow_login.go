@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,11 +14,57 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const officialLoginProbeTimeout = 2500 * time.Millisecond
+
+var (
+	networkProbeFn   = netutil.ProbeEndpoint
+	defaultProbeURLs = map[string][2]string{
+		"codex":  {"https://chatgpt.com/cdn-cgi/trace", "https://api.openai.com/cdn-cgi/trace"},
+		"claude": {"https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"},
+	}
+)
+
+func (e *Engine) resolveLoginAdapter(agentID string) (agent.Adapter, error) {
+	if a, _, ok := e.lookupCompanion(strings.ToLower(strings.TrimSpace(agentID))); ok && a != nil {
+		return a, nil
+	}
+	return e.lookupAgent(agentID)
+}
+
+func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (string, bool, error) {
+	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
+		if _, _, ok := e.lookupCompanion(explicit); ok {
+			return explicit, true, nil
+		}
+		a, err := e.lookupAgent(explicit)
+		if err != nil {
+			return "", false, err
+		}
+		return a.Meta().ID, true, nil
+	}
+	if all := e.registry().List(); !silentJSON && e.UI.IsTTY() && len(all) >= 2 {
+		parts := make([]string, len(all)+1)
+		for i, a := range all {
+			parts[i] = fmt.Sprintf("[%d] %s", i+1, a.Meta().DisplayName)
+		}
+		parts[len(all)] = i18n.T("[0] 返回", "[0] Back")
+		e.UI.Println(i18n.T("\n请选择目标助手：", "\nSelect target assistant: ") + strings.Join(parts, "   "))
+		if idx, _, eof := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all)); !eof && idx > 0 {
+			return all[idx-1].Meta().ID, true, nil
+		}
+		return "", false, nil
+	}
+	a, err := e.resolveTargetAgent("", !silentJSON)
+	if err != nil {
+		return "", false, err
+	}
+	return a.Meta().ID, true, nil
+}
 
 type OfficialLoginOptions struct {
 	AgentID          string
@@ -42,7 +89,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	if err := e.ensureDefaults(); err != nil {
 		return nil, err
 	}
-	adapter, err := e.resolveNetworkAdapter(opts.AgentID)
+	adapter, err := e.resolveLoginAdapter(opts.AgentID)
 	if err != nil {
 		return nil, err
 	}
@@ -268,13 +315,12 @@ func (e *Engine) appendOfficialLoginWarnings(ctx context.Context, adapter agent.
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, officialLoginProbeTimeout)
 	defer cancel()
-	_, netSt, _ := e.readAgentNetwork(adapter, targetOS)
 	traceURL := defaultProbeURLs[adapter.Meta().ID][0]
 	if traceURL == "" {
 		traceURL = defaultProbeURLs["codex"][0]
 	}
-	if pr := networkProbeFn(probeCtx, traceURL, e.effectiveAgentProxy(probeCtx, netSt), true); !pr.Reachable {
-		warn(i18n.T("当前网络暂时无法直达官方登录域名，如登录失败请为该助手绑定本地 HTTP 代理（仍将尝试继续登录）。", "Cannot reach the official login domain directly; bind a local HTTP proxy for this assistant if login fails (continuing anyway)."))
+	if pr := networkProbeFn(probeCtx, traceURL, e.resolveProxy(probeCtx), true); !pr.Reachable {
+		warn(i18n.T("当前网络暂时无法直达官方登录域名，如登录失败请先开启 VPN 或系统代理（仍将尝试继续登录）。", "Cannot reach the official login domain directly; enable your VPN or system proxy if login fails (continuing anyway)."))
 	} else if pr.GeoBlocked {
 		warn(i18n.Tf("当前出口地区为 %s，官方账号可能触发 403 unsupported_country_region_territory，建议将代理节点切换至 US/JP/SG（仍将尝试继续登录）。", "Current exit region is %s, which may trigger 403 unsupported_country_region_territory; switch your proxy to US/JP/SG (continuing anyway).", pr.ExitLoc))
 	}

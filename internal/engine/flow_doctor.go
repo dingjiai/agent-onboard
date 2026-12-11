@@ -229,11 +229,6 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 							}
 						}
 					}
-					if nc, ok := w.(config.NetworkConfigurator); ok {
-						if netSt, nErr := nc.ReadNetwork(); nErr == nil {
-							snap.NetworkMode, snap.ProxyURL, snap.OfflineTuning = netSt.Mode, netSt.ProxyURL, netSt.OfflineTuning
-						}
-					}
 					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
 						if strings.TrimSpace(cur.APIKey) != "" && e.UI != nil {
 							e.UI.RegisterSecret(cur.APIKey)
@@ -289,9 +284,6 @@ func (e *Engine) collectDoctor(ctx context.Context, opts DoctorOptions) (*detect
 			agRep.CredentialState = string(det.ConfigSnapshot.CredentialState)
 			agRep.OAuthConfigured = det.ConfigSnapshot.OAuthConfigured
 			agRep.ConflictReason = det.ConfigSnapshot.ConflictReason
-			agRep.NetworkMode = string(det.ConfigSnapshot.NetworkMode)
-			agRep.ProxyURL = det.ConfigSnapshot.ProxyURL
-			agRep.OfflineTuning = det.ConfigSnapshot.OfflineTuning
 			agRep.HasBackup = det.ConfigSnapshot.HasBackup
 		}
 		rep.Agents[id] = agRep

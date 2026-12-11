@@ -18,11 +18,29 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+func newLoginTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	winOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	return testEngineBuilder(t, func(e *Engine) {
+		e.SetAgentHome("codex", filepath.Join(t.TempDir(), "codex"))
+		e.SetAgentHome("claude", filepath.Join(t.TempDir(), "claude"))
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{
+			AppHome:    e.AppHome,
+			OSOverride: &winOS,
+			FreeDiskFn: func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
+	})
+}
+
 func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
-	eng := newNetworkTestEngine(t)
+	eng := newLoginTestEngine(t)
 	t.Setenv("OPENAI_API_KEY", "sk-parent-stale-key")
 
 	// Mock installed codex CLI + HK geo-blocked trace server + registry env conflicts.
@@ -54,14 +72,19 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 		"claude": {traceSrv.URL, traceSrv.URL},
 	}
 
-	// Pre-configure third-party API key + per-agent proxy.
+	// Pre-configure third-party API key and alive WinINET system proxy.
 	cw := codex.NewCodexWriter(eng.AgentHomes["codex"])
 	if _, err := cw.Write(config.WriteOptions{BaseURL: "https://relay.example.com/v1", APIKey: "sk-relay", Model: "gpt-5.4", TargetOS: "windows"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cw.WriteNetwork(config.NetworkOptions{Mode: config.NetworkModeProxy, ProxyURL: "http://127.0.0.1:7897"}); err != nil {
-		t.Fatal(err)
+	winProxy := netutil.ProxyConfig{
+		Mode:       netutil.ProxyModeWinINET,
+		Source:     "wininet",
+		HTTPProxy:  "http://127.0.0.1:7897",
+		HTTPSProxy: "http://127.0.0.1:7897",
+		Alive:      true,
 	}
+	eng.ProxyOverride = &winProxy
 
 	var gotBin string
 	var gotArgs, gotEnv []string
@@ -103,7 +126,7 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 }
 
 func TestRunOfficialLoginClaudeAuthLoginAndEnvStripping(t *testing.T) {
-	eng := newNetworkTestEngine(t)
+	eng := newLoginTestEngine(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-parent-stale")
 	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 		if name == "claude" {
@@ -116,9 +139,14 @@ func TestRunOfficialLoginClaudeAuthLoginAndEnvStripping(t *testing.T) {
 	if _, err := cw.Write(config.WriteOptions{BaseURL: "https://relay.example.com", APIKey: "sk-ant-relay", Model: "deepseek-chat", TargetOS: "windows"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cw.WriteNetwork(config.NetworkOptions{Mode: config.NetworkModeProxy, ProxyURL: "http://127.0.0.1:7890"}); err != nil {
-		t.Fatal(err)
+	winProxy := netutil.ProxyConfig{
+		Mode:       netutil.ProxyModeWinINET,
+		Source:     "wininet",
+		HTTPProxy:  "http://127.0.0.1:7890",
+		HTTPSProxy: "http://127.0.0.1:7890",
+		Alive:      true,
 	}
+	eng.ProxyOverride = &winProxy
 
 	var gotArgs, gotEnv []string
 	eng.LoginExecFn = func(_ context.Context, _ string, args, env []string) error {
@@ -149,7 +177,7 @@ func TestRunOfficialLoginClaudeAuthLoginAndEnvStripping(t *testing.T) {
 }
 
 func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
-	eng := newNetworkTestEngine(t)
+	eng := newLoginTestEngine(t)
 	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return t.TempDir(), nil }}
 	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 		if name == "codex" {
@@ -241,7 +269,7 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 }
 
 func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
-	eng := newNetworkTestEngine(t)
+	eng := newLoginTestEngine(t)
 	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 		if name == "claude" {
 			return `C:\managed\claude.cmd`, "1.0.0", true
@@ -281,7 +309,7 @@ func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
 }
 
 func TestRunLoginCLINonTTYGuard(t *testing.T) {
-	eng := newNetworkTestEngine(t)
+	eng := newLoginTestEngine(t)
 	if err := eng.RunLoginCLI(context.Background(), OfficialLoginOptions{AgentID: "codex"}); err == nil {
 		t.Fatal("expected non-TTY RunLoginCLI without --prepare-only to fail fast")
 	}

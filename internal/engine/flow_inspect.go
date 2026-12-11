@@ -102,9 +102,6 @@ type AgentConfigStatus struct {
 	CredentialState   config.CredentialState `json:"credential_state,omitempty"`
 	OAuthConfigured   bool                   `json:"oauth_configured,omitempty"`
 	ConflictReason    string                 `json:"conflict_reason,omitempty"`
-	NetworkMode       config.NetworkMode     `json:"network_mode,omitempty"`
-	ProxyURL          string                 `json:"proxy_url,omitempty"`
-	OfflineTuning     bool                   `json:"offline_tuning,omitempty"`
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
 	HasBackup         bool                   `json:"has_backup"`
@@ -236,9 +233,6 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 				st.CredentialState = snap.CredentialState
 				st.OAuthConfigured = snap.OAuthConfigured
 				st.ConflictReason = snap.ConflictReason
-				st.NetworkMode = snap.NetworkMode
-				st.ProxyURL = snap.ProxyURL
-				st.OfflineTuning = snap.OfflineTuning
 			}
 		}
 		if st.CompanionFound && st.CompanionVersion == "" {
@@ -764,7 +758,7 @@ func (e *Engine) RenderDeviceSummary(summary *DeviceSummary, showAdvanced bool) 
 
 	e.UI.CardStart(i18n.T("设备环境检测（纯只读）", "Device Environment (Read-Only)"))
 	for _, ag := range summary.Agents {
-		rows = append(rows, buildAgentAuthNetworkRow(ag))
+		rows = append(rows, buildAgentAuthRow(ag))
 	}
 	e.UI.CardRows(rows)
 	e.UI.CardEnd()
@@ -860,7 +854,7 @@ func formatRegistryConflicts(items []RegistryConflictItem) (namesStr, cmdsStr, a
 	return strings.Join(names, ", "), "\n  " + strings.Join(cmds, "\n  "), adminHint
 }
 
-func buildAgentAuthNetworkRow(ag AgentConfigStatus) ui.CardRow {
+func buildAgentAuthRow(ag AgentConfigStatus) ui.CardRow {
 	auth, st := i18n.T("未配置", "Unconfigured"), ui.StatusMuted
 	if ag.CredentialState == config.CredOfficialOAuth {
 		auth, st = i18n.T("官方 OAuth", "Official OAuth"), ui.StatusOK
@@ -869,16 +863,10 @@ func buildAgentAuthNetworkRow(ag AgentConfigStatus) ui.CardRow {
 	} else if ag.CredentialState == config.CredConflict {
 		auth, st = i18n.T("双凭证冲突", "Auth Conflict"), ui.StatusWarn
 	}
-	netLbl := i18n.T("跟随系统", "Inherit")
-	if ag.NetworkMode == config.NetworkModeProxy {
-		netLbl = i18n.Tf("独立代理 (%s)", "Proxy (%s)", ag.ProxyURL)
-	} else if ag.NetworkMode == config.NetworkModeDirect {
-		netLbl = i18n.T("直连", "Direct")
-	}
 	if len(ag.RegistryConflicts) > 0 && st != ui.StatusFail {
 		st = ui.StatusWarn
 	}
-	return ui.CardRow{Label: ag.ShortName + i18n.T(" 认证/网络", " Auth/Net"), Value: auth + " · " + netLbl, Status: st, Subtext: ag.ConflictReason}
+	return ui.CardRow{Label: ag.ShortName + i18n.T(" 认证状态", " Auth"), Value: auth, Status: st, Subtext: ag.ConflictReason}
 }
 
 func buildClientSummaryCardRow(cl AgentClientStatus, rich bool) ui.CardRow {
