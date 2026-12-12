@@ -59,6 +59,10 @@
     updatesChecked: false,
     diagTesting: false,
     activeInstallBtn: '',
+    auditRunning: false,
+    auditDiagCtx: null,
+    auditZoomMax: false,
+    auditAppOrigSize: null,
   };
 
   const updateKeyVisUI = () => {
@@ -114,7 +118,7 @@
   });
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('auditDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
       e.preventDefault();
       setView('main');
     }
@@ -212,6 +216,10 @@
       dl.textContent = dl.textContent ? `${dl.textContent}\n${line}` : line;
       dl.scrollTop = dl.scrollHeight;
     }
+    if (state.auditRunning && $('auditDialog')?.open) {
+      const clean = String(line).replace(/^[•\s]+/, '').trim();
+      if (clean && /\[[0-9]+\/[0-9]+\]/.test(clean)) $('auditVerdictSummary').textContent = clean;
+    }
     if (state.activeInstallBtn) {
       const clean = String(line).replace(/^[•\s]+/, '').trim();
       if (clean) {
@@ -233,10 +241,10 @@
     const locked = busy || exiting;
     state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'chkAuditLongCtx'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -1182,11 +1190,12 @@
     return { ok: false, status: resp.status, error: raw ? raw.trim().slice(0, 200) : `HTTP ${resp.status}` };
   };
   const apiGet = async (path) => parseAPIResp(await fetch(path, { credentials: 'same-origin' }));
-  const apiPost = async (path, body) => parseAPIResp(await fetch(path, {
+  const apiPost = async (path, body, signal) => parseAPIResp(await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
+    signal,
   }));
 
   const refresh = async (checkUpdates = false) => {
@@ -1306,6 +1315,8 @@
     $('diagLiveLog').hidden = false;
     $('diagResultBody').hidden = true;
     $('btnCloseDiag').disabled = true;
+    if ($('diagAuditWrap')) $('diagAuditWrap').hidden = true;
+    state.auditDiagCtx = null;
     if (!diagDlg.open) diagDlg.showModal();
   };
 
@@ -1354,6 +1365,15 @@
     state.lastDiagTestedModel = testedModel;
     const codexActions = $('diagCodexActions');
     if (codexActions) codexActions.hidden = !(isCodex && models.length > 0);
+    const canAudit = Boolean(res.ok && res.chat_ok === true);
+    state.auditDiagCtx = canAudit ? {
+      target_id: tg?.target_id || '',
+      base_url: res.base_url || $('inpBaseURL').value.trim(),
+      auth_mode: res.auth_mode || $('selAuthMode').value || '',
+      models: models.slice(),
+      tested_model: testedModel,
+    } : null;
+    if ($('diagAuditWrap')) $('diagAuditWrap').hidden = !canAudit;
     const activeModel = $('inpModel').value.trim() || testedModel;
     if (models.length > 0) {
       $('diagModelsLabel').textContent = t('diag.modelsCount', { total });
@@ -1394,6 +1414,8 @@
     $('diagResultBody').hidden = false;
     $('btnCloseDiag').disabled = false;
     if ($('diagCodexActions')) $('diagCodexActions').hidden = true;
+    if ($('diagAuditWrap')) $('diagAuditWrap').hidden = true;
+    state.auditDiagCtx = null;
     const banner = $('diagBanner');
     banner.className = 'diag-banner err';
     banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
@@ -1426,6 +1448,287 @@
     }
     if (!diagDlg.open) diagDlg.showModal();
   };
+
+  // Deep Model Authenticity & Degradation Audit Workbench (#auditDialog)
+  const auditDlg = $('auditDialog');
+  let auditAbortCtrl = null;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const toCanonMap = (s) => Object.fromEntries(s.split(' ').map((k) => [k.toLowerCase(), k]));
+  const SVG_TAGS = toCanonMap('svg g path circle ellipse rect line polyline polygon defs linearGradient radialGradient stop clipPath text tspan');
+  const SVG_ATTRS = toCanonMap('viewBox width height d cx cy r rx ry x y x1 y1 x2 y2 points fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity opacity transform offset stop-color stop-opacity id clip-path gradientUnits gradientTransform font-size font-family font-weight text-anchor preserveAspectRatio');
+  const mkEl = (tag, cls, txt) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  };
+  const sanitizePelicanSVG = (raw) => {
+    if (!raw || typeof raw !== 'string') return null;
+    const doc = new DOMParser().parseFromString(raw.trim(), 'image/svg+xml');
+    const root = doc && !doc.querySelector('parsererror') ? doc.documentElement : null;
+    if (!root || root.localName.toLowerCase() !== 'svg') return null;
+    const rebuild = (src) => {
+      const tag = SVG_TAGS[String(src.localName || '').toLowerCase()];
+      if (!tag) return null;
+      const dst = document.createElementNS(SVG_NS, tag);
+      for (const attr of Array.from(src.attributes || [])) {
+        const lk = attr.name.toLowerCase();
+        const canon = (lk.startsWith('on') || lk === 'style' || lk === 'href' || lk === 'xlink:href') ? '' : SVG_ATTRS[lk];
+        const val = canon ? String(attr.value || '').trim() : '';
+        if (!val || /(?:javascript:|data:|https?:)/i.test(val)) continue;
+        if (/url\s*\(/i.test(val) && !/^url\(\s*#[-A-Za-z0-9_:]+\s*\)$/i.test(val)) continue;
+        dst.setAttribute(canon, val);
+      }
+      for (const child of Array.from(src.childNodes || [])) {
+        if (child.nodeType === 1) {
+          const cleanChild = rebuild(child);
+          if (cleanChild) dst.appendChild(cleanChild);
+        } else if (child.nodeType === 3 && (tag === 'text' || tag === 'tspan')) {
+          dst.appendChild(document.createTextNode(child.textContent || ''));
+        }
+      }
+      return dst;
+    };
+    const clean = rebuild(root);
+    if (!clean) return null;
+    if (!clean.getAttribute('viewBox')) {
+      const pw = parseFloat(root.getAttribute('width') || '');
+      const ph = parseFloat(root.getAttribute('height') || '');
+      clean.setAttribute('viewBox', (pw > 0 && ph > 0) ? `0 0 ${pw} ${ph}` : '0 0 512 512');
+    }
+    clean.setAttribute('width', '100%');
+    clean.setAttribute('height', '100%');
+    clean.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    return clean;
+  };
+
+  const classifyTierLocal = (modelID) => {
+    const low = String(modelID || '').trim().toLowerCase();
+    if (/(?:^|[-_./:\s])(?:haiku|mini|nano|lite|small|tiny|spark|0\.5b|1\.5b|1b|2b|3b|4b|7b|8b|9b|12b|14b)(?:$|[-_./:\s])/.test(low) || /flash-lite|glm-4-flash|glm-4\.5-air|qwen-turbo/.test(low)) {
+      return { key: 'audit.tierLite', cls: '' };
+    }
+    if (/opus|sonnet|gpt-5|codex|gpt-4\.1|gpt-4o|o3|o4|o1|gemini-|deepseek-|glm-5|glm-4|kimi-k|qwen3-coder|qwen-max|qwen-plus|qwq|grok-/.test(low)) {
+      return { key: 'audit.tierFlagship', cls: 'badge-ok' };
+    }
+    return { key: 'audit.tierAssumed', cls: 'badge-update' };
+  };
+
+  const syncAuditTierBadge = () => {
+    const badge = $('auditTierBadge');
+    const info = classifyTierLocal($('selAuditModel').value);
+    badge.textContent = t(info.key);
+    badge.className = 'badge' + (info.cls ? ' ' + info.cls : '');
+  };
+
+  const resetAuditView = () => {
+    $('auditVerdictBanner').className = 'audit-verdict-banner is-idle';
+    $('auditVerdictTitle').textContent = t('audit.idleTitle');
+    $('auditVerdictSummary').textContent = t('audit.idleSummary');
+    ['kpiScore', 'kpiTool', 'kpiLatency', 'kpiSpeed'].forEach((id) => { $(id).textContent = '—'; });
+    ['kpiScoreSub', 'kpiToolSub', 'kpiLatencySub', 'kpiSpeedSub'].forEach((id) => { $(id).textContent = ''; });
+    $('auditItemsList').replaceChildren(mkEl('div', 'uninstall-empty', t('audit.itemsEmpty')));
+    $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
+    $('btnAuditUseModel').hidden = true;
+    $('btnAuditCancel').hidden = true;
+    $('auditParamsBar').textContent = t('audit.paramsIdle', { url: state.auditDiagCtx?.base_url || $('inpBaseURL').value.trim() });
+  };
+
+  const renderAuditReport = (rep) => {
+    const banner = $('auditVerdictBanner');
+    banner.className = 'audit-verdict-banner is-' + (rep.verdict || 'inconclusive');
+    const icon = rep.verdict === 'pass' ? '🟢 ' : rep.verdict === 'honest_lite' ? '🔵 ' : rep.verdict === 'watered_down' ? '🔴 ' : '🟡 ';
+    $('auditVerdictTitle').textContent = icon + (rep.verdict_title || '');
+    $('auditVerdictSummary').textContent = rep.verdict_summary || '';
+    $('auditParamsBar').textContent = t('audit.paramsLive', {
+      proto: rep.protocol, auth: rep.auth_mode, temp: rep.effective_temperature, stream: rep.stream_mode, endpoint: rep.endpoint,
+    });
+    if (rep.tier_label) $('auditTierBadge').textContent = rep.tier_label;
+    $('kpiScore').textContent = `${rep.score ?? 0} / ${rep.max_score || 100}`;
+    $('kpiScoreSub').textContent = rep.tie_breaker_used ? t('audit.kpiScoreTie') : t('audit.kpiScoreBase');
+    $('kpiTool').textContent = rep.tool_protocol_broken ? t('audit.kpiToolBroken') : t('audit.kpiToolOk');
+    $('kpiToolSub').textContent = rep.has_thinking_observed ? t('audit.kpiThinkYes') : t('audit.kpiThinkNo');
+    $('kpiLatency').textContent = rep.avg_ttft_ms > 0 ? `${rep.avg_ttft_ms} ms` : '—';
+    $('kpiLatencySub').textContent = t('audit.kpiLatencySub', { ms: rep.avg_latency_ms || 0 });
+    $('kpiSpeed').textContent = rep.avg_tokens_per_sec > 0 ? `${rep.avg_tokens_per_sec} t/s` : '—';
+    $('kpiSpeedSub').textContent = t('audit.kpiTokensSub', { tok: rep.total_usage?.total_tokens || 0 });
+    $('btnAuditUseModel').hidden = !rep.model;
+
+    const list = $('auditItemsList');
+    list.innerHTML = '';
+    for (const it of (rep.items || [])) {
+      const det = mkEl('details', 'audit-item');
+      const sum = document.createElement('summary');
+      const stCls = it.status === 'passed' ? 'audit-st-ok' : it.status === 'failed' ? 'audit-st-fail' : it.status === 'visual' ? 'audit-st-vis' : 'audit-st-err';
+      const stGlyph = it.status === 'passed' ? '✓' : it.status === 'failed' ? '✗' : it.status === 'visual' ? '👁' : '!';
+      const left = mkEl('div', 'audit-item-l');
+      const top = mkEl('div', 'audit-item-top');
+      top.append(mkEl('span', stCls, stGlyph), mkEl('span', '', it.title || it.id), makeBadge(it.source || '', 'outline', 'tier-tag'));
+      const metaText = it.status === 'error' ? (it.error_message || it.detail || '') : t('audit.answerPair', { truth: it.ground_truth || '—', got: it.extracted_answer || '—' });
+      left.append(top, mkEl('div', 'audit-item-meta', metaText));
+      const scStr = it.scored ? `${Math.round(it.score * 10) / 10}/${it.weight}` : 'SVG';
+      sum.append(left, mkEl('div', 'audit-item-r', `${scStr} · ${it.latency_ms || 0}ms`));
+
+      const body = mkEl('div', 'audit-item-body');
+      if (it.detail) body.appendChild(mkEl('div', '', `${t('audit.detailLabel')}: ${it.detail}`));
+      const addCodeBlock = (lbl, content, withCurlCopy) => {
+        if (!content) return;
+        const hd = mkEl('div', 'audit-ev-head');
+        hd.appendChild(mkEl('span', '', lbl));
+        if (withCurlCopy && it.curl_command) {
+          const btn = mkEl('button', 'btn', t('audit.copyCurlBtn'));
+          btn.type = 'button';
+          btn.dataset.variant = 'outline';
+          btn.dataset.size = 'sm';
+          btn.style.cssText = 'height:22px;padding:0 7px;font-size:11px';
+          btn.addEventListener('click', async () => {
+            if (await copyText(it.curl_command)) {
+              btn.textContent = t('audit.copiedBtn');
+              setTimeout(() => { btn.textContent = t('audit.copyCurlBtn'); }, 1600);
+            }
+          });
+          hd.appendChild(btn);
+        }
+        const pre = mkEl('pre', 'audit-code', content);
+        pre.setAttribute('data-allow-copy', '');
+        body.append(hd, pre);
+      };
+      addCodeBlock(t('audit.promptLabel'), it.prompt_preview, false);
+      addCodeBlock(t('audit.reqLabel'), it.request_preview, true);
+      addCodeBlock(t('audit.rawLabel'), it.raw_response_excerpt, false);
+      det.append(sum, body);
+      list.appendChild(det);
+    }
+
+    const cleanSVG = rep.pelican_valid ? sanitizePelicanSVG(rep.pelican_svg) : null;
+    $('auditPelicanCanvas').replaceChildren(cleanSVG || mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+  };
+
+  const openAuditModal = () => {
+    const ctx = state.auditDiagCtx;
+    if (!ctx || state.busy) return;
+    if (diagDlg.open) diagDlg.close();
+    const sel = $('selAuditModel');
+    sel.innerHTML = '';
+    const curInp = $('inpModel').value.trim();
+    const list = [];
+    const pushUniq = (m) => { const v = String(m || '').trim(); if (v && !list.includes(v)) list.push(v); };
+    pushUniq(curInp);
+    for (const m of (ctx.models || [])) pushUniq(m);
+    pushUniq(ctx.tested_model);
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      sel.appendChild(opt);
+    }
+    sel.value = curInp || ctx.tested_model || list[0] || '';
+    $('chkAuditLongCtx').checked = false;
+    syncAuditTierBadge();
+    resetAuditView();
+    state.auditZoomMax = false;
+    auditDlg.classList.remove('is-max');
+    $('btnAuditZoom').textContent = '⤢';
+    if (isNative) {
+      postNative('window_audit');
+    } else if (window.outerWidth <= 560 && window.outerHeight <= 640) {
+      state.auditAppOrigSize = [window.outerWidth, window.outerHeight];
+      try { window.resizeTo(1040, 760); } catch (_) {}
+    }
+    auditDlg.showModal();
+  };
+
+  $('btnOpenAudit')?.addEventListener('click', openAuditModal);
+  $('selAuditModel')?.addEventListener('change', syncAuditTierBadge);
+  $('auditDragBar')?.addEventListener('mousedown', (e) => {
+    if (!isNative || e.button !== 0 || e.target.closest('button, select, input, label, a, summary')) return;
+    e.preventDefault();
+    postNative('drag');
+  });
+  $('btnAuditZoom')?.addEventListener('click', () => {
+    state.auditZoomMax = !state.auditZoomMax;
+    auditDlg.classList.toggle('is-max', state.auditZoomMax);
+    $('btnAuditZoom').textContent = state.auditZoomMax ? '⤡' : '⤢';
+    if (isNative) postNative(state.auditZoomMax ? 'window_audit_max' : 'window_audit');
+  });
+  $('btnCloseAudit')?.addEventListener('click', () => auditDlg.close());
+  $('btnAuditCancel')?.addEventListener('click', () => { if (auditAbortCtrl) auditAbortCtrl.abort(); });
+  auditDlg?.addEventListener('close', () => {
+    if (auditAbortCtrl) { auditAbortCtrl.abort(); auditAbortCtrl = null; }
+    state.auditZoomMax = false;
+    auditDlg.classList.remove('is-max');
+    if (isNative) {
+      postNative('window_compact');
+    } else if (state.auditAppOrigSize) {
+      const [ow, oh] = state.auditAppOrigSize;
+      state.auditAppOrigSize = null;
+      try { window.resizeTo(ow, oh); } catch (_) {}
+    }
+  });
+  $('btnAuditUseModel')?.addEventListener('click', () => {
+    const m = $('selAuditModel').value.trim();
+    if (!m) return;
+    $('inpModel').value = m;
+    state.dirty = true;
+    updateAdvButton();
+    updateLaunchButton();
+    setStatus(t('status.modelFilled', { model: m }), 'ok', false);
+  });
+  $('btnRunAudit')?.addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const model = $('selAuditModel').value.trim();
+    const form = await resolveConfigPayload(tg);
+    const payload = {
+      target_id: state.auditDiagCtx?.target_id || form.target_id,
+      base_url: state.auditDiagCtx?.base_url || form.base_url,
+      api_key: form.api_key,
+      model: model || state.auditDiagCtx?.tested_model || form.model,
+      auth_mode: state.auditDiagCtx?.auth_mode || form.auth_mode,
+      include_long_context: $('chkAuditLongCtx').checked,
+    };
+    auditAbortCtrl = new AbortController();
+    await runLocalOp(t('audit.runningTitle', { model: payload.model }), async () => {
+      state.auditRunning = true;
+      $('btnAuditCancel').hidden = false;
+      $('btnAuditUseModel').hidden = true;
+      setBtnLoading($('btnRunAudit'), t('audit.runningBtn'));
+      const banner = $('auditVerdictBanner');
+      banner.className = 'audit-verdict-banner is-idle';
+      $('auditVerdictTitle').textContent = '';
+      const sp = document.createElement('span');
+      sp.className = 'ao-spinner sm';
+      $('auditVerdictTitle').append(sp, document.createTextNode(t('audit.runningTitle', { model: payload.model })));
+      $('auditVerdictSummary').textContent = t('audit.runningSub');
+      try {
+        const res = await apiPost('/api/audit', payload, auditAbortCtrl.signal);
+        if (res.ok && res.report) {
+          renderAuditReport(res.report);
+          setStatus(`${res.report.score}/${res.report.max_score} · ${res.report.verdict_title}`, res.report.verdict === 'pass' || res.report.verdict === 'honest_lite' ? 'ok' : 'warn', false);
+        } else {
+          banner.className = 'audit-verdict-banner is-watered_down';
+          $('auditVerdictTitle').textContent = '✗ ' + (res.title || t('audit.errTitle'));
+          $('auditVerdictSummary').textContent = res.cause || res.error || t('diag.noUpstreamErr');
+          setStatus(res.title || res.error || t('audit.errTitle'), 'err', true);
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          banner.className = 'audit-verdict-banner is-inconclusive';
+          $('auditVerdictTitle').textContent = t('audit.cancelledTitle');
+          $('auditVerdictSummary').textContent = t('audit.cancelledSub');
+        } else {
+          banner.className = 'audit-verdict-banner is-watered_down';
+          $('auditVerdictTitle').textContent = '✗ ' + t('audit.errTitle');
+          $('auditVerdictSummary').textContent = e.message || '';
+          setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+        }
+      } finally {
+        state.auditRunning = false;
+        auditAbortCtrl = null;
+        $('btnAuditCancel').hidden = true;
+        $('btnRunAudit').textContent = t('audit.runBtn');
+      }
+    });
+  });
 
   // Unified component detail modal (#compDetailDialog: required deps, recommended deps, and main program)
   const compDetailDlg = $('compDetailDialog');
@@ -2270,7 +2573,7 @@
   }
 
   window.addEventListener('focus', () => {
-    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('auditDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });

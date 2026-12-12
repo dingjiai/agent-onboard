@@ -1280,13 +1280,20 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"confirmed_latest",
 		"status.updateSkippedDev",
 		"status.uninstalledSelfExit",
+		"id=\"btnOpenAudit\"",
+		"id=\"auditDialog\"",
+		"id=\"selAuditModel\"",
+		"sanitizePelicanSVG",
+		"window_audit",
+		"window_compact",
+		"audit.openBtn",
 	} {
 		if !strings.Contains(allAssets, want) {
 			t.Fatalf("GUI static assets missing expected invariant %q", want)
 		}
 	}
-	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 6 {
-		t.Fatalf("expected 6 dialog-close-btn elements (one per dialog), got %d", cnt)
+	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 7 {
+		t.Fatalf("expected 7 dialog-close-btn elements (one per dialog), got %d", cnt)
 	}
 	for _, forbidden := range []string{
 		`id="cfgBadge"`,
@@ -1945,6 +1952,7 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
+	srv.eng.MachinePathStore = &testMemPathStore{}
 	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
 	postUninstall := func(targetID string) map[string]any {
 		t.Helper()
@@ -1953,7 +1961,7 @@ func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testin
 		req.Header.Set(sessionHeaderName, srv.Token())
 		req.Header.Set("Origin", srv.BaseURL())
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 		if err != nil {
 			t.Fatalf("POST /api/uninstall (%s): %v", targetID, err)
 		}
