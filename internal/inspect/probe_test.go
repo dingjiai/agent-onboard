@@ -186,3 +186,62 @@ func TestProbeNodeComponentUsesLookBestNodeWhenReportIsNil(t *testing.T) {
 		t.Fatalf("ProbeComponent(node).Location = %q, want %q", pr.Location, bestBin)
 	}
 }
+
+func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
+	summary := &DeviceSummary{
+		Components: map[string]ComponentStatus{
+			"node-ext-old": {ID: "node-ext-old", Installed: true, Managed: false, DynamicRemote: true, Version: "20.10.0"},
+			"node-ext-cur": {ID: "node-ext-cur", Installed: true, Managed: false, DynamicRemote: true, Version: "22.14.0"},
+			"wt":           {ID: "wt", Installed: true, Managed: false, DynamicRemote: true, Version: "1.21.3231.0", BundleVersion: "2022.1213.2133.0"},
+			"git":          {ID: "git", Installed: true, Managed: true, DynamicRemote: true, Version: "2.49.0.windows.1"},
+			"codex-cli":    {ID: "codex-cli", Installed: true, Managed: true, DynamicRemote: true, Version: "0.118.0"},
+			"pinned-tool":  {ID: "pinned-tool", Installed: true, Managed: true, DynamicRemote: false, Version: "2.49.0.1"},
+		},
+		Targets: []TargetStatus{
+			{
+				TargetID:  "codex-cli",
+				Installed: true,
+				Managed:   true,
+				Version:   "0.118.0",
+				RequiredDeps: []ComponentDepStatus{
+					{ID: "node-ext-old", Installed: true, Managed: false, Version: "20.10.0", MinVersion: "20.0.0", MeetsMin: true},
+				},
+			},
+		},
+	}
+
+	ApplyComponentUpdates(summary, map[string]ComponentUpdateInfo{
+		"node-ext-old": {LatestVersion: "22.14.0", UpdateAvailable: false},
+		"node-ext-cur": {LatestVersion: "22.14.0", UpdateAvailable: false},
+		"wt":           {LatestVersion: "2022.1213.2133.0", UpdateAvailable: false},
+		"git":          {LatestVersion: "2.49.0.1", UpdateAvailable: false},
+		"codex-cli":    {LatestVersion: "0.118.0", UpdateAvailable: true}, // stale cache ghost update
+		"pinned-tool":  {LatestVersion: "2.49.0.1", UpdateAvailable: false},
+	})
+
+	// 1. Unmanaged external Node: UpdateAvailable must NEVER be raised to true; ConfirmedLatest only when >= remote.
+	if c := summary.Components["node-ext-old"]; c.UpdateAvailable || c.ConfirmedLatest {
+		t.Fatalf("node-ext-old = %+v, want UpdateAvailable=false ConfirmedLatest=false", c)
+	}
+	if c := summary.Components["node-ext-cur"]; c.UpdateAvailable || !c.ConfirmedLatest {
+		t.Fatalf("node-ext-cur = %+v, want UpdateAvailable=false ConfirmedLatest=true", c)
+	}
+	// 2. MS Store year-based BundleVersion matches same-scale BundleVersion without false update.
+	if c := summary.Components["wt"]; c.UpdateAvailable || !c.ConfirmedLatest {
+		t.Fatalf("wt = %+v, want UpdateAvailable=false ConfirmedLatest=true", c)
+	}
+	// 3. Git for Windows 4-part version & stale equal-version ghost-update clamping.
+	if c := summary.Components["git"]; c.UpdateAvailable || !c.ConfirmedLatest {
+		t.Fatalf("git = %+v, want UpdateAvailable=false ConfirmedLatest=true", c)
+	}
+	if c := summary.Components["codex-cli"]; c.UpdateAvailable || !c.ConfirmedLatest {
+		t.Fatalf("codex-cli = %+v, want clamped UpdateAvailable=false ConfirmedLatest=true", c)
+	}
+	if tg := summary.Targets[0]; tg.EnvState != EnvStateLatest || !tg.ConfirmedLatest || tg.UpdateAvailable {
+		t.Fatalf("target codex-cli = %+v, want EnvState=latest ConfirmedLatest=true UpdateAvailable=false", tg)
+	}
+	// 4. Static pinned component (DynamicRemote=false) always has ConfirmedLatest=false.
+	if c := summary.Components["pinned-tool"]; c.ConfirmedLatest {
+		t.Fatalf("pinned-tool = %+v, want ConfirmedLatest=false", c)
+	}
+}

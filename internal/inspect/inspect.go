@@ -101,6 +101,7 @@ type ComponentStatus struct {
 	Version         string `json:"version,omitempty"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
+	ConfirmedLatest bool   `json:"confirmed_latest"`
 	Location        string `json:"location,omitempty"`
 	PackageFullName string `json:"package_full_name,omitempty"`
 	BundleVersion   string `json:"bundle_version,omitempty"`
@@ -115,6 +116,7 @@ type ComponentDepStatus struct {
 	Version         string `json:"version,omitempty"`
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
+	ConfirmedLatest bool   `json:"confirmed_latest"`
 	MinVersion      string `json:"min_version,omitempty"`
 	MeetsMin        bool   `json:"meets_min"`
 	Location        string `json:"location,omitempty"`
@@ -147,6 +149,7 @@ type TargetStatus struct {
 	Version           string                 `json:"version,omitempty"`
 	LatestVersion     string                 `json:"latest_version,omitempty"`
 	UpdateAvailable   bool                   `json:"update_available"`
+	ConfirmedLatest   bool                   `json:"confirmed_latest"`
 	EnvState          string                 `json:"env_state"`
 	CanLaunch         bool                   `json:"can_launch"`
 	Location          string                 `json:"location,omitempty"`
@@ -542,25 +545,59 @@ func (r *Runner) populateComponentUpdateStates(ctx context.Context, summary *Dev
 		}
 	}
 	updates := r.fetchComponentUpdatesConcurrent(checkCtx, probes, r.resolvedTargetOS(rep), rep)
+	ApplyComponentUpdates(summary, updates)
+}
+
+func compareComponentToLatest(c ComponentStatus, latestVer string) (int, bool) {
+	rem, okRem := catalog.ParseVersion(latestVer)
+	if !okRem {
+		return 0, false
+	}
+	remIsBundle := rem.Parts[0] >= 2000
+	cand := c.Version
+	if remIsBundle && strings.TrimSpace(c.BundleVersion) != "" {
+		cand = c.BundleVersion
+	}
+	cur, okCur := catalog.ParseVersion(cand)
+	if !okCur || (cur.Parts[0] >= 2000) != remIsBundle || (!cur.IsPrerelease() && rem.IsPrerelease()) {
+		return 0, false
+	}
+	return cur.Compare(rem), true
+}
+
+// ApplyComponentUpdates merges remote update info into summary using same-scale version
+// comparison, unidirectional update-flag clamping, and authoritative confirmed_latest calculation.
+func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentUpdateInfo) {
+	if summary == nil || len(summary.Components) == 0 || len(updates) == 0 {
+		return
+	}
 	for id, upd := range updates {
 		c, ok := summary.Components[id]
 		if !ok {
 			continue
 		}
-		c.LatestVersion = upd.LatestVersion
-		c.UpdateAvailable = upd.UpdateAvailable
+		if upd.LatestVersion != "" {
+			c.LatestVersion = upd.LatestVersion
+		}
+		avail := c.Installed && upd.UpdateAvailable
+		cmp, cmpOK := compareComponentToLatest(c, c.LatestVersion)
+		if avail && cmpOK && cmp >= 0 {
+			avail = false
+		}
+		c.UpdateAvailable = avail
+		c.ConfirmedLatest = c.Installed && c.DynamicRemote && !c.UpdateAvailable && c.LatestVersion != "" && cmpOK && cmp >= 0
 		summary.Components[id] = c
 	}
 
 	for i := range summary.Targets {
 		ts := &summary.Targets[i]
 		if c, ok := summary.Components[ts.TargetID]; ok {
-			ts.LatestVersion, ts.UpdateAvailable = c.LatestVersion, c.UpdateAvailable
+			ts.LatestVersion, ts.UpdateAvailable, ts.ConfirmedLatest = c.LatestVersion, c.UpdateAvailable, c.ConfirmedLatest
 		}
 		syncDeps := func(deps []ComponentDepStatus) {
 			for di := range deps {
 				if c, ok := summary.Components[deps[di].ID]; ok {
-					deps[di].LatestVersion, deps[di].UpdateAvailable = c.LatestVersion, c.UpdateAvailable
+					deps[di].LatestVersion, deps[di].UpdateAvailable, deps[di].ConfirmedLatest = c.LatestVersion, c.UpdateAvailable, c.ConfirmedLatest
 				}
 			}
 		}

@@ -24,6 +24,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -33,6 +34,15 @@ var indexHTML []byte
 
 //go:embed assets/basecoat.min.css
 var basecoatCSS []byte
+
+//go:embed assets/app.css
+var appCSS []byte
+
+//go:embed assets/i18n.js
+var i18nJS []byte
+
+//go:embed assets/app.js
+var appJS []byte
 
 const (
 	sessionCookieName      = "ao_session"
@@ -104,6 +114,9 @@ type Server struct {
 	everConnected bool
 	sseClients    int
 	lastHeartbeat time.Time
+
+	updateCacheMu sync.RWMutex
+	updateCache   map[string]engine.ComponentUpdateInfo
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -183,6 +196,9 @@ func NewServer(opts Options) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/assets/basecoat.min.css", s.handleBasecoatCSS)
+	mux.HandleFunc("/assets/app.css", s.serveAuthAsset("text/css; charset=utf-8", appCSS))
+	mux.HandleFunc("/assets/i18n.js", s.serveAuthAsset("application/javascript; charset=utf-8", i18nJS))
+	mux.HandleFunc("/assets/app.js", s.serveAuthAsset("application/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
@@ -553,6 +569,54 @@ func (s *Server) handleBasecoatCSS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) serveAuthAsset(contentType string, data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.isAuthenticated(r) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		s.touchClient()
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	}
+}
+
+func (s *Server) setUpdateCache(updates map[string]engine.ComponentUpdateInfo) {
+	cp := make(map[string]engine.ComponentUpdateInfo, len(updates))
+	for k, v := range updates {
+		cp[k] = v
+	}
+	s.updateCacheMu.Lock()
+	s.updateCache = cp
+	s.updateCacheMu.Unlock()
+}
+
+func (s *Server) snapshotUpdateCache() map[string]engine.ComponentUpdateInfo {
+	s.updateCacheMu.RLock()
+	defer s.updateCacheMu.RUnlock()
+	if len(s.updateCache) == 0 {
+		return nil
+	}
+	cp := make(map[string]engine.ComponentUpdateInfo, len(s.updateCache))
+	for k, v := range s.updateCache {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (s *Server) clearUpdateCache() {
+	s.updateCacheMu.Lock()
+	s.updateCache = nil
+	s.updateCacheMu.Unlock()
+}
+
 func (s *Server) touchClient() {
 	s.clientMu.Lock()
 	s.everConnected = true
@@ -693,7 +757,12 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	uOnly := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("updates_only")))
 	if uOnly == "1" || uOnly == "true" {
 		updates := s.eng.CheckComponentUpdatesOnly(r.Context())
+		s.setUpdateCache(updates)
 		resp := map[string]any{"ok": true, "updates": updates}
+		if summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{CheckUpdates: false}); err == nil && summary != nil {
+			inspect.ApplyComponentUpdates(summary, updates)
+			resp["summary"] = summary
+		}
 		if ver := s.stagedVersion(); ver != "" {
 			resp["update_ready_version"] = ver
 		}
@@ -708,6 +777,17 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
 		return
+	}
+	if checkUpdates {
+		cached := make(map[string]engine.ComponentUpdateInfo)
+		for id, c := range summary.Components {
+			if c.DynamicRemote && c.LatestVersion != "" {
+				cached[id] = engine.ComponentUpdateInfo{LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable}
+			}
+		}
+		s.setUpdateCache(cached)
+	} else if snap := s.snapshotUpdateCache(); len(snap) > 0 {
+		inspect.ApplyComponentUpdates(summary, snap)
 	}
 	resp := map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load()}
 	if ver := s.stagedVersion(); ver != "" {
@@ -726,6 +806,7 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		defer s.clearUpdateCache()
 		var (
 			res *engine.InstallComponentsResult
 			err error
@@ -1006,6 +1087,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
+		defer s.clearUpdateCache()
 
 		var errs []error
 		items, cliErr := s.eng.UpdateInstalledCLIs(opCtx, false)
@@ -1091,6 +1173,7 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	}
 	resolvedTarget := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		defer s.clearUpdateCache()
 		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
 			Target:       resolvedTarget,

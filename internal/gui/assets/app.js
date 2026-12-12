@@ -1,0 +1,1952 @@
+(() => {
+  const isNative = Boolean(window.chrome && window.chrome.webview);
+  const postNative = (msg) => { if (isNative) window.chrome.webview.postMessage(msg); };
+  const $ = (id) => document.getElementById(id);
+
+  const I18N = window.AO_I18N;
+  let locale = (document.documentElement.dataset.aoLocale || document.documentElement.lang) === 'en' ? 'en' : 'zh-CN';
+  const t = (key, vars) => {
+    const dict = I18N[locale] || I18N['zh-CN'];
+    let s = dict[key] ?? I18N['zh-CN'][key] ?? key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        s = s.replaceAll(`{${k}}`, v == null ? '' : String(v));
+      }
+    }
+    return s;
+  };
+  const applyStaticI18n = () => {
+    document.documentElement.lang = locale;
+    document.documentElement.dataset.aoLocale = locale;
+    document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  };
+  applyStaticI18n();
+
+  const MASKED_KEY_SENTINEL = '••••••••••••••••';
+  const EYE_OPEN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
+
+  const state = {
+    activeGroup: '',
+    activeTargetByGroup: {},
+    authTabByScope: {},
+    prevCredStateByScope: {},
+    activeCompDetail: null,
+    lastInspectAt: 0,
+    view: 'main',
+    busy: false,
+    summary: null,
+    dirty: false,
+    keyMasked: false,
+    keyRevealed: false,
+    advMode: 'apikey',
+    logOpen: false,
+    logs: [],
+    updateReady: '',
+    restarting: false,
+    inspectSeq: 0,
+    booted: false,
+    updatesChecked: false,
+    diagTesting: false,
+    activeInstallBtn: '',
+  };
+
+  const updateKeyVisUI = () => {
+    const btn = $('btnToggleKeyVis');
+    const inp = $('inpAPIKey');
+    if (!btn || !inp) return;
+    inp.type = state.keyRevealed ? 'text' : 'password';
+    btn.innerHTML = state.keyRevealed ? EYE_OFF_SVG : EYE_OPEN_SVG;
+    const lbl = t(state.keyRevealed ? 'cfg.hideKey' : 'cfg.showKey');
+    btn.title = lbl;
+    btn.setAttribute('aria-label', lbl);
+  };
+  const resetKeyVis = () => {
+    state.keyRevealed = false;
+    state.keyMasked = false;
+    updateKeyVisUI();
+  };
+  updateKeyVisUI();
+
+  if (isNative) $('btnMinimize').hidden = false;
+
+  document.addEventListener('contextmenu', (e) => {
+    if (!e.target.closest('input, textarea, [data-allow-copy]')) e.preventDefault();
+  });
+
+  $('dragRegion').addEventListener('mousedown', (e) => {
+    if (!isNative || e.button !== 0 || e.target.closest('button, a, input')) return;
+    e.preventDefault();
+    postNative('drag');
+  });
+
+  $('btnMinimize').addEventListener('click', () => postNative('minimize'));
+  $('btnClose').addEventListener('click', async () => {
+    if (isNative) { postNative('close'); return; }
+    try { await apiPost('/api/shutdown', {}); } catch (_) {}
+    window.close();
+  });
+
+  const setView = (v) => {
+    state.view = v;
+    $('mainView').hidden = v !== 'main';
+    $('maintView').hidden = v !== 'maint';
+    $('btnOpenSettings').classList.toggle('is-active', v === 'maint');
+  };
+  $('btnOpenSettings').addEventListener('click', () => {
+    if (!state.booted) return;
+    setView(state.view === 'maint' ? 'main' : 'maint');
+  });
+  $('btnBackMain').addEventListener('click', () => setView('main'));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
+      e.preventDefault();
+      setView('main');
+    }
+  });
+
+  const allTargets = () => state.summary?.targets || [];
+
+  const targetGroups = () => {
+    const groups = [];
+    const byId = {};
+    for (const tg of allTargets()) {
+      const gid = tg.group_id || tg.target_id;
+      if (!byId[gid]) {
+        byId[gid] = { id: gid, name: tg.group_name || tg.display_name, targets: [] };
+        groups.push(byId[gid]);
+      }
+      byId[gid].targets.push(tg);
+    }
+    return groups;
+  };
+
+  const currentTargetObj = () => {
+    const groups = targetGroups();
+    if (!groups.length) return null;
+    const grp = groups.find((g) => g.id === state.activeGroup) || groups[0];
+    const wanted = state.activeTargetByGroup[grp.id];
+    return grp.targets.find((tg) => tg.target_id === wanted) || grp.targets[0];
+  };
+
+  const scopeOf = (tg) => tg?.auth_scope || tg?.target_id || '';
+  const groupLabel = (tg) => tg?.group_name || tg?.display_name || tg?.target_id || '';
+  const targetTabLabel = (tg) => {
+    const name = tg?.display_name || tg?.target_id || '';
+    if (tg?.kind === 'cli' && !name.toLowerCase().endsWith('cli')) {
+      return `${name} CLI`;
+    }
+    return name;
+  };
+
+  const updateLogToggleLabel = () => {
+    $('btnToggleLog').textContent = state.logOpen ? t('log.hide') : t('log.show');
+  };
+
+  let statusClearTimer = null;
+  let statusKind = 'ok';
+  const scheduleStatusFade = () => {
+    if (statusClearTimer) { clearTimeout(statusClearTimer); statusClearTimer = null; }
+    if (statusKind === 'ok' && !state.busy && !exiting) {
+      statusClearTimer = setTimeout(() => {
+        statusClearTimer = null;
+        if (statusKind === 'ok' && !state.busy && !exiting) $('drawerText').textContent = '';
+      }, 10000);
+    }
+  };
+  const setStatus = (text, kind = 'ok', openLog = false) => {
+    if (statusClearTimer) { clearTimeout(statusClearTimer); statusClearTimer = null; }
+    statusKind = kind;
+    $('drawerText').textContent = text || (kind === 'ok' ? '' : t('status.ready'));
+    const dot = $('drawerDot');
+    dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
+    if (openLog) {
+      state.logOpen = true;
+      $('logBox').hidden = false;
+      $('logBox').scrollTop = $('logBox').scrollHeight;
+    }
+    updateLogToggleLabel();
+    if (kind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
+  };
+
+  $('btnToggleLog').addEventListener('click', () => {
+    state.logOpen = !state.logOpen;
+    $('logBox').hidden = !state.logOpen;
+    updateLogToggleLabel();
+    if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
+  });
+
+  const setBtnLoading = (btn, label) => {
+    if (!btn) return;
+    btn.textContent = '';
+    const sp = document.createElement('span');
+    sp.className = 'ao-spinner sm';
+    sp.setAttribute('aria-hidden', 'true');
+    btn.append(sp, document.createTextNode(label));
+  };
+
+  const appendLog = (line) => {
+    if (!line) return;
+    state.logs.push(line);
+    if (state.logs.length > 200) state.logs.shift();
+    const box = $('logBox');
+    box.textContent = state.logs.join('\n');
+    if (state.logOpen) box.scrollTop = box.scrollHeight;
+    if (state.diagTesting) {
+      const dl = $('diagLiveLog');
+      dl.textContent = dl.textContent ? `${dl.textContent}\n${line}` : line;
+      dl.scrollTop = dl.scrollHeight;
+    }
+    if (state.activeInstallBtn) {
+      const clean = String(line).replace(/^[•\s]+/, '').trim();
+      if (clean) {
+        $('drawerText').textContent = clean;
+        if ($('compDetailDialog').open) setCompDetailNotice(clean, 'info');
+        if (state.activeInstallBtn === 'queue' && $('envQueueDialog').open) {
+          const ql = $('envQueueLive');
+          ql.textContent = clean;
+          ql.className = 'uninstall-notice info';
+          ql.hidden = false;
+        }
+      }
+    }
+  };
+
+  let localOp = false;
+  let exiting = false;
+  const setBusy = (busy, label) => {
+    const locked = busy || exiting;
+    state.busy = locked;
+    document.querySelectorAll('button').forEach((b) => {
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd'].includes(b.id)) return;
+      b.disabled = locked;
+    });
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'selAuthMode', 'chkDeviceAuth'].forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = locked;
+    });
+    if (locked) {
+      if (label) setStatus(label, exiting ? 'ok' : 'busy', false);
+      else if (!exiting) setStatus(t('status.busy'), 'busy', false);
+    } else {
+      $('drawerDot').classList.remove('busy');
+      if (statusKind === 'busy') setStatus('', 'ok', false);
+      else if (statusKind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
+      render();
+    }
+  };
+  const runLocalOp = async (label, fn) => {
+    localOp = true;
+    setBusy(true, label);
+    try {
+      await fn();
+    } finally {
+      localOp = false;
+      setBusy(false, '');
+    }
+  };
+
+  const setUpdateReady = (ver) => {
+    state.updateReady = ver || '';
+    const btn = $('btnRestartUpdate');
+    if (state.updateReady) {
+      btn.textContent = t('status.restartUpdateBtn', { ver: state.updateReady });
+      btn.hidden = false;
+    } else {
+      btn.hidden = true;
+    }
+  };
+
+  const makeBadge = (text, variant, extraClass = '') => {
+    const span = document.createElement('span');
+    span.className = 'badge' + (extraClass ? ' ' + extraClass : '');
+    if (variant) span.dataset.variant = variant;
+    span.textContent = text;
+    return span;
+  };
+
+  const makeCompPill = ({ name, installed, meetsMin = true, updateAvailable = false, title = '', onClick }) => {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'rec-pill';
+    if (!installed || !meetsMin) {
+      pill.classList.add('badge-update');
+      pill.textContent = `? ${name}`;
+    } else if (updateAvailable) {
+      pill.classList.add('badge-update');
+      pill.textContent = `↑ ${name}`;
+    } else {
+      pill.classList.add('badge-ok');
+      pill.textContent = `✓ ${name}`;
+    }
+    pill.disabled = state.busy;
+    pill.title = title || name;
+    pill.addEventListener('click', onClick);
+    return pill;
+  };
+
+  const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
+
+  const render = () => {
+    const s = state.summary;
+    if (!s) return;
+    $('verBadge').textContent = s.version || 'dev';
+
+    const groups = targetGroups();
+    if (!groups.length) return;
+    if (!state.activeGroup || !groups.some((g) => g.id === state.activeGroup)) {
+      state.activeGroup = groups[0].id;
+    }
+    const grp = groups.find((g) => g.id === state.activeGroup) || groups[0];
+    const tg = currentTargetObj();
+    if (!tg) return;
+    state.activeTargetByGroup[grp.id] = tg.target_id;
+    const scope = scopeOf(tg);
+
+    // Row 1: Connected Folder Tabs (Codex / Claude Code)
+    const brandIconSVG = (gid) => {
+      if (gid === 'codex') {
+        return '<svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="ao-codex-grad" x1="12" y1="0" x2="12" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#B1A7FF"/><stop offset=".5" stop-color="#7A9DFF"/><stop offset="1" stop-color="#3941FF"/></linearGradient></defs><path fill="url(#ao-codex-grad)" fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></svg>';
+      }
+      if (gid === 'claude') {
+        return '<svg width="15" height="15" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg>';
+      }
+      return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>';
+    };
+    const tabList = $('groupTabs');
+    tabList.innerHTML = '';
+    $('agentPanel').classList.toggle('is-first-tab', groups[0].id === grp.id);
+    $('agentPanel').classList.toggle('is-last-tab', groups[groups.length - 1].id === grp.id);
+    for (const g of groups) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'folder-tab';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', g.id === grp.id ? 'true' : 'false');
+      btn.title = g.name;
+      btn.setAttribute('aria-label', g.name);
+      const ico = document.createElement('span');
+      ico.className = 'tab-icon';
+      ico.innerHTML = brandIconSVG(g.id);
+      const lbl = document.createElement('span');
+      lbl.className = 'tab-label';
+      lbl.textContent = g.name;
+      btn.append(ico, lbl);
+      btn.disabled = state.busy;
+      btn.addEventListener('click', () => {
+        if (state.busy || state.activeGroup === g.id) return;
+        const prevScope = scopeOf(currentTargetObj());
+        state.activeGroup = g.id;
+        const nextTg = currentTargetObj();
+        if (scopeOf(nextTg) !== prevScope) {
+          state.dirty = false;
+          resetKeyVis();
+        }
+        render();
+      });
+      tabList.appendChild(btn);
+    }
+
+    // Row 2: Persistent Target Switcher (ALWAYS visible even for single-target groups -> zero vertical jump)
+    const targetRow = $('targetRow');
+    targetRow.innerHTML = '';
+    for (const item of grp.targets) {
+      const b = document.createElement('button');
+      b.className = 'sub-pill' + (item.target_id === tg.target_id ? ' is-active' : '');
+      b.textContent = targetTabLabel(item);
+      b.disabled = state.busy;
+      b.addEventListener('click', () => {
+        if (state.busy || tg.target_id === item.target_id) return;
+        const prevScope = scopeOf(tg);
+        state.activeTargetByGroup[grp.id] = item.target_id;
+        if (scopeOf(item) !== prevScope) {
+          state.dirty = false;
+          resetKeyVis();
+        }
+        render();
+      });
+      targetRow.appendChild(b);
+    }
+
+    // Top read-only registry conflict alert bar
+    const regConflicts = tg.registry_conflicts || [];
+    const regBar = $('regConflictBar');
+    if (regConflicts.length > 0) {
+      const names = regConflicts.map((c) => `${c.scope}\\${c.name}`).join(', ');
+      $('regConflictText').textContent = t('reg.banner', { vars: names });
+      regBar.hidden = false;
+    } else {
+      regBar.hidden = true;
+    }
+
+    // Card 1 Row 1: Required Dependencies (unified 3-state clickable pills; version hidden on main view)
+    const reqBox = $('reqDepBadges');
+    reqBox.innerHTML = '';
+    const reqDeps = tg.required_deps || [];
+    if (!reqDeps.length) {
+      reqBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
+    } else {
+      for (const d of reqDeps) {
+        reqBox.appendChild(makeCompPill({
+          name: d.name,
+          installed: Boolean(d.installed),
+          meetsMin: Boolean(d.meets_min),
+          updateAvailable: Boolean(d.update_available),
+          title: d.min_version ? `${d.name} (${t('env.minVerReq', { ver: d.min_version })})` : d.name,
+          onClick: () => openCompDetailDialog('required', d.id),
+        }));
+      }
+    }
+
+    // Card 1 Row 2: Recommended Dependencies (unified 3-state clickable pills)
+    const recDeps = tg.recommended_deps || [];
+    const recRow = $('recDepRow');
+    const recBox = $('recDepBadges');
+    recBox.innerHTML = '';
+    if (recDeps.length > 0) {
+      recRow.hidden = false;
+      for (const d of recDeps) {
+        recBox.appendChild(makeCompPill({
+          name: d.name,
+          installed: Boolean(d.installed),
+          meetsMin: true,
+          updateAvailable: Boolean(d.update_available),
+          title: d.reason || d.name,
+          onClick: () => openCompDetailDialog('recommended', d.id),
+        }));
+      }
+    } else {
+      recRow.hidden = true;
+    }
+
+    // Card 1 Row 3: Main Program (unified 3-state clickable pill; version hidden on main view)
+    const cliBox = $('clientBadges');
+    cliBox.innerHTML = '';
+    cliBox.appendChild(makeCompPill({
+      name: tg.display_name,
+      installed: Boolean(tg.installed),
+      meetsMin: true,
+      updateAvailable: Boolean(tg.update_available),
+      title: tg.short_desc || tg.display_name,
+      onClick: () => openCompDetailDialog('main', tg.target_id),
+    }));
+
+    // Card 1 Header Action: Novice One-Click button (bound strictly to env_state)
+    const envBtn = $('btnEnvAction');
+    envBtn.className = 'btn hdr-pill';
+    delete envBtn.dataset.variant;
+    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
+    if (envState === 'missing') {
+      envBtn.textContent = t('env.oneClickInstall');
+      envBtn.disabled = state.busy;
+    } else if (envState === 'outdated') {
+      envBtn.textContent = t('env.oneClickUpdate');
+      envBtn.dataset.variant = 'outline';
+      envBtn.classList.add('btn-update-accent');
+      envBtn.disabled = state.busy;
+    } else {
+      const allConfirmed = Boolean(tg.confirmed_latest) && reqDeps.every((d) => !d.managed || Boolean(d.confirmed_latest));
+      envBtn.textContent = t(allConfirmed ? 'env.upToDate' : 'env.installedBtn');
+      envBtn.dataset.variant = 'outline';
+      envBtn.classList.add('btn-installed');
+      envBtn.disabled = true;
+    }
+
+    // Card 2: Authentication + dual-channel status pills
+    const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
+    const savedProf = tg.saved_profile || null;
+    const hasVaultKey = Boolean(savedProf && savedProf.has_key);
+    const hasAPIKey = Boolean(tg.key_configured) || hasVaultKey;
+    const hasOAuth = Boolean(tg.oauth_configured);
+
+    const oauthPill = $('pillOAuthStatus');
+    oauthPill.className = 'rec-pill hdr-pill';
+    if (credState === 'conflict') {
+      oauthPill.classList.add('badge-update');
+      oauthPill.textContent = t('cfg.oauthPillConflict');
+      oauthPill.title = tg.conflict_reason || '';
+    } else if (hasOAuth) {
+      oauthPill.classList.add('badge-ok');
+      oauthPill.textContent = t('cfg.oauthPillOk');
+      oauthPill.title = '';
+    } else {
+      oauthPill.classList.add('badge-update');
+      oauthPill.textContent = t('cfg.oauthPillMissing');
+      oauthPill.title = '';
+    }
+    oauthPill.disabled = state.busy;
+
+    const keyPill = $('pillKeyStatus');
+    keyPill.className = 'rec-pill hdr-pill ' + (hasAPIKey ? 'badge-ok' : 'badge-update');
+    keyPill.textContent = t(hasAPIKey ? 'cfg.keyPillOk' : 'cfg.keyPillMissing');
+    keyPill.disabled = state.busy;
+
+    const prevCredState = state.prevCredStateByScope[scope];
+    if (!state.authTabByScope[scope]) {
+      state.authTabByScope[scope] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
+    } else if (!state.dirty && prevCredState && prevCredState !== credState) {
+      if (credState === 'official_oauth') state.authTabByScope[scope] = 'oauth';
+      else if (credState === 'api_key') state.authTabByScope[scope] = 'apikey';
+    }
+    state.prevCredStateByScope[scope] = credState;
+    const authTab = state.authTabByScope[scope];
+    $('authModeSeg').querySelectorAll('[data-auth-tab]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.authTab === authTab);
+      b.disabled = state.busy;
+    });
+    $('authOAuthPane').hidden = authTab !== 'oauth';
+    $('authAPIKeyPane').hidden = authTab !== 'apikey';
+
+    const isClaude = tg.group_id === 'claude' || tg.target_id === 'claude-cli';
+    $('oauthDesc').textContent = isClaude ? t('auth.oauthDescClaude') : t('auth.oauthDescCodex');
+
+    $('oauthActiveNote').hidden = credState !== 'official_oauth';
+    const conflictNoteEl = $('oauthConflictNote');
+    if (credState === 'conflict' && tg.conflict_reason) {
+      conflictNoteEl.textContent = tg.conflict_reason;
+      conflictNoteEl.hidden = false;
+    } else {
+      conflictNoteEl.hidden = true;
+    }
+    $('deviceAuthWrap').hidden = !tg.supports_dev_auth;
+
+    const loginBtn = $('btnOfficialLogin');
+    const canLogin = Boolean(tg.installed);
+    if (hasOAuth) {
+      loginBtn.dataset.variant = 'outline';
+      loginBtn.textContent = t('auth.reloginBtn');
+    } else {
+      delete loginBtn.dataset.variant;
+      loginBtn.textContent = t('auth.loginBtn');
+    }
+    loginBtn.disabled = state.busy || !canLogin;
+    loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: tg.display_name });
+
+    $('btnSaveCfg').textContent = t('cfg.saveBtn');
+
+    $('authModeWrap').hidden = !isClaude;
+    if (!state.dirty) {
+      const cfgSrc = tg.key_configured ? tg : (savedProf || {});
+      $('inpBaseURL').value = cfgSrc.base_url || '';
+      if (!state.keyRevealed) {
+        if (hasAPIKey) {
+          $('inpAPIKey').value = MASKED_KEY_SENTINEL;
+          state.keyMasked = true;
+        } else {
+          $('inpAPIKey').value = '';
+          state.keyMasked = false;
+        }
+      }
+      $('inpModel').value = cfgSrc.model || '';
+      if (isClaude) {
+        const mode = cfgSrc.auth_mode || 'x_api_key';
+        $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
+      }
+    }
+    updateKeyVisUI();
+    updateAdvButton(tg);
+    $('inpAPIKey').placeholder = hasAPIKey
+      ? t('cfg.apiKeyConfiguredPlaceholder')
+      : t('cfg.apiKeyPlaceholder');
+    $('inpBaseURL').placeholder = isClaude
+      ? 'https://api.anthropic.com'
+      : 'https://api.openai.com/v1';
+    $('inpModel').placeholder = isClaude
+      ? t('cfg.modelPlaceholderClaude')
+      : t('cfg.modelPlaceholderCodex');
+
+    // Bottom Primary CTA: Explicit auth-mode launch button with fail-safe disable guards
+    updateLaunchButton(tg);
+
+    // Settings view: workspace directory + restore backup buttons deduplicated by auth_scope
+    const wsDirEl = $('maintWorkspaceDir');
+    const resetWsBtn = $('btnResetWorkspace');
+    if (wsDirEl && resetWsBtn) {
+      const wsDir = s.workspace_dir || '';
+      wsDirEl.textContent = wsDir;
+      wsDirEl.title = wsDir;
+      const isCustomWs = Boolean(s.custom_workspace);
+      resetWsBtn.disabled = state.busy || !isCustomWs;
+      resetWsBtn.title = isCustomWs ? t('maint.wsResetTitle') : t('maint.wsAlreadyDefault');
+    }
+
+    const restoreBox = $('restoreBtns');
+    restoreBox.innerHTML = '';
+    const scopeMap = new Map();
+    for (const item of allTargets()) {
+      const sc = scopeOf(item);
+      if (!scopeMap.has(sc)) {
+        scopeMap.set(sc, {
+          scope: sc,
+          repTargetId: item.target_id,
+          label: groupLabel(item),
+          hasBackup: Boolean(item.has_backup),
+        });
+      } else if (item.has_backup) {
+        scopeMap.get(sc).hasBackup = true;
+      }
+    }
+    for (const scObj of scopeMap.values()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.dataset.variant = 'outline';
+      btn.dataset.size = 'xs';
+      btn.textContent = scObj.label;
+      btn.disabled = state.busy || !scObj.hasBackup;
+      btn.title = scObj.hasBackup
+        ? t('maint.restoreHasBackup', { name: scObj.label })
+        : t('maint.restoreNoBackup', { name: scObj.label });
+      btn.addEventListener('click', () => runRestoreForScope(scObj));
+      restoreBox.appendChild(btn);
+    }
+
+    if ($('compDetailDialog').open) renderCompDetailDialog();
+    renderUninstallDialog();
+
+    const adv = s.advanced_items || [];
+    const warns = s.advanced_warn_count || 0;
+    const fails = s.advanced_fail_count || 0;
+    $('diagDetailsSummary').textContent = fails > 0 || warns > 0
+      ? t('maint.diagSummaryIssues', { fails, warns, total: adv.length })
+      : t('maint.diagSummaryOk', { total: adv.length });
+    const diagList = $('diagList');
+    diagList.innerHTML = '';
+    for (const item of adv) {
+      const row = document.createElement('div');
+      row.className = 'row-between muted-xs';
+      const left = document.createElement('span');
+      left.textContent = item.name || item.Name || '';
+      const right = document.createElement('span');
+      right.textContent = item.detail || item.Detail || '';
+      right.style.textAlign = 'right';
+      row.append(left, right);
+      diagList.appendChild(row);
+    }
+  };
+
+  const copyText = async (text) => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+    return ok;
+  };
+
+  $('btnCopyRegCmd').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    const list = tg?.registry_conflicts || [];
+    if (!list.length) return;
+    const cmd = list.map((c) => c.delete_cmd).join('\n');
+    await copyText(cmd);
+    setStatus(t('reg.copied'), 'ok', false);
+  });
+
+  $('authModeSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-auth-tab]');
+    const tg = currentTargetObj();
+    if (!btn || !tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
+    render();
+  });
+
+  const runOfficialLoginAction = async (relogin) => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const deviceAuth = Boolean(tg.supports_dev_auth) && $('chkDeviceAuth').checked;
+    const label = t('auth.launching', { name: tg.display_name });
+    await runLocalOp(label, async () => {
+      try {
+        const res = await apiPost('/api/login', { target_id: tg.target_id, device_auth: deviceAuth, relogin: Boolean(relogin) });
+        if (res.ok) {
+          state.dirty = false;
+          resetKeyVis();
+          await refresh(false);
+          const r = res.result || {};
+          if (r.launched_desktop_app) {
+            setStatus(t('auth.launchedDesktop'), 'ok', false);
+          } else {
+            setStatus(t('auth.launchedWindow', { name: tg.display_name }), 'ok', false);
+          }
+        } else {
+          setStatus(res.title || res.error || t('auth.loginFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
+  const updateLaunchButton = (tg = currentTargetObj()) => {
+    const launchBtn = $('btnLaunchClient');
+    const mainEl = $('launchBtnMain');
+    const dirEl = $('launchBtnDir');
+    const pickBtn = $('btnPickWorkspace');
+    if (!launchBtn || !mainEl) return;
+    if (!tg) {
+      launchBtn.disabled = true;
+      mainEl.textContent = t('cfg.launchDefault');
+      launchBtn.title = '';
+      if (dirEl) dirEl.hidden = true;
+      if (pickBtn) pickBtn.hidden = true;
+      return;
+    }
+    const authTab = state.authTabByScope[scopeOf(tg)] || 'apikey';
+    const savedProf = tg.saved_profile || null;
+    const hasAPIKey = Boolean(tg.key_configured) || Boolean(savedProf && savedProf.has_key);
+    const hasOAuth = Boolean(tg.oauth_configured);
+    const isCLI = tg.kind === 'cli';
+    const wsDir = state.summary?.workspace_dir || '';
+
+    if (authTab === 'oauth') {
+      const text = t('cfg.launchOAuth', { name: tg.display_name });
+      mainEl.textContent = text;
+      const canOpen = Boolean(tg.can_launch) && hasOAuth;
+      launchBtn.disabled = state.busy || !canOpen;
+      if (!tg.can_launch) launchBtn.title = t('cfg.installFirst', { name: tg.display_name });
+      else if (!hasOAuth) launchBtn.title = t('cfg.loginFirst');
+      else launchBtn.title = isCLI && wsDir ? `${text}\n${wsDir}` : text;
+    } else {
+      const text = t('cfg.launchAPIKey', { name: tg.display_name });
+      mainEl.textContent = text;
+      const canOpen = Boolean(tg.can_launch) && hasAPIKey && !state.dirty;
+      launchBtn.disabled = state.busy || !canOpen;
+      if (!tg.can_launch) launchBtn.title = t('cfg.installFirst', { name: tg.display_name });
+      else if (!hasAPIKey || state.dirty) launchBtn.title = t('cfg.saveFirst');
+      else launchBtn.title = isCLI && wsDir ? `${text}\n${wsDir}` : text;
+    }
+
+    if (dirEl) {
+      if (isCLI && wsDir) {
+        dirEl.textContent = `📁 ${wsDir}`;
+        dirEl.title = wsDir;
+        dirEl.hidden = false;
+      } else {
+        dirEl.hidden = true;
+      }
+    }
+    if (pickBtn) {
+      pickBtn.hidden = !isCLI;
+      pickBtn.disabled = state.busy;
+      pickBtn.title = wsDir ? t('ws.pickTitleWithDir', { dir: wsDir }) : t('ws.pickTitle');
+    }
+  };
+
+  const hasAdvConfig = (tg = currentTargetObj()) => {
+    const isClaude = Boolean(tg && ((tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli'));
+    return $('inpModel').value.trim() !== '' || (isClaude && $('selAuthMode').value === 'bearer');
+  };
+  const updateAdvButton = (tg = currentTargetObj()) => {
+    const checked = hasAdvConfig(tg);
+    const btn = $('btnAdvOptions');
+    if (btn) btn.classList.toggle('is-checked', checked);
+    const chk = $('advChkIcon');
+    if (chk) chk.textContent = checked ? '✓' : '';
+  };
+
+  $('pillOAuthStatus').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = 'oauth';
+    render();
+  });
+  $('pillKeyStatus').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    state.authTabByScope[scopeOf(tg)] = 'apikey';
+    render();
+  });
+
+  const advDlg = $('advConfigDialog');
+  const openAdvDialog = (mode) => {
+    if (state.busy) return;
+    const isOAuth = mode === 'oauth';
+    state.advMode = isOAuth ? 'oauth' : 'apikey';
+    $('advAPIKeyFields').hidden = isOAuth;
+    $('advOAuthNote').hidden = !isOAuth;
+    $('btnAdvReset').hidden = isOAuth;
+    $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
+    advDlg.showModal();
+  };
+  $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
+  $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
+  $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
+  $('btnAdvDone').addEventListener('click', async () => {
+    advDlg.close();
+    if (state.advMode === 'oauth') return;
+    await saveConfigAction();
+  });
+  $('btnAdvReset').addEventListener('click', () => {
+    $('inpModel').value = '';
+    $('selAuthMode').value = 'x_api_key';
+    state.dirty = true;
+    updateAdvButton();
+    updateLaunchButton();
+  });
+
+  $('btnOfficialLogin').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    runOfficialLoginAction(Boolean(tg && tg.oauth_configured));
+  });
+
+  ['inpBaseURL', 'inpModel', 'selAuthMode'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const onMod = () => { state.dirty = true; updateAdvButton(); updateLaunchButton(); };
+    el.addEventListener('input', onMod);
+    el.addEventListener('change', onMod);
+  });
+
+  const keyInp = $('inpAPIKey');
+  keyInp.addEventListener('focus', () => {
+    if (state.keyMasked) keyInp.select();
+  });
+  keyInp.addEventListener('mouseup', () => {
+    if (state.keyMasked && keyInp.selectionStart === keyInp.selectionEnd) {
+      keyInp.select();
+    }
+  });
+  keyInp.addEventListener('beforeinput', (e) => {
+    if (!state.keyMasked) return;
+    if (e.inputType && (e.inputType.startsWith('insert') || e.inputType.startsWith('delete'))) {
+      if (keyInp.selectionStart !== 0 || keyInp.selectionEnd !== keyInp.value.length) {
+        keyInp.value = '';
+      }
+      state.keyMasked = false;
+    }
+  });
+  keyInp.addEventListener('paste', () => {
+    if (state.keyMasked) {
+      keyInp.value = '';
+      state.keyMasked = false;
+    }
+  });
+  const onKeyInput = () => {
+    if (state.keyMasked) {
+      if (keyInp.value.includes(MASKED_KEY_SENTINEL)) {
+        keyInp.value = keyInp.value.replaceAll(MASKED_KEY_SENTINEL, '');
+      }
+      state.keyMasked = false;
+    }
+    state.dirty = true;
+    updateAdvButton();
+    updateLaunchButton();
+  };
+  keyInp.addEventListener('input', onKeyInput);
+  keyInp.addEventListener('change', onKeyInput);
+
+  $('btnToggleKeyVis').addEventListener('click', async () => {
+    if (state.busy) return;
+    const tg = currentTargetObj();
+    if (!tg) return;
+    if (state.keyRevealed) {
+      state.keyRevealed = false;
+      const hasAPIKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile && tg.saved_profile.has_key);
+      if (!state.dirty && hasAPIKey) {
+        keyInp.value = MASKED_KEY_SENTINEL;
+        state.keyMasked = true;
+      }
+      updateKeyVisUI();
+      return;
+    }
+    if (state.keyMasked) {
+      const btn = $('btnToggleKeyVis');
+      btn.disabled = true;
+      try {
+        const res = await apiPost('/api/profile/key', { target_id: tg.target_id });
+        if (res.ok && res.api_key) {
+          keyInp.value = res.api_key;
+          state.keyMasked = false;
+          state.keyRevealed = true;
+          updateKeyVisUI();
+        } else {
+          setStatus(res.error || t('status.loadKeyFailed'), 'err', false);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
+      } finally {
+        btn.disabled = state.busy;
+      }
+      return;
+    }
+    state.keyRevealed = true;
+    updateKeyVisUI();
+  });
+
+  const parseAPIResp = async (resp) => {
+    const raw = await resp.text();
+    let data = null;
+    if (raw) {
+      try { data = JSON.parse(raw); } catch (_) {}
+    }
+    if (data && typeof data === 'object') {
+      if (data.status === undefined) data.status = resp.status;
+      return data;
+    }
+    return { ok: false, status: resp.status, error: raw ? raw.trim().slice(0, 200) : `HTTP ${resp.status}` };
+  };
+  const apiGet = async (path) => parseAPIResp(await fetch(path, { credentials: 'same-origin' }));
+  const apiPost = async (path, body) => parseAPIResp(await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  }));
+
+  const refresh = async (checkUpdates = false) => {
+    const seq = ++state.inspectSeq;
+    try {
+      const url = checkUpdates ? '/api/inspect?check_updates=1' : '/api/inspect';
+      const data = await apiGet(url);
+      if (seq !== state.inspectSeq) return;
+      if (data.ok && data.summary) {
+        state.lastInspectAt = Date.now();
+        if (checkUpdates) state.updatesChecked = true;
+        state.summary = data.summary;
+        if (data.summary.locale) {
+          const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
+          if (nextLoc !== locale) {
+            locale = nextLoc;
+            applyStaticI18n();
+          }
+        }
+        if (data.update_ready_version) setUpdateReady(data.update_ready_version);
+        if (localOp) {
+          return true;
+        }
+        render();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+
+  const refreshUpdatesOnly = async () => {
+    try {
+      const data = await apiGet('/api/inspect?updates_only=1');
+      if (data.ok) {
+        if (data.update_ready_version) setUpdateReady(data.update_ready_version);
+        if (data.summary) {
+          state.summary = data.summary;
+          render();
+        }
+      }
+    } catch (_) {
+    } finally {
+      state.updatesChecked = true;
+      if ($('compDetailDialog').open) renderCompDetailDialog();
+    }
+  };
+
+  const sameBaseURL = (a, b) => {
+    const na = String(a || '').trim().replace(/\/+$/, '').toLowerCase();
+    const nb = String(b || '').trim().replace(/\/+$/, '').toLowerCase();
+    return na !== '' && na === nb;
+  };
+
+  const readConfigForm = (tg) => {
+    const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
+    const rawKey = $('inpAPIKey').value.trim();
+    const payload = {
+      target_id: tg.target_id,
+      base_url: $('inpBaseURL').value.trim(),
+      api_key: (state.keyMasked || rawKey === MASKED_KEY_SENTINEL) ? '' : rawKey,
+      model: $('inpModel').value.trim(),
+    };
+    if (isClaude) {
+      payload.auth_mode = $('selAuthMode').value || 'x_api_key';
+    }
+    return payload;
+  };
+
+  // When the masked sentinel is shown and Base URL changed (e.g. edited or auto-completed by Test),
+  // resolve the saved key on demand so masked and revealed states behave identically on Test/Save.
+  const resolveConfigPayload = async (tg) => {
+    const form = readConfigForm(tg);
+    const savedBase = tg.key_configured ? (tg.base_url || '') : (tg.saved_profile?.base_url || '');
+    if (state.keyMasked && form.api_key === '' && form.base_url && !sameBaseURL(savedBase, form.base_url)) {
+      try {
+        const kr = await apiPost('/api/profile/key', { target_id: tg.target_id });
+        if (kr.ok && kr.api_key) {
+          form.api_key = kr.api_key;
+        }
+      } catch (_) {}
+    }
+    return form;
+  };
+
+  // Diagnostic result dialog
+  const diagDlg = $('diagDialog');
+  $('btnCloseDiag').addEventListener('click', () => { if (!state.diagTesting) diagDlg.close(); });
+  diagDlg.addEventListener('cancel', (e) => { if (state.diagTesting) e.preventDefault(); });
+
+  const showDiagLoading = () => {
+    const banner = $('diagBanner');
+    banner.className = 'diag-banner busy';
+    banner.textContent = '';
+    const sp = document.createElement('span');
+    sp.className = 'ao-spinner sm';
+    sp.setAttribute('aria-hidden', 'true');
+    banner.append(sp, document.createTextNode(t('diag.bannerTesting')));
+    $('diagLiveLog').textContent = '';
+    $('diagLiveLog').hidden = false;
+    $('diagResultBody').hidden = true;
+    $('btnCloseDiag').disabled = true;
+    if (!diagDlg.open) diagDlg.showModal();
+  };
+
+  const showDiagDialog = (res) => {
+    $('diagLiveLog').hidden = true;
+    $('diagResultBody').hidden = false;
+    $('btnCloseDiag').disabled = false;
+    const banner = $('diagBanner');
+    if (res.chat_ok) {
+      banner.className = 'diag-banner ok';
+      banner.textContent = t('diag.bannerOk');
+    } else {
+      banner.className = 'diag-banner warn';
+      const statusText = res.chat_status_code > 0
+        ? t('diag.bannerWarnHttp', { code: res.chat_status_code })
+        : t('diag.bannerWarnChat');
+      banner.textContent = res.quota_likely
+        ? t('diag.bannerQuota', { base: statusText })
+        : statusText;
+    }
+
+    $('diagAddr').textContent = res.base_url || '';
+    const authLabel = res.auth_mode === 'bearer' ? 'Bearer' : (res.auth_mode || '');
+    const parts = [t('diag.latency', { ms: res.latency_ms ?? 0 })];
+    if (authLabel) parts.push(t('diag.auth', { auth: authLabel }));
+    if (res.url_corrected) parts.push(t('diag.urlCorrected'));
+    $('diagAddrSub').textContent = parts.join(' · ');
+
+    const testedModel = res.tested_model || res.model || '';
+    if (res.chat_ok) {
+      $('diagReplyLabel').textContent = t('diag.replyLabel');
+      const replyRaw = res.reply_text || res.reply || '';
+      $('diagReply').textContent = locale === 'en' ? `"${replyRaw}"` : `“${replyRaw}”`;
+    } else {
+      $('diagReplyLabel').textContent = t('diag.errReplyLabel');
+      $('diagReply').textContent = res.chat_error || t('diag.noUpstreamErr');
+    }
+    $('diagReplySub').textContent = testedModel ? t('diag.testedModel', { model: testedModel }) : '';
+
+    const models = res.models || [];
+    const total = res.model_count || models.length;
+    const chipsBox = $('diagModels');
+    chipsBox.innerHTML = '';
+    if (models.length > 0) {
+      $('diagModelsLabel').textContent = t('diag.modelsCount', { total });
+      for (const m of models) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'model-chip' + (m === testedModel ? ' is-current' : '');
+        chip.textContent = m;
+        chip.addEventListener('click', () => {
+          $('inpModel').value = m;
+          state.dirty = true;
+          updateAdvButton();
+          updateLaunchButton();
+          diagDlg.close();
+          setStatus(t('status.modelFilled', { model: m }), 'ok', false);
+        });
+        chipsBox.appendChild(chip);
+      }
+    } else {
+      $('diagModelsLabel').textContent = t('diag.modelsLabel');
+      const empty = document.createElement('span');
+      empty.className = 'muted-xs';
+      empty.textContent = testedModel ? t('diag.noModelsTested', { model: testedModel }) : t('diag.noModels');
+      chipsBox.appendChild(empty);
+    }
+    if (!diagDlg.open) diagDlg.showModal();
+  };
+
+  const showDiagErrorDialog = (res, baseURL) => {
+    $('diagLiveLog').hidden = true;
+    $('diagResultBody').hidden = false;
+    $('btnCloseDiag').disabled = false;
+    const banner = $('diagBanner');
+    banner.className = 'diag-banner err';
+    banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
+
+    $('diagAddr').textContent = baseURL || '';
+    $('diagAddrSub').textContent = t('diag.errAddrSub');
+
+    $('diagReplyLabel').textContent = t('diag.errCauseLabel');
+    $('diagReply').textContent = res.cause || res.error || t('diag.noUpstreamErr');
+    $('diagReplySub').textContent = '';
+
+    const chipsBox = $('diagModels');
+    chipsBox.innerHTML = '';
+    const fixes = Array.isArray(res.fix) ? res.fix.filter(Boolean) : [];
+    $('diagModelsLabel').textContent = fixes.length > 0 ? t('diag.errFixSteps') : t('diag.errFixDefaultLabel');
+    if (fixes.length > 0) {
+      const ul = document.createElement('div');
+      ul.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--foreground)';
+      for (const f of fixes) {
+        const line = document.createElement('div');
+        line.textContent = '• ' + f;
+        ul.appendChild(line);
+      }
+      chipsBox.appendChild(ul);
+    } else {
+      const empty = document.createElement('span');
+      empty.className = 'muted-xs';
+      empty.textContent = t('diag.errFixDefaultText');
+      chipsBox.appendChild(empty);
+    }
+    if (!diagDlg.open) diagDlg.showModal();
+  };
+
+  // Unified component detail modal (#compDetailDialog: required deps, recommended deps, and main program)
+  const compDetailDlg = $('compDetailDialog');
+  const setCompDetailNotice = (text, kind = 'ok') => {
+    const el = $('compDetailNotice');
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'uninstall-notice';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : kind === 'info' ? 'info' : 'ok');
+    el.hidden = false;
+  };
+
+  const findActiveCompDetail = () => {
+    const sel = state.activeCompDetail;
+    if (!sel || !sel.id) return null;
+    const tg = currentTargetObj();
+    const c = state.summary?.components?.[sel.id] || null;
+    const driver = c?.driver || '';
+    const dynamicRemote = c ? c.dynamic_remote !== false : true;
+
+    if (sel.role === 'required') {
+      const dep = (tg?.required_deps || []).find((d) => d.id === sel.id);
+      if (dep) {
+        let desc = '';
+        if (dep.id === 'node' && dep.min_version) {
+          desc = t('comp.reqNodeDesc', { name: tg?.display_name || '', ver: dep.min_version });
+        } else if (dep.min_version) {
+          desc = t('comp.reqGenericDesc', { name: tg?.display_name || '', ver: dep.min_version });
+        } else {
+          desc = t('comp.reqGenericDescNoMin', { name: tg?.display_name || '' });
+        }
+        return {
+          role: 'required',
+          id: dep.id,
+          name: dep.name,
+          driver,
+          installed: Boolean(dep.installed),
+          managed: Boolean(dep.managed),
+          dynamic_remote: dynamicRemote,
+          version: dep.version || '',
+          latest_version: dep.latest_version || c?.latest_version || '',
+          update_available: Boolean(dep.update_available),
+          confirmed_latest: Boolean(dep.confirmed_latest),
+          meets_min: Boolean(dep.meets_min),
+          min_version: dep.min_version || '',
+          location: dep.location || '',
+          descLabel: t('comp.reqLabel'),
+          desc,
+        };
+      }
+    }
+
+    if (sel.role === 'recommended') {
+      const dep = (tg?.recommended_deps || []).find((d) => d.id === sel.id);
+      if (dep) {
+        return {
+          role: 'recommended',
+          id: dep.id,
+          name: dep.name,
+          driver,
+          installed: Boolean(dep.installed),
+          managed: Boolean(dep.managed),
+          dynamic_remote: dynamicRemote,
+          version: dep.version || '',
+          latest_version: dep.latest_version || c?.latest_version || '',
+          update_available: Boolean(dep.update_available),
+          confirmed_latest: Boolean(dep.confirmed_latest),
+          meets_min: true,
+          min_version: '',
+          location: dep.location || '',
+          descLabel: t('comp.reasonLabel'),
+          desc: dep.reason || dep.name,
+        };
+      }
+    }
+
+    if (sel.role === 'main' && tg && tg.target_id === sel.id) {
+      return {
+        role: 'main',
+        id: tg.target_id,
+        name: tg.display_name,
+        driver,
+        installed: Boolean(tg.installed),
+        managed: Boolean(tg.managed),
+        dynamic_remote: dynamicRemote,
+        version: tg.version || '',
+        latest_version: tg.latest_version || c?.latest_version || '',
+        update_available: Boolean(tg.update_available),
+        confirmed_latest: Boolean(tg.confirmed_latest),
+        meets_min: true,
+        min_version: '',
+        location: tg.location || '',
+        descLabel: t('comp.aboutLabel'),
+        desc: tg.short_desc || tg.display_name,
+      };
+    }
+
+    if (!c) return null;
+    return {
+      role: sel.role || 'recommended',
+      id: c.id,
+      name: c.name,
+      driver: c.driver || '',
+      installed: Boolean(c.installed),
+      managed: Boolean(c.managed),
+      dynamic_remote: dynamicRemote,
+      version: c.version || '',
+      latest_version: c.latest_version || '',
+      update_available: Boolean(c.update_available),
+      confirmed_latest: Boolean(c.confirmed_latest),
+      meets_min: true,
+      min_version: '',
+      location: c.location || '',
+      descLabel: t('comp.aboutLabel'),
+      desc: c.name,
+    };
+  };
+
+  const renderCompDetailDialog = () => {
+    const comp = findActiveCompDetail();
+    if (!comp) return;
+    $('compDetailTitle').textContent = comp.name;
+
+    const curVer = normalizeVer(comp.version);
+    const latestVer = normalizeVer(comp.latest_version);
+    const confirmedLatest = Boolean(comp.confirmed_latest);
+
+    const belowMin = comp.installed && !comp.meets_min;
+    const badge = $('compDetailStatusBadge');
+    badge.className = 'badge';
+    badge.dataset.variant = 'outline';
+    if (!comp.installed) {
+      badge.textContent = t('comp.statusMissing');
+      badge.classList.add('badge-update');
+    } else if (belowMin) {
+      badge.textContent = t('comp.statusBelowMin');
+      badge.classList.add('badge-update');
+    } else if (comp.update_available) {
+      badge.textContent = t('comp.statusUpdate');
+      badge.classList.add('badge-update');
+    } else {
+      badge.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
+      badge.classList.add('badge-ok');
+    }
+
+    $('compDetailDescLabel').textContent = comp.descLabel || t('comp.aboutLabel');
+    $('compDetailDesc').textContent = comp.desc || comp.name;
+
+    const minWarnEl = $('compDetailMinWarn');
+    if (comp.installed) {
+      const ownerTag = comp.managed ? t('comp.managedTag') : t('comp.externalTag');
+      $('compDetailLocal').textContent = curVer ? `${curVer} (${ownerTag})` : ownerTag;
+      $('compDetailLocation').textContent = comp.location || '';
+      if (belowMin && comp.min_version) {
+        minWarnEl.textContent = t('comp.belowMinWarn', { cur: curVer || '?', min: normalizeVer(comp.min_version) });
+        minWarnEl.hidden = false;
+      } else {
+        minWarnEl.hidden = true;
+      }
+    } else {
+      $('compDetailLocal').textContent = t('comp.notInstalledVal');
+      $('compDetailLocation').textContent = '';
+      minWarnEl.hidden = true;
+    }
+
+    $('compDetailTargetVerLabel').textContent = comp.dynamic_remote === false ? t('comp.bundledVerLabel') : t('comp.targetVerLabel');
+    $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : t('comp.latestUnavailable'));
+
+    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver === 'npm') {
+      setCompDetailNotice(t('comp.externalTakeoverHint'), 'info');
+    }
+
+    const actBtn = $('btnCompDetailAction');
+    actBtn.className = 'btn';
+    delete actBtn.dataset.variant;
+    if (!comp.installed) {
+      actBtn.textContent = t('env.install');
+      actBtn.disabled = state.busy;
+    } else if (belowMin || comp.update_available) {
+      actBtn.textContent = t('env.update');
+      actBtn.dataset.variant = 'outline';
+      actBtn.classList.add('btn-update-accent');
+      actBtn.disabled = state.busy;
+    } else {
+      actBtn.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
+      actBtn.dataset.variant = 'outline';
+      actBtn.classList.add('btn-installed');
+      actBtn.disabled = true;
+    }
+    $('btnCloseCompDetail').disabled = state.busy;
+  };
+
+  const openCompDetailDialog = (role, id) => {
+    if (state.busy || !id) return;
+    state.activeCompDetail = { role, id };
+    setCompDetailNotice('');
+    renderCompDetailDialog();
+    compDetailDlg.showModal();
+  };
+
+  $('btnCloseCompDetail').addEventListener('click', () => {
+    if (state.busy) return;
+    compDetailDlg.close();
+  });
+  compDetailDlg.addEventListener('cancel', (e) => {
+    if (state.busy) e.preventDefault();
+  });
+
+  $('btnCompDetailAction').addEventListener('click', async () => {
+    const comp = findActiveCompDetail();
+    if (!comp || state.busy) return;
+    const belowMin = comp.installed && !comp.meets_min;
+    if (comp.installed && !belowMin && !comp.update_available) return;
+    setCompDetailNotice('');
+    const isUpdate = comp.installed;
+    const labelKey = isUpdate ? 'status.updating' : 'status.installing';
+    await runLocalOp(t(labelKey, { name: comp.name }), async () => {
+      state.activeInstallBtn = 'comp';
+      setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
+      try {
+        const res = await apiPost('/api/install', { component_id: comp.id });
+        state.activeInstallBtn = '';
+        await refresh(true);
+        if (res.ok) {
+          const sep = locale === 'en' ? '; ' : '；';
+          const colon = locale === 'en' ? ': ' : '：';
+          const detail = (res.results || []).map((r) => `${r.display_name}${colon}${r.detail}`).join(sep);
+          const msg = detail || t('status.opDone', { name: comp.name });
+          setStatus(msg, 'ok', false);
+          setCompDetailNotice('✓ ' + msg, 'ok');
+        } else {
+          const errMsg = res.error || t('status.installFailed', { name: comp.name });
+          setStatus(errMsg, 'err', true);
+          setCompDetailNotice(errMsg, 'err');
+        }
+      } catch (e) {
+        state.activeInstallBtn = '';
+        const errMsg = t('status.reqFailed', { msg: e.message });
+        setStatus(errMsg, 'err', true);
+        setCompDetailNotice(errMsg, 'err');
+      } finally {
+        state.activeInstallBtn = '';
+      }
+    });
+  });
+
+  // Card 1: One-click queue modal (RequiredDeps + Main Target only, strictly excluding RecommendedDeps)
+  const envQueueDlg = $('envQueueDialog');
+  $('btnCloseEnvQueue').addEventListener('click', () => { if (!state.busy) envQueueDlg.close(); });
+  $('btnEnvQueueDone').addEventListener('click', () => { if (!state.busy) envQueueDlg.close(); });
+  envQueueDlg.addEventListener('cancel', (e) => { if (state.busy) e.preventDefault(); });
+
+  const renderEnvQueue = (queue) => {
+    const box = $('envQueueList');
+    box.innerHTML = '';
+    for (const item of queue) {
+      const row = document.createElement('div');
+      row.className = 'queue-row';
+      const name = document.createElement('span');
+      name.textContent = item.name;
+      const st = document.createElement('span');
+      st.className = 'queue-st' + (item.status === 'done' ? ' ok' : item.status === 'error' ? ' err' : '');
+      if (item.status === 'running') {
+        const sp = document.createElement('span');
+        sp.className = 'ao-spinner sm';
+        sp.setAttribute('aria-hidden', 'true');
+        st.append(sp, document.createTextNode(t(item.isUpdate ? 'queue.updating' : 'queue.running')));
+      } else if (item.status === 'done') {
+        st.textContent = t('queue.done');
+      } else if (item.status === 'error') {
+        st.textContent = t('queue.failed');
+      } else {
+        st.textContent = t('queue.pending');
+      }
+      row.append(name, st);
+      box.appendChild(row);
+    }
+  };
+
+  $('btnEnvAction').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
+    if (envState === 'latest') return;
+    const isUpdate = envState === 'outdated';
+    const queue = [];
+    for (const d of (tg.required_deps || [])) {
+      if (!d.installed || !d.meets_min || d.update_available) {
+        queue.push({ id: d.id, name: d.name, payload: { component_id: d.id }, isUpdate: Boolean(d.installed), status: 'pending' });
+      }
+    }
+    if (!tg.installed || tg.update_available || !queue.length) {
+      queue.push({ id: tg.target_id, name: tg.display_name, payload: { target_id: tg.target_id }, isUpdate: Boolean(tg.installed), status: 'pending' });
+    }
+    $('envQueueTitle').textContent = t(isUpdate ? 'env.oneClickUpdate' : 'env.oneClickInstall');
+    const liveEl = $('envQueueLive');
+    liveEl.hidden = true;
+    liveEl.textContent = '';
+    renderEnvQueue(queue);
+    envQueueDlg.showModal();
+    await runLocalOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+      setBtnLoading($('btnEnvAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
+      let failedMsg = '';
+      try {
+        for (const item of queue) {
+          item.status = 'running';
+          renderEnvQueue(queue);
+          state.activeInstallBtn = 'queue';
+          const res = await apiPost('/api/install', item.payload);
+          state.activeInstallBtn = '';
+          if (res.ok) {
+            item.status = 'done';
+            renderEnvQueue(queue);
+          } else {
+            item.status = 'error';
+            failedMsg = res.error || t('status.installFailed', { name: item.name });
+            renderEnvQueue(queue);
+            break;
+          }
+        }
+        await refresh(true);
+        if (failedMsg) {
+          liveEl.textContent = failedMsg;
+          liveEl.className = 'uninstall-notice err';
+          liveEl.hidden = false;
+          setStatus(failedMsg, 'err', true);
+        } else {
+          const okMsg = t('status.opDone', { name: tg.display_name });
+          liveEl.textContent = '✓ ' + okMsg;
+          liveEl.className = 'uninstall-notice ok';
+          liveEl.hidden = false;
+          setStatus(okMsg, 'ok', false);
+        }
+      } catch (e) {
+        state.activeInstallBtn = '';
+        const errMsg = t('status.reqFailed', { msg: e.message });
+        liveEl.textContent = errMsg;
+        liveEl.className = 'uninstall-notice err';
+        liveEl.hidden = false;
+        setStatus(errMsg, 'err', true);
+      } finally {
+        state.activeInstallBtn = '';
+      }
+    });
+  });
+
+  // Card 2 [⚡ Test]: Pure in-memory two-phase diagnosis + structured dialog (NEVER writes config)
+  $('btnTestConn').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const form = await resolveConfigPayload(tg);
+    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
+      setStatus(t('status.fillBaseURL'), 'err', false);
+      $('inpBaseURL').focus();
+      return;
+    }
+    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
+      setStatus(t('status.fillTestKey'), 'err', false);
+      $('inpAPIKey').focus();
+      return;
+    }
+    await runLocalOp(t('status.testingConn', { name: groupLabel(tg) }), async () => {
+      state.diagTesting = true;
+      showDiagLoading();
+      try {
+        const res = await apiPost('/api/test', form);
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
+        if (res.ok) {
+          if (res.url_corrected && res.base_url) {
+            $('inpBaseURL').value = res.base_url;
+            state.dirty = true;
+          }
+          const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
+          if (isClaude && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
+            if ($('selAuthMode').value !== res.auth_mode) {
+              $('selAuthMode').value = res.auth_mode;
+              state.dirty = true;
+              updateAdvButton(tg);
+            }
+          }
+          if (res.chat_ok) {
+            const replyText = res.reply_text || res.reply || '';
+            const reply = replyText ? t('status.replySuffix', { text: replyText }) : '';
+            const model = res.tested_model || res.model || '';
+            setStatus(model
+              ? t('status.connPass', { model, ms: res.latency_ms, reply })
+              : t('status.connPassNoModel', { ms: res.latency_ms, reply }), 'ok', false);
+          } else {
+            const codeHint = res.chat_status_code > 0 ? `HTTP ${res.chat_status_code}` : t('status.chatFailedShort');
+            setStatus(t('status.gatewayOkChatFail', { hint: codeHint, quota: res.quota_likely ? t('status.quotaHint') : '' }), 'warn', false);
+          }
+          showDiagDialog(res);
+        } else {
+          setStatus(res.title || res.error || t('status.connFailed'), 'err', false);
+          showDiagErrorDialog(res, form.base_url);
+        }
+      } catch (e) {
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+        showDiagErrorDialog({ title: t('status.connFailed'), error: e.message }, form.base_url);
+      } finally {
+        state.diagTesting = false;
+        $('btnCloseDiag').disabled = false;
+      }
+    });
+  });
+
+  // Card 2 [Save Config]: Pure offline verbatim atomic backup & write (zero HTTP)
+  const saveConfigAction = async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return false;
+    const form = await resolveConfigPayload(tg);
+    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
+      setStatus(t('status.fillBaseURL'), 'err', false);
+      $('inpBaseURL').focus();
+      return false;
+    }
+    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
+      setStatus(t('status.fillKey'), 'err', false);
+      $('inpAPIKey').focus();
+      return false;
+    }
+    const lbl = groupLabel(tg);
+    let saved = false;
+    await runLocalOp(t('status.savingCfg', { name: lbl }), async () => {
+      try {
+        const res = await apiPost('/api/configure', form);
+        if (res.ok) {
+          saved = true;
+          state.dirty = false;
+          resetKeyVis();
+          await refresh(false);
+          setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+    return saved;
+  };
+  $('btnSaveCfg').addEventListener('click', saveConfigAction);
+
+  // CLI custom workspace folder picker & reset
+  $('btnPickWorkspace').addEventListener('click', async () => {
+    if (state.busy) return;
+    const curDir = state.summary?.workspace_dir || '';
+    await runLocalOp(t('ws.picking'), async () => {
+      try {
+        const res = await apiPost('/api/workspace/dir', { pick: true, initial_dir: curDir });
+        if (res.ok && res.cancelled) {
+          return;
+        }
+        if (res.ok) {
+          await refresh(false);
+          setStatus(t('ws.updated', { dir: res.workspace_dir || '' }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('ws.pickFailed'), 'err', false);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
+      }
+    });
+  });
+
+  $('btnResetWorkspace').addEventListener('click', async () => {
+    if (state.busy || !state.summary?.custom_workspace) return;
+    await runLocalOp(t('ws.picking'), async () => {
+      try {
+        const res = await apiPost('/api/workspace/dir', { reset: true });
+        if (res.ok) {
+          await refresh(false);
+          setStatus(t('ws.resetOk', { dir: res.workspace_dir || '' }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('ws.pickFailed'), 'err', false);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
+      }
+    });
+  });
+
+  // Bottom Primary CTA: Launch client in the active Card 2 auth mode (oauth / api_key)
+  $('btnLaunchClient').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy || $('btnLaunchClient').disabled) return;
+    const authTab = state.authTabByScope[scopeOf(tg)] || 'apikey';
+    const launchMode = authTab === 'oauth' ? 'oauth' : 'api_key';
+    await runLocalOp(t('status.launching', { name: tg.display_name }), async () => {
+      try {
+        const res = await apiPost('/api/workspace', { target_id: tg.target_id, launch_mode: launchMode });
+        if (res.ok) {
+          if (res.switched) {
+            state.dirty = false;
+            resetKeyVis();
+            await refresh(false);
+          }
+          setStatus(t('status.launched', { name: tg.display_name }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('status.launchFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  });
+
+  // Maintenance actions
+  $('btnBundle').addEventListener('click', async () => {
+    if (state.busy) return;
+    await runLocalOp(t('status.bundling'), async () => {
+      try {
+        const res = await apiPost('/api/bundle', {});
+        await refresh(false);
+        setStatus(res.ok ? t('status.bundledOk') : (res.title || res.error || t('status.bundleFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
+    });
+  });
+
+  const runRestoreForScope = async (scObj) => {
+    if (!scObj || state.busy || !scObj.hasBackup) return;
+    await runLocalOp(t('status.restoring', { name: scObj.label }), async () => {
+      try {
+        const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
+        state.dirty = false;
+        resetKeyVis();
+        await refresh(false);
+        setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
+    });
+  };
+
+  $('btnCheckUpdate').addEventListener('click', async () => {
+    if (state.busy) return;
+    await runLocalOp(t('status.checkingUpdate'), async () => {
+      try {
+        const res = await apiPost('/api/update', {});
+        if (res.self_update_ready) setUpdateReady(res.self_update_ready);
+        await refresh(true);
+        if (res.ok) {
+          const skipped = Array.isArray(res.skipped_external) ? res.skipped_external.filter(Boolean) : [];
+          if (res.self_update_ready) {
+            setStatus(t('status.updateReadyMsg', { ver: res.self_update_ready }), 'ok', false);
+          } else if (skipped.length > 0) {
+            const sep = locale === 'en' ? ', ' : '、';
+            setStatus(t('status.updateSkippedExternal', { names: skipped.join(sep) }), 'warn', false);
+          } else {
+            setStatus(t('status.updateSynced'), 'ok', false);
+          }
+        } else {
+          setStatus(res.title || res.error || t('status.updateFailed'), 'err', true);
+        }
+      } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
+    });
+  });
+
+  const dlg = $('uninstallDialog');
+  let confirmAllTimer = null;
+  let confirmAllArmed = false;
+
+  const resetUninstallAllConfirm = () => {
+    confirmAllArmed = false;
+    if (confirmAllTimer) {
+      clearTimeout(confirmAllTimer);
+      confirmAllTimer = null;
+    }
+    const btn = $('btnUninstallAll');
+    if (btn) btn.textContent = t('uninstall.allBtn');
+  };
+
+  const renderUninstallDialog = () => {
+    const body = $('uninstallBody');
+    if (!body) return;
+    body.innerHTML = '';
+    const items = state.summary?.installed_env || [];
+    const clients = items.filter((it) => it.category === 'client');
+    const deps = items.filter((it) => it.category === 'dependency');
+
+    const appendGroup = (title, list) => {
+      if (!list.length) return;
+      const group = document.createElement('div');
+      group.className = 'uninstall-group';
+      const head = document.createElement('div');
+      head.className = 'uninstall-group-title';
+      head.textContent = title;
+      group.appendChild(head);
+
+      for (const it of list) {
+        const row = document.createElement('div');
+        row.className = 'uninstall-row';
+
+        const meta = document.createElement('div');
+        meta.className = 'uninstall-meta';
+        const nameLine = document.createElement('div');
+        nameLine.className = 'uninstall-name-line';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = it.name;
+        nameLine.appendChild(nameSpan);
+        if (it.version) {
+          const verSpan = document.createElement('span');
+          verSpan.className = 'uninstall-ver';
+          verSpan.textContent = it.version;
+          nameLine.appendChild(verSpan);
+        }
+        if (it.category === 'dependency' && it.tier) {
+          const tierSpan = document.createElement('span');
+          tierSpan.className = 'tier-tag';
+          tierSpan.textContent = it.tier === 'required' ? t('uninstall.tierRequired') : t('uninstall.tierRecommended');
+          nameLine.appendChild(tierSpan);
+        }
+        meta.appendChild(nameLine);
+        if (it.block_reason) {
+          const reason = document.createElement('div');
+          reason.className = 'muted-xs';
+          reason.textContent = it.block_reason;
+          meta.appendChild(reason);
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.dataset.variant = 'outline';
+        btn.dataset.size = 'xs';
+        btn.textContent = t('uninstall.oneBtn');
+        btn.disabled = state.busy || !it.can_uninstall;
+        if (it.block_reason) btn.title = it.block_reason;
+        btn.addEventListener('click', () => runUninstallTarget(it));
+
+        row.append(meta, btn);
+        group.appendChild(row);
+      }
+      body.appendChild(group);
+    };
+
+    if (!clients.length && !deps.length) {
+      const empty = document.createElement('div');
+      empty.className = 'uninstall-empty';
+      empty.textContent = t('uninstall.empty');
+      body.appendChild(empty);
+    } else {
+      appendGroup(t('uninstall.groupClients'), clients);
+      appendGroup(t('uninstall.groupDeps'), deps);
+    }
+
+    const canAll = Boolean(state.summary?.can_full_uninstall);
+    const btnAll = $('btnUninstallAll');
+    btnAll.disabled = state.busy || !canAll;
+    btnAll.title = canAll ? t('uninstall.allCanTitle') : t('uninstall.allCannotTitle');
+    $('btnCancelUninstall').disabled = state.busy;
+  };
+
+  const setUninstallNotice = (text, kind = 'ok') => {
+    const el = $('uninstallNotice');
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'uninstall-notice';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'uninstall-notice ' + (kind === 'err' ? 'err' : 'ok');
+    el.hidden = false;
+  };
+
+  $('btnOpenUninstall').addEventListener('click', () => {
+    if (state.busy) return;
+    resetUninstallAllConfirm();
+    setUninstallNotice('');
+    renderUninstallDialog();
+    dlg.showModal();
+  });
+  $('btnCancelUninstall').addEventListener('click', () => {
+    if (state.busy) return;
+    resetUninstallAllConfirm();
+    dlg.close();
+  });
+  dlg.addEventListener('cancel', (e) => {
+    if (state.busy) {
+      e.preventDefault();
+      return;
+    }
+    resetUninstallAllConfirm();
+  });
+
+  const runUninstallTarget = async (item) => {
+    if (!item || !item.can_uninstall || state.busy) return;
+    resetUninstallAllConfirm();
+    setUninstallNotice('');
+    await runLocalOp(t('status.uninstallingOne', { name: item.name }), async () => {
+      try {
+        const res = await apiPost('/api/uninstall', { target_id: item.id });
+        state.dirty = false;
+        resetKeyVis();
+        await refresh(true);
+        if (res.ok) {
+          setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);
+          setUninstallNotice('✓ ' + t('status.uninstalledOne', { name: item.name }), 'ok');
+        } else {
+          const errMsg = res.title || res.error || t('status.uninstallOneFailed', { name: item.name });
+          setUninstallNotice(errMsg, 'err');
+        }
+      } catch (e) {
+        const errMsg = t('status.reqFailed', { msg: e.message });
+        setUninstallNotice(errMsg, 'err');
+      }
+    });
+  };
+
+  const runUninstallAll = async () => {
+    if (state.busy || !state.summary?.can_full_uninstall) return;
+    if (!confirmAllArmed) {
+      confirmAllArmed = true;
+      $('btnUninstallAll').textContent = t('uninstall.allConfirmBtn');
+      confirmAllTimer = setTimeout(resetUninstallAllConfirm, 3000);
+      return;
+    }
+    resetUninstallAllConfirm();
+    setUninstallNotice(t('status.uninstallingAllNotice'), 'ok');
+    await runLocalOp(t('status.uninstallingAll'), async () => {
+      try {
+        const res = await apiPost('/api/uninstall', { all: true });
+        if (res.ok && res.self_exit) {
+          exiting = true;
+          const finalMsg = t('status.uninstalledAllExit');
+          setUninstallNotice('✓ ' + finalMsg, 'ok');
+          setStatus(finalMsg, 'ok', false);
+          setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
+          return;
+        }
+        state.dirty = false;
+        await refresh(false);
+        if (res.ok) {
+          dlg.close();
+          setStatus(t('status.uninstalledAllOk'), 'ok', false);
+        } else {
+          setUninstallNotice(res.title || res.error || t('status.uninstallFailed'), 'err');
+        }
+      } catch (e) {
+        setUninstallNotice(t('status.reqFailed', { msg: e.message }), 'err');
+      }
+    });
+  };
+  $('btnUninstallAll').addEventListener('click', runUninstallAll);
+
+  $('btnRestartUpdate').addEventListener('click', async () => {
+    if (state.busy || state.restarting) return;
+    state.restarting = true;
+    setBusy(true, t('status.restartingTo', { ver: state.updateReady }));
+    try {
+      const res = await apiPost('/api/update/restart', {});
+      if (!res.ok) {
+        state.restarting = false;
+        setStatus(res.title || res.error || t('status.restartFailed'), 'err', true);
+        setBusy(false);
+      }
+    } catch (e) {
+      state.restarting = false;
+      setStatus(t('status.restartReqFailed', { msg: e.message }), 'err', true);
+      setBusy(false);
+    }
+  });
+
+  let sseRetryMs = 1000;
+  let sseReconnectTimer = null;
+  const connectSSE = () => {
+    if (exiting) return;
+    const es = new EventSource('/api/events');
+    es.onopen = () => { sseRetryMs = 1000; };
+    es.onerror = () => {
+      es.close();
+      if (exiting || sseReconnectTimer) return;
+      const delay = sseRetryMs;
+      sseRetryMs = Math.min(sseRetryMs * 2, 10000);
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        connectSSE();
+      }, delay);
+    };
+    es.addEventListener('log', (e) => {
+      try { appendLog(JSON.parse(e.data)); } catch (_) { appendLog(e.data); }
+    });
+    es.addEventListener('status', (e) => {
+      try {
+        const st = JSON.parse(e.data);
+        if (typeof st.busy === 'boolean' && st.busy !== state.busy) {
+          if (!st.busy && localOp) return;
+          setBusy(st.busy);
+        }
+      } catch (_) {}
+    });
+    es.addEventListener('update_ready', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        if (d.version) setUpdateReady(d.version);
+      } catch (_) {}
+    });
+  };
+
+  if (!isNative) {
+    setInterval(() => { if (!exiting) apiPost('/api/heartbeat', {}).catch(() => {}); }, 3000);
+  }
+
+  window.addEventListener('focus', () => {
+    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+      refresh(false);
+    }
+  });
+
+  const boot = async () => {
+    $('bootSpinner').hidden = false;
+    $('bootText').textContent = t('boot.loading');
+    $('btnBootRetry').hidden = true;
+    const ok = await refresh(false);
+    if (ok) {
+      state.booted = true;
+      $('btnOpenSettings').disabled = false;
+      $('bootOverlay').hidden = true;
+      $('mainView').hidden = state.view !== 'main';
+      setStatus(t('status.ready'), 'ok', false);
+      if (!state.busy && !exiting) refreshUpdatesOnly();
+    } else {
+      $('bootSpinner').hidden = true;
+      $('bootText').textContent = t('boot.failed');
+      $('btnBootRetry').hidden = false;
+    }
+  };
+  $('btnBootRetry').addEventListener('click', boot);
+  connectSSE();
+  boot();
+})();

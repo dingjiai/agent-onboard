@@ -945,11 +945,12 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 			t.Fatalf("index.html must not contain removed element %s", removedID)
 		}
 	}
-	if !strings.Contains(html, "Free / Plus / Pro / Team") {
-		t.Fatalf("index.html Codex official login copy must mention Free / Plus / Pro / Team")
+	i18nStr := string(i18nJS)
+	if !strings.Contains(i18nStr, "Free / Plus / Pro / Team") {
+		t.Fatalf("i18n.js Codex official login copy must mention Free / Plus / Pro / Team")
 	}
-	if strings.Contains(html, "Claude 官方订阅账号（Free") || strings.Contains(html, "Claude subscription (Free") {
-		t.Fatalf("index.html Claude official login copy must NOT claim Free tier support")
+	if strings.Contains(i18nStr, "Claude 官方订阅账号（Free") || strings.Contains(i18nStr, "Claude subscription (Free") {
+		t.Fatalf("i18n.js Claude official login copy must NOT claim Free tier support")
 	}
 
 	// 1. Unauthorized POST to /api/login must return 401.
@@ -1191,14 +1192,14 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 	}
 	srv.closing.Store(false)
 
-	// 6. Frontend static asset invariants (flat-target contract, unified modal, ✕ close buttons, zero cross-brand copy).
+	// 6. Frontend static asset invariants (flat-target contract, unified modal, ✕ close buttons, zero cross-brand copy, zero client-side version math).
 	html := string(indexHTML)
+	allAssets := html + "\n" + string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
 	for _, want := range []string{
 		"const canLogin = Boolean(tg.installed);",
 		"prevCredStateByScope",
 		"parseAPIResp",
 		"id=\"compDetailDialog\"",
-		"computeTargetEnvState",
 		"target_id:",
 		"component_id:",
 		"comp.checkingLatest",
@@ -1213,7 +1214,6 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"id=\"btnCloseDiag\"",
 		"id=\"btnCloseCompDetail\"",
 		"id=\"btnCancelUninstall\"",
-		"clearRemoteUpdates",
 		"targetTabLabel",
 		"id=\"bootOverlay\"",
 		"id=\"btnBootRetry\"",
@@ -1254,11 +1254,11 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"comp.bundledVerLabel",
 		"comp.latestUnavailable",
 		"comp.externalTakeoverHint",
-		"compareDotVer",
+		"confirmed_latest",
 		"status.updateSkippedExternal",
 	} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("index.html missing expected GUI invariant %q", want)
+		if !strings.Contains(allAssets, want) {
+			t.Fatalf("GUI static assets missing expected invariant %q", want)
 		}
 	}
 	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 5 {
@@ -1285,26 +1285,31 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"comp.storeLatestFallback",
 		"comp.npmLatestFallback",
 		"curVer || '—'",
+		"computeTargetEnvState",
+		"compareDotVer",
+		"applyRemoteUpdates",
+		"clearRemoteUpdates",
+		"mergeComponentUpdate",
 	} {
-		if strings.Contains(html, forbidden) {
-			t.Fatalf("index.html must not contain legacy/cross-brand string %q", forbidden)
+		if strings.Contains(allAssets, forbidden) {
+			t.Fatalf("GUI static assets must not contain legacy/forbidden string %q", forbidden)
 		}
 	}
 }
 
 func TestGUII18NKeySymmetryAndEnglishPurity(t *testing.T) {
-	html := strings.ReplaceAll(string(indexHTML), "\r\n", "\n")
-	zhStart := strings.Index(html, "'zh-CN': {")
-	enStart := strings.Index(html, "'en': {")
+	src := strings.ReplaceAll(string(i18nJS), "\r\n", "\n")
+	zhStart := strings.Index(src, "'zh-CN': {")
+	enStart := strings.Index(src, "'en': {")
 	if zhStart < 0 || enStart < 0 || enStart <= zhStart {
-		t.Fatalf("could not locate I18N zh-CN/en blocks in index.html")
+		t.Fatalf("could not locate I18N zh-CN/en blocks in i18n.js")
 	}
-	enEnd := strings.Index(html[enStart:], "\n    },\n  };")
+	enEnd := strings.Index(src[enStart:], "\n  },\n});")
 	if enEnd < 0 {
-		t.Fatalf("could not locate end of I18N en block in index.html")
+		t.Fatalf("could not locate end of I18N en block in i18n.js")
 	}
-	zhBlock := html[zhStart:enStart]
-	enBlock := html[enStart : enStart+enEnd]
+	zhBlock := src[zhStart:enStart]
+	enBlock := src[enStart : enStart+enEnd]
 
 	extractKeys := func(block string) map[string]string {
 		out := map[string]string{}
@@ -1734,5 +1739,127 @@ func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
 	joined := strings.Join(out.SkippedExternal, ",")
 	if !strings.Contains(joined, "Claude Code") || !strings.Contains(joined, "Codex App") {
 		t.Fatalf("expected skipped_external to include Claude Code and Codex App, got %v", out.SkippedExternal)
+	}
+}
+
+func TestGUIAuthStaticAssetsNoStore(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+	assets := []struct {
+		path string
+		ct   string
+		want []byte
+	}{
+		{"/assets/app.css", "text/css; charset=utf-8", appCSS},
+		{"/assets/i18n.js", "application/javascript; charset=utf-8", i18nJS},
+		{"/assets/app.js", "application/javascript; charset=utf-8", appJS},
+	}
+	for _, a := range assets {
+		// Unauthenticated request -> 401.
+		resp401, err := client.Get(srv.BaseURL() + a.path)
+		if err != nil {
+			t.Fatalf("unauth GET %s: %v", a.path, err)
+		}
+		resp401.Body.Close()
+		if resp401.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth GET %s status = %d, want 401", a.path, resp401.StatusCode)
+		}
+		// Authenticated HEAD -> 200, Cache-Control: no-store, empty body.
+		reqHead, _ := http.NewRequest(http.MethodHead, srv.BaseURL()+a.path, nil)
+		reqHead.Header.Set(sessionHeaderName, srv.Token())
+		respHead, err := client.Do(reqHead)
+		if err != nil {
+			t.Fatalf("auth HEAD %s: %v", a.path, err)
+		}
+		headBody, _ := io.ReadAll(respHead.Body)
+		respHead.Body.Close()
+		if respHead.StatusCode != http.StatusOK || respHead.Header.Get("Cache-Control") != "no-store" || respHead.Header.Get("Content-Type") != a.ct || len(headBody) != 0 {
+			t.Fatalf("auth HEAD %s got status=%d cc=%q ct=%q bodyLen=%d", a.path, respHead.StatusCode, respHead.Header.Get("Cache-Control"), respHead.Header.Get("Content-Type"), len(headBody))
+		}
+		// Authenticated GET -> 200, Cache-Control: no-store, exact bytes.
+		reqGet, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+a.path, nil)
+		reqGet.Header.Set(sessionHeaderName, srv.Token())
+		respGet, err := client.Do(reqGet)
+		if err != nil {
+			t.Fatalf("auth GET %s: %v", a.path, err)
+		}
+		gotBody, _ := io.ReadAll(respGet.Body)
+		respGet.Body.Close()
+		if respGet.StatusCode != http.StatusOK || respGet.Header.Get("Cache-Control") != "no-store" || respGet.Header.Get("Content-Type") != a.ct || !bytes.Equal(gotBody, a.want) {
+			t.Fatalf("auth GET %s mismatch: status=%d cc=%q ct=%q len=%d wantLen=%d", a.path, respGet.StatusCode, respGet.Header.Get("Cache-Control"), respGet.Header.Get("Content-Type"), len(gotBody), len(a.want))
+		}
+	}
+}
+
+func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "codex") {
+			_, _ = w.Write([]byte(`{"version":"0.118.0"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer npmSrv.Close()
+	srv.eng.NpmRegistry = npmSrv.URL
+	srv.eng.HTTPClient = npmSrv.Client()
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexCLI {
+			return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.118.0"}, true
+		}
+		return engine.ComponentProbeResult{ID: id, Installed: false}, true
+	}
+
+	getInspect := func(query string) (engine.DeviceSummary, map[string]engine.ComponentUpdateInfo) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect"+query, nil)
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/inspect%s: %v", query, err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			OK      bool                                  `json:"ok"`
+			Summary *engine.DeviceSummary                 `json:"summary"`
+			Updates map[string]engine.ComponentUpdateInfo `json:"updates"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.OK || body.Summary == nil {
+			t.Fatalf("GET /api/inspect%s decode failed: ok=%v summary=%v err=%v", query, body.OK, body.Summary != nil, err)
+		}
+		return *body.Summary, body.Updates
+	}
+
+	// 1. updates_only=1 populates server cache and returns merged summary with confirmed_latest=true.
+	sum1, upds := getInspect("?updates_only=1")
+	if upds[catalog.ComponentCodexCLI].LatestVersion != "0.118.0" {
+		t.Fatalf("updates_only codex-cli = %+v, want 0.118.0", upds[catalog.ComponentCodexCLI])
+	}
+	if c := sum1.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "0.118.0" || !c.ConfirmedLatest || c.UpdateAvailable {
+		t.Fatalf("updates_only merged summary codex-cli = %+v, want latest=0.118.0 confirmed_latest=true", c)
+	}
+
+	// 2. Subsequent plain /api/inspect merges cached remote version automatically.
+	sum2, _ := getInspect("")
+	if c := sum2.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "0.118.0" || !c.ConfirmedLatest {
+		t.Fatalf("cached plain /api/inspect codex-cli = %+v, want latest=0.118.0 confirmed_latest=true", c)
+	}
+
+	// 3. Failing /api/install must still clear server update cache via defer.
+	reqInst, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/install", strings.NewReader(`{"component_id":"nonexistent-comp"}`))
+	reqInst.Header.Set(sessionHeaderName, srv.Token())
+	reqInst.Header.Set("Origin", srv.BaseURL())
+	reqInst.Header.Set("Content-Type", "application/json")
+	respInst, err := client.Do(reqInst)
+	if err != nil {
+		t.Fatalf("POST /api/install: %v", err)
+	}
+	respInst.Body.Close()
+
+	sum3, _ := getInspect("")
+	if c := sum3.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "" || c.ConfirmedLatest {
+		t.Fatalf("post-install-error /api/inspect codex-cli = %+v, want cache cleared", c)
 	}
 }
