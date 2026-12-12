@@ -317,13 +317,16 @@ func rankAndCapModels(adapter agent.Adapter, raw []string, limit int) ([]string,
 		if id == "" {
 			continue
 		}
-		if _, dup := seen[id]; !dup {
-			seen[id] = struct{}{}
-			dedup = append(dedup, id)
+		if _, dup := seen[id]; dup {
+			continue
 		}
+		seen[id] = struct{}{}
+		if agent.IsNonCodingModel(strings.ToLower(id)) {
+			continue
+		}
+		dedup = append(dedup, id)
 	}
-	total := len(dedup)
-	if total == 0 {
+	if len(dedup) == 0 {
 		return nil, 0
 	}
 	ordered := dedup
@@ -332,6 +335,7 @@ func rankAndCapModels(adapter agent.Adapter, raw []string, limit int) ([]string,
 			ordered = r
 		}
 	}
+	total := len(ordered)
 	if limit > 0 && len(ordered) > limit {
 		ordered = ordered[:limit]
 	}

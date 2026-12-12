@@ -10,7 +10,7 @@ import (
 var nonCodingModelKeywords = []string{
 	"embedding", "whisper", "tts", "dall-e", "moderation",
 	"audio", "image", "realtime", "video", "rerank", "transcribe",
-	"speech", "flux", "sora", "midjourney",
+	"speech", "flux", "sora", "midjourney", "nano-banana", "veo-",
 }
 
 // IsNonCodingModel reports whether a lowercased model ID belongs to a non-coding

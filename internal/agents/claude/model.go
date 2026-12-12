@@ -9,34 +9,64 @@ import (
 // SelectDefaultClaudeModel chooses the best coding model from a list of model IDs:
 //  1. Native/relay Claude non-Haiku models: claude-sonnet-4+/5+ > claude-opus-4+/5+ > claude-3-7-sonnet > claude-3-5-sonnet > other claude-*
 //  2. Domestic Anthropic-compatible coding models (when no claude-* exists):
-//     glm-5/glm-4 > deepseek-chat/v3/coder > kimi-k2/moonshot > qwen3-coder/qwen-coder/qwen-max > minimax > other non-OpenAI chat models.
+//     glm-5/glm-4 > deepseek-chat/v3/coder > kimi-k2/moonshot > qwen3-coder/qwen-coder/qwen-max > minimax
+//  3. Gemini chat models: pro > flash > other gemini > flash-lite/lite (stable > preview/exp)
+//  4. Other non-OpenAI chat models.
 func SelectDefaultClaudeModel(models []string) string {
-	return agent.SelectBestModel(models, claudeModelTier)
+	return agent.SelectBestModel(models, claudeDefaultModelTier)
 }
 
-// RankClaudeModels returns valid Claude / Anthropic-compatible coding models sorted from best to least preferred.
+// RankClaudeModels returns valid Claude / Anthropic-compatible coding models sorted from best to least preferred
+// for diagnostic display and manual selection (retaining Haiku and OpenAI-family models at lower priority).
 func RankClaudeModels(models []string) []string {
-	return agent.RankModels(models, claudeModelTier)
+	return agent.RankModels(models, claudeCatalogModelTier)
 }
 
-func claudeModelTier(lower string, major, minor, _ int) int {
-	name := lower
+func stripClaudeVendorPrefix(lower string) string {
 	if slash := strings.LastIndex(lower, "/"); slash >= 0 {
-		name = lower[slash+1:]
+		return lower[slash+1:]
 	}
+	return lower
+}
 
+func isOpenAIFamilyModel(name string) bool {
+	return strings.HasPrefix(name, "gpt-") ||
+		strings.HasPrefix(name, "chatgpt-") ||
+		strings.HasPrefix(name, "codex-") ||
+		name == "o1" || strings.HasPrefix(name, "o1-") ||
+		name == "o3" || strings.HasPrefix(name, "o3-") ||
+		name == "o4" || strings.HasPrefix(name, "o4-")
+}
+
+func claudeDefaultModelTier(lower string, major, minor, _ int) int {
+	name := stripClaudeVendorPrefix(lower)
 	// Skip pure OpenAI-family models so shared OpenAI /v1/models lists never pollute Claude defaults.
-	for _, oaPrefix := range []string{"gpt-", "chatgpt-", "o1-", "o1", "o3-", "o3", "o4-", "codex-"} {
-		if name == oaPrefix || strings.HasPrefix(name, oaPrefix) {
-			return -1
-		}
+	if isOpenAIFamilyModel(name) {
+		return -1
 	}
+	// Reject lightweight Haiku models as automatic primary coding model defaults.
+	if strings.HasPrefix(name, "claude-") && strings.Contains(name, "haiku") {
+		return -1
+	}
+	return claudeSharedModelTier(name, major, minor)
+}
 
-	if strings.HasPrefix(name, "claude-") {
-		// Reject lightweight Haiku models as automatic primary coding model defaults.
-		if strings.Contains(name, "haiku") {
-			return -1
+func claudeCatalogModelTier(lower string, major, minor, _ int) int {
+	name := stripClaudeVendorPrefix(lower)
+	if isOpenAIFamilyModel(name) {
+		if strings.Contains(name, "mini") || strings.Contains(name, "nano") || strings.Contains(name, "lite") {
+			return 6
 		}
+		return 8
+	}
+	if strings.HasPrefix(name, "claude-") && strings.Contains(name, "haiku") {
+		return 52
+	}
+	return claudeSharedModelTier(name, major, minor)
+}
+
+func claudeSharedModelTier(name string, major, minor int) int {
+	if strings.HasPrefix(name, "claude-") {
 		switch {
 		case strings.Contains(name, "sonnet"):
 			switch {
@@ -75,6 +105,22 @@ func claudeModelTier(lower string, major, minor, _ int) int {
 		return 40
 	case strings.HasPrefix(name, "minimax") || strings.Contains(name, "abab"):
 		return 38
+	case strings.HasPrefix(name, "gemini"):
+		var base int
+		switch {
+		case strings.Contains(name, "pro"):
+			base = 34
+		case strings.Contains(name, "lite"):
+			base = 26
+		case strings.Contains(name, "flash"):
+			base = 30
+		default:
+			base = 28
+		}
+		if strings.Contains(name, "preview") || strings.Contains(name, "exp") {
+			base--
+		}
+		return base
 	default:
 		return 10
 	}

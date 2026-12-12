@@ -477,8 +477,8 @@ func TestTestConfigDirectTwoPhaseZeroBalanceAndModelScope(t *testing.T) {
 	if res1.TestedModel != "custom-saved-model" {
 		t.Fatalf("expected saved cur.Model reused when testing saved config, got %q", res1.TestedModel)
 	}
-	if res1.ModelCount != 65 || len(res1.Models) != 60 || res1.Models[0] != "gpt-5.4" {
-		t.Fatalf("expected ranked models capped at 60 with gpt-5.4 first and ModelCount=65, got count=%d len=%d first=%q", res1.ModelCount, len(res1.Models), res1.Models[0])
+	if res1.ModelCount != 64 || len(res1.Models) != 60 || res1.Models[0] != "gpt-5.4" {
+		t.Fatalf("expected ranked models capped at 60 with gpt-5.4 first and ModelCount=64, got count=%d len=%d first=%q", res1.ModelCount, len(res1.Models), res1.Models[0])
 	}
 	if strings.Contains(res1.ChatError, oldKey) || strings.Contains(out.String(), oldKey) {
 		t.Fatalf("secret leaked in half-pass ChatError or output")

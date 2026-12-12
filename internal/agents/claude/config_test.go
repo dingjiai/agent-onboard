@@ -205,15 +205,69 @@ func TestDomesticCodingModelRankingAndOpenAIExclusion(t *testing.T) {
 		"kimi-k2-0711-preview",
 		"qwen3-coder-plus",
 		"minimax-m1",
+		"gpt-5.4-codex",
+		"o3-mini",
 	}
 	if !reflect.DeepEqual(ranked, want) {
 		t.Fatalf("RankClaudeModels domestic ranking = %v, want %v", ranked, want)
+	}
+
+	// Default selection must still exclude OpenAI-family and non-coding models on mixed relays.
+	if got := SelectDefaultClaudeModel([]string{"gpt-5.4-codex", "o3-mini", "text-embedding-3-large"}); got != "" {
+		t.Fatalf("SelectDefaultClaudeModel(OpenAI + embedding) = %q, want empty", got)
 	}
 
 	// Native Claude coding models always outrank domestic models on mixed relays.
 	best := SelectDefaultClaudeModel([]string{"glm-5", "deepseek-chat", "claude-sonnet-4-5-20250929"})
 	if best != "claude-sonnet-4-5-20250929" {
 		t.Fatalf("SelectDefaultClaudeModel mixed relay = %q, want claude-sonnet-4-5-20250929", best)
+	}
+}
+
+func TestClaudeRelayGeminiAndGPTCatalogRanking(t *testing.T) {
+	relayModels := []string{
+		"gemini-3.1-flash-lite",
+		"gemini-3.1-pro-preview",
+		"gemini-nano-banana-3",
+		"gpt-image-2.6",
+		"gpt-6-base",
+		"gpt-6.1-preview",
+		"gpt-6.2-turbo",
+		"gpt-6.3-astra",
+		"gpt-6.3-mini",
+		"gpt-6.2-nano",
+		"gpt-6.1-lite",
+		"gpt-6-mini",
+	}
+
+	if got := SelectDefaultClaudeModel(relayModels); got != "gemini-3.1-pro-preview" {
+		t.Fatalf("SelectDefaultClaudeModel(dingjiai relay) = %q, want gemini-3.1-pro-preview", got)
+	}
+
+	wantRanked := []string{
+		"gemini-3.1-pro-preview",
+		"gemini-3.1-flash-lite",
+		"gpt-6.3-astra",
+		"gpt-6.2-turbo",
+		"gpt-6.1-preview",
+		"gpt-6-base",
+		"gpt-6.3-mini",
+		"gpt-6.2-nano",
+		"gpt-6.1-lite",
+		"gpt-6-mini",
+	}
+	if got := RankClaudeModels(relayModels); !reflect.DeepEqual(got, wantRanked) {
+		t.Fatalf("RankClaudeModels(dingjiai relay) = %v, want %v", got, wantRanked)
+	}
+
+	// Haiku is retained at tier 52 in catalog ranking (above domestic/Gemini) but never auto-selected as default.
+	withHaiku := append([]string{"claude-haiku-4-5"}, relayModels...)
+	if got := SelectDefaultClaudeModel(withHaiku); got != "gemini-3.1-pro-preview" {
+		t.Fatalf("SelectDefaultClaudeModel(with haiku) = %q, want gemini-3.1-pro-preview", got)
+	}
+	rankedWithHaiku := RankClaudeModels(withHaiku)
+	if len(rankedWithHaiku) != len(wantRanked)+1 || rankedWithHaiku[0] != "claude-haiku-4-5" || rankedWithHaiku[1] != "gemini-3.1-pro-preview" {
+		t.Fatalf("RankClaudeModels(with haiku) = %v, want claude-haiku-4-5 first then gemini-3.1-pro-preview", rankedWithHaiku)
 	}
 }
 

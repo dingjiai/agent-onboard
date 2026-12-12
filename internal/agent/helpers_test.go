@@ -58,3 +58,28 @@ func TestManagedInstallDirAndResolveConfigHome(t *testing.T) {
 		t.Fatalf("ResolveConfigHome(default) = (%q, %v), want (%q, nil)", got, err, def)
 	}
 }
+
+func TestIsNonCodingModel(t *testing.T) {
+	nonCoding := []string{
+		"gemini-nano-banana-3",
+		"models/veo-2.0",
+		"imagen-3.0-generate-002",
+		"gemini-3.1-flash-image",
+	}
+	for _, m := range nonCoding {
+		if !IsNonCodingModel(m) {
+			t.Fatalf("IsNonCodingModel(%q) = false, want true", m)
+		}
+	}
+
+	coding := []string{
+		"gemini-3.1-pro-preview",
+		"gemma-3-27b-it",
+		"gpt-6.3-astra",
+	}
+	for _, m := range coding {
+		if IsNonCodingModel(m) {
+			t.Fatalf("IsNonCodingModel(%q) = true, want false", m)
+		}
+	}
+}
