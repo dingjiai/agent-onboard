@@ -7,7 +7,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
-var defaultSecretEnvVars = []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+var defaultSecretEnvVars = []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY"}
 
 func MaskSecret(secret string) string { return redact.MaskSecret(secret) }
 func ScrubLogText(text string, secrets ...string) string {
