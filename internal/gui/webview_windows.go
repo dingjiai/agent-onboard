@@ -28,8 +28,14 @@ import (
 const (
 	nativeLogicalWidth  = 460
 	nativeLogicalHeight = 540
+	auditLogicalWidth   = 1020
+	auditLogicalHeight  = 720
 	nativeWindowClass   = "AgentOnboardWebView2Window"
 	nativeWindowTitle   = "agent-onboard"
+
+	winModeCompact  = 0
+	winModeAudit    = 1
+	winModeAuditMax = 2
 
 	wsOverlapped  = 0x00000000
 	wsCaption     = 0x00C00000
@@ -50,6 +56,9 @@ const (
 	wmMoving        = 0x0216
 	wmDPIChanged    = 0x02E0
 	wmAppPickFolder = 0x8001
+	wmAppWindowMode = 0x8002
+
+	monitorDefaultToNearest = 2
 
 	pmRemove = 0x0001
 
@@ -116,6 +125,8 @@ var (
 	procIsIconic                      = modUser32.NewProc("IsIconic")
 	procSystemParametersInfoW         = modUser32.NewProc("SystemParametersInfoW")
 	procGetSystemMetrics              = modUser32.NewProc("GetSystemMetrics")
+	procMonitorFromWindow             = modUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW               = modUser32.NewProc("GetMonitorInfoW")
 	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
 	procLoadIconW                     = modUser32.NewProc("LoadIconW")
 	procCreateIconFromResourceEx      = modUser32.NewProc("CreateIconFromResourceEx")
@@ -132,6 +143,13 @@ type winRect struct {
 	Top    int32
 	Right  int32
 	Bottom int32
+}
+
+type winMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
 }
 
 type winPoint struct {
@@ -172,10 +190,15 @@ type dwmMargins struct {
 }
 
 type win32WindowState struct {
-	hwnd        uintptr
-	chromium    *edge.Chromium
-	pickMu      sync.Mutex
-	pendingPick *folderPickReq
+	hwnd            uintptr
+	chromium        *edge.Chromium
+	pickMu          sync.Mutex
+	pendingPick     *folderPickReq
+	modeMu          sync.RWMutex
+	mode            int
+	hasSavedCompact bool
+	savedCompactX   int
+	savedCompactY   int
 }
 
 func (st *win32WindowState) cancelPendingPick() {
@@ -220,6 +243,17 @@ func (w *win32NativeWindow) Pos() (int, int, bool) {
 	h := w.hwnd.Load()
 	if h == 0 {
 		return 0, 0, false
+	}
+	win32StateMu.RLock()
+	st := win32States[h]
+	win32StateMu.RUnlock()
+	if st != nil {
+		st.modeMu.RLock()
+		expanded, saved, sx, sy := st.mode != winModeCompact, st.hasSavedCompact, st.savedCompactX, st.savedCompactY
+		st.modeMu.RUnlock()
+		if expanded && saved {
+			return sx, sy, true
+		}
 	}
 	if iconic, _, _ := procIsIconic.Call(h); iconic != 0 {
 		return 0, 0, false
@@ -315,6 +349,89 @@ func initialWindowOrigin(w, h int) (int, int) {
 		return x, y
 	}
 	return 120, 80
+}
+
+func monitorWorkArea(hwnd uintptr) (winRect, bool) {
+	if hwnd != 0 && procMonitorFromWindow.Find() == nil && procGetMonitorInfoW.Find() == nil {
+		if hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest); hMon != 0 {
+			mi := winMonitorInfo{CbSize: uint32(unsafe.Sizeof(winMonitorInfo{}))}
+			if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 && mi.RcWork.Right > mi.RcWork.Left && mi.RcWork.Bottom > mi.RcWork.Top {
+				return mi.RcWork, true
+			}
+		}
+	}
+	var work winRect
+	if ok, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 && work.Right > work.Left && work.Bottom > work.Top {
+		return work, true
+	}
+	return winRect{}, false
+}
+
+func computeExpandedWindowRect(curRect, workRect winRect, dpi uint32, maxZoom bool) (x, y, w, h int) {
+	workW, workH := int(workRect.Right-workRect.Left), int(workRect.Bottom-workRect.Top)
+	if workW <= 0 || workH <= 0 {
+		return int(curRect.Left), int(curRect.Top), scaleLogical(auditLogicalWidth, dpi), scaleLogical(auditLogicalHeight, dpi)
+	}
+	if maxZoom {
+		w, h = workW*96/100, workH*96/100
+	} else {
+		w = min(scaleLogical(auditLogicalWidth, dpi), workW*94/100)
+		h = min(scaleLogical(auditLogicalHeight, dpi), workH*94/100)
+	}
+	w, h = max(1, min(w, workW)), max(1, min(h, workH))
+	x = int(curRect.Left) + int(curRect.Right-curRect.Left)/2 - w/2
+	y = int(curRect.Top) + int(curRect.Bottom-curRect.Top)/2 - h/2
+	x = min(max(x, int(workRect.Left)), int(workRect.Right)-w)
+	y = min(max(y, int(workRect.Top)), int(workRect.Bottom)-h)
+	return x, y, w, h
+}
+
+func applyWindowMode(hwnd uintptr, st *win32WindowState, targetMode int) {
+	if st == nil || hwnd == 0 || targetMode < winModeCompact || targetMode > winModeAuditMax {
+		return
+	}
+	st.modeMu.RLock()
+	curMode, hasSaved, savedX, savedY := st.mode, st.hasSavedCompact, st.savedCompactX, st.savedCompactY
+	st.modeMu.RUnlock()
+
+	if targetMode == winModeCompact {
+		if curMode == winModeCompact {
+			return
+		}
+		dpi := windowDPI(hwnd)
+		w, h := scaleLogical(nativeLogicalWidth, dpi), scaleLogical(nativeLogicalHeight, dpi)
+		x, y := initialWindowOrigin(w, h)
+		if hasSaved && isPosOnVisibleVirtualScreen(savedX, savedY, w, h) {
+			x, y = savedX, savedY
+		}
+		st.modeMu.Lock()
+		st.mode, st.hasSavedCompact = winModeCompact, false
+		st.modeMu.Unlock()
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoZOrder|swpFrameChg)
+		if newDPI := windowDPI(hwnd); newDPI != dpi {
+			w, h = scaleLogical(nativeLogicalWidth, newDPI), scaleLogical(nativeLogicalHeight, newDPI)
+			_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoZOrder|swpFrameChg)
+		}
+	} else {
+		var curRect winRect
+		hasRect := false
+		if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&curRect))); ok != 0 {
+			hasRect = true
+		}
+		st.modeMu.Lock()
+		if curMode == winModeCompact && hasRect {
+			st.savedCompactX, st.savedCompactY, st.hasSavedCompact = int(curRect.Left), int(curRect.Top), true
+		}
+		st.mode = targetMode
+		st.modeMu.Unlock()
+		workRect, _ := monitorWorkArea(hwnd)
+		x, y, w, h := computeExpandedWindowRect(curRect, workRect, windowDPI(hwnd), targetMode == winModeAuditMax)
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoZOrder|swpFrameChg)
+	}
+	if st.chromium != nil {
+		st.chromium.Resize()
+		_ = st.chromium.NotifyParentWindowPositionChanged()
+	}
 }
 
 func createIconFromICO(icoData []byte, targetSize int) uintptr {
@@ -453,6 +570,9 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmAppWindowMode:
+		applyWindowMode(hwnd, st, int(wParam))
+		return 0
 	case wmClose:
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
@@ -549,6 +669,12 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
 		case "open_github":
 			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", "https://github.com/dingjiai/agent-onboard").Start()
+		case "window_compact":
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppWindowMode, winModeCompact, 0)
+		case "window_audit":
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppWindowMode, winModeAudit, 0)
+		case "window_audit_max":
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppWindowMode, winModeAuditMax, 0)
 		}
 	}
 
