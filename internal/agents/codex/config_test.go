@@ -572,16 +572,15 @@ func TestCodexWriterCatalogAtomicDualWriteClearAndExternalProtection(t *testing.
 			t.Fatalf("model_catalog_json = %q, want abs path ending with %s", gotCatPath, catalogFileName)
 		}
 
-		// 2. ClearCatalog removes model_catalog_json and deletes onboard-models.json.
+		// 2. Explicit empty CatalogModels ([]string{}) removes model_catalog_json and deletes onboard-models.json.
 		if _, err := w.Write(config.WriteOptions{
 			BaseURL:       "https://relay.example.com/v1",
 			APIKey:        "sk-catalog-1",
 			Model:         "deepseek-chat",
-			CatalogModels: []string{"deepseek-chat"},
-			ClearCatalog:  true,
+			CatalogModels: []string{},
 			TargetOS:      "windows",
 		}); err != nil {
-			t.Fatalf("Write ClearCatalog: %v", err)
+			t.Fatalf("Write empty catalog: %v", err)
 		}
 		if _, err := os.Stat(catPath); !os.IsNotExist(err) {
 			t.Fatalf("expected %s deleted on ClearCatalog, stat err=%v", catalogFileName, err)

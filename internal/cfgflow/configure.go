@@ -40,7 +40,6 @@ type DirectConfigureInput struct {
 	WorkspaceDir  string
 	Presets       map[string]bool
 	CatalogModels []string
-	ClearCatalog  bool
 }
 
 // Runner performs strictly offline configuration writes, backup/restore, and local 0600 vault operations.
@@ -200,7 +199,7 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 		res, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
 			BaseURL: baseURL, APIKey: apiKey, Model: model, TargetOS: r.targetOS(), AuthMode: authMode,
 			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(), PresetPrefs: req.Presets,
-			CatalogModels: req.CatalogModels, ClearCatalog: req.ClearCatalog,
+			CatalogModels: req.CatalogModels,
 		}, req.Presets != nil)
 		return err
 	})
@@ -395,9 +394,7 @@ func (r *Runner) commitOfflineConfiguration(
 		writeOpts.Locale = i18n.Current()
 	}
 
-	if writeOpts.ClearCatalog {
-		writeOpts.CatalogModels = nil
-	} else if len(writeOpts.CatalogModels) == 0 {
+	if writeOpts.CatalogModels == nil {
 		if oldProf, pErr := profile.Load(r.AppHome, scope); pErr == nil && oldProf != nil &&
 			sameBaseURLVerbatim(oldProf.BaseURL, writeOpts.BaseURL) && len(oldProf.CatalogModels) > 0 {
 			writeOpts.CatalogModels = oldProf.CatalogModels

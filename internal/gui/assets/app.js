@@ -46,7 +46,6 @@
     advMode: 'apikey',
     presetDraftByScope: {},
     probedModelsByScope: {},
-    clearCatalogByScope: {},
     lastDiagTestedModel: '',
     logOpen: false,
     logs: [],
@@ -876,9 +875,8 @@
 
   const effectiveCatalogModels = (tg, baseURL) => {
     if (!tg) return [];
-    const scope = scopeOf(tg);
-    if (state.clearCatalogByScope[scope]) return [];
-    const probed = state.probedModelsByScope[scope];
+    const probed = state.probedModelsByScope[scopeOf(tg)];
+    if (probed && probed.clear) return [];
     if (probed && Array.isArray(probed.models) && probed.models.length > 0 && sameBaseURL(probed.base_url, baseURL)) {
       return probed.models;
     }
@@ -890,22 +888,15 @@
   };
 
   const renderAdvModelChips = (tg = currentTargetObj()) => {
-    const tools = $('codexModelTools');
-    const clearBtn = $('btnClearCatalog');
     const chipsBox = $('advModelChips');
-    if (!tools || !clearBtn || !chipsBox) return;
+    if (!chipsBox) return;
     const gid = tg ? (tg.group_id || tg.target_id) : '';
-    const isCodex = gid === 'codex';
-    tools.hidden = !isCodex;
-    if (!isCodex) {
-      clearBtn.hidden = true;
+    if (gid !== 'codex') {
       chipsBox.hidden = true;
       chipsBox.innerHTML = '';
       return;
     }
-    const baseURL = $('inpBaseURL').value.trim();
-    const models = effectiveCatalogModels(tg, baseURL);
-    clearBtn.hidden = models.length === 0;
+    const models = effectiveCatalogModels(tg, $('inpBaseURL').value.trim());
     chipsBox.innerHTML = '';
     if (models.length === 0) {
       chipsBox.hidden = true;
@@ -949,60 +940,6 @@
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
   $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
   $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
-  $('btnClearCatalog').addEventListener('click', () => {
-    const tg = currentTargetObj();
-    if (!tg || state.busy) return;
-    const scope = scopeOf(tg);
-    state.clearCatalogByScope[scope] = true;
-    delete state.probedModelsByScope[scope];
-    state.dirty = true;
-    renderAdvModelChips(tg);
-    updateAdvButton(tg);
-    updateLaunchButton(tg);
-    setStatus(t('cfg.catalogClearedHint'), 'ok', false);
-  });
-  $('btnSyncModels').addEventListener('click', async () => {
-    const tg = currentTargetObj();
-    if (!tg || state.busy) return;
-    const form = await resolveConfigPayload(tg);
-    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
-      setStatus(t('status.fillBaseURL'), 'err', false);
-      $('inpBaseURL').focus();
-      return;
-    }
-    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
-      setStatus(t('status.fillTestKey'), 'err', false);
-      $('inpAPIKey').focus();
-      return;
-    }
-    const scope = scopeOf(tg);
-    await runLocalOp(t('cfg.syncingModels', { name: groupLabel(tg) }), async () => {
-      try {
-        const res = await apiPost('/api/test', { ...form, models_only: true });
-        if (res.ok) {
-          if (res.url_corrected && res.base_url) {
-            $('inpBaseURL').value = res.base_url;
-            state.dirty = true;
-          }
-          if (Array.isArray(res.models) && res.models.length > 0) {
-            delete state.clearCatalogByScope[scope];
-            state.probedModelsByScope[scope] = { base_url: res.base_url || form.base_url, models: res.models };
-            if (!$('inpModel').value.trim() && res.tested_model) {
-              $('inpModel').value = res.tested_model;
-            }
-            state.dirty = true;
-            setStatus(t('cfg.syncModelsOk', { count: res.models.length }), 'ok', false);
-          } else {
-            setStatus(t('cfg.syncModelsEmpty'), 'warn', false);
-          }
-        } else {
-          setStatus(res.title || res.error || t('cfg.syncModelsFailed'), 'err', false);
-        }
-      } catch (e) {
-        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
-      }
-    });
-  });
   $('btnAdvDone').addEventListener('click', async () => {
     const tg = currentTargetObj();
     const presets = collectDialogPresets();
@@ -1027,9 +964,7 @@
       $('selAuthMode').value = 'x_api_key';
       state.dirty = true;
       if (tg && (tg.group_id || tg.target_id) === 'codex') {
-        const scope = scopeOf(tg);
-        state.clearCatalogByScope[scope] = true;
-        delete state.probedModelsByScope[scope];
+        state.probedModelsByScope[scopeOf(tg)] = { base_url: $('inpBaseURL').value.trim(), models: [], clear: true };
         renderAdvModelChips(tg);
       }
     }
@@ -1221,9 +1156,9 @@
       payload.presets = readEffectivePresets(tg);
     }
     if ((tg.group_id || tg.target_id) === 'codex') {
-      const scope = scopeOf(tg);
-      if (state.clearCatalogByScope[scope]) {
-        payload.clear_catalog = true;
+      const probed = state.probedModelsByScope[scopeOf(tg)];
+      if (probed && probed.clear) {
+        payload.catalog_models = [];
       } else {
         const cat = effectiveCatalogModels(tg, payload.base_url);
         if (cat.length > 0) payload.catalog_models = cat;
@@ -1764,9 +1699,7 @@
             state.dirty = true;
           }
           if (Array.isArray(res.models) && res.models.length > 0) {
-            const scope = scopeOf(tg);
-            delete state.clearCatalogByScope[scope];
-            state.probedModelsByScope[scope] = { base_url: res.base_url || form.base_url, models: res.models };
+            state.probedModelsByScope[scopeOf(tg)] = { base_url: res.base_url || form.base_url, models: res.models };
           }
           if (tg.supports_auth_mode && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
             if ($('selAuthMode').value !== res.auth_mode) {
@@ -1827,7 +1760,7 @@
           saved = true;
           state.dirty = false;
           delete state.presetDraftByScope[scopeOf(tg)];
-          delete state.clearCatalogByScope[scopeOf(tg)];
+          delete state.probedModelsByScope[scopeOf(tg)];
           resetKeyVis();
           await refresh(false);
           setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
@@ -1934,7 +1867,6 @@
         const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
         if (res.ok) {
           delete state.probedModelsByScope[scObj.scope];
-          delete state.clearCatalogByScope[scObj.scope];
         }
         state.dirty = false;
         resetKeyVis();

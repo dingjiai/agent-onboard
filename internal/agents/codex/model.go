@@ -61,6 +61,10 @@ func isLightweightModelVariant(name string) bool {
 		strings.Contains(name, "haiku")
 }
 
+func isOpenAICodexSlug(name string) bool {
+	return strings.HasPrefix(name, "codex-") || (strings.HasPrefix(name, "gpt-") && strings.Contains(name, "codex"))
+}
+
 func codexModelTier(lower string, major, minor, _ int) int {
 	name := stripModelVendorPrefix(lower)
 	switch {
@@ -68,9 +72,9 @@ func codexModelTier(lower string, major, minor, _ int) int {
 		// From gpt-5.4 onward, OpenAI unified Codex onto the flagship gpt-5.4+ slug;
 		// prefer it over third-party *-codex aliases that lack built-in Codex CLI metadata.
 		return 45
-	case strings.Contains(name, "codex") && !strings.Contains(name, "mini"):
+	case isOpenAICodexSlug(name) && !strings.Contains(name, "mini"):
 		return 40
-	case strings.Contains(name, "codex"):
+	case isOpenAICodexSlug(name):
 		return 35
 	case strings.HasPrefix(name, "gpt-5") && !strings.Contains(name, "mini") && !strings.Contains(name, "nano"):
 		return 30
@@ -157,8 +161,9 @@ func codexFreeformInstructions() string {
 
 func buildCodexModelEntry(slug string, priority int, shellInstr, freeformInstr string) codexModelInfo {
 	name := stripModelVendorPrefix(strings.ToLower(slug))
+	major, _, _ := agent.ParseModelVersion(name)
 
-	isOpenAIGPT5PlusOrCodex := strings.HasPrefix(name, "gpt-5") || strings.HasPrefix(name, "gpt-6") || strings.Contains(name, "codex")
+	isOpenAIGPT5PlusOrCodex := (strings.HasPrefix(name, "gpt-") && major >= 5) || isOpenAICodexSlug(name)
 	isOpenAIOSeries := strings.HasPrefix(name, "o3") || strings.HasPrefix(name, "o4")
 
 	var (

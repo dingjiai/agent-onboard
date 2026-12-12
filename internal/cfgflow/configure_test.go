@@ -319,15 +319,15 @@ func TestCatalogModelsPipelineAcrossGUI_CLI_AuthSwitchAndClear(t *testing.T) {
 		t.Fatalf("ActivateSavedAPIKeyWithWorkspace must restore onboard-models.json: %v", err)
 	}
 
-	// 4. ClearCatalog: true removes onboard-models.json and clears vault CatalogModels.
+	// 4. Explicit non-nil empty CatalogModels ([]string{}) removes onboard-models.json and clears vault CatalogModels.
 	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
-		Agent:        "codex",
-		BaseURL:      "https://relay-a.example.com/v1",
-		APIKey:       "sk-relay-a-key",
-		Model:        "qwen3-coder",
-		ClearCatalog: true,
+		Agent:         "codex",
+		BaseURL:       "https://relay-a.example.com/v1",
+		APIKey:        "sk-relay-a-key",
+		Model:         "qwen3-coder",
+		CatalogModels: []string{},
 	}); err != nil {
-		t.Fatalf("ConfigureDirect ClearCatalog: %v", err)
+		t.Fatalf("ConfigureDirect explicit empty catalog: %v", err)
 	}
 	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
 		t.Fatalf("expected onboard-models.json removed on ClearCatalog")

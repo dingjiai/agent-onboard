@@ -61,10 +61,12 @@ func TestBuildCodexModelCatalogJSON(t *testing.T) {
 	// Feed > MaxCodexCatalogModels entries plus diverse families.
 	input := []string{
 		"openai/gpt-5.4",
+		"gpt-7",
 		"o3",
 		"claude-sonnet-4-5",
 		"kimi-k2-0905",
 		"qwen3-coder",
+		"qwen3-codex",
 		"deepseek/deepseek-v4-pro",
 		"deepseek-chat",
 		"gpt-4o",
@@ -112,20 +114,22 @@ func TestBuildCodexModelCatalogJSON(t *testing.T) {
 		}
 	}
 
-	// OpenAI GPT-5+ family: 272K + freeform + adapted prompt.
-	gpt := bySlug["openai/gpt-5.4"]
-	if gpt == nil {
-		t.Fatal("missing openai/gpt-5.4")
-	}
-	if gpt["context_window"] != float64(272000) || gpt["apply_patch_tool_type"] != "freeform" {
-		t.Fatalf("gpt-5.4 metadata mismatch: ctx=%v patch=%v", gpt["context_window"], gpt["apply_patch_tool_type"])
-	}
-	gptInstr := gpt["model_messages"].(map[string]any)["instructions_template"].(string)
-	if strings.Contains(gptInstr, `{"command":["apply_patch"`) {
-		t.Fatal("freeform gpt-5.4 prompt should not retain shell JSON apply_patch snippet")
-	}
-	if lvls, _ := gpt["supported_reasoning_levels"].([]any); len(lvls) != 4 {
-		t.Fatalf("gpt-5.4 reasoning levels = %d, want 4", len(lvls))
+	// OpenAI GPT-5+ family (including future gpt-7): 272K + freeform + adapted prompt.
+	for _, slug := range []string{"openai/gpt-5.4", "gpt-7"} {
+		gpt := bySlug[slug]
+		if gpt == nil {
+			t.Fatalf("missing %s", slug)
+		}
+		if gpt["context_window"] != float64(272000) || gpt["apply_patch_tool_type"] != "freeform" {
+			t.Fatalf("%s metadata mismatch: ctx=%v patch=%v", slug, gpt["context_window"], gpt["apply_patch_tool_type"])
+		}
+		gptInstr := gpt["model_messages"].(map[string]any)["instructions_template"].(string)
+		if strings.Contains(gptInstr, `{"command":["apply_patch"`) {
+			t.Fatalf("freeform %s prompt should not retain shell JSON apply_patch snippet", slug)
+		}
+		if lvls, _ := gpt["supported_reasoning_levels"].([]any); len(lvls) != 4 {
+			t.Fatalf("%s reasoning levels = %d, want 4", slug, len(lvls))
+		}
 	}
 
 	// o3: 200K + apply_patch_tool_type nil.
@@ -145,8 +149,8 @@ func TestBuildCodexModelCatalogJSON(t *testing.T) {
 		}
 	}
 
-	// Qwen / DeepSeek-v4: 128K + apply_patch_tool_type nil.
-	for _, slug := range []string{"qwen3-coder", "deepseek/deepseek-v4-pro"} {
+	// Qwen (including third-party qwen3-codex alias) / DeepSeek-v4: 128K + apply_patch_tool_type nil (never freeform).
+	for _, slug := range []string{"qwen3-coder", "qwen3-codex", "deepseek/deepseek-v4-pro"} {
 		m := bySlug[slug]
 		if m == nil || m["context_window"] != float64(128000) || m["apply_patch_tool_type"] != nil {
 			t.Fatalf("%s metadata mismatch: %+v", slug, m)

@@ -248,23 +248,33 @@ func canManageCatalogPath(raw string) bool {
 	return strings.TrimSpace(raw) == "" || isManagedCatalogPath(raw)
 }
 
-func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath string) ([]byte, []byte, bool, []string, []string, [][]string, []string, error) {
+type mergedCodexTOML struct {
+	configBytes    []byte
+	catalogBytes   []byte
+	deleteCatalog  bool
+	applied        []string
+	createdKeys    []string
+	createdPaths   [][]string
+	managedPresets []string
+}
+
+func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath string) (mergedCodexTOML, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
-		return nil, nil, false, nil, nil, nil, nil, err
+		return mergedCodexTOML{}, err
 	}
 	model := strings.TrimSpace(opts.Model)
 	var createdKeys []string
 	if model != "" {
 		if err := config.SetMapPath(doc, []string{"model"}, model); err != nil {
-			return nil, nil, false, nil, nil, nil, nil, err
+			return mergedCodexTOML{}, err
 		}
 		createdKeys = append(createdKeys, "model")
 	} else {
 		delete(doc, "model")
 	}
 	if err := config.SetMapPath(doc, []string{"model_provider"}, CodexProviderID); err != nil {
-		return nil, nil, false, nil, nil, nil, nil, err
+		return mergedCodexTOML{}, err
 	}
 	providerFields := []struct {
 		key string
@@ -278,7 +288,7 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath s
 	}
 	for _, field := range providerFields {
 		if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID, field.key}, field.val); err != nil {
-			return nil, nil, false, nil, nil, nil, nil, err
+			return mergedCodexTOML{}, err
 		}
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
@@ -289,14 +299,14 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath s
 	)
 	rawCatalog := mapStr(doc, "model_catalog_json")
 	if canManageCatalogPath(rawCatalog) {
-		if !opts.ClearCatalog && len(opts.CatalogModels) > 0 {
+		if len(opts.CatalogModels) > 0 {
 			catBytes, catErr := BuildCodexModelCatalogJSON(opts.CatalogModels, model)
 			if catErr != nil {
-				return nil, nil, false, nil, nil, nil, nil, catErr
+				return mergedCodexTOML{}, catErr
 			}
 			if len(catBytes) > 0 {
 				if err := config.SetMapPath(doc, []string{"model_catalog_json"}, absCatalogPath); err != nil {
-					return nil, nil, false, nil, nil, nil, nil, err
+					return mergedCodexTOML{}, err
 				}
 				createdKeys = append(createdKeys, "model_catalog_json")
 				catalogBytes = catBytes
@@ -319,18 +329,26 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath s
 		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
 	})
 	if err != nil {
-		return nil, nil, false, nil, nil, nil, nil, err
+		return mergedCodexTOML{}, err
 	}
 	retireDeprecatedCodexPresets(doc, &pRes)
 	out, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
-		return nil, nil, false, nil, nil, nil, nil, err
+		return mergedCodexTOML{}, err
 	}
 	createdKeys = append(createdKeys,
 		"model_provider",
 		"model_providers."+CodexProviderID,
 	)
-	return out, catalogBytes, deleteCatalog, pRes.Applied, createdKeys, pRes.CreatedPaths, pRes.Managed, nil
+	return mergedCodexTOML{
+		configBytes:    out,
+		catalogBytes:   catalogBytes,
+		deleteCatalog:  deleteCatalog,
+		applied:        pRes.Applied,
+		createdKeys:    createdKeys,
+		createdPaths:   pRes.CreatedPaths,
+		managedPresets: pRes.Managed,
+	}, nil
 }
 
 // Write backs up pre-existing config.toml on first touch (.bak), merges isolated
@@ -363,7 +381,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	}
 
 	absCatalogPath := filepath.Join(absHome, catalogFileName)
-	newConfig, catalogBytes, deleteCatalog, appliedDefaults, configCreatedKeys, configCreatedPaths, managedPresets, err := mergeConfigTOML(origConfig, opts, absCatalogPath)
+	merged, err := mergeConfigTOML(origConfig, opts, absCatalogPath)
 	if err != nil {
 		return nil, err
 	}
@@ -375,21 +393,21 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 			Scope:        config.ScopeConfigHome,
 			OrigData:     origConfig,
 			OrigExisted:  configExisted,
-			NewData:      newConfig,
-			CreatedKeys:  configCreatedKeys,
-			CreatedPaths: configCreatedPaths,
+			NewData:      merged.configBytes,
+			CreatedKeys:  merged.createdKeys,
+			CreatedPaths: merged.createdPaths,
 		},
 	}
-	if len(catalogBytes) > 0 {
+	if len(merged.catalogBytes) > 0 {
 		stagedFiles = append(stagedFiles, config.StagedWrite{
 			Key:         catalogFileName,
 			TargetPath:  catalogPath,
 			Scope:       config.ScopeConfigHome,
 			OrigData:    origCat,
 			OrigExisted: catExisted,
-			NewData:     catalogBytes,
+			NewData:     merged.catalogBytes,
 		})
-	} else if deleteCatalog && catExisted {
+	} else if merged.deleteCatalog && catExisted {
 		stagedFiles = append(stagedFiles, config.StagedWrite{
 			Key:         catalogFileName,
 			TargetPath:  catalogPath,
@@ -408,8 +426,8 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	if err != nil {
 		return nil, err
 	}
-	res.AppliedDefaults = appliedDefaults
-	res.ManagedPresets = managedPresets
+	res.AppliedDefaults = merged.applied
+	res.ManagedPresets = merged.managedPresets
 	return res, nil
 }
 

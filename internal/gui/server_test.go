@@ -2060,7 +2060,7 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 	}
 }
 
-func TestGUICodexCatalogModelsAndModelsOnlyEndpoint(t *testing.T) {
+func TestGUICodexCatalogModelsEndpoint(t *testing.T) {
 	srv, mockURL, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -2083,18 +2083,7 @@ func TestGUICodexCatalogModelsAndModelsOnlyEndpoint(t *testing.T) {
 		return out
 	}
 
-	// 1. POST /api/test with models_only: true returns models without running Stage B chat.
-	testOut := postJSON("/api/test", map[string]any{
-		"target_id":   "codex-cli",
-		"base_url":    mockURL + "/v1",
-		"api_key":     "sk-gui-models-only-1234",
-		"models_only": true,
-	})
-	if testOut["ok"] != true || testOut["models_only"] != true || testOut["gateway_ok"] != true || testOut["chat_ok"] != false {
-		t.Fatalf("unexpected /api/test models_only response: %+v", testOut)
-	}
-
-	// 2. POST /api/configure with catalog_models writes onboard-models.json.
+	// 1. POST /api/configure with catalog_models writes onboard-models.json.
 	cfgOut := postJSON("/api/configure", map[string]any{
 		"target_id":      "codex-cli",
 		"base_url":       mockURL + "/v1",
@@ -2111,18 +2100,18 @@ func TestGUICodexCatalogModelsAndModelsOnlyEndpoint(t *testing.T) {
 		t.Fatalf("expected onboard-models.json written at %s: %v", catPath, err)
 	}
 
-	// 3. POST /api/configure with clear_catalog: true removes onboard-models.json.
+	// 2. POST /api/configure with explicit empty catalog_models: [] removes onboard-models.json.
 	clearOut := postJSON("/api/configure", map[string]any{
-		"target_id":     "codex-cli",
-		"base_url":      mockURL + "/v1",
-		"api_key":       "sk-gui-catalog-1234",
-		"model":         "deepseek-chat",
-		"clear_catalog": true,
+		"target_id":      "codex-cli",
+		"base_url":       mockURL + "/v1",
+		"api_key":        "sk-gui-catalog-1234",
+		"model":          "deepseek-chat",
+		"catalog_models": []string{},
 	})
 	if clearOut["ok"] != true {
-		t.Fatalf("POST /api/configure clear_catalog failed: %+v", clearOut)
+		t.Fatalf("POST /api/configure empty catalog_models failed: %+v", clearOut)
 	}
 	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
-		t.Fatalf("expected onboard-models.json deleted on clear_catalog, err=%v", err)
+		t.Fatalf("expected onboard-models.json deleted on empty catalog_models, err=%v", err)
 	}
 }

@@ -186,7 +186,6 @@ func Load(appHome, agentID string) (*SavedProfile, error) {
 	p.APIKey = strings.TrimSpace(p.APIKey)
 	p.Model = strings.TrimSpace(p.Model)
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
-	p.CatalogModels = cleanCatalogModels(p.CatalogModels)
 	if p.BaseURL == "" || p.APIKey == "" {
 		return nil, nil
 	}
@@ -209,7 +208,7 @@ func LoadSummary(appHome, agentID string) (*Summary, error) {
 		Model:             p.Model,
 		AuthMode:          p.AuthMode,
 		AllowInsecureHTTP: p.AllowInsecureHTTP,
-		CatalogModels:     cleanCatalogModels(p.CatalogModels),
+		CatalogModels:     p.CatalogModels,
 	}
 	if !p.UpdatedAt.IsZero() {
 		sum.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)

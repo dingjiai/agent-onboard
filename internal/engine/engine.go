@@ -542,7 +542,7 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 	res, err := e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
 		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model,
 		AuthMode: req.AuthMode, WorkspaceDir: wsDir, Presets: req.Presets,
-		CatalogModels: req.CatalogModels, ClearCatalog: req.ClearCatalog,
+		CatalogModels: req.CatalogModels,
 	})
 	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
 		e.stopCodexDaemonIfNeeded(ctx, a)

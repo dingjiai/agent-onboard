@@ -328,13 +328,7 @@
     <section style="display:flex;flex-direction:column;gap:8px;overflow:visible">
       <div id="advAPIKeyFields" style="display:flex;flex-direction:column;gap:8px">
         <div class="field" style="gap:3px">
-          <div class="row-between" style="gap:6px">
-            <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
-            <div class="row-wrap" id="codexModelTools" style="gap:4px" hidden>
-              <button type="button" class="btn" data-variant="outline" data-size="xs" id="btnClearCatalog" data-i18n="cfg.clearCatalogBtn" hidden>清除目录</button>
-              <button type="button" class="btn" data-variant="outline" data-size="xs" id="btnSyncModels" data-i18n="cfg.syncModelsBtn">🔄 拉取列表</button>
-            </div>
-          </div>
+          <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
           <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
           <div class="model-chips adv-model-chips" id="advModelChips" hidden></div>
         </div>
