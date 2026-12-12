@@ -99,15 +99,31 @@ func resolveWindowsLaunchShell(
 	return "cmd", "cmd.exe"
 }
 
-func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string) string {
-	var lines, cleanPaths []string
-	for _, p := range req.ExtraPaths {
-		if t := strings.TrimSpace(p); t != "" {
-			cleanPaths = append(cleanPaths, t)
+const maxInlinePowerShellPathLen = 6144
+
+func extractEnvValue(env []string, key string) string {
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && strings.EqualFold(strings.TrimSpace(k), key) {
+			return v
 		}
 	}
-	if len(cleanPaths) > 0 {
-		lines = append(lines, fmt.Sprintf("$env:PATH = %s + ';' + $env:PATH", psSingleQuote(strings.Join(cleanPaths, ";"))))
+	return ""
+}
+
+func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string) string {
+	var lines []string
+	if mergedPath := strings.TrimSpace(extractEnvValue(req.MergedEnv, "PATH")); mergedPath != "" && len(mergedPath) <= maxInlinePowerShellPathLen {
+		lines = append(lines, fmt.Sprintf("$env:PATH = %s", psSingleQuote(mergedPath)))
+	} else {
+		var cleanPaths []string
+		for _, p := range req.ExtraPaths {
+			if t := strings.TrimSpace(p); t != "" {
+				cleanPaths = append(cleanPaths, t)
+			}
+		}
+		if len(cleanPaths) > 0 {
+			lines = append(lines, fmt.Sprintf("$env:PATH = %s + ';' + $env:PATH", psSingleQuote(strings.Join(cleanPaths, ";"))))
+		}
 	}
 	seenUnset := map[string]struct{}{}
 	for _, k := range append([]string{"NODE_OPTIONS"}, req.UnsetEnv...) {

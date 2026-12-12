@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -221,11 +222,11 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 	}
 
 	addEntries(req.ExtraPaths...)
-	if userPath, err := r.userPathStore().Get(); err == nil && userPath != "" {
-		addEntries(userPath)
-	}
 	if machinePath, err := r.machinePathStore().Get(); err == nil && machinePath != "" {
 		addEntries(machinePath)
+	}
+	if userPath, err := r.userPathStore().Get(); err == nil && userPath != "" {
+		addEntries(userPath)
 	}
 	addEntries(os.Getenv("PATH"))
 
@@ -267,9 +268,16 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
 			agentDir = filepath.Join(agentDir, "bin")
 		}
-		for _, p := range []string{agentDir, nodeDir, gitCmdDir, pwshDir, binDir} {
+		for _, p := range []string{agentDir, nodeDir, binDir} {
 			if strings.TrimSpace(p) != "" {
 				extraPaths = append(extraPaths, p)
+			}
+		}
+		for _, optDir := range []string{gitCmdDir, pwshDir} {
+			if strings.TrimSpace(optDir) != "" {
+				if info, statErr := os.Stat(optDir); statErr == nil && info.IsDir() {
+					extraPaths = append(extraPaths, optDir)
+				}
 			}
 		}
 	}
@@ -571,37 +579,92 @@ func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	stopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
 	codexAdapter, err := r.lookupAgent(catalog.ComponentCodexCLI)
 	if err != nil || codexAdapter == nil {
 		return
 	}
-	det := r.DetectAgentForWorkspace(stopCtx, codexAdapter)
-	if det == nil || !det.Installed {
+
+	targetOS := r.targetOS()
+	var extraPaths []string
+	var agentDir string
+	if strings.TrimSpace(r.AppHome) != "" {
+		agentDir = r.managedInstallDirForAdapter(codexAdapter)
+		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
+			agentDir = filepath.Join(agentDir, "bin")
+		}
+		nodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+		for _, p := range []string{agentDir, nodeDir} {
+			if strings.TrimSpace(p) != "" {
+				extraPaths = append(extraPaths, p)
+			}
+		}
+	}
+
+	stopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	binName := strings.TrimSpace(codexAdapter.Meta().BinaryName)
+	if binName == "" {
+		binName = "codex"
+	}
+
+	var bin string
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		loc, _, ok := r.DetectOpts.LookToolFn(stopCtx, binName, nil, r.AppHome)
+		if !ok || strings.TrimSpace(loc) == "" {
+			return
+		}
+		bin = strings.TrimSpace(loc)
+	} else {
+		if agentDir != "" {
+			cands := []string{filepath.Join(agentDir, binName)}
+			if strings.EqualFold(targetOS, "windows") {
+				cands = []string{
+					filepath.Join(agentDir, binName+".cmd"),
+					filepath.Join(agentDir, binName+".exe"),
+					filepath.Join(agentDir, binName),
+				}
+			}
+			for _, cand := range cands {
+				if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+					bin = cand
+					break
+				}
+			}
+		}
+		if bin == "" {
+			if found, lookErr := exec.LookPath(binName); lookErr == nil && strings.TrimSpace(found) != "" {
+				bin = strings.TrimSpace(found)
+			}
+		}
+	}
+	if bin == "" {
 		return
 	}
-	req := r.BuildWorkspaceLaunchRequest(codexAdapter, det, "")
-	env := r.BuildWorkspaceEnv(req)
-	bin := strings.TrimSpace(req.BinaryPath)
-	if bin == "" {
-		bin = strings.TrimSpace(req.BinaryName)
-	}
-	if bin == "" {
-		return
-	}
+
+	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{
+		TargetOS:   targetOS,
+		ExtraPaths: extraPaths,
+	})
 	args := []string{"app-server", "daemon", "stop"}
 	if r.DaemonStopFn != nil {
 		_ = r.DaemonStopFn(stopCtx, bin, args, env)
 		return
 	}
-	cmd, err := cmdutil.PrepareCommandWithBaseEnv(stopCtx, bin, args, env, nil)
-	if err != nil {
-		return
-	}
-	applyHiddenWindowAttr(cmd)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	_ = cmdutil.Run(cmd)
+
+	binCopy := bin
+	argsCopy := append([]string(nil), args...)
+	envCopy := append([]string(nil), env...)
+	go func() {
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer bgCancel()
+		cmd, prepErr := cmdutil.PrepareCommandWithBaseEnv(bgCtx, binCopy, argsCopy, envCopy, nil)
+		if prepErr != nil {
+			return
+		}
+		applyHiddenWindowAttr(cmd)
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+		_ = cmdutil.Run(cmd)
+	}()
 }

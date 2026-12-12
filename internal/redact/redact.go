@@ -60,6 +60,10 @@ var (
 	reSchemelessUserinfo = regexp.MustCompile(`(?i)(^|[\s"'` + "`" + `=;(（])([A-Za-z0-9._\\-]+:[^\s"'` + "`" + `<>()（）;,/@]+)@([A-Za-z0-9.\[\]-]+:[0-9]{1,5})`)
 )
 
+// MinRegisteredSecretLen is the minimum trimmed length required for exact-match
+// secret registration and redaction so short typo fragments cannot corrupt logs/UI.
+const MinRegisteredSecretLen = 6
+
 // SecretRegistry stores runtime secrets for deterministic exact-match redaction.
 type SecretRegistry struct {
 	mu      sync.RWMutex
@@ -79,7 +83,7 @@ func (r *SecretRegistry) Register(secrets ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range secrets {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
+		if trimmed := strings.TrimSpace(s); len(trimmed) >= MinRegisteredSecretLen {
 			r.secrets[trimmed] = struct{}{}
 		}
 	}
@@ -120,7 +124,7 @@ func Redact(text string, secrets ...string) string {
 	placeholder := Placeholder()
 	ordered := make([]string, 0, len(secrets))
 	for _, s := range secrets {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
+		if trimmed := strings.TrimSpace(s); len(trimmed) >= MinRegisteredSecretLen {
 			ordered = append(ordered, trimmed)
 		}
 	}

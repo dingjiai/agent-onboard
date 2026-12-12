@@ -939,17 +939,19 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                     $entries = @()
                     if ($userPath) { $entries = @($userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }) }
                     $normDest = $destDir.TrimEnd('\')
-                    $existsInPath = $false
+                    $rest = @()
                     foreach ($entry in $entries) {
-                        $expandedEntry = [System.Environment]::ExpandEnvironmentVariables($entry.Trim()).TrimEnd('\')
-                        if ($entry.Trim().TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase) -or
+                        $trimmedEntry = $entry.Trim()
+                        $expandedEntry = [System.Environment]::ExpandEnvironmentVariables($trimmedEntry).TrimEnd('\')
+                        if ($trimmedEntry.TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase) -or
                             $expandedEntry.Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
-                            $existsInPath = $true
-                            break
+                            continue
                         }
+                        $rest += $entry
                     }
-                    if (-not $existsInPath -and $null -ne $envKey) {
-                        $newUserPath = if ($entries.Count -gt 0) { ($entries + $destDir) -join ';' } else { $destDir }
+                    $newEntries = @($destDir) + $rest
+                    $newUserPath = $newEntries -join ';'
+                    if ($null -ne $envKey -and $newUserPath -ne $userPath) {
                         $envKey.SetValue('Path', $newUserPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
                     }
                 } finally {

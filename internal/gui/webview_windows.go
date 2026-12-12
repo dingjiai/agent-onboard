@@ -36,15 +36,16 @@ const (
 	csHRedraw = 0x0002
 	csVRedraw = 0x0001
 
-	wmDestroy    = 0x0002
-	wmMove       = 0x0003
-	wmSize       = 0x0005
-	wmClose      = 0x0010
-	wmQuit       = 0x0012
-	wmNCCalcSize = 0x0083
-	wmNCLBtnDown = 0x00A1
-	wmMoving     = 0x0216
-	wmDPIChanged = 0x02E0
+	wmDestroy       = 0x0002
+	wmMove          = 0x0003
+	wmSize          = 0x0005
+	wmClose         = 0x0010
+	wmQuit          = 0x0012
+	wmNCCalcSize    = 0x0083
+	wmNCLBtnDown    = 0x00A1
+	wmMoving        = 0x0216
+	wmDPIChanged    = 0x02E0
+	wmAppPickFolder = 0x8001
 
 	pmRemove = 0x0001
 
@@ -165,8 +166,26 @@ type dwmMargins struct {
 }
 
 type win32WindowState struct {
-	hwnd     uintptr
-	chromium *edge.Chromium
+	hwnd        uintptr
+	chromium    *edge.Chromium
+	pickMu      sync.Mutex
+	pendingPick *folderPickReq
+}
+
+func (st *win32WindowState) cancelPendingPick() {
+	if st == nil {
+		return
+	}
+	st.pickMu.Lock()
+	req := st.pendingPick
+	st.pendingPick = nil
+	st.pickMu.Unlock()
+	if req != nil {
+		select {
+		case req.ch <- folderPickResult{cancelled: true}:
+		default:
+		}
+	}
 }
 
 var (
@@ -412,10 +431,27 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 			return 0
 		}
+	case wmAppPickFolder:
+		if st != nil {
+			// Pop before Show to prevent modal-loop reentrancy racing with WM_DESTROY cleanup.
+			st.pickMu.Lock()
+			req := st.pendingPick
+			st.pendingPick = nil
+			st.pickMu.Unlock()
+			if req != nil {
+				res := showFolderDialogOnCurrentSTA(hwnd, req.initialDir, req.title)
+				select {
+				case req.ch <- res:
+				default:
+				}
+			}
+		}
+		return 0
 	case wmClose:
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		st.cancelPendingPick()
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -528,6 +564,7 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		win32StateMu.Lock()
 		delete(win32States, hwnd)
 		win32StateMu.Unlock()
+		st.cancelPendingPick()
 		if onDestroyed != nil {
 			onDestroyed()
 		}

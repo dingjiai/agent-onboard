@@ -54,7 +54,8 @@ func parseFirstAppIDFromManifest(data []byte) (string, bool) {
 		if id == "" {
 			continue
 		}
-		if strings.Contains(strings.ToLower(strings.TrimSpace(app.Executable)), "codex.exe") {
+		exe := strings.ToLower(strings.TrimSpace(app.Executable))
+		if strings.Contains(exe, "codex.exe") || strings.Contains(exe, "chatgpt.exe") {
 			return id, true
 		}
 		if fallback == "" {

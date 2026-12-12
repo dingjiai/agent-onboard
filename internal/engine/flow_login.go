@@ -96,7 +96,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	}
 
 	res := &OfficialLoginResult{AgentID: meta.ID}
-	e.appendOfficialLoginRegistryWarnings(adapter, res)
+	e.appendOfficialLoginRegistryWarnings(adapter, res, useDesktop)
 
 	// Stage 1: pure in-memory 1.5s network/geo gate (netprobe).
 	if !opts.PrepareOnly && !opts.SkipNetworkProbe {
@@ -154,7 +154,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	return res, nil
 }
 
-func (e *Engine) appendOfficialLoginRegistryWarnings(adapter agent.Adapter, res *OfficialLoginResult) {
+func (e *Engine) appendOfficialLoginRegistryWarnings(adapter agent.Adapter, res *OfficialLoginResult, useDesktop bool) {
 	auditFn := detect.RunEnvAudit
 	if e.EnvAuditFn != nil {
 		auditFn = e.EnvAuditFn
@@ -162,7 +162,16 @@ func (e *Engine) appendOfficialLoginRegistryWarnings(adapter agent.Adapter, res 
 		auditFn = e.DetectOpts.EnvAuditFn
 	}
 	if names, cmds, adminHint := inspect.FormatRegistryConflicts(inspect.FilterRegistryConflicts(auditFn(e.AppHome, "").RegistryEnvConflicts, adapter.Meta().ConflictEnvVars)); names != "" {
-		msg := i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理%s：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove%s: %s", names, adminHint, cmds)
+		var msg string
+		if useDesktop {
+			msg = i18n.Tf(
+				"检测到注册表残留冲突环境变量（%s），桌面商店应用启动时无法临时屏蔽注册表环境变量，请先手动清理%s并重新打开应用：%s",
+				"Persistent registry env vars detected (%s); Windows Store desktop apps cannot mask registry env vars on launch. Please remove them manually%s and reopen the app: %s",
+				names, adminHint, cmds,
+			)
+		} else {
+			msg = i18n.Tf("检测到注册表残留冲突环境变量（%s），本次登录已临时屏蔽；建议手动清理%s：%s", "Persistent registry env vars detected (%s); temporarily masked for this login. To remove%s: %s", names, adminHint, cmds)
+		}
 		res.Warnings = append(res.Warnings, msg)
 		e.UI.Warn(msg)
 	}

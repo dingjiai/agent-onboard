@@ -56,7 +56,7 @@
           "name": "How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "agent-onboard detects any existing system Git Bash; when absent, click the '+ Git' recommended-dependency pill in the GUI workbench to download and SHA-256 verify PortableGit in user space and idempotently sync CLAUDE_CODE_GIT_BASH_PATH into ~/.claude/settings.json (cleaned up automatically if managed Git is uninstalled)."
+            "text": "agent-onboard detects any existing system Git Bash; when absent, click the '+ Git' recommended-dependency pill in the GUI workbench to download and SHA-256 verify PortableGit in user space and dynamically inject CLAUDE_CODE_GIT_BASH_PATH into the child terminal environment when launching Claude Code (without modifying ~/.claude/settings.json)."
           }
         },
         {
@@ -537,7 +537,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq2Q">Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？</summary>
-          <p data-i18n="faq2A">agent-onboard 会自动检测系统 Git Bash；如缺失，只需在图形工作台 Claude Code 页面点击「推荐依赖」中的 + Git 胶囊，即可按需下载并通过 SHA-256 校验托管便携版 PortableGit，同时自动写入 ~/.claude/settings.json 的 CLAUDE_CODE_GIT_BASH_PATH（卸载托管 Git 时自动清理）。</p>
+          <p data-i18n="faq2A">agent-onboard 会自动检测系统 Git Bash；如缺失，只需在图形工作台 Claude Code 页面点击「推荐依赖」中的 + Git 胶囊，即可按需下载并通过 SHA-256 校验托管便携版 PortableGit；启动 Claude Code 终端时会自动以子进程环境变量动态注入 CLAUDE_CODE_GIT_BASH_PATH（不污染 ~/.claude/settings.json）。</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq3Q">如何安全配置并实测第三方 OpenAI / Anthropic 兼容 BaseURL 与 API Key？</summary>
@@ -609,7 +609,7 @@ details.faq-item p {
     faq1Q: 'How do I install Codex CLI and Claude Code on Windows without WSL or admin rights?',
     faq1A: 'Run the PowerShell command above or double-click agent-onboard.exe. Everything installs under %LOCALAPPDATA%\\agent-onboard with user-level HKCU\\Environment\\Path only — no WSL and no UAC elevation needed.',
     faq2Q: 'How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?',
-    faq2A: 'agent-onboard detects any existing system Git Bash; if missing, click the + Git recommended-dependency pill on the Claude Code card in the GUI workbench to download and SHA-256 verify PortableGit in user space and idempotently sync CLAUDE_CODE_GIT_BASH_PATH in ~/.claude/settings.json (cleaned up automatically when managed Git is uninstalled).',
+    faq2A: 'agent-onboard detects any existing system Git Bash; if missing, click the + Git recommended-dependency pill on the Claude Code card in the GUI workbench to download and SHA-256 verify PortableGit in user space; launching Claude Code dynamically injects CLAUDE_CODE_GIT_BASH_PATH into the child terminal environment (without modifying ~/.claude/settings.json).',
     faq3Q: 'How can I safely configure and test a third-party OpenAI / Anthropic-compatible BaseURL and API Key?',
     faq3A: 'Before touching ~/.codex or ~/.claude, agent-onboard runs two-phase in-memory checks (/models + zero-billing /responses preflight for Codex; adaptive x-api-key/Bearer count_tokens & live check for Claude) so broken configs are never written.',
     faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',

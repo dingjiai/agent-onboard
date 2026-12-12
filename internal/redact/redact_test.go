@@ -250,3 +250,39 @@ func TestScrubCredentialBypassVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestShortSecretsIgnoredByRegistryAndRedact(t *testing.T) {
+	cases := []struct {
+		name     string
+		secret   string
+		input    string
+		wantSame bool
+	}{
+		{"single_char", "e", "error: network timeout", true},
+		{"single_digit", "1", "HTTP 401 unauthorized", true},
+		{"short_word", "http", "https://api.example.com/v1", true},
+		{"five_chars", "abcde", "prefix abcde suffix", true},
+		{"six_chars_redacted", "sk-123", "token=sk-123 ok", false},
+		{"long_key_redacted", "sk-real-secret-999", "key=sk-real-secret-999", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewSecretRegistry(tc.secret)
+			if tc.wantSame {
+				if len(reg.Secrets()) != 0 {
+					t.Fatalf("expected short secret %q ignored by registry, got %v", tc.secret, reg.Secrets())
+				}
+				if got := Redact(tc.input, tc.secret); got != tc.input {
+					t.Fatalf("Redact(%q, %q) = %q, want unchanged", tc.input, tc.secret, got)
+				}
+			} else {
+				if len(reg.Secrets()) != 1 {
+					t.Fatalf("expected secret %q registered, got %v", tc.secret, reg.Secrets())
+				}
+				if got := Redact(tc.input, reg.Secrets()...); strings.Contains(got, tc.secret) {
+					t.Fatalf("Redact leaked secret %q in %q", tc.secret, got)
+				}
+			}
+		})
+	}
+}

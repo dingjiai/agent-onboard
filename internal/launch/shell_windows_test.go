@@ -163,3 +163,64 @@ func TestWindowsCommandEscaping(t *testing.T) {
 		t.Fatal("expected newline in cmd targetBin rejected")
 	}
 }
+
+type stubPathStore struct{ val string }
+
+func (s *stubPathStore) Get() (string, error) { return s.val, nil }
+func (s *stubPathStore) Set(v string) error   { s.val = v; return nil }
+
+func TestBuildWorkspaceEnvOrdersMachineBeforeUserPath(t *testing.T) {
+	managed := `C:\ao\agents\codex-cli\npm`
+	machinePython := `C:\Python312`
+	userWindowsApps := `C:\Users\Alice\AppData\Local\Microsoft\WindowsApps`
+	r := &Runner{
+		TargetOS:         "windows",
+		PathStore:        &stubPathStore{val: userWindowsApps},
+		MachinePathStore: &stubPathStore{val: machinePython},
+	}
+	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{
+		TargetOS:   "windows",
+		ExtraPaths: []string{managed},
+	})
+	gotPath := extractEnvValue(env, "PATH")
+	idxManaged := strings.Index(gotPath, managed)
+	idxMachine := strings.Index(gotPath, machinePython)
+	idxUser := strings.Index(gotPath, userWindowsApps)
+	if idxManaged < 0 || idxMachine < 0 || idxUser < 0 {
+		t.Fatalf("missing expected PATH entries in %q", gotPath)
+	}
+	if !(idxManaged < idxMachine && idxMachine < idxUser) {
+		t.Fatalf("expected ExtraPaths (%d) < HKLM (%d) < HKCU (%d) in PATH=%q", idxManaged, idxMachine, idxUser, gotPath)
+	}
+}
+
+func TestBuildPowerShellBootstrapScriptInlinesMergedPath(t *testing.T) {
+	t.Run("inlines_merged_path_when_present", func(t *testing.T) {
+		merged := `C:\ao\node;C:\Python312;C:\Users\Alice\AppData\Local\Microsoft\WindowsApps`
+		req := WorkspaceLaunchRequest{
+			ExtraPaths: []string{`C:\ao\node`},
+			MergedEnv:  []string{"PATH=" + merged},
+		}
+		script := buildPowerShellBootstrapScript(req, `C:\ao\codex.cmd`)
+		want := `$env:PATH = '` + merged + `'`
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected inlined PATH %q in script:\n%s", want, script)
+		}
+		if strings.Contains(script, "+ ';' + $env:PATH") {
+			t.Fatalf("must not append stale parent $env:PATH when MergedEnv PATH is inlined:\n%s", script)
+		}
+	})
+
+	t.Run("falls_back_when_merged_path_exceeds_limit", func(t *testing.T) {
+		huge := strings.Repeat(`C:\very-long-dir;`, 500)
+		req := WorkspaceLaunchRequest{
+			ExtraPaths: []string{`C:\ao\node`},
+			MergedEnv:  []string{"PATH=" + huge},
+		}
+		script := buildPowerShellBootstrapScript(req, `C:\ao\codex.cmd`)
+		want := `$env:PATH = 'C:\ao\node' + ';' + $env:PATH`
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected fallback prepend %q for oversized PATH:\n%s", want, script)
+		}
+	})
+}

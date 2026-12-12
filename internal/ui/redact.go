@@ -21,12 +21,12 @@ func ScrubJSONBytes(raw []byte, indent bool, secrets ...string) ([]byte, bool, e
 func collectSecrets(explicit []string) []string {
 	all := make([]string, 0, len(explicit)+len(defaultSecretEnvVars))
 	for _, s := range explicit {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
+		if trimmed := strings.TrimSpace(s); len(trimmed) >= redact.MinRegisteredSecretLen {
 			all = append(all, trimmed)
 		}
 	}
 	for _, envKey := range defaultSecretEnvVars {
-		if v := strings.TrimSpace(os.Getenv(envKey)); len(v) >= 6 {
+		if v := strings.TrimSpace(os.Getenv(envKey)); len(v) >= redact.MinRegisteredSecretLen {
 			all = append(all, v)
 		}
 	}

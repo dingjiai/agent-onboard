@@ -93,10 +93,12 @@ type Server struct {
 	purgeWebViewOnClose atomic.Bool
 	hub                 *logHub
 
-	stageMu          sync.Mutex
-	stageFetchMu     sync.Mutex
-	stagedUpdate     *selfupdate.StagedUpdate
-	pendingRestartFn func()
+	stageMu             sync.Mutex
+	stageFetchMu        sync.Mutex
+	stagedUpdate        *selfupdate.StagedUpdate
+	pendingRestartFn    func()
+	instanceLockMu      sync.Mutex
+	releaseInstanceLock func()
 
 	startedAt     time.Time
 	clientMu      sync.Mutex
@@ -239,6 +241,16 @@ func (s *Server) nativeWindowHWND() uintptr {
 	return win.HWND()
 }
 
+func (s *Server) releaseGUILock() {
+	s.instanceLockMu.Lock()
+	rel := s.releaseInstanceLock
+	s.releaseInstanceLock = nil
+	s.instanceLockMu.Unlock()
+	if rel != nil {
+		rel()
+	}
+}
+
 func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
@@ -279,6 +291,10 @@ func (s *Server) Close() error {
 			s.browserClean()
 		}
 
+		// Release GUI single-instance mutex before spawning the restarted worker so the
+		// replacement process does not misdetect this exiting instance as already running.
+		s.releaseGUILock()
+
 		s.stageMu.Lock()
 		restartFn := s.pendingRestartFn
 		s.pendingRestartFn = nil
@@ -295,6 +311,18 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.cancelRun = cancel
 	defer cancel()
 	defer func() { _ = s.Close() }()
+
+	if !s.noOpen && s.openFn == nil {
+		if release, alreadyRunning, lockErr := acquireGUIInstanceLock(s.eng.AppHome); lockErr == nil {
+			if alreadyRunning {
+				activateExistingGUIWindow()
+				return nil
+			}
+			s.instanceLockMu.Lock()
+			s.releaseInstanceLock = release
+			s.instanceLockMu.Unlock()
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

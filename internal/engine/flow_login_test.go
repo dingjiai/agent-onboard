@@ -228,12 +228,24 @@ func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	}
 	launchedLoc := ""
 	eng.LaunchAppFn = func(_ context.Context, loc string) error { launchedLoc = loc; return nil }
+	eng.EnvAuditFn = func(_, _ string) detect.EnvAudit {
+		return detect.EnvAudit{
+			System32InPath: true,
+			RegistryEnvConflicts: []detect.RegistryEnvConflict{
+				{Scope: "HKCU", Name: "OPENAI_API_KEY"},
+			},
+		}
+	}
 	appRes, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
 		AgentID:          "codex-app",
 		SkipNetworkProbe: true,
 	})
 	if err != nil || !appRes.LaunchedDesktopApp || launchedLoc == "" {
 		t.Fatalf("expected Codex App desktop launch: res=%+v loc=%q err=%v", appRes, launchedLoc, err)
+	}
+	joinedAppWarns := strings.Join(appRes.Warnings, "\n")
+	if !strings.Contains(joinedAppWarns, "OPENAI_API_KEY") || strings.Contains(joinedAppWarns, "本次登录已临时屏蔽") || strings.Contains(joinedAppWarns, "temporarily masked for this login") {
+		t.Fatalf("expected honest non-masking registry warning for MSIX codex-app, got: %v", appRes.Warnings)
 	}
 
 	// PrepareOnly must succeed even when CLI is not installed.

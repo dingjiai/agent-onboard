@@ -1483,7 +1483,8 @@ html[lang="en"] .env-k { min-width: 78px; }
 
     $('authModeWrap').hidden = !isClaude;
     if (!state.dirty) {
-      $('inpBaseURL').value = tg.base_url || savedProf?.base_url || '';
+      const cfgSrc = tg.key_configured ? tg : (savedProf || {});
+      $('inpBaseURL').value = cfgSrc.base_url || '';
       if (!state.keyRevealed) {
         if (hasAPIKey) {
           $('inpAPIKey').value = MASKED_KEY_SENTINEL;
@@ -1493,9 +1494,9 @@ html[lang="en"] .env-k { min-width: 78px; }
           state.keyMasked = false;
         }
       }
-      $('inpModel').value = tg.model || savedProf?.model || '';
+      $('inpModel').value = cfgSrc.model || '';
       if (isClaude) {
-        const mode = tg.auth_mode || savedProf?.auth_mode || 'x_api_key';
+        const mode = cfgSrc.auth_mode || 'x_api_key';
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
     }
@@ -1981,7 +1982,7 @@ html[lang="en"] .env-k { min-width: 78px; }
   // resolve the saved key on demand so masked and revealed states behave identically on Test/Save.
   const resolveConfigPayload = async (tg) => {
     const form = readConfigForm(tg);
-    const savedBase = tg.base_url || tg.saved_profile?.base_url || '';
+    const savedBase = tg.key_configured ? (tg.base_url || '') : (tg.saved_profile?.base_url || '');
     if (state.keyMasked && form.api_key === '' && form.base_url && !sameBaseURL(savedBase, form.base_url)) {
       try {
         const kr = await apiPost('/api/profile/key', { target_id: tg.target_id });
