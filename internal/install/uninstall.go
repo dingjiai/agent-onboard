@@ -162,11 +162,6 @@ func UninstallTargetOnly(appHome, targetID string, st *state.State, opts Uninsta
 	return nil
 }
 
-// UninstallAgentOnly is an alias for UninstallTargetOnly.
-func UninstallAgentOnly(appHome, agentID string, st *state.State, opts UninstallOptions) error {
-	return UninstallTargetOnly(appHome, agentID, st, opts)
-}
-
 // UninstallRuntimeOnly removes only a single managed runtime directory and its exclusive PATH entries
 // without triggering a full self-deleting teardown. When state lacks a record for runtimeID,
 // fallbackDir and fallbackPathEntries allow idempotent disk/PATH cleanup under appHome.
@@ -266,11 +261,6 @@ func UninstallTarget(ctx context.Context, appHome, targetID string, st *state.St
 		return false, fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
 	}
 	return false, nil
-}
-
-// UninstallAgent is an alias for UninstallTarget.
-func UninstallAgent(ctx context.Context, appHome, agentID string, st *state.State, opts UninstallOptions) (fullTeardown bool, err error) {
-	return UninstallTarget(ctx, appHome, agentID, st, opts)
 }
 
 func validateCleanUninstallTargets(appHome string, st *state.State, binDir string) error {
@@ -495,33 +485,46 @@ func externalNpmPackageDirs(extPrefix, npmPackage, targetOS string) []string {
 	}
 }
 
-func externalNpmShimPaths(binDir, binaryName, npmPackage, targetOS string) []string {
+func externalNpmShimPaths(binDir, binaryName, npmPackage, externalLocation, targetOS string) []string {
 	base := strings.TrimSuffix(strings.TrimSpace(binaryName), ".exe")
-	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
-		return []string{
-			filepath.Join(binDir, base+".cmd"),
-			filepath.Join(binDir, base+".ps1"),
-			filepath.Join(binDir, base),
+	cleanExt := filepath.Clean(strings.TrimSpace(externalLocation))
+	extMatches := cleanExt != "" && cleanExt != "." && strings.EqualFold(strings.TrimSuffix(filepath.Base(cleanExt), ".exe"), base)
+
+	var out []string
+	addUnique := func(p string) {
+		for _, prev := range out {
+			if fsutil.SamePath(prev, p) {
+				return
+			}
 		}
+		out = append(out, p)
+	}
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		for _, suffix := range []string{".cmd", ".ps1", ".exe", ""} {
+			addUnique(filepath.Join(binDir, base+suffix))
+		}
+		if extMatches {
+			addUnique(cleanExt)
+		}
+		return out
 	}
 	cand := filepath.Join(binDir, base)
-	fi, err := os.Lstat(cand)
-	if err != nil {
-		return nil
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
+	if fi, err := os.Lstat(cand); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		if target, rErr := os.Readlink(cand); rErr == nil {
-			normTarget := strings.ToLower(filepath.ToSlash(target))
-			if strings.Contains(normTarget, strings.ToLower(npmPackage)) || strings.Contains(normTarget, "node_modules/") {
-				return []string{cand}
+			low := strings.ToLower(filepath.ToSlash(target))
+			if strings.Contains(low, strings.ToLower(npmPackage)) || strings.Contains(low, "node_modules/") {
+				addUnique(cand)
 			}
 		}
 	}
-	return nil
+	if extMatches {
+		addUnique(cleanExt)
+	}
+	return out
 }
 
-// UninstallExternalNpmPackage uninstalls a single external global npm package without touching
-// sibling packages in the same prefix. Falls back to surgical package-dir + shim removal when npm is absent.
+// UninstallExternalNpmPackage uninstalls a single external global npm package (or standalone
+// native CLI binary such as claude.exe / claude) without touching sibling packages in the same directory.
 func UninstallExternalNpmPackage(ctx context.Context, appHome, npmPackage, binaryName, externalLocation, targetOS string, runner CommandRunner) error {
 	if err := assertExternalNotUnderAppHome(appHome, externalLocation); err != nil {
 		return err
@@ -538,15 +541,14 @@ func UninstallExternalNpmPackage(ctx context.Context, appHome, npmPackage, binar
 	}
 
 	pkgDirs := externalNpmPackageDirs(extPrefix, npmPackage, targetOS)
-	shimPaths := externalNpmShimPaths(binDir, binaryName, npmPackage, targetOS)
+	shimPaths := externalNpmShimPaths(binDir, binaryName, npmPackage, externalLocation, targetOS)
+	allPaths := append(append([]string(nil), pkgDirs...), shimPaths...)
 
-	if externalDirNeedsAdmin(extPrefix) || externalDirNeedsAdmin(binDir) {
-		return removeExternalNpmPathsElevated(ctx, extPrefix, npmPackage, pkgDirs, shimPaths)
+	if isProtectedWindowsDir(extPrefix) || isProtectedWindowsDir(binDir) {
+		return removePathsElevated(ctx, allPaths)
 	}
 
-	// Best-effort `npm uninstall -g --prefix` when an npm binary is available.
-	npmBin := findAvailableNpmForExternalUninstall(appHome, binDir, targetOS)
-	if npmBin != "" {
+	if npmBin := findAvailableNpmForExternalUninstall(appHome, binDir, targetOS); npmBin != "" {
 		run := runner
 		if run == nil {
 			run = DefaultCommandRunner
@@ -554,10 +556,14 @@ func UninstallExternalNpmPackage(ctx context.Context, appHome, npmPackage, binar
 		_, _ = run(ctx, npmBin, []string{"uninstall", "-g", "--prefix", extPrefix, npmPackage}, nil)
 	}
 
-	// Surgical fallback/cleanup: remove the exact package directory and matching shims only.
+	var needElev []string
 	for _, d := range pkgDirs {
 		if _, err := os.Stat(d); err == nil {
 			if rmErr := fsutil.RemoveAllWithRetry(d); rmErr != nil {
+				if errors.Is(rmErr, os.ErrPermission) {
+					needElev = append(needElev, d)
+					continue
+				}
 				return fmt.Errorf(i18n.T("清理外部 npm 包目录失败：%w", "failed to remove external npm package directory: %w"), rmErr)
 			}
 		}
@@ -565,9 +571,16 @@ func UninstallExternalNpmPackage(ctx context.Context, appHome, npmPackage, binar
 	for _, s := range shimPaths {
 		if _, err := os.Lstat(s); err == nil {
 			if rmErr := os.Remove(s); rmErr != nil && !os.IsNotExist(rmErr) {
+				if errors.Is(rmErr, os.ErrPermission) {
+					needElev = append(needElev, s)
+					continue
+				}
 				return fmt.Errorf(i18n.T("清理外部命令入口失败：%w", "failed to remove external shim: %w"), rmErr)
 			}
 		}
+	}
+	if len(needElev) > 0 {
+		return removePathsElevated(ctx, needElev)
 	}
 	return nil
 }
@@ -608,10 +621,13 @@ func UninstallExternalSingleBinary(ctx context.Context, appHome, expectedBase, e
 		return fmt.Errorf(i18n.T("外部文件路径与预期可执行文件名不匹配：%s", "external binary path does not match expected executable %q: %s"), expectedBase, clean)
 	}
 	parentDir := filepath.Dir(clean)
-	if externalDirNeedsAdmin(parentDir) {
-		return removeExternalFileElevated(ctx, clean)
+	if isProtectedWindowsDir(parentDir) {
+		return removePathsElevated(ctx, []string{clean})
 	}
 	if err := os.Remove(clean); err != nil && !os.IsNotExist(err) {
+		if errors.Is(err, os.ErrPermission) {
+			return removePathsElevated(ctx, []string{clean})
+		}
 		return fmt.Errorf(i18n.T("删除外部可执行文件失败：%w", "failed to remove external binary: %w"), err)
 	}
 	// On Windows, remove dedicated %LOCALAPPDATA%\agy\bin and its User PATH only if now empty.

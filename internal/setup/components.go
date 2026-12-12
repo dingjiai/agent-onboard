@@ -203,16 +203,31 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
 	}
-	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentAntigravityCLI)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
+	dlClient := r.httpClientFor(0, proxyCfg)
+	isMusl := install.DetectLinuxMusl()
+	if r.ProbeComponentFn != nil {
+		if beforePr := r.ProbeComponentFn(ctx, catalog.ComponentAntigravityCLI); beforePr.Installed {
+			if m, mErr := install.FetchAntigravityManifest(ctx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl); mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
+				ver := catalog.NormalizeVersion(beforePr.Version)
+				detail := i18n.T("已是最新版本", "Already up to date")
+				if ver != "" {
+					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+				}
+				r.UI.OK("Antigravity CLI: " + detail)
+				return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Skipped: true, Detail: detail}, nil
+			}
+		}
+	}
+	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentAntigravityCLI)
 	r.UI.Info(i18n.T("正在下载并校验 Antigravity CLI (agy)...", "Downloading and verifying Antigravity CLI (agy)..."))
 	res, err := install.InstallAntigravityCLI(ctx, st, install.AntigravityInstallOptions{
 		AppHome:    r.AppHome,
 		TargetOS:   r.targetOS(nil),
 		TargetArch: r.targetArch(),
-		IsMusl:     install.DetectLinuxMusl(),
-		HTTPClient: r.httpClientFor(0, proxyCfg),
+		IsMusl:     isMusl,
+		HTTPClient: dlClient,
 		PathStore:  r.PathStore,
 	})
 	if err != nil {

@@ -651,7 +651,7 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 
 	e.UI.Menu(
 		i18n.T("卸载与环境管理（按组件单项卸载或全量清理）", "Uninstall & Environment Management"),
-		i18n.T("仅受管且未被占用的组件可单项卸载；单项卸载不会删除工具本体", "Only unused managed components can be removed individually; agent-onboard stays installed"),
+		i18n.T("所有已安装组件均可逐项确认卸载；单项卸载不会删除工具本体", "All installed components can be uninstalled individually; agent-onboard stays installed"),
 		menuItems,
 	)
 

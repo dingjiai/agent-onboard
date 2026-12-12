@@ -328,6 +328,9 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 		}
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "uninstall") && strings.Contains(joined, "@openai/codex") {
+				return "removed 1 package", nil
+			}
 			if strings.Contains(joined, "@openai/codex") {
 				npmInstallHits.Add(1)
 				dir := filepath.Join(appHome, "agents", "codex-cli", "npm")

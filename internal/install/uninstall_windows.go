@@ -331,37 +331,25 @@ func isProtectedWindowsDir(path string) bool {
 	if clean == "" || clean == "." {
 		return false
 	}
-	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"} {
+	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot", "ProgramData"} {
 		if root := strings.TrimSpace(os.Getenv(envKey)); root != "" && fsutil.IsSameOrDescendant(root, clean) {
 			return true
+		}
+	}
+	low := strings.ToLower(clean)
+	for _, seg := range []string{`:\program files`, `:\program files (x86)`, `:\windows`, `:\programdata`} {
+		if idx := strings.Index(low, seg); idx == 1 {
+			end := idx + len(seg)
+			if end == len(low) || low[end] == '\\' {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func externalDirNeedsAdmin(dir string) bool {
-	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." {
-		return false
-	}
-	if isProtectedWindowsDir(clean) {
-		return true
-	}
-	f, err := os.CreateTemp(clean, ".ao-perm-*")
-	if err != nil {
-		return true
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-	return false
-}
-
 func parseUninstallerExePath(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
 	if strings.HasPrefix(s, `"`) {
 		if end := strings.Index(s[1:], `"`); end > 0 {
 			return filepath.Clean(strings.TrimSpace(s[1 : end+1]))
@@ -394,33 +382,21 @@ func matchWindowsRegistryEntry(componentID, detectedLocation string, entry regUn
 	if !matchesComponentRegistryIdentity(componentID, entry) {
 		return nil, false
 	}
-	installLoc := strings.TrimSpace(entry.InstallLocation)
-	uninsRaw := strings.TrimSpace(entry.QuietUninstallString)
-	if uninsRaw == "" {
-		uninsRaw = strings.TrimSpace(entry.UninstallString)
-	}
-	uninsExe := parseUninstallerExePath(uninsRaw)
-	if uninsExe == "" && entry.UninstallString != "" {
+	uninsExe := parseUninstallerExePath(entry.QuietUninstallString)
+	if uninsExe == "" {
 		uninsExe = parseUninstallerExePath(entry.UninstallString)
 	}
-
-	// Dual verification #2: detectedLocation must lie inside InstallLocation or uninstaller root.
-	pathMatched := false
 	matchedRoot := ""
-	if installLoc != "" && fsutil.IsSameOrDescendant(installLoc, detectedLocation) {
-		pathMatched, matchedRoot = true, filepath.Clean(installLoc)
-	} else if uninsExe != "" && !strings.EqualFold(filepath.Base(uninsExe), "msiexec.exe") {
-		if dir := filepath.Dir(uninsExe); dir != "" && fsutil.IsSameOrDescendant(dir, detectedLocation) {
-			pathMatched, matchedRoot = true, filepath.Clean(dir)
-		}
+	if loc := strings.TrimSpace(entry.InstallLocation); loc != "" && fsutil.IsSameOrDescendant(loc, detectedLocation) {
+		matchedRoot = filepath.Clean(loc)
+	} else if uninsExe != "" && !strings.EqualFold(filepath.Base(uninsExe), "msiexec.exe") && fsutil.IsSameOrDescendant(filepath.Dir(uninsExe), detectedLocation) {
+		matchedRoot = filepath.Clean(filepath.Dir(uninsExe))
 	}
-	if !pathMatched {
+	if matchedRoot == "" {
 		return nil, false
 	}
+	needsAdmin := entry.HiveHKLM || isProtectedWindowsDir(matchedRoot)
 
-	needsAdmin := entry.HiveHKLM || externalDirNeedsAdmin(matchedRoot)
-
-	// 1. MSI package (Node.js, PowerShell 7, etc.)
 	if entry.WindowsInstaller == 1 || strings.Contains(strings.ToLower(entry.UninstallString), "msiexec") {
 		guid := msiGUIDRegex.FindString(entry.SubKey)
 		if guid == "" {
@@ -430,31 +406,17 @@ func matchWindowsRegistryEntry(componentID, detectedLocation string, entry regUn
 			return nil, false
 		}
 		return &WindowsUninstallerSpec{
-			DisplayName: entry.DisplayName,
-			InstallDir:  matchedRoot,
-			Kind:        "msi",
-			Exe:         resolveSystemExe("msiexec.exe"),
-			Args:        []string{"/x", guid, "/qn", "/norestart"},
-			NeedsAdmin:  needsAdmin,
+			DisplayName: entry.DisplayName, InstallDir: matchedRoot, Kind: "msi",
+			Exe: resolveSystemExe("msiexec.exe"), Args: []string{"/x", guid, "/qn", "/norestart"}, NeedsAdmin: needsAdmin,
 		}, true
 	}
-
-	// 2. Inno Setup package (Git for Windows, etc.)
-	if uninsExe != "" && innoUninsBaseRegex.MatchString(filepath.Base(uninsExe)) {
-		if !fsutil.IsSameOrDescendant(matchedRoot, uninsExe) {
-			return nil, false
+	if uninsExe != "" && innoUninsBaseRegex.MatchString(filepath.Base(uninsExe)) && fsutil.IsSameOrDescendant(matchedRoot, uninsExe) {
+		if info, err := externalStatFn(uninsExe); err == nil && !info.IsDir() {
+			return &WindowsUninstallerSpec{
+				DisplayName: entry.DisplayName, InstallDir: matchedRoot, Kind: "inno",
+				Exe: uninsExe, Args: []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"}, NeedsAdmin: needsAdmin,
+			}, true
 		}
-		if info, err := externalStatFn(uninsExe); err != nil || info.IsDir() {
-			return nil, false
-		}
-		return &WindowsUninstallerSpec{
-			DisplayName: entry.DisplayName,
-			InstallDir:  matchedRoot,
-			Kind:        "inno",
-			Exe:         uninsExe,
-			Args:        []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"},
-			NeedsAdmin:  needsAdmin,
-		}, true
 	}
 	return nil, false
 }
@@ -465,19 +427,18 @@ func FindWindowsRegistryUninstaller(componentID, detectedLocation string) (*Wind
 	if strings.TrimSpace(detectedLocation) == "" {
 		return nil, false
 	}
-	type hiveView struct {
+	const uninstallKeyPath = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+	views := []struct {
 		root   registry.Key
-		path   string
-		access uint32
+		wow64  uint32
 		isHKLM bool
-	}
-	views := []hiveView{
-		{registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`, registry.ENUMERATE_SUB_KEYS | registry.QUERY_VALUE | registry.WOW64_64KEY, true},
-		{registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`, registry.ENUMERATE_SUB_KEYS | registry.QUERY_VALUE | registry.WOW64_32KEY, true},
-		{registry.CURRENT_USER, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`, registry.ENUMERATE_SUB_KEYS | registry.QUERY_VALUE, false},
+	}{
+		{registry.LOCAL_MACHINE, registry.WOW64_64KEY, true},
+		{registry.LOCAL_MACHINE, registry.WOW64_32KEY, true},
+		{registry.CURRENT_USER, 0, false},
 	}
 	for _, v := range views {
-		k, err := registry.OpenKey(v.root, v.path, v.access)
+		k, err := registry.OpenKey(v.root, uninstallKeyPath, registry.ENUMERATE_SUB_KEYS|registry.QUERY_VALUE|v.wow64)
 		if err != nil {
 			continue
 		}
@@ -487,13 +448,11 @@ func FindWindowsRegistryUninstaller(componentID, detectedLocation string) (*Wind
 			continue
 		}
 		for _, sub := range names {
-			sk, sErr := registry.OpenKey(v.root, v.path+`\`+sub, registry.QUERY_VALUE|(v.access&(registry.WOW64_64KEY|registry.WOW64_32KEY)))
+			sk, sErr := registry.OpenKey(v.root, uninstallKeyPath+`\`+sub, registry.QUERY_VALUE|v.wow64)
 			if sErr != nil {
 				continue
 			}
-			var e regUninstallEntry
-			e.HiveHKLM = v.isHKLM
-			e.SubKey = sub
+			e := regUninstallEntry{HiveHKLM: v.isHKLM, SubKey: sub}
 			e.DisplayName, _, _ = sk.GetStringValue("DisplayName")
 			e.Publisher, _, _ = sk.GetStringValue("Publisher")
 			e.InstallLocation, _, _ = sk.GetStringValue("InstallLocation")
@@ -509,13 +468,8 @@ func FindWindowsRegistryUninstaller(componentID, detectedLocation string) (*Wind
 	return nil, false
 }
 
-func externalUninstallNeedsAdminOS(componentID, driver, location string) bool {
-	if driver == "portable-zip" || driver == "portable-git" {
-		if spec, ok := FindWindowsRegistryUninstaller(componentID, location); ok {
-			return spec.NeedsAdmin
-		}
-	}
-	return externalDirNeedsAdmin(filepath.Dir(location))
+func externalUninstallNeedsAdminOS(_, _, location string) bool {
+	return isProtectedWindowsDir(filepath.Dir(location))
 }
 
 func uninstallExternalRuntimeOS(ctx context.Context, componentID, displayName, externalLocation string, runner CommandRunner) error {
@@ -546,18 +500,15 @@ func uninstallExternalRuntimeOS(ctx context.Context, componentID, displayName, e
 	return nil
 }
 
-func quotePSLiteral(p string) string {
-	return "'" + strings.ReplaceAll(p, "'", "''") + "'"
-}
-
-func removeExternalNpmPathsElevated(ctx context.Context, _, _ string, pkgDirs, shimPaths []string) error {
-	var stmts []string
-	stmts = append(stmts, "$ErrorActionPreference='Stop'")
-	for _, d := range pkgDirs {
-		stmts = append(stmts, "if (Test-Path -LiteralPath "+quotePSLiteral(d)+") { Remove-Item -LiteralPath "+quotePSLiteral(d)+" -Recurse -Force }")
+func removePathsElevated(ctx context.Context, paths []string) error {
+	if len(paths) == 0 {
+		return nil
 	}
-	for _, s := range shimPaths {
-		stmts = append(stmts, "if (Test-Path -LiteralPath "+quotePSLiteral(s)+") { Remove-Item -LiteralPath "+quotePSLiteral(s)+" -Force }")
+	stmts := make([]string, 0, len(paths)+1)
+	stmts = append(stmts, "$ErrorActionPreference='Stop'")
+	for _, p := range paths {
+		q := "'" + strings.ReplaceAll(p, "'", "''") + "'"
+		stmts = append(stmts, "if (Test-Path -LiteralPath "+q+") { Remove-Item -LiteralPath "+q+" -Recurse -Force }")
 	}
 	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
 	code, err := RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", strings.Join(stmts, "; ")})
@@ -565,20 +516,7 @@ func removeExternalNpmPathsElevated(ctx context.Context, _, _ string, pkgDirs, s
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf(i18n.T("提权清理外部 npm 包失败（退出码 %d）", "elevated removal of external npm package failed (exit code %d)"), code)
-	}
-	return nil
-}
-
-func removeExternalFileElevated(ctx context.Context, filePath string) error {
-	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
-	cmd := "$ErrorActionPreference='Stop'; if (Test-Path -LiteralPath " + quotePSLiteral(filePath) + ") { Remove-Item -LiteralPath " + quotePSLiteral(filePath) + " -Force }"
-	code, err := RunElevatedWait(ctx, psExe, []string{"-NoProfile", "-NonInteractive", "-Command", cmd})
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf(i18n.T("提权删除外部文件失败（退出码 %d）", "elevated removal of external file failed (exit code %d)"), code)
+		return fmt.Errorf(i18n.T("提权清理外部路径失败（退出码 %d）", "elevated removal of external paths failed (exit code %d)"), code)
 	}
 	return nil
 }

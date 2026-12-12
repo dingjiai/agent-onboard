@@ -511,3 +511,74 @@ func TestUninstallExternalNpmPackageAndSingleBinarySafety(t *testing.T) {
 		t.Fatalf("expected sibling keep.exe preserved, err=%v", err)
 	}
 }
+
+func TestExternalUninstallNeedsAdminZeroDiskWriteAndNativeClaudeRemoval(t *testing.T) {
+	// 1. ExternalUninstallNeedsAdmin must perform ZERO disk writes (no temp files, ModTime unchanged).
+	probeDir := t.TempDir()
+	keepFile := filepath.Join(probeDir, "claude.exe")
+	if err := os.WriteFile(keepFile, []byte("native-claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(probeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entriesBefore, err := os.ReadDir(probeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ExternalUninstallNeedsAdmin("claude-cli", "npm", keepFile) {
+		t.Fatalf("expected user temp dir to not require admin")
+	}
+	if !ExternalUninstallNeedsAdmin("node", "portable-zip", `C:\Program Files\nodejs\node.exe`) {
+		t.Fatalf("expected Program Files path to require admin")
+	}
+	if !ExternalUninstallNeedsAdmin("git", "portable-git", `C:\ProgramData\chocolatey\bin\git.exe`) {
+		t.Fatalf("expected ProgramData path to require admin")
+	}
+	if ExternalUninstallNeedsAdmin("codex-app", "msstore", `C:\Program Files\WindowsApps\OpenAI.Codex`) {
+		t.Fatalf("expected msstore app to never require admin")
+	}
+
+	infoAfter, _ := os.Stat(probeDir)
+	entriesAfter, _ := os.ReadDir(probeDir)
+	if !infoAfter.ModTime().Equal(infoBefore.ModTime()) || len(entriesAfter) != len(entriesBefore) {
+		t.Fatalf("ExternalUninstallNeedsAdmin must not write to disk: before=%d (%v) after=%d (%v)",
+			len(entriesBefore), infoBefore.ModTime(), len(entriesAfter), infoAfter.ModTime())
+	}
+
+	// 2. Native standalone claude.exe (no node_modules, no npm) is removed cleanly without touching siblings.
+	appHome := filepath.Join(t.TempDir(), "app")
+	sibling := filepath.Join(probeDir, "other-tool.exe")
+	if err := os.WriteFile(sibling, []byte("keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@anthropic-ai/claude-code", "claude", keepFile, "windows", nil); err != nil {
+		t.Fatalf("UninstallExternalNpmPackage(native claude.exe) failed: %v", err)
+	}
+	if _, err := os.Stat(keepFile); !os.IsNotExist(err) {
+		t.Fatalf("expected native claude.exe removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("expected sibling other-tool.exe preserved, err=%v", err)
+	}
+
+	// 3. Unix standalone claude binary (no node_modules) is also removed cleanly without touching siblings.
+	unixBinDir := filepath.Join(t.TempDir(), ".local", "bin")
+	_ = os.MkdirAll(unixBinDir, 0o755)
+	unixClaude := filepath.Join(unixBinDir, "claude")
+	unixSibling := filepath.Join(unixBinDir, "other")
+	_ = os.WriteFile(unixClaude, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(unixSibling, []byte("#!/bin/sh\n"), 0o755)
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@anthropic-ai/claude-code", "claude", unixClaude, "linux", nil); err != nil {
+		t.Fatalf("UninstallExternalNpmPackage(unix native claude) failed: %v", err)
+	}
+	if _, err := os.Stat(unixClaude); !os.IsNotExist(err) {
+		t.Fatalf("expected unix native claude removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(unixSibling); err != nil {
+		t.Fatalf("expected unix sibling preserved, err=%v", err)
+	}
+}

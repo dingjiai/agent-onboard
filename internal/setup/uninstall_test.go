@@ -95,4 +95,12 @@ func TestExternalUninstallAndCleanupExternalCopyBestEffort(t *testing.T) {
 	if cleaned2 || warn2 == "" {
 		t.Fatalf("expected cleaned=false with honest warning for unknown runtime dir, got cleaned=%v warn=%q", cleaned2, warn2)
 	}
+
+	// 4. Residual-file guard: if externalLocation still exists on disk after uninstall, must return error (no fake success).
+	residualFile := filepath.Join(root, "ext-custom", "claude-wrapper.exe")
+	_ = os.MkdirAll(filepath.Dir(residualFile), 0o755)
+	_ = os.WriteFile(residualFile, []byte("still-here"), 0o755)
+	if err := r.uninstallExternalComponent(context.Background(), catalog.ComponentClaudeCLI, residualFile); err == nil {
+		t.Fatalf("expected error when external binary still exists on disk after uninstall")
+	}
 }

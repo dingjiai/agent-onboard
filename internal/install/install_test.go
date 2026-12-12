@@ -1247,9 +1247,9 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	}
 
 	// 3. Uninstall ONLY alpha -> shared Node & Claude MUST survive!
-	full1, err := UninstallAgent(context.Background(), appHome, "alpha", st, UninstallOptions{PathStore: pathStore})
+	full1, err := UninstallTarget(context.Background(), appHome, "alpha", st, UninstallOptions{PathStore: pathStore})
 	if err != nil {
-		t.Fatalf("UninstallAgent(alpha): %v", err)
+		t.Fatalf("UninstallTarget(alpha): %v", err)
 	}
 	if full1 {
 		t.Fatalf("expected fullTeardown=false while claude remains")
@@ -1271,9 +1271,9 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	}
 
 	// 4. Uninstall last agent (claude) -> Node UsedBy becomes empty -> full zero-trace teardown!
-	full2, err := UninstallAgent(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
+	full2, err := UninstallTarget(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
 	if err != nil {
-		t.Fatalf("UninstallAgent(claude): %v", err)
+		t.Fatalf("UninstallTarget(claude): %v", err)
 	}
 	if !full2 {
 		t.Fatalf("expected fullTeardown=true after last agent removed")
