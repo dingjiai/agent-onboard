@@ -222,6 +222,12 @@ func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (
 // PrepareOfficialLogin snapshots any live third-party profile into the 0600 vault and
 // strips conflicting API key fields from live config, returning a PreLoginSnapshot for rollback.
 func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResult, error) {
+	return r.PrepareOfficialLoginWithWorkspace(adapter, "")
+}
+
+// PrepareOfficialLoginWithWorkspace prepares for official OAuth login and also applies
+// the target's enabled onboarding presets (including workspace trust) within the same atomic snapshot.
+func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, workspaceDir string) (*PrepareLoginResult, error) {
 	deps := r.offlineDeps(adapter)
 	out := &PrepareLoginResult{}
 
@@ -230,13 +236,15 @@ func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResul
 		if wErr != nil {
 			return wErr
 		}
-		saved, sErr := r.snapshotLiveProfileToVault(writer, agent.AuthScope(adapter))
+		scope := agent.AuthScope(adapter)
+		saved, sErr := r.snapshotLiveProfileToVault(writer, scope)
 		if sErr != nil {
 			return sErr
 		}
 		out.SavedToVault = saved
-		prep, ok := writer.(config.OfficialLoginPreparer)
-		if !ok {
+		prep, hasPrep := writer.(config.OfficialLoginPreparer)
+		ps, hasPresets := writer.(config.PresetSyncer)
+		if !hasPrep && !hasPresets {
 			return nil
 		}
 		bDir := strings.TrimSpace(writer.BackupDir())
@@ -264,14 +272,50 @@ func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResul
 				}
 			}
 		}
-		prepRes, pErr := prep.PrepareOfficialLogin()
-		if pErr != nil {
-			return pErr
+		if hasPrep {
+			prepRes, pErr := prep.PrepareOfficialLogin()
+			if pErr != nil {
+				return pErr
+			}
+			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+				out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
+				out.Warnings = append(out.Warnings, prepRes.Warnings...)
+				r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+			}
 		}
-		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-			out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
-			out.Warnings = append(out.Warnings, prepRes.Warnings...)
-			r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+		if hasPresets && strings.TrimSpace(workspaceDir) != "" {
+			if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
+				pRes, pErr := ps.ApplyPresets(config.PresetSyncOptions{
+					TargetOS:     r.targetOS(),
+					Locale:       i18n.Current(),
+					WorkspaceDir: strings.TrimSpace(workspaceDir),
+					Prefs:        st.ScopePresetPrefs(scope),
+					Managed:      st.ScopeManagedPresets(scope),
+				})
+				if pErr != nil {
+					return pErr
+				}
+				if pRes != nil && len(pRes.WrittenPaths) > 0 {
+					if out.Snapshot == nil {
+						out.Snapshot = curSnap
+					}
+					if out.BackupDir == "" {
+						out.BackupDir = pRes.BackupDir
+					}
+					st.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+					if pRes.BackupDir != "" {
+						tg := st.EnsureTarget(adapter.Meta().ID)
+						if tg.AuthScope == "" {
+							tg.AuthScope = scope
+						}
+						if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+							tg.ConfigHome = cfgHome
+						}
+						tg.BackupDir = pRes.BackupDir
+					}
+					_ = state.Save(r.AppHome, st)
+				}
+			}
 		}
 		return nil
 	}); err != nil {

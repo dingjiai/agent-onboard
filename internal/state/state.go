@@ -99,6 +99,8 @@ type State struct {
 	CompletedSteps  []string                   `json:"completed_steps,omitempty"`
 	Runtimes        map[string]*ManagedRuntime `json:"runtimes,omitempty"`
 	Targets         map[string]*ManagedTarget  `json:"targets,omitempty"`
+	PresetPrefs     map[string]map[string]bool `json:"preset_prefs,omitempty"`
+	ManagedPresets  map[string][]string        `json:"managed_presets,omitempty"`
 }
 
 func AppHome() (string, error) {
@@ -402,6 +404,69 @@ func (s *State) RemoveRuntime(runtimeID string) {
 		return
 	}
 	delete(s.Runtimes, runtimeID)
+}
+
+func (s *State) ScopePresetPrefs(scope string) map[string]bool {
+	if s == nil || len(s.PresetPrefs) == 0 {
+		return nil
+	}
+	src := s.PresetPrefs[strings.TrimSpace(scope)]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *State) SetScopePresetPrefs(scope string, prefs map[string]bool) {
+	scope = strings.TrimSpace(scope)
+	if s == nil || scope == "" {
+		return
+	}
+	if len(prefs) == 0 {
+		delete(s.PresetPrefs, scope)
+		return
+	}
+	if s.PresetPrefs == nil {
+		s.PresetPrefs = map[string]map[string]bool{}
+	}
+	cp := make(map[string]bool, len(prefs))
+	for k, v := range prefs {
+		if tk := strings.TrimSpace(k); tk != "" {
+			cp[tk] = v
+		}
+	}
+	if len(cp) == 0 {
+		delete(s.PresetPrefs, scope)
+		return
+	}
+	s.PresetPrefs[scope] = cp
+}
+
+func (s *State) ScopeManagedPresets(scope string) []string {
+	if s == nil || len(s.ManagedPresets) == 0 {
+		return nil
+	}
+	return dedupeStrings(s.ManagedPresets[strings.TrimSpace(scope)])
+}
+
+func (s *State) SetScopeManagedPresets(scope string, managed []string) {
+	scope = strings.TrimSpace(scope)
+	if s == nil || scope == "" {
+		return
+	}
+	clean := dedupeStrings(managed)
+	if len(clean) == 0 {
+		delete(s.ManagedPresets, scope)
+		return
+	}
+	if s.ManagedPresets == nil {
+		s.ManagedPresets = map[string][]string{}
+	}
+	s.ManagedPresets[scope] = clean
 }
 
 func (s *State) exclusivePaths(target []string, skipTarget, skipRuntime string) []string {

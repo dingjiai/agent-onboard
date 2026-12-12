@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,8 +40,8 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Write: %v", err)
 	}
-	if len(res1.AppliedDefaults) != 1 || res1.AppliedDefaults[0] != DefaultKeyOnboarding {
-		t.Fatalf("AppliedDefaults = %v", res1.AppliedDefaults)
+	if !slices.Contains(res1.AppliedDefaults, DefaultKeyOnboarding) {
+		t.Fatalf("AppliedDefaults = %v, want %s included", res1.AppliedDefaults, DefaultKeyOnboarding)
 	}
 
 	// Verify settings.json persisted both top-level "model" and env.ANTHROPIC_MODEL,
@@ -141,7 +142,7 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if len(res.AppliedDefaults) != 0 {
+	if slices.Contains(res.AppliedDefaults, DefaultKeyOnboarding) {
 		t.Fatalf("must not overwrite pre-existing hasCompletedOnboarding=false: %v", res.AppliedDefaults)
 	}
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "ANTHROPIC_AUTH_TOKEN") {
@@ -290,5 +291,72 @@ func TestClaudeSecondaryWriteMergesCreatedKeysAndClearsRejectedFingerprint(t *te
 	rejected := container["rejected"].([]string)
 	if len(rejected) != 1 || rejected[0] != "other-fp" {
 		t.Fatalf("rejected = %v, want [other-fp]", rejected)
+	}
+}
+
+func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
+	home := t.TempDir()
+	statePath := filepath.Join(t.TempDir(), ".claude.json")
+	w := NewClaudeWriter(home)
+	w.StatePath = statePath
+
+	// English locale must default language=false, while zh-CN defaults language=true.
+	enItems := w.PresetItems("windows", "en", nil)
+	zhItems := w.PresetItems("windows", "zh-CN", nil)
+	findLang := func(items []config.PresetItem) bool {
+		for _, it := range items {
+			if it.Key == "language" {
+				return it.DefaultOn
+			}
+		}
+		t.Fatalf("language preset not found")
+		return false
+	}
+	if findLang(enItems) || !findLang(zhItems) {
+		t.Fatalf("expected language default_on en=false zh=true, got en=%v zh=%v", findLang(enItems), findLang(zhItems))
+	}
+
+	// Pre-existing user language="zh-CN" must not be overwritten or deleted on uncheck.
+	if err := os.WriteFile(filepath.Join(home, settingsFileName), []byte("{\"language\":\"zh-CN\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := `C:\Users\a.b\my.repo`
+	res, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("ApplyPresets: %v", err)
+	}
+	rawState, _ := os.ReadFile(statePath)
+	stObj, _ := config.ParseJSONObject(rawState, stateFileName)
+	if v, ok, _ := config.GetMapPath(stObj, []string{"projects", "C:/Users/a.b/my.repo", "hasTrustDialogAccepted"}); !ok || v != true {
+		t.Fatalf("expected forward-slash dotted workspace key in .claude.json, got (%v, %v): %s", v, ok, string(rawState))
+	}
+	rawSet, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+	setObj, _ := config.ParseJSONObject(rawSet, settingsFileName)
+	if setObj["language"] != "zh-CN" {
+		t.Fatalf("expected user language=zh-CN preserved, got %v", setObj["language"])
+	}
+
+	// Uncheck language and autoCompactWindow: user language stays, managed autoCompactWindow is removed.
+	if _, err := w.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
+		Prefs:   map[string]bool{"language": false, "autoCompactWindow": false},
+		Managed: res.ManagedPresets,
+	}); err != nil {
+		t.Fatalf("ApplyPresets retract: %v", err)
+	}
+	rawSet2, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+	setObj2, _ := config.ParseJSONObject(rawSet2, settingsFileName)
+	if setObj2["language"] != "zh-CN" {
+		t.Fatalf("unchecking must not delete user-authored language, got %+v", setObj2)
+	}
+	if _, exists := setObj2["autoCompactWindow"]; exists {
+		t.Fatalf("expected managed autoCompactWindow retracted, got %+v", setObj2)
+	}
+
+	if err := w.Restore(config.RestoreOptions{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created .claude.json deleted on Restore, err=%v", err)
 	}
 }

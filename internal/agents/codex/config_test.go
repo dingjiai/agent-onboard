@@ -3,6 +3,7 @@ package codex
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,8 +49,8 @@ experimental_bearer_token = "sk-legacy-plaintext"
 	if err != nil {
 		t.Fatalf("first Write: %v", err)
 	}
-	if len(res1.AppliedDefaults) != 1 || res1.AppliedDefaults[0] != WindowsSandboxDefaultKey {
-		t.Fatalf("AppliedDefaults = %v", res1.AppliedDefaults)
+	if !slices.Contains(res1.AppliedDefaults, WindowsSandboxDefaultKey) {
+		t.Fatalf("AppliedDefaults = %v, want %s included", res1.AppliedDefaults, WindowsSandboxDefaultKey)
 	}
 
 	gotTOMLBytes, err := os.ReadFile(filepath.Join(dir, "config.toml"))
@@ -254,5 +255,60 @@ X-Custom-Header = "keep-me"
 	joined := strings.Join(meta.ConflictEnvVars, ",")
 	if !strings.Contains(joined, "OPENAI_API_KEY") || !strings.Contains(joined, "OPENAI_BASE_URL") {
 		t.Fatalf("ConflictEnvVars = %v, want OPENAI_API_KEY and OPENAI_BASE_URL", meta.ConflictEnvVars)
+	}
+}
+
+func TestCodexPresetsDottedWorkspaceAndSandboxPreservation(t *testing.T) {
+	dir := t.TempDir()
+	w := NewCodexWriter(dir)
+
+	// Pre-existing user windows.sandbox = "elevated" must never be overwritten or deleted.
+	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("[windows]\nsandbox = 'elevated'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := `C:\Users\a.b\my.repo`
+	res, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("ApplyPresets: %v", err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, configFileName))
+	doc, err := config.ParseTOMLDoc(raw, configFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"windows", "sandbox"}); !ok || v != "elevated" {
+		t.Fatalf("pre-existing elevated sandbox overwritten: %v", v)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"projects", `c:\users\a.b\my.repo`, "trust_level"}); !ok || v != "trusted" {
+		t.Fatalf("expected lowercase backslash dotted workspace trust_level=trusted, got (%v, %v): %s", v, ok, string(raw))
+	}
+
+	// Uncheck windows.sandbox & features.memories: user sandbox stays, managed memories is retracted.
+	if _, err := w.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
+		Prefs:   map[string]bool{"windows.sandbox": false, "features.memories": false},
+		Managed: res.ManagedPresets,
+	}); err != nil {
+		t.Fatalf("ApplyPresets retract: %v", err)
+	}
+	raw2, _ := os.ReadFile(filepath.Join(dir, configFileName))
+	doc2, _ := config.ParseTOMLDoc(raw2, configFileName)
+	if v, ok, _ := config.GetMapPath(doc2, []string{"windows", "sandbox"}); !ok || v != "elevated" {
+		t.Fatalf("unchecking must not delete user elevated sandbox: %v", v)
+	}
+	if _, ok, _ := config.GetMapPath(doc2, []string{"features", "memories"}); ok {
+		t.Fatalf("expected managed features.memories retracted: %s", string(raw2))
+	}
+
+	if err := w.Restore(config.RestoreOptions{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	restored, _ := os.ReadFile(filepath.Join(dir, configFileName))
+	rDoc, _ := config.ParseTOMLDoc(restored, configFileName)
+	if _, ok, _ := config.GetMapPath(rDoc, []string{"projects", `c:\users\a.b\my.repo`, "trust_level"}); ok {
+		t.Fatalf("expected dotted workspace project removed on Restore: %s", string(restored))
+	}
+	if v, ok, _ := config.GetMapPath(rDoc, []string{"windows", "sandbox"}); !ok || v != "elevated" {
+		t.Fatalf("expected user elevated sandbox intact after Restore: %s", string(restored))
 	}
 }

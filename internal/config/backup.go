@@ -24,7 +24,8 @@ const (
 	// BackupSchemaVersion identifies the v0.2 whole-file .bak backup index format.
 	BackupSchemaVersion = 1
 
-	claudeSiblingStateKey = ".claude.json"
+	claudeSiblingStateKey    = ".claude.json"
+	antigravityOnboardingKey = "onboarding.json"
 )
 
 // writeAtomicFn defaults to fsutil.AtomicWriteFile and allows unit tests to inject write faults.
@@ -35,8 +36,9 @@ var writeAtomicFn = fsutil.AtomicWriteFile
 type TargetScope string
 
 const (
-	ScopeConfigHome TargetScope = "config_home"
-	ScopeUserHome   TargetScope = "user_home"
+	ScopeConfigHome  TargetScope = "config_home"
+	ScopeUserHome    TargetScope = "user_home"
+	ScopeConfigCache TargetScope = "config_cache"
 )
 
 // BackupFileEntry records the first-touch state of one managed config file.
@@ -45,6 +47,7 @@ type BackupFileEntry struct {
 	OriginalExisted bool        `json:"original_existed"`
 	BackupFile      string      `json:"backup_file,omitempty"`
 	CreatedKeys     []string    `json:"created_keys,omitempty"`
+	CreatedPaths    [][]string  `json:"created_paths,omitempty"`
 }
 
 // BackupIndex is stored in backup-agent-onboard/manifest.json.
@@ -55,15 +58,16 @@ type BackupIndex struct {
 
 // StagedWrite describes one file to back up (on first touch) and atomically write or delete.
 type StagedWrite struct {
-	Key         string
-	TargetPath  string
-	Scope       TargetScope
-	OrigData    []byte
-	OrigExisted bool
-	NewData     []byte
-	SkipWrite   bool
-	Delete      bool
-	CreatedKeys []string
+	Key          string
+	TargetPath   string
+	Scope        TargetScope
+	OrigData     []byte
+	OrigExisted  bool
+	NewData      []byte
+	SkipWrite    bool
+	Delete       bool
+	CreatedKeys  []string
+	CreatedPaths [][]string
 }
 
 // CommitRequest commits one or more config files and updates the first-touch backup index.
@@ -165,6 +169,13 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
 			}
 		}
+		if entry.Scope == ScopeConfigCache && key != antigravityOnboardingKey {
+			return &ui.UserError{
+				Title: i18n.Tf("%s 配置备份目标路径校验未通过", "%s config backup target path validation failed", label),
+				Cause: i18n.Tf("不允许将 %q 还原到缓存子目录作用域", "Restoring %q into cache subdirectory scope is not allowed", key),
+				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
+			}
+		}
 		if entry.OriginalExisted {
 			bakName := entry.BackupFile
 			if bakName == "" {
@@ -196,6 +207,39 @@ func parseStructuredObject(fileKey string, raw []byte) (map[string]any, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func mergeCreatedPathsForEntry(existingPaths, incomingPaths [][]string, origExisted bool, fileKey string, origData []byte) [][]string {
+	if len(incomingPaths) == 0 {
+		return existingPaths
+	}
+	var origObj map[string]any
+	if !origExisted && len(origData) > 0 {
+		origObj, _ = parseStructuredObject(fileKey, origData)
+	}
+	merged := append([][]string(nil), existingPaths...)
+	for _, p := range incomingPaths {
+		if len(p) == 0 {
+			continue
+		}
+		dup := false
+		for _, ex := range merged {
+			if slices.Equal(ex, p) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if origObj != nil {
+			if _, existsInOrig, err := GetMapPath(origObj, p); err == nil && existsInOrig {
+				continue
+			}
+		}
+		merged = append(merged, append([]string(nil), p...))
+	}
+	return merged
 }
 
 func mergeCreatedKeysForEntry(existingKeys, incomingKeys []string, origExisted bool, fileKey string, origData []byte) []string {
@@ -307,22 +351,26 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 
 		if alreadyIndexed {
-			if !f.SkipWrite && len(f.CreatedKeys) > 0 {
+			if !f.SkipWrite && (len(f.CreatedKeys) > 0 || len(f.CreatedPaths) > 0) {
 				existing.CreatedKeys = mergeCreatedKeysForEntry(existing.CreatedKeys, f.CreatedKeys, existing.OriginalExisted, f.Key, f.OrigData)
+				existing.CreatedPaths = mergeCreatedPathsForEntry(existing.CreatedPaths, f.CreatedPaths, existing.OriginalExisted, f.Key, f.OrigData)
 				nextIdx.Files[f.Key] = existing
 			}
 			continue
 		}
 		if bakExistsOnDisk {
 			var keys []string
-			if !f.SkipWrite && len(f.CreatedKeys) > 0 {
+			var paths [][]string
+			if !f.SkipWrite && (len(f.CreatedKeys) > 0 || len(f.CreatedPaths) > 0) {
 				keys = mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData)
+				paths = mergeCreatedPathsForEntry(nil, f.CreatedPaths, true, f.Key, f.OrigData)
 			}
 			nextIdx.Files[f.Key] = BackupFileEntry{
 				Scope:           scope,
 				OriginalExisted: true,
 				BackupFile:      bakName,
 				CreatedKeys:     keys,
+				CreatedPaths:    paths,
 			}
 			continue
 		}
@@ -338,12 +386,14 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 				OriginalExisted: true,
 				BackupFile:      bakName,
 				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData),
+				CreatedPaths:    mergeCreatedPathsForEntry(nil, f.CreatedPaths, true, f.Key, f.OrigData),
 			}
 		} else {
 			nextIdx.Files[f.Key] = BackupFileEntry{
 				Scope:           scope,
 				OriginalExisted: false,
 				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, false, f.Key, nil),
+				CreatedPaths:    mergeCreatedPathsForEntry(nil, f.CreatedPaths, false, f.Key, nil),
 			}
 		}
 	}
@@ -467,6 +517,19 @@ func resolveRestoreTargetPath(req RestoreRequest, key string, scope TargetScope)
 			return "", err
 		}
 		return target, nil
+	case ScopeConfigCache:
+		if key != antigravityOnboardingKey {
+			return "", fmt.Errorf(i18n.T("不允许将 %q 还原到缓存子目录作用域", "restoring %q into cache subdirectory scope is not allowed"), key)
+		}
+		cfgHome := strings.TrimSpace(req.ConfigHome)
+		if cfgHome == "" {
+			return "", errors.New(i18n.T("未指定配置目录，无法还原备份", "config directory is not specified; cannot restore backup"))
+		}
+		target := filepath.Join(filepath.Clean(cfgHome), "cache", key)
+		if _, err := fsutil.EnsureStrictDescendant(cfgHome, target); err != nil {
+			return "", err
+		}
+		return target, nil
 	default:
 		return "", fmt.Errorf(i18n.T("未知的备份目标作用域：%q", "unknown backup target scope: %q"), scope)
 	}
@@ -493,11 +556,12 @@ func RestoreFiles(req RestoreRequest) error {
 	}
 
 	type restoreStep struct {
-		key         string
-		targetPath  string
-		origExisted bool
-		bakBytes    []byte
-		createdKeys []string
+		key          string
+		targetPath   string
+		origExisted  bool
+		bakBytes     []byte
+		createdKeys  []string
+		createdPaths [][]string
 	}
 	steps := make([]restoreStep, 0, len(idx.Files))
 
@@ -512,10 +576,11 @@ func RestoreFiles(req RestoreRequest) error {
 			}
 		}
 		step := restoreStep{
-			key:         key,
-			targetPath:  targetPath,
-			origExisted: entry.OriginalExisted,
-			createdKeys: entry.CreatedKeys,
+			key:          key,
+			targetPath:   targetPath,
+			origExisted:  entry.OriginalExisted,
+			createdKeys:  entry.CreatedKeys,
+			createdPaths: entry.CreatedPaths,
 		}
 		if entry.OriginalExisted {
 			bakName := entry.BackupFile
@@ -532,9 +597,18 @@ func RestoreFiles(req RestoreRequest) error {
 		steps = append(steps, step)
 	}
 
+	collectPaths := func(keys []string, paths [][]string) [][]string {
+		out := make([][]string, 0, len(keys)+len(paths))
+		for _, dotKey := range keys {
+			out = append(out, strings.Split(dotKey, "."))
+		}
+		return append(out, paths...)
+	}
+
 	for _, step := range steps {
+		allPaths := collectPaths(step.createdKeys, step.createdPaths)
 		if step.origExisted {
-			if !req.Force && len(step.createdKeys) > 0 {
+			if !req.Force && len(allPaths) > 0 {
 				ext := strings.ToLower(filepath.Ext(step.key))
 				if ext == ".json" || ext == ".toml" {
 					raw, exists, rErr := ReadOptional(step.targetPath)
@@ -543,8 +617,7 @@ func RestoreFiles(req RestoreRequest) error {
 						curObj, curOK := parseStructuredObject(step.key, raw)
 						if bakOK && curOK {
 							mergeOK := true
-							for _, dotKey := range step.createdKeys {
-								path := strings.Split(dotKey, ".")
+							for _, path := range allPaths {
 								bakVal, existedInBak, gErr := GetMapPath(bakObj, path)
 								if gErr != nil {
 									mergeOK = false
@@ -587,7 +660,7 @@ func RestoreFiles(req RestoreRequest) error {
 			continue
 		}
 
-		if !req.Force && len(step.createdKeys) > 0 {
+		if !req.Force && len(allPaths) > 0 {
 			ext := strings.ToLower(filepath.Ext(step.key))
 			if ext == ".json" || ext == ".toml" {
 				raw, exists, rErr := ReadOptional(step.targetPath)
@@ -602,8 +675,8 @@ func RestoreFiles(req RestoreRequest) error {
 						obj, pErr = ParseTOMLDoc(raw, step.key)
 					}
 					if pErr == nil {
-						for _, dotKey := range step.createdKeys {
-							DeleteMapPath(obj, strings.Split(dotKey, "."))
+						for _, path := range allPaths {
+							DeleteMapPath(obj, path)
 						}
 						if len(obj) > 0 {
 							var (
@@ -630,6 +703,9 @@ func RestoreFiles(req RestoreRequest) error {
 
 		if err := fsutil.RemoveAllWithRetry(step.targetPath); err != nil {
 			return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
+		}
+		if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(step.targetPath)) == filepath.Join(filepath.Clean(cfgHome), "cache") {
+			_ = os.Remove(filepath.Dir(step.targetPath)) // only removes if empty
 		}
 	}
 

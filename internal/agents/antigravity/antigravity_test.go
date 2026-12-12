@@ -174,3 +174,65 @@ func TestSelectModel(t *testing.T) {
 		t.Fatalf("SelectModel = (%q, %v), want (gemini-3.0-pro-preview, false)", got, isFallback)
 	}
 }
+
+func TestAntigravityPresetsAndOnboardingBackupRestore(t *testing.T) {
+	restore := SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(string, string, string, bool) error { return nil })
+	defer restore()
+
+	cfgDir := t.TempDir()
+	w := NewWriter(cfgDir)
+	ws := `C:\Users\a.b\my.repo`
+
+	// Seed pre-existing user trustedWorkspaces entry.
+	if err := os.WriteFile(filepath.Join(cfgDir, settingsFileName), []byte("{\n  \"trustedWorkspaces\": [\"D:\\\\keep.dir\"]\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws})
+	if err != nil {
+		t.Fatalf("ApplyPresets enable: %v", err)
+	}
+	onbRaw, err := os.ReadFile(filepath.Join(cfgDir, "cache", onboardingFileName))
+	if err != nil {
+		t.Fatalf("expected cache/onboarding.json created: %v", err)
+	}
+	if !strings.Contains(string(onbRaw), `"onboardingComplete": true`) || !strings.Contains(string(onbRaw), `"consumerOnboardingComplete": true`) {
+		t.Fatalf("unexpected cache/onboarding.json: %s", string(onbRaw))
+	}
+	setRaw, _ := os.ReadFile(filepath.Join(cfgDir, settingsFileName))
+	if !strings.Contains(string(setRaw), `C:\\Users\\a.b\\my.repo`) || !strings.Contains(string(setRaw), `"notifications": true`) {
+		t.Fatalf("unexpected settings.json: %s", string(setRaw))
+	}
+
+	// Uncheck onboardingComplete & trustedWorkspaces -> onboarding.json deleted, user D:\keep.dir preserved.
+	res2, err := w.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
+		Prefs:   map[string]bool{"onboardingComplete": false, "trustedWorkspaces": false},
+		Managed: res.ManagedPresets,
+	})
+	if err != nil {
+		t.Fatalf("ApplyPresets retract: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "cache", onboardingFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected cache/onboarding.json removed on uncheck, err=%v", err)
+	}
+	setAfter, _ := os.ReadFile(filepath.Join(cfgDir, settingsFileName))
+	if strings.Contains(string(setAfter), `my.repo`) || !strings.Contains(string(setAfter), `keep.dir`) {
+		t.Fatalf("expected managed workspace removed and user workspace kept: %s (managed=%v)", string(setAfter), res2.ManagedPresets)
+	}
+
+	// Re-apply then Restore -> backup-agent-onboard restores settings.json and deletes cache/onboarding.json.
+	if _, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws, Managed: res2.ManagedPresets}); err != nil {
+		t.Fatalf("re-apply presets: %v", err)
+	}
+	if err := w.Restore(config.RestoreOptions{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "cache", onboardingFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected cache/onboarding.json deleted on Restore, err=%v", err)
+	}
+	finalSet, _ := os.ReadFile(filepath.Join(cfgDir, settingsFileName))
+	if strings.Contains(string(finalSet), `"notifications"`) || !strings.Contains(string(finalSet), `keep.dir`) {
+		t.Fatalf("expected settings.json restored to original user state, got: %s", string(finalSet))
+	}
+}

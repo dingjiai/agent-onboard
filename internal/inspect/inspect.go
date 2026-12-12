@@ -172,6 +172,7 @@ type TargetStatus struct {
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
 	HasBackup         bool                   `json:"has_backup"`
+	Presets           []config.PresetItem    `json:"presets,omitempty"`
 }
 
 // SummaryItem is one row in the concise read-only device overview.
@@ -364,6 +365,11 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 
 		if sum, pErr := profile.LoadSummary(r.AppHome, ts.AuthScope); pErr == nil && sum != nil {
 			ts.SavedProfile = sum
+		}
+		if w, wErr := a.Config(r.agentRuntimeDeps(a, nil, nil, targetOS, nil)); wErr == nil && w != nil {
+			if ps, ok := w.(config.PresetSyncer); ok {
+				ts.Presets = ps.PresetItems(targetOS, i18n.Current(), stState.ScopePresetPrefs(ts.AuthScope))
+			}
 		}
 
 		for _, envVar := range meta.SecretEnvVars {

@@ -34,6 +34,10 @@ type WriteOptions struct {
 	TargetOS        string
 	AuthMode        AuthMode
 	AllowEmptyModel bool
+	WorkspaceDir    string
+	Locale          string
+	PresetPrefs     map[string]bool
+	ManagedPresets  []string
 }
 
 func containsControlChar(s string) bool {
@@ -72,6 +76,7 @@ type WriteResult struct {
 	BackupDir       string
 	Warnings        []string
 	AppliedDefaults []string
+	ManagedPresets  []string
 	BaseURL         string
 }
 
@@ -131,6 +136,13 @@ type OfficialLoginPathProvider interface {
 // shell RC fences) after RollbackOfficialLogin restores on-disk config files.
 type PostRollbackSyncer interface {
 	SyncPlatformState() error
+}
+
+// PresetSyncer optionally exposes declarative toggleable presets and applies/retracts them
+// offline with first-touch backup protection without mutating auth credentials.
+type PresetSyncer interface {
+	PresetItems(targetOS, locale string, prefs map[string]bool) []PresetItem
+	ApplyPresets(opts PresetSyncOptions) (*WriteResult, error)
 }
 
 // OfficialLoginSnapshotPaths returns the deduplicated list of paths to snapshot in memory

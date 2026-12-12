@@ -532,13 +532,56 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 	if err != nil {
 		return nil, err
 	}
+	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
 	res, err := e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
-		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model, AuthMode: req.AuthMode,
+		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model,
+		AuthMode: req.AuthMode, WorkspaceDir: wsDir, Presets: req.Presets,
 	})
 	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
 		e.stopCodexDaemonIfNeeded(ctx, a)
 	}
 	return res, err
+}
+
+// ApplyPresets persists optional preset toggle overrides and applies/retracts presets offline.
+func (e *Engine) ApplyPresets(ctx context.Context, targetID string, prefs map[string]bool, updatePrefs bool) (*config.WriteResult, error) {
+	a, err := e.lookupFor(targetID)
+	if err != nil {
+		return nil, err
+	}
+	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
+	res, err := e.cfgflowRunner().ApplyPresets(a, wsDir, prefs, updatePrefs)
+	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
+		e.stopCodexDaemonIfNeeded(ctx, a)
+	}
+	return res, err
+}
+
+// ApplyPresetsBeforeLaunch applies enabled presets (including workspace trust) via cfgflow
+// before invoking the pure launcher. Skips when running unisolated launcher-only unit tests
+// to protect the host machine's real config directories.
+func (e *Engine) ApplyPresetsBeforeLaunch(ctx context.Context, targetID string) (agent.Adapter, bool) {
+	if strings.TrimSpace(e.AppHome) == "" {
+		return nil, false
+	}
+	resolved := catalog.ResolveAlias(strings.TrimSpace(targetID))
+	if resolved == "" {
+		return nil, false
+	}
+	a, err := e.lookupAgent(resolved)
+	if err != nil || a == nil {
+		return nil, false
+	}
+	isolated := strings.TrimSpace(agent.ResolveConfigHomeOverride(e.AgentHomes, e.AgentHomeRoot, a.Meta().ID)) != "" || e.ConfigWriterFn != nil
+	if !isolated && (e.LaunchWorkspaceFn != nil || e.LaunchAppFn != nil) {
+		return a, false
+	}
+	if det := e.launchRunner().DetectAgentForWorkspace(ctx, a); det == nil || !det.Installed {
+		return a, false
+	}
+	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
+	res, pErr := e.cfgflowRunner().ApplyPresets(a, wsDir, nil, false)
+	return a, pErr == nil && res != nil && len(res.WrittenPaths) > 0
 }
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	a, err := e.resolveFor(opts.Agent)
@@ -685,6 +728,7 @@ func (e *Engine) LaunchTargetWithMode(ctx context.Context, targetID, launchMode 
 		return "", false, fmt.Errorf("unsupported launch_mode: %q", launchMode)
 	}
 
+	_, _ = e.ApplyPresetsBeforeLaunch(ctx, targetID)
 	target, err := e.LaunchTarget(ctx, targetID)
 	return target, switched, err
 }

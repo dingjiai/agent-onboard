@@ -105,9 +105,10 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		}
 	}
 
-	// Stage 2: strictly offline vault snapshot & conflict cleanup (cfgflow).
+	// Stage 2: strictly offline vault snapshot, conflict cleanup & onboarding presets (cfgflow).
 	cfg := e.cfgflowRunner()
-	prepRes, err := cfg.PrepareOfficialLogin(adapter)
+	wsDir, _, _ := launcher.ResolveEffectiveWorkspaceDir()
+	prepRes, err := cfg.PrepareOfficialLoginWithWorkspace(adapter, wsDir)
 	if err != nil {
 		return nil, err
 	}

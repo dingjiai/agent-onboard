@@ -194,3 +194,91 @@ func TestRestoreScopeContainmentRejectsTraversal(t *testing.T) {
 		t.Fatalf("expected user_home scope on settings.json rejected, got %v", err)
 	}
 }
+
+func TestSyncPresetsAndRestoreDottedWorkspacePath(t *testing.T) {
+	home := t.TempDir()
+	backupDir := filepath.Join(home, BackupDirName)
+	rules := []DefaultRule{
+		{Key: "theme", FileKey: "state.json", Path: []string{"theme"}, Value: "dark"},
+		{Key: "projects.trust", FileKey: "state.json", Path: []string{"projects", "hasTrustDialogAccepted"}, Value: true, Kind: PresetKindWorkspaceMap, WorkspaceSlash: true},
+		{Key: "trustedWorkspaces", FileKey: "state.json", Path: []string{"trustedWorkspaces"}, Kind: PresetKindWorkspaceArr},
+	}
+
+	// Pre-existing user theme="light" and user trustedWorkspaces entry must never be overwritten or deleted.
+	orig := []byte("{\n  \"theme\": \"light\",\n  \"trustedWorkspaces\": [\"D:\\\\user.keep\"],\n  \"other\": 1\n}\n")
+	statePath := filepath.Join(home, "state.json")
+	if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ParseJSONObject(orig, "state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := `C:\Users\a.b\my.repo`
+	sRes, err := SyncPresetsInMap(doc, rules, "state.json", PresetSyncOptions{
+		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
+	})
+	if err != nil {
+		t.Fatalf("SyncPresetsInMap enable: %v", err)
+	}
+	if doc["theme"] != "light" {
+		t.Fatalf("pre-existing user theme overwritten: %v", doc["theme"])
+	}
+	if v, ok, _ := GetMapPath(doc, []string{"projects", "C:/Users/a.b/my.repo", "hasTrustDialogAccepted"}); !ok || v != true {
+		t.Fatalf("expected dotted workspace trust written with forward slashes, got (%v, %v)", v, ok)
+	}
+
+	newData, err := MarshalJSONObject(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CommitFiles(CommitRequest{
+		ClientDisplayName: "Test",
+		BackupDir:         backupDir,
+		Files: []StagedWrite{{
+			Key: "state.json", TargetPath: statePath, Scope: ScopeConfigHome,
+			OrigData: orig, OrigExisted: true, NewData: newData, CreatedPaths: sRes.CreatedPaths,
+		}},
+	}); err != nil {
+		t.Fatalf("CommitFiles: %v", err)
+	}
+
+	// Unchecking all presets must retract ONLY managed items and preserve user's theme="light" & D:\user.keep.
+	rRes, err := SyncPresetsInMap(doc, rules, "state.json", PresetSyncOptions{
+		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
+		Prefs:   map[string]bool{"theme": false, "projects.trust": false, "trustedWorkspaces": false},
+		Managed: sRes.Managed,
+	})
+	if err != nil {
+		t.Fatalf("SyncPresetsInMap disable: %v", err)
+	}
+	if !rRes.Modified || doc["theme"] != "light" {
+		t.Fatalf("expected managed retracted and user theme kept, got mod=%v doc=%+v", rRes.Modified, doc)
+	}
+	if _, exists := doc["projects"]; exists {
+		t.Fatalf("expected empty projects table pruned after retraction, got %+v", doc["projects"])
+	}
+	if tw, _ := doc["trustedWorkspaces"].([]string); len(tw) != 1 || tw[0] != `D:\user.keep` {
+		t.Fatalf("expected user trustedWorkspaces preserved, got %#v", doc["trustedWorkspaces"])
+	}
+
+	// RestoreFiles must cleanly remove dotted-path CreatedPaths without splitting on '.' and preserve post-write user edits.
+	if err := RestoreFiles(RestoreRequest{ClientDisplayName: "Test", ConfigHome: home, BackupDir: backupDir}); err != nil {
+		t.Fatalf("RestoreFiles: %v", err)
+	}
+	restoredRaw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredDoc, err := ParseJSONObject(restoredRaw, "state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := restoredDoc["projects"]; exists {
+		t.Fatalf("expected dotted workspace project removed on RestoreFiles, got %+v", restoredDoc)
+	}
+	if restoredDoc["theme"] != "light" {
+		t.Fatalf("expected user theme preserved after restore, got %+v", restoredDoc)
+	}
+}

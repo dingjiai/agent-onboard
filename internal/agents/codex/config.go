@@ -24,6 +24,7 @@ var (
 	_ config.OfficialLoginPreparer     = (*CodexWriter)(nil)
 	_ config.OfficialLoginPathProvider = (*CodexWriter)(nil)
 	_ config.LiveProfileReader         = (*CodexWriter)(nil)
+	_ config.PresetSyncer              = (*CodexWriter)(nil)
 )
 
 // CodexWriter manages ~/.codex/config.toml using stable pelletier/go-toml/v2 and
@@ -121,6 +122,9 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 	docLoaded := false
 
 	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
+		if rule.Kind != config.PresetKindScalar {
+			return false, nil
+		}
 		if !docLoaded {
 			raw, exists, err := config.ReadOptional(filepath.Join(home, rule.FileKey))
 			if err != nil {
@@ -141,23 +145,68 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 	})
 }
 
-func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, []string, error) {
+func (w *CodexWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
+	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+}
+
+func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	configPath := filepath.Join(home, configFileName)
+	origConfig, configExisted, err := config.ReadOptional(configPath)
+	if err != nil {
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
+	}
+	doc, err := config.ParseTOMLDoc(origConfig, configFileName)
+	if err != nil {
+		return nil, err
+	}
+	pRes, err := config.SyncPresetsInMap(doc, DefaultRules(), configFileName, opts)
+	if err != nil {
+		return nil, err
+	}
+	if !pRes.Modified {
+		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: pRes.Managed}, nil
+	}
+	newConfig, err := config.MarshalTOMLDoc(doc)
+	if err != nil {
+		return nil, err
+	}
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Codex",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{{
+			Key: configFileName, TargetPath: configPath, Scope: config.ScopeConfigHome,
+			OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig, CreatedPaths: pRes.CreatedPaths,
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.AppliedDefaults = pRes.Applied
+	res.ManagedPresets = pRes.Managed
+	return res, nil
+}
+
+func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []string, []string, [][]string, []string, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	model := strings.TrimSpace(opts.Model)
 	var createdKeys []string
 	if model != "" {
 		if err := config.SetMapPath(doc, []string{"model"}, model); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		createdKeys = append(createdKeys, "model")
 	} else {
 		delete(doc, "model")
 	}
 	if err := config.SetMapPath(doc, []string{"model_provider"}, CodexProviderID); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	providerFields := []struct {
 		key string
@@ -171,24 +220,26 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	}
 	for _, field := range providerFields {
 		if err := config.SetMapPath(doc, []string{"model_providers", CodexProviderID, field.key}, field.val); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
-	applied, defaultCreatedKeys, err := config.ApplyDefaultRulesToMap(doc, DefaultRules(), configFileName, strings.TrimSpace(opts.TargetOS))
+	pRes, err := config.SyncPresetsInMap(doc, DefaultRules(), configFileName, config.PresetSyncOptions{
+		TargetOS: strings.TrimSpace(opts.TargetOS), Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
+		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
+	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	out, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	createdKeys = append(createdKeys,
 		"model_provider",
 		"model_providers."+CodexProviderID,
 	)
-	createdKeys = append(createdKeys, defaultCreatedKeys...)
-	return out, applied, createdKeys, nil
+	return out, pRes.Applied, createdKeys, pRes.CreatedPaths, pRes.Managed, nil
 }
 
 // Write backs up pre-existing config.toml on first touch (.bak), merges isolated
@@ -210,7 +261,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 
-	newConfig, appliedDefaults, configCreatedKeys, err := mergeConfigTOML(origConfig, opts)
+	newConfig, appliedDefaults, configCreatedKeys, configCreatedPaths, managedPresets, err := mergeConfigTOML(origConfig, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -220,13 +271,14 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Files: []config.StagedWrite{
 			{
-				Key:         configFileName,
-				TargetPath:  configPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origConfig,
-				OrigExisted: configExisted,
-				NewData:     newConfig,
-				CreatedKeys: configCreatedKeys,
+				Key:          configFileName,
+				TargetPath:   configPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     origConfig,
+				OrigExisted:  configExisted,
+				NewData:      newConfig,
+				CreatedKeys:  configCreatedKeys,
+				CreatedPaths: configCreatedPaths,
 			},
 		},
 	})
@@ -234,6 +286,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, err
 	}
 	res.AppliedDefaults = appliedDefaults
+	res.ManagedPresets = managedPresets
 	return res, nil
 }
 

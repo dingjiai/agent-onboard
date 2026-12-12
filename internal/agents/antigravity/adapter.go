@@ -29,6 +29,7 @@ const (
 	DefaultModel        = "gemini-2.5-pro"
 	ManagedSubdir       = "agents/antigravity-cli/bin"
 	settingsFileName    = "settings.json"
+	onboardingFileName  = "onboarding.json"
 	envFileName         = ".agent-onboard.env"
 	baselineFileName    = "env_baseline.json"
 	oauthTokenFileName  = "antigravity-oauth-token"

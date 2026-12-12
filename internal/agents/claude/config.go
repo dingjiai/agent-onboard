@@ -22,6 +22,7 @@ var (
 	_ config.AuthInspector         = (*ClaudeWriter)(nil)
 	_ config.OfficialLoginPreparer = (*ClaudeWriter)(nil)
 	_ config.LiveProfileReader     = (*ClaudeWriter)(nil)
+	_ config.PresetSyncer          = (*ClaudeWriter)(nil)
 )
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
@@ -129,34 +130,121 @@ func (w *ClaudeWriter) TargetPaths() []string {
 	return []string{filepath.Join(home, settingsFileName), w.stateFilePath()}
 }
 
-// PreviewDefaults reports whether Tier 1 hasCompletedOnboarding will be applied to .claude.json.
+// PreviewDefaults reports the out-of-box defaults that ClaudeWriter.Write will apply.
 func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview, error) {
-	if _, err := w.homeDir(); err != nil {
+	home, err := w.homeDir()
+	if err != nil {
 		return nil, err
 	}
-	statePath := w.stateFilePath()
-	var cachedObj map[string]any
-	loaded := false
-
-	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
-		if !loaded {
-			raw, exists, err := config.ReadOptional(statePath)
-			if err != nil {
-				return false, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
-			}
-			if exists {
-				cachedObj, err = config.ParseJSONObject(raw, stateFileName)
-				if err != nil {
-					return false, err
-				}
-			} else {
-				cachedObj = map[string]any{}
-			}
-			loaded = true
+	docs := map[string]map[string]any{}
+	loadDoc := func(fileKey string) (map[string]any, error) {
+		if d, ok := docs[fileKey]; ok {
+			return d, nil
 		}
-		_, alreadySet, err := config.GetMapPath(cachedObj, rule.Path)
-		return alreadySet, err
+		path := filepath.Join(home, fileKey)
+		if fileKey == stateFileName {
+			path = w.stateFilePath()
+		}
+		raw, exists, rErr := config.ReadOptional(path)
+		if rErr != nil {
+			return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), fileKey, rErr)
+		}
+		var obj map[string]any
+		if exists {
+			obj, rErr = config.ParseJSONObject(raw, fileKey)
+			if rErr != nil {
+				return nil, rErr
+			}
+		} else {
+			obj = map[string]any{}
+		}
+		docs[fileKey] = obj
+		return obj, nil
+	}
+	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
+		if rule.Kind != config.PresetKindScalar {
+			return false, nil
+		}
+		doc, dErr := loadDoc(rule.FileKey)
+		if dErr != nil {
+			return false, dErr
+		}
+		_, alreadySet, gErr := config.GetMapPath(doc, rule.Path)
+		return alreadySet, gErr
 	})
+}
+
+func (w *ClaudeWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
+	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+}
+
+func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
+	if err != nil {
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), settingsFileName, err)
+	}
+	statePath := w.stateFilePath()
+	origState, stateExisted, err := config.ReadOptional(statePath)
+	if err != nil {
+		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
+	}
+	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	stateObj, err := config.ParseJSONObject(origState, stateFileName)
+	if err != nil {
+		return nil, err
+	}
+	rules := DefaultRules()
+	sRes, err := config.SyncPresetsInMap(settingsObj, rules, settingsFileName, opts)
+	if err != nil {
+		return nil, err
+	}
+	opts2 := opts
+	opts2.Managed = sRes.Managed
+	stRes, err := config.SyncPresetsInMap(stateObj, rules, stateFileName, opts2)
+	if err != nil {
+		return nil, err
+	}
+	if !sRes.Modified && !stRes.Modified {
+		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: stRes.Managed}, nil
+	}
+	var files []config.StagedWrite
+	if sRes.Modified {
+		raw, mErr := config.MarshalJSONObject(settingsObj)
+		if mErr != nil {
+			return nil, mErr
+		}
+		files = append(files, config.StagedWrite{
+			Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome,
+			OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw, CreatedPaths: sRes.CreatedPaths,
+		})
+	}
+	if stRes.Modified {
+		raw, mErr := config.MarshalJSONObject(stateObj)
+		if mErr != nil {
+			return nil, mErr
+		}
+		files = append(files, config.StagedWrite{
+			Key: stateFileName, TargetPath: statePath, Scope: w.stateScope(home, statePath),
+			OrigData: origState, OrigExisted: stateExisted, NewData: raw, CreatedPaths: stRes.CreatedPaths,
+		})
+	}
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName), Files: files,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.AppliedDefaults = append(sRes.Applied, stRes.Applied...)
+	res.ManagedPresets = stRes.Managed
+	return res, nil
 }
 
 // Write backs up original files on first touch (.bak), atomically writes settings.json
@@ -237,6 +325,15 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
 		config.DeleteMapPath(settingsObj, []string{"model"})
 	}
+	rules := DefaultRules()
+	pOpts := config.PresetSyncOptions{
+		TargetOS: opts.TargetOS, Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
+		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
+	}
+	sRes, err := config.SyncPresetsInMap(settingsObj, rules, settingsFileName, pOpts)
+	if err != nil {
+		return nil, err
+	}
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
 		return nil, err
@@ -246,11 +343,13 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	appliedDefaults, createdKeys, err := config.ApplyDefaultRulesToMap(stateObj, DefaultRules(), stateFileName, opts.TargetOS)
+	pOpts.Managed = sRes.Managed
+	stRes, err := config.SyncPresetsInMap(stateObj, rules, stateFileName, pOpts)
 	if err != nil {
 		return nil, err
 	}
-	stateModified := len(appliedDefaults) > 0
+	var createdKeys []string
+	stateModified := stRes.Modified
 	if opts.AuthMode != config.AuthModeBearer {
 		addedTopKey, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
 		if changed {
@@ -274,30 +373,33 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Files: []config.StagedWrite{
 			{
-				Key:         settingsFileName,
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origSettings,
-				OrigExisted: settingsExisted,
-				NewData:     newSettings,
-				CreatedKeys: settingsCreatedKeys,
+				Key:          settingsFileName,
+				TargetPath:   settingsPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     origSettings,
+				OrigExisted:  settingsExisted,
+				NewData:      newSettings,
+				CreatedKeys:  settingsCreatedKeys,
+				CreatedPaths: sRes.CreatedPaths,
 			},
 			{
-				Key:         stateFileName,
-				TargetPath:  statePath,
-				Scope:       w.stateScope(home, statePath),
-				OrigData:    origState,
-				OrigExisted: stateExisted,
-				NewData:     newState,
-				SkipWrite:   !stateModified,
-				CreatedKeys: createdKeys,
+				Key:          stateFileName,
+				TargetPath:   statePath,
+				Scope:        w.stateScope(home, statePath),
+				OrigData:     origState,
+				OrigExisted:  stateExisted,
+				NewData:      newState,
+				SkipWrite:    !stateModified,
+				CreatedKeys:  createdKeys,
+				CreatedPaths: stRes.CreatedPaths,
 			},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	res.AppliedDefaults = appliedDefaults
+	res.AppliedDefaults = append(sRes.Applied, stRes.Applied...)
+	res.ManagedPresets = stRes.Managed
 	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
 }

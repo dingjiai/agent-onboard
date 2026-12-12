@@ -321,7 +321,7 @@
         <button type="button" class="dialog-close-btn" id="btnCloseAdvConfig" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
-    <section style="display:flex;flex-direction:column;gap:8px">
+    <section style="display:flex;flex-direction:column;gap:8px;overflow:visible">
       <div id="advAPIKeyFields" style="display:flex;flex-direction:column;gap:8px">
         <div class="field" style="gap:3px">
           <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
@@ -335,7 +335,10 @@
           </select>
         </div>
       </div>
-      <div class="muted-xs" id="advOAuthNote" style="padding:4px 0;line-height:1.45" data-i18n="cfg.advOAuthNote" hidden>当前官方账号登录暂无额外高级参数，后续版本将逐步扩展更多高级配置。</div>
+      <div class="preset-section" id="advPresetsWrap" hidden>
+        <div class="label" style="font-size:12px" data-i18n="cfg.presetsLabel">开箱免打扰与能力预设</div>
+        <div class="preset-grid" id="advPresetsGrid"></div>
+      </div>
     </section>
     <footer class="row-between" style="padding-top:10px;gap:8px">
       <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAdvReset" data-i18n="cfg.advReset">恢复默认</button>

@@ -14,11 +14,13 @@ import (
 )
 
 var (
-	_ config.Writer                = (*AntigravityWriter)(nil)
-	_ config.AuthInspector         = (*AntigravityWriter)(nil)
-	_ config.LiveProfileReader     = (*AntigravityWriter)(nil)
-	_ config.OfficialLoginPreparer = (*AntigravityWriter)(nil)
-	_ config.PostRollbackSyncer    = (*AntigravityWriter)(nil)
+	_ config.Writer                    = (*AntigravityWriter)(nil)
+	_ config.AuthInspector             = (*AntigravityWriter)(nil)
+	_ config.LiveProfileReader         = (*AntigravityWriter)(nil)
+	_ config.OfficialLoginPreparer     = (*AntigravityWriter)(nil)
+	_ config.OfficialLoginPathProvider = (*AntigravityWriter)(nil)
+	_ config.PostRollbackSyncer        = (*AntigravityWriter)(nil)
+	_ config.PresetSyncer              = (*AntigravityWriter)(nil)
 
 	checkKeyringFn         func(configDir string) bool
 	lookupEnvFn            func(key string) (string, bool)
@@ -58,15 +60,174 @@ func NewWriter(configDir string) *AntigravityWriter {
 	return &AntigravityWriter{configDir: dir, backupDir: filepath.Join(dir, config.BackupDirName)}
 }
 
+// DefaultRules returns Antigravity CLI's declarative onboarding & power-up presets.
+func DefaultRules() []config.DefaultRule {
+	return []config.DefaultRule{
+		{
+			Key:          "onboardingComplete",
+			DisplayKey:   "onboardingComplete",
+			FileKey:      onboardingFileName,
+			Path:         []string{"onboardingComplete"},
+			Value:        true,
+			ExtraFields:  map[string]any{"consumerOnboardingComplete": true},
+			ValuePreview: "true",
+			DescZH:       "跳过首次打开时的英文配色/渲染向导，直接进入对话界面。",
+			DescEN:       "Skip the first-run color scheme / rendering wizard and enter chat directly.",
+			Tier:         1,
+		},
+		{
+			Key:          "trustedWorkspaces",
+			DisplayKey:   "trustedWorkspaces",
+			FileKey:      settingsFileName,
+			Path:         []string{"trustedWorkspaces"},
+			Kind:         config.PresetKindWorkspaceArr,
+			ValuePreview: "[<workspace>]",
+			DescZH:       "将当前选定的启动工作区目录自动加入信任列表，打开时不弹确认。",
+			DescEN:       "Automatically add the selected workspace folder to trusted workspaces so startup doesn't prompt.",
+			Tier:         1,
+		},
+		{
+			Key:          "usageIndicators",
+			DisplayKey:   "usageIndicators",
+			FileKey:      settingsFileName,
+			Path:         []string{"usageIndicators"},
+			Value:        []string{"context", "quota", "reset"},
+			ValuePreview: `["context", "quota", "reset"]`,
+			DescZH:       "在状态栏实时显示 1M 上下文占比、剩余额度与重置倒计时。",
+			DescEN:       "Show live 1M context usage, remaining quota, and reset timer in the status bar.",
+			Tier:         2,
+		},
+		{
+			Key:          "clearScrollbackOnResize",
+			DisplayKey:   "clearScrollbackOnResize",
+			FileKey:      settingsFileName,
+			Path:         []string{"clearScrollbackOnResize"},
+			Value:        false,
+			ValuePreview: "false",
+			DescZH:       "拖动缩放终端窗口时保留历史对话内容，避免屏幕被清空。",
+			DescEN:       "Keep terminal scrollback history when resizing the window instead of clearing it.",
+			Tier:         2,
+		},
+		{
+			Key:          "showFeedbackSurvey",
+			DisplayKey:   "showFeedbackSurvey",
+			FileKey:      settingsFileName,
+			Path:         []string{"showFeedbackSurvey"},
+			Value:        false,
+			ValuePreview: "false",
+			DescZH:       "关闭任务完成后随机弹出的英文满意度打分问卷，减少打扰。",
+			DescEN:       "Disable random post-task English feedback survey prompts.",
+			Tier:         2,
+		},
+		{
+			Key:          "notifications",
+			DisplayKey:   "notifications",
+			FileKey:      settingsFileName,
+			Path:         []string{"notifications"},
+			Value:        true,
+			ValuePreview: "true",
+			DescZH:       "长任务完成或需要人工审批时发送桌面/终端提醒，不必死盯屏幕。",
+			DescEN:       "Send desktop/terminal notifications when long tasks finish or need approval.",
+			Tier:         2,
+		},
+	}
+}
+
 func (w *AntigravityWriter) ClientID() string { return TargetID }
 func (w *AntigravityWriter) settingsPath() string {
 	return filepath.Join(w.configDir, settingsFileName)
 }
-func (w *AntigravityWriter) envPath() string       { return filepath.Join(w.configDir, envFileName) }
-func (w *AntigravityWriter) TargetPaths() []string { return []string{w.settingsPath(), w.envPath()} }
-func (w *AntigravityWriter) BackupDir() string     { return w.backupDir }
+func (w *AntigravityWriter) onboardingPath() string {
+	return filepath.Join(w.configDir, "cache", onboardingFileName)
+}
+func (w *AntigravityWriter) envPath() string { return filepath.Join(w.configDir, envFileName) }
+func (w *AntigravityWriter) TargetPaths() []string {
+	return []string{w.settingsPath(), w.envPath()}
+}
+func (w *AntigravityWriter) OfficialLoginPaths() []string {
+	return []string{w.settingsPath(), w.envPath(), w.onboardingPath()}
+}
+func (w *AntigravityWriter) BackupDir() string { return w.backupDir }
 func (w *AntigravityWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) {
 	return nil, nil
+}
+func (w *AntigravityWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
+	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+}
+
+func (w *AntigravityWriter) readOnboarding() (map[string]any, []byte, bool, error) {
+	raw, exists, err := config.ReadOptional(w.onboardingPath())
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]any{}, raw, exists, nil
+	}
+	obj, err := config.ParseJSONObject(raw, onboardingFileName)
+	return obj, raw, exists, err
+}
+
+func (w *AntigravityWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
+	settings, origSettings, settingsExisted, err := w.readSettings()
+	if err != nil {
+		return nil, err
+	}
+	onb, origOnb, onbExisted, err := w.readOnboarding()
+	if err != nil {
+		return nil, err
+	}
+	rules := DefaultRules()
+	sRes, err := config.SyncPresetsInMap(settings, rules, settingsFileName, opts)
+	if err != nil {
+		return nil, err
+	}
+	opts2 := opts
+	opts2.Managed = sRes.Managed
+	oRes, err := config.SyncPresetsInMap(onb, rules, onboardingFileName, opts2)
+	if err != nil {
+		return nil, err
+	}
+	if !sRes.Modified && !oRes.Modified {
+		return &config.WriteResult{BackupDir: w.backupDir, ManagedPresets: oRes.Managed}, nil
+	}
+	var staged []config.StagedWrite
+	if sRes.Modified {
+		raw, mErr := config.MarshalJSONObject(settings)
+		if mErr != nil {
+			return nil, mErr
+		}
+		staged = append(staged, config.StagedWrite{
+			Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome,
+			OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw, CreatedPaths: sRes.CreatedPaths,
+		})
+	}
+	if oRes.Modified {
+		if len(onb) == 0 && onbExisted {
+			staged = append(staged, config.StagedWrite{
+				Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache,
+				OrigData: origOnb, OrigExisted: true, Delete: true,
+			})
+		} else if len(onb) > 0 {
+			raw, mErr := config.MarshalJSONObject(onb)
+			if mErr != nil {
+				return nil, mErr
+			}
+			staged = append(staged, config.StagedWrite{
+				Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache,
+				OrigData: origOnb, OrigExisted: onbExisted, NewData: raw, CreatedPaths: oRes.CreatedPaths,
+			})
+		}
+	}
+	if len(staged) == 0 {
+		return &config.WriteResult{BackupDir: w.backupDir, ManagedPresets: oRes.Managed}, nil
+	}
+	res, err := config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
+	if err != nil {
+		return nil, err
+	}
+	res.AppliedDefaults = append(sRes.Applied, oRes.Applied...)
+	res.ManagedPresets = oRes.Managed
+	return res, nil
 }
 
 func hasNonEmptyOAuthTokenFile(configDir string) bool {
@@ -252,22 +413,54 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	} else {
 		delete(settings, "model")
 	}
+	onb, origOnb, onbExisted, err := w.readOnboarding()
+	if err != nil {
+		return nil, err
+	}
+	rules := DefaultRules()
+	pOpts := config.PresetSyncOptions{
+		TargetOS: norm.TargetOS, Locale: norm.Locale, WorkspaceDir: norm.WorkspaceDir,
+		Prefs: norm.PresetPrefs, Managed: norm.ManagedPresets,
+	}
+	sRes, err := config.SyncPresetsInMap(settings, rules, settingsFileName, pOpts)
+	if err != nil {
+		return nil, err
+	}
+	pOpts.Managed = sRes.Managed
+	oRes, err := config.SyncPresetsInMap(onb, rules, onboardingFileName, pOpts)
+	if err != nil {
+		return nil, err
+	}
 	settingsJSON, err := config.MarshalJSONObject(settings)
 	if err != nil {
 		return nil, err
 	}
+	files := []config.StagedWrite{
+		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedPaths: sRes.CreatedPaths},
+		{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
+	}
+	if oRes.Modified {
+		if len(onb) == 0 && onbExisted {
+			files = append(files, config.StagedWrite{Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache, OrigData: origOnb, OrigExisted: true, Delete: true})
+		} else if len(onb) > 0 {
+			rawOnb, mErr := config.MarshalJSONObject(onb)
+			if mErr != nil {
+				return nil, mErr
+			}
+			files = append(files, config.StagedWrite{Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache, OrigData: origOnb, OrigExisted: onbExisted, NewData: rawOnb, CreatedPaths: oRes.CreatedPaths})
+		}
+	}
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Antigravity CLI",
 		BackupDir:         w.backupDir,
-		Files: []config.StagedWrite{
-			{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON},
-			{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
-		},
+		Files:             files,
 	})
 	if err != nil {
 		return nil, err
 	}
 	res.BaseURL = norm.BaseURL
+	res.AppliedDefaults = append(sRes.Applied, oRes.Applied...)
+	res.ManagedPresets = oRes.Managed
 	return res, runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
 }
 

@@ -202,6 +202,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
+	mux.HandleFunc("/api/presets", s.withAuth(http.MethodPost, s.handlePresets))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
@@ -745,11 +746,12 @@ type targetIDReq struct {
 }
 
 type configureReq struct {
-	TargetID string `json:"target_id"`
-	BaseURL  string `json:"base_url"`
-	APIKey   string `json:"api_key"`
-	Model    string `json:"model"`
-	AuthMode string `json:"auth_mode,omitempty"`
+	TargetID string          `json:"target_id"`
+	BaseURL  string          `json:"base_url"`
+	APIKey   string          `json:"api_key"`
+	Model    string          `json:"model"`
+	AuthMode string          `json:"auth_mode,omitempty"`
+	Presets  map[string]bool `json:"presets,omitempty"`
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -855,6 +857,7 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		APIKey:   req.APIKey,
 		Model:    req.Model,
 		AuthMode: req.AuthMode,
+		Presets:  req.Presets,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), directReq)
@@ -870,6 +873,30 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			"warnings":      res.Warnings,
 			"base_url":      ui.ScrubLogText(res.BaseURL, secrets...),
 		})
+	})
+}
+
+func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetID string          `json:"target_id"`
+		Presets  map[string]bool `json:"presets"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	targetID := catalog.ResolveAlias(req.TargetID)
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		res, err := s.eng.ApplyPresets(r.Context(), targetID, req.Presets, true)
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		resp := map[string]any{"ok": true}
+		if res != nil {
+			resp["written_paths"] = res.WrittenPaths
+			resp["backup_dir"] = res.BackupDir
+		}
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 

@@ -44,6 +44,7 @@
     keyMasked: false,
     keyRevealed: false,
     advMode: 'apikey',
+    presetDraftByScope: {},
     logOpen: false,
     logs: [],
     updateReady: '',
@@ -746,8 +747,77 @@
     }
   };
 
+  const getTargetPresets = (tg = currentTargetObj()) => (Array.isArray(tg?.presets) ? tg.presets : []);
+
+  const readEffectivePresets = (tg = currentTargetObj()) => {
+    const scope = scopeOf(tg);
+    const items = getTargetPresets(tg);
+    const draft = state.presetDraftByScope[scope];
+    const map = {};
+    for (const it of items) {
+      map[it.key] = draft && Object.prototype.hasOwnProperty.call(draft, it.key) ? Boolean(draft[it.key]) : Boolean(it.enabled);
+    }
+    return map;
+  };
+
+  const renderPresetGrid = (tg = currentTargetObj()) => {
+    const wrap = $('advPresetsWrap');
+    const grid = $('advPresetsGrid');
+    if (!wrap || !grid) return;
+    const items = getTargetPresets(tg);
+    grid.innerHTML = '';
+    if (!items.length) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    const effective = readEffectivePresets(tg);
+    for (const it of items) {
+      const label = document.createElement('label');
+      label.className = 'preset-item';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'input';
+      chk.dataset.presetKey = it.key;
+      chk.checked = Boolean(effective[it.key]);
+      chk.disabled = state.busy;
+      const keySpan = document.createElement('span');
+      keySpan.className = 'preset-key';
+      keySpan.textContent = it.display_key || it.key;
+      const tip = document.createElement('span');
+      tip.className = 'preset-tip';
+      tip.setAttribute('role', 'tooltip');
+      const kv = document.createElement('div');
+      kv.className = 'preset-tip-kv';
+      kv.textContent = `${it.display_key || it.key} = ${it.value_preview || ''}`;
+      const desc = document.createElement('div');
+      desc.className = 'preset-tip-desc';
+      desc.textContent = locale === 'en' ? (it.desc_en || it.desc_zh || '') : (it.desc_zh || it.desc_en || '');
+      tip.append(kv, desc);
+      label.append(chk, keySpan, tip);
+      grid.appendChild(label);
+    }
+  };
+
+  const collectDialogPresets = () => {
+    const map = {};
+    $('advPresetsGrid')?.querySelectorAll('input[data-preset-key]').forEach((el) => {
+      map[el.dataset.presetKey] = Boolean(el.checked);
+    });
+    return map;
+  };
+
+  const hasCustomPresets = (tg = currentTargetObj()) => {
+    const items = getTargetPresets(tg);
+    if (!items.length) return false;
+    const eff = readEffectivePresets(tg);
+    return items.some((it) => Boolean(eff[it.key]) !== Boolean(it.default_on));
+  };
+
   const hasAdvConfig = (tg = currentTargetObj()) => {
-    return $('inpModel').value.trim() !== '' || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer');
+    return $('inpModel').value.trim() !== ''
+      || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer')
+      || hasCustomPresets(tg);
   };
   const updateAdvButton = (tg = currentTargetObj()) => {
     const checked = hasAdvConfig(tg);
@@ -755,6 +825,13 @@
     if (btn) btn.classList.toggle('is-checked', checked);
     const chk = $('advChkIcon');
     if (chk) chk.textContent = checked ? '✓' : '';
+    const oauthBtn = $('btnOAuthAdvOptions');
+    if (oauthBtn) {
+      const oauthChecked = hasCustomPresets(tg);
+      oauthBtn.classList.toggle('is-checked', oauthChecked);
+      const ochk = oauthBtn.querySelector('.adv-chk');
+      if (ochk) ochk.textContent = oauthChecked ? '✓' : '';
+    }
   };
 
   $('pillOAuthStatus').addEventListener('click', () => {
@@ -770,31 +847,74 @@
     render();
   });
 
+  const savePresetsOnlyAction = async (tg, presets) => {
+    const lbl = groupLabel(tg);
+    await runLocalOp(t('cfg.presetsSaving', { name: lbl }), async () => {
+      try {
+        const res = await apiPost('/api/presets', { target_id: tg.target_id, presets });
+        if (res.ok) {
+          delete state.presetDraftByScope[scopeOf(tg)];
+          await refresh(false);
+          setStatus(t('cfg.presetsSaved', { name: lbl }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('cfg.presetsFailed'), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
+
   const advDlg = $('advConfigDialog');
   const openAdvDialog = (mode) => {
     if (state.busy) return;
+    const tg = currentTargetObj();
     const isOAuth = mode === 'oauth';
     state.advMode = isOAuth ? 'oauth' : 'apikey';
     $('advAPIKeyFields').hidden = isOAuth;
-    $('advOAuthNote').hidden = !isOAuth;
-    $('btnAdvReset').hidden = isOAuth;
+    $('btnAdvReset').hidden = false;
     $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
+    renderPresetGrid(tg);
     advDlg.showModal();
   };
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
   $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
   $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
   $('btnAdvDone').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    const presets = collectDialogPresets();
+    if (tg) state.presetDraftByScope[scopeOf(tg)] = presets;
     advDlg.close();
-    if (state.advMode === 'oauth') return;
+    if (!tg) return;
+    if (state.advMode === 'oauth') {
+      await savePresetsOnlyAction(tg, presets);
+      return;
+    }
+    const baseURL = $('inpBaseURL').value.trim();
+    if (!baseURL) {
+      await savePresetsOnlyAction(tg, presets);
+      return;
+    }
     await saveConfigAction();
   });
   $('btnAdvReset').addEventListener('click', () => {
-    $('inpModel').value = '';
-    $('selAuthMode').value = 'x_api_key';
-    state.dirty = true;
-    updateAdvButton();
-    updateLaunchButton();
+    const tg = currentTargetObj();
+    if (state.advMode === 'apikey') {
+      $('inpModel').value = '';
+      $('selAuthMode').value = 'x_api_key';
+      state.dirty = true;
+    }
+    const items = getTargetPresets(tg);
+    const defaults = {};
+    for (const it of items) defaults[it.key] = Boolean(it.default_on);
+    $('advPresetsGrid')?.querySelectorAll('input[data-preset-key]').forEach((el) => {
+      if (Object.prototype.hasOwnProperty.call(defaults, el.dataset.presetKey)) {
+        el.checked = defaults[el.dataset.presetKey];
+      }
+    });
+    if (tg) state.presetDraftByScope[scopeOf(tg)] = defaults;
+    updateAdvButton(tg);
+    updateLaunchButton(tg);
   });
 
   $('btnOfficialLogin').addEventListener('click', () => {
@@ -967,6 +1087,9 @@
     };
     if (tg.supports_auth_mode) {
       payload.auth_mode = $('selAuthMode').value || 'x_api_key';
+    }
+    if (getTargetPresets(tg).length > 0) {
+      payload.presets = readEffectivePresets(tg);
     }
     return payload;
   };
@@ -1546,6 +1669,7 @@
         if (res.ok) {
           saved = true;
           state.dirty = false;
+          delete state.presetDraftByScope[scopeOf(tg)];
           resetKeyVis();
           await refresh(false);
           setStatus(t('status.savedOk', { name: lbl }), 'ok', false);

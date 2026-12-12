@@ -20,12 +20,13 @@ import (
 // DirectConfigureOptions supplies explicit connection values from trusted local
 // interactive surfaces (such as the loopback GUI) without CLI secret flags.
 type DirectConfigureOptions struct {
-	Agent             string `json:"agent"`
-	BaseURL           string `json:"base_url"`
-	APIKey            string `json:"api_key"`
-	Model             string `json:"model"`
-	AuthMode          string `json:"auth_mode,omitempty"`
-	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty"`
+	Agent             string          `json:"agent"`
+	BaseURL           string          `json:"base_url"`
+	APIKey            string          `json:"api_key"`
+	Model             string          `json:"model"`
+	AuthMode          string          `json:"auth_mode,omitempty"`
+	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
+	Presets           map[string]bool `json:"presets,omitempty"`
 }
 
 // TestConfigResult summarizes a two-phase pure in-memory connectivity & live chat probe.

@@ -1997,3 +1997,65 @@ func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testin
 		t.Fatalf("expected self_exit=true on self uninstall, got %+v", okRes)
 	}
 }
+
+func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+
+	// 1. GET /api/inspect must include presets metadata for all targets.
+	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	req.Header.Set(sessionHeaderName, srv.Token())
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/inspect: %v", err)
+	}
+	var insp struct {
+		OK      bool `json:"ok"`
+		Summary struct {
+			Targets []struct {
+				TargetID string `json:"target_id"`
+				Presets  []struct {
+					Key     string `json:"key"`
+					Enabled bool   `json:"enabled"`
+				} `json:"presets"`
+			} `json:"targets"`
+		} `json:"summary"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&insp); err != nil {
+		t.Fatalf("decode inspect: %v", err)
+	}
+	resp.Body.Close()
+	if !insp.OK || len(insp.Summary.Targets) == 0 {
+		t.Fatalf("unexpected inspect response: %+v", insp)
+	}
+	for _, tg := range insp.Summary.Targets {
+		if len(tg.Presets) == 0 {
+			t.Fatalf("expected non-empty presets for target %s", tg.TargetID)
+		}
+	}
+
+	// 2. POST /api/presets persists toggle override and applies offline without touching credentials.
+	pReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"features.memories":false}}`))
+	pReq.Header.Set(sessionHeaderName, srv.Token())
+	pReq.Header.Set("Origin", srv.BaseURL())
+	pReq.Header.Set("Content-Type", "application/json")
+	pResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(pReq)
+	if err != nil {
+		t.Fatalf("POST /api/presets: %v", err)
+	}
+	var pOut map[string]any
+	if err := json.NewDecoder(pResp.Body).Decode(&pOut); err != nil {
+		t.Fatalf("decode /api/presets: %v", err)
+	}
+	pResp.Body.Close()
+	if pOut["ok"] != true {
+		t.Fatalf("expected /api/presets ok=true, got %+v", pOut)
+	}
+	st, err := state.LoadReadOnly(srv.eng.AppHome, srv.eng.Version)
+	if err != nil {
+		t.Fatalf("LoadReadOnly state: %v", err)
+	}
+	prefs := st.ScopePresetPrefs(catalog.AuthScopeCodex)
+	if v, ok := prefs["features.memories"]; !ok || v {
+		t.Fatalf("expected persisted preset override features.memories=false, got %+v", prefs)
+	}
+}

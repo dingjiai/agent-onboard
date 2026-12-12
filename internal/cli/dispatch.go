@@ -53,6 +53,13 @@ func (r engineRunnerAdapter) RunVerify(ctx context.Context, opts engine.VerifyOp
 }
 
 func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID, clientID string) error {
+	targetID := strings.TrimSpace(clientID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(agentID)
+	}
+	if targetID != "" {
+		_, _ = r.eng.ApplyPresetsBeforeLaunch(ctx, targetID)
+	}
 	target, err := r.eng.LaunchClient(ctx, agentID, clientID)
 	if err != nil {
 		return err
