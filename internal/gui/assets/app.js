@@ -15,6 +15,7 @@
     }
     return s;
   };
+  const tOrEmpty = (key) => { const s = t(key); return s === key ? '' : s; };
   const applyStaticI18n = () => {
     document.documentElement.lang = locale;
     document.documentElement.dataset.aoLocale = locale;
@@ -500,8 +501,9 @@
     $('authOAuthPane').hidden = authTab !== 'oauth';
     $('authAPIKeyPane').hidden = authTab !== 'apikey';
 
-    const isClaude = tg.group_id === 'claude' || tg.target_id === 'claude-cli';
-    $('oauthDesc').textContent = isClaude ? t('auth.oauthDescClaude') : t('auth.oauthDescCodex');
+    const gid = tg.group_id || tg.target_id;
+    const supportsAuthMode = Boolean(tg.supports_auth_mode);
+    $('oauthDesc').textContent = tOrEmpty('auth.oauthDesc.' + gid);
 
     $('oauthActiveNote').hidden = credState !== 'official_oauth';
     const conflictNoteEl = $('oauthConflictNote');
@@ -527,7 +529,7 @@
 
     $('btnSaveCfg').textContent = t('cfg.saveBtn');
 
-    $('authModeWrap').hidden = !isClaude;
+    $('authModeWrap').hidden = !supportsAuthMode;
     if (!state.dirty) {
       const cfgSrc = tg.key_configured ? tg : (savedProf || {});
       $('inpBaseURL').value = cfgSrc.base_url || '';
@@ -541,7 +543,7 @@
         }
       }
       $('inpModel').value = cfgSrc.model || '';
-      if (isClaude) {
+      if (supportsAuthMode) {
         const mode = cfgSrc.auth_mode || 'x_api_key';
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
@@ -551,12 +553,8 @@
     $('inpAPIKey').placeholder = hasAPIKey
       ? t('cfg.apiKeyConfiguredPlaceholder')
       : t('cfg.apiKeyPlaceholder');
-    $('inpBaseURL').placeholder = isClaude
-      ? 'https://api.anthropic.com'
-      : 'https://api.openai.com/v1';
-    $('inpModel').placeholder = isClaude
-      ? t('cfg.modelPlaceholderClaude')
-      : t('cfg.modelPlaceholderCodex');
+    $('inpBaseURL').placeholder = tg.default_base_url || '';
+    $('inpModel').placeholder = tOrEmpty('cfg.modelPlaceholder.' + gid);
 
     // Bottom Primary CTA: Explicit auth-mode launch button with fail-safe disable guards
     updateLaunchButton(tg);
@@ -746,8 +744,7 @@
   };
 
   const hasAdvConfig = (tg = currentTargetObj()) => {
-    const isClaude = Boolean(tg && ((tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli'));
-    return $('inpModel').value.trim() !== '' || (isClaude && $('selAuthMode').value === 'bearer');
+    return $('inpModel').value.trim() !== '' || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer');
   };
   const updateAdvButton = (tg = currentTargetObj()) => {
     const checked = hasAdvConfig(tg);
@@ -958,7 +955,6 @@
   };
 
   const readConfigForm = (tg) => {
-    const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
     const rawKey = $('inpAPIKey').value.trim();
     const payload = {
       target_id: tg.target_id,
@@ -966,7 +962,7 @@
       api_key: (state.keyMasked || rawKey === MASKED_KEY_SENTINEL) ? '' : rawKey,
       model: $('inpModel').value.trim(),
     };
-    if (isClaude) {
+    if (tg.supports_auth_mode) {
       payload.auth_mode = $('selAuthMode').value || 'x_api_key';
     }
     return payload;
@@ -1489,8 +1485,7 @@
             $('inpBaseURL').value = res.base_url;
             state.dirty = true;
           }
-          const isClaude = (tg.group_id || tg.target_id) === 'claude' || tg.target_id === 'claude-cli';
-          if (isClaude && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
+          if (tg.supports_auth_mode && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
             if ($('selAuthMode').value !== res.auth_mode) {
               $('selAuthMode').value = res.auth_mode;
               state.dirty = true;

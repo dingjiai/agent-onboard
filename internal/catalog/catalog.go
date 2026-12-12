@@ -152,20 +152,22 @@ func (r RecommendedDep) Reason() string {
 // TargetRecipe defines a first-class flat target_id, its visual group metadata,
 // authentication scope, required dependencies, and orthogonal recommended dependencies.
 type TargetRecipe struct {
-	ID              string
-	GroupID         string
-	GroupName       string
-	DisplayName     string
-	ShortDescZH     string
-	ShortDescEN     string
-	Kind            TargetKind
-	Platforms       []string
-	MainComponentID string
-	AuthScope       string
-	SharedAuthNote  bool
-	SupportsDevAuth bool
-	RequiredDeps    []DepRequirement
-	RecommendedDeps []RecommendedDep
+	ID               string
+	GroupID          string
+	GroupName        string
+	DisplayName      string
+	ShortDescZH      string
+	ShortDescEN      string
+	Kind             TargetKind
+	Platforms        []string
+	MainComponentID  string
+	AuthScope        string
+	SharedAuthNote   bool
+	SupportsDevAuth  bool
+	DefaultBaseURL   string
+	SupportsAuthMode bool
+	RequiredDeps     []DepRequirement
+	RecommendedDeps  []RecommendedDep
 }
 
 // ShortDesc returns the localized short description of the target.
@@ -371,17 +373,19 @@ var (
 
 	targetRecipes = []TargetRecipe{
 		{
-			ID:              ComponentCodexCLI,
-			GroupID:         "codex",
-			GroupName:       "Codex",
-			DisplayName:     "Codex CLI",
-			ShortDescZH:     "OpenAI 协议 · 终端代码生成与编辑",
-			ShortDescEN:     "OpenAI protocol · Terminal code generation & editing",
-			Kind:            TargetKindCLI,
-			MainComponentID: ComponentCodexCLI,
-			AuthScope:       AuthScopeCodex,
-			SharedAuthNote:  true,
-			SupportsDevAuth: true,
+			ID:               ComponentCodexCLI,
+			GroupID:          "codex",
+			GroupName:        "Codex",
+			DisplayName:      "Codex CLI",
+			ShortDescZH:      "OpenAI 协议 · 终端代码生成与编辑",
+			ShortDescEN:      "OpenAI protocol · Terminal code generation & editing",
+			Kind:             TargetKindCLI,
+			MainComponentID:  ComponentCodexCLI,
+			AuthScope:        AuthScopeCodex,
+			SharedAuthNote:   true,
+			SupportsDevAuth:  true,
+			DefaultBaseURL:   "https://api.openai.com/v1",
+			SupportsAuthMode: false,
 			RequiredDeps: []DepRequirement{
 				{ComponentID: ComponentNode, MinVersion: "18.0.0"},
 			},
@@ -404,19 +408,21 @@ var (
 			},
 		},
 		{
-			ID:              ComponentCodexApp,
-			GroupID:         "codex",
-			GroupName:       "Codex",
-			DisplayName:     "Codex App",
-			ShortDescZH:     "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
-			ShortDescEN:     "Official OpenAI desktop GUI app sharing ~/.codex config with Codex CLI",
-			Kind:            TargetKindApp,
-			Platforms:       []string{"windows"},
-			MainComponentID: ComponentCodexApp,
-			AuthScope:       AuthScopeCodex,
-			SharedAuthNote:  true,
-			SupportsDevAuth: false,
-			RequiredDeps:    nil,
+			ID:               ComponentCodexApp,
+			GroupID:          "codex",
+			GroupName:        "Codex",
+			DisplayName:      "Codex App",
+			ShortDescZH:      "OpenAI 官方图形界面桌面端，与 Codex CLI 共用 ~/.codex 配置",
+			ShortDescEN:      "Official OpenAI desktop GUI app sharing ~/.codex config with Codex CLI",
+			Kind:             TargetKindApp,
+			Platforms:        []string{"windows"},
+			MainComponentID:  ComponentCodexApp,
+			AuthScope:        AuthScopeCodex,
+			SharedAuthNote:   true,
+			SupportsDevAuth:  false,
+			DefaultBaseURL:   "https://api.openai.com/v1",
+			SupportsAuthMode: false,
+			RequiredDeps:     nil,
 			RecommendedDeps: []RecommendedDep{
 				{
 					ComponentID: ComponentGit,
@@ -431,17 +437,19 @@ var (
 			},
 		},
 		{
-			ID:              ComponentClaudeCLI,
-			GroupID:         "claude",
-			GroupName:       "Claude Code",
-			DisplayName:     "Claude Code",
-			ShortDescZH:     "Anthropic 协议 · 长上下文终端编程助手",
-			ShortDescEN:     "Anthropic protocol · Long-context terminal coding assistant",
-			Kind:            TargetKindCLI,
-			MainComponentID: ComponentClaudeCLI,
-			AuthScope:       AuthScopeClaudeCLI,
-			SharedAuthNote:  false,
-			SupportsDevAuth: false,
+			ID:               ComponentClaudeCLI,
+			GroupID:          "claude",
+			GroupName:        "Claude Code",
+			DisplayName:      "Claude Code",
+			ShortDescZH:      "Anthropic 协议 · 长上下文终端编程助手",
+			ShortDescEN:      "Anthropic protocol · Long-context terminal coding assistant",
+			Kind:             TargetKindCLI,
+			MainComponentID:  ComponentClaudeCLI,
+			AuthScope:        AuthScopeClaudeCLI,
+			SharedAuthNote:   false,
+			SupportsDevAuth:  false,
+			DefaultBaseURL:   "https://api.anthropic.com",
+			SupportsAuthMode: true,
 			RequiredDeps: []DepRequirement{
 				{ComponentID: ComponentNode, MinVersion: "22.0.0"},
 			},

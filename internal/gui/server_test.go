@@ -1008,13 +1008,19 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := json.NewDecoder(respInsp.Body).Decode(&insp); err != nil || !insp.OK {
 		t.Fatalf("decode /api/inspect failed: %v", err)
 	}
-	var claudeTg *engine.TargetStatus
+	var codexTg, claudeTg *engine.TargetStatus
 	for i := range insp.Summary.Targets {
-		if insp.Summary.Targets[i].TargetID == "claude-cli" {
+		switch insp.Summary.Targets[i].TargetID {
+		case "codex-cli":
+			codexTg = &insp.Summary.Targets[i]
+		case "claude-cli":
 			claudeTg = &insp.Summary.Targets[i]
 		}
 	}
-	if claudeTg == nil || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
+	if codexTg == nil || codexTg.DefaultBaseURL != "https://api.openai.com/v1" || codexTg.SupportsAuthMode {
+		t.Fatalf("unexpected codex target metadata: %+v", codexTg)
+	}
+	if claudeTg == nil || claudeTg.DefaultBaseURL != "https://api.anthropic.com" || !claudeTg.SupportsAuthMode || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
 		t.Fatalf("unexpected claude inspect status: %+v", claudeTg)
 	}
 
@@ -1206,10 +1212,12 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"env.oneClickInstall",
 		"env.oneClickUpdate",
 		"env.upToDate",
-		"auth.oauthDescCodex",
-		"auth.oauthDescClaude",
-		"cfg.modelPlaceholderCodex",
-		"cfg.modelPlaceholderClaude",
+		"auth.oauthDesc.codex",
+		"auth.oauthDesc.claude",
+		"cfg.modelPlaceholder.codex",
+		"cfg.modelPlaceholder.claude",
+		"supports_auth_mode",
+		"default_base_url",
 		"class=\"launch-footer\"",
 		"id=\"btnCloseDiag\"",
 		"id=\"btnCloseCompDetail\"",
@@ -1290,6 +1298,11 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"applyRemoteUpdates",
 		"clearRemoteUpdates",
 		"mergeComponentUpdate",
+		"isClaude",
+		"auth.oauthDescCodex",
+		"auth.oauthDescClaude",
+		"cfg.modelPlaceholderCodex",
+		"cfg.modelPlaceholderClaude",
 	} {
 		if strings.Contains(allAssets, forbidden) {
 			t.Fatalf("GUI static assets must not contain legacy/forbidden string %q", forbidden)

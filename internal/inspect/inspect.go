@@ -143,6 +143,8 @@ type TargetStatus struct {
 	AuthScope         string                 `json:"auth_scope"`
 	SharedAuthNote    bool                   `json:"shared_auth_note,omitempty"`
 	SupportsDevAuth   bool                   `json:"supports_dev_auth,omitempty"`
+	DefaultBaseURL    string                 `json:"default_base_url,omitempty"`
+	SupportsAuthMode  bool                   `json:"supports_auth_mode,omitempty"`
 	LaunchLabel       string                 `json:"launch_label"`
 	Installed         bool                   `json:"installed"`
 	Managed           bool                   `json:"managed"`
@@ -333,6 +335,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 		if hasRecipe {
 			ts.GroupID, ts.GroupName, ts.SharedAuthNote, ts.SupportsDevAuth = recipe.GroupID, recipe.GroupName, recipe.SharedAuthNote, recipe.SupportsDevAuth
+			ts.DefaultBaseURL, ts.SupportsAuthMode = recipe.DefaultBaseURL, recipe.SupportsAuthMode
 			if ts.ShortDesc == "" {
 				ts.ShortDesc = recipe.ShortDesc()
 			}
