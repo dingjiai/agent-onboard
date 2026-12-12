@@ -186,6 +186,8 @@ func TestClassifyModelTier(t *testing.T) {
 	}{
 		{"claude-opus-4-6", TierFlagship, false}, {"claude-sonnet-4-5-20250514", TierFlagship, false},
 		{"claude-haiku-4-5", TierLightweight, false}, {"gpt-5.4-codex", TierFlagship, false},
+		{"gpt-6.3-astra", TierFlagship, false}, {"chatgpt-5", TierFlagship, false},
+		{"claude-5-next", TierFlagship, false}, {"gpt-6-mini", TierLightweight, false},
 		{"gpt-5-mini", TierLightweight, false}, {"o4-mini", TierLightweight, false},
 		{"o3", TierFlagship, false}, {"gemini-2.5-pro", TierFlagship, false},
 		{"gemini-2.5-flash", TierFlagship, false}, {"gemini-2.5-flash-lite", TierLightweight, false},
@@ -580,5 +582,53 @@ func TestRunModelAuditEnglishZeroHanAndCurlRedaction(t *testing.T) {
 		if !strings.Contains(it.CurlCommand, "$API_KEY") {
 			t.Fatalf("item %s curl missing $API_KEY: %s", it.ID, it.CurlCommand)
 		}
+	}
+}
+
+func TestAuditSVGExtractionTimeoutAndLatencyMetrics(t *testing.T) {
+	// 1. Nested <svg> extraction must preserve outer closing tag (never truncate at inner </svg>).
+	nested := "Here is your drawing:\n<svg viewBox=\"0 0 200 200\"><g><svg x=\"10\" y=\"10\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg></g></svg>\nEnjoy!"
+	gotSVG, ok := extractPelicanSVG(nested)
+	if !ok || !strings.HasPrefix(gotSVG, "<svg viewBox=") || !strings.HasSuffix(gotSVG, "</svg></g></svg>") {
+		t.Fatalf("nested SVG truncated or failed: ok=%v got=%q", ok, gotSVG)
+	}
+
+	// 2. SSE mid-stream context.DeadlineExceeded must NOT be swallowed as normal completion.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"<svg viewBox=\\\"0 0 100 100\\\"><circle\"}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	st := &auditRunState{
+		opts:     AuditRunOptions{Protocol: provider.ProtocolOpenAIResponses, APIKey: "sk-timeout-test-123456", Model: "gpt-6.3-astra"},
+		client:   srv.Client(),
+		endpoint: srv.URL + "/v1/responses",
+	}
+	st.useBearerAuth.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	_, err := st.doSingleAuditCall(ctx, st.endpoint, true, map[string]any{"model": "gpt-6.3-astra", "input": "draw", "stream": true}, true, AuditCatPelican)
+	if err == nil {
+		t.Fatal("expected timeout error when SSE stream breaks mid-SVG, got nil")
+	}
+
+	// 3. Slow Pelican SVG & RULER latency must NOT pollute AvgLatencyMs/AvgTTFTMs of core objective tasks.
+	rep := &AuditReport{
+		ExpectedTier: TierFlagship,
+		Items: []AuditItemResult{
+			{Category: AuditCatLiveBench, Scored: true, Weight: 35, Score: 35, Status: ItemStatusPassed, LatencyMs: 3000, TTFTMs: 600, TokensPerSec: 80},
+			{Category: AuditCatToolCall, Scored: true, Weight: 65, Score: 65, Status: ItemStatusPassed, LatencyMs: 4000, TTFTMs: 800, TokensPerSec: 100, ToolCalls: []AuditToolCall{{Name: "extract_deployment_spec"}}},
+			{Category: AuditCatPelican, Scored: false, Status: ItemStatusVisual, LatencyMs: 90000, TTFTMs: 45000, TokensPerSec: 10, SVGMarkup: "<svg></svg>"},
+		},
+	}
+	finalizeAuditVerdict(rep)
+	if rep.AvgLatencyMs != 3500 || rep.AvgTTFTMs != 700 || rep.AvgTokensPerSec != 90 {
+		t.Fatalf("Pelican polluted core metrics: avgLat=%d avgTTFT=%d avgTPS=%.1f (want 3500, 700, 90.0)", rep.AvgLatencyMs, rep.AvgTTFTMs, rep.AvgTokensPerSec)
 	}
 }

@@ -276,7 +276,7 @@ func buildAuditDeck(includeLongContext bool) auditDeck {
 	qs = append(qs, AuditQuestion{
 		ID: "pelican_svg", Category: AuditCatPelican, Source: SourcePelican,
 		TitleZH: "Simon Willison 鹈鹕骑自行车 SVG（视觉验尸·不计分）", TitleEN: "Simon Willison Pelican-on-a-Bicycle SVG (Visual · Unscored)",
-		Prompt: pelicanPrompt, PromptPreview: pelicanPrompt, GroundTruth: "<svg>...</svg>", MaxOutputTokens: 6144,
+		Prompt: pelicanPrompt, PromptPreview: pelicanPrompt, GroundTruth: "<svg>...</svg>", MaxOutputTokens: 16384,
 	})
 	return auditDeck{Initial: qs, UsedLiveBench: usedLB, UsedGSMTemplate: map[int]bool{gsmTpl: true}}
 }

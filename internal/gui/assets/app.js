@@ -1456,6 +1456,8 @@
   const toCanonMap = (s) => Object.fromEntries(s.split(' ').map((k) => [k.toLowerCase(), k]));
   const SVG_TAGS = toCanonMap('svg g path circle ellipse rect line polyline polygon defs linearGradient radialGradient stop clipPath text tspan');
   const SVG_ATTRS = toCanonMap('viewBox width height d cx cy r rx ry x y x1 y1 x2 y2 points fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity opacity transform offset stop-color stop-opacity id clip-path gradientUnits gradientTransform font-size font-family font-weight text-anchor preserveAspectRatio');
+  const SVG_STYLE_PROPS = new Set('fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity opacity'.split(' '));
+  const SAFE_STYLE_VAL = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|[0-9.]+(%|px)?|(rgb|rgba|hsl|hsla)\([0-9.,%\s]+\))$/;
   const mkEl = (tag, cls, txt) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -1471,13 +1473,26 @@
       const tag = SVG_TAGS[String(src.localName || '').toLowerCase()];
       if (!tag) return null;
       const dst = document.createElementNS(SVG_NS, tag);
+      let rawStyle = '';
       for (const attr of Array.from(src.attributes || [])) {
         const lk = attr.name.toLowerCase();
-        const canon = (lk.startsWith('on') || lk === 'style' || lk === 'href' || lk === 'xlink:href') ? '' : SVG_ATTRS[lk];
+        if (lk === 'style') { rawStyle = String(attr.value || ''); continue; }
+        const canon = (lk.startsWith('on') || lk === 'href' || lk === 'xlink:href') ? '' : SVG_ATTRS[lk];
         const val = canon ? String(attr.value || '').trim() : '';
         if (!val || /(?:javascript:|data:|https?:)/i.test(val)) continue;
         if (/url\s*\(/i.test(val) && !/^url\(\s*#[-A-Za-z0-9_:]+\s*\)$/i.test(val)) continue;
         dst.setAttribute(canon, val);
+      }
+      if (rawStyle) {
+        for (const decl of rawStyle.split(';')) {
+          const colon = decl.indexOf(':');
+          if (colon <= 0) continue;
+          const prop = decl.slice(0, colon).trim().toLowerCase();
+          const cleanVal = decl.slice(colon + 1).trim();
+          if (SVG_STYLE_PROPS.has(prop) && !dst.hasAttribute(prop) && !/url|[:\\@;]/i.test(cleanVal) && SAFE_STYLE_VAL.test(cleanVal)) {
+            dst.setAttribute(prop, cleanVal);
+          }
+        }
       }
       for (const child of Array.from(src.childNodes || [])) {
         if (child.nodeType === 1) {
@@ -1507,7 +1522,7 @@
     if (/(?:^|[-_./:\s])(?:haiku|mini|nano|lite|small|tiny|spark|0\.5b|1\.5b|1b|2b|3b|4b|7b|8b|9b|12b|14b)(?:$|[-_./:\s])/.test(low) || /flash-lite|glm-4-flash|glm-4\.5-air|qwen-turbo/.test(low)) {
       return { key: 'audit.tierLite', cls: '' };
     }
-    if (/opus|sonnet|gpt-5|codex|gpt-4\.1|gpt-4o|o3|o4|o1|gemini-|deepseek-|glm-5|glm-4|kimi-k|qwen3-coder|qwen-max|qwen-plus|qwq|grok-/.test(low)) {
+    if (/opus|sonnet|claude-|gpt-|chatgpt-|codex|o3|o4|o1|gemini-|deepseek-|glm-5|glm-4|kimi-k|qwen3-coder|qwen-max|qwen-plus|qwq|grok-/.test(low)) {
       return { key: 'audit.tierFlagship', cls: 'badge-ok' };
     }
     return { key: 'audit.tierAssumed', cls: 'badge-update' };

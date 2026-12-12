@@ -124,7 +124,6 @@ var (
 	reCommaNumber      = regexp.MustCompile(`^[+-]?\d{1,3}(?:,\d{3})+(?:\.0+)?$`)
 	rePlainNumber      = regexp.MustCompile(`^[+-]?\d+(?:\.0+)?$`)
 	reLightweightToken = regexp.MustCompile(`(?i)(?:^|[-_./:\s])(?:haiku|mini|nano|lite|small|tiny|spark|0\.5b|1\.5b|1b|2b|3b|4b|7b|8b|9b|12b|14b)(?:$|[-_./:\s])`)
-	reSVGExtract       = regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg>`)
 	reWordTokenTrim    = regexp.MustCompile(`^[^A-Za-z0-9]+|[^A-Za-z0-9]+$`)
 )
 
@@ -137,9 +136,8 @@ func ClassifyModelTier(modelID string) (ModelTier, bool, string) {
 	if reLightweightToken.MatchString(lower) || containsAny(lower, "flash-lite", "glm-4-flash", "glm-4.5-air", "qwen-turbo") {
 		return TierLightweight, false, i18n.T("标称：轻量模型档", "Nominal: Lightweight Tier")
 	}
-	if containsAny(lower, "opus", "sonnet", "gpt-5", "codex", "gpt-4.1", "gpt-4o", "o3", "o4", "o1",
-		"gemini-", "deepseek-v4", "deepseek-v3", "deepseek-r1", "deepseek-chat", "deepseek-coder", "deepseek-reasoner",
-		"glm-5", "glm-4", "kimi-k2", "kimi-k3", "qwen3-coder", "qwen-max", "qwen-plus", "qwq", "grok-4", "grok-3") {
+	if containsAny(lower, "opus", "sonnet", "claude-", "gpt-", "chatgpt-", "codex", "o3", "o4", "o1",
+		"gemini-", "deepseek-", "glm-5", "glm-4", "kimi-k", "qwen3-coder", "qwen-max", "qwen-plus", "qwq", "grok-") {
 		return TierFlagship, false, i18n.T("标称：旗舰/主力编程档", "Nominal: Flagship / Coding Tier")
 	}
 	return TierFlagship, true, i18n.T("标称：主力编程档（未知别名默认推定）", "Nominal: Flagship Tier (default for custom alias)")
@@ -456,8 +454,30 @@ func toolArgMatches(got, want any) bool {
 }
 
 func extractPelicanSVG(reply string) (string, bool) {
-	m := reSVGExtract.FindString(strings.TrimSpace(reply))
-	return m, m != "" && len(m) <= maxPelicanSVGBytes
+	trimmed := strings.TrimSpace(reply)
+	lower := strings.ToLower(trimmed)
+	start := -1
+	for off := 0; off < len(lower); {
+		idx := strings.Index(lower[off:], "<svg")
+		if idx < 0 {
+			break
+		}
+		pos := off + idx
+		if after := pos + 4; after < len(lower) && (lower[after] == '>' || lower[after] == ' ' || lower[after] == '\t' || lower[after] == '\n' || lower[after] == '\r') {
+			start = pos
+			break
+		}
+		off = pos + 4
+	}
+	if start < 0 {
+		return "", false
+	}
+	end := strings.LastIndex(lower[start:], "</svg>")
+	if end < 0 {
+		return "", false
+	}
+	svg := trimmed[start : start+end+len("</svg>")]
+	return svg, len(svg) <= maxPelicanSVGBytes
 }
 
 func computeNormalizedScore(items []AuditItemResult) (int, int) {
@@ -484,9 +504,23 @@ func finalizeAuditVerdict(rep *AuditReport) {
 	rep.Score, rep.MaxScore, rep.ScoredErrorCount = score, 100, errCount
 	rep.ToolProtocolOK, rep.ToolProtocolBroken, rep.LongContextStatus = false, false, ItemStatusSkipped
 
-	var ttftSum, ttftCnt, latSum, latCnt int64
-	var tpsSum float64
-	var tpsCnt int
+	type metricAcc struct {
+		ttftSum, ttftCnt, latSum, latCnt int64
+		tpsSum                           float64
+		tpsCnt                           int
+	}
+	addMetric := func(a *metricAcc, it AuditItemResult) {
+		if it.LatencyMs > 0 {
+			a.latSum, a.latCnt = a.latSum+it.LatencyMs, a.latCnt+1
+		}
+		if it.TTFTMs > 0 {
+			a.ttftSum, a.ttftCnt = a.ttftSum+it.TTFTMs, a.ttftCnt+1
+		}
+		if it.TokensPerSec > 0 {
+			a.tpsSum, a.tpsCnt = a.tpsSum+it.TokensPerSec, a.tpsCnt+1
+		}
+	}
+	var coreM, allM metricAcc
 	var toolChecked, longContextFailed bool
 	for _, it := range rep.Items {
 		rep.HasThinkingObserved = rep.HasThinkingObserved || it.HasThinking || it.Usage.ReasoningTokens > 0
@@ -495,14 +529,9 @@ func finalizeAuditVerdict(rep *AuditReport) {
 		rep.TotalUsage.ReasoningTokens += it.Usage.ReasoningTokens
 		rep.TotalUsage.TotalTokens += it.Usage.TotalTokens
 		if it.Status != ItemStatusError {
-			if it.LatencyMs > 0 {
-				latSum, latCnt = latSum+it.LatencyMs, latCnt+1
-			}
-			if it.TTFTMs > 0 {
-				ttftSum, ttftCnt = ttftSum+it.TTFTMs, ttftCnt+1
-			}
-			if it.TokensPerSec > 0 {
-				tpsSum, tpsCnt = tpsSum+it.TokensPerSec, tpsCnt+1
+			addMetric(&allM, it)
+			if it.Category != AuditCatPelican && it.Category != AuditCatRULER {
+				addMetric(&coreM, it)
 			}
 		}
 		switch it.Category {
@@ -519,14 +548,21 @@ func finalizeAuditVerdict(rep *AuditReport) {
 		}
 	}
 	rep.ToolProtocolOK = rep.ToolProtocolOK || !toolChecked
-	if ttftCnt > 0 {
-		rep.AvgTTFTMs = ttftSum / ttftCnt
+	pick := func(c, a metricAcc) metricAcc {
+		if c.latCnt > 0 || c.ttftCnt > 0 || c.tpsCnt > 0 {
+			return c
+		}
+		return a
 	}
-	if latCnt > 0 {
-		rep.AvgLatencyMs = latSum / latCnt
+	m := pick(coreM, allM)
+	if m.ttftCnt > 0 {
+		rep.AvgTTFTMs = m.ttftSum / m.ttftCnt
 	}
-	if tpsCnt > 0 {
-		rep.AvgTokensPerSec = math.Round((tpsSum/float64(tpsCnt))*10) / 10
+	if m.latCnt > 0 {
+		rep.AvgLatencyMs = m.latSum / m.latCnt
+	}
+	if m.tpsCnt > 0 {
+		rep.AvgTokensPerSec = math.Round((m.tpsSum/float64(m.tpsCnt))*10) / 10
 	}
 
 	scorePrefix := i18n.T("客观得分", "Objective score")

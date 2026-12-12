@@ -81,7 +81,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 	if client == nil {
 		proxyCfg := netutil.ResolveOrOverride(ctx, opts.ProxyConfig)
 		tr := netutil.NewTransport(proxyCfg)
-		tr.ResponseHeaderTimeout = 120 * time.Second
+		tr.ResponseHeaderTimeout = 180 * time.Second
 		defer tr.CloseIdleConnections()
 		client = &http.Client{Transport: tr, CheckRedirect: netutil.NewHTTPClient(0, proxyCfg).CheckRedirect}
 	}
@@ -206,8 +206,8 @@ func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, is
 	if isTieBreaker {
 		title = i18n.Tf("[临界复核] %s", "[Tie-Breaker] %s", title)
 	}
-	if q.Category == AuditCatRULER {
-		timeout = 120 * time.Second
+	if q.Category == AuditCatRULER || q.Category == AuditCatPelican {
+		timeout = 180 * time.Second
 	}
 	itemCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -251,6 +251,8 @@ func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, is
 		res.Status, res.SVGMarkup = ItemStatusVisual, svg
 		if ok {
 			res.ExtractedAnswer, res.Detail = i18n.Tf("已提取有效 SVG（%d 字节）", "Valid SVG extracted (%d bytes)", len(svg)), i18n.T("视觉验尸项（不计入客观 100 分），请在右侧对比画布直观检视构图。", "Visual inspection item (unscored); compare composition in the right-hand canvas.")
+		} else if qRes.Truncated {
+			res.ExtractedAnswer, res.Detail = i18n.T("SVG 输出超出 Token 上限被截断", "SVG output truncated at token limit"), i18n.T("输出因思考+绘图超出 Token 上限被截断（不影响客观总分）。", "Output was truncated after reasoning + SVG exceeded the token budget (does not affect objective score).")
 		} else {
 			res.ExtractedAnswer, res.Detail = i18n.T("未输出有效 <svg> 闭合标签", "No valid closed <svg> markup returned"), i18n.T("模型未能输出完整可解析的 SVG 代码。", "Model did not return complete parseable SVG markup.")
 		}
@@ -286,13 +288,13 @@ func (s *auditRunState) callWithAdaptiveRetries(ctx context.Context, q AuditQues
 			endpoint = strings.TrimRight(s.normalizedBase, "/") + "/v1beta/models/" + url.PathEscape(s.opts.Model) + ":streamGenerateContent?alt=sse"
 		}
 		payload := s.buildPayload(q, false, useStream, includeTemp)
-		resp, netErr := s.doSingleAuditCall(ctx, endpoint, useBearer, payload, useStream)
+		resp, netErr := s.doSingleAuditCall(ctx, endpoint, useBearer, payload, useStream, q.Category)
 		if netErr != nil {
 			return resp, netErr
 		}
 		if s.opts.Protocol == provider.ProtocolAnthropicMessages && resp.AuthFailed && !retriedAuth {
 			retriedAuth = true
-			if altResp, altErr := s.doSingleAuditCall(ctx, endpoint, !useBearer, payload, useStream); altErr == nil && !altResp.AuthFailed {
+			if altResp, altErr := s.doSingleAuditCall(ctx, endpoint, !useBearer, payload, useStream, q.Category); altErr == nil && !altResp.AuthFailed {
 				s.useBearerAuth.Store(!useBearer)
 				resp = altResp
 			}
@@ -395,7 +397,7 @@ func (s *auditRunState) buildPayload(q AuditQuestion, forPreview, useStream, inc
 	return p
 }
 
-func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, useBearer bool, payload map[string]any, useStream bool) (*parsedModelResponse, error) {
+func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, useBearer bool, payload map[string]any, useStream bool, cat AuditCategory) (*parsedModelResponse, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -443,10 +445,18 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	pt := bytes.TrimSpace(p)
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") || bytes.HasPrefix(pt, []byte("data:")) || bytes.HasPrefix(pt, []byte("event:")) {
 		out.UsedStream = true
-		s.consumeAuditSSE(br, start, out)
+		sseReadErr := s.consumeAuditSSE(br, start, out)
 		out.LatencyMs = time.Since(start).Milliseconds()
-		if out.TTFTMs == 0 && out.SSEError == "" {
+		if out.TTFTMs == 0 && out.SSEError == "" && sseReadErr == nil {
 			out.TTFTMs = out.LatencyMs
+		}
+		if sseReadErr != nil && out.SSEError == "" {
+			if cat != AuditCatPelican {
+				return out, provider.SanitizeTransportError(sseReadErr, s.opts.APIKey)
+			}
+			if _, ok := extractPelicanSVG(out.ReplyText); !ok {
+				return out, provider.SanitizeTransportError(sseReadErr, s.opts.APIKey)
+			}
 		}
 		return out, nil
 	}
@@ -669,9 +679,10 @@ func (a *auditSSEAcc) writeDelta(dst *strings.Builder, s string) bool {
 	return true
 }
 
-func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *parsedModelResponse) {
+func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *parsedModelResponse) error {
 	acc := &auditSSEAcc{start: start, out: out, slots: map[int]*sseSlot{}}
 	var excerptBuf strings.Builder
+	var readErr error
 	for {
 		line, err := br.ReadString('\n')
 		if len(line) > 0 && excerptBuf.Len() < maxAuditRawExcerptRunes*3 {
@@ -697,7 +708,13 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 				acc.handleOpenAI(raw)
 			}
 		}
-		if err != nil || out.SSEError != "" {
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
+		if out.SSEError != "" {
 			break
 		}
 	}
@@ -705,6 +722,7 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 	if out.SSEError == "" {
 		acc.finalize(s.opts.Protocol)
 	}
+	return readErr
 }
 
 func (a *auditSSEAcc) handleOpenAI(payload []byte) {
