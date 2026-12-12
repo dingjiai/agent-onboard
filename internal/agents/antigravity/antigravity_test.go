@@ -95,9 +95,8 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 }
 
 func TestSyncBaselineEnvAndUnixRCFence(t *testing.T) {
-	// 1. Cross-platform baseline env projection & restore (Windows HKCU\Environment contract).
-	dir := t.TempDir()
-	backupDir, envPath := filepath.Join(dir, config.BackupDirName), filepath.Join(dir, envFileName)
+	// 1. End-to-end Write -> CommitFiles -> Restore -> RestoreFiles (deletes backupDir) -> baseline env restore.
+	dir := filepath.Join(t.TempDir(), "antigravity-cli")
 	reg, proc, broadcasts := map[string]string{envKeyAPIKey: "AIzaSyOrigUserKey01234567890123456789"}, map[string]string{}, 0
 	ops := envOps{
 		get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
@@ -107,20 +106,42 @@ func TestSyncBaselineEnvAndUnixRCFence(t *testing.T) {
 		unsetProc: func(k string) { delete(proc, k) },
 		broadcast: func() { broadcasts++ },
 	}
-	_ = os.WriteFile(envPath, formatManagedEnvFile("AIzaSyManagedNewKey0123456789012345678", "https://gw.example.com"), 0o600)
-	if err := syncBaselineEnv(backupDir, envPath, false, ops); err != nil || reg[envKeyBaseURL] != "https://gw.example.com" || proc[envKeyAPIKey] == "" || broadcasts != 1 {
-		t.Fatalf("active sync failed: err=%v reg=%+v proc=%+v broadcasts=%d", err, reg, proc, broadcasts)
+	origOps := syncEnvOpsHook
+	t.Cleanup(func() { syncEnvOpsHook = origOps })
+	t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, nil))
+	syncEnvOpsHook = &ops
+
+	w := NewWriter(dir)
+	if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyManagedNewKey0123456789012345678", BaseURL: "https://gw.example.com"}); err != nil {
+		t.Fatalf("Write(custom): %v", err)
 	}
-	_ = os.WriteFile(envPath, formatManagedEnvFile("AIzaSyManagedNewKey0123456789012345678", DefaultBaseURL), 0o600)
-	if err := syncBaselineEnv(backupDir, envPath, false, ops); err != nil || reg[envKeyBaseURL] != "" {
-		t.Fatalf("default URL should clear GOOGLE_GEMINI_BASE_URL: err=%v reg=%+v", err, reg)
+	if reg[envKeyAPIKey] != "AIzaSyManagedNewKey0123456789012345678" || reg[envKeyBaseURL] != "https://gw.example.com" || proc[envKeyAPIKey] == "" || broadcasts != 1 {
+		t.Fatalf("active Write env sync failed: reg=%+v proc=%+v broadcasts=%d", reg, proc, broadcasts)
 	}
-	_ = os.Remove(envPath)
-	if err := syncBaselineEnv(backupDir, envPath, true, ops); err != nil || reg[envKeyAPIKey] != "AIzaSyOrigUserKey01234567890123456789" {
-		t.Fatalf("restore baseline failed: err=%v reg=%+v", err, reg)
+	if _, err := os.Stat(filepath.Join(w.BackupDir(), baselineFileName)); err != nil {
+		t.Fatalf("expected env_baseline.json persisted in backupDir, err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(backupDir, baselineFileName)); !os.IsNotExist(err) {
-		t.Fatalf("expected baseline file cleaned on restore, err=%v", err)
+
+	// Switching to official default URL clears GOOGLE_GEMINI_BASE_URL.
+	if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyManagedNewKey0123456789012345678", BaseURL: DefaultBaseURL}); err != nil {
+		t.Fatalf("Write(default): %v", err)
+	}
+	if _, hasURL := reg[envKeyBaseURL]; hasURL {
+		t.Fatalf("default URL should clear GOOGLE_GEMINI_BASE_URL: reg=%+v", reg)
+	}
+
+	// Restore deletes backupDir via config.RestoreFiles AND still restores pre-takeover env vars from preloaded baseline.
+	if err := w.Restore(config.RestoreOptions{Force: true}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected backupDir removed by RestoreFiles, err=%v", err)
+	}
+	if reg[envKeyAPIKey] != "AIzaSyOrigUserKey01234567890123456789" {
+		t.Fatalf("expected original GEMINI_API_KEY restored after RestoreFiles deleted backupDir, got reg=%+v", reg)
+	}
+	if _, hasURL := reg[envKeyBaseURL]; hasURL {
+		t.Fatalf("expected GOOGLE_GEMINI_BASE_URL absent after Restore, got reg=%+v", reg)
 	}
 
 	// 2. Unix shell RC secret-free fence round-trip via shared install.SyncUnixRCFence.

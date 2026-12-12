@@ -62,11 +62,8 @@ func checkPlatformKeyring(configDir string) bool {
 	return hasNonEmptyOAuthTokenFile(configDir)
 }
 
-func projectPlatformEnv(configDir, backupDir, envPath string, isRestore bool) error {
-	if projectPlatformEnvHook != nil {
-		return projectPlatformEnvHook(configDir, backupDir, envPath, isRestore)
-	}
-	return syncBaselineEnv(backupDir, envPath, isRestore, envOps{
+func projectPlatformEnv(_, backupDir, envPath string, isRestore bool, preloaded *envBaseline) error {
+	return syncBaselineEnv(backupDir, envPath, isRestore, preloaded, envOps{
 		get:       install.GetUserEnvValue,
 		set:       install.SetUserEnvValue,
 		del:       install.DeleteUserEnvValue,

@@ -48,10 +48,7 @@ func checkPlatformKeyring(configDir string) bool {
 	return hasNonEmptyOAuthTokenFile(configDir)
 }
 
-func projectPlatformEnv(configDir, _, envPath string, _ bool) error {
-	if projectPlatformEnvHook != nil {
-		return projectPlatformEnvHook(configDir, "", envPath, false)
-	}
+func projectPlatformEnv(_, _, envPath string, _ bool, _ *envBaseline) error {
 	apiKey, _, exists, err := readManagedEnvFile(envPath)
 	if err != nil {
 		return err

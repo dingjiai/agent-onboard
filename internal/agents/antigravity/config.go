@@ -23,6 +23,7 @@ var (
 	checkKeyringFn         func(configDir string) bool
 	lookupEnvFn            func(key string) (string, bool)
 	projectPlatformEnvHook func(configDir, backupDir, envPath string, isRestore bool) error
+	syncEnvOpsHook         *envOps
 )
 
 const (
@@ -267,7 +268,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	res.BaseURL = norm.BaseURL
-	return res, projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
+	return res, runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
 }
 
 func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
@@ -299,21 +300,44 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	return res, projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
+	return res, runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
 }
 
 func (w *AntigravityWriter) Restore(opts config.RestoreOptions) error {
+	preloaded := readEnvBaseline(filepath.Join(w.backupDir, baselineFileName))
 	userHome, _ := os.UserHomeDir()
 	if err := config.RestoreFiles(config.RestoreRequest{
 		ClientDisplayName: "Antigravity CLI", ConfigHome: w.configDir, UserHome: userHome, BackupDir: w.backupDir, Force: opts.Force,
 	}); err != nil {
 		return err
 	}
-	return projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), true)
+	return runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), true, preloaded)
 }
 
 func (w *AntigravityWriter) SyncPlatformState() error {
-	return projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
+	return runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
+}
+
+func runProjectPlatformEnv(configDir, backupDir, envPath string, isRestore bool, preloaded *envBaseline) error {
+	if projectPlatformEnvHook != nil {
+		return projectPlatformEnvHook(configDir, backupDir, envPath, isRestore)
+	}
+	if syncEnvOpsHook != nil {
+		return syncBaselineEnv(backupDir, envPath, isRestore, preloaded, *syncEnvOpsHook)
+	}
+	return projectPlatformEnv(configDir, backupDir, envPath, isRestore, preloaded)
+}
+
+func readEnvBaseline(path string) *envBaseline {
+	raw, ok, err := config.ReadOptional(path)
+	if err != nil || !ok {
+		return nil
+	}
+	var base envBaseline
+	if json.Unmarshal(raw, &base) != nil {
+		return nil
+	}
+	return &base
 }
 
 type envBaselineEntry struct {
@@ -336,7 +360,7 @@ type envOps struct {
 }
 
 // syncBaselineEnv projects .agent-onboard.env into a persistent user env store with first-touch baseline rollback.
-func syncBaselineEnv(backupDir, envPath string, isRestore bool, ops envOps) error {
+func syncBaselineEnv(backupDir, envPath string, isRestore bool, preloaded *envBaseline, ops envOps) error {
 	apiKey, baseURL, exists, err := readManagedEnvFile(envPath)
 	if err != nil {
 		return err
@@ -379,12 +403,11 @@ func syncBaselineEnv(backupDir, envPath string, isRestore bool, ops envOps) erro
 		return nil
 	}
 
-	rawBase, hadBase, err := config.ReadOptional(baselinePath)
-	if err != nil || !hadBase {
-		return err
+	base := preloaded
+	if base == nil {
+		base = readEnvBaseline(baselinePath)
 	}
-	var base envBaseline
-	if json.Unmarshal(rawBase, &base) != nil {
+	if base == nil {
 		return nil
 	}
 	for name, entry := range map[string]envBaselineEntry{envKeyAPIKey: base.APIKey, envKeyBaseURL: base.BaseURL} {
@@ -400,7 +423,7 @@ func syncBaselineEnv(backupDir, envPath string, isRestore bool, ops envOps) erro
 			ops.unsetProc(name)
 		}
 	}
-	if isRestore {
+	if isRestore && preloaded == nil {
 		_ = fsutil.RemoveAllWithRetry(baselinePath)
 	}
 	ops.broadcast()
