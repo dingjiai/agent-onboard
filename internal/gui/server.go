@@ -97,7 +97,6 @@ type Server struct {
 	stageFetchMu        sync.Mutex
 	stagedUpdate        *selfupdate.StagedUpdate
 	pendingRestartFn    func()
-	instanceLockMu      sync.Mutex
 	releaseInstanceLock func()
 
 	startedAt     time.Time
@@ -241,16 +240,6 @@ func (s *Server) nativeWindowHWND() uintptr {
 	return win.HWND()
 }
 
-func (s *Server) releaseGUILock() {
-	s.instanceLockMu.Lock()
-	rel := s.releaseInstanceLock
-	s.releaseInstanceLock = nil
-	s.instanceLockMu.Unlock()
-	if rel != nil {
-		rel()
-	}
-}
-
 func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
@@ -293,7 +282,10 @@ func (s *Server) Close() error {
 
 		// Release GUI single-instance mutex before spawning the restarted worker so the
 		// replacement process does not misdetect this exiting instance as already running.
-		s.releaseGUILock()
+		if s.releaseInstanceLock != nil {
+			s.releaseInstanceLock()
+			s.releaseInstanceLock = nil
+		}
 
 		s.stageMu.Lock()
 		restartFn := s.pendingRestartFn
@@ -318,9 +310,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				activateExistingGUIWindow()
 				return nil
 			}
-			s.instanceLockMu.Lock()
 			s.releaseInstanceLock = release
-			s.instanceLockMu.Unlock()
 		}
 	}
 

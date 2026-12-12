@@ -3,6 +3,8 @@
 package gui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"unsafe"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
@@ -53,6 +56,7 @@ const (
 
 	swShow     = 5
 	swMinimize = 6
+	swRestore  = 9
 
 	swpNoZOrder   = 0x0004
 	swpNoActivate = 0x0010
@@ -95,6 +99,7 @@ var (
 	procDefWindowProcW                = modUser32.NewProc("DefWindowProcW")
 	procShowWindow                    = modUser32.NewProc("ShowWindow")
 	procUpdateWindow                  = modUser32.NewProc("UpdateWindow")
+	procFindWindowW                   = modUser32.NewProc("FindWindowW")
 	procSetForegroundWindow           = modUser32.NewProc("SetForegroundWindow")
 	procDestroyWindow                 = modUser32.NewProc("DestroyWindow")
 	procPostQuitMessage               = modUser32.NewProc("PostQuitMessage")
@@ -451,7 +456,6 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
-		st.cancelPendingPick()
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -614,4 +618,65 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	return nil
+}
+
+func guiMutexName(appHome string) string {
+	h := strings.TrimSpace(appHome)
+	if h == "" {
+		if resolved, err := state.AppHome(); err == nil {
+			h = strings.TrimSpace(resolved)
+		}
+	}
+	key := "default"
+	if h != "" {
+		abs, err := filepath.Abs(h)
+		if err != nil {
+			abs = filepath.Clean(h)
+		}
+		key = strings.ToLower(filepath.Clean(abs))
+	}
+	sum := sha256.Sum256([]byte(key))
+	return `Local\agent-onboard-gui-` + hex.EncodeToString(sum[:8])
+}
+
+func acquireGUIInstanceLock(appHome string) (release func(), alreadyRunning bool, err error) {
+	namePtr, err := windows.UTF16PtrFromString(guiMutexName(appHome))
+	if err != nil {
+		return nil, false, err
+	}
+	h, createErr := windows.CreateMutex(nil, false, namePtr)
+	runtime.KeepAlive(namePtr)
+	if errors.Is(createErr, windows.ERROR_ALREADY_EXISTS) {
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
+		return nil, true, nil
+	}
+	if createErr != nil {
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
+		return nil, false, createErr
+	}
+	return sync.OnceFunc(func() {
+		_ = windows.CloseHandle(h)
+	}), false, nil
+}
+
+func activateExistingGUIWindow() {
+	classPtr, err := windows.UTF16PtrFromString(nativeWindowClass)
+	if err != nil {
+		return
+	}
+	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(classPtr)), 0)
+	runtime.KeepAlive(classPtr)
+	if hwnd == 0 {
+		return
+	}
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	} else {
+		_, _, _ = procShowWindow.Call(hwnd, swShow)
+	}
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
 }

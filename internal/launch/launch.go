@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -584,81 +583,41 @@ func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
 		return
 	}
 
-	targetOS := r.targetOS()
-	var extraPaths []string
-	var agentDir string
-	if strings.TrimSpace(r.AppHome) != "" {
-		agentDir = r.managedInstallDirForAdapter(codexAdapter)
-		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
-			agentDir = filepath.Join(agentDir, "bin")
-		}
-		nodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
-		for _, p := range []string{agentDir, nodeDir} {
-			if strings.TrimSpace(p) != "" {
-				extraPaths = append(extraPaths, p)
-			}
-		}
-	}
+	stop := func(parent context.Context) {
+		stopCtx, cancel := context.WithTimeout(parent, 3*time.Second)
+		defer cancel()
 
-	stopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	binName := strings.TrimSpace(codexAdapter.Meta().BinaryName)
-	if binName == "" {
-		binName = "codex"
-	}
-
-	var bin string
-	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
-		loc, _, ok := r.DetectOpts.LookToolFn(stopCtx, binName, nil, r.AppHome)
-		if !ok || strings.TrimSpace(loc) == "" {
+		det := r.DetectAgentForWorkspace(stopCtx, codexAdapter)
+		if det == nil || !det.Installed {
 			return
 		}
-		bin = strings.TrimSpace(loc)
-	} else {
-		if agentDir != "" {
-			cands := []string{filepath.Join(agentDir, binName)}
-			if strings.EqualFold(targetOS, "windows") {
-				cands = []string{
-					filepath.Join(agentDir, binName+".cmd"),
-					filepath.Join(agentDir, binName+".exe"),
-					filepath.Join(agentDir, binName),
+		targetOS := r.targetOS()
+		var extraPaths []string
+		if strings.TrimSpace(r.AppHome) != "" {
+			agentDir := r.managedInstallDirForAdapter(codexAdapter)
+			if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
+				agentDir = filepath.Join(agentDir, "bin")
+			}
+			for _, p := range []string{agentDir, install.RuntimeDir(r.AppHome, catalog.ComponentNode)} {
+				if strings.TrimSpace(p) != "" {
+					extraPaths = append(extraPaths, p)
 				}
 			}
-			for _, cand := range cands {
-				if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
-					bin = cand
-					break
-				}
-			}
+		}
+		env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: targetOS, ExtraPaths: extraPaths})
+		bin := strings.TrimSpace(det.Location)
+		if bin == "" {
+			bin = strings.TrimSpace(codexAdapter.Meta().BinaryName)
 		}
 		if bin == "" {
-			if found, lookErr := exec.LookPath(binName); lookErr == nil && strings.TrimSpace(found) != "" {
-				bin = strings.TrimSpace(found)
-			}
+			return
 		}
-	}
-	if bin == "" {
-		return
-	}
-
-	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{
-		TargetOS:   targetOS,
-		ExtraPaths: extraPaths,
-	})
-	args := []string{"app-server", "daemon", "stop"}
-	if r.DaemonStopFn != nil {
-		_ = r.DaemonStopFn(stopCtx, bin, args, env)
-		return
-	}
-
-	binCopy := bin
-	argsCopy := append([]string(nil), args...)
-	envCopy := append([]string(nil), env...)
-	go func() {
-		bgCtx, bgCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer bgCancel()
-		cmd, prepErr := cmdutil.PrepareCommandWithBaseEnv(bgCtx, binCopy, argsCopy, envCopy, nil)
+		args := []string{"app-server", "daemon", "stop"}
+		if r.DaemonStopFn != nil {
+			_ = r.DaemonStopFn(stopCtx, bin, args, env)
+			return
+		}
+		cmd, prepErr := cmdutil.PrepareCommandWithBaseEnv(stopCtx, bin, args, env, nil)
 		if prepErr != nil {
 			return
 		}
@@ -666,5 +625,11 @@ func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
 		cmd.Stdout = io.Discard
 		cmd.Stderr = io.Discard
 		_ = cmdutil.Run(cmd)
-	}()
+	}
+
+	if r.DaemonStopFn != nil {
+		stop(ctx)
+		return
+	}
+	go stop(context.Background())
 }

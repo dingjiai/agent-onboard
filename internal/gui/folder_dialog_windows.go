@@ -49,10 +49,6 @@ const (
 
 	sigdnFileSysPath      = 0x80058000
 	hresultErrorCancelled = 0x800704C7
-
-	wsPopup        = 0x80000000
-	wsExTopMost    = 0x00000008
-	wsExToolWindow = 0x00000080
 )
 
 type comObject struct {
@@ -164,8 +160,7 @@ func showFolderDialogOnCurrentSTA(ownerHWND uintptr, initialDir, title string) f
 // pickWorkspaceFolder opens the modern Win32 IFileOpenDialog in folder-picker mode.
 // When ownerHWND != 0 (native WebView2 mode), it marshals execution onto the UI thread
 // owning ownerHWND via PostMessageW to avoid cross-thread modal deadlocks.
-// When ownerHWND == 0 (browser fallback mode), it uses an off-screen topmost tool window
-// on a dedicated STA thread so the dialog reliably appears in the foreground.
+// When ownerHWND == 0 (browser fallback mode), it runs on a dedicated STA thread.
 func pickWorkspaceFolder(ownerHWND uintptr, initialDir, title string) (string, bool, error) {
 	if ownerHWND != 0 {
 		win32StateMu.RLock()
@@ -180,15 +175,8 @@ func pickWorkspaceFolder(ownerHWND uintptr, initialDir, title string) (string, b
 			ch:         make(chan folderPickResult, 1),
 		}
 		st.pickMu.Lock()
-		prev := st.pendingPick
 		st.pendingPick = req
 		st.pickMu.Unlock()
-		if prev != nil {
-			select {
-			case prev.ch <- folderPickResult{cancelled: true}:
-			default:
-			}
-		}
 		posted, _, _ := procPostMessageW.Call(ownerHWND, wmAppPickFolder, 0, 0)
 		if posted == 0 {
 			st.pickMu.Lock()
@@ -216,33 +204,7 @@ func pickWorkspaceFolder(ownerHWND uintptr, initialDir, title string) (string, b
 			return
 		}
 
-		var tmpOwner uintptr
-		if staticCls, err := windows.UTF16PtrFromString("STATIC"); err == nil {
-			offX := int32(-32000)
-			offY := int32(-32000)
-			tmpOwner, _, _ = procCreateWindowExW.Call(
-				wsExTopMost|wsExToolWindow,
-				uintptr(unsafe.Pointer(staticCls)),
-				0,
-				wsPopup,
-				uintptr(offX),
-				uintptr(offY),
-				1,
-				1,
-				0,
-				0,
-				0,
-				0,
-			)
-			runtime.KeepAlive(staticCls)
-		}
-		if tmpOwner != 0 {
-			defer func() { _, _, _ = procDestroyWindow.Call(tmpOwner) }()
-			_, _, _ = procShowWindow.Call(tmpOwner, swShow)
-			_, _, _ = procSetForegroundWindow.Call(tmpOwner)
-		}
-
-		ch <- showFolderDialogOnCurrentSTA(tmpOwner, initialDir, title)
+		ch <- showFolderDialogOnCurrentSTA(0, initialDir, title)
 	}()
 
 	res := <-ch
