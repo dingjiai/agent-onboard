@@ -6,8 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/dingjiai/agent-onboard/internal/install"
 )
 
 func TestCodexAppInstallerTier1MicrosoftCDNWithDependency(t *testing.T) {
@@ -57,6 +62,7 @@ func TestCodexAppInstallerTier1MicrosoftCDNWithDependency(t *testing.T) {
 		TargetArch:         "amd64",
 		DisplayCatalogBase: srv.URL,
 		FE3Endpoint:        srv.URL + "/fe3",
+		OpenAICDNBase:      srv.URL + "/openai-disabled",
 		HTTPClient:         srv.Client(),
 		Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			ranCmd = name
@@ -108,32 +114,31 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 		}
 	})
 
-	t.Run("Tier 1 failure cascades to Tier 2 winget", func(t *testing.T) {
+	t.Run("WT Tier 1 failure cascades to Tier 2 winget", func(t *testing.T) {
 		var sawWinget bool
-		inst := &CodexAppInstaller{
+		inst := NewWindowsTerminalInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
 			TargetArch:         "amd64",
 			DisplayCatalogBase: failSrv.URL,
 			FE3Endpoint:        failSrv.URL + "/fe3",
-			OpenAICDNBase:      failSrv.URL + "/openai-disabled",
 			HTTPClient:         failSrv.Client(),
 			LookPath:           func(name string) (string, error) { return `C:\mock\winget.exe`, nil },
 			Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
-				if strings.Contains(name, "winget") && strings.Contains(strings.Join(args, " "), CodexProductID) {
+				if strings.Contains(name, "winget") && strings.Contains(strings.Join(args, " "), WTProductID) {
 					sawWinget = true
 					return "Successfully installed", nil
 				}
 				return "", errors.New("unexpected command")
 			},
-		}
+		})
 		res, err := inst.Install(context.Background())
 		if err != nil || res.Channel != ChannelWinget || !sawWinget {
 			t.Fatalf("got res=%+v err=%v sawWinget=%v, want winget", res, err, sawWinget)
 		}
 	})
 
-	t.Run("Tier 1+2 failure cascades to Tier 3 OpenAI CDN", func(t *testing.T) {
+	t.Run("Codex fresh install succeeds via Tier 1 OpenAI CDN without winget", func(t *testing.T) {
 		inst := &CodexAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
@@ -151,8 +156,8 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 		}
 	})
 
-	t.Run("Tier 1+2+3 failure cascades to Tier 4 Microsoft Store deep link", func(t *testing.T) {
-		var openedURI string
+	t.Run("Codex all CDN channels failing returns error without winget or Store popup", func(t *testing.T) {
+		var wingetCalled bool
 		inst := &CodexAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
@@ -161,18 +166,14 @@ func TestCodexAppInstallerCascadeTiers234(t *testing.T) {
 			FE3Endpoint:        failSrv.URL + "/fe3",
 			OpenAICDNBase:      failSrv.URL + "/missing",
 			HTTPClient:         failSrv.Client(),
-			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
-			OpenStoreFn: func(uri string) error {
-				openedURI = uri
-				return nil
-			},
+			LookPath:           func(string) (string, error) { wingetCalled = true; return `C:\mock\winget.exe`, nil },
 		}
 		res, err := inst.Install(context.Background())
-		if err != nil || res.Channel != ChannelStoreLaunch || !res.StoreOpened {
-			t.Fatalf("got res=%+v err=%v, want store-launch", res, err)
+		if err == nil {
+			t.Fatalf("expected error when all channels fail, got res=%+v", res)
 		}
-		if openedURI != DefaultStoreDeepLink {
-			t.Fatalf("openedURI = %q, want %q", openedURI, DefaultStoreDeepLink)
+		if wingetCalled {
+			t.Fatal("codex-app must never fall back to winget -s msstore")
 		}
 	})
 }
@@ -232,6 +233,7 @@ func TestCodexAppInstallerFE3PerRevisionAndARM64(t *testing.T) {
 		TargetArch:         "arm64",
 		DisplayCatalogBase: srv.URL,
 		FE3Endpoint:        srv.URL + "/fe3",
+		OpenAICDNBase:      srv.URL + "/openai-disabled",
 		HTTPClient:         srv.Client(),
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			psCmd = strings.Join(args, " ")
@@ -359,7 +361,6 @@ func TestWindowsTerminalSkipsBareBundleWhenNotAllowed(t *testing.T) {
 	}))
 	defer failSrv.Close()
 
-	var storeURI string
 	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
 		AppHome:                 t.TempDir(),
 		TargetOS:                "windows",
@@ -370,12 +371,11 @@ func TestWindowsTerminalSkipsBareBundleWhenNotAllowed(t *testing.T) {
 		AllowBareBundleFallback: false,
 		HTTPClient:              failSrv.Client(),
 		LookPath:                func(string) (string, error) { return "", errors.New("no winget") },
-		OpenStoreFn:             func(uri string) error { storeURI = uri; return nil },
 	})
 
 	res, err := inst.Install(context.Background())
-	if err != nil || !res.StoreOpened || storeURI != "ms-windows-store://pdp/?productid="+WTProductID {
-		t.Fatalf("expected cascade straight to Store deep link, got res=%+v uri=%q err=%v", res, storeURI, err)
+	if err == nil {
+		t.Fatalf("expected error when all WT channels fail without bare bundle fallback, got res=%+v", res)
 	}
 }
 
@@ -536,7 +536,6 @@ func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *te
 
 	t.Run("Upgrade skips stale FE3 package when FE3 version is not newer than installed", func(t *testing.T) {
 		fe3BinaryHits, oaiVersionedHits, oaiManifestOK = 0, 0, false
-		var openedStore bool
 		inst := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
@@ -548,11 +547,10 @@ func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *te
 			HTTPClient:         srv.Client(),
 			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
 			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
-			OpenStoreFn:        func(string) error { openedStore = true; return nil },
 		})
 		res, err := inst.Install(context.Background())
-		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
-			t.Fatalf("expected stale FE3 skipped and cascaded to store-launch, got res=%+v err=%v", res, err)
+		if err == nil {
+			t.Fatalf("expected error when OpenAI manifest fails and FE3 is stale, got res=%+v", res)
 		}
 		if fe3BinaryHits != 0 {
 			t.Fatalf("stale FE3 binary must never be downloaded during upgrade, got %d hits", fe3BinaryHits)
@@ -641,7 +639,6 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 	t.Run("Upgrade 404 on versioned URL must NEVER fall back to root MSIX", func(t *testing.T) {
 		versionedHits, rootHits = 0, 0
 		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`
-		var openedStore bool
 		inst := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
@@ -653,21 +650,19 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 			HTTPClient:         srv.Client(),
 			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
 			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
-			OpenStoreFn:        func(string) error { openedStore = true; return nil },
 		})
 		res, err := inst.Install(context.Background())
-		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
-			t.Fatalf("expected cascade to store-launch, got res=%+v err=%v", res, err)
+		if err == nil {
+			t.Fatalf("expected error when versioned URL returns 404 and FE3 fails, got res=%+v", res)
 		}
 		if versionedHits != 1 || rootHits != 0 {
 			t.Fatalf("hits: versioned=%d root=%d, want 1 and 0", versionedHits, rootHits)
 		}
 	})
 
-	t.Run("Upgrade with equal release feed version must NOT reinstall in Tier 3", func(t *testing.T) {
+	t.Run("Upgrade with equal release feed version must NOT reinstall", func(t *testing.T) {
 		versionedHits, rootHits = 0, 0
 		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2770.0/ChatGPT-x64.msix"}]}`
-		var openedStore bool
 		inst := NewCodexAppInstaller(StoreAppInstaller{
 			AppHome:            t.TempDir(),
 			TargetOS:           "windows",
@@ -679,11 +674,10 @@ func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testi
 			HTTPClient:         srv.Client(),
 			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
 			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
-			OpenStoreFn:        func(string) error { openedStore = true; return nil },
 		})
 		res, err := inst.Install(context.Background())
-		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
-			t.Fatalf("expected cascade to store-launch, got res=%+v err=%v", res, err)
+		if err == nil {
+			t.Fatalf("expected error when release feed version is equal and FE3 fails, got res=%+v", res)
 		}
 		if versionedHits != 0 || rootHits != 0 {
 			t.Fatalf("same-version upgrade must download nothing, got versioned=%d root=%d", versionedHits, rootHits)
@@ -772,6 +766,222 @@ func TestResolveLatestVersionDisplayCatalogFallbackOnFE3503(t *testing.T) {
 		}
 		if info.Version != "2026.215.100.0" || !info.IsBundle || info.SourceChannel != ChannelMicrosoftCDN {
 			t.Fatalf("unexpected bundle fallback info: %+v", info)
+		}
+	})
+}
+
+func TestCodexAppElevationServiceStopAndBOMErrorLog(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openai/windows-release.json":
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`))
+		case "/openai/releases/26.1209.4107.0/ChatGPT-x64.msix":
+			_, _ = w.Write([]byte("MOCK_CODEX_MSIX"))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+
+	errLogRe := regexp.MustCompile(`Out-File -FilePath '([^']+)'`)
+
+	t.Run("Unelevated codex-app uses ElevatedRunner with service stop/start, -ForceApplicationShutdown, and BOM error log readback", func(t *testing.T) {
+		var elevatedCmd string
+		var directCalled bool
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:       t.TempDir(),
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			OpenAICDNBase: srv.URL + "/openai",
+			HTTPClient:    srv.Client(),
+			IsElevatedFn:  func() bool { return false },
+			Runner: func(context.Context, string, []string, []string) (string, error) {
+				directCalled = true
+				return "", nil
+			},
+			ElevatedRunner: func(_ context.Context, _ string, args []string) (uint32, error) {
+				elevatedCmd = strings.Join(args, " ")
+				if m := errLogRe.FindStringSubmatch(elevatedCmd); len(m) == 2 {
+					payload := append([]byte{0xEF, 0xBB, 0xBF}, []byte("Deployment failed with HRESULT: 0x80073D02, resources in use")...)
+					_ = os.WriteFile(m[1], payload, 0o644)
+				}
+				return 1, nil
+			},
+		})
+		_, err := inst.Install(context.Background())
+		if err == nil {
+			t.Fatal("expected deployment error when elevated exit code is 1")
+		}
+		if directCalled {
+			t.Fatal("unelevated codex-app must not call direct Runner")
+		}
+		for _, want := range []string{
+			"Stop-Service -Name 'CodexSandboxService.OpenAI.Codex'",
+			"Start-Service -Name 'CodexSandboxService.OpenAI.Codex'",
+			"-ForceApplicationShutdown",
+		} {
+			if !strings.Contains(elevatedCmd, want) {
+				t.Fatalf("elevated command missing %q: %s", want, elevatedCmd)
+			}
+		}
+		if !strings.Contains(err.Error(), "0x80073D02") {
+			t.Fatalf("expected BOM-stripped error log HRESULT 0x80073D02 in error, got %v", err)
+		}
+	})
+
+	t.Run("Already-elevated codex-app uses direct Runner without second UAC", func(t *testing.T) {
+		var directCmd string
+		var elevatedCalled bool
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:       t.TempDir(),
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			OpenAICDNBase: srv.URL + "/openai",
+			HTTPClient:    srv.Client(),
+			IsElevatedFn:  func() bool { return true },
+			Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+				directCmd = strings.Join(args, " ")
+				return "", nil
+			},
+			ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+				elevatedCalled = true
+				return 0, nil
+			},
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelOpenAICDN {
+			t.Fatalf("expected direct install success, got res=%+v err=%v", res, err)
+		}
+		if elevatedCalled {
+			t.Fatal("already-elevated process must not trigger ElevatedRunner")
+		}
+		if !strings.Contains(directCmd, "-ForceApplicationShutdown") || !strings.Contains(directCmd, "CodexSandboxService.OpenAI.Codex") {
+			t.Fatalf("direct command missing expected flags/service stop: %s", directCmd)
+		}
+	})
+}
+
+func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
+	var oaiDownloads int
+	var fe3Hits int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/openai/windows-release.json":
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`))
+		case r.URL.Path == "/openai/releases/26.1209.4107.0/ChatGPT-x64.msix":
+			oaiDownloads++
+			_, _ = w.Write([]byte("MOCK_737MB_MSIX_PAYLOAD"))
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products") || strings.HasPrefix(r.URL.Path, "/fe3"):
+			fe3Hits++
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("UAC cancel short-circuits with zero FE3/winget fallback, retains versioned cache, and second run reuses cache with 0 downloads then cleans up", func(t *testing.T) {
+		oaiDownloads, fe3Hits = 0, 0
+		appHome := t.TempDir()
+		var wingetLookups int
+		cachedPath := filepath.Join(appHome, "cache", "codex-app", "codex-app-26.1209.4107.0-x64.msix")
+
+		// First attempt: user cancels UAC after download completes.
+		inst1 := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            appHome,
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1209.2770.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			IsElevatedFn:       func() bool { return false },
+			LookPath: func(string) (string, error) {
+				wingetLookups++
+				return `C:\mock\winget.exe`, nil
+			},
+			ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+				return 1223, install.ErrElevationCanceled
+			},
+		})
+		_, err := inst1.Install(context.Background())
+		if !errors.Is(err, install.ErrElevationCanceled) {
+			t.Fatalf("expected ErrElevationCanceled, got %v", err)
+		}
+		if oaiDownloads != 1 || fe3Hits != 0 || wingetLookups != 0 {
+			t.Fatalf("expected 1 OpenAI download, 0 FE3 hits, 0 winget lookups; got oai=%d fe3=%d winget=%d", oaiDownloads, fe3Hits, wingetLookups)
+		}
+		if fi, sErr := os.Stat(cachedPath); sErr != nil || fi.Size() == 0 {
+			t.Fatalf("expected versioned MSIX cache retained at %s, stat err=%v", cachedPath, sErr)
+		}
+
+		// Second attempt: reuses cached MSIX with 0 binary HTTP downloads and removes cache on success.
+		inst2 := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            appHome,
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1209.2770.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			IsElevatedFn:       func() bool { return false },
+			ElevatedRunner: func(context.Context, string, []string) (uint32, error) {
+				return 0, nil
+			},
+		})
+		res, err := inst2.Install(context.Background())
+		if err != nil || res.Channel != ChannelOpenAICDN {
+			t.Fatalf("second Install failed: res=%+v err=%v", res, err)
+		}
+		if oaiDownloads != 1 {
+			t.Fatalf("expected 0 additional binary downloads on cache hit (total=1), got %d", oaiDownloads)
+		}
+		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected cache file removed after successful install, stat err=%v", sErr)
+		}
+	})
+
+	t.Run("Corrupt cached package (0x80073CF0) self-heals at most once and stops on persistent failure", func(t *testing.T) {
+		oaiDownloads, fe3Hits = 0, 0
+		appHome := t.TempDir()
+		cacheDir := filepath.Join(appHome, "cache", "codex-app")
+		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cachedPath := filepath.Join(cacheDir, "codex-app-26.1209.4107.0-x64.msix")
+		if err := os.WriteFile(cachedPath, []byte("CORRUPT_LOCAL_CACHE"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var deployCalls int
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            appHome,
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1209.2770.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			IsElevatedFn:       func() bool { return true },
+			Runner: func(context.Context, string, []string, []string) (string, error) {
+				deployCalls++
+				return "Add-AppxPackage : HRESULT 0x80073CF0, Package could not be opened.", errors.New("exit status 1")
+			},
+		})
+		_, err := inst.Install(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "0x80073CF0") {
+			t.Fatalf("expected persistent 0x80073CF0 error, got %v", err)
+		}
+		if deployCalls != 2 || oaiDownloads != 1 || fe3Hits != 0 {
+			t.Fatalf("expected 2 deploy attempts (cached + 1 redownload), 1 download, 0 FE3 hits; got deploy=%d dl=%d fe3=%d", deployCalls, oaiDownloads, fe3Hits)
+		}
+		if _, sErr := os.Stat(cachedPath); !os.IsNotExist(sErr) {
+			t.Fatalf("expected corrupt cache file deleted, stat err=%v", sErr)
 		}
 	})
 }

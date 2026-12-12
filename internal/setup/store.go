@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -36,9 +38,7 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		if err != nil {
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
 		}
-		if !strings.EqualFold(strings.TrimSpace(channel), "store-launch") {
-			r.recordManagedStoreApp(ctx, componentID, channel)
-		}
+		r.recordManagedStoreApp(ctx, componentID, channel)
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: channel, Detail: detail}, nil
 	}
 
@@ -93,35 +93,39 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 
 	res, err := inst.Install(ctx)
 	if err != nil {
+		if errors.Is(err, install.ErrElevationCanceled) {
+			ue := &ui.UserError{
+				Title: i18n.Tf("已取消 Windows 管理员授权，未完成 %s 安装/更新", "Windows administrator elevation canceled; %s install/update did not complete", displayName),
+				Cause: i18n.T("你在系统管理员权限确认窗口中点击了「取消」（安装包已保留在本地缓存，再次点击即可直接安装，无需重新下载）。", "You canceled the Windows administrator elevation prompt (the installer package is kept in local cache; click again to install immediately without re-downloading)."),
+				Err:   install.ErrElevationCanceled,
+			}
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: ue.Error()}, ue
+		}
 		ue := &ui.UserError{Title: i18n.Tf("安装 %s 未完成", "%s installation did not complete", displayName), Cause: err.Error(), Fix: manualGuide, Err: err}
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: ue.Error()}, ue
 	}
-	if res.StoreOpened {
-		r.UI.Warn(res.Detail)
-	} else {
-		if installedVer != "" && r.ProbeComponentFn != nil {
-			afterPr := r.ProbeComponentFn(ctx, componentID)
-			afterVer := strings.TrimSpace(afterPr.Version)
-			archUpgraded := catalog.IsUpdateAvailable(installedVer, afterVer)
-			bundleUpgraded := strings.TrimSpace(beforePr.BundleVersion) != "" &&
-				strings.TrimSpace(afterPr.BundleVersion) != "" &&
-				catalog.IsUpdateAvailable(beforePr.BundleVersion, afterPr.BundleVersion)
-			if !afterPr.Installed || (!archUpgraded && !bundleUpgraded) {
-				shownAfter := afterVer
-				if shownAfter == "" {
-					shownAfter = i18n.T("未知", "unknown")
-				}
-				ue := &ui.UserError{
-					Title: i18n.Tf("%s 升级未生效（版本未变化）", "%s upgrade did not take effect (version unchanged)", displayName),
-					Cause: i18n.Tf("安装通道（%s）执行完成，但本机版本仍为 %s（未高于升级前的 %s）。微软商店或 CDN 可能尚未放量最新安装包。", "Channel (%s) completed, but the local version is still %s (not newer than %s). The Store or CDN may not have rolled out a newer package yet.", res.Channel, shownAfter, installedVer),
-					Fix:   manualGuide,
-				}
-				return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: string(res.Channel), Detail: ue.Error()}, ue
+	if installedVer != "" && r.ProbeComponentFn != nil {
+		afterPr := r.ProbeComponentFn(ctx, componentID)
+		afterVer := strings.TrimSpace(afterPr.Version)
+		archUpgraded := catalog.IsUpdateAvailable(installedVer, afterVer)
+		bundleUpgraded := strings.TrimSpace(beforePr.BundleVersion) != "" &&
+			strings.TrimSpace(afterPr.BundleVersion) != "" &&
+			catalog.IsUpdateAvailable(beforePr.BundleVersion, afterPr.BundleVersion)
+		if !afterPr.Installed || (!archUpgraded && !bundleUpgraded) {
+			shownAfter := afterVer
+			if shownAfter == "" {
+				shownAfter = i18n.T("未知", "unknown")
 			}
+			ue := &ui.UserError{
+				Title: i18n.Tf("%s 升级未生效（版本未变化）", "%s upgrade did not take effect (version unchanged)", displayName),
+				Cause: i18n.Tf("安装通道（%s）执行完成，但本机版本仍为 %s（未高于升级前的 %s）。微软商店或 CDN 可能尚未放量最新安装包。", "Channel (%s) completed, but the local version is still %s (not newer than %s). The Store or CDN may not have rolled out a newer package yet.", res.Channel, shownAfter, installedVer),
+				Fix:   manualGuide,
+			}
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: string(res.Channel), Detail: ue.Error()}, ue
 		}
-		r.recordManagedStoreApp(ctx, componentID, string(res.Channel))
-		r.UI.OK(res.Detail)
 	}
+	r.recordManagedStoreApp(ctx, componentID, string(res.Channel))
+	r.UI.OK(res.Detail)
 	return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: string(res.Channel), Detail: res.Detail}, nil
 }
 

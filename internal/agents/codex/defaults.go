@@ -131,9 +131,9 @@ func DefaultRules() []config.DefaultRule {
 // CodexAppManualGuide returns localized installation instructions for Codex App on Windows.
 func CodexAppManualGuide() []string {
 	return []string{
-		i18n.T("如果你更习惯图形界面，可随时安装 Windows 版 Codex / ChatGPT 桌面端：", "If you prefer a desktop GUI, you can install the Windows Codex / ChatGPT app anytime:"),
-		i18n.T("  • 方式一：打开系统自带的 Microsoft Store，搜索 ChatGPT / Codex（商店产品 ID：9PLM9XGG6VKS）并安装。", "  • Option 1: Open Microsoft Store, search for ChatGPT / Codex (Product ID: 9PLM9XGG6VKS), and install."),
-		i18n.T("  • 方式二：在管理员 PowerShell 中运行 winget install --id 9PLM9XGG6VKS -s msstore，或访问 https://chatgpt.com/download。", "  • Option 2: Run `winget install --id 9PLM9XGG6VKS -s msstore` in an elevated PowerShell, or visit https://chatgpt.com/download."),
+		i18n.T("如果你更习惯图形界面，可随时手动安装 Windows 版 Codex / ChatGPT 桌面端：", "If you prefer a desktop GUI, you can manually install the Windows Codex / ChatGPT app anytime:"),
+		i18n.T("  • 方式一（推荐，免商店直链）：下载官方离线安装包 https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix，双击安装或在管理员 PowerShell 中运行 Add-AppxPackage -Path .\\ChatGPT-x64.msix -ForceApplicationShutdown。", "  • Option 1 (Recommended, direct MSIX): Download https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix, then double-click or run `Add-AppxPackage -Path .\\ChatGPT-x64.msix -ForceApplicationShutdown` in an elevated PowerShell."),
+		i18n.T("  • 方式二：访问 https://chatgpt.com/download，或在管理员 PowerShell 中运行 winget install --id 9PLM9XGG6VKS -s msstore。", "  • Option 2: Visit https://chatgpt.com/download, or run `winget install --id 9PLM9XGG6VKS -s msstore` in an elevated PowerShell."),
 		i18n.T("  • 安装并启动后，它将自动共用本次写好的 Codex 配置（~/.codex），无需重复填写 Key。", "  • Once installed, it automatically shares your ~/.codex configuration—no need to re-enter your API key."),
 	}
 }

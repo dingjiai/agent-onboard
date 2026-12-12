@@ -3,6 +3,8 @@ package msstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -32,7 +34,6 @@ const (
 	DefaultDisplayCatalogBase = "https://displaycatalog.mp.microsoft.com"
 	DefaultFE3Endpoint        = "https://fe3.delivery.mp.microsoft.com/ClientWebService/client.asmx"
 	DefaultOpenAICDNBase      = "https://persistent.oaistatic.com/codex-app-prod"
-	DefaultStoreDeepLink      = "ms-windows-store://pdp/?productid=" + CodexProductID
 )
 
 type Channel string
@@ -43,14 +44,12 @@ const (
 	ChannelWinget       Channel = "winget"
 	ChannelOpenAICDN    Channel = "openai-cdn"
 	ChannelDirectBundle Channel = "direct-bundle"
-	ChannelStoreLaunch  Channel = "store-launch"
 )
 
 type InstallResult struct {
-	Channel     Channel
-	Detail      string
-	StoreOpened bool
-	Attempts    []string
+	Channel  Channel
+	Detail   string
+	Attempts []string
 }
 
 // RemoteVersionInfo holds the latest Store/FE3 or OpenAI CDN package version resolved without downloading.
@@ -80,11 +79,11 @@ type StoreAppInstaller struct {
 	OpenAICDNBase           string
 	DirectFallbackURL       string
 	AllowBareBundleFallback bool
-	StoreDeepLink           string
 	HTTPClient              *http.Client
 	Runner                  install.CommandRunner
+	IsElevatedFn            func() bool
+	ElevatedRunner          func(ctx context.Context, exePath string, args []string) (uint32, error)
 	LookPath                func(string) (string, error)
-	OpenStoreFn             func(uri string) error
 	Progress                func(done, total int64)
 	LogInfo                 func(msg string)
 	LogWarn                 func(msg string)
@@ -233,11 +232,30 @@ func (c *StoreAppInstaller) lookPath() func(string) (string, error) {
 	return defaultLookPath
 }
 
-func (c *StoreAppInstaller) openStore() func(string) error {
-	if c.OpenStoreFn != nil {
-		return c.OpenStoreFn
+func (c *StoreAppInstaller) isElevated() bool {
+	if c.IsElevatedFn != nil {
+		return c.IsElevatedFn()
 	}
-	return defaultOpenStoreURI
+	if c.ElevatedRunner == nil && c.Runner != nil {
+		return false
+	}
+	return defaultIsElevated()
+}
+
+func (c *StoreAppInstaller) runElevatedPowerShell(ctx context.Context, psExe string, psArgs []string) (uint32, string, error) {
+	if c.ElevatedRunner != nil {
+		code, err := c.ElevatedRunner(ctx, psExe, psArgs)
+		return code, "", err
+	}
+	if c.Runner != nil {
+		out, err := c.Runner(ctx, psExe, psArgs, nil)
+		if err != nil {
+			return 1, out, err
+		}
+		return 0, out, nil
+	}
+	code, err := defaultRunElevatedWait(ctx, psExe, psArgs)
+	return code, "", err
 }
 
 func compareSameMagnitude(a, b string) (int, bool) {
@@ -447,7 +465,38 @@ func EvaluateStoreUpdate(localArchVer, localBundleVer string, remote RemoteVersi
 	return remVer, cmp > 0
 }
 
-// Install runs the 4-tier cascading per-user installer pipeline for this Microsoft Store app.
+type localDeployError struct {
+	err error
+}
+
+func (e *localDeployError) Error() string { return e.err.Error() }
+func (e *localDeployError) Unwrap() error { return e.err }
+
+func isShortCircuitDeployError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var deployErr *localDeployError
+	return errors.Is(err, install.ErrElevationCanceled) || errors.As(err, &deployErr)
+}
+
+func isElevationRequiredAppxError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "0x80073d28") || strings.Contains(low, "error_packaged_service_requires_admin_privileges")
+}
+
+func isCorruptPackageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "0x80073cf0") || strings.Contains(low, "0x80070570")
+}
+
+// Install runs the cascading MSIX installer pipeline for this Microsoft Store app.
 func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
 	label := c.displayName()
 	if c.targetOS() != "windows" {
@@ -466,10 +515,18 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 			c.warn(i18n.T("自定义镜像地址未通过安全校验，将自动切换下一级官方通道：", "Custom mirror URL failed security validation; falling back to the next official channel: ") + err.Error())
 		} else {
 			c.info(i18n.Tf("正在从自定义镜像下载 %s 安装包...", "Downloading %s installer from custom mirror...", label))
-			if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir); err == nil {
-				res.Channel, res.Detail = ChannelCustomMirror, i18n.Tf("已通过自定义镜像安装 %s（免管理员）", "Installed %s via custom mirror (no admin required)", label)
+			if err := c.downloadAndInstallMSIX(ctx, customURL, nil, cacheDir, ""); err == nil {
+				res.Channel = ChannelCustomMirror
+				if c.isCodexPreset() {
+					res.Detail = i18n.Tf("已通过自定义镜像安装 %s", "Installed %s via custom mirror", label)
+				} else {
+					res.Detail = i18n.Tf("已通过自定义镜像安装 %s（免管理员）", "Installed %s via custom mirror (no admin required)", label)
+				}
 				return res, nil
 			} else {
+				if isShortCircuitDeployError(err) {
+					return res, err
+				}
 				res.Attempts = append(res.Attempts, i18n.T("自定义镜像：", "Custom mirror: ")+err.Error())
 				c.warn(i18n.T("自定义镜像安装未成功，将自动切换下一级官方通道：", "Custom mirror installation failed; falling back to the next official channel: ") + err.Error())
 			}
@@ -478,31 +535,9 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 
 	installedVer := strings.TrimSpace(c.InstalledVersion)
 	isUpgrade := installedVer != ""
-	var (
-		oaiManifestInfo *RemoteVersionInfo
-		triedOpenAICDN  bool
-	)
 
-	if c.isCodexPreset() && isUpgrade {
-		if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
-			infoCopy := info
-			oaiManifestInfo, triedOpenAICDN = &infoCopy, true
-			if isVersionNewer(installedVer, info.Version) {
-				c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 增量升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", info.Version, label))
-				if err := c.installViaOpenAICDN(ctx, info.Version, info.DownloadURL, cacheDir, true); err == nil {
-					res.Channel = ChannelOpenAICDN
-					res.Detail = i18n.Tf("已通过 OpenAI 官方直链将 %s 升级至 %s（免管理员）", "Upgraded %s to %s via OpenAI official CDN (no admin required)", label, info.Version)
-					return res, nil
-				} else {
-					res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 优先升级：", "OpenAI CDN priority upgrade: ")+err.Error())
-					c.warn(i18n.T("OpenAI 官方直链升级未成功，将自动回退微软商店通道：", "OpenAI official CDN upgrade failed; falling back to Microsoft Store channels: ") + err.Error())
-				}
-			} else {
-				msg := i18n.Tf("OpenAI CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "OpenAI CDN version (%s) is not newer than installed version (%s); skipped reinstall", info.Version, installedVer)
-				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+msg)
-				c.warn(msg)
-			}
-		}
+	if c.isCodexPreset() {
+		return c.installCodexPreset(ctx, res, cacheDir, label, installedVer, isUpgrade)
 	}
 
 	c.info(i18n.T("第 1 级通道：正在解析微软官方 CDN 直链（绕过国区商店限制）...", "Tier 1 channel: resolving direct Microsoft CDN package URL..."))
@@ -513,10 +548,13 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 			c.warn(msg)
 		} else {
 			c.info(i18n.T("已获取微软官方签名安装包直链，正在高速下载并安装（免管理员）...", "Resolved signed Microsoft CDN package URL; downloading and installing (no admin required)..."))
-			if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir); instErr == nil {
+			if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir, mainVer); instErr == nil {
 				res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.Tf("已通过微软官方 CDN 高速安装 %s（免管理员）", "Installed %s via Microsoft CDN (no admin required)", label)
 				return res, nil
 			} else {
+				if isShortCircuitDeployError(instErr) {
+					return res, instErr
+				}
 				res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
 				c.warn(i18n.T("微软官方 CDN 安装未成功，正在自动切换第 2 级 winget 通道：", "Microsoft CDN installation failed; falling back to Tier 2 winget channel: ") + instErr.Error())
 			}
@@ -535,58 +573,91 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 		c.warn(i18n.T("winget 通道未成功，正在自动切换下一级官方通道：", "winget channel failed; falling back to next official channel: ") + err.Error())
 	}
 
-	// Tier 3: Direct MSIX/MSIXBundle fallback (OpenAI CDN for Codex App; opt-in bare bundle for others
-	// so clean Win10 machines never hit 0x80073CF3 missing-framework errors on bare bundles).
-	if !(c.isCodexPreset() && triedOpenAICDN) {
-		var (
-			ch        Channel
-			installFn func() error
-		)
-		if c.isCodexPreset() {
-			ch = ChannelOpenAICDN
-			installFn = func() error {
-				if oaiManifestInfo == nil {
-					if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
-						infoCopy := info
-						oaiManifestInfo = &infoCopy
-					}
-				}
-				var buildVer, dlURL string
-				if oaiManifestInfo != nil {
-					if isUpgrade && !isVersionNewer(installedVer, oaiManifestInfo.Version) {
-						return fmt.Errorf(i18n.T("OpenAI CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "OpenAI CDN version (%s) is not newer than installed version (%s); skipped reinstall"), oaiManifestInfo.Version, installedVer)
-					}
-					buildVer, dlURL = oaiManifestInfo.Version, oaiManifestInfo.DownloadURL
-				}
-				return c.installViaOpenAICDN(ctx, buildVer, dlURL, cacheDir, isUpgrade)
+	if directURL, directCh, ok := c.resolveDirectFallback(); ok {
+		c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
+		if err := c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir, ""); err == nil {
+			res.Channel = directCh
+			res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
+			return res, nil
+		} else {
+			if isShortCircuitDeployError(err) {
+				return res, err
 			}
-		} else if directURL, directCh, ok := c.resolveDirectFallback(); ok {
-			ch = directCh
-			installFn = func() error { return c.downloadAndInstallMSIX(ctx, directURL, nil, cacheDir) }
-		}
-		if installFn != nil {
-			c.info(i18n.Tf("第 3 级通道：正在尝试 %s 官方直链安装包...", "Tier 3 channel: trying %s official direct MSIX URL...", label))
-			if err := installFn(); err == nil {
-				res.Channel = ch
-				res.Detail = i18n.Tf("已通过官方 MSIX 直链完成 %s 安装（免管理员）", "Installed %s via official MSIX direct URL (no admin required)", label)
-				return res, nil
-			} else {
-				res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
-				c.warn(i18n.T("官方直链未连通，正在切换第 4 级微软商店页面兜底：", "Official direct URL unreachable; falling back to Tier 4 Microsoft Store page: ") + err.Error())
-			}
+			res.Attempts = append(res.Attempts, i18n.T("官方直链：", "Official direct URL: ")+err.Error())
 		}
 	}
 
-	deepLink := strings.TrimSpace(c.StoreDeepLink)
-	if deepLink == "" {
-		deepLink = "ms-windows-store://pdp/?productid=" + c.productID()
-	}
-	if err := c.openStore()(deepLink); err == nil {
-		res.Channel, res.StoreOpened = ChannelStoreLaunch, true
-		res.Detail = i18n.Tf("已为你打开 Microsoft Store 的 %s 页面，请在商店窗口中点击「获取」完成安装", "Opened the %s page in Microsoft Store; click 'Get' in the Store window to complete installation", label)
-		return res, nil
+	return res, fmt.Errorf(i18n.T("所有自动安装通道均未成功（%s）", "All automatic installation channels failed (%s)"), strings.Join(res.Attempts, i18n.T("；", "; ")))
+}
+
+func (c *StoreAppInstaller) installCodexPreset(ctx context.Context, res *InstallResult, cacheDir, label, installedVer string, isUpgrade bool) (*InstallResult, error) {
+	c.info(i18n.Tf("第 1 级通道：正在从 OpenAI 官方直链获取 %s 发布信息...", "Tier 1 channel: fetching %s release info from OpenAI official CDN...", label))
+	if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
+		if isUpgrade && !isVersionNewer(installedVer, info.Version) {
+			msg := i18n.Tf("OpenAI CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "OpenAI CDN version (%s) is not newer than installed version (%s); skipped reinstall", info.Version, installedVer)
+			res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+msg)
+			c.warn(msg)
+		} else {
+			if isUpgrade {
+				c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", info.Version, label))
+			} else {
+				c.info(i18n.Tf("已解析 OpenAI 官方版本（%s），正在从 OpenAI CDN 下载并安装 %s...", "Resolved OpenAI release (%s); downloading and installing %s from OpenAI CDN...", info.Version, label))
+			}
+			if instErr := c.installViaOpenAICDN(ctx, info.Version, info.DownloadURL, cacheDir, isUpgrade); instErr == nil {
+				res.Channel = ChannelOpenAICDN
+				if isUpgrade {
+					res.Detail = i18n.Tf("已通过 OpenAI 官方直链将 %s 升级至 %s", "Upgraded %s to %s via OpenAI official CDN", label, info.Version)
+				} else {
+					res.Detail = i18n.Tf("已通过 OpenAI 官方直链安装 %s（%s）", "Installed %s (%s) via OpenAI official CDN", label, info.Version)
+				}
+				return res, nil
+			} else {
+				if isShortCircuitDeployError(instErr) {
+					return res, instErr
+				}
+				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+instErr.Error())
+				c.warn(i18n.T("OpenAI 官方直链下载未成功，将自动回退微软官方 CDN 通道：", "OpenAI official CDN download failed; falling back to Microsoft CDN channel: ") + instErr.Error())
+			}
+		}
 	} else {
-		res.Attempts = append(res.Attempts, i18n.T("唤起微软商店：", "Launch Microsoft Store: ")+err.Error())
+		if !isUpgrade {
+			if instErr := c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir, ""); instErr == nil {
+				res.Channel = ChannelOpenAICDN
+				res.Detail = i18n.Tf("已通过 OpenAI 官方直链安装 %s", "Installed %s via OpenAI official CDN", label)
+				return res, nil
+			} else {
+				if isShortCircuitDeployError(instErr) {
+					return res, instErr
+				}
+				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+instErr.Error())
+				c.warn(i18n.T("OpenAI 官方直链未连通，将自动回退微软官方 CDN 通道：", "OpenAI official CDN unreachable; falling back to Microsoft CDN channel: ") + instErr.Error())
+			}
+		} else {
+			res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 清单：", "OpenAI CDN manifest: ")+err.Error())
+			c.warn(i18n.T("OpenAI 发布清单获取未成功，将自动回退微软官方 CDN 通道：", "Failed to fetch OpenAI release manifest; falling back to Microsoft CDN channel: ") + err.Error())
+		}
+	}
+
+	c.info(i18n.T("第 2 级通道：正在解析微软官方 CDN 直链（绕过国区商店限制）...", "Tier 2 channel: resolving direct Microsoft CDN package URL..."))
+	if mainURL, depURLs, mainVer, err := c.resolveMicrosoftCDNPackages(ctx); err == nil && mainURL != "" {
+		if isUpgrade && mainVer != "" && !isVersionNewer(installedVer, mainVer) {
+			msg := i18n.Tf("微软 CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "Microsoft CDN version (%s) is not newer than installed version (%s); skipped reinstall", mainVer, installedVer)
+			res.Attempts = append(res.Attempts, i18n.T("微软 CDN：", "Microsoft CDN: ")+msg)
+			c.warn(msg)
+		} else {
+			c.info(i18n.T("已获取微软官方签名安装包直链，正在下载并安装...", "Resolved signed Microsoft CDN package URL; downloading and installing..."))
+			if instErr := c.downloadAndInstallMSIX(ctx, mainURL, depURLs, cacheDir, mainVer); instErr == nil {
+				res.Channel, res.Detail = ChannelMicrosoftCDN, i18n.Tf("已通过微软官方 CDN 安装 %s", "Installed %s via Microsoft CDN", label)
+				return res, nil
+			} else {
+				if isShortCircuitDeployError(instErr) {
+					return res, instErr
+				}
+				res.Attempts = append(res.Attempts, i18n.T("微软 CDN 安装：", "Microsoft CDN install: ")+instErr.Error())
+			}
+		}
+	} else if err != nil {
+		res.Attempts = append(res.Attempts, i18n.T("微软 CDN 解析：", "Microsoft CDN resolution: ")+err.Error())
 	}
 
 	return res, fmt.Errorf(i18n.T("所有自动安装通道均未成功（%s）", "All automatic installation channels failed (%s)"), strings.Join(res.Attempts, i18n.T("；", "; ")))
@@ -635,15 +706,15 @@ func (c *StoreAppInstaller) installViaOpenAICDN(ctx context.Context, buildVer, d
 		targetURL = c.openAIVersionedMSIXURL(buildVer)
 	}
 	if targetURL != "" {
-		err := c.downloadAndInstallMSIX(ctx, targetURL, nil, cacheDir)
-		if err == nil || isUpgrade {
+		err := c.downloadAndInstallMSIX(ctx, targetURL, nil, cacheDir, buildVer)
+		if err == nil || isUpgrade || isShortCircuitDeployError(err) {
 			return err
 		}
 	}
 	if isUpgrade {
 		return errors.New(i18n.T("OpenAI 发布清单未提供当前架构的有效版本化直链，已中止升级以避免重装旧版", "OpenAI release feed provided no valid versioned URL for this architecture; aborted upgrade to avoid reinstalling an older package"))
 	}
-	return c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir)
+	return c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir, "")
 }
 
 func (c *StoreAppInstaller) installViaWinget(ctx context.Context) error {
@@ -662,7 +733,46 @@ func (c *StoreAppInstaller) installViaWinget(ctx context.Context) error {
 	return nil
 }
 
-func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL string, depURLs []string, cacheDir string) error {
+func sanitizeCacheVersion(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '.' || ch == '-' || ch == '_' {
+			b.WriteByte(ch)
+		}
+	}
+	out := strings.Trim(b.String(), "._-")
+	if out == "" || strings.Contains(out, "..") {
+		return ""
+	}
+	return out
+}
+
+func cleanupStaleVersionedCache(cacheDir, appID, keepFile string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	prefix := appID + "-"
+	keepPart := keepFile + ".part"
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || name == keepFile || name == keepPart {
+			continue
+		}
+		_ = os.Remove(filepath.Join(cacheDir, name))
+	}
+}
+
+func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL string, depURLs []string, cacheDir string, pkgVersion string) error {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return fmt.Errorf(i18n.T("创建缓存目录失败：%w", "failed to create cache directory: %w"), err)
 	}
@@ -672,52 +782,176 @@ func (c *StoreAppInstaller) downloadAndInstallMSIX(ctx context.Context, mainURL 
 	} else if strings.Contains(strings.ToLower(mainURL), ".appxbundle") {
 		ext = ".appxbundle"
 	}
-	mainPath := filepath.Join(cacheDir, c.appID()+ext)
-	defer os.Remove(mainPath)
-	defer os.Remove(mainPath + ".part")
-
-	if err := download.FetchFile(ctx, download.Options{
-		URL: mainURL, DestPath: mainPath, SkipSHA256: true, HTTPClient: c.httpClient(), Progress: c.Progress,
-	}); err != nil {
-		return fmt.Errorf(i18n.T("下载 MSIX 失败：%w", "failed to download MSIX: %w"), err)
+	normArch := normalizeMSIXArch(c.targetArch())
+	safeVer := sanitizeCacheVersion(pkgVersion)
+	hasVersion := safeVer != ""
+	var fileName string
+	if hasVersion {
+		fileName = fmt.Sprintf("%s-%s-%s%s", c.appID(), safeVer, normArch, ext)
+		cleanupStaleVersionedCache(cacheDir, c.appID(), fileName)
+	} else {
+		sum := sha256.Sum256([]byte(mainURL))
+		fileName = fmt.Sprintf("%s-url-%s-%s%s", c.appID(), hex.EncodeToString(sum[:4]), normArch, ext)
 	}
+	mainPath := filepath.Join(cacheDir, fileName)
 
 	var depPaths []string
-	for i, du := range depURLs {
-		depPath := filepath.Join(cacheDir, fmt.Sprintf("dep-%d.appx", i))
-		defer os.Remove(depPath + ".part")
-		if err := download.FetchFile(ctx, download.Options{
-			URL: du, DestPath: depPath, SkipSHA256: true, HTTPClient: c.httpClient(),
-		}); err != nil {
-			continue
+	retriedCorrupt := false
+	for {
+		usedCache := false
+		if hasVersion {
+			if fi, sErr := os.Stat(mainPath); sErr == nil && !fi.IsDir() && fi.Size() > 0 {
+				if _, partErr := os.Stat(mainPath + ".part"); os.IsNotExist(partErr) {
+					usedCache = true
+					c.info(i18n.Tf("检测到本地已缓存 %s 安装包（%s），跳过下载直接安装...", "Found cached %s installer (%s); skipping download...", c.displayName(), fileName))
+				}
+			}
 		}
-		depPaths = append(depPaths, depPath)
-		defer os.Remove(depPath)
+		if !usedCache {
+			if err := download.FetchFile(ctx, download.Options{
+				URL: mainURL, DestPath: mainPath, SkipSHA256: true, HTTPClient: c.httpClient(), Progress: c.Progress,
+			}); err != nil {
+				return fmt.Errorf(i18n.T("下载 MSIX 失败：%w", "failed to download MSIX: %w"), err)
+			}
+		}
+
+		if len(depPaths) == 0 && len(depURLs) > 0 {
+			for i, du := range depURLs {
+				depPath := filepath.Join(cacheDir, fmt.Sprintf("dep-%d.appx", i))
+				if err := download.FetchFile(ctx, download.Options{
+					URL: du, DestPath: depPath, SkipSHA256: true, HTTPClient: c.httpClient(),
+				}); err != nil {
+					continue
+				}
+				depPaths = append(depPaths, depPath)
+			}
+		}
+
+		deployErr := c.deployAppxPackage(ctx, mainPath, depPaths, cacheDir)
+		if deployErr == nil {
+			_ = os.Remove(mainPath)
+			_ = os.Remove(mainPath + ".part")
+			for _, dp := range depPaths {
+				_ = os.Remove(dp)
+				_ = os.Remove(dp + ".part")
+			}
+			return nil
+		}
+
+		if isCorruptPackageError(deployErr) {
+			_ = os.Remove(mainPath)
+			_ = os.Remove(mainPath + ".part")
+			if usedCache && !retriedCorrupt {
+				retriedCorrupt = true
+				c.warn(i18n.T("本地缓存安装包损坏，已自动清理并重新下载一次...", "Cached installer package is corrupted; removed and re-downloading once..."))
+				continue
+			}
+		}
+		return deployErr
+	}
+}
+
+func (c *StoreAppInstaller) deployAppxPackage(ctx context.Context, mainPath string, depPaths []string, cacheDir string) error {
+	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
+	innerCmd := buildAddAppxCommand(mainPath, depPaths, c.isCodexPreset())
+
+	if c.isCodexPreset() {
+		if c.isElevated() {
+			return c.runDirectAppx(ctx, psExe, innerCmd)
+		}
+		return c.runElevatedAppx(ctx, psExe, innerCmd, cacheDir)
 	}
 
-	psExe := cmdutil.ResolveSystemExe(nil, `WindowsPowerShell\v1.0\powershell.exe`)
-	psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", buildAddAppxCommand(mainPath, depPaths)}
+	err := c.runDirectAppx(ctx, psExe, innerCmd)
+	if err != nil && !c.isElevated() && isElevationRequiredAppxError(err) {
+		c.warn(i18n.T("当前安装包需要管理员权限部署，正在请求 Windows 管理员授权重试...", "Administrator elevation is required to deploy this package; requesting UAC elevation to retry..."))
+		return c.runElevatedAppx(ctx, psExe, innerCmd, cacheDir)
+	}
+	return err
+}
+
+func (c *StoreAppInstaller) runDirectAppx(ctx context.Context, psExe, innerCmd string) error {
+	psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", innerCmd}
 	out, err := c.runner()(ctx, psExe, psArgs, nil)
 	if err != nil {
 		if trimmed := strings.TrimSpace(out); trimmed != "" {
-			return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), err, trimmed)
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), err, trimmed)}
 		}
-		return fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)
+		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), err)}
 	}
 	return nil
 }
 
-func buildAddAppxCommand(mainPath string, depPaths []string) string {
-	quote := func(p string) string { return "'" + strings.ReplaceAll(p, "'", "''") + "'" }
-	cmd := "$ErrorActionPreference='Stop'; Add-AppxPackage -Path " + quote(mainPath)
+func (c *StoreAppInstaller) runElevatedAppx(ctx context.Context, psExe, innerCmd, cacheDir string) error {
+	tmpFile, err := os.CreateTemp(cacheDir, "appx-err-*.log")
+	if err != nil {
+		return &localDeployError{err: fmt.Errorf(i18n.T("创建提权日志临时文件失败：%w", "failed to create temp error log for elevated install: %w"), err)}
+	}
+	errLogPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(errLogPath)
+
+	wrappedCmd := buildElevatedAddAppxCommand(innerCmd, errLogPath)
+	psArgs := []string{"-NoProfile", "-NonInteractive", "-Command", wrappedCmd}
+	code, out, runErr := c.runElevatedPowerShell(ctx, psExe, psArgs)
+	if errors.Is(runErr, install.ErrElevationCanceled) {
+		return &localDeployError{err: install.ErrElevationCanceled}
+	}
+	detail := readTrimmedErrorLog(errLogPath, 8192)
+	if detail == "" {
+		detail = strings.TrimSpace(out)
+	}
+	if runErr != nil {
+		if detail != "" {
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w (%s)", "Add-AppxPackage failed: %w (%s)"), runErr, detail)}
+		}
+		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败：%w", "Add-AppxPackage failed: %w"), runErr)}
+	}
+	if code != 0 {
+		if detail != "" {
+			return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（退出码 %d）：%s", "Add-AppxPackage failed (exit code %d): %s"), code, detail)}
+		}
+		return &localDeployError{err: fmt.Errorf(i18n.T("Add-AppxPackage 失败（退出码 %d）", "Add-AppxPackage failed (exit code %d)"), code)}
+	}
+	return nil
+}
+
+func readTrimmedErrorLog(path string, maxBytes int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	return strings.TrimSpace(string(raw))
+}
+
+func quotePSLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func buildAddAppxCommand(mainPath string, depPaths []string, stopCodexService bool) string {
+	addCmd := "Add-AppxPackage -Path " + quotePSLiteral(mainPath) + " -ForceApplicationShutdown"
 	if len(depPaths) > 0 {
 		quoted := make([]string, 0, len(depPaths))
 		for _, d := range depPaths {
-			quoted = append(quoted, quote(d))
+			quoted = append(quoted, quotePSLiteral(d))
 		}
-		cmd += " -DependencyPath @(" + strings.Join(quoted, ",") + ")"
+		addCmd += " -DependencyPath @(" + strings.Join(quoted, ",") + ")"
 	}
-	return cmd
+	addCmd += " -ErrorAction Stop"
+	if stopCodexService {
+		return "$ErrorActionPreference='Stop'; Stop-Service -Name 'CodexSandboxService.OpenAI.Codex' -Force -ErrorAction SilentlyContinue; try { " + addCmd + " } finally { Start-Service -Name 'CodexSandboxService.OpenAI.Codex' -ErrorAction SilentlyContinue }"
+	}
+	return "$ErrorActionPreference='Stop'; " + addCmd
+}
+
+func buildElevatedAddAppxCommand(innerCmd, errLogPath string) string {
+	return "try { " + innerCmd + " } catch { ($_ | Out-String) | Out-File -FilePath " + quotePSLiteral(errLogPath) + " -Encoding utf8 -Force; exit 1 }"
 }
 
 func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, string, error) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -189,4 +190,49 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 			t.Fatalf("expected codex-app recorded as managed in state.json, err=%v st=%+v", loadErr, st)
 		}
 	})
+}
+
+func TestInstallStoreAppComponentElevationCanceledReturnsFriendlyErrorAndLeavesUnmanaged(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("MOCK_MSIX_PAYLOAD"))
+	}))
+	defer srv.Close()
+
+	t.Setenv("AGENT_ONBOARD_CODEX_APP_URL", srv.URL+"/codex.msix")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	appHome := t.TempDir()
+	var out bytes.Buffer
+	r := &Runner{
+		Version:       "0.6.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+		AppHome:       appHome,
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+		HTTPClient:    srv.Client(),
+		ProxyOverride: &direct,
+		CmdRunner: func(context.Context, string, []string, []string) (string, error) {
+			return "", install.ErrElevationCanceled
+		},
+		ProbeComponentFn: func(context.Context, string) ComponentProbe {
+			return ComponentProbe{Installed: true, Version: "26.1209.2770.0"}
+		},
+	}
+
+	res, err := r.installStoreAppComponent(context.Background(), catalog.ComponentCodexApp)
+	if err == nil || res.Success {
+		t.Fatalf("expected Success=false and non-nil error on UAC cancel, got res=%+v err=%v", res, err)
+	}
+	if !errors.Is(err, install.ErrElevationCanceled) {
+		t.Fatalf("expected error to wrap ErrElevationCanceled, got %v", err)
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+	}
+	if !strings.Contains(ue.Cause, "缓存") && !strings.Contains(strings.ToLower(ue.Cause), "cache") {
+		t.Fatalf("expected UserError cause to mention retained local cache, got %q", ue.Cause)
+	}
+	if st, loadErr := state.Load(appHome, r.Version); loadErr == nil && st.HasManagedTarget(catalog.ComponentCodexApp) {
+		t.Fatalf("UAC-canceled install must NOT mark codex-app as managed in state.json")
+	}
 }

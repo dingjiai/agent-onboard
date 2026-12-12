@@ -3,6 +3,7 @@
 package msstore
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 
@@ -13,6 +14,10 @@ func defaultLookPath(file string) (string, error) {
 	return exec.LookPath(file)
 }
 
-func defaultOpenStoreURI(_ string) error {
-	return errors.New(i18n.T("Microsoft Store 仅支持 Windows", "Microsoft Store is only supported on Windows"))
+func defaultIsElevated() bool {
+	return false
+}
+
+func defaultRunElevatedWait(_ context.Context, _ string, _ []string) (uint32, error) {
+	return 1, errors.New(i18n.T("管理员提权安装仅支持 Windows", "Elevated installation is only supported on Windows"))
 }
