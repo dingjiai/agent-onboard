@@ -31,10 +31,10 @@
 | **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框 `540×620` 原生 WebView2 工作台（自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Antigravity`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
 | **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`；Antigravity CLI **零 Node.js 依赖**）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、原生二进制 **Antigravity CLI**（`agy`，SHA-512 强校验）与 **Codex App 桌面端**。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
-| **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）。 |
+| **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
-| **写前备份 & 动态依赖保护无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交），支持 `--target <id>` 单项卸载（动态必装依赖保护：被在机受管目标必装依赖的 `node` 禁止单卸；受管推荐组件 `git`/`pwsh`/`wt` 随时可单卸；非受管 Win11 预装 `wt` 拒绝卸载），同 `auth_scope` 引用归零时自动还原备份并清理保险箱，支持 `--all` 全量无痕卸载。 |
+| **单副本覆盖更新 & 逐项确认无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交）。所有主程序与运行依赖统一按真实可下载版本检测更新，更新后自动清理电脑原有旧副本以保持单副本。GUI 采用逐项点击 + 二次弹窗确认卸载（覆盖全部已装主程序、`node`/`git`/`pwsh`/`wt` 及底部独立工具本体 `self`，系统目录外部软件在用户确认后按需弹出 UAC 管理员授权），CLI 保留 `--target <id>`（含 `self`）与无头 `--all` 全量清理，同 `auth_scope` 引用归零时自动还原备份并清理保险箱。 |
 
 ## 支持平台与一等公民目标
 
@@ -123,7 +123,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
-| `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
+| `agent-onboard uninstall [--target <id> \| --all]` | 逐项卸载已装主程序、运行依赖或工具本体（`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt\|self`，兼容 `--agent`，Windows 系统目录按需请求 UAC 管理员授权）或使用 `--all` 无头全量清理（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
 
@@ -133,7 +133,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 - **不可变写前 `.bak` 备份与原子提交**：首次修改前自动备份原配置文件，写入采用原子替换与失败自动回滚，并校验备份清单版本兼容性。
 - **单一脱敏底座（`internal/redact`）**：运行日志（`logs/run-*.jsonl`）、终端报错与 `doctor --bundle` 诊断包统一清洗凭据、代理账密及本机路径隐私（`<APPHOME>`、`<HOME>`、`<TEMP>`）。
 - **先校验后执行（SHA-256 + 严格 SemVer 2.0.0 + 逐跳 HTTPS 校验）**：运行时归档、`scripts/install.ps1` 与 `agent-onboard update` 均强制校验 SHA-256 与防降级门禁。
-- **最小权限原则**：内嵌 `asInvoker` 清单不请求 UAC 提权，所有托管文件受 `fsutil.EnsureStrictDescendant` 目录围栏保护。
+- **最小权限原则**：内嵌 `asInvoker` 清单，安装与托管运行时全程免管理员并受 `fsutil.EnsureStrictDescendant` 目录围栏保护；仅当用户显式确认卸载位于 Windows 系统目录的电脑原有软件时按需弹出 UAC 授权。
 
 ## 架构与目录结构
 
@@ -178,7 +178,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
 - **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），诊断包采用目录级物理排除，永不上传或写入日志。
-- **零残留卸载**：随时运行 `agent-onboard uninstall --target <id>` 单项卸载受管目标或组件（`codex-cli` / `codex-app` / `claude-cli` / `node` / `git` / `pwsh` / `wt`），或运行 `agent-onboard uninstall --all` 全量无痕卸载。
+- **零残留卸载**：可在 GUI 卸载弹窗中逐项二次确认卸载全部已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`）及底部独立工具本体（`self`，Windows 系统目录按需请求 UAC），或在命令行运行 `agent-onboard uninstall --target <id>`（含 `self`）与无头 `agent-onboard uninstall --all`。
 
 ## 常见问题与 Windows 排障
 
@@ -198,7 +198,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 1.5s 连通性/锁区预检后重新登录）。
 
 **如何彻底卸载并还原原始配置与环境变量？**
-运行 `agent-onboard uninstall --all` 或 `--target <id>`（支持 `codex-cli` / `codex-app` / `claude-cli` / `node` / `git` / `pwsh` / `wt`）。动态必装依赖保护会防止误删仍在使用的共享 Node.js，受管推荐组件（`git` / `pwsh` / `wt`）随时可独立卸载；同 `auth_scope` 下所有目标均卸载后自动还原首次修改前的 `.bak` 不可变备份并精确恢复用户 `PATH`。
+可在 GUI 中逐项点击并经二次确认卸载已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`，含位于 Windows 系统目录的外部软件，确认后按需弹出 UAC）及底部独立工具本体（`self`）；命令行同样支持 `agent-onboard uninstall --target <id>`（`codex-cli` / `codex-app` / `claude-cli` / `antigravity-cli` / `node` / `git` / `pwsh` / `wt` / `self`）或无头全量清理 `--all`。同 `auth_scope` 下所有目标均卸载后自动还原首次修改前的 `.bak` 不可变备份并精确恢复用户 `PATH`。
 
 ## 开源协议
 

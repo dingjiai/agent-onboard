@@ -1657,12 +1657,10 @@
         if (res.self_update_ready) setUpdateReady(res.self_update_ready);
         await refresh(true);
         if (res.ok) {
-          const skipped = Array.isArray(res.skipped_external) ? res.skipped_external.filter(Boolean) : [];
           if (res.self_update_ready) {
             setStatus(t('status.updateReadyMsg', { ver: res.self_update_ready }), 'ok', false);
-          } else if (skipped.length > 0) {
-            const sep = locale === 'en' ? ', ' : '、';
-            setStatus(t('status.updateSkippedExternal', { names: skipped.join(sep) }), 'warn', false);
+          } else if (res.self_update_skipped) {
+            setStatus(t('status.updateSkippedDev'), 'warn', false);
           } else {
             setStatus(t('status.updateSynced'), 'ok', false);
           }
@@ -1853,7 +1851,7 @@
         const res = await apiPost('/api/uninstall', { target_id: item.id });
         if (res.ok && res.self_exit) {
           exiting = true;
-          const finalMsg = t('status.uninstalledAllExit');
+          const finalMsg = t('status.uninstalledSelfExit');
           setUninstallNotice('✓ ' + finalMsg, 'ok');
           setStatus(finalMsg, 'ok', false);
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);

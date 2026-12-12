@@ -23,6 +23,8 @@ func (m *memPathStore) Get() (string, error) { return m.val, nil }
 
 func (m *memPathStore) Set(v string) error { m.val = v; return nil }
 
+type updateTestPathStore = memPathStore
+
 func makeFakeNodeZip(t *testing.T) ([]byte, string) {
 	t.Helper()
 	var buf bytes.Buffer

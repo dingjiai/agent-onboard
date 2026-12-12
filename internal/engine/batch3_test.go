@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -79,8 +80,8 @@ func TestBatch3UpdateCLIFutureSchemaNotSwallowed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(eng.AppHome, "state.json"), []byte(futureJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := eng.UpdateInstalledCLIs(context.Background(), false)
+	_, err := eng.RunInstallSingleComponent(context.Background(), catalog.ComponentNode)
 	if !errors.Is(err, state.ErrFutureSchemaVersion) {
-		t.Fatalf("expected ErrFutureSchemaVersion when checkOnly=false, got %v", err)
+		t.Fatalf("expected ErrFutureSchemaVersion when installing component, got %v", err)
 	}
 }

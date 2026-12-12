@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -273,18 +274,27 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 			ProxyOverride:  &direct,
 			PathStore:      &updateTestPathStore{},
 			DetectOpts: &detect.Options{
-				OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+				AppHome:        appHome,
+				OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+				MirrorCheckURL: npmSrv.URL,
+				HTTPClient:     npmSrv.Client(),
+				ProxyOverride:  &direct,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					switch name {
 					case "codex":
 						return managedCodexBin, "codex-cli 0.170.0", true
 					case "node":
+						if nodeZipHits.Load() > 0 {
+							return filepath.Join(nodeDir, "node.exe"), "v24.2.0", true
+						}
 						return filepath.Join(nodeDir, "node.exe"), "v20.18.0", true
 					default:
 						return "", "", false
 					}
 				},
 			},
+			EnvAuditFn: func(string, string) detect.EnvAudit { return detect.EnvAudit{} },
 			Runner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
 				if strings.HasSuffix(name, "node.exe") && len(args) == 1 && args[0] == "-v" {
 					return "v24.2.0\n", nil
@@ -297,12 +307,12 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 			},
 		}
 
-		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
+		res, err := eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
 		if err != nil {
-			t.Fatalf("UpdateInstalledCLIs failed: %v", err)
+			t.Fatalf("RunInstallTarget failed: %v", err)
 		}
-		if len(items) != 1 || !items[0].Updated || items[0].RemoteVersion != "0.200.0" {
-			t.Fatalf("unexpected update items: %+v", items)
+		if res == nil || len(res.Results) != 1 || !res.Results[0].Success || !strings.Contains(res.Results[0].Detail, "0.200.0") {
+			t.Fatalf("unexpected install/update result: %+v", res)
 		}
 		if nodeZipHits.Load() != 1 {
 			t.Fatalf("expected managed Node v24.2.0 archive to be downloaded once, got %d", nodeZipHits.Load())
@@ -338,7 +348,12 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 			ProxyOverride: &direct,
 			PathStore:     &updateTestPathStore{},
 			DetectOpts: &detect.Options{
-				OSOverride: &detect.OSInfo{GOOS: "freebsd", GOARCH: "amd64", Supported: true},
+				AppHome:        appHome,
+				OSOverride:     &detect.OSInfo{GOOS: "freebsd", GOARCH: "amd64", Supported: true},
+				MirrorCheckURL: npmSrv.URL,
+				HTTPClient:     npmSrv.Client(),
+				ProxyOverride:  &direct,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					switch name {
 					case "codex":
@@ -350,14 +365,15 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 					}
 				},
 			},
+			EnvAuditFn: func(string, string) detect.EnvAudit { return detect.EnvAudit{} },
 		}
 
-		items, err := eng.UpdateInstalledCLIs(context.Background(), false)
-		if err == nil || len(items) != 1 || items[0].Error == nil {
-			t.Fatalf("expected error on non-Windows with incompatible Node, got items=%+v err=%v", items, err)
+		_, err := eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
+		if err == nil {
+			t.Fatalf("expected error on non-Windows with incompatible Node")
 		}
-		if !strings.Contains(items[0].Error.Error(), ">=24.0.0") {
-			t.Fatalf("expected required engine >=24.0.0 in error message, got: %v", items[0].Error)
+		if !strings.Contains(err.Error(), ">=24.0.0") {
+			t.Fatalf("expected required engine >=24.0.0 in error message, got: %v", err)
 		}
 	})
 }

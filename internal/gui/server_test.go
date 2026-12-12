@@ -1276,7 +1276,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"comp.latestUnavailable",
 		"comp.externalTakeoverHint",
 		"confirmed_latest",
-		"status.updateSkippedExternal",
+		"status.updateSkippedDev",
+		"status.uninstalledSelfExit",
 	} {
 		if !strings.Contains(allAssets, want) {
 			t.Fatalf("GUI static assets missing expected invariant %q", want)
@@ -1308,6 +1309,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"curVer || '—'",
 		"computeTargetEnvState",
 		"compareDotVer",
+		"status.updateSkippedExternal",
+		"status.uninstalledAllExit",
 		"applyRemoteUpdates",
 		"clearRemoteUpdates",
 		"mergeComponentUpdate",
@@ -1645,127 +1648,174 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 	}
 }
 
-type guiRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f guiRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
-func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
-	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/@anthropic-ai/claude-code/latest":
-			_, _ = w.Write([]byte(`{"version":"2.5.0"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer npmSrv.Close()
-
-	root := t.TempDir()
-	appHome := filepath.Join(root, "app")
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	var appInstallCalled bool
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
-	baseRT := npmSrv.Client().Transport
-	mockClient := &http.Client{
-		Transport: guiRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Host == strings.TrimPrefix(npmSrv.URL, "http://") {
-				return baseRT.RoundTrip(req)
-			}
-			if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader(`{"schemaVersion":1,"packageVersion":"26.1209.2433.0"}`)),
-					Header:     make(http.Header),
-					Request:    req,
-				}, nil
-			}
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Body:       http.NoBody,
-				Header:     make(http.Header),
-				Request:    req,
-			}, nil
-		}),
-	}
+	t.Run("dev build skips self-update and never touches external components", func(t *testing.T) {
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		var appInstallCalled bool
 
-	eng := &engine.Engine{
-		Version:       "0.6.0-dev",
-		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry:      agent.NewRegistry(codex.NewApp(), claude.NewCLI()),
-		AppHome:       appHome,
-		NpmRegistry:   npmSrv.URL,
-		HTTPClient:    mockClient,
-		ProxyOverride: &direct,
-		DetectOpts: &detect.Options{
-			AppHome:    appHome,
-			OSOverride: &win11,
-			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
-				if name == "claude" {
-					return filepath.Join(root, "external", "claude.cmd"), "2.1.0", true
-				}
-				return "", "", false
+		eng := &engine.Engine{
+			Version:       "0.6.0-dev",
+			UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:      agent.NewRegistry(codex.NewApp(), claude.NewCLI()),
+			AppHome:       appHome,
+			ProxyOverride: &direct,
+			DetectOpts: &detect.Options{
+				AppHome:    appHome,
+				OSOverride: &win11,
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "claude" {
+						return filepath.Join(root, "external", "claude.cmd"), "2.1.0", true
+					}
+					return "", "", false
+				},
 			},
-		},
-		DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
-			if opts.ExactName == catalog.AppxNameCodexApp {
-				return detect.AppxPackageInfo{
-					PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
-					PackageName:     "OpenAI.Codex",
-					ArchVersion:     "26.1201.5006.0",
-				}, true
+			DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				if opts.ExactName == catalog.AppxNameCodexApp {
+					return detect.AppxPackageInfo{
+						PackageFullName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0",
+						PackageName:     "OpenAI.Codex",
+						ArchVersion:     "26.1201.5006.0",
+					}, true
+				}
+				return detect.AppxPackageInfo{}, false
+			},
+			CodexAppInstallerFn: func(context.Context) (string, string, error) {
+				appInstallCalled = true
+				return string(msstore.ChannelOpenAICDN), "should not run", nil
+			},
+		}
+
+		srv, err := NewServer(Options{
+			Engine:              eng,
+			NoOpen:              true,
+			IdleShutdownTimeout: 0,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() {
+			cancel()
+			_ = srv.Close()
+		})
+		go func() { _ = srv.Serve(ctx) }()
+
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/update: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode /api/update response: %v (raw=%s)", err, string(raw))
+		}
+		if out["ok"] != true || out["self_update_skipped"] != true {
+			t.Fatalf("expected ok=true and self_update_skipped=true, got %+v (raw=%s)", out, string(raw))
+		}
+		if _, has := out["updated_count"]; has {
+			t.Fatalf("unexpected legacy updated_count field in /api/update response: %s", string(raw))
+		}
+		if _, has := out["skipped_external"]; has {
+			t.Fatalf("unexpected legacy skipped_external field in /api/update response: %s", string(raw))
+		}
+		if appInstallCalled {
+			t.Fatal("external Codex App must not be touched by /api/update")
+		}
+	})
+
+	t.Run("release build stages newer agent-onboard binary and returns self_update_ready", func(t *testing.T) {
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		fakeExe := filepath.Join(root, "agent-onboard.exe")
+		if err := os.WriteFile(fakeExe, []byte("old-binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		newBin := []byte("new-binary-0.3.0")
+		sum := sha256.Sum256(newBin)
+		newHash := hex.EncodeToString(sum[:])
+
+		var updateSrvURL string
+		updateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/manifest.json":
+				_ = json.NewEncoder(w).Encode(selfupdate.Manifest{
+					Version: "0.3.0",
+					Artifacts: map[string]selfupdate.Artifact{
+						runtime.GOOS + "/" + runtime.GOARCH: {
+							URL:    updateSrvURL + "/agent-onboard-0.3.0.bin",
+							SHA256: newHash,
+						},
+					},
+				})
+			case "/agent-onboard-0.3.0.bin":
+				_, _ = w.Write(newBin)
+			default:
+				http.NotFound(w, r)
 			}
-			return detect.AppxPackageInfo{}, false
-		},
-		CodexAppInstallerFn: func(context.Context) (string, string, error) {
-			appInstallCalled = true
-			return string(msstore.ChannelOpenAICDN), "should not run", nil
-		},
-	}
+		}))
+		updateSrvURL = updateSrv.URL
+		defer updateSrv.Close()
 
-	srv, err := NewServer(Options{
-		Engine:              eng,
-		NoOpen:              true,
-		IdleShutdownTimeout: 0,
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() {
-		cancel()
-		_ = srv.Close()
-	})
-	go func() { _ = srv.Serve(ctx) }()
+		eng := &engine.Engine{
+			Version:           "0.2.0",
+			UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:          agent.NewRegistry(codex.NewCLI()),
+			AppHome:           appHome,
+			UpdateManifestURL: updateSrv.URL + "/manifest.json",
+			AllowLoopbackHTTP: true,
+			HTTPClient:        updateSrv.Client(),
+			ProxyOverride:     &direct,
+			ExePathFn:         func() (string, error) { return fakeExe, nil },
+			DetectOpts: &detect.Options{
+				AppHome: appHome,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) {
+					return "", "", false
+				},
+			},
+		}
 
-	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
-	req.Header.Set(sessionHeaderName, srv.Token())
-	req.Header.Set("Origin", srv.BaseURL())
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		t.Fatalf("POST /api/update: %v", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	var out struct {
-		OK              bool     `json:"ok"`
-		UpdatedCount    int      `json:"updated_count"`
-		SkippedExternal []string `json:"skipped_external"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("decode /api/update response: %v (raw=%s)", err, string(raw))
-	}
-	if !out.OK || out.UpdatedCount != 0 {
-		t.Fatalf("unexpected /api/update result: %+v (raw=%s)", out, string(raw))
-	}
-	if appInstallCalled {
-		t.Fatal("external Codex App must not be silently upgraded by /api/update")
-	}
-	joined := strings.Join(out.SkippedExternal, ",")
-	if !strings.Contains(joined, "Claude Code") || !strings.Contains(joined, "Codex App") {
-		t.Fatalf("expected skipped_external to include Claude Code and Codex App, got %v", out.SkippedExternal)
-	}
+		srv, err := NewServer(Options{
+			Engine:              eng,
+			NoOpen:              true,
+			IdleShutdownTimeout: 0,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() {
+			cancel()
+			_ = srv.Close()
+		})
+		go func() { _ = srv.Serve(ctx) }()
+
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/update: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode /api/update response: %v (raw=%s)", err, string(raw))
+		}
+		if out["ok"] != true || out["self_update_ready"] != "0.3.0" {
+			t.Fatalf("expected ok=true and self_update_ready=0.3.0, got %+v (raw=%s)", out, string(raw))
+		}
+	})
 }
 
 func TestGUIAuthStaticAssetsNoStore(t *testing.T) {

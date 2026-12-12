@@ -65,7 +65,6 @@ type (
 	ComponentInstallResult  = setup.ComponentInstallResult
 	InstallComponentsResult = setup.InstallComponentsResult
 	UpdateOptions           = setup.UpdateOptions
-	CLIUpdateItem           = setup.CLIUpdateItem
 	ConfigureOptions        = cfgflow.ConfigureOptions
 	AuthSwitchResult        = cfgflow.AuthSwitchResult
 	VerifyOptions           = netprobe.VerifyOptions
@@ -510,10 +509,6 @@ func (e *Engine) StageSelfUpdate(ctx context.Context, opts UpdateOptions) (res *
 }
 func (e *Engine) CommitSelfUpdate(staged *selfupdate.StagedUpdate) (res *selfupdate.ApplyResult, err error) {
 	err = e.withDefaults(func() error { res, err = e.setupRunner().CommitSelfUpdate(staged); return err })
-	return
-}
-func (e *Engine) UpdateInstalledCLIs(ctx context.Context, checkOnly bool) (items []CLIUpdateItem, err error) {
-	err = e.withDefaults(func() error { items, err = e.setupRunner().UpdateInstalledCLIs(ctx, checkOnly); return err })
 	return
 }
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {

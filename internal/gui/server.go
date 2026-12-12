@@ -1089,76 +1089,40 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.clearUpdateCache()
 
-		var errs []error
-		items, cliErr := s.eng.UpdateInstalledCLIs(opCtx, false)
-		if cliErr != nil {
-			errs = append(errs, cliErr)
-		}
-		updatedCount := 0
-		var skippedExternal []string
-		for _, it := range items {
-			if it.Updated {
-				updatedCount++
-			}
-			if it.Skipped && it.Available && !it.Managed {
-				name := strings.TrimSpace(it.DisplayName)
-				if name == "" {
-					name = it.AgentID
-				}
-				skippedExternal = append(skippedExternal, name)
-			}
-		}
-
-		var selfReady string
 		if !s.eng.CanBackgroundSelfUpdate() {
 			s.eng.UI.Warn(i18n.T(
 				"当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。",
 				"Running a dev build or from an archive preview folder; skipped agent-onboard self-update.",
 			))
-		} else if staged, selfErr := s.stageSelfUpdateOnce(opCtx); selfErr != nil {
+			writeJSON(rw, http.StatusOK, map[string]any{
+				"ok":                  true,
+				"self_update_skipped": true,
+			})
+			return
+		}
+		staged, selfErr := s.stageSelfUpdateOnce(opCtx)
+		if selfErr != nil {
 			s.eng.UI.Warn(i18n.T("检查或预下载 agent-onboard 本体更新失败：", "Failed to check or stage agent-onboard update: ") + selfErr.Error())
-			errs = append(errs, selfErr)
-		} else if staged != nil && staged.UpdateAvailable {
-			selfReady = staged.RemoteVersion
+			writeJSON(rw, http.StatusOK, map[string]any{
+				"ok":    false,
+				"error": ui.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
+			})
+			return
+		}
+		if staged != nil && staged.UpdateAvailable {
 			s.eng.UI.OK(i18n.Tf(
 				"agent-onboard 新版本 %s 已预下载就绪，请点击顶部「重启更新」原地切换。",
 				"agent-onboard %s is staged and ready. Click 'Restart & Update' in the title bar to apply.",
 				staged.RemoteVersion,
 			))
-		} else {
-			s.eng.UI.OK(i18n.T("agent-onboard 本体已是最新版本：", "agent-onboard is already up to date: ") + s.eng.Version)
-		}
-
-		if len(errs) > 0 {
-			joined := errs[0]
-			if len(errs) > 1 {
-				joined = errors.Join(errs...)
-			}
-			resp := map[string]any{
-				"ok":            false,
-				"error":         ui.ScrubLogText(joined.Error(), s.eng.UI.Secrets()...),
-				"updated_count": updatedCount,
-			}
-			if len(skippedExternal) > 0 {
-				resp["skipped_external"] = skippedExternal
-			}
-			if selfReady != "" {
-				resp["self_update_ready"] = selfReady
-			}
-			writeJSON(rw, http.StatusOK, resp)
+			writeJSON(rw, http.StatusOK, map[string]any{
+				"ok":                true,
+				"self_update_ready": staged.RemoteVersion,
+			})
 			return
 		}
-		resp := map[string]any{
-			"ok":            true,
-			"updated_count": updatedCount,
-		}
-		if len(skippedExternal) > 0 {
-			resp["skipped_external"] = skippedExternal
-		}
-		if selfReady != "" {
-			resp["self_update_ready"] = selfReady
-		}
-		writeJSON(rw, http.StatusOK, resp)
+		s.eng.UI.OK(i18n.T("agent-onboard 本体已是最新版本：", "agent-onboard is already up to date: ") + s.eng.Version)
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true})
 	})
 }
 

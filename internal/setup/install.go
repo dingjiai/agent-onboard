@@ -511,7 +511,7 @@ func (r *Runner) installNpmTargetLocked(
 
 	if policy.allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
-			item, _ := r.updateSingleInstalledCLI(ctx, adapter, dlClient, proxyCfg, st, false, policy.manageNodeDep)
+			item := r.updateManagedNpmCLI(ctx, adapter, dlClient, proxyCfg, st, policy.manageNodeDep)
 			if item.Error != nil {
 				return rep, det, "", false, item.Error
 			}

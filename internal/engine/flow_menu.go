@@ -554,8 +554,8 @@ func (e *Engine) PrintManualConfigPaths(adapter agent.Adapter) {
 func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof bool, err error) {
 	items := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("导出脱敏诊断包", "Export Diagnostic Bundle"), Desc: i18n.T("在桌面生成 ZIP 诊断包，方便发给客服排障", "Generate a redacted ZIP diagnostic bundle on your Desktop")},
-		{Key: "2", Title: i18n.T("检查工具更新", "Check for Updates"), Desc: i18n.T("检查并升级 agent-onboard 到最新版本", "Check and update agent-onboard and installed CLIs")},
-		{Key: "3", Title: i18n.T("还原配置并卸载", "Restore & Uninstall"), Desc: i18n.T("还原原始配置并清理托管运行环境", "Restore original configs and remove managed components")},
+		{Key: "2", Title: i18n.T("检查工具更新", "Check for Updates"), Desc: i18n.T("检查并升级 agent-onboard 到最新版本", "Check and update agent-onboard to the latest version")},
+		{Key: "3", Title: i18n.T("还原配置并卸载", "Restore & Uninstall"), Desc: i18n.T("逐项卸载已装主程序、运行依赖或工具本体并还原配置", "Uninstall installed clients, dependencies, or this tool and restore configs")},
 		{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")},
 	}
 	e.UI.Menu(i18n.T("维护工具箱", "Maintenance Tools"), "", items)

@@ -66,7 +66,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网，支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
-  agent-onboard uninstall        还原配置备份，并彻底卸载本工具安装的环境
+  agent-onboard uninstall        逐项卸载已装主程序、运行依赖或工具本体，并还原配置备份
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
 
@@ -88,7 +88,7 @@ Usage:
   agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests; supports --restore)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
   agent-onboard workspace        Open a new terminal in Desktop/AI-Workspace and launch the installed AI assistant
-  agent-onboard uninstall        Restore configuration backups and completely uninstall environments installed by this tool
+  agent-onboard uninstall        Uninstall installed clients, dependencies, or this tool, and restore config backups
   agent-onboard update           Check for and update agent-onboard to the latest version
   agent-onboard version          Show version information
 
@@ -216,21 +216,21 @@ Options:
 func printUninstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard uninstall [选项]
 
-还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、目标主程序与用户级 PATH。
+逐项卸载本机已装主程序、运行依赖或工具本体，并还原首次写入前的配置备份与用户级 PATH。
 
 选项：
-  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt；不自删工具本体）
-  --agent <名称>       仅卸载指定目标（支持简写 codex / claude / agy；共享必装 Node 仍有引用时自动保留）
-  --all                还原并彻底卸载本机所有已托管目标、运行环境与工具本体
+  --target <组件>      逐项卸载单个已装主程序、运行依赖（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt，含电脑原有安装，Windows 系统目录按需请求 UAC 管理员授权）或 self（仅在无受管组件残留时卸载工具本体）
+  --agent <名称>       仅卸载指定主程序（支持简写 codex / claude / agy）
+  --all                供命令行无头全量清理：还原配置并卸载全部受管目标、运行依赖与工具本体
   --yes                跳过交互确认
   --force              忽略防篡改检查，强制还原备份配置`, `Usage: agent-onboard uninstall [options]
 
-Restore configuration backups from before the first write and clean up agent-onboard managed runtimes, target clients, and user-level PATH.
+Uninstall installed clients, runtime dependencies, or this tool one by one, and restore pre-write configuration backups and user-level PATH.
 
 Options:
-  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt; keeps agent-onboard itself)
-  --agent <name>       Uninstall only the specified target (shorthand: codex / claude / agy; keeps shared required Node.js if still referenced)
-  --all                Restore and completely uninstall all managed targets, runtimes, and agent-onboard itself
+  --target <component> Uninstall a single installed client or dependency (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt, including existing PC installs—requests UAC elevation on Windows system directories as needed) or self (removes this tool only when no managed components remain)
+  --agent <name>       Uninstall only the specified client (shorthand: codex / claude / agy)
+  --all                Headless full cleanup: restore configs and remove all managed targets, dependencies, and agent-onboard itself
   --yes                Skip interactive confirmation
   --force              Bypass tamper check and force restore of configuration backups`))
 }
