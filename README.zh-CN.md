@@ -14,7 +14,7 @@
 
 [![Release](https://img.shields.io/github/v/release/dingjiai/agent-onboard?include_prereleases&label=Release&style=flat-square&color=0078D4)](https://github.com/dingjiai/agent-onboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/dingjiai/agent-onboard/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/dingjiai/agent-onboard/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#v1-支持范围windows)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%C2%B7%20macOS%20%C2%B7%20Linux%20%7C%20amd64%20%C2%B7%20arm64-2b3137?style=flat-square)](#支持平台与一等公民目标)
 [![Go](https://img.shields.io/github/go-mod/go-version/dingjiai/agent-onboard?label=Go&style=flat-square&color=00ADD8)](go.mod)
 [![License](https://img.shields.io/github/license/dingjiai/agent-onboard?label=License&style=flat-square&color=blue)](LICENSE)
 
@@ -28,28 +28,39 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台 & 模块化终端菜单** | 资源管理器双击自动打开无边框 `540×620` 原生 Windows WebView2 工作台（自动兜底 Edge `--app`），采用双行常驻导航（按 `Codex` / `Claude Code` 分组 + 扁平目标切换，零垂直跳动）与 Card 1 必装/推荐双层依赖展示，推荐依赖通过独立胶囊弹窗按需安装/更新；支持只读设备与注册表冲突检测、独立启动客户端、官方 OAuth / API Key 双模式认证与纯内存两阶段连通性诊断（`⚡ 检测`）；支持无状态中英双语（`zh-CN` / `en`）自动切换，终端内运行提供模块化主菜单（`0–8`，`--cli` 可强制终端模式）。 |
-| **全局组件总菜单 & 双层依赖免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本要求自动托管并升级便携版 Node.js LTS（Codex `>=18`、Claude `>=22`，多目标共享）；**推荐依赖**支持便携版 Git for Windows（`git`）、便携版 PowerShell 7（`pwsh`）与 Windows Terminal（`wt`），在工作台按需一键托管，不阻塞主程序安装与启动；支持 `@openai/codex`、`@anthropic-ai/claude-code` 及 **Codex App 桌面端**（4 级免管理员 Store/MSIX 安装），启动工作区自动优选 `wt.exe` + `pwsh.exe`（UTF-16LE `-EncodedCommand` 防分号切碎），并智能识别 WinINET 失效代理自动直连回退。 |
+| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框 `540×620` 原生 WebView2 工作台（自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Gemini` 御三家；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
+| **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Gemini `>=20`、Claude `>=22`）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、`@google/gemini-cli` 与 **Codex App 桌面端**。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
 | **写前备份 & 动态依赖保护无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交），支持 `--target <id>` 单项卸载（动态必装依赖保护：被在机受管目标必装依赖的 `node` 禁止单卸；受管推荐组件 `git`/`pwsh`/`wt` 随时可单卸；非受管 Win11 预装 `wt` 拒绝卸载），同 `auth_scope` 引用归零时自动还原备份并清理保险箱，支持 `--all` 全量无痕卸载。 |
 
-## v1 支持范围（Windows）
+## 支持平台与一等公民目标
 
-- **一等公民目标（扁平 `target_id`）**：
-  - **`codex-cli`**（`@openai/codex`）：必装便携版 Node.js LTS（`>=18`），Windows 下自动按缺省策略配置免管理员 `unelevated` 沙箱。
-  - **`codex-app`**（Codex App 桌面端）：Windows 4 级免管理员 Store/MSIX 自动安装，无额外必装依赖，与 `codex-cli` 共享 `auth_scope = "codex"` 及 `~/.codex` 配置。
-  - **`claude-cli`**（`@anthropic-ai/claude-code`）：必装便携版 Node.js LTS（`>=22`）；在 `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`）写入 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`（`x-api-key`）或 `ANTHROPIC_AUTH_TOKEN`（`Bearer` 中转兼容）、`ANTHROPIC_MODEL` / `model`，并在 `~/.claude.json` 写入 `hasCompletedOnboarding=true`。检测到系统或按需托管安装便携版 PortableGit（`git`）时，自动幂等同步 `CLAUDE_CODE_GIT_BASH_PATH`（不覆盖用户有效自定义路径，卸载托管 `git` 时自动清理悬空路径）。
-- **推荐依赖（按需独立托管，不阻塞主程序安装与启动）**：
-  - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`），在图形工作台通过推荐依赖胶囊弹窗按需一键安装/更新，启动工作区时自动优选 `wt.exe` + `pwsh.exe`。
-- **运行平台**：Windows 10/11 64 位（`amd64` / `arm64`）；CI 持续覆盖 6 平台交叉 `go vet` 与静态编译（`windows/linux/darwin` × `amd64/arm64`）。
+- **一等公民目标（扁平 `target_id`，AI 编程助手御三家）**：
+  - **`codex-cli`**（`@openai/codex`）：必装便携版 Node.js LTS（`>=18`）；支持 Windows / macOS / Linux。
+  - **`codex-app`**（Codex App 桌面端）：Windows 4 级免管理员 Store/MSIX 自动安装，与 `codex-cli` 共享 `auth_scope = "codex"` 及 `~/.codex` 配置。
+  - **`claude-cli`**（`@anthropic-ai/claude-code`）：必装便携版 Node.js LTS（`>=22`）；支持 Windows / macOS / Linux；写入 `~/.claude/settings.json` 与 `~/.claude.json`（`hasCompletedOnboarding=true`），Windows 启动终端时进程级动态注入 `CLAUDE_CODE_GIT_BASH_PATH`。
+  - **`gemini-cli`**（`@google/gemini-cli`）：必装便携版 Node.js LTS（`>=20`）；支持 Windows / macOS / Linux；写入 `~/.gemini/settings.json` 与 `~/.gemini/.env`（`GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`、`GEMINI_MODEL`），内置原生 Gemini `/v1beta/models` + `generateContent` 探活及 Google 官方 OAuth / API Key 无损切换。
+- **推荐依赖（Windows 按需独立托管，不阻塞主程序安装与启动）**：
+  - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`）。
+- **运行平台**：
+  - **Windows 10/11**（`amd64` / `arm64`）：原生 WebView2 图形工作台 + CLI。
+  - **macOS 与 Linux 服务器**（`amd64` / `arm64`）：免 root 无头/终端 CLI，支持便携版 Node.js `.tar.gz` 与受管围栏块（`~/.zshrc`、`~/.bashrc`、`~/.profile`）PATH 持久化及零残留卸载。
 - **零内置商业渠道**：完全中立，由用户自行输入 API BaseURL 与 API Key。
 
 ## 快速开始
 
-### 方式一：PowerShell 一键安装（推荐）
+### 方式一：macOS 与 Linux 一键安装（免 root CLI）
+
+```sh
+curl -fsSL https://get.dingjiai.com/install.sh | sh
+```
+
+适用于 macOS（Apple Silicon / Intel）与 Linux 服务器（`amd64` / `arm64`），全程无需 `sudo` / `root`。自动下载对应架构单文件并强校验 64 位 SHA-256，安装至 `~/Library/Application Support/agent-onboard/bin`（macOS）或 `~/.config/agent-onboard/bin`（Linux），幂等写入可完整卸载的 `# >>> agent-onboard >>>` PATH 围栏块后自动拉起交互主菜单（CI 静默安装可传 `--no-launch`）。
+
+### 方式二：Windows PowerShell 一键安装（推荐）
 
 ```powershell
 irm https://get.dingjiai.com | iex
@@ -80,11 +91,12 @@ $env:AGENT_ONBOARD_API_KEY = "sk-..."
 curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/install.ps1 | Out-String | iex
 ```
 
-### 方式二：直接下载 `.zip` 压缩包或 `.exe` 可执行文件
+### 方式三：直接下载单文件或 `.zip` 压缩包
 
-1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应架构的文件：
-   - **普通 64 位 Windows（Intel / AMD）**：直接下载 `agent-onboard.exe`（或压缩包 `agent-onboard-x64.zip`）
-   - **ARM64 Windows（骁龙 / ARM64）**：下载 `agent-onboard-arm64.exe`（或压缩包 `agent-onboard-arm64.zip`）
+1. 前往 [GitHub Releases](https://github.com/dingjiai/agent-onboard/releases) 下载对应平台文件：
+   - **Windows**：`agent-onboard.exe` / `agent-onboard-x64.zip`（`amd64`）、`agent-onboard-arm64.exe` / `agent-onboard-arm64.zip`（`arm64`）
+   - **macOS**：`agent-onboard-darwin-arm64`（Apple Silicon）、`agent-onboard-darwin-amd64`（Intel）
+   - **Linux**：`agent-onboard-linux-amd64`、`agent-onboard-linux-arm64`
 2. 解压到普通文件夹后直接双击 `agent-onboard.exe`（自动打开图形工作台），或在 PowerShell 中运行：
 
 ```powershell
@@ -103,15 +115,15 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | --- | --- |
 | `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开中英双语模块化主菜单（`--cli` 强制终端模式） |
 | `agent-onboard gui` | 显式启动本地回环 Web GUI 工作台 |
-| `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、Git、PowerShell 7、Windows Terminal、`codex-cli`、`codex-app` 与 `claude-cli`；支持简写 `codex\|claude`，兼容 `--agent`） |
+| `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、`codex-cli`、`codex-app`、`claude-cli`、`gemini-cli` 与 Windows 可选组件；支持简写 `codex\|claude\|gemini`，兼容 `--agent`） |
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | 按目标配方并发竞速安装必装依赖（便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude`，兼容 `--agent`） |
-| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin` 强制重登、`codex-cli` 支持 `--device-auth`、`--prepare-only` 仅清理第三方路由） |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`；支持简写 `codex\|claude`，兼容 `--agent`） |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
-| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | 优选 `wt.exe` + `pwsh.exe` 启动桌面 `AI-Workspace` 终端，或直接拉起 `codex-app` 桌面端 |
-| `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|gemini-cli]` | 按目标配方并发竞速安装必装依赖（便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude\|gemini`，兼容 `--agent`） |
+| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|gemini-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|gemini-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|gemini-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
+| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|gemini-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
+| `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|gemini-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
 
@@ -135,7 +147,7 @@ internal/
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
   engine/                  单轨 catalog 驱动工作流编排（probe/inspect/doctor/install/login/configure/verify/uninstall/update/菜单）
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
-  agents/{codex,claude}/   扁平一等公民目标实现（codex-cli / codex-app 共享 CodexWriter 与 AuthScope；claude-cli 支持 Git Bash 双向同步）
+  agents/{codex,claude,gemini}/ 扁平一等公民目标实现（codex-cli / codex-app / claude-cli / gemini-cli）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
   config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、不可变 .bak 备份与原子提交
   profile/                 本机 0600 私密 API Key 保险箱（<AppHome>/profiles/<auth_scope>.json），支撑 <10ms 无损切换
@@ -147,7 +159,7 @@ internal/
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、v3 扁平 Targets + Runtimes 状态存储与磁盘重建
   i18n/                    无状态中英双语（zh-CN / en）自动检测与文案目录
   ui/, fsutil/, redact/    中英双语终端交互与 UserError、原子写/文件锁/目录围栏、全仓唯一脱敏底座
-scripts/, web/, winres/    引导脚本 install.ps1、发布/R2 脚本、Cloudflare Worker 边缘分流、test-delivery.ps1、PE 资源
+scripts/, web/, winres/    引导脚本 install.ps1 与 install.sh、发布/R2 脚本、Cloudflare Worker 边缘分流、test-delivery.ps1、PE 资源
 ```
 
 ## 本地开发与测试
