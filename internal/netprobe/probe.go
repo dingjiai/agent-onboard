@@ -208,7 +208,7 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 				Cause: i18n.Tf("接口地址 %q 使用未加密的公网 http:// 协议，直接请求会导致 API Key 在公网明文暴露。", "Endpoint %q uses unencrypted public http://, which would expose your API Key in plaintext.", normBase),
 				Fix: []string{
 					i18n.T("请将接口地址改为 https:// 加密地址（推荐）。", "Switch the Base URL to https:// (recommended)."),
-					i18n.T("若确需在受控测试环境检测公网明文 HTTP 接口，请传入 --allow-insecure-http。", "If plaintext HTTP is strictly required in a controlled test environment, pass --allow-insecure-http."),
+					i18n.T("若确需在受控测试环境检测公网明文 HTTP 接口，请在命令行运行 agent-onboard verify --allow-insecure-http。", "If plaintext HTTP is strictly required in a controlled test environment, run agent-onboard verify --allow-insecure-http from the CLI."),
 				},
 			}
 		}

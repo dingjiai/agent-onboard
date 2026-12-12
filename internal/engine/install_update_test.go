@@ -1123,3 +1123,99 @@ func TestFetchManifestFromMirrorsNoDuplicateErrorDetail(t *testing.T) {
 		t.Fatalf("expected no duplicate parenthetical wrap in rendered error, got:\n%s", rendered)
 	}
 }
+
+func TestRunInstallWithOptionsHotUpdatesManagedCLIWithoutUpgradingCompatibleNode(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	appHome := t.TempDir()
+	fakeUserBin := t.TempDir()
+	fakeNpm := filepath.Join(fakeUserBin, "npm")
+	if runtime.GOOS == "windows" {
+		fakeNpm = filepath.Join(fakeUserBin, "npm.cmd")
+	}
+	if err := os.WriteFile(fakeNpm, []byte("@echo off\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Setenv("PATH", fakeUserBin+string(os.PathListSeparator)+origPath)
+
+	managedCodexDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexBin := filepath.Join(managedCodexDir, "codex.cmd")
+	if err := os.WriteFile(codexBin, []byte("@echo off\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var nodeDownloadHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/node/index.json":
+			nodeDownloadHits.Add(1)
+			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip"]}]`))
+		case "/npm/@openai/codex/latest":
+			_, _ = w.Write([]byte(`{"version":"0.119.0","engines":{"node":">=18.0.0"}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	var (
+		installedVer string
+		curVer       = "0.118.0"
+		out, errOut  bytes.Buffer
+	)
+	goodOS := detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true}
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.2.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.HTTPClient = srv.Client()
+		e.NodeMirrorBase = srv.URL + "/node"
+		e.NpmRegistry = srv.URL + "/npm/"
+		e.ProxyOverride = &direct
+		e.PathStore = &memPathStore{val: fakeUserBin}
+		e.MachinePathStore = &memPathStore{}
+		e.DetectOpts = &detect.Options{
+			AppHome:        appHome,
+			MirrorCheckURL: srv.URL + "/npm/",
+			HTTPClient:     srv.Client(),
+			OSOverride:     &goodOS,
+			FreeDiskFn:     func(string) (uint64, error) { return 10 * 1024 * 1024 * 1024, nil },
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				switch name {
+				case "node":
+					return filepath.Join(fakeUserBin, "node"), "v20.11.0", true
+				case "codex":
+					return codexBin, curVer, true
+				}
+				return "", "", false
+			},
+		}
+		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "@openai/codex@0.119.0") {
+				installedVer = "0.119.0"
+				curVer = "0.119.0"
+				return "added 1 package", nil
+			}
+			if strings.Contains(joined, "--version") {
+				return curVer + "\n", nil
+			}
+			return "ok", nil
+		}
+	})
+
+	if _, err := eng.RunInstallWithOptions(context.Background(), InstallOptions{Agent: "codex"}); err != nil {
+		t.Fatalf("RunInstallWithOptions(codex hot update): %v", err)
+	}
+	if installedVer != "0.119.0" {
+		t.Fatalf("expected managed codex hot-updated to 0.119.0, got installedVer=%q\nout:\n%s", installedVer, out.String())
+	}
+	if nodeDownloadHits.Load() != 0 {
+		t.Fatalf("expected 0 portable node mirror hits when external Node v20.11.0 is compatible, got %d", nodeDownloadHits.Load())
+	}
+}

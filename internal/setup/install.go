@@ -284,8 +284,10 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 			}
 		}
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
-			allowHotUpdate: false,
-			manageNodeDep:  true,
+			allowHotUpdate:        true,
+			manageNodeDep:         true,
+			upgradeCompatibleNode: false,
+			bestEffortCLIUpdate:   true,
 		})
 		return err
 	})
@@ -326,8 +328,10 @@ func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, r
 }
 
 type npmInstallPolicy struct {
-	allowHotUpdate bool
-	manageNodeDep  bool
+	allowHotUpdate        bool
+	manageNodeDep         bool
+	upgradeCompatibleNode bool
+	bestEffortCLIUpdate   bool
 }
 
 func (r *Runner) installNpmTargetLocked(
@@ -428,7 +432,7 @@ func (r *Runner) installNpmTargetLocked(
 
 		lowOS := strings.ToLower(strings.TrimSpace(targetOS))
 		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
-		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && canManageNodeOS {
+		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.upgradeCompatibleNode && canManageNodeOS {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
 				targetNodeVer := nodeSpec.PinnedVersion
 				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -509,26 +513,30 @@ func (r *Runner) installNpmTargetLocked(
 		return rep, det, detail, true, nil
 	}
 
+	alreadyLoggedUpToDate := false
 	if policy.allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
 			item := r.updateManagedNpmCLI(ctx, adapter, dlClient, proxyCfg, st, policy.manageNodeDep)
-			if item.Error != nil {
+			if item.Error != nil && (!policy.bestEffortCLIUpdate || item.Available) {
 				return rep, det, "", false, item.Error
 			}
-			if item.Updated {
+			if item.Error == nil && item.Updated {
 				det.Version = item.RemoteVersion
 				return rep, det, i18n.T("已增量更新至 ", "Updated to ") + item.RemoteVersion, false, nil
 			}
 			if !item.Available {
-				ver := catalog.NormalizeVersion(item.CurrentVersion)
-				if ver == "" {
-					ver = catalog.NormalizeVersion(det.Version)
+				if !policy.bestEffortCLIUpdate {
+					ver := catalog.NormalizeVersion(item.CurrentVersion)
+					if ver == "" {
+						ver = catalog.NormalizeVersion(det.Version)
+					}
+					detail := i18n.T("已是最新版本", "Already up to date")
+					if ver != "" {
+						detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+					}
+					return rep, det, detail, true, nil
 				}
-				detail := i18n.T("已是最新版本", "Already up to date")
-				if ver != "" {
-					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
-				}
-				return rep, det, detail, true, nil
+				alreadyLoggedUpToDate = item.Error == nil
 			}
 		}
 	}
@@ -608,7 +616,9 @@ func (r *Runner) installNpmTargetLocked(
 			}
 			r.warnBinaryShadowing(meta.BinaryName, binDir, machineStore, userStore)
 		}
-		r.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", meta.DisplayName, det.Version))
+		if !alreadyLoggedUpToDate {
+			r.UI.OK(i18n.Tf("本机已安装 %s：%s", "%s is already installed: %s", meta.DisplayName, det.Version))
+		}
 	}
 
 	if det.InstallNotice != nil && strings.TrimSpace(det.InstallNotice.Detail) != "" {

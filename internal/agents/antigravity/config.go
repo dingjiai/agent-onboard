@@ -408,10 +408,16 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	settings["modelProvider"] = providerValueGemini
+	_, hadModel := settings["model"]
+	createdKeys := []string{"modelProvider"}
 	if norm.Model != "" {
 		settings["model"] = norm.Model
+		createdKeys = append(createdKeys, "model")
 	} else {
 		delete(settings, "model")
+		if hadModel {
+			createdKeys = append(createdKeys, "model")
+		}
 	}
 	onb, origOnb, onbExisted, err := w.readOnboarding()
 	if err != nil {
@@ -436,7 +442,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	files := []config.StagedWrite{
-		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedPaths: sRes.CreatedPaths},
+		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedKeys: createdKeys, CreatedPaths: sRes.CreatedPaths},
 		{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
 	}
 	if oRes.Modified {
@@ -484,7 +490,7 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 		if mErr != nil {
 			return nil, mErr
 		}
-		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw})
+		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw, CreatedKeys: []string{"modelProvider"}})
 	}
 	if envExisted {
 		staged = append(staged, config.StagedWrite{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: true, Delete: true})

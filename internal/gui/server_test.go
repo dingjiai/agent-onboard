@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2113,5 +2115,59 @@ func TestGUICodexCatalogModelsEndpoint(t *testing.T) {
 	}
 	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
 		t.Fatalf("expected onboard-models.json deleted on empty catalog_models, err=%v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGUITestConfigBlocksPublicPlaintextHTTP(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+
+	var logBuf bytes.Buffer
+	srv.eng.UI = ui.NewPrinter(strings.NewReader(""), &logBuf, &logBuf)
+
+	var networkHits atomic.Int32
+	srv.eng.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			networkHits.Add(1)
+			return nil, errors.New("unexpected outbound HTTP request")
+		}),
+	}
+
+	secret := "sk-public-plaintext-must-not-leak-987654"
+	payload, _ := json.Marshal(map[string]any{
+		"target_id": "codex-cli",
+		"base_url":  "http://relay.example.com/v1",
+		"api_key":   secret,
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/test", bytes.NewReader(payload))
+	req.Header.Set(sessionHeaderName, srv.Token())
+	req.Header.Set("Origin", srv.BaseURL())
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/test: %v", err)
+	}
+	defer resp.Body.Close()
+
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read /api/test body: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rawBody, &out); err != nil {
+		t.Fatalf("decode /api/test response: %v (raw=%s)", err, string(rawBody))
+	}
+	if out["ok"] != false || out["code"] != "insecure_http_required" {
+		t.Fatalf("expected ok=false and code=insecure_http_required, got %+v", out)
+	}
+	if networkHits.Load() != 0 {
+		t.Fatalf("expected 0 outbound network requests for blocked public HTTP, got %d", networkHits.Load())
+	}
+	if strings.Contains(string(rawBody), secret) || strings.Contains(logBuf.String(), secret) {
+		t.Fatalf("plaintext secret leaked in response or logs")
 	}
 }

@@ -236,3 +236,133 @@ func TestAntigravityPresetsAndOnboardingBackupRestore(t *testing.T) {
 		t.Fatalf("expected settings.json restored to original user state, got: %s", string(finalSet))
 	}
 }
+
+func TestAntigravityNonForceRestoreClearsRoutingKeysAndPrepOfficialLogin(t *testing.T) {
+	t.Run("NoInitialSettingsFile", func(t *testing.T) {
+		reg, proc := map[string]string{}, map[string]string{}
+		ops := envOps{
+			get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
+			set:       func(k, v string) error { reg[k] = v; return nil },
+			del:       func(k string) error { delete(reg, k); return nil },
+			setProc:   func(k, v string) { proc[k] = v },
+			unsetProc: func(k string) { delete(proc, k) },
+			broadcast: func() {},
+		}
+		origOps := syncEnvOpsHook
+		t.Cleanup(func() { syncEnvOpsHook = origOps })
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(k string) (string, bool) { v, ok := proc[k]; return v, ok }, nil))
+		syncEnvOpsHook = &ops
+
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		if _, err := w.Write(config.WriteOptions{
+			APIKey:  "AIzaSyRestoreNoInit01234567890123456",
+			BaseURL: "https://gw.example.com",
+			Model:   "gemini-2.5-pro",
+		}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore(Force=false): %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, settingsFileName)); !os.IsNotExist(err) {
+			t.Fatalf("expected settings.json removed on non-force restore, stat err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, envFileName)); !os.IsNotExist(err) {
+			t.Fatalf("expected .agent-onboard.env removed on non-force restore, stat err=%v", err)
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth: %v", err)
+		}
+		if st.State != config.CredUnconfigured {
+			t.Fatalf("InspectAuth state = %q (conflict=%q), want %q", st.State, st.ConflictReason, config.CredUnconfigured)
+		}
+	})
+
+	t.Run("ExistingSettingsPreservesUserKeys", func(t *testing.T) {
+		reg, proc := map[string]string{}, map[string]string{}
+		ops := envOps{
+			get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
+			set:       func(k, v string) error { reg[k] = v; return nil },
+			del:       func(k string) error { delete(reg, k); return nil },
+			setProc:   func(k, v string) { proc[k] = v },
+			unsetProc: func(k string) { delete(proc, k) },
+			broadcast: func() {},
+		}
+		origOps := syncEnvOpsHook
+		t.Cleanup(func() { syncEnvOpsHook = origOps })
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(k string) (string, bool) { v, ok := proc[k]; return v, ok }, nil))
+		syncEnvOpsHook = &ops
+
+		dir := t.TempDir()
+		initSettings := "{\n  \"trustedWorkspaces\": [\"D:\\\\keep\"]\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(initSettings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewWriter(dir)
+		if _, err := w.Write(config.WriteOptions{
+			APIKey:  "AIzaSyRestoreKeepUser012345678901234",
+			BaseURL: DefaultBaseURL,
+			Model:   "gemini-2.5-pro",
+		}); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore(Force=false): %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, settingsFileName))
+		if err != nil {
+			t.Fatalf("read restored settings.json: %v", err)
+		}
+		got := string(raw)
+		if strings.Contains(got, `"modelProvider"`) || strings.Contains(got, `"model"`) {
+			t.Fatalf("expected modelProvider and model removed on non-force restore, got:\n%s", got)
+		}
+		if !strings.Contains(got, `D:\\keep`) {
+			t.Fatalf("expected user trustedWorkspaces preserved, got:\n%s", got)
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth: %v", err)
+		}
+		if st.State == config.CredConflict {
+			t.Fatalf("InspectAuth must not report CredConflict after restore: %+v", st)
+		}
+	})
+
+	t.Run("PrepareOfficialLoginRestoresInitialModelProvider", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(string, string, string, bool) error { return nil }))
+
+		dir := t.TempDir()
+		initSettings := "{\n  \"modelProvider\": \"gemini\",\n  \"trustedWorkspaces\": [\"D:\\\\keep\"]\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(initSettings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewWriter(dir)
+		if _, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN"}); err != nil {
+			t.Fatalf("ApplyPresets: %v", err)
+		}
+		if _, err := w.PrepareOfficialLogin(); err != nil {
+			t.Fatalf("PrepareOfficialLogin: %v", err)
+		}
+		midRaw, _ := os.ReadFile(filepath.Join(dir, settingsFileName))
+		if strings.Contains(string(midRaw), `"modelProvider"`) {
+			t.Fatalf("expected PrepareOfficialLogin to clear modelProvider, got:\n%s", string(midRaw))
+		}
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore(Force=false): %v", err)
+		}
+		finalRaw, err := os.ReadFile(filepath.Join(dir, settingsFileName))
+		if err != nil {
+			t.Fatalf("read restored settings.json: %v", err)
+		}
+		got := string(finalRaw)
+		if !strings.Contains(got, `"modelProvider": "gemini"`) || !strings.Contains(got, `D:\\keep`) {
+			t.Fatalf("expected initial modelProvider and user key restored, got:\n%s", got)
+		}
+		if strings.Contains(got, `"notifications"`) {
+			t.Fatalf("expected managed preset removed on restore, got:\n%s", got)
+		}
+	})
+}

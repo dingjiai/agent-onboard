@@ -159,8 +159,10 @@ func (r *Runner) installComponentLocked(
 	}
 
 	updatedRep, updatedDet, detail, skipped, iErr := r.installNpmTargetLocked(ctx, adapter, rep, det, npmInstallPolicy{
-		allowHotUpdate: true,
-		manageNodeDep:  manageNodeDep,
+		allowHotUpdate:        true,
+		manageNodeDep:         manageNodeDep,
+		upgradeCompatibleNode: manageNodeDep,
+		bestEffortCLIUpdate:   false,
 	})
 	if iErr != nil {
 		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: iErr.Error()}, updatedRep, updatedDet, iErr

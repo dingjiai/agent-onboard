@@ -911,12 +911,11 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:             catalog.ResolveAlias(req.TargetID),
-		BaseURL:           req.BaseURL,
-		APIKey:            req.APIKey,
-		Model:             req.Model,
-		AuthMode:          req.AuthMode,
-		AllowInsecureHTTP: true,
+		Agent:    catalog.ResolveAlias(req.TargetID),
+		BaseURL:  req.BaseURL,
+		APIKey:   req.APIKey,
+		Model:    req.Model,
+		AuthMode: req.AuthMode,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.TestConfigDirect(r.Context(), directReq)
