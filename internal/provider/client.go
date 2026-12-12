@@ -563,26 +563,10 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 		return nil, err
 	}
 	meta := ProtocolMeta[ProtocolGeminiGenerateContent]
-	selectFn := opts.SelectModel
-	if selectFn == nil {
-		selectFn = firstNonEmptyModel
-	}
-	fallback := strings.TrimSpace(opts.FallbackModel)
-	if fallback == "" {
-		fallback = meta.DefaultModel
-	}
-
 	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
 	probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
-		HTTPClient:  httpClient,
-		ProxyConfig: opts.ProxyConfig,
-		Timeout:     defaultHTTPTimeout,
-		Method:      http.MethodGet,
-		Endpoint:    endpoint,
-		Headers: map[string]string{
-			"x-goog-api-key": key,
-		},
-		Secrets: []string{key},
+		HTTPClient: httpClient, ProxyConfig: opts.ProxyConfig, Timeout: defaultHTTPTimeout,
+		Method: http.MethodGet, Endpoint: endpoint, Headers: map[string]string{"x-goog-api-key": key}, Secrets: []string{key},
 	})
 	if reqErr != nil {
 		return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
@@ -592,10 +576,8 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 			return nil, buildUnauthorizedError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID)
 		}
 		return nil, ClassifyHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
-			Endpoint: endpoint,
-			DefaultFixes: []string{
-				i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta)."),
-			},
+			Endpoint:     endpoint,
+			DefaultFixes: []string{i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta).")},
 		})
 	}
 	models, parseErr := parseGeminiModels(probeRes.Body)
@@ -606,21 +588,23 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 			Fix:   []string{i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta).")},
 		}
 	}
-
 	selected := strings.TrimSpace(opts.RequestedModel)
 	if selected == "" {
-		selected = selectFn(models)
+		if opts.SelectModel != nil {
+			selected = opts.SelectModel(models)
+		} else {
+			selected = firstNonEmptyModel(models)
+		}
 	}
 	if selected == "" {
-		selected = fallback
+		selected = strings.TrimSpace(opts.FallbackModel)
+		if selected == "" {
+			selected = meta.DefaultModel
+		}
 	}
 	return &ModelsResult{
-		ResolvedBaseURL:         base,
-		URLCorrected:            strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/") != base,
-		AuthMode:                AuthModeXAPIKey,
-		Models:                  models,
-		SelectedModel:           selected,
-		ModelsEndpointAvailable: true,
+		ResolvedBaseURL: base, URLCorrected: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/") != base,
+		AuthMode: AuthModeXAPIKey, Models: models, SelectedModel: selected, ModelsEndpointAvailable: true,
 	}, nil
 }
 
@@ -637,29 +621,26 @@ func parseGeminiModels(body []byte) ([]string, error) {
 	var out []string
 	seen := map[string]struct{}{}
 	for _, m := range payload.Models {
-		if len(m.SupportedGenerationMethods) > 0 {
-			supportsGen := false
-			for _, method := range m.SupportedGenerationMethods {
-				if strings.EqualFold(strings.TrimSpace(method), "generateContent") {
-					supportsGen = true
-					break
-				}
-			}
-			if !supportsGen {
-				continue
-			}
-		}
-		id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Name), "models/"))
-		if id == "" {
+		if len(m.SupportedGenerationMethods) > 0 && !slicesContainsFold(m.SupportedGenerationMethods, "generateContent") {
 			continue
 		}
-		if _, dup := seen[id]; dup {
-			continue
+		if id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")); id != "" {
+			if _, dup := seen[id]; !dup {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
 		}
-		seen[id] = struct{}{}
-		out = append(out, id)
 	}
 	return out, nil
+}
+
+func slicesContainsFold(list []string, target string) bool {
+	for _, item := range list {
+		if strings.EqualFold(strings.TrimSpace(item), target) {
+			return true
+		}
+	}
+	return false
 }
 
 func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {

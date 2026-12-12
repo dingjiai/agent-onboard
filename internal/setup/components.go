@@ -205,6 +205,7 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 		AppHome:    r.AppHome,
 		TargetOS:   r.targetOS(nil),
 		TargetArch: r.targetArch(),
+		IsMusl:     install.DetectLinuxMusl(),
 		HTTPClient: r.httpClientFor(0, proxyCfg),
 		PathStore:  r.PathStore,
 	})

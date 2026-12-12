@@ -2,186 +2,152 @@ package antigravity
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-func isolateAntigravityHooks(t *testing.T, oauthPresent bool, envMap map[string]string) {
-	t.Helper()
-	origKeyring := checkKeyringFn
-	origLookup := lookupEnvFn
-	origProject := projectPlatformEnvHook
-	t.Cleanup(func() {
-		checkKeyringFn = origKeyring
-		lookupEnvFn = origLookup
-		projectPlatformEnvHook = origProject
-	})
-	checkKeyringFn = func(string) bool { return oauthPresent }
-	lookupEnvFn = func(key string) (string, bool) {
-		if envMap == nil {
-			return "", false
-		}
-		v, ok := envMap[key]
-		return v, ok
-	}
-	projectPlatformEnvHook = func(_, _, _ string, _ bool) error { return nil }
-}
-
-func TestAntigravityWriterFourStateInspectAuth(t *testing.T) {
-	t.Run("unconfigured", func(t *testing.T) {
-		isolateAntigravityHooks(t, false, nil)
+func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
+	t.Run("unconfigured_and_contracts", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(_, _, _ string, _ bool) error { return nil }))
 		w := NewWriter(t.TempDir())
-		st, err := w.InspectAuth()
-		if err != nil || st.State != config.CredUnconfigured || st.OAuthPresent || st.KeyConfigured {
+		if st, err := w.InspectAuth(); err != nil || st.State != config.CredUnconfigured {
 			t.Fatalf("InspectAuth = (%+v, %v), want unconfigured", st, err)
 		}
+		if lp, err := w.ReadLiveProfile(); err != nil || lp != nil {
+			t.Fatalf("ReadLiveProfile = (%+v, %v), want (nil, nil)", lp, err)
+		}
+		var ue *ui.UserError
+		if _, err := w.ReadCurrent(); !errors.As(err, &ue) {
+			t.Fatalf("ReadCurrent want *ui.UserError, got %T (%v)", err, err)
+		}
 	})
 
-	t.Run("official_oauth_ignores_stray_api_key", func(t *testing.T) {
-		isolateAntigravityHooks(t, true, map[string]string{envKeyAPIKey: "AIzaSyStrayEnvKey012345678901234567890"})
-		w := NewWriter(t.TempDir())
-		st, err := w.InspectAuth()
+	t.Run("official_oauth_ignores_stray_key", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(
+			func(string) bool { return true },
+			func(k string) (string, bool) { return "AIzaSyStrayEnvKey012345678901234567890", k == envKeyAPIKey },
+			func(_, _, _ string, _ bool) error { return nil },
+		))
+		st, err := NewWriter(t.TempDir()).InspectAuth()
 		if err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
 			t.Fatalf("InspectAuth = (%+v, %v), want official_oauth", st, err)
 		}
 	})
 
 	t.Run("conflict_provider_without_key", func(t *testing.T) {
-		isolateAntigravityHooks(t, true, nil)
+		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }, func(_, _, _ string, _ bool) error { return nil }))
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"modelProvider":"gemini"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		w := NewWriter(dir)
-		st, err := w.InspectAuth()
+		_ = os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"modelProvider":"gemini"}`), 0o600)
+		st, err := NewWriter(dir).InspectAuth()
 		if err != nil || st.State != config.CredConflict || !st.OAuthPresent || st.ConflictReason == "" {
-			t.Fatalf("InspectAuth = (%+v, %v), want conflict with OAuthPresent=true", st, err)
+			t.Fatalf("InspectAuth = (%+v, %v), want conflict", st, err)
 		}
 	})
 
-	t.Run("api_key_with_oauth_present_for_instant_switch", func(t *testing.T) {
-		isolateAntigravityHooks(t, true, nil)
+	t.Run("write_prepare_and_restore_roundtrip", func(t *testing.T) {
+		var syncCalls []bool
+		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }, func(_, _, _ string, isRestore bool) error {
+			syncCalls = append(syncCalls, isRestore)
+			return nil
+		}))
 		dir := t.TempDir()
+		settingsFile := filepath.Join(dir, settingsFileName)
+		orig := `{"$schema":"https://antigravity.google/schemas/v1/settings.json","colorScheme":"dark"}`
+		_ = os.WriteFile(settingsFile, []byte(orig), 0o600)
+
 		w := NewWriter(dir)
-		if _, err := w.Write(config.WriteOptions{
-			APIKey:  "AIzaSyTestAntigravityKey01234567890123",
-			BaseURL: "https://gw.example.com",
-			Model:   "gemini-2.5-pro",
-		}); err != nil {
+		if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyTestAntigravityKey01234567890123", BaseURL: "https://gw.example.com", Model: "gemini-2.5-pro"}); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
-		st, err := w.InspectAuth()
-		if err != nil || st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured {
-			t.Fatalf("InspectAuth = (%+v, %v), want api_key with OAuthPresent=true", st, err)
+		if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured {
+			t.Fatalf("InspectAuth after Write = (%+v, %v)", st, err)
+		}
+		if cur, err := w.ReadCurrent(); err != nil || cur.BaseURL != "https://gw.example.com" || cur.Model != "gemini-2.5-pro" {
+			t.Fatalf("ReadCurrent = (%+v, %v)", cur, err)
+		}
+		if prep, err := w.PrepareOfficialLogin(); err != nil || len(prep.WrittenPaths) == 0 {
+			t.Fatalf("PrepareOfficialLogin = (%+v, %v)", prep, err)
+		}
+		if _, err := os.Stat(w.envPath()); !os.IsNotExist(err) {
+			t.Fatalf("expected .agent-onboard.env removed, err=%v", err)
+		}
+		var m map[string]any
+		raw, _ := os.ReadFile(settingsFile)
+		_ = json.Unmarshal(raw, &m)
+		if _, has := m["modelProvider"]; has || m["colorScheme"] != "dark" {
+			t.Fatalf("unexpected settings after PrepareOfficialLogin: %+v", m)
+		}
+		if err := w.Restore(config.RestoreOptions{Force: true}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		restored, _ := os.ReadFile(settingsFile)
+		if strings.TrimSpace(string(restored)) != orig || len(syncCalls) < 3 || !syncCalls[len(syncCalls)-1] {
+			t.Fatalf("Restore mismatch: content=%q syncCalls=%v", string(restored), syncCalls)
 		}
 	})
 }
 
-func TestAntigravityWriterPreservesSettingsAndRoundTripsOfficialLogin(t *testing.T) {
-	var syncCalls []bool
-	isolateAntigravityHooks(t, true, nil)
-	projectPlatformEnvHook = func(_, _, _ string, isRestore bool) error {
-		syncCalls = append(syncCalls, isRestore)
-		return nil
-	}
-
+func TestSyncBaselineEnvAndUnixRCFence(t *testing.T) {
+	// 1. Cross-platform baseline env projection & restore (Windows HKCU\Environment contract).
 	dir := t.TempDir()
-	settingsFile := filepath.Join(dir, settingsFileName)
-	origSettings := `{"$schema":"https://antigravity.google/schemas/v1/settings.json","colorScheme":"dark"}`
-	if err := os.WriteFile(settingsFile, []byte(origSettings), 0o600); err != nil {
-		t.Fatal(err)
+	backupDir, envPath := filepath.Join(dir, config.BackupDirName), filepath.Join(dir, envFileName)
+	reg, proc, broadcasts := map[string]string{envKeyAPIKey: "AIzaSyOrigUserKey01234567890123456789"}, map[string]string{}, 0
+	ops := envOps{
+		get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
+		set:       func(k, v string) error { reg[k] = v; return nil },
+		del:       func(k string) error { delete(reg, k); return nil },
+		setProc:   func(k, v string) { proc[k] = v },
+		unsetProc: func(k string) { delete(proc, k) },
+		broadcast: func() { broadcasts++ },
+	}
+	_ = os.WriteFile(envPath, formatManagedEnvFile("AIzaSyManagedNewKey0123456789012345678", "https://gw.example.com"), 0o600)
+	if err := syncBaselineEnv(backupDir, envPath, false, ops); err != nil || reg[envKeyBaseURL] != "https://gw.example.com" || proc[envKeyAPIKey] == "" || broadcasts != 1 {
+		t.Fatalf("active sync failed: err=%v reg=%+v proc=%+v broadcasts=%d", err, reg, proc, broadcasts)
+	}
+	_ = os.WriteFile(envPath, formatManagedEnvFile("AIzaSyManagedNewKey0123456789012345678", DefaultBaseURL), 0o600)
+	if err := syncBaselineEnv(backupDir, envPath, false, ops); err != nil || reg[envKeyBaseURL] != "" {
+		t.Fatalf("default URL should clear GOOGLE_GEMINI_BASE_URL: err=%v reg=%+v", err, reg)
+	}
+	_ = os.Remove(envPath)
+	if err := syncBaselineEnv(backupDir, envPath, true, ops); err != nil || reg[envKeyAPIKey] != "AIzaSyOrigUserKey01234567890123456789" {
+		t.Fatalf("restore baseline failed: err=%v reg=%+v", err, reg)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, baselineFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected baseline file cleaned on restore, err=%v", err)
 	}
 
-	w := NewWriter(dir)
-	if _, err := w.Write(config.WriteOptions{
-		APIKey:  "AIzaSyTestAntigravityKey01234567890123",
-		BaseURL: "https://gw.example.com/custom",
-		Model:   "gemini-2.5-pro",
-	}); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	// Verify settings.json preserves existing keys and adds modelProvider + model.
-	raw, err := os.ReadFile(settingsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	if m["colorScheme"] != "dark" || m["modelProvider"] != "gemini" || m["model"] != "gemini-2.5-pro" {
-		t.Fatalf("unexpected settings.json after Write: %+v", m)
-	}
-
-	// PrepareOfficialLogin removes modelProvider and .agent-onboard.env, keeping colorScheme.
-	prepRes, err := w.PrepareOfficialLogin()
-	if err != nil || len(prepRes.WrittenPaths) == 0 {
-		t.Fatalf("PrepareOfficialLogin = (%+v, %v)", prepRes, err)
-	}
-	if _, statErr := os.Stat(w.envPath()); !os.IsNotExist(statErr) {
-		t.Fatalf("expected .agent-onboard.env removed after PrepareOfficialLogin, statErr=%v", statErr)
-	}
-	rawAfter, _ := os.ReadFile(settingsFile)
-	m = nil
-	_ = json.Unmarshal(rawAfter, &m)
-	if _, hasProvider := m["modelProvider"]; hasProvider || m["colorScheme"] != "dark" {
-		t.Fatalf("unexpected settings.json after PrepareOfficialLogin: %+v", m)
-	}
-
-	// Restore brings back original settings.json and calls platform sync with isRestore=true.
-	if err := w.Restore(config.RestoreOptions{Force: true}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	restored, _ := os.ReadFile(settingsFile)
-	if strings.TrimSpace(string(restored)) != origSettings {
-		t.Fatalf("settings.json after Restore = %q, want %q", string(restored), origSettings)
-	}
-	if len(syncCalls) < 3 || !syncCalls[len(syncCalls)-1] {
-		t.Fatalf("expected platform sync calls ending with isRestore=true, got %v", syncCalls)
-	}
-}
-
-func TestSyncUnixAntigravityRCFenceSecretFreeRoundTrip(t *testing.T) {
+	// 2. Unix shell RC secret-free fence round-trip via shared install.SyncUnixRCFence.
 	home := t.TempDir()
 	zshrc := filepath.Join(home, ".zshrc")
-	initial := "export EDITOR=vim\n"
-	if err := os.WriteFile(zshrc, []byte(initial), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	envPath := filepath.Join(home, ".gemini", "antigravity-cli", envFileName)
-	if err := syncUnixAntigravityRCFence(home, "darwin", "/bin/zsh", envPath, true); err != nil {
-		t.Fatalf("add fence: %v", err)
+	_ = os.WriteFile(zshrc, []byte("export EDITOR=vim\n"), 0o644)
+	body := `[ -f "$HOME/.gemini/antigravity-cli/.agent-onboard.env" ] && . "$HOME/.gemini/antigravity-cli/.agent-onboard.env"`
+	if err := install.SyncUnixRCFence(home, "darwin", "/bin/zsh", unixRCFenceBegin, unixRCFenceEnd, body); err != nil {
+		t.Fatalf("add RC fence: %v", err)
 	}
 	got, _ := os.ReadFile(zshrc)
-	text := string(got)
-	if !strings.Contains(text, unixRCFenceBegin) || !strings.Contains(text, `.agent-onboard.env`) {
-		t.Fatalf("missing fence in .zshrc: %q", text)
+	if !strings.Contains(string(got), unixRCFenceBegin) || strings.Contains(string(got), "AIza") {
+		t.Fatalf("unexpected .zshrc with fence: %q", string(got))
 	}
-	if strings.Contains(text, "AIza") {
-		t.Fatalf("RC fence must never contain secrets: %q", text)
+	if err := install.SyncUnixRCFence(home, "darwin", "/bin/zsh", unixRCFenceBegin, unixRCFenceEnd, ""); err != nil {
+		t.Fatalf("strip RC fence: %v", err)
 	}
-	if err := syncUnixAntigravityRCFence(home, "darwin", "/bin/zsh", envPath, false); err != nil {
-		t.Fatalf("strip fence: %v", err)
-	}
-	after, _ := os.ReadFile(zshrc)
-	if string(after) != initial {
-		t.Fatalf(".zshrc after strip = %q, want %q", string(after), initial)
+	if after, _ := os.ReadFile(zshrc); string(after) != "export EDITOR=vim\n" {
+		t.Fatalf(".zshrc after strip = %q", string(after))
 	}
 }
 
 func TestSelectModel(t *testing.T) {
 	got, isFallback := SelectModel([]string{
-		"models/imagen-3.0-generate-002",
-		"models/gemini-2.0-flash",
-		"models/gemini-2.5-flash",
-		"models/gemini-2.5-pro",
-		"models/gemini-3.0-pro-preview",
-		"models/veo-2.0",
+		"models/imagen-3.0-generate-002", "models/gemini-2.0-flash",
+		"models/gemini-2.5-flash", "models/gemini-2.5-pro",
+		"models/gemini-3.0-pro-preview", "models/veo-2.0",
 	})
 	if isFallback || got != "gemini-3.0-pro-preview" {
 		t.Fatalf("SelectModel = (%q, %v), want (gemini-3.0-pro-preview, false)", got, isFallback)

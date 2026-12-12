@@ -249,6 +249,11 @@ func sendEnvSettingChangeMessage() {
 }
 
 func broadcastEnvChange() {
+	BroadcastEnvChange()
+}
+
+// BroadcastEnvChange notifies top-level Windows processes that HKCU\Environment changed.
+func BroadcastEnvChange() {
 	callFn := broadcastEnvCallFn
 	if callFn == nil {
 		return
@@ -270,4 +275,50 @@ func broadcastEnvChange() {
 	case <-done:
 	case <-timer.C:
 	}
+}
+
+// GetUserEnvValue reads a string value from HKCU\Environment.
+func GetUserEnvValue(name string) (string, bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer k.Close()
+	val, _, err := k.GetStringValue(name)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+// SetUserEnvValue writes a string value to HKCU\Environment.
+func SetUserEnvValue(name, value string) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	return k.SetStringValue(name, value)
+}
+
+// DeleteUserEnvValue removes a value from HKCU\Environment if present.
+func DeleteUserEnvValue(name string) error {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.SET_VALUE)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer k.Close()
+	if err := k.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	return nil
 }

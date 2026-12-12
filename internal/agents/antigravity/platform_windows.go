@@ -3,9 +3,11 @@
 package antigravity
 
 import (
+	"os"
 	"syscall"
 	"unsafe"
 
+	"github.com/dingjiai/agent-onboard/internal/install"
 	"golang.org/x/sys/windows"
 )
 
@@ -20,7 +22,6 @@ var (
 	procCredFree = modAdvapi32.NewProc("CredFree")
 )
 
-// winCredential mirrors the Windows CREDENTIALW layout up through CredentialBlobSize.
 type winCredential struct {
 	Flags              uint32
 	Type               uint32
@@ -41,8 +42,7 @@ func checkPlatformKeyring(configDir string) bool {
 		return checkKeyringFn(configDir)
 	}
 	if procCredRead.Find() == nil && procCredFree.Find() == nil {
-		targetPtr, err := syscall.UTF16PtrFromString(keyringTargetNameWin32)
-		if err == nil {
+		if targetPtr, err := syscall.UTF16PtrFromString(keyringTargetNameWin32); err == nil {
 			var cred *winCredential
 			r1, _, _ := procCredRead.Call(
 				uintptr(unsafe.Pointer(targetPtr)),
@@ -60,4 +60,18 @@ func checkPlatformKeyring(configDir string) bool {
 		}
 	}
 	return hasNonEmptyOAuthTokenFile(configDir)
+}
+
+func projectPlatformEnv(configDir, backupDir, envPath string, isRestore bool) error {
+	if projectPlatformEnvHook != nil {
+		return projectPlatformEnvHook(configDir, backupDir, envPath, isRestore)
+	}
+	return syncBaselineEnv(backupDir, envPath, isRestore, envOps{
+		get:       install.GetUserEnvValue,
+		set:       install.SetUserEnvValue,
+		del:       install.DeleteUserEnvValue,
+		setProc:   func(k, v string) { _ = os.Setenv(k, v) },
+		unsetProc: func(k string) { _ = os.Unsetenv(k) },
+		broadcast: install.BroadcastEnvChange,
+	})
 }

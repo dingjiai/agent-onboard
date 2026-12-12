@@ -3,7 +3,6 @@ package antigravity
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 var (
@@ -25,20 +25,6 @@ var (
 	projectPlatformEnvHook func(configDir, backupDir, envPath string, isRestore bool) error
 )
 
-// SetTestHooks overrides platform keyring, env lookup, and env projection hooks for isolated tests.
-// Call the returned function (e.g. via t.Cleanup) to restore previous hooks.
-func SetTestHooks(
-	keyringFn func(configDir string) bool,
-	envFn func(key string) (string, bool),
-	projectFn func(configDir, backupDir, envPath string, isRestore bool) error,
-) func() {
-	origKeyring, origLookup, origProject := checkKeyringFn, lookupEnvFn, projectPlatformEnvHook
-	checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = keyringFn, envFn, projectFn
-	return func() {
-		checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = origKeyring, origLookup, origProject
-	}
-}
-
 const (
 	unixRCFenceBegin = "# >>> agent-onboard-antigravity >>>"
 	unixRCFenceEnd   = "# <<< agent-onboard-antigravity <<<"
@@ -46,55 +32,40 @@ const (
 
 var shellDQEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
 
-// AntigravityWriter manages ~/.gemini/antigravity-cli/settings.json and
-// ~/.gemini/antigravity-cli/.agent-onboard.env (0600), projecting managed env vars
-// to HKCU\Environment (Windows) or a secret-free shell RC fence (Unix).
+// SetTestHooks overrides platform keyring, env lookup, and env projection hooks for isolated tests.
+func SetTestHooks(
+	keyringFn func(configDir string) bool,
+	envFn func(key string) (string, bool),
+	projectFn func(configDir, backupDir, envPath string, isRestore bool) error,
+) func() {
+	origK, origL, origP := checkKeyringFn, lookupEnvFn, projectPlatformEnvHook
+	checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = keyringFn, envFn, projectFn
+	return func() { checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = origK, origL, origP }
+}
+
+// AntigravityWriter manages ~/.gemini/antigravity-cli/settings.json and 0600 .agent-onboard.env.
 type AntigravityWriter struct {
 	configDir string
 	backupDir string
 }
 
-// NewWriter creates an AntigravityWriter rooted at configDir (defaults to ~/.gemini/antigravity-cli).
 func NewWriter(configDir string) *AntigravityWriter {
 	dir := strings.TrimSpace(configDir)
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-			dir = filepath.Join(home, ".gemini", "antigravity-cli")
-		}
+		dir, _ = defaultConfigHome()
 	}
-	return &AntigravityWriter{
-		configDir: dir,
-		backupDir: filepath.Join(dir, config.BackupDirName),
-	}
+	return &AntigravityWriter{configDir: dir, backupDir: filepath.Join(dir, config.BackupDirName)}
 }
 
 func (w *AntigravityWriter) ClientID() string { return TargetID }
-
 func (w *AntigravityWriter) settingsPath() string {
 	return filepath.Join(w.configDir, settingsFileName)
 }
-
-func (w *AntigravityWriter) envPath() string {
-	return filepath.Join(w.configDir, envFileName)
-}
-
-func (w *AntigravityWriter) TargetPaths() []string {
-	return []string{w.settingsPath(), w.envPath()}
-}
-
-func (w *AntigravityWriter) BackupDir() string {
-	return w.backupDir
-}
-
+func (w *AntigravityWriter) envPath() string       { return filepath.Join(w.configDir, envFileName) }
+func (w *AntigravityWriter) TargetPaths() []string { return []string{w.settingsPath(), w.envPath()} }
+func (w *AntigravityWriter) BackupDir() string     { return w.backupDir }
 func (w *AntigravityWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) {
 	return nil, nil
-}
-
-func (w *AntigravityWriter) lookupEnv(key string) (string, bool) {
-	if lookupEnvFn != nil {
-		return lookupEnvFn(key)
-	}
-	return os.LookupEnv(key)
 }
 
 func hasNonEmptyOAuthTokenFile(configDir string) bool {
@@ -105,49 +76,34 @@ func hasNonEmptyOAuthTokenFile(configDir string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-func (w *AntigravityWriter) readSettingsMap() (map[string]any, bool, error) {
-	raw, err := os.ReadFile(w.settingsPath())
+func (w *AntigravityWriter) readSettings() (map[string]any, []byte, bool, error) {
+	raw, exists, err := config.ReadOptional(w.settingsPath())
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]any{}, false, nil
-		}
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return map[string]any{}, true, nil
+	if !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]any{}, raw, exists, nil
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
-		return nil, true, fmt.Errorf(i18n.T("解析 Antigravity settings.json 失败：%w", "failed to parse Antigravity settings.json: %w"), err)
-	}
-	if m == nil {
-		m = map[string]any{}
-	}
-	return m, true, nil
+	obj, err := config.ParseJSONObject(raw, "Antigravity settings.json")
+	return obj, raw, exists, err
 }
 
 func readManagedEnvFile(path string) (apiKey, baseURL string, exists bool, err error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", "", false, nil
-		}
-		return "", "", false, err
+	raw, exists, err := config.ReadOptional(path)
+	if err != nil || !exists {
+		return "", "", exists, err
 	}
 	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(line)
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
 		if t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		t = strings.TrimPrefix(t, "export ")
 		k, v, ok := strings.Cut(t, "=")
 		if !ok {
 			continue
 		}
-		k = strings.TrimSpace(k)
 		v = unquoteEnvValue(strings.TrimSpace(v))
-		switch k {
+		switch strings.TrimSpace(k) {
 		case envKeyAPIKey:
 			apiKey = v
 		case envKeyBaseURL:
@@ -159,8 +115,7 @@ func readManagedEnvFile(path string) (apiKey, baseURL string, exists bool, err e
 
 func unquoteEnvValue(v string) string {
 	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		inner := v[1 : len(v)-1]
-		return strings.NewReplacer(`\"`, `"`, `\$`, `$`, "\\`", "`", `\\`, `\`).Replace(inner)
+		return strings.NewReplacer(`\"`, `"`, `\$`, `$`, "\\`", "`", `\\`, `\`).Replace(v[1 : len(v)-1])
 	}
 	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
 		return v[1 : len(v)-1]
@@ -172,126 +127,107 @@ func formatManagedEnvFile(apiKey, baseURL string) []byte {
 	var b strings.Builder
 	b.WriteString("# Managed by agent-onboard (mode 0600). Do not commit.\n")
 	b.WriteString("export " + envKeyAPIKey + `="` + shellDQEscaper.Replace(apiKey) + "\"\n")
-	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if trimmedBase != "" && !strings.EqualFold(trimmedBase, DefaultBaseURL) {
+	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" && !strings.EqualFold(trimmed, DefaultBaseURL) {
 		b.WriteString("export " + envKeyBaseURL + `="` + shellDQEscaper.Replace(baseURL) + "\"\n")
 	}
 	return []byte(b.String())
 }
 
-func (w *AntigravityWriter) effectiveAPIKeyAndBaseURL() (apiKey, baseURL string, managedEnvExists bool, err error) {
-	apiKey, baseURL, managedEnvExists, err = readManagedEnvFile(w.envPath())
+func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, err error) {
+	apiKey, baseURL, _, err = readManagedEnvFile(w.envPath())
 	if err != nil {
-		return "", "", false, err
+		return "", "", err
+	}
+	lookup := os.LookupEnv
+	if lookupEnvFn != nil {
+		lookup = lookupEnvFn
 	}
 	if strings.TrimSpace(apiKey) == "" {
-		if v, ok := w.lookupEnv(envKeyAPIKey); ok && strings.TrimSpace(v) != "" {
+		if v, ok := lookup(envKeyAPIKey); ok {
 			apiKey = strings.TrimSpace(v)
 		}
 	}
 	if strings.TrimSpace(baseURL) == "" {
-		if v, ok := w.lookupEnv(envKeyBaseURL); ok && strings.TrimSpace(v) != "" {
+		if v, ok := lookup(envKeyBaseURL); ok {
 			baseURL = strings.TrimSpace(v)
 		}
 	}
-	return apiKey, baseURL, managedEnvExists, nil
+	return strings.TrimSpace(apiKey), strings.TrimSpace(baseURL), nil
 }
 
-// ReadCurrent reads the active Antigravity API Key configuration from disk/env.
-func (w *AntigravityWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	settings, _, err := w.readSettingsMap()
+// ReadLiveProfile returns the active API key profile or (nil, nil) when not in API Key mode.
+func (w *AntigravityWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
+	settings, _, _, err := w.readSettings()
 	if err != nil {
 		return nil, err
 	}
-	modelProvider, _ := settings["modelProvider"].(string)
-	if !strings.EqualFold(strings.TrimSpace(modelProvider), providerValueGemini) {
-		return nil, errors.New(i18n.T("Antigravity CLI 当前未处于 API Key 模式", "Antigravity CLI is not configured in API Key mode"))
+	provider, _ := settings["modelProvider"].(string)
+	if !strings.EqualFold(strings.TrimSpace(provider), providerValueGemini) {
+		return nil, nil
 	}
-	apiKey, baseURL, _, err := w.effectiveAPIKeyAndBaseURL()
-	if err != nil {
+	apiKey, baseURL, err := w.resolveKeyAndURL()
+	if err != nil || apiKey == "" {
 		return nil, err
 	}
-	if strings.TrimSpace(apiKey) == "" {
-		return nil, errors.New(i18n.T("未找到有效的 GEMINI_API_KEY", "no active GEMINI_API_KEY found"))
-	}
-	if strings.TrimSpace(baseURL) == "" {
+	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
 	model, _ := settings["model"].(string)
-	return &config.CurrentConfig{
-		BaseURL:  strings.TrimSpace(baseURL),
-		APIKey:   strings.TrimSpace(apiKey),
-		Model:    strings.TrimSpace(model),
-		AuthMode: config.AuthModeXAPIKey,
-	}, nil
+	return &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: strings.TrimSpace(model), AuthMode: config.AuthModeXAPIKey}, nil
 }
 
-// ReadLiveProfile implements config.LiveProfileReader for lossless vault snapshots.
-func (w *AntigravityWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
-	return w.ReadCurrent()
+// ReadCurrent returns the active API Key config for `verify`, or a structured *ui.UserError.
+func (w *AntigravityWriter) ReadCurrent() (*config.CurrentConfig, error) {
+	cfg, err := w.ReadLiveProfile()
+	if err != nil {
+		return nil, err
+	}
+	if cfg != nil {
+		return cfg, nil
+	}
+	return nil, &ui.UserError{
+		Title: i18n.T("Antigravity CLI 尚未配置 API Key，无法执行验活", "Antigravity CLI is not configured with an API Key"),
+		Cause: i18n.T("当前未启用 modelProvider=\"gemini\" 或缺少有效的 GEMINI_API_KEY。", `modelProvider="gemini" is not enabled or GEMINI_API_KEY is missing.`),
+		Fix:   []string{i18n.T("请先运行 agent-onboard configure --agent agy 完成 API Key 配置，或使用 --base-url 执行临时内存检测。", "Run `agent-onboard configure --agent agy` first, or pass --base-url for an in-memory probe.")},
+	}
 }
 
 // InspectAuth evaluates the 4-state authentication model for Antigravity CLI.
 func (w *AntigravityWriter) InspectAuth() (config.AuthStatus, error) {
-	settings, _, err := w.readSettingsMap()
+	settings, _, _, err := w.readSettings()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
-	apiKey, baseURL, _, err := w.effectiveAPIKeyAndBaseURL()
+	apiKey, baseURL, err := w.resolveKeyAndURL()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
-	modelProvider, _ := settings["modelProvider"].(string)
-	modelProvider = strings.TrimSpace(modelProvider)
+	provider, _ := settings["modelProvider"].(string)
 	model, _ := settings["model"].(string)
 	model = strings.TrimSpace(model)
 	oauthPresent := checkPlatformKeyring(w.configDir)
 
-	if strings.EqualFold(modelProvider, providerValueGemini) {
-		if strings.TrimSpace(baseURL) == "" {
+	if strings.EqualFold(strings.TrimSpace(provider), providerValueGemini) {
+		if baseURL == "" {
 			baseURL = DefaultBaseURL
 		}
-		if strings.TrimSpace(apiKey) != "" {
-			return config.AuthStatus{
-				State:         config.CredAPIKey,
-				BaseURL:       strings.TrimSpace(baseURL),
-				Model:         model,
-				AuthMode:      config.AuthModeXAPIKey,
-				OAuthPresent:  oauthPresent,
-				KeyConfigured: true,
-			}, nil
+		if apiKey != "" {
+			return config.AuthStatus{State: config.CredAPIKey, BaseURL: baseURL, Model: model, AuthMode: config.AuthModeXAPIKey, OAuthPresent: oauthPresent, KeyConfigured: true}, nil
 		}
 		return config.AuthStatus{
-			State:         config.CredConflict,
-			BaseURL:       strings.TrimSpace(baseURL),
-			Model:         model,
-			AuthMode:      config.AuthModeXAPIKey,
-			OAuthPresent:  oauthPresent,
-			KeyConfigured: false,
+			State: config.CredConflict, BaseURL: baseURL, Model: model, AuthMode: config.AuthModeXAPIKey, OAuthPresent: oauthPresent,
 			ConflictReason: i18n.T(
-				"settings.json 已启用 modelProvider=\"gemini\"，但缺少 GEMINI_API_KEY，直接运行 agy 会报错退出；请补填 API Key 或切换回官方账号登录。",
+				`settings.json 已启用 modelProvider="gemini"，但缺少 GEMINI_API_KEY，直接运行 agy 会报错退出；请补填 API Key 或切换回官方账号登录。`,
 				`settings.json sets modelProvider="gemini" but GEMINI_API_KEY is missing, which causes agy to fail on launch; provide an API Key or switch back to official login.`,
 			),
 		}, nil
 	}
-
 	if oauthPresent {
-		return config.AuthStatus{
-			State:         config.CredOfficialOAuth,
-			Model:         model,
-			OAuthPresent:  true,
-			KeyConfigured: false,
-		}, nil
+		return config.AuthStatus{State: config.CredOfficialOAuth, Model: model, OAuthPresent: true}, nil
 	}
-	return config.AuthStatus{
-		State:         config.CredUnconfigured,
-		Model:         model,
-		OAuthPresent:  false,
-		KeyConfigured: false,
-	}, nil
+	return config.AuthStatus{State: config.CredUnconfigured, Model: model}, nil
 }
 
-// Write saves API Key mode offline verbatim to settings.json + 0600 .agent-onboard.env and projects platform env.
 func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	opts.AllowEmptyModel = true
 	if strings.TrimSpace(opts.BaseURL) == "" {
@@ -301,13 +237,11 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	if err != nil {
 		return nil, err
 	}
-
-	origSettings, settingsStatErr := os.ReadFile(w.settingsPath())
-	settingsExisted := settingsStatErr == nil
-	origEnv, envStatErr := os.ReadFile(w.envPath())
-	envExisted := envStatErr == nil
-
-	settings, _, err := w.readSettingsMap()
+	settings, origSettings, settingsExisted, err := w.readSettings()
+	if err != nil {
+		return nil, err
+	}
+	origEnv, envExisted, err := config.ReadOptional(w.envPath())
 	if err != nil {
 		return nil, err
 	}
@@ -317,202 +251,158 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	} else {
 		delete(settings, "model")
 	}
-	settingsJSON, err := json.MarshalIndent(settings, "", "  ")
+	settingsJSON, err := config.MarshalJSONObject(settings)
 	if err != nil {
 		return nil, err
 	}
-	settingsJSON = append(settingsJSON, '\n')
-	envBytes := formatManagedEnvFile(norm.APIKey, norm.BaseURL)
-
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Antigravity CLI",
 		BackupDir:         w.backupDir,
 		Files: []config.StagedWrite{
-			{
-				Key:         settingsFileName,
-				TargetPath:  w.settingsPath(),
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origSettings,
-				OrigExisted: settingsExisted,
-				NewData:     settingsJSON,
-			},
-			{
-				Key:         envFileName,
-				TargetPath:  w.envPath(),
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origEnv,
-				OrigExisted: envExisted,
-				NewData:     envBytes,
-			},
+			{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON},
+			{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	res.BaseURL = norm.BaseURL
-	if err := projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return res, projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
 }
 
-// PrepareOfficialLogin removes modelProvider="gemini" and .agent-onboard.env, then syncs platform env.
 func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
-	origSettings, settingsStatErr := os.ReadFile(w.settingsPath())
-	settingsExisted := settingsStatErr == nil
-	origEnv, envStatErr := os.ReadFile(w.envPath())
-	envExisted := envStatErr == nil
-
-	settings, _, err := w.readSettingsMap()
+	settings, origSettings, settingsExisted, err := w.readSettings()
 	if err != nil {
 		return nil, err
 	}
-
+	origEnv, envExisted, err := config.ReadOptional(w.envPath())
+	if err != nil {
+		return nil, err
+	}
 	_, hasProvider := settings["modelProvider"]
 	if !hasProvider && !envExisted {
 		return &config.WriteResult{BackupDir: w.backupDir}, nil
 	}
-
 	var staged []config.StagedWrite
 	if settingsExisted && hasProvider {
 		delete(settings, "modelProvider")
-		raw, mErr := json.MarshalIndent(settings, "", "  ")
+		raw, mErr := config.MarshalJSONObject(settings)
 		if mErr != nil {
 			return nil, mErr
 		}
-		staged = append(staged, config.StagedWrite{
-			Key:         settingsFileName,
-			TargetPath:  w.settingsPath(),
-			Scope:       config.ScopeConfigHome,
-			OrigData:    origSettings,
-			OrigExisted: true,
-			NewData:     append(raw, '\n'),
-		})
+		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw})
 	}
 	if envExisted {
-		staged = append(staged, config.StagedWrite{
-			Key:         envFileName,
-			TargetPath:  w.envPath(),
-			Scope:       config.ScopeConfigHome,
-			OrigData:    origEnv,
-			OrigExisted: true,
-			Delete:      true,
-		})
+		staged = append(staged, config.StagedWrite{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: true, Delete: true})
 	}
-
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Antigravity CLI",
-		BackupDir:         w.backupDir,
-		Files:             staged,
-	})
+	res, err := config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
 	if err != nil {
 		return nil, err
 	}
-	if err := projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return res, projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
 }
 
-// Restore restores backed-up settings.json / .agent-onboard.env and cleans up platform env projection.
 func (w *AntigravityWriter) Restore(opts config.RestoreOptions) error {
 	userHome, _ := os.UserHomeDir()
 	if err := config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Antigravity CLI",
-		ConfigHome:        w.configDir,
-		UserHome:          userHome,
-		BackupDir:         w.backupDir,
-		Force:             opts.Force,
+		ClientDisplayName: "Antigravity CLI", ConfigHome: w.configDir, UserHome: userHome, BackupDir: w.backupDir, Force: opts.Force,
 	}); err != nil {
 		return err
 	}
 	return projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), true)
 }
 
-// SyncPlatformState re-projects platform env vars / shell RC fence to match on-disk .agent-onboard.env.
 func (w *AntigravityWriter) SyncPlatformState() error {
 	return projectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false)
 }
 
-// syncUnixAntigravityRCFence maintains a secret-free shell RC fence sourcing .agent-onboard.env.
-func syncUnixAntigravityRCFence(homeDir, goos, shellEnv, envPath string, active bool) error {
-	home := strings.TrimSpace(homeDir)
-	if home == "" {
-		return nil
-	}
-	lowOS := strings.ToLower(strings.TrimSpace(goos))
-	primary, optional := []string{".bashrc", ".profile"}, []string{".zshrc", ".bash_profile"}
-	if lowOS == "darwin" {
-		primary, optional = []string{".zshrc"}, []string{".bash_profile", ".bashrc", ".profile"}
-	} else if strings.EqualFold(filepath.Base(strings.TrimSpace(shellEnv)), "zsh") {
-		primary, optional = []string{".zshrc", ".profile"}, []string{".bashrc", ".bash_profile"}
-	}
-
-	var files []string
-	for i, name := range append(primary, optional...) {
-		p := filepath.Join(home, name)
-		if _, err := os.Stat(p); err == nil || (active && i < len(primary)) {
-			files = append(files, p)
-		}
-	}
-
-	sourceTarget := "$HOME/.gemini/antigravity-cli/" + envFileName
-	if strings.TrimSpace(envPath) != "" {
-		defaultEnv := filepath.Join(home, ".gemini", "antigravity-cli", envFileName)
-		if filepath.Clean(envPath) != filepath.Clean(defaultEnv) {
-			sourceTarget = shellDQEscaper.Replace(envPath)
-		}
-	}
-	block := ""
-	if active {
-		block = unixRCFenceBegin + "\n" +
-			`[ -f "` + sourceTarget + `" ] && . "` + sourceTarget + "\"\n" +
-			unixRCFenceEnd + "\n"
-	}
-
-	for _, p := range files {
-		raw, rErr := os.ReadFile(p)
-		if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-			return rErr
-		}
-		stripped, had := stripUnixAntigravityFence(string(raw))
-		if !active && !had {
-			continue
-		}
-		if !active && strings.TrimSpace(stripped) == "" {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			continue
-		}
-		next := stripped
-		if active {
-			if next = block; strings.TrimSpace(stripped) != "" {
-				next = strings.TrimRight(stripped, "\n") + "\n\n" + block
-			}
-		}
-		if next != string(raw) || rErr != nil {
-			if err := fsutil.AtomicWriteFile(p, []byte(next), 0o644); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+type envBaselineEntry struct {
+	Existed bool   `json:"existed"`
+	Value   string `json:"value,omitempty"`
 }
 
-func stripUnixAntigravityFence(content string) (string, bool) {
-	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	before, rest, ok := strings.Cut(norm, unixRCFenceBegin)
-	if !ok {
-		return norm, false
+type envBaseline struct {
+	APIKey  envBaselineEntry `json:"gemini_api_key"`
+	BaseURL envBaselineEntry `json:"google_gemini_base_url"`
+}
+
+type envOps struct {
+	get       func(name string) (string, bool, error)
+	set       func(name, value string) error
+	del       func(name string) error
+	setProc   func(name, value string)
+	unsetProc func(name string)
+	broadcast func()
+}
+
+// syncBaselineEnv projects .agent-onboard.env into a persistent user env store with first-touch baseline rollback.
+func syncBaselineEnv(backupDir, envPath string, isRestore bool, ops envOps) error {
+	apiKey, baseURL, exists, err := readManagedEnvFile(envPath)
+	if err != nil {
+		return err
 	}
-	_, after, ok := strings.Cut(rest, unixRCFenceEnd)
-	if !ok {
-		return norm, false
+	baselinePath := filepath.Join(backupDir, baselineFileName)
+	if exists && strings.TrimSpace(apiKey) != "" {
+		if _, statErr := os.Stat(baselinePath); errors.Is(statErr, os.ErrNotExist) {
+			kVal, kHad, err := ops.get(envKeyAPIKey)
+			if err != nil {
+				return err
+			}
+			uVal, uHad, err := ops.get(envKeyBaseURL)
+			if err != nil {
+				return err
+			}
+			raw, err := json.MarshalIndent(envBaseline{APIKey: envBaselineEntry{kHad, kVal}, BaseURL: envBaselineEntry{uHad, uVal}}, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := fsutil.AtomicWriteFile(baselinePath, append(raw, '\n'), 0o600); err != nil {
+				return err
+			}
+		}
+		if err := ops.set(envKeyAPIKey, apiKey); err != nil {
+			return err
+		}
+		ops.setProc(envKeyAPIKey, apiKey)
+		if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed == "" || strings.EqualFold(trimmed, DefaultBaseURL) {
+			if err := ops.del(envKeyBaseURL); err != nil {
+				return err
+			}
+			ops.unsetProc(envKeyBaseURL)
+		} else {
+			if err := ops.set(envKeyBaseURL, baseURL); err != nil {
+				return err
+			}
+			ops.setProc(envKeyBaseURL, baseURL)
+		}
+		ops.broadcast()
+		return nil
 	}
-	res := strings.Trim(strings.TrimRight(before, "\n")+"\n"+strings.TrimLeft(after, "\n"), "\n")
-	if strings.TrimSpace(res) == "" {
-		return "", true
+
+	rawBase, hadBase, err := config.ReadOptional(baselinePath)
+	if err != nil || !hadBase {
+		return err
 	}
-	return res + "\n", true
+	var base envBaseline
+	if json.Unmarshal(rawBase, &base) != nil {
+		return nil
+	}
+	for name, entry := range map[string]envBaselineEntry{envKeyAPIKey: base.APIKey, envKeyBaseURL: base.BaseURL} {
+		if entry.Existed {
+			if err := ops.set(name, entry.Value); err != nil {
+				return err
+			}
+			ops.setProc(name, entry.Value)
+		} else {
+			if err := ops.del(name); err != nil {
+				return err
+			}
+			ops.unsetProc(name)
+		}
+	}
+	if isRestore {
+		_ = fsutil.RemoveAllWithRetry(baselinePath)
+	}
+	ops.broadcast()
+	return nil
 }

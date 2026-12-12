@@ -21,6 +21,22 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
+const (
+	TargetID            = catalog.ComponentAntigravityCLI
+	AuthScope           = catalog.AuthScopeAntigravityCLI
+	BinaryName          = "agy"
+	DefaultBaseURL      = "https://generativelanguage.googleapis.com"
+	DefaultModel        = "gemini-2.5-pro"
+	ManagedSubdir       = "agents/antigravity-cli/bin"
+	settingsFileName    = "settings.json"
+	envFileName         = ".agent-onboard.env"
+	baselineFileName    = "env_baseline.json"
+	oauthTokenFileName  = "antigravity-oauth-token"
+	envKeyAPIKey        = "GEMINI_API_KEY"
+	envKeyBaseURL       = "GOOGLE_GEMINI_BASE_URL"
+	providerValueGemini = "gemini"
+)
+
 type cliAdapter struct{}
 
 var (
@@ -30,6 +46,14 @@ var (
 
 // NewCLI returns the first-class Antigravity CLI (agy) target adapter.
 func NewCLI() agent.Adapter { return &cliAdapter{} }
+
+func defaultConfigHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New(i18n.T("无法定位用户主目录", "failed to locate user home directory"))
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli"), nil
+}
 
 func (a *cliAdapter) Meta() agent.Meta {
 	return agent.Meta{
@@ -49,14 +73,7 @@ func (a *cliAdapter) Meta() agent.Meta {
 }
 
 func (a *cliAdapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
-	if override := strings.TrimSpace(deps.ConfigHomeOverride); override != "" {
-		return override, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New(i18n.T("无法定位用户主目录", "failed to locate user home directory"))
-	}
-	return filepath.Join(home, ".gemini", "antigravity-cli"), nil
+	return agent.ResolveConfigHome(deps, defaultConfigHome)
 }
 
 func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
@@ -75,26 +92,18 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 	if deps.LookToolFn != nil {
 		lookFn = deps.LookToolFn
 	}
-
 	res := &agent.DetectResult{TargetID: TargetID}
 	if bin, ver, ok := lookFn(ctx, BinaryName, extraDirs, "--version"); ok {
-		res.Installed = true
-		res.Location = bin
-		res.Version = catalog.NormalizeVersion(ver)
+		res.Installed, res.Location, res.Version = true, bin, catalog.NormalizeVersion(ver)
 		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
 	} else {
 		res.NeedsInstall = true
 	}
 
-	w, err := a.Config(deps)
-	if err == nil && w != nil {
+	if w, err := a.Config(deps); err == nil && w != nil {
 		cfgDir, _ := a.ConfigHome(deps)
 		_, manifestErr := os.Stat(filepath.Join(w.BackupDir(), "manifest.json"))
-		cs := &agent.ConfigSnapshot{
-			ConfigDir:   cfgDir,
-			ConfigPaths: w.TargetPaths(),
-			HasBackup:   manifestErr == nil,
-		}
+		cs := &agent.ConfigSnapshot{ConfigDir: cfgDir, ConfigPaths: w.TargetPaths(), HasBackup: manifestErr == nil}
 		for _, p := range w.TargetPaths() {
 			if _, sErr := os.Stat(p); sErr == nil {
 				cs.ConfigExists = true
@@ -102,15 +111,10 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 			}
 		}
 		if insp, ok := w.(config.AuthInspector); ok {
-			if authSt, aErr := insp.InspectAuth(); aErr == nil {
-				cs.CredentialState = authSt.State
-				cs.OAuthConfigured = authSt.OAuthPresent
-				cs.KeyConfigured = authSt.KeyConfigured
-				cs.BaseURL = authSt.BaseURL
-				cs.Model = authSt.Model
-				cs.AuthMode = authSt.AuthMode
-				cs.ConflictReason = authSt.ConflictReason
-				cs.Configured = authSt.State == config.CredAPIKey
+			if st, aErr := insp.InspectAuth(); aErr == nil {
+				cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
+				cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
+				cs.Configured = st.State == config.CredAPIKey
 				res.Configured = cs.Configured
 			}
 		}
@@ -121,11 +125,8 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 
 func (a *cliAdapter) Install(ctx context.Context, deps agent.RuntimeDeps, _ *agent.DetectResult, st *state.State) error {
 	_, err := install.InstallAntigravityCLI(ctx, st, install.AntigravityInstallOptions{
-		AppHome:    deps.AppHome,
-		TargetOS:   deps.TargetOS,
-		TargetArch: deps.TargetArch,
-		HTTPClient: deps.HTTPClient,
-		PathStore:  deps.PathStore,
+		AppHome: deps.AppHome, TargetOS: deps.TargetOS, TargetArch: deps.TargetArch,
+		IsMusl: install.DetectLinuxMusl(), HTTPClient: deps.HTTPClient, PathStore: deps.PathStore,
 	})
 	return err
 }
@@ -139,14 +140,6 @@ func (a *cliAdapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 		return nil, err
 	}
 	return NewWriter(dir), nil
-}
-
-func (a *cliAdapter) SelectModel(models []string) (string, bool) {
-	return SelectModel(models)
-}
-
-func (a *cliAdapter) RankModels(models []string) []string {
-	return RankModels(models)
 }
 
 func (a *cliAdapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *config.CurrentConfig) (*verify.ProbeResult, error) {
@@ -168,11 +161,58 @@ func (a *cliAdapter) WrapUpHints(_ *agent.DetectResult, _ *config.WriteResult) a
 	return agent.WrapUpInfo{
 		LaunchCommand: BinaryName,
 		SamplePrompt:  "Explain the structure of this repository",
-		ExtraLaunchNotes: []string{
-			i18n.T(
-				"若使用 Google 官方账号登录，与本机 Antigravity 桌面端共享登录态；API Key 模式通过 settings.json 与受管环境变量生效。",
-				"Official Google login shares credentials with the local Antigravity desktop app; API Key mode activates via settings.json and managed environment variables.",
-			),
-		},
+		ExtraLaunchNotes: []string{i18n.T(
+			"若使用 Google 官方账号登录，与本机 Antigravity 桌面端共享登录态；API Key 模式通过 settings.json 与受管环境变量生效。",
+			"Official Google login shares credentials with the local Antigravity desktop app; API Key mode activates via settings.json and managed environment variables.",
+		)},
 	}
+}
+
+func (a *cliAdapter) SelectModel(models []string) (string, bool) { return SelectModel(models) }
+func (a *cliAdapter) RankModels(models []string) []string        { return RankModels(models) }
+
+// RankModels sorts Gemini chat models (3.x / 2.5 Pro -> Flash -> Flash-Lite) via agent.RankModels.
+func RankModels(models []string) []string {
+	cleaned := make([]string, 0, len(models))
+	for _, raw := range models {
+		if m := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "models/")); m != "" {
+			cleaned = append(cleaned, m)
+		}
+	}
+	return agent.RankModels(cleaned, geminiModelTier)
+}
+
+// SelectModel picks the top-ranked Gemini model or falls back to DefaultModel.
+func SelectModel(models []string) (string, bool) {
+	if best := agent.SelectBestModel(RankModels(models), geminiModelTier); best != "" {
+		return best, false
+	}
+	return DefaultModel, true
+}
+
+func geminiModelTier(lower string, major, _, _ int) int {
+	if !strings.Contains(lower, "gemini") || strings.Contains(lower, "imagen") ||
+		strings.Contains(lower, "veo") || strings.Contains(lower, "aqa") || strings.Contains(lower, "learnlm") {
+		return 0
+	}
+	tier := 100
+	if major >= 3 {
+		tier = 400
+	} else if strings.Contains(lower, "gemini-2.5") {
+		tier = 300
+	} else if major >= 2 {
+		tier = 200
+	}
+	switch {
+	case strings.Contains(lower, "pro"):
+		tier += 60
+	case strings.Contains(lower, "flash-lite"):
+		tier += 20
+	case strings.Contains(lower, "flash"):
+		tier += 40
+	}
+	if strings.Contains(lower, "preview") || strings.Contains(lower, "exp") {
+		tier -= 5
+	}
+	return tier
 }

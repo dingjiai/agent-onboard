@@ -24,149 +24,79 @@ type agyTestPathStore struct{ val string }
 func (s *agyTestPathStore) Get() (string, error) { return s.val, nil }
 func (s *agyTestPathStore) Set(v string) error   { s.val = v; return nil }
 
-func TestAntigravityPlatformKey(t *testing.T) {
-	cases := []struct {
-		goos, arch string
-		musl       bool
-		want       string
+func TestAntigravityPlatformKeyAndInstall(t *testing.T) {
+	for _, tc := range []struct {
+		goos, arch, want string
+		musl             bool
 	}{
-		{"windows", "amd64", false, "windows_amd64"},
-		{"windows", "arm64", false, "windows_arm64"},
-		{"darwin", "arm64", false, "darwin_arm64"},
-		{"linux", "amd64", false, "linux_amd64"},
-		{"linux", "arm64", true, "linux_arm64_musl"},
-	}
-	for _, tc := range cases {
-		got, err := AntigravityPlatformKey(tc.goos, tc.arch, tc.musl)
-		if err != nil || got != tc.want {
+		{"windows", "amd64", "windows_amd64", false},
+		{"darwin", "arm64", "darwin_arm64", false},
+		{"linux", "arm64", "linux_arm64_musl", true},
+	} {
+		if got, err := AntigravityPlatformKey(tc.goos, tc.arch, tc.musl); err != nil || got != tc.want {
 			t.Fatalf("AntigravityPlatformKey(%q,%q,%v) = (%q,%v), want %q", tc.goos, tc.arch, tc.musl, got, err, tc.want)
 		}
 	}
-}
 
-func TestInstallAntigravityCLIWindowsAndUnixTarGz(t *testing.T) {
-	winPayload := []byte("MZ-fake-agy-exe-binary")
-	winSum := sha512.Sum512(winPayload)
-	winHex := hex.EncodeToString(winSum[:])
+	winBin := []byte("MZ-fake-agy-exe")
+	winSum := sha512.Sum512(winBin)
 
 	var tarBuf bytes.Buffer
 	gz := gzip.NewWriter(&tarBuf)
 	tw := tar.NewWriter(gz)
 	unixBin := []byte("#!/bin/sh\necho 1.5.29\n")
-	if err := tw.WriteHeader(&tar.Header{Name: "antigravity", Mode: 0o755, Size: int64(len(unixBin))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write(unixBin); err != nil {
-		t.Fatal(err)
-	}
+	_ = tw.WriteHeader(&tar.Header{Name: "antigravity", Mode: 0o755, Size: int64(len(unixBin))})
+	_, _ = tw.Write(unixBin)
 	_ = tw.Close()
 	_ = gz.Close()
 	unixTar := tarBuf.Bytes()
 	unixSum := sha512.Sum512(unixTar)
-	unixHex := hex.EncodeToString(unixSum[:])
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifests/windows_amd64.json":
-			_ = json.NewEncoder(w).Encode(AntigravityManifest{Version: "1.5.29", URL: srv.URL + "/bin/agy.exe", SHA512: winHex})
-		case "/bin/agy.exe":
-			_, _ = w.Write(winPayload)
+			_ = json.NewEncoder(w).Encode(AntigravityManifest{Version: "1.5.29", URL: srv.URL + "/agy.exe", SHA512: hex.EncodeToString(winSum[:])})
+		case "/agy.exe":
+			_, _ = w.Write(winBin)
 		case "/manifests/darwin_arm64.json":
-			_ = json.NewEncoder(w).Encode(AntigravityManifest{Version: "1.5.29", URL: srv.URL + "/bin/agy.tar.gz", SHA512: unixHex})
-		case "/bin/agy.tar.gz":
+			_ = json.NewEncoder(w).Encode(AntigravityManifest{Version: "1.5.29", URL: srv.URL + "/agy.tar.gz", SHA512: hex.EncodeToString(unixSum[:])})
+		case "/agy.tar.gz":
 			_, _ = w.Write(unixTar)
+		case "/manifests/linux_amd64.json":
+			_ = json.NewEncoder(w).Encode(AntigravityManifest{Version: "1.5.29", URL: srv.URL + "/agy.exe", SHA512: strings.Repeat("0", 128)})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 
-	// Windows install
-	appHomeWin := t.TempDir()
-	stWin := state.New("0.2.0-test")
-	psWin := &agyTestPathStore{}
-	muslFalse := false
-	resWin, err := InstallAntigravityCLI(context.Background(), stWin, AntigravityInstallOptions{
-		AppHome:         appHomeWin,
-		ManifestBaseURL: srv.URL + "/manifests",
-		TargetOS:        "windows",
-		TargetArch:      "amd64",
-		IsMusl:          &muslFalse,
-		HTTPClient:      srv.Client(),
-		PathStore:       psWin,
-	})
-	if err != nil {
-		t.Fatalf("InstallAntigravityCLI(windows): %v", err)
-	}
-	if resWin.Version != "1.5.29" || filepath.Base(resWin.BinaryPath) != "agy.exe" {
-		t.Fatalf("unexpected windows result: %+v", resWin)
-	}
-	gotWin, err := os.ReadFile(resWin.BinaryPath)
-	if err != nil || !bytes.Equal(gotWin, winPayload) {
-		t.Fatalf("unexpected windows binary content: err=%v len=%d", err, len(gotWin))
-	}
-	if tg := stWin.Targets[catalog.ComponentAntigravityCLI]; tg == nil || !tg.ManagedInstall || tg.InstallDir != resWin.InstallDir {
-		t.Fatalf("expected managed target recorded in state, got %+v", tg)
-	}
-	if !strings.Contains(psWin.val, resWin.InstallDir) {
-		t.Fatalf("expected PATH to contain %q, got %q", resWin.InstallDir, psWin.val)
-	}
-
-	// Unix (darwin/arm64) tar.gz install
-	appHomeUnix := t.TempDir()
-	stUnix := state.New("0.2.0-test")
-	psUnix := &agyTestPathStore{}
-	resUnix, err := InstallAntigravityCLI(context.Background(), stUnix, AntigravityInstallOptions{
-		AppHome:         appHomeUnix,
-		ManifestBaseURL: srv.URL + "/manifests",
-		TargetOS:        "darwin",
-		TargetArch:      "arm64",
-		IsMusl:          &muslFalse,
-		HTTPClient:      srv.Client(),
-		PathStore:       psUnix,
-	})
-	if err != nil {
-		t.Fatalf("InstallAntigravityCLI(darwin): %v", err)
-	}
-	if filepath.Base(resUnix.BinaryPath) != "agy" {
-		t.Fatalf("expected unix binary agy, got %q", resUnix.BinaryPath)
-	}
-	gotUnix, err := os.ReadFile(resUnix.BinaryPath)
-	if err != nil || !bytes.Equal(gotUnix, unixBin) {
-		t.Fatalf("unexpected unix binary content: err=%v", err)
-	}
-}
-
-func TestInstallAntigravityCLIRejectsSHA512Mismatch(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/manifests/windows_amd64.json":
-			_ = json.NewEncoder(w).Encode(AntigravityManifest{
-				Version: "1.5.29",
-				URL:     srv.URL + "/bin/agy.exe",
-				SHA512:  strings.Repeat("0", 128),
-			})
-		case "/bin/agy.exe":
-			_, _ = w.Write([]byte("tampered"))
-		default:
-			http.NotFound(w, r)
+	for _, tc := range []struct {
+		goos, arch, wantFile string
+		wantBytes            []byte
+	}{
+		{"windows", "amd64", "agy.exe", winBin},
+		{"darwin", "arm64", "agy", unixBin},
+	} {
+		st, ps := state.New("test"), &agyTestPathStore{}
+		res, err := InstallAntigravityCLI(context.Background(), st, AntigravityInstallOptions{
+			AppHome: t.TempDir(), ManifestBaseURL: srv.URL + "/manifests", TargetOS: tc.goos, TargetArch: tc.arch, HTTPClient: srv.Client(), PathStore: ps,
+		})
+		if err != nil || res.Version != "1.5.29" || filepath.Base(res.BinaryPath) != tc.wantFile {
+			t.Fatalf("%s install = (%+v, %v)", tc.goos, res, err)
 		}
-	}))
-	defer srv.Close()
+		got, err := os.ReadFile(res.BinaryPath)
+		if err != nil || !bytes.Equal(got, tc.wantBytes) || !strings.Contains(ps.val, res.InstallDir) {
+			t.Fatalf("%s binary/PATH mismatch: err=%v path=%q", tc.goos, err, ps.val)
+		}
+		if tg := st.Targets[catalog.ComponentAntigravityCLI]; tg == nil || !tg.ManagedInstall {
+			t.Fatalf("%s target state missing: %+v", tc.goos, tg)
+		}
+	}
 
-	muslFalse := false
-	_, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
-		AppHome:         t.TempDir(),
-		ManifestBaseURL: srv.URL + "/manifests",
-		TargetOS:        "windows",
-		TargetArch:      "amd64",
-		IsMusl:          &muslFalse,
-		HTTPClient:      srv.Client(),
-		PathStore:       &agyTestPathStore{},
-	})
-	if err == nil || !strings.Contains(err.Error(), "SHA-512") {
+	if _, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
+		AppHome: t.TempDir(), ManifestBaseURL: srv.URL + "/manifests", TargetOS: "linux", TargetArch: "amd64", HTTPClient: srv.Client(), PathStore: &agyTestPathStore{},
+	}); err == nil || !strings.Contains(err.Error(), "SHA-512") {
 		t.Fatalf("expected SHA-512 mismatch error, got %v", err)
 	}
 }

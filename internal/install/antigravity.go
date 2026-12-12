@@ -24,39 +24,34 @@ import (
 )
 
 const (
-	// DefaultAntigravityManifestBase is the official Antigravity CLI manifest endpoint base URL.
 	DefaultAntigravityManifestBase = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
-	// InstallKindNativeManifest marks targets installed via native binary manifest + SHA-512 verification.
-	InstallKindNativeManifest = "native-manifest"
-	maxAntigravityBinaryBytes = 512 << 20 // 512 MiB
+	InstallKindNativeManifest      = "native-manifest"
+	maxAntigravityBinaryBytes      = 512 << 20
 )
 
-// AntigravityManifest describes a single platform release from the Antigravity CLI updater.
 type AntigravityManifest struct {
 	Version string `json:"version"`
 	URL     string `json:"url"`
 	SHA512  string `json:"sha512"`
 }
 
-// AntigravityInstallOptions configures native binary installation of Antigravity CLI.
 type AntigravityInstallOptions struct {
 	AppHome         string
 	ManifestBaseURL string
 	TargetOS        string
 	TargetArch      string
-	IsMusl          *bool
+	IsMusl          bool
 	HTTPClient      *http.Client
 	PathStore       PathStore
 }
 
-// AntigravityInstallResult summarizes a completed Antigravity CLI installation.
 type AntigravityInstallResult struct {
 	Version    string
 	InstallDir string
 	BinaryPath string
 }
 
-// AntigravityDefaultDirs returns official default installation directories for agy on targetOS.
+// AntigravityDefaultDirs returns official default installation directories for agy.
 func AntigravityDefaultDirs(targetOS string) []string {
 	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
 		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
@@ -70,7 +65,7 @@ func AntigravityDefaultDirs(targetOS string) []string {
 	return nil
 }
 
-// DetectLinuxMusl reports whether the current Linux host uses musl libc (e.g., Alpine).
+// DetectLinuxMusl reports whether the current Linux host uses musl libc.
 func DetectLinuxMusl() bool {
 	if runtime.GOOS != "linux" {
 		return false
@@ -92,21 +87,13 @@ func AntigravityPlatformKey(targetOS, targetArch string, isMusl bool) (string, e
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
-	switch goos {
-	case "windows", "darwin", "linux":
-	default:
-		return "", fmt.Errorf(i18n.T("Antigravity CLI 暂不支持该操作系统：%s", "Antigravity CLI does not support OS: %s"), goos)
+	if (goos != "windows" && goos != "darwin" && goos != "linux") || (arch != "amd64" && arch != "arm64") {
+		return "", fmt.Errorf(i18n.T("Antigravity CLI 暂不支持该平台：%s/%s", "Antigravity CLI does not support platform: %s/%s"), goos, arch)
 	}
-	switch arch {
-	case "amd64", "arm64":
-	default:
-		return "", fmt.Errorf(i18n.T("Antigravity CLI 暂不支持该 CPU 架构：%s", "Antigravity CLI does not support architecture: %s"), arch)
-	}
-	key := goos + "_" + arch
 	if goos == "linux" && isMusl {
-		key += "_musl"
+		return goos + "_" + arch + "_musl", nil
 	}
-	return key, nil
+	return goos + "_" + arch, nil
 }
 
 func validateAntigravityURL(raw string) error {
@@ -114,31 +101,15 @@ func validateAntigravityURL(raw string) error {
 	if err != nil || u.Host == "" {
 		return fmt.Errorf(i18n.T("无效的 Antigravity 下载地址：%q", "invalid Antigravity download URL: %q"), raw)
 	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return nil
-	}
 	host := strings.ToLower(u.Hostname())
-	if strings.EqualFold(u.Scheme, "http") && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+	if strings.EqualFold(u.Scheme, "https") || (strings.EqualFold(u.Scheme, "http") && (host == "127.0.0.1" || host == "localhost" || host == "::1")) {
 		return nil
 	}
 	return fmt.Errorf(i18n.T("拒绝非 HTTPS 的 Antigravity 下载地址：%q", "refusing non-HTTPS Antigravity URL: %q"), raw)
 }
 
-func isValidHexSHA512(s string) bool {
-	if len(s) != 128 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-
 // FetchAntigravityManifest fetches and validates the Antigravity CLI release manifest.
-func FetchAntigravityManifest(
-	ctx context.Context,
-	client *http.Client,
-	baseURL, targetOS, targetArch string,
-	isMusl bool,
-) (*AntigravityManifest, error) {
+func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL, targetOS, targetArch string, isMusl bool) (*AntigravityManifest, error) {
 	platKey, err := AntigravityPlatformKey(targetOS, targetArch, isMusl)
 	if err != nil {
 		return nil, err
@@ -166,18 +137,14 @@ func FetchAntigravityManifest(
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("antigravity manifest HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
 	var m AntigravityManifest
-	if err := json.Unmarshal(body, &m); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m); err != nil {
 		return nil, fmt.Errorf(i18n.T("解析 Antigravity 清单失败：%w", "failed to parse Antigravity manifest: %w"), err)
 	}
 	m.Version = catalog.NormalizeVersion(m.Version)
 	m.URL = strings.TrimSpace(m.URL)
 	m.SHA512 = strings.ToLower(strings.TrimSpace(m.SHA512))
-	if m.Version == "" || m.URL == "" || !isValidHexSHA512(m.SHA512) {
+	if _, decErr := hex.DecodeString(m.SHA512); m.Version == "" || m.URL == "" || len(m.SHA512) != 128 || decErr != nil {
 		return nil, errors.New(i18n.T("Antigravity 清单缺少有效的 version / url / sha512 字段", "Antigravity manifest missing valid version, url, or sha512"))
 	}
 	if err := validateAntigravityURL(m.URL); err != nil {
@@ -186,7 +153,7 @@ func FetchAntigravityManifest(
 	return &m, nil
 }
 
-// InstallAntigravityCLI downloads, verifies SHA-512, and installs agy into <AppHome>/agents/antigravity-cli/bin.
+// InstallAntigravityCLI downloads, verifies SHA-512, and atomically installs agy with zero heap-copy overhead.
 func InstallAntigravityCLI(ctx context.Context, st *state.State, opts AntigravityInstallOptions) (*AntigravityInstallResult, error) {
 	if strings.TrimSpace(opts.AppHome) == "" {
 		return nil, errors.New("appHome is required")
@@ -195,20 +162,11 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
-	targetArch := strings.ToLower(strings.TrimSpace(opts.TargetArch))
-	if targetArch == "" {
-		targetArch = runtime.GOARCH
-	}
-	isMusl := DetectLinuxMusl()
-	if opts.IsMusl != nil {
-		isMusl = *opts.IsMusl
-	}
 	client := opts.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
-
-	manifest, err := FetchAntigravityManifest(ctx, client, opts.ManifestBaseURL, targetOS, targetArch, isMusl)
+	manifest, err := FetchAntigravityManifest(ctx, client, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
 	if err != nil {
 		return nil, fmt.Errorf(i18n.T("获取 Antigravity CLI 发布清单失败：%w", "failed to fetch Antigravity CLI manifest: %w"), err)
 	}
@@ -221,7 +179,6 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if err := os.MkdirAll(managedDir, 0o755); err != nil {
 		return nil, err
 	}
-
 	stageDir, err := os.MkdirTemp(managedDir, ".agy-stage-*")
 	if err != nil {
 		return nil, err
@@ -233,33 +190,22 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 		return nil, err
 	}
 
-	var binPath string
-	if targetOS == "windows" {
-		binPath = filepath.Join(managedDir, "agy.exe")
-		raw, err := os.ReadFile(dlPath)
-		if err != nil {
-			return nil, err
-		}
-		if err := fsutil.AtomicWriteFile(binPath, raw, 0o755); err != nil {
-			return nil, err
-		}
-	} else {
+	srcBin, binPath := dlPath, filepath.Join(managedDir, "agy.exe")
+	if targetOS != "windows" {
 		extractDir := filepath.Join(stageDir, "extracted")
 		if err := download.ExtractTarGz(dlPath, extractDir, false); err != nil {
 			return nil, fmt.Errorf(i18n.T("解压 Antigravity CLI 归档失败：%w", "failed to extract Antigravity CLI archive: %w"), err)
 		}
-		srcBin, err := findExtractedAntigravityBinary(extractDir)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := os.ReadFile(srcBin)
-		if err != nil {
+		if srcBin, err = findExtractedAntigravityBinary(extractDir); err != nil {
 			return nil, err
 		}
 		binPath = filepath.Join(managedDir, "agy")
-		if err := fsutil.AtomicWriteFile(binPath, raw, 0o755); err != nil {
-			return nil, err
-		}
+	}
+	if err := os.Chmod(srcBin, 0o755); err != nil {
+		return nil, err
+	}
+	if err := fsutil.ReplaceFile(srcBin, binPath); err != nil {
+		return nil, err
 	}
 
 	pathStore := opts.PathStore
@@ -269,7 +215,6 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if _, err := PromoteUserPathEntries(pathStore, []string{managedDir}); err != nil {
 		return nil, fmt.Errorf(i18n.T("更新用户级 PATH 失败：%w", "failed to update user PATH: %w"), err)
 	}
-
 	if st != nil {
 		tg := st.EnsureTarget(catalog.ComponentAntigravityCLI)
 		tg.AuthScope = catalog.AuthScopeAntigravityCLI
@@ -283,11 +228,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 			return nil, err
 		}
 	}
-	return &AntigravityInstallResult{
-		Version:    manifest.Version,
-		InstallDir: managedDir,
-		BinaryPath: binPath,
-	}, nil
+	return &AntigravityInstallResult{Version: manifest.Version, InstallDir: managedDir, BinaryPath: binPath}, nil
 }
 
 func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string) error {
@@ -319,8 +260,7 @@ func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, d
 	if n > maxAntigravityBinaryBytes {
 		return errors.New(i18n.T("下载的 Antigravity CLI 体积超过安全上限", "downloaded Antigravity CLI exceeds safety size limit"))
 	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, wantSHA512) {
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, wantSHA512) {
 		return fmt.Errorf(i18n.T("Antigravity CLI SHA-512 校验失败（期望 %s，实际 %s）", "Antigravity CLI SHA-512 mismatch (want %s, got %s)"), wantSHA512[:16]+"...", got[:16]+"...")
 	}
 	return nil
@@ -332,8 +272,7 @@ func findExtractedAntigravityBinary(dir string) (string, error) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		name := strings.ToLower(d.Name())
-		if name == "antigravity" || name == "agy" {
+		if name := strings.ToLower(d.Name()); name == "antigravity" || name == "agy" {
 			found = p
 			return filepath.SkipAll
 		}

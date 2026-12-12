@@ -304,13 +304,7 @@ func (r *Runner) updateSingleInstalledCLI(
 	return item, true
 }
 
-func (r *Runner) updateInstalledAntigravityCLI(
-	ctx context.Context,
-	meta agent.Meta,
-	client *http.Client,
-	st *state.State,
-	checkOnly bool,
-) (CLIUpdateItem, bool) {
+func (r *Runner) updateInstalledAntigravityCLI(ctx context.Context, meta agent.Meta, client *http.Client, st *state.State, checkOnly bool) (CLIUpdateItem, bool) {
 	pr := r.ProbeComponentFn(ctx, meta.ID)
 	if !pr.Installed {
 		return CLIUpdateItem{}, false
@@ -323,35 +317,27 @@ func (r *Runner) updateInstalledAntigravityCLI(
 		r.UI.Warn(item.Error.Error())
 		return item, true
 	}
-	item.RemoteVersion = m.Version
-	item.Available = catalog.IsUpdateAvailable(curVer, m.Version)
-	if !item.Available {
+	item.RemoteVersion, item.Available = m.Version, catalog.IsUpdateAvailable(curVer, m.Version)
+	switch {
+	case !item.Available:
 		r.UI.OK(i18n.Tf("%s 已是最新版本：%s", "%s is already up to date: %s", meta.DisplayName, curVer))
-		return item, true
-	}
-	if !pr.Managed {
+	case !pr.Managed:
 		item.Skipped = true
-		r.UI.Warn(i18n.Tf(
-			"%s 发现新版本 %s（当前：%s，外部非托管安装）；请自行运行：agy update",
-			"%s update available: %s (current: %s, external install); run: agy update",
-			meta.DisplayName, m.Version, curVer,
-		))
-		return item, true
-	}
-	if checkOnly {
+		r.UI.Warn(i18n.Tf("%s 发现新版本 %s（当前：%s，外部非托管安装）；请自行运行：agy update", "%s update available: %s (current: %s, external install); run: agy update", meta.DisplayName, m.Version, curVer))
+	case checkOnly:
 		r.UI.Info(i18n.Tf("%s 发现新版本：%s（当前：%s）", "%s update available: %s (current: %s)", meta.DisplayName, m.Version, curVer))
-		return item, true
+	default:
+		r.UI.Info(i18n.Tf("正在更新 %s：%s → %s...", "Updating %s: %s -> %s...", meta.DisplayName, curVer, m.Version))
+		if _, err := install.InstallAntigravityCLI(ctx, st, install.AntigravityInstallOptions{
+			AppHome: r.AppHome, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(), IsMusl: install.DetectLinuxMusl(), HTTPClient: client, PathStore: r.PathStore,
+		}); err != nil {
+			item.Error = err
+			r.UI.Warn(i18n.Tf("%s 更新失败：%v", "Failed to update %s: %v", meta.DisplayName, err))
+			return item, true
+		}
+		item.Updated = true
+		r.UI.OK(i18n.Tf("%s 已更新至 %s", "Updated %s to %s", meta.DisplayName, m.Version))
 	}
-	r.UI.Info(i18n.Tf("正在更新 %s：%s → %s...", "Updating %s: %s -> %s...", meta.DisplayName, curVer, m.Version))
-	if _, err := install.InstallAntigravityCLI(ctx, st, install.AntigravityInstallOptions{
-		AppHome: r.AppHome, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(), HTTPClient: client, PathStore: r.PathStore,
-	}); err != nil {
-		item.Error = err
-		r.UI.Warn(i18n.Tf("%s 更新失败：%v", "Failed to update %s: %v", meta.DisplayName, err))
-		return item, true
-	}
-	item.Updated = true
-	r.UI.OK(i18n.Tf("%s 已更新至 %s", "Updated %s to %s", meta.DisplayName, m.Version))
 	return item, true
 }
 

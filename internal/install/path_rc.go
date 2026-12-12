@@ -74,20 +74,31 @@ func (s unixUserPathStore) Set(value string) error {
 			dirs = append(dirs, shellDQEscape.Replace(t))
 		}
 	}
-	files, err := s.targetFiles(len(dirs) > 0)
+	body := ""
+	if len(dirs) > 0 {
+		body = `export PATH="` + strings.Join(dirs, ":") + `:$PATH"`
+	}
+	return SyncUnixRCFence(s.HomeDir, s.GOOS, s.ShellEnv, unixPathFenceBegin, unixPathFenceEnd, body)
+}
+
+// SyncUnixRCFence idempotently writes or removes a fenced block across Unix shell RC files.
+// When body is empty, existing fences are removed (deleting files left completely empty).
+func SyncUnixRCFence(homeDir, goos, shellEnv, fenceBegin, fenceEnd, body string) error {
+	store := unixUserPathStore{HomeDir: homeDir, GOOS: goos, ShellEnv: shellEnv}
+	files, err := store.targetFiles(strings.TrimSpace(body) != "")
 	if err != nil {
 		return err
 	}
 	block := ""
-	if len(dirs) > 0 {
-		block = unixPathFenceBegin + "\nexport PATH=\"" + strings.Join(dirs, ":") + ":$PATH\"\n" + unixPathFenceEnd + "\n"
+	if b := strings.TrimSpace(body); b != "" {
+		block = fenceBegin + "\n" + b + "\n" + fenceEnd + "\n"
 	}
 	for _, p := range files {
 		raw, rErr := os.ReadFile(p)
 		if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
 			return rErr
 		}
-		stripped, had := stripUnixPathFence(string(raw))
+		stripped, had := stripUnixFence(string(raw), fenceBegin, fenceEnd)
 		if block == "" && !had {
 			continue
 		}
@@ -135,13 +146,13 @@ func parseUnixPathFence(content string) []string {
 	return nil
 }
 
-func stripUnixPathFence(content string) (string, bool) {
+func stripUnixFence(content, fenceBegin, fenceEnd string) (string, bool) {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	before, rest, ok := strings.Cut(norm, unixPathFenceBegin)
+	before, rest, ok := strings.Cut(norm, fenceBegin)
 	if !ok {
 		return norm, false
 	}
-	_, after, ok := strings.Cut(rest, unixPathFenceEnd)
+	_, after, ok := strings.Cut(rest, fenceEnd)
 	if !ok {
 		return norm, false
 	}
