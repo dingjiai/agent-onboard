@@ -67,18 +67,6 @@ func DefaultRules() []config.DefaultRule {
 			),
 		},
 		{
-			Key:          "features.prefer_mxc",
-			DisplayKey:   "features.prefer_mxc",
-			FileKey:      configFileName,
-			Path:         []string{"features", "prefer_mxc"},
-			Value:        true,
-			ValuePreview: "true",
-			DescZH:       "优先使用 Windows 原生多路终端能力，提升输出渲染与交互流畅度。",
-			DescEN:       "Prefer native Windows MXC terminal backend for smoother output and interaction.",
-			Tier:         2,
-			TargetOS:     "windows",
-		},
-		{
 			Key:               "projects.trust",
 			DisplayKey:        "projects.*.trust_level",
 			FileKey:           configFileName,

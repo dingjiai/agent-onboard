@@ -148,9 +148,10 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
 	}
 
-	// 8. End-to-end v0.2.10 self-healing on plain official_oauth launch:
-	// seed official_oauth state with legacy windows_wsl_setup_acknowledged=true + managed token,
-	// then verify LaunchTargetWithMode removes the key, clears the token, synchronously stops daemon
+	// 8. End-to-end <= v0.2.11 self-healing on plain official_oauth launch:
+	// seed official_oauth state with legacy windows_wsl_setup_acknowledged=true + features.prefer_mxc=true
+	// (plus active features.memories=true) and managed tokens, then verify LaunchTargetWithMode removes
+	// both retired keys, keeps features.memories=true, clears both tokens, synchronously stops daemon
 	// BEFORE invoking LaunchWorkspaceFn, and launches once.
 	if _, err := eng.ActivateOfficialAuth(context.Background(), "codex-cli"); err != nil {
 		t.Fatalf("ActivateOfficialAuth for self-heal setup: %v", err)
@@ -159,14 +160,32 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), append([]byte("windows_wsl_setup_acknowledged = true\n"), curCfgRaw...), 0o600); err != nil {
+	seedDoc, err := config.ParseTOMLDoc(curCfgRaw, "config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetMapPath(seedDoc, []string{"windows_wsl_setup_acknowledged"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetMapPath(seedDoc, []string{"features", "prefer_mxc"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetMapPath(seedDoc, []string{"features", "memories"}, true); err != nil {
+		t.Fatal(err)
+	}
+	seedRaw, err := config.MarshalTOMLDoc(seedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), seedRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st, err := state.Load(eng.AppHome, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	managed := append(st.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged")
+	st.SetScopePresetPrefs(catalog.AuthScopeCodex, nil)
+	managed := append(st.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged", "features.prefer_mxc", "features.memories")
 	st.SetScopeManagedPresets(catalog.AuthScopeCodex, managed)
 	if err := state.Save(eng.AppHome, st); err != nil {
 		t.Fatal(err)
@@ -196,11 +215,18 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	if _, exists, _ := config.GetMapPath(healedDoc, []string{"windows_wsl_setup_acknowledged"}); exists {
 		t.Fatalf("expected windows_wsl_setup_acknowledged removed from config.toml:\n%s", string(healedRaw))
 	}
+	if _, exists, _ := config.GetMapPath(healedDoc, []string{"features", "prefer_mxc"}); exists {
+		t.Fatalf("expected features.prefer_mxc removed from config.toml:\n%s", string(healedRaw))
+	}
+	if v, exists, _ := config.GetMapPath(healedDoc, []string{"features", "memories"}); !exists || v != true {
+		t.Fatalf("expected active features.memories preserved in config.toml, got (%v, %v):\n%s", v, exists, string(healedRaw))
+	}
 	stAfter, err := state.Load(eng.AppHome, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(stAfter.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged") {
-		t.Fatalf("expected windows_wsl_setup_acknowledged removed from state.json ManagedPresets, got %v", stAfter.ScopeManagedPresets(catalog.AuthScopeCodex))
+	afterManaged := stAfter.ScopeManagedPresets(catalog.AuthScopeCodex)
+	if slices.Contains(afterManaged, "windows_wsl_setup_acknowledged") || slices.Contains(afterManaged, "features.prefer_mxc") {
+		t.Fatalf("expected retired keys removed from state.json ManagedPresets, got %v", afterManaged)
 	}
 }

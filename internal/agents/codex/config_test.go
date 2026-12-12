@@ -313,28 +313,32 @@ func TestCodexPresetsDottedWorkspaceAndSandboxPreservation(t *testing.T) {
 	}
 }
 
-func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T) {
+func TestCodexRetiredPresetsSelfHealingAndRestoreIdempotency(t *testing.T) {
 	rules := DefaultRules()
-	if len(rules) != 6 {
-		t.Fatalf("expected 6 Codex DefaultRules after retiring windows_wsl_setup_acknowledged, got %d", len(rules))
+	if len(rules) != 5 {
+		t.Fatalf("expected 5 Codex DefaultRules after retiring windows_wsl_setup_acknowledged and features.prefer_mxc, got %d", len(rules))
 	}
 	for _, r := range rules {
-		if r.Key == retiredWSLSetupPresetKey {
-			t.Fatalf("DefaultRules must not contain retired key %q", retiredWSLSetupPresetKey)
+		if r.Key == retiredWSLSetupPresetKey || r.Key == retiredPreferMXCPresetKey {
+			t.Fatalf("DefaultRules must not contain retired key %q", r.Key)
 		}
 	}
 
-	t.Run("apply_presets_retires_managed_key_and_preserves_user_authored", func(t *testing.T) {
-		// 1. Managed legacy key from v0.2.10 is removed and stripped from ManagedPresets.
+	const legacyBothTOML = "windows_wsl_setup_acknowledged = true\n\n[features]\nprefer_mxc = true\nmemories = true\n"
+	const legacyOnlyRetiredTOML = "windows_wsl_setup_acknowledged = true\n\n[features]\nprefer_mxc = true\n"
+
+	t.Run("apply_presets_retires_managed_keys_prunes_empty_and_preserves_user_authored", func(t *testing.T) {
+		// 1. Managed legacy keys from <= v0.2.11 are removed, sibling features.memories stays intact,
+		// and both retired tokens are stripped from ManagedPresets.
 		dir := t.TempDir()
 		w := NewCodexWriter(dir)
-		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(legacyBothTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		res, err := w.ApplyPresets(config.PresetSyncOptions{
 			TargetOS: "windows",
 			Locale:   "zh-CN",
-			Managed:  []string{retiredWSLSetupPresetKey},
+			Managed:  []string{retiredWSLSetupPresetKey, retiredPreferMXCPresetKey, "features.memories"},
 		})
 		if err != nil {
 			t.Fatalf("ApplyPresets: %v", err)
@@ -344,14 +348,64 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 		if _, exists, _ := config.GetMapPath(doc, []string{retiredWSLSetupPresetKey}); exists {
 			t.Fatalf("expected managed %s deleted, got:\n%s", retiredWSLSetupPresetKey, string(raw))
 		}
-		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) {
-			t.Fatalf("expected %s stripped from ManagedPresets, got %v", retiredWSLSetupPresetKey, res.ManagedPresets)
+		if _, exists, _ := config.GetMapPath(doc, []string{"features", "prefer_mxc"}); exists {
+			t.Fatalf("expected managed %s deleted, got:\n%s", retiredPreferMXCPresetKey, string(raw))
+		}
+		if v, exists, _ := config.GetMapPath(doc, []string{"features", "memories"}); !exists || v != true {
+			t.Fatalf("expected sibling features.memories preserved, got (%v, %v):\n%s", v, exists, string(raw))
+		}
+		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) || slices.Contains(res.ManagedPresets, retiredPreferMXCPresetKey) {
+			t.Fatalf("expected retired keys stripped from ManagedPresets, got %v", res.ManagedPresets)
 		}
 
-		// 2. User-authored key (not in Managed) is preserved untouched.
+		// 2. When features.memories is disabled and features.prefer_mxc is retired, empty [features] parent map is pruned cleanly.
+		pruneDir := t.TempDir()
+		pw := NewCodexWriter(pruneDir)
+		if err := os.WriteFile(filepath.Join(pruneDir, configFileName), []byte(legacyOnlyRetiredTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pRes, err := pw.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows",
+			Locale:   "zh-CN",
+			Prefs:    map[string]bool{"features.memories": false},
+			Managed:  []string{retiredWSLSetupPresetKey, retiredPreferMXCPresetKey},
+		})
+		if err != nil {
+			t.Fatalf("ApplyPresets prune empty [features]: %v", err)
+		}
+		pRaw, _ := os.ReadFile(filepath.Join(pruneDir, configFileName))
+		pDoc, _ := config.ParseTOMLDoc(pRaw, configFileName)
+		if _, exists := pDoc["features"]; exists {
+			t.Fatalf("expected empty [features] parent map pruned, got:\n%s", string(pRaw))
+		}
+		if strings.Contains(string(pRaw), "[features]") {
+			t.Fatalf("expected no empty [features] header in TOML, got:\n%s", string(pRaw))
+		}
+		if slices.Contains(pRes.ManagedPresets, retiredPreferMXCPresetKey) {
+			t.Fatalf("expected %s stripped from ManagedPresets, got %v", retiredPreferMXCPresetKey, pRes.ManagedPresets)
+		}
+
+		// 3. Stale token in Managed when disk already has all active presets and no prefer_mxc:
+		// silently strips token without rewriting config.toml.
+		staleRes, err := w.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows",
+			Locale:   "zh-CN",
+			Managed:  append(slices.Clone(res.ManagedPresets), retiredPreferMXCPresetKey),
+		})
+		if err != nil {
+			t.Fatalf("ApplyPresets stale token cleanup: %v", err)
+		}
+		if len(staleRes.WrittenPaths) != 0 {
+			t.Fatalf("expected zero file rewrites for stale token cleanup, got WrittenPaths=%v", staleRes.WrittenPaths)
+		}
+		if slices.Contains(staleRes.ManagedPresets, retiredPreferMXCPresetKey) {
+			t.Fatalf("expected stale %s stripped from ManagedPresets, got %v", retiredPreferMXCPresetKey, staleRes.ManagedPresets)
+		}
+
+		// 4. User-authored keys (not in Managed) are preserved untouched.
 		userDir := t.TempDir()
 		uw := NewCodexWriter(userDir)
-		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte(legacyOnlyRetiredTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := uw.ApplyPresets(config.PresetSyncOptions{
@@ -365,12 +419,15 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 		if v, exists, _ := config.GetMapPath(uDoc, []string{retiredWSLSetupPresetKey}); !exists || v != true {
 			t.Fatalf("user-authored %s must be preserved, got (%v, %v):\n%s", retiredWSLSetupPresetKey, v, exists, string(uRaw))
 		}
+		if v, exists, _ := config.GetMapPath(uDoc, []string{"features", "prefer_mxc"}); !exists || v != true {
+			t.Fatalf("user-authored %s must be preserved, got (%v, %v):\n%s", retiredPreferMXCPresetKey, v, exists, string(uRaw))
+		}
 	})
 
-	t.Run("write_retires_managed_key_and_preserves_user_authored", func(t *testing.T) {
+	t.Run("write_retires_managed_keys_and_preserves_user_authored", func(t *testing.T) {
 		dir := t.TempDir()
 		w := NewCodexWriter(dir)
-		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(legacyBothTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		res, err := w.Write(config.WriteOptions{
@@ -378,7 +435,7 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 			APIKey:         "sk-retire-test",
 			Model:          "gpt-5.4",
 			TargetOS:       "windows",
-			ManagedPresets: []string{retiredWSLSetupPresetKey},
+			ManagedPresets: []string{retiredWSLSetupPresetKey, retiredPreferMXCPresetKey, "features.memories"},
 		})
 		if err != nil {
 			t.Fatalf("Write: %v", err)
@@ -388,14 +445,20 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 		if _, exists, _ := config.GetMapPath(doc, []string{retiredWSLSetupPresetKey}); exists {
 			t.Fatalf("expected Write to delete managed %s:\n%s", retiredWSLSetupPresetKey, string(raw))
 		}
-		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) {
-			t.Fatalf("expected Write to strip %s from ManagedPresets, got %v", retiredWSLSetupPresetKey, res.ManagedPresets)
+		if _, exists, _ := config.GetMapPath(doc, []string{"features", "prefer_mxc"}); exists {
+			t.Fatalf("expected Write to delete managed %s:\n%s", retiredPreferMXCPresetKey, string(raw))
+		}
+		if v, exists, _ := config.GetMapPath(doc, []string{"features", "memories"}); !exists || v != true {
+			t.Fatalf("expected Write to preserve features.memories, got (%v, %v):\n%s", v, exists, string(raw))
+		}
+		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) || slices.Contains(res.ManagedPresets, retiredPreferMXCPresetKey) {
+			t.Fatalf("expected Write to strip retired keys from ManagedPresets, got %v", res.ManagedPresets)
 		}
 
-		// User-authored key not in ManagedPresets stays intact on Write.
+		// User-authored keys not in ManagedPresets stay intact on Write.
 		userDir := t.TempDir()
 		uw := NewCodexWriter(userDir)
-		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte(legacyOnlyRetiredTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := uw.Write(config.WriteOptions{
@@ -411,6 +474,9 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 		if v, exists, _ := config.GetMapPath(uDoc, []string{retiredWSLSetupPresetKey}); !exists || v != true {
 			t.Fatalf("Write must preserve user-authored %s, got (%v, %v):\n%s", retiredWSLSetupPresetKey, v, exists, string(uRaw))
 		}
+		if v, exists, _ := config.GetMapPath(uDoc, []string{"features", "prefer_mxc"}); !exists || v != true {
+			t.Fatalf("Write must preserve user-authored %s, got (%v, %v):\n%s", retiredPreferMXCPresetKey, v, exists, string(uRaw))
+		}
 	})
 
 	t.Run("restore_idempotent_after_self_healing_existing_and_newly_created_files", func(t *testing.T) {
@@ -425,10 +491,10 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			// Simulate v0.2.10 first-touch commit recording CreatedPaths with windows_wsl_setup_acknowledged.
-			v0210Content := "windows_wsl_setup_acknowledged = true\n"
+			// Simulate <= v0.2.11 first-touch commit recording CreatedPaths with both retired keys.
+			legacyContent := legacyOnlyRetiredTOML
 			if origExisted {
-				v0210Content = string(origBytes) + v0210Content
+				legacyContent = string(origBytes) + legacyContent
 			}
 			if _, err := config.CommitFiles(config.CommitRequest{
 				ClientDisplayName: "Codex",
@@ -439,18 +505,18 @@ func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T
 					Scope:        config.ScopeConfigHome,
 					OrigData:     origBytes,
 					OrigExisted:  origExisted,
-					NewData:      []byte(v0210Content),
-					CreatedPaths: [][]string{{retiredWSLSetupPresetKey}},
+					NewData:      []byte(legacyContent),
+					CreatedPaths: [][]string{{retiredWSLSetupPresetKey}, {"features", "prefer_mxc"}},
 				}},
 			}); err != nil {
-				t.Fatalf("simulate v0.2.10 CommitFiles (origExisted=%v): %v", origExisted, err)
+				t.Fatalf("simulate legacy CommitFiles (origExisted=%v): %v", origExisted, err)
 			}
 
-			// New version self-heals and deletes windows_wsl_setup_acknowledged.
+			// New version self-heals and deletes both retired keys.
 			if _, err := w.ApplyPresets(config.PresetSyncOptions{
 				TargetOS: "windows",
 				Locale:   "zh-CN",
-				Managed:  []string{retiredWSLSetupPresetKey},
+				Managed:  []string{retiredWSLSetupPresetKey, retiredPreferMXCPresetKey},
 			}); err != nil {
 				t.Fatalf("ApplyPresets self-heal (origExisted=%v): %v", origExisted, err)
 			}

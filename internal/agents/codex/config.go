@@ -150,18 +150,39 @@ func (w *CodexWriter) PresetItems(targetOS, locale string, prefs map[string]bool
 	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
 }
 
-const retiredWSLSetupPresetKey = "windows_wsl_setup_acknowledged"
+const (
+	retiredWSLSetupPresetKey  = "windows_wsl_setup_acknowledged"
+	retiredPreferMXCPresetKey = "features.prefer_mxc"
+)
+
+var retiredCodexPresets = []struct {
+	key  string
+	path []string
+}{
+	{key: retiredWSLSetupPresetKey, path: []string{retiredWSLSetupPresetKey}},
+	{key: retiredPreferMXCPresetKey, path: []string{"features", "prefer_mxc"}},
+}
 
 func retireDeprecatedCodexPresets(doc map[string]any, pRes *config.PresetSyncResult) {
-	if pRes == nil || !slices.Contains(pRes.Managed, retiredWSLSetupPresetKey) {
+	if pRes == nil || len(pRes.Managed) == 0 {
 		return
 	}
-	if doc != nil && config.DeleteMapPath(doc, []string{retiredWSLSetupPresetKey}) {
-		pRes.Modified = true
+	var toStrip []string
+	for _, item := range retiredCodexPresets {
+		if !slices.Contains(pRes.Managed, item.key) {
+			continue
+		}
+		if doc != nil && config.DeleteMapPath(doc, item.path) {
+			pRes.Modified = true
+		}
+		toStrip = append(toStrip, item.key)
+	}
+	if len(toStrip) == 0 {
+		return
 	}
 	filtered := make([]string, 0, len(pRes.Managed))
 	for _, tok := range pRes.Managed {
-		if tok != retiredWSLSetupPresetKey {
+		if !slices.Contains(toStrip, tok) {
 			filtered = append(filtered, tok)
 		}
 	}
