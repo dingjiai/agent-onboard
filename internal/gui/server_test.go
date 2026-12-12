@@ -1944,6 +1944,8 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 
 func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
+	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
+	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
 	postUninstall := func(targetID string) map[string]any {
 		t.Helper()
 		payload, _ := json.Marshal(map[string]any{"target_id": targetID})
@@ -2263,5 +2265,204 @@ func TestGUITestConfigBlocksPublicPlaintextHTTP(t *testing.T) {
 	}
 	if strings.Contains(string(rawBody), secret) || strings.Contains(logBuf.String(), secret) {
 		t.Fatalf("plaintext secret leaked in response or logs")
+	}
+}
+
+func TestGUIAuditModelEndpoint(t *testing.T) {
+	srv, _, codexHome := newTestGUIServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+	secret := "sk-gui-audit-secret-7788990011"
+
+	// 1. Unauthenticated POST /api/audit -> 401
+	resp401, err := client.Post(srv.BaseURL()+"/api/audit", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("unauth POST /api/audit: %v", err)
+	}
+	resp401.Body.Close()
+	if resp401.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d, want 401", resp401.StatusCode)
+	}
+
+	// 2. Bad Origin -> 403
+	req403, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", strings.NewReader(`{}`))
+	req403.Header.Set("Origin", "https://evil.example")
+	req403.AddCookie(&http.Cookie{Name: sessionCookieName, Value: srv.Token()})
+	resp403, err := client.Do(req403)
+	if err != nil {
+		t.Fatalf("bad origin POST /api/audit: %v", err)
+	}
+	resp403.Body.Close()
+	if resp403.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad origin status = %d, want 403", resp403.StatusCode)
+	}
+
+	// 3. Malformed JSON -> 400
+	req400, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", strings.NewReader(`{bad-json`))
+	req400.Header.Set(sessionHeaderName, srv.Token())
+	req400.Header.Set("Origin", srv.BaseURL())
+	resp400, err := client.Do(req400)
+	if err != nil {
+		t.Fatalf("malformed JSON POST /api/audit: %v", err)
+	}
+	resp400.Body.Close()
+	if resp400.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed JSON status = %d, want 400", resp400.StatusCode)
+	}
+
+	// 4. Public plaintext http:// blocked with zero outbound requests (even if client injects allow_insecure_http=true)
+	var outboundHits atomic.Int32
+	srv.eng.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			outboundHits.Add(1)
+			return nil, errors.New("unexpected outbound network call")
+		}),
+	}
+	badPayload, _ := json.Marshal(map[string]any{
+		"target_id":           "codex-cli",
+		"base_url":            "http://relay.example.com/v1",
+		"api_key":             secret,
+		"model":               "gpt-5-codex",
+		"allow_insecure_http": true,
+	})
+	reqBlock, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", bytes.NewReader(badPayload))
+	reqBlock.Header.Set(sessionHeaderName, srv.Token())
+	reqBlock.Header.Set("Origin", srv.BaseURL())
+	respBlock, err := client.Do(reqBlock)
+	if err != nil {
+		t.Fatalf("public HTTP POST /api/audit: %v", err)
+	}
+	blockRaw, _ := io.ReadAll(respBlock.Body)
+	respBlock.Body.Close()
+	var blockOut map[string]any
+	if err := json.Unmarshal(blockRaw, &blockOut); err != nil || blockOut["ok"] != false || blockOut["code"] != "insecure_http_required" {
+		t.Fatalf("expected ok=false code=insecure_http_required, got %s", string(blockRaw))
+	}
+	if outboundHits.Load() != 0 {
+		t.Fatalf("expected 0 outbound hits for blocked public HTTP, got %d", outboundHits.Load())
+	}
+
+	// 5. Exclusive op 409 + happy-path audit + zero disk writes + zero secret leak across JSON/curl/SSE logHub
+	gateStarted := make(chan struct{}, 1)
+	releaseGate := make(chan struct{})
+	var gatedOnce atomic.Bool
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gatedOnce.CompareAndSwap(false, true) {
+			gateStarted <- struct{}{}
+			<-releaseGate
+		}
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(bodyStr, "extract_deployment_spec") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []map[string]any{{"type": "function_call", "name": "extract_deployment_spec", "arguments": `{"environment":"production","retry_limit":3,"dry_run":false}`}},
+				"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
+			})
+			return
+		}
+		txt := "<answer>42</answer>"
+		if strings.Contains(bodyStr, "pelican riding a bicycle") {
+			txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "completed",
+			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+			"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
+		})
+	}))
+	defer mockUpstream.Close()
+	srv.eng.HTTPClient = mockUpstream.Client()
+
+	goodPayload, _ := json.Marshal(map[string]any{
+		"target_id": "codex-cli",
+		"base_url":  mockUpstream.URL + "/v1",
+		"api_key":   secret,
+		"model":     "gpt-5-mini",
+	})
+	type auditCallResult struct {
+		status int
+		body   string
+		err    error
+	}
+	firstDone := make(chan auditCallResult, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", bytes.NewReader(goodPayload))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		resp, err := client.Do(req)
+		if err != nil {
+			firstDone <- auditCallResult{err: err}
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		firstDone <- auditCallResult{status: resp.StatusCode, body: string(b)}
+	}()
+
+	select {
+	case <-gateStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first /api/audit request to enter exclusive op")
+	}
+
+	// Concurrent second request must return 409 Conflict.
+	req409, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", bytes.NewReader(goodPayload))
+	req409.Header.Set(sessionHeaderName, srv.Token())
+	req409.Header.Set("Origin", srv.BaseURL())
+	resp409, err := client.Do(req409)
+	if err != nil {
+		close(releaseGate)
+		t.Fatalf("concurrent POST /api/audit: %v", err)
+	}
+	resp409.Body.Close()
+	close(releaseGate)
+	if resp409.StatusCode != http.StatusConflict {
+		t.Fatalf("concurrent /api/audit status = %d, want 409", resp409.StatusCode)
+	}
+
+	res1 := <-firstDone
+	if res1.err != nil {
+		t.Fatalf("first POST /api/audit error: %v", res1.err)
+	}
+	if res1.status != http.StatusOK {
+		t.Fatalf("first /api/audit status = %d, body = %s", res1.status, res1.body)
+	}
+	if strings.Contains(res1.body, secret) {
+		t.Fatalf("/api/audit JSON response leaked plaintext secret")
+	}
+	var parsed struct {
+		OK     bool                `json:"ok"`
+		Report *engine.AuditReport `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(res1.body), &parsed); err != nil || !parsed.OK || parsed.Report == nil {
+		t.Fatalf("unexpected /api/audit payload: %s", res1.body)
+	}
+	if len(parsed.Report.Items) == 0 || !parsed.Report.PelicanValid {
+		t.Fatalf("expected populated audit report items and valid pelican SVG, got %+v", parsed.Report)
+	}
+	for _, it := range parsed.Report.Items {
+		if !strings.Contains(it.CurlCommand, "$API_KEY") || strings.Contains(it.CurlCommand, secret) {
+			t.Fatalf("item %s curl_command missing $API_KEY or leaked secret: %s", it.ID, it.CurlCommand)
+		}
+	}
+
+	// Verify SSE logHub history has zero plaintext secret.
+	_, history := srv.hub.Subscribe()
+	for _, line := range history {
+		if strings.Contains(line, secret) {
+			t.Fatalf("SSE logHub leaked plaintext secret in line: %s", line)
+		}
+	}
+
+	// Verify zero config files written in any agent home directory.
+	for name, dir := range map[string]string{
+		"codex":       codexHome,
+		"claude":      srv.eng.AgentHomes["claude"],
+		"antigravity": srv.eng.AgentHomes["antigravity"],
+	} {
+		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+			t.Fatalf("audit must be strictly read-only on disk; found files in %s home: %v", name, entries)
+		}
 	}
 }

@@ -204,6 +204,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/presets", s.withAuth(http.MethodPost, s.handlePresets))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
+	mux.HandleFunc("/api/audit", s.withAuth(http.MethodPost, s.handleAuditModel))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
@@ -947,6 +948,39 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"quota_likely":     res.QuotaLikely,
 			"chat_error":       ui.ScrubLogText(res.ChatError, secrets...),
 		})
+	})
+}
+
+func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetID           string `json:"target_id"`
+		BaseURL            string `json:"base_url"`
+		APIKey             string `json:"api_key"`
+		Model              string `json:"model"`
+		AuthMode           string `json:"auth_mode,omitempty"`
+		IncludeLongContext bool   `json:"include_long_context,omitempty"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.APIKey) != "" {
+		s.eng.UI.RegisterSecret(req.APIKey)
+	}
+	auditReq := engine.AuditModelOptions{
+		Agent:              catalog.ResolveAlias(req.TargetID),
+		BaseURL:            req.BaseURL,
+		APIKey:             req.APIKey,
+		Model:              req.Model,
+		AuthMode:           req.AuthMode,
+		IncludeLongContext: req.IncludeLongContext,
+	}
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		rep, err := s.eng.AuditModelDirect(r.Context(), auditReq)
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "report": rep})
 	})
 }
 

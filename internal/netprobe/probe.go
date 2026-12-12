@@ -128,20 +128,15 @@ func normalizeBaseURLForProtocol(protocol provider.Protocol, raw string) (string
 	}
 }
 
-// TestConfigDirect performs a unified two-phase pure in-memory connectivity & live chat probe
-// without writing any local configuration files or backups.
-func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, req DirectConfigureOptions) (*TestConfigResult, error) {
+type resolvedDirectCreds struct {
+	RawBase, NormBase, APIKey, Model, AuthMode string
+	ProxyCfg                                   netutil.ProxyConfig
+}
+
+func (r *Runner) resolveDirectCreds(ctx context.Context, adapter agent.Adapter, rawBase, rawKey, requestedModel, authHint string, allowInsecure bool) (*resolvedDirectCreds, error) {
 	meta := adapter.Meta()
-
-	if r.UI != nil {
-		r.UI.Info(i18n.T("正在执行纯内存连通性检测（不修改本地配置文件）...", "Running in-memory connectivity test (no local config files modified)..."))
-	}
-
-	rawBase := strings.TrimSpace(req.BaseURL)
-	rawKey := strings.TrimSpace(req.APIKey)
-	requestedModel := strings.TrimSpace(req.Model)
-	authHint := strings.TrimSpace(req.AuthMode)
-	allowInsecure := req.AllowInsecureHTTP
+	rawBase, rawKey = strings.TrimSpace(rawBase), strings.TrimSpace(rawKey)
+	requestedModel, authHint = strings.TrimSpace(requestedModel), strings.TrimSpace(authHint)
 
 	if rawKey == "" {
 		deps := r.probeDeps(adapter, nil, nil)
@@ -161,8 +156,7 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 			} else if strings.TrimSpace(cur.APIKey) != "" {
 				savedBase := strings.TrimSpace(cur.BaseURL)
 				if rawBase == "" {
-					rawBase = savedBase
-					rawKey = strings.TrimSpace(cur.APIKey)
+					rawBase, rawKey = savedBase, strings.TrimSpace(cur.APIKey)
 				} else {
 					curNorm, curErr := normalizeBaseURLForProtocol(meta.Protocol, savedBase)
 					newNorm, newErr := normalizeBaseURLForProtocol(meta.Protocol, rawBase)
@@ -194,7 +188,6 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 	if rawKey != "" && r.UI != nil {
 		r.UI.RegisterSecret(rawKey)
 	}
-
 	normBase, bErr := normalizeBaseURLForProtocol(meta.Protocol, rawBase)
 	if bErr != nil {
 		return nil, bErr
@@ -216,7 +209,6 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 			}
 		}
 	}
-
 	apiKey, kErr := provider.NormalizeKey(rawKey)
 	if kErr != nil {
 		return nil, kErr
@@ -224,11 +216,26 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 	if r.UI != nil {
 		r.UI.RegisterSecret(apiKey)
 	}
-
 	proxyCfg := r.resolveProxy(ctx)
 	if r.EmitProxyOnce != nil {
 		r.EmitProxyOnce(proxyCfg)
 	}
+	return &resolvedDirectCreds{RawBase: rawBase, NormBase: normBase, APIKey: apiKey, Model: requestedModel, AuthMode: authHint, ProxyCfg: proxyCfg}, nil
+}
+
+// TestConfigDirect performs a unified two-phase pure in-memory connectivity & live chat probe
+// without writing any local configuration files or backups.
+func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, req DirectConfigureOptions) (*TestConfigResult, error) {
+	meta := adapter.Meta()
+
+	if r.UI != nil {
+		r.UI.Info(i18n.T("正在执行纯内存连通性检测（不修改本地配置文件）...", "Running in-memory connectivity test (no local config files modified)..."))
+	}
+	creds, err := r.resolveDirectCreds(ctx, adapter, req.BaseURL, req.APIKey, req.Model, req.AuthMode, req.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
+	}
+	rawBase, apiKey, requestedModel, authHint, proxyCfg := creds.RawBase, creds.APIKey, creds.Model, creds.AuthMode, creds.ProxyCfg
 	probeClient := r.httpClientFor(15*time.Second, proxyCfg)
 	fallbackModel, _ := adapter.SelectModel(nil)
 

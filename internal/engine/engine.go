@@ -70,6 +70,8 @@ type (
 	VerifyOptions           = netprobe.VerifyOptions
 	DirectConfigureOptions  = netprobe.DirectConfigureOptions
 	TestConfigResult        = netprobe.TestConfigResult
+	AuditModelOptions       = netprobe.AuditModelOptions
+	AuditReport             = netprobe.AuditReport
 	WorkspaceLaunchRequest  = launch.WorkspaceLaunchRequest
 )
 
@@ -640,6 +642,13 @@ func (e *Engine) TestConfigDirect(ctx context.Context, req DirectConfigureOption
 		return nil, err
 	}
 	return e.netprobeRunner().TestConfigDirect(ctx, a, req)
+}
+func (e *Engine) AuditModelDirect(ctx context.Context, req AuditModelOptions) (*AuditReport, error) {
+	a, err := e.resolveFor(req.Agent)
+	if err != nil {
+		return nil, err
+	}
+	return e.netprobeRunner().AuditModelDirect(ctx, a, req)
 }
 func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) error {
 	return e.withDefaults(func() error {

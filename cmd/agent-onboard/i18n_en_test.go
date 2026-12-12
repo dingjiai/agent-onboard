@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -401,5 +402,52 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		if !sawReadme || !sawLog {
 			t.Fatalf("expected README.txt (%v) and run-test.jsonl (%v) in EN diagnostic bundle", sawReadme, sawLog)
 		}
+	}
+
+	// 13. Model Authenticity Audit (AuditModelDirect): verify zero Han in AuditReport JSON and UI output.
+	{
+		eng, out, errOut := newEnglishTestEngine(t, "", false)
+		auditSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			bodyStr := string(raw)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(bodyStr, "extract_deployment_spec") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "completed",
+					"output": []map[string]any{{"type": "function_call", "name": "extract_deployment_spec", "arguments": `{"environment":"staging","retry_limit":3,"dry_run":false}`}},
+					"usage":  map[string]any{"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+				})
+				return
+			}
+			txt := "<answer>42</answer>"
+			if strings.Contains(bodyStr, "pelican riding a bicycle") {
+				txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+				"usage":  map[string]any{"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
+			})
+		}))
+		defer auditSrv.Close()
+		eng.HTTPClient = auditSrv.Client()
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		eng.ProxyOverride = &direct
+
+		rep, err := eng.AuditModelDirect(context.Background(), engine.AuditModelOptions{
+			Agent:   "codex",
+			BaseURL: auditSrv.URL + "/v1",
+			APIKey:  "sk-en-audit-test-12345678",
+			Model:   "gpt-5-mini",
+		})
+		if err != nil {
+			t.Fatalf("AuditModelDirect EN failed: %v", err)
+		}
+		repJSON, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatalf("marshal AuditReport: %v", err)
+		}
+		assertNoHan(t, "EN AuditModelDirect report JSON", string(repJSON))
+		assertNoHan(t, "EN AuditModelDirect UI output", out.String()+errOut.String())
 	}
 }
