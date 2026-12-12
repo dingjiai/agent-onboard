@@ -238,6 +238,9 @@ jobs:
               }
               Write-Host "Staged signed ${exeName}: unsigned=$unsignedHash -> signed=$signedHash"
             }
+            foreach ($unixBin in @('agent-onboard-darwin-amd64', 'agent-onboard-darwin-arm64', 'agent-onboard-linux-amd64', 'agent-onboard-linux-arm64')) {
+              Copy-Item -LiteralPath (Join-Path 'dist/unsigned' $unixBin) -Destination (Join-Path 'dist' $unixBin) -Force
+            }
           } finally {
             if (Test-Path -LiteralPath $extractDir) {
               Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -252,6 +255,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath 'dist/unsigned/agent-onboard.exe' -Destination 'dist/' -Force
           Copy-Item -LiteralPath 'dist/unsigned/agent-onboard-arm64.exe' -Destination 'dist/' -Force
+          foreach ($unixBin in @('agent-onboard-darwin-amd64', 'agent-onboard-darwin-arm64', 'agent-onboard-linux-amd64', 'agent-onboard-linux-arm64')) {
+            Copy-Item -LiteralPath (Join-Path 'dist/unsigned' $unixBin) -Destination 'dist/' -Force
+          }
 
       - name: Verify signatures & package release (.zip, checksums.txt, manifest.json)
         shell: pwsh
@@ -302,6 +308,7 @@ jobs:
             & .\scripts\build-web.ps1 `
               -OutputPath dist\beta-index.html `
               -ScriptOutputPath dist\beta-install.ps1 `
+              -ShellOutputPath dist\beta-install.sh `
               -PublicBaseUrl $publicBase `
               -Repo $env:REPO_NAME `
               -Version $ver `
@@ -310,6 +317,7 @@ jobs:
             & .\scripts\build-web.ps1 `
               -OutputPath dist\index.html `
               -ScriptOutputPath dist\install.ps1 `
+              -ShellOutputPath dist\install.sh `
               -PublicBaseUrl $publicBase `
               -Repo $env:REPO_NAME `
               -Version $ver
@@ -339,10 +347,15 @@ jobs:
             dist/agent-onboard-arm64.exe
             dist/agent-onboard-x64.zip
             dist/agent-onboard-arm64.zip
+            dist/agent-onboard-darwin-amd64
+            dist/agent-onboard-darwin-arm64
+            dist/agent-onboard-linux-amd64
+            dist/agent-onboard-linux-arm64
             dist/checksums.txt
             dist/manifest.json
             dist/*index.html
             dist/*install.ps1
+            dist/*install.sh
           if-no-files-found: error
 
   publish-github-release:
@@ -395,7 +408,11 @@ jobs:
             'agent-onboard.exe',
             'agent-onboard-arm64.exe',
             'agent-onboard-x64.zip',
-            'agent-onboard-arm64.zip'
+            'agent-onboard-arm64.zip',
+            'agent-onboard-darwin-amd64',
+            'agent-onboard-darwin-arm64',
+            'agent-onboard-linux-amd64',
+            'agent-onboard-linux-arm64'
           )) {
             $filePath = Join-Path 'dist' $name
             if (-not (Test-Path -LiteralPath $filePath)) {
@@ -412,6 +429,10 @@ jobs:
             'dist/agent-onboard-arm64.exe',
             'dist/agent-onboard-x64.zip',
             'dist/agent-onboard-arm64.zip',
+            'dist/agent-onboard-darwin-amd64',
+            'dist/agent-onboard-darwin-arm64',
+            'dist/agent-onboard-linux-amd64',
+            'dist/agent-onboard-linux-arm64',
             'dist/checksums.txt',
             'dist/manifest.json'
           )

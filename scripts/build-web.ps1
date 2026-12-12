@@ -11,10 +11,14 @@ param(
 
     [string]$InstallScriptPath = '',
 
+    [string]$ShellScriptPath = '',
+
     [Parameter(Mandatory = $true)]
     [string]$OutputPath,
 
     [string]$ScriptOutputPath = '',
+
+    [string]$ShellOutputPath = '',
 
     [string]$PublicBaseUrl = 'https://get.dingjiai.com',
 
@@ -43,6 +47,12 @@ if ([string]::IsNullOrWhiteSpace($InstallScriptPath)) {
     $InstallScriptPath = Join-Path $repoRoot $InstallScriptPath
 }
 
+if ([string]::IsNullOrWhiteSpace($ShellScriptPath)) {
+    $ShellScriptPath = Join-Path $repoRoot 'scripts\install.sh'
+} elseif (-not [System.IO.Path]::IsPathRooted($ShellScriptPath)) {
+    $ShellScriptPath = Join-Path $repoRoot $ShellScriptPath
+}
+
 $outAbs = if ([System.IO.Path]::IsPathRooted($OutputPath)) {
     $OutputPath
 } else {
@@ -55,6 +65,15 @@ if (-not [string]::IsNullOrWhiteSpace($ScriptOutputPath)) {
         $ScriptOutputPath
     } else {
         Join-Path $repoRoot $ScriptOutputPath
+    }
+}
+
+$shellOutAbs = ''
+if (-not [string]::IsNullOrWhiteSpace($ShellOutputPath)) {
+    $shellOutAbs = if ([System.IO.Path]::IsPathRooted($ShellOutputPath)) {
+        $ShellOutputPath
+    } else {
+        Join-Path $repoRoot $ShellOutputPath
     }
 }
 
@@ -171,6 +190,35 @@ if (-not [string]::IsNullOrWhiteSpace($scriptOutAbs)) {
     Write-Host "Built & verified pure bootstrap script: $scriptOutAbs ($($scriptOutBytes.Length) bytes, 7-bit ASCII, no BOM, 0 AST errors)."
 }
 
+if (-not [string]::IsNullOrWhiteSpace($shellOutAbs)) {
+    if (-not (Test-Path -LiteralPath $ShellScriptPath)) {
+        throw "Shell install script not found: $ShellScriptPath"
+    }
+    $shBytes = [System.IO.File]::ReadAllBytes($ShellScriptPath)
+    Assert-AsciiNoBomBytes -Bytes $shBytes -Label $ShellScriptPath
+    $shBody = ([System.Text.Encoding]::ASCII.GetString($shBytes) -replace "`r`n", "`n" -replace "`r", "`n").TrimEnd("`n")
+
+    $shRepoMarker = "REPO='dingjiai/agent-onboard'"
+    if ($Repo -ne 'dingjiai/agent-onboard' -and $shBody.IndexOf($shRepoMarker, [System.StringComparison]::Ordinal) -ge 0) {
+        $shBody = $shBody.Replace($shRepoMarker, "REPO='$Repo'")
+    }
+    if ($Beta) {
+        $shBody = $shBody.Replace("CHANNEL='stable'", "CHANNEL='beta'")
+        $shBody = $shBody.Replace("'https://get.dingjiai.com'", "'$base/beta'")
+    } elseif ($base -ne 'https://get.dingjiai.com') {
+        $shBody = $shBody.Replace("'https://get.dingjiai.com'", "'$base'")
+    }
+
+    $shOutDir = Split-Path -Parent $shellOutAbs
+    if (-not [string]::IsNullOrWhiteSpace($shOutDir)) {
+        New-Item -ItemType Directory -Force -Path $shOutDir | Out-Null
+    }
+    [System.IO.File]::WriteAllText($shellOutAbs, $shBody + "`n", $utf8NoBom)
+    $shOutBytes = [System.IO.File]::ReadAllBytes($shellOutAbs)
+    Assert-AsciiNoBomBytes -Bytes $shOutBytes -Label $shellOutAbs
+    Write-Host "Built & verified pure POSIX shell bootstrap script: $shellOutAbs ($($shOutBytes.Length) bytes, 7-bit ASCII, no BOM, LF)."
+}
+
 $versionDisplay = if ([string]::IsNullOrWhiteSpace($verTrimmed)) { 'latest' } else { $verTrimmed }
 $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
     "https://github.com/$Repo/releases"
@@ -188,6 +236,7 @@ if ($Beta) {
     $betaBannerHtml = '<div class="channel-note" data-i18n="betaNote">Beta Pre-release channel: for testing and verification only.</div>'
     $installCmd = "irm $base/beta | iex"
     $fallbackCmd = "irm $base/beta/install.ps1 | iex"
+    $unixInstallCmd = "curl -fsSL $base/beta/install.sh | sh"
     $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/beta/install.ps1 | Out-String | iex"
     $downloadBase = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
         "https://github.com/$Repo/releases/latest/download"
@@ -203,6 +252,7 @@ if ($Beta) {
     $betaBannerHtml = ''
     $installCmd = "irm $base | iex"
     $fallbackCmd = "irm $base/install.ps1 | iex"
+    $unixInstallCmd = "curl -fsSL $base/install.sh | sh"
     $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
     $downloadBase = "https://github.com/$Repo/releases/latest/download"
 }
@@ -220,6 +270,7 @@ $replacements = [ordered]@{
     '{{VERSION_DISPLAY}}'    = (Escape-HtmlText $versionDisplay)
     '{{INSTALL_CMD}}'        = (Escape-HtmlText $installCmd)
     '{{FALLBACK_CMD}}'       = (Escape-HtmlText $fallbackCmd)
+    '{{UNIX_INSTALL_CMD}}'   = (Escape-HtmlText $unixInstallCmd)
     '{{DOH_CMD}}'            = (Escape-HtmlText $dohCmd)
     '{{DOWNLOAD_X64_URL}}'   = (Escape-HtmlText $downloadX64Url)
     '{{DOWNLOAD_ARM64_URL}}' = (Escape-HtmlText $downloadArm64Url)

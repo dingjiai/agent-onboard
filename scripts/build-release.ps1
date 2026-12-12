@@ -264,6 +264,25 @@ function Invoke-BuildPhase {
 
             Assert-PEEmbeddedMetadata -ExePath $exePath -ExpectedCleanVersion $cleanVer -ExpectedNumericVersion $numVer
         }
+
+        # Clear Windows .syso resources before cross-compiling Unix headless CLI binaries.
+        Get-ChildItem -LiteralPath $sysoDir -Filter 'rsrc_*.syso' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+        foreach ($unixOS in @('darwin', 'linux')) {
+            foreach ($arch in $Arches) {
+                $env:CGO_ENABLED = '0'
+                $env:GOOS = $unixOS
+                $env:GOARCH = $arch
+
+                $binName = "agent-onboard-$unixOS-$arch"
+                $binPath = Join-Path $outDirAbs $binName
+                Write-Host "Building $binName..."
+                & go build -trimpath -ldflags $ldflags -o $binPath ./cmd/agent-onboard
+                if ($LASTEXITCODE -ne 0) {
+                    throw "go build failed for $unixOS/$arch with exit code $LASTEXITCODE"
+                }
+            }
+        }
     } finally {
         [System.Environment]::SetEnvironmentVariable('CGO_ENABLED', $origCgo, 'Process')
         [System.Environment]::SetEnvironmentVariable('GOOS', $origGoos, 'Process')
@@ -365,6 +384,34 @@ function Invoke-PackagePhase {
                 url    = $zipPrimaryUrl
                 urls   = $zipUrls
                 sha256 = $zipHash
+            }
+        }
+    }
+
+    foreach ($unixOS in @('darwin', 'linux')) {
+        foreach ($arch in $Arches) {
+            $binName = "agent-onboard-$unixOS-$arch"
+            $binPath = Join-Path $outDirAbs $binName
+            if (-not (Test-Path -LiteralPath $binPath)) {
+                throw "Missing Unix binary for packaging: $binPath"
+            }
+            $binHash = (Get-FileHash -LiteralPath $binPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$binHash  $binName"
+
+            $binGithubUrl = "https://github.com/$Repo/releases/download/$Version/$binName"
+            if (-not [string]::IsNullOrWhiteSpace($publicBase)) {
+                $binR2Url = "$publicBase/releases/$Version/$binName"
+                $binPrimaryUrl = $binR2Url
+                $binUrls = @($binR2Url, $binGithubUrl)
+            } else {
+                $binPrimaryUrl = $binGithubUrl
+                $binUrls = @($binGithubUrl)
+            }
+
+            $artifacts["$unixOS/$arch"] = [ordered]@{
+                url    = $binPrimaryUrl
+                urls   = $binUrls
+                sha256 = $binHash
             }
         }
     }

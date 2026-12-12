@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -12,10 +13,16 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/engine"
+	"github.com/dingjiai/agent-onboard/internal/gui"
 	"golang.org/x/sys/windows"
 )
 
 const zipRunPrefix = "agent-onboard-ziprun-"
+
+func runGUIWorkbench(ctx context.Context, eng *engine.Engine) error {
+	return gui.Run(ctx, gui.Options{Engine: eng})
+}
 
 // detachGUIWorker relaunches the current executable as a console-less background
 // GUI worker (CREATE_NO_WINDOW) so the parent launcher can exit 0 immediately,

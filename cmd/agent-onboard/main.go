@@ -20,7 +20,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
-	"github.com/dingjiai/agent-onboard/internal/gui"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -120,7 +119,7 @@ func defaultRunDeps() runDeps {
 					Registry: newDefaultRegistry(),
 				},
 				GUILauncher: func(ctx context.Context, eng *engine.Engine) error {
-					return gui.Run(ctx, gui.Options{Engine: eng})
+					return runGUIWorkbench(ctx, eng)
 				},
 				Commit: commit,
 				Date:   date,

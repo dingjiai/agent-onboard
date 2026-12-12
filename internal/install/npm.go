@@ -374,11 +374,11 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		verOut, verErr = n.Runner(verCtx, installedBin, []string{"--version"}, nil)
 	} else {
 		var probeEnv []string
-		if managedNode != "" {
+		if managedNodeBin := NodeBinDir(managedNode, runtime.GOOS); managedNodeBin != "" {
 			if cur := os.Getenv("PATH"); cur != "" {
-				probeEnv = []string{"PATH=" + managedNode + string(os.PathListSeparator) + cur}
+				probeEnv = []string{"PATH=" + managedNodeBin + string(os.PathListSeparator) + cur}
 			} else {
-				probeEnv = []string{"PATH=" + managedNode}
+				probeEnv = []string{"PATH=" + managedNodeBin}
 			}
 		}
 		verOut, verErr = cmdutil.RunVersionProbe(verCtx, installedBin, []string{"--version"}, probeEnv)

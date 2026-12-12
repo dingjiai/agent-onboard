@@ -215,6 +215,17 @@ if ($Mode -eq 'upload-versioned') {
             CacheControl = 'public, max-age=31536000, immutable'
         }
     }
+    foreach ($unixOS in @('darwin', 'linux')) {
+        foreach ($arch in $Arches) {
+            $binName = "agent-onboard-$unixOS-$arch"
+            $uploadPlan += @{
+                LocalPath    = (Join-Path $distAbs $binName)
+                Key          = "releases/$ver/$binName"
+                ContentType  = 'application/octet-stream'
+                CacheControl = 'public, max-age=31536000, immutable'
+            }
+        }
+    }
     $uploadPlan += @{
         LocalPath    = (Join-Path $distAbs 'checksums.txt')
         Key          = "releases/$ver/checksums.txt"
@@ -237,6 +248,12 @@ if ($Mode -eq 'upload-versioned') {
             CacheControl = 'public, max-age=300'
         }
         $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'beta-install.sh')
+            Key          = 'beta/install.sh'
+            ContentType  = 'text/plain; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
             LocalPath    = (Join-Path $distAbs 'beta-index.html')
             Key          = 'beta/index.html'
             ContentType  = 'text/html; charset=utf-8'
@@ -252,6 +269,12 @@ if ($Mode -eq 'upload-versioned') {
         $uploadPlan += @{
             LocalPath    = (Join-Path $distAbs 'install.ps1')
             Key          = 'install.ps1'
+            ContentType  = 'text/plain; charset=utf-8'
+            CacheControl = 'public, max-age=300'
+        }
+        $uploadPlan += @{
+            LocalPath    = (Join-Path $distAbs 'install.sh')
+            Key          = 'install.sh'
             ContentType  = 'text/plain; charset=utf-8'
             CacheControl = 'public, max-age=300'
         }

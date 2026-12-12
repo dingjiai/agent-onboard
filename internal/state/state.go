@@ -192,12 +192,20 @@ func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 		return s
 	}
 
+	isWinPath := func(p string) bool {
+		return runtime.GOOS == "windows" || (len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
+	}
+
 	nodeDir := filepath.Join(appHome, "runtimes", "node")
 	if dirExists(nodeDir) {
 		rt := s.EnsureRuntime("node")
 		rt.InstallKind = InstallKindPortableZip
 		rt.InstallDir = nodeDir
-		s.AddRuntimePathEntry("node", nodeDir)
+		nodePathEntry := nodeDir
+		if !isWinPath(nodeDir) {
+			nodePathEntry = filepath.Join(nodeDir, "bin")
+		}
+		s.AddRuntimePathEntry("node", nodePathEntry)
 	}
 
 	gitDir := filepath.Join(appHome, "runtimes", "git")
@@ -219,10 +227,6 @@ func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 	if binDir := filepath.Join(appHome, "bin"); dirExists(binDir) {
 		s.SelfBinDir = binDir
 		s.AddSelfPathEntry(binDir)
-	}
-
-	isWinPath := func(p string) bool {
-		return runtime.GOOS == "windows" || (len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
 	}
 
 	seen := map[string]struct{}{}

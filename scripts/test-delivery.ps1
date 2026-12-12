@@ -152,6 +152,7 @@ function Invoke-ScriptInRunspace {
 Write-Host "[$psEditionLabel] [1/10] Running static script & workflow hygiene gate..."
 
 $installScriptPath = Join-Path $repoRoot 'scripts\install.ps1'
+$shellInstallScriptPath = Join-Path $repoRoot 'scripts\install.sh'
 $webBuilderPath = Join-Path $repoRoot 'scripts\build-web.ps1'
 $workerJsPath = Join-Path $repoRoot 'web\worker.js'
 $releaseBuilderPath = Join-Path $repoRoot 'scripts\build-release.ps1'
@@ -161,6 +162,10 @@ $releaseYmlPath = Join-Path $repoRoot '.github\workflows\release.yml'
 $ciYmlPath = Join-Path $repoRoot '.github\workflows\ci.yml'
 
 $installBytes = Assert-AsciiNoBomFile -Path $installScriptPath -Label 'scripts/install.ps1'
+$shellBytes = Assert-AsciiNoBomFile -Path $shellInstallScriptPath -Label 'scripts/install.sh'
+if ([System.Array]::IndexOf($shellBytes, [byte]0x0D) -ge 0) {
+    throw "scripts/install.sh must use LF line endings only (found CR byte)."
+}
 [void](Assert-AsciiNoBomFile -Path $webBuilderPath -Label 'scripts/build-web.ps1')
 [void](Assert-AsciiNoBomFile -Path $publishR2Path -Label 'scripts/publish-r2.ps1')
 if (-not (Test-Path -LiteralPath $workerJsPath)) {
@@ -1123,9 +1128,12 @@ try {
     foreach ($fn in @(
         'agent-onboard.exe',
         'agent-onboard-x64.zip',
+        'agent-onboard-darwin-amd64',
+        'agent-onboard-linux-amd64',
         'checksums.txt',
         'manifest.json',
         'install.ps1',
+        'install.sh',
         'index.html'
     )) {
         [System.IO.File]::WriteAllText((Join-Path $r2Dist $fn), "dummy-$fn")
@@ -1155,13 +1163,13 @@ exit /b 0
     & $publishR2Path -Mode promote-channel -Version 'v0.2.0' -DistDir $r2Dist -AwsCliPath $mockAwsCmd -MaxAttempts 3 -BaseDelayMs 20
 
     $awsCalls = [System.IO.File]::ReadAllLines($awsLogFile)
-    # 4 versioned files (+1 retry on first file = 5 calls) + 3 channel pointers = 8 calls
-    if ($awsCalls.Count -ne 8) {
-        throw "Expected 8 aws s3 cp invocations (7 artifacts + 1 retry), got $($awsCalls.Count)."
+    # 6 versioned files (+1 retry on first file = 7 calls) + 4 channel pointers = 11 calls
+    if ($awsCalls.Count -ne 11) {
+        throw "Expected 11 aws s3 cp invocations (10 artifacts + 1 retry), got $($awsCalls.Count)."
     }
-    # Last promoted pointer must be manifest.json (after install.ps1 and index.html)
-    if ($awsCalls[7] -notmatch 's3://agent-onboard-dist/manifest\.json') {
-        throw "Expected manifest.json to be promoted last, got: $($awsCalls[7])"
+    # Last promoted pointer must be manifest.json (after install.ps1, install.sh, and index.html)
+    if ($awsCalls[10] -notmatch 's3://agent-onboard-dist/manifest\.json') {
+        throw "Expected manifest.json to be promoted last, got: $($awsCalls[10])"
     }
     foreach ($r2Name in @('R2_PUBLIC_BASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET')) {
         [System.Environment]::SetEnvironmentVariable($r2Name, $null, 'Process')
@@ -1245,6 +1253,21 @@ exit /b 0
             throw "Unexpected manifest zip url for windows/${a}: $($art.zip.url)"
         }
     }
+    foreach ($uOS in @('darwin', 'linux')) {
+        foreach ($a in @('amd64', 'arm64')) {
+            $uBin = "agent-onboard-$uOS-$a"
+            if (-not (Test-Path -LiteralPath (Join-Path $relDir $uBin))) {
+                throw "Missing Unix release binary: $uBin"
+            }
+            if ($checksumsText -notmatch ("(?m)^[0-9a-f]{64}  " + [regex]::Escape($uBin) + "\r?$")) {
+                throw "checksums.txt missing entry for $uBin"
+            }
+            $uArt = $relManifest.artifacts."$uOS/$a"
+            if (-not $uArt.url -or ($uArt.sha256 -notmatch '^[0-9a-f]{64}$') -or -not $uArt.url.EndsWith("/releases/v0.0.0-ci/$uBin")) {
+                throw "Incomplete manifest artifact entry for $uOS/$a"
+            }
+        }
+    }
 
     # ========================================================================
     # 10. Pure Web/Script Dual-Output Builder + Edge User-Agent Routing Verification
@@ -1253,11 +1276,19 @@ exit /b 0
     $webOutDir = Join-Path $tmpDir 'web-dist'
     $stableHtml = Join-Path $webOutDir 'index.html'
     $stablePs1 = Join-Path $webOutDir 'install.ps1'
+    $stableSh = Join-Path $webOutDir 'install.sh'
     $betaHtml = Join-Path $webOutDir 'beta\index.html'
     $betaPs1 = Join-Path $webOutDir 'beta\install.ps1'
+    $betaSh = Join-Path $webOutDir 'beta\install.sh'
 
-    & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -Version 'v0.0.0-ci'
-    & $webBuilderPath -OutputPath $betaHtml -ScriptOutputPath $betaPs1 -Version 'v0.0.0-ci' -Beta
+    & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -ShellOutputPath $stableSh -Version 'v0.0.0-ci'
+    & $webBuilderPath -OutputPath $betaHtml -ScriptOutputPath $betaPs1 -ShellOutputPath $betaSh -Version 'v0.0.0-ci' -Beta
+    foreach ($shFile in @($stableSh, $betaSh)) {
+        $shOutBytes = Assert-AsciiNoBomFile -Path $shFile -Label $shFile
+        if ([System.Array]::IndexOf($shOutBytes, [byte]0x0D) -ge 0) {
+            throw "Generated shell script $shFile must use LF line endings only."
+        }
+    }
 
     foreach ($htmlFile in @($stableHtml, $betaHtml)) {
         $htmlText = [System.IO.File]::ReadAllText($htmlFile, [System.Text.Encoding]::UTF8)
@@ -1281,7 +1312,7 @@ exit /b 0
         }
     }
     $workerJsText = [System.IO.File]::ReadAllText($workerJsPath, [System.Text.Encoding]::UTF8)
-    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
+    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'install.sh', 'beta/install.sh', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
         if ($workerJsText.IndexOf($workerMarker, [System.StringComparison]::Ordinal) -lt 0) {
             throw "web/worker.js missing required contract marker '$workerMarker'."
         }

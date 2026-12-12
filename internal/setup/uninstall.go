@@ -63,7 +63,9 @@ func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID
 
 	fallbackDir := install.RuntimeDir(r.AppHome, targetID)
 	var fallbackPaths []string
-	if spec.PathSubdir != "" && fallbackDir != "" {
+	if targetID == catalog.ComponentNode && fallbackDir != "" {
+		fallbackPaths = []string{install.NodeBinDir(fallbackDir, r.targetOS(nil))}
+	} else if spec.PathSubdir != "" && fallbackDir != "" {
 		fallbackPaths = []string{filepath.Join(fallbackDir, spec.PathSubdir)}
 	} else if fallbackDir != "" {
 		fallbackPaths = []string{fallbackDir}

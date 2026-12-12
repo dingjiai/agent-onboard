@@ -252,7 +252,8 @@ func (r *Runner) updateSingleInstalledCLI(
 					return item, true
 				}
 				targetOS := r.targetOS(nil)
-				if strings.EqualFold(targetOS, "windows") {
+				lowOS := strings.ToLower(strings.TrimSpace(targetOS))
+				if lowOS == "windows" || lowOS == "darwin" || lowOS == "linux" {
 					r.UI.Info(i18n.Tf(
 						"%s %s 要求 Node.js %s（当前为 %s），将先自动升级托管便携版 Node.js，再执行 CLI 热更新...",
 						"%s %s requires Node.js %s (current: %s); upgrading managed portable Node.js before updating the CLI...",

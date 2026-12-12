@@ -11,6 +11,7 @@ export const ROBOTS_TXT = [
   "Allow: /",
   "Allow: /llms.txt",
   "Allow: /install.ps1",
+  "Allow: /install.sh",
   "Disallow: /beta",
   "",
   "Sitemap: https://get.dingjiai.com/sitemap.xml",
@@ -58,8 +59,9 @@ export const LLMS_TXT = [
   "",
   "## Installation",
   "",
-  "- **PowerShell One-Liner (Recommended)**: `irm https://get.dingjiai.com | iex`",
-  "- **Direct Script Entry**: `irm https://get.dingjiai.com/install.ps1 | iex`",
+  "- **PowerShell One-Liner (Windows Recommended)**: `irm https://get.dingjiai.com | iex`",
+  "- **Direct Script Entry (Windows)**: `irm https://get.dingjiai.com/install.ps1 | iex`",
+  "- **macOS / Linux CLI One-Liner (Rootless)**: `curl -fsSL https://get.dingjiai.com/install.sh | sh`",
   "- **Standalone Binary (Windows x64)**: https://github.com/dingjiai/agent-onboard/releases/latest/download/agent-onboard.exe",
   "- **Standalone Binary (Windows ARM64)**: https://github.com/dingjiai/agent-onboard/releases/latest/download/agent-onboard-arm64.exe",
   "- **GitHub Releases (.zip & checksums.txt)**: https://github.com/dingjiai/agent-onboard/releases",
@@ -131,7 +133,7 @@ export function resolveRoute(pathname, userAgent = "", accept = "") {
       : { key: "beta/index.html", contentType: "text/html; charset=utf-8", vary: true, immutable: false };
   }
 
-  if (cleanPath === "install.ps1" || cleanPath === "beta/install.ps1") {
+  if (cleanPath === "install.ps1" || cleanPath === "beta/install.ps1" || cleanPath === "install.sh" || cleanPath === "beta/install.sh") {
     return { key: cleanPath, contentType: "text/plain; charset=utf-8", vary: false, immutable: false };
   }
 

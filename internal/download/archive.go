@@ -1,7 +1,9 @@
 package download
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -221,5 +223,203 @@ func extractOneFile(f *zip.File, targetPath string, maxFile, remainingTotal int6
 		_ = os.Remove(targetPath)
 		return 0, closeErr
 	}
+	return written, nil
+}
+
+// ExtractTarGz safely extracts a .tar.gz archive into destDir in a single streaming pass.
+func ExtractTarGz(tarGzPath, destDir string, stripTopDir bool) error {
+	return ExtractTarGzWithOptions(tarGzPath, destDir, ExtractOptions{StripTopDir: stripTopDir})
+}
+
+// ExtractTarGzWithOptions extracts a .tar.gz archive in a single streaming pass with quota,
+// executable-mode, symlink/hardlink containment, and symlink-parent traversal protection.
+func ExtractTarGzWithOptions(tarGzPath, destDir string, opts ExtractOptions) error {
+	if strings.TrimSpace(destDir) == "" {
+		return errors.New(i18n.T("解压目标目录不能为空", "extraction destination directory cannot be empty"))
+	}
+	maxTotal, maxFile, maxEntries := opts.MaxTotalBytes, opts.MaxFileBytes, opts.MaxEntries
+	if maxTotal <= 0 {
+		maxTotal = DefaultMaxExtractTotalBytes
+	}
+	if maxFile <= 0 {
+		maxFile = DefaultMaxExtractFileBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxExtractEntries
+	}
+	absDest, err := filepath.Abs(filepath.Clean(destDir))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(absDest, 0o755); err != nil {
+		return err
+	}
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	var sharedTop string
+	var entryCount int
+	var totalExtracted int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		if entryCount++; entryCount > maxEntries {
+			return fmt.Errorf("archive entry count (%d) exceeds safety limit (%d)", entryCount, maxEntries)
+		}
+		rel, err := cleanZipEntryName(hdr.Name)
+		if err != nil || rel == "" {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if opts.StripTopDir {
+			top, rest, hasSlash := strings.Cut(rel, "/")
+			if (!hasSlash && hdr.Typeflag != tar.TypeDir) || top == "" || (sharedTop != "" && sharedTop != top) {
+				return errors.New("inconsistent archive top-level structure; strip extraction refused")
+			}
+			sharedTop = top
+			if !hasSlash || rest == "" {
+				continue
+			}
+			rel = rest
+		}
+		target := filepath.Join(absDest, filepath.FromSlash(rel))
+		if _, err := fsutil.EnsureStrictDescendant(absDest, target); err != nil {
+			return fmt.Errorf("archive contains illegal path: %s", hdr.Name)
+		}
+		if err := ensureNoSymlinkParent(absDest, filepath.Dir(target)); err != nil {
+			return err
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || hdr.Size > maxFile {
+				return fmt.Errorf("archive file size exceeds limit: %s", hdr.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			n, err := extractTarFile(tr, hdr, target, min(maxFile, maxTotal-totalExtracted))
+			if err != nil {
+				return err
+			}
+			totalExtracted += n
+		case tar.TypeSymlink:
+			link := strings.ReplaceAll(hdr.Linkname, `\`, "/")
+			if link == "" || strings.ContainsRune(link, 0) || strings.HasPrefix(link, "/") || strings.Contains(link, ":") || filepath.IsAbs(hdr.Linkname) {
+				return fmt.Errorf("unsafe symlink entry: %s", hdr.Name)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(link)))
+			if _, err := fsutil.EnsureStrictDescendant(absDest, resolved); err != nil {
+				return fmt.Errorf("out-of-bounds symlink entry: %s", hdr.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(filepath.FromSlash(link), target); err != nil {
+				return err
+			}
+		case tar.TypeLink:
+			linkRel, err := cleanZipEntryName(hdr.Linkname)
+			if err != nil || linkRel == "" {
+				return fmt.Errorf("unsafe hardlink entry: %s", hdr.Name)
+			}
+			if opts.StripTopDir && sharedTop != "" {
+				if !strings.HasPrefix(linkRel, sharedTop+"/") {
+					return fmt.Errorf("out-of-bounds hardlink entry: %s", hdr.Name)
+				}
+				linkRel = strings.TrimPrefix(linkRel, sharedTop+"/")
+			}
+			linkTarget := filepath.Join(absDest, filepath.FromSlash(linkRel))
+			if _, err := fsutil.EnsureStrictDescendant(absDest, linkTarget); err != nil {
+				return fmt.Errorf("out-of-bounds hardlink entry: %s", hdr.Name)
+			}
+			if info, err := os.Lstat(linkTarget); err != nil || !info.Mode().IsRegular() {
+				return fmt.Errorf("invalid hardlink target: %s", hdr.Name)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Link(linkTarget, target); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsafe special archive entry: %s", hdr.Name)
+		}
+	}
+}
+
+func ensureNoSymlinkParent(absDest, dir string) error {
+	rel, err := filepath.Rel(absDest, dir)
+	if err != nil || rel == "." {
+		return nil
+	}
+	cur := absDest
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through symlinked directory: %s", cur)
+		}
+	}
+	return nil
+}
+
+func extractTarFile(r io.Reader, hdr *tar.Header, targetPath string, limit int64) (int64, error) {
+	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return 0, fmt.Errorf("refusing to overwrite target symlink or special file: %s", targetPath)
+	}
+	mode := os.FileMode(hdr.Mode).Perm()
+	if mode == 0 {
+		mode = 0o644
+	}
+	out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o200)
+	if err != nil {
+		return 0, err
+	}
+	written, copyErr := io.Copy(out, io.LimitReader(r, limit+1))
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil || written > limit {
+		_ = os.Remove(targetPath)
+		if copyErr != nil {
+			return 0, copyErr
+		}
+		if written > limit {
+			return 0, fmt.Errorf("extracted archive size exceeds safety limit: %s", hdr.Name)
+		}
+		return 0, closeErr
+	}
+	_ = os.Chmod(targetPath, mode|0o200)
 	return written, nil
 }

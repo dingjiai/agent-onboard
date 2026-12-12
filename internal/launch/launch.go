@@ -260,7 +260,7 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 	var extraPaths []string
 	if strings.TrimSpace(r.AppHome) != "" {
 		binDir := filepath.Join(r.AppHome, "bin")
-		nodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
+		nodeDir := install.NodeBinDir(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)
 		gitCmdDir := install.GitCmdDir(r.AppHome)
 		pwshDir := install.RuntimeDir(r.AppHome, catalog.ComponentPwsh)
 		agentDir := r.managedInstallDirForAdapter(adapter)
@@ -598,7 +598,7 @@ func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
 			if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
 				agentDir = filepath.Join(agentDir, "bin")
 			}
-			for _, p := range []string{agentDir, install.RuntimeDir(r.AppHome, catalog.ComponentNode)} {
+			for _, p := range []string{agentDir, install.NodeBinDir(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)} {
 				if strings.TrimSpace(p) != "" {
 					extraPaths = append(extraPaths, p)
 				}

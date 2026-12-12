@@ -73,16 +73,89 @@ func (e nodeIndexEntry) hasFile(tag string) bool {
 	return false
 }
 
+type nodeArchiveSpec struct {
+	goos       string
+	archTag    string
+	fileTag    string
+	archiveOS  string
+	archiveExt string
+}
+
+// NodeBinDir returns the directory containing the node executable inside a managed runtimeDir.
+func NodeBinDir(runtimeDir, targetOS string) string {
+	dir := strings.TrimSpace(runtimeDir)
+	if dir == "" {
+		return ""
+	}
+	goos := strings.TrimSpace(targetOS)
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if strings.EqualFold(goos, "windows") {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(filepath.Clean(dir), "bin")
+}
+
+// NodeBinaryPath returns the full path to the managed node executable inside runtimeDir.
+func NodeBinaryPath(runtimeDir, targetOS string) string {
+	binDir := NodeBinDir(runtimeDir, targetOS)
+	if binDir == "" {
+		return ""
+	}
+	goos := strings.TrimSpace(targetOS)
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if strings.EqualFold(goos, "windows") {
+		return filepath.Join(binDir, "node.exe")
+	}
+	return filepath.Join(binDir, "node")
+}
+
+func resolveNodeArchiveSpec(targetOS, targetArch string) (nodeArchiveSpec, error) {
+	goos := strings.ToLower(strings.TrimSpace(targetOS))
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := strings.ToLower(strings.TrimSpace(targetArch))
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	if goarch != "amd64" && goarch != "arm64" {
+		return nodeArchiveSpec{}, &ui.UserError{
+			Title:    i18n.T("不支持的 CPU 架构", "Unsupported CPU architecture"),
+			Cause:    i18n.Tf("当前架构 %s 不受便携 Node.js 支持。", "Architecture %s is not supported for Portable Node.js.", goarch),
+			Fix:      []string{i18n.T("请使用 64 位系统（x64 或 arm64）。", "Please use a 64-bit OS (x64 or arm64).")},
+			ExitCode: ui.ExitEnvBlocked,
+		}
+	}
+	archTag := "x64"
+	if goarch == "arm64" {
+		archTag = "arm64"
+	}
+	switch goos {
+	case "windows":
+		return nodeArchiveSpec{goos: "windows", archTag: archTag, fileTag: "win-" + archTag + "-zip", archiveOS: "win", archiveExt: ".zip"}, nil
+	case "darwin":
+		return nodeArchiveSpec{goos: "darwin", archTag: archTag, fileTag: "osx-" + archTag + "-tar", archiveOS: "darwin", archiveExt: ".tar.gz"}, nil
+	case "linux":
+		return nodeArchiveSpec{goos: "linux", archTag: archTag, fileTag: "linux-" + archTag, archiveOS: "linux", archiveExt: ".tar.gz"}, nil
+	default:
+		return nodeArchiveSpec{}, &ui.UserError{
+			Title: i18n.T("当前平台不支持自动托管便携 Node.js", "Managed Portable Node.js is not supported on this platform"),
+			Cause: i18n.Tf("便携 Node.js 自动托管支持 Windows / macOS / Linux（64 位）；当前平台为 %s/%s。", "Managed Portable Node.js supports 64-bit Windows / macOS / Linux; current platform is %s/%s.", goos, goarch),
+			Fix:   []string{i18n.T("请先在本机通过包管理器或 Node 官网安装 Node.js 18+ 后重新运行。", "Please install Node.js 18+ via your package manager or the official Node.js website, then run again.")},
+		}
+	}
+}
+
 // FetchLatestNodeLTSVersion queries Node.js /index.json across mirrors in priority order
 // and returns the normalized latest LTS version (without leading "v").
 func FetchLatestNodeLTSVersion(ctx context.Context, client *http.Client, explicitBase string, mirrors []string, targetOS, targetArch string) (string, error) {
 	fileTag := ""
-	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
-		archTag := "x64"
-		if strings.EqualFold(strings.TrimSpace(targetArch), "arm64") {
-			archTag = "arm64"
-		}
-		fileTag = "win-" + archTag + "-zip"
+	if spec, err := resolveNodeArchiveSpec(targetOS, targetArch); err == nil {
+		fileTag = spec.fileTag
 	}
 	var lastErr error
 	for _, m := range resolveMirrors(explicitBase, mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase) {
@@ -101,18 +174,9 @@ func FetchLatestNodeLTSVersion(ctx context.Context, client *http.Client, explici
 // Install downloads, verifies SHA-256, extracts portable Node LTS into <AppHome>/runtimes/node,
 // updates user PATH, and verifies node -v.
 func (n *NodeInstaller) Install(ctx context.Context) error {
-	goarch, err := validateWindowsArch(
-		n.TargetOS,
-		n.TargetArch,
-		i18n.T("便携 Node.js", "Portable Node.js"),
-		i18n.T("请先在本机通过包管理器或 Node 官网安装 Node.js 18+ 后重新运行。", "Please install Node.js 18+ via your package manager or the official Node.js website, then run again."),
-	)
+	spec, err := resolveNodeArchiveSpec(n.TargetOS, n.TargetArch)
 	if err != nil {
 		return err
-	}
-	archTag := "x64"
-	if goarch == "arm64" {
-		archTag = "arm64"
 	}
 
 	paths, err := resolveManagedRuntimePaths(n.AppHome, "node", "Node.js")
@@ -138,7 +202,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 			return strings.TrimRight(base, "/") + "/index.json"
 		}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
 	}
-	zipPath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, archTag, paths.cacheDir)
+	archivePath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, spec, paths.cacheDir)
 	if err != nil {
 		return err
 	}
@@ -148,31 +212,39 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	}
 
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
-	if err := download.ExtractZip(zipPath, paths.stageDir, true); err != nil {
+	var extractErr error
+	if spec.archiveExt == ".tar.gz" {
+		extractErr = download.ExtractTarGz(archivePath, paths.stageDir, true)
+	} else {
+		extractErr = download.ExtractZip(archivePath, paths.stageDir, true)
+	}
+	if extractErr != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: i18n.T("解压 Node.js 压缩包失败", "Failed to extract Node.js archive"),
-			Cause: err.Error(),
+			Cause: extractErr.Error(),
 			Fix:   []string{i18n.T("请检查磁盘空间是否充足，或关闭可能占用该目录的杀毒软件后重试。", "Check that you have enough disk space, or temporarily disable antivirus software locking this directory and retry.")},
-			Err:   err,
+			Err:   extractErr,
 		}
 	}
 
-	// Remove PowerShell .ps1 shims in stageDir so default Restricted ExecutionPolicy on fresh Windows
-	// cleanly falls through to npm.cmd / npx.cmd without red security errors.
-	for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
-		_ = fsutil.RemoveStrictDescendant(paths.appHome, filepath.Join(paths.stageDir, shim))
+	if spec.goos == "windows" {
+		// Remove PowerShell .ps1 shims in stageDir so default Restricted ExecutionPolicy on fresh Windows
+		// cleanly falls through to npm.cmd / npx.cmd without red security errors.
+		for _, shim := range []string{"npm.ps1", "npx.ps1", "corepack.ps1"} {
+			_ = fsutil.RemoveStrictDescendant(paths.appHome, filepath.Join(paths.stageDir, shim))
+		}
 	}
 
-	// Verify node.exe in stageDir with a bounded timeout BEFORE swapping into nodeDir or mutating user PATH.
-	stageNodeExe := filepath.Join(paths.stageDir, "node.exe")
+	// Verify node binary in stageDir with a bounded timeout BEFORE swapping into nodeDir or mutating user PATH.
+	stageNodeExe := NodeBinaryPath(paths.stageDir, spec.goos)
 	out, err := runBoundedVersionProbe(ctx, n.Runner, nodeVersionProbeTimeout, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
 	if err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
 		return &ui.UserError{
 			Title: i18n.T("Node.js 安装后自检未通过", "Node.js post-install self-check failed"),
 			Cause: i18n.Tf("执行 %s -v 失败：%v（%s）", "Failed to run %s -v: %v (%s)", stageNodeExe, err, strings.TrimSpace(out)),
-			Fix:   []string{i18n.T("请检查是否有安全软件拦截了新解压的 node.exe。", "Check whether security software blocked the newly extracted node.exe.")},
+			Fix:   []string{i18n.T("请检查是否有安全软件拦截了新解压的 Node.js 可执行文件。", "Check whether security software blocked the newly extracted Node.js binary.")},
 			Err:   err,
 		}
 	}
@@ -191,10 +263,12 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		}
 		return fmt.Errorf(i18n.T("部署 Node.js 目录失败：%w", "failed to deploy Node.js directory: %w"), err)
 	}
-	_ = fsutil.RemoveStrictDescendant(paths.appHome, zipPath)
+	_ = fsutil.RemoveStrictDescendant(paths.appHome, archivePath)
 
-	if err := RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir); err != nil {
-		return fmt.Errorf(i18n.T("重绑托管 CLI 启动脚本失败：%w", "failed to rebind managed CLI shims: %w"), err)
+	if spec.goos == "windows" {
+		if err := RebindAllManagedNpmShims(paths.appHome, paths.runtimeDir); err != nil {
+			return fmt.Errorf(i18n.T("重绑托管 CLI 启动脚本失败：%w", "failed to rebind managed CLI shims: %w"), err)
+		}
 	}
 
 	return recordRuntimeInstallAndPath(runtimeRegistration{
@@ -203,7 +277,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 		InstallKind: state.InstallKindPortableZip,
 		Label:       "Node.js",
 		InstallDir:  paths.runtimeDir,
-		PathDir:     paths.runtimeDir,
+		PathDir:     NodeBinDir(paths.runtimeDir, spec.goos),
 		Version:     strings.TrimSpace(out),
 		State:       n.State,
 		PathStore:   n.PathStore,
@@ -214,7 +288,8 @@ func (n *NodeInstaller) downloadPortableNodeArchive(
 	ctx context.Context,
 	client *http.Client,
 	mirrors []string,
-	archTag, cacheDir string,
+	spec nodeArchiveSpec,
+	cacheDir string,
 ) (string, error) {
 	var (
 		summaries []string
@@ -223,9 +298,9 @@ func (n *NodeInstaller) downloadPortableNodeArchive(
 	)
 
 	for i, mirror := range mirrors {
-		zipPath, err := n.downloadFromSingleMirror(ctx, client, mirror, archTag, cacheDir)
+		archivePath, err := n.downloadFromSingleMirror(ctx, client, mirror, spec, cacheDir)
 		if err == nil {
-			return zipPath, nil
+			return archivePath, nil
 		}
 		lastErr = err
 		summaries = append(summaries, fmt.Sprintf("[%d] %s: %v", i+1, mirror, err))
@@ -252,14 +327,16 @@ func (n *NodeInstaller) downloadPortableNodeArchive(
 func (n *NodeInstaller) downloadFromSingleMirror(
 	ctx context.Context,
 	client *http.Client,
-	mirror, archTag, cacheDir string,
+	mirror string,
+	spec nodeArchiveSpec,
+	cacheDir string,
 ) (string, error) {
-	ver, err := fetchLatestNodeVersion(ctx, client, mirror, "win-"+archTag+"-zip", n.RequiredEngine)
+	ver, err := fetchLatestNodeVersion(ctx, client, mirror, spec.fileTag, n.RequiredEngine)
 	if err != nil {
 		return "", err
 	}
 
-	archiveName := fmt.Sprintf("node-%s-win-%s.zip", ver, archTag)
+	archiveName := fmt.Sprintf("node-%s-%s-%s%s", ver, spec.archiveOS, spec.archTag, spec.archiveExt)
 	shasumsURL := fmt.Sprintf("%s/%s/SHASUMS256.txt", mirror, ver)
 	archiveURL := fmt.Sprintf("%s/%s/%s", mirror, ver, archiveName)
 

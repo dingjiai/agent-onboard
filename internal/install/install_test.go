@@ -1,8 +1,10 @@
 package install
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -309,9 +311,9 @@ func TestNodeInstallerRejectsBadSHA256AndUnsupportedTargets(t *testing.T) {
 	}
 
 	// Unsupported OS and 32-bit arch errors.
-	instLinux := &NodeInstaller{AppHome: appHome, TargetOS: "linux", TargetArch: "amd64"}
-	if err := instLinux.Install(context.Background()); err == nil {
-		t.Fatalf("expected non-Windows error")
+	instFreeBSD := &NodeInstaller{AppHome: appHome, TargetOS: "freebsd", TargetArch: "amd64"}
+	if err := instFreeBSD.Install(context.Background()); err == nil {
+		t.Fatalf("expected unsupported OS error")
 	}
 	inst386 := &NodeInstaller{AppHome: appHome, TargetOS: "windows", TargetArch: "386"}
 	if err := inst386.Install(context.Background()); err == nil {
@@ -2192,5 +2194,110 @@ func TestCleanUninstallRemovesStateJSONCorrupt(t *testing.T) {
 	}
 	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
 		t.Fatalf("expected empty appHome removed cleanly after deleting state.json.corrupt")
+	}
+}
+
+func buildTestNodeTarGz(t *testing.T, topDir string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("#!/bin/sh\necho v22.14.0\n")
+	hdr := &tar.Header{Name: topDir + "/bin/node", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(body))}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:])
+}
+
+func TestNodeInstallerUnixTarGzDarwinAndLinux(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+
+	cases := []struct {
+		name        string
+		targetOS    string
+		targetArch  string
+		indexTag    string
+		archiveName string
+		topDir      string
+	}{
+		{
+			name:        "darwin/arm64",
+			targetOS:    "darwin",
+			targetArch:  "arm64",
+			indexTag:    "osx-arm64-tar",
+			archiveName: "node-v22.14.0-darwin-arm64.tar.gz",
+			topDir:      "node-v22.14.0-darwin-arm64",
+		},
+		{
+			name:        "linux/amd64",
+			targetOS:    "linux",
+			targetArch:  "amd64",
+			indexTag:    "linux-x64",
+			archiveName: "node-v22.14.0-linux-x64.tar.gz",
+			topDir:      "node-v22.14.0-linux-x64",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tgzBytes, tgzHash := buildTestNodeTarGz(t, tc.topDir)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/index.json":
+					_, _ = w.Write([]byte(`[{"version":"v22.14.0","lts":"Jod","files":["` + tc.indexTag + `"]}]`))
+				case "/v22.14.0/SHASUMS256.txt":
+					_, _ = w.Write([]byte(tgzHash + "  " + tc.archiveName + "\n"))
+				case "/v22.14.0/" + tc.archiveName:
+					_, _ = w.Write(tgzBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			appHome := filepath.Join(t.TempDir(), "agent-onboard")
+			st := state.New("0.2.0")
+			pathStore := &memPathStore{}
+			var probedBin string
+			inst := &NodeInstaller{
+				AppHome:       appHome,
+				State:         st,
+				MirrorBaseURL: srv.URL,
+				HTTPClient:    srv.Client(),
+				PathStore:     pathStore,
+				TargetOS:      tc.targetOS,
+				TargetArch:    tc.targetArch,
+				Runner: func(_ context.Context, name string, args, _ []string) (string, error) {
+					probedBin = name
+					return "v22.14.0\n", nil
+				},
+			}
+			if err := inst.Install(context.Background()); err != nil {
+				t.Fatalf("Install(%s): %v", tc.name, err)
+			}
+			wantBinDir := filepath.Join(RuntimeDir(appHome, "node"), "bin")
+			if !strings.HasSuffix(filepath.ToSlash(probedBin), "/bin/node") {
+				t.Fatalf("probed binary = %q, want suffix /bin/node", probedBin)
+			}
+			if _, err := os.Stat(filepath.Join(wantBinDir, "node")); err != nil {
+				t.Fatalf("missing extracted bin/node: %v", err)
+			}
+			if !strings.Contains(pathStore.val, wantBinDir) {
+				t.Fatalf("PathStore = %q, want %q", pathStore.val, wantBinDir)
+			}
+		})
 	}
 }

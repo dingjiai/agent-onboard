@@ -300,7 +300,8 @@ type managedNodeReq struct {
 }
 
 func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, req managedNodeReq) error {
-	if req.upgrade && !strings.EqualFold(req.targetOS, "windows") {
+	goos := strings.ToLower(strings.TrimSpace(req.targetOS))
+	if req.upgrade && goos != "windows" && goos != "darwin" && goos != "linux" {
 		label := strings.TrimSpace(req.label)
 		if label == "" {
 			label = "Node.js"
@@ -421,7 +422,9 @@ func (r *Runner) installNpmTargetLocked(
 			}
 		}
 
-		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && strings.EqualFold(targetOS, "windows") &&
+		lowOS := strings.ToLower(strings.TrimSpace(targetOS))
+		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
+		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && canManageNodeOS &&
 			managedNodeDir != "" && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
 				targetNodeVer := nodeSpec.PinnedVersion
@@ -437,7 +440,7 @@ func (r *Runner) installNpmTargetLocked(
 		}
 
 		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
-			if needNodeUpgrade && strings.EqualFold(targetOS, "windows") {
+			if needNodeUpgrade && canManageNodeOS {
 				r.UI.Info(i18n.Tf("%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...", "%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...", meta.DisplayName, rep.NodeVersion))
 			} else if !needNodeUpgrade {
 				r.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
@@ -454,34 +457,32 @@ func (r *Runner) installNpmTargetLocked(
 			if nodeDir == "" {
 				nodeDir = managedNodeDir
 			}
+			nodeBinDir := install.NodeBinDir(nodeDir, targetOS)
 			if needNodeUpgrade {
 				r.UI.OK(i18n.T("托管便携版 Node.js 已升级并校验通过：", "Managed portable Node.js upgraded and verified: ") + nodeRT.Version)
 			} else {
 				r.UI.OK(i18n.T("便携版 Node.js 安装并校验通过：", "Portable Node.js installed and verified: ") + nodeRT.Version)
 			}
-			r.warnNodeShadowing(nodeDir, machineStore, userStore)
+			r.warnNodeShadowing(nodeBinDir, machineStore, userStore)
 			rep.NodeFound, rep.NodeVersion, rep.NodeMajor = true, nodeRT.Version, detect.ParseNodeMajor(nodeRT.Version)
-			nodeBin := "node"
-			if targetOS == "windows" {
-				nodeBin = "node.exe"
-			}
-			rep.NodePath = filepath.Join(nodeDir, nodeBin)
+			rep.NodePath = install.NodeBinaryPath(nodeDir, targetOS)
 		} else {
 			if fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
 				usingManagedNode = true
-				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeDir})
+				managedNodeBinDir := install.NodeBinDir(managedNodeDir, targetOS)
+				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeBinDir})
 				if addErr != nil {
 					return rep, det, "", false, &ui.UserError{
 						Title: i18n.T("恢复托管 Node.js 用户 PATH 失败", "Failed to restore managed Node.js user PATH"),
 						Cause: addErr.Error(),
-						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeDir},
+						Fix:   []string{i18n.T("请手动将目录加入当前用户 PATH：", "Add this directory to your user PATH manually: ") + managedNodeBinDir},
 						Err:   addErr,
 					}
 				}
-				if err := r.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeDir, rep.NodeVersion, added); err != nil {
+				if err := r.recordManagedRuntimePath(st, catalog.ComponentNode, managedNodeDir, managedNodeBinDir, rep.NodeVersion, added); err != nil {
 					return rep, det, "", false, err
 				}
-				r.warnNodeShadowing(managedNodeDir, machineStore, userStore)
+				r.warnNodeShadowing(managedNodeBinDir, machineStore, userStore)
 			}
 			r.UI.OK(i18n.T("复用本机已有的 Node.js：", "Reusing existing Node.js: ") + rep.NodeVersion)
 		}

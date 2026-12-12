@@ -338,7 +338,7 @@ func TestUpdateSingleInstalledCLIUpgradesManagedNodeWhenEngineBumped(t *testing.
 			ProxyOverride: &direct,
 			PathStore:     &updateTestPathStore{},
 			DetectOpts: &detect.Options{
-				OSOverride: &detect.OSInfo{GOOS: "linux", GOARCH: "amd64", Supported: true},
+				OSOverride: &detect.OSInfo{GOOS: "freebsd", GOARCH: "amd64", Supported: true},
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					switch name {
 					case "codex":
