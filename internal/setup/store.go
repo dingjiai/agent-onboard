@@ -46,10 +46,12 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 	r.emitProxy(proxyCfg)
 	dlClient := r.httpClientFor(0, proxyCfg)
 
+	var beforePr ComponentProbe
 	var installedVer string
 	if r.ProbeComponentFn != nil {
-		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
-			installedVer = strings.TrimSpace(pr.Version)
+		beforePr = r.ProbeComponentFn(ctx, componentID)
+		if beforePr.Installed {
+			installedVer = strings.TrimSpace(beforePr.Version)
 		}
 	}
 
@@ -75,6 +77,20 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		manualGuide = codex.CodexAppManualGuide()
 	}
 
+	if beforePr.Installed && strings.TrimSpace(base.CustomMSIXURL) == "" {
+		if info, lErr := inst.ResolveLatestVersion(ctx); lErr == nil {
+			if _, avail := msstore.EvaluateStoreUpdate(beforePr.Version, beforePr.BundleVersion, info); !avail {
+				ver := catalog.NormalizeVersion(installedVer)
+				detail := i18n.T("已是最新版本", "Already up to date")
+				if ver != "" {
+					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+				}
+				r.UI.OK(displayName + ": " + detail)
+				return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Skipped: true, Detail: detail}, nil
+			}
+		}
+	}
+
 	res, err := inst.Install(ctx)
 	if err != nil {
 		ue := &ui.UserError{Title: i18n.Tf("安装 %s 未完成", "%s installation did not complete", displayName), Cause: err.Error(), Fix: manualGuide, Err: err}
@@ -83,6 +99,26 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 	if res.StoreOpened {
 		r.UI.Warn(res.Detail)
 	} else {
+		if installedVer != "" && r.ProbeComponentFn != nil {
+			afterPr := r.ProbeComponentFn(ctx, componentID)
+			afterVer := strings.TrimSpace(afterPr.Version)
+			archUpgraded := catalog.IsUpdateAvailable(installedVer, afterVer)
+			bundleUpgraded := strings.TrimSpace(beforePr.BundleVersion) != "" &&
+				strings.TrimSpace(afterPr.BundleVersion) != "" &&
+				catalog.IsUpdateAvailable(beforePr.BundleVersion, afterPr.BundleVersion)
+			if !afterPr.Installed || (!archUpgraded && !bundleUpgraded) {
+				shownAfter := afterVer
+				if shownAfter == "" {
+					shownAfter = i18n.T("未知", "unknown")
+				}
+				ue := &ui.UserError{
+					Title: i18n.Tf("%s 升级未生效（版本未变化）", "%s upgrade did not take effect (version unchanged)", displayName),
+					Cause: i18n.Tf("安装通道（%s）执行完成，但本机版本仍为 %s（未高于升级前的 %s）。微软商店或 CDN 可能尚未放量最新安装包。", "Channel (%s) completed, but the local version is still %s (not newer than %s). The Store or CDN may not have rolled out a newer package yet.", res.Channel, shownAfter, installedVer),
+					Fix:   manualGuide,
+				}
+				return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: string(res.Channel), Detail: ue.Error()}, ue
+			}
+		}
 		r.recordManagedStoreApp(ctx, componentID, string(res.Channel))
 		r.UI.OK(res.Detail)
 	}

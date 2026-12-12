@@ -203,7 +203,7 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 	mockCodexHTTPClient := func(manifestStatus int, manifestBody string) *http.Client {
 		return &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(req.URL.Path, "/windows-store-update.json") {
+				if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
 					return &http.Response{
 						StatusCode: manifestStatus,
 						Body:       io.NopCloser(strings.NewReader(manifestBody)),
@@ -239,7 +239,7 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
 			Registry:      agent.NewRegistry(codex.NewApp()),
 			AppHome:       appHome,
-			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`),
+			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"packageVersion":"26.1209.2433.0"}`),
 			ProxyOverride: &direct,
 			DetectOpts: &detect.Options{
 				OSOverride: &win11,
@@ -282,7 +282,7 @@ func TestUpdateInstalledCLIsIncludesManagedCodexAppAndSkipsExternalCodexApp(t *t
 			UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
 			Registry:      agent.NewRegistry(codex.NewApp()),
 			AppHome:       appHome,
-			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`),
+			HTTPClient:    mockCodexHTTPClient(http.StatusOK, `{"schemaVersion":1,"packageVersion":"26.1209.2433.0"}`),
 			ProxyOverride: &direct,
 			DetectOpts: &detect.Options{
 				OSOverride: &win11,

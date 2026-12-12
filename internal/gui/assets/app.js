@@ -1283,7 +1283,7 @@
     $('compDetailTargetVerLabel').textContent = comp.dynamic_remote === false ? t('comp.bundledVerLabel') : t('comp.targetVerLabel');
     $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : t('comp.latestUnavailable'));
 
-    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver === 'npm') {
+    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver !== 'msstore') {
       setCompDetailNotice(t('comp.externalTakeoverHint'), 'info');
     }
 

@@ -1672,10 +1672,10 @@ func TestGUIUpdateEndpointReportsSkippedExternalComponents(t *testing.T) {
 			if req.URL.Host == strings.TrimPrefix(npmSrv.URL, "http://") {
 				return baseRT.RoundTrip(req)
 			}
-			if strings.HasSuffix(req.URL.Path, "/windows-store-update.json") {
+			if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
 				return &http.Response{
 					StatusCode: http.StatusOK,
-					Body:       io.NopCloser(strings.NewReader(`{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`)),
+					Body:       io.NopCloser(strings.NewReader(`{"schemaVersion":1,"packageVersion":"26.1209.2433.0"}`)),
 					Header:     make(http.Header),
 					Request:    req,
 				}, nil

@@ -137,10 +137,16 @@ func TestFetchRemoteNodeLTSAndOfflineFallback(t *testing.T) {
 		t.Fatalf("managed dynamic Node LTS = (%q, %v), want (28.2.0, true)", ver, avail)
 	}
 
-	// External compliant Node still returns latest remote version for display, but UpdateAvailable=false.
+	// External outdated Node reports UpdateAvailable=true uniformly (no Managed fork).
 	extVer, extAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "22.14.0"}, srv.Client(), nil, "windows")
-	if extVer != "28.2.0" || extAvail {
-		t.Fatalf("external dynamic Node LTS = (%q, %v), want (28.2.0, false)", extVer, extAvail)
+	if extVer != "28.2.0" || !extAvail {
+		t.Fatalf("external outdated Node LTS = (%q, %v), want (28.2.0, true)", extVer, extAvail)
+	}
+
+	// External already-latest Node reports UpdateAvailable=false.
+	extCurVer, extCurAvail := r.fetchRemoteComponentUpdate(context.Background(), nodeSpec, ComponentProbeResult{Installed: true, Managed: false, Version: "28.2.0"}, srv.Client(), nil, "windows")
+	if extCurVer != "28.2.0" || extCurAvail {
+		t.Fatalf("external latest Node LTS = (%q, %v), want (28.2.0, false)", extCurVer, extCurAvail)
 	}
 
 	// Offline/failed Node mirror returns empty LatestVersion and UpdateAvailable=false (no fake pinned fallback).
@@ -211,7 +217,7 @@ func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
 	}
 
 	ApplyComponentUpdates(summary, map[string]ComponentUpdateInfo{
-		"node-ext-old": {LatestVersion: "22.14.0", UpdateAvailable: false},
+		"node-ext-old": {LatestVersion: "22.14.0", UpdateAvailable: true},
 		"node-ext-cur": {LatestVersion: "22.14.0", UpdateAvailable: false},
 		"wt":           {LatestVersion: "2022.1213.2133.0", UpdateAvailable: false},
 		"git":          {LatestVersion: "2.49.0.1", UpdateAvailable: false},
@@ -219,9 +225,9 @@ func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
 		"pinned-tool":  {LatestVersion: "2.49.0.1", UpdateAvailable: false},
 	})
 
-	// 1. Unmanaged external Node: UpdateAvailable must NEVER be raised to true; ConfirmedLatest only when >= remote.
-	if c := summary.Components["node-ext-old"]; c.UpdateAvailable || c.ConfirmedLatest {
-		t.Fatalf("node-ext-old = %+v, want UpdateAvailable=false ConfirmedLatest=false", c)
+	// 1. Unmanaged external Node: outdated => UpdateAvailable=true; >= remote => ConfirmedLatest=true.
+	if c := summary.Components["node-ext-old"]; !c.UpdateAvailable || c.ConfirmedLatest {
+		t.Fatalf("node-ext-old = %+v, want UpdateAvailable=true ConfirmedLatest=false", c)
 	}
 	if c := summary.Components["node-ext-cur"]; c.UpdateAvailable || !c.ConfirmedLatest {
 		t.Fatalf("node-ext-cur = %+v, want UpdateAvailable=false ConfirmedLatest=true", c)
@@ -237,8 +243,8 @@ func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
 	if c := summary.Components["codex-cli"]; c.UpdateAvailable || !c.ConfirmedLatest {
 		t.Fatalf("codex-cli = %+v, want clamped UpdateAvailable=false ConfirmedLatest=true", c)
 	}
-	if tg := summary.Targets[0]; tg.EnvState != EnvStateLatest || !tg.ConfirmedLatest || tg.UpdateAvailable {
-		t.Fatalf("target codex-cli = %+v, want EnvState=latest ConfirmedLatest=true UpdateAvailable=false", tg)
+	if tg := summary.Targets[0]; tg.EnvState != EnvStateOutdated || !tg.ConfirmedLatest || tg.UpdateAvailable {
+		t.Fatalf("target codex-cli = %+v, want EnvState=outdated (from outdated required dep) ConfirmedLatest=true UpdateAvailable=false", tg)
 	}
 	// 4. Static pinned component (DynamicRemote=false) always has ConfirmedLatest=false.
 	if c := summary.Components["pinned-tool"]; c.ConfirmedLatest {

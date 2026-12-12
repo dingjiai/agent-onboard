@@ -246,7 +246,8 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 		})
 	}
 
-	runCase(t, "external compliant Node is reused without downloading managed LTS", false, "v20.18.0", 0, false)
+	runCase(t, "external already-latest Node is reused without downloading managed LTS", false, "v24.14.0", 0, false)
+	runCase(t, "external outdated Node upgrades to managed LTS without touching RecommendedDeps", false, "v20.18.0", 1, true)
 	runCase(t, "managed outdated Node upgrades to latest LTS without touching RecommendedDeps", true, "v20.18.0", 1, true)
 	runCase(t, "external below-min Node installs managed LTS without touching RecommendedDeps", false, "v16.20.2", 1, true)
 }

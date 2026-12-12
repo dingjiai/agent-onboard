@@ -58,6 +58,7 @@ type RemoteVersionInfo struct {
 	Version        string
 	IsBundle       bool
 	PackageMoniker string
+	DownloadURL    string
 	SourceChannel  Channel
 }
 
@@ -253,14 +254,26 @@ func isVersionNewer(current, candidate string) bool {
 	return ok && cmp > 0
 }
 
-// FetchOpenAIUpdateManifest queries OpenAI's official Codex App update manifest
-// (<OpenAICDNBase>/windows-store-update.json) and returns the validated 4-part buildVersion.
+func normalizeMSIXArch(arch string) string {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "arm64", "aarch64":
+		return "arm64"
+	case "amd64", "x64", "x86_64":
+		return "x64"
+	default:
+		return strings.ToLower(strings.TrimSpace(arch))
+	}
+}
+
+// FetchOpenAIUpdateManifest queries OpenAI's authoritative Codex App release feed
+// (<OpenAICDNBase>/windows-release.json) and returns the validated packageVersion
+// and architecture-matched downloadUrl.
 func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (RemoteVersionInfo, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
 	if base == "" {
 		base = DefaultOpenAICDNBase
 	}
-	u := base + "/windows-store-update.json"
+	u := base + "/windows-release.json"
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
@@ -273,49 +286,92 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 更新清单返回 HTTP %d", "OpenAI update manifest returned HTTP %d"), resp.StatusCode)
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单返回 HTTP %d", "OpenAI release feed returned HTTP %d"), resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return RemoteVersionInfo{}, err
 	}
 	var payload struct {
-		BuildVersion string `json:"buildVersion"`
+		PackageVersion string `json:"packageVersion"`
+		Packages       []struct {
+			Architecture string `json:"architecture"`
+			DownloadURL  string `json:"downloadUrl"`
+		} `json:"packages"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("解析 OpenAI 更新清单失败：%w", "failed to parse OpenAI update manifest: %w"), err)
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("解析 OpenAI 发布清单失败：%w", "failed to parse OpenAI release feed: %w"), err)
 	}
-	ver := strings.TrimSpace(payload.BuildVersion)
+	ver := strings.TrimSpace(payload.PackageVersion)
 	if _, ok := parseDotVersionParts(ver); !ok {
-		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 更新清单中的 buildVersion 非法：%q", "invalid buildVersion in OpenAI update manifest: %q"), payload.BuildVersion)
+		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单中的 packageVersion 非法：%q", "invalid packageVersion in OpenAI release feed: %q"), payload.PackageVersion)
 	}
+
+	var downloadURL string
+	if len(payload.Packages) > 0 {
+		wantArch := normalizeMSIXArch(c.targetArch())
+		if wantArch != "arm64" {
+			wantArch = "x64"
+		}
+		var matched bool
+		for _, pkg := range payload.Packages {
+			if normalizeMSIXArch(pkg.Architecture) != wantArch {
+				continue
+			}
+			matched = true
+			dl := strings.TrimSpace(pkg.DownloadURL)
+			if dl == "" {
+				return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单缺少 %s 架构的下载地址", "OpenAI release feed is missing downloadUrl for %s"), wantArch)
+			}
+			if err := validateCustomMSIXURL(dl); err != nil {
+				return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单中的下载地址未通过安全校验：%w", "OpenAI release feed downloadUrl failed security validation: %w"), err)
+			}
+			downloadURL = dl
+			break
+		}
+		if !matched {
+			return RemoteVersionInfo{}, fmt.Errorf(i18n.T("OpenAI 发布清单未包含当前架构（%s）的安装包", "OpenAI release feed does not include a package for %s"), wantArch)
+		}
+	}
+
 	return RemoteVersionInfo{
 		Version:       ver,
 		IsBundle:      false,
+		DownloadURL:   downloadURL,
 		SourceChannel: ChannelOpenAICDN,
 	}, nil
 }
 
 func (c *StoreAppInstaller) resolveFE3LatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
-	wuCategoryID, err := c.fetchWuCategoryID(ctx)
+	catalogBody, err := c.fetchDisplayCatalog(ctx)
 	if err != nil {
 		return RemoteVersionInfo{}, err
+	}
+	fallbackFromCatalog := func(fe3Err error) (RemoteVersionInfo, error) {
+		if info, ok := c.extractDisplayCatalogVersion(catalogBody); ok {
+			return info, nil
+		}
+		return RemoteVersionInfo{}, fe3Err
+	}
+	wuCategoryID := extractWuCategoryID(catalogBody)
+	if wuCategoryID == "" {
+		return fallbackFromCatalog(errors.New(i18n.T("DisplayCatalog 响应中未找到 WuCategoryId", "WuCategoryId not found in DisplayCatalog response")))
 	}
 	cookie, err := c.fetchFE3Cookie(ctx)
 	if err != nil {
-		return RemoteVersionInfo{}, err
+		return fallbackFromCatalog(err)
 	}
 	revisions, err := c.fetchFE3UpdateRevisions(ctx, cookie, wuCategoryID)
 	if err != nil {
-		return RemoteVersionInfo{}, err
+		return fallbackFromCatalog(err)
 	}
 	if len(revisions) == 0 {
-		return RemoteVersionInfo{}, errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture"))
+		return fallbackFromCatalog(errors.New(i18n.T("FE3 未返回匹配当前系统架构的安装包", "FE3 returned no package matching the current system architecture")))
 	}
 	mainRev := revisions[0]
 	ver := extractMonikerVersion(mainRev.PackageName)
 	if ver == "" {
-		return RemoteVersionInfo{}, fmt.Errorf(i18n.T("无法从包名解析版本号：%s", "unable to parse version from package moniker: %s"), mainRev.PackageName)
+		return fallbackFromCatalog(fmt.Errorf(i18n.T("无法从包名解析版本号：%s", "unable to parse version from package moniker: %s"), mainRev.PackageName))
 	}
 	return RemoteVersionInfo{
 		Version:        ver,
@@ -423,21 +479,28 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 	installedVer := strings.TrimSpace(c.InstalledVersion)
 	isUpgrade := installedVer != ""
 	var (
-		oaiManifestVer string
-		triedOpenAICDN bool
+		oaiManifestInfo *RemoteVersionInfo
+		triedOpenAICDN  bool
 	)
 
 	if c.isCodexPreset() && isUpgrade {
-		if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil && isVersionNewer(installedVer, info.Version) {
-			oaiManifestVer, triedOpenAICDN = info.Version, true
-			c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 增量升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", oaiManifestVer, label))
-			if err := c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir); err == nil {
-				res.Channel = ChannelOpenAICDN
-				res.Detail = i18n.Tf("已通过 OpenAI 官方直链将 %s 升级至 %s（免管理员）", "Upgraded %s to %s via OpenAI official CDN (no admin required)", label, oaiManifestVer)
-				return res, nil
+		if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
+			infoCopy := info
+			oaiManifestInfo, triedOpenAICDN = &infoCopy, true
+			if isVersionNewer(installedVer, info.Version) {
+				c.info(i18n.Tf("检测到 OpenAI 官方通道有更新版本（%s），优先从 OpenAI CDN 增量升级 %s...", "Newer %s release (%s) available on OpenAI CDN; upgrading directly...", info.Version, label))
+				if err := c.installViaOpenAICDN(ctx, info.Version, info.DownloadURL, cacheDir, true); err == nil {
+					res.Channel = ChannelOpenAICDN
+					res.Detail = i18n.Tf("已通过 OpenAI 官方直链将 %s 升级至 %s（免管理员）", "Upgraded %s to %s via OpenAI official CDN (no admin required)", label, info.Version)
+					return res, nil
+				} else {
+					res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 优先升级：", "OpenAI CDN priority upgrade: ")+err.Error())
+					c.warn(i18n.T("OpenAI 官方直链升级未成功，将自动回退微软商店通道：", "OpenAI official CDN upgrade failed; falling back to Microsoft Store channels: ") + err.Error())
+				}
 			} else {
-				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 优先升级：", "OpenAI CDN priority upgrade: ")+err.Error())
-				c.warn(i18n.T("OpenAI 官方直链升级未成功，将自动回退微软商店通道：", "OpenAI official CDN upgrade failed; falling back to Microsoft Store channels: ") + err.Error())
+				msg := i18n.Tf("OpenAI CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "OpenAI CDN version (%s) is not newer than installed version (%s); skipped reinstall", info.Version, installedVer)
+				res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN：", "OpenAI CDN: ")+msg)
+				c.warn(msg)
 			}
 		}
 	}
@@ -482,12 +545,20 @@ func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error)
 		if c.isCodexPreset() {
 			ch = ChannelOpenAICDN
 			installFn = func() error {
-				if oaiManifestVer == "" {
+				if oaiManifestInfo == nil {
 					if info, err := c.FetchOpenAIUpdateManifest(ctx); err == nil {
-						oaiManifestVer = info.Version
+						infoCopy := info
+						oaiManifestInfo = &infoCopy
 					}
 				}
-				return c.installViaOpenAICDN(ctx, oaiManifestVer, cacheDir)
+				var buildVer, dlURL string
+				if oaiManifestInfo != nil {
+					if isUpgrade && !isVersionNewer(installedVer, oaiManifestInfo.Version) {
+						return fmt.Errorf(i18n.T("OpenAI CDN 当前版本（%s）未高于本机已装版本（%s），已跳过重复安装", "OpenAI CDN version (%s) is not newer than installed version (%s); skipped reinstall"), oaiManifestInfo.Version, installedVer)
+					}
+					buildVer, dlURL = oaiManifestInfo.Version, oaiManifestInfo.DownloadURL
+				}
+				return c.installViaOpenAICDN(ctx, buildVer, dlURL, cacheDir, isUpgrade)
 			}
 		} else if directURL, directCh, ok := c.resolveDirectFallback(); ok {
 			ch = directCh
@@ -558,11 +629,19 @@ func (c *StoreAppInstaller) openAIVersionedMSIXURL(buildVer string) string {
 	return base + "/releases/" + ver + "/" + c.openAIMSIXFileName()
 }
 
-func (c *StoreAppInstaller) installViaOpenAICDN(ctx context.Context, buildVer, cacheDir string) error {
-	if versionedURL := c.openAIVersionedMSIXURL(buildVer); versionedURL != "" {
-		if err := c.downloadAndInstallMSIX(ctx, versionedURL, nil, cacheDir); err == nil {
-			return nil
+func (c *StoreAppInstaller) installViaOpenAICDN(ctx context.Context, buildVer, downloadURL, cacheDir string, isUpgrade bool) error {
+	targetURL := strings.TrimSpace(downloadURL)
+	if targetURL == "" {
+		targetURL = c.openAIVersionedMSIXURL(buildVer)
+	}
+	if targetURL != "" {
+		err := c.downloadAndInstallMSIX(ctx, targetURL, nil, cacheDir)
+		if err == nil || isUpgrade {
+			return err
 		}
+	}
+	if isUpgrade {
+		return errors.New(i18n.T("OpenAI 发布清单未提供当前架构的有效版本化直链，已中止升级以避免重装旧版", "OpenAI release feed provided no valid versioned URL for this architecture; aborted upgrade to avoid reinstalling an older package"))
 	}
 	return c.downloadAndInstallMSIX(ctx, c.openAIMSIXURL(), nil, cacheDir)
 }
@@ -642,9 +721,13 @@ func buildAddAppxCommand(mainPath string, depPaths []string) string {
 }
 
 func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (string, []string, string, error) {
-	wuCategoryID, err := c.fetchWuCategoryID(ctx)
+	catalogBody, err := c.fetchDisplayCatalog(ctx)
 	if err != nil {
 		return "", nil, "", err
+	}
+	wuCategoryID := extractWuCategoryID(catalogBody)
+	if wuCategoryID == "" {
+		return "", nil, "", errors.New(i18n.T("DisplayCatalog 响应中未找到 WuCategoryId", "WuCategoryId not found in DisplayCatalog response"))
 	}
 	cookie, err := c.fetchFE3Cookie(ctx)
 	if err != nil {
@@ -677,7 +760,7 @@ func (c *StoreAppInstaller) resolveMicrosoftCDNPackages(ctx context.Context) (st
 	return mainURL, depURLs, mainVer, nil
 }
 
-func (c *StoreAppInstaller) fetchWuCategoryID(ctx context.Context) (string, error) {
+func (c *StoreAppInstaller) fetchDisplayCatalog(ctx context.Context) ([]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.DisplayCatalogBase), "/")
 	if base == "" {
 		base = DefaultDisplayCatalogBase
@@ -685,27 +768,63 @@ func (c *StoreAppInstaller) fetchWuCategoryID(ctx context.Context) (string, erro
 	u := fmt.Sprintf("%s/v7.0/products?bigIds=%s&market=US&languages=en-us&MS-CV=DGU1mcuYo0WMMp+F.1", base, c.productID())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf(i18n.T("DisplayCatalog 返回 HTTP %d", "DisplayCatalog returned HTTP %d"), resp.StatusCode)
+		return nil, fmt.Errorf(i18n.T("DisplayCatalog 返回 HTTP %d", "DisplayCatalog returned HTTP %d"), resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", err
-	}
-	if catID := extractWuCategoryID(body); catID != "" {
-		return catID, nil
-	}
-	return "", errors.New(i18n.T("DisplayCatalog 响应中未找到 WuCategoryId", "WuCategoryId not found in DisplayCatalog response"))
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
-var wuCategoryRegex = regexp.MustCompile(`"WuCategoryId"\s*:\s*"([0-9a-fA-F-]+)"`)
+var (
+	wuCategoryRegex     = regexp.MustCompile(`"WuCategoryId"\s*:\s*"([0-9a-fA-F-]+)"`)
+	catalogMonikerRegex = regexp.MustCompile(`[A-Za-z0-9.-]+_[0-9]+(?:\.[0-9]+)+_[A-Za-z0-9]+_(?:~_|_)[A-Za-z0-9]+`)
+)
+
+func (c *StoreAppInstaller) extractDisplayCatalogVersion(raw []byte) (RemoteVersionInfo, bool) {
+	wantArch := "x64"
+	if c.targetArch() == "arm64" {
+		wantArch = "arm64"
+	}
+	unescaped := strings.ReplaceAll(string(raw), `\"`, `"`)
+	var bestArch, bestBundle string
+	for _, moniker := range catalogMonikerRegex.FindAllString(unescaped, -1) {
+		lower := strings.ToLower(moniker)
+		if !c.matchesMainPackage(lower) || extractMonikerVersion(moniker) == "" {
+			continue
+		}
+		isArchMatch := strings.Contains(lower, "_"+wantArch+"_") && !strings.Contains(lower, "_~_")
+		isBundleMatch := strings.Contains(lower, "_neutral_") || strings.Contains(lower, "_~_")
+		if !isArchMatch && !isBundleMatch {
+			continue
+		}
+		if isArchMatch {
+			if bestArch == "" || compareMonikerVersion(moniker, bestArch) >= 0 {
+				bestArch = moniker
+			}
+		} else if bestBundle == "" || compareMonikerVersion(moniker, bestBundle) >= 0 {
+			bestBundle = moniker
+		}
+	}
+	chosen, isBundle := bestArch, false
+	if chosen == "" {
+		chosen, isBundle = bestBundle, true
+	}
+	if chosen == "" {
+		return RemoteVersionInfo{}, false
+	}
+	return RemoteVersionInfo{
+		Version:        extractMonikerVersion(chosen),
+		IsBundle:       isBundle,
+		PackageMoniker: chosen,
+		SourceChannel:  ChannelMicrosoftCDN,
+	}, true
+}
 
 func extractWuCategoryID(raw []byte) string {
 	unescaped := strings.ReplaceAll(string(raw), `\"`, `"`)

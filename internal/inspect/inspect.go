@@ -691,7 +691,7 @@ func (r *Runner) fetchRemoteComponentUpdate(
 			nodeCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 			defer cancel()
 			if ver, err := install.FetchLatestNodeLTSVersion(nodeCtx, client, r.NodeMirrorBase, spec.Mirrors, targetOS, r.resolvedTargetArch()); err == nil && ver != "" {
-				return ver, pr.Installed && pr.Managed && catalog.IsUpdateAvailable(pr.Version, ver)
+				return ver, pr.Installed && catalog.IsUpdateAvailable(pr.Version, ver)
 			}
 			return "", false
 		}

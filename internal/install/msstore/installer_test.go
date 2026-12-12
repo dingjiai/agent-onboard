@@ -385,7 +385,7 @@ func TestCodexAppResolveLatestVersionConcurrentAndManifestValidation(t *testing.
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/openai/windows-store-update.json":
+		case r.URL.Path == "/openai/windows-release.json":
 			if !oaiOK {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -429,9 +429,9 @@ func TestCodexAppResolveLatestVersionConcurrentAndManifestValidation(t *testing.
 		})
 	}
 
-	t.Run("FE3 503 falls back to OpenAI manifest buildVersion ignoring releaseVersion", func(t *testing.T) {
+	t.Run("FE3 503 falls back to OpenAI release feed packageVersion ignoring releaseVersion", func(t *testing.T) {
 		fe3OK, oaiOK = false, true
-		oaiPayload = `{"schemaVersion":1,"releaseVersion":"99.0.0","buildVersion":"26.1209.2433.0","storeProductId":"9PLM9XGG6VKS"}`
+		oaiPayload = `{"schemaVersion":1,"releaseVersion":"99.0.0","packageVersion":"26.1209.2433.0","storeProductId":"9PLM9XGG6VKS"}`
 		info, err := makeInst().ResolveLatestVersion(context.Background())
 		if err != nil || info.Version != "26.1209.2433.0" || info.SourceChannel != ChannelOpenAICDN {
 			t.Fatalf("got info=%+v err=%v, want 26.1209.2433.0 via openai-cdn", info, err)
@@ -448,20 +448,21 @@ func TestCodexAppResolveLatestVersionConcurrentAndManifestValidation(t *testing.
 
 	t.Run("Both reachable picks strictly newer version", func(t *testing.T) {
 		fe3OK, oaiOK = true, true
-		oaiPayload = `{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`
+		oaiPayload = `{"schemaVersion":1,"packageVersion":"26.1209.2433.0"}`
 		info, err := makeInst().ResolveLatestVersion(context.Background())
 		if err != nil || info.Version != "26.1209.2433.0" || info.SourceChannel != ChannelOpenAICDN {
 			t.Fatalf("got info=%+v err=%v, want 26.1209.2433.0 via openai-cdn", info, err)
 		}
 	})
 
-	t.Run("Rejects invalid or traversal buildVersion in manifest", func(t *testing.T) {
+	t.Run("Rejects invalid or traversal packageVersion in release feed", func(t *testing.T) {
 		fe3OK, oaiOK = false, true
 		for _, bad := range []string{
 			`{"releaseVersion":"26.1209.2433.0"}`,
-			`{"buildVersion":"../26.1209.2433.0"}`,
-			`{"buildVersion":"26.1209.2433.0-beta"}`,
-			`{"buildVersion":"not-a-version"}`,
+			`{"buildVersion":"26.1209.2433.0"}`,
+			`{"packageVersion":"../26.1209.2433.0"}`,
+			`{"packageVersion":"26.1209.2433.0-beta"}`,
+			`{"packageVersion":"not-a-version"}`,
 		} {
 			oaiPayload = bad
 			if info, err := makeInst().FetchOpenAIUpdateManifest(context.Background()); err == nil {
@@ -478,12 +479,12 @@ func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *te
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/openai/windows-store-update.json":
+		case r.URL.Path == "/openai/windows-release.json":
 			if !oaiManifestOK {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			_, _ = w.Write([]byte(`{"schemaVersion":1,"buildVersion":"26.1209.2433.0"}`))
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.2433.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2433.0/ChatGPT-x64.msix"}]}`))
 		case r.URL.Path == "/openai/releases/26.1209.2433.0/ChatGPT-x64.msix":
 			oaiVersionedHits++
 			_, _ = w.Write([]byte("OPENAI_NEWER_MSIX"))
@@ -555,6 +556,222 @@ func TestCodexAppUpgradePrioritizesNewerOpenAICDNAndGuardsFE3ReinstallLoop(t *te
 		}
 		if fe3BinaryHits != 0 {
 			t.Fatalf("stale FE3 binary must never be downloaded during upgrade, got %d hits", fe3BinaryHits)
+		}
+	})
+}
+
+func TestFetchOpenAIReleaseFeedArchAndURLValidation(t *testing.T) {
+	var payload string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openai/windows-release.json" {
+			_, _ = w.Write([]byte(payload))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	makeInst := func(arch string) *StoreAppInstaller {
+		return NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:       t.TempDir(),
+			TargetOS:      "windows",
+			TargetArch:    arch,
+			OpenAICDNBase: srv.URL + "/openai",
+			HTTPClient:    srv.Client(),
+		})
+	}
+
+	t.Run("Matches x64/x86_64/arm64 and accepts https or loopback http", func(t *testing.T) {
+		payload = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[` +
+			`{"architecture":"x86_64","downloadUrl":"https://persistent.oaistatic.com/codex-app-prod/releases/26.1209.2770.0/ChatGPT-x64.msix"},` +
+			`{"architecture":"arm64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2770.0/ChatGPT-arm64.msix"}]}`
+		x64Info, err := makeInst("amd64").FetchOpenAIUpdateManifest(context.Background())
+		if err != nil || x64Info.Version != "26.1209.2770.0" || !strings.HasSuffix(x64Info.DownloadURL, "ChatGPT-x64.msix") {
+			t.Fatalf("amd64 release feed = (%+v, %v)", x64Info, err)
+		}
+		armInfo, err := makeInst("arm64").FetchOpenAIUpdateManifest(context.Background())
+		if err != nil || armInfo.Version != "26.1209.2770.0" || !strings.HasSuffix(armInfo.DownloadURL, "ChatGPT-arm64.msix") {
+			t.Fatalf("arm64 release feed = (%+v, %v)", armInfo, err)
+		}
+	})
+
+	t.Run("Rejects non-empty packages with missing matching arch or public plaintext http URL", func(t *testing.T) {
+		payload = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[{"architecture":"x64","downloadUrl":"https://example.com/ChatGPT-x64.msix"}]}`
+		if info, err := makeInst("arm64").FetchOpenAIUpdateManifest(context.Background()); err == nil {
+			t.Fatalf("expected missing arm64 package error, got %+v", info)
+		}
+		payload = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[{"architecture":"x64","downloadUrl":"http://evil.example.com/ChatGPT-x64.msix"}]}`
+		if info, err := makeInst("amd64").FetchOpenAIUpdateManifest(context.Background()); err == nil {
+			t.Fatalf("expected plaintext http downloadUrl rejected, got %+v", info)
+		}
+	})
+
+	t.Run("Empty packages leaves DownloadURL blank for default versioned URL fallback", func(t *testing.T) {
+		payload = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0"}`
+		info, err := makeInst("amd64").FetchOpenAIUpdateManifest(context.Background())
+		if err != nil || info.Version != "26.1209.2770.0" || info.DownloadURL != "" {
+			t.Fatalf("empty packages = (%+v, %v)", info, err)
+		}
+	})
+}
+
+func TestCodexAppUpgradeNeverFallsBackToRootMSIXOrReinstallsSameVersion(t *testing.T) {
+	var manifestBody string
+	var versionedHits, rootHits int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/openai/windows-release.json":
+			_, _ = w.Write([]byte(manifestBody))
+		case "/openai/releases/26.1209.4107.0/ChatGPT-x64.msix":
+			versionedHits++
+			w.WriteHeader(http.StatusNotFound)
+		case "/openai/releases/26.1209.2770.0/ChatGPT-x64.msix":
+			versionedHits++
+			_, _ = w.Write([]byte("SAME_VERSION_MSIX"))
+		case "/openai/ChatGPT-x64.msix":
+			rootHits++
+			_, _ = w.Write([]byte("ROOT_OLD_MSIX"))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("Upgrade 404 on versioned URL must NEVER fall back to root MSIX", func(t *testing.T) {
+		versionedHits, rootHits = 0, 0
+		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`
+		var openedStore bool
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1209.2770.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+			OpenStoreFn:        func(string) error { openedStore = true; return nil },
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
+			t.Fatalf("expected cascade to store-launch, got res=%+v err=%v", res, err)
+		}
+		if versionedHits != 1 || rootHits != 0 {
+			t.Fatalf("hits: versioned=%d root=%d, want 1 and 0", versionedHits, rootHits)
+		}
+	})
+
+	t.Run("Upgrade with equal release feed version must NOT reinstall in Tier 3", func(t *testing.T) {
+		versionedHits, rootHits = 0, 0
+		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.2770.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.2770.0/ChatGPT-x64.msix"}]}`
+		var openedStore bool
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "26.1209.2770.0",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+			OpenStoreFn:        func(string) error { openedStore = true; return nil },
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || !openedStore || res.Channel != ChannelStoreLaunch {
+			t.Fatalf("expected cascade to store-launch, got res=%+v err=%v", res, err)
+		}
+		if versionedHits != 0 || rootHits != 0 {
+			t.Fatalf("same-version upgrade must download nothing, got versioned=%d root=%d", versionedHits, rootHits)
+		}
+	})
+
+	t.Run("Fresh install retains root MSIX fallback when versioned URL returns 404", func(t *testing.T) {
+		versionedHits, rootHits = 0, 0
+		manifestBody = `{"schemaVersion":1,"packageVersion":"26.1209.4107.0","packages":[{"architecture":"x64","downloadUrl":"` + srv.URL + `/openai/releases/26.1209.4107.0/ChatGPT-x64.msix"}]}`
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			InstalledVersion:   "",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         srv.Client(),
+			LookPath:           func(string) (string, error) { return "", errors.New("no winget") },
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+		})
+		res, err := inst.Install(context.Background())
+		if err != nil || res.Channel != ChannelOpenAICDN {
+			t.Fatalf("expected fresh install root fallback via openai-cdn, got res=%+v err=%v", res, err)
+		}
+		if versionedHits != 1 || rootHits != 1 {
+			t.Fatalf("hits: versioned=%d root=%d, want 1 and 1", versionedHits, rootHits)
+		}
+	})
+}
+
+func TestResolveLatestVersionDisplayCatalogFallbackOnFE3503(t *testing.T) {
+	var catalogCalls int
+	var catalogBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			catalogCalls++
+			_, _ = w.Write([]byte(catalogBody))
+		case r.URL.Path == "/fe3":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	makeWT := func() *StoreAppInstaller {
+		return NewWindowsTerminalInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			HTTPClient:         srv.Client(),
+		})
+	}
+
+	t.Run("FE3 503 falls back to DisplayCatalog x64 over bundle and excludes Preview (plain + escaped JSON)", func(t *testing.T) {
+		catalogCalls = 0
+		catalogBody = `{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{` +
+			`"Packages":[{"PackageFullName":"Microsoft.WindowsTerminalPreview_1.25.0.0_x64__8wekyb3d8bbwe"},` +
+			`{"PackageFullName":"Microsoft.WindowsTerminal_2026.215.100.0_neutral_~_8wekyb3d8bbwe"}],` +
+			`"FulfillmentData":"{\"WuCategoryId\":\"aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb\",\"PackageFullName\":\"Microsoft.WindowsTerminal_1.24.11911.0_x64__8wekyb3d8bbwe\"}"` +
+			`}}}]}]}`
+		info, err := makeWT().ResolveLatestVersion(context.Background())
+		if err != nil {
+			t.Fatalf("ResolveLatestVersion failed: %v", err)
+		}
+		if info.Version != "1.24.11911.0" || info.IsBundle || info.SourceChannel != ChannelMicrosoftCDN {
+			t.Fatalf("unexpected DisplayCatalog fallback info: %+v", info)
+		}
+		if catalogCalls != 1 {
+			t.Fatalf("expected 1 DisplayCatalog call (zero extra requests), got %d", catalogCalls)
+		}
+	})
+
+	t.Run("FE3 503 falls back to neutral bundle when arch moniker is absent", func(t *testing.T) {
+		catalogCalls = 0
+		catalogBody = `{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{` +
+			`"FulfillmentData":"{\"WuCategoryId\":\"aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb\",\"PackageFullName\":\"Microsoft.WindowsTerminal_2026.215.100.0_neutral_~_8wekyb3d8bbwe\"}"` +
+			`}}}]}]}`
+		info, err := makeWT().ResolveLatestVersion(context.Background())
+		if err != nil {
+			t.Fatalf("ResolveLatestVersion bundle fallback failed: %v", err)
+		}
+		if info.Version != "2026.215.100.0" || !info.IsBundle || info.SourceChannel != ChannelMicrosoftCDN {
+			t.Fatalf("unexpected bundle fallback info: %+v", info)
 		}
 	})
 }

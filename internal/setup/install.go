@@ -428,8 +428,7 @@ func (r *Runner) installNpmTargetLocked(
 
 		lowOS := strings.ToLower(strings.TrimSpace(targetOS))
 		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
-		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && canManageNodeOS &&
-			managedNodeDir != "" && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
+		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.allowHotUpdate && canManageNodeOS {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
 				targetNodeVer := nodeSpec.PinnedVersion
 				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
