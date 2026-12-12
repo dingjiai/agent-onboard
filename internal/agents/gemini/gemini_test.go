@@ -3,6 +3,7 @@ package gemini_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cfgflow"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestGeminiWriterLosslessEnvSettingsAndOfficialDefaultVaultSwitch(t *testing.T) {
@@ -150,6 +152,9 @@ func TestGeminiReloginClearsOAuthAndRollbackRestores(t *testing.T) {
 	if _, statErr := os.Stat(acctsPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected google_accounts.json removed on relogin")
 	}
+	if _, statErr := os.Stat(filepath.Join(w.BackupDir(), "oauth_creds.json.bak")); !os.IsNotExist(statErr) {
+		t.Fatalf("ClearOAuthSession must not write orphan oauth_creds.json.bak into BackupDir")
+	}
 
 	// Simulate aborted login -> RollbackOfficialLogin must restore old OAuth files atomically.
 	runner.RollbackOfficialLogin(adapter, prepRes.Snapshot)
@@ -174,5 +179,16 @@ func TestGeminiModelRanking(t *testing.T) {
 	}
 	if sel := gemini.SelectDefaultGeminiModel(ranked); sel != "gemini-2.5-pro" {
 		t.Fatalf("SelectDefaultGeminiModel = %q, want gemini-2.5-pro", sel)
+	}
+}
+
+func TestGeminiReadCurrentUnconfiguredReturnsUserError(t *testing.T) {
+	w := gemini.NewGeminiWriter(t.TempDir())
+	if live, err := w.ReadLiveProfile(); err != nil || live != nil {
+		t.Fatalf("ReadLiveProfile on empty dir = (%+v, %v), want (nil, nil)", live, err)
+	}
+	var ue *ui.UserError
+	if _, err := w.ReadCurrent(); !errors.As(err, &ue) {
+		t.Fatalf("ReadCurrent on empty dir err = %v, want *ui.UserError", err)
 	}
 }

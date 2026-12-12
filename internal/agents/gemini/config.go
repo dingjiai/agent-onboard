@@ -11,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 var userHomeDirFn = os.UserHomeDir
@@ -25,13 +26,9 @@ var (
 )
 
 var managedEnvKeys = map[string]bool{
-	"GEMINI_API_KEY":                true,
-	"GOOGLE_GEMINI_BASE_URL":        true,
-	"GEMINI_MODEL":                  true,
-	"GEMINI_API_KEY_AUTH_MECHANISM": true,
+	"GEMINI_API_KEY": true, "GOOGLE_GEMINI_BASE_URL": true, "GEMINI_MODEL": true, "GEMINI_API_KEY_AUTH_MECHANISM": true,
 }
 
-// GeminiConfigDir resolves the Gemini CLI config directory (~/.gemini).
 func GeminiConfigDir() (string, error) {
 	home, err := userHomeDirFn()
 	if err != nil {
@@ -46,21 +43,11 @@ type GeminiWriter struct {
 	LookupEnv func(name string) string
 }
 
-// NewGeminiWriter constructs a GeminiWriter targeting home.
 func NewGeminiWriter(home string) *GeminiWriter {
-	trimmed := strings.TrimSpace(home)
-	if trimmed != "" {
-		trimmed = filepath.Clean(trimmed)
+	if trimmed := strings.TrimSpace(home); trimmed != "" {
+		home = filepath.Clean(trimmed)
 	}
-	return &GeminiWriter{Home: trimmed, LookupEnv: os.Getenv}
-}
-
-func (w *GeminiWriter) lookupEnv(name string) string {
-	fn := w.LookupEnv
-	if fn == nil {
-		fn = os.Getenv
-	}
-	return strings.TrimSpace(fn(strings.TrimSpace(name)))
+	return &GeminiWriter{Home: home, LookupEnv: os.Getenv}
 }
 
 func (w *GeminiWriter) homeDir() (string, error) {
@@ -76,175 +63,141 @@ func (w *GeminiWriter) TargetPaths() []string {
 	return []string{filepath.Join(w.Home, settingsFileName), filepath.Join(w.Home, envFileName)}
 }
 func (w *GeminiWriter) OfficialLoginPaths() []string {
-	return []string{
-		filepath.Join(w.Home, settingsFileName),
-		filepath.Join(w.Home, envFileName),
-		filepath.Join(w.Home, oauthCredsFileName),
-		filepath.Join(w.Home, accountsFileName),
-	}
+	return append(w.TargetPaths(), filepath.Join(w.Home, oauthCredsFileName), filepath.Join(w.Home, accountsFileName))
 }
 func (w *GeminiWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) { return nil, nil }
 
-func (w *GeminiWriter) readSettings(path string) (map[string]any, bool, error) {
-	raw, existed, err := config.ReadOptional(path)
+type diskState struct {
+	home, settingsPath, envPath string
+	origSettings, origEnv       []byte
+	settingsExisted, envExisted bool
+	root                        map[string]any
+	envVals                     map[string]string
+}
+
+func (w *GeminiWriter) loadDiskState() (*diskState, error) {
+	home, err := w.homeDir()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if !existed || len(strings.TrimSpace(string(raw))) == 0 {
-		return map[string]any{}, existed, nil
+	ds := &diskState{home: home, settingsPath: filepath.Join(home, settingsFileName), envPath: filepath.Join(home, envFileName), root: map[string]any{}, envVals: map[string]string{}}
+	if ds.origSettings, ds.settingsExisted, err = config.ReadOptional(ds.settingsPath); err != nil {
+		return nil, err
 	}
-	var root map[string]any
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return nil, true, fmt.Errorf(i18n.T("解析 %s 失败：%w", "failed to parse %s: %w"), path, err)
-	}
-	if root == nil {
-		root = map[string]any{}
-	}
-	return root, true, nil
-}
-
-func ensureMap(parent map[string]any, key string) map[string]any {
-	if m, ok := parent[key].(map[string]any); ok && m != nil {
-		return m
-	}
-	m := map[string]any{}
-	parent[key] = m
-	return m
-}
-
-func nestedString(root map[string]any, keys ...string) string {
-	cur := root
-	for i, k := range keys {
-		v, ok := cur[k]
-		if !ok {
-			return ""
+	if ds.settingsExisted && len(strings.TrimSpace(string(ds.origSettings))) > 0 {
+		if ds.root, err = config.ParseJSONObject(ds.origSettings, ds.settingsPath); err != nil {
+			return nil, err
 		}
-		if i == len(keys)-1 {
-			if s, ok := v.(string); ok {
-				return strings.TrimSpace(s)
+	}
+	if ds.origEnv, ds.envExisted, err = config.ReadOptional(ds.envPath); err != nil {
+		return nil, err
+	}
+	if ds.envExisted {
+		for _, line := range strings.Split(strings.TrimPrefix(strings.ReplaceAll(string(ds.origEnv), "\r\n", "\n"), "\uFEFF"), "\n") {
+			if k, v, ok := splitEnvLine(line); ok {
+				ds.envVals[k] = v
 			}
-			return ""
 		}
-		next, ok := v.(map[string]any)
-		if !ok || next == nil {
-			return ""
-		}
-		cur = next
 	}
-	return ""
+	return ds, nil
 }
 
-type envLine struct {
-	raw string
-	key string
-	val string
+func mapStr(doc map[string]any, path ...string) string {
+	v, ok, _ := config.GetMapPath(doc, path)
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
 }
 
-func parseDotEnv(raw []byte) ([]envLine, map[string]string) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	text = strings.TrimPrefix(text, "\uFEFF")
-	if text == "" {
-		return nil, map[string]string{}
+func splitEnvLine(line string) (string, string, bool) {
+	body := strings.TrimSpace(line)
+	if body == "" || strings.HasPrefix(body, "#") {
+		return "", "", false
 	}
-	rawLines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	lines := make([]envLine, 0, len(rawLines))
-	vals := make(map[string]string)
-	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			lines = append(lines, envLine{raw: line})
-			continue
-		}
-		body := trimmed
-		if strings.HasPrefix(body, "export ") {
-			body = strings.TrimSpace(strings.TrimPrefix(body, "export "))
-		}
-		k, v, ok := strings.Cut(body, "=")
-		if !ok {
-			lines = append(lines, envLine{raw: line})
-			continue
-		}
-		key := strings.TrimSpace(k)
-		if key == "" {
-			lines = append(lines, envLine{raw: line})
-			continue
-		}
-		val := unquoteEnvValue(strings.TrimSpace(v))
-		lines = append(lines, envLine{raw: line, key: key, val: val})
-		vals[key] = val
+	k, v, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(body, "export ")), "=")
+	if !ok || strings.TrimSpace(k) == "" {
+		return "", "", false
 	}
-	return lines, vals
-}
-
-func unquoteEnvValue(v string) string {
-	if len(v) >= 2 {
-		if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
-			inner := v[1 : len(v)-1]
-			if v[0] == '"' {
-				inner = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(inner)
-			}
-			return inner
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		if v[0] == '"' {
+			v = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(v[1 : len(v)-1])
+		} else {
+			v = v[1 : len(v)-1]
 		}
 	}
-	return v
-}
-
-func formatEnvValue(v string) (string, error) {
-	if strings.ContainsAny(v, "\r\n\x00") {
-		return "", errors.New(i18n.T(".env 字段不能包含换行符或空字节", ".env value must not contain newlines or NUL bytes"))
-	}
-	if strings.ContainsAny(v, " \t#\"'") {
-		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v)
-		return `"` + escaped + `"`, nil
-	}
-	return v, nil
+	return strings.TrimSpace(k), v, true
 }
 
 func updateDotEnv(raw []byte, updates map[string]string, remove map[string]bool) ([]byte, bool, error) {
-	lines, _ := parseDotEnv(raw)
-	order := []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GEMINI_MODEL"}
+	fmtVal := func(v string) (string, error) {
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return "", errors.New(i18n.T(".env 字段不能包含换行符或空字节", ".env value must not contain newlines or NUL bytes"))
+		}
+		if strings.ContainsAny(v, " \t#\"'") {
+			return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`, nil
+		}
+		return v, nil
+	}
+	text := strings.TrimPrefix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\uFEFF")
 	written := map[string]bool{}
 	var out []string
-	for _, l := range lines {
-		if l.key == "" {
-			out = append(out, l.raw)
-			continue
+	if text != "" {
+		for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+			k, _, ok := splitEnvLine(line)
+			if !ok {
+				out = append(out, line)
+			} else if remove[k] {
+				continue
+			} else if nv, exists := updates[k]; exists {
+				fv, err := fmtVal(nv)
+				if err != nil {
+					return nil, false, err
+				}
+				out, written[k] = append(out, k+"="+fv), true
+			} else {
+				out = append(out, line)
+			}
 		}
-		if remove[l.key] {
-			continue
-		}
-		if newVal, ok := updates[l.key]; ok {
-			formatted, err := formatEnvValue(newVal)
+	}
+	for _, k := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GEMINI_MODEL"} {
+		if nv, exists := updates[k]; exists && !written[k] {
+			fv, err := fmtVal(nv)
 			if err != nil {
 				return nil, false, err
 			}
-			out = append(out, l.key+"="+formatted)
-			written[l.key] = true
-			continue
-		}
-		out = append(out, l.raw)
-	}
-	for _, k := range order {
-		if newVal, ok := updates[k]; ok && !written[k] {
-			formatted, err := formatEnvValue(newVal)
-			if err != nil {
-				return nil, false, err
-			}
-			out = append(out, k+"="+formatted)
-			written[k] = true
+			out = append(out, k+"="+fv)
 		}
 	}
-	hasContent := false
 	for _, line := range out {
 		if strings.TrimSpace(line) != "" {
-			hasContent = true
-			break
+			return []byte(strings.Join(out, "\n") + "\n"), true, nil
 		}
 	}
-	if !hasContent {
-		return nil, false, nil
+	return nil, false, nil
+}
+
+func (w *GeminiWriter) commitSettingsAndEnv(ds *diskState, writeSettings bool, envData []byte, writeEnv, skipEnv bool) (*config.WriteResult, error) {
+	var files []config.StagedWrite
+	if writeSettings {
+		data, err := config.MarshalJSONObject(ds.root)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, config.StagedWrite{
+			Key: settingsFileName, TargetPath: ds.settingsPath, Scope: config.ScopeConfigHome,
+			OrigData: ds.origSettings, OrigExisted: ds.settingsExisted, NewData: data,
+		})
 	}
-	return []byte(strings.Join(out, "\n") + "\n"), true, nil
+	if writeEnv {
+		files = append(files, config.StagedWrite{
+			Key: envFileName, TargetPath: ds.envPath, Scope: config.ScopeConfigHome,
+			OrigData: ds.origEnv, OrigExisted: ds.envExisted, NewData: envData, SkipWrite: skipEnv,
+		})
+	}
+	return config.CommitFiles(config.CommitRequest{ClientDisplayName: "Gemini CLI", BackupDir: w.BackupDir(), Files: files})
 }
 
 func (w *GeminiWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
@@ -252,40 +205,17 @@ func (w *GeminiWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	home, err := w.homeDir()
+	ds, err := w.loadDiskState()
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	if err := config.SetMapPath(ds.root, []string{"security", "auth", "selectedType"}, authTypeAPIKey); err != nil {
 		return nil, err
 	}
-
-	settingsPath := filepath.Join(home, settingsFileName)
-	envPath := filepath.Join(home, envFileName)
-	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
-	if err != nil {
-		return nil, err
-	}
-	root, _, err := w.readSettings(settingsPath)
-	if err != nil {
-		return nil, err
-	}
-	sec := ensureMap(root, "security")
-	auth := ensureMap(sec, "auth")
-	auth["selectedType"] = authTypeAPIKey
 	if norm.Model != "" {
-		mdl := ensureMap(root, "model")
-		mdl["name"] = norm.Model
-	}
-	settingsBytes, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	settingsBytes = append(settingsBytes, '\n')
-
-	existingEnv, envExisted, err := config.ReadOptional(envPath)
-	if err != nil {
-		return nil, err
+		if err := config.SetMapPath(ds.root, []string{"model", "name"}, norm.Model); err != nil {
+			return nil, err
+		}
 	}
 	updates := map[string]string{"GEMINI_API_KEY": norm.APIKey}
 	remove := map[string]bool{"GEMINI_API_KEY_AUTH_MECHANISM": true}
@@ -299,19 +229,11 @@ func (w *GeminiWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	} else {
 		remove["GEMINI_MODEL"] = true
 	}
-	envBytes, _, err := updateDotEnv(existingEnv, updates, remove)
+	envBytes, _, err := updateDotEnv(ds.origEnv, updates, remove)
 	if err != nil {
 		return nil, err
 	}
-
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Gemini CLI",
-		BackupDir:         w.BackupDir(),
-		Files: []config.StagedWrite{
-			{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsBytes},
-			{Key: envFileName, TargetPath: envPath, Scope: config.ScopeConfigHome, OrigData: existingEnv, OrigExisted: envExisted, NewData: envBytes},
-		},
-	})
+	res, err := w.commitSettingsAndEnv(ds, true, envBytes, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -324,59 +246,48 @@ func (w *GeminiWriter) Restore(opts config.RestoreOptions) error {
 	if err != nil {
 		return err
 	}
-	return config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Gemini CLI",
-		ConfigHome:        home,
-		BackupDir:         w.BackupDir(),
-		Force:             opts.Force,
-	})
+	return config.RestoreFiles(config.RestoreRequest{ClientDisplayName: "Gemini CLI", ConfigHome: home, BackupDir: w.BackupDir(), Force: opts.Force})
 }
 
-func (w *GeminiWriter) readDiskConfig() (apiKey, baseURL, model, selectedType string, err error) {
-	home, err := w.homeDir()
-	if err != nil {
-		return "", "", "", "", err
-	}
-	root, _, err := w.readSettings(filepath.Join(home, settingsFileName))
-	if err != nil {
-		return "", "", "", "", err
-	}
-	selectedType = nestedString(root, "security", "auth", "selectedType")
-	model = nestedString(root, "model", "name")
-
-	if rawEnv, existed, rErr := config.ReadOptional(filepath.Join(home, envFileName)); rErr == nil && existed {
-		_, envVals := parseDotEnv(rawEnv)
-		apiKey = strings.TrimSpace(envVals["GEMINI_API_KEY"])
-		baseURL = strings.TrimSpace(envVals["GOOGLE_GEMINI_BASE_URL"])
-		if m := strings.TrimSpace(envVals["GEMINI_MODEL"]); m != "" {
-			model = m
-		}
+func (ds *diskState) parsedProfile() (apiKey, baseURL, model, selectedType string) {
+	selectedType, model = mapStr(ds.root, "security", "auth", "selectedType"), mapStr(ds.root, "model", "name")
+	apiKey, baseURL = strings.TrimSpace(ds.envVals["GEMINI_API_KEY"]), strings.TrimSpace(ds.envVals["GOOGLE_GEMINI_BASE_URL"])
+	if m := strings.TrimSpace(ds.envVals["GEMINI_MODEL"]); m != "" {
+		model = m
 	}
 	if apiKey != "" && baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	return apiKey, baseURL, model, selectedType, nil
+	return
 }
 
 func (w *GeminiWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
-	apiKey, baseURL, model, _, err := w.readDiskConfig()
-	if err != nil || apiKey == "" {
+	ds, err := w.loadDiskState()
+	if err != nil {
 		return nil, err
 	}
-	return &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: model}, nil
+	if apiKey, baseURL, model, _ := ds.parsedProfile(); apiKey != "" {
+		return &config.CurrentConfig{BaseURL: baseURL, APIKey: apiKey, Model: model}, nil
+	}
+	return nil, nil
 }
 
 func (w *GeminiWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	return w.ReadLiveProfile()
+	cfg, err := w.ReadLiveProfile()
+	if err != nil || cfg != nil {
+		return cfg, err
+	}
+	return nil, &ui.UserError{
+		Title: i18n.T("尚未配置 Gemini CLI API Key", "Gemini CLI API key is not configured"),
+		Cause: i18n.T("未在 ~/.gemini/.env 中检测到有效的 GEMINI_API_KEY。", "No valid GEMINI_API_KEY was found in ~/.gemini/.env."),
+		Fix:   []string{i18n.T("请先运行 `agent-onboard configure --agent gemini` 或在图形工作台保存 API Key。", "Run `agent-onboard configure --agent gemini` or save an API key in the GUI workbench first.")},
+	}
 }
 
 func (w *GeminiWriter) hasValidOAuthCreds(home string) bool {
 	raw, existed, err := config.ReadOptional(filepath.Join(home, oauthCredsFileName))
-	if err != nil || !existed || len(strings.TrimSpace(string(raw))) == 0 {
-		return false
-	}
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+	if err != nil || !existed || json.Unmarshal(raw, &obj) != nil {
 		return false
 	}
 	for _, k := range []string{"access_token", "refresh_token", "id_token"} {
@@ -388,135 +299,76 @@ func (w *GeminiWriter) hasValidOAuthCreds(home string) bool {
 }
 
 func (w *GeminiWriter) InspectAuth() (config.AuthStatus, error) {
-	home, err := w.homeDir()
+	ds, err := w.loadDiskState()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
-	apiKey, baseURL, model, selectedType, err := w.readDiskConfig()
-	if err != nil {
-		return config.AuthStatus{}, err
+	apiKey, baseURL, model, selectedType := ds.parsedProfile()
+	oauthPresent := w.hasValidOAuthCreds(ds.home)
+	st := config.AuthStatus{BaseURL: baseURL, Model: model, KeyConfigured: apiKey != "", OAuthPresent: oauthPresent}
+	lookup := w.LookupEnv
+	if lookup == nil {
+		lookup = os.Getenv
 	}
-	oauthPresent := w.hasValidOAuthCreds(home)
-	st := config.AuthStatus{
-		BaseURL:       baseURL,
-		Model:         model,
-		KeyConfigured: apiKey != "",
-		OAuthPresent:  oauthPresent,
-	}
-
 	var envConflicts []string
 	for _, name := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI"} {
-		if w.lookupEnv(name) != "" {
+		if strings.TrimSpace(lookup(name)) != "" {
 			envConflicts = append(envConflicts, name)
 		}
 	}
-
-	if apiKey != "" && selectedType == authTypeOAuth {
-		st.State = config.CredConflict
-		st.ConflictReason = i18n.T(
-			"~/.gemini/.env 中存在 GEMINI_API_KEY，但 settings.json 设为 oauth-personal。",
-			"GEMINI_API_KEY is set in ~/.gemini/.env while settings.json selects oauth-personal.",
-		)
-		return st, nil
-	}
-	if len(envConflicts) > 0 && (selectedType == authTypeOAuth || (apiKey == "" && oauthPresent)) {
-		st.State = config.CredConflict
-		st.ConflictReason = i18n.Tf(
-			"检测到环境变量 %s 可能覆盖官方账号登录状态。",
-			"Environment variable(s) %s may override official account login.",
-			strings.Join(envConflicts, ", "),
-		)
-		return st, nil
-	}
-	if apiKey != "" {
+	switch {
+	case apiKey != "" && selectedType == authTypeOAuth:
+		st.State, st.ConflictReason = config.CredConflict, i18n.T("~/.gemini/.env 中存在 GEMINI_API_KEY，但 settings.json 设为 oauth-personal。", "GEMINI_API_KEY is set in ~/.gemini/.env while settings.json selects oauth-personal.")
+	case len(envConflicts) > 0 && (selectedType == authTypeOAuth || (apiKey == "" && oauthPresent)):
+		st.State, st.ConflictReason = config.CredConflict, i18n.Tf("检测到环境变量 %s 可能覆盖官方账号登录状态。", "Environment variable(s) %s may override official account login.", strings.Join(envConflicts, ", "))
+	case apiKey != "":
 		st.State = config.CredAPIKey
-		return st, nil
-	}
-	if oauthPresent {
+	case oauthPresent:
 		st.State = config.CredOfficialOAuth
-		return st, nil
+	default:
+		st.State = config.CredUnconfigured
 	}
-	st.State = config.CredUnconfigured
 	return st, nil
 }
 
 func (w *GeminiWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
-	home, err := w.homeDir()
+	ds, err := w.loadDiskState()
 	if err != nil {
 		return nil, err
 	}
-	settingsPath := filepath.Join(home, settingsFileName)
-	envPath := filepath.Join(home, envFileName)
-
-	origSettings, settingsExisted, err := config.ReadOptional(settingsPath)
-	if err != nil {
-		return nil, err
-	}
-	root, _, err := w.readSettings(settingsPath)
-	if err != nil {
-		return nil, err
-	}
-	existingEnv, envExisted, err := config.ReadOptional(envPath)
-	if err != nil {
-		return nil, err
-	}
-	_, envVals := parseDotEnv(existingEnv)
 	hasManagedEnv := false
 	for k := range managedEnvKeys {
-		if _, ok := envVals[k]; ok {
+		if _, ok := ds.envVals[k]; ok {
 			hasManagedEnv = true
 			break
 		}
 	}
-	selectedType := nestedString(root, "security", "auth", "selectedType")
+	selectedType := mapStr(ds.root, "security", "auth", "selectedType")
 	if !hasManagedEnv && selectedType == authTypeOAuth {
 		return &config.WriteResult{}, nil
 	}
-
-	var files []config.StagedWrite
-	if settingsExisted || selectedType != authTypeOAuth {
-		sec := ensureMap(root, "security")
-		auth := ensureMap(sec, "auth")
-		auth["selectedType"] = authTypeOAuth
-		data, mErr := json.MarshalIndent(root, "", "  ")
-		if mErr != nil {
-			return nil, mErr
-		}
-		files = append(files, config.StagedWrite{
-			Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome,
-			OrigData: origSettings, OrigExisted: settingsExisted, NewData: append(data, '\n'),
-		})
-	}
-	deleteEmptyEnv := false
-	if envExisted && hasManagedEnv {
-		newEnv, hasContent, uErr := updateDotEnv(existingEnv, nil, managedEnvKeys)
-		if uErr != nil {
-			return nil, uErr
-		}
-		if hasContent {
-			files = append(files, config.StagedWrite{
-				Key: envFileName, TargetPath: envPath, Scope: config.ScopeConfigHome,
-				OrigData: existingEnv, OrigExisted: true, NewData: newEnv,
-			})
-		} else {
-			files = append(files, config.StagedWrite{
-				Key: envFileName, TargetPath: envPath, Scope: config.ScopeConfigHome,
-				OrigData: existingEnv, OrigExisted: true, SkipWrite: true,
-			})
-			deleteEmptyEnv = true
+	writeSettings := ds.settingsExisted || selectedType != authTypeOAuth
+	if writeSettings {
+		if err := config.SetMapPath(ds.root, []string{"security", "auth", "selectedType"}, authTypeOAuth); err != nil {
+			return nil, err
 		}
 	}
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Gemini CLI",
-		BackupDir:         w.BackupDir(),
-		Files:             files,
-	})
+	var envData []byte
+	writeEnv, deleteEmptyEnv := false, false
+	if ds.envExisted && hasManagedEnv {
+		var hasContent bool
+		if envData, hasContent, err = updateDotEnv(ds.origEnv, nil, managedEnvKeys); err != nil {
+			return nil, err
+		}
+		writeEnv, deleteEmptyEnv = true, !hasContent
+	}
+	res, err := w.commitSettingsAndEnv(ds, writeSettings, envData, writeEnv, deleteEmptyEnv)
 	if err != nil {
 		return nil, err
 	}
 	if deleteEmptyEnv {
-		_ = fsutil.RemoveAllWithRetry(envPath)
-		res.WrittenPaths = append(res.WrittenPaths, envPath)
+		_ = fsutil.RemoveAllWithRetry(ds.envPath)
+		res.WrittenPaths = append(res.WrittenPaths, ds.envPath)
 	}
 	return res, nil
 }
@@ -526,30 +378,15 @@ func (w *GeminiWriter) ClearOAuthSession() (*config.WriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	var existing []string
+	var removed []string
 	for _, name := range []string{oauthCredsFileName, accountsFileName} {
 		p := filepath.Join(home, name)
 		if _, statErr := os.Stat(p); statErr == nil {
-			existing = append(existing, p)
-		}
-	}
-	if len(existing) == 0 {
-		return &config.WriteResult{}, nil
-	}
-	bDir := w.BackupDir()
-	if err := os.MkdirAll(bDir, 0o700); err != nil {
-		return nil, err
-	}
-	for _, p := range existing {
-		bakPath := filepath.Join(bDir, filepath.Base(p)+".bak")
-		if _, statErr := os.Stat(bakPath); os.IsNotExist(statErr) {
-			if raw, rErr := os.ReadFile(p); rErr == nil {
-				_ = fsutil.AtomicWriteFile(bakPath, raw, 0o600)
+			if err := fsutil.RemoveAllWithRetry(p); err != nil {
+				return nil, err
 			}
-		}
-		if err := fsutil.RemoveAllWithRetry(p); err != nil {
-			return nil, err
+			removed = append(removed, p)
 		}
 	}
-	return &config.WriteResult{WrittenPaths: existing, BackupDir: bDir}, nil
+	return &config.WriteResult{WrittenPaths: removed}, nil
 }
