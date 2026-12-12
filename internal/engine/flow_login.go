@@ -82,7 +82,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	args := []string{"login"}
 	if meta.ID == catalog.ComponentClaudeCLI {
 		args = []string{"auth", "login"}
-	} else if useDesktop {
+	} else if meta.ID == catalog.ComponentGeminiCLI || useDesktop {
 		args = nil
 	} else if opts.DeviceAuth {
 		args = append(args, "--device-auth")
@@ -107,7 +107,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 
 	// Stage 2: strictly offline vault snapshot & conflict cleanup (cfgflow).
 	cfg := e.cfgflowRunner()
-	prepRes, err := cfg.PrepareOfficialLogin(adapter)
+	prepRes, err := cfg.PrepareOfficialLoginWithOptions(adapter, opts.Relogin)
 	if err != nil {
 		return nil, err
 	}

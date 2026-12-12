@@ -71,7 +71,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard version          显示版本号
 
 常用选项：
-  --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）
+  --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app、claude-cli 或 gemini-cli（支持简写 codex / claude / gemini）
   -h, --help                     显示本帮助信息
   -v, --version                  显示版本号
 
@@ -93,7 +93,7 @@ Usage:
   agent-onboard version          Show version information
 
 Common Options:
-  --target / --agent <name>      Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)
+  --target / --agent <name>      Target: codex-cli (default), codex-app, claude-cli, or gemini-cli (shorthand: codex / claude / gemini)
   -h, --help                     Show this help message
   -v, --version                  Show version information
 
@@ -137,12 +137,12 @@ func printInstallHelp(w io.Writer) {
 自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex 或 ~/.claude（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
-  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）`, `Usage: agent-onboard install [options]
+  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app、claude-cli 或 gemini-cli（支持简写 codex / claude / gemini）`, `Usage: agent-onboard install [options]
 
 Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex or ~/.claude (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
-  --target / --agent <name>   Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)`))
+  --target / --agent <name>   Target: codex-cli (default), codex-app, claude-cli, or gemini-cli (shorthand: codex / claude / gemini)`))
 }
 
 func printConfigureHelp(w io.Writer) {
@@ -205,12 +205,12 @@ func printWorkspaceHelp(w io.Writer) {
 在桌面创建/打开 AI-Workspace 工作文件夹，并优先使用 wt.exe + pwsh.exe 新开带最新托管 PATH 与环境变量的终端窗口启动指定目标（或直接拉起 codex-app 桌面端）。
 
 选项：
-  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli（支持简写 codex / claude；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
+  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli / gemini-cli（支持简写 codex / claude / gemini；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
 
 Create/open the Desktop AI-Workspace folder and launch the specified target in a new terminal (preferring wt.exe + pwsh.exe with managed PATH and env vars), or launch codex-app directly.
 
 Options:
-  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli (shorthand: codex / claude; auto-selected if only one is installed)`))
+  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli / gemini-cli (shorthand: codex / claude / gemini; auto-selected if only one is installed)`))
 }
 
 func printUninstallHelp(w io.Writer) {
@@ -219,7 +219,7 @@ func printUninstallHelp(w io.Writer) {
 还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、目标主程序与用户级 PATH。
 
 选项：
-  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / node / git / pwsh / wt；不自删工具本体）
+  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / gemini-cli / node / git / pwsh / wt；不自删工具本体）
   --agent <名称>       仅卸载指定目标（支持简写 codex / claude；共享必装 Node 仍有引用时自动保留）
   --all                还原并彻底卸载本机所有已托管目标、运行环境与工具本体
   --yes                跳过交互确认
@@ -228,7 +228,7 @@ func printUninstallHelp(w io.Writer) {
 Restore configuration backups from before the first write and clean up agent-onboard managed runtimes, target clients, and user-level PATH.
 
 Options:
-  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / node / git / pwsh / wt; keeps agent-onboard itself)
+  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / gemini-cli / node / git / pwsh / wt; keeps agent-onboard itself)
   --agent <name>       Uninstall only the specified target (shorthand: codex / claude; keeps shared required Node.js if still referenced)
   --all                Restore and completely uninstall all managed targets, runtimes, and agent-onboard itself
   --yes                Skip interactive confirmation

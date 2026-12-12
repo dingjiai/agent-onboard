@@ -120,6 +120,12 @@ type OfficialLoginPreparer interface {
 	PrepareOfficialLogin() (*WriteResult, error)
 }
 
+// OAuthSessionCleaner optionally removes cached official OAuth session files when the
+// user explicitly requests a fresh relogin (for CLIs without a dedicated login subcommand).
+type OAuthSessionCleaner interface {
+	ClearOAuthSession() (*WriteResult, error)
+}
+
 // OfficialLoginPathProvider optionally reports all file paths that PrepareOfficialLogin
 // may mutate (including files intentionally excluded from TargetPaths/manifest.json such as
 // Codex's auth.json) so callers can capture an in-memory PreLoginSnapshot for rollback.

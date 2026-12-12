@@ -286,3 +286,11 @@ func TestShortSecretsIgnoredByRegistryAndRedact(t *testing.T) {
 		})
 	}
 }
+
+func TestScrubTextRedactsGoogleAPIKey(t *testing.T) {
+	const googleKey = "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz0123456"
+	got := ScrubText("failed with key " + googleKey + " on endpoint")
+	if strings.Contains(got, googleKey) {
+		t.Fatalf("ScrubText leaked Google API key: %q", got)
+	}
+}

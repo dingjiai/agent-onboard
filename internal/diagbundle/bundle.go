@@ -325,7 +325,8 @@ func isDeniedEntry(entryName string, extraDenied, extraDirs []string) bool {
 	}
 	base := strings.ToLower(path.Base(norm))
 	switch base {
-	case "auth.json", "config.toml", "settings.json", "settings.local.json", ".claude.json", ".credentials.json":
+	case "auth.json", "config.toml", "settings.json", "settings.local.json", ".claude.json", ".credentials.json",
+		".env", "oauth_creds.json", "google_accounts.json":
 		return true
 	}
 	for _, f := range extraDenied {

@@ -41,6 +41,7 @@ func IsRedactedPlaceholder(s string) bool {
 
 var (
 	reSKOrRKToken        = regexp.MustCompile(`\b(?:sk|rk)-[A-Za-z0-9_-]{8,}`)
+	reGoogleAPIKey       = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
 	reStandaloneJWT      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
 	reAuthScheme         = regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)(\[已脱敏\]|\[REDACTED\]|[A-Za-z0-9._~+/=-]+)`)
 	reHeaderDigest       = regexp.MustCompile(`(?i)((?:^|[^A-Za-z0-9_\\-])(?:proxy[_-])?authorization\s*[:=]\s*Digest\s+)([^\r\n;]+)`)
@@ -194,7 +195,7 @@ func isLikelyAuthToken(core string) bool {
 		return false
 	}
 	lower := strings.ToLower(core)
-	if strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "rk-") || strings.HasPrefix(lower, "eyj") {
+	if strings.HasPrefix(lower, "sk-") || strings.HasPrefix(lower, "rk-") || strings.HasPrefix(lower, "eyj") || strings.HasPrefix(core, "AIza") {
 		return true
 	}
 	if len(core) >= 8 && strings.HasSuffix(core, "=") {
@@ -276,6 +277,7 @@ func ScrubText(text string, secrets ...string) string {
 		out = scrubURLCredentials(out)
 	}
 	out = reSKOrRKToken.ReplaceAllString(out, placeholder)
+	out = reGoogleAPIKey.ReplaceAllString(out, placeholder)
 	out = reStandaloneJWT.ReplaceAllString(out, placeholder)
 	out = reAuthScheme.ReplaceAllStringFunc(out, func(m string) string {
 		sub := reAuthScheme.FindStringSubmatch(m)

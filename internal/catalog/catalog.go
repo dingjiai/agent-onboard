@@ -46,6 +46,7 @@ const (
 	ComponentCodexCLI  = "codex-cli"
 	ComponentCodexApp  = "codex-app"
 	ComponentClaudeCLI = "claude-cli"
+	ComponentGeminiCLI = "gemini-cli"
 	ComponentNode      = "node"
 	ComponentGit       = "git"
 	ComponentPwsh      = "pwsh"
@@ -53,6 +54,7 @@ const (
 
 	AuthScopeCodex     = "codex"
 	AuthScopeClaudeCLI = "claude-cli"
+	AuthScopeGeminiCLI = "gemini-cli"
 )
 
 // Verified pinned release constants for deterministic, zero-metadata-dependency installs.
@@ -258,6 +260,8 @@ func ResolveAlias(raw string) string {
 		return ComponentCodexCLI
 	case "claude":
 		return ComponentClaudeCLI
+	case "gemini":
+		return ComponentGeminiCLI
 	case "git-bash":
 		return ComponentGit
 	default:
@@ -269,6 +273,7 @@ var (
 	catalogOrder = []string{
 		ComponentCodexCLI,
 		ComponentClaudeCLI,
+		ComponentGeminiCLI,
 		ComponentCodexApp,
 		ComponentNode,
 		ComponentGit,
@@ -296,6 +301,17 @@ var (
 			BinaryName:       "claude",
 			ManagedSubdir:    "agents/claude-cli/npm",
 			NpmPackage:       "@anthropic-ai/claude-code",
+			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			DynamicRemoteVer: true,
+		},
+		ComponentGeminiCLI: {
+			ID:               ComponentGeminiCLI,
+			DisplayName:      "Gemini CLI",
+			Role:             RoleApp,
+			Driver:           DriverNpm,
+			BinaryName:       "gemini",
+			ManagedSubdir:    "agents/gemini-cli/npm",
+			NpmPackage:       "@google/gemini-cli",
 			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
 			DynamicRemoteVer: true,
 		},
@@ -468,6 +484,41 @@ var (
 					ComponentID: ComponentWT,
 					ReasonZH:    "现代 GPU 加速终端，提供更流畅的 Claude Code TUI 界面渲染与中文显示。",
 					ReasonEN:    "Modern GPU-accelerated terminal for smoother Claude Code TUI rendering and Unicode display.",
+				},
+			},
+		},
+		{
+			ID:               ComponentGeminiCLI,
+			GroupID:          "gemini",
+			GroupName:        "Gemini CLI",
+			DisplayName:      "Gemini CLI",
+			ShortDescZH:      "Google Gemini 协议 · 开源终端 AI 编程助手",
+			ShortDescEN:      "Google Gemini protocol · Open-source terminal AI coding assistant",
+			Kind:             TargetKindCLI,
+			MainComponentID:  ComponentGeminiCLI,
+			AuthScope:        AuthScopeGeminiCLI,
+			SharedAuthNote:   false,
+			SupportsDevAuth:  false,
+			DefaultBaseURL:   "https://generativelanguage.googleapis.com",
+			SupportsAuthMode: false,
+			RequiredDeps: []DepRequirement{
+				{ComponentID: ComponentNode, MinVersion: "20.0.0"},
+			},
+			RecommendedDeps: []RecommendedDep{
+				{
+					ComponentID: ComponentGit,
+					ReasonZH:    "提供 Git 版本控制与 diff 审查能力，让 Gemini CLI 更好地管理代码变更。",
+					ReasonEN:    "Provides Git version control and diff inspection so Gemini CLI can manage code changes cleanly.",
+				},
+				{
+					ComponentID: ComponentPwsh,
+					ReasonZH:    "原生 UTF-8 编码并支持 && 链式命令，彻底避免旧版 Windows PowerShell 5.1 乱码与语法报错。",
+					ReasonEN:    "Native UTF-8 encoding and && chaining, avoiding legacy Windows PowerShell 5.1 garbled text and syntax errors.",
+				},
+				{
+					ComponentID: ComponentWT,
+					ReasonZH:    "现代 GPU 加速终端，提供更流畅的 Gemini CLI 界面渲染与中文显示。",
+					ReasonEN:    "Modern GPU-accelerated terminal for smoother Gemini CLI rendering and Unicode display.",
 				},
 			},
 		},
