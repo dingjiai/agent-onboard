@@ -77,12 +77,11 @@ func canCreateSymlink(t *testing.T) bool {
 	return err == nil
 }
 
-func TestExtractTarGzSuccessAndHardlinkAndSymlink(t *testing.T) {
+func TestExtractTarGzSuccessAndSymlink(t *testing.T) {
 	entries := []tarEntry{
 		{name: "node-v22.14.0-linux-x64/", typeflag: tar.TypeDir, mode: 0o755},
 		{name: "node-v22.14.0-linux-x64/bin/node", typeflag: tar.TypeReg, mode: 0o755, body: "#!/bin/sh\necho v22.14.0\n"},
 		{name: "node-v22.14.0-linux-x64/lib/node_modules/npm/bin/npm-cli.js", typeflag: tar.TypeReg, mode: 0o644, body: "console.log('npm')"},
-		{name: "node-v22.14.0-linux-x64/bin/node-hardlink", typeflag: tar.TypeLink, linkname: "node-v22.14.0-linux-x64/bin/node"},
 	}
 	hasSym := canCreateSymlink(t)
 	if hasSym {
@@ -106,9 +105,6 @@ func TestExtractTarGzSuccessAndHardlinkAndSymlink(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("expected executable bit on bin/node, got %o", info.Mode().Perm())
-	}
-	if _, err := os.Stat(filepath.Join(dest, "bin", "node-hardlink")); err != nil {
-		t.Fatalf("missing extracted hardlink: %v", err)
 	}
 	if hasSym {
 		gotLink, err := os.Readlink(filepath.Join(dest, "bin", "npm"))
@@ -164,10 +160,10 @@ func TestExtractTarGzSecurityRejections(t *testing.T) {
 			opts: ExtractOptions{StripTopDir: true},
 		},
 		{
-			name: "hardlink outside top dir",
+			name: "hardlink rejected",
 			entries: []tarEntry{
 				{name: "top/a.txt", body: "a"},
-				{name: "top/b.txt", typeflag: tar.TypeLink, linkname: "other/a.txt"},
+				{name: "top/b.txt", typeflag: tar.TypeLink, linkname: "top/a.txt"},
 			},
 			opts: ExtractOptions{StripTopDir: true},
 		},

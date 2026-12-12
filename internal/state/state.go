@@ -201,11 +201,10 @@ func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 		rt := s.EnsureRuntime("node")
 		rt.InstallKind = InstallKindPortableZip
 		rt.InstallDir = nodeDir
-		nodePathEntry := nodeDir
 		if !isWinPath(nodeDir) {
-			nodePathEntry = filepath.Join(nodeDir, "bin")
+			s.AddRuntimePathEntry("node", filepath.Join(nodeDir, "bin"))
 		}
-		s.AddRuntimePathEntry("node", nodePathEntry)
+		s.AddRuntimePathEntry("node", nodeDir)
 	}
 
 	gitDir := filepath.Join(appHome, "runtimes", "git")
