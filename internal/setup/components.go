@@ -142,6 +142,9 @@ func (r *Runner) installComponentLocked(
 			}
 			res, err := r.installStandaloneNodeLocked(ctx)
 			return res, nil, nil, err
+		case catalog.DriverAntigravity:
+			res, err := r.installAntigravityCLILocked(ctx)
+			return res, nil, nil, err
 		}
 	}
 
@@ -188,6 +191,30 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	}
 	r.UI.OK("Node.js: " + detail)
 	return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Detail: detail}, nil
+}
+
+func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInstallResult, error) {
+	st, err := r.loadOrRecoverState()
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	r.emitProxy(proxyCfg)
+	r.UI.Info(i18n.T("正在下载并校验 Antigravity CLI (agy)...", "Downloading and verifying Antigravity CLI (agy)..."))
+	res, err := install.InstallAntigravityCLI(ctx, st, install.AntigravityInstallOptions{
+		AppHome:    r.AppHome,
+		TargetOS:   r.targetOS(nil),
+		TargetArch: r.targetArch(),
+		HTTPClient: r.httpClientFor(0, proxyCfg),
+		PathStore:  r.PathStore,
+	})
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
+	}
+	r.warnBinaryShadowing("agy", res.InstallDir, r.MachinePathStore, r.PathStore)
+	detail := i18n.Tf("就绪（%s）", "Ready (%s)", res.Version)
+	r.UI.OK("Antigravity CLI: " + detail)
+	return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Detail: detail}, nil
 }
 
 func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallResult, error) {

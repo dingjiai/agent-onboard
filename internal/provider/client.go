@@ -24,8 +24,9 @@ import (
 type Protocol string
 
 const (
-	ProtocolOpenAIResponses   Protocol = "openai_responses"
-	ProtocolAnthropicMessages Protocol = "anthropic_messages"
+	ProtocolOpenAIResponses       Protocol = "openai_responses"
+	ProtocolAnthropicMessages     Protocol = "anthropic_messages"
+	ProtocolGeminiGenerateContent Protocol = "gemini_generate_content"
 
 	AuthModeXAPIKey = "x_api_key"
 	AuthModeBearer  = "bearer"
@@ -86,8 +87,11 @@ type UnsupportedModelError struct {
 
 func (e *UnsupportedModelError) userErr() *ui.UserError {
 	agentFlag := ""
-	if e.Protocol == ProtocolAnthropicMessages {
+	switch e.Protocol {
+	case ProtocolAnthropicMessages:
 		agentFlag = " --agent claude"
+	case ProtocolGeminiGenerateContent:
+		agentFlag = " --agent antigravity"
 	}
 	return &ui.UserError{
 		Title: i18n.T("服务商不支持当前模型名称", "Provider does not support the selected model"),
@@ -481,6 +485,27 @@ func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	return base, nil
 }
 
+// NormalizeGeminiBaseURL normalizes BaseURL and strips trailing "/v1beta/models", "/v1beta", or "/v1".
+func NormalizeGeminiBaseURL(raw string) (string, error) {
+	base, err := NormalizeBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return base, nil
+	}
+	p := strings.TrimRight(u.Path, "/")
+	low := strings.ToLower(p)
+	for _, suffix := range []string{"/v1beta/models", "/v1beta", "/v1"} {
+		if strings.HasSuffix(low, suffix) {
+			u.Path = strings.TrimRight(p[:len(p)-len(suffix)], "/")
+			return strings.TrimRight(u.String(), "/"), nil
+		}
+	}
+	return base, nil
+}
+
 // CandidateBaseURLs returns ordered candidate URLs for OpenAI-compatible endpoints:
 //   - Bare domain (no path): tries "<base>/v1" first (standard OpenAI/NewAPI), then "<base>".
 //   - Path ending with "/v1": tries "<base>" first, then falls back to stripping "/v1".
@@ -523,11 +548,118 @@ func ProbeModelsWithOptions(ctx context.Context, httpClient *http.Client, opts P
 	switch proto {
 	case ProtocolAnthropicMessages:
 		return probeAnthropicDualAuth(ctx, httpClient, opts, key)
+	case ProtocolGeminiGenerateContent:
+		return probeGeminiModels(ctx, httpClient, opts, key)
 	case ProtocolOpenAIResponses:
 		return probeOpenAIModelsAndResponses(ctx, httpClient, opts, key)
 	default:
 		return nil, fmt.Errorf(i18n.T("不支持的接口协议：%q", "unsupported API protocol: %q"), proto)
 	}
+}
+
+func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {
+	base, err := NormalizeGeminiBaseURL(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	meta := ProtocolMeta[ProtocolGeminiGenerateContent]
+	selectFn := opts.SelectModel
+	if selectFn == nil {
+		selectFn = firstNonEmptyModel
+	}
+	fallback := strings.TrimSpace(opts.FallbackModel)
+	if fallback == "" {
+		fallback = meta.DefaultModel
+	}
+
+	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
+	probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
+		HTTPClient:  httpClient,
+		ProxyConfig: opts.ProxyConfig,
+		Timeout:     defaultHTTPTimeout,
+		Method:      http.MethodGet,
+		Endpoint:    endpoint,
+		Headers: map[string]string{
+			"x-goog-api-key": key,
+		},
+		Secrets: []string{key},
+	})
+	if reqErr != nil {
+		return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
+	}
+	if probeRes.StatusCode != http.StatusOK {
+		if probeRes.StatusCode == http.StatusUnauthorized || probeRes.StatusCode == http.StatusForbidden {
+			return nil, buildUnauthorizedError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID)
+		}
+		return nil, ClassifyHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
+			Endpoint: endpoint,
+			DefaultFixes: []string{
+				i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta)."),
+			},
+		})
+	}
+	models, parseErr := parseGeminiModels(probeRes.Body)
+	if parseErr != nil {
+		return nil, &ui.UserError{
+			Title: i18n.T("服务商返回了无法识别的 Gemini 模型列表", "Provider returned an unrecognized Gemini models list"),
+			Cause: fmt.Sprintf("%s (%s)", endpoint, parseErr.Error()),
+			Fix:   []string{i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta).")},
+		}
+	}
+
+	selected := strings.TrimSpace(opts.RequestedModel)
+	if selected == "" {
+		selected = selectFn(models)
+	}
+	if selected == "" {
+		selected = fallback
+	}
+	return &ModelsResult{
+		ResolvedBaseURL:         base,
+		URLCorrected:            strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/") != base,
+		AuthMode:                AuthModeXAPIKey,
+		Models:                  models,
+		SelectedModel:           selected,
+		ModelsEndpointAvailable: true,
+	}, nil
+}
+
+func parseGeminiModels(body []byte) ([]string, error) {
+	var payload struct {
+		Models []struct {
+			Name                       string   `json:"name"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("invalid gemini models payload")
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, m := range payload.Models {
+		if len(m.SupportedGenerationMethods) > 0 {
+			supportsGen := false
+			for _, method := range m.SupportedGenerationMethods {
+				if strings.EqualFold(strings.TrimSpace(method), "generateContent") {
+					supportsGen = true
+					break
+				}
+			}
+			if !supportsGen {
+				continue
+			}
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Name), "models/"))
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
 }
 
 func probeOpenAIModelsAndResponses(ctx context.Context, httpClient *http.Client, opts ProbeModelsOptions, key string) (*ModelsResult, error) {

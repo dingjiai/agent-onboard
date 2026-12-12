@@ -125,7 +125,7 @@ func TestCompositionRootDefaultRegistryAndSinglePassParse(t *testing.T) {
 	if reg == nil {
 		t.Fatal("expected non-nil default agent.Registry")
 	}
-	wantIDs := []string{"codex-cli", "codex-app", "claude-cli"}
+	wantIDs := []string{"codex-cli", "codex-app", "claude-cli", "antigravity-cli"}
 	if got := reg.IDs(); !reflect.DeepEqual(got, wantIDs) {
 		t.Fatalf("newDefaultRegistry().IDs() = %v, want %v", got, wantIDs)
 	}

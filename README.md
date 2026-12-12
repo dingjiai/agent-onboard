@@ -28,8 +28,8 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 
 | Capability | What `agent-onboard` Does |
 | --- | --- |
-| **Native WebView2 Workbench (Windows) & Cross-Platform CLI** | On Windows, double-clicking `agent-onboard.exe` opens a frameless `540×620` native WebView2 workbench (automatic Edge `--app` fallback) with persistent two-row navigation (`Codex` / `Claude Code` groups + flat targets), dual-tier Required/Recommended dependencies, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis (`⚡ Test`). On Windows terminals, macOS, and Linux servers, running `agent-onboard` opens the decoupled interactive CLI menu (`--cli` forces CLI mode on Windows). |
-| **GlobalCatalog & Rootless No-VPN Provisioning** | Powered by `GlobalCatalog` and concurrent multi-mirror racing: **Required dependencies** automatically provision and upgrade shared portable Node.js LTS (`.zip` on Windows, `.tar.gz` on macOS/Linux) per target minimum version (`>=18` for Codex, `>=22` for Claude); **Recommended dependencies (Windows)** support on-demand portable Git (`git`), PowerShell 7 (`pwsh`), and Windows Terminal (`wt`); installs `@openai/codex`, `@anthropic-ai/claude-code`, and **Codex App** (Windows Store/MSIX). |
+| **Native WebView2 Workbench (Windows) & Cross-Platform CLI** | On Windows, double-clicking `agent-onboard.exe` opens a frameless `540×620` native WebView2 workbench (automatic Edge `--app` fallback) with persistent two-row navigation (`Codex` / `Claude Code` / `Antigravity` groups + flat targets), dual-tier Required/Recommended dependencies, Official OAuth / API Key dual-mode auth, and in-memory two-phase connectivity diagnosis (`⚡ Test`). On Windows terminals, macOS, and Linux servers, running `agent-onboard` opens the decoupled interactive CLI menu (`--cli` forces CLI mode on Windows). |
+| **GlobalCatalog & Rootless No-VPN Provisioning** | Powered by `GlobalCatalog` and concurrent multi-mirror racing: **Required dependencies** automatically provision and upgrade shared portable Node.js LTS (`.zip` on Windows, `.tar.gz` on macOS/Linux) per target minimum version (`>=18` for Codex, `>=22` for Claude; **zero Node.js required** for Antigravity CLI); **Recommended dependencies (Windows)** support on-demand portable Git (`git`), PowerShell 7 (`pwsh`), and Windows Terminal (`wt`); installs `@openai/codex`, `@anthropic-ai/claude-code`, native **Antigravity CLI** (`agy`, SHA-512 verified), and **Codex App** (Windows Store/MSIX). |
 | **Official OAuth Login & Lossless Dual-Auth Switching** | Physically isolates Codex third-party credentials in `config.toml` (leaving `auth.json` untouched), snapshots API keys into a local private vault (`profiles/<auth_scope>.json`) for `<10ms` zero-network switching between Official OAuth and API Key, enforces a 1.5s pre-login reachability/geo-block gate, and supports `--relogin`, `--device-auth`, and `--prepare-only`. |
 | **Zero Admin Rights** | Installs exclusively under `%LOCALAPPDATA%\agent-onboard` and promotes managed entries to the front of user-level `HKCU\Environment\Path` only. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
@@ -42,6 +42,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
   - **`codex-cli`** (`@openai/codex`): requires portable Node.js LTS (`>=18`); Windows / macOS / Linux.
   - **`codex-app`** (Codex App Desktop): 4-tier admin-free Store/MSIX installer on Windows, sharing `auth_scope = "codex"` and `~/.codex` with `codex-cli`.
   - **`claude-cli`** (`@anthropic-ai/claude-code`): requires portable Node.js LTS (`>=22`); Windows / macOS / Linux; configures `~/.claude/settings.json` and `~/.claude.json` (`hasCompletedOnboarding=true`), and dynamically injects `CLAUDE_CODE_GIT_BASH_PATH` on Windows terminal launch.
+  - **`antigravity-cli`** (`agy`, Google Antigravity CLI): native single binary (**zero Node.js required**, SHA-512 verified); Windows / macOS / Linux; auto-detects shared system-keyring Google OAuth login (`gemini:antigravity`), configures `~/.gemini/antigravity-cli/settings.json` + `0600` `.agent-onboard.env` (projected to `HKCU\Environment` on Windows or a secret-free shell RC fence on Unix) with native Gemini `/v1beta/models` + `generateContent` probing and `<10ms` Official OAuth / API Key lossless switching.
 - **Recommended Dependencies (Windows on-demand, non-blocking)**:
   - Portable **Git for Windows** (`git`), portable **PowerShell 7** (`pwsh`), and **Windows Terminal** (`wt`).
 - **Platforms**:
@@ -114,15 +115,15 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | --- | --- |
 | `agent-onboard` | Opens the Web GUI workbench when double-clicked, or the interactive modular CLI menu in a terminal (`--cli` forces CLI) |
 | `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench |
-| `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, `codex-cli`, `codex-app`, `claude-cli`, and Windows optional tools; supports `codex\|claude` shorthand & `--agent`) |
+| `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, and Windows optional tools; supports `codex\|claude\|agy` shorthand & `--agent`) |
 | `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
 | `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | Install required dependencies (portable Node.js LTS) and the selected target via multi-mirror racing & ordered failover with zero user config writes (supports `codex\|claude` shorthand & `--agent`) |
-| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (1.5s) and launch official OAuth login (`--relogin`, `--device-auth`, `--prepare-only`) |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`) |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
-| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | Launch a workspace terminal (preferring `wt.exe` + `pwsh.exe` on Windows) or open the `codex-app` desktop app |
-| `agent-onboard uninstall [--target <id> \| --all]` | Remove a single managed target or component (`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`, `--agent` supported) or perform full zero-trace teardown (`--yes`, `--force`) |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Install required dependencies (portable Node.js LTS where needed) and the selected target with zero user config writes (supports `codex\|claude\|agy` shorthand & `--agent`) |
+| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (1.5s) and launch official OAuth login (`--relogin`, `--device-auth`, `--prepare-only`) |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`) |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
+| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Launch a workspace terminal (preferring `wt.exe` + `pwsh.exe` on Windows) or open the `codex-app` desktop app |
+| `agent-onboard uninstall [--target <id> \| --all]` | Remove a single managed target or component (`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt`, `--agent` supported) or perform full zero-trace teardown (`--yes`, `--force`) |
 | `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
@@ -146,7 +147,7 @@ internal/
   catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
   engine/                  Single-track catalog-driven orchestration (probe/inspect/doctor/install/login/configure/verify/uninstall/update/menu)
   agent/                   Adapter contract, declarative Meta, and agent Registry
-  agents/{codex,claude}/   First-class flat target adapters (codex-cli / codex-app / claude-cli)
+  agents/{codex,claude,antigravity}/ First-class flat target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
   config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
   profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json) for <10ms lossless switching

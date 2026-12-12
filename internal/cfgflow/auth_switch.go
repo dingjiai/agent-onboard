@@ -323,6 +323,11 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 				}
 			}
 		}
+		if w, wErr := adapter.Config(r.offlineDeps(adapter)); wErr == nil {
+			if syncer, ok := w.(config.PostRollbackSyncer); ok {
+				_ = syncer.SyncPlatformState()
+			}
+		}
 		return nil
 	})
 }

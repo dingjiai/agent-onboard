@@ -71,7 +71,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard version          显示版本号
 
 常用选项：
-  --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）
+  --target / --agent <名称>      指定目标：codex-cli（默认）、codex-app、claude-cli 或 antigravity-cli（支持简写 codex / claude / agy）
   -h, --help                     显示本帮助信息
   -v, --version                  显示版本号
 
@@ -93,7 +93,7 @@ Usage:
   agent-onboard version          Show version information
 
 Common Options:
-  --target / --agent <name>      Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)
+  --target / --agent <name>      Target: codex-cli (default), codex-app, claude-cli, or antigravity-cli (shorthand: codex / claude / agy)
   -h, --help                     Show this help message
   -v, --version                  Show version information
 
@@ -114,7 +114,7 @@ On Windows, defaults to a frameless native WebView2 desktop workbench (automatic
 func printDoctorHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard doctor [选项]
 
-只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、软件源连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code）状态，不修改任何文件。
+只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、软件源连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code、Antigravity CLI）状态，不修改任何文件。
 
 选项：
   --agent <名称>          仅诊断指定助手（不填则诊断全部已支持助手）
@@ -122,7 +122,7 @@ func printDoctorHelp(w io.Writer) {
   --bundle                导出脱敏诊断包 ZIP 到桌面（不含 API Key 与敏感配置）
   --bundle-out <路径>     指定脱敏诊断包 ZIP 的输出文件或目录路径（自动启用 --bundle）`, `Usage: agent-onboard doctor [options]
 
-Read-only check of OS version, architecture, system proxy, environment health, system clock, disk space, mirror connectivity, Node.js, and supported AI assistants (Codex CLI/App, Claude Code) without modifying any files.
+Read-only check of OS version, architecture, system proxy, environment health, system clock, disk space, mirror connectivity, Node.js, and supported AI assistants (Codex CLI/App, Claude Code, Antigravity CLI) without modifying any files.
 
 Options:
   --agent <name>          Diagnose only the specified assistant (diagnoses all supported assistants if omitted)
@@ -137,12 +137,12 @@ func printInstallHelp(w io.Writer) {
 自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex 或 ~/.claude（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
-  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app 或 claude-cli（支持简写 codex / claude）`, `Usage: agent-onboard install [options]
+  --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app、claude-cli 或 antigravity-cli（支持简写 codex / claude / agy）`, `Usage: agent-onboard install [options]
 
 Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex or ~/.claude (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
-  --target / --agent <name>   Target: codex-cli (default), codex-app, or claude-cli (shorthand: codex / claude)`))
+  --target / --agent <name>   Target: codex-cli (default), codex-app, claude-cli, or antigravity-cli (shorthand: codex / claude / agy)`))
 }
 
 func printConfigureHelp(w io.Writer) {
@@ -151,7 +151,7 @@ func printConfigureHelp(w io.Writer) {
 离线原样写入或还原指定 AI 助手的接入参数（零网络请求、不改写 URL，写前自动备份原配置）。
 
 选项：
-  --agent <名称>         指定目标助手：codex（默认）或 claude
+  --agent <名称>         指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
   --base-url <URL>       指定 API 接口地址（原样写入）
   --model <ID>           指定默认模型（可留空）
   --auth-mode <模式>     Claude 鉴权头模式：x_api_key（默认）或 bearer
@@ -162,7 +162,7 @@ func printConfigureHelp(w io.Writer) {
 Write or restore connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting, automatic backup before writing).
 
 Options:
-  --agent <name>         Target assistant: codex (default) or claude
+  --agent <name>         Target assistant: codex (default), claude, or antigravity (shorthand: agy)
   --base-url <URL>       Specify the API base URL (written verbatim)
   --model <ID>           Specify the default model (optional)
   --auth-mode <mode>     Claude auth header mode: x_api_key (default) or bearer
@@ -178,7 +178,7 @@ func printVerifyHelp(w io.Writer) {
 不传 --base-url 时自动读取当前助手已保存配置；传入 --base-url 时按临时配置做纯内存检测。
 
 选项：
-  --agent <名称>         指定目标助手：codex（默认）或 claude
+  --agent <名称>         指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
   --base-url <URL>       指定临时待测接口地址（纯内存检测，不写入本地文件）
   --model <ID>           指定待测模型（留空自动挑选）
   --auth-mode <模式>     Claude 鉴权头偏好：x_api_key（默认）或 bearer
@@ -190,7 +190,7 @@ Run an in-memory two-stage connectivity check (gateway/auth/model list + minimal
 Without --base-url, reads the current assistant's saved config; with --base-url, tests the temporary config in memory.
 
 Options:
-  --agent <name>         Target assistant: codex (default) or claude
+  --agent <name>         Target assistant: codex (default), claude, or antigravity (shorthand: agy)
   --base-url <URL>       Specify a temporary API URL to test (in-memory only; does not write local files)
   --model <ID>           Specify the model to test (auto-selected if omitted)
   --auth-mode <mode>     Claude auth header hint: x_api_key (default) or bearer
@@ -205,12 +205,12 @@ func printWorkspaceHelp(w io.Writer) {
 在桌面创建/打开 AI-Workspace 工作文件夹，并优先使用 wt.exe + pwsh.exe 新开带最新托管 PATH 与环境变量的终端窗口启动指定目标（或直接拉起 codex-app 桌面端）。
 
 选项：
-  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli（支持简写 codex / claude；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
+  --target / --agent <名称>   指定目标：codex-cli / codex-app / claude-cli / antigravity-cli（支持简写 codex / claude / agy；仅安装一个时可省略）`, `Usage: agent-onboard workspace [options]
 
 Create/open the Desktop AI-Workspace folder and launch the specified target in a new terminal (preferring wt.exe + pwsh.exe with managed PATH and env vars), or launch codex-app directly.
 
 Options:
-  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli (shorthand: codex / claude; auto-selected if only one is installed)`))
+  --target / --agent <name>   Target: codex-cli / codex-app / claude-cli / antigravity-cli (shorthand: codex / claude / agy; auto-selected if only one is installed)`))
 }
 
 func printUninstallHelp(w io.Writer) {
@@ -219,8 +219,8 @@ func printUninstallHelp(w io.Writer) {
 还原首次写入前的配置备份，并清理 agent-onboard 托管的运行环境、目标主程序与用户级 PATH。
 
 选项：
-  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / node / git / pwsh / wt；不自删工具本体）
-  --agent <名称>       仅卸载指定目标（支持简写 codex / claude；共享必装 Node 仍有引用时自动保留）
+  --target <组件>      仅卸载单个受管目标或组件（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt；不自删工具本体）
+  --agent <名称>       仅卸载指定目标（支持简写 codex / claude / agy；共享必装 Node 仍有引用时自动保留）
   --all                还原并彻底卸载本机所有已托管目标、运行环境与工具本体
   --yes                跳过交互确认
   --force              忽略防篡改检查，强制还原备份配置`, `Usage: agent-onboard uninstall [options]
@@ -228,8 +228,8 @@ func printUninstallHelp(w io.Writer) {
 Restore configuration backups from before the first write and clean up agent-onboard managed runtimes, target clients, and user-level PATH.
 
 Options:
-  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / node / git / pwsh / wt; keeps agent-onboard itself)
-  --agent <name>       Uninstall only the specified target (shorthand: codex / claude; keeps shared required Node.js if still referenced)
+  --target <component> Uninstall a single managed target or component only (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt; keeps agent-onboard itself)
+  --agent <name>       Uninstall only the specified target (shorthand: codex / claude / agy; keeps shared required Node.js if still referenced)
   --all                Restore and completely uninstall all managed targets, runtimes, and agent-onboard itself
   --yes                Skip interactive confirmation
   --force              Bypass tamper check and force restore of configuration backups`))
@@ -254,12 +254,12 @@ Options:
 func printLoginHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard login [选项]
 若本机已存在官方 OAuth 凭证则 <10ms 秒切回官方账号（原 API Key 自动快照进保险箱）；否则经 1.5s 连通性/地区检测后启动官方 OAuth 登录：
-  --agent <名称>     目标助手：codex / codex-app / claude
+  --agent <名称>     目标助手：codex / codex-app / claude / antigravity（简写 agy）
   --relogin          忽略本地已有官方凭证，强制重新登录或切换官方账号
   --device-auth      Codex 设备码登录（codex login --device-auth）
   --prepare-only     仅备份并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
 Switches back to an existing local official OAuth session in <10ms (saving any active API Key to the local vault), or checks reachability/region (1.5s) and launches official OAuth login:
-  --agent <name>     Target assistant: codex / codex-app / claude
+  --agent <name>     Target assistant: codex / codex-app / claude / antigravity (shorthand: agy)
   --relogin          Ignore existing local OAuth session and force a fresh official login
   --device-auth      Use device-code auth for Codex (codex login --device-auth)
   --prepare-only     Only back up and clear third-party routing without launching login`))

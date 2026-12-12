@@ -772,3 +772,46 @@ func TestBatch2ProbeFalsePositiveRejectionAndSSENestedError(t *testing.T) {
 		t.Fatalf("expected CGNAT host to default to http://, got %q", got)
 	}
 }
+
+func TestProbeGeminiModelsNormalizeAndFilter(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://generativelanguage.googleapis.com/v1beta/models", "https://generativelanguage.googleapis.com"},
+		{"https://generativelanguage.googleapis.com/v1beta", "https://generativelanguage.googleapis.com"},
+		{"https://gw.example.com/api/v1", "https://gw.example.com/api"},
+	} {
+		got, err := NormalizeGeminiBaseURL(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizeGeminiBaseURL(%q) = (%q, %v), want %q", tc.in, got, err, tc.want)
+		}
+	}
+
+	const key = "AIzaSyGeminiProbeTestKey012345678901234"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models" || r.Header.Get("x-goog-api-key") != key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models":[
+			{"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]},
+			{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent","countTokens"]},
+			{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}
+		]}`))
+	}))
+	defer srv.Close()
+
+	res, err := ProbeModelsWithOptions(context.Background(), srv.Client(), ProbeModelsOptions{
+		Protocol: ProtocolGeminiGenerateContent,
+		BaseURL:  srv.URL + "/v1beta",
+		APIKey:   key,
+	})
+	if err != nil {
+		t.Fatalf("ProbeModelsWithOptions(gemini): %v", err)
+	}
+	if res.ResolvedBaseURL != srv.URL || !res.URLCorrected {
+		t.Fatalf("unexpected resolved URL: %+v", res)
+	}
+	if len(res.Models) != 2 || res.Models[0] != "gemini-2.5-flash" || res.Models[1] != "gemini-2.5-pro" {
+		t.Fatalf("unexpected filtered models: %v", res.Models)
+	}
+}

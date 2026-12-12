@@ -46,6 +46,13 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 		VerifyPath:      "/v1/messages",
 		ModelsProbePath: "/v1/messages/count_tokens",
 	},
+	ProtocolGeminiGenerateContent: {
+		Protocol:        ProtocolGeminiGenerateContent,
+		DisplayName:     "Google Gemini API (/v1beta)",
+		DefaultModel:    "gemini-2.5-pro",
+		VerifyPath:      "/v1beta/models/{model}:generateContent",
+		ModelsProbePath: "/v1beta/models",
+	},
 }
 
 // JSONProbeOptions configures a bounded, proxy-aware HTTP JSON probe request.

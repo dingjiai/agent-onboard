@@ -271,6 +271,10 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 			_, err := r.installStoreAppComponent(ctx, adapter.Meta().ID)
 			return err
 		}
+		if spec, ok := catalog.GetComponent(adapter.Meta().ID); ok && spec.Driver == catalog.DriverAntigravity {
+			_, err := r.installAntigravityCLILocked(ctx)
+			return err
+		}
 		var dets map[string]*agent.DetectResult
 		var err error
 		if r.DoctorFn != nil {

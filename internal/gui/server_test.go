@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -37,6 +38,12 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")
 	claudeHome := filepath.Join(root, "claude")
+	agyHome := filepath.Join(root, "antigravity")
+	t.Cleanup(antigravity.SetTestHooks(
+		func(string) bool { return false },
+		func(string) (string, bool) { return "", false },
+		func(_, _, _ string, _ bool) error { return nil },
+	))
 
 	mockMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -55,11 +62,12 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 	eng := &engine.Engine{
 		Version:  "0.5.0-test",
 		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
+		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI(), antigravity.NewCLI()),
 		AppHome:  appHome,
 		AgentHomes: map[string]string{
-			"codex":  codexHome,
-			"claude": claudeHome,
+			"codex":       codexHome,
+			"claude":      claudeHome,
+			"antigravity": agyHome,
 		},
 		HTTPClient:    mockMirror.Client(),
 		ProxyOverride: &direct,
@@ -179,7 +187,7 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&inspectOut); err != nil {
 		t.Fatalf("decode inspect: %v", err)
 	}
-	if !inspectOut.OK || inspectOut.Summary == nil || len(inspectOut.Summary.CoreItems) != 6 {
+	if !inspectOut.OK || inspectOut.Summary == nil || len(inspectOut.Summary.CoreItems) != 7 {
 		t.Fatalf("unexpected inspect response: %+v", inspectOut)
 	}
 
@@ -1008,13 +1016,15 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := json.NewDecoder(respInsp.Body).Decode(&insp); err != nil || !insp.OK {
 		t.Fatalf("decode /api/inspect failed: %v", err)
 	}
-	var codexTg, claudeTg *engine.TargetStatus
+	var codexTg, claudeTg, agyTg *engine.TargetStatus
 	for i := range insp.Summary.Targets {
 		switch insp.Summary.Targets[i].TargetID {
 		case "codex-cli":
 			codexTg = &insp.Summary.Targets[i]
 		case "claude-cli":
 			claudeTg = &insp.Summary.Targets[i]
+		case "antigravity-cli":
+			agyTg = &insp.Summary.Targets[i]
 		}
 	}
 	if codexTg == nil || codexTg.DefaultBaseURL != "https://api.openai.com/v1" || codexTg.SupportsAuthMode {
@@ -1022,6 +1032,9 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	}
 	if claudeTg == nil || claudeTg.DefaultBaseURL != "https://api.anthropic.com" || !claudeTg.SupportsAuthMode || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
 		t.Fatalf("unexpected claude inspect status: %+v", claudeTg)
+	}
+	if agyTg == nil || agyTg.GroupID != "antigravity" || agyTg.DefaultBaseURL != "https://generativelanguage.googleapis.com" || agyTg.SupportsAuthMode || len(agyTg.RequiredDeps) != 0 {
+		t.Fatalf("unexpected antigravity target metadata: %+v", agyTg)
 	}
 
 	// 5. /api/login with prepare_only clears conflicting Codex API key config without launching.

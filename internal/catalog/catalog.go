@@ -16,6 +16,7 @@ const (
 	DriverMSStore     DriverKind = "msstore"
 	DriverPortableZip DriverKind = "portable-zip"
 	DriverPortableGit DriverKind = "portable-git"
+	DriverAntigravity DriverKind = "antigravity"
 )
 
 // ComponentRole distinguishes primary AI assistant targets from shared runtime/recommended tools.
@@ -43,16 +44,18 @@ const (
 
 // Canonical component / target IDs.
 const (
-	ComponentCodexCLI  = "codex-cli"
-	ComponentCodexApp  = "codex-app"
-	ComponentClaudeCLI = "claude-cli"
-	ComponentNode      = "node"
-	ComponentGit       = "git"
-	ComponentPwsh      = "pwsh"
-	ComponentWT        = "wt"
+	ComponentCodexCLI       = "codex-cli"
+	ComponentCodexApp       = "codex-app"
+	ComponentClaudeCLI      = "claude-cli"
+	ComponentAntigravityCLI = "antigravity-cli"
+	ComponentNode           = "node"
+	ComponentGit            = "git"
+	ComponentPwsh           = "pwsh"
+	ComponentWT             = "wt"
 
-	AuthScopeCodex     = "codex"
-	AuthScopeClaudeCLI = "claude-cli"
+	AuthScopeCodex          = "codex"
+	AuthScopeClaudeCLI      = "claude-cli"
+	AuthScopeAntigravityCLI = "antigravity-cli"
 )
 
 // Verified pinned release constants for deterministic, zero-metadata-dependency installs.
@@ -258,6 +261,8 @@ func ResolveAlias(raw string) string {
 		return ComponentCodexCLI
 	case "claude":
 		return ComponentClaudeCLI
+	case "antigravity", "agy":
+		return ComponentAntigravityCLI
 	case "git-bash":
 		return ComponentGit
 	default:
@@ -269,6 +274,7 @@ var (
 	catalogOrder = []string{
 		ComponentCodexCLI,
 		ComponentClaudeCLI,
+		ComponentAntigravityCLI,
 		ComponentCodexApp,
 		ComponentNode,
 		ComponentGit,
@@ -297,6 +303,15 @@ var (
 			ManagedSubdir:    "agents/claude-cli/npm",
 			NpmPackage:       "@anthropic-ai/claude-code",
 			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			DynamicRemoteVer: true,
+		},
+		ComponentAntigravityCLI: {
+			ID:               ComponentAntigravityCLI,
+			DisplayName:      "Antigravity CLI",
+			Role:             RoleApp,
+			Driver:           DriverAntigravity,
+			BinaryName:       "agy",
+			ManagedSubdir:    "agents/antigravity-cli/bin",
 			DynamicRemoteVer: true,
 		},
 		ComponentCodexApp: {
@@ -468,6 +483,39 @@ var (
 					ComponentID: ComponentWT,
 					ReasonZH:    "现代 GPU 加速终端，提供更流畅的 Claude Code TUI 界面渲染与中文显示。",
 					ReasonEN:    "Modern GPU-accelerated terminal for smoother Claude Code TUI rendering and Unicode display.",
+				},
+			},
+		},
+		{
+			ID:               ComponentAntigravityCLI,
+			GroupID:          "antigravity",
+			GroupName:        "Antigravity",
+			DisplayName:      "Antigravity CLI",
+			ShortDescZH:      "Google Antigravity · 官方新一代终端 AI 编程助手",
+			ShortDescEN:      "Google Antigravity · Official terminal AI coding agent",
+			Kind:             TargetKindCLI,
+			MainComponentID:  ComponentAntigravityCLI,
+			AuthScope:        AuthScopeAntigravityCLI,
+			SharedAuthNote:   false,
+			SupportsDevAuth:  false,
+			DefaultBaseURL:   "https://generativelanguage.googleapis.com",
+			SupportsAuthMode: false,
+			RequiredDeps:     nil,
+			RecommendedDeps: []RecommendedDep{
+				{
+					ComponentID: ComponentGit,
+					ReasonZH:    "提供 Git 版本控制与代码差异审查能力，增强 Antigravity CLI 仓库协作体验。",
+					ReasonEN:    "Provides Git version control and diff inspection for Antigravity CLI repository workflows.",
+				},
+				{
+					ComponentID: ComponentPwsh,
+					ReasonZH:    "原生 UTF-8 编码并支持 && 链式命令，彻底避免旧版 Windows PowerShell 5.1 乱码与语法报错。",
+					ReasonEN:    "Native UTF-8 encoding and && chaining, avoiding legacy Windows PowerShell 5.1 garbled text and syntax errors.",
+				},
+				{
+					ComponentID: ComponentWT,
+					ReasonZH:    "现代 GPU 加速终端，提供更流畅的 Antigravity CLI TUI 界面渲染与中文显示。",
+					ReasonEN:    "Modern GPU-accelerated terminal for smoother Antigravity CLI TUI rendering and Unicode display.",
 				},
 			},
 		},

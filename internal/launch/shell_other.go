@@ -16,6 +16,8 @@ func expandPlatformEnvVars(s string) string { return s }
 
 func detectSystemGitBash(_ string) (string, bool) { return "", false }
 
+func readPlatformUserEnv(_ bool) map[string]string { return nil }
+
 func posixSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) string {

@@ -28,8 +28,8 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框 `540×620` 原生 WebView2 工作台（自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
-| **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code` 与 **Codex App 桌面端**。 |
+| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框 `540×620` 原生 WebView2 工作台（自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Antigravity`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
+| **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`；Antigravity CLI **零 Node.js 依赖**）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、原生二进制 **Antigravity CLI**（`agy`，SHA-512 强校验）与 **Codex App 桌面端**。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **无需管理员权限** | 所有托管文件仅落在 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
@@ -42,6 +42,7 @@
   - **`codex-cli`**（`@openai/codex`）：必装便携版 Node.js LTS（`>=18`）；支持 Windows / macOS / Linux。
   - **`codex-app`**（Codex App 桌面端）：Windows 4 级免管理员 Store/MSIX 自动安装，与 `codex-cli` 共享 `auth_scope = "codex"` 及 `~/.codex` 配置。
   - **`claude-cli`**（`@anthropic-ai/claude-code`）：必装便携版 Node.js LTS（`>=22`）；支持 Windows / macOS / Linux；写入 `~/.claude/settings.json` 与 `~/.claude.json`（`hasCompletedOnboarding=true`），Windows 启动终端时进程级动态注入 `CLAUDE_CODE_GIT_BASH_PATH`。
+  - **`antigravity-cli`**（`agy`，Google Antigravity CLI）：原生单文件二进制（**零 Node.js 依赖**，SHA-512 校验）；支持 Windows / macOS / Linux；只读探测系统凭据库共享登录态（`gemini:antigravity`），API Key 模式写入 `~/.gemini/antigravity-cli/settings.json` 与 `0600` `.agent-onboard.env`（Windows 投影至 `HKCU\Environment`，Unix 写入无明文密钥的 Shell RC 围栏块），内置 Gemini `/v1beta/models` + `generateContent` 探活与 `<10ms` 官方/API Key 无损互切。
 - **推荐依赖（Windows 按需独立托管，不阻塞主程序安装与启动）**：
   - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`）。
 - **运行平台**：
@@ -114,15 +115,15 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | --- | --- |
 | `agent-onboard` | 双击启动本地 Web GUI 工作台，终端运行打开中英双语模块化主菜单（`--cli` 强制终端模式） |
 | `agent-onboard gui` | 显式启动本地回环 Web GUI 工作台 |
-| `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、`codex-cli`、`codex-app`、`claude-cli` 与 Windows 可选组件；支持简写 `codex\|claude`，兼容 `--agent`） |
+| `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、`codex-cli`、`codex-app`、`claude-cli`、`antigravity-cli` 与 Windows 可选组件；支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
-| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli]` | 按目标配方并发竞速安装必装依赖（便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude`，兼容 `--agent`） |
-| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
-| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
-| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
-| `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
+| `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 按目标配方安装必装依赖（如需便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
+| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
+| `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
+| `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
+| `agent-onboard uninstall [--target <id> \| --all]` | 单项卸载指定受管目标或组件（`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt`，兼容 `--agent`）或全量无痕卸载（支持 `--yes`、`--force`） |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
 
@@ -146,7 +147,7 @@ internal/
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
   engine/                  单轨 catalog 驱动工作流编排（probe/inspect/doctor/install/login/configure/verify/uninstall/update/菜单）
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
-  agents/{codex,claude}/   扁平一等公民目标实现（codex-cli / codex-app / claude-cli）
+  agents/{codex,claude,antigravity}/ 扁平一等公民目标实现（codex-cli / codex-app / claude-cli / antigravity-cli）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
   config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、不可变 .bak 备份与原子提交
   profile/                 本机 0600 私密 API Key 保险箱（<AppHome>/profiles/<auth_scope>.json），支撑 <10ms 无损切换

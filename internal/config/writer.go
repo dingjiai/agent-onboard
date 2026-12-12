@@ -127,6 +127,12 @@ type OfficialLoginPathProvider interface {
 	OfficialLoginPaths() []string
 }
 
+// PostRollbackSyncer optionally re-projects platform state (e.g. HKCU\Environment or
+// shell RC fences) after RollbackOfficialLogin restores on-disk config files.
+type PostRollbackSyncer interface {
+	SyncPlatformState() error
+}
+
 // OfficialLoginSnapshotPaths returns the deduplicated list of paths to snapshot in memory
 // before running PrepareOfficialLogin.
 func OfficialLoginSnapshotPaths(w Writer) []string {

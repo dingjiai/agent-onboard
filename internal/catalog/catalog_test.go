@@ -7,8 +7,8 @@ import (
 
 func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 	comps := AllComponents()
-	if len(comps) != 7 {
-		t.Fatalf("AllComponents len = %d, want 7", len(comps))
+	if len(comps) != 8 {
+		t.Fatalf("AllComponents len = %d, want 8", len(comps))
 	}
 
 	// Verify pinned values required by architecture lock.
@@ -35,8 +35,8 @@ func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 
 	// Every TargetRecipe must reference valid GlobalCatalog components.
 	recipes := AllTargetRecipes()
-	if len(recipes) != 3 {
-		t.Fatalf("AllTargetRecipes len = %d, want 3", len(recipes))
+	if len(recipes) != 4 {
+		t.Fatalf("AllTargetRecipes len = %d, want 4", len(recipes))
 	}
 	for _, r := range recipes {
 		if _, ok := GetComponent(r.MainComponentID); !ok {
@@ -80,18 +80,24 @@ func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 	if !slices.Contains(claudeRecIDs, ComponentGit) || !slices.Contains(claudeRecIDs, ComponentPwsh) || !slices.Contains(claudeRecIDs, ComponentWT) {
 		t.Fatalf("claude-cli recommended deps should include git, pwsh, wt; got %v", claudeRecIDs)
 	}
+	agyCLI, _ := GetTargetRecipe("agy")
+	if agyCLI.ID != ComponentAntigravityCLI || len(agyCLI.RequiredDeps) != 0 || agyCLI.AuthScope != AuthScopeAntigravityCLI {
+		t.Fatalf("unexpected antigravity-cli recipe: %+v", agyCLI)
+	}
 }
 
 func TestResolveAlias(t *testing.T) {
 	cases := map[string]string{
-		"codex":      ComponentCodexCLI,
-		" CODEX ":    ComponentCodexCLI,
-		"claude":     ComponentClaudeCLI,
-		"git-bash":   ComponentGit,
-		"codex-app":  ComponentCodexApp,
-		"pwsh":       ComponentPwsh,
-		"wt":         ComponentWT,
-		"unknown-id": "unknown-id",
+		"codex":       ComponentCodexCLI,
+		" CODEX ":     ComponentCodexCLI,
+		"claude":      ComponentClaudeCLI,
+		"antigravity": ComponentAntigravityCLI,
+		"agy":         ComponentAntigravityCLI,
+		"git-bash":    ComponentGit,
+		"codex-app":   ComponentCodexApp,
+		"pwsh":        ComponentPwsh,
+		"wt":          ComponentWT,
+		"unknown-id":  "unknown-id",
 	}
 	for in, want := range cases {
 		if got := ResolveAlias(in); got != want {

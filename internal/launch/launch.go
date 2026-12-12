@@ -231,6 +231,17 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 
 	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
 	base := cmdutil.UnsetEnv(os.Environ(), unset...)
+	if userEnv := readPlatformUserEnv(r.PathStore == nil); len(userEnv) > 0 {
+		userPairs := make([]string, 0, len(userEnv))
+		for k, v := range userEnv {
+			if tk := strings.TrimSpace(k); tk != "" && !strings.EqualFold(tk, "PATH") {
+				userPairs = append(userPairs, tk+"="+v)
+			}
+		}
+		if len(userPairs) > 0 {
+			base = cmdutil.MergeEnv(base, userPairs)
+		}
+	}
 	overrides := make([]string, 0, len(req.ExtraEnv)+1)
 	if len(ordered) > 0 {
 		overrides = append(overrides, "PATH="+strings.Join(ordered, sep))

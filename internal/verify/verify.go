@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -121,6 +122,28 @@ func ProbeAnthropicMessagesWithAuth(
 		}
 	}
 	return nil, err
+}
+
+// ProbeGeminiGenerateContent sends a minimal live request to POST <base>/v1beta/models/<model>:generateContent.
+func ProbeGeminiGenerateContent(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
+	normalizedBase, err := provider.NormalizeGeminiBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	spec := provider.ProtocolMeta[provider.ProtocolGeminiGenerateContent]
+	endpoint := strings.TrimRight(normalizedBase, "/") + "/v1beta/models/" + url.PathEscape(strings.TrimSpace(model)) + ":generateContent"
+	headers := map[string]string{
+		"x-goog-api-key": apiKey,
+	}
+	payload := map[string]any{
+		"contents": []map[string]any{
+			{"role": "user", "parts": []map[string]any{{"text": "Reply with OK"}}},
+		},
+		"generationConfig": map[string]any{
+			"maxOutputTokens": 16,
+		},
+	}
+	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseGeminiReply)
 }
 
 func runVerifyProbe(
@@ -326,6 +349,34 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 	}
 	reply := strings.Join(parts, " ")
 	return parsed.ID, reply, nil
+}
+
+func parseGeminiReply(body []byte) (string, string, error) {
+	badErr := &ui.UserError{
+		Title: i18n.T("服务商返回了无法识别的 Gemini 响应", "Provider returned an unrecognized Gemini API payload"),
+		Cause: i18n.T("响应体不是有效的 generateContent JSON 结构。", "Response body is not a valid generateContent JSON payload."),
+		Fix:   []string{i18n.T("确认该服务商支持 Google Gemini 原生接口（/v1beta/models/{model}:generateContent）。", "Confirm this provider supports the native Google Gemini API (/v1beta/models/{model}:generateContent).")},
+	}
+	var parsed struct {
+		ResponseID string `json:"responseId"`
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Candidates) == 0 {
+		return "", "", badErr
+	}
+	var parts []string
+	for _, p := range parsed.Candidates[0].Content.Parts {
+		if t := strings.TrimSpace(p.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return parsed.ResponseID, strings.Join(parts, " "), nil
 }
 
 func isSSEResponse(contentType string, body []byte) bool {

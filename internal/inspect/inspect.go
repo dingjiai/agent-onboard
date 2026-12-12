@@ -675,6 +675,14 @@ func (r *Runner) fetchRemoteComponentUpdate(
 		}
 		remoteVer = catalog.NormalizeVersion(remoteVer)
 		return remoteVer, pr.Installed && catalog.IsUpdateAvailable(pr.Version, remoteVer)
+	case catalog.DriverAntigravity:
+		agyCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+		defer cancel()
+		m, err := install.FetchAntigravityManifest(agyCtx, client, "", targetOS, r.resolvedTargetArch(), install.DetectLinuxMusl())
+		if err != nil || m == nil || m.Version == "" {
+			return "", false
+		}
+		return m.Version, pr.Installed && catalog.IsUpdateAvailable(pr.Version, m.Version)
 	case catalog.DriverMSStore:
 		ver, avail := r.fetchStoreComponentUpdate(ctx, spec, pr, client, targetOS)
 		return ver, pr.Installed && avail

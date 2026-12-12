@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 func expandPlatformEnvVars(s string) string {
@@ -46,6 +47,43 @@ func expandPlatformEnvVars(s string) string {
 
 func detectSystemGitBash(appHome string) (string, bool) {
 	return install.DetectGitBashIn(appHome, nil)
+}
+
+var readUserEnvFn func() map[string]string
+
+func readPlatformUserEnv(useHostRegistry bool) map[string]string {
+	if readUserEnvFn != nil {
+		return readUserEnvFn()
+	}
+	if !useHostRegistry {
+		return nil
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
+	if err != nil {
+		return nil
+	}
+	defer k.Close()
+	names, err := k.ReadValueNames(0)
+	if err != nil || len(names) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		if strings.EqualFold(strings.TrimSpace(name), "Path") {
+			continue
+		}
+		val, valType, vErr := k.GetStringValue(name)
+		if vErr != nil {
+			continue
+		}
+		if valType == registry.EXPAND_SZ {
+			if expanded, eErr := registry.ExpandString(val); eErr == nil {
+				val = expanded
+			}
+		}
+		out[name] = val
+	}
+	return out
 }
 
 func psSingleQuote(s string) string {

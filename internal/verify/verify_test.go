@@ -211,3 +211,31 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 		t.Fatalf("expected nested response.failed details with secret redacted, got ok=%v err=%q", ok, sseErr)
 	}
 }
+
+func TestProbeGeminiGenerateContentAndQuotaExhausted(t *testing.T) {
+	const key = "AIzaSyGeminiVerifyKey012345678901234567"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != key {
+			http.Error(w, "bad key", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v1beta/models/gemini-2.5-pro:generateContent" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"responseId":"resp_1","candidates":[{"content":{"parts":[{"text":"OK"}]}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":429,"message":"RESOURCE_EXHAUSTED quota exceeded"}}`))
+	}))
+	defer srv.Close()
+
+	res, err := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/v1beta", key, "gemini-2.5-pro")
+	if err != nil || res == nil || res.ReplyText != "OK" {
+		t.Fatalf("ProbeGeminiGenerateContent ok = (%+v, %v), want OK", res, err)
+	}
+	_, errQuota := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL, key, "gemini-2.5-flash")
+	var apiErr *provider.APIError
+	if !errors.As(errQuota, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 APIError, got %v", errQuota)
+	}
+}

@@ -132,6 +132,21 @@ func (r *Runner) probeComponentRaw(
 		}
 		return res
 
+	case catalog.DriverAntigravity:
+		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
+		var extraDirs []string
+		if managedDir != "" {
+			extraDirs = append(extraDirs, managedDir)
+		}
+		extraDirs = append(extraDirs, install.AntigravityDefaultDirs(targetOS)...)
+		if bin, ver, ok := lookFn(ctx, spec.BinaryName, extraDirs, "--version"); ok {
+			res.Installed = true
+			res.Location = bin
+			res.Version = catalog.NormalizeVersion(ver)
+			res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+		}
+		return res
+
 	case catalog.DriverPortableZip:
 		if spec.ID == catalog.ComponentNode {
 			return r.probeNodeComponent(ctx, targetOS, st, rep, lookFn)
