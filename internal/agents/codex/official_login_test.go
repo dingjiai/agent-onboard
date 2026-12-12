@@ -245,3 +245,54 @@ func TestCodexTopLevelOpenAIBaseURLAndMultiStepRestorePreservesOAuth(t *testing.
 		t.Fatalf("expected CredOfficialOAuth after cleaning openai_base_url, got st=%+v err=%v", st2, err)
 	}
 }
+
+func TestCodexOrphanManagedCatalogConflictAndPrepareOfficialLoginCleanup(t *testing.T) {
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	w.LookupEnv = func(string) string { return "" }
+
+	absHome, err := filepath.Abs(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catPath := filepath.Join(absHome, catalogFileName)
+	cfgContent := "model_catalog_json = " + `'` + catPath + `'` + "\napproval_policy = \"on-request\"\n"
+	if err := os.WriteFile(filepath.Join(home, configFileName), []byte(cfgContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catPath, []byte(`{"models":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-acc"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Orphan managed model_catalog_json alongside OAuth must be surfaced as CredConflict.
+	st, err := w.InspectAuth()
+	if err != nil || st.State != config.CredConflict {
+		t.Fatalf("expected CredConflict for orphan managed model_catalog_json, got st=%+v err=%v", st, err)
+	}
+
+	// PrepareOfficialLogin must remove both model_catalog_json and onboard-models.json.
+	prepRes, err := w.PrepareOfficialLogin()
+	if err != nil {
+		t.Fatalf("PrepareOfficialLogin failed: %v", err)
+	}
+	if len(prepRes.WrittenPaths) != 2 {
+		t.Fatalf("expected 2 written paths (config.toml + onboard-models.json), got %v", prepRes.WrittenPaths)
+	}
+	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s deleted by PrepareOfficialLogin", catalogFileName)
+	}
+	rawCfg, _ := os.ReadFile(filepath.Join(home, configFileName))
+	doc, _ := config.ParseTOMLDoc(rawCfg, configFileName)
+	if _, exists := doc["model_catalog_json"]; exists {
+		t.Fatalf("expected model_catalog_json removed: %+v", doc)
+	}
+	if doc["approval_policy"] != "on-request" {
+		t.Fatalf("unrelated approval_policy lost: %+v", doc)
+	}
+	if st2, err := w.InspectAuth(); err != nil || st2.State != config.CredOfficialOAuth {
+		t.Fatalf("expected CredOfficialOAuth after cleanup, got st=%+v err=%v", st2, err)
+	}
+}

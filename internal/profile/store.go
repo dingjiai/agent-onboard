@@ -27,6 +27,7 @@ type SavedProfile struct {
 	Model             string          `json:"model,omitempty"`
 	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
+	CatalogModels     []string        `json:"catalog_models,omitempty"`
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
@@ -38,7 +39,31 @@ type Summary struct {
 	Model             string          `json:"model,omitempty"`
 	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
+	CatalogModels     []string        `json:"catalog_models,omitempty"`
 	UpdatedAt         string          `json:"updated_at,omitempty"`
+}
+
+func cleanCatalogModels(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(models))
+	out := make([]string, 0, len(models))
+	for _, raw := range models {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // AuthScopeForTarget normalizes any target ID, alias, or auth scope into the canonical
@@ -104,6 +129,7 @@ func Save(appHome string, p SavedProfile) error {
 	p.APIKey = strings.TrimSpace(p.APIKey)
 	p.Model = strings.TrimSpace(p.Model)
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
+	p.CatalogModels = cleanCatalogModels(p.CatalogModels)
 	if p.BaseURL == "" || p.APIKey == "" {
 		return errors.New(i18n.T("保存密钥保险箱失败：BaseURL 和 APIKey 均不能为空", "cannot save profile: BaseURL and APIKey must both be non-empty"))
 	}
@@ -160,6 +186,7 @@ func Load(appHome, agentID string) (*SavedProfile, error) {
 	p.APIKey = strings.TrimSpace(p.APIKey)
 	p.Model = strings.TrimSpace(p.Model)
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
+	p.CatalogModels = cleanCatalogModels(p.CatalogModels)
 	if p.BaseURL == "" || p.APIKey == "" {
 		return nil, nil
 	}
@@ -182,6 +209,7 @@ func LoadSummary(appHome, agentID string) (*Summary, error) {
 		Model:             p.Model,
 		AuthMode:          p.AuthMode,
 		AllowInsecureHTTP: p.AllowInsecureHTTP,
+		CatalogModels:     cleanCatalogModels(p.CatalogModels),
 	}
 	if !p.UpdatedAt.IsZero() {
 		sum.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)

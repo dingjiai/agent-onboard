@@ -45,6 +45,9 @@
     keyRevealed: false,
     advMode: 'apikey',
     presetDraftByScope: {},
+    probedModelsByScope: {},
+    clearCatalogByScope: {},
+    lastDiagTestedModel: '',
     logOpen: false,
     logs: [],
     updateReady: '',
@@ -612,6 +615,7 @@
     }
 
     if ($('compDetailDialog').open) renderCompDetailDialog();
+    if ($('advConfigDialog').open && state.advMode === 'apikey') renderAdvModelChips(tg);
     renderUninstallDialog();
 
     const adv = s.advanced_items || [];
@@ -870,6 +874,65 @@
     });
   };
 
+  const effectiveCatalogModels = (tg, baseURL) => {
+    if (!tg) return [];
+    const scope = scopeOf(tg);
+    if (state.clearCatalogByScope[scope]) return [];
+    const probed = state.probedModelsByScope[scope];
+    if (probed && Array.isArray(probed.models) && probed.models.length > 0 && sameBaseURL(probed.base_url, baseURL)) {
+      return probed.models;
+    }
+    const saved = tg.saved_profile;
+    if (saved && Array.isArray(saved.catalog_models) && saved.catalog_models.length > 0 && sameBaseURL(saved.base_url, baseURL)) {
+      return saved.catalog_models;
+    }
+    return [];
+  };
+
+  const renderAdvModelChips = (tg = currentTargetObj()) => {
+    const tools = $('codexModelTools');
+    const clearBtn = $('btnClearCatalog');
+    const chipsBox = $('advModelChips');
+    if (!tools || !clearBtn || !chipsBox) return;
+    const gid = tg ? (tg.group_id || tg.target_id) : '';
+    const isCodex = gid === 'codex';
+    tools.hidden = !isCodex;
+    if (!isCodex) {
+      clearBtn.hidden = true;
+      chipsBox.hidden = true;
+      chipsBox.innerHTML = '';
+      return;
+    }
+    const baseURL = $('inpBaseURL').value.trim();
+    const models = effectiveCatalogModels(tg, baseURL);
+    clearBtn.hidden = models.length === 0;
+    chipsBox.innerHTML = '';
+    if (models.length === 0) {
+      chipsBox.hidden = true;
+      return;
+    }
+    chipsBox.hidden = false;
+    const curModel = $('inpModel').value.trim();
+    for (const m of models) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'model-chip' + (m === curModel ? ' is-current' : '');
+      chip.textContent = m;
+      chip.disabled = state.busy;
+      chip.addEventListener('click', () => {
+        if (state.busy) return;
+        $('inpModel').value = m;
+        state.dirty = true;
+        chipsBox.querySelectorAll('.model-chip').forEach((el) => {
+          el.classList.toggle('is-current', el.textContent === m);
+        });
+        updateAdvButton(tg);
+        updateLaunchButton(tg);
+      });
+      chipsBox.appendChild(chip);
+    }
+  };
+
   const advDlg = $('advConfigDialog');
   const openAdvDialog = (mode) => {
     if (state.busy) return;
@@ -880,11 +943,66 @@
     $('btnAdvReset').hidden = false;
     $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
     renderPresetGrid(tg);
+    if (!isOAuth) renderAdvModelChips(tg);
     advDlg.showModal();
   };
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
   $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
   $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
+  $('btnClearCatalog').addEventListener('click', () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const scope = scopeOf(tg);
+    state.clearCatalogByScope[scope] = true;
+    delete state.probedModelsByScope[scope];
+    state.dirty = true;
+    renderAdvModelChips(tg);
+    updateAdvButton(tg);
+    updateLaunchButton(tg);
+    setStatus(t('cfg.catalogClearedHint'), 'ok', false);
+  });
+  $('btnSyncModels').addEventListener('click', async () => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    const form = await resolveConfigPayload(tg);
+    if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
+      setStatus(t('status.fillBaseURL'), 'err', false);
+      $('inpBaseURL').focus();
+      return;
+    }
+    if (!tg.key_configured && !tg.saved_profile?.has_key && !form.api_key) {
+      setStatus(t('status.fillTestKey'), 'err', false);
+      $('inpAPIKey').focus();
+      return;
+    }
+    const scope = scopeOf(tg);
+    await runLocalOp(t('cfg.syncingModels', { name: groupLabel(tg) }), async () => {
+      try {
+        const res = await apiPost('/api/test', { ...form, models_only: true });
+        if (res.ok) {
+          if (res.url_corrected && res.base_url) {
+            $('inpBaseURL').value = res.base_url;
+            state.dirty = true;
+          }
+          if (Array.isArray(res.models) && res.models.length > 0) {
+            delete state.clearCatalogByScope[scope];
+            state.probedModelsByScope[scope] = { base_url: res.base_url || form.base_url, models: res.models };
+            if (!$('inpModel').value.trim() && res.tested_model) {
+              $('inpModel').value = res.tested_model;
+            }
+            state.dirty = true;
+            setStatus(t('cfg.syncModelsOk', { count: res.models.length }), 'ok', false);
+          } else {
+            setStatus(t('cfg.syncModelsEmpty'), 'warn', false);
+          }
+        } else {
+          setStatus(res.title || res.error || t('cfg.syncModelsFailed'), 'err', false);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
+      }
+    });
+  });
   $('btnAdvDone').addEventListener('click', async () => {
     const tg = currentTargetObj();
     const presets = collectDialogPresets();
@@ -908,6 +1026,12 @@
       $('inpModel').value = '';
       $('selAuthMode').value = 'x_api_key';
       state.dirty = true;
+      if (tg && (tg.group_id || tg.target_id) === 'codex') {
+        const scope = scopeOf(tg);
+        state.clearCatalogByScope[scope] = true;
+        delete state.probedModelsByScope[scope];
+        renderAdvModelChips(tg);
+      }
     }
     const items = getTargetPresets(tg);
     const defaults = {};
@@ -1096,6 +1220,15 @@
     if (getTargetPresets(tg).length > 0) {
       payload.presets = readEffectivePresets(tg);
     }
+    if ((tg.group_id || tg.target_id) === 'codex') {
+      const scope = scopeOf(tg);
+      if (state.clearCatalogByScope[scope]) {
+        payload.clear_catalog = true;
+      } else {
+        const cat = effectiveCatalogModels(tg, payload.base_url);
+        if (cat.length > 0) payload.catalog_models = cat;
+      }
+    }
     return payload;
   };
 
@@ -1175,20 +1308,33 @@
     const total = res.model_count || models.length;
     const chipsBox = $('diagModels');
     chipsBox.innerHTML = '';
+    const tg = currentTargetObj();
+    const isCodex = Boolean(tg && (tg.group_id || tg.target_id) === 'codex');
+    state.lastDiagTestedModel = testedModel;
+    const codexActions = $('diagCodexActions');
+    if (codexActions) codexActions.hidden = !(isCodex && models.length > 0);
+    const activeModel = $('inpModel').value.trim() || testedModel;
     if (models.length > 0) {
       $('diagModelsLabel').textContent = t('diag.modelsCount', { total });
       for (const m of models) {
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'model-chip' + (m === testedModel ? ' is-current' : '');
+        chip.className = 'model-chip' + (m === activeModel ? ' is-current' : '');
         chip.textContent = m;
         chip.addEventListener('click', () => {
           $('inpModel').value = m;
           state.dirty = true;
           updateAdvButton();
           updateLaunchButton();
-          diagDlg.close();
-          setStatus(t('status.modelFilled', { model: m }), 'ok', false);
+          if (isCodex) {
+            chipsBox.querySelectorAll('.model-chip').forEach((el) => {
+              el.classList.toggle('is-current', el.textContent === m);
+            });
+            setStatus(t('status.modelFilled', { model: m }), 'ok', false);
+          } else {
+            diagDlg.close();
+            setStatus(t('status.modelFilled', { model: m }), 'ok', false);
+          }
         });
         chipsBox.appendChild(chip);
       }
@@ -1206,6 +1352,7 @@
     $('diagLiveLog').hidden = true;
     $('diagResultBody').hidden = false;
     $('btnCloseDiag').disabled = false;
+    if ($('diagCodexActions')) $('diagCodexActions').hidden = true;
     const banner = $('diagBanner');
     banner.className = 'diag-banner err';
     banner.textContent = '✗ ' + (res.title || res.error || t('status.connFailed'));
@@ -1616,6 +1763,11 @@
             $('inpBaseURL').value = res.base_url;
             state.dirty = true;
           }
+          if (Array.isArray(res.models) && res.models.length > 0) {
+            const scope = scopeOf(tg);
+            delete state.clearCatalogByScope[scope];
+            state.probedModelsByScope[scope] = { base_url: res.base_url || form.base_url, models: res.models };
+          }
           if (tg.supports_auth_mode && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
             if ($('selAuthMode').value !== res.auth_mode) {
               $('selAuthMode').value = res.auth_mode;
@@ -1675,6 +1827,7 @@
           saved = true;
           state.dirty = false;
           delete state.presetDraftByScope[scopeOf(tg)];
+          delete state.clearCatalogByScope[scopeOf(tg)];
           resetKeyVis();
           await refresh(false);
           setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
@@ -1688,6 +1841,15 @@
     return saved;
   };
   $('btnSaveCfg').addEventListener('click', saveConfigAction);
+  $('btnDiagSyncSave').addEventListener('click', async () => {
+    if (state.busy) return;
+    if (!$('inpModel').value.trim() && state.lastDiagTestedModel) {
+      $('inpModel').value = state.lastDiagTestedModel;
+      state.dirty = true;
+    }
+    diagDlg.close();
+    await saveConfigAction();
+  });
 
   // CLI custom workspace folder picker & reset
   $('btnPickWorkspace').addEventListener('click', async () => {
@@ -1770,6 +1932,10 @@
     await runLocalOp(t('status.restoring', { name: scObj.label }), async () => {
       try {
         const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
+        if (res.ok) {
+          delete state.probedModelsByScope[scObj.scope];
+          delete state.clearCatalogByScope[scObj.scope];
+        }
         state.dirty = false;
         resetKeyVis();
         await refresh(false);

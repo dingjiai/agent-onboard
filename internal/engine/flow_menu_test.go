@@ -384,11 +384,11 @@ func TestTestConfigDirectTwoPhaseZeroBalanceAndModelScope(t *testing.T) {
 			for i := 1; i <= 32; i++ {
 				b.WriteString(`,"dummy"`)
 			}
-			// Build valid JSON with 35 model objects.
+			// Build valid JSON with 65 model objects (3 + 62 unique custom models) to verify cap at 60.
 			b.Reset()
 			b.WriteString(`{"data":[{"id":"gpt-4o"},{"id":"gpt-5.4"},{"id":"text-embedding-3-large"}`)
-			for i := 1; i <= 32; i++ {
-				b.WriteString(`,{"id":"custom-model-` + string(rune('a'+(i%26))) + `-` + string(rune('0'+(i%10))) + `"}`)
+			for i := 1; i <= 62; i++ {
+				b.WriteString(`,{"id":"custom-model-` + string(rune('a'+(i%26))) + `-` + string(rune('a'+((i/26)%26))) + `-` + string(rune('0'+(i%10))) + `"}`)
 			}
 			b.WriteString(`]}`)
 			_, _ = w.Write([]byte(b.String()))
@@ -477,8 +477,8 @@ func TestTestConfigDirectTwoPhaseZeroBalanceAndModelScope(t *testing.T) {
 	if res1.TestedModel != "custom-saved-model" {
 		t.Fatalf("expected saved cur.Model reused when testing saved config, got %q", res1.TestedModel)
 	}
-	if res1.ModelCount != 35 || len(res1.Models) != 30 || res1.Models[0] != "gpt-5.4" {
-		t.Fatalf("expected ranked models capped at 30 with gpt-5.4 first and ModelCount=35, got count=%d len=%d first=%q", res1.ModelCount, len(res1.Models), res1.Models[0])
+	if res1.ModelCount != 65 || len(res1.Models) != 60 || res1.Models[0] != "gpt-5.4" {
+		t.Fatalf("expected ranked models capped at 60 with gpt-5.4 first and ModelCount=65, got count=%d len=%d first=%q", res1.ModelCount, len(res1.Models), res1.Models[0])
 	}
 	if strings.Contains(res1.ChatError, oldKey) || strings.Contains(out.String(), oldKey) {
 		t.Fatalf("secret leaked in half-pass ChatError or output")

@@ -27,6 +27,9 @@ type DirectConfigureOptions struct {
 	AuthMode          string          `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
 	Presets           map[string]bool `json:"presets,omitempty"`
+	ModelsOnly        bool            `json:"models_only,omitempty"`
+	CatalogModels     []string        `json:"catalog_models,omitempty"`
+	ClearCatalog      bool            `json:"clear_catalog,omitempty"`
 }
 
 // TestConfigResult summarizes a two-phase pure in-memory connectivity & live chat probe.
@@ -62,7 +65,7 @@ type Runner struct {
 	NetworkProbeFn func(ctx context.Context, targetURL string, proxyCfg netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult
 }
 
-const maxDiagnosticModels = 30
+const maxDiagnosticModels = 60
 
 func (r *Runner) registry() *agent.Registry {
 	if r.Registry != nil {
@@ -254,6 +257,13 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 		} else {
 			r.UI.OK(i18n.Tf("网关与鉴权通过（%s）", "Gateway & auth passed (%s)", tempCfg.BaseURL))
 		}
+	}
+	if req.ModelsOnly {
+		return &TestConfigResult{
+			AgentID: meta.ID, GatewayOK: true, BaseURL: tempCfg.BaseURL,
+			URLCorrected: probeRes.URLCorrected, AuthMode: string(tempCfg.AuthMode),
+			Models: rankedModels, ModelCount: modelCount, TestedModel: tempCfg.Model,
+		}, nil
 	}
 	verifyClient := r.httpClientFor(30*time.Second, proxyCfg)
 	verifyDeps := r.probeDeps(adapter, verifyClient, proxyCfg.Ptr())

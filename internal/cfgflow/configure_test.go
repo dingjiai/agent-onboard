@@ -246,3 +246,120 @@ func TestRollbackOfficialLoginRestoresManagedPresetsWhenNoConflict(t *testing.T)
 		t.Fatalf("expected ManagedPresets restored to empty on rollback, got %v", stAfter.ScopeManagedPresets(scope))
 	}
 }
+
+func TestCatalogModelsPipelineAcrossGUI_CLI_AuthSwitchAndClear(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_API_KEY", "")
+	t.Setenv("AGENT_ONBOARD_BASE_URL", "")
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex": codexHome},
+		TargetOS:   "windows",
+	}
+	adapter := codex.New()
+	catPath := filepath.Join(codexHome, "onboard-models.json")
+
+	// 1. GUI ConfigureDirect with CatalogModels writes onboard-models.json & persists to profile vault.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:         "codex",
+		BaseURL:       "https://relay-a.example.com/v1",
+		APIKey:        "sk-relay-a-key",
+		Model:         "deepseek-chat",
+		CatalogModels: []string{"deepseek-chat", "qwen3-coder"},
+	}); err != nil {
+		t.Fatalf("ConfigureDirect with catalog: %v", err)
+	}
+	if _, err := os.Stat(catPath); err != nil {
+		t.Fatalf("expected onboard-models.json created: %v", err)
+	}
+	prof, err := profile.Load(appHome, "codex")
+	if err != nil || prof == nil || len(prof.CatalogModels) != 2 {
+		t.Fatalf("expected 2 catalog models in vault, got prof=%+v err=%v", prof, err)
+	}
+
+	// 2. CLI RunConfigure on same BaseURL (without explicit catalog) must preserve CatalogModels & onboard-models.json.
+	if err := r.RunConfigure(context.Background(), adapter, ConfigureOptions{
+		Agent:   "codex",
+		BaseURL: "https://relay-a.example.com/v1",
+		Model:   "qwen3-coder",
+		Yes:     true,
+	}); err != nil {
+		t.Fatalf("RunConfigure same BaseURL: %v", err)
+	}
+	if _, err := os.Stat(catPath); err != nil {
+		t.Fatalf("CLI RunConfigure must preserve onboard-models.json: %v", err)
+	}
+	prof2, _ := profile.Load(appHome, "codex")
+	if prof2 == nil || len(prof2.CatalogModels) != 2 {
+		t.Fatalf("CLI RunConfigure wiped CatalogModels in vault: %+v", prof2)
+	}
+
+	// 3. ActivateOfficialAuth removes onboard-models.json while keeping vault CatalogModels;
+	// ActivateSavedAPIKeyWithWorkspace restores onboard-models.json offline.
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ActivateOfficialAuth(context.Background(), adapter); err != nil {
+		t.Fatalf("ActivateOfficialAuth: %v", err)
+	}
+	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+		t.Fatalf("ActivateOfficialAuth must remove onboard-models.json")
+	}
+	prof3, _ := profile.Load(appHome, "codex")
+	if prof3 == nil || len(prof3.CatalogModels) != 2 {
+		t.Fatalf("ActivateOfficialAuth wiped CatalogModels from vault: %+v", prof3)
+	}
+	if _, err := r.ActivateSavedAPIKeyWithWorkspace(context.Background(), adapter, ""); err != nil {
+		t.Fatalf("ActivateSavedAPIKeyWithWorkspace: %v", err)
+	}
+	if _, err := os.Stat(catPath); err != nil {
+		t.Fatalf("ActivateSavedAPIKeyWithWorkspace must restore onboard-models.json: %v", err)
+	}
+
+	// 4. ClearCatalog: true removes onboard-models.json and clears vault CatalogModels.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:        "codex",
+		BaseURL:      "https://relay-a.example.com/v1",
+		APIKey:       "sk-relay-a-key",
+		Model:        "qwen3-coder",
+		ClearCatalog: true,
+	}); err != nil {
+		t.Fatalf("ConfigureDirect ClearCatalog: %v", err)
+	}
+	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+		t.Fatalf("expected onboard-models.json removed on ClearCatalog")
+	}
+	prof4, _ := profile.Load(appHome, "codex")
+	if prof4 == nil || len(prof4.CatalogModels) != 0 {
+		t.Fatalf("expected empty CatalogModels in vault after ClearCatalog, got %+v", prof4)
+	}
+
+	// 5. Re-seed catalog, then switch BaseURL without CatalogModels -> clears stale catalog.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:         "codex",
+		BaseURL:       "https://relay-a.example.com/v1",
+		APIKey:        "sk-relay-a-key",
+		Model:         "deepseek-chat",
+		CatalogModels: []string{"deepseek-chat"},
+	}); err != nil {
+		t.Fatalf("re-seed catalog: %v", err)
+	}
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:   "codex",
+		BaseURL: "https://relay-b.example.com/v1",
+		APIKey:  "sk-relay-b-key",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect new BaseURL: %v", err)
+	}
+	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale onboard-models.json removed on BaseURL change")
+	}
+	prof5, _ := profile.Load(appHome, "codex")
+	if prof5 == nil || len(prof5.CatalogModels) != 0 {
+		t.Fatalf("expected stale CatalogModels cleared on BaseURL change, got %+v", prof5)
+	}
+}

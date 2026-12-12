@@ -83,6 +83,11 @@ func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (
 	if r.UI != nil {
 		r.UI.RegisterSecret(cfg.APIKey)
 	}
+	var catalogModels []string
+	if oldProf, pErr := profile.Load(r.AppHome, authScope); pErr == nil && oldProf != nil &&
+		sameBaseURLVerbatim(oldProf.BaseURL, cfg.BaseURL) && len(oldProf.CatalogModels) > 0 {
+		catalogModels = oldProf.CatalogModels
+	}
 	if err := profile.Save(r.AppHome, profile.SavedProfile{
 		AgentID:           authScope,
 		BaseURL:           cfg.BaseURL,
@@ -90,6 +95,7 @@ func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (
 		Model:             cfg.Model,
 		AuthMode:          cfg.AuthMode,
 		AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://"),
+		CatalogModels:     catalogModels,
 	}); err != nil {
 		return false, err
 	}
@@ -213,6 +219,7 @@ func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter age
 			TargetOS: r.targetOS(), AuthMode: prof.AuthMode, AllowEmptyModel: true,
 			WorkspaceDir: strings.TrimSpace(workspaceDir), Locale: i18n.Current(),
 			PresetPrefs: st.ScopePresetPrefs(scope), ManagedPresets: st.ScopeManagedPresets(scope),
+			CatalogModels: prof.CatalogModels,
 		})
 		if wrErr != nil {
 			return wrErr

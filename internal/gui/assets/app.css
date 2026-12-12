@@ -152,6 +152,8 @@ html[lang="en"] .env-k { min-width: 78px; }
 .diag-k { font-size: 11px; color: var(--muted-foreground); }
 .diag-v { font-size: 12.5px; color: var(--foreground); word-break: break-all; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 104px; overflow-y: auto; padding-top: 2px; }
+.adv-model-chips { max-height: 82px; }
+.diag-actions { padding-top: 8px; }
 .model-chip { border: 1px solid var(--border); background: var(--background); color: var(--foreground); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; font-family: Consolas, "Cascadia Mono", monospace; cursor: pointer; transition: background .12s, border-color .12s; }
 .model-chip:hover { border-color: var(--primary); background: var(--accent); }
 .model-chip.is-current { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }

@@ -541,3 +541,101 @@ func TestCodexRetiredPresetsSelfHealingAndRestoreIdempotency(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexWriterCatalogAtomicDualWriteClearAndExternalProtection(t *testing.T) {
+	t.Run("dual_write_clear_and_restore", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+
+		// 1. Write with CatalogModels -> atomically writes config.toml (abs path) + onboard-models.json.
+		res, err := w.Write(config.WriteOptions{
+			BaseURL:       "https://relay.example.com/v1",
+			APIKey:        "sk-catalog-1",
+			Model:         "deepseek-chat",
+			CatalogModels: []string{"deepseek-chat", "gpt-5.4"},
+			TargetOS:      "windows",
+		})
+		if err != nil {
+			t.Fatalf("Write with catalog: %v", err)
+		}
+		if len(res.WrittenPaths) != 2 {
+			t.Fatalf("expected 2 written paths, got %v", res.WrittenPaths)
+		}
+		catPath := filepath.Join(dir, catalogFileName)
+		if _, err := os.Stat(catPath); err != nil {
+			t.Fatalf("expected %s written: %v", catalogFileName, err)
+		}
+		rawCfg, _ := os.ReadFile(filepath.Join(dir, configFileName))
+		doc, _ := config.ParseTOMLDoc(rawCfg, configFileName)
+		gotCatPath := mapStr(doc, "model_catalog_json")
+		if !filepath.IsAbs(gotCatPath) || filepath.Base(gotCatPath) != catalogFileName {
+			t.Fatalf("model_catalog_json = %q, want abs path ending with %s", gotCatPath, catalogFileName)
+		}
+
+		// 2. ClearCatalog removes model_catalog_json and deletes onboard-models.json.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:       "https://relay.example.com/v1",
+			APIKey:        "sk-catalog-1",
+			Model:         "deepseek-chat",
+			CatalogModels: []string{"deepseek-chat"},
+			ClearCatalog:  true,
+			TargetOS:      "windows",
+		}); err != nil {
+			t.Fatalf("Write ClearCatalog: %v", err)
+		}
+		if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+			t.Fatalf("expected %s deleted on ClearCatalog, stat err=%v", catalogFileName, err)
+		}
+		rawCfg2, _ := os.ReadFile(filepath.Join(dir, configFileName))
+		doc2, _ := config.ParseTOMLDoc(rawCfg2, configFileName)
+		if _, exists := doc2["model_catalog_json"]; exists {
+			t.Fatalf("expected model_catalog_json removed on ClearCatalog: %+v", doc2)
+		}
+
+		// 3. Re-write catalog then Restore -> zero trace on disk.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:       "https://relay.example.com/v1",
+			APIKey:        "sk-catalog-1",
+			Model:         "deepseek-chat",
+			CatalogModels: []string{"deepseek-chat"},
+			TargetOS:      "windows",
+		}); err != nil {
+			t.Fatalf("re-write catalog: %v", err)
+		}
+		if err := w.Restore(config.RestoreOptions{}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed on Restore", catalogFileName)
+		}
+		if _, err := os.Stat(filepath.Join(dir, configFileName)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed on Restore", configFileName)
+		}
+	})
+
+	t.Run("user_custom_external_catalog_preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		customPath := `/custom/user-models.json`
+		orig := "model_catalog_json = \"" + customPath + "\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:       "https://relay.example.com/v1",
+			APIKey:        "sk-custom-ext",
+			Model:         "deepseek-chat",
+			CatalogModels: []string{"deepseek-chat"},
+		}); err != nil {
+			t.Fatalf("Write with external catalog: %v", err)
+		}
+		rawCfg, _ := os.ReadFile(filepath.Join(dir, configFileName))
+		doc, _ := config.ParseTOMLDoc(rawCfg, configFileName)
+		if got := mapStr(doc, "model_catalog_json"); got != customPath {
+			t.Fatalf("user external model_catalog_json overwritten: got %q, want %q", got, customPath)
+		}
+		if _, err := os.Stat(filepath.Join(dir, catalogFileName)); !os.IsNotExist(err) {
+			t.Fatalf("must not create %s when user has external custom catalog", catalogFileName)
+		}
+	})
+}

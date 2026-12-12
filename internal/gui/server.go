@@ -746,12 +746,15 @@ type targetIDReq struct {
 }
 
 type configureReq struct {
-	TargetID string          `json:"target_id"`
-	BaseURL  string          `json:"base_url"`
-	APIKey   string          `json:"api_key"`
-	Model    string          `json:"model"`
-	AuthMode string          `json:"auth_mode,omitempty"`
-	Presets  map[string]bool `json:"presets,omitempty"`
+	TargetID      string          `json:"target_id"`
+	BaseURL       string          `json:"base_url"`
+	APIKey        string          `json:"api_key"`
+	Model         string          `json:"model"`
+	AuthMode      string          `json:"auth_mode,omitempty"`
+	Presets       map[string]bool `json:"presets,omitempty"`
+	ModelsOnly    bool            `json:"models_only,omitempty"`
+	CatalogModels []string        `json:"catalog_models,omitempty"`
+	ClearCatalog  bool            `json:"clear_catalog,omitempty"`
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -852,12 +855,14 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:    catalog.ResolveAlias(req.TargetID),
-		BaseURL:  req.BaseURL,
-		APIKey:   req.APIKey,
-		Model:    req.Model,
-		AuthMode: req.AuthMode,
-		Presets:  req.Presets,
+		Agent:         catalog.ResolveAlias(req.TargetID),
+		BaseURL:       req.BaseURL,
+		APIKey:        req.APIKey,
+		Model:         req.Model,
+		AuthMode:      req.AuthMode,
+		Presets:       req.Presets,
+		CatalogModels: req.CatalogModels,
+		ClearCatalog:  req.ClearCatalog,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), directReq)
@@ -915,6 +920,7 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		Model:             req.Model,
 		AuthMode:          req.AuthMode,
 		AllowInsecureHTTP: true,
+		ModelsOnly:        req.ModelsOnly,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.TestConfigDirect(r.Context(), directReq)
@@ -926,6 +932,7 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":               true,
 			"target_id":        res.AgentID,
+			"models_only":      req.ModelsOnly,
 			"gateway_ok":       res.GatewayOK,
 			"chat_ok":          res.ChatOK,
 			"base_url":         ui.ScrubLogText(res.BaseURL, secrets...),

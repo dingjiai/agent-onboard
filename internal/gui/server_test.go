@@ -2059,3 +2059,70 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 		t.Fatalf("expected persisted preset override features.memories=false, got %+v", prefs)
 	}
 }
+
+func TestGUICodexCatalogModelsAndModelsOnlyEndpoint(t *testing.T) {
+	srv, mockURL, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	postJSON := func(path string, body map[string]any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+path, bytes.NewReader(raw))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return out
+	}
+
+	// 1. POST /api/test with models_only: true returns models without running Stage B chat.
+	testOut := postJSON("/api/test", map[string]any{
+		"target_id":   "codex-cli",
+		"base_url":    mockURL + "/v1",
+		"api_key":     "sk-gui-models-only-1234",
+		"models_only": true,
+	})
+	if testOut["ok"] != true || testOut["models_only"] != true || testOut["gateway_ok"] != true || testOut["chat_ok"] != false {
+		t.Fatalf("unexpected /api/test models_only response: %+v", testOut)
+	}
+
+	// 2. POST /api/configure with catalog_models writes onboard-models.json.
+	cfgOut := postJSON("/api/configure", map[string]any{
+		"target_id":      "codex-cli",
+		"base_url":       mockURL + "/v1",
+		"api_key":        "sk-gui-catalog-1234",
+		"model":          "deepseek-chat",
+		"catalog_models": []string{"deepseek-chat", "qwen3-coder"},
+	})
+	if cfgOut["ok"] != true {
+		t.Fatalf("POST /api/configure catalog_models failed: %+v", cfgOut)
+	}
+	codexHome := srv.eng.AgentHomes["codex"]
+	catPath := filepath.Join(codexHome, "onboard-models.json")
+	if _, err := os.Stat(catPath); err != nil {
+		t.Fatalf("expected onboard-models.json written at %s: %v", catPath, err)
+	}
+
+	// 3. POST /api/configure with clear_catalog: true removes onboard-models.json.
+	clearOut := postJSON("/api/configure", map[string]any{
+		"target_id":     "codex-cli",
+		"base_url":      mockURL + "/v1",
+		"api_key":       "sk-gui-catalog-1234",
+		"model":         "deepseek-chat",
+		"clear_catalog": true,
+	})
+	if clearOut["ok"] != true {
+		t.Fatalf("POST /api/configure clear_catalog failed: %+v", clearOut)
+	}
+	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
+		t.Fatalf("expected onboard-models.json deleted on clear_catalog, err=%v", err)
+	}
+}

@@ -38,6 +38,8 @@ type WriteOptions struct {
 	Locale          string
 	PresetPrefs     map[string]bool
 	ManagedPresets  []string
+	CatalogModels   []string
+	ClearCatalog    bool
 }
 
 func containsControlChar(s string) bool {

@@ -32,13 +32,15 @@ type ConfigureOptions struct {
 
 // DirectConfigureInput supplies explicit connection values for offline verbatim config writes.
 type DirectConfigureInput struct {
-	Agent        string
-	BaseURL      string
-	APIKey       string
-	Model        string
-	AuthMode     string
-	WorkspaceDir string
-	Presets      map[string]bool
+	Agent         string
+	BaseURL       string
+	APIKey        string
+	Model         string
+	AuthMode      string
+	WorkspaceDir  string
+	Presets       map[string]bool
+	CatalogModels []string
+	ClearCatalog  bool
 }
 
 // Runner performs strictly offline configuration writes, backup/restore, and local 0600 vault operations.
@@ -198,6 +200,7 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 		res, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
 			BaseURL: baseURL, APIKey: apiKey, Model: model, TargetOS: r.targetOS(), AuthMode: authMode,
 			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(), PresetPrefs: req.Presets,
+			CatalogModels: req.CatalogModels, ClearCatalog: req.ClearCatalog,
 		}, req.Presets != nil)
 		return err
 	})
@@ -392,6 +395,15 @@ func (r *Runner) commitOfflineConfiguration(
 		writeOpts.Locale = i18n.Current()
 	}
 
+	if writeOpts.ClearCatalog {
+		writeOpts.CatalogModels = nil
+	} else if len(writeOpts.CatalogModels) == 0 {
+		if oldProf, pErr := profile.Load(r.AppHome, scope); pErr == nil && oldProf != nil &&
+			sameBaseURLVerbatim(oldProf.BaseURL, writeOpts.BaseURL) && len(oldProf.CatalogModels) > 0 {
+			writeOpts.CatalogModels = oldProf.CatalogModels
+		}
+	}
+
 	writeRes, err := writer.Write(writeOpts)
 	if err != nil {
 		return nil, err
@@ -400,6 +412,7 @@ func (r *Runner) commitOfflineConfiguration(
 		AgentID: scope, BaseURL: strings.TrimSpace(writeOpts.BaseURL),
 		APIKey: strings.TrimSpace(writeOpts.APIKey), Model: strings.TrimSpace(writeOpts.Model),
 		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(writeOpts.BaseURL)), "http://"),
+		CatalogModels: writeOpts.CatalogModels,
 	})
 	writeRes.BaseURL = strings.TrimSpace(writeOpts.BaseURL)
 	for _, w := range writeRes.Warnings {
