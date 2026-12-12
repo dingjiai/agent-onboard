@@ -264,27 +264,3 @@ func DeleteMapPath(doc map[string]any, path []string) bool {
 	}
 	return removed
 }
-
-// ApplyDefaultRulesToMap evaluates active DefaultRules for (fileKey, targetOS) on doc
-// using Set-if-Absent semantics and returns applied rule keys and dotted paths.
-func ApplyDefaultRulesToMap(
-	doc map[string]any,
-	rules []DefaultRule,
-	fileKey, targetOS string,
-) (appliedKeys []string, createdDotPaths []string, err error) {
-	for _, rule := range ActiveDefaultRules(rules, fileKey, targetOS) {
-		path := rule.Path
-		if len(path) == 0 {
-			path = strings.Split(rule.DotPath(), ".")
-		}
-		applied, setErr := SetMapPathIfAbsent(doc, path, rule.Value)
-		if setErr != nil {
-			return nil, nil, setErr
-		}
-		if applied {
-			appliedKeys = append(appliedKeys, rule.Key)
-			createdDotPaths = append(createdDotPaths, rule.DotPath())
-		}
-	}
-	return appliedKeys, createdDotPaths, nil
-}

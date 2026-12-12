@@ -58,7 +58,7 @@ func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID, clientID
 		targetID = strings.TrimSpace(agentID)
 	}
 	if targetID != "" {
-		_, _ = r.eng.ApplyPresetsBeforeLaunch(ctx, targetID)
+		_, _ = r.eng.ApplyPresetsBeforeLaunch(ctx, targetID, true)
 	}
 	target, err := r.eng.LaunchClient(ctx, agentID, clientID)
 	if err != nil {

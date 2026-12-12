@@ -387,6 +387,10 @@ func SyncPresetsInMap(
 				if err != nil {
 					return res, err
 				}
+				if applied {
+					res.CreatedPaths = append(res.CreatedPaths, append([]string(nil), path...))
+					managed = addManagedToken(managed, rule.Key)
+				}
 				extraApplied := false
 				for ek, ev := range rule.ExtraFields {
 					ep := []string{ek}
@@ -397,26 +401,29 @@ func SyncPresetsInMap(
 					if ea {
 						extraApplied = true
 						res.CreatedPaths = append(res.CreatedPaths, ep)
+						managed = addManagedToken(managed, rule.Key+"+"+ek)
 					}
 				}
 				if applied || extraApplied {
 					res.Modified = true
 					res.Applied = append(res.Applied, rule.Key)
-					if applied {
-						res.CreatedPaths = append(res.CreatedPaths, append([]string(nil), path...))
-					}
-					managed = addManagedToken(managed, rule.Key)
 				}
-			} else if slices.Contains(managed, rule.Key) {
-				if DeleteMapPath(doc, path) {
-					res.Modified = true
-				}
-				for ek := range rule.ExtraFields {
-					if DeleteMapPath(doc, []string{ek}) {
+			} else {
+				if slices.Contains(managed, rule.Key) {
+					if DeleteMapPath(doc, path) {
 						res.Modified = true
 					}
+					managed = removeManagedToken(managed, rule.Key)
 				}
-				managed = removeManagedToken(managed, rule.Key)
+				for ek := range rule.ExtraFields {
+					tok := rule.Key + "+" + ek
+					if slices.Contains(managed, tok) {
+						if DeleteMapPath(doc, []string{ek}) {
+							res.Modified = true
+						}
+						managed = removeManagedToken(managed, tok)
+					}
+				}
 			}
 		}
 	}

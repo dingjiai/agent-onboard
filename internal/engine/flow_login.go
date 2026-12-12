@@ -116,7 +116,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	res.CleanedConflict = prepRes.CleanedConflict
 	res.BackupDir = prepRes.BackupDir
 	res.Warnings = append(res.Warnings, prepRes.Warnings...)
-	if !opts.PrepareOnly && prepRes.CleanedConflict {
+	if !opts.PrepareOnly && (prepRes.CleanedConflict || prepRes.PresetsApplied) {
 		e.stopCodexDaemonIfNeeded(ctx, adapter)
 	}
 
@@ -135,16 +135,18 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 		res.AuthStatus = st
 	}
 	if runErr != nil {
-		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && res.CleanedConflict && res.AuthStatus.State != config.CredOfficialOAuth && prepRes.Snapshot != nil {
+		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && (res.CleanedConflict || prepRes.PresetsApplied) && res.AuthStatus.State != config.CredOfficialOAuth && prepRes.Snapshot != nil {
 			cfg.RollbackOfficialLogin(adapter, prepRes.Snapshot)
 			if st, ok := cfg.InspectAuth(adapter); ok {
 				res.AuthStatus = st
 			}
-			return res, &ui.UserError{
-				Title: i18n.Tf("%s 官方账号登录未完成", "%s official login did not complete", meta.DisplayName),
-				Cause: i18n.T("官方登录进程已中断或失败，已自动恢复登录前的 API Key / Base URL 配置。", "The official login process was interrupted or failed; your previous API Key / Base URL configuration has been restored automatically."),
-				Fix:   []string{i18n.T("请检查网络与代理出口（建议使用 US/JP/SG 节点）后重试。", "Check your network or proxy exit region (US/JP/SG recommended) and try again.")},
-				Err:   runErr,
+			if res.CleanedConflict {
+				return res, &ui.UserError{
+					Title: i18n.Tf("%s 官方账号登录未完成", "%s official login did not complete", meta.DisplayName),
+					Cause: i18n.T("官方登录进程已中断或失败，已自动恢复登录前的 API Key / Base URL 配置。", "The official login process was interrupted or failed; your previous API Key / Base URL configuration has been restored automatically."),
+					Fix:   []string{i18n.T("请检查网络与代理出口（建议使用 US/JP/SG 节点）后重试。", "Check your network or proxy exit region (US/JP/SG recommended) and try again.")},
+					Err:   runErr,
+				}
 			}
 		}
 		return res, runErr

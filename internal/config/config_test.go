@@ -53,9 +53,9 @@ trust_level = "trusted"
 			TargetOS: "windows",
 		},
 	}
-	applied, _, err := ApplyDefaultRulesToMap(doc, rules, "config.toml", "windows")
-	if err != nil || len(applied) != 1 || applied[0] != "windows.sandbox" {
-		t.Fatalf("ApplyDefaultRulesToMap = (%v, %v)", applied, err)
+	syncRes, err := SyncPresetsInMap(doc, rules, "config.toml", PresetSyncOptions{TargetOS: "windows"})
+	if err != nil || len(syncRes.Applied) != 1 || syncRes.Applied[0] != "windows.sandbox" {
+		t.Fatalf("SyncPresetsInMap = (%+v, %v)", syncRes, err)
 	}
 
 	out, err := MarshalTOMLDoc(doc)
@@ -280,5 +280,59 @@ func TestSyncPresetsAndRestoreDottedWorkspacePath(t *testing.T) {
 	}
 	if restoredDoc["theme"] != "light" {
 		t.Fatalf("expected user theme preserved after restore, got %+v", restoredDoc)
+	}
+}
+
+func TestSyncPresetsExtraFieldsIndependentManagedTokens(t *testing.T) {
+	rules := []DefaultRule{
+		{
+			Key:         "onboardingComplete",
+			FileKey:     "onboarding.json",
+			Path:        []string{"onboardingComplete"},
+			Value:       true,
+			ExtraFields: map[string]any{"consumerOnboardingComplete": true},
+		},
+	}
+
+	// Case 1: consumerOnboardingComplete pre-exists on disk, onboardingComplete does not.
+	doc := map[string]any{"consumerOnboardingComplete": true}
+	res1, err := SyncPresetsInMap(doc, rules, "onboarding.json", PresetSyncOptions{TargetOS: "windows"})
+	if err != nil || !res1.Modified || doc["onboardingComplete"] != true {
+		t.Fatalf("enable failed: res=%+v err=%v doc=%+v", res1, err, doc)
+	}
+	res2, err := SyncPresetsInMap(doc, rules, "onboarding.json", PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"onboardingComplete": false},
+		Managed:  res1.Managed,
+	})
+	if err != nil || !res2.Modified {
+		t.Fatalf("disable failed: res=%+v err=%v", res2, err)
+	}
+	if _, exists := doc["onboardingComplete"]; exists {
+		t.Fatalf("expected managed onboardingComplete deleted, got %+v", doc)
+	}
+	if doc["consumerOnboardingComplete"] != true {
+		t.Fatalf("pre-existing consumerOnboardingComplete must NOT be deleted: %+v", doc)
+	}
+
+	// Case 2: onboardingComplete pre-exists on disk, consumerOnboardingComplete does not.
+	doc2 := map[string]any{"onboardingComplete": true}
+	res3, err := SyncPresetsInMap(doc2, rules, "onboarding.json", PresetSyncOptions{TargetOS: "windows"})
+	if err != nil || !res3.Modified || doc2["consumerOnboardingComplete"] != true {
+		t.Fatalf("enable case 2 failed: res=%+v err=%v doc=%+v", res3, err, doc2)
+	}
+	res4, err := SyncPresetsInMap(doc2, rules, "onboarding.json", PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"onboardingComplete": false},
+		Managed:  res3.Managed,
+	})
+	if err != nil || !res4.Modified {
+		t.Fatalf("disable case 2 failed: res=%+v err=%v", res4, err)
+	}
+	if doc2["onboardingComplete"] != true {
+		t.Fatalf("pre-existing onboardingComplete must NOT be deleted: %+v", doc2)
+	}
+	if _, exists := doc2["consumerOnboardingComplete"]; exists {
+		t.Fatalf("expected managed consumerOnboardingComplete deleted, got %+v", doc2)
 	}
 }

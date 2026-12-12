@@ -20,13 +20,14 @@ import (
 
 // ConfigureOptions controls offline local configuration and restore behavior.
 type ConfigureOptions struct {
-	Agent    string
-	BaseURL  string
-	Model    string
-	AuthMode string
-	Yes      bool
-	Restore  bool
-	Force    bool
+	Agent        string
+	BaseURL      string
+	Model        string
+	AuthMode     string
+	WorkspaceDir string
+	Yes          bool
+	Restore      bool
+	Force        bool
 }
 
 // DirectConfigureInput supplies explicit connection values for offline verbatim config writes.
@@ -363,7 +364,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 
 		_, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
 			BaseURL: baseURL, APIKey: apiKey, Model: model, TargetOS: targetOS, AuthMode: authMode,
-			AllowEmptyModel: true, Locale: i18n.Current(),
+			AllowEmptyModel: true, WorkspaceDir: strings.TrimSpace(opts.WorkspaceDir), Locale: i18n.Current(),
 		}, false)
 		return err
 	})
@@ -656,11 +657,22 @@ func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.S
 		toRestore = append(toRestore, restoreTarget{adapter: a, writer: w})
 	}
 
+	stateChanged := false
 	for _, item := range toRestore {
 		if err := item.writer.Restore(restoreOpts); err != nil {
 			return err
 		}
+		if st != nil {
+			scope := agent.AuthScope(item.adapter)
+			if len(st.ScopeManagedPresets(scope)) > 0 {
+				st.SetScopeManagedPresets(scope, nil)
+				stateChanged = true
+			}
+		}
 		r.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
+	}
+	if st != nil && stateChanged && deleteProfiles && strings.TrimSpace(r.AppHome) != "" {
+		_ = state.Save(r.AppHome, st)
 	}
 	if deleteProfiles {
 		for _, a := range adapters {

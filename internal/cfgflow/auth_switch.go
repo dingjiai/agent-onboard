@@ -41,12 +41,16 @@ type PreLoginSnapshot struct {
 	manifestData    []byte
 	manifestExisted bool
 	existingBaks    map[string]struct{}
+	scope           string
+	prevManaged     []string
+	hadPrevState    bool
 }
 
 // PrepareLoginResult summarizes the offline preparation step before launching an official login process.
 type PrepareLoginResult struct {
 	SavedToVault    bool
 	CleanedConflict bool
+	PresetsApplied  bool
 	BackupDir       string
 	Warnings        []string
 	Snapshot        *PreLoginSnapshot
@@ -169,9 +173,16 @@ func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) 
 
 // ActivateSavedAPIKey performs a pure-local (<10ms, zero network) switch back to the
 // API key profile stored in <AppHome>/profiles/<scope>.json.
-func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+func (r *Runner) ActivateSavedAPIKey(ctx context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+	return r.ActivateSavedAPIKeyWithWorkspace(ctx, adapter, "")
+}
+
+// ActivateSavedAPIKeyWithWorkspace switches back to the saved API key profile while honoring
+// persisted preset preferences, managed preset tokens, and effective workspace trust.
+func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter agent.Adapter, workspaceDir string) (*AuthSwitchResult, error) {
 	meta := adapter.Meta()
-	prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter))
+	scope := agent.AuthScope(adapter)
+	prof, err := profile.Load(r.AppHome, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -193,9 +204,15 @@ func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (
 		if wErr != nil {
 			return wErr
 		}
+		st, stErr := r.loadOrRecoverState()
+		if stErr != nil {
+			return stErr
+		}
 		writeRes, wrErr := writer.Write(config.WriteOptions{
 			BaseURL: prof.BaseURL, APIKey: prof.APIKey, Model: prof.Model,
 			TargetOS: r.targetOS(), AuthMode: prof.AuthMode, AllowEmptyModel: true,
+			WorkspaceDir: strings.TrimSpace(workspaceDir), Locale: i18n.Current(),
+			PresetPrefs: st.ScopePresetPrefs(scope), ManagedPresets: st.ScopeManagedPresets(scope),
 		})
 		if wrErr != nil {
 			return wrErr
@@ -203,13 +220,31 @@ func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (
 		if writeRes != nil {
 			res.BackupDir = writeRes.BackupDir
 			res.Warnings = append(res.Warnings, writeRes.Warnings...)
+			prevManaged := st.ScopeManagedPresets(scope)
+			st.SetScopeManagedPresets(scope, writeRes.ManagedPresets)
+			stateChanged := !stringSliceEqual(prevManaged, st.ScopeManagedPresets(scope))
 			if writeRes.BackupDir != "" {
-				r.recordTargetBackupDir(adapter, deps, writeRes.BackupDir)
+				tg := st.EnsureTarget(meta.ID)
+				if tg.AuthScope == "" {
+					tg.AuthScope = scope
+				}
+				if tg.ConfigHome == "" {
+					if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+						tg.ConfigHome = cfgHome
+					}
+				}
+				tg.BackupDir = writeRes.BackupDir
+				stateChanged = true
+			}
+			if stateChanged {
+				if saveErr := state.Save(r.AppHome, st); saveErr != nil {
+					return saveErr
+				}
 			}
 		}
 		if insp, ok := writer.(config.AuthInspector); ok {
-			if st, aErr := insp.InspectAuth(); aErr == nil {
-				res.AuthStatus = st
+			if authSt, aErr := insp.InspectAuth(); aErr == nil {
+				res.AuthStatus = authSt
 			}
 		}
 		return nil
@@ -248,7 +283,11 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			return nil
 		}
 		bDir := strings.TrimSpace(writer.BackupDir())
-		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}}
+		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}, scope: scope}
+		if stSnap, stErr := r.loadOrRecoverState(); stErr == nil && stSnap != nil {
+			curSnap.prevManaged = stSnap.ScopeManagedPresets(scope)
+			curSnap.hadPrevState = true
+		}
 		for _, tp := range config.OfficialLoginSnapshotPaths(writer) {
 			if strings.TrimSpace(tp) == "" {
 				continue
@@ -296,6 +335,7 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 					return pErr
 				}
 				if pRes != nil && len(pRes.WrittenPaths) > 0 {
+					out.PresetsApplied = true
 					if out.Snapshot == nil {
 						out.Snapshot = curSnap
 					}
@@ -336,18 +376,31 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 				_ = fsutil.AtomicWriteFile(t.path, t.data, 0o600)
 			} else {
 				_ = fsutil.RemoveAllWithRetry(t.path)
+				if strings.EqualFold(filepath.Base(filepath.Dir(t.path)), "cache") {
+					_ = os.Remove(filepath.Dir(t.path))
+				}
 			}
+		}
+		var stateDirty bool
+		var st *state.State
+		loadSt := func() *state.State {
+			if st == nil {
+				if loaded, stErr := r.loadOrRecoverState(); stErr == nil {
+					st = loaded
+				}
+			}
+			return st
 		}
 		if snap.backupDir != "" {
 			if !snap.hadBackupDir {
 				_ = fsutil.RemoveAllWithRetry(snap.backupDir)
-				if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
-					if tg := st.Targets[meta.ID]; tg != nil && tg.BackupDir == snap.backupDir {
+				if s := loadSt(); s != nil {
+					if tg := s.Targets[meta.ID]; tg != nil && tg.BackupDir == snap.backupDir {
 						tg.BackupDir = ""
 						if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
-							delete(st.Targets, meta.ID)
+							delete(s.Targets, meta.ID)
 						}
-						_ = state.Save(r.AppHome, st)
+						stateDirty = true
 					}
 				}
 			} else {
@@ -366,6 +419,17 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 					}
 				}
 			}
+		}
+		if snap.hadPrevState && strings.TrimSpace(snap.scope) != "" {
+			if s := loadSt(); s != nil {
+				if !stringSliceEqual(s.ScopeManagedPresets(snap.scope), snap.prevManaged) {
+					s.SetScopeManagedPresets(snap.scope, snap.prevManaged)
+					stateDirty = true
+				}
+			}
+		}
+		if stateDirty && st != nil {
+			_ = state.Save(r.AppHome, st)
 		}
 		if w, wErr := adapter.Config(r.offlineDeps(adapter)); wErr == nil {
 			if syncer, ok := w.(config.PostRollbackSyncer); ok {

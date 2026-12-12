@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -113,5 +115,134 @@ func TestActivateOfficialAuthSnapshotsAuthJSONAndRollbackRestoresAuthJSON(t *tes
 	}
 	if _, indexed := idx.Files["auth.json"]; indexed {
 		t.Fatalf("auth.json must NOT be indexed in manifest.json: %+v", idx.Files)
+	}
+}
+
+func TestActivateSavedAPIKeyRespectsPresetPrefsAndManaged(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex": codexHome},
+		TargetOS:   "windows",
+	}
+	adapter := codex.New()
+	ws := `C:\Users\a.b\my.repo`
+
+	// 1. Configure API Key with default presets, then uncheck features.memories.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent: "codex", BaseURL: "https://relay.example.com/v1", APIKey: "sk-switch-test", WorkspaceDir: ws,
+	}); err != nil {
+		t.Fatalf("ConfigureDirect: %v", err)
+	}
+	if _, err := r.ApplyPresets(adapter, ws, map[string]bool{"features.memories": false}, true); err != nil {
+		t.Fatalf("ApplyPresets uncheck: %v", err)
+	}
+
+	// 2. Seed OAuth session, switch to Official Auth, then switch back via ActivateSavedAPIKeyWithWorkspace.
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ActivateOfficialAuth(context.Background(), adapter); err != nil {
+		t.Fatalf("ActivateOfficialAuth: %v", err)
+	}
+	if _, err := r.ActivateSavedAPIKeyWithWorkspace(context.Background(), adapter, ws); err != nil {
+		t.Fatalf("ActivateSavedAPIKeyWithWorkspace: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := config.ParseTOMLDoc(raw, "config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, _ := config.GetMapPath(doc, []string{"features", "memories"}); exists {
+		t.Fatalf("unchecked features.memories was resurrected by ActivateSavedAPIKey: %s", string(raw))
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"projects", `c:\users\a.b\my.repo`, "trust_level"}); !ok || v != "trusted" {
+		t.Fatalf("expected workspace trust preserved after ActivateSavedAPIKey, got (%v, %v): %s", v, ok, string(raw))
+	}
+	st, err := state.LoadReadOnly(appHome, "0.2.0-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.ScopeManagedPresets(agent.AuthScope(adapter))) == 0 {
+		t.Fatalf("expected ManagedPresets persisted after ActivateSavedAPIKeyWithWorkspace")
+	}
+}
+
+func TestValidateAndRestoreBackupsClearsManagedPresets(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex": codexHome},
+		TargetOS:   "windows",
+	}
+	adapter := codex.New()
+	if _, err := r.ApplyPresets(adapter, `C:\Users\a.b\proj`, nil, false); err != nil {
+		t.Fatalf("ApplyPresets: %v", err)
+	}
+	st, err := state.LoadReadOnly(appHome, "0.2.0-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := agent.AuthScope(adapter)
+	if len(st.ScopeManagedPresets(scope)) == 0 {
+		t.Fatalf("expected non-empty ManagedPresets before ValidateAndRestoreBackups")
+	}
+	if err := r.ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{}, true); err != nil {
+		t.Fatalf("ValidateAndRestoreBackups: %v", err)
+	}
+	if len(st.ScopeManagedPresets(scope)) != 0 {
+		t.Fatalf("expected in-memory ManagedPresets cleared, got %v", st.ScopeManagedPresets(scope))
+	}
+	reloaded, err := state.LoadReadOnly(appHome, "0.2.0-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.ScopeManagedPresets(scope)) != 0 {
+		t.Fatalf("expected on-disk state.json ManagedPresets cleared, got %v", reloaded.ScopeManagedPresets(scope))
+	}
+}
+
+func TestRollbackOfficialLoginRestoresManagedPresetsWhenNoConflict(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex": codexHome},
+		TargetOS:   "windows",
+	}
+	adapter := codex.New()
+	scope := agent.AuthScope(adapter)
+
+	prep, err := r.PrepareOfficialLoginWithWorkspace(adapter, `C:\Users\a.b\proj`)
+	if err != nil {
+		t.Fatalf("PrepareOfficialLoginWithWorkspace: %v", err)
+	}
+	if prep.CleanedConflict || !prep.PresetsApplied || prep.Snapshot == nil {
+		t.Fatalf("expected PresetsApplied=true with Snapshot and no conflict, got %+v", prep)
+	}
+	stBefore, _ := state.LoadReadOnly(appHome, "0.2.0-test")
+	if len(stBefore.ScopeManagedPresets(scope)) == 0 {
+		t.Fatalf("expected ManagedPresets populated before rollback")
+	}
+
+	r.RollbackOfficialLogin(adapter, prep.Snapshot)
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created config.toml removed on rollback, err=%v", err)
+	}
+	stAfter, _ := state.LoadReadOnly(appHome, "0.2.0-test")
+	if len(stAfter.ScopeManagedPresets(scope)) != 0 {
+		t.Fatalf("expected ManagedPresets restored to empty on rollback, got %v", stAfter.ScopeManagedPresets(scope))
 	}
 }

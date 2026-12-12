@@ -558,9 +558,9 @@ func (e *Engine) ApplyPresets(ctx context.Context, targetID string, prefs map[st
 }
 
 // ApplyPresetsBeforeLaunch applies enabled presets (including workspace trust) via cfgflow
-// before invoking the pure launcher. Skips when running unisolated launcher-only unit tests
-// to protect the host machine's real config directories.
-func (e *Engine) ApplyPresetsBeforeLaunch(ctx context.Context, targetID string) (agent.Adapter, bool) {
+// before invoking the pure launcher. When stopDaemon is true and files were written, it stops
+// any lingering Codex daemon. Skips when running unisolated launcher-only unit tests.
+func (e *Engine) ApplyPresetsBeforeLaunch(ctx context.Context, targetID string, stopDaemon bool) (agent.Adapter, bool) {
 	if strings.TrimSpace(e.AppHome) == "" {
 		return nil, false
 	}
@@ -581,12 +581,21 @@ func (e *Engine) ApplyPresetsBeforeLaunch(ctx context.Context, targetID string) 
 	}
 	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
 	res, pErr := e.cfgflowRunner().ApplyPresets(a, wsDir, nil, false)
-	return a, pErr == nil && res != nil && len(res.WrittenPaths) > 0
+	wrote := pErr == nil && res != nil && len(res.WrittenPaths) > 0
+	if wrote && stopDaemon {
+		e.stopCodexDaemonIfNeeded(ctx, a)
+	}
+	return a, wrote
 }
 func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error {
 	a, err := e.resolveFor(opts.Agent)
 	if err != nil {
 		return err
+	}
+	if !opts.Restore && strings.TrimSpace(opts.WorkspaceDir) == "" {
+		if wsDir, _, wErr := e.launchRunner().ResolveEffectiveWorkspaceDir(); wErr == nil {
+			opts.WorkspaceDir = wsDir
+		}
 	}
 	if err := e.cfgflowRunner().RunConfigure(ctx, a, opts); err != nil {
 		return err
@@ -610,7 +619,8 @@ func (e *Engine) ActivateSavedAPIKey(ctx context.Context, agentID string) (*Auth
 	if err != nil {
 		return nil, err
 	}
-	res, err := e.cfgflowRunner().ActivateSavedAPIKey(ctx, a)
+	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
+	res, err := e.cfgflowRunner().ActivateSavedAPIKeyWithWorkspace(ctx, a, wsDir)
 	if err == nil {
 		e.stopCodexDaemonIfNeeded(ctx, a)
 	}
@@ -728,7 +738,7 @@ func (e *Engine) LaunchTargetWithMode(ctx context.Context, targetID, launchMode 
 		return "", false, fmt.Errorf("unsupported launch_mode: %q", launchMode)
 	}
 
-	_, _ = e.ApplyPresetsBeforeLaunch(ctx, targetID)
+	_, _ = e.ApplyPresetsBeforeLaunch(ctx, targetID, !switched)
 	target, err := e.LaunchTarget(ctx, targetID)
 	return target, switched, err
 }

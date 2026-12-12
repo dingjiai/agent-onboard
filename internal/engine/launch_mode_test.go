@@ -48,7 +48,8 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 		launchedCount++
 		return nil
 	}
-	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return t.TempDir(), nil }}
+	desktopDir := t.TempDir()
+	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return desktopDir, nil }}
 
 	// Seed Codex with API key config + OAuth tokens in auth.json.
 	codexHome := eng.AgentHomes["codex"]
@@ -96,13 +97,21 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	}
 	t.Setenv("OPENAI_API_KEY", "")
 
-	// 4. Launch in api_key mode from official_oauth -> restores vault profile, stops daemon once, launches.
+	// 4. Uncheck features.memories in oauth mode, then launch in api_key mode -> restores vault profile without resurrecting unchecked preset.
+	if _, err := eng.ApplyPresets(context.Background(), "codex-cli", map[string]bool{"features.memories": false}, true); err != nil {
+		t.Fatalf("ApplyPresets uncheck features.memories: %v", err)
+	}
 	daemonStops, launchedCount = 0, 0
 	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || !switched {
 		t.Fatalf("LaunchTargetWithMode(api_key) from oauth: switched=%v err=%v", switched, err)
 	}
 	if daemonStops != 1 || launchedCount != 1 {
 		t.Fatalf("expected 1 daemon stop and 1 launch on api_key switch, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+	rawCodexCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	codexDoc, _ := config.ParseTOMLDoc(rawCodexCfg, "config.toml")
+	if _, exists, _ := config.GetMapPath(codexDoc, []string{"features", "memories"}); exists {
+		t.Fatalf("unchecked features.memories must not resurrect on api_key switch: %s", string(rawCodexCfg))
 	}
 
 	// 5. Launch in api_key mode again when already api_key -> NO switch, NO daemon stop.
