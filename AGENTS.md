@@ -3,6 +3,7 @@
 Before modifying code, follow both repository-wide rule constitutions:
 - [`.agents/rules/architecture-decoupling.md`](.agents/rules/architecture-decoupling.md) — Orthogonal module boundaries, zero cross-boundary config writes, offline verbatim save, pure in-memory probing, and cross-platform isolation.
 - [`.agents/rules/testing-hygiene.md`](.agents/rules/testing-hygiene.md) — Host machine protection (`~/.codex`, `~/.claude`, `~/.claude.json`, `HKCU\Environment\Path`) and zero-trace cleanup.
+- [`.agents/rules/anti-bloat.md`](.agents/rules/anti-bloat.md) — Straightforward code over clever abstractions, Engine field/test freeze ratchets, and minimal diff discipline.
 
 ## Module Responsibility Quick Reference
 

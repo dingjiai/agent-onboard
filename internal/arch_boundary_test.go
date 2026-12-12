@@ -2,9 +2,11 @@ package internal_test
 
 import (
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -219,4 +221,72 @@ func TestArchitectureBoundaryDetectorCatchesViolations(t *testing.T) {
 			t.Fatalf("expected violation containing %q for %s, got %v", tc.want, tc.pkg, v)
 		}
 	}
+}
+
+func countStructFields(filename string, src any, typeName string) (total, exported int, found bool, err error) {
+	file, err := parser.ParseFile(token.NewFileSet(), filename, src, 0)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != typeName {
+			return !found
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			return false
+		}
+		found = true
+		for _, f := range st.Fields.List {
+			if len(f.Names) == 0 {
+				total++
+				continue
+			}
+			for _, name := range f.Names {
+				total++
+				if ast.IsExported(name.Name) {
+					exported++
+				}
+			}
+		}
+		return false
+	})
+	return total, exported, found, nil
+}
+
+func TestEngineAntiBloatRatchets(t *testing.T) {
+	const (
+		maxEngineStructFields   = 43
+		maxEngineExportedFields = 39
+		maxEngineTestFiles      = 20
+	)
+	total, exported, found, err := countStructFields("engine/engine.go", nil, "Engine")
+	if err != nil || !found || total == 0 {
+		t.Fatalf("fail-closed: parse engine.Engine failed (found=%v total=%d err=%v)", found, total, err)
+	}
+	if total > maxEngineStructFields || exported > maxEngineExportedFields {
+		t.Fatalf("engine.Engine field ratchet exceeded (total=%d/%d, exported=%d/%d): do not add fields to engine.Engine; push new dependencies or test seams down into the target subpackage", total, maxEngineStructFields, exported, maxEngineExportedFields)
+	}
+	synSrc := "package s\ntype Engine struct {\n\tA, B int\n" + strings.Repeat("\tF int\n", maxEngineStructFields-1) + "}\n"
+	if st, se, ok, sErr := countStructFields("synthetic.go", synSrc, "Engine"); sErr != nil || !ok || st != maxEngineStructFields+1 || se != maxEngineStructFields+1 {
+		t.Fatalf("synthetic field-ratchet self-check failed: total=%d exported=%d found=%v err=%v", st, se, ok, sErr)
+	}
+	entries, err := os.ReadDir("engine")
+	if err != nil {
+		t.Fatalf("fail-closed: ReadDir(engine): %v", err)
+	}
+	testFiles := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), "_test.go") {
+			testFiles++
+		}
+	}
+	if testFiles == 0 {
+		t.Fatalf("fail-closed: expected >= 1 *_test.go file in internal/engine/")
+	}
+	if testFiles > maxEngineTestFiles {
+		t.Fatalf("internal/engine test-file ratchet exceeded (%d/%d): do not create new *_test.go files in internal/engine/; co-locate new unit tests in the modified target subpackage", testFiles, maxEngineTestFiles)
+	}
+	t.Logf("Engine anti-bloat ratchets passed: fields=%d/%d exported=%d/%d engine_test_files=%d/%d", total, maxEngineStructFields, exported, maxEngineExportedFields, testFiles, maxEngineTestFiles)
 }
