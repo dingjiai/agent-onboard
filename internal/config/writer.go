@@ -31,6 +31,9 @@ type WriteOptions struct {
 	BaseURL         string
 	APIKey          string
 	Model           string
+	OpusModel       string
+	SonnetModel     string
+	HaikuModel      string
 	TargetOS        string
 	AuthMode        AuthMode
 	AllowEmptyModel bool
@@ -57,6 +60,9 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	opts.BaseURL = strings.TrimSpace(opts.BaseURL)
 	opts.APIKey = strings.TrimSpace(opts.APIKey)
 	opts.Model = strings.TrimSpace(opts.Model)
+	opts.OpusModel = strings.TrimSpace(opts.OpusModel)
+	opts.SonnetModel = strings.TrimSpace(opts.SonnetModel)
+	opts.HaikuModel = strings.TrimSpace(opts.HaikuModel)
 	opts.TargetOS = strings.TrimSpace(opts.TargetOS)
 	opts.AuthMode = AuthMode(strings.ToLower(strings.TrimSpace(string(opts.AuthMode))))
 	if opts.BaseURL == "" || opts.APIKey == "" || (!opts.AllowEmptyModel && opts.Model == "") {
@@ -65,7 +71,8 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 		}
 		return opts, errors.New(i18n.T("BaseURL、APIKey 和 Model 均不能为空", "BaseURL, APIKey, and Model must all be non-empty"))
 	}
-	if containsControlChar(opts.BaseURL) || containsControlChar(opts.APIKey) || containsControlChar(opts.Model) {
+	if containsControlChar(opts.BaseURL) || containsControlChar(opts.APIKey) || containsControlChar(opts.Model) ||
+		containsControlChar(opts.OpusModel) || containsControlChar(opts.SonnetModel) || containsControlChar(opts.HaikuModel) {
 		return opts, errors.New(i18n.T("配置字段不能包含换行符或控制字符", "Configuration fields must not contain newlines or control characters"))
 	}
 	return opts, nil
@@ -91,6 +98,9 @@ type CurrentConfig struct {
 	BaseURL     string
 	APIKey      string
 	Model       string
+	OpusModel   string
+	SonnetModel string
+	HaikuModel  string
 	AuthMode    AuthMode
 	GitBashPath string
 }
@@ -109,6 +119,9 @@ type AuthStatus struct {
 	State          CredentialState `json:"state"`
 	BaseURL        string          `json:"base_url,omitempty"`
 	Model          string          `json:"model,omitempty"`
+	OpusModel      string          `json:"opus_model,omitempty"`
+	SonnetModel    string          `json:"sonnet_model,omitempty"`
+	HaikuModel     string          `json:"haiku_model,omitempty"`
 	AuthMode       AuthMode        `json:"auth_mode,omitempty"`
 	KeyConfigured  bool            `json:"key_configured,omitempty"`
 	OAuthPresent   bool            `json:"oauth_present,omitempty"`

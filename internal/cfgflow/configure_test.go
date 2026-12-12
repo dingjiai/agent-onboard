@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/profile"
@@ -361,5 +363,104 @@ func TestCatalogModelsPipelineAcrossGUI_CLI_AuthSwitchAndClear(t *testing.T) {
 	prof5, _ := profile.Load(appHome, "codex")
 	if prof5 == nil || len(prof5.CatalogModels) != 0 {
 		t.Fatalf("expected stale CatalogModels cleared on BaseURL change, got %+v", prof5)
+	}
+}
+
+func TestClaudeModelSlotsAuthSwitchAndCLIBaseURLReset(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_API_KEY", "")
+	t.Setenv("AGENT_ONBOARD_BASE_URL", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+
+	appHome := t.TempDir()
+	claudeHome := filepath.Join(t.TempDir(), "claude")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"claude": claudeHome},
+		TargetOS:   "windows",
+	}
+	adapter := claude.NewCLI()
+	settingsPath := filepath.Join(claudeHome, "settings.json")
+
+	// 1. Non-Claude primary model with blank Opus/Sonnet and explicit Haiku -> vault stores zero dirty empty/fallback slots.
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:      "claude-cli",
+		BaseURL:    "https://relay-a.example.com",
+		APIKey:     "sk-ant-relay-a",
+		Model:      "gpt-6-luna",
+		HaikuModel: "glm-4-flash",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect non-Claude: %v", err)
+	}
+	rawProf, err := os.ReadFile(filepath.Join(appHome, "profiles", "claude-cli.json"))
+	if err != nil {
+		t.Fatalf("read claude-cli profile: %v", err)
+	}
+	if strings.Contains(string(rawProf), `"opus_model"`) || strings.Contains(string(rawProf), `"sonnet_model"`) {
+		t.Fatalf("vault must omit empty/fallback opus/sonnet slots: %s", string(rawProf))
+	}
+
+	// 2. Round-trip ActivateOfficialAuth -> ActivateSavedAPIKeyWithWorkspace preserves explicit Haiku and re-applies fallback Opus/Sonnet.
+	if err := os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"oat-tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ActivateOfficialAuth(context.Background(), adapter); err != nil {
+		t.Fatalf("ActivateOfficialAuth: %v", err)
+	}
+	profAfterOAuth, err := profile.Load(appHome, "claude-cli")
+	if err != nil || profAfterOAuth == nil || profAfterOAuth.OpusModel != "" || profAfterOAuth.SonnetModel != "" || profAfterOAuth.HaikuModel != "glm-4-flash" {
+		t.Fatalf("vault snapshot after ActivateOfficialAuth mismatch: prof=%+v err=%v", profAfterOAuth, err)
+	}
+	if _, err := r.ActivateSavedAPIKeyWithWorkspace(context.Background(), adapter, ""); err != nil {
+		t.Fatalf("ActivateSavedAPIKeyWithWorkspace: %v", err)
+	}
+	rawRestored, _ := os.ReadFile(settingsPath)
+	objRestored, _ := config.ParseJSONObject(rawRestored, "settings.json")
+	envRestored, _ := objRestored["env"].(map[string]any)
+	if objRestored["model"] != "gpt-6-luna" || envRestored["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "gpt-6-luna" ||
+		envRestored["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "gpt-6-luna" || envRestored["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "glm-4-flash" {
+		t.Fatalf("ActivateSavedAPIKeyWithWorkspace did not restore 4-slot mapping: %+v", objRestored)
+	}
+
+	// 3. CLI RunConfigure on same BaseURL changing --model -> preserves explicit Haiku and re-follows Opus/Sonnet to glm-5.
+	if err := r.RunConfigure(context.Background(), adapter, ConfigureOptions{
+		Agent: "claude-cli",
+		Model: "glm-5",
+		Yes:   true,
+	}); err != nil {
+		t.Fatalf("RunConfigure same BaseURL new model: %v", err)
+	}
+	rawSameBase, _ := os.ReadFile(settingsPath)
+	objSameBase, _ := config.ParseJSONObject(rawSameBase, "settings.json")
+	envSameBase, _ := objSameBase["env"].(map[string]any)
+	if objSameBase["model"] != "glm-5" || envSameBase["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "glm-5" ||
+		envSameBase["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "glm-5" || envSameBase["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "glm-4-flash" {
+		t.Fatalf("RunConfigure same BaseURL mismatch: %+v", objSameBase)
+	}
+
+	// 4. CLI RunConfigure changing BaseURL -> clears stale Haiku slot so it cannot leak across relays.
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-ant-relay-b")
+	if err := r.RunConfigure(context.Background(), adapter, ConfigureOptions{
+		Agent:   "claude-cli",
+		BaseURL: "https://relay-b.example.com",
+		Model:   "claude-sonnet-4-5",
+		Yes:     true,
+	}); err != nil {
+		t.Fatalf("RunConfigure new BaseURL: %v", err)
+	}
+	rawNewBase, _ := os.ReadFile(settingsPath)
+	objNewBase, _ := config.ParseJSONObject(rawNewBase, "settings.json")
+	envNewBase, _ := objNewBase["env"].(map[string]any)
+	for _, k := range []string{"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
+		if _, exists := envNewBase[k]; exists {
+			t.Fatalf("RunConfigure new BaseURL must clear stale %s, got %+v", k, envNewBase)
+		}
+	}
+	profNewBase, _ := profile.Load(appHome, "claude-cli")
+	if profNewBase == nil || profNewBase.HaikuModel != "" {
+		t.Fatalf("expected vault HaikuModel cleared on BaseURL change, got %+v", profNewBase)
 	}
 }

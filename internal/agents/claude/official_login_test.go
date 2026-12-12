@@ -21,9 +21,9 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 		t.Fatalf("expected no settings.json created on no-op")
 	}
 
-	// Seed pre-existing user settings with custom mcpServers so Restore() can be verified.
+	// Seed pre-existing user settings with custom mcpServers and extra legacy model env vars so PrepareOfficialLogin cleans all 10 env keys.
 	settingsPath := filepath.Join(home, settingsFileName)
-	origUser := `{"mcpServers":{"demo":{"command":"npx"}},"env":{"CLAUDE_CODE_GIT_BASH_PATH":"C:\\PortableGit\\bin\\bash.exe"}}` + "\n"
+	origUser := `{"mcpServers":{"demo":{"command":"npx"}},"env":{"CLAUDE_CODE_GIT_BASH_PATH":"C:\\PortableGit\\bin\\bash.exe","ANTHROPIC_DEFAULT_FABLE_MODEL":"fable-3p","ANTHROPIC_SMALL_FAST_MODEL":"fast-3p","CLAUDE_CODE_SUBAGENT_MODEL":"sub-3p"}}` + "\n"
 	if err := os.WriteFile(settingsPath, []byte(origUser), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -67,13 +67,27 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 		t.Fatalf("mcpServers should be preserved: %v", obj)
 	}
 	env, _ := obj["env"].(map[string]any)
-	for _, removed := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"} {
+	for _, removed := range []string{
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_DEFAULT_FABLE_MODEL",
+		"ANTHROPIC_SMALL_FAST_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	} {
 		if _, exists := env[removed]; exists {
 			t.Fatalf("conflict key %s should be removed", removed)
 		}
 	}
 	if env["CLAUDE_CODE_GIT_BASH_PATH"] != `C:\PortableGit\bin\bash.exe` {
 		t.Fatalf("baseline env lost: %v", env)
+	}
+	if env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] != "1" {
+		t.Fatalf("expected gatewayModelDiscovery preset preserved after prepare, got %v", env)
 	}
 	if st, err := w.InspectAuth(); err != nil || st.State != config.CredOfficialOAuth {
 		t.Fatalf("expected CredOfficialOAuth after prepare, got st=%+v err=%v", st, err)
@@ -131,5 +145,24 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 	liveE, err := we.ReadLiveProfile()
 	if err != nil || liveE == nil || liveE.APIKey != "sk-ant-2" || liveE.Model != "" {
 		t.Fatalf("ReadLiveProfile() = (%+v, %v)", liveE, err)
+	}
+
+	// Orphan third-party top-level "model" (with zero conflicting env vars) must be cleared by PrepareOfficialLogin,
+	// while official Claude models/aliases remain untouched no-op.
+	homeOrphan := t.TempDir()
+	wo := NewClaudeWriter(homeOrphan)
+	wo.StatePath = filepath.Join(homeOrphan, ".claude.json")
+	orphanPath := filepath.Join(homeOrphan, settingsFileName)
+	if err := os.WriteFile(orphanPath, []byte(`{"model":"deepseek-chat","language":"chinese"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resOrphan, err := wo.PrepareOfficialLogin()
+	if err != nil || len(resOrphan.WrittenPaths) != 1 {
+		t.Fatalf("PrepareOfficialLogin on orphan third-party model = (%+v, %v), want 1 written path", resOrphan, err)
+	}
+	rawOrphan, _ := os.ReadFile(orphanPath)
+	objOrphan, _ := config.ParseJSONObject(rawOrphan, settingsFileName)
+	if _, hasModel := objOrphan["model"]; hasModel || objOrphan["language"] != "chinese" {
+		t.Fatalf("expected orphan third-party model cleared and language preserved, got %+v", objOrphan)
 	}
 }

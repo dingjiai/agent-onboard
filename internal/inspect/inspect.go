@@ -163,6 +163,9 @@ type TargetStatus struct {
 	Configured        bool                   `json:"configured"`
 	BaseURL           string                 `json:"base_url,omitempty"`
 	Model             string                 `json:"model,omitempty"`
+	OpusModel         string                 `json:"opus_model,omitempty"`
+	SonnetModel       string                 `json:"sonnet_model,omitempty"`
+	HaikuModel        string                 `json:"haiku_model,omitempty"`
 	AuthMode          config.AuthMode        `json:"auth_mode,omitempty"`
 	KeyConfigured     bool                   `json:"key_configured"`
 	CredentialState   config.CredentialState `json:"credential_state,omitempty"`
@@ -359,6 +362,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 					ts.Configured = true
 				}
 				ts.BaseURL, ts.Model, ts.AuthMode, ts.KeyConfigured = snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured
+				ts.OpusModel, ts.SonnetModel, ts.HaikuModel = snap.OpusModel, snap.SonnetModel, snap.HaikuModel
 				ts.CredentialState, ts.OAuthConfigured, ts.ConflictReason = snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason
 			}
 		}

@@ -25,6 +25,9 @@ type SavedProfile struct {
 	BaseURL           string          `json:"base_url"`
 	APIKey            string          `json:"api_key"`
 	Model             string          `json:"model,omitempty"`
+	OpusModel         string          `json:"opus_model,omitempty"`
+	SonnetModel       string          `json:"sonnet_model,omitempty"`
+	HaikuModel        string          `json:"haiku_model,omitempty"`
 	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
 	CatalogModels     []string        `json:"catalog_models,omitempty"`
@@ -37,6 +40,9 @@ type Summary struct {
 	HasKey            bool            `json:"has_key"`
 	BaseURL           string          `json:"base_url,omitempty"`
 	Model             string          `json:"model,omitempty"`
+	OpusModel         string          `json:"opus_model,omitempty"`
+	SonnetModel       string          `json:"sonnet_model,omitempty"`
+	HaikuModel        string          `json:"haiku_model,omitempty"`
 	AuthMode          config.AuthMode `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
 	CatalogModels     []string        `json:"catalog_models,omitempty"`
@@ -128,6 +134,9 @@ func Save(appHome string, p SavedProfile) error {
 	p.BaseURL = strings.TrimSpace(p.BaseURL)
 	p.APIKey = strings.TrimSpace(p.APIKey)
 	p.Model = strings.TrimSpace(p.Model)
+	p.OpusModel = strings.TrimSpace(p.OpusModel)
+	p.SonnetModel = strings.TrimSpace(p.SonnetModel)
+	p.HaikuModel = strings.TrimSpace(p.HaikuModel)
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
 	p.CatalogModels = cleanCatalogModels(p.CatalogModels)
 	if p.BaseURL == "" || p.APIKey == "" {
@@ -185,6 +194,9 @@ func Load(appHome, agentID string) (*SavedProfile, error) {
 	p.BaseURL = strings.TrimSpace(p.BaseURL)
 	p.APIKey = strings.TrimSpace(p.APIKey)
 	p.Model = strings.TrimSpace(p.Model)
+	p.OpusModel = strings.TrimSpace(p.OpusModel)
+	p.SonnetModel = strings.TrimSpace(p.SonnetModel)
+	p.HaikuModel = strings.TrimSpace(p.HaikuModel)
 	p.AuthMode = config.AuthMode(strings.ToLower(strings.TrimSpace(string(p.AuthMode))))
 	if p.BaseURL == "" || p.APIKey == "" {
 		return nil, nil
@@ -206,6 +218,9 @@ func LoadSummary(appHome, agentID string) (*Summary, error) {
 		HasKey:            p.APIKey != "",
 		BaseURL:           p.BaseURL,
 		Model:             p.Model,
+		OpusModel:         p.OpusModel,
+		SonnetModel:       p.SonnetModel,
+		HaikuModel:        p.HaikuModel,
 		AuthMode:          p.AuthMode,
 		AllowInsecureHTTP: p.AllowInsecureHTTP,
 		CatalogModels:     p.CatalogModels,

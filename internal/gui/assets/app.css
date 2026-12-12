@@ -152,7 +152,14 @@ html[lang="en"] .env-k { min-width: 78px; }
 .diag-k { font-size: 11px; color: var(--muted-foreground); }
 .diag-v { font-size: 12.5px; color: var(--foreground); word-break: break-all; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 104px; overflow-y: auto; padding-top: 2px; }
-.adv-model-chips { max-height: 82px; }
+.adv-model-chips { max-height: 58px; }
+.adv-apikey-fields { display: flex; flex-direction: column; gap: 8px; max-height: 215px; overflow-y: auto; padding-right: 2px; }
+.claude-slots-details { border-top: 1px solid var(--border); padding-top: 5px; }
+.claude-slots-body { display: flex; flex-direction: column; gap: 4px; padding-top: 5px; }
+.claude-slot-row { display: flex; align-items: center; gap: 6px; }
+.claude-slot-k { width: 46px; flex-shrink: 0; font-size: 11.5px; color: var(--muted-foreground); font-family: Consolas, "Cascadia Mono", monospace; }
+.claude-slot-input { flex: 1; min-width: 0; height: 26px !important; font-size: 12px; }
+.is-slot-target { border-color: var(--primary) !important; box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 35%, transparent); }
 .diag-actions { padding-top: 8px; }
 .model-chip { border: 1px solid var(--border); background: var(--background); color: var(--foreground); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; font-family: Consolas, "Cascadia Mono", monospace; cursor: pointer; transition: background .12s, border-color .12s; }
 .model-chip:hover { border-color: var(--primary); background: var(--accent); }

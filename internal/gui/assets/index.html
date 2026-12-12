@@ -326,12 +326,29 @@
       </div>
     </header>
     <section style="display:flex;flex-direction:column;gap:8px;overflow:visible">
-      <div id="advAPIKeyFields" style="display:flex;flex-direction:column;gap:8px">
+      <div id="advAPIKeyFields" class="adv-apikey-fields">
         <div class="field" style="gap:3px">
           <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
           <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
           <div class="model-chips adv-model-chips" id="advModelChips" hidden></div>
         </div>
+        <details class="adv-details claude-slots-details" id="claudeSlotsDetails" hidden>
+          <summary data-i18n="cfg.modelSlotsSummary">▸ 分档模型映射（Opus / Sonnet / Haiku）</summary>
+          <div class="claude-slots-body">
+            <div class="claude-slot-row">
+              <label class="claude-slot-k" for="inpOpusModel">Opus</label>
+              <input class="input claude-slot-input" id="inpOpusModel" type="text" autocomplete="off" spellcheck="false" placeholder="可选，留空自动跟随主模型" data-i18n-placeholder="cfg.modelSlotPlaceholder">
+            </div>
+            <div class="claude-slot-row">
+              <label class="claude-slot-k" for="inpSonnetModel">Sonnet</label>
+              <input class="input claude-slot-input" id="inpSonnetModel" type="text" autocomplete="off" spellcheck="false" placeholder="可选，留空自动跟随主模型" data-i18n-placeholder="cfg.modelSlotPlaceholder">
+            </div>
+            <div class="claude-slot-row">
+              <label class="claude-slot-k" for="inpHaikuModel">Haiku</label>
+              <input class="input claude-slot-input" id="inpHaikuModel" type="text" autocomplete="off" spellcheck="false" placeholder="可选，留空自动跟随主模型" data-i18n-placeholder="cfg.modelSlotPlaceholder">
+            </div>
+          </div>
+        </details>
         <div class="field" id="authModeWrap" style="gap:3px" hidden>
           <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
           <select class="input" id="selAuthMode">

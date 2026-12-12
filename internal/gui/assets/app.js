@@ -44,6 +44,9 @@
     keyMasked: false,
     keyRevealed: false,
     advMode: 'apikey',
+    activeModelSlot: 'inpModel',
+    loadedBaseURL: '',
+    slotsTouched: false,
     presetDraftByScope: {},
     probedModelsByScope: {},
     lastDiagTestedModel: '',
@@ -233,7 +236,7 @@
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'selAuthMode', 'chkDeviceAuth'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -355,6 +358,7 @@
         const nextTg = currentTargetObj();
         if (scopeOf(nextTg) !== prevScope) {
           state.dirty = false;
+          state.slotsTouched = false;
           resetKeyVis();
         }
         render();
@@ -376,6 +380,7 @@
         state.activeTargetByGroup[grp.id] = item.target_id;
         if (scopeOf(item) !== prevScope) {
           state.dirty = false;
+          state.slotsTouched = false;
           resetKeyVis();
         }
         render();
@@ -540,10 +545,14 @@
 
     $('btnSaveCfg').textContent = t('cfg.saveBtn');
 
+    const supportsModelSlots = gid === 'claude';
     $('authModeWrap').hidden = !supportsAuthMode;
+    $('claudeSlotsDetails').hidden = !supportsModelSlots;
     if (!state.dirty) {
       const cfgSrc = tg.key_configured ? tg : (savedProf || {});
       $('inpBaseURL').value = cfgSrc.base_url || '';
+      state.loadedBaseURL = cfgSrc.base_url || '';
+      state.slotsTouched = false;
       if (!state.keyRevealed) {
         if (hasAPIKey) {
           $('inpAPIKey').value = MASKED_KEY_SENTINEL;
@@ -554,6 +563,9 @@
         }
       }
       $('inpModel').value = cfgSrc.model || '';
+      $('inpOpusModel').value = supportsModelSlots ? (cfgSrc.opus_model || '') : '';
+      $('inpSonnetModel').value = supportsModelSlots ? (cfgSrc.sonnet_model || '') : '';
+      $('inpHaikuModel').value = supportsModelSlots ? (cfgSrc.haiku_model || '') : '';
       if (supportsAuthMode) {
         const mode = cfgSrc.auth_mode || 'x_api_key';
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
@@ -822,8 +834,31 @@
     return items.some((it) => Boolean(eff[it.key]) !== Boolean(it.default_on));
   };
 
+  const MODEL_SLOT_IDS = ['inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel'];
+  const SUB_MODEL_SLOT_IDS = ['inpOpusModel', 'inpSonnetModel', 'inpHaikuModel'];
+
+  const hasSubModelSlots = () => SUB_MODEL_SLOT_IDS.some((id) => ($(id)?.value || '').trim() !== '');
+
+  const clearSubModelSlots = () => {
+    SUB_MODEL_SLOT_IDS.forEach((id) => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
+  };
+
+  const maybeClearUntouchedSlotsOnBaseChange = (tg = currentTargetObj()) => {
+    if (!tg || (tg.group_id || tg.target_id) !== 'claude' || state.slotsTouched) return;
+    const curBase = $('inpBaseURL').value.trim();
+    if (state.loadedBaseURL && curBase && !sameBaseURL(state.loadedBaseURL, curBase) && hasSubModelSlots()) {
+      clearSubModelSlots();
+      updateAdvButton(tg);
+    }
+  };
+
   const hasAdvConfig = (tg = currentTargetObj()) => {
+    const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
     return $('inpModel').value.trim() !== ''
+      || (supportsModelSlots && hasSubModelSlots())
       || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer')
       || hasCustomPresets(tg);
   };
@@ -887,23 +922,55 @@
     return [];
   };
 
+  const resolveActiveModelSlotId = (tg = currentTargetObj()) => {
+    const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
+    if (supportsModelSlots && MODEL_SLOT_IDS.includes(state.activeModelSlot)) {
+      return state.activeModelSlot;
+    }
+    return 'inpModel';
+  };
+
+  const updateActiveSlotHighlight = (tg = currentTargetObj()) => {
+    const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
+    const chipsVisible = Boolean($('advModelChips') && !$('advModelChips').hidden);
+    const activeId = resolveActiveModelSlotId(tg);
+    MODEL_SLOT_IDS.forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle('is-slot-target', supportsModelSlots && chipsVisible && id === activeId);
+    });
+  };
+
+  const syncAdvChipSelection = (tg = currentTargetObj()) => {
+    const chipsBox = $('advModelChips');
+    if (!chipsBox || chipsBox.hidden) return;
+    const activeId = resolveActiveModelSlotId(tg);
+    const curVal = ($(activeId)?.value || '').trim();
+    chipsBox.querySelectorAll('.model-chip').forEach((el) => {
+      el.classList.toggle('is-current', el.textContent === curVal);
+    });
+  };
+
   const renderAdvModelChips = (tg = currentTargetObj()) => {
     const chipsBox = $('advModelChips');
     if (!chipsBox) return;
     const gid = tg ? (tg.group_id || tg.target_id) : '';
-    if (gid !== 'codex') {
+    if (gid !== 'codex' && gid !== 'claude') {
       chipsBox.hidden = true;
       chipsBox.innerHTML = '';
+      updateActiveSlotHighlight(tg);
       return;
     }
     const models = effectiveCatalogModels(tg, $('inpBaseURL').value.trim());
     chipsBox.innerHTML = '';
     if (models.length === 0) {
       chipsBox.hidden = true;
+      updateActiveSlotHighlight(tg);
       return;
     }
     chipsBox.hidden = false;
-    const curModel = $('inpModel').value.trim();
+    const activeId = resolveActiveModelSlotId(tg);
+    const curModel = ($(activeId)?.value || '').trim();
     for (const m of models) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -912,16 +979,20 @@
       chip.disabled = state.busy;
       chip.addEventListener('click', () => {
         if (state.busy) return;
-        $('inpModel').value = m;
+        const targetId = resolveActiveModelSlotId(tg);
+        const targetEl = $(targetId) || $('inpModel');
+        targetEl.value = m;
+        if (SUB_MODEL_SLOT_IDS.includes(targetId)) {
+          state.slotsTouched = true;
+        }
         state.dirty = true;
-        chipsBox.querySelectorAll('.model-chip').forEach((el) => {
-          el.classList.toggle('is-current', el.textContent === m);
-        });
+        syncAdvChipSelection(tg);
         updateAdvButton(tg);
         updateLaunchButton(tg);
       });
       chipsBox.appendChild(chip);
     }
+    updateActiveSlotHighlight(tg);
   };
 
   const advDlg = $('advConfigDialog');
@@ -930,9 +1001,16 @@
     const tg = currentTargetObj();
     const isOAuth = mode === 'oauth';
     state.advMode = isOAuth ? 'oauth' : 'apikey';
+    state.activeModelSlot = 'inpModel';
     $('advAPIKeyFields').hidden = isOAuth;
     $('btnAdvReset').hidden = false;
     $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
+    if (!isOAuth) {
+      maybeClearUntouchedSlotsOnBaseChange(tg);
+      const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
+      $('claudeSlotsDetails').hidden = !supportsModelSlots;
+      $('claudeSlotsDetails').open = supportsModelSlots && hasSubModelSlots();
+    }
     renderPresetGrid(tg);
     if (!isOAuth) renderAdvModelChips(tg);
     advDlg.showModal();
@@ -961,9 +1039,13 @@
     const tg = currentTargetObj();
     if (state.advMode === 'apikey') {
       $('inpModel').value = '';
+      clearSubModelSlots();
+      state.slotsTouched = false;
+      state.activeModelSlot = 'inpModel';
       $('selAuthMode').value = 'x_api_key';
       state.dirty = true;
-      if (tg && (tg.group_id || tg.target_id) === 'codex') {
+      const gid = tg ? (tg.group_id || tg.target_id) : '';
+      if (gid === 'codex' || gid === 'claude') {
         state.probedModelsByScope[scopeOf(tg)] = { base_url: $('inpBaseURL').value.trim(), models: [], clear: true };
         renderAdvModelChips(tg);
       }
@@ -986,12 +1068,29 @@
     runOfficialLoginAction(Boolean(tg && tg.oauth_configured));
   });
 
-  ['inpBaseURL', 'inpModel', 'selAuthMode'].forEach((id) => {
+  ['inpBaseURL', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode'].forEach((id) => {
     const el = $(id);
     if (!el) return;
-    const onMod = () => { state.dirty = true; updateAdvButton(); updateLaunchButton(); };
+    const isSubSlot = SUB_MODEL_SLOT_IDS.includes(id);
+    const onMod = () => {
+      if (isSubSlot) state.slotsTouched = true;
+      state.dirty = true;
+      if (MODEL_SLOT_IDS.includes(id)) syncAdvChipSelection();
+      updateAdvButton();
+      updateLaunchButton();
+    };
     el.addEventListener('input', onMod);
-    el.addEventListener('change', onMod);
+    el.addEventListener('change', () => {
+      if (id === 'inpBaseURL') maybeClearUntouchedSlotsOnBaseChange();
+      onMod();
+    });
+    if (MODEL_SLOT_IDS.includes(id)) {
+      el.addEventListener('focus', () => {
+        state.activeModelSlot = id;
+        updateActiveSlotHighlight();
+        syncAdvChipSelection();
+      });
+    }
   });
 
   const keyInp = $('inpAPIKey');
@@ -1142,6 +1241,8 @@
   };
 
   const readConfigForm = (tg) => {
+    maybeClearUntouchedSlotsOnBaseChange(tg);
+    const gid = tg.group_id || tg.target_id;
     const rawKey = $('inpAPIKey').value.trim();
     const payload = {
       target_id: tg.target_id,
@@ -1149,13 +1250,18 @@
       api_key: (state.keyMasked || rawKey === MASKED_KEY_SENTINEL) ? '' : rawKey,
       model: $('inpModel').value.trim(),
     };
+    if (gid === 'claude') {
+      payload.opus_model = $('inpOpusModel').value.trim();
+      payload.sonnet_model = $('inpSonnetModel').value.trim();
+      payload.haiku_model = $('inpHaikuModel').value.trim();
+    }
     if (tg.supports_auth_mode) {
       payload.auth_mode = $('selAuthMode').value || 'x_api_key';
     }
     if (getTargetPresets(tg).length > 0) {
       payload.presets = readEffectivePresets(tg);
     }
-    if ((tg.group_id || tg.target_id) === 'codex') {
+    if (gid === 'codex' || gid === 'claude') {
       const probed = state.probedModelsByScope[scopeOf(tg)];
       if (probed && probed.clear) {
         payload.catalog_models = [];
@@ -1695,6 +1801,9 @@
         $('btnCloseDiag').disabled = false;
         if (res.ok) {
           if (res.url_corrected && res.base_url) {
+            if (sameBaseURL(state.loadedBaseURL, form.base_url)) {
+              state.loadedBaseURL = res.base_url;
+            }
             $('inpBaseURL').value = res.base_url;
             state.dirty = true;
           }
@@ -1759,6 +1868,7 @@
         if (res.ok) {
           saved = true;
           state.dirty = false;
+          state.slotsTouched = false;
           delete state.presetDraftByScope[scopeOf(tg)];
           delete state.probedModelsByScope[scopeOf(tg)];
           resetKeyVis();

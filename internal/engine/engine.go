@@ -541,6 +541,7 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
 	res, err := e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
 		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model,
+		OpusModel: req.OpusModel, SonnetModel: req.SonnetModel, HaikuModel: req.HaikuModel,
 		AuthMode: req.AuthMode, WorkspaceDir: wsDir, Presets: req.Presets,
 		CatalogModels: req.CatalogModels,
 	})

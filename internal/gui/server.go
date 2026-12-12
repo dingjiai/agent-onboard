@@ -750,6 +750,9 @@ type configureReq struct {
 	BaseURL       string          `json:"base_url"`
 	APIKey        string          `json:"api_key"`
 	Model         string          `json:"model"`
+	OpusModel     string          `json:"opus_model,omitempty"`
+	SonnetModel   string          `json:"sonnet_model,omitempty"`
+	HaikuModel    string          `json:"haiku_model,omitempty"`
 	AuthMode      string          `json:"auth_mode,omitempty"`
 	Presets       map[string]bool `json:"presets,omitempty"`
 	CatalogModels []string        `json:"catalog_models,omitempty"`
@@ -857,6 +860,9 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		BaseURL:       req.BaseURL,
 		APIKey:        req.APIKey,
 		Model:         req.Model,
+		OpusModel:     req.OpusModel,
+		SonnetModel:   req.SonnetModel,
+		HaikuModel:    req.HaikuModel,
 		AuthMode:      req.AuthMode,
 		Presets:       req.Presets,
 		CatalogModels: req.CatalogModels,

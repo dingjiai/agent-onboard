@@ -86,4 +86,32 @@ func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(appHome, "profiles")); !os.IsNotExist(err) {
 		t.Fatalf("expected empty profiles/ dir pruned after Delete, err=%v", err)
 	}
+
+	// Verify model slots trim, persist, project to Summary, and omit empty keys cleanly.
+	if err := Save(appHome, SavedProfile{
+		AgentID:     "claude",
+		BaseURL:     "https://relay.example.com",
+		APIKey:      "sk-ant-slots-001",
+		Model:       "claude-sonnet-4-5",
+		OpusModel:   " claude-opus-4-6 ",
+		SonnetModel: "",
+		HaikuModel:  " claude-haiku-4-5 ",
+	}); err != nil {
+		t.Fatalf("Save(claude slots) failed: %v", err)
+	}
+	rawClaude, err := os.ReadFile(filepath.Join(appHome, "profiles", "claude-cli.json"))
+	if err != nil {
+		t.Fatalf("read claude-cli.json: %v", err)
+	}
+	if strings.Contains(string(rawClaude), `"sonnet_model"`) {
+		t.Fatalf("empty sonnet_model must be omitted from JSON: %s", string(rawClaude))
+	}
+	loadedClaude, err := Load(appHome, "claude-cli")
+	if err != nil || loadedClaude == nil || loadedClaude.OpusModel != "claude-opus-4-6" || loadedClaude.SonnetModel != "" || loadedClaude.HaikuModel != "claude-haiku-4-5" {
+		t.Fatalf("Load(claude-cli) mismatch: p=%+v err=%v", loadedClaude, err)
+	}
+	sumClaude, err := LoadSummary(appHome, "claude")
+	if err != nil || sumClaude == nil || sumClaude.OpusModel != "claude-opus-4-6" || sumClaude.SonnetModel != "" || sumClaude.HaikuModel != "claude-haiku-4-5" {
+		t.Fatalf("LoadSummary(claude) mismatch: sum=%+v err=%v", sumClaude, err)
+	}
 }

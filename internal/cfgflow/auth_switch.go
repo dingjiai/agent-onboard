@@ -93,6 +93,9 @@ func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (
 		BaseURL:           cfg.BaseURL,
 		APIKey:            cfg.APIKey,
 		Model:             cfg.Model,
+		OpusModel:         cfg.OpusModel,
+		SonnetModel:       cfg.SonnetModel,
+		HaikuModel:        cfg.HaikuModel,
 		AuthMode:          cfg.AuthMode,
 		AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://"),
 		CatalogModels:     catalogModels,
@@ -216,6 +219,7 @@ func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter age
 		}
 		writeRes, wrErr := writer.Write(config.WriteOptions{
 			BaseURL: prof.BaseURL, APIKey: prof.APIKey, Model: prof.Model,
+			OpusModel: prof.OpusModel, SonnetModel: prof.SonnetModel, HaikuModel: prof.HaikuModel,
 			TargetOS: r.targetOS(), AuthMode: prof.AuthMode, AllowEmptyModel: true,
 			WorkspaceDir: strings.TrimSpace(workspaceDir), Locale: i18n.Current(),
 			PresetPrefs: st.ScopePresetPrefs(scope), ManagedPresets: st.ScopeManagedPresets(scope),

@@ -248,8 +248,8 @@ func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Writ
 }
 
 // Write backs up original files on first touch (.bak), atomically writes settings.json
-// (exclusively persisting ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN + both env.ANTHROPIC_MODEL
-// and top-level "model" + optional env.CLAUDE_CODE_GIT_BASH_PATH) and .claude.json.
+// (exclusively persisting ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, top-level "model",
+// and optional env.ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL mappings) and .claude.json.
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -313,17 +313,39 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
 	}
 
+	if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}) {
+		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_MODEL")
+	}
 	if opts.Model != "" {
-		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}, opts.Model); err != nil {
-			return nil, err
-		}
 		if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 			return nil, err
 		}
-		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_MODEL", "model")
-	} else {
-		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
-		config.DeleteMapPath(settingsObj, []string{"model"})
+		settingsCreatedKeys = append(settingsCreatedKeys, "model")
+	} else if config.DeleteMapPath(settingsObj, []string{"model"}) {
+		settingsCreatedKeys = append(settingsCreatedKeys, "model")
+	}
+
+	autoFallbackSlots := isNonClaudePrimaryModel(opts.Model)
+	for _, slot := range []struct {
+		envKey string
+		val    string
+	}{
+		{"ANTHROPIC_DEFAULT_OPUS_MODEL", opts.OpusModel},
+		{"ANTHROPIC_DEFAULT_SONNET_MODEL", opts.SonnetModel},
+		{"ANTHROPIC_DEFAULT_HAIKU_MODEL", opts.HaikuModel},
+	} {
+		val := slot.val
+		if val == "" && autoFallbackSlots {
+			val = opts.Model
+		}
+		if val != "" {
+			if err := config.SetMapPath(settingsObj, []string{"env", slot.envKey}, val); err != nil {
+				return nil, err
+			}
+			settingsCreatedKeys = append(settingsCreatedKeys, "env."+slot.envKey)
+		} else if config.DeleteMapPath(settingsObj, []string{"env", slot.envKey}) {
+			settingsCreatedKeys = append(settingsCreatedKeys, "env."+slot.envKey)
+		}
 	}
 	rules := DefaultRules()
 	pOpts := config.PresetSyncOptions{
@@ -509,6 +531,9 @@ type claudeReadOnlyState struct {
 	baseURL            string
 	apiKey             string
 	model              string
+	opusModel          string
+	sonnetModel        string
+	haikuModel         string
 	authMode           config.AuthMode
 	gitBashPath        string
 	envOAuth           bool
@@ -552,12 +577,32 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 		if tok, _ := readStringMapPath(obj, []string{"env", "CLAUDE_CODE_OAUTH_TOKEN"}); tok != "" {
 			st.envOAuth = true
 		}
-		if st.model, err = readStringMapPath(obj, []string{"model"}); err != nil {
+		if st.model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"}); err != nil {
 			return st, err
 		}
 		if st.model == "" {
-			if st.model, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_MODEL"}); err != nil {
+			if st.model, err = readStringMapPath(obj, []string{"model"}); err != nil {
 				return st, err
+			}
+		}
+		if st.opusModel, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_DEFAULT_OPUS_MODEL"}); err != nil {
+			return st, err
+		}
+		if st.sonnetModel, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_DEFAULT_SONNET_MODEL"}); err != nil {
+			return st, err
+		}
+		if st.haikuModel, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}); err != nil {
+			return st, err
+		}
+		if st.model != "" && isNonClaudePrimaryModel(st.model) {
+			if st.opusModel == st.model {
+				st.opusModel = ""
+			}
+			if st.sonnetModel == st.model {
+				st.sonnetModel = ""
+			}
+			if st.haikuModel == st.model {
+				st.haikuModel = ""
 			}
 		}
 		st.gitBashPath, _ = readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
@@ -653,6 +698,9 @@ func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 		BaseURL:     baseURL,
 		APIKey:      st.apiKey,
 		Model:       st.model,
+		OpusModel:   st.opusModel,
+		SonnetModel: st.sonnetModel,
+		HaikuModel:  st.haikuModel,
 		AuthMode:    st.authMode,
 		GitBashPath: st.gitBashPath,
 	}, nil
@@ -690,6 +738,9 @@ func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
 		BaseURL:     baseURL,
 		APIKey:      st.apiKey,
 		Model:       st.model,
+		OpusModel:   st.opusModel,
+		SonnetModel: st.sonnetModel,
+		HaikuModel:  st.haikuModel,
 		AuthMode:    st.authMode,
 		GitBashPath: st.gitBashPath,
 	}, nil
@@ -709,6 +760,9 @@ func (w *ClaudeWriter) InspectAuth() (config.AuthStatus, error) {
 		State:         config.CredUnconfigured,
 		BaseURL:       ro.baseURL,
 		Model:         ro.model,
+		OpusModel:     ro.opusModel,
+		SonnetModel:   ro.sonnetModel,
+		HaikuModel:    ro.haikuModel,
 		AuthMode:      ro.authMode,
 		KeyConfigured: hasAPIKey,
 		OAuthPresent:  oauthPresent,
@@ -775,16 +829,39 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		return nil, err
 	}
 	var deletedKeys []string
-	for _, k := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"} {
+	for _, k := range []string{
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_DEFAULT_FABLE_MODEL",
+		"ANTHROPIC_SMALL_FAST_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	} {
 		if config.DeleteMapPath(obj, []string{"env", k}) {
 			deletedKeys = append(deletedKeys, "env."+k)
 		}
 	}
-	if len(deletedKeys) == 0 {
-		return &config.WriteResult{}, nil
-	}
-	if config.DeleteMapPath(obj, []string{"model"}) {
-		deletedKeys = append(deletedKeys, "model")
+	if len(deletedKeys) > 0 {
+		if config.DeleteMapPath(obj, []string{"model"}) {
+			deletedKeys = append(deletedKeys, "model")
+		}
+	} else {
+		topModel, err := readStringMapPath(obj, []string{"model"})
+		if err != nil {
+			return nil, err
+		}
+		if topModel != "" && isNonClaudePrimaryModel(topModel) {
+			if config.DeleteMapPath(obj, []string{"model"}) {
+				deletedKeys = append(deletedKeys, "model")
+			}
+		}
+		if len(deletedKeys) == 0 {
+			return &config.WriteResult{}, nil
+		}
 	}
 	newData, err := config.MarshalJSONObject(obj)
 	if err != nil {
@@ -799,6 +876,25 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	}
 	res.Warnings = append(res.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL 配置，以便进行官方账号登录。", "Cleared conflicting custom API Key / Base URL settings from settings.json for official login."))
 	return res, nil
+}
+
+func isNonClaudePrimaryModel(m string) bool {
+	s := strings.ToLower(strings.TrimSpace(m))
+	if s == "" {
+		return false
+	}
+	s = strings.TrimSpace(strings.TrimSuffix(s, "[1m]"))
+	if s == "" {
+		return false
+	}
+	switch s {
+	case "default", "best", "opus", "sonnet", "haiku", "fable", "opusplan", "inherit":
+		return false
+	}
+	if strings.Contains(s, "claude") || strings.Contains(s, "anthropic") {
+		return false
+	}
+	return true
 }
 
 func readStringMapPath(obj map[string]any, path []string) (string, error) {

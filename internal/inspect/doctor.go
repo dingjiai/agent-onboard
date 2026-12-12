@@ -237,6 +237,7 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 							inspected = true
 							snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
 							snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.AuthMode, authSt.KeyConfigured
+							snap.OpusModel, snap.SonnetModel, snap.HaikuModel = authSt.OpusModel, authSt.SonnetModel, authSt.HaikuModel
 							if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
 								snap.Configured, det.Configured = true, true
 							}
@@ -267,6 +268,9 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 							snap.Configured = true
 							snap.BaseURL = strings.TrimSpace(cur.BaseURL)
 							snap.Model = strings.TrimSpace(cur.Model)
+							snap.OpusModel = strings.TrimSpace(cur.OpusModel)
+							snap.SonnetModel = strings.TrimSpace(cur.SonnetModel)
+							snap.HaikuModel = strings.TrimSpace(cur.HaikuModel)
 							snap.AuthMode = cur.AuthMode
 							snap.KeyConfigured = strings.TrimSpace(cur.APIKey) != ""
 						}

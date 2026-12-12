@@ -36,6 +36,9 @@ type DirectConfigureInput struct {
 	BaseURL       string
 	APIKey        string
 	Model         string
+	OpusModel     string
+	SonnetModel   string
+	HaikuModel    string
 	AuthMode      string
 	WorkspaceDir  string
 	Presets       map[string]bool
@@ -127,10 +130,13 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 	if adapter != nil {
 		if prof, err := profile.Load(r.AppHome, agent.AuthScope(adapter)); err == nil && prof != nil {
 			return &config.CurrentConfig{
-				BaseURL:  prof.BaseURL,
-				APIKey:   prof.APIKey,
-				Model:    prof.Model,
-				AuthMode: prof.AuthMode,
+				BaseURL:     prof.BaseURL,
+				APIKey:      prof.APIKey,
+				Model:       prof.Model,
+				OpusModel:   prof.OpusModel,
+				SonnetModel: prof.SonnetModel,
+				HaikuModel:  prof.HaikuModel,
+				AuthMode:    prof.AuthMode,
 			}, prof.AllowInsecureHTTP
 		}
 	}
@@ -197,7 +203,9 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 
 		authMode := resolveEffectiveAuthMode(adapter.Meta(), req.AuthMode, savedCfg)
 		res, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
-			BaseURL: baseURL, APIKey: apiKey, Model: model, TargetOS: r.targetOS(), AuthMode: authMode,
+			BaseURL: baseURL, APIKey: apiKey, Model: model,
+			OpusModel: strings.TrimSpace(req.OpusModel), SonnetModel: strings.TrimSpace(req.SonnetModel), HaikuModel: strings.TrimSpace(req.HaikuModel),
+			TargetOS: r.targetOS(), AuthMode: authMode,
 			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(), PresetPrefs: req.Presets,
 			CatalogModels: req.CatalogModels,
 		}, req.Presets != nil)
@@ -364,8 +372,17 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 			}
 		}
 
+		var opusModel, sonnetModel, haikuModel string
+		if savedCfg != nil && sameBase {
+			opusModel = strings.TrimSpace(savedCfg.OpusModel)
+			sonnetModel = strings.TrimSpace(savedCfg.SonnetModel)
+			haikuModel = strings.TrimSpace(savedCfg.HaikuModel)
+		}
+
 		_, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
-			BaseURL: baseURL, APIKey: apiKey, Model: model, TargetOS: targetOS, AuthMode: authMode,
+			BaseURL: baseURL, APIKey: apiKey, Model: model,
+			OpusModel: opusModel, SonnetModel: sonnetModel, HaikuModel: haikuModel,
+			TargetOS: targetOS, AuthMode: authMode,
 			AllowEmptyModel: true, WorkspaceDir: strings.TrimSpace(opts.WorkspaceDir), Locale: i18n.Current(),
 		}, false)
 		return err
@@ -408,6 +425,7 @@ func (r *Runner) commitOfflineConfiguration(
 	_ = profile.Save(r.AppHome, profile.SavedProfile{
 		AgentID: scope, BaseURL: strings.TrimSpace(writeOpts.BaseURL),
 		APIKey: strings.TrimSpace(writeOpts.APIKey), Model: strings.TrimSpace(writeOpts.Model),
+		OpusModel: strings.TrimSpace(writeOpts.OpusModel), SonnetModel: strings.TrimSpace(writeOpts.SonnetModel), HaikuModel: strings.TrimSpace(writeOpts.HaikuModel),
 		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(writeOpts.BaseURL)), "http://"),
 		CatalogModels: writeOpts.CatalogModels,
 	})

@@ -125,5 +125,16 @@ func DefaultRules() []config.DefaultRule {
 			DescEN:       "Default Claude Code responses to Chinese (off by default in English UI; keeps existing setting).",
 			Tier:         2,
 		},
+		{
+			Key:          "gatewayModelDiscovery",
+			DisplayKey:   "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+			FileKey:      settingsFileName,
+			Path:         []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"},
+			Value:        "1",
+			ValuePreview: `"1"`,
+			DescZH:       "允许 Claude Code 向兼容网关自动拉取可用模型列表，方便在终端内 /model 切换第三方模型。",
+			DescEN:       "Allow Claude Code to query compatible gateways for available models when switching via /model.",
+			Tier:         2,
+		},
 	}
 }

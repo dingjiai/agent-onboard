@@ -24,6 +24,9 @@ type DirectConfigureOptions struct {
 	BaseURL           string          `json:"base_url"`
 	APIKey            string          `json:"api_key"`
 	Model             string          `json:"model"`
+	OpusModel         string          `json:"opus_model,omitempty"`
+	SonnetModel       string          `json:"sonnet_model,omitempty"`
+	HaikuModel        string          `json:"haiku_model,omitempty"`
 	AuthMode          string          `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
 	Presets           map[string]bool `json:"presets,omitempty"`

@@ -44,7 +44,7 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 		t.Fatalf("AppliedDefaults = %v, want %s included", res1.AppliedDefaults, DefaultKeyOnboarding)
 	}
 
-	// Verify settings.json persisted both top-level "model" and env.ANTHROPIC_MODEL,
+	// Verify settings.json persisted top-level "model" (without env.ANTHROPIC_MODEL),
 	// and .claude.json persisted customApiKeyResponses.approved tail-20 fingerprint.
 	rawSettings, err := os.ReadFile(filepath.Join(defaultDir, "settings.json"))
 	if err != nil {
@@ -58,8 +58,14 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 		t.Fatalf("expected top-level model=claude-sonnet-4-5, got %v", settingsObj["model"])
 	}
 	envMap, _ := settingsObj["env"].(map[string]any)
-	if envMap["ANTHROPIC_MODEL"] != "claude-sonnet-4-5" || envMap["ANTHROPIC_API_KEY"] != fullKey {
+	if envMap["ANTHROPIC_API_KEY"] != fullKey {
 		t.Fatalf("unexpected settings.json env: %+v", envMap)
+	}
+	if _, hasEnvModel := envMap["ANTHROPIC_MODEL"]; hasEnvModel {
+		t.Fatalf("Write must not persist env.ANTHROPIC_MODEL, got %+v", envMap)
+	}
+	if envMap["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] != "1" {
+		t.Fatalf("expected gatewayModelDiscovery preset applied, got %+v", envMap)
 	}
 
 	rawState, err := os.ReadFile(siblingStatePath)
@@ -413,4 +419,226 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Fatalf("expected newly created .claude.json deleted on Restore, err=%v", err)
 	}
+}
+
+func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
+	t.Run("isNonClaudePrimaryModel classification", func(t *testing.T) {
+		for _, claudeLike := range []string{
+			"", "   ", "default", "best", "opus", "sonnet", "haiku", "fable", "opusplan", "inherit",
+			"opus[1m]", "Opus [1M]", "sonnet[1m]", "claude-sonnet-4-5", "anthropic/claude-opus-4-6",
+		} {
+			if isNonClaudePrimaryModel(claudeLike) {
+				t.Fatalf("expected %q treated as Claude/alias, got non-Claude", claudeLike)
+			}
+		}
+		for _, thirdParty := range []string{"gpt-6-luna", "glm-5", "deepseek-chat", "gemini-3.1-pro-preview", "qwen3-coder"} {
+			if !isNonClaudePrimaryModel(thirdParty) {
+				t.Fatalf("expected %q treated as non-Claude primary model", thirdParty)
+			}
+		}
+	})
+
+	t.Run("non-Claude auto-fallback, partial override, collapse on read, and clean Claude switch", func(t *testing.T) {
+		home := t.TempDir()
+		w := NewClaudeWriter(home)
+		w.StatePath = filepath.Join(home, ".claude.json")
+
+		// Reject control chars in model slot fields.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:    "https://relay.example.com",
+			APIKey:     "sk-ant-ctrl-123",
+			Model:      "gpt-6-luna",
+			HaikuModel: "bad\nmodel",
+		}); err == nil {
+			t.Fatal("expected control character in HaikuModel rejected")
+		}
+
+		// 1. Non-Claude primary model with blank Opus/Sonnet and explicit Haiku.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:    "https://relay.example.com",
+			APIKey:     "sk-ant-slots-123",
+			Model:      "gpt-6-luna",
+			HaikuModel: "glm-4-flash",
+		}); err != nil {
+			t.Fatalf("Write non-Claude: %v", err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		obj, _ := config.ParseJSONObject(raw, settingsFileName)
+		env, _ := obj["env"].(map[string]any)
+		if obj["model"] != "gpt-6-luna" {
+			t.Fatalf("top-level model = %v, want gpt-6-luna", obj["model"])
+		}
+		if _, hasEnvModel := env["ANTHROPIC_MODEL"]; hasEnvModel {
+			t.Fatalf("unexpected env.ANTHROPIC_MODEL in %+v", env)
+		}
+		if env["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "gpt-6-luna" || env["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "gpt-6-luna" || env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "glm-4-flash" {
+			t.Fatalf("unexpected slot env values: %+v", env)
+		}
+		if _, hasDeprecated := env["ANTHROPIC_SMALL_FAST_MODEL"]; hasDeprecated {
+			t.Fatalf("must never write deprecated ANTHROPIC_SMALL_FAST_MODEL: %+v", env)
+		}
+
+		// ReadCurrent & InspectAuth collapse auto-fallback slots equal to non-Claude primary model, keeping explicit Haiku.
+		cur, err := w.ReadCurrent()
+		if err != nil {
+			t.Fatalf("ReadCurrent: %v", err)
+		}
+		if cur.Model != "gpt-6-luna" || cur.OpusModel != "" || cur.SonnetModel != "" || cur.HaikuModel != "glm-4-flash" {
+			t.Fatalf("ReadCurrent collapse mismatch: %+v", cur)
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth: %v", err)
+		}
+		if st.Model != "gpt-6-luna" || st.OpusModel != "" || st.SonnetModel != "" || st.HaikuModel != "glm-4-flash" {
+			t.Fatalf("InspectAuth collapse mismatch: %+v", st)
+		}
+
+		// 2. Switch to native Claude primary model with blank slots -> deletes stale ANTHROPIC_DEFAULT_*_MODEL.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL: "https://relay.example.com",
+			APIKey:  "sk-ant-slots-123",
+			Model:   "claude-sonnet-4-5",
+		}); err != nil {
+			t.Fatalf("Write native Claude: %v", err)
+		}
+		raw2, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		obj2, _ := config.ParseJSONObject(raw2, settingsFileName)
+		env2, _ := obj2["env"].(map[string]any)
+		for _, k := range []string{"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
+			if _, exists := env2[k]; exists {
+				t.Fatalf("expected stale %s deleted on switch to Claude model, got %+v", k, env2)
+			}
+		}
+
+		// 3. Native Claude primary model with explicit HaikuModel == Model must NOT collapse on read.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:    "https://relay.example.com",
+			APIKey:     "sk-ant-slots-123",
+			Model:      "claude-sonnet-4-5",
+			HaikuModel: "claude-sonnet-4-5",
+		}); err != nil {
+			t.Fatalf("Write native Claude explicit haiku: %v", err)
+		}
+		cur3, err := w.ReadCurrent()
+		if err != nil || cur3.HaikuModel != "claude-sonnet-4-5" {
+			t.Fatalf("native Claude explicit HaikuModel must not collapse: cur=%+v err=%v", cur3, err)
+		}
+
+		// 4. Built-in alias opus [1M] with empty slots -> clears previous explicit haiku, no fallback.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL: "https://relay.example.com",
+			APIKey:  "sk-ant-slots-123",
+			Model:   "opus [1M]",
+		}); err != nil {
+			t.Fatalf("Write alias opus [1M]: %v", err)
+		}
+		raw4, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		obj4, _ := config.ParseJSONObject(raw4, settingsFileName)
+		env4, _ := obj4["env"].(map[string]any)
+		if _, exists := env4["ANTHROPIC_DEFAULT_HAIKU_MODEL"]; exists {
+			t.Fatalf("alias primary model must not keep/fallback haiku slot: %+v", env4)
+		}
+
+		// 5. Restore on newly created settings.json deletes it cleanly (empty env pruned).
+		if err := w.Restore(config.RestoreOptions{}); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, settingsFileName)); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created settings.json deleted on Restore, err=%v", err)
+		}
+	})
+
+	t.Run("read precedence env.ANTHROPIC_MODEL > model and key-level Restore of pre-existing slots", func(t *testing.T) {
+		home := t.TempDir()
+		w := NewClaudeWriter(home)
+		w.StatePath = filepath.Join(home, ".claude.json")
+		settingsPath := filepath.Join(home, settingsFileName)
+
+		// Pre-existing settings.json has both env.ANTHROPIC_MODEL and top-level model + custom haiku slot.
+		orig := "{\n  \"model\": \"claude-sonnet-4-5\",\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://old.example.com\",\n    \"ANTHROPIC_API_KEY\": \"sk-old\",\n    \"ANTHROPIC_MODEL\": \"env-override-model\",\n    \"ANTHROPIC_DEFAULT_HAIKU_MODEL\": \"old-haiku\"\n  }\n}\n"
+		if err := os.WriteFile(settingsPath, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Read priority must prefer env.ANTHROPIC_MODEL over top-level "model".
+		curBefore, err := w.ReadCurrent()
+		if err != nil || curBefore.Model != "env-override-model" || curBefore.HaikuModel != "old-haiku" {
+			t.Fatalf("expected env.ANTHROPIC_MODEL priority, got cur=%+v err=%v", curBefore, err)
+		}
+
+		// Write switches to native Claude model -> deletes env.ANTHROPIC_MODEL and old ANTHROPIC_DEFAULT_HAIKU_MODEL.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL: "https://new.example.com",
+			APIKey:  "sk-new",
+			Model:   "claude-opus-4-6",
+		}); err != nil {
+			t.Fatalf("Write migration: %v", err)
+		}
+		rawAfter, _ := os.ReadFile(settingsPath)
+		objAfter, _ := config.ParseJSONObject(rawAfter, settingsFileName)
+		envAfter, _ := objAfter["env"].(map[string]any)
+		if _, exists := envAfter["ANTHROPIC_MODEL"]; exists {
+			t.Fatalf("expected legacy env.ANTHROPIC_MODEL cleaned: %+v", envAfter)
+		}
+		if _, exists := envAfter["ANTHROPIC_DEFAULT_HAIKU_MODEL"]; exists {
+			t.Fatalf("expected stale ANTHROPIC_DEFAULT_HAIKU_MODEL cleaned: %+v", envAfter)
+		}
+
+		// User later adds a custom field -> Restore(Force: false) performs key-level restore and MUST recover
+		// original env.ANTHROPIC_MODEL and env.ANTHROPIC_DEFAULT_HAIKU_MODEL while keeping user addition.
+		objAfter["userAdded"] = "keep-me"
+		patched, _ := config.MarshalJSONObject(objAfter)
+		if err := os.WriteFile(settingsPath, patched, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
+			t.Fatalf("Restore(Force:false): %v", err)
+		}
+		restoredRaw, _ := os.ReadFile(settingsPath)
+		restoredObj, _ := config.ParseJSONObject(restoredRaw, settingsFileName)
+		restoredEnv, _ := restoredObj["env"].(map[string]any)
+		if restoredObj["userAdded"] != "keep-me" || restoredObj["model"] != "claude-sonnet-4-5" ||
+			restoredEnv["ANTHROPIC_MODEL"] != "env-override-model" || restoredEnv["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "old-haiku" {
+			t.Fatalf("key-level restore lost pre-existing keys: %+v", restoredObj)
+		}
+		if _, exists := restoredEnv["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"]; exists {
+			t.Fatalf("expected gatewayModelDiscovery preset reverted on Restore: %+v", restoredEnv)
+		}
+	})
+
+	t.Run("gatewayModelDiscovery preset toggle, retract, and PreviewDefaults invariant", func(t *testing.T) {
+		home := t.TempDir()
+		w := NewClaudeWriter(home)
+		w.StatePath = filepath.Join(home, ".claude.json")
+
+		previews, err := w.PreviewDefaults("windows")
+		if err != nil || len(previews) != 1 || previews[0].Key != DefaultKeyOnboarding {
+			t.Fatalf("PreviewDefaults = (%+v, %v), want single onboarding preview", previews, err)
+		}
+
+		res1, err := w.ApplyPresets(config.PresetSyncOptions{TargetOS: "windows", Locale: "zh-CN"})
+		if err != nil {
+			t.Fatalf("ApplyPresets enable: %v", err)
+		}
+		raw1, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		obj1, _ := config.ParseJSONObject(raw1, settingsFileName)
+		if v, ok, _ := config.GetMapPath(obj1, []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}); !ok || v != "1" {
+			t.Fatalf("expected gatewayModelDiscovery=1 applied, got (%v, %v): %s", v, ok, string(raw1))
+		}
+
+		// Retract gatewayModelDiscovery -> removes key and prunes empty env map.
+		if _, err := w.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows", Locale: "zh-CN",
+			Prefs:   map[string]bool{"gatewayModelDiscovery": false},
+			Managed: res1.ManagedPresets,
+		}); err != nil {
+			t.Fatalf("ApplyPresets retract: %v", err)
+		}
+		raw2, _ := os.ReadFile(filepath.Join(home, settingsFileName))
+		obj2, _ := config.ParseJSONObject(raw2, settingsFileName)
+		if _, hasEnv := obj2["env"]; hasEnv {
+			t.Fatalf("expected empty env pruned after retracting gatewayModelDiscovery, got %+v", obj2)
+		}
+	})
 }

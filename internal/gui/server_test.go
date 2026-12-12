@@ -2118,6 +2118,100 @@ func TestGUICodexCatalogModelsEndpoint(t *testing.T) {
 	}
 }
 
+func TestGUIClaudeModelSlotsAndCatalogModelsRoundTrip(t *testing.T) {
+	srv, mockURL, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	postJSON := func(path string, body map[string]any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+path, bytes.NewReader(raw))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return out
+	}
+
+	inspectClaude := func() engine.TargetStatus {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/inspect: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			OK      bool                 `json:"ok"`
+			Summary engine.DeviceSummary `json:"summary"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || !out.OK {
+			t.Fatalf("decode inspect: ok=%v err=%v", out.OK, err)
+		}
+		for _, tg := range out.Summary.Targets {
+			if tg.TargetID == catalog.ComponentClaudeCLI {
+				return tg
+			}
+		}
+		t.Fatal("claude-cli target missing from /api/inspect")
+		return engine.TargetStatus{}
+	}
+
+	// 1. Configure Claude with non-Claude primary model + explicit haiku + catalog_models.
+	cfgOut := postJSON("/api/configure", map[string]any{
+		"target_id":      "claude-cli",
+		"base_url":       mockURL + "/anthropic",
+		"api_key":        "sk-ant-gui-slots-1234",
+		"model":          "gpt-6-luna",
+		"haiku_model":    "glm-4-flash",
+		"catalog_models": []string{"gpt-6-luna", "glm-4-flash"},
+	})
+	if cfgOut["ok"] != true {
+		t.Fatalf("POST /api/configure claude failed: %+v", cfgOut)
+	}
+
+	claudeHome := srv.eng.AgentHomes["claude"]
+	// Claude must NOT create Codex's onboard-models.json in ~/.claude.
+	if _, err := os.Stat(filepath.Join(claudeHome, "onboard-models.json")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected onboard-models.json in claudeHome")
+	}
+	rawSettings, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
+	if err != nil {
+		t.Fatalf("read claude settings.json: %v", err)
+	}
+	var setMap map[string]any
+	if err := json.Unmarshal(rawSettings, &setMap); err != nil {
+		t.Fatalf("unmarshal settings.json: %v", err)
+	}
+	envMap, _ := setMap["env"].(map[string]any)
+	if setMap["model"] != "gpt-6-luna" || envMap["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "gpt-6-luna" ||
+		envMap["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "gpt-6-luna" || envMap["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "glm-4-flash" ||
+		envMap["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] != "1" {
+		t.Fatalf("unexpected claude settings.json: %s", string(rawSettings))
+	}
+
+	// 2. GET /api/inspect folds auto-fallback opus/sonnet to empty, preserves explicit haiku, and surfaces saved_profile.catalog_models.
+	tg := inspectClaude()
+	if tg.Model != "gpt-6-luna" || tg.OpusModel != "" || tg.SonnetModel != "" || tg.HaikuModel != "glm-4-flash" {
+		t.Fatalf("inspect claude slots mismatch: model=%q opus=%q sonnet=%q haiku=%q", tg.Model, tg.OpusModel, tg.SonnetModel, tg.HaikuModel)
+	}
+	if tg.SavedProfile == nil || tg.SavedProfile.HaikuModel != "glm-4-flash" || len(tg.SavedProfile.CatalogModels) != 2 {
+		t.Fatalf("inspect claude saved_profile mismatch: %+v", tg.SavedProfile)
+	}
+	if len(tg.Presets) != 8 {
+		t.Fatalf("expected 8 Claude presets in /api/inspect, got %d", len(tg.Presets))
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
