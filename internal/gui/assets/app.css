@@ -128,6 +128,7 @@ html[lang="en"] .env-k { min-width: 78px; }
 .status-dot.warn { background: #d97706; }
 .status-dot.err { background: var(--destructive); }
 .log-toggle-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; cursor: pointer; flex-shrink: 0; }
+.log-toggle-btn.icon-action-btn { width: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .log-toggle-btn:hover:not(:disabled), .log-toggle-btn.is-active { background: var(--accent); color: var(--foreground); font-weight: 500; }
 .log-toggle-btn:disabled { opacity: .45; cursor: default; }
 .status-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }

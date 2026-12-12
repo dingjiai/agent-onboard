@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -546,6 +547,8 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 			_, _, _ = procShowWindow.Call(hwnd, swMinimize)
 		case "close":
 			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		case "open_github":
+			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", "https://github.com/dingjiai/agent-onboard").Start()
 		}
 	}
 
