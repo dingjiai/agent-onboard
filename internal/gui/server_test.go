@@ -19,7 +19,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
-	"github.com/dingjiai/agent-onboard/internal/agents/gemini"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
@@ -56,12 +55,11 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 	eng := &engine.Engine{
 		Version:  "0.5.0-test",
 		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI(), gemini.NewCLI()),
+		Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI()),
 		AppHome:  appHome,
 		AgentHomes: map[string]string{
 			"codex":  codexHome,
 			"claude": claudeHome,
-			"gemini": filepath.Join(root, "gemini"),
 		},
 		HTTPClient:    mockMirror.Client(),
 		ProxyOverride: &direct,
@@ -181,7 +179,7 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&inspectOut); err != nil {
 		t.Fatalf("decode inspect: %v", err)
 	}
-	if !inspectOut.OK || inspectOut.Summary == nil || len(inspectOut.Summary.CoreItems) != 7 {
+	if !inspectOut.OK || inspectOut.Summary == nil || len(inspectOut.Summary.CoreItems) != 6 {
 		t.Fatalf("unexpected inspect response: %+v", inspectOut)
 	}
 
@@ -1010,22 +1008,17 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	if err := json.NewDecoder(respInsp.Body).Decode(&insp); err != nil || !insp.OK {
 		t.Fatalf("decode /api/inspect failed: %v", err)
 	}
-	var codexTg, claudeTg, geminiTg *engine.TargetStatus
+	var codexTg, claudeTg *engine.TargetStatus
 	for i := range insp.Summary.Targets {
 		switch insp.Summary.Targets[i].TargetID {
 		case "codex-cli":
 			codexTg = &insp.Summary.Targets[i]
 		case "claude-cli":
 			claudeTg = &insp.Summary.Targets[i]
-		case "gemini-cli":
-			geminiTg = &insp.Summary.Targets[i]
 		}
 	}
 	if codexTg == nil || codexTg.DefaultBaseURL != "https://api.openai.com/v1" || codexTg.SupportsAuthMode {
 		t.Fatalf("unexpected codex target metadata: %+v", codexTg)
-	}
-	if geminiTg == nil || geminiTg.DefaultBaseURL != "https://generativelanguage.googleapis.com" || geminiTg.SupportsAuthMode {
-		t.Fatalf("unexpected gemini target metadata: %+v", geminiTg)
 	}
 	if claudeTg == nil || claudeTg.DefaultBaseURL != "https://api.anthropic.com" || !claudeTg.SupportsAuthMode || len(claudeTg.RegistryConflicts) != 1 || !strings.Contains(claudeTg.RegistryConflicts[0].DeleteCmd, "ANTHROPIC_BASE_URL") {
 		t.Fatalf("unexpected claude inspect status: %+v", claudeTg)
@@ -1221,11 +1214,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"env.upToDate",
 		"auth.oauthDesc.codex",
 		"auth.oauthDesc.claude",
-		"auth.oauthDesc.gemini",
 		"cfg.modelPlaceholder.codex",
 		"cfg.modelPlaceholder.claude",
-		"cfg.modelPlaceholder.gemini",
-		"ao-gemini-grad",
 		"supports_auth_mode",
 		"default_base_url",
 		"class=\"launch-footer\"",

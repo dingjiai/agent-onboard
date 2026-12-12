@@ -7,8 +7,8 @@ import (
 
 func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 	comps := AllComponents()
-	if len(comps) != 8 {
-		t.Fatalf("AllComponents len = %d, want 8", len(comps))
+	if len(comps) != 7 {
+		t.Fatalf("AllComponents len = %d, want 7", len(comps))
 	}
 
 	// Verify pinned values required by architecture lock.
@@ -35,8 +35,8 @@ func TestGlobalCatalogAndRecipesIntegrity(t *testing.T) {
 
 	// Every TargetRecipe must reference valid GlobalCatalog components.
 	recipes := AllTargetRecipes()
-	if len(recipes) != 4 {
-		t.Fatalf("AllTargetRecipes len = %d, want 4", len(recipes))
+	if len(recipes) != 3 {
+		t.Fatalf("AllTargetRecipes len = %d, want 3", len(recipes))
 	}
 	for _, r := range recipes {
 		if _, ok := GetComponent(r.MainComponentID); !ok {

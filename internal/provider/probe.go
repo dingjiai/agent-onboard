@@ -46,13 +46,6 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 		VerifyPath:      "/v1/messages",
 		ModelsProbePath: "/v1/messages/count_tokens",
 	},
-	ProtocolGeminiGenerateContent: {
-		Protocol:        ProtocolGeminiGenerateContent,
-		DisplayName:     "Google Gemini API (/v1beta)",
-		DefaultModel:    "gemini-2.5-flash",
-		VerifyPath:      "/v1beta/models/{model}:generateContent",
-		ModelsProbePath: "/v1beta/models",
-	},
 }
 
 // JSONProbeOptions configures a bounded, proxy-aware HTTP JSON probe request.
@@ -232,20 +225,13 @@ func extractErrorText(obj map[string]json.RawMessage) string {
 			Message string `json:"message"`
 			Msg     string `json:"msg"`
 			Type    string `json:"type"`
-			Status  string `json:"status"`
 			Code    any    `json:"code"`
 		}
 		if json.Unmarshal(rawErr, &nested) == nil {
 			for _, v := range []string{nested.Message, nested.Msg, nested.Type} {
-				if trimmed := strings.TrimSpace(v); trimmed != "" {
-					if st := strings.TrimSpace(nested.Status); st != "" && !strings.Contains(strings.ToLower(trimmed), strings.ToLower(st)) {
-						return st + ": " + trimmed
-					}
-					return trimmed
+				if strings.TrimSpace(v) != "" {
+					return v
 				}
-			}
-			if st := strings.TrimSpace(nested.Status); st != "" {
-				return st
 			}
 			if nested.Code != nil {
 				return fmt.Sprint(nested.Code)
@@ -427,7 +413,7 @@ func IsQuotaLikelyError(statusCode int, upstreamMsg string) bool {
 		return false
 	}
 	for _, kw := range []string{
-		"insufficient_quota", "resource_exhausted", "exceeded your current quota", "out of quota",
+		"insufficient_quota", "exceeded your current quota", "out of quota",
 		"quota exhausted", "remaining quota", "balance", "credit", "billing", "arrear",
 		"余额", "额度", "欠费", "预扣费", "充值", "资源包", "可用金额",
 	} {

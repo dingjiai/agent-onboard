@@ -16,7 +16,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
-	"github.com/dingjiai/agent-onboard/internal/agents/gemini"
 	"github.com/dingjiai/agent-onboard/internal/cli"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
@@ -64,7 +63,7 @@ type runDeps struct {
 
 // newDefaultRegistry wires all concrete first-class AI target adapters at the Composition Root.
 func newDefaultRegistry() *agent.Registry {
-	return agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI(), gemini.NewCLI())
+	return agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI())
 }
 
 func defaultRunDeps() runDeps {

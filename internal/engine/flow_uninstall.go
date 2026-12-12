@@ -206,7 +206,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			Title: i18n.Tf("不支持的卸载目标：%s", "Unsupported uninstall target: %s", targetID),
 			Cause: i18n.T("请指定有效的已支持组件标识。", "Specify a valid supported component ID."),
 			Fix: []string{
-				i18n.T("支持的主程序：codex-cli、codex-app、claude-cli、gemini-cli", "Supported targets: codex-cli, codex-app, claude-cli, gemini-cli"),
+				i18n.T("支持的主程序：codex-cli、codex-app、claude-cli", "Supported targets: codex-cli, codex-app, claude-cli"),
 				i18n.T("支持的运行/推荐组件：node、git、pwsh、wt", "Supported runtime/recommended components: node, git, pwsh, wt"),
 			},
 		}

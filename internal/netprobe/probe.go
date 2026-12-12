@@ -113,14 +113,10 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 }
 
 func normalizeBaseURLForProtocol(protocol provider.Protocol, raw string) (string, error) {
-	switch protocol {
-	case provider.ProtocolAnthropicMessages:
+	if protocol == provider.ProtocolAnthropicMessages {
 		return provider.NormalizeAnthropicBaseURL(raw)
-	case provider.ProtocolGeminiGenerateContent:
-		return provider.NormalizeGeminiBaseURL(raw)
-	default:
-		return provider.NormalizeBaseURL(raw)
 	}
+	return provider.NormalizeBaseURL(raw)
 }
 
 // TestConfigDirect performs a unified two-phase pure in-memory connectivity & live chat probe

@@ -40,22 +40,4 @@ func TestCheckOfficialLoginGateBlocksUnreachableAndGeoBlocked(t *testing.T) {
 			t.Fatalf("expected official_login_geo_blocked, got %v", err)
 		}
 	})
-
-	t.Run("gemini_skips_cloudflare_geo_check", func(t *testing.T) {
-		var gotURL string
-		var gotCheckGeo bool
-		r := &Runner{
-			ProxyOverride: &direct,
-			NetworkProbeFn: func(_ context.Context, targetURL string, _ netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult {
-				gotURL, gotCheckGeo = targetURL, checkGeo
-				return netutil.EndpointProbeResult{Reachable: true, StatusCode: 204}
-			},
-		}
-		if err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeGeminiCLI); err != nil {
-			t.Fatalf("expected gemini gate ok, got %v", err)
-		}
-		if gotCheckGeo || gotURL != DefaultProbeURLs[catalog.AuthScopeGeminiCLI][0] {
-			t.Fatalf("expected checkGeo=false and Google probe URL, got checkGeo=%v url=%q", gotCheckGeo, gotURL)
-		}
-	})
 }

@@ -222,13 +222,6 @@ func (r *Runner) ActivateSavedAPIKey(_ context.Context, adapter agent.Adapter) (
 // PrepareOfficialLogin snapshots any live third-party profile into the 0600 vault and
 // strips conflicting API key fields from live config, returning a PreLoginSnapshot for rollback.
 func (r *Runner) PrepareOfficialLogin(adapter agent.Adapter) (*PrepareLoginResult, error) {
-	return r.PrepareOfficialLoginWithOptions(adapter, false)
-}
-
-// PrepareOfficialLoginWithOptions prepares local config for official OAuth login and,
-// when relogin is true and the adapter implements OAuthSessionCleaner, clears cached
-// official OAuth credentials after capturing PreLoginSnapshot for atomic rollback.
-func (r *Runner) PrepareOfficialLoginWithOptions(adapter agent.Adapter, relogin bool) (*PrepareLoginResult, error) {
 	deps := r.offlineDeps(adapter)
 	out := &PrepareLoginResult{}
 
@@ -242,9 +235,8 @@ func (r *Runner) PrepareOfficialLoginWithOptions(adapter agent.Adapter, relogin 
 			return sErr
 		}
 		out.SavedToVault = saved
-		prep, hasPrep := writer.(config.OfficialLoginPreparer)
-		cleaner, hasCleaner := writer.(config.OAuthSessionCleaner)
-		if !hasPrep && !(relogin && hasCleaner) {
+		prep, ok := writer.(config.OfficialLoginPreparer)
+		if !ok {
 			return nil
 		}
 		bDir := strings.TrimSpace(writer.BackupDir())
@@ -272,34 +264,14 @@ func (r *Runner) PrepareOfficialLoginWithOptions(adapter agent.Adapter, relogin 
 				}
 			}
 		}
-		mutated := false
-		if hasPrep {
-			prepRes, pErr := prep.PrepareOfficialLogin()
-			if pErr != nil {
-				return pErr
-			}
-			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-				mutated = true
-				out.BackupDir = prepRes.BackupDir
-				out.Warnings = append(out.Warnings, prepRes.Warnings...)
-				r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
-			}
+		prepRes, pErr := prep.PrepareOfficialLogin()
+		if pErr != nil {
+			return pErr
 		}
-		if relogin && hasCleaner {
-			cleanRes, cErr := cleaner.ClearOAuthSession()
-			if cErr != nil {
-				return cErr
-			}
-			if cleanRes != nil && len(cleanRes.WrittenPaths) > 0 {
-				mutated = true
-				if out.BackupDir == "" {
-					out.BackupDir = cleanRes.BackupDir
-				}
-				r.recordTargetBackupDir(adapter, deps, cleanRes.BackupDir)
-			}
-		}
-		if mutated {
-			out.Snapshot, out.CleanedConflict = curSnap, true
+		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+			out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
+			out.Warnings = append(out.Warnings, prepRes.Warnings...)
+			r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
 		}
 		return nil
 	}); err != nil {

@@ -169,8 +169,6 @@ func ResolveConfigHomeOverride(agentHomes map[string]string, agentHomeRoot, targ
 		candidates = append(candidates, "codex", catalog.ComponentCodexCLI)
 	case catalog.ComponentClaudeCLI:
 		candidates = append(candidates, "claude", catalog.ComponentClaudeCLI)
-	case catalog.ComponentGeminiCLI:
-		candidates = append(candidates, "gemini", catalog.ComponentGeminiCLI)
 	}
 	for _, cand := range candidates {
 		for k, v := range agentHomes {

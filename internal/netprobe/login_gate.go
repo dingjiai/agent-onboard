@@ -17,7 +17,6 @@ const officialLoginProbeTimeout = 1500 * time.Millisecond
 var DefaultProbeURLs = map[string][2]string{
 	catalog.AuthScopeCodex:     {"https://chatgpt.com/cdn-cgi/trace", "https://api.openai.com/cdn-cgi/trace"},
 	catalog.AuthScopeClaudeCLI: {"https://claude.ai/cdn-cgi/trace", "https://api.anthropic.com/cdn-cgi/trace"},
-	catalog.AuthScopeGeminiCLI: {"https://accounts.google.com/generate_204", "https://generativelanguage.googleapis.com"},
 }
 
 // CheckOfficialLoginGate performs a bounded 1.5s connectivity and geo-block precheck
@@ -33,8 +32,7 @@ func (r *Runner) CheckOfficialLoginGate(ctx context.Context, authScope string) e
 	if r.NetworkProbeFn != nil {
 		probeFn = r.NetworkProbeFn
 	}
-	checkGeo := authScope != catalog.AuthScopeGeminiCLI
-	pr := probeFn(probeCtx, traceURL, r.resolveProxy(probeCtx), checkGeo)
+	pr := probeFn(probeCtx, traceURL, r.resolveProxy(probeCtx), true)
 	if !pr.Reachable {
 		cause := i18n.T("1.5 秒内无法连通官方登录端点，当前网络可能未开启 VPN / 系统代理或节点不可用。", "Could not reach the official login endpoint within 1.5s; your VPN or system proxy may be off or unreachable.")
 		if detail := strings.TrimSpace(pr.ErrorDetail); detail != "" {
