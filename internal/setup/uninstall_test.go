@@ -1,8 +1,12 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -29,5 +33,66 @@ func TestUninstallManagedStoreAppAllowlistAndSiblingBackupPreservation(t *testin
 	PreserveSiblingAuthScopeBackup(st, catalog.ComponentCodexCLI, catalog.AuthScopeCodex)
 	if app.BackupDir != "/tmp/codex-bak" || app.ConfigHome != "/tmp/codex-home" {
 		t.Fatalf("sibling backup metadata not preserved: %+v", app)
+	}
+}
+
+func TestExternalUninstallAndCleanupExternalCopyBestEffort(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	if err := os.MkdirAll(appHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. External Store wt uninstalls via allowlisted Remove-AppxPackage without state record.
+	var removedCmd string
+	var out bytes.Buffer
+	r := &Runner{
+		Version:  "0.6.0-test",
+		UI:       ui.NewPrinter(strings.NewReader(""), &out, &out),
+		AppHome:  appHome,
+		TargetOS: "windows",
+		CmdRunner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			removedCmd = strings.Join(args, " ")
+			return "", nil
+		},
+		ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+			if id == catalog.ComponentWT {
+				return ComponentProbe{
+					Installed: true,
+					Managed:   false,
+					Version:   "1.24.11911.0",
+					Location:  "Microsoft Store (Microsoft.WindowsTerminal_1.24.11911.0_x64__8wekyb3d8bbwe)",
+				}
+			}
+			return ComponentProbe{}
+		},
+	}
+	if err := r.UninstallRuntime(context.Background(), state.New("0.6.0-test"), catalog.ComponentWT); err != nil {
+		t.Fatalf("external wt UninstallRuntime failed: %v", err)
+	}
+	if !strings.Contains(removedCmd, "Microsoft.WindowsTerminal") || !strings.Contains(removedCmd, "Remove-AppxPackage") {
+		t.Fatalf("unexpected external wt remove command: %q", removedCmd)
+	}
+
+	// 2. CleanupExternalCopyBestEffort cleans external single-binary agy copy after managed upgrade.
+	extDir := filepath.Join(root, "ext-agy")
+	_ = os.MkdirAll(extDir, 0o755)
+	extAgy := filepath.Join(extDir, "agy.exe")
+	_ = os.WriteFile(extAgy, []byte("old-agy"), 0o755)
+	cleaned, warn := r.CleanupExternalCopyBestEffort(context.Background(), catalog.ComponentAntigravityCLI, extAgy)
+	if !cleaned || warn != "" {
+		t.Fatalf("expected external agy cleaned with empty warning, got cleaned=%v warn=%q", cleaned, warn)
+	}
+	if _, err := os.Stat(extAgy); !os.IsNotExist(err) {
+		t.Fatalf("expected old external agy.exe removed, stat err=%v", err)
+	}
+
+	// 3. CleanupExternalCopyBestEffort on unknown runtime dir returns honest warning without panicking/failing.
+	unknownNode := filepath.Join(root, "custom-node", "node.exe")
+	_ = os.MkdirAll(filepath.Dir(unknownNode), 0o755)
+	_ = os.WriteFile(unknownNode, []byte("node"), 0o755)
+	cleaned2, warn2 := r.CleanupExternalCopyBestEffort(context.Background(), catalog.ComponentNode, unknownNode)
+	if cleaned2 || warn2 == "" {
+		t.Fatalf("expected cleaned=false with honest warning for unknown runtime dir, got cleaned=%v warn=%q", cleaned2, warn2)
 	}
 }

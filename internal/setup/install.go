@@ -443,6 +443,11 @@ func (r *Runner) installNpmTargetLocked(
 		}
 
 		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
+			var prevExtNodeLoc string
+			if rep.NodeFound && strings.TrimSpace(rep.NodePath) != "" &&
+				(managedNodeDir == "" || !fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath)) {
+				prevExtNodeLoc = strings.TrimSpace(rep.NodePath)
+			}
 			if needNodeUpgrade && canManageNodeOS {
 				r.UI.Info(i18n.Tf("%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...", "%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...", meta.DisplayName, rep.NodeVersion))
 			} else if !needNodeUpgrade {
@@ -453,6 +458,9 @@ func (r *Runner) installNpmTargetLocked(
 				requiredEngine: requiredEngine, currentNodeVer: rep.NodeVersion, label: meta.DisplayName, upgrade: needNodeUpgrade,
 			}); err != nil {
 				return rep, det, "", false, err
+			}
+			if prevExtNodeLoc != "" {
+				_, _ = r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentNode, prevExtNodeLoc)
 			}
 			usingManagedNode = true
 			nodeRT := st.EnsureRuntime(catalog.ComponentNode)
@@ -538,11 +546,19 @@ func (r *Runner) installNpmTargetLocked(
 			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 	}
 
+	var prevExtCLILoc string
+	if externalTakeover {
+		prevExtCLILoc = strings.TrimSpace(det.Location)
+	}
+	var cliCleanupWarn string
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
 		return rep, det, "", false, err
 	}
 
 	if needInstall {
+		if prevExtCLILoc != "" {
+			_, cliCleanupWarn = r.CleanupExternalCopyBestEffort(ctx, meta.ID, prevExtCLILoc)
+		}
 		tg := st.EnsureTarget(meta.ID)
 		if tg.AuthScope == "" {
 			tg.AuthScope = agent.AuthScope(adapter)
@@ -617,6 +633,9 @@ func (r *Runner) installNpmTargetLocked(
 		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + externalTakeoverTo
 	} else if strings.TrimSpace(det.Version) != "" {
 		detail = i18n.Tf("就绪（%s）", "Ready (%s)", catalog.NormalizeVersion(det.Version))
+	}
+	if cliCleanupWarn != "" {
+		detail += "；" + cliCleanupWarn
 	}
 	return rep, det, detail, false, nil
 }

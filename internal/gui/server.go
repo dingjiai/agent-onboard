@@ -1186,7 +1186,7 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		if req.All || fullTeardown {
+		if resolvedTarget == "self" || req.All || fullTeardown {
 			s.purgeWebViewOnClose.Store(true)
 			s.closing.Store(true)
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_exit": true})

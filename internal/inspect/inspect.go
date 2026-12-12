@@ -185,15 +185,17 @@ type SummaryItem struct {
 
 // InstalledEnvItem represents one currently installed client or runtime/recommended dependency.
 type InstalledEnvItem struct {
-	ID           string   `json:"id"`
-	Category     string   `json:"category"`
-	Tier         string   `json:"tier,omitempty"`
-	Name         string   `json:"name"`
-	Version      string   `json:"version,omitempty"`
-	Managed      bool     `json:"managed"`
-	UsedBy       []string `json:"used_by,omitempty"`
-	CanUninstall bool     `json:"can_uninstall"`
-	BlockReason  string   `json:"block_reason,omitempty"`
+	ID            string   `json:"id"`
+	Category      string   `json:"category"`
+	Tier          string   `json:"tier,omitempty"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version,omitempty"`
+	Managed       bool     `json:"managed"`
+	Location      string   `json:"location,omitempty"`
+	RequiresAdmin bool     `json:"requires_admin,omitempty"`
+	UsedBy        []string `json:"used_by,omitempty"`
+	CanUninstall  bool     `json:"can_uninstall"`
+	BlockReason   string   `json:"block_reason,omitempty"`
 }
 
 // DeviceSummary is the strictly read-only, secret-free device snapshot shared by CLI and GUI.
@@ -972,7 +974,8 @@ func FormatTargetDepsSummary(deps []ComponentDepStatus, rich bool) string {
 	return i18n.T("运行依赖：", "Dependencies: ") + strings.Join(parts, " · ")
 }
 
-// ComputeRuntimeProtection evaluates whether a runtime component is protected by any installed managed Target's RequiredDeps.
+// ComputeRuntimeProtection evaluates a runtime's dependency tier and which installed targets currently use it.
+// All installed components remain individually removable; UsedBy is surfaced for confirmation warnings.
 func ComputeRuntimeProtection(rtID string, managed bool, targets []TargetStatus) (usedBy []string, tier string, canUninstall bool, blockReason string) {
 	isRequiredByAnyRecipe := false
 	for _, rec := range catalog.AllTargetRecipes() {
@@ -988,12 +991,9 @@ func ComputeRuntimeProtection(rtID string, managed bool, targets []TargetStatus)
 	} else {
 		tier = EnvTierRecommended
 	}
-	if !managed {
-		return nil, tier, false, i18n.T("电脑原有", "Already on PC")
-	}
 	if tier == EnvTierRequired {
 		for _, tg := range targets {
-			if !tg.Installed || !tg.Managed {
+			if !tg.Installed {
 				continue
 			}
 			recipe, ok := catalog.GetTargetRecipe(tg.TargetID)
@@ -1006,11 +1006,9 @@ func ComputeRuntimeProtection(rtID string, managed bool, targets []TargetStatus)
 				}
 			}
 		}
-		if len(usedBy) > 0 {
-			return usedBy, tier, false, i18n.Tf("供 %s 使用中", "Used by %s", strings.Join(usedBy, " / "))
-		}
 	}
-	return nil, tier, true, ""
+	_ = managed
+	return usedBy, tier, true, ""
 }
 
 func buildInstalledEnv(components map[string]ComponentStatus, targets []TargetStatus) []InstalledEnvItem {
@@ -1019,21 +1017,36 @@ func buildInstalledEnv(components map[string]ComponentStatus, targets []TargetSt
 		if !tg.Installed {
 			continue
 		}
-		item := InstalledEnvItem{ID: tg.TargetID, Category: EnvCategoryClient, Name: tg.DisplayName, Version: strings.TrimSpace(tg.Version), Managed: tg.Managed, CanUninstall: tg.Managed}
-		if !item.Managed {
-			item.BlockReason = i18n.T("电脑原有", "Already on PC")
+		loc := strings.TrimSpace(tg.Location)
+		requiresAdmin := false
+		if !tg.Managed && loc != "" {
+			driver := ""
+			if spec, ok := catalog.GetComponent(tg.TargetID); ok {
+				driver = string(spec.Driver)
+			}
+			requiresAdmin = install.ExternalUninstallNeedsAdmin(tg.TargetID, driver, loc)
 		}
-		clients = append(clients, item)
+		clients = append(clients, InstalledEnvItem{
+			ID: tg.TargetID, Category: EnvCategoryClient, Name: tg.DisplayName,
+			Version: strings.TrimSpace(tg.Version), Managed: tg.Managed,
+			Location: loc, RequiresAdmin: requiresAdmin, CanUninstall: true,
+		})
 	}
 	for _, spec := range catalog.AllComponents() {
 		c, ok := components[spec.ID]
 		if spec.Role != catalog.RoleRuntime || !ok || !c.Installed {
 			continue
 		}
+		loc := strings.TrimSpace(c.Location)
+		requiresAdmin := false
+		if !c.Managed && loc != "" {
+			requiresAdmin = install.ExternalUninstallNeedsAdmin(spec.ID, string(spec.Driver), loc)
+		}
 		usedBy, tier, canUninstall, blockReason := ComputeRuntimeProtection(spec.ID, c.Managed, targets)
 		deps = append(deps, InstalledEnvItem{
 			ID: spec.ID, Category: EnvCategoryDependency, Tier: tier, Name: spec.DisplayName,
-			Version: strings.TrimSpace(c.Version), Managed: c.Managed, UsedBy: usedBy, CanUninstall: canUninstall, BlockReason: blockReason,
+			Version: strings.TrimSpace(c.Version), Managed: c.Managed, Location: loc, RequiresAdmin: requiresAdmin,
+			UsedBy: usedBy, CanUninstall: canUninstall, BlockReason: blockReason,
 		})
 	}
 	return append(clients, deps...)

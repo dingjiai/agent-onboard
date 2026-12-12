@@ -2,8 +2,10 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -12,7 +14,21 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
+
+// ErrElevationCanceled indicates the user declined the OS administrator elevation prompt (UAC).
+var ErrElevationCanceled = errors.New("administrator elevation canceled by user")
+
+// WindowsUninstallerSpec describes a verified Windows registry uninstaller (MSI or Inno Setup).
+type WindowsUninstallerSpec struct {
+	DisplayName string
+	InstallDir  string
+	Kind        string // "msi" or "inno"
+	Exe         string
+	Args        []string
+	NeedsAdmin  bool
+}
 
 var (
 	deferredExitMu       sync.Mutex
@@ -412,5 +428,221 @@ func sweepStaleDir(dir, baseLower string) {
 		if isStale {
 			_ = fsutil.RemoveAllWithRetry(filepath.Join(dir, e.Name()))
 		}
+	}
+}
+
+func assertExternalNotUnderAppHome(appHome, extLoc string) error {
+	cleanLoc := strings.TrimSpace(extLoc)
+	if cleanLoc == "" {
+		return errors.New(i18n.T("外部组件路径为空", "external component path is empty"))
+	}
+	if strings.TrimSpace(appHome) != "" && fsutil.IsSameOrDescendant(appHome, cleanLoc) {
+		return fmt.Errorf(i18n.T("拒绝将托管目录内路径作为外部旧版清理：%s", "refusing to treat managed AppHome path as external copy: %s"), cleanLoc)
+	}
+	return nil
+}
+
+// ExternalUninstallNeedsAdmin reports whether uninstalling an external component at location
+// requires administrator / root privileges (always false for per-user Store apps).
+func ExternalUninstallNeedsAdmin(componentID, driver, location string) bool {
+	if strings.EqualFold(strings.TrimSpace(driver), "msstore") || strings.TrimSpace(location) == "" {
+		return false
+	}
+	return externalUninstallNeedsAdminOS(componentID, driver, location)
+}
+
+// DeriveExternalNpmPrefix derives the global npm prefix and shim bin directory from a probed CLI binary path.
+func DeriveExternalNpmPrefix(location, targetOS string) (prefix, binDir string) {
+	clean := filepath.Clean(strings.TrimSpace(location))
+	if clean == "" || clean == "." {
+		return "", ""
+	}
+	binDir = filepath.Dir(clean)
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		return binDir, binDir
+	}
+	if strings.EqualFold(filepath.Base(binDir), "bin") {
+		return filepath.Dir(binDir), binDir
+	}
+	return binDir, binDir
+}
+
+func isSafeSingleName(name string) bool {
+	s := strings.TrimSpace(name)
+	return s != "" && !strings.ContainsAny(s, `/\:*?"<>|`) && s != "." && s != ".."
+}
+
+func isSafeNpmPackageName(pkg string) bool {
+	s := strings.TrimSpace(pkg)
+	if s == "" || strings.Contains(s, "..") || strings.ContainsAny(s, `\:*?"<>| `) {
+		return false
+	}
+	if strings.HasPrefix(s, "@") {
+		parts := strings.Split(s, "/")
+		return len(parts) == 2 && len(parts[0]) > 1 && len(parts[1]) > 0
+	}
+	return !strings.Contains(s, "/")
+}
+
+func externalNpmPackageDirs(extPrefix, npmPackage, targetOS string) []string {
+	pkgRel := filepath.FromSlash(npmPackage)
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		return []string{filepath.Join(extPrefix, "node_modules", pkgRel)}
+	}
+	return []string{
+		filepath.Join(extPrefix, "lib", "node_modules", pkgRel),
+		filepath.Join(extPrefix, "node_modules", pkgRel),
+	}
+}
+
+func externalNpmShimPaths(binDir, binaryName, npmPackage, targetOS string) []string {
+	base := strings.TrimSuffix(strings.TrimSpace(binaryName), ".exe")
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		return []string{
+			filepath.Join(binDir, base+".cmd"),
+			filepath.Join(binDir, base+".ps1"),
+			filepath.Join(binDir, base),
+		}
+	}
+	cand := filepath.Join(binDir, base)
+	fi, err := os.Lstat(cand)
+	if err != nil {
+		return nil
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if target, rErr := os.Readlink(cand); rErr == nil {
+			normTarget := strings.ToLower(filepath.ToSlash(target))
+			if strings.Contains(normTarget, strings.ToLower(npmPackage)) || strings.Contains(normTarget, "node_modules/") {
+				return []string{cand}
+			}
+		}
+	}
+	return nil
+}
+
+// UninstallExternalNpmPackage uninstalls a single external global npm package without touching
+// sibling packages in the same prefix. Falls back to surgical package-dir + shim removal when npm is absent.
+func UninstallExternalNpmPackage(ctx context.Context, appHome, npmPackage, binaryName, externalLocation, targetOS string, runner CommandRunner) error {
+	if err := assertExternalNotUnderAppHome(appHome, externalLocation); err != nil {
+		return err
+	}
+	if !isSafeNpmPackageName(npmPackage) || !isSafeSingleName(binaryName) {
+		return fmt.Errorf(i18n.T("非法的外部 npm 包或可执行文件名：%s / %s", "invalid external npm package or binary name: %s / %s"), npmPackage, binaryName)
+	}
+	if strings.TrimSpace(targetOS) == "" {
+		targetOS = runtime.GOOS
+	}
+	extPrefix, binDir := DeriveExternalNpmPrefix(externalLocation, targetOS)
+	if extPrefix == "" || binDir == "" {
+		return errors.New(i18n.T("无法推导外部 npm 安装前缀目录", "unable to derive external npm prefix"))
+	}
+
+	pkgDirs := externalNpmPackageDirs(extPrefix, npmPackage, targetOS)
+	shimPaths := externalNpmShimPaths(binDir, binaryName, npmPackage, targetOS)
+
+	if externalDirNeedsAdmin(extPrefix) || externalDirNeedsAdmin(binDir) {
+		return removeExternalNpmPathsElevated(ctx, extPrefix, npmPackage, pkgDirs, shimPaths)
+	}
+
+	// Best-effort `npm uninstall -g --prefix` when an npm binary is available.
+	npmBin := findAvailableNpmForExternalUninstall(appHome, binDir, targetOS)
+	if npmBin != "" {
+		run := runner
+		if run == nil {
+			run = DefaultCommandRunner
+		}
+		_, _ = run(ctx, npmBin, []string{"uninstall", "-g", "--prefix", extPrefix, npmPackage}, nil)
+	}
+
+	// Surgical fallback/cleanup: remove the exact package directory and matching shims only.
+	for _, d := range pkgDirs {
+		if _, err := os.Stat(d); err == nil {
+			if rmErr := fsutil.RemoveAllWithRetry(d); rmErr != nil {
+				return fmt.Errorf(i18n.T("清理外部 npm 包目录失败：%w", "failed to remove external npm package directory: %w"), rmErr)
+			}
+		}
+	}
+	for _, s := range shimPaths {
+		if _, err := os.Lstat(s); err == nil {
+			if rmErr := os.Remove(s); rmErr != nil && !os.IsNotExist(rmErr) {
+				return fmt.Errorf(i18n.T("清理外部命令入口失败：%w", "failed to remove external shim: %w"), rmErr)
+			}
+		}
+	}
+	return nil
+}
+
+func findAvailableNpmForExternalUninstall(appHome, extBinDir, targetOS string) string {
+	npmName := "npm"
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		npmName = "npm.cmd"
+	}
+	if strings.TrimSpace(appHome) != "" {
+		managedNpm := filepath.Join(NodeBinDir(RuntimeDir(appHome, "node"), targetOS), npmName)
+		if info, err := os.Stat(managedNpm); err == nil && !info.IsDir() {
+			return managedNpm
+		}
+	}
+	if extBinDir != "" {
+		sibling := filepath.Join(extBinDir, npmName)
+		if info, err := os.Stat(sibling); err == nil && !info.IsDir() {
+			return sibling
+		}
+	}
+	if p, err := exec.LookPath(npmName); err == nil {
+		return p
+	}
+	return ""
+}
+
+// UninstallExternalSingleBinary removes a single standalone external binary (e.g. agy / agy.exe)
+// without ever deleting shared parent directories such as ~/.local/bin.
+func UninstallExternalSingleBinary(ctx context.Context, appHome, expectedBase, externalLocation, targetOS string, pathStore PathStore) error {
+	if err := assertExternalNotUnderAppHome(appHome, externalLocation); err != nil {
+		return err
+	}
+	clean := filepath.Clean(strings.TrimSpace(externalLocation))
+	baseStem := strings.TrimSuffix(strings.ToLower(filepath.Base(clean)), ".exe")
+	wantStem := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(expectedBase)), ".exe")
+	if wantStem == "" || baseStem != wantStem {
+		return fmt.Errorf(i18n.T("外部文件路径与预期可执行文件名不匹配：%s", "external binary path does not match expected executable %q: %s"), expectedBase, clean)
+	}
+	parentDir := filepath.Dir(clean)
+	if externalDirNeedsAdmin(parentDir) {
+		return removeExternalFileElevated(ctx, clean)
+	}
+	if err := os.Remove(clean); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf(i18n.T("删除外部可执行文件失败：%w", "failed to remove external binary: %w"), err)
+	}
+	// On Windows, remove dedicated %LOCALAPPDATA%\agy\bin and its User PATH only if now empty.
+	if strings.EqualFold(strings.TrimSpace(targetOS), "windows") {
+		for _, defDir := range AntigravityDefaultDirs("windows") {
+			if fsutil.SamePath(parentDir, defDir) {
+				if err := os.Remove(parentDir); err == nil || os.IsNotExist(err) {
+					if pathStore != nil {
+						_ = RemoveUserPathEntries(pathStore, []string{parentDir})
+					}
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// UninstallExternalRuntime uninstalls an external runtime (node, git, pwsh) via verified OS uninstaller
+// mechanisms and refuses to blindly delete unknown directories.
+func UninstallExternalRuntime(ctx context.Context, appHome, componentID, displayName, externalLocation string, runner CommandRunner) error {
+	if err := assertExternalNotUnderAppHome(appHome, externalLocation); err != nil {
+		return err
+	}
+	return uninstallExternalRuntimeOS(ctx, componentID, displayName, externalLocation, runner)
+}
+
+func externalManualUninstallErr(displayName, location, hint string) error {
+	return &ui.UserError{
+		Title: i18n.Tf("无法自动安全卸载电脑原有的 %s", "Cannot automatically remove existing PC %s safely", displayName),
+		Cause: i18n.Tf("未找到与 %s 匹配的原厂注册表卸载器（可能为绿色便携目录、包管理器或系统内置目录），为防误删已中止自动清理。", "No verified vendor uninstaller matched %s (may be a portable folder, package manager, or system directory); aborted to prevent accidental deletion.", location),
+		Fix:   []string{hint},
 	}
 }

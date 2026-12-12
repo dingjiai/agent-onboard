@@ -40,6 +40,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .uninstall-notice { font-size: 12px; line-height: 1.4; padding: 6px 9px; border-radius: var(--radius); border: 1px solid transparent; word-break: break-word; }
 .uninstall-notice.ok { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
 .uninstall-notice.info { color: var(--foreground); background: var(--muted); border-color: var(--border); }
+.uninstall-notice.warn { color: #b45309; background: #fffbeb; border-color: #fde68a; }
 .uninstall-notice.err { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 8%, transparent); border-color: color-mix(in oklab, var(--destructive) 35%, transparent); }
 /* Sub-segment controls */
 .sub-seg { display: inline-flex; align-self: flex-start; gap: 3px; padding: 2px; border-radius: var(--radius); background: var(--muted); border: 1px solid var(--border); }

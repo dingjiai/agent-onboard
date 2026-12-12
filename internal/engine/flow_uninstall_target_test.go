@@ -175,19 +175,20 @@ func TestInstalledEnvDynamicProtectionAndRecommendedAlwaysRemovable(t *testing.T
 		t.Fatalf("InspectDevice: %v", err)
 	}
 
-	// External Codex CLI must be non-uninstallable with "电脑原有".
+	// External Codex CLI is individually removable (no Managed lock) and carries its detected Location.
 	codexItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentCodexCLI)
-	if !ok || codexItem.Managed || codexItem.CanUninstall || codexItem.BlockReason != "电脑原有" {
+	if !ok || codexItem.Managed || !codexItem.CanUninstall || codexItem.Location != externalCodexBin {
 		t.Fatalf("unexpected external codex-cli item: %+v (found=%v)", codexItem, ok)
 	}
 
-	// Managed Node (RequiredDep) is locked ONLY by managed Claude Code (external Codex does NOT lock it).
+	// Managed Node (RequiredDep) surfaces all installed dependents (both Codex CLI and Claude Code) in UsedBy
+	// for confirmation warnings, while remaining individually removable (CanUninstall=true).
 	nodeItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentNode)
-	if !ok || !nodeItem.Managed || nodeItem.CanUninstall || len(nodeItem.UsedBy) != 1 || nodeItem.UsedBy[0] != "Claude Code" {
+	if !ok || !nodeItem.Managed || !nodeItem.CanUninstall || len(nodeItem.UsedBy) != 2 {
 		t.Fatalf("unexpected managed node item: %+v (found=%v)", nodeItem, ok)
 	}
 
-	// Managed Git and PowerShell 7 (RecommendedDeps) are ALWAYS individually removable even while Claude Code is installed!
+	// Managed Git and PowerShell 7 (RecommendedDeps) are always individually removable.
 	gitItem, ok := findEnvItem(summary.InstalledEnv, catalog.ComponentGit)
 	if !ok || !gitItem.Managed || !gitItem.CanUninstall || gitItem.Tier != EnvTierRecommended {
 		t.Fatalf("expected managed git (recommended) always removable, got: %+v (found=%v)", gitItem, ok)
@@ -197,15 +198,15 @@ func TestInstalledEnvDynamicProtectionAndRecommendedAlwaysRemovable(t *testing.T
 		t.Fatalf("expected managed pwsh (recommended) always removable, got: %+v (found=%v)", pwshItem, ok)
 	}
 
-	// Once managed Claude Code is gone, managed Node unlocks even though external Codex remains.
+	// Once Claude Code is removed, UsedBy narrows to remaining Codex CLI.
 	claudeInstalled = false
 	summary2, err := eng.InspectDevice(context.Background())
 	if err != nil {
 		t.Fatalf("InspectDevice after claude removal: %v", err)
 	}
 	nodeItem2, _ := findEnvItem(summary2.InstalledEnv, catalog.ComponentNode)
-	if !nodeItem2.CanUninstall || len(nodeItem2.UsedBy) != 0 || nodeItem2.BlockReason != "" {
-		t.Fatalf("expected managed node unlocked after managed claude removed, got: %+v", nodeItem2)
+	if !nodeItem2.CanUninstall || len(nodeItem2.UsedBy) != 1 || nodeItem2.UsedBy[0] != "Codex CLI" {
+		t.Fatalf("expected managed node UsedBy=[Codex CLI] after claude removed, got: %+v", nodeItem2)
 	}
 }
 
@@ -293,14 +294,7 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		pathStore,
 	)
 
-	// 1. Trying to uninstall managed node while codex-cli still uses it must fail with UserError.
-	err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "node", Yes: true})
-	var ue *ui.UserError
-	if !errors.As(err, &ue) {
-		t.Fatalf("expected UserError when uninstalling locked node, got %v", err)
-	}
-
-	// 2. Uninstall codex-cli only: must keep shared config & profile AND migrate BackupDir to sibling codex-app.
+	// 1. Uninstall codex-cli only: must keep shared config & profile AND migrate BackupDir to sibling codex-app.
 	var fullTeardown bool
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target codex: %v", err)
@@ -419,7 +413,12 @@ func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing
 		t.Fatalf("expected UserError refusing non-codex package OpenAI.ChatGPT, got %v", err)
 	}
 
-	// Safety red-line: unmanaged Win11 preinstalled wt must refuse single uninstall.
+	// Unmanaged Win11 preinstalled wt can be individually uninstalled via allowlisted Remove-AppxPackage.
+	var wtRemoveCmd string
+	eng.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+		wtRemoveCmd = strings.Join(args, " ")
+		return "", nil
+	}
 	eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
 		if id == catalog.ComponentWT {
 			return ComponentProbeResult{
@@ -432,8 +431,10 @@ func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing
 		}
 		return ComponentProbeResult{}, false
 	}
-	err = eng.RunUninstall(context.Background(), UninstallOptions{Target: catalog.ComponentWT, Yes: true})
-	if !errors.As(err, &ue) {
-		t.Fatalf("expected UserError refusing unmanaged Win11 wt uninstall, got %v", err)
+	if err = eng.RunUninstall(context.Background(), UninstallOptions{Target: catalog.ComponentWT, Yes: true}); err != nil {
+		t.Fatalf("expected unmanaged Win11 wt individual uninstall to succeed via allowlisted Appx command, got %v", err)
+	}
+	if !strings.Contains(wtRemoveCmd, "-eq 'Microsoft.WindowsTerminal'") || !strings.Contains(wtRemoveCmd, "Remove-AppxPackage") {
+		t.Fatalf("unexpected wt remove command: %q", wtRemoveCmd)
 	}
 }

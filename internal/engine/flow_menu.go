@@ -621,20 +621,16 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 			if ver := strings.TrimSpace(it.Version); ver != "" {
 				title += " " + ver
 			}
-			if it.CanUninstall {
-				actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
-				menuItems = append(menuItems, ui.MenuItem{Key: strconv.Itoa(len(actionChoices)), Title: title, Desc: sectionTitle + i18n.T(" · 本工具托管，可单项卸载（不自删本体）", " · Managed; can uninstall individually"), Badge: i18n.T("可卸载", "Removable"), BadgeStatus: ui.StatusOK})
-				continue
+			origin := i18n.T("本软件安装", "Managed")
+			if !it.Managed {
+				origin = i18n.T("电脑原有", "Existing PC")
 			}
-			reason := strings.TrimSpace(it.BlockReason)
-			if reason == "" {
-				reason = i18n.T("不可单卸", "Protected")
+			desc := sectionTitle + " · " + origin
+			if len(it.UsedBy) > 0 {
+				desc += i18n.Tf("（供 %s 使用中）", " (used by %s)", strings.Join(it.UsedBy, " / "))
 			}
-			badgeSt := ui.StatusMuted
-			if it.Managed {
-				badgeSt = ui.StatusWarn
-			}
-			menuItems = append(menuItems, ui.MenuItem{Key: "-", Title: title, Desc: sectionTitle + " · " + reason, Badge: reason, BadgeStatus: badgeSt})
+			actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
+			menuItems = append(menuItems, ui.MenuItem{Key: strconv.Itoa(len(actionChoices)), Title: title, Desc: desc, Badge: i18n.T("可卸载", "Removable"), BadgeStatus: ui.StatusOK})
 		}
 	}
 

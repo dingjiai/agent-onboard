@@ -9,7 +9,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/setup"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -47,7 +46,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		e.syncDiscoveredAgentsIntoState(st)
 
 		if targetID != "" {
-			return e.runUninstallTargetLocked(ctx, st, targetID, opts)
+			return e.runUninstallTargetLocked(ctx, st, targetID, opts, markUnlinkLock)
 		}
 
 		explicit := ""
@@ -61,7 +60,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				return nil
 			}
 			if pickedTarget := catalog.ResolveAlias(pickedOpts.Target); pickedTarget != "" {
-				return e.runUninstallTargetLocked(ctx, st, pickedTarget, opts)
+				return e.runUninstallTargetLocked(ctx, st, pickedTarget, opts, markUnlinkLock)
 			}
 			if pickedOpts.All {
 				opts.All = true
@@ -197,8 +196,69 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 	})
 }
 
-func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, targetID string, opts UninstallOptions) error {
+func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
+	sr := e.setupRunner()
+	var remaining []string
+	for _, a := range e.registry().List() {
+		id := a.Meta().ID
+		_, hasDir := sr.HasManagedInstallDirOnDisk(a)
+		if (st != nil && st.HasManagedTarget(id)) || hasDir {
+			remaining = append(remaining, a.Meta().DisplayName)
+		}
+	}
+	for _, spec := range catalog.AllComponents() {
+		if spec.Role != catalog.RoleRuntime {
+			continue
+		}
+		hasManaged := st != nil && st.Runtimes[spec.ID] != nil
+		if !hasManaged && spec.Driver != catalog.DriverMSStore {
+			if d := install.RuntimeDir(e.AppHome, spec.ID); d != "" {
+				if info, err := os.Stat(d); err == nil && info.IsDir() {
+					hasManaged = true
+				}
+			}
+		}
+		if hasManaged {
+			remaining = append(remaining, spec.DisplayName)
+		}
+	}
+	if len(remaining) > 0 {
+		return &ui.UserError{
+			Title: i18n.T("请先逐项卸载由本软件安装的组件，再卸载工具本体", "Uninstall managed components individually before removing agent-onboard"),
+			Cause: i18n.Tf("当前仍有托管组件在机：%s。为避免连坐批量删除，请先在上方列表中逐项卸载它们。", "Managed components are still installed: %s. Uninstall them individually above first.", strings.Join(remaining, " / ")),
+		}
+	}
+	if !opts.Yes {
+		ok, cErr := e.UI.Confirm(i18n.T("将还原剩余配置备份并移除 agent-onboard 工具本体与用户 PATH，确认继续？(y/N): ", "Restore remaining config backups and remove agent-onboard and its user PATH? (y/N): "))
+		if cErr != nil {
+			return cErr
+		}
+		if !ok {
+			e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
+			return nil
+		}
+	}
+	if err := e.cfgflowRunner().ValidateAndRestoreBackups(e.registry().List(), st, config.RestoreOptions{Force: opts.Force}, false); err != nil {
+		return err
+	}
+	if err := sr.CleanTeardownAll(ctx, st); err != nil {
+		return err
+	}
+	if markUnlinkLock != nil {
+		markUnlinkLock()
+	}
+	if opts.FullTeardown != nil {
+		*opts.FullTeardown = true
+	}
+	e.UI.OK(i18n.T("已卸载 agent-onboard 工具本体并清理程序目录与用户级 PATH。", "Uninstalled agent-onboard and cleaned up its directory and user PATH."))
+	return nil
+}
+
+func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, targetID string, opts UninstallOptions, markUnlinkLock func()) error {
 	targetID = catalog.ResolveAlias(targetID)
+	if strings.EqualFold(targetID, "self") || strings.EqualFold(targetID, "agent-onboard") {
+		return e.runUninstallSelfLocked(ctx, st, opts, markUnlinkLock)
+	}
 	spec, hasSpec := catalog.GetComponent(targetID)
 	adapter, hasAdapter := e.registry().Get(targetID)
 	if !hasSpec && !hasAdapter {
@@ -207,7 +267,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			Cause: i18n.T("请指定有效的已支持组件标识。", "Specify a valid supported component ID."),
 			Fix: []string{
 				i18n.T("支持的主程序：codex-cli、codex-app、claude-cli、antigravity-cli", "Supported targets: codex-cli, codex-app, claude-cli, antigravity-cli"),
-				i18n.T("支持的运行/推荐组件：node、git、pwsh、wt", "Supported runtime/recommended components: node, git, pwsh, wt"),
+				i18n.T("支持的运行/推荐组件：node、git、pwsh、wt、self", "Supported runtime/recommended components: node, git, pwsh, wt, self"),
 			},
 		}
 	}
@@ -232,22 +292,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	}
 
 	sr := e.setupRunner()
-	if envItem != nil {
-		if !envItem.Managed {
-			return &ui.UserError{
-				Title: i18n.Tf("拒绝卸载电脑原有组件：%s", "Refused to uninstall existing PC component: %s", envItem.Name),
-				Cause: i18n.T("该组件为电脑原有软件，并非由本软件安装；为保护电脑原有环境，已拒绝删除。", "This component was already on your PC and not installed by this app; removal refused to protect your environment."),
-				Fix:   []string{i18n.T("如需卸载系统原有软件，请通过系统应用管理或对应包管理器自行操作。", "Uninstall pre-existing software via your OS app manager or package manager.")},
-			}
-		}
-		if envItem.Category == EnvCategoryDependency && envItem.Tier == EnvTierRequired && len(envItem.UsedBy) > 0 {
-			return &ui.UserError{
-				Title: i18n.Tf("无法卸载 %s：仍有受管主程序正在使用", "Cannot uninstall %s: still used by managed targets", envItem.Name),
-				Cause: i18n.Tf("%s 当前正供 %s 使用中，卸载后会导致对应主程序无法运行。", "%s is currently required by %s; removing it would break those targets.", envItem.Name, strings.Join(envItem.UsedBy, " / ")),
-				Fix:   []string{i18n.T("请先卸载正在使用它的主程序，再卸载该运行依赖。", "Uninstall the dependent targets first, then remove this dependency.")},
-			}
-		}
-	} else {
+	if envItem == nil {
 		hasFallback := false
 		switch {
 		case isRuntime && isStoreApp:
@@ -266,19 +311,21 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			e.UI.Info(i18n.Tf("未检测到已安装的 %s，无需卸载。", "%s is not installed; nothing to uninstall.", displayName))
 			return nil
 		}
-		if isRuntime {
-			if usedBy, tier, _, _ := inspect.ComputeRuntimeProtection(targetID, true, summary.Targets); tier == EnvTierRequired && len(usedBy) > 0 {
-				return &ui.UserError{
-					Title: i18n.Tf("无法卸载 %s：仍有受管主程序正在使用", "Cannot uninstall %s: still used by managed targets", displayName),
-					Cause: i18n.Tf("%s 当前正供 %s 使用中，请先卸载对应主程序。", "%s is currently used by %s; uninstall those targets first.", displayName, strings.Join(usedBy, " / ")),
-					Fix:   []string{i18n.T("请先卸载正在使用它的主程序，再卸载该运行依赖。", "Uninstall the dependent targets first, then remove this dependency.")},
-				}
-			}
-		}
 	}
 
 	if !opts.Yes {
-		ok, cErr := e.UI.Confirm(i18n.Tf("将仅卸载受管组件 %s（不移除其他组件与运行依赖，也不卸载工具本体），确认继续？(y/N): ", "Uninstall managed component %s only (other components and agent-onboard remain intact)? (y/N): ", displayName))
+		var notes []string
+		if envItem != nil && len(envItem.UsedBy) > 0 {
+			notes = append(notes, i18n.Tf("当前供 %s 使用中", "currently used by %s", strings.Join(envItem.UsedBy, " / ")))
+		}
+		if envItem != nil && envItem.RequiresAdmin {
+			notes = append(notes, i18n.T("位于系统目录，将请求管理员授权", "in system directory, requires admin approval"))
+		}
+		suffix := ""
+		if len(notes) > 0 {
+			suffix = "（" + strings.Join(notes, "；") + "）"
+		}
+		ok, cErr := e.UI.Confirm(i18n.Tf("确认卸载 %s%s？(y/N): ", "Confirm uninstall of %s%s? (y/N): ", displayName, suffix))
 		if cErr != nil {
 			return cErr
 		}

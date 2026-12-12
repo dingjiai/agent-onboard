@@ -782,12 +782,12 @@ func TestGUITestConfigTwoPhaseHalfPassAndURLCorrected(t *testing.T) {
 func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 	// 1. Verify HTML layout migration: settings moved out of titlebar, no maintAgentHint, new uninstall dialog present.
 	html := string(indexHTML)
-	for _, forbidden := range []string{`id="btnToggleMaint"`, `id="maintAgentHint"`, `id="btnUninstallOne"`} {
+	for _, forbidden := range []string{`id="btnToggleMaint"`, `id="maintAgentHint"`, `id="btnUninstallOne"`, `id="btnUninstallAll"`} {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("index.html should not contain legacy element %s", forbidden)
 		}
 	}
-	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallNotice"`, `id="uninstallBody"`, `id="btnUninstallAll"`} {
+	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallNotice"`, `id="uninstallBody"`, `id="uninstallConfirmDialog"`} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("index.html missing expected element %s", required)
 		}
@@ -1282,8 +1282,8 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 			t.Fatalf("GUI static assets missing expected invariant %q", want)
 		}
 	}
-	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 5 {
-		t.Fatalf("expected 5 dialog-close-btn elements (one per dialog), got %d", cnt)
+	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 6 {
+		t.Fatalf("expected 6 dialog-close-btn elements (one per dialog), got %d", cnt)
 	}
 	for _, forbidden := range []string{
 		`id="cfgBadge"`,
@@ -1887,5 +1887,63 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	sum3, _ := getInspect("")
 	if c := sum3.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "" || c.ConfirmedLatest {
 		t.Fatalf("post-install-error /api/inspect codex-cli = %+v, want cache cleared", c)
+	}
+}
+
+func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	postUninstall := func(targetID string) map[string]any {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"target_id": targetID})
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", bytes.NewReader(payload))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/uninstall (%s): %v", targetID, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode uninstall response: %v", err)
+		}
+		return out
+	}
+
+	// 1. Seed a managed codex-cli target -> target_id="self" MUST refuse batch wipe.
+	managedCodexDir := agent.ManagedInstallDir(srv.eng.AppHome, codex.ManagedSubdir)
+	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := state.New(srv.eng.Version)
+	tg := st.EnsureTarget(catalog.ComponentCodexCLI)
+	tg.ManagedInstall = true
+	tg.InstallDir = managedCodexDir
+	if err := state.Save(srv.eng.AppHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := postUninstall("self")
+	if ok, _ := blocked["ok"].(bool); ok {
+		t.Fatalf("expected self uninstall blocked while managed codex-cli remains, got %+v", blocked)
+	}
+
+	// 2. Remove managed target, leaving only an unmanaged external backup record -> self uninstall succeeds and returns self_exit=true.
+	_ = os.RemoveAll(managedCodexDir)
+	st.RemoveTarget(catalog.ComponentCodexCLI)
+	extTG := st.EnsureTarget(catalog.ComponentCodexCLI)
+	extTG.ManagedInstall = false
+	extTG.ConfigHome = srv.eng.AgentHomes["codex"]
+	if err := state.Save(srv.eng.AppHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	okRes := postUninstall("self")
+	if ok, _ := okRes["ok"].(bool); !ok {
+		t.Fatalf("expected self uninstall to succeed when no managed components remain, got %+v", okRes)
+	}
+	if exit, _ := okRes["self_exit"].(bool); !exit {
+		t.Fatalf("expected self_exit=true on self uninstall, got %+v", okRes)
 	}
 }

@@ -103,7 +103,7 @@
   });
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
+    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
       e.preventDefault();
       setView('main');
     }
@@ -1674,18 +1674,8 @@
   });
 
   const dlg = $('uninstallDialog');
-  let confirmAllTimer = null;
-  let confirmAllArmed = false;
-
-  const resetUninstallAllConfirm = () => {
-    confirmAllArmed = false;
-    if (confirmAllTimer) {
-      clearTimeout(confirmAllTimer);
-      confirmAllTimer = null;
-    }
-    const btn = $('btnUninstallAll');
-    if (btn) btn.textContent = t('uninstall.allBtn');
-  };
+  const confirmDlg = $('uninstallConfirmDialog');
+  let pendingUninstallItem = null;
 
   const renderUninstallDialog = () => {
     const body = $('uninstallBody');
@@ -1694,6 +1684,7 @@
     const items = state.summary?.installed_env || [];
     const clients = items.filter((it) => it.category === 'client');
     const deps = items.filter((it) => it.category === 'dependency');
+    const hasManagedItems = items.some((it) => it.managed);
 
     const appendGroup = (title, list) => {
       if (!list.length) return;
@@ -1728,10 +1719,10 @@
           nameLine.appendChild(tierSpan);
         }
         meta.appendChild(nameLine);
-        if (it.block_reason) {
+        if (it.sub_note) {
           const reason = document.createElement('div');
           reason.className = 'muted-xs';
-          reason.textContent = it.block_reason;
+          reason.textContent = it.sub_note;
           meta.appendChild(reason);
         }
 
@@ -1741,9 +1732,9 @@
         btn.dataset.variant = 'outline';
         btn.dataset.size = 'xs';
         btn.textContent = t('uninstall.oneBtn');
-        btn.disabled = state.busy || !it.can_uninstall;
-        if (it.block_reason) btn.title = it.block_reason;
-        btn.addEventListener('click', () => runUninstallTarget(it));
+        btn.disabled = state.busy || Boolean(it.disabled);
+        if (it.sub_note) btn.title = it.sub_note;
+        btn.addEventListener('click', () => openUninstallConfirm(it));
 
         row.append(meta, btn);
         group.appendChild(row);
@@ -1761,10 +1752,16 @@
       appendGroup(t('uninstall.groupDeps'), deps);
     }
 
-    const canAll = Boolean(state.summary?.can_full_uninstall);
-    const btnAll = $('btnUninstallAll');
-    btnAll.disabled = state.busy || !canAll;
-    btnAll.title = canAll ? t('uninstall.allCanTitle') : t('uninstall.allCannotTitle');
+    appendGroup(t('uninstall.groupSelf'), [{
+      id: 'self',
+      category: 'self',
+      name: 'agent-onboard',
+      version: state.summary?.version || '',
+      managed: true,
+      disabled: hasManagedItems,
+      sub_note: hasManagedItems ? t('uninstall.selfBlockedNote') : '',
+    }]);
+
     $('btnCancelUninstall').disabled = state.busy;
   };
 
@@ -1782,33 +1779,86 @@
     el.hidden = false;
   };
 
+  const openUninstallConfirm = (item) => {
+    if (!item || state.busy || item.disabled) return;
+    pendingUninstallItem = item;
+    $('uninstallConfirmTitle').textContent = t('uninstall.confirmTitle', { name: item.name });
+    const ownerTag = item.id === 'self' ? '' : (item.managed ? t('comp.managedTag') : t('comp.externalTag'));
+    const parts = [item.name, item.version].filter(Boolean);
+    $('uninstallConfirmMeta').textContent = ownerTag ? `${parts.join(' ')} (${ownerTag})` : parts.join(' ');
+    const locEl = $('uninstallConfirmLocation');
+    locEl.textContent = item.location || '';
+    locEl.hidden = !item.location;
+
+    const warns = [];
+    if (Array.isArray(item.used_by) && item.used_by.length > 0) {
+      warns.push(t('uninstall.warnUsedBy', { users: item.used_by.join(' / ') }));
+    }
+    if (item.id === 'wt') {
+      warns.push(t('uninstall.warnWT'));
+    }
+    if (item.requires_admin) {
+      warns.push(t('uninstall.warnAdmin'));
+    }
+    if (item.id === 'self') {
+      warns.push(t('uninstall.warnSelf'));
+    }
+    const warnEl = $('uninstallConfirmWarn');
+    warnEl.textContent = warns.join('\n');
+    warnEl.hidden = warns.length === 0;
+    confirmDlg.showModal();
+  };
+
+  const closeUninstallConfirm = () => {
+    if (state.busy) return;
+    pendingUninstallItem = null;
+    if (confirmDlg.open) confirmDlg.close();
+  };
+
   $('btnOpenUninstall').addEventListener('click', () => {
     if (state.busy) return;
-    resetUninstallAllConfirm();
     setUninstallNotice('');
     renderUninstallDialog();
     dlg.showModal();
   });
   $('btnCancelUninstall').addEventListener('click', () => {
     if (state.busy) return;
-    resetUninstallAllConfirm();
     dlg.close();
   });
   dlg.addEventListener('cancel', (e) => {
+    if (state.busy) e.preventDefault();
+  });
+  $('btnCloseUninstallConfirm').addEventListener('click', closeUninstallConfirm);
+  $('btnUninstallConfirmCancel').addEventListener('click', closeUninstallConfirm);
+  confirmDlg.addEventListener('cancel', (e) => {
     if (state.busy) {
       e.preventDefault();
       return;
     }
-    resetUninstallAllConfirm();
+    pendingUninstallItem = null;
+  });
+  $('btnUninstallConfirmOk').addEventListener('click', () => {
+    const item = pendingUninstallItem;
+    if (!item || state.busy) return;
+    pendingUninstallItem = null;
+    if (confirmDlg.open) confirmDlg.close();
+    runUninstallTarget(item);
   });
 
   const runUninstallTarget = async (item) => {
-    if (!item || !item.can_uninstall || state.busy) return;
-    resetUninstallAllConfirm();
+    if (!item || state.busy) return;
     setUninstallNotice('');
     await runLocalOp(t('status.uninstallingOne', { name: item.name }), async () => {
       try {
         const res = await apiPost('/api/uninstall', { target_id: item.id });
+        if (res.ok && res.self_exit) {
+          exiting = true;
+          const finalMsg = t('status.uninstalledAllExit');
+          setUninstallNotice('✓ ' + finalMsg, 'ok');
+          setStatus(finalMsg, 'ok', false);
+          setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
+          return;
+        }
         state.dirty = false;
         resetKeyVis();
         await refresh(true);
@@ -1825,42 +1875,6 @@
       }
     });
   };
-
-  const runUninstallAll = async () => {
-    if (state.busy || !state.summary?.can_full_uninstall) return;
-    if (!confirmAllArmed) {
-      confirmAllArmed = true;
-      $('btnUninstallAll').textContent = t('uninstall.allConfirmBtn');
-      confirmAllTimer = setTimeout(resetUninstallAllConfirm, 3000);
-      return;
-    }
-    resetUninstallAllConfirm();
-    setUninstallNotice(t('status.uninstallingAllNotice'), 'ok');
-    await runLocalOp(t('status.uninstallingAll'), async () => {
-      try {
-        const res = await apiPost('/api/uninstall', { all: true });
-        if (res.ok && res.self_exit) {
-          exiting = true;
-          const finalMsg = t('status.uninstalledAllExit');
-          setUninstallNotice('✓ ' + finalMsg, 'ok');
-          setStatus(finalMsg, 'ok', false);
-          setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
-          return;
-        }
-        state.dirty = false;
-        await refresh(false);
-        if (res.ok) {
-          dlg.close();
-          setStatus(t('status.uninstalledAllOk'), 'ok', false);
-        } else {
-          setUninstallNotice(res.title || res.error || t('status.uninstallFailed'), 'err');
-        }
-      } catch (e) {
-        setUninstallNotice(t('status.reqFailed', { msg: e.message }), 'err');
-      }
-    });
-  };
-  $('btnUninstallAll').addEventListener('click', runUninstallAll);
 
   $('btnRestartUpdate').addEventListener('click', async () => {
     if (state.busy || state.restarting) return;
@@ -1921,7 +1935,7 @@
   }
 
   window.addEventListener('focus', () => {
-    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
+    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
       refresh(false);
     }
   });

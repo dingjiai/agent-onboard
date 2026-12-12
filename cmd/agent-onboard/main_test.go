@@ -278,8 +278,14 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 					PathStore:        &mainMemPathStore{val: binDir},
 					MachinePathStore: &mainMemPathStore{},
 					ProxyOverride:    &direct,
-					EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
-					ExePathFn:        func() (string, error) { return installedExe, nil },
+					DetectOpts: &detect.Options{
+						LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+					},
+					DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+						return detect.AppxPackageInfo{}, false
+					},
+					EnvAuditFn: func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+					ExePathFn:  func() (string, error) { return installedExe, nil },
 					DeferredSelfDeleteFn: func(_, _, _ string) error {
 						if registeredHook == nil {
 							return errors.New("expected SetDeferredExitHook registered before runApp")

@@ -173,6 +173,7 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}
+	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentNode)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
@@ -181,6 +182,7 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	}); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}
+	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentNode, prevExtLoc)
 	ver := ""
 	if rt := st.Runtimes[catalog.ComponentNode]; rt != nil {
 		ver = rt.Version
@@ -188,6 +190,9 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	detail := i18n.T("便携版 Node.js 已就绪", "Portable Node.js is ready")
 	if ver != "" {
 		detail = i18n.Tf("就绪（%s）", "Ready (%s)", ver)
+	}
+	if cleanupWarn != "" {
+		detail += "；" + cleanupWarn
 	}
 	r.UI.OK("Node.js: " + detail)
 	return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Detail: detail}, nil
@@ -198,6 +203,7 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
 	}
+	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentAntigravityCLI)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	r.UI.Info(i18n.T("正在下载并校验 Antigravity CLI (agy)...", "Downloading and verifying Antigravity CLI (agy)..."))
@@ -212,8 +218,12 @@ func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
 	}
+	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentAntigravityCLI, prevExtLoc)
 	r.warnBinaryShadowing("agy", res.InstallDir, r.MachinePathStore, r.PathStore)
 	detail := i18n.Tf("就绪（%s）", "Ready (%s)", res.Version)
+	if cleanupWarn != "" {
+		detail += "；" + cleanupWarn
+	}
 	r.UI.OK("Antigravity CLI: " + detail)
 	return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Detail: detail}, nil
 }
@@ -223,6 +233,7 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
+	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentGit)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	gitInst := &install.GitInstaller{
@@ -234,11 +245,15 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	if err := gitInst.Install(ctx); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
+	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentGit, prevExtLoc)
 	ver := install.PinnedGitVersion
 	if rt := st.Runtimes[catalog.ComponentGit]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version
 	}
 	detail := i18n.Tf("便携版 Git 已就绪（%s）", "Portable Git ready (%s)", ver)
+	if cleanupWarn != "" {
+		detail += "；" + cleanupWarn
+	}
 	r.UI.OK(detail)
 	return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: true, Detail: detail}, nil
 }
@@ -248,6 +263,7 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
+	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentPwsh)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	pwshInst := &install.PwshInstaller{
@@ -259,11 +275,15 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 	if err := pwshInst.Install(ctx); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
+	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentPwsh, prevExtLoc)
 	ver := install.PinnedPwshVersion
 	if rt := st.Runtimes[catalog.ComponentPwsh]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version
 	}
 	detail := i18n.Tf("便携版 PowerShell 7 已就绪（%s）", "Portable PowerShell 7 ready (%s)", ver)
+	if cleanupWarn != "" {
+		detail += "；" + cleanupWarn
+	}
 	r.UI.OK(detail)
 	return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: true, Detail: detail}, nil
 }

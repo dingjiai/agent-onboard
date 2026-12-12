@@ -379,3 +379,135 @@ func TestBatch3DeferredSelfDeleteIncludesWV2Cleanup(t *testing.T) {
 		t.Fatalf("expected %q in extraEnv, got: %v", wantEnv, extraEnv)
 	}
 }
+
+func TestMatchWindowsRegistryEntryAndAntiDestruction(t *testing.T) {
+	root := t.TempDir()
+	nodeDir := filepath.Join(root, "nodejs")
+	gitDir := filepath.Join(root, "Git")
+	uninsExe := filepath.Join(gitDir, "unins000.exe")
+	for _, d := range []string{nodeDir, filepath.Join(gitDir, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(uninsExe, []byte("fake-inno"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. MSI Node.js matches both identity and InstallLocation.
+	nodeSpec, ok := matchWindowsRegistryEntry("node", filepath.Join(nodeDir, "node.exe"), regUninstallEntry{
+		HiveHKLM:         true,
+		SubKey:           "{12345678-1234-1234-1234-1234567890AB}",
+		DisplayName:      "Node.js",
+		InstallLocation:  nodeDir,
+		UninstallString:  "MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}",
+		WindowsInstaller: 1,
+	})
+	if !ok || nodeSpec.Kind != "msi" || !nodeSpec.NeedsAdmin || len(nodeSpec.Args) != 4 || nodeSpec.Args[1] != "{12345678-1234-1234-1234-1234567890AB}" {
+		t.Fatalf("unexpected MSI node match: ok=%v spec=%+v", ok, nodeSpec)
+	}
+
+	// 2. Inno Git matches Git_is1 with nested bin\bash.exe.
+	gitSpec, ok := matchWindowsRegistryEntry("git", filepath.Join(gitDir, "bin", "bash.exe"), regUninstallEntry{
+		HiveHKLM:             false,
+		SubKey:               "Git_is1",
+		DisplayName:          "Git",
+		Publisher:            "The Git Development Community",
+		InstallLocation:      gitDir,
+		QuietUninstallString: `"` + uninsExe + `" /VERYSILENT`,
+	})
+	if !ok || gitSpec.Kind != "inno" || gitSpec.NeedsAdmin || gitSpec.Exe != uninsExe {
+		t.Fatalf("unexpected Inno git match: ok=%v spec=%+v", ok, gitSpec)
+	}
+
+	// 3. Rejects mismatched InstallLocation and forged out-of-tree uninstaller path.
+	if _, ok := matchWindowsRegistryEntry("node", filepath.Join(root, "other", "node.exe"), regUninstallEntry{
+		SubKey:           "{12345678-1234-1234-1234-1234567890AB}",
+		DisplayName:      "Node.js",
+		InstallLocation:  nodeDir,
+		WindowsInstaller: 1,
+	}); ok {
+		t.Fatal("expected mismatched InstallLocation rejected")
+	}
+	forgedExe := filepath.Join(root, "evil.exe")
+	_ = os.WriteFile(forgedExe, []byte("evil"), 0o755)
+	if _, ok := matchWindowsRegistryEntry("git", filepath.Join(gitDir, "bin", "bash.exe"), regUninstallEntry{
+		SubKey:          "Git_is1",
+		DisplayName:     "Git",
+		InstallLocation: gitDir,
+		UninstallString: `"` + forgedExe + `"`,
+	}); ok {
+		t.Fatal("expected non-uninsXXX.exe / out-of-tree uninstaller rejected")
+	}
+
+	// 4. Unknown portable directory must NOT be deleted by UninstallExternalRuntime.
+	unknownDir := filepath.Join(root, "portable-node")
+	_ = os.MkdirAll(unknownDir, 0o755)
+	unknownBin := filepath.Join(unknownDir, "node.exe")
+	_ = os.WriteFile(unknownBin, []byte("keep-me"), 0o755)
+	if err := UninstallExternalRuntime(context.Background(), filepath.Join(root, "app"), "node", "Node.js", unknownBin, nil); err == nil {
+		t.Fatal("expected UserError refusing blind deletion of unknown runtime directory")
+	}
+	if _, err := os.Stat(unknownBin); err != nil {
+		t.Fatalf("unknown runtime file must remain untouched: %v", err)
+	}
+}
+
+func TestUninstallExternalNpmPackageAndSingleBinarySafety(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	extNpm := filepath.Join(root, "ext-npm")
+	codexPkgDir := filepath.Join(extNpm, "node_modules", "@openai", "codex")
+	otherPkgDir := filepath.Join(extNpm, "node_modules", "other-pkg")
+	for _, d := range []string{appHome, codexPkgDir, otherPkgDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codexCmd := filepath.Join(extNpm, "codex.cmd")
+	codexPS1 := filepath.Join(extNpm, "codex.ps1")
+	otherCmd := filepath.Join(extNpm, "other.cmd")
+	for _, f := range []string{codexCmd, codexPS1, otherCmd, filepath.Join(codexPkgDir, "package.json"), filepath.Join(otherPkgDir, "package.json")} {
+		if err := os.WriteFile(f, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Guard: refuses any path inside AppHome.
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@openai/codex", "codex", filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd"), "windows", nil); err == nil {
+		t.Fatal("expected AppHome path rejected by UninstallExternalNpmPackage")
+	}
+
+	// 2. Even with PATH empty (no npm binary available), surgical fallback removes @openai/codex + shims while keeping sibling packages!
+	t.Setenv("PATH", "")
+	if err := UninstallExternalNpmPackage(context.Background(), appHome, "@openai/codex", "codex", codexCmd, "windows", nil); err != nil {
+		t.Fatalf("UninstallExternalNpmPackage fallback failed: %v", err)
+	}
+	for _, gone := range []string{codexPkgDir, codexCmd, codexPS1} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, stat err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{otherPkgDir, otherCmd} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected sibling %s preserved, err=%v", kept, err)
+		}
+	}
+
+	// 3. Single-binary agy removal preserves sibling files in shared dir.
+	sharedBin := filepath.Join(root, "shared-bin")
+	_ = os.MkdirAll(sharedBin, 0o755)
+	agyExe := filepath.Join(sharedBin, "agy.exe")
+	keepExe := filepath.Join(sharedBin, "keep.exe")
+	_ = os.WriteFile(agyExe, []byte("agy"), 0o755)
+	_ = os.WriteFile(keepExe, []byte("keep"), 0o755)
+	if err := UninstallExternalSingleBinary(context.Background(), appHome, "agy", agyExe, "windows", nil); err != nil {
+		t.Fatalf("UninstallExternalSingleBinary failed: %v", err)
+	}
+	if _, err := os.Stat(agyExe); !os.IsNotExist(err) {
+		t.Fatalf("expected agy.exe removed, err=%v", err)
+	}
+	if _, err := os.Stat(keepExe); err != nil {
+		t.Fatalf("expected sibling keep.exe preserved, err=%v", err)
+	}
+}

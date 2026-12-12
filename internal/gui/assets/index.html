@@ -281,15 +281,34 @@
       <div class="dialog-head-row">
         <div class="dialog-head-main">
           <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除所选托管组件，不会删除工具本体；一键卸载全部将还原配置并清理退出。</p>
+          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">逐项点击并二次确认卸载；卸载工具本体前请先卸载由本软件安装的组件。</p>
         </div>
         <button type="button" class="dialog-close-btn" id="btnCancelUninstall" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
     <div class="uninstall-notice" id="uninstallNotice" hidden></div>
-    <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto"></section>
-    <footer style="padding-top:8px">
-      <button class="btn" data-variant="destructive" data-size="sm" id="btnUninstallAll" data-i18n="uninstall.allBtn">一键卸载全部</button>
+    <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:320px;overflow-y:auto"></section>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="uninstallConfirmDialog">
+  <div style="max-width:400px;width:88vw">
+    <header style="padding-bottom:6px">
+      <div class="dialog-head-row">
+        <div class="dialog-head-main"><h2 style="font-size:15px;margin:0" id="uninstallConfirmTitle">确认卸载</h2></div>
+        <button type="button" class="dialog-close-btn" id="btnCloseUninstallConfirm" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+      </div>
+    </header>
+    <section style="display:flex;flex-direction:column;gap:8px">
+      <div class="diag-kv">
+        <div class="diag-v" id="uninstallConfirmMeta"></div>
+        <div class="muted-xs" id="uninstallConfirmLocation" data-allow-copy style="word-break:break-all"></div>
+      </div>
+      <div class="uninstall-notice warn" id="uninstallConfirmWarn" hidden style="white-space:pre-line"></div>
+    </section>
+    <footer style="padding-top:10px;display:flex;justify-content:flex-end;gap:8px">
+      <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnUninstallConfirmCancel" data-i18n="uninstall.confirmCancel">取消</button>
+      <button type="button" class="btn" data-variant="destructive" data-size="sm" id="btnUninstallConfirmOk" data-i18n="uninstall.confirmOk">确认卸载</button>
     </footer>
   </div>
 </dialog>
