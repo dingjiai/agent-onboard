@@ -234,6 +234,7 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 		}
 		picked = choices[idx-1]
 	}
+	_, _ = e.ApplyPresetsBeforeLaunch(ctx, picked.clientID, true)
 	dir, launchErr := e.LaunchClient(ctx, picked.agentID, picked.clientID)
 	if launchErr != nil {
 		return false, launchErr

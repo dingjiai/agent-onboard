@@ -581,66 +581,166 @@ func (r *Runner) defaultLoginExec(ctx context.Context, bin string, args, env []s
 	return cmd.Run()
 }
 
-// StopCodexDaemonBestEffort silently stops any lingering Codex CLI v0.157+ background
-// app-server daemon (`codex app-server daemon stop`) with a 3s timeout and no console window
-// so updated config.toml / auth.json credentials take effect immediately on next launch.
-// Missing binaries, older CLI versions, or non-running daemons are silently ignored.
-func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context) {
+func hasCodexDaemonArtifacts(codexHome string) bool {
+	home := strings.TrimSpace(codexHome)
+	if home == "" {
+		return true
+	}
+	paths := []string{
+		filepath.Join(home, "app-server-daemon", "daemon.pid"),
+		filepath.Join(home, "app-server-daemon", "app-server.pid"),
+		filepath.Join(home, "app-server-control", "app-server-control.sock"),
+	}
+	for _, p := range paths {
+		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWindowsAppsReparseStub(path string, info os.FileInfo) bool {
+	if info == nil || info.Size() != 0 || info.Mode()&os.ModeIrregular == 0 {
+		return false
+	}
+	parts := strings.Split(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(path)), `\`, "/"), "/")
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "windowsapps" {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveCodexBinFromEnv(binaryName, targetOS string, env []string) string {
+	name := strings.TrimSpace(binaryName)
+	if name == "" {
+		return ""
+	}
+	isWin := strings.EqualFold(strings.TrimSpace(targetOS), "windows")
+	sep := string(os.PathListSeparator)
+	if isWin {
+		sep = ";"
+	}
+	var pathVal string
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(strings.TrimSpace(k), "PATH") {
+			pathVal = v
+			break
+		}
+	}
+	if strings.TrimSpace(pathVal) == "" {
+		return ""
+	}
+	names := []string{name}
+	if isWin {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".exe", ".cmd", ".bat", ".com":
+		case "":
+			names = []string{name + ".exe", name + ".cmd", name + ".bat"}
+		default:
+			names = []string{name, name + ".exe", name + ".cmd", name + ".bat"}
+		}
+	}
+	seen := map[string]struct{}{}
+	for _, rawDir := range strings.Split(pathVal, sep) {
+		dir := strings.TrimSpace(strings.Trim(strings.TrimSpace(rawDir), `"`))
+		if dir == "" {
+			continue
+		}
+		for _, n := range names {
+			clean := filepath.Clean(filepath.Join(dir, n))
+			key := clean
+			if isWin {
+				key = strings.ToLower(clean)
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			info, err := os.Stat(clean)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if info.Size() == 0 && info.Mode().IsRegular() {
+				continue
+			}
+			if isWin {
+				if isWindowsAppsReparseStub(clean, info) {
+					continue
+				}
+			} else if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+				continue
+			}
+			return clean
+		}
+	}
+	return ""
+}
+
+// StopCodexDaemonBestEffort synchronously stops any lingering Codex CLI v0.157+ background
+// app-server daemon (`codex app-server daemon stop`) with a bounded 6s timeout and no console
+// window so updated config.toml / auth.json credentials take effect immediately on next launch.
+// When no daemon state artifacts exist under codexHome (production path), it returns in 0ms.
+func (r *Runner) StopCodexDaemonBestEffort(ctx context.Context, codexHome string) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if r.DaemonStopFn == nil && strings.TrimSpace(codexHome) != "" && !hasCodexDaemonArtifacts(codexHome) {
+		return
 	}
 	codexAdapter, err := r.lookupAgent(catalog.ComponentCodexCLI)
 	if err != nil || codexAdapter == nil {
 		return
 	}
 
-	stop := func(parent context.Context) {
-		stopCtx, cancel := context.WithTimeout(parent, 3*time.Second)
-		defer cancel()
+	targetOS := r.targetOS()
+	var extraPaths []string
+	if strings.TrimSpace(r.AppHome) != "" {
+		agentDir := r.managedInstallDirForAdapter(codexAdapter)
+		if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
+			agentDir = filepath.Join(agentDir, "bin")
+		}
+		for _, p := range []string{agentDir, install.NodeBinDir(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)} {
+			if strings.TrimSpace(p) != "" {
+				extraPaths = append(extraPaths, p)
+			}
+		}
+	}
+	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: targetOS, ExtraPaths: extraPaths})
 
-		det := r.DetectAgentForWorkspace(stopCtx, codexAdapter)
+	var bin string
+	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+		det := r.DetectAgentForWorkspace(probeCtx, codexAdapter)
+		probeCancel()
 		if det == nil || !det.Installed {
 			return
 		}
-		targetOS := r.targetOS()
-		var extraPaths []string
-		if strings.TrimSpace(r.AppHome) != "" {
-			agentDir := r.managedInstallDirForAdapter(codexAdapter)
-			if !strings.EqualFold(targetOS, "windows") && agentDir != "" {
-				agentDir = filepath.Join(agentDir, "bin")
-			}
-			for _, p := range []string{agentDir, install.NodeBinDir(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)} {
-				if strings.TrimSpace(p) != "" {
-					extraPaths = append(extraPaths, p)
-				}
-			}
-		}
-		env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: targetOS, ExtraPaths: extraPaths})
-		bin := strings.TrimSpace(det.Location)
+		bin = strings.TrimSpace(det.Location)
 		if bin == "" {
 			bin = strings.TrimSpace(codexAdapter.Meta().BinaryName)
 		}
-		if bin == "" {
-			return
-		}
-		args := []string{"app-server", "daemon", "stop"}
-		if r.DaemonStopFn != nil {
-			_ = r.DaemonStopFn(stopCtx, bin, args, env)
-			return
-		}
-		cmd, prepErr := cmdutil.PrepareCommandWithBaseEnv(stopCtx, bin, args, env, nil)
-		if prepErr != nil {
-			return
-		}
-		applyHiddenWindowAttr(cmd)
-		cmd.Stdout = io.Discard
-		cmd.Stderr = io.Discard
-		_ = cmdutil.Run(cmd)
+	} else {
+		bin = resolveCodexBinFromEnv(codexAdapter.Meta().BinaryName, targetOS, env)
 	}
-
-	if r.DaemonStopFn != nil {
-		stop(ctx)
+	if bin == "" {
 		return
 	}
-	go stop(context.Background())
+
+	stopCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	args := []string{"app-server", "daemon", "stop"}
+	if r.DaemonStopFn != nil {
+		_ = r.DaemonStopFn(stopCtx, bin, args, env)
+		return
+	}
+	cmd, prepErr := cmdutil.PrepareCommandWithBaseEnv(stopCtx, bin, args, env, nil)
+	if prepErr != nil {
+		return
+	}
+	applyHiddenWindowAttr(cmd)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	_ = cmdutil.Run(cmd)
 }

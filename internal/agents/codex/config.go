@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -149,6 +150,24 @@ func (w *CodexWriter) PresetItems(targetOS, locale string, prefs map[string]bool
 	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
 }
 
+const retiredWSLSetupPresetKey = "windows_wsl_setup_acknowledged"
+
+func retireDeprecatedCodexPresets(doc map[string]any, pRes *config.PresetSyncResult) {
+	if pRes == nil || !slices.Contains(pRes.Managed, retiredWSLSetupPresetKey) {
+		return
+	}
+	if doc != nil && config.DeleteMapPath(doc, []string{retiredWSLSetupPresetKey}) {
+		pRes.Modified = true
+	}
+	filtered := make([]string, 0, len(pRes.Managed))
+	for _, tok := range pRes.Managed {
+		if tok != retiredWSLSetupPresetKey {
+			filtered = append(filtered, tok)
+		}
+	}
+	pRes.Managed = filtered
+}
+
 func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -167,6 +186,7 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 	if err != nil {
 		return nil, err
 	}
+	retireDeprecatedCodexPresets(doc, &pRes)
 	if !pRes.Modified {
 		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: pRes.Managed}, nil
 	}
@@ -231,6 +251,7 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) ([]byte, []strin
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	retireDeprecatedCodexPresets(doc, &pRes)
 	out, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err

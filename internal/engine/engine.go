@@ -518,13 +518,19 @@ func (e *Engine) stopCodexDaemonIfNeeded(ctx context.Context, adapter agent.Adap
 	if adapter == nil || authScopeForAdapter(adapter) != catalog.AuthScopeCodex {
 		return
 	}
+	override := strings.TrimSpace(agent.ResolveConfigHomeOverride(e.AgentHomes, e.AgentHomeRoot, adapter.Meta().ID))
 	// Host-machine protection (testing hygiene): when Codex config home is redirected
-	// to an isolated test directory (via AgentHomes / AgentHomeRoot) and no DaemonStopFn
-	// mock is injected, never shell out to the host machine's real `codex` daemon.
-	if e.DaemonStopFn == nil && strings.TrimSpace(agent.ResolveConfigHomeOverride(e.AgentHomes, e.AgentHomeRoot, catalog.ComponentCodexCLI)) != "" {
+	// to an isolated test directory (via AgentHomes / AgentHomeRoot / ConfigWriterFn) and
+	// no DaemonStopFn mock is injected, never shell out to the host machine's real `codex` daemon.
+	if e.DaemonStopFn == nil && (override != "" || e.ConfigWriterFn != nil) {
 		return
 	}
-	e.launchRunner().StopCodexDaemonBestEffort(ctx)
+	codexHome, _ := adapter.ConfigHome(agent.RuntimeDeps{
+		AppHome:            e.AppHome,
+		TargetOS:           e.resolvedTargetOS(),
+		ConfigHomeOverride: override,
+	})
+	e.launchRunner().StopCodexDaemonBestEffort(ctx, codexHome)
 }
 
 func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions) (*config.WriteResult, error) {

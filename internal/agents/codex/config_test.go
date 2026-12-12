@@ -312,3 +312,166 @@ func TestCodexPresetsDottedWorkspaceAndSandboxPreservation(t *testing.T) {
 		t.Fatalf("expected user elevated sandbox intact after Restore: %s", string(restored))
 	}
 }
+
+func TestCodexRetiredWSLSetupPresetSelfHealingAndRestoreIdempotency(t *testing.T) {
+	rules := DefaultRules()
+	if len(rules) != 6 {
+		t.Fatalf("expected 6 Codex DefaultRules after retiring windows_wsl_setup_acknowledged, got %d", len(rules))
+	}
+	for _, r := range rules {
+		if r.Key == retiredWSLSetupPresetKey {
+			t.Fatalf("DefaultRules must not contain retired key %q", retiredWSLSetupPresetKey)
+		}
+	}
+
+	t.Run("apply_presets_retires_managed_key_and_preserves_user_authored", func(t *testing.T) {
+		// 1. Managed legacy key from v0.2.10 is removed and stripped from ManagedPresets.
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows",
+			Locale:   "zh-CN",
+			Managed:  []string{retiredWSLSetupPresetKey},
+		})
+		if err != nil {
+			t.Fatalf("ApplyPresets: %v", err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, configFileName))
+		doc, _ := config.ParseTOMLDoc(raw, configFileName)
+		if _, exists, _ := config.GetMapPath(doc, []string{retiredWSLSetupPresetKey}); exists {
+			t.Fatalf("expected managed %s deleted, got:\n%s", retiredWSLSetupPresetKey, string(raw))
+		}
+		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) {
+			t.Fatalf("expected %s stripped from ManagedPresets, got %v", retiredWSLSetupPresetKey, res.ManagedPresets)
+		}
+
+		// 2. User-authored key (not in Managed) is preserved untouched.
+		userDir := t.TempDir()
+		uw := NewCodexWriter(userDir)
+		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uw.ApplyPresets(config.PresetSyncOptions{
+			TargetOS: "windows",
+			Locale:   "zh-CN",
+		}); err != nil {
+			t.Fatalf("ApplyPresets user-authored: %v", err)
+		}
+		uRaw, _ := os.ReadFile(filepath.Join(userDir, configFileName))
+		uDoc, _ := config.ParseTOMLDoc(uRaw, configFileName)
+		if v, exists, _ := config.GetMapPath(uDoc, []string{retiredWSLSetupPresetKey}); !exists || v != true {
+			t.Fatalf("user-authored %s must be preserved, got (%v, %v):\n%s", retiredWSLSetupPresetKey, v, exists, string(uRaw))
+		}
+	})
+
+	t.Run("write_retires_managed_key_and_preserves_user_authored", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewCodexWriter(dir)
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.Write(config.WriteOptions{
+			BaseURL:        "https://relay.example.com/v1",
+			APIKey:         "sk-retire-test",
+			Model:          "gpt-5.4",
+			TargetOS:       "windows",
+			ManagedPresets: []string{retiredWSLSetupPresetKey},
+		})
+		if err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, configFileName))
+		doc, _ := config.ParseTOMLDoc(raw, configFileName)
+		if _, exists, _ := config.GetMapPath(doc, []string{retiredWSLSetupPresetKey}); exists {
+			t.Fatalf("expected Write to delete managed %s:\n%s", retiredWSLSetupPresetKey, string(raw))
+		}
+		if slices.Contains(res.ManagedPresets, retiredWSLSetupPresetKey) {
+			t.Fatalf("expected Write to strip %s from ManagedPresets, got %v", retiredWSLSetupPresetKey, res.ManagedPresets)
+		}
+
+		// User-authored key not in ManagedPresets stays intact on Write.
+		userDir := t.TempDir()
+		uw := NewCodexWriter(userDir)
+		if err := os.WriteFile(filepath.Join(userDir, configFileName), []byte("windows_wsl_setup_acknowledged = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uw.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com/v1",
+			APIKey:   "sk-keep-user-test",
+			Model:    "gpt-5.4",
+			TargetOS: "windows",
+		}); err != nil {
+			t.Fatalf("Write user-authored: %v", err)
+		}
+		uRaw, _ := os.ReadFile(filepath.Join(userDir, configFileName))
+		uDoc, _ := config.ParseTOMLDoc(uRaw, configFileName)
+		if v, exists, _ := config.GetMapPath(uDoc, []string{retiredWSLSetupPresetKey}); !exists || v != true {
+			t.Fatalf("Write must preserve user-authored %s, got (%v, %v):\n%s", retiredWSLSetupPresetKey, v, exists, string(uRaw))
+		}
+	})
+
+	t.Run("restore_idempotent_after_self_healing_existing_and_newly_created_files", func(t *testing.T) {
+		for _, origExisted := range []bool{true, false} {
+			dir := t.TempDir()
+			w := NewCodexWriter(dir)
+			cfgPath := filepath.Join(dir, configFileName)
+			var origBytes []byte
+			if origExisted {
+				origBytes = []byte("approval_policy = \"on-request\"\n")
+				if err := os.WriteFile(cfgPath, origBytes, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Simulate v0.2.10 first-touch commit recording CreatedPaths with windows_wsl_setup_acknowledged.
+			v0210Content := "windows_wsl_setup_acknowledged = true\n"
+			if origExisted {
+				v0210Content = string(origBytes) + v0210Content
+			}
+			if _, err := config.CommitFiles(config.CommitRequest{
+				ClientDisplayName: "Codex",
+				BackupDir:         filepath.Join(dir, config.BackupDirName),
+				Files: []config.StagedWrite{{
+					Key:          configFileName,
+					TargetPath:   cfgPath,
+					Scope:        config.ScopeConfigHome,
+					OrigData:     origBytes,
+					OrigExisted:  origExisted,
+					NewData:      []byte(v0210Content),
+					CreatedPaths: [][]string{{retiredWSLSetupPresetKey}},
+				}},
+			}); err != nil {
+				t.Fatalf("simulate v0.2.10 CommitFiles (origExisted=%v): %v", origExisted, err)
+			}
+
+			// New version self-heals and deletes windows_wsl_setup_acknowledged.
+			if _, err := w.ApplyPresets(config.PresetSyncOptions{
+				TargetOS: "windows",
+				Locale:   "zh-CN",
+				Managed:  []string{retiredWSLSetupPresetKey},
+			}); err != nil {
+				t.Fatalf("ApplyPresets self-heal (origExisted=%v): %v", origExisted, err)
+			}
+
+			// Restore must succeed cleanly and restore exact pre-onboard state.
+			if err := w.Restore(config.RestoreOptions{}); err != nil {
+				t.Fatalf("Restore after self-heal (origExisted=%v) failed: %v", origExisted, err)
+			}
+			if origExisted {
+				got, err := os.ReadFile(cfgPath)
+				if err != nil {
+					t.Fatalf("expected original config.toml restored: %v", err)
+				}
+				if string(got) != string(origBytes) {
+					t.Fatalf("restored config.toml = %q, want %q", string(got), string(origBytes))
+				}
+			} else {
+				if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+					t.Fatalf("expected newly created config.toml removed on Restore, stat err=%v", err)
+				}
+			}
+		}
+	})
+}

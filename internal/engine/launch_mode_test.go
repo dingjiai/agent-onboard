@@ -4,13 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
 func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
@@ -143,5 +146,61 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	// 7. Verify CodexWriter state stayed clean and isolated inside TempDir.
 	if st, err := codex.NewCodexWriter(codexHome).InspectAuth(); err != nil || st.State != config.CredAPIKey {
 		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
+	}
+
+	// 8. End-to-end v0.2.10 self-healing on plain official_oauth launch:
+	// seed official_oauth state with legacy windows_wsl_setup_acknowledged=true + managed token,
+	// then verify LaunchTargetWithMode removes the key, clears the token, synchronously stops daemon
+	// BEFORE invoking LaunchWorkspaceFn, and launches once.
+	if _, err := eng.ActivateOfficialAuth(context.Background(), "codex-cli"); err != nil {
+		t.Fatalf("ActivateOfficialAuth for self-heal setup: %v", err)
+	}
+	curCfgRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), append([]byte("windows_wsl_setup_acknowledged = true\n"), curCfgRaw...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.Load(eng.AppHome, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := append(st.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged")
+	st.SetScopeManagedPresets(catalog.AuthScopeCodex, managed)
+	if err := state.Save(eng.AppHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonStops, launchedCount = 0, 0
+	stopsSeenAtLaunch := -1
+	eng.LaunchWorkspaceFn = func(WorkspaceLaunchRequest) error {
+		stopsSeenAtLaunch = daemonStops
+		launchedCount++
+		return nil
+	}
+	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || switched {
+		t.Fatalf("LaunchTargetWithMode(oauth) self-heal: switched=%v err=%v", switched, err)
+	}
+	if daemonStops != 1 || launchedCount != 1 || stopsSeenAtLaunch != 1 {
+		t.Fatalf("expected synchronous daemon stop BEFORE launch: stops=%d launches=%d stopsSeenAtLaunch=%d", daemonStops, launchedCount, stopsSeenAtLaunch)
+	}
+	healedRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	healedDoc, err := config.ParseTOMLDoc(healedRaw, "config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, _ := config.GetMapPath(healedDoc, []string{"windows_wsl_setup_acknowledged"}); exists {
+		t.Fatalf("expected windows_wsl_setup_acknowledged removed from config.toml:\n%s", string(healedRaw))
+	}
+	stAfter, err := state.Load(eng.AppHome, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(stAfter.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged") {
+		t.Fatalf("expected windows_wsl_setup_acknowledged removed from state.json ManagedPresets, got %v", stAfter.ScopeManagedPresets(catalog.AuthScopeCodex))
 	}
 }

@@ -92,18 +92,6 @@ func DefaultRules() []config.DefaultRule {
 			Tier:              1,
 		},
 		{
-			Key:          "windows_wsl_setup_acknowledged",
-			DisplayKey:   "windows_wsl_setup_acknowledged",
-			FileKey:      configFileName,
-			Path:         []string{"windows_wsl_setup_acknowledged"},
-			Value:        true,
-			ValuePreview: "true",
-			DescZH:       "跳过 Windows 原生环境下的 WSL 安装引导弹窗，直接开始使用。",
-			DescEN:       "Dismiss the first-run Windows WSL setup recommendation prompt.",
-			Tier:         2,
-			TargetOS:     "windows",
-		},
-		{
 			Key:          "notice.hide_world_writable_warning",
 			DisplayKey:   "notice.hide_world_writable_warning",
 			FileKey:      configFileName,
