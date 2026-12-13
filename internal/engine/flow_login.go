@@ -222,7 +222,7 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 			Fix:   []string{i18n.T("请在交互式终端中运行 `agent-onboard login`，或在自动化脚本中使用 `--prepare-only` 仅清理冲突配置。", "Run `agent-onboard login` in an interactive terminal, or pass `--prepare-only` in automation to only clear conflicting configs.")},
 		}
 	}
-	if e.UI.IsTTY() && !opts.DeviceAuth && !opts.PrepareOnly && strings.EqualFold(targetID, "codex") {
+	if e.UI.IsTTY() && !opts.DeviceAuth && !opts.PrepareOnly && targetID == catalog.ComponentCodexCLI {
 		e.UI.Println(i18n.T("\n请选择 Codex 登录方式：[1] 浏览器授权（默认）   [2] 设备码 (--device-auth)   [0] 取消", "\nSelect Codex login mode: [1] Browser OAuth (default)   [2] Device Auth (--device-auth)   [0] Cancel"))
 		raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
 		if pErr != nil || strings.TrimSpace(raw) == "0" {

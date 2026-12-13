@@ -250,6 +250,16 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
+	if r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, catalog.ComponentGit); pr.Installed && pr.Managed &&
+			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(install.PinnedGitVersion) {
+			ver := catalog.NormalizeVersion(pr.Version)
+			detail := i18n.Tf("便携版 Git 已是最新版本（%s）", "Portable Git is already up to date (%s)", ver)
+			r.warnBinaryShadowing("git", install.GitCmdDir(r.AppHome), r.MachinePathStore, r.userPathStore())
+			r.UI.OK(detail)
+			return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: true, Skipped: true, Detail: detail}, nil
+		}
+	}
 	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentGit)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
@@ -263,6 +273,7 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
 	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentGit, prevExtLoc)
+	r.warnBinaryShadowing("git", install.GitCmdDir(r.AppHome), r.MachinePathStore, r.userPathStore())
 	ver := install.PinnedGitVersion
 	if rt := st.Runtimes[catalog.ComponentGit]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version
@@ -280,6 +291,16 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
+	if r.ProbeComponentFn != nil {
+		if pr := r.ProbeComponentFn(ctx, catalog.ComponentPwsh); pr.Installed && pr.Managed &&
+			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(install.PinnedPwshVersion) {
+			ver := catalog.NormalizeVersion(pr.Version)
+			detail := i18n.Tf("便携版 PowerShell 7 已是最新版本（%s）", "Portable PowerShell 7 is already up to date (%s)", ver)
+			r.warnBinaryShadowing("pwsh", install.RuntimeDir(r.AppHome, "pwsh"), r.MachinePathStore, r.userPathStore())
+			r.UI.OK(detail)
+			return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: true, Skipped: true, Detail: detail}, nil
+		}
+	}
 	prevExtLoc := r.probeExternalLocation(ctx, catalog.ComponentPwsh)
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
@@ -293,6 +314,7 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
 	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentPwsh, prevExtLoc)
+	r.warnBinaryShadowing("pwsh", install.RuntimeDir(r.AppHome, "pwsh"), r.MachinePathStore, r.userPathStore())
 	ver := install.PinnedPwshVersion
 	if rt := st.Runtimes[catalog.ComponentPwsh]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version

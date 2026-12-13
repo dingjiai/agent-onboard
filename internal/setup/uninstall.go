@@ -198,10 +198,12 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 	hasManagedDir := false
 	if mdir, ok := r.HasManagedInstallDirOnDisk(adapter); ok {
 		hasManagedDir = true
-		tg := st.EnsureTarget(targetID)
-		tg.ManagedInstall = true
-		if strings.TrimSpace(tg.InstallDir) == "" {
-			tg.InstallDir = mdir
+		if st != nil {
+			tg := st.EnsureTarget(targetID)
+			tg.ManagedInstall = true
+			if strings.TrimSpace(tg.InstallDir) == "" {
+				tg.InstallDir = mdir
+			}
 		}
 	}
 	if hasManagedDir || (st != nil && st.HasManagedTarget(targetID)) {
@@ -213,80 +215,48 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 	return nil
 }
 
-// UninstallAgentTargetWithTeardown removes a target and tears down AppHome if no other targets remain.
-func (r *Runner) UninstallAgentTargetWithTeardown(ctx context.Context, st *state.State, targetID string, adapter agent.Adapter) (bool, error) {
-	if adapter != nil && adapter.Meta().Kind == catalog.TargetKindApp && st.Targets[targetID] != nil && st.Targets[targetID].ManagedInstall {
-		if err := r.uninstallStoreComponent(ctx, st, targetID, "", false, false); err != nil {
-			return false, err
+// UninstallAllManagedBinariesAndRuntimes performs Stage 2 of full teardown:
+// validates containment fences, removes managed Store apps, managed agents/* and runtimes/*
+// without yet deleting state.json, profiles, logs, bin, or scheduling deferred self-delete.
+func (r *Runner) UninstallAllManagedBinariesAndRuntimes(ctx context.Context, st *state.State) error {
+	if err := install.ValidateCleanUninstallTargets(r.AppHome, st); err != nil {
+		return err
+	}
+	if st != nil {
+		if tg := st.Targets[catalog.ComponentCodexApp]; tg != nil && tg.ManagedInstall {
+			if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentCodexApp, "", false, false); err != nil {
+				return err
+			}
+			if r.UI != nil {
+				r.UI.OK(i18n.T("已卸载受管 Codex App（桌面端）。", "Uninstalled managed Codex App (Desktop)."))
+			}
+		}
+		if st.Runtimes[catalog.ComponentWT] != nil {
+			if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentWT, "", true, false); err != nil {
+				return err
+			}
+			if r.UI != nil {
+				r.UI.OK(i18n.T("已卸载受管 Windows Terminal。", "Uninstalled managed Windows Terminal."))
+			}
 		}
 	}
-	if !HasOtherTargetInState(st, targetID) && r.UI != nil {
+	return install.UninstallAllManagedBinariesAndRuntimes(r.AppHome, st, r.uninstallInstallOpts())
+}
+
+// FinalizeCleanTeardown performs Stage 3 of full teardown:
+// closes any open diagnostic logger and removes remaining profiles/cache/logs/state.json/PATH/bin
+// (or schedules deferred self-deletion when running from managed bin).
+func (r *Runner) FinalizeCleanTeardown(ctx context.Context, st *state.State) error {
+	if r.UI != nil {
 		r.UI.CloseLogger()
 	}
-	return install.UninstallTarget(ctx, r.AppHome, targetID, st, r.uninstallInstallOpts())
+	return install.FinalizeCleanTeardown(ctx, r.AppHome, st, r.uninstallInstallOpts())
 }
 
 // CleanTeardownAll removes all managed Store apps, runtimes, CLIs, AppHome, and user PATH entries.
 func (r *Runner) CleanTeardownAll(ctx context.Context, st *state.State) error {
-	if tg := st.Targets[catalog.ComponentCodexApp]; tg != nil && tg.ManagedInstall {
-		if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentCodexApp, "", false, false); err != nil {
-			return err
-		}
-		r.UI.OK(i18n.T("已卸载受管 Codex App（桌面端）。", "Uninstalled managed Codex App (Desktop)."))
+	if err := r.UninstallAllManagedBinariesAndRuntimes(ctx, st); err != nil {
+		return err
 	}
-	if st.Runtimes[catalog.ComponentWT] != nil {
-		if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentWT, "", true, false); err != nil {
-			return err
-		}
-		r.UI.OK(i18n.T("已卸载受管 Windows Terminal。", "Uninstalled managed Windows Terminal."))
-	}
-	if r.UI != nil {
-		r.UI.CloseLogger()
-	}
-	return install.CleanUninstallWithOptions(ctx, r.AppHome, st, r.uninstallInstallOpts())
-}
-
-// PreserveSiblingAuthScopeBackup migrates BackupDir and ConfigHome metadata in state.json
-// from a target being uninstalled to any remaining managed sibling sharing the same AuthScope.
-func PreserveSiblingAuthScopeBackup(st *state.State, removingTargetID, authScope string) {
-	if st == nil || strings.TrimSpace(authScope) == "" {
-		return
-	}
-	src := st.Targets[removingTargetID]
-	if src == nil || (strings.TrimSpace(src.BackupDir) == "" && strings.TrimSpace(src.ConfigHome) == "") {
-		return
-	}
-	for id, sib := range st.Targets {
-		if id == removingTargetID || sib == nil {
-			continue
-		}
-		sibScope := strings.TrimSpace(sib.AuthScope)
-		if sibScope == "" {
-			if rec, ok := catalog.GetTargetRecipe(id); ok {
-				sibScope = rec.AuthScope
-			}
-		}
-		if !strings.EqualFold(sibScope, authScope) {
-			continue
-		}
-		if strings.TrimSpace(sib.BackupDir) == "" && strings.TrimSpace(src.BackupDir) != "" {
-			sib.BackupDir = src.BackupDir
-		}
-		if strings.TrimSpace(sib.ConfigHome) == "" && strings.TrimSpace(src.ConfigHome) != "" {
-			sib.ConfigHome = src.ConfigHome
-		}
-	}
-}
-
-// HasOtherTargetInState reports whether any managed target other than removingID remains in state.
-func HasOtherTargetInState(st *state.State, removingID string) bool {
-	if st == nil {
-		return false
-	}
-	for id, tg := range st.Targets {
-		if tg != nil && id != removingID {
-			return true
-		}
-	}
-	return false
+	return r.FinalizeCleanTeardown(ctx, st)
 }

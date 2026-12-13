@@ -21,6 +21,7 @@ func TestChooseWindowsPathRegType(t *testing.T) {
 		name       string
 		origType   uint32
 		origExists bool
+		origValue  string
 		value      string
 		want       uint32
 	}{
@@ -28,20 +29,31 @@ func TestChooseWindowsPathRegType(t *testing.T) {
 			name:       "existing_REG_SZ_without_percent_preserves_REG_SZ",
 			origType:   registry.SZ,
 			origExists: true,
+			origValue:  `C:\Tools`,
 			value:      `C:\Users\Alice\bin;C:\Tools`,
 			want:       registry.SZ,
 		},
 		{
-			name:       "existing_REG_SZ_with_percent_upgrades_to_EXPAND_SZ",
+			name:       "existing_REG_SZ_with_new_env_var_upgrades_to_EXPAND_SZ",
 			origType:   registry.SZ,
 			origExists: true,
+			origValue:  `C:\Tools`,
 			value:      `%LOCALAPPDATA%\agent-onboard\node;C:\Tools`,
 			want:       registry.EXPAND_SZ,
+		},
+		{
+			name:       "existing_REG_SZ_with_preexisting_literal_percent_var_preserves_REG_SZ",
+			origType:   registry.SZ,
+			origExists: true,
+			origValue:  `%FOO%\bar;C:\Tools`,
+			value:      `C:\Users\Alice\bin;%FOO%\bar;C:\Tools`,
+			want:       registry.SZ,
 		},
 		{
 			name:       "existing_EXPAND_SZ_stays_EXPAND_SZ",
 			origType:   registry.EXPAND_SZ,
 			origExists: true,
+			origValue:  `C:\Tools`,
 			value:      `C:\Users\Alice\bin;C:\Tools`,
 			want:       registry.EXPAND_SZ,
 		},
@@ -49,6 +61,7 @@ func TestChooseWindowsPathRegType(t *testing.T) {
 			name:       "missing_value_defaults_to_EXPAND_SZ",
 			origType:   0,
 			origExists: false,
+			origValue:  "",
 			value:      `C:\Users\Alice\bin`,
 			want:       registry.EXPAND_SZ,
 		},
@@ -56,9 +69,9 @@ func TestChooseWindowsPathRegType(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := chooseWindowsPathRegType(tc.origType, tc.origExists, tc.value); got != tc.want {
-				t.Fatalf("chooseWindowsPathRegType(%d, %v, %q) = %d, want %d",
-					tc.origType, tc.origExists, tc.value, got, tc.want)
+			if got := chooseWindowsPathRegType(tc.origType, tc.origExists, tc.origValue, tc.value); got != tc.want {
+				t.Fatalf("chooseWindowsPathRegType(%d, %v, %q, %q) = %d, want %d",
+					tc.origType, tc.origExists, tc.origValue, tc.value, got, tc.want)
 			}
 		})
 	}
@@ -182,19 +195,19 @@ func TestChooseWindowsPathRegTypeLiteralPercentAndExpandRegistryPathList(t *test
 		`C:\Users\alice\50%\tools;C:\Users\alice\75%\bin`,
 	}
 	for _, val := range literalPercentCases {
-		if got := chooseWindowsPathRegType(registry.SZ, true, val); got != registry.SZ {
+		if got := chooseWindowsPathRegType(registry.SZ, true, "", val); got != registry.SZ {
 			t.Fatalf("literal '%%' value %q upgraded REG_SZ to %d; expected registry.SZ (%d)", val, got, registry.SZ)
 		}
 	}
 
-	// Well-formed %VAR% references inside a single entry DO upgrade REG_SZ -> REG_EXPAND_SZ.
+	// Well-formed %VAR% references inside a newly added entry DO upgrade REG_SZ -> REG_EXPAND_SZ.
 	envVarCases := []string{
 		`%LOCALAPPDATA%\agent-onboard\bin;C:\Tools`,
 		`C:\Users\100%dev\%TEMP%\bin`,
 		`%ProgramFiles(x86)%\Vendor\Bin`,
 	}
 	for _, val := range envVarCases {
-		if got := chooseWindowsPathRegType(registry.SZ, true, val); got != registry.EXPAND_SZ {
+		if got := chooseWindowsPathRegType(registry.SZ, true, `C:\Tools`, val); got != registry.EXPAND_SZ {
 			t.Fatalf("env-var value %q got type %d, expected registry.EXPAND_SZ (%d)", val, got, registry.EXPAND_SZ)
 		}
 	}

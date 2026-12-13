@@ -14,6 +14,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/provider"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -367,7 +368,7 @@ func classifyStageBError(err error, secrets []string) (statusCode int, summary s
 		default:
 			summary = err.Error()
 		}
-		return statusCode, ui.ScrubLogText(summary, secrets...), quotaLikely
+		return statusCode, redact.ScrubLogText(summary, secrets...), quotaLikely
 	}
 	var ue *ui.UserError
 	if errors.As(err, &ue) && ue != nil {
@@ -375,9 +376,9 @@ func classifyStageBError(err error, secrets []string) (statusCode int, summary s
 		if msg == "" {
 			msg = strings.TrimSpace(ue.Title)
 		}
-		scrubbed := ui.ScrubLogText(msg, secrets...)
+		scrubbed := redact.ScrubLogText(msg, secrets...)
 		return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
 	}
-	scrubbed := ui.ScrubLogText(strings.TrimSpace(err.Error()), secrets...)
+	scrubbed := redact.ScrubLogText(strings.TrimSpace(err.Error()), secrets...)
 	return 0, scrubbed, provider.IsQuotaLikelyError(0, scrubbed)
 }

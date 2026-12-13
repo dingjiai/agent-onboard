@@ -43,3 +43,48 @@ func TestLookupEffectiveEnvRespectsExplicitEmptyProcessEnv(t *testing.T) {
 		t.Fatalf("LookupEffectiveEnv(AO_TEST_LOOKUP_ENV) = %q, want hello-world", got)
 	}
 }
+
+func TestBuildAppxPSFilter(t *testing.T) {
+	t.Run("exact_name_with_excludes", func(t *testing.T) {
+		got := buildAppxPSFilter(AppxMatchOptions{
+			ExactName:         "OpenAI.Codex",
+			ExcludeSubstrings: []string{"runtime", "preview"},
+		})
+		for _, want := range []string{
+			"Get-AppxPackage -Name 'OpenAI.Codex'",
+			"-not $_.IsFramework",
+			"$_.Name -eq 'OpenAI.Codex'",
+			"$_.Name -notlike '*runtime*'",
+			"$_.Name -notlike '*preview*'",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("ExactName filter missing %q: %s", want, got)
+			}
+		}
+	})
+
+	t.Run("multiple_name_contains_and_excludes", func(t *testing.T) {
+		got := buildAppxPSFilter(AppxMatchOptions{
+			NameContains:      []string{"codex", "chatgpt", "  "},
+			ExcludeSubstrings: []string{"runtime", "o'brien"},
+		})
+		if strings.Contains(got, "Get-AppxPackage -Name") {
+			t.Fatalf("multi-needle filter must not narrow with single -Name: %s", got)
+		}
+		for _, want := range []string{
+			"($_.Name -like '*codex*' -or $_.Name -like '*chatgpt*')",
+			"$_.Name -notlike '*runtime*'",
+			"$_.Name -notlike '*o''brien*'",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("multi NameContains filter missing %q: %s", want, got)
+			}
+		}
+	})
+
+	t.Run("empty_options", func(t *testing.T) {
+		if got := buildAppxPSFilter(AppxMatchOptions{NameContains: []string{" ", ""}}); got != "" {
+			t.Fatalf("expected empty filter, got %q", got)
+		}
+	})
+}

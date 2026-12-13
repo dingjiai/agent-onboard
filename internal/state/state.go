@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
@@ -25,10 +26,11 @@ const (
 	stateFileName        = "state.json"
 	CurrentSchemaVersion = 3
 
-	InstallKindNpm         = "npm"
-	InstallKindMSStore     = "msstore"
-	InstallKindPortableZip = "portable-zip"
-	InstallKindPortableGit = "portable-git"
+	InstallKindNpm            = "npm"
+	InstallKindMSStore        = "msstore"
+	InstallKindPortableZip    = "portable-zip"
+	InstallKindPortableGit    = "portable-git"
+	InstallKindNativeManifest = "native-manifest"
 )
 
 type FutureSchemaError struct {
@@ -185,8 +187,24 @@ func HasManagedDirs(appHome string) bool {
 	return false
 }
 
+// InstallKindForDriver maps a catalog.DriverKind to the persisted state InstallKind.
+func InstallKindForDriver(driver catalog.DriverKind) string {
+	switch driver {
+	case catalog.DriverAntigravity:
+		return InstallKindNativeManifest
+	case catalog.DriverMSStore:
+		return InstallKindMSStore
+	case catalog.DriverPortableZip:
+		return InstallKindPortableZip
+	case catalog.DriverPortableGit:
+		return InstallKindPortableGit
+	default:
+		return InstallKindNpm
+	}
+}
+
 // FallbackFromDisk reconstructs a best-effort v3 State by scanning managed directories under appHome
-// (bin, runtimes/node, runtimes/git, runtimes/pwsh, agents/<target_id>/npm) when state.json is missing or corrupt.
+// (bin, runtimes/node, runtimes/git, runtimes/pwsh, agents/<target_id>/<subdir>) when state.json is missing or corrupt.
 func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 	s := New(toolVersion)
 	appHome = cleanNonEmptyPath(appHome)
@@ -240,17 +258,29 @@ func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
 			continue
 		}
 		seen[id] = struct{}{}
-		targetNpmDir := filepath.Join(appHome, "agents", id, "npm")
-		if !dirExists(targetNpmDir) {
+		managedSubdir := filepath.Join("agents", id, "npm")
+		installKind := InstallKindNpm
+		isNpm := true
+		if spec, ok := catalog.GetComponent(id); ok {
+			if strings.TrimSpace(spec.ManagedSubdir) != "" {
+				managedSubdir = filepath.FromSlash(strings.TrimSpace(spec.ManagedSubdir))
+			} else if spec.Driver == catalog.DriverMSStore {
+				continue
+			}
+			installKind = InstallKindForDriver(spec.Driver)
+			isNpm = spec.Driver == catalog.DriverNpm
+		}
+		targetDir := filepath.Join(appHome, managedSubdir)
+		if !dirExists(targetDir) {
 			continue
 		}
 		tg := s.EnsureTarget(id)
-		tg.InstallKind = InstallKindNpm
+		tg.InstallKind = installKind
 		tg.ManagedInstall = true
-		tg.InstallDir = targetNpmDir
-		pathEntry := targetNpmDir
-		if !isWinPath(targetNpmDir) {
-			pathEntry = filepath.Join(targetNpmDir, "bin")
+		tg.InstallDir = targetDir
+		pathEntry := targetDir
+		if isNpm && !isWinPath(targetDir) {
+			pathEntry = filepath.Join(targetDir, "bin")
 		}
 		s.AddTargetPathEntry(id, pathEntry)
 	}

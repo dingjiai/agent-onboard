@@ -123,9 +123,9 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		}
 		store := &spyPathStore{val: outsideVictim}
 
-		full, err := UninstallTarget(context.Background(), appHome, "claude-cli", st, UninstallOptions{PathStore: store})
-		if full || !errors.Is(err, fsutil.ErrContainmentViolation) {
-			t.Fatalf("expected (false, ErrContainmentViolation), got (%v, %v)", full, err)
+		err := UninstallTargetOnly(appHome, "claude-cli", st, UninstallOptions{PathStore: store})
+		if !errors.Is(err, fsutil.ErrContainmentViolation) {
+			t.Fatalf("expected ErrContainmentViolation, got %v", err)
 		}
 		assertUntouched(t, store)
 	})

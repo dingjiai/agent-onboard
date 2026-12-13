@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
@@ -64,6 +66,50 @@ var (
 // MinRegisteredSecretLen is the minimum trimmed length required for exact-match
 // secret registration and redaction so short typo fragments cannot corrupt logs/UI.
 const MinRegisteredSecretLen = 6
+
+// DefaultSecretEnvVars lists environment variables whose values are automatically
+// collected for exact-match redaction in logs, JSON output, and diagnostic bundles.
+var DefaultSecretEnvVars = []string{
+	"AGENT_ONBOARD_API_KEY",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"GEMINI_API_KEY",
+}
+
+// CollectEnvSecrets merges explicit secrets with values from DefaultSecretEnvVars,
+// enforcing MinRegisteredSecretLen and deduplicating exact matches.
+func CollectEnvSecrets(explicit ...string) []string {
+	all := make([]string, 0, len(explicit)+len(DefaultSecretEnvVars))
+	seen := make(map[string]struct{}, len(explicit)+len(DefaultSecretEnvVars))
+	add := func(raw string) {
+		if trimmed := strings.TrimSpace(raw); len(trimmed) >= MinRegisteredSecretLen {
+			if _, dup := seen[trimmed]; !dup {
+				seen[trimmed] = struct{}{}
+				all = append(all, trimmed)
+			}
+		}
+	}
+	for _, s := range explicit {
+		add(s)
+	}
+	for _, envKey := range DefaultSecretEnvVars {
+		add(os.Getenv(envKey))
+	}
+	return all
+}
+
+// ScrubLogText scrubs known secrets (including DefaultSecretEnvVars), URL/proxy
+// credentials, tokens, and sensitive KV pairs.
+func ScrubLogText(text string, secrets ...string) string {
+	return ScrubText(text, CollectEnvSecrets(secrets...)...)
+}
+
+// ScrubJSONBytes scrubs sensitive JSON keys and text values (including DefaultSecretEnvVars).
+func ScrubJSONBytes(raw []byte, indent bool, secrets ...string) ([]byte, bool, error) {
+	return ScrubJSONWithTransform(raw, indent, nil, CollectEnvSecrets(secrets...)...)
+}
 
 // SecretRegistry stores runtime secrets for deterministic exact-match redaction.
 type SecretRegistry struct {
@@ -425,7 +471,11 @@ func SanitizeRequestID(raw string, secrets ...string) string {
 	}
 	s := strings.TrimSpace(ScrubText(b.String(), secrets...))
 	if len(s) > MaxSanitizedRequestIDLen {
-		return s[:MaxSanitizedRequestIDLen]
+		cut := MaxSanitizedRequestIDLen
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
 	}
 	return s
 }

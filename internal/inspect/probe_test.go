@@ -8,8 +8,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -249,5 +254,70 @@ func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
 	// 4. Static pinned component (DynamicRemote=false) always has ConfirmedLatest=false.
 	if c := summary.Components["pinned-tool"]; c.ConfirmedLatest {
 		t.Fatalf("pinned-tool = %+v, want ConfirmedLatest=false", c)
+	}
+}
+
+func TestCollectDoctorWithProbesMemoizesLookTool(t *testing.T) {
+	root := t.TempDir()
+	var mu sync.Mutex
+	calls := map[string]int{}
+
+	lookFn := func(_ context.Context, name string, _ []string, versionArg string) (string, string, bool) {
+		key := strings.ToLower(strings.TrimSpace(name)) + "|" + strings.TrimSpace(versionArg)
+		mu.Lock()
+		calls[key]++
+		mu.Unlock()
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "node":
+			return filepath.Join(root, "node"), "v22.14.0", true
+		case "codex":
+			return filepath.Join(root, "codex"), "codex-cli 0.118.0", true
+		case "claude":
+			return filepath.Join(root, "claude"), "2.1.76 (Claude Code)", true
+		case "agy":
+			return filepath.Join(root, "agy"), "1.0.0", true
+		default:
+			return "", "", false
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	r := &Runner{
+		Version:       "0.2.0-test",
+		Registry:      agent.NewRegistry(codex.New(), claude.New(), antigravity.NewCLI()),
+		AppHome:       filepath.Join(root, "app"),
+		AgentHomeRoot: filepath.Join(root, "homes"),
+		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		},
+		DetectOpts: &detect.Options{
+			OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+			LookToolFn:     lookFn,
+			FreeDiskFn:     func(string) (uint64, error) { return 50 << 30, nil },
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			EnvAuditFn:     func(string, string) detect.EnvAudit { return detect.EnvAudit{} },
+		},
+	}
+
+	_, dets, probes, _, err := r.CollectDoctorWithProbes(context.Background(), DoctorOptions{})
+	if err != nil {
+		t.Fatalf("CollectDoctorWithProbes error: %v", err)
+	}
+	for _, cli := range []string{"codex", "claude", "agy"} {
+		key := cli + "|--version"
+		if got := calls[key]; got != 1 {
+			t.Fatalf("LookToolFn(%q) called %d times, want 1 (memoized across probeAllComponentsOnce and adapter.Detect)", key, got)
+		}
+	}
+	if !probes[catalog.ComponentCodexCLI].Installed || dets[catalog.ComponentCodexCLI] == nil || !dets[catalog.ComponentCodexCLI].Installed {
+		t.Fatalf("expected codex-cli installed in both probes and dets: probe=%+v det=%+v", probes[catalog.ComponentCodexCLI], dets[catalog.ComponentCodexCLI])
+	}
+	if !probes[catalog.ComponentClaudeCLI].Installed || dets[catalog.ComponentClaudeCLI] == nil || !dets[catalog.ComponentClaudeCLI].Installed {
+		t.Fatalf("expected claude-cli installed in both probes and dets: probe=%+v det=%+v", probes[catalog.ComponentClaudeCLI], dets[catalog.ComponentClaudeCLI])
 	}
 }

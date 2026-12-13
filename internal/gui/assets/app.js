@@ -525,6 +525,17 @@
     loginBtn.disabled = state.busy || !canLogin;
     loginBtn.title = canLogin ? '' : t('cfg.installFirst', { name: tg.display_name });
 
+    const useOAuthBtn = $('btnUseOAuth');
+    if (useOAuthBtn) {
+      useOAuthBtn.hidden = !(hasOAuth && credState !== 'official_oauth');
+      useOAuthBtn.disabled = state.busy;
+    }
+    const useAPIKeyBtn = $('btnUseAPIKey');
+    if (useAPIKeyBtn) {
+      useAPIKeyBtn.hidden = !(hasAPIKey && credState !== 'api_key' && !state.dirty);
+      useAPIKeyBtn.disabled = state.busy;
+    }
+
     $('btnSaveCfg').textContent = t('cfg.saveBtn');
 
     const supportsModelSlots = gid === 'claude';
@@ -684,6 +695,24 @@
       }
     });
   };
+  const activateAuthMode = async (mode) => {
+    const tg = currentTargetObj();
+    if (!tg || state.busy) return;
+    await runLocalOp(t('auth.switching', { name: tg.display_name }), async () => {
+      try {
+        const res = await apiPost('/api/auth/activate', { target_id: tg.target_id, mode });
+        if (res.ok) {
+          state.dirty = false;
+          await refresh(false);
+          setStatus(t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }), 'ok', false);
+        } else {
+          setStatus(res.title || res.error || t('status.reqFailed', { msg: '' }), 'err', true);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
+      }
+    });
+  };
   const updateLaunchButton = (tg = currentTargetObj()) => {
     const launchBtn = $('btnLaunchClient');
     const mainEl = $('launchBtnMain');
@@ -698,30 +727,15 @@
       if (pickBtn) pickBtn.hidden = true;
       return;
     }
-    const authTab = state.authTabByScope[scopeOf(tg)] || 'apikey';
-    const savedProf = tg.saved_profile || null;
-    const hasAPIKey = Boolean(tg.key_configured) || Boolean(savedProf && savedProf.has_key);
-    const hasOAuth = Boolean(tg.oauth_configured);
     const isCLI = tg.kind === 'cli';
     const wsDir = state.summary?.workspace_dir || '';
-
-    if (authTab === 'oauth') {
-      const text = t('cfg.launchOAuth', { name: tg.display_name });
-      mainEl.textContent = text;
-      const canOpen = Boolean(tg.can_launch) && hasOAuth;
-      launchBtn.disabled = state.busy || !canOpen;
-      if (!tg.can_launch) launchBtn.title = t('cfg.installFirst', { name: tg.display_name });
-      else if (!hasOAuth) launchBtn.title = t('cfg.loginFirst');
-      else launchBtn.title = isCLI && wsDir ? `${text}\n${wsDir}` : text;
-    } else {
-      const text = t('cfg.launchAPIKey', { name: tg.display_name });
-      mainEl.textContent = text;
-      const canOpen = Boolean(tg.can_launch) && hasAPIKey && !state.dirty;
-      launchBtn.disabled = state.busy || !canOpen;
-      if (!tg.can_launch) launchBtn.title = t('cfg.installFirst', { name: tg.display_name });
-      else if (!hasAPIKey || state.dirty) launchBtn.title = t('cfg.saveFirst');
-      else launchBtn.title = isCLI && wsDir ? `${text}\n${wsDir}` : text;
-    }
+    const text = t('cfg.openPrefix', { name: tg.display_name });
+    mainEl.textContent = text;
+    const canOpen = Boolean(tg.can_launch);
+    launchBtn.disabled = state.busy || !canOpen;
+    launchBtn.title = canOpen
+      ? (isCLI && wsDir ? `${text}\n${wsDir}` : text)
+      : t('cfg.installFirst', { name: tg.display_name });
 
     if (dirEl) {
       if (isCLI && wsDir) {
@@ -847,6 +861,8 @@
       const ochk = oauthBtn.querySelector('.adv-chk');
       if (ochk) ochk.textContent = oauthChecked ? '✓' : '';
     }
+    const useAPIKeyBtn = $('btnUseAPIKey');
+    if (useAPIKeyBtn && state.dirty) useAPIKeyBtn.hidden = true;
   };
 
   $('pillOAuthStatus').addEventListener('click', () => {
@@ -1034,6 +1050,8 @@
     const tg = currentTargetObj();
     runOfficialLoginAction(Boolean(tg && tg.oauth_configured));
   });
+  $('btnUseOAuth')?.addEventListener('click', () => activateAuthMode('oauth'));
+  $('btnUseAPIKey')?.addEventListener('click', () => activateAuthMode('api_key'));
 
   ['inpBaseURL', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode'].forEach((id) => {
     const el = $(id);
@@ -2120,20 +2138,14 @@
     });
   });
 
-  // Bottom Primary CTA: Launch client in the active Card 2 auth mode (oauth / api_key)
+  // Bottom Primary CTA: Pure process launcher (checks only binary + required deps)
   $('btnLaunchClient').addEventListener('click', async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy || $('btnLaunchClient').disabled) return;
-    const authTab = state.authTabByScope[scopeOf(tg)] || 'apikey';
-    const launchMode = authTab === 'oauth' ? 'oauth' : 'api_key';
     await runLocalOp(t('status.launching', { name: tg.display_name }), async () => {
       try {
-        const res = await apiPost('/api/workspace', { target_id: tg.target_id, launch_mode: launchMode });
+        const res = await apiPost('/api/workspace', { target_id: tg.target_id });
         if (res.ok) {
-          if (res.switched) {
-            state.dirty = false;
-            await refresh(false);
-          }
           setStatus(t('status.launched', { name: tg.display_name }), 'ok', false);
         } else {
           setStatus(res.title || res.error || t('status.launchFailed'), 'err', true);

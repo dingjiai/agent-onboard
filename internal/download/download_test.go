@@ -208,3 +208,97 @@ func TestParseSHASUMS256AndExtractZipHardening(t *testing.T) {
 		t.Fatalf("expected quota overflow to be rejected")
 	}
 }
+
+func TestFetchFileHTTP416ContentRangeHandling(t *testing.T) {
+	origDelay := RetryBaseDelay
+	RetryBaseDelay = 5 * time.Millisecond
+	t.Cleanup(func() { RetryBaseDelay = origDelay })
+
+	payload := []byte("valid-downloaded-payload-for-416-test")
+	var fullHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rng := r.Header.Get("Range"); rng != "" {
+			if r.URL.Path != "/no-content-range" {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(payload)))
+			}
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		fullHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	t.Run("Oversized corrupted part resets and redownloads under SkipSHA256", func(t *testing.T) {
+		fullHits.Store(0)
+		dest := filepath.Join(t.TempDir(), "oversized.bin")
+		oversized := append(bytes.Repeat([]byte("X"), len(payload)), []byte("EXTRA-GARBAGE")...)
+		if err := os.WriteFile(dest+".part", oversized, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:        srv.URL + "/ok",
+			DestPath:   dest,
+			SkipSHA256: true,
+			HTTPClient: srv.Client(),
+		}); err != nil {
+			t.Fatalf("FetchFile oversized 416 reset failed: %v", err)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("got %q, want %q", got, payload)
+		}
+		if fullHits.Load() != 1 {
+			t.Fatalf("expected 1 fresh full download after 416 reset, got %d", fullHits.Load())
+		}
+	})
+
+	t.Run("Missing Content-Range on 416 resets and redownloads", func(t *testing.T) {
+		fullHits.Store(0)
+		dest := filepath.Join(t.TempDir(), "no-cr.bin")
+		if err := os.WriteFile(dest+".part", payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:        srv.URL + "/no-content-range",
+			DestPath:   dest,
+			SkipSHA256: true,
+			HTTPClient: srv.Client(),
+		}); err != nil {
+			t.Fatalf("FetchFile missing Content-Range 416 reset failed: %v", err)
+		}
+		if fullHits.Load() != 1 {
+			t.Fatalf("expected 1 fresh full download when 416 lacks Content-Range, got %d", fullHits.Load())
+		}
+	})
+
+	t.Run("Exact-length part completes immediately when Content-Range total matches", func(t *testing.T) {
+		fullHits.Store(0)
+		dest := filepath.Join(t.TempDir(), "complete.bin")
+		if err := os.WriteFile(dest+".part", payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := FetchFile(context.Background(), Options{
+			URL:            srv.URL + "/ok",
+			DestPath:       dest,
+			ExpectedSHA256: sha256Hex(payload),
+			HTTPClient:     srv.Client(),
+		}); err != nil {
+			t.Fatalf("FetchFile exact-length 416 completion failed: %v", err)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("got %q, want %q", got, payload)
+		}
+		if fullHits.Load() != 0 {
+			t.Fatalf("expected 0 full downloads when existingSize == Content-Range total, got %d", fullHits.Load())
+		}
+	})
+}

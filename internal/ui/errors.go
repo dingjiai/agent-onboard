@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 const (
@@ -39,8 +40,8 @@ func (e *UserError) Error() string {
 	if e == nil {
 		return ""
 	}
-	title := ScrubLogText(e.Title)
-	cause := ScrubLogText(e.Cause)
+	title := redact.ScrubLogText(e.Title)
+	cause := redact.ScrubLogText(e.Cause)
 	detail := e.Detail()
 	base := title
 	if cause != "" {
@@ -78,7 +79,7 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 	rich := isWriterTTY(w) && !isNoColorEnv()
 	var ue *UserError
 	if !errors.As(err, &ue) {
-		msg := ScrubLogText(err.Error(), secrets...)
+		msg := redact.ScrubLogText(err.Error(), secrets...)
 		if rich {
 			fmt.Fprintf(w, "\n%s %s\n", ansiBoldRed+"✗ "+i18n.T("错误", "Error")+ansiReset, msg)
 		} else {
@@ -87,8 +88,8 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 		return
 	}
 
-	title := ScrubLogText(ue.Title, secrets...)
-	cause := ScrubLogText(ue.Cause, secrets...)
+	title := redact.ScrubLogText(ue.Title, secrets...)
+	cause := redact.ScrubLogText(ue.Cause, secrets...)
 	bar, dim, reset := "  ", "", ""
 	if rich {
 		bar, dim, reset = ansiRed+"│"+ansiReset+"  ", ansiDim, ansiReset
@@ -111,14 +112,14 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 			fmt.Fprintf(w, "%s%s\n", bar, i18n.T("建议处理：", "Suggested Fix:"))
 		}
 		for i, step := range ue.Fix {
-			fmt.Fprintf(w, "%s  %d. %s\n", bar, i+1, ScrubLogText(step, secrets...))
+			fmt.Fprintf(w, "%s  %d. %s\n", bar, i+1, redact.ScrubLogText(step, secrets...))
 		}
 	}
 	if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
-		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("参考文档：", "Docs: "), reset, ScrubLogText(docURL, secrets...))
+		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("参考文档：", "Docs: "), reset, redact.ScrubLogText(docURL, secrets...))
 	}
 	if fallback := strings.TrimSpace(ue.FallbackURL); fallback != "" {
-		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("备用入口：", "Fallback: "), reset, ScrubLogText(fallback, secrets...))
+		fmt.Fprintf(w, "%s%s%s%s%s\n", bar, dim, i18n.T("备用入口：", "Fallback: "), reset, redact.ScrubLogText(fallback, secrets...))
 	}
 	if rich {
 		fmt.Fprintf(w, "%s\n", ansiRed+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
@@ -126,7 +127,7 @@ func RenderError(w io.Writer, err error, secrets ...string) {
 }
 
 func compactErrorDetail(raw string, maxRunes int, secrets ...string) string {
-	normalized := strings.ReplaceAll(strings.ReplaceAll(ScrubLogText(raw, secrets...), "\r\n", "\n"), "\r", "\n")
+	normalized := strings.ReplaceAll(strings.ReplaceAll(redact.ScrubLogText(raw, secrets...), "\r\n", "\n"), "\r", "\n")
 	var parts []string
 	for _, line := range strings.Split(normalized, "\n") {
 		if t := strings.TrimSpace(line); t != "" {

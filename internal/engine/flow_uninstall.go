@@ -10,7 +10,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/setup"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -19,6 +18,8 @@ import (
 // (cfgflow), and pure binary/runtime/PATH teardown (setup).
 func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
 	return e.withInstanceLockExt(func(markUnlinkLock func()) error {
+		e.cleanupStaleOldBinariesBestEffort()
+
 		targetID := catalog.ResolveAlias(opts.Target)
 		rawAgentFlag := strings.TrimSpace(opts.Agent)
 
@@ -77,14 +78,12 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 
 		managed := e.discoverManagedAgents(st)
-		uninstallAll := opts.All
-		var targetAdapters []agent.Adapter
 
 		switch {
-		case uninstallAll:
-			targetAdapters = e.registry().List()
+		case opts.All:
+			return e.runFullUninstallLocked(ctx, st, opts, markUnlinkLock)
 		case singleAdapter != nil:
-			targetAdapters = []agent.Adapter{singleAdapter}
+			return e.runUninstallTargetLocked(ctx, st, singleAdapter.Meta().ID, opts, markUnlinkLock)
 		case len(managed) >= 2:
 			var names, examples []string
 			for _, a := range managed {
@@ -101,99 +100,52 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				ExitCode: ui.ExitGeneral,
 			}
 		case len(managed) == 1:
-			singleAdapter = managed[0]
-			explicit = singleAdapter.Meta().ID
-			targetAdapters = []agent.Adapter{singleAdapter}
+			return e.runUninstallTargetLocked(ctx, st, managed[0].Meta().ID, opts, markUnlinkLock)
 		default:
-			uninstallAll = true
-			targetAdapters = e.registry().List()
+			return e.runFullUninstallLocked(ctx, st, opts, markUnlinkLock)
 		}
-
-		if !opts.Yes {
-			confirmPrompt := i18n.T("将还原配置备份并移除由 agent-onboard 安装的便携运行环境、CLI 与用户 PATH，确认继续？(y/N): ", "This will restore config backups and remove managed portable runtimes, CLI, and user PATH entries. Continue? (y/N): ")
-			if !uninstallAll && singleAdapter != nil {
-				confirmPrompt = i18n.Tf("将卸载 %s 并清理其托管目录与独占用户 PATH，确认继续？(y/N): ", "Uninstall %s and remove its managed directory and exclusive user PATH? (y/N): ", singleAdapter.Meta().DisplayName)
-			}
-			ok, cErr := e.UI.Confirm(confirmPrompt)
-			if cErr != nil {
-				return cErr
-			}
-			if !ok {
-				e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
-				return nil
-			}
-		}
-
-		otherInScope := false
-		if !uninstallAll && singleAdapter != nil {
-			if summary, sErr := e.InspectDevice(ctx); sErr == nil {
-				otherInScope = hasOtherInstalledTargetInAuthScope(summary, explicit)
-			}
-		}
-
-		// Stage 1: Config backup restore (cfgflow) — only when --all or AuthScope refcount reaches 0.
-		if uninstallAll || !otherInScope {
-			if err := e.cfgflowRunner().ValidateAndRestoreBackups(targetAdapters, st, config.RestoreOptions{Force: opts.Force}, !uninstallAll); err != nil {
-				return err
-			}
-		} else if singleAdapter != nil {
-			setup.PreserveSiblingAuthScopeBackup(st, explicit, authScopeForAdapter(singleAdapter))
-		}
-
-		// Stage 2: Pure binary / runtime / PATH teardown (setup).
-		sr := e.setupRunner()
-		if uninstallAll {
-			if err := sr.CleanTeardownAll(ctx, st); err != nil {
-				return err
-			}
-			markUnlinkLock()
-			if opts.FullTeardown != nil {
-				*opts.FullTeardown = true
-			}
-			e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
-			return nil
-		}
-
-		fullTeardown, err := sr.UninstallAgentTargetWithTeardown(ctx, st, explicit, singleAdapter)
-		if err != nil {
-			return err
-		}
-		if fullTeardown {
-			markUnlinkLock()
-			if opts.FullTeardown != nil {
-				*opts.FullTeardown = true
-			}
-			e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
-			return nil
-		}
-
-		if otherInScope {
-			e.UI.OK(i18n.Tf("已卸载 %s（共享同一认证配置的其他目标仍在机，配置已保留）。", "Uninstalled %s (shared config preserved because another target in the same auth scope is still installed).", singleAdapter.Meta().DisplayName))
-		} else {
-			e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", singleAdapter.Meta().DisplayName))
-		}
-		if st.Runtimes[catalog.ComponentNode] != nil {
-			var nodeUsers []string
-			for _, a := range e.registry().List() {
-				tid := a.Meta().ID
-				if tid == explicit || !st.HasManagedTarget(tid) {
-					continue
-				}
-				if recipe, ok := catalog.GetTargetRecipe(tid); ok {
-					for _, dep := range recipe.RequiredDeps {
-						if dep.ComponentID == catalog.ComponentNode {
-							nodeUsers = append(nodeUsers, a.Meta().DisplayName)
-							break
-						}
-					}
-				}
-			}
-			if len(nodeUsers) > 0 {
-				e.UI.Info(i18n.Tf("共享便携 Node.js 仍供 %s 使用，已自动保留。", "Shared portable Node.js is still required by %s and has been preserved automatically.", strings.Join(nodeUsers, " / ")))
-			}
-		}
-		return nil
 	})
+}
+
+func (e *Engine) runFullUninstallLocked(ctx context.Context, st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
+	if !opts.Yes {
+		ok, cErr := e.UI.Confirm(i18n.T("将还原配置备份并移除由 agent-onboard 安装的便携运行环境、CLI 与用户 PATH，确认继续？(y/N): ", "This will restore config backups and remove managed portable runtimes, CLI, and user PATH entries. Continue? (y/N): "))
+		if cErr != nil {
+			return cErr
+		}
+		if !ok {
+			e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
+			return nil
+		}
+	}
+	cfg := e.cfgflowRunner()
+	sr := e.setupRunner()
+	restoreOpts := config.RestoreOptions{Force: opts.Force}
+
+	// Stage 1: Strictly read-only backup precheck (zero disk writes).
+	plan, err := cfg.ValidateBackups(e.registry().List(), st, restoreOpts)
+	if err != nil {
+		return err
+	}
+	// Stage 2: Uninstall managed Store apps, agents/* and runtimes/* (preserves state/logs/bin/profiles until Stage 3).
+	if err := sr.UninstallAllManagedBinariesAndRuntimes(ctx, st); err != nil {
+		return err
+	}
+	// Stage 3: Restore config backups -> close logger -> finalize clean teardown.
+	if err := cfg.RestoreBackups(plan, st, restoreOpts); err != nil {
+		return err
+	}
+	if err := sr.FinalizeCleanTeardown(ctx, st); err != nil {
+		return err
+	}
+	if markUnlinkLock != nil {
+		markUnlinkLock()
+	}
+	if opts.FullTeardown != nil {
+		*opts.FullTeardown = true
+	}
+	e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
+	return nil
 }
 
 func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
@@ -238,10 +190,19 @@ func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, op
 			return nil
 		}
 	}
-	if err := e.cfgflowRunner().ValidateAndRestoreBackups(e.registry().List(), st, config.RestoreOptions{Force: opts.Force}, false); err != nil {
+	cfg := e.cfgflowRunner()
+	restoreOpts := config.RestoreOptions{Force: opts.Force}
+	plan, err := cfg.ValidateBackups(e.registry().List(), st, restoreOpts)
+	if err != nil {
 		return err
 	}
-	if err := sr.CleanTeardownAll(ctx, st); err != nil {
+	if err := sr.UninstallAllManagedBinariesAndRuntimes(ctx, st); err != nil {
+		return err
+	}
+	if err := cfg.RestoreBackups(plan, st, restoreOpts); err != nil {
+		return err
+	}
+	if err := sr.FinalizeCleanTeardown(ctx, st); err != nil {
 		return err
 	}
 	if markUnlinkLock != nil {
@@ -325,7 +286,15 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		if len(notes) > 0 {
 			suffix = "（" + strings.Join(notes, "；") + "）"
 		}
-		ok, cErr := e.UI.Confirm(i18n.Tf("确认卸载 %s%s？(y/N): ", "Confirm uninstall of %s%s? (y/N): ", displayName, suffix))
+		confirmPrompt := i18n.Tf("确认卸载 %s%s？(y/N): ", "Confirm uninstall of %s%s? (y/N): ", displayName, suffix)
+		if !isRuntime {
+			confirmPrompt = i18n.Tf(
+				"确认卸载 %s%s？（仅卸载程序，保留本机配置文件与密钥；如需还原配置请使用「还原初始配置」或 uninstall --all）(y/N): ",
+				"Confirm uninstall of %s%s? (Removes binary only and preserves local config/keys; use 'Restore Initial Config' or 'uninstall --all' to restore configs) (y/N): ",
+				displayName, suffix,
+			)
+		}
+		ok, cErr := e.UI.Confirm(confirmPrompt)
 		if cErr != nil {
 			return cErr
 		}
@@ -340,32 +309,43 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 		return sr.UninstallRuntime(ctx, st, targetID)
 	}
 
-	// Target uninstall (Store app or npm CLI): coordinate AuthScope refcount with cfgflow + setup.
-	otherInScope := hasOtherInstalledTargetInAuthScope(summary, targetID)
-	if otherInScope {
-		setup.PreserveSiblingAuthScopeBackup(st, targetID, authScopeForAdapter(adapter))
-	} else if !isStoreApp && adapter != nil {
-		if err := e.cfgflowRunner().ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}, true); err != nil {
-			return err
-		}
-	}
-
+	// Single-target uninstall: 100% pure binary/PATH teardown (ZERO user config or profile vault touches).
 	if err := sr.UninstallTargetBinary(ctx, st, targetID, adapter, isStoreApp); err != nil {
 		return err
 	}
 
-	if isStoreApp && !otherInScope && adapter != nil {
-		if err := e.cfgflowRunner().ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{Force: opts.Force}, true); err != nil {
-			return err
-		}
-	}
-
-	if otherInScope {
-		e.UI.OK(i18n.Tf("已卸载 %s（共享同一认证配置的其他目标仍在机，配置已保留）。", "Uninstalled %s (shared config preserved because another target in the same auth scope is still installed).", displayName))
-	} else if isStoreApp {
-		e.UI.OK(i18n.Tf("已卸载受管 %s。", "Uninstalled managed %s.", displayName))
+	if isStoreApp {
+		e.UI.OK(i18n.Tf(
+			"已卸载受管 %s（本机配置文件已保留；如需还原请使用「还原初始配置」或 agent-onboard uninstall --all）。",
+			"Uninstalled managed %s (local config preserved; use 'Restore Initial Config' or 'agent-onboard uninstall --all' to restore).",
+			displayName,
+		))
 	} else {
-		e.UI.OK(i18n.Tf("已卸载 %s 并清理其独占用户级 PATH。", "Uninstalled %s and cleaned up its user PATH entry.", displayName))
+		e.UI.OK(i18n.Tf(
+			"已卸载 %s 并清理其独占用户级 PATH（本机配置文件已保留；如需还原请使用「还原初始配置」或 agent-onboard uninstall --all）。",
+			"Uninstalled %s and cleaned up its user PATH entry (local config preserved; use 'Restore Initial Config' or 'agent-onboard uninstall --all' to restore).",
+			displayName,
+		))
+	}
+	if st != nil && st.Runtimes[catalog.ComponentNode] != nil {
+		var nodeUsers []string
+		for _, a := range e.registry().List() {
+			tid := a.Meta().ID
+			if tid == targetID || !st.HasManagedTarget(tid) {
+				continue
+			}
+			if recipe, ok := catalog.GetTargetRecipe(tid); ok {
+				for _, dep := range recipe.RequiredDeps {
+					if dep.ComponentID == catalog.ComponentNode {
+						nodeUsers = append(nodeUsers, a.Meta().DisplayName)
+						break
+					}
+				}
+			}
+		}
+		if len(nodeUsers) > 0 {
+			e.UI.Info(i18n.Tf("共享便携 Node.js 仍供 %s 使用，已自动保留。", "Shared portable Node.js is still required by %s and has been preserved automatically.", strings.Join(nodeUsers, " / ")))
+		}
 	}
 	return nil
 }
@@ -410,7 +390,11 @@ func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 			tg.BackupDir = bdir
 		}
 		if hasInst && !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" {
-			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, mdir
+			installKind := state.InstallKindNpm
+			if spec, ok := catalog.GetComponent(id); ok {
+				installKind = state.InstallKindForDriver(spec.Driver)
+			}
+			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = installKind, true, mdir
 		}
 	}
 }
@@ -421,34 +405,6 @@ func hasSiblingInState(st *state.State, id, scope string) bool {
 	}
 	for otherID, otherTG := range st.Targets {
 		if otherTG != nil && otherID != id && strings.EqualFold(otherTG.AuthScope, scope) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasOtherInstalledTargetInAuthScope(summary *DeviceSummary, removingTargetID string) bool {
-	if summary == nil {
-		return false
-	}
-	removingTargetID = catalog.ResolveAlias(removingTargetID)
-	scope := ""
-	if recipe, ok := catalog.GetTargetRecipe(removingTargetID); ok {
-		scope = strings.ToLower(strings.TrimSpace(recipe.AuthScope))
-	}
-	if scope == "" {
-		for _, tg := range summary.Targets {
-			if tg.TargetID == removingTargetID {
-				scope = strings.ToLower(strings.TrimSpace(tg.AuthScope))
-				break
-			}
-		}
-	}
-	if scope == "" {
-		return false
-	}
-	for _, tg := range summary.Targets {
-		if tg.TargetID != removingTargetID && tg.Installed && strings.EqualFold(strings.TrimSpace(tg.AuthScope), scope) {
 			return true
 		}
 	}

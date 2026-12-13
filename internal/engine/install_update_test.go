@@ -109,7 +109,7 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		t.Fatalf("expected reuse node message, got:\n%s", out1.String())
 	}
 	// Uninstall should NOT delete user's existing fakeUserBin.
-	if err := eng1.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+	if err := eng1.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("RunUninstall: %v", err)
 	}
 	if _, err := os.Stat(fakeNpm); err != nil {
@@ -411,7 +411,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	}
 
 	// Uninstall after partial failure must cleanly remove node, bin, and restore user PATH.
-	if err := eng1.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+	if err := eng1.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("RunUninstall after partial failure: %v", err)
 	}
 	if userStore.val != existingUserPath {

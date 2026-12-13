@@ -33,3 +33,6 @@ func FreeDiskBytes(path string) (uint64, error) {
 	}
 	return st.Bavail * uint64(st.Bsize), nil
 }
+
+// FindWindowsTerminalExe is a no-op on non-Windows platforms.
+func FindWindowsTerminalExe() string { return "" }

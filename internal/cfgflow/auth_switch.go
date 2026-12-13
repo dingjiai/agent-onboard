@@ -23,6 +23,7 @@ type AuthSwitchResult struct {
 	AuthStatus      config.AuthStatus `json:"auth_status"`
 	SavedToVault    bool              `json:"saved_to_vault,omitempty"`
 	CleanedConflict bool              `json:"cleaned_conflict,omitempty"`
+	PresetsApplied  bool              `json:"presets_applied,omitempty"`
 	BackupDir       string            `json:"backup_dir,omitempty"`
 	Warnings        []string          `json:"warnings,omitempty"`
 }
@@ -121,9 +122,16 @@ func (r *Runner) InspectAuth(adapter agent.Adapter) (config.AuthStatus, bool) {
 
 // ActivateOfficialAuth performs a pure-local (<10ms, zero network) switch to an
 // already-present official OAuth session.
-func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+func (r *Runner) ActivateOfficialAuth(ctx context.Context, adapter agent.Adapter) (*AuthSwitchResult, error) {
+	return r.ActivateOfficialAuthWithWorkspace(ctx, adapter, "")
+}
+
+// ActivateOfficialAuthWithWorkspace switches to an already-present official OAuth session
+// while honoring persisted preset preferences, managed preset tokens, and effective workspace trust.
+func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter agent.Adapter, workspaceDir string) (*AuthSwitchResult, error) {
 	meta := adapter.Meta()
 	deps := r.offlineDeps(adapter)
+	scope := agent.AuthScope(adapter)
 	res := &AuthSwitchResult{AgentID: meta.ID}
 
 	if err := r.withLock(func() error {
@@ -146,7 +154,7 @@ func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) 
 				Fix:   []string{i18n.Tf("请先执行官方账号登录（如 agent-onboard login --agent %s）。", "Run official login first (e.g. `agent-onboard login --agent %s`).", meta.ID)},
 			}
 		}
-		saved, sErr := r.snapshotLiveProfileToVault(writer, agent.AuthScope(adapter))
+		saved, sErr := r.snapshotLiveProfileToVault(writer, scope)
 		if sErr != nil {
 			return sErr
 		}
@@ -161,6 +169,46 @@ func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) 
 				res.Warnings = append(res.Warnings, prepRes.Warnings...)
 				if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
 					return err
+				}
+			}
+		}
+		if ws := strings.TrimSpace(workspaceDir); ws != "" {
+			if ps, ok := writer.(config.PresetSyncer); ok {
+				stCfg, stErr := r.loadOrRecoverState()
+				if stErr != nil {
+					return stErr
+				}
+				if stCfg != nil {
+					pRes, pErr := ps.ApplyPresets(config.PresetSyncOptions{
+						TargetOS:     r.targetOS(),
+						Locale:       i18n.Current(),
+						WorkspaceDir: ws,
+						Prefs:        stCfg.ScopePresetPrefs(scope),
+						Managed:      stCfg.ScopeManagedPresets(scope),
+					})
+					if pErr != nil {
+						return pErr
+					}
+					if pRes != nil && len(pRes.WrittenPaths) > 0 {
+						res.PresetsApplied = true
+						if res.BackupDir == "" {
+							res.BackupDir = pRes.BackupDir
+						}
+						res.Warnings = append(res.Warnings, pRes.Warnings...)
+						prevManaged := stCfg.ScopeManagedPresets(scope)
+						stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+						stateChanged := !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope))
+						if pRes.BackupDir != "" {
+							if recordTargetBackupMeta(stCfg, adapter, deps, pRes.BackupDir) {
+								stateChanged = true
+							}
+						}
+						if stateChanged {
+							if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
+								return saveErr
+							}
+						}
+					}
 				}
 			}
 		}

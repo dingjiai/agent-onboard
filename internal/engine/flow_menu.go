@@ -75,7 +75,7 @@ func (e *Engine) printModularMenu(configured []agent.Adapter) {
 		{Key: "3", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("工具代配（URL + Key）或自行配置 / 还原备份", "Guided setup (URL + Key), manual paths, or restore backup")},
 		{Key: "4", Title: i18n.T("检测连通", "Test Connectivity"), Desc: i18n.T("测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）", "Test saved config or run in-memory check with temporary URL + Key")},
 		{Key: "5", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant")},
-		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 还原并卸载", "Export diagnostic bundle / check updates / restore & uninstall")},
+		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 卸载组件（单项保留配置，全量清理还原配置）", "Export diagnostic bundle / check updates / uninstall (single keeps config, full teardown restores)")},
 		{Key: "7", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude")},
 		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard")},
 	}
@@ -234,7 +234,6 @@ func (e *Engine) runMenuWorkspace(ctx context.Context) (eof bool, err error) {
 		}
 		picked = choices[idx-1]
 	}
-	_, _ = e.ApplyPresetsBeforeLaunch(ctx, picked.clientID, true)
 	dir, launchErr := e.LaunchClient(ctx, picked.agentID, picked.clientID)
 	if launchErr != nil {
 		return false, launchErr
@@ -556,7 +555,7 @@ func (e *Engine) runMenuMaintenance(ctx context.Context) (shouldExit bool, eof b
 	items := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("导出脱敏诊断包", "Export Diagnostic Bundle"), Desc: i18n.T("在桌面生成 ZIP 诊断包，方便发给客服排障", "Generate a redacted ZIP diagnostic bundle on your Desktop")},
 		{Key: "2", Title: i18n.T("检查工具更新", "Check for Updates"), Desc: i18n.T("检查并升级 agent-onboard 到最新版本", "Check and update agent-onboard to the latest version")},
-		{Key: "3", Title: i18n.T("还原配置并卸载", "Restore & Uninstall"), Desc: i18n.T("逐项卸载已装主程序、运行依赖或工具本体并还原配置", "Uninstall installed clients, dependencies, or this tool and restore configs")},
+		{Key: "3", Title: i18n.T("卸载与清理", "Uninstall & Cleanup"), Desc: i18n.T("单项卸载主程序或依赖（保留配置），或全量清理并还原初始配置", "Uninstall single clients/dependencies (keeps config) or full teardown & restore")},
 		{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")},
 	}
 	e.UI.Menu(i18n.T("维护工具箱", "Maintenance Tools"), "", items)

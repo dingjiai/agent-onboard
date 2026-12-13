@@ -249,7 +249,7 @@ try {
     }
 
     Write-Output ">>> STEP 5: CLEAN UNINSTALL & ZERO-TRACE ASSERTIONS"
-    & $exe uninstall --yes
+    & $exe uninstall --all --yes
     if ($LASTEXITCODE -ne 0) { throw "uninstall 失败" }
     $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     $normOrigPath = ($origUserPath -replace ';+$', '')
@@ -676,7 +676,7 @@ exit /b 0
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node") { throw "复用 Node 20 时不应下载托管 node 目录！" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
 
-    & $selfExe uninstall --yes
+    & $selfExe uninstall --all --yes
     if ($LASTEXITCODE -ne 0) { throw "Node 20 场景 uninstall 失败" }
     if (-not (Test-Path "$node20Dir\node.cmd")) { throw "卸载误删了用户原有的 Node 20 目录！" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm") { throw "卸载未清理托管 agents\codex-cli\npm 目录！" }
@@ -705,7 +705,7 @@ exit /b 0
     Write-Output "ResolvedCodexAfterShadow=$resolvedCodexVer"
     if ($LASTEXITCODE -ne 0) { throw "接管后 codex --version 失败" }
 
-    & $selfExe uninstall --yes
+    & $selfExe uninstall --all --yes
     if ($LASTEXITCODE -ne 0) { throw "旧 Node 16 场景 uninstall 失败" }
     $afterUninstPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     $expectedPathWithNode16 = ("$node16Dir;$origUserPath" -replace ';+$', '')
@@ -1074,14 +1074,17 @@ try {
     if ($ambigCode -eq 0) { throw "双 Agent 托管时 uninstall --yes（无 --agent/--all）必须 Fail-Closed 拒绝！" }
     Write-Output "[OK] Ambiguous uninstall --yes refused Fail-Closed as expected."
 
-    Write-Output ">>> STEP 5: SINGLE-AGENT UNINSTALL (CLAUDE) PRESERVES SHARED NODE & CODEX"
+    Write-Output ">>> STEP 5: SINGLE-AGENT UNINSTALL (CLAUDE) PRESERVES USER CONFIG, SHARED NODE & CODEX"
     & $exe uninstall --agent claude --yes
     if ($LASTEXITCODE -ne 0) { throw "uninstall --agent claude --yes 失败" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\claude") {
         throw "卸载 Claude 后 agents\claude 目录仍存在！"
     }
-    if (Test-Path $claudeStatePath) {
-        throw "卸载 Claude 后新建的 ~/.claude.json 未被清理！"
+    if (-not (Test-Path "$env:USERPROFILE\.claude\settings.json")) {
+        throw "单卸 Claude 不应删除用户配置文件 ~/.claude/settings.json！"
+    }
+    if (-not (Test-Path $claudeStatePath)) {
+        throw "单卸 Claude 不应删除用户配置文件 ~/.claude.json！"
     }
     if (-not (Test-Path $managedNodeExe) -or -not (Test-Path "$managedCodexDir\codex.cmd")) {
         throw "单卸 Claude 误删了共享 Node 或 Codex！"
@@ -1098,17 +1101,17 @@ try {
     if ($LASTEXITCODE -ne 0 -or $verifyCodexStill -notmatch 'CODEX_VERIFY_OK') {
         throw "单卸 Claude 后 verify --agent codex 失败：$verifyCodexStill"
     }
-    Write-Output "[OK] Single-agent uninstall kept shared Node & Codex healthy; .claude.json preserved numStartups & reverted onboarding."
+    Write-Output "[OK] Single-agent uninstall kept Claude config, shared Node & Codex healthy."
 
-    Write-Output ">>> STEP 6: UNINSTALL REMAINING CODEX -> PRESERVE CLI SELF-EDIT + ZERO RUNTIME/PATH TRACES"
+    Write-Output ">>> STEP 6: FULL UNINSTALL (--all --yes) -> RESTORE CONFIGS + ZERO RUNTIME/PATH TRACES"
     # Stop spy node process first so Windows releases the lock on managed node.exe before full teardown
     if ($spyProc) {
         Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
         $spyProc = $null
         Start-Sleep -Milliseconds 500
     }
-    & $exe uninstall --agent codex --yes
-    if ($LASTEXITCODE -ne 0) { throw "uninstall --agent codex --yes 失败" }
+    & $exe uninstall --all --yes
+    if ($LASTEXITCODE -ne 0) { throw "uninstall --all --yes 失败" }
 
     if (Test-Path $codexTomlPath) {
         throw "卸载新建的 Codex 配置后 config.toml 未被清理！"
@@ -1745,7 +1748,7 @@ try {
     if ($binVerAfterOldInstall -notmatch '0\.1\.5') {
         throw "H3 (INS-P1-8): 旧版 0.1.4 install 竟然覆盖降级了 bin\agent-onboard.exe (实际版本=$binVerAfterOldInstall)！"
     }
-    $cleanH3 = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    $cleanH3 = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--all', '--yes')
     if ($cleanH3.Code -ne 0) { throw "H3 cleanup uninstall 失败：$($cleanH3.Output)" }
     [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
     $env:PATH = "$origUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -1913,7 +1916,7 @@ try {
     if ($futInst.Code -eq 0 -or $futInst.Output -notmatch '高于当前程序支持的版本') {
         throw "H5 (UCI-7): future schema_version 99 下 install 未 Fail-Closed：$($futInst.Output)"
     }
-    $futUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    $futUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--all', '--yes')
     if ($futUninst.Code -eq 0 -or $futUninst.Output -notmatch '高于当前程序支持的版本') {
         throw "H5 (UCI-7): future schema_version 99 下 uninstall 未 Fail-Closed：$($futUninst.Output)"
     }
@@ -1939,7 +1942,7 @@ try {
     $tamperedState.targets.'codex-cli'.install_dir = $victimKeep
     [System.IO.File]::WriteAllText($stateFile, ($tamperedState | ConvertTo-Json -Depth 10), $utf8NoBom)
 
-    $oobUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--yes')
+    $oobUninst = Invoke-AoCapture -FilePath $exe015 -ArgList @('uninstall', '--all', '--yes')
     if ($oobUninst.Code -eq 0 -or $oobUninst.Output -notmatch '拒绝删除越界托管') {
         throw "H5 (INS-P0-1): 越界 install_dir 未被 uninstall 拒绝：$($oobUninst.Output)"
     }
@@ -1976,7 +1979,7 @@ try {
 
     Push-Location -LiteralPath $env:TEMP
     try {
-        $selfDelRes = Invoke-AoCapture -FilePath $installedBinExe -ArgList @('uninstall', '--yes')
+        $selfDelRes = Invoke-AoCapture -FilePath $installedBinExe -ArgList @('uninstall', '--all', '--yes')
     } finally {
         Pop-Location
     }

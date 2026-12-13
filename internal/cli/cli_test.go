@@ -36,6 +36,7 @@ var cliAmbientSecretEnvVars = []string{
 	"ANTHROPIC_API_KEY",
 	"ANTHROPIC_AUTH_TOKEN",
 	"CLAUDE_CODE_OAUTH_TOKEN",
+	"GEMINI_API_KEY",
 }
 
 func TestMain(m *testing.M) {
@@ -369,9 +370,9 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 		t.Fatalf("expected model reply in verify output")
 	}
 
-	// 3. `uninstall --yes` must cleanly restore configs and remove managed dirs & PATH.
-	if err := app.Run(context.Background(), []string{"uninstall", "--yes"}); err != nil {
-		t.Fatalf("uninstall failed: %v", err)
+	// 3. `uninstall --all --yes` must cleanly restore configs and remove managed dirs & PATH.
+	if err := app.Run(context.Background(), []string{"uninstall", "--all", "--yes"}); err != nil {
+		t.Fatalf("uninstall --all failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
 		t.Fatalf("expected config.toml removed after uninstall")
@@ -1325,9 +1326,9 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 		t.Fatalf("expected `version` to succeed, got inv=%+v err=%v", inv, err)
 	}
 
-	// 3. `login --yes` is accepted for scripting symmetry.
-	if _, err := Parse([]string{"login", "--agent", "codex", "--prepare-only", "--yes"}); err != nil {
-		t.Fatalf("expected `login --yes` to succeed, got %v", err)
+	// 3. `login --yes` ghost flag was removed and must be rejected.
+	if _, err := Parse([]string{"login", "--agent", "codex", "--prepare-only", "--yes"}); err == nil {
+		t.Fatal("expected `login --yes` to be rejected as unknown option")
 	}
 
 	// 4. `login --agent claude --device-auth` must fail fast at parse time.
@@ -1338,5 +1339,40 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 	// 5. `login --relogin` parses cleanly.
 	if inv, err := Parse([]string{"login", "--agent", "codex", "--relogin"}); err != nil || !inv.Login.Relogin {
 		t.Fatalf("expected `login --relogin` to set Relogin=true, got inv=%+v err=%v", inv, err)
+	}
+
+	// 6. Leading `--target node uninstall` and `--target self uninstall` populate Uninstall.Target (not Agent) and pass dispatch validation.
+	for _, tgt := range []string{"node", "self"} {
+		inv, err := Parse([]string{"--target", tgt, "uninstall", "--yes"})
+		if err != nil {
+			t.Fatalf("Parse(--target %s uninstall --yes) failed: %v", tgt, err)
+		}
+		if inv.Command != CommandUninstall || inv.Uninstall.Target != tgt || inv.Uninstall.Agent != "" || !inv.Uninstall.Yes {
+			t.Fatalf("unexpected invocation for --target %s uninstall: %+v", tgt, inv.Uninstall)
+		}
+		spy := &spyEngineRunner{}
+		app := &App{Engine: &engine.Engine{Registry: agent.NewRegistry(codex.New(), claude.New())}, Runner: spy}
+		if err := app.RunInvocation(context.Background(), inv); err != nil {
+			t.Fatalf("RunInvocation(--target %s uninstall --yes) failed: %v", tgt, err)
+		}
+		if spy.called != "uninstall" || spy.gotUninstallOpts.Target != tgt {
+			t.Fatalf("expected uninstall target=%s, got called=%q opts=%+v", tgt, spy.called, spy.gotUninstallOpts)
+		}
+	}
+	if _, err := Parse([]string{"--target", "node", "uninstall", "--target", "git"}); err == nil {
+		t.Fatal("expected conflicting leading/trailing --target on uninstall to fail")
+	}
+	if _, err := Parse([]string{"--agent", "codex", "--target", "node", "uninstall"}); err == nil {
+		t.Fatal("expected conflicting --agent and --target on uninstall to fail")
+	}
+
+	// 7. Consecutive leading `--cli --cli` strips cleanly; non-leading `--cli` is preserved as flag value.
+	invCLI, err := Parse([]string{"--cli", "--cli"})
+	if err != nil || invCLI.Command != CommandDefault || !invCLI.ForceCLI {
+		t.Fatalf("expected `--cli --cli` -> CommandDefault with ForceCLI=true, got inv=%+v err=%v", invCLI, err)
+	}
+	invDoc, err := Parse([]string{"doctor", "--bundle-out", "--cli"})
+	if err != nil || invDoc.Command != CommandDoctor || invDoc.ForceCLI || invDoc.Doctor.BundleOut != "--cli" {
+		t.Fatalf("expected `doctor --bundle-out --cli` to preserve --cli as value, got inv=%+v err=%v", invDoc, err)
 	}
 }

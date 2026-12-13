@@ -107,13 +107,27 @@ func validateInputPath(raw, label string) error {
 	if trimmed == "" || strings.ContainsRune(raw, 0) {
 		return fmt.Errorf(i18n.T("%w: %s为空或包含非法字符", "%w: %s is empty or contains invalid characters"), ErrContainmentViolation, label)
 	}
+	lowerTrimmed := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowerTrimmed, `\\.\`) || strings.HasPrefix(lowerTrimmed, `//./`) || strings.HasPrefix(lowerTrimmed, `//?/`) {
+		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
+	}
+	if strings.HasPrefix(lowerTrimmed, `\\?\`) {
+		rest := trimmed[4:]
+		validUNC := strings.HasPrefix(strings.ToLower(rest), `unc\`) && len(rest) > 4
+		if !validUNC && !isDriveAbsPath(rest) {
+			return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
+		}
+	}
 	stripped := stripWinExtendedPrefix(trimmed)
 	for _, seg := range strings.FieldsFunc(stripped, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if seg == ".." {
 			return fmt.Errorf(i18n.T("%w: %s包含上级跳转段 \"..\": %q", "%w: %s contains parent traversal \"..\": %q"), ErrContainmentViolation, label, raw)
 		}
 	}
-	if !filepath.IsAbs(stripped) && !(len(stripped) >= 3 && isDrivePath(stripped)) && !strings.HasPrefix(stripped, `\\`) {
+	if isDrivePath(stripped) && !isDriveAbsPath(stripped) {
+		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
+	}
+	if !filepath.IsAbs(stripped) && !isDriveAbsPath(stripped) && !strings.HasPrefix(stripped, `\\`) {
 		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
 	}
 	return nil
@@ -140,7 +154,7 @@ func stripWinExtendedPrefix(p string) string {
 	if strings.HasPrefix(lower, `\\?\unc\`) {
 		return `\\` + p[8:]
 	}
-	if strings.HasPrefix(lower, `\\?\`) && len(p) >= 6 && p[5] == ':' {
+	if strings.HasPrefix(lower, `\\?\`) && isDriveAbsPath(p[4:]) {
 		return p[4:]
 	}
 	return p
@@ -148,6 +162,10 @@ func stripWinExtendedPrefix(p string) string {
 
 func isDrivePath(p string) bool {
 	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
+}
+
+func isDriveAbsPath(p string) bool {
+	return isDrivePath(p) && len(p) >= 3 && (p[2] == '\\' || p[2] == '/')
 }
 
 func samePathFold(a, b string) bool {

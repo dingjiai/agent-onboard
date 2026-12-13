@@ -158,3 +158,101 @@ func TestPinNpmCmdExecutionSpecialPathCodepagesAndExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestPinNpmShToManagedNodeAndRebindIgnoresBinaries(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	npmDir := ManagedInstallDir(appHome, "agents/codex-cli/npm")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(npmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	shPath := filepath.Join(npmDir, "codex")
+	origSh := strings.Join([]string{
+		"#!/bin/sh",
+		`basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")`,
+		"",
+		"case `uname` in",
+		"    *CYGWIN*|*MINGW*|*MSYS*)",
+		"        if command -v cygpath > /dev/null 2>&1; then",
+		"            basedir=`cygpath -w \"$basedir\"`",
+		"        fi",
+		"    ;;",
+		"esac",
+		"",
+		`if [ -x "$basedir/node" ]; then`,
+		`  exec "$basedir/node"  "$basedir/node_modules/@openai/codex/bin/codex.js" "$@"`,
+		"else ",
+		`  exec node  "$basedir/node_modules/@openai/codex/bin/codex.js" "$@"`,
+		"fi",
+		"",
+	}, "\n")
+	if err := os.WriteFile(shPath, []byte(origSh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Extensionless native binary must never be modified.
+	binPath := filepath.Join(npmDir, "nativebin")
+	origBin := []byte{'M', 'Z', 0x90, 0x00, 0x03, 0x00, '!', '#', '/', 'b', 'i', 'n', '/', 's', 'h'}
+	if err := os.WriteFile(binPath, origBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-npm shell script without node_modules/ must never be modified.
+	otherShPath := filepath.Join(npmDir, "customtool")
+	origOtherSh := "#!/bin/sh\necho custom\n"
+	if err := os.WriteFile(otherShPath, []byte(origOtherSh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RebindAllManagedNpmShims(appHome, nodeDir); err != nil {
+		t.Fatalf("RebindAllManagedNpmShims: %v", err)
+	}
+
+	gotShBytes, err := os.ReadFile(shPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSh := string(gotShBytes)
+	wantNode := filepath.ToSlash(filepath.Join(filepath.Clean(nodeDir), "node.exe"))
+	if !strings.Contains(gotSh, managedNodeShShimMarker) {
+		t.Fatalf("expected managed node marker in sh shim, got:\n%s", gotSh)
+	}
+	if !strings.Contains(gotSh, wantNode) {
+		t.Fatalf("expected managed node path %q in sh shim, got:\n%s", wantNode, gotSh)
+	}
+	if !strings.Contains(gotSh, `exec "$_managed_node"  "$basedir/node_modules/@openai/codex/bin/codex.js" "$@"`) {
+		t.Fatalf("expected _managed_node exec line in sh shim, got:\n%s", gotSh)
+	}
+
+	// Idempotent second pass.
+	if err := PinNpmShToManagedNode(shPath, nodeDir); err != nil {
+		t.Fatalf("second PinNpmShToManagedNode: %v", err)
+	}
+	gotShBytes2, err := os.ReadFile(shPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotShBytes2) != gotSh {
+		t.Fatalf("PinNpmShToManagedNode is not idempotent")
+	}
+
+	// Native binary and non-npm sh script must remain byte-for-byte identical.
+	gotBin, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBin) != string(origBin) {
+		t.Fatalf("native binary was unexpectedly modified")
+	}
+	gotOtherSh, err := os.ReadFile(otherShPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOtherSh) != origOtherSh {
+		t.Fatalf("non-npm sh script was unexpectedly modified: %q", string(gotOtherSh))
+	}
+}

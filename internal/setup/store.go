@@ -104,6 +104,10 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		ue := &ui.UserError{Title: i18n.Tf("安装 %s 未完成", "%s installation did not complete", displayName), Cause: err.Error(), Fix: manualGuide, Err: err}
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Detail: ue.Error()}, ue
 	}
+	if res.Skipped {
+		r.UI.OK(displayName + ": " + res.Detail)
+		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Skipped: true, Channel: string(res.Channel), Detail: res.Detail}, nil
+	}
 	if installedVer != "" && r.ProbeComponentFn != nil {
 		afterPr := r.ProbeComponentFn(ctx, componentID)
 		afterVer := strings.TrimSpace(afterPr.Version)

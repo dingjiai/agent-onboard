@@ -23,7 +23,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/provider"
-	"github.com/dingjiai/agent-onboard/internal/ui"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 const maxAuditRawExcerptRunes, maxAuditRetry429Wait = 1200, 3 * time.Second
@@ -130,7 +130,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 		streamDesc = "stream=false (JSON)"
 	}
 	report := &AuditReport{
-		Protocol: string(opts.Protocol), Endpoint: ui.ScrubLogText(endpoint, opts.APIKey), AuthMode: authStr,
+		Protocol: string(opts.Protocol), Endpoint: redact.ScrubLogText(endpoint, opts.APIKey), AuthMode: authStr,
 		Model: opts.Model, ExpectedTier: tier, TierAssumed: tierAssumed, TierLabel: tierLabel,
 		EffectiveTemperature: tempDesc, StreamMode: streamDesc, IncludeLongContext: opts.IncludeLongContext,
 		TieBreakerUsed: tieBreakerUsed, TotalDurationMs: time.Since(auditStart).Milliseconds(), Items: results,
@@ -224,20 +224,20 @@ func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, is
 	res := AuditItemResult{
 		ID: q.ID, Category: q.Category, Source: q.Source, Title: title,
 		Scored: q.Scored, TieBreaker: isTieBreaker, Weight: q.Weight, GroundTruth: q.GroundTruth,
-		PromptPreview: q.PromptPreview, RequestPreview: ui.ScrubLogText(previewRaw, s.opts.APIKey),
+		PromptPreview: q.PromptPreview, RequestPreview: redact.ScrubLogText(previewRaw, s.opts.APIKey),
 		CurlCommand: buildSanitizedCurl(s.opts.Protocol, endpointUsed, s.useBearerAuth.Load(), previewRaw, usedStream, s.opts.APIKey),
 	}
 	if reqErr != nil {
-		res.Status, res.ErrorMessage, res.Detail = ItemStatusError, ui.ScrubLogText(reqErr.Error(), s.opts.APIKey), ui.ScrubLogText(reqErr.Error(), s.opts.APIKey)
+		res.Status, res.ErrorMessage, res.Detail = ItemStatusError, redact.ScrubLogText(reqErr.Error(), s.opts.APIKey), redact.ScrubLogText(reqErr.Error(), s.opts.APIKey)
 		if qRes != nil {
-			res.HTTPStatus, res.LatencyMs, res.RawResponseExcerpt = qRes.HTTPStatus, qRes.LatencyMs, ui.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey)
+			res.HTTPStatus, res.LatencyMs, res.RawResponseExcerpt = qRes.HTTPStatus, qRes.LatencyMs, redact.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey)
 		}
 		return res
 	}
 	res.HTTPStatus, res.LatencyMs, res.TTFTMs, res.Usage = qRes.HTTPStatus, qRes.LatencyMs, qRes.TTFTMs, qRes.Usage
 	res.HasThinking, res.Truncated, res.ToolCalls = qRes.HasThinking || qRes.Usage.ReasoningTokens > 0, qRes.Truncated, qRes.ToolCalls
-	res.RawResponseExcerpt, res.TokensPerSec = ui.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey), computeTokensPerSec(qRes)
-	cleanReply := ui.ScrubLogText(qRes.ReplyText, s.opts.APIKey)
+	res.RawResponseExcerpt, res.TokensPerSec = redact.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey), computeTokensPerSec(qRes)
+	cleanReply := redact.ScrubLogText(qRes.ReplyText, s.opts.APIKey)
 
 	switch q.Category {
 	case AuditCatLiveBench, AuditCatGSM, AuditCatRULER:
@@ -907,10 +907,10 @@ func buildSanitizedCurl(proto provider.Protocol, endpoint string, useBearer bool
 	if useStream {
 		streamFlag = " -N"
 	}
-	fmt.Fprintf(&b, "curl%s -X POST '%s' -H \"Content-Type: application/json\"", streamFlag, strings.ReplaceAll(ui.ScrubLogText(endpoint, apiKey), "'", `'\''`))
+	fmt.Fprintf(&b, "curl%s -X POST '%s' -H \"Content-Type: application/json\"", streamFlag, strings.ReplaceAll(redact.ScrubLogText(endpoint, apiKey), "'", `'\''`))
 	for _, h := range auditAuthHeaders(proto, useBearer, "$API_KEY") {
 		fmt.Fprintf(&b, ` -H "%s: %s"`, h[0], h[1])
 	}
-	fmt.Fprintf(&b, " -d '%s'", strings.ReplaceAll(ui.ScrubLogText(bodyJSON, apiKey), "'", `'\''`))
+	fmt.Fprintf(&b, " -d '%s'", strings.ReplaceAll(redact.ScrubLogText(bodyJSON, apiKey), "'", `'\''`))
 	return b.String()
 }

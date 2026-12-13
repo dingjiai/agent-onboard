@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 func TestMain(m *testing.M) {
@@ -28,17 +30,17 @@ func TestMain(m *testing.M) {
 }
 
 func TestMaskSecret(t *testing.T) {
-	if got := MaskSecret(""); got != "(空)" {
+	if got := redact.MaskSecret(""); got != "(空)" {
 		t.Fatalf("empty mask = %q", got)
 	}
-	if got := MaskSecret("sk-short12345"); got != strings.Repeat("*", len("sk-short12345")) {
+	if got := redact.MaskSecret("sk-short12345"); got != strings.Repeat("*", len("sk-short12345")) {
 		t.Fatalf("short mask = %q", got)
 	}
-	if got := MaskSecret("sk-1234567890abcdef1234"); got != "sk-123...1234" {
+	if got := redact.MaskSecret("sk-1234567890abcdef1234"); got != "sk-123...1234" {
 		t.Fatalf("long mask = %q", got)
 	}
 	cjkSecret := "密钥前缀测试1234567890尾部密钥"
-	maskedCJK := MaskSecret(cjkSecret)
+	maskedCJK := redact.MaskSecret(cjkSecret)
 	if !utf8.ValidString(maskedCJK) || strings.Contains(maskedCJK, "1234567890") {
 		t.Fatalf("MaskSecret(CJK) produced invalid UTF-8 or leaked middle runes: %q", maskedCJK)
 	}
@@ -208,7 +210,7 @@ func TestScrubLogTextAndJSONCoreContracts(t *testing.T) {
 
 	t.Run("short env secret ignored", func(t *testing.T) {
 		t.Setenv("AGENT_ONBOARD_API_KEY", "abc")
-		if got := ScrubLogText("hello abc world"); got != "hello abc world" {
+		if got := redact.ScrubLogText("hello abc world"); got != "hello abc world" {
 			t.Fatalf("short env var over-scrubbed: %q", got)
 		}
 	})
@@ -224,7 +226,7 @@ func TestScrubLogTextAndJSONCoreContracts(t *testing.T) {
 			"GET https://api.example.com/v1?has_token=1&is_secret=true&api_key=qsecret1&token=qtok2&safe=ok",
 			`error: "api_key": "sec-nonshadow" password='toml-pass-2'`,
 		}, "\n")
-		got := ScrubLogText(raw)
+		got := redact.ScrubLogText(raw)
 		for _, leaked := range []string{
 			"pass999", "secret888", "ad-secret-777", "corppass666", "pass555",
 			"tok-abc-123", "dXNlcjpwYXNz==", "sk-test-secret-1234567890", "sk-proj-AbCdEf0123456789_xyz",
@@ -234,7 +236,7 @@ func TestScrubLogTextAndJSONCoreContracts(t *testing.T) {
 				t.Fatalf("leaked %q in:\n%s", leaked, got)
 			}
 		}
-		if again := ScrubLogText(got); again != got {
+		if again := redact.ScrubLogText(got); again != got {
 			t.Fatalf("ScrubLogText not idempotent:\nfirst: %s\nsecond: %s", got, again)
 		}
 	})
@@ -245,13 +247,13 @@ func TestScrubLogTextAndJSONCoreContracts(t *testing.T) {
 			"--api-key 参数已禁用",
 			"invalid token value",
 			"ApiKey 未配置，请运行 configure",
-			"当前 API Key：" + MaskSecret("sk-1234567890abcdef1234"),
+			"当前 API Key：" + redact.MaskSecret("sk-1234567890abcdef1234"),
 			"https://registry.npmmirror.com/@openai/codex",
 			"has_token=1 is_secret=true has_api_key=false",
 			"disk-1234567890 task-1234567890 max_output_tokens=16",
 		}
 		for _, s := range safeStrings {
-			if got := ScrubLogText(s); got != s {
+			if got := redact.ScrubLogText(s); got != s {
 				t.Errorf("ScrubLogText over-scrubbed legitimate UI text:\ninput: %q\ngot:   %q", s, got)
 			}
 		}
@@ -271,7 +273,7 @@ func TestScrubLogTextAndJSONCoreContracts(t *testing.T) {
 			"null_token": null,
 			"items": [{"detail": "dial via http://alice@corp.com:pw@proxy:8080?token=qsec and explicit-sec-123"}]
 		}`)
-		scrubbed, ok, err := ScrubJSONBytes(raw, true, "explicit-sec-123")
+		scrubbed, ok, err := redact.ScrubJSONBytes(raw, true, "explicit-sec-123")
 		if err != nil || !ok {
 			t.Fatalf("ScrubJSONBytes failed: ok=%v err=%v", ok, err)
 		}

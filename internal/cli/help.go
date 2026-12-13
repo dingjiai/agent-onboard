@@ -13,7 +13,7 @@ func printVersion(w io.Writer, ver, commit, date string) {
 		return
 	}
 	if ver == "" {
-		ver = "0.1.0-dev"
+		ver = "0.2.0-dev"
 	}
 	extra := ""
 	if commit != "" && commit != "none" {
@@ -66,7 +66,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网，支持 --restore 还原）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
-  agent-onboard uninstall        逐项卸载已装主程序、运行依赖或工具本体，并还原配置备份
+  agent-onboard uninstall        逐项卸载已装主程序或依赖（保留用户配置；详见 uninstall --help）
   agent-onboard update           检查并更新 agent-onboard 到最新版本
   agent-onboard version          显示版本号
 
@@ -88,7 +88,7 @@ Usage:
   agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests; supports --restore)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
   agent-onboard workspace        Open a new terminal in Desktop/AI-Workspace and launch the installed AI assistant
-  agent-onboard uninstall        Uninstall installed clients, dependencies, or this tool, and restore config backups
+  agent-onboard uninstall        Uninstall installed clients or dependencies (preserves user configs; see uninstall --help)
   agent-onboard update           Check for and update agent-onboard to the latest version
   agent-onboard version          Show version information
 
@@ -216,23 +216,23 @@ Options:
 func printUninstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard uninstall [选项]
 
-逐项卸载本机已装主程序、运行依赖或工具本体，并还原首次写入前的配置备份与用户级 PATH。
+逐项卸载本机已装主程序、运行依赖（零触碰用户配置文件与密钥）；使用 --all 或 --target self 时还原配置备份并彻底清理用户级 PATH 与程序目录。
 
 选项：
-  --target <组件>      逐项卸载单个已装主程序、运行依赖（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt，含电脑原有安装，Windows 系统目录按需请求 UAC 管理员授权）或 self（仅在无受管组件残留时卸载工具本体）
-  --agent <名称>       仅卸载指定主程序（支持简写 codex / claude / agy）
-  --all                供命令行无头全量清理：还原配置并卸载全部受管目标、运行依赖与工具本体
+  --target <组件>      逐项卸载单个已装主程序或运行依赖（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt，仅删程序并保留用户配置；含电脑原有安装，Windows 系统目录按需请求 UAC 管理员授权）或 self（仅在无受管组件残留时还原配置并卸载工具本体）
+  --agent <名称>       仅卸载指定主程序并保留用户配置（支持简写 codex / claude / agy）
+  --all                全量清理：还原配置备份并卸载全部受管目标、运行依赖与工具本体
   --yes                跳过交互确认
-  --force              忽略防篡改检查，强制还原备份配置`, `Usage: agent-onboard uninstall [options]
+  --force              配合 --all 或 --target self 使用，忽略防篡改检查强制还原备份配置`, `Usage: agent-onboard uninstall [options]
 
-Uninstall installed clients, runtime dependencies, or this tool one by one, and restore pre-write configuration backups and user-level PATH.
+Uninstall individual installed clients or runtime dependencies (zero touches to user config files or keys); pass --all or --target self to restore configuration backups and remove user-level PATH and program directories.
 
 Options:
-  --target <component> Uninstall a single installed client or dependency (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt, including existing PC installs—requests UAC elevation on Windows system directories as needed) or self (removes this tool only when no managed components remain)
-  --agent <name>       Uninstall only the specified client (shorthand: codex / claude / agy)
-  --all                Headless full cleanup: restore configs and remove all managed targets, dependencies, and agent-onboard itself
+  --target <component> Uninstall a single installed client or dependency (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt, removing binaries only while preserving user configs; including existing PC installs—requests UAC elevation on Windows system directories as needed) or self (restores backups and removes this tool only when no managed components remain)
+  --agent <name>       Uninstall only the specified client while preserving user configs (shorthand: codex / claude / agy)
+  --all                Full cleanup: restore config backups and remove all managed targets, dependencies, and agent-onboard itself
   --yes                Skip interactive confirmation
-  --force              Bypass tamper check and force restore of configuration backups`))
+  --force              Use with --all or --target self to bypass tamper check and force restore of configuration backups`))
 }
 
 func printUpdateHelp(w io.Writer) {

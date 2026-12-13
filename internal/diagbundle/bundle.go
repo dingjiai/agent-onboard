@@ -19,7 +19,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
-	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const (
@@ -61,8 +60,7 @@ type bundleEntry struct {
 }
 
 var (
-	replaceFileFn       = fsutil.ReplaceFile
-	bundleSecretEnvVars = []string{"AGENT_ONBOARD_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+	replaceFileFn = fsutil.ReplaceFile
 )
 
 // Create builds a strictly allowlisted, redacted diagnostic zip archive.
@@ -72,7 +70,7 @@ func Create(opts Options) (Result, error) {
 		now = opts.NowFn()
 	}
 	masker := newBundlePathMasker(opts)
-	secrets := collectBundleSecrets(opts.Secrets)
+	secrets := redact.CollectEnvSecrets(opts.Secrets...)
 	transform := func(s string) string {
 		if masker != nil {
 			return masker.Mask(s)
@@ -450,23 +448,8 @@ func writeZipAtomic(targetPath string, entries []bundleEntry, modTime time.Time,
 	return size, nil
 }
 
-func collectBundleSecrets(explicit []string) []string {
-	out := make([]string, 0, len(explicit)+len(bundleSecretEnvVars))
-	for _, s := range explicit {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	for _, envKey := range bundleSecretEnvVars {
-		if v := strings.TrimSpace(os.Getenv(envKey)); len(v) >= 6 {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 func scrubText(s string, masker *redact.PathMasker, secrets []string) string {
-	out := ui.ScrubLogText(s, secrets...)
+	out := redact.ScrubLogText(s, secrets...)
 	if masker != nil {
 		return masker.Mask(out)
 	}

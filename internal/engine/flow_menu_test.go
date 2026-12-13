@@ -206,8 +206,11 @@ func TestLaunchWorkspaceAndModularMenuChoice5(t *testing.T) {
 
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	lookOnlyCodex := func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
-		if bin == "codex" {
+		switch bin {
+		case "codex":
 			return filepath.Join(root, "codex.cmd"), "0.9.0", true
+		case "node":
+			return filepath.Join(root, "node.exe"), "22.0.0", true
 		}
 		return "", "", false
 	}

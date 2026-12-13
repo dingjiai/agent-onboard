@@ -340,13 +340,20 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 
 	sep := string(os.PathListSeparator)
 
-	// Simulate real new-shell HKLM + HKCU order even when current process PATH has managedDir prepended!
+	// On Windows, new shells evaluate HKLM (machineStore) before HKCU (userStore).
+	// On Unix, user rc files prepend userStore ahead of machineStore.
 	_ = os.Setenv("PATH", managedDir+sep+sysDir)
 	machineStore := &memPathStore{val: sysDir}
 	userStore := &memPathStore{val: managedDir}
 	shadow, shadowed := CheckPathShadowingWithStores("fakeagenttool", managedDir, machineStore, userStore)
-	if !shadowed || !strings.Contains(shadow, sysDir) {
-		t.Fatalf("expected HKLM shadowing by %s even with mutated process PATH, got shadowed=%v shadow=%q", sysDir, shadowed, shadow)
+	if runtime.GOOS == "windows" {
+		if !shadowed || !strings.Contains(shadow, sysDir) {
+			t.Fatalf("expected HKLM shadowing by %s even with mutated process PATH, got shadowed=%v shadow=%q", sysDir, shadowed, shadow)
+		}
+	} else {
+		if shadowed {
+			t.Fatalf("expected no shadowing on Unix when userStore prepends managedDir ahead of machineStore, got shadow=%q", shadow)
+		}
 	}
 
 	// Empty HKLM, managedDir ahead of olderUserDir in HKCU -> not shadowed!
@@ -1247,12 +1254,8 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	}
 
 	// 3. Uninstall ONLY alpha -> shared Node & Claude MUST survive!
-	full1, err := UninstallTarget(context.Background(), appHome, "alpha", st, UninstallOptions{PathStore: pathStore})
-	if err != nil {
-		t.Fatalf("UninstallTarget(alpha): %v", err)
-	}
-	if full1 {
-		t.Fatalf("expected fullTeardown=false while claude remains")
+	if err := UninstallTargetOnly(appHome, "alpha", st, UninstallOptions{PathStore: pathStore}); err != nil {
+		t.Fatalf("UninstallTargetOnly(alpha): %v", err)
 	}
 	if _, err := os.Stat(alphaDir); !os.IsNotExist(err) {
 		t.Fatalf("expected alpha dir removed")
@@ -1270,13 +1273,18 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 		t.Fatalf("expected node & claude PATH preserved, got %q", pathStore.val)
 	}
 
-	// 4. Uninstall last agent (claude) -> Node UsedBy becomes empty -> full zero-trace teardown!
-	full2, err := UninstallTarget(context.Background(), appHome, "claude", st, UninstallOptions{PathStore: pathStore})
-	if err != nil {
-		t.Fatalf("UninstallTarget(claude): %v", err)
+	// 4. Uninstall last agent (claude) via UninstallTargetOnly preserves shared Node, then CleanUninstallWithOptions performs full teardown.
+	if err := UninstallTargetOnly(appHome, "claude", st, UninstallOptions{PathStore: pathStore}); err != nil {
+		t.Fatalf("UninstallTargetOnly(claude): %v", err)
 	}
-	if !full2 {
-		t.Fatalf("expected fullTeardown=true after last agent removed")
+	if _, err := os.Stat(claudeDir); !os.IsNotExist(err) {
+		t.Fatalf("expected claude dir removed")
+	}
+	if _, err := os.Stat(nodeDir); err != nil {
+		t.Fatalf("expected shared node preserved after single-target UninstallTargetOnly: %v", err)
+	}
+	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
+		t.Fatalf("CleanUninstallWithOptions: %v", err)
 	}
 	if pathStore.val != existingPath {
 		t.Fatalf("expected PATH restored to %q, got %q", existingPath, pathStore.val)

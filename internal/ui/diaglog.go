@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
 const DefaultMaxDiagLogFiles = 5
@@ -59,7 +61,7 @@ func (l *DiagLogger) Path() string {
 
 func (l *DiagLogger) Log(level, msg string, secrets ...string) {
 	if l != nil {
-		l.logPreScrubbed(level, ScrubLogText(msg, secrets...))
+		l.logPreScrubbed(level, redact.ScrubLogText(msg, secrets...))
 	}
 }
 

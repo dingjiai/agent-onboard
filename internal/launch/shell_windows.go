@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
+	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"golang.org/x/sys/windows"
@@ -84,6 +85,25 @@ func readPlatformUserEnv(useHostRegistry bool) map[string]string {
 		out[name] = val
 	}
 	return out
+}
+
+func readPlatformUserPath() (string, bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer k.Close()
+	val, valType, err := k.GetStringValue("Path")
+	if err != nil {
+		if errors.Is(err, registry.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return val, valType == registry.EXPAND_SZ, nil
 }
 
 func psSingleQuote(s string) string {
@@ -159,8 +179,20 @@ func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string
 				cleanPaths = append(cleanPaths, t)
 			}
 		}
-		if len(cleanPaths) > 0 {
-			lines = append(lines, fmt.Sprintf("$env:PATH = %s + ';' + $env:PATH", psSingleQuote(strings.Join(cleanPaths, ";"))))
+		if len(mergedPath) > maxInlinePowerShellPathLen || len(cleanPaths) > 0 {
+			var sources []string
+			if len(cleanPaths) > 0 {
+				sources = append(sources, psSingleQuote(strings.Join(cleanPaths, ";")))
+			}
+			sources = append(sources,
+				"[Environment]::GetEnvironmentVariable('Path','Machine')",
+				"[Environment]::GetEnvironmentVariable('Path','User')",
+				"$env:PATH",
+			)
+			lines = append(lines, fmt.Sprintf(
+				"$_s = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase); $env:PATH = (@(%s) -join ';' -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_s.Add($_) }) -join ';'",
+				strings.Join(sources, ", "),
+			))
 		}
 	}
 	seenUnset := map[string]struct{}{}
@@ -217,7 +249,39 @@ func quoteCmdArg(arg string) (string, error) {
 	if strings.ContainsAny(arg, "\r\n\x00") {
 		return "", errors.New(i18n.T("启动参数包含非法换行或空字符", "launch argument contains illegal newline or NUL byte"))
 	}
-	return `"` + strings.ReplaceAll(arg, `"`, `""`) + `"`, nil
+	var b strings.Builder
+	b.Grow(len(arg) + 8)
+	b.WriteByte('"')
+	bsCount := 0
+	for i := 0; i < len(arg); i++ {
+		switch c := arg[i]; c {
+		case '\\':
+			bsCount++
+		case '"':
+			for j := 0; j < bsCount*2; j++ {
+				b.WriteByte('\\')
+			}
+			bsCount = 0
+			b.WriteString(`""`)
+		case '%':
+			for j := 0; j < bsCount*2; j++ {
+				b.WriteByte('\\')
+			}
+			bsCount = 0
+			b.WriteString(`"^%"`)
+		default:
+			for j := 0; j < bsCount; j++ {
+				b.WriteByte('\\')
+			}
+			bsCount = 0
+			b.WriteByte(c)
+		}
+	}
+	for j := 0; j < bsCount*2; j++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String(), nil
 }
 
 func formatCmdLaunchCommandLine(cmdExe, targetBin string, args []string) (string, error) {
@@ -241,31 +305,6 @@ func formatCmdLaunchCommandLine(cmdExe, targetBin string, args []string) (string
 	return quotedExe + ` /d /s /k "` + strings.Join(parts, " ") + `"`, nil
 }
 
-func findWindowsTerminalExe(
-	lookPath func(string) (string, error),
-	statFn func(string) (os.FileInfo, error),
-	localAppData string,
-) (string, bool) {
-	if statFn == nil {
-		statFn = os.Stat
-	}
-	if lookPath != nil {
-		if found, err := lookPath("wt.exe"); err == nil && strings.TrimSpace(found) != "" {
-			clean := filepath.Clean(strings.TrimSpace(found))
-			if info, sErr := statFn(clean); sErr == nil && !info.IsDir() {
-				return clean, true
-			}
-		}
-	}
-	if base := strings.TrimSpace(localAppData); base != "" {
-		cand := filepath.Join(base, "Microsoft", "WindowsApps", "wt.exe")
-		if info, sErr := statFn(cand); sErr == nil && !info.IsDir() {
-			return cand, true
-		}
-	}
-	return "", false
-}
-
 func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	targetBin := strings.TrimSpace(req.BinaryPath)
 	if targetBin == "" {
@@ -284,7 +323,7 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 
 	if shellKind == "pwsh" || shellKind == "powershell" {
 		encoded := encodePowerShellUTF16LEBase64(buildPowerShellBootstrapScript(req, targetBin))
-		if wtExe, ok := findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA")); ok {
+		if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
 			wtCmd := exec.Command(wtExe, buildWTLaunchArgs(req.WorkspaceDir, shellExe, encoded)...)
 			wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
 			if err := wtCmd.Start(); err == nil {

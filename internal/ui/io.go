@@ -171,17 +171,17 @@ func (p *Printer) IsTTY() bool {
 }
 
 func (p *Printer) Printf(format string, args ...any) {
-	fmt.Fprint(p.Out, ScrubLogText(fmt.Sprintf(format, args...), p.Secrets()...))
+	fmt.Fprint(p.Out, redact.ScrubLogText(fmt.Sprintf(format, args...), p.Secrets()...))
 }
 
 func (p *Printer) Println(args ...any) {
-	fmt.Fprint(p.Out, ScrubLogText(fmt.Sprintln(args...), p.Secrets()...))
+	fmt.Fprint(p.Out, redact.ScrubLogText(fmt.Sprintln(args...), p.Secrets()...))
 }
 
 func (p *Printer) Banner(title, subtitle string) {
 	secrets := p.Secrets()
-	safeTitle := ScrubLogText(title, secrets...)
-	safeSub := ScrubLogText(subtitle, secrets...)
+	safeTitle := redact.ScrubLogText(title, secrets...)
+	safeSub := redact.ScrubLogText(subtitle, secrets...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "\n%s\n%s%s\n", ansiCyan+"╭"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset, p.cardBar(), ansiBoldCyn+safeTitle+ansiReset)
 		if subtitle != "" {
@@ -199,7 +199,7 @@ func (p *Printer) Banner(title, subtitle string) {
 }
 
 func (p *Printer) Step(index, total int, title string) {
-	header := fmt.Sprintf("[%d/%d] %s", index, total, ScrubLogText(title, p.Secrets()...))
+	header := fmt.Sprintf("[%d/%d] %s", index, total, redact.ScrubLogText(title, p.Secrets()...))
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "\n%s %s %s\n", ansiCyan+"╭─"+ansiReset, ansiBoldCyn+header+ansiReset, ansiCyan+p.ruleFill(header, defaultCardRuleWidth)+ansiReset)
 	} else {
@@ -209,7 +209,7 @@ func (p *Printer) Step(index, total int, title string) {
 }
 
 func (p *Printer) emitStatus(level, richPrefix, plainPrefix, msg string) {
-	redacted := ScrubLogText(msg, p.Secrets()...)
+	redacted := redact.ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s %s\n", richPrefix, redacted)
 	} else {

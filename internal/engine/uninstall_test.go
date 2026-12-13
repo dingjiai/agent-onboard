@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -143,7 +145,7 @@ func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.PathStore = &memPathStore{}
 	})
-	if err := engU.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+	if err := engU.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("RunUninstall with open logger failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "logs")); !os.IsNotExist(err) {
@@ -225,7 +227,7 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 		deferredExe, deferredBin, deferredHome = exePath, binDir, aHome
 		return nil
 	}
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("RunUninstall (deferred): %v", err)
 	}
 	if deferredExe != installedExe || deferredBin != filepath.Join(appHome, "bin") || deferredHome != appHome {
@@ -424,16 +426,16 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		t.Fatalf("expected 1 /anthropic/v1/messages hit, got %d", messagesHits.Load())
 	}
 
-	// 3. Single-uninstall Claude -> Claude removed, shared portable Node PRESERVED, Codex still works!
+	// 3. Single-uninstall Claude -> Claude binary removed, user config PRESERVED, shared portable Node PRESERVED, Codex still works!
 	out.Reset()
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "claude", Yes: true}); err != nil {
 		t.Fatalf("single uninstall claude failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected Claude settings.json removed after single uninstall")
+	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); err != nil {
+		t.Fatalf("expected Claude settings.json preserved after single uninstall: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(claudeHome, ".claude.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected Claude .claude.json removed after single uninstall")
+	if _, err := os.Stat(filepath.Join(claudeHome, ".claude.json")); err != nil {
+		t.Fatalf("expected Claude .claude.json preserved after single uninstall: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "agents", "claude", "npm")); !os.IsNotExist(err) {
 		t.Fatalf("expected Claude npm dir removed after single uninstall")
@@ -459,19 +461,21 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		t.Fatalf("expected 1 /openai/v1/responses hit, got %d", responsesHits.Load())
 	}
 
-	// 4. Uninstall remaining Codex -> automatic full zero-trace teardown!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", Yes: true}); err != nil {
-		t.Fatalf("uninstall final agent codex failed: %v", err)
+	// 4. Full uninstall (--all) -> restores all configs & zero-trace teardown!
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("full uninstall (--all) failed: %v", err)
 	}
 	for _, p := range []string{
 		filepath.Join(codexHome, "config.toml"),
 		filepath.Join(codexHome, "auth.json"),
+		filepath.Join(claudeHome, "settings.json"),
+		filepath.Join(claudeHome, ".claude.json"),
 		filepath.Join(appHome, "agents", "codex", "npm"),
 		install.RuntimeDir(appHome, "node"),
 		filepath.Join(appHome, "state.json"),
 	} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Fatalf("expected %s removed after final uninstall", p)
+			t.Fatalf("expected %s removed after full uninstall", p)
 		}
 	}
 	if userStore.val != existingPath {
@@ -767,7 +771,7 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 			}
 		})
 
-		if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err != nil {
+		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 			t.Fatalf("RunUninstall with corrupt state.json failed: %v", err)
 		}
 		if !strings.Contains(out.String(), "state.json") {
@@ -891,5 +895,62 @@ func TestOrphanBackupDirWithoutManifestDoesNotWedgeUninstall(t *testing.T) {
 	}
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
 		t.Fatalf("RunUninstall must not be wedged by orphan manifest-less backup dirs: %v", err)
+	}
+}
+
+func TestFullUninstallStage2FailureDoesNotRestoreConfigBackups(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+
+	cw := codex.NewCodexWriter(codexHome)
+	if _, err := cw.Write(config.WriteOptions{
+		BaseURL:  "https://api.example.com/v1",
+		APIKey:   "sk-stage2-atomicity-test-123456",
+		Model:    "gpt-5.4",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatalf("codex.Write: %v", err)
+	}
+
+	st := state.New("0.6.0-test")
+	appTg := st.EnsureTarget(catalog.ComponentCodexApp)
+	appTg.AuthScope = catalog.AuthScopeCodex
+	appTg.InstallKind = state.InstallKindMSStore
+	appTg.ManagedInstall = true
+	appTg.PackageName = catalog.AppxNameCodexApp
+	appTg.BackupDir = cw.BackupDir()
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatalf("state.Save: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "0.6.0-test"
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.AppHome = appHome
+		e.SetAgentHome("codex", codexHome)
+		e.SetAgentHome("claude", t.TempDir())
+		e.PathStore = &memPathStore{}
+		e.DetectOpts = &detect.Options{
+			AppHome:    appHome,
+			OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
+		}
+		e.Runner = func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+			return "", errors.New("simulated Remove-AppxPackage failure")
+		}
+	})
+
+	err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "simulated Remove-AppxPackage failure") {
+		t.Fatalf("expected Stage 2 Store app uninstall failure, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); statErr != nil {
+		t.Fatalf("Stage 3 MUST NOT restore/remove config.toml when Stage 2 fails: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(cw.BackupDir(), config.ManifestFile)); statErr != nil {
+		t.Fatalf("Stage 3 MUST NOT consume backup manifest when Stage 2 fails: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); statErr != nil {
+		t.Fatalf("state.json MUST remain intact when Stage 2 fails: %v", statErr)
 	}
 }

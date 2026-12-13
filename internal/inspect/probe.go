@@ -42,7 +42,7 @@ func (r *Runner) ProbeComponent(ctx context.Context, componentID string) Compone
 	if !spec.SupportsPlatform(targetOS) {
 		return ComponentProbeResult{ID: id}
 	}
-	return r.probeComponentWithState(ctx, spec, targetOS, r.loadStateReadOnlyBestEffort(), nil)
+	return r.probeComponentWithState(ctx, spec, targetOS, r.loadStateReadOnlyBestEffort(), nil, nil)
 }
 
 func (r *Runner) probeAllComponentsOnce(
@@ -50,13 +50,14 @@ func (r *Runner) probeAllComponentsOnce(
 	targetOS string,
 	st *state.State,
 	rep *detect.Report,
+	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) map[string]ComponentProbeResult {
 	out := make(map[string]ComponentProbeResult, len(catalog.AllComponents()))
 	for _, spec := range catalog.AllComponents() {
 		if !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		out[spec.ID] = r.probeComponentWithState(ctx, spec, targetOS, st, rep)
+		out[spec.ID] = r.probeComponentWithState(ctx, spec, targetOS, st, rep, lookOverride)
 	}
 	return out
 }
@@ -88,8 +89,9 @@ func (r *Runner) probeComponentWithState(
 	targetOS string,
 	st *state.State,
 	rep *detect.Report,
+	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) ComponentProbeResult {
-	res := r.probeComponentRaw(ctx, spec, targetOS, st, rep)
+	res := r.probeComponentRaw(ctx, spec, targetOS, st, rep, lookOverride)
 	res.Version = catalog.NormalizeVersion(res.Version)
 	return res
 }
@@ -100,6 +102,7 @@ func (r *Runner) probeComponentRaw(
 	targetOS string,
 	st *state.State,
 	rep *detect.Report,
+	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) ComponentProbeResult {
 	if r.ProbeComponentFn != nil {
 		if res, handled := r.ProbeComponentFn(ctx, spec.ID); handled {
@@ -113,7 +116,9 @@ func (r *Runner) probeComponentRaw(
 	}
 
 	lookFn := detect.LookTool
-	if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+	if lookOverride != nil {
+		lookFn = lookOverride
+	} else if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
 		lookFn = r.DetectOpts.LookToolFn
 	}
 

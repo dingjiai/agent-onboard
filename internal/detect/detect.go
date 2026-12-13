@@ -685,6 +685,19 @@ func lookToolMatching(ctx context.Context, name string, extraDirs []string, vers
 	return "", "", false
 }
 
+// IsWindowsAppsReparseStub reports whether path is a 0-byte WindowsApps
+// AppExecLink reparse-point stub (e.g. Microsoft Store python/codex aliases).
+func IsWindowsAppsReparseStub(path string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return isWindowsAppsReparseStubForOS(runtime.GOOS, path, info)
+}
+
 func isWindowsAppsReparseStubForOS(goos, path string, info os.FileInfo) bool {
 	if goos != "windows" || info == nil || info.Size() != 0 || info.Mode()&os.ModeIrregular == 0 {
 		return false

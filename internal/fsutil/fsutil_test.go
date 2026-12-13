@@ -118,11 +118,28 @@ func TestEnsureAndRemoveStrictDescendant(t *testing.T) {
 		outside,
 		filepath.Join(sibling, "bin"),
 		"relative/path",
+		"C:foo",
+		`C:foo\bar`,
+		`\\?\C:foo`,
+		`\\.\C:foo`,
+		`\\.\C:\Windows`,
+		`\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\foo`,
+		`\\?\UNC\`,
 		root + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "outside",
 	}
 	for _, bad := range invalidTargets {
 		if _, err := EnsureStrictDescendant(root, bad); !errors.Is(err, ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation for %q, got %v", bad, err)
+		}
+	}
+	for _, badRoot := range []string{"C:foo", `C:foo\bar`, `\\?\C:foo`, `\\.\C:foo`, `\\.\C:\Windows`, `\\?\UNC\`} {
+		if err := validateInputPath(badRoot, "test"); !errors.Is(err, ErrContainmentViolation) {
+			t.Fatalf("validateInputPath(%q) = %v, want ErrContainmentViolation", badRoot, err)
+		}
+	}
+	for _, validWin := range []string{`\\?\C:\Users\Alice\app`, `\\?\UNC\server\share\app`, `C:\Users\Alice\app`, `C:/Users/Alice/app`} {
+		if err := validateInputPath(validWin, "test"); err != nil {
+			t.Fatalf("validateInputPath(%q) unexpected error: %v", validWin, err)
 		}
 	}
 

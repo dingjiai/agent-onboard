@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -140,24 +141,29 @@ func uninstallTargetCore(appHome, targetID string, st *state.State, pathStore Pa
 
 // UninstallTargetOnly removes only a single managed target's binary prefix and exclusive PATH entries
 // without removing shared runtimes or triggering a full self-deleting teardown.
+// When st is nil, it cleans managed disk directories and PATH using an ephemeral disk scan
+// without ever writing or overwriting state.json on disk.
 func UninstallTargetOnly(appHome, targetID string, st *state.State, opts UninstallOptions) error {
-	if st == nil {
-		return nil
-	}
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {
 		return fmt.Errorf(i18n.T("未指定要卸载的目标 ID", "no target ID specified for uninstall"))
+	}
+	workSt := st
+	if workSt == nil {
+		workSt = state.FallbackFromDisk(appHome, "", []string{targetID})
 	}
 	pathStore := opts.PathStore
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
-	if err := uninstallTargetCore(appHome, targetID, st, pathStore); err != nil {
+	if err := uninstallTargetCore(appHome, targetID, workSt, pathStore); err != nil {
 		return err
 	}
-	st.RemoveTarget(targetID)
-	if err := state.Save(appHome, st); err != nil {
-		return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
+	if st != nil {
+		st.RemoveTarget(targetID)
+		if err := state.Save(appHome, st); err != nil {
+			return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
+		}
 	}
 	return nil
 }
@@ -229,38 +235,37 @@ func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEn
 	return nil
 }
 
-// UninstallTarget removes a single managed target's binary prefix and exclusive PATH entries.
-// When no managed targets remain, it performs a full zero-trace teardown (including runtimes, self bin & state.json).
-func UninstallTarget(ctx context.Context, appHome, targetID string, st *state.State, opts UninstallOptions) (fullTeardown bool, err error) {
-	if st == nil {
-		return false, nil
-	}
-	targetID = strings.TrimSpace(targetID)
-	if targetID == "" {
-		return false, fmt.Errorf(i18n.T("未指定要卸载的目标 ID", "no target ID specified for uninstall"))
-	}
-	pathStore := opts.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-
-	if err := uninstallTargetCore(appHome, targetID, st, pathStore); err != nil {
-		return false, err
-	}
-
-	st.RemoveTarget(targetID)
-
-	if len(st.Targets) == 0 {
-		if err := CleanUninstallWithOptions(ctx, appHome, st, opts); err != nil {
-			return false, err
+func allCatalogTargetIDs() []string {
+	comps := catalog.AllComponents()
+	ids := make([]string, 0, len(comps))
+	for _, c := range comps {
+		if c.Role == catalog.RoleApp {
+			ids = append(ids, c.ID)
 		}
-		return true, nil
 	}
+	return ids
+}
 
-	if err := state.Save(appHome, st); err != nil {
-		return false, fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
+func resolveCleanState(appHome string, st *state.State) *state.State {
+	if st != nil {
+		return st
 	}
-	return false, nil
+	return state.FallbackFromDisk(appHome, "", allCatalogTargetIDs())
+}
+
+func resolvedBinDir(appHome string, st *state.State) string {
+	binDir := filepath.Join(appHome, "bin")
+	if st != nil && strings.TrimSpace(st.SelfBinDir) != "" {
+		binDir = strings.TrimSpace(st.SelfBinDir)
+	}
+	return binDir
+}
+
+// ValidateCleanUninstallTargets verifies that binDir and all managed target/runtime directories
+// in st are strict descendants of appHome before any destructive teardown begins.
+func ValidateCleanUninstallTargets(appHome string, st *state.State) error {
+	workSt := resolveCleanState(appHome, st)
+	return validateCleanUninstallTargets(appHome, workSt, resolvedBinDir(appHome, workSt))
 }
 
 func validateCleanUninstallTargets(appHome string, st *state.State, binDir string) error {
@@ -284,56 +289,103 @@ func validateCleanUninstallTargets(appHome string, st *state.State, binDir strin
 	return nil
 }
 
-// CleanUninstallWithOptions removes all managed agents, runtimes, PATH entries, cache/logs/state,
-// and the self-installed bin directory.
-func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.State, opts UninstallOptions) error {
-	if st == nil {
-		return nil
+// UninstallAllManagedBinariesAndRuntimes performs Stage 2 of full teardown:
+// validates containment fences, removes all managed target and runtime directories and their PATH entries,
+// while preserving state.json, profiles, logs, and bin until Stage 3 finalization.
+func UninstallAllManagedBinariesAndRuntimes(appHome string, st *state.State, opts UninstallOptions) error {
+	workSt := resolveCleanState(appHome, st)
+	binDir := resolvedBinDir(appHome, workSt)
+	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
+		return err
 	}
+
 	pathStore := opts.PathStore
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
 
-	binDir := filepath.Join(appHome, "bin")
-	if strings.TrimSpace(st.SelfBinDir) != "" {
-		binDir = strings.TrimSpace(st.SelfBinDir)
+	var compPaths []string
+	for _, tg := range workSt.Targets {
+		if tg != nil {
+			for _, p := range tg.PathEntries {
+				if p = strings.TrimSpace(p); p != "" && !containsPath(compPaths, p) {
+					compPaths = append(compPaths, p)
+				}
+			}
+		}
 	}
-
-	if err := validateCleanUninstallTargets(appHome, st, binDir); err != nil {
-		return err
+	for _, rt := range workSt.Runtimes {
+		if rt != nil {
+			for _, p := range rt.PathEntries {
+				if p = strings.TrimSpace(p); p != "" && !containsPath(compPaths, p) {
+					compPaths = append(compPaths, p)
+				}
+			}
+		}
 	}
-
-	pathEntries := st.AllTrackedPathEntries()
-	if strings.TrimSpace(binDir) != "" && !containsPath(pathEntries, binDir) {
-		pathEntries = append(pathEntries, binDir)
-	}
-	if strings.TrimSpace(st.SelfBinDir) != "" && !containsPath(pathEntries, st.SelfBinDir) {
-		pathEntries = append(pathEntries, st.SelfBinDir)
-	}
-	if len(pathEntries) > 0 {
-		if err := RemoveUserPathEntries(pathStore, pathEntries); err != nil {
+	if len(compPaths) > 0 {
+		if err := RemoveUserPathEntries(pathStore, compPaths); err != nil {
 			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
 		}
-		st.SelfPathEntries = nil
 	}
 
-	for id, tg := range st.Targets {
+	for id, tg := range workSt.Targets {
 		if tg != nil && tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) != "" {
 			if err := fsutil.RemoveStrictDescendant(appHome, strings.TrimSpace(tg.InstallDir)); err != nil {
 				return fmt.Errorf(i18n.T("删除托管 %s 目录失败：%w", "failed to remove managed %s directory: %w"), id, err)
 			}
 		}
-		st.RemoveTarget(id)
+		if st != nil {
+			st.RemoveTarget(id)
+		}
 	}
 
-	for id, rt := range st.Runtimes {
+	for id, rt := range workSt.Runtimes {
 		if rt != nil {
 			if err := removeManagedRuntimeDir(appHome, id, rt.InstallDir, false); err != nil {
 				return err
 			}
 		}
-		st.RemoveRuntime(id)
+		if st != nil {
+			st.RemoveRuntime(id)
+		}
+	}
+
+	for _, rel := range []string{"agents", "runtimes"} {
+		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(appHome, rel))
+	}
+	return nil
+}
+
+// FinalizeCleanTeardown performs Stage 3 of full teardown:
+// removes remaining tracked user PATH entries, profiles/cache/logs/state.json, bin directory,
+// and schedules deferred self-deletion when running from inside managed binDir.
+func FinalizeCleanTeardown(_ context.Context, appHome string, st *state.State, opts UninstallOptions) error {
+	workSt := resolveCleanState(appHome, st)
+	binDir := resolvedBinDir(appHome, workSt)
+	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
+		return err
+	}
+
+	pathStore := opts.PathStore
+	if pathStore == nil {
+		pathStore = DefaultUserPathStore()
+	}
+
+	pathEntries := workSt.AllTrackedPathEntries()
+	if strings.TrimSpace(binDir) != "" && !containsPath(pathEntries, binDir) {
+		pathEntries = append(pathEntries, binDir)
+	}
+	if strings.TrimSpace(workSt.SelfBinDir) != "" && !containsPath(pathEntries, workSt.SelfBinDir) {
+		pathEntries = append(pathEntries, workSt.SelfBinDir)
+	}
+	if len(pathEntries) > 0 {
+		if err := RemoveUserPathEntries(pathStore, pathEntries); err != nil {
+			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
+		}
+		if st != nil {
+			st.SelfPathEntries = nil
+		}
 	}
 
 	for _, rel := range []string{
@@ -359,7 +411,9 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	}
 
 	runningFromBinDir := currentExe != "" && sameDirPath(normalizeDirPath(filepath.Dir(currentExe)), normalizeDirPath(binDir))
-	st.SelfBinDir = ""
+	if st != nil {
+		st.SelfBinDir = ""
+	}
 
 	if runningFromBinDir && (runtime.GOOS == "windows" || opts.DeferredSelfDelete != nil) {
 		deferredFn := opts.DeferredSelfDelete
@@ -377,6 +431,15 @@ func CleanUninstallWithOptions(_ context.Context, appHome string, st *state.Stat
 	}
 	_ = os.Remove(appHome)
 	return nil
+}
+
+// CleanUninstallWithOptions removes all managed agents, runtimes, PATH entries, cache/logs/state,
+// and the self-installed bin directory.
+func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.State, opts UninstallOptions) error {
+	if err := UninstallAllManagedBinariesAndRuntimes(appHome, st, opts); err != nil {
+		return err
+	}
+	return FinalizeCleanTeardown(ctx, appHome, st, opts)
 }
 
 // CleanupStaleOldBinaries performs best-effort cleanup of leftover .old/.new/.part/.tmp/.stage artifacts.

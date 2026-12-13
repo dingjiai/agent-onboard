@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -488,7 +489,11 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 		offset = 0
 	case http.StatusRequestedRangeNotSatisfiable:
 		if existingSize > 0 {
-			return true, nil
+			if total, ok := parseUnsatisfiableContentRangeTotal(resp.Header.Get("Content-Range")); ok && existingSize == total {
+				return true, nil
+			}
+			_ = fsutil.RemoveAllWithRetry(partPath)
+			return false, &partResetError{msg: i18n.Tf("HTTP 416 Range 超出文件长度（本地 .part=%d，Content-Range=%q），已重置重下", "HTTP 416 range not satisfiable (local .part=%d, Content-Range=%q); resetting download", existingSize, strings.TrimSpace(resp.Header.Get("Content-Range")))}
 		}
 		return false, &HTTPStatusError{StatusCode: resp.StatusCode}
 	default:
@@ -554,4 +559,18 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 		return resumed, fmt.Errorf(i18n.T("下载数据流提前结束（%d / %d）: %w", "download stream ended prematurely (%d / %d): %w"), writtenThisAttempt, resp.ContentLength, io.ErrUnexpectedEOF)
 	}
 	return resumed, nil
+}
+
+func parseUnsatisfiableContentRangeTotal(header string) (int64, bool) {
+	cr := strings.ToLower(strings.TrimSpace(header))
+	const prefix = "bytes */"
+	if !strings.HasPrefix(cr, prefix) {
+		return 0, false
+	}
+	totalStr := strings.TrimSpace(cr[len(prefix):])
+	total, err := strconv.ParseInt(totalStr, 10, 64)
+	if err != nil || total <= 0 {
+		return 0, false
+	}
+	return total, true
 }

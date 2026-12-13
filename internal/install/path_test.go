@@ -45,7 +45,7 @@ func TestPromoteUserPathEntriesHoistsManagedPathToFront(t *testing.T) {
 	if store.sets != 1 {
 		t.Fatalf("expected 1 store.Set call to hoist entries, got %d", store.sets)
 	}
-	parts := splitPathList(store.val, sep)
+	parts := SplitPathList(store.val, sep)
 	if len(parts) != 3 || !sameDirPath(parts[0], managedCodex) || !sameDirPath(parts[1], managedNode) || !sameDirPath(parts[2], npmGlobal) {
 		t.Fatalf("unexpected hoisted PATH order: %v", parts)
 	}
@@ -60,7 +60,7 @@ func TestPromoteUserPathEntriesHoistsManagedPathToFront(t *testing.T) {
 	}
 
 	// Current process PATH must also have managedCodex and managedNode at the front.
-	procParts := splitPathList(os.Getenv("PATH"), sep)
+	procParts := SplitPathList(os.Getenv("PATH"), sep)
 	if len(procParts) < 2 || !sameDirPath(procParts[0], managedCodex) || !sameDirPath(procParts[1], managedNode) {
 		t.Fatalf("unexpected process PATH order: %v", procParts)
 	}

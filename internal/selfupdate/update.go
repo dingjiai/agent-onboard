@@ -71,6 +71,7 @@ type Config struct {
 	AllowLoopbackHTTP   bool
 	AllowPrerelease     bool
 	MaxRedirectHops     int
+	RetryBaseDelay      time.Duration
 	HTTPClient          *http.Client
 	AppHome             string
 	TargetPlatform      string
@@ -213,7 +214,7 @@ func Check(ctx context.Context, cfg Config) (*CheckResult, error) {
 			GraceWindow: 300 * time.Millisecond,
 		})
 	}
-	manifest, err := fetchManifestFromMirrors(ctx, client, manifestURLs)
+	manifest, err := fetchManifestFromMirrors(ctx, client, manifestURLs, cfg.RetryBaseDelay)
 	if err != nil {
 		return nil, err
 	}
@@ -639,18 +640,21 @@ func swapExecutable(stagePath, exePath string, useBackupSwap bool, renameFn, rep
 	return fsutil.SwapFileWithOld(stagePath, exePath, renameFn, replaceFn, removeFn)
 }
 
-func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string) (*Manifest, error) {
+func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifestURLs []string, retryBaseDelay time.Duration) (*Manifest, error) {
 	var parsed *Manifest
 	timeout := ManifestFetchTimeout
 	if len(manifestURLs) > 1 && timeout > 6*time.Second {
 		timeout = 6 * time.Second
+	}
+	if retryBaseDelay <= 0 {
+		retryBaseDelay = ManifestRetryBaseDelay
 	}
 	_, err := download.FetchBytesFromMirrors(ctx, manifestURLs, download.FetchBytesOptions{
 		Client:         client,
 		MaxBytes:       MaxManifestBytes,
 		Timeout:        timeout,
 		MaxAttempts:    3,
-		RetryBaseDelay: ManifestRetryBaseDelay,
+		RetryBaseDelay: retryBaseDelay,
 		ShouldStopRetry: func(err error) bool {
 			var policyErr *URLPolicyError
 			return errors.As(err, &policyErr)

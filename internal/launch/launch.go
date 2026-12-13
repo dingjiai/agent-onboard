@@ -199,14 +199,14 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 
 	var ordered []string
 	seen := map[string]struct{}{}
-	addEntries := func(entries ...string) {
+	addEntries := func(expandVars bool, entries ...string) {
 		for _, raw := range entries {
-			for _, part := range strings.Split(raw, sep) {
+			for _, part := range install.SplitPathList(raw, sep) {
 				trimmed := strings.TrimSpace(strings.Trim(strings.TrimSpace(part), `"`))
 				if trimmed == "" {
 					continue
 				}
-				if isWin {
+				if isWin && expandVars {
 					trimmed = expandPlatformEnvVars(trimmed)
 				}
 				clean := filepath.Clean(trimmed)
@@ -223,14 +223,14 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 		}
 	}
 
-	addEntries(req.ExtraPaths...)
-	if machinePath, err := r.machinePathStore().Get(); err == nil && machinePath != "" {
-		addEntries(machinePath)
+	addEntries(false, req.ExtraPaths...)
+	if machinePath, expandMachine, err := readPathStoreForWorkspace(r.MachinePathStore, false, r.machinePathStore); err == nil && machinePath != "" {
+		addEntries(expandMachine, machinePath)
 	}
-	if userPath, err := r.userPathStore().Get(); err == nil && userPath != "" {
-		addEntries(userPath)
+	if userPath, expandUser, err := readPathStoreForWorkspace(r.PathStore, true, r.userPathStore); err == nil && userPath != "" {
+		addEntries(expandUser, userPath)
 	}
-	addEntries(os.Getenv("PATH"))
+	addEntries(false, os.Getenv("PATH"))
 
 	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
 	base := cmdutil.UnsetEnv(os.Environ(), unset...)
@@ -445,6 +445,9 @@ func (r *Runner) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 			}
 		}
 	}
+	if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
+		return "", err
+	}
 	return r.launchWorkspaceWithAdapter(adapter, det)
 }
 
@@ -481,6 +484,9 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
 				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
 			}
+		}
+		if err := r.checkRequiredDeps(ctx, meta.ID); err != nil {
+			return "", err
 		}
 		var lErr error
 		if r.LaunchAppFn != nil {
@@ -628,17 +634,62 @@ func hasCodexDaemonArtifacts(codexHome string) bool {
 	return false
 }
 
-func isWindowsAppsReparseStub(path string, info os.FileInfo) bool {
-	if info == nil || info.Size() != 0 || info.Mode()&os.ModeIrregular == 0 {
-		return false
+func readPathStoreForWorkspace(
+	explicit install.PathStore,
+	isUser bool,
+	fallback func() install.PathStore,
+) (string, bool, error) {
+	if explicit != nil {
+		if ts, ok := explicit.(interface {
+			GetTyped() (string, bool, error)
+		}); ok {
+			return ts.GetTyped()
+		}
+		val, err := explicit.Get()
+		return val, false, err
 	}
-	parts := strings.Split(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(path)), `\`, "/"), "/")
-	for i := 0; i < len(parts)-1; i++ {
-		if parts[i] == "windowsapps" {
-			return true
+	if isUser {
+		return readPlatformUserPath()
+	}
+	val, err := fallback().Get()
+	return val, false, err
+}
+
+func (r *Runner) checkRequiredDeps(ctx context.Context, targetID string) error {
+	if r.ProbeComponentFn == nil {
+		return nil
+	}
+	recipe, ok := catalog.GetTargetRecipe(targetID)
+	if !ok || len(recipe.RequiredDeps) == 0 {
+		return nil
+	}
+	targetOS := r.targetOS()
+	for _, dep := range recipe.RequiredDeps {
+		spec, hasSpec := catalog.GetComponent(dep.ComponentID)
+		if !hasSpec || !spec.SupportsPlatform(targetOS) {
+			continue
+		}
+		pr := r.ProbeComponentFn(ctx, dep.ComponentID)
+		if !pr.Installed {
+			return &ui.UserError{
+				Title: i18n.Tf("缺少运行依赖 %s，无法启动 %s", "Missing required dependency %s; cannot launch %s", spec.DisplayName, recipe.DisplayName),
+				Cause: i18n.Tf("未在本机检测到已安装的 %s。", "%s is not installed on this machine.", spec.DisplayName),
+				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", spec.DisplayName, recipe.ID)},
+			}
+		}
+		if !catalog.MeetsMinVersion(pr.Version, dep.MinVersion) {
+			curVer := strings.TrimSpace(pr.Version)
+			if curVer == "" {
+				curVer = i18n.T("未知版本", "unknown version")
+			}
+			return &ui.UserError{
+				Title: i18n.Tf("运行依赖 %s 版本过低，无法启动 %s", "Required dependency %s is too old to launch %s", spec.DisplayName, recipe.DisplayName),
+				Cause: i18n.Tf("当前 %s 版本为 %s，低于 %s 要求的最低版本 %s。", "Current %s version is %s, which is below the minimum %s required by %s.", spec.DisplayName, curVer, dep.MinVersion, recipe.DisplayName),
+				Fix:   []string{i18n.Tf("请先升级 %s 至 %s 及以上版本（命令行可运行：agent-onboard install --agent %s）。", "Upgrade %s to %s or later (or run `agent-onboard install --agent %s`).", spec.DisplayName, dep.MinVersion, recipe.ID)},
+			}
 		}
 	}
-	return false
+	return nil
 }
 
 func resolveCodexBinFromEnv(binaryName, targetOS string, env []string) string {
@@ -672,7 +723,7 @@ func resolveCodexBinFromEnv(binaryName, targetOS string, env []string) string {
 		}
 	}
 	seen := map[string]struct{}{}
-	for _, rawDir := range strings.Split(pathVal, sep) {
+	for _, rawDir := range install.SplitPathList(pathVal, sep) {
 		dir := strings.TrimSpace(strings.Trim(strings.TrimSpace(rawDir), `"`))
 		if dir == "" {
 			continue
@@ -695,7 +746,7 @@ func resolveCodexBinFromEnv(binaryName, targetOS string, env []string) string {
 				continue
 			}
 			if isWin {
-				if isWindowsAppsReparseStub(clean, info) {
+				if detect.IsWindowsAppsReparseStub(clean) {
 					continue
 				}
 			} else if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {

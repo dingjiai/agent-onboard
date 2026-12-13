@@ -1,6 +1,8 @@
 package msstore
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -984,4 +986,142 @@ func TestCodexAppShortCircuitCacheReuseAndCorruptSelfHeal(t *testing.T) {
 			t.Fatalf("expected corrupt cache file deleted, stat err=%v", sErr)
 		}
 	})
+}
+
+func makeZipBytes(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDownloadAndInstallMSIXDetectsBundleManifestFromExtensionlessURL(t *testing.T) {
+	bundleZip := makeZipBytes(t, map[string]string{
+		"AppxMetadata/AppxBundleManifest.xml": "<Bundle/>",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bundleZip)
+	}))
+	defer srv.Close()
+
+	var capturedCmd string
+	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:      t.TempDir(),
+		TargetOS:     "windows",
+		TargetArch:   "amd64",
+		HTTPClient:   srv.Client(),
+		IsElevatedFn: func() bool { return true },
+		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
+			capturedCmd = strings.Join(args, " ")
+			return "", nil
+		},
+	})
+	// Extensionless FE3-like URL with IsBundle=false must still be corrected to .msixbundle by ZIP manifest inspection.
+	err := inst.downloadAndInstallMSIX(context.Background(), resolvedPackage{
+		URL:      srv.URL + "/filestreamingservice/files/abcdef123456",
+		IsBundle: false,
+	}, nil, filepath.Join(t.TempDir(), "cache"), "1.22.10352.0")
+	if err != nil {
+		t.Fatalf("downloadAndInstallMSIX: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(capturedCmd), ".msixbundle'") {
+		t.Fatalf("expected Add-AppxPackage to receive .msixbundle path, got cmd: %s", capturedCmd)
+	}
+}
+
+func TestDownloadAndInstallMSIXFailsOnDependencyDownloadError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "main") {
+			_, _ = w.Write([]byte("MOCK_MAIN_MSIX"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	deployCalled := false
+	inst := NewWindowsTerminalInstaller(StoreAppInstaller{
+		AppHome:      t.TempDir(),
+		TargetOS:     "windows",
+		TargetArch:   "amd64",
+		HTTPClient:   srv.Client(),
+		IsElevatedFn: func() bool { return true },
+		Runner: func(context.Context, string, []string, []string) (string, error) {
+			deployCalled = true
+			return "", nil
+		},
+	})
+	err := inst.downloadAndInstallMSIX(
+		context.Background(),
+		resolvedPackage{URL: srv.URL + "/main.msix"},
+		[]resolvedPackage{{URL: srv.URL + "/dep-missing.appx", PackageName: "Microsoft.VCLibs.140.00_14.0.0.0_x64__8wekyb3d8bbwe", FileDigest: "abc123"}},
+		filepath.Join(t.TempDir(), "cache"),
+		"1.22.10352.0",
+	)
+	if err == nil {
+		t.Fatalf("expected dependency download error to be returned, got nil")
+	}
+	if deployCalled {
+		t.Fatalf("Add-AppxPackage must NOT run when dependency download fails")
+	}
+}
+
+func TestInstallReturnsSkippedTrueWhenAllChannelsAreUpToDate(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/openai/windows-release.json":
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"packageVersion":"26.1209.2770.0"}`))
+		case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+			_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+		case r.URL.Path == "/fe3":
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "GetCookie") {
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>COOKIE</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>` +
+				`<UpdateInfo><Xml>&lt;UpdateIdentity UpdateID="uid-codex" RevisionNumber="1"/&gt;&lt;AppxPackageMetadata PackageMoniker="OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0"/&gt;</Xml></UpdateInfo>` +
+				`</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+		case r.URL.Path == "/fe3/secured":
+			_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>` +
+				`<FileLocation><Url>` + srv.URL + `/codex.msix</Url></FileLocation>` +
+				`</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	inst := NewCodexAppInstaller(StoreAppInstaller{
+		AppHome:            t.TempDir(),
+		TargetOS:           "windows",
+		TargetArch:         "amd64",
+		InstalledVersion:   "26.1209.2770.0",
+		DisplayCatalogBase: srv.URL,
+		FE3Endpoint:        srv.URL + "/fe3",
+		OpenAICDNBase:      srv.URL + "/openai",
+		HTTPClient:         srv.Client(),
+		Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+	})
+	res, err := inst.Install(context.Background())
+	if err != nil {
+		t.Fatalf("expected nil error when all channels report up to date, got err=%v res=%+v", err, res)
+	}
+	if !res.Skipped {
+		t.Fatalf("expected res.Skipped == true when all channels report up to date, got %+v", res)
+	}
 }

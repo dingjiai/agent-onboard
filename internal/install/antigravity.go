@@ -25,7 +25,6 @@ import (
 
 const (
 	DefaultAntigravityManifestBase = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
-	InstallKindNativeManifest      = "native-manifest"
 	maxAntigravityBinaryBytes      = 512 << 20
 )
 
@@ -218,7 +217,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if st != nil {
 		tg := st.EnsureTarget(catalog.ComponentAntigravityCLI)
 		tg.AuthScope = catalog.AuthScopeAntigravityCLI
-		tg.InstallKind = InstallKindNativeManifest
+		tg.InstallKind = state.InstallKindNativeManifest
 		tg.ManagedInstall = true
 		tg.InstallDir = managedDir
 		tg.InstalledAt = time.Now().UTC()

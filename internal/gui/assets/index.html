@@ -92,6 +92,7 @@
                 <input class="input" type="checkbox" id="chkDeviceAuth">
                 <span data-i18n="auth.deviceAuthLabel">设备码</span>
               </label>
+              <button type="button" class="btn" data-size="sm" id="btnUseOAuth" style="flex:1" hidden data-i18n="auth.useOAuthBtn">启用官方账号</button>
               <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">官方账号登录</button>
             </div>
           </div>
@@ -111,6 +112,7 @@
           </div>
           <div class="row-between" style="gap:6px">
             <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex:1" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
+            <button type="button" class="btn" data-size="sm" id="btnUseAPIKey" style="flex:1" hidden data-i18n="auth.useAPIKeyBtn">启用 API Key</button>
             <button class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
           </div>
         </section>
@@ -282,7 +284,7 @@
       <div class="dialog-head-row">
         <div class="dialog-head-main">
           <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">逐项点击并二次确认卸载；卸载工具本体前请先卸载由本软件安装的组件。</p>
+          <p class="muted-xs" style="margin:2px 0 0" data-i18n="uninstall.subtitle">单项卸载仅移除程序并保留用户配置与 API Key；如需还原初始配置请使用设置页「还原初始配置备份」或命令行 --all。卸载工具本体前请先卸载由本软件安装的组件。</p>
         </div>
         <button type="button" class="dialog-close-btn" id="btnCancelUninstall" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>

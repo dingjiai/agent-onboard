@@ -7,13 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 )
 
-func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
+func TestAuthActivationPureLaunchAndSetWorkspaceSync(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("CODEX_API_KEY", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -53,6 +52,7 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 
 	// Seed Codex with API key config + OAuth tokens in auth.json.
 	codexHome := eng.AgentHomes["codex"]
+	claudeHome := eng.AgentHomes["claude"]
 	if _, err := eng.ConfigureDirect(context.Background(), DirectConfigureOptions{
 		Agent:   "codex-cli",
 		BaseURL: "https://relay.example.com/v1",
@@ -68,79 +68,89 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Launch in oauth mode from api_key -> switches to official_oauth, stops daemon once, launches.
-	daemonStops, launchedCount = 0, 0
-	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || !switched {
-		t.Fatalf("LaunchTargetWithMode(oauth) from api_key: switched=%v err=%v", switched, err)
+	// 1. ActivateOfficialAuth from api_key -> switches to official_oauth, writes workspace trust preset, stops daemon once.
+	daemonStops = 0
+	resOff, err := eng.ActivateOfficialAuth(context.Background(), "codex-cli")
+	if err != nil || resOff == nil || !resOff.CleanedConflict {
+		t.Fatalf("ActivateOfficialAuth failed: res=%+v err=%v", resOff, err)
 	}
-	if daemonStops != 1 || launchedCount != 1 {
-		t.Fatalf("expected 1 daemon stop and 1 launch on oauth switch, got stops=%d launches=%d", daemonStops, launchedCount)
+	if resOff.AuthStatus.State != config.CredOfficialOAuth {
+		t.Fatalf("expected CredOfficialOAuth, got %+v", resOff.AuthStatus)
+	}
+	if daemonStops != 1 {
+		t.Fatalf("expected 1 daemon stop on ActivateOfficialAuth, got %d", daemonStops)
+	}
+	defaultWS := filepath.Join(desktopDir, DefaultWorkspaceFolderName)
+	rawCodexOff, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if !strings.Contains(strings.ToLower(string(rawCodexOff)), strings.ToLower(filepath.Base(defaultWS))) {
+		t.Fatalf("expected ActivateOfficialAuth to preserve/apply workspace trust for %s, got:\n%s", defaultWS, string(rawCodexOff))
 	}
 
-	// 2. Launch in oauth mode again when already official_oauth -> NO switch, NO daemon stop.
-	daemonStops, launchedCount = 0, 0
-	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || switched {
-		t.Fatalf("LaunchTargetWithMode(oauth) already oauth: switched=%v err=%v", switched, err)
+	// 2. Repeated ActivateOfficialAuth when already official_oauth and presets up to date -> no daemon stop.
+	daemonStops = 0
+	resOff2, err := eng.ActivateOfficialAuth(context.Background(), "codex-cli")
+	if err != nil || resOff2 == nil {
+		t.Fatalf("second ActivateOfficialAuth failed: %v", err)
 	}
-	if daemonStops != 0 || launchedCount != 1 {
-		t.Fatalf("expected 0 daemon stops on plain launch, got stops=%d launches=%d", daemonStops, launchedCount)
+	if daemonStops != 0 {
+		t.Fatalf("expected 0 daemon stops when already official_oauth with up-to-date presets, got %d", daemonStops)
 	}
 
-	// 3. Launch in oauth mode with conflicting OPENAI_API_KEY env var -> abort launch with error.
-	t.Setenv("OPENAI_API_KEY", "sk-env-conflict")
-	launchedCount = 0
-	if _, _, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
-		t.Fatalf("expected conflict error mentioning OPENAI_API_KEY, got %v", err)
-	}
-	if launchedCount != 0 {
-		t.Fatalf("must not launch client when oauth conflict remains, launchedCount=%d", launchedCount)
-	}
-	t.Setenv("OPENAI_API_KEY", "")
-
-	// 4. Uncheck project_doc_fallback_filenames in oauth mode, then launch in api_key mode -> restores vault profile without resurrecting unchecked preset.
+	// 3. Uncheck project_doc_fallback_filenames in oauth mode, then ActivateSavedAPIKey -> restores vault profile without resurrecting unchecked preset.
 	if _, err := eng.ApplyPresets(context.Background(), "codex-cli", map[string]bool{"project_doc_fallback_filenames": false}, true); err != nil {
 		t.Fatalf("ApplyPresets uncheck project_doc_fallback_filenames: %v", err)
 	}
-	daemonStops, launchedCount = 0, 0
-	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || !switched {
-		t.Fatalf("LaunchTargetWithMode(api_key) from oauth: switched=%v err=%v", switched, err)
+	daemonStops = 0
+	resKey, err := eng.ActivateSavedAPIKey(context.Background(), "codex-cli")
+	if err != nil || resKey == nil || resKey.AuthStatus.State != config.CredAPIKey {
+		t.Fatalf("ActivateSavedAPIKey failed: res=%+v err=%v", resKey, err)
 	}
-	if daemonStops != 1 || launchedCount != 1 {
-		t.Fatalf("expected 1 daemon stop and 1 launch on api_key switch, got stops=%d launches=%d", daemonStops, launchedCount)
+	if daemonStops != 1 {
+		t.Fatalf("expected 1 daemon stop on ActivateSavedAPIKey, got %d", daemonStops)
 	}
 	rawCodexCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	codexDoc, _ := config.ParseTOMLDoc(rawCodexCfg, "config.toml")
 	if _, exists, _ := config.GetMapPath(codexDoc, []string{"project_doc_fallback_filenames"}); exists {
-		t.Fatalf("unchecked project_doc_fallback_filenames must not resurrect on api_key switch: %s", string(rawCodexCfg))
+		t.Fatalf("unchecked project_doc_fallback_filenames must not resurrect on ActivateSavedAPIKey: %s", string(rawCodexCfg))
 	}
 
-	// 5. Launch in api_key mode again when already api_key -> NO switch, NO daemon stop.
+	// 4. Pure LaunchTarget: never writes disk config and never stops Codex daemon.
+	cfgBeforeLaunch, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	daemonStops, launchedCount = 0, 0
-	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || switched {
-		t.Fatalf("LaunchTargetWithMode(api_key) already api_key: switched=%v err=%v", switched, err)
+	if _, err := eng.LaunchTarget(context.Background(), "codex-cli"); err != nil {
+		t.Fatalf("LaunchTarget(codex-cli) failed: %v", err)
 	}
 	if daemonStops != 0 || launchedCount != 1 {
-		t.Fatalf("expected 0 daemon stops on plain api_key launch, got stops=%d launches=%d", daemonStops, launchedCount)
+		t.Fatalf("expected 0 daemon stops and 1 launch on pure LaunchTarget, got stops=%d launches=%d", daemonStops, launchedCount)
+	}
+	cfgAfterLaunch, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if string(cfgBeforeLaunch) != string(cfgAfterLaunch) {
+		t.Fatalf("pure LaunchTarget must not modify config.toml")
 	}
 
-	// 6. Symmetric conflict check on api_key launch (Claude settings.json with CLAUDE_CODE_OAUTH_TOKEN + API key).
-	claudeHome := eng.AgentHomes["claude"]
-	cw := claude.NewClaudeWriter(claudeHome)
-	if _, err := cw.Write(config.WriteOptions{BaseURL: "https://relay.example.com", APIKey: "sk-ant-relay", Model: "claude-sonnet-4-5", TargetOS: "windows"}); err != nil {
+	// 5. SetWorkspaceDir syncs workspace trust preset to existing on-disk config without self-deadlock,
+	// stops Codex daemon once, and does NOT create config files for unconfigured targets (claude).
+	customWS := filepath.Join(t.TempDir(), "my-project")
+	if err := os.MkdirAll(customWS, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(claudeHome, "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.com","ANTHROPIC_API_KEY":"sk-ant-relay","CLAUDE_CODE_OAUTH_TOKEN":"oat-conflict"}}`), 0o600); err != nil {
-		t.Fatal(err)
+	daemonStops = 0
+	effWS, isCustom, err := eng.SetWorkspaceDir(customWS)
+	if err != nil || !isCustom || effWS != filepath.Clean(customWS) {
+		t.Fatalf("SetWorkspaceDir failed: eff=%q custom=%v err=%v", effWS, isCustom, err)
 	}
-	launchedCount = 0
-	if _, _, err := eng.LaunchTargetWithMode(context.Background(), "claude-cli", "api_key"); err == nil {
-		t.Fatalf("expected CredConflict error on Claude api_key launch with CLAUDE_CODE_OAUTH_TOKEN")
+	if daemonStops != 1 {
+		t.Fatalf("expected SetWorkspaceDir to stop codex daemon once after syncing presets, got %d", daemonStops)
 	}
-	if launchedCount != 0 {
-		t.Fatalf("must not launch Claude when api_key conflict exists, launchedCount=%d", launchedCount)
+	rawAfterWS, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if !strings.Contains(string(rawAfterWS), "my-project") {
+		t.Fatalf("expected SetWorkspaceDir to write workspace trust for my-project into config.toml:\n%s", string(rawAfterWS))
+	}
+	if _, statErr := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("SetWorkspaceDir must not create config files for targets without existing on-disk config")
 	}
 
-	// 7. Verify CodexWriter state stayed clean and isolated inside TempDir.
+	// 6. Verify CodexWriter state stayed clean and isolated inside TempDir.
 	if st, err := codex.NewCodexWriter(codexHome).InspectAuth(); err != nil || st.State != config.CredAPIKey {
 		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
 	}

@@ -2,13 +2,16 @@ package install
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -193,6 +196,16 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	}
 
 	if err := replaceDirectoryAtomically(extractedRoot, paths.runtimeDir, fsutil.RenameWithRetry); err != nil {
+		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
+		low := strings.ToLower(err.Error())
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
+			return &ui.UserError{
+				Title: i18n.T("更新托管便携版 Git 失败：文件正被占用", "Failed to update managed Portable Git: files are in use"),
+				Cause: i18n.Tf("替换 %s 时被系统拒绝访问（%v），通常是因为有终端或进程正在运行 bash.exe / git.exe。", "Access denied while replacing %s (%v), usually because a terminal or process is currently running bash.exe / git.exe.", paths.runtimeDir, err),
+				Fix:   []string{i18n.T("请先关闭正在运行的 Git Bash 或终端窗口，然后重试。", "Close any running Git Bash or terminal windows, then try again.")},
+				Err:   err,
+			}
+		}
 		return fmt.Errorf(i18n.T("部署便携版 Git Bash 目录失败：%w", "failed to deploy Portable Git Bash directory: %w"), err)
 	}
 	if extractedRoot != paths.stageDir {
@@ -200,7 +213,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	}
 	_ = fsutil.RemoveStrictDescendant(paths.appHome, sfxPath)
 
-	ver := strings.TrimSpace(gitVer)
+	ver := catalog.NormalizeVersion(gitVer)
 	if ver == "" {
 		ver = PinnedGitVersion
 	}

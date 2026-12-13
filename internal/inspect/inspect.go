@@ -242,13 +242,19 @@ type InstallComponentInfo struct {
 // ListInstallableComponents returns the ordered list of selectable components along with read-only status.
 func (r *Runner) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {
 	targetOS := r.resolvedTargetOS(nil)
+	st := r.loadStateReadOnlyBestEffort()
 	var list []InstallComponentInfo
 	for _, a := range r.registry().List() {
 		meta := a.Meta()
 		if recipe, ok := catalog.GetTargetRecipe(meta.ID); ok && !recipe.SupportsPlatform(targetOS) {
 			continue
 		}
-		pr := r.ProbeComponent(ctx, meta.ID)
+		var pr ComponentProbeResult
+		if spec, ok := catalog.GetComponent(meta.ID); ok && spec.SupportsPlatform(targetOS) {
+			pr = r.probeComponentWithState(ctx, spec, targetOS, st, nil, nil)
+		} else {
+			pr = r.ProbeComponent(ctx, meta.ID)
+		}
 		list = append(list, InstallComponentInfo{
 			ID: meta.ID, Kind: string(meta.Kind), TargetID: meta.ID, DisplayName: meta.DisplayName,
 			Description: meta.ShortDesc, Installed: pr.Installed, Managed: pr.Managed,
@@ -260,7 +266,7 @@ func (r *Runner) ListInstallableComponents(ctx context.Context) []InstallCompone
 		if !ok || !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		pr := r.ProbeComponent(ctx, id)
+		pr := r.probeComponentWithState(ctx, spec, targetOS, st, nil, nil)
 		list = append(list, InstallComponentInfo{
 			ID: spec.ID, Kind: string(spec.Role), DisplayName: spec.DisplayName,
 			Installed: pr.Installed, Managed: pr.Managed, Version: pr.Version, Location: pr.Location,
@@ -539,7 +545,7 @@ func (r *Runner) CheckComponentUpdatesOnly(ctx context.Context) map[string]Compo
 	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
 	defer cancel()
 	targetOS := r.resolvedTargetOS(nil)
-	probes := r.probeAllComponentsOnce(checkCtx, targetOS, r.loadStateReadOnlyBestEffort(), nil)
+	probes := r.probeAllComponentsOnce(checkCtx, targetOS, r.loadStateReadOnlyBestEffort(), nil, nil)
 	return r.fetchComponentUpdatesConcurrent(checkCtx, probes, targetOS, nil)
 }
 

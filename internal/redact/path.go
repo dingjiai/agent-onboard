@@ -2,6 +2,7 @@ package redact
 
 import (
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -31,8 +32,14 @@ type PathMaskerOptions struct {
 	CaseSensitive bool
 }
 
+type compiledPathRule struct {
+	path        string
+	placeholder string
+	re          *regexp.Regexp
+}
+
 type PathMasker struct {
-	rules         []PathRule
+	rules         []compiledPathRule
 	caseSensitive bool
 }
 
@@ -55,7 +62,7 @@ func NewPathMasker(opts PathMaskerOptions) *PathMasker {
 		add(er.Path, er.Placeholder)
 	}
 
-	var compiled []PathRule
+	var compiled []compiledPathRule
 	seen := map[string]struct{}{}
 	for _, r := range raw {
 		win := strings.TrimRight(strings.ReplaceAll(r.Path, "/", `\`), `\`)
@@ -70,11 +77,15 @@ func NewPathMasker(opts PathMaskerOptions) *PathMasker {
 			}
 			if _, dup := seen[key]; !dup {
 				seen[key] = struct{}{}
-				compiled = append(compiled, PathRule{Path: v, Placeholder: r.Placeholder})
+				cr := compiledPathRule{path: v, placeholder: r.Placeholder}
+				if !opts.CaseSensitive {
+					cr.re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(v))
+				}
+				compiled = append(compiled, cr)
 			}
 		}
 	}
-	sort.Slice(compiled, func(i, j int) bool { return len(compiled[i].Path) > len(compiled[j].Path) })
+	sort.Slice(compiled, func(i, j int) bool { return len(compiled[i].path) > len(compiled[j].path) })
 	return &PathMasker{rules: compiled, caseSensitive: opts.CaseSensitive}
 }
 
@@ -85,25 +96,10 @@ func (m *PathMasker) Mask(s string) string {
 	out := s
 	for _, r := range m.rules {
 		if m.caseSensitive {
-			out = strings.ReplaceAll(out, r.Path, r.Placeholder)
+			out = strings.ReplaceAll(out, r.path, r.placeholder)
 			continue
 		}
-		lowerOut, lowerPat := strings.ToLower(out), strings.ToLower(r.Path)
-		if !strings.Contains(lowerOut, lowerPat) {
-			continue
-		}
-		var b strings.Builder
-		for i := 0; ; {
-			idx := strings.Index(lowerOut[i:], lowerPat)
-			if idx < 0 {
-				b.WriteString(out[i:])
-				break
-			}
-			b.WriteString(out[i : i+idx])
-			b.WriteString(r.Placeholder)
-			i += idx + len(r.Path)
-		}
-		out = b.String()
+		out = r.re.ReplaceAllLiteralString(out, r.placeholder)
 	}
 	return out
 }

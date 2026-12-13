@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"golang.org/x/term"
 )
 
@@ -146,7 +147,7 @@ func (p *Printer) ruleFill(title string, totalWidth int) string {
 }
 
 func (p *Printer) CardStart(title string) {
-	safeTitle := ScrubLogText(title, p.Secrets()...)
+	safeTitle := redact.ScrubLogText(title, p.Secrets()...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "\n%s %s %s\n", ansiCyan+"╭─"+ansiReset, ansiBoldCyn+safeTitle+ansiReset, ansiCyan+p.ruleFill(safeTitle, defaultCardRuleWidth)+ansiReset)
 	} else {
@@ -156,7 +157,7 @@ func (p *Printer) CardStart(title string) {
 }
 
 func (p *Printer) CardLine(msg string) {
-	safe := ScrubLogText(msg, p.Secrets()...)
+	safe := redact.ScrubLogText(msg, p.Secrets()...)
 	if safe == "" {
 		if p.RichStyle() {
 			fmt.Fprintf(p.Out, "%s\n", ansiCyan+"│"+ansiReset)
@@ -169,7 +170,7 @@ func (p *Printer) CardLine(msg string) {
 }
 
 func (p *Printer) CardMuted(msg string) {
-	safe := ScrubLogText(msg, p.Secrets()...)
+	safe := redact.ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), ansiDim+safe+ansiReset)
 	} else {
@@ -187,9 +188,9 @@ func (p *Printer) CardRows(rows []CardRow) {
 		maxLabel = max(maxLabel, displayWidth(r.Label))
 	}
 	for _, r := range rows {
-		safeLabel := ScrubLogText(r.Label, secrets...)
-		safeVal := ScrubLogText(r.Value, secrets...)
-		safeSub := ScrubLogText(r.Subtext, secrets...)
+		safeLabel := redact.ScrubLogText(r.Label, secrets...)
+		safeVal := redact.ScrubLogText(r.Value, secrets...)
+		safeSub := redact.ScrubLogText(r.Subtext, secrets...)
 		paddedLabel := padRightDisplay(safeLabel, maxLabel)
 		icon := p.statusIcon(r.Status)
 
@@ -241,17 +242,17 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 		maxTitle = max(maxTitle, displayWidth(it.Title))
 	}
 	for _, it := range items {
-		keyPart := "[" + ScrubLogText(it.Key, secrets...) + "]"
-		titlePart := padRightDisplay(ScrubLogText(it.Title, secrets...), maxTitle)
+		keyPart := "[" + redact.ScrubLogText(it.Key, secrets...) + "]"
+		titlePart := padRightDisplay(redact.ScrubLogText(it.Title, secrets...), maxTitle)
 		if p.RichStyle() {
 			keyPart = ansiBoldCyn + keyPart + ansiReset
 			titlePart = ansiBoldWht + titlePart + ansiReset
 		}
 		var extras []string
-		if badge := ScrubLogText(it.Badge, secrets...); badge != "" {
+		if badge := redact.ScrubLogText(it.Badge, secrets...); badge != "" {
 			extras = append(extras, p.badgeText(badge, it.BadgeStatus))
 		}
-		if desc := ScrubLogText(it.Desc, secrets...); desc != "" {
+		if desc := redact.ScrubLogText(it.Desc, secrets...); desc != "" {
 			if p.RichStyle() {
 				desc = ansiDim + desc + ansiReset
 			}
@@ -267,7 +268,7 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 }
 
 func (p *Printer) Muted(msg string) {
-	redacted := ScrubLogText(msg, p.Secrets()...)
+	redacted := redact.ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s\n", ansiDim+redacted+ansiReset)
 	} else {

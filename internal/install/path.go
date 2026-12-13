@@ -61,7 +61,7 @@ func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error)
 		if err != nil {
 			return nil, err
 		}
-		parts := splitPathList(cur, sep)
+		parts := SplitPathList(cur, sep)
 		rest := make([]string, 0, len(parts))
 		for _, p := range parts {
 			if matchesAnyTargetEntry(p, expandStoreVars, desired) {
@@ -95,7 +95,7 @@ func PromoteUserPathEntries(store PathStore, entries []string) ([]string, error)
 	}
 
 	// Also hoist in current process PATH so subsequent steps immediately resolve managed binaries first.
-	procParts := splitPathList(os.Getenv("PATH"), sep)
+	procParts := SplitPathList(os.Getenv("PATH"), sep)
 	procRest := make([]string, 0, len(procParts))
 	for _, p := range procParts {
 		if matchesAnyTargetEntry(p, true, desired) {
@@ -137,7 +137,7 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 	if err != nil {
 		return err
 	}
-	parts := splitPathList(cur, sep)
+	parts := SplitPathList(cur, sep)
 	kept := make([]string, 0, len(parts))
 	removedAny := false
 	for _, p := range parts {
@@ -153,9 +153,9 @@ func RemoveUserPathEntries(store PathStore, entries []string) error {
 	return store.Set(strings.Join(kept, sep))
 }
 
-// splitPathList splits raw on sep while respecting double-quoted segments on
+// SplitPathList splits raw on sep while respecting double-quoted segments on
 // Windows (e.g. `"C:\Program Files\Foo;Bar";C:\Tools`).
-func splitPathList(raw, sep string) []string {
+func SplitPathList(raw, sep string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
@@ -256,8 +256,9 @@ func matchesAnyTargetEntry(storeItem string, expandStoreItem bool, targets []str
 }
 
 // CheckPathShadowingWithStores checks whether an executable matching cmdName in an
-// earlier directory than expectedDir will shadow expectedDir in a newly opened shell
-// whose effective PATH is machineStore followed by userStore.
+// earlier directory than expectedDir will shadow expectedDir in a newly opened shell.
+// On Windows, effective PATH is machineStore followed by userStore; on Unix,
+// user rc files prepend userStore ahead of machineStore.
 func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, userStore PathStore) (shadowPath string, shadowed bool) {
 	cmdName = strings.TrimSpace(cmdName)
 	expectedDir = strings.TrimSpace(expectedDir)
@@ -277,15 +278,19 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 	}
 	sep := string(os.PathListSeparator)
 	var dirs []dirWithMode
-	if machineRaw, machineExpand, err := readStoreWithExpandMode(machineStore); err == nil {
-		for _, p := range splitPathList(machineRaw, sep) {
-			dirs = append(dirs, dirWithMode{raw: p, expand: machineExpand})
+	appendStore := func(store PathStore) {
+		if raw, expand, err := readStoreWithExpandMode(store); err == nil {
+			for _, p := range SplitPathList(raw, sep) {
+				dirs = append(dirs, dirWithMode{raw: p, expand: expand})
+			}
 		}
 	}
-	if userRaw, userExpand, err := readStoreWithExpandMode(userStore); err == nil {
-		for _, p := range splitPathList(userRaw, sep) {
-			dirs = append(dirs, dirWithMode{raw: p, expand: userExpand})
-		}
+	if runtime.GOOS == "windows" {
+		appendStore(machineStore)
+		appendStore(userStore)
+	} else {
+		appendStore(userStore)
+		appendStore(machineStore)
 	}
 
 	wantDir := normalizePathEntryWithMode(expectedDir, true)

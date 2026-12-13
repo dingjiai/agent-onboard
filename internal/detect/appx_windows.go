@@ -78,14 +78,37 @@ func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageI
 
 func buildAppxPSFilter(opts AppxMatchOptions) string {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	if exact := strings.TrimSpace(opts.ExactName); exact != "" {
-		return "Get-AppxPackage -Name " + quote(exact) + " | Where-Object { -not $_.IsFramework -and $_.Name -eq " + quote(exact) + " } | Select-Object -First 1 -ExpandProperty PackageFullName"
-	}
-	if len(opts.NameContains) > 0 {
-		needle := strings.TrimSpace(opts.NameContains[0])
-		if needle != "" {
-			return "Get-AppxPackage -Name " + quote("*"+needle+"*") + " | Where-Object { -not $_.IsFramework } | Select-Object -First 1 -ExpandProperty PackageFullName"
+	var exclClauses []string
+	for _, raw := range opts.ExcludeSubstrings {
+		if e := strings.TrimSpace(raw); e != "" {
+			exclClauses = append(exclClauses, "$_.Name -notlike "+quote("*"+e+"*"))
 		}
 	}
-	return ""
+	buildWhere := func(baseClauses []string) string {
+		all := append(baseClauses, exclClauses...)
+		return "Where-Object { " + strings.Join(all, " -and ") + " }"
+	}
+	if exact := strings.TrimSpace(opts.ExactName); exact != "" {
+		where := buildWhere([]string{"-not $_.IsFramework", "$_.Name -eq " + quote(exact)})
+		return "Get-AppxPackage -Name " + quote(exact) + " | " + where + " | Select-Object -First 1 -ExpandProperty PackageFullName"
+	}
+	var needles []string
+	for _, raw := range opts.NameContains {
+		if n := strings.TrimSpace(raw); n != "" {
+			needles = append(needles, n)
+		}
+	}
+	if len(needles) == 0 {
+		return ""
+	}
+	likeClauses := make([]string, 0, len(needles))
+	for _, n := range needles {
+		likeClauses = append(likeClauses, "$_.Name -like "+quote("*"+n+"*"))
+	}
+	src := "Get-AppxPackage"
+	if len(needles) == 1 {
+		src += " -Name " + quote("*"+needles[0]+"*")
+	}
+	where := buildWhere([]string{"-not $_.IsFramework", "(" + strings.Join(likeClauses, " -or ") + ")"})
+	return src + " | " + where + " | Select-Object -First 1 -ExpandProperty PackageFullName"
 }

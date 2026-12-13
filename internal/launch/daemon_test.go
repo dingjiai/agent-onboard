@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestStopCodexDaemonBestEffort(t *testing.T) {
@@ -228,6 +231,75 @@ func TestResolveCodexBinFromEnv(t *testing.T) {
 		}
 		if missing := resolveCodexBinFromEnv("codex", "linux", []string{"PATH=" + t.TempDir()}); missing != "" {
 			t.Fatalf("expected empty string when missing, got %q", missing)
+		}
+	})
+}
+
+func TestLaunchChecksRequiredDepsMinVersion(t *testing.T) {
+	newRunner := func(nodeProbe TargetProbe) (*Runner, *int) {
+		launched := 0
+		reg := agent.NewRegistry(claude.New())
+		r := &Runner{
+			Registry: reg,
+			AppHome:  t.TempDir(),
+			TargetOS: "windows",
+			DesktopDirFn: func() (string, error) {
+				return t.TempDir(), nil
+			},
+			DetectOpts: &detect.Options{
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "claude" {
+						return `C:\managed\claude.cmd`, "2.1.76", true
+					}
+					return "", "", false
+				},
+			},
+			ProbeComponentFn: func(_ context.Context, componentID string) TargetProbe {
+				if componentID == catalog.ComponentNode {
+					return nodeProbe
+				}
+				return TargetProbe{Installed: true, Version: "2.1.76", Location: `C:\managed\claude.cmd`}
+			},
+			LaunchWorkspaceFn: func(WorkspaceLaunchRequest) error {
+				launched++
+				return nil
+			},
+		}
+		return r, &launched
+	}
+
+	t.Run("rejects_missing_required_dep", func(t *testing.T) {
+		r, launched := newRunner(TargetProbe{Installed: false})
+		_, err := r.LaunchWorkspace(context.Background(), catalog.ComponentClaudeCLI)
+		var ue *ui.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError when node is missing, got %v", err)
+		}
+		if *launched != 0 {
+			t.Fatalf("must not launch when required dep is missing")
+		}
+	})
+
+	t.Run("rejects_outdated_required_dep", func(t *testing.T) {
+		r, launched := newRunner(TargetProbe{Installed: true, Version: "20.19.0", Location: `C:\node\node.exe`})
+		_, err := r.LaunchClient(context.Background(), "", catalog.ComponentClaudeCLI, false)
+		var ue *ui.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError when node 20.19.0 < 22.0.0, got %v", err)
+		}
+		if *launched != 0 {
+			t.Fatalf("must not launch when required dep version is below MinVersion")
+		}
+	})
+
+	t.Run("allows_launch_when_required_dep_meets_min_version", func(t *testing.T) {
+		r, launched := newRunner(TargetProbe{Installed: true, Version: "22.14.0", Location: `C:\node\node.exe`})
+		ws, err := r.LaunchClient(context.Background(), "", catalog.ComponentClaudeCLI, false)
+		if err != nil {
+			t.Fatalf("expected launch to succeed with node 22.14.0, got %v", err)
+		}
+		if ws == "" || *launched != 1 {
+			t.Fatalf("expected 1 launch with workspace dir, got ws=%q launched=%d", ws, *launched)
 		}
 	})
 }

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -37,36 +36,17 @@ type managedNpmUpdateResult struct {
 	Error          error
 }
 
-var (
-	UpdateRetryBaseDelay = time.Second
-	updateRetryMu        sync.Mutex
-)
+var UpdateRetryBaseDelay = time.Second
 
 func (r *Runner) buildSelfUpdateConfig(opts UpdateOptions, client *http.Client) selfupdate.Config {
 	return selfupdate.Config{
 		CurrentVersion: r.Version, ExplicitManifestURL: opts.ManifestURL, UpdateBaseURL: r.UpdateBaseURL,
 		UpdateManifestURL: r.UpdateManifestURL, UpdateBases: r.UpdateBases, AllowLoopbackHTTP: r.AllowLoopbackHTTP,
-		HTTPClient: client, AppHome: r.AppHome, ExePathFunc: r.ExePathFn,
+		RetryBaseDelay: UpdateRetryBaseDelay, HTTPClient: client, AppHome: r.AppHome, ExePathFunc: r.ExePathFn,
 		OnNewVersion: func(cur, rem string) {
 			r.UI.Info(i18n.Tf("发现新版本：%s（当前：%s）", "New version available: %s (current: %s)", rem, cur))
 		},
 	}
-}
-
-func withSyncedManifestRetryDelay[T any](fn func() (T, error)) (T, error) {
-	updateRetryMu.Lock()
-	customDelay := UpdateRetryBaseDelay
-	orig := selfupdate.ManifestRetryBaseDelay
-	if customDelay != time.Second {
-		selfupdate.ManifestRetryBaseDelay = customDelay
-		defer func() {
-			selfupdate.ManifestRetryBaseDelay = orig
-			updateRetryMu.Unlock()
-		}()
-	} else {
-		updateRetryMu.Unlock()
-	}
-	return fn()
 }
 
 // CanBackgroundSelfUpdate reports whether this binary is eligible for silent background self-update staging.
@@ -96,9 +76,7 @@ func (r *Runner) StageSelfUpdate(ctx context.Context, opts UpdateOptions) (*self
 	proxyCfg := r.resolveProxy(ctx)
 	client := r.httpClientFor(0, proxyCfg)
 	cfg := r.buildSelfUpdateConfig(opts, client)
-	return withSyncedManifestRetryDelay(func() (*selfupdate.StagedUpdate, error) {
-		return selfupdate.Stage(ctx, cfg)
-	})
+	return selfupdate.Stage(ctx, cfg)
 }
 
 // CommitSelfUpdate atomically swaps a staged binary into place and syncs <AppHome>/bin.
@@ -234,9 +212,7 @@ func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 		cfg := r.buildSelfUpdateConfig(opts, client)
 
 		if opts.CheckOnly {
-			res, err := withSyncedManifestRetryDelay(func() (*selfupdate.CheckResult, error) {
-				return selfupdate.Check(ctx, cfg)
-			})
+			res, err := selfupdate.Check(ctx, cfg)
 			if err != nil {
 				r.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + err.Error())
 				return err
@@ -248,9 +224,7 @@ func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 			}
 			return nil
 		}
-		res, err := withSyncedManifestRetryDelay(func() (*selfupdate.ApplyResult, error) {
-			return selfupdate.Apply(ctx, cfg)
-		})
+		res, err := selfupdate.Apply(ctx, cfg)
 		if err != nil {
 			r.UI.Warn(i18n.T("更新 agent-onboard 本体失败：", "Failed to update agent-onboard: ") + err.Error())
 			return err

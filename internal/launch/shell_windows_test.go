@@ -77,7 +77,9 @@ func TestBuildWTLaunchArgsAndEncodedCommandAvoidsSemicolons(t *testing.T) {
 
 	decoded := decodeUTF16LEBase64(t, args[len(args)-1])
 	for _, wantSub := range []string{
-		`$env:PATH = 'C:\ao\agents\codex-cli\npm;C:\ao\runtimes\node;C:\ao\runtimes\pwsh' + ';' + $env:PATH`,
+		`'C:\ao\agents\codex-cli\npm;C:\ao\runtimes\node;C:\ao\runtimes\pwsh'`,
+		`[Environment]::GetEnvironmentVariable('Path','Machine')`,
+		`[Environment]::GetEnvironmentVariable('Path','User')`,
 		`Remove-Item -Path ('Env:' + 'NODE_OPTIONS') -ErrorAction SilentlyContinue`,
 		`Remove-Item -Path ('Env:' + 'OPENAI_API_KEY') -ErrorAction SilentlyContinue`,
 		`Set-Item -Path ('Env:' + 'CLAUDE_CODE_GIT_BASH_PATH') -Value 'C:\ao\runtimes\git\bin\bash.exe'`,
@@ -156,11 +158,20 @@ func TestWindowsCommandEscaping(t *testing.T) {
 		t.Fatalf("unexpected PowerShell command: %s", psCmd)
 	}
 	cmdLine, err := formatCmdLaunchCommandLine(`C:\Windows\System32\cmd.exe`, `C:\A&B(1)^%TEMP%\codex.cmd`, []string{"login", "--device-auth"})
-	if err != nil || cmdLine != `"C:\Windows\System32\cmd.exe" /d /s /k ""C:\A&B(1)^%TEMP%\codex.cmd" "login" "--device-auth""` {
-		t.Fatalf("unexpected cmd line: %q err=%v", cmdLine, err)
+	wantCmd := `"C:\Windows\System32\cmd.exe" /d /s /k ""C:\A&B(1)^"^%"TEMP"^%"\codex.cmd" "login" "--device-auth""`
+	if err != nil || cmdLine != wantCmd {
+		t.Fatalf("unexpected cmd line:\n got: %q\nwant: %q\n err: %v", cmdLine, wantCmd, err)
 	}
-	if _, err := formatCmdLaunchCommandLine(`cmd.exe`, "C:\\bad\ncodex.cmd", nil); err == nil {
-		t.Fatal("expected newline in cmd targetBin rejected")
+	if q, err := quoteCmdArg(`C:\Users\Alice\`); err != nil || q != `"C:\Users\Alice\\"` {
+		t.Fatalf("trailing backslash quoting = (%q, %v), want %q", q, err, `"C:\Users\Alice\\"`)
+	}
+	if q, err := quoteCmdArg(`C:\dir\%TEMP%`); err != nil || q != `"C:\dir\\"^%"TEMP"^%""` {
+		t.Fatalf("backslash before percent quoting = (%q, %v)", q, err)
+	}
+	for _, bad := range []string{"C:\\bad\ncodex.cmd", "C:\\bad\rcodex.cmd", "C:\\bad\x00codex.cmd"} {
+		if _, err := formatCmdLaunchCommandLine(`cmd.exe`, bad, nil); err == nil {
+			t.Fatalf("expected control char in %q rejected", bad)
+		}
 	}
 }
 
@@ -218,9 +229,54 @@ func TestBuildPowerShellBootstrapScriptInlinesMergedPath(t *testing.T) {
 			MergedEnv:  []string{"PATH=" + huge},
 		}
 		script := buildPowerShellBootstrapScript(req, `C:\ao\codex.cmd`)
-		want := `$env:PATH = 'C:\ao\node' + ';' + $env:PATH`
-		if !strings.Contains(script, want) {
-			t.Fatalf("expected fallback prepend %q for oversized PATH:\n%s", want, script)
+		for _, want := range []string{
+			`'C:\ao\node'`,
+			`[Environment]::GetEnvironmentVariable('Path','Machine')`,
+			`[Environment]::GetEnvironmentVariable('Path','User')`,
+			`$env:PATH`,
+			`HashSet[string]`,
+		} {
+			if !strings.Contains(script, want) {
+				t.Fatalf("expected fallback script to contain %q for oversized PATH:\n%s", want, script)
+			}
+		}
+		if len(script) > maxInlinePowerShellPathLen {
+			t.Fatalf("fallback script unexpectedly exceeded limit: len=%d", len(script))
 		}
 	})
+}
+
+type typedStubPathStore struct {
+	val        string
+	expandVars bool
+}
+
+func (s *typedStubPathStore) Get() (string, error)            { return s.val, nil }
+func (s *typedStubPathStore) Set(v string) error              { s.val = v; return nil }
+func (s *typedStubPathStore) GetTyped() (string, bool, error) { return s.val, s.expandVars, nil }
+
+func TestBuildWorkspaceEnvRespectsRegSZAndQuotedSemicolon(t *testing.T) {
+	t.Setenv("AO_TEST_ROOT", `C:\ExpandedRoot`)
+	t.Setenv("PATH", `C:\ProcDir\%AO_TEST_ROOT%`)
+
+	r := &Runner{
+		TargetOS:         "windows",
+		MachinePathStore: &typedStubPathStore{val: `"C:\Program Files\Foo;Bar";%AO_TEST_ROOT%\regsz`, expandVars: false},
+		PathStore:        &typedStubPathStore{val: `%AO_TEST_ROOT%\expand`, expandVars: true},
+	}
+	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: "windows"})
+	gotPath := extractEnvValue(env, "PATH")
+	for _, want := range []string{
+		`C:\Program Files\Foo;Bar`,
+		`%AO_TEST_ROOT%\regsz`,
+		`C:\ExpandedRoot\expand`,
+		`C:\ProcDir\%AO_TEST_ROOT%`,
+	} {
+		if !strings.Contains(gotPath, want) {
+			t.Fatalf("PATH missing expected entry %q in %q", want, gotPath)
+		}
+	}
+	if strings.Contains(gotPath, `C:\ExpandedRoot\regsz`) {
+		t.Fatalf("REG_SZ entry must not be expanded: %q", gotPath)
+	}
 }

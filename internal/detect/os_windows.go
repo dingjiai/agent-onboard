@@ -3,7 +3,11 @@
 package detect
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -59,4 +63,31 @@ func FreeDiskBytes(path string) (uint64, error) {
 		return 0, err
 	}
 	return freeBytesAvailable, nil
+}
+
+// FindWindowsTerminalExe locates wt.exe via PATH or %LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe.
+// It intentionally accepts 0-byte AppExecLink reparse stubs (Microsoft Store wt.exe).
+func FindWindowsTerminalExe() string {
+	return findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA"))
+}
+
+func findWindowsTerminalExe(lookPath func(string) (string, error), statFn func(string) (os.FileInfo, error), localAppData string) string {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	if lookPath != nil {
+		if found, err := lookPath("wt.exe"); err == nil && strings.TrimSpace(found) != "" {
+			clean := filepath.Clean(strings.TrimSpace(found))
+			if info, sErr := statFn(clean); sErr == nil && !info.IsDir() {
+				return clean
+			}
+		}
+	}
+	if base := strings.TrimSpace(localAppData); base != "" {
+		cand := filepath.Join(base, "Microsoft", "WindowsApps", "wt.exe")
+		if info, sErr := statFn(cand); sErr == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }

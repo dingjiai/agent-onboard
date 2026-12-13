@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -140,7 +141,16 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 	}
 
 	stReadOnly := r.loadStateReadOnlyBestEffort()
-	probes := r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep)
+	var memoizedLook func(context.Context, string, []string, string) (string, string, bool)
+	if r.ProbeComponentFn == nil {
+		baseLook := dOpts.LookToolFn
+		if baseLook == nil {
+			baseLook = detect.LookTool
+		}
+		memoizedLook = memoizeLookTool(baseLook)
+		dOpts.LookToolFn = memoizedLook
+	}
+	probes := r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
 
 	var proxyPtr *netutil.ProxyConfig
 	if rep.Proxy.Mode != "" {
@@ -437,7 +447,7 @@ func (r *Runner) RunDoctorInternal(ctx context.Context, opts DoctorOptions) (*de
 		if err != nil {
 			return rep, agentDets, env.BundlePath, err
 		}
-		scrubbed, _, err := ui.ScrubJSONBytes(raw, true, r.UI.Secrets()...)
+		scrubbed, _, err := redact.ScrubJSONBytes(raw, true, r.UI.Secrets()...)
 		if err != nil {
 			return rep, agentDets, env.BundlePath, err
 		}
@@ -530,4 +540,37 @@ func SelectDoctorFixes(items []detect.CheckItem) (string, []string) {
 		return "", nil
 	}
 	return ordered[0], ordered[1:]
+}
+
+type lookToolCacheKey struct {
+	name       string
+	versionArg string
+}
+
+type lookToolCacheVal struct {
+	bin string
+	ver string
+	ok  bool
+}
+
+func memoizeLookTool(
+	base func(context.Context, string, []string, string) (string, string, bool),
+) func(context.Context, string, []string, string) (string, string, bool) {
+	var mu sync.Mutex
+	cache := map[lookToolCacheKey]lookToolCacheVal{}
+	return func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool) {
+		key := lookToolCacheKey{name: strings.ToLower(strings.TrimSpace(name)), versionArg: strings.TrimSpace(versionArg)}
+		mu.Lock()
+		if hit, ok := cache[key]; ok {
+			mu.Unlock()
+			return hit.bin, hit.ver, hit.ok
+		}
+		mu.Unlock()
+
+		bin, ver, ok := base(ctx, name, extraDirs, versionArg)
+		mu.Lock()
+		cache[key] = lookToolCacheVal{bin: bin, ver: ver, ok: ok}
+		mu.Unlock()
+		return bin, ver, ok
+	}
 }

@@ -294,7 +294,7 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		pathStore,
 	)
 
-	// 1. Uninstall codex-cli only: must keep shared config & profile AND migrate BackupDir to sibling codex-app.
+	// 1. Uninstall codex-cli only: must keep config & profile (zero config touches).
 	var fullTeardown bool
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target codex: %v", err)
@@ -306,17 +306,13 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		t.Fatalf("expected managed codex-cli dir removed, err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
-		t.Fatalf("shared codex config must be preserved while codex-app is still installed: %v", err)
+		t.Fatalf("codex config must be preserved on single-target uninstall: %v", err)
 	}
 	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p == nil {
-		t.Fatalf("shared profiles/codex.json must be preserved while codex-app is still installed")
-	}
-	stAfterCLI, err := state.Load(appHome, "0.5.0-test")
-	if err != nil || stAfterCLI.Targets[catalog.ComponentCodexApp] == nil || stAfterCLI.Targets[catalog.ComponentCodexApp].BackupDir != cw.BackupDir() {
-		t.Fatalf("expected BackupDir migrated to sibling codex-app, got %+v (err=%v)", stAfterCLI.Targets[catalog.ComponentCodexApp], err)
+		t.Fatalf("profiles/codex.json must be preserved on single-target uninstall")
 	}
 
-	// 3. Uninstall managed codex-app: AuthScope refcount reaches 0 -> restores backup & deletes profiles/codex.json.
+	// 3. Uninstall managed codex-app: single-target uninstall still preserves config & profiles/codex.json.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall target codex-app: %v", err)
 	}
@@ -326,11 +322,11 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 	if !strings.Contains(removedAppxCmd, "-eq 'OpenAI.Codex'") || !strings.Contains(removedAppxCmd, "Remove-AppxPackage") {
 		t.Fatalf("unexpected PowerShell remove command: %q", removedAppxCmd)
 	}
-	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatalf("expected codex config restored (removed) once AuthScope refcount reaches 0")
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatalf("expected codex config preserved on single-target codex-app uninstall: %v", err)
 	}
-	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p != nil {
-		t.Fatalf("expected profiles/codex.json deleted once AuthScope refcount reaches 0")
+	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p == nil {
+		t.Fatalf("expected profiles/codex.json preserved on single-target codex-app uninstall")
 	}
 
 	// 4. Now node is unlocked: uninstall target node succeeds without self-exit.
@@ -344,12 +340,18 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		t.Fatalf("expected managed node dir removed, err=%v", err)
 	}
 
-	// 5. Full uninstall (All: true) triggers fullTeardown and removes state.json.
+	// 5. Full uninstall (All: true) triggers fullTeardown, restores config backup, and removes profiles & state.json.
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true, FullTeardown: &fullTeardown}); err != nil {
 		t.Fatalf("uninstall all: %v", err)
 	}
 	if !fullTeardown {
 		t.Fatalf("expected fullTeardown=true for All: true")
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("expected codex config restored (removed) after full uninstall")
+	}
+	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p != nil {
+		t.Fatalf("expected profiles/codex.json removed after full uninstall")
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected state.json removed after full uninstall")

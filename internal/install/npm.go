@@ -19,12 +19,14 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const (
 	managedNodeShimMarker     = "REM agent-onboard:managed-node"
+	managedNodeShShimMarker   = "# agent-onboard:managed-node"
 	utf8BOM                   = "\xef\xbb\xbf"
 	npmLatestProbeTimeout     = 8 * time.Second
 	maxNpmLatestMetadataBytes = 128 << 10
@@ -316,7 +318,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			installed = true
 			break
 		}
-		tail := trimTail(ui.ScrubLogText(out), 300)
+		tail := trimTail(redact.ScrubLogText(out), 300)
 		if tail != "" {
 			summaries = append(summaries, fmt.Sprintf("[%d] %s: %v (%s)", i+1, registry, runErr, tail))
 			rawErrs = append(rawErrs, fmt.Errorf("%s: %w: %s", registry, runErr, tail))
@@ -465,6 +467,10 @@ func RebindAllManagedNpmShims(appHome, managedNodeDir string) error {
 				if pErr := PinNpmCmdToManagedNode(full, managedNodeDir); pErr != nil {
 					errs = append(errs, pErr)
 				}
+			case !strings.Contains(name, "."):
+				if pErr := PinNpmShToManagedNode(full, managedNodeDir); pErr != nil {
+					errs = append(errs, pErr)
+				}
 			}
 		}
 	}
@@ -479,7 +485,10 @@ func (n *NpmPackageInstaller) fixWindowsShims(appHome, installDir, binName, mana
 		_ = fsutil.RemoveAllWithRetry(ps1Shim)
 	}
 	if managedNode != "" {
-		return PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode)
+		if err := PinNpmCmdToManagedNode(filepath.Join(installDir, binName+".cmd"), managedNode); err != nil {
+			return err
+		}
+		return PinNpmShToManagedNode(filepath.Join(installDir, binName), managedNode)
 	}
 	return nil
 }
@@ -559,6 +568,89 @@ func PinNpmCmdToManagedNode(cmdPath, managedNodeDir string) error {
 		return nil
 	}
 	return fsutil.AtomicWriteFile(cmdPath, []byte(patched), 0o755)
+}
+
+// PinNpmShToManagedNode idempotently rewrites an npm-generated extensionless POSIX sh shim
+// on Windows (used by Git Bash / MSYS2 / Cygwin) to prefer managed <nodeDir>/node.exe.
+// Non-sh files and binaries are strictly untouched.
+func PinNpmShToManagedNode(shPath, managedNodeDir string) error {
+	shPath, managedNodeDir = strings.TrimSpace(shPath), strings.TrimSpace(managedNodeDir)
+	if shPath == "" || managedNodeDir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(shPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(raw) == 0 || strings.ContainsRune(string(raw), '\x00') {
+		return nil
+	}
+	content := strings.TrimPrefix(string(raw), utf8BOM)
+	if !strings.HasPrefix(content, "#!/bin/sh") {
+		return nil
+	}
+	if !strings.Contains(content, "basedir=") || (!strings.Contains(content, "node_modules/") && !strings.Contains(content, managedNodeShShimMarker)) {
+		return nil
+	}
+	launchTail := extractNpmShLaunchTail(content)
+	if launchTail == "" {
+		return nil
+	}
+
+	nodeExe := filepath.ToSlash(filepath.Join(filepath.Clean(managedNodeDir), "node.exe"))
+	quotedNode := "'" + strings.ReplaceAll(nodeExe, "'", `'\''`) + "'"
+	patched := strings.Join([]string{
+		"#!/bin/sh",
+		managedNodeShShimMarker,
+		`basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")`,
+		`_managed_node=` + quotedNode,
+		"",
+		"case `uname` in",
+		"    *CYGWIN*|*MINGW*|*MSYS*)",
+		"        if command -v cygpath > /dev/null 2>&1; then",
+		"            basedir=`cygpath -w \"$basedir\"`",
+		"            _managed_node=`cygpath -u \"$_managed_node\"`",
+		"        fi",
+		"    ;;",
+		"esac",
+		"",
+		`if [ -x "$basedir/node" ]; then`,
+		`  exec "$basedir/node"  ` + launchTail,
+		`elif [ -x "$_managed_node" ]; then`,
+		`  exec "$_managed_node"  ` + launchTail,
+		"else",
+		`  exec node  ` + launchTail,
+		"fi",
+		"",
+	}, "\n")
+	if patched == string(raw) {
+		return nil
+	}
+	return fsutil.AtomicWriteFile(shPath, []byte(patched), 0o755)
+}
+
+func extractNpmShLaunchTail(content string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "exec ") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "exec "))
+		for _, prefix := range []string{`"$basedir/node"`, `"$_managed_node"`, `node`} {
+			if strings.HasPrefix(rest, prefix) {
+				after := rest[len(prefix):]
+				if after == "" || after[0] == ' ' || after[0] == '\t' {
+					if tail := strings.TrimSpace(after); tail != "" && strings.Contains(tail, "node_modules/") {
+						return tail
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func buildNpmCmdShim(managedNodeLine, launchTail string) string {

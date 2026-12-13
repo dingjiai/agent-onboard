@@ -41,9 +41,15 @@ func PrepareCommandWithBaseEnv(ctx context.Context, name string, args, baseEnv, 
 
 	hideWindow := os.Getenv("AGENT_ONBOARD_GUI_WORKER") == "1"
 	if ext := filepath.Ext(resolved); strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat") {
+		if err := validateBatchArg(resolved); err != nil {
+			return nil, err
+		}
 		parts := make([]string, 0, len(args)+1)
 		parts = append(parts, quoteBatchArg(resolved))
 		for _, a := range args {
+			if err := validateBatchArg(a); err != nil {
+				return nil, err
+			}
 			parts = append(parts, quoteBatchArg(a))
 		}
 		cmd := exec.CommandContext(ctx, cmdExe)
@@ -323,6 +329,13 @@ func mergePathExt(raw string) string {
 }
 
 func unquoteTrim(s string) string { return strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"`)) }
+
+func validateBatchArg(s string) error {
+	if strings.ContainsAny(s, "\r\n\x00\"%") {
+		return errors.New("cmdutil: batch argument contains disallowed character")
+	}
+	return nil
+}
 
 func quoteBatchArg(s string) string {
 	if s == "" {

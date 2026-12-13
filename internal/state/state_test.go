@@ -207,3 +207,23 @@ func TestFallbackFromDiskScansV3LayoutIncludingPwsh(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackFromDiskDiscoversAntigravityNativeManifest(t *testing.T) {
+	dir := t.TempDir()
+	agyDir := filepath.Join(dir, "agents", "antigravity-cli", "bin")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st := FallbackFromDisk(dir, "0.2.0", []string{"codex-cli", "antigravity-cli", "codex-app"})
+	if st.Targets["codex-cli"] != nil || st.Targets["codex-app"] != nil {
+		t.Fatalf("expected non-existent targets omitted, got %+v", st.Targets)
+	}
+	tg := st.Targets["antigravity-cli"]
+	if tg == nil || !tg.ManagedInstall || tg.InstallKind != InstallKindNativeManifest || tg.InstallDir != agyDir {
+		t.Fatalf("antigravity-cli mismatch: %+v", tg)
+	}
+	if len(tg.PathEntries) != 1 || !strings.EqualFold(tg.PathEntries[0], agyDir) {
+		t.Fatalf("antigravity-cli PathEntries = %v, want [%s]", tg.PathEntries, agyDir)
+	}
+}

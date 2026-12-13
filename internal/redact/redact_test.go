@@ -3,6 +3,7 @@ package redact
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
@@ -292,5 +293,69 @@ func TestScrubTextRedactsGoogleAPIKey(t *testing.T) {
 	got := ScrubText("failed with key " + googleKey + " on endpoint")
 	if strings.Contains(got, googleKey) {
 		t.Fatalf("ScrubText leaked Google API key: %q", got)
+	}
+}
+
+func TestPathMaskerUnicodeCaseFoldingNoPanic(t *testing.T) {
+	m := NewPathMasker(PathMaskerOptions{
+		UserHome:      `C:\Users\Alice`,
+		AppHome:       `C:\Users\Alice\AppData\Local\agent-onboard`,
+		CaseSensitive: false,
+	})
+	// Characters whose strings.ToLower byte length differs from the original UTF-8 length:
+	// 'İ' (U+0130, 2->3 bytes), 'K' (U+212A, 3->1 bytes), 'Ⱥ' (U+023A, 2->3 bytes).
+	inputs := []string{
+		"prefix İİİ " + `C:\Users\Alice\AppData\Local\agent-onboard\bin` + " suffix",
+		"prefix KKK " + `c:\users\alice\file.txt` + " suffix",
+		"prefix ȺȺȺ " + `C:\USERS\ALICE\AppData\Local\agent-onboard` + " and " + `C:\Users\Alice\docs`,
+		"İKȺ " + `C:/Users/Alice/project` + " ȺKİ",
+	}
+	for _, in := range inputs {
+		got := m.Mask(in)
+		if !utf8.ValidString(got) {
+			t.Fatalf("Mask(%q) produced invalid UTF-8: %q", in, got)
+		}
+		if strings.Contains(strings.ToLower(got), "alice") {
+			t.Fatalf("Mask(%q) leaked path: %q", in, got)
+		}
+	}
+}
+
+func TestSanitizeRequestIDUTF8TruncationZH(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.LocaleZHCN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	// Place a secret near byte 120 so the 11-byte "[已脱敏]" spans the 128-byte boundary.
+	for padLen := 118; padLen <= 127; padLen++ {
+		raw := strings.Repeat("a", padLen) + "sk-secret1234567890"
+		got := SanitizeRequestID(raw)
+		if len(got) > MaxSanitizedRequestIDLen {
+			t.Fatalf("pad=%d: len(SanitizeRequestID) = %d > %d", padLen, len(got), MaxSanitizedRequestIDLen)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("pad=%d: SanitizeRequestID split multi-byte UTF-8: %q", padLen, got)
+		}
+		if strings.Contains(got, "sk-secret1234567890") {
+			t.Fatalf("pad=%d: SanitizeRequestID leaked secret: %q", padLen, got)
+		}
+	}
+}
+
+func TestCollectEnvSecretsIncludesGeminiFiltersShortAndDedupes(t *testing.T) {
+	for _, k := range DefaultSecretEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("GEMINI_API_KEY", "custom-gemini-token-998877")
+	t.Setenv("OPENAI_API_KEY", "short")
+	t.Setenv("ANTHROPIC_API_KEY", "custom-gemini-token-998877")
+
+	got := CollectEnvSecrets("explicit-secret-123456", "explicit-secret-123456", "tiny")
+	if len(got) != 2 {
+		t.Fatalf("CollectEnvSecrets = %v, want 2 deduped secrets", got)
+	}
+	scrubbed := ScrubLogText("leak custom-gemini-token-998877 and explicit-secret-123456", "explicit-secret-123456")
+	if strings.Contains(scrubbed, "custom-gemini-token-998877") || strings.Contains(scrubbed, "explicit-secret-123456") {
+		t.Fatalf("ScrubLogText leaked secret: %q", scrubbed)
 	}
 }

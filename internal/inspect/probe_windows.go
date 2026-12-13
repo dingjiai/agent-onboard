@@ -65,7 +65,7 @@ func probeStoreFallback(componentID string, st *state.State) ComponentProbeResul
 			}
 		}
 	case catalog.ComponentWT:
-		if wtExe, ok := findWindowsTerminalExe(exec.LookPath, os.Stat, os.Getenv("LOCALAPPDATA")); ok {
+		if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
 			res.Installed, res.Location = true, wtExe
 			if ver, ok := detect.ReadPEProductVersionQuad(wtExe); ok {
 				res.Version = ver
@@ -85,14 +85,32 @@ func probeGitVersionFast(ctx context.Context, appHome, bashOrGitPath string, st 
 			}
 		}
 	}
-	gitExe := filepath.Join(filepath.Dir(filepath.Dir(bashOrGitPath)), "cmd", "git.exe")
-	if strings.EqualFold(filepath.Base(bashOrGitPath), "git.exe") {
-		gitExe = bashOrGitPath
-	}
-	if ver, ok := detect.ReadPEProductVersionQuad(gitExe); ok && ver != "" {
-		return ver
+	for _, gitExe := range deriveGitExeCandidates(bashOrGitPath) {
+		if ver, ok := detect.ReadPEProductVersionQuad(gitExe); ok && ver != "" {
+			return ver
+		}
 	}
 	return install.ProbeGitBashVersion(ctx, appHome, bashOrGitPath)
+}
+
+func deriveGitExeCandidates(bashOrGitPath string) []string {
+	clean := filepath.Clean(strings.TrimSpace(bashOrGitPath))
+	if clean == "" || clean == "." {
+		return nil
+	}
+	if strings.EqualFold(filepath.Base(clean), "git.exe") {
+		return []string{clean}
+	}
+	parent := filepath.Dir(clean)
+	grandparent := filepath.Dir(parent)
+	if strings.EqualFold(filepath.Base(parent), "bin") && strings.EqualFold(filepath.Base(grandparent), "usr") {
+		root := filepath.Dir(grandparent)
+		return []string{
+			filepath.Join(root, "cmd", "git.exe"),
+			filepath.Join(grandparent, "cmd", "git.exe"),
+		}
+	}
+	return []string{filepath.Join(grandparent, "cmd", "git.exe")}
 }
 
 func codexAppExeFallbacks() []string {
@@ -104,25 +122,4 @@ func codexAppExeFallbacks() []string {
 		out = append(out, filepath.Join(base, "Codex", "Codex.exe"))
 	}
 	return out
-}
-
-func findWindowsTerminalExe(lookPath func(string) (string, error), statFn func(string) (os.FileInfo, error), localAppData string) (string, bool) {
-	if statFn == nil {
-		statFn = os.Stat
-	}
-	if lookPath != nil {
-		if found, err := lookPath("wt.exe"); err == nil && strings.TrimSpace(found) != "" {
-			clean := filepath.Clean(strings.TrimSpace(found))
-			if info, sErr := statFn(clean); sErr == nil && !info.IsDir() {
-				return clean, true
-			}
-		}
-	}
-	if base := strings.TrimSpace(localAppData); base != "" {
-		cand := filepath.Join(base, "Microsoft", "WindowsApps", "wt.exe")
-		if info, sErr := statFn(cand); sErr == nil && !info.IsDir() {
-			return cand, true
-		}
-	}
-	return "", false
 }

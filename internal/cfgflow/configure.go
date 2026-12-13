@@ -17,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/profile"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -386,7 +387,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 		r.UI.Printf(i18n.T("\n即将离线原样写入以下 %s 配置（写前自动备份原配置）：\n", "\nWriting %s configuration offline verbatim (existing files backed up automatically):\n"), meta.DisplayName)
 		r.UI.Printf(i18n.T("  • 目标文件：%s\n", "  • Target files: %s\n"), strings.Join(writer.TargetPaths(), ", "))
 		r.UI.Printf(i18n.T("  • 接口地址：%s\n", "  • Base URL: %s\n"), baseURL)
-		r.UI.Printf(i18n.T("  • API Key ：%s\n", "  • API Key: %s\n"), ui.MaskSecret(apiKey))
+		r.UI.Printf(i18n.T("  • API Key ：%s\n", "  • API Key: %s\n"), redact.MaskSecret(apiKey))
 		if isAnthropicProtocol(meta) {
 			if authMode == config.AuthModeBearer {
 				r.UI.Println(i18n.T("  • 鉴权方式：ANTHROPIC_AUTH_TOKEN（Bearer）", "  • Auth mode: ANTHROPIC_AUTH_TOKEN (Bearer)"))
@@ -656,29 +657,37 @@ func (r *Runner) HasAnyAuth(a agent.Adapter) bool {
 	return r.HasAPIKey(a)
 }
 
-// ValidateAndRestoreBackups performs two-phase atomic precheck and restore across all given adapters.
-func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.State, restoreOpts config.RestoreOptions, deleteProfiles bool) error {
-	type restoreTarget struct {
-		adapter agent.Adapter
-		writer  config.Writer
-	}
-	var toRestore []restoreTarget
+// BackupRestorePlan holds pre-validated backup targets ready for atomic restore.
+type BackupRestorePlan struct {
+	adapters []agent.Adapter
+	targets  []backupRestoreTarget
+}
+
+type backupRestoreTarget struct {
+	adapter agent.Adapter
+	writer  config.Writer
+}
+
+// ValidateBackups performs a strictly read-only precheck of all manifest.json, .bak files,
+// and path containment fences across adapters, collecting a restore plan with zero disk writes.
+func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State, _ config.RestoreOptions) (*BackupRestorePlan, error) {
+	plan := &BackupRestorePlan{adapters: adapters}
 	seenBackupDir := map[string]struct{}{}
 	for _, a := range adapters {
 		deps := r.offlineDeps(a)
 		w, wErr := a.Config(deps)
 		if wErr != nil {
-			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：%w", "failed to initialize config restorer for %s: %w"), a.Meta().DisplayName, wErr)
+			return nil, fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：%w", "failed to initialize config restorer for %s: %w"), a.Meta().DisplayName, wErr)
 		}
 		if w == nil {
-			return fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：返回空 Writer", "failed to initialize config restorer for %s: nil writer"), a.Meta().DisplayName)
+			return nil, fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：返回空 Writer", "failed to initialize config restorer for %s: nil writer"), a.Meta().DisplayName)
 		}
 		bdir := strings.TrimSpace(w.BackupDir())
 		if bdir == "" {
 			bdir = r.AgentBackupDir(a, st)
 		}
 		if bdir == "" {
-			return fmt.Errorf(i18n.T("无法定位 %s 的配置备份目录", "cannot locate config backup directory for %s"), a.Meta().DisplayName)
+			return nil, fmt.Errorf(i18n.T("无法定位 %s 的配置备份目录", "cannot locate config backup directory for %s"), a.Meta().DisplayName)
 		}
 		key := fsutil.NormalizePath(bdir)
 		if _, dup := seenBackupDir[key]; dup {
@@ -689,17 +698,28 @@ func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.S
 			if errors.Is(statErr, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
+			return nil, fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
 		}
 		if err := config.ValidateBackupDir(bdir, a.Meta().DisplayName); err != nil {
-			return err
+			return nil, err
 		}
 		seenBackupDir[key] = struct{}{}
-		toRestore = append(toRestore, restoreTarget{adapter: a, writer: w})
+		plan.targets = append(plan.targets, backupRestoreTarget{adapter: a, writer: w})
 	}
+	return plan, nil
+}
 
+// RestoreBackups executes the disk writes for a pre-validated BackupRestorePlan.
+func (r *Runner) RestoreBackups(plan *BackupRestorePlan, st *state.State, restoreOpts config.RestoreOptions) error {
+	return r.restoreBackupsInternal(plan, st, restoreOpts, false)
+}
+
+func (r *Runner) restoreBackupsInternal(plan *BackupRestorePlan, st *state.State, restoreOpts config.RestoreOptions, deleteProfiles bool) error {
+	if plan == nil {
+		return nil
+	}
 	stateChanged := false
-	for _, item := range toRestore {
+	for _, item := range plan.targets {
 		if err := item.writer.Restore(restoreOpts); err != nil {
 			return err
 		}
@@ -721,9 +741,18 @@ func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.S
 		}
 	}
 	if deleteProfiles {
-		for _, a := range adapters {
+		for _, a := range plan.adapters {
 			_ = profile.Delete(r.AppHome, agent.AuthScope(a))
 		}
 	}
 	return nil
+}
+
+// ValidateAndRestoreBackups performs two-phase atomic precheck and restore across all given adapters.
+func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.State, restoreOpts config.RestoreOptions, deleteProfiles bool) error {
+	plan, err := r.ValidateBackups(adapters, st, restoreOpts)
+	if err != nil {
+		return err
+	}
+	return r.restoreBackupsInternal(plan, st, restoreOpts, deleteProfiles)
 }

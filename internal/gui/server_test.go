@@ -516,8 +516,11 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 		DetectOpts: &detect.Options{
 			OSOverride: &win11,
 			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
-				if bin == "codex" {
+				switch bin {
+				case "codex":
 					return filepath.Join(root, "codex.cmd"), "0.9.0", true
+				case "node":
+					return filepath.Join(root, "node.exe"), "22.0.0", true
 				}
 				return "", "", false
 			},
@@ -1081,7 +1084,8 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		t.Fatalf("expected removed /api/auth/activate-apikey to return 404, got %d", stDel)
 	}
 
-	// 7. /api/workspace with launch_mode ("api_key" / "oauth") switches cleanly and rejects invalid modes.
+	// 7. /api/auth/activate switches cleanly ("api_key" / "oauth") and rejects invalid modes;
+	// /api/workspace is a pure launcher with no launch_mode and zero disk config writes.
 	var launchedReq *engine.WorkspaceLaunchRequest
 	srv.eng.DetectOpts.LookToolFn = func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
 		switch bin {
@@ -1098,16 +1102,26 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		return nil
 	}
 
-	if stBad, _, _ := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "invalid"}); stBad != http.StatusBadRequest {
-		t.Fatalf("expected invalid launch_mode to return 400, got %d", stBad)
+	if stBad, _, _ := postJSON("/api/auth/activate", map[string]any{"target_id": "codex-cli", "mode": "invalid"}); stBad != http.StatusBadRequest {
+		t.Fatalf("expected invalid mode to return 400, got %d", stBad)
 	}
-	_, rawWsKey, bodyWsKey := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "api_key"})
-	if bodyWsKey["ok"] != true || bodyWsKey["switched"] != true {
-		t.Fatalf("expected /api/workspace(api_key) ok=true switched=true, got %s", rawWsKey)
+	_, rawActKey, bodyActKey := postJSON("/api/auth/activate", map[string]any{"target_id": "codex-cli", "mode": "api_key"})
+	if bodyActKey["ok"] != true {
+		t.Fatalf("expected /api/auth/activate(api_key) ok=true, got %s", rawActKey)
 	}
-	_, rawWsOff, bodyWsOff := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli", "launch_mode": "oauth"})
-	if bodyWsOff["ok"] != true || bodyWsOff["switched"] != true {
-		t.Fatalf("expected /api/workspace(oauth) ok=true switched=true, got %s", rawWsOff)
+	_, rawActOff, bodyActOff := postJSON("/api/auth/activate", map[string]any{"target_id": "codex-cli", "mode": "oauth"})
+	if bodyActOff["ok"] != true {
+		t.Fatalf("expected /api/auth/activate(oauth) ok=true, got %s", rawActOff)
+	}
+
+	cfgBeforeWs, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	_, rawWs, bodyWs := postJSON("/api/workspace", map[string]any{"target_id": "codex-cli"})
+	if bodyWs["ok"] != true || launchedReq == nil {
+		t.Fatalf("expected pure /api/workspace ok=true with launch, got req=%v body=%s", launchedReq, rawWs)
+	}
+	cfgAfterWs, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if string(cfgBeforeWs) != string(cfgAfterWs) {
+		t.Fatalf("pure /api/workspace must not modify config.toml on disk")
 	}
 
 	// 8. /api/login without prepare_only: deterministic network gate checks + spawn window on US exit.
@@ -1242,9 +1256,12 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"id=\"diagLiveLog\"",
 		"id=\"diagResultBody\"",
 		"ao-spinner",
-		"cfg.launchOAuth",
-		"cfg.launchAPIKey",
-		"hasAPIKey && !state.dirty",
+		"cfg.openPrefix",
+		"id=\"btnUseOAuth\"",
+		"id=\"btnUseAPIKey\"",
+		"auth.useOAuthBtn",
+		"auth.useAPIKeyBtn",
+		"/api/auth/activate",
 		"agent-folder-panel",
 		"folder-tab",
 		"brandIconSVG",
@@ -1442,8 +1459,11 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 			ProxyOverride: &direct,
 			FreeDiskFn:    func(string) (uint64, error) { return 40 << 30, nil },
 			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
-				if bin == "codex" {
+				switch bin {
+				case "codex":
 					return filepath.Join(root, "codex.cmd"), "0.9.0", true
+				case "node":
+					return filepath.Join(root, "node.exe"), "22.0.0", true
 				}
 				return "", "", false
 			},

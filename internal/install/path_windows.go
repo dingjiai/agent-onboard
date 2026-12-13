@@ -90,7 +90,7 @@ func expandRegistryPathList(raw string, expandVars bool) string {
 	if raw == "" || !expandVars {
 		return raw
 	}
-	parts := splitPathList(raw, ";")
+	parts := SplitPathList(raw, ";")
 	if len(parts) == 0 {
 		return ""
 	}
@@ -153,7 +153,7 @@ func hasWindowsEnvVarReference(pathList string) bool {
 	if !strings.ContainsRune(pathList, '%') {
 		return false
 	}
-	for _, entry := range splitPathList(pathList, ";") {
+	for _, entry := range SplitPathList(pathList, ";") {
 		if entryHasEnvVarToken(unquotePathToken(entry)) {
 			return true
 		}
@@ -198,11 +198,29 @@ func isValidWindowsEnvVarName(name string) bool {
 	return true
 }
 
-func chooseWindowsPathRegType(origType uint32, origExists bool, value string) uint32 {
-	if origExists && origType == registry.SZ && !hasWindowsEnvVarReference(value) {
+func chooseWindowsPathRegType(origType uint32, origExists bool, origValue, newValue string) uint32 {
+	if !origExists || origType != registry.SZ {
+		return registry.EXPAND_SZ
+	}
+	if !hasWindowsEnvVarReference(newValue) {
 		return registry.SZ
 	}
-	return registry.EXPAND_SZ
+	existing := make(map[string]struct{})
+	for _, entry := range SplitPathList(origValue, ";") {
+		if norm := normalizePathEntryWithMode(entry, false); norm != "" {
+			existing[strings.ToLower(norm)] = struct{}{}
+		}
+	}
+	for _, entry := range SplitPathList(newValue, ";") {
+		if !entryHasEnvVarToken(unquotePathToken(entry)) {
+			continue
+		}
+		norm := normalizePathEntryWithMode(entry, false)
+		if _, wasPresent := existing[strings.ToLower(norm)]; !wasPresent {
+			return registry.EXPAND_SZ
+		}
+	}
+	return registry.SZ
 }
 
 func (windowsUserPathStore) Set(value string) error {
@@ -212,8 +230,8 @@ func (windowsUserPathStore) Set(value string) error {
 	}
 	defer k.Close()
 
-	_, origType, getErr := k.GetStringValue("Path")
-	if chooseWindowsPathRegType(origType, getErr == nil, value) == registry.SZ {
+	origVal, origType, getErr := k.GetStringValue("Path")
+	if chooseWindowsPathRegType(origType, getErr == nil, origVal, value) == registry.SZ {
 		if err := k.SetStringValue("Path", value); err != nil {
 			return err
 		}

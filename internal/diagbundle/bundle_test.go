@@ -107,3 +107,52 @@ func TestCreateDesktopFallbackWhenDesktopBlocked(t *testing.T) {
 		t.Fatalf("expected fallback to CWD with warning, got path=%q warnings=%v", res.Path, res.Warnings)
 	}
 }
+
+func TestCreateRedactsCustomFormatEnvSecretsIncludingGemini(t *testing.T) {
+	base := t.TempDir()
+	appHome := filepath.Join(base, "app")
+	if err := os.MkdirAll(filepath.Join(appHome, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Non-AIza / non-sk- custom format env secrets must be redacted via redact.CollectEnvSecrets.
+	const geminiSecret = "custom-gemini-relay-key-778899"
+	const openaiSecret = "relay-plain-token-556677"
+	t.Setenv("GEMINI_API_KEY", geminiSecret)
+	t.Setenv("OPENAI_API_KEY", openaiSecret)
+
+	_ = os.WriteFile(filepath.Join(appHome, "state.json"), []byte(`{"note":"used `+geminiSecret+` and `+openaiSecret+`"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(appHome, "logs", "run-20261208-120000-1.jsonl"), []byte(`{"level":"info","msg":"gemini=`+geminiSecret+` openai=`+openaiSecret+`"}`+"\n"), 0o600)
+
+	outPath := filepath.Join(base, "out.zip")
+	res, err := Create(Options{
+		AppHome:    appHome,
+		Version:    "0.2.0",
+		OutputPath: outPath,
+		Report:     map[string]any{"summary": "checked " + geminiSecret + " " + openaiSecret},
+		NowFn:      func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	zr, err := zip.OpenReader(res.Path)
+	if err != nil {
+		t.Fatalf("OpenReader: %v", err)
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		content := string(b)
+		for _, leaked := range []string{geminiSecret, openaiSecret} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("entry %s leaked custom-format env secret %q:\n%s", f.Name, leaked, content)
+			}
+		}
+	}
+}

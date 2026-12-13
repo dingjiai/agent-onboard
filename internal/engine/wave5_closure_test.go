@@ -100,6 +100,12 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 						return p, "1.0.0", true
 					}
 				}
+				if name == "node" {
+					p := filepath.Join(appHome, "runtimes", "node", "node.exe")
+					if _, err := os.Stat(p); err == nil {
+						return p, "v22.14.0", true
+					}
+				}
 				return "", "", false
 			},
 		}
@@ -217,9 +223,9 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		}
 	}
 
-	// 3. Uninstall cleans up Claude, shared Node, AND PortableGit zero-trace!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "claude", Yes: true}); err != nil {
-		t.Fatalf("RunUninstall claude failed: %v", err)
+	// 3. Full uninstall (--all) cleans up Claude, shared Node, AND PortableGit zero-trace!
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		t.Fatalf("RunUninstall --all failed: %v", err)
 	}
 	for _, gone := range []string{
 		install.RuntimeDir(appHome, "git"),

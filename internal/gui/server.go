@@ -25,6 +25,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -206,6 +207,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/audit", s.withAuth(http.MethodPost, s.handleAuditModel))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
+	mux.HandleFunc("/api/auth/activate", s.withAuth(http.MethodPost, s.handleAuthActivate))
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/workspace/dir", s.withAuth(http.MethodPost, s.handleWorkspaceDir))
@@ -834,12 +836,12 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		if res != nil {
 			results = make([]engine.ComponentInstallResult, len(res.Results))
 			for i, item := range res.Results {
-				item.Detail = ui.ScrubLogText(item.Detail, secrets...)
+				item.Detail = redact.ScrubLogText(item.Detail, secrets...)
 				results[i] = item
 			}
 		}
 		if err != nil {
-			writeJSON(rw, http.StatusOK, map[string]any{"ok": false, "results": results, "error": ui.ScrubLogText(err.Error(), secrets...)})
+			writeJSON(rw, http.StatusOK, map[string]any{"ok": false, "results": results, "error": redact.ScrubLogText(err.Error(), secrets...)})
 			return
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "results": results})
@@ -877,7 +879,7 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			"written_paths": res.WrittenPaths,
 			"backup_dir":    res.BackupDir,
 			"warnings":      res.Warnings,
-			"base_url":      ui.ScrubLogText(res.BaseURL, secrets...),
+			"base_url":      redact.ScrubLogText(res.BaseURL, secrets...),
 		})
 	})
 }
@@ -933,17 +935,17 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 			"target_id":        res.AgentID,
 			"gateway_ok":       res.GatewayOK,
 			"chat_ok":          res.ChatOK,
-			"base_url":         ui.ScrubLogText(res.BaseURL, secrets...),
+			"base_url":         redact.ScrubLogText(res.BaseURL, secrets...),
 			"url_corrected":    res.URLCorrected,
 			"auth_mode":        res.AuthMode,
 			"models":           res.Models,
 			"model_count":      res.ModelCount,
 			"tested_model":     res.TestedModel,
-			"reply_text":       ui.ScrubLogText(res.ReplyText, secrets...),
+			"reply_text":       redact.ScrubLogText(res.ReplyText, secrets...),
 			"latency_ms":       res.LatencyMs,
 			"chat_status_code": res.ChatStatusCode,
 			"quota_likely":     res.QuotaLikely,
-			"chat_error":       ui.ScrubLogText(res.ChatError, secrets...),
+			"chat_error":       redact.ScrubLogText(res.ChatError, secrets...),
 		})
 	})
 }
@@ -1000,12 +1002,50 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			if res != nil {
 				for i, warn := range res.Warnings {
-					res.Warnings[i] = ui.ScrubLogText(warn, s.eng.UI.Secrets()...)
+					res.Warnings[i] = redact.ScrubLogText(warn, s.eng.UI.Secrets()...)
 				}
 			}
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
 		})
 	}
+}
+
+func (s *Server) handleAuthActivate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetID string `json:"target_id"`
+		Mode     string `json:"mode"`
+	}
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "oauth" && mode != "api_key" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid mode"})
+		return
+	}
+	targetID := catalog.ResolveAlias(req.TargetID)
+	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		var (
+			res *engine.AuthSwitchResult
+			err error
+		)
+		if mode == "oauth" {
+			res, err = s.eng.ActivateOfficialAuth(r.Context(), targetID)
+		} else {
+			res, err = s.eng.ActivateSavedAPIKey(r.Context(), targetID)
+		}
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		if res != nil {
+			secrets := s.eng.UI.Secrets()
+			for i, warn := range res.Warnings {
+				res.Warnings[i] = redact.ScrubLogText(warn, secrets...)
+			}
+		}
+		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
@@ -1024,21 +1064,13 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID   string `json:"target_id"`
-		LaunchMode string `json:"launch_mode"`
-	}
+	var req targetIDReq
 	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	mode := strings.ToLower(strings.TrimSpace(req.LaunchMode))
-	if mode != "" && mode != "oauth" && mode != "api_key" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid launch_mode"})
 		return
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		target, switched, err := s.eng.LaunchTargetWithMode(r.Context(), targetID, mode)
+		target, err := s.eng.LaunchTarget(r.Context(), targetID)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
@@ -1047,7 +1079,6 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 			"ok":            true,
 			"workspace_dir": target,
 			"target":        target,
-			"switched":      switched,
 		})
 	})
 }
@@ -1145,7 +1176,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			s.eng.UI.Warn(i18n.T("检查或预下载 agent-onboard 本体更新失败：", "Failed to check or stage agent-onboard update: ") + selfErr.Error())
 			writeJSON(rw, http.StatusOK, map[string]any{
 				"ok":    false,
-				"error": ui.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
+				"error": redact.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
 			})
 			return
 		}
@@ -1361,18 +1392,18 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func errJSONPayload(err error, secrets []string) map[string]any {
-	resp := map[string]any{"ok": false, "error": ui.ScrubLogText(err.Error(), secrets...)}
+	resp := map[string]any{"ok": false, "error": redact.ScrubLogText(err.Error(), secrets...)}
 	var ue *ui.UserError
 	if errors.As(err, &ue) {
 		if ue.Code != "" {
 			resp["code"] = ue.Code
 		}
-		resp["title"] = ui.ScrubLogText(ue.Title, secrets...)
-		resp["cause"] = ui.ScrubLogText(ue.Cause, secrets...)
+		resp["title"] = redact.ScrubLogText(ue.Title, secrets...)
+		resp["cause"] = redact.ScrubLogText(ue.Cause, secrets...)
 		if len(ue.Fix) > 0 {
 			fixes := make([]string, 0, len(ue.Fix))
 			for _, f := range ue.Fix {
-				fixes = append(fixes, ui.ScrubLogText(f, secrets...))
+				fixes = append(fixes, redact.ScrubLogText(f, secrets...))
 			}
 			resp["fix"] = fixes
 		}

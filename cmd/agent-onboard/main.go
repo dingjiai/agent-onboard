@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/term"
@@ -282,7 +283,7 @@ func runWithDeps(args []string, deps runDeps) int {
 		if guiWorker && deps.showErrorBox != nil {
 			deps.showErrorBox(
 				i18n.T("agent-onboard 启动失败", "agent-onboard Failed to Start"),
-				ui.ScrubLogText(err.Error(), secrets...),
+				redact.ScrubLogText(err.Error(), secrets...),
 			)
 		} else {
 			ui.RenderError(deps.stderr, err, secrets...)

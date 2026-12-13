@@ -681,7 +681,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			e.AppHome = appHome
 			e.Registry = agent.NewRegistry(&failingDetectAdapter{home: t.TempDir()})
 		})
-		err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "broken", Yes: true})
+		err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true})
 		if err == nil || !strings.Contains(err.Error(), "simulated config writer init error") {
 			t.Fatalf("expected Phase-1 fail-closed error from Adapter.Config, got: %v", err)
 		}

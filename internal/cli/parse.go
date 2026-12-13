@@ -156,6 +156,12 @@ var subcmdSpecs = map[string]subcmdSpec{
 			inv.Uninstall.Agent = inv.Agent
 			inv.EnableDiagLog = false
 		},
+		validate: func(inv *Invocation) error {
+			if inv.Uninstall.Target != "" && inv.Uninstall.Agent != "" {
+				return flagError("uninstall", errors.New(i18n.T("--target 与 --agent 不能同时使用", "--target and --agent cannot be combined")))
+			}
+			return nil
+		},
 	},
 	"update": {
 		kind: CommandUpdate, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
@@ -167,11 +173,9 @@ var subcmdSpecs = map[string]subcmdSpec{
 	"login": {
 		kind: CommandLogin, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
-			var compatYes bool
 			fs.BoolVar(&inv.Login.DeviceAuth, "device-auth", false, "")
 			fs.BoolVar(&inv.Login.PrepareOnly, "prepare-only", false, "")
 			fs.BoolVar(&inv.Login.Relogin, "relogin", false, "")
-			fs.BoolVar(&compatYes, "yes", false, "")
 		},
 		finalize: func(inv *Invocation) { inv.Login.AgentID = inv.Agent },
 		validate: func(inv *Invocation) error {
@@ -190,7 +194,7 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 }
 
-func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec) (Invocation, error) {
+func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, spec subcmdSpec) (Invocation, error) {
 	inv := Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr, ShowBundleHint: true}
 	var agentFlag agentFlagValue
 	showHelp, err := runSubcommandFlagSet(name, flagArgs, spec.excess, func(fs *flag.FlagSet) {
@@ -207,7 +211,7 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 	if err != nil {
 		return errInvocation(spec.kind, spec.diagOnErr, true), err
 	}
-	if spec.noAgent && leadingAgent != "" {
+	if spec.noAgent && (leadingAgent != "" || leadingTarget != "") {
 		return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, errors.New(i18n.Tf("%s 命令不支持 --agent 参数", "command %s does not support the --agent option", name)))
 	}
 	if showHelp {
@@ -218,9 +222,28 @@ func parseWithSpec(name, leadingAgent string, flagArgs []string, spec subcmdSpec
 		return helpInvocation(cmd, topic), nil
 	}
 	if !spec.noAgent {
-		inv.Agent, err = mergeAgentFlag(name, leadingAgent, agentFlag.val)
-		if err != nil {
-			return errInvocation(spec.kind, spec.diagOnErr, true), err
+		if name == "uninstall" {
+			inv.Agent, err = mergeAgentFlag(name, leadingAgent, agentFlag.val)
+			if err != nil {
+				return errInvocation(spec.kind, spec.diagOnErr, true), err
+			}
+			lt := strings.ToLower(strings.TrimSpace(leadingTarget))
+			tt := strings.ToLower(strings.TrimSpace(inv.Uninstall.Target))
+			if lt != "" && tt != "" && lt != tt {
+				return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, errors.New(i18n.T("重复指定了不同的 --target 参数", "conflicting --target options specified")))
+			}
+			if tt == "" {
+				inv.Uninstall.Target = lt
+			}
+		} else {
+			combinedLeading, mErr := mergeAgentFlag(name, leadingAgent, leadingTarget)
+			if mErr != nil {
+				return errInvocation(spec.kind, spec.diagOnErr, true), mErr
+			}
+			inv.Agent, err = mergeAgentFlag(name, combinedLeading, agentFlag.val)
+			if err != nil {
+				return errInvocation(spec.kind, spec.diagOnErr, true), err
+			}
 		}
 	}
 	if spec.finalize != nil {
@@ -253,16 +276,14 @@ func Parse(args []string) (Invocation, error) {
 	}
 
 	forceCLI := false
-	cleanedArgs := make([]string, 0, len(args))
-	for i, arg := range args {
-		if strings.TrimSpace(arg) == "--cli" && i == len(cleanedArgs) {
-			forceCLI = true
-			continue
-		}
-		cleanedArgs = append(cleanedArgs, arg)
+	start := 0
+	for start < len(args) && strings.TrimSpace(args[start]) == "--cli" {
+		forceCLI = true
+		start++
 	}
+	cleanedArgs := args[start:]
 
-	leadingAgent, rest, err := ExtractLeadingAgentFlag(cleanedArgs)
+	leadingAgent, leadingTarget, rest, err := extractLeadingFlags(cleanedArgs)
 	if err != nil {
 		inv := errInvocation("", true, true)
 		inv.ForceCLI = forceCLI
@@ -270,7 +291,7 @@ func Parse(args []string) (Invocation, error) {
 	}
 
 	if len(rest) == 0 {
-		if leadingAgent != "" {
+		if leadingAgent != "" || leadingTarget != "" {
 			return errInvocation("", true, true), &ui.UserError{
 				Title: i18n.T("缺少子命令", "Missing subcommand"),
 				Cause: i18n.T("指定 --target / --agent 时需要配合具体子命令（如 install / configure / verify / login / workspace）。", "Specifying --target / --agent requires a subcommand (such as install / configure / verify / login / workspace)."),
@@ -309,7 +330,7 @@ func Parse(args []string) (Invocation, error) {
 	}
 
 	if spec, ok := subcmdSpecs[first]; ok {
-		return parseWithSpec(first, leadingAgent, rest[1:], spec)
+		return parseWithSpec(first, leadingAgent, leadingTarget, rest[1:], spec)
 	}
 	if strings.HasPrefix(first, "-") {
 		return errInvocation("", true, true), flagError("agent-onboard", errors.New(i18n.T("顶层命令不接受配置参数，请先指定子命令（如 configure / install / verify）", "root command does not accept subcommand flags; specify a subcommand such as configure, install, or verify")))
@@ -331,32 +352,63 @@ func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 	fs.BoolVar(&inv.Configure.Force, "force", false, "")
 }
 
-// ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--agent=<id>` placed before any subcommand.
+// ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--target <id>` placed before any subcommand.
 func ExtractLeadingAgentFlag(args []string) (agentID string, rest []string, err error) {
-	var agent agentFlagValue
+	leadingAgent, leadingTarget, rest, err := extractLeadingFlags(args)
+	if err != nil {
+		return "", nil, err
+	}
+	if leadingAgent != "" && leadingTarget != "" && leadingAgent != leadingTarget {
+		return "", nil, errors.New(i18n.T("重复指定了不同的 --agent 参数", "conflicting --agent options specified"))
+	}
+	if leadingTarget != "" {
+		return leadingTarget, rest, nil
+	}
+	return leadingAgent, rest, nil
+}
+
+func extractLeadingFlags(args []string) (leadingAgent, leadingTarget string, rest []string, err error) {
+	var agentVal, targetVal agentFlagValue
 	for i := 0; i < len(args); {
 		a := strings.TrimSpace(args[i])
 		lower := strings.ToLower(a)
 		var val string
 		var step int
+		var isTarget bool
 		switch {
-		case lower == "--agent" || lower == "-agent" || lower == "--target" || lower == "-target":
+		case lower == "--agent" || lower == "-agent":
 			if i+1 < len(args) {
 				val = args[i+1]
 			}
 			step = 2
-		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent=") || strings.HasPrefix(lower, "--target=") || strings.HasPrefix(lower, "-target="):
+		case strings.HasPrefix(lower, "--agent=") || strings.HasPrefix(lower, "-agent="):
 			_, val, _ = strings.Cut(a, "=")
 			step = 1
+		case lower == "--target" || lower == "-target":
+			if i+1 < len(args) {
+				val = args[i+1]
+			}
+			step = 2
+			isTarget = true
+		case strings.HasPrefix(lower, "--target=") || strings.HasPrefix(lower, "-target="):
+			_, val, _ = strings.Cut(a, "=")
+			step = 1
+			isTarget = true
 		default:
-			return agent.val, args[i:], nil
+			return agentVal.val, targetVal.val, args[i:], nil
 		}
-		if err := agent.Set(val); err != nil {
-			return "", nil, err
+		if isTarget {
+			if err := targetVal.Set(val); err != nil {
+				return "", "", nil, err
+			}
+		} else {
+			if err := agentVal.Set(val); err != nil {
+				return "", "", nil, err
+			}
 		}
 		i += step
 	}
-	return agent.val, nil, nil
+	return agentVal.val, targetVal.val, nil, nil
 }
 
 func mergeAgentFlag(cmd, leading, trailing string) (string, error) {

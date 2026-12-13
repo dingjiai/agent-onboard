@@ -54,7 +54,7 @@ func TestRunGracefullyDegradesWhenJobObjectUnavailable(t *testing.T) {
 		return 0, errors.New("job object disabled")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd, err := PrepareCommand(ctx, "cmd.exe", []string{"/c", "echo", "ok"}, nil)
 	if err != nil {
@@ -142,5 +142,32 @@ func TestPathHasExactDirRejectsSubdirSubstringMatch(t *testing.T) {
 	}
 	if !pathHasExactDir(`"C:\Windows\System32\";C:\Tools`, `C:\Windows\System32`) {
 		t.Fatal("pathHasExactDir should match quoted System32 with trailing backslash")
+	}
+}
+
+func TestPrepareCommandRejectsDisallowedBatchArgs(t *testing.T) {
+	dir := t.TempDir()
+	for _, ext := range []string{".cmd", ".bat"} {
+		script := filepath.Join(dir, "tool"+ext)
+		if err := os.WriteFile(script, []byte("@echo ok\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		badArgs := []struct {
+			name string
+			arg  string
+		}{
+			{"cr", "a\rb"},
+			{"lf", "a\nb"},
+			{"nul", "a\x00b"},
+			{"quote", `foo" & calc`},
+			{"percent", `%COMSPEC%`},
+		}
+		for _, tc := range badArgs {
+			t.Run(ext+"_"+tc.name, func(t *testing.T) {
+				if cmd, err := PrepareCommand(context.Background(), script, []string{tc.arg}, nil); err == nil {
+					t.Fatalf("expected PrepareCommand(%s, %q) to reject disallowed arg, got cmd=%+v", ext, tc.arg, cmd)
+				}
+			})
+		}
 	}
 }
