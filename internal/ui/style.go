@@ -38,6 +38,7 @@ type cardBufLine struct {
 	text       string
 	hangIndent int
 	blank      bool
+	divider    bool
 }
 
 type boxSpec struct {
@@ -66,12 +67,24 @@ type CardRow struct {
 	Subtext string
 }
 
+type MenuTier string
+
+const (
+	MenuTierDefault   MenuTier = ""
+	MenuTierPrimary   MenuTier = "primary"
+	MenuTierSecondary MenuTier = "secondary"
+	MenuTierMuted     MenuTier = "muted"
+)
+
 type MenuItem struct {
-	Key         string
-	Title       string
-	Desc        string
-	Badge       string
-	BadgeStatus StatusKind
+	Key           string
+	Title         string
+	Desc          string
+	Badge         string
+	BadgeStatus   StatusKind
+	Tier          MenuTier
+	SpaceBefore   bool
+	DividerBefore bool
 }
 
 func isNoColorEnv() bool {
@@ -257,6 +270,18 @@ func (p *Printer) appendCardLine(text string, hangIndent int, blank bool) {
 	fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), text)
 }
 
+func (p *Printer) CardDivider() {
+	if p.RichStyle() {
+		if p.cardActive {
+			p.cardLines = append(p.cardLines, cardBufLine{divider: true})
+			return
+		}
+		fmt.Fprintf(p.Out, "%s%s%s\n", ansiCyan+"├"+ansiReset, ansiDim+strings.Repeat("─", defaultCardRuleWidth)+ansiReset, ansiCyan+"┤"+ansiReset)
+		return
+	}
+	fmt.Fprintln(p.Out)
+}
+
 func (p *Printer) CardLine(msg string) {
 	safe := redact.ScrubLogText(msg, p.Secrets()...)
 	if safe == "" {
@@ -354,7 +379,7 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 	p.CardStart(title)
 	if strings.TrimSpace(subtitle) != "" {
 		p.CardMuted(subtitle)
-		p.CardLine("")
+		p.CardDivider()
 	}
 	secrets := p.Secrets()
 	maxTitle := 0
@@ -362,16 +387,42 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 		maxTitle = max(maxTitle, displayWidth(it.Title))
 	}
 	for _, it := range items {
+		if it.DividerBefore {
+			p.CardDivider()
+		} else if it.SpaceBefore {
+			p.CardLine("")
+		}
+
 		rawKey := "[" + redact.ScrubLogText(it.Key, secrets...) + "]"
 		rawTitle := padRightDisplay(redact.ScrubLogText(it.Title, secrets...), maxTitle)
 		keyPart, titlePart := rawKey, rawTitle
+
+		tier := it.Tier
+		if tier == MenuTierDefault && strings.TrimSpace(it.Key) == "0" {
+			tier = MenuTierMuted
+		}
 		if p.RichStyle() {
-			keyPart = ansiBoldCyn + keyPart + ansiReset
-			titlePart = ansiBoldWht + titlePart + ansiReset
+			switch tier {
+			case MenuTierPrimary:
+				keyPart = ansiBoldGrn + keyPart + ansiReset
+				titlePart = ansiBoldGrn + titlePart + ansiReset
+			case MenuTierSecondary:
+				keyPart = ansiCyan + keyPart + ansiReset
+			case MenuTierMuted:
+				keyPart = ansiDim + keyPart + ansiReset
+				titlePart = ansiDim + titlePart + ansiReset
+			default:
+				keyPart = ansiBoldCyn + keyPart + ansiReset
+				titlePart = ansiBoldWht + titlePart + ansiReset
+			}
 		}
 		var extras []string
 		if badge := redact.ScrubLogText(it.Badge, secrets...); badge != "" {
-			extras = append(extras, p.badgeText(badge, it.BadgeStatus))
+			badgeStatus := it.BadgeStatus
+			if tier == MenuTierMuted {
+				badgeStatus = StatusMuted
+			}
+			extras = append(extras, p.badgeText(badge, badgeStatus))
 		}
 		if desc := redact.ScrubLogText(it.Desc, secrets...); desc != "" {
 			if p.RichStyle() {
@@ -411,13 +462,18 @@ func renderBox(w io.Writer, spec boxSpec) {
 	maxInner := maxOuter - 6
 
 	type outRow struct {
-		text  string
-		width int
-		blank bool
+		text    string
+		width   int
+		blank   bool
+		divider bool
 	}
 	var rows []outRow
 	contentW := 0
 	for _, ln := range spec.lines {
+		if ln.divider {
+			rows = append(rows, outRow{divider: true})
+			continue
+		}
 		if ln.blank {
 			rows = append(rows, outRow{blank: true})
 			continue
@@ -468,6 +524,10 @@ func renderBox(w io.Writer, spec boxSpec) {
 	}
 	leftBar := bc + "│" + ansiReset
 	for _, r := range rows {
+		if r.divider {
+			fmt.Fprintf(w, "%s%s%s\n", bc+"├"+ansiReset, ansiDim+strings.Repeat("─", W+4)+ansiReset, bc+"┤"+ansiReset)
+			continue
+		}
 		if r.blank {
 			fmt.Fprintf(w, "%s%s%s\n", leftBar, strings.Repeat(" ", W+4), leftBar)
 			continue

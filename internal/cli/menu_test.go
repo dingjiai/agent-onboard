@@ -85,10 +85,10 @@ func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
 	}
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
-	// 1. CLI workspace launch via menu [5]
+	// 1. CLI workspace launch via menu [6]
 	var launched []engine.WorkspaceLaunchRequest
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("5\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("6\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.4.0-test"
@@ -122,10 +122,10 @@ func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
 		t.Fatalf("expected menu output to contain 打开终端:\n%s", out.String())
 	}
 
-	// 2. Desktop app launch (Codex App) via menu [5]
+	// 2. Desktop app launch (Codex App) via menu [6]
 	var launchedApp string
 	var menuOut, menuErr bytes.Buffer
-	menuPrinter := ui.NewPrinter(strings.NewReader("5\n0\n"), &menuOut, &menuErr)
+	menuPrinter := ui.NewPrinter(strings.NewReader("6\n0\n"), &menuOut, &menuErr)
 	menuPrinter.IsTTYFunc = func() bool { return true }
 	engApp := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.6.0-test"
@@ -189,7 +189,7 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("6\n1\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("7\n1\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -245,7 +245,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	// Return from submenu 4 times (exceeds 3 invalidAttempts limit if wrongly counted!),
 	// trigger one out-of-range input (8) to verify 0-7 warning, then exit cleanly via 0.
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("4\n0\n4\n0\n4\n0\n4\n0\n8\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("5\n0\n5\n0\n5\n0\n5\n0\n8\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.3.0-test"
@@ -263,7 +263,7 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if !strings.Contains(got, "请输入 0 到 7 之间的数字编号。") {
 		t.Fatalf("expected 0-7 range warning on invalid input '8':\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7官方登录 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4官方登录 5验活 6打开终端 7维护 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {
@@ -303,7 +303,7 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 	}
 
 	var outMenu, errMenu bytes.Buffer
-	pMenu := ui.NewPrinter(strings.NewReader("4\n2\n0\n"), &outMenu, &errMenu)
+	pMenu := ui.NewPrinter(strings.NewReader("5\n2\n0\n"), &outMenu, &errMenu)
 	pMenu.IsTTYFunc = func() bool { return true }
 	engMenu := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.3.0-test"
@@ -352,9 +352,9 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		t.Fatalf("seed config: %v", err)
 	}
 
-	// Choice 4: verify via modular main menu
+	// Choice 5: verify via modular main menu
 	var out1, errOut1 bytes.Buffer
-	p1 := ui.NewPrinter(strings.NewReader("4\n0\n"), &out1, &errOut1)
+	p1 := ui.NewPrinter(strings.NewReader("5\n0\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return true }
 	eng1 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.1.0-test"
@@ -370,9 +370,9 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		t.Fatalf("unexpected menu choice 4 output:\n%s", out1.String())
 	}
 
-	// Choice 6 -> 2: update check via maintenance submenu
+	// Choice 7 -> 2: update check via maintenance submenu
 	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader("6\n2\n0\n"), &out3, &errOut3)
+	p3 := ui.NewPrinter(strings.NewReader("7\n2\n0\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
 	eng3 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.1.0-test"
@@ -413,10 +413,10 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 		// Flow:
 		//   3 -> 0 (cancel adapter select -> immediate clear + redraw main menu, no extra Enter)
-		//   5 -> "" (no installed assistant warning -> pauses for Enter -> clear + redraw main menu)
+		//   6 -> "" (no installed assistant warning -> pauses for Enter -> clear + redraw main menu)
 		//   0 (exit)
 		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("3\n0\n5\n\n0\n"), &out, &errOut)
+		p := ui.NewPrinter(strings.NewReader("3\n0\n6\n\n0\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 		p.ForceRichStyle = boolPtr(true)
 		p.ForceClearScreen = boolPtr(true)
@@ -541,6 +541,40 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 		}
 		if strings.Contains(got, "sk-pageview-test-secret-123456") {
 			t.Fatalf("output leaked plaintext secret!")
+		}
+	})
+
+	t.Run("main menu layout has 4 zones, no read-only badge, and fits in 17 lines", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		p.ForceClearScreen = boolPtr(true)
+		p.TermWidthFunc = func() int { return 120 }
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.9.0-test"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu layout check failed: %v", err)
+		}
+		got := strings.TrimPrefix(out.String(), clearSeq)
+		if strings.Contains(got, "[只读]") {
+			t.Fatalf("main menu [1] should not render [只读] badge:\n%s", got)
+		}
+		if strings.Count(got, "├") != 2 || strings.Count(got, "┤") != 2 {
+			t.Fatalf("expected exactly 2 inner dividers (subtitle + maintenance footer), got:\n%s", got)
+		}
+		// Count lines up to and including the input prompt line (before "已退出。").
+		promptIdx := strings.Index(got, "请输入功能编号并按回车（0-7）：")
+		if promptIdx < 0 {
+			t.Fatalf("missing main menu prompt in:\n%s", got)
+		}
+		firstScreen := got[:promptIdx+len("请输入功能编号并按回车（0-7）：")]
+		if lineCount := strings.Count(firstScreen, "\n") + 1; lineCount != 17 {
+			t.Fatalf("expected main workbench first screen to be 17 lines (fits 24-row terminal), got %d:\n%s", lineCount, firstScreen)
 		}
 	})
 }

@@ -114,7 +114,7 @@ func assertBoxLinesAligned(t *testing.T, rendered string, maxOuter int) {
 	var boxLines []string
 	for _, ln := range lines {
 		plain := stripANSICSI(ln)
-		if strings.HasPrefix(plain, "╭") || strings.HasPrefix(plain, "│") || strings.HasPrefix(plain, "╰") {
+		if strings.HasPrefix(plain, "╭") || strings.HasPrefix(plain, "│") || strings.HasPrefix(plain, "├") || strings.HasPrefix(plain, "╰") {
 			boxLines = append(boxLines, plain)
 		}
 	}
@@ -137,7 +137,15 @@ func assertBoxLinesAligned(t *testing.T, rendered string, maxOuter int) {
 			t.Fatalf("box line %d width = %d, want %d: %q\nfull box:\n%s", i, gotW, wantW, bl, strings.Join(boxLines, "\n"))
 		}
 		if i > 0 && i < len(boxLines)-1 {
-			if !strings.HasPrefix(bl, "│") || !strings.HasSuffix(bl, "│") {
+			if strings.HasPrefix(bl, "├") {
+				if !strings.HasSuffix(bl, "┤") {
+					t.Fatalf("divider line %d not closed with ┤: %q", i, bl)
+				}
+				inner := strings.TrimSuffix(strings.TrimPrefix(bl, "├"), "┤")
+				if inner == "" || strings.Trim(inner, "─") != "" {
+					t.Fatalf("divider line %d interior must be all ─: %q", i, bl)
+				}
+			} else if !strings.HasPrefix(bl, "│") || !strings.HasSuffix(bl, "│") {
 				t.Fatalf("content line %d missing side borders: %q", i, bl)
 			}
 		}
@@ -218,6 +226,70 @@ func TestFullBoxedCardsMenuBannerAndErrorAlignment(t *testing.T) {
 		}
 		if got := displayWidth("🚀测试"); got != 6 {
 			t.Fatalf("displayWidth(emoji+CJK) = %d, want 6", got)
+		}
+	})
+
+	t.Run("MenuTier hierarchy, auto-muted key 0, SpaceBefore/DividerBefore, and narrow wrap SGR isolation", func(t *testing.T) {
+		items := []MenuItem{
+			{Key: "1", Title: "检测设备", Desc: "辅助诊断层级描述", Tier: MenuTierSecondary},
+			{Key: "2", Title: "安装组件", Desc: "默认核心层级描述"},
+			{Key: "6", Title: "打开终端", Desc: "高频主出口绿色焦点并且补充一段超长描述用于验证窄终端悬挂折行时的颜色隔离", SpaceBefore: true, Tier: MenuTierPrimary},
+			{Key: "7", Title: "维护工具", Desc: "低频系统退隐描述同样补充一段较长文字用于验证暗灰折行", Badge: "系统", BadgeStatus: StatusOK, DividerBefore: true, Tier: MenuTierMuted},
+			{Key: "0", Title: "返回主菜单", Desc: "零值 Tier 自动退隐"},
+		}
+
+		// Standard width
+		var out, errOut bytes.Buffer
+		p := NewPrinter(strings.NewReader(""), &out, &errOut)
+		p.ForceRichStyle = boolPtr(true)
+		p.TermWidthFunc = func() int { return 120 }
+		p.Menu("四段工作台", "版本 v1.0.0 | 纯开源", items)
+		got := out.String()
+		assertBoxLinesAligned(t, got, 119)
+
+		// Verify 2 dividers: subtitle divider + DividerBefore on [7]
+		if strings.Count(got, ansiCyan+"├"+ansiReset) != 2 || strings.Count(got, ansiCyan+"┤"+ansiReset) != 2 {
+			t.Fatalf("expected 2 cyan-edged inner dividers, got:\n%q", got)
+		}
+		// Primary: bold green key & title
+		if !strings.Contains(got, ansiBoldGrn+"[6]"+ansiReset) || !strings.Contains(got, ansiBoldGrn+"打开终端") {
+			t.Fatalf("expected MenuTierPrimary bold green key and title:\n%q", got)
+		}
+		// Secondary: non-bold cyan key and unstyled title
+		if !strings.Contains(got, ansiCyan+"[1]"+ansiReset+" 检测设备") {
+			t.Fatalf("expected MenuTierSecondary non-bold cyan key and default-fg title:\n%q", got)
+		}
+		// Muted: dim key/title/badge, no double-nested dim
+		if !strings.Contains(got, ansiDim+"[7]"+ansiReset+" "+ansiDim+"维护工具") || !strings.Contains(got, ansiDim+"[系统]"+ansiReset) {
+			t.Fatalf("expected MenuTierMuted dim key, title, and muted badge:\n%q", got)
+		}
+		if strings.Contains(got, ansiDim+ansiDim) {
+			t.Fatalf("MenuTierMuted must not nest ansiDim:\n%q", got)
+		}
+		// Key "0" with empty Tier auto-mutes
+		if !strings.Contains(got, ansiDim+"[0]"+ansiReset+" "+ansiDim+"返回主菜单") {
+			t.Fatalf("expected key 0 with empty Tier to auto-mute:\n%q", got)
+		}
+
+		// Narrow width wrap & SGR isolation
+		out.Reset()
+		p.TermWidthFunc = func() int { return 54 }
+		p.Menu("四段工作台", "版本 v1.0.0 | 纯开源", items)
+		narrow := out.String()
+		assertBoxLinesAligned(t, narrow, 53)
+		for _, ln := range strings.Split(strings.TrimSpace(narrow), "\n") {
+			if strings.HasPrefix(stripANSICSI(ln), "│") && !strings.HasSuffix(ln, ansiCyan+"│"+ansiReset) {
+				t.Fatalf("wrapped line right border missing clean cyan styling: %q", ln)
+			}
+		}
+
+		// Plain fallback must emit zero ANSI and zero box characters
+		out.Reset()
+		p.ForceRichStyle = boolPtr(false)
+		p.Menu("四段工作台", "版本 v1.0.0", items)
+		plain := out.String()
+		if strings.Contains(plain, "\x1b[") || strings.Contains(plain, "├") || strings.Contains(plain, "╭") {
+			t.Fatalf("plain fallback must not emit ANSI or box chars:\n%q", plain)
 		}
 	})
 }

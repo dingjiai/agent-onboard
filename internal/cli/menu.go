@@ -93,22 +93,22 @@ func printModularMenu(eng *engine.Engine, configured []agent.Adapter) {
 	}
 
 	items := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("检测设备", "Inspect Device"), Desc: i18n.T("纯只读查看系统 / Node / Codex / Claude / Antigravity / 配置与密钥", "Read-only check of OS, Node, Codex, Claude, Antigravity, and config/keys"), Badge: i18n.T("只读", "Read-Only"), BadgeStatus: ui.StatusOK},
+		{Key: "1", Title: i18n.T("检测设备", "Inspect Device"), Desc: i18n.T("纯只读查看系统 / Node / Codex / Claude / Antigravity / 配置与密钥", "Read-only check of OS, Node, Codex, Claude, Antigravity, and config/keys"), Tier: ui.MenuTierSecondary},
 		{Key: "2", Title: i18n.T("安装组件", "Install Components"), Desc: i18n.T("按需勾选 Codex CLI / Codex App / Claude Code / Antigravity CLI", "Select Codex CLI / Codex App / Claude Code / Antigravity CLI to install or update")},
-		{Key: "3", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("工具代配（URL + Key）或自行配置 / 还原备份", "Guided setup (URL + Key), manual paths, or restore backup")},
-		{Key: "4", Title: i18n.T("检测连通", "Test Connectivity"), Desc: i18n.T("测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）", "Test saved config or run in-memory check with temporary URL + Key")},
-		{Key: "5", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant")},
-		{Key: "6", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 卸载组件（单项保留配置，全量清理还原配置）", "Export diagnostic bundle / check updates / uninstall (single keeps config, full teardown restores)")},
-		{Key: "7", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude / Antigravity 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude / Antigravity")},
-		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard")},
+		{Key: "3", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("工具代配（URL + Key）或自行配置 / 还原备份", "Guided setup (URL + Key), manual paths, or restore backup"), SpaceBefore: true},
+		{Key: "4", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("自动清理第三方 Key 冲突并登录 ChatGPT / Claude / Antigravity 官方账号", "Auto-clear third-party key conflicts and sign in to official ChatGPT / Claude / Antigravity")},
+		{Key: "5", Title: i18n.T("检测连通", "Test Connectivity"), Desc: i18n.T("测本地已保存配置，或输入临时 URL + Key 纯内存诊断（不改配置）", "Test saved config or run in-memory check with temporary URL + Key"), Tier: ui.MenuTierSecondary},
+		{Key: "6", Title: i18n.T("打开终端", "Launch Workspace"), Desc: i18n.T("在桌面 AI-Workspace 目录新开终端并启动已装助手", "Open a new terminal in Desktop/AI-Workspace and start an assistant"), SpaceBefore: true, Tier: ui.MenuTierPrimary},
+		{Key: "7", Title: i18n.T("维护工具", "Maintenance"), Desc: i18n.T("导出脱敏诊断包 / 检查更新 / 卸载组件（单项保留配置，全量清理还原配置）", "Export diagnostic bundle / check updates / uninstall (single keeps config, full teardown restores)"), DividerBefore: true, Tier: ui.MenuTierMuted},
+		{Key: "0", Title: i18n.T("退出", "Exit"), Desc: i18n.T("关闭工具", "Close agent-onboard"), Tier: ui.MenuTierMuted},
 	}
 	eng.UI.Menu(i18n.T("agent-onboard — AI 编程助手工作台", "agent-onboard — AI Coding Assistant Workbench"), subtitle, items)
 }
 
 func printModularMenuReturnHint(eng *engine.Engine) {
 	eng.UI.Info(i18n.T(
-		"已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7官方登录 0退出）。",
-		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Verify · 5 Workspace · 6 Maintenance · 7 Login · 0 Exit).",
+		"已返回主菜单（1检测 2安装 3配置 4官方登录 5验活 6打开终端 7维护 0退出）。",
+		"Returned to main menu (1 Inspect · 2 Install · 3 Configure · 4 Login · 5 Verify · 6 Workspace · 7 Maintenance · 0 Exit).",
 	))
 }
 
@@ -150,13 +150,13 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 		case "3":
 			needPause, eof, opErr = runMenuConfigure(ctx, eng)
 		case "4":
-			needPause, eof, opErr = runMenuVerify(ctx, eng, false)
-		case "5":
-			needPause, eof, opErr = runMenuWorkspace(ctx, eng)
-		case "6":
-			shouldExit, needPause, eof, opErr = runMenuMaintenance(ctx, eng)
-		case "7":
 			needPause, eof, opErr = runMenuOfficialLogin(ctx, eng)
+		case "5":
+			needPause, eof, opErr = runMenuVerify(ctx, eng, false)
+		case "6":
+			needPause, eof, opErr = runMenuWorkspace(ctx, eng)
+		case "7":
+			shouldExit, needPause, eof, opErr = runMenuMaintenance(ctx, eng)
 		case "0", "", "q", "Q", "quit":
 			eng.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
@@ -331,7 +331,7 @@ func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (nee
 		if len(configured) == 1 {
 			err := eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[0].Meta().ID})
 			eng.UI.Muted(i18n.T(
-				"提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [4] 或运行 agent-onboard verify --base-url <URL>。",
+				"提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [5] 或运行 agent-onboard verify --base-url <URL>。",
 				"Tip: To test a temporary URL + Key in memory without changing local config, run `agent-onboard verify --base-url <URL>`.",
 			))
 			return true, false, err
@@ -609,8 +609,8 @@ func PrintManualConfigPaths(eng *engine.Engine, adapter agent.Adapter) {
 		eng.UI.CardLine(p)
 	}
 	eng.UI.CardMuted(i18n.T(
-		"你可以按上述路径自行编辑保存，完成后可随时回到主菜单使用 [4] 对话验活。",
-		"Edit and save these files manually, then use [4] Test Connectivity from the main menu anytime.",
+		"你可以按上述路径自行编辑保存，完成后可随时回到主菜单使用 [5] 对话验活。",
+		"Edit and save these files manually, then use [5] Test Connectivity from the main menu anytime.",
 	))
 	eng.UI.CardEnd()
 }
