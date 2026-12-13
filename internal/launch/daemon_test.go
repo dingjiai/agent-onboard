@@ -335,3 +335,72 @@ func TestLaunchWorkspaceAutoSelectsDesktopApp(t *testing.T) {
 		t.Fatalf("expected desktop app launcher called once (cli=0), got app=%d cli=%d loc=%q", appLaunched, cliLaunched, loc)
 	}
 }
+
+func TestDesktopAppDetailedLaunchAndRunningHooks(t *testing.T) {
+	reg := agent.NewRegistry(codex.NewApp(), codex.NewCLI())
+	storeLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
+	newRunner := func() *Runner {
+		return &Runner{
+			Registry: reg,
+			TargetOS: "windows",
+			ProbeComponentFn: func(_ context.Context, id string) TargetProbe {
+				if id == catalog.ComponentCodexApp {
+					return TargetProbe{Installed: true, Location: storeLoc}
+				}
+				return TargetProbe{}
+			},
+		}
+	}
+
+	// 1. Instance-level IsAppRunningFn takes precedence.
+	rInst := newRunner()
+	rInst.IsAppRunningFn = func(loc string) bool { return loc == storeLoc }
+	if !rInst.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexApp) {
+		t.Fatalf("expected IsDesktopAppRunning=true via IsAppRunningFn")
+	}
+	if rInst.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexCLI) {
+		t.Fatalf("expected IsDesktopAppRunning=false for CLI target")
+	}
+
+	// 2. Package-level SetDesktopAppHooksForTest drives both IsDesktopAppRunning and LaunchClientDetailed.
+	restore := SetDesktopAppHooksForTest(
+		func(loc string) bool { return loc == storeLoc },
+		func(_ context.Context, loc string, _ []string) (bool, error) {
+			if loc != storeLoc {
+				t.Fatalf("unexpected launch location: %q", loc)
+			}
+			return true, nil
+		},
+	)
+	t.Cleanup(restore)
+
+	if !HasDesktopAppHooksForTest() {
+		t.Fatalf("expected HasDesktopAppHooksForTest=true while hook installed")
+	}
+	rHook := newRunner()
+	if !rHook.IsDesktopAppRunning(context.Background(), catalog.ComponentCodexApp) {
+		t.Fatalf("expected IsDesktopAppRunning=true via test hook")
+	}
+	res, err := rHook.LaunchClientDetailed(context.Background(), catalog.ComponentCodexApp, catalog.ComponentCodexApp, false)
+	if err != nil || res.Target != storeLoc || !res.FocusedExisting {
+		t.Fatalf("LaunchClientDetailed = (%+v, %v), want Target=%q FocusedExisting=true", res, err, storeLoc)
+	}
+
+	// 3. Explicit LaunchAppFn stays backward-compatible and reports FocusedExisting=false.
+	var compatCalled bool
+	rCompat := newRunner()
+	rCompat.LaunchAppFn = func(_ context.Context, loc string) error {
+		compatCalled = loc == storeLoc
+		return nil
+	}
+	compatRes, err := rCompat.LaunchClientDetailed(context.Background(), catalog.ComponentCodexApp, catalog.ComponentCodexApp, false)
+	if err != nil || !compatCalled || compatRes.Target != storeLoc || compatRes.FocusedExisting {
+		t.Fatalf("compat LaunchClientDetailed = (%+v, %v) called=%v", compatRes, err, compatCalled)
+	}
+
+	// 4. Restore clears hooks cleanly.
+	restore()
+	if HasDesktopAppHooksForTest() {
+		t.Fatalf("expected HasDesktopAppHooksForTest=false after restore")
+	}
+}

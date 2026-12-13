@@ -1014,6 +1014,14 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) codexAppRunningReloadHint(ctx context.Context, targetID string) bool {
+	recipe, ok := catalog.GetTargetRecipe(catalog.ResolveAlias(targetID))
+	if !ok || recipe.AuthScope != catalog.AuthScopeCodex {
+		return false
+	}
+	return s.eng.IsDesktopAppRunning(ctx, catalog.ComponentCodexApp)
+}
+
 func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 	var req configureReq
 	if !decodeOrBadRequest(w, r, &req) {
@@ -1040,13 +1048,17 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		secrets := s.eng.UI.Secrets()
-		writeJSON(rw, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"ok":            true,
 			"written_paths": res.WrittenPaths,
 			"backup_dir":    res.BackupDir,
 			"warnings":      res.Warnings,
 			"base_url":      redact.ScrubLogText(res.BaseURL, secrets...),
-		})
+		}
+		if s.codexAppRunningReloadHint(r.Context(), directReq.Agent) {
+			resp["app_running_reload_hint"] = true
+		}
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 
@@ -1094,6 +1106,9 @@ func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
 		if res != nil {
 			resp["written_paths"] = res.WrittenPaths
 			resp["backup_dir"] = res.BackupDir
+		}
+		if s.codexAppRunningReloadHint(r.Context(), targetID) {
+			resp["app_running_reload_hint"] = true
 		}
 		writeJSON(rw, http.StatusOK, resp)
 	})
@@ -1233,7 +1248,11 @@ func (s *Server) handleAuthActivate(w http.ResponseWriter, r *http.Request) {
 				res.Warnings[i] = redact.ScrubLogText(warn, secrets...)
 			}
 		}
-		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
+		resp := map[string]any{"ok": true, "result": res}
+		if s.codexAppRunningReloadHint(r.Context(), targetID) {
+			resp["app_running_reload_hint"] = true
+		}
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 
@@ -1245,7 +1264,15 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: targetID, Restore: true, Yes: true})
-		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+		if err != nil {
+			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
+			return
+		}
+		resp := map[string]any{"ok": true}
+		if s.codexAppRunningReloadHint(r.Context(), targetID) {
+			resp["app_running_reload_hint"] = true
+		}
+		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 
@@ -1256,15 +1283,16 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		target, err := s.eng.LaunchTarget(r.Context(), targetID)
+		res, err := s.eng.LaunchTargetDetailed(r.Context(), targetID)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{
-			"ok":            true,
-			"workspace_dir": target,
-			"target":        target,
+			"ok":               true,
+			"workspace_dir":    res.Target,
+			"target":           res.Target,
+			"focused_existing": res.FocusedExisting,
 		})
 	})
 }

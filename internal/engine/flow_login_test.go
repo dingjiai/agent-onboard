@@ -19,6 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netprobe"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/profile"
@@ -556,5 +557,63 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	}
 	if profile.HasAny(eng.AppHome) {
 		t.Fatalf("expected profiles/ wiped after uninstall --all")
+	}
+}
+
+func TestRunOfficialLoginBlocksWhenCodexAppRunningWithoutTouchingDisk(t *testing.T) {
+	eng := newLoginTestEngine(t)
+	codexHome := eng.AgentHomes["codex"]
+	w := codex.NewCodexWriter(codexHome)
+	if _, err := w.Write(config.WriteOptions{
+		BaseURL:  "https://relay.example.com/v1",
+		APIKey:   "sk-keep-me-while-codex-app-running",
+		Model:    "gpt-5.4-codex",
+		TargetOS: "windows",
+	}); err != nil {
+		t.Fatalf("seed codex config: %v", err)
+	}
+
+	storeLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
+	eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexApp {
+			return ComponentProbeResult{ID: id, Installed: true, Version: "1.2.3.0", Location: storeLoc}, true
+		}
+		return ComponentProbeResult{}, false
+	}
+	var launchCalled bool
+	restore := launch.SetDesktopAppHooksForTest(
+		func(loc string) bool { return loc == storeLoc },
+		func(_ context.Context, _ string, _ []string) (bool, error) {
+			launchCalled = true
+			return false, nil
+		},
+	)
+	t.Cleanup(restore)
+
+	// 1. Desktop login while Codex App is running must fail fast with UserError and leave disk API Key untouched.
+	_, err := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+		AgentID:          catalog.ComponentCodexApp,
+		SkipNetworkProbe: true,
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError when Codex App is running, got err=%v", err)
+	}
+	if launchCalled {
+		t.Fatalf("desktop app launcher must not be called when blocked by running instance")
+	}
+	cur, readErr := w.ReadCurrent()
+	if readErr != nil || cur.APIKey != "sk-keep-me-while-codex-app-running" || cur.BaseURL != "https://relay.example.com/v1" {
+		t.Fatalf("disk codex credentials must remain intact after pre-block: cur=%+v err=%v", cur, readErr)
+	}
+
+	// 2. PrepareOnly=true must NOT be blocked by the running-app guard.
+	prepRes, prepErr := eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{
+		AgentID:          catalog.ComponentCodexApp,
+		PrepareOnly:      true,
+		SkipNetworkProbe: true,
+	})
+	if prepErr != nil || prepRes == nil || prepRes.AgentID != catalog.ComponentCodexApp {
+		t.Fatalf("PrepareOnly should not be blocked when Codex App is running: res=%+v err=%v", prepRes, prepErr)
 	}
 }

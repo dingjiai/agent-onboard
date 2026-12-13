@@ -115,7 +115,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .ws-change-btn { height: 22px; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; cursor: pointer; flex-shrink: 0; white-space: nowrap; transition: background .12s, color .12s; }
 .ws-change-btn:hover:not(:disabled) { background: #e2e8f0; color: var(--foreground); }
 .ws-change-btn:disabled { opacity: .5; cursor: default; }
-.launch-btn { width: 100%; height: 44px; font-size: 14px; font-weight: 600; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; padding: 0 12px; }
+.launch-btn { width: 100%; height: 44px; font-size: 14px; font-weight: 600; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preset-section { display: flex; flex-direction: column; gap: 5px; overflow: visible; }
 .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; overflow: visible; }
 .preset-item { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; height: 27px; padding: 0 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); cursor: pointer; overflow: visible; transition: border-color .12s, background .12s; }

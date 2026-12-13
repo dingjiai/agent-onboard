@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -790,9 +791,28 @@ func (e *Engine) LaunchWorkspace(ctx context.Context, agentID string) (dir strin
 func (e *Engine) LaunchTarget(ctx context.Context, targetID string) (string, error) {
 	return e.LaunchClient(ctx, targetID, targetID)
 }
+func (e *Engine) LaunchTargetDetailed(ctx context.Context, targetID string) (res launch.LaunchResult, err error) {
+	err = e.withDefaults(func() error {
+		res, err = e.launchRunner().LaunchClientDetailed(ctx, targetID, targetID, false)
+		return err
+	})
+	return
+}
 func (e *Engine) LaunchClient(ctx context.Context, agentID, clientID string) (res string, err error) {
 	err = e.withDefaults(func() error { res, err = e.launchRunner().LaunchClient(ctx, agentID, clientID, false); return err })
 	return
+}
+func (e *Engine) IsDesktopAppRunning(ctx context.Context, targetID string) bool {
+	if err := e.ensureDefaults(); err != nil {
+		return false
+	}
+	if !launch.HasDesktopAppHooksForTest() {
+		if testing.Testing() || e.ConfigWriterFn != nil || e.LaunchAppFn != nil ||
+			strings.TrimSpace(e.AgentHomeRoot) != "" || len(e.AgentHomes) > 0 {
+			return false
+		}
+	}
+	return e.launchRunner().IsDesktopAppRunning(ctx, targetID)
 }
 
 // SetWorkspaceDir persists a custom CLI workspace directory in state.json (or clears it when dir is empty)

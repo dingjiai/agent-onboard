@@ -29,6 +29,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
+	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -2773,5 +2774,125 @@ func TestGUINetCheckEndpointAndShutdownCancel(t *testing.T) {
 	case <-doneReq:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("in-flight /api/netcheck request did not return after srv.Close()")
+	}
+}
+
+func TestGUIDesktopAppRunningHintsFocusAndLoginGuard(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	storeLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexApp {
+			return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.2.3.0", Location: storeLoc}, true
+		}
+		return engine.ComponentProbeResult{}, false
+	}
+	restore := launch.SetDesktopAppHooksForTest(
+		func(loc string) bool { return loc == storeLoc },
+		func(_ context.Context, loc string, _ []string) (bool, error) {
+			return loc == storeLoc, nil
+		},
+	)
+	t.Cleanup(restore)
+
+	postJSON := func(ep string, payload any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		return out
+	}
+
+	// 1. /api/workspace returns focused_existing=true when desktop app was focused.
+	wsOut := postJSON("/api/workspace", map[string]any{"target_id": catalog.ComponentCodexApp})
+	if wsOut["ok"] != true || wsOut["focused_existing"] != true {
+		t.Fatalf("/api/workspace expected ok=true focused_existing=true, got %+v", wsOut)
+	}
+
+	// 2. /api/configure on codex-cli and codex-app both emit app_running_reload_hint=true, while claude-cli does not.
+	cfgCodexCLI := postJSON("/api/configure", map[string]any{
+		"target_id": catalog.ComponentCodexCLI,
+		"base_url":  "https://relay.example.com/v1",
+		"api_key":   "sk-codex-hint-123456",
+		"model":     "gpt-5.4-codex",
+	})
+	if cfgCodexCLI["ok"] != true || cfgCodexCLI["app_running_reload_hint"] != true {
+		t.Fatalf("/api/configure(codex-cli) expected app_running_reload_hint=true, got %+v", cfgCodexCLI)
+	}
+	cfgCodexApp := postJSON("/api/configure", map[string]any{
+		"target_id": catalog.ComponentCodexApp,
+		"base_url":  "https://relay.example.com/v1",
+		"api_key":   "sk-codex-hint-123456",
+		"model":     "gpt-5.4-codex",
+	})
+	if cfgCodexApp["ok"] != true || cfgCodexApp["app_running_reload_hint"] != true {
+		t.Fatalf("/api/configure(codex-app) expected app_running_reload_hint=true, got %+v", cfgCodexApp)
+	}
+	cfgClaude := postJSON("/api/configure", map[string]any{
+		"target_id": catalog.ComponentClaudeCLI,
+		"base_url":  "https://relay.anthropic.example.com",
+		"api_key":   "sk-ant-hint-123456",
+		"model":     "claude-sonnet-4-5",
+	})
+	if cfgClaude["ok"] != true || cfgClaude["app_running_reload_hint"] == true {
+		t.Fatalf("/api/configure(claude-cli) must not emit app_running_reload_hint, got %+v", cfgClaude)
+	}
+
+	// 3. /api/presets, /api/auth/activate, and /api/restore on codex scope all emit app_running_reload_hint=true.
+	preOut := postJSON("/api/presets", map[string]any{
+		"target_id": catalog.ComponentCodexCLI,
+		"presets":   map[string]bool{},
+	})
+	if preOut["ok"] != true || preOut["app_running_reload_hint"] != true {
+		t.Fatalf("/api/presets(codex-cli) expected app_running_reload_hint=true, got %+v", preOut)
+	}
+	actOut := postJSON("/api/auth/activate", map[string]any{
+		"target_id": catalog.ComponentCodexApp,
+		"mode":      "api_key",
+	})
+	if actOut["ok"] != true || actOut["app_running_reload_hint"] != true {
+		t.Fatalf("/api/auth/activate(codex-app) expected app_running_reload_hint=true, got %+v", actOut)
+	}
+	restOut := postJSON("/api/restore", map[string]any{
+		"target_id": catalog.ComponentCodexCLI,
+	})
+	if restOut["ok"] != true || restOut["app_running_reload_hint"] != true {
+		t.Fatalf("/api/restore(codex-cli) expected app_running_reload_hint=true, got %+v", restOut)
+	}
+
+	// 4. /api/login on running Windows codex-app returns clear UserError block.
+	loginOut := postJSON("/api/login", map[string]any{
+		"target_id": catalog.ComponentCodexApp,
+	})
+	if loginOut["ok"] != false || strings.TrimSpace(fmt.Sprint(loginOut["title"])) == "" {
+		t.Fatalf("/api/login(codex-app) expected blocked UserError, got %+v", loginOut)
+	}
+
+	// 5. Static frontend contract checks for identity-aware launch button & reload hints.
+	allAssets := string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
+	for _, want := range []string{
+		"cfg.openWithCred",
+		"cfg.credOAuth",
+		"cfg.credAPIKey",
+		"status.focusedExisting",
+		"status.reloadCodexAppHint",
+		"focused_existing",
+		"app_running_reload_hint",
+	} {
+		if !strings.Contains(allAssets, want) {
+			t.Fatalf("GUI static assets missing expected token %q", want)
+		}
 	}
 }

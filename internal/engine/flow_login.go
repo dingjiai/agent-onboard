@@ -113,6 +113,13 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 			Fix:   []string{i18n.Tf("请先运行 agent-onboard install --target %s 完成安装。", "Run `agent-onboard install --target %s` first.", meta.ID)},
 		}
 	}
+	if !opts.PrepareOnly && useDesktop && e.IsDesktopAppRunning(ctx, meta.ID) {
+		return nil, &ui.UserError{
+			Title: i18n.Tf("检测到 %s 正在运行，请先退出后再登录官方账号", "%s is currently running; quit it before signing in with an official account", meta.DisplayName),
+			Cause: i18n.Tf("%s 正在使用旧会话运行，直接切换登录不会自动刷新已打开的窗口。", "%s is running with an existing session and will not reload into the sign-in screen automatically.", meta.DisplayName),
+			Fix:   []string{i18n.Tf("请先完全退出 %s（含系统托盘图标），然后再点击「官方账号登录」。", "Quit %s completely (including its system tray icon), then click 'Official Login' again.", meta.DisplayName)},
+		}
+	}
 
 	res := &OfficialLoginResult{AgentID: meta.ID}
 	e.appendOfficialLoginRegistryWarnings(adapter, res, useDesktop)

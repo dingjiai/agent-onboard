@@ -215,6 +215,7 @@
         statusClearTimer = null;
         if (statusKind === 'ok' && !state.busy && !exiting) {
           $('drawerText').textContent = '';
+          $('drawerText').title = '';
           syncDrawerDot();
         }
       }, 10000);
@@ -223,7 +224,9 @@
   const setStatus = (text, kind = 'ok', openLog = false) => {
     if (statusClearTimer) { clearTimeout(statusClearTimer); statusClearTimer = null; }
     statusKind = kind;
-    $('drawerText').textContent = text || (kind === 'ok' ? '' : t('status.ready'));
+    const msg = text || (kind === 'ok' ? '' : t('status.ready'));
+    $('drawerText').textContent = msg;
+    $('drawerText').title = msg;
     const dot = $('drawerDot');
     dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
     syncDrawerDot();
@@ -940,7 +943,11 @@
         state.dirty = false;
         resetKeyVisibility(true);
         await refresh(false);
-        setStatus(t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }), 'ok', false);
+        if (res.app_running_reload_hint) {
+          setStatus(t('status.reloadCodexAppHint'), 'warn', false);
+        } else {
+          setStatus(t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }), 'ok', false);
+        }
       } else {
         setStatus(res.title || res.error || t('status.reqFailed', { msg: '' }), 'err', true);
       }
@@ -956,13 +963,21 @@
       launchBtn.disabled = true;
       launchBtn.textContent = t('cfg.launchDefault');
       launchBtn.title = '';
+      delete launchBtn.dataset.variant;
       if (wsBar) wsBar.hidden = true;
       return;
     }
     const isCLI = tg.kind === 'cli';
     const wsDir = state.summary?.workspace_dir || '';
-    const text = t('cfg.openPrefix', { name: tg.display_name });
+    const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
+    const authTab = state.authTabByScope[scopeOf(tg)] || ((credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey');
+    const text = (credState === 'api_key' || credState === 'official_oauth')
+      ? t('cfg.openWithCred', { name: tg.display_name, cred: t(credState === 'api_key' ? 'cfg.credAPIKey' : 'cfg.credOAuth') })
+      : t('cfg.openPrefix', { name: tg.display_name });
     launchBtn.textContent = text;
+    const yieldFocus = (credState === 'api_key' && authTab !== 'apikey') || (credState === 'official_oauth' && authTab !== 'oauth');
+    if (yieldFocus) launchBtn.dataset.variant = 'outline';
+    else delete launchBtn.dataset.variant;
     const canOpen = Boolean(tg.can_launch);
     launchBtn.disabled = state.busy || !canOpen;
     launchBtn.title = canOpen
@@ -1124,7 +1139,11 @@
       if (res.ok) {
         delete state.presetDraftByScope[scopeOf(tg)];
         await refresh(false);
-        setStatus(t('cfg.presetsSaved', { name: lbl }), 'ok', false);
+        if (res.app_running_reload_hint) {
+          setStatus(t('status.reloadCodexAppHint'), 'warn', false);
+        } else {
+          setStatus(t('cfg.presetsSaved', { name: lbl }), 'ok', false);
+        }
       } else {
         setStatus(res.title || res.error || t('cfg.presetsFailed'), 'err', true);
       }
@@ -2289,7 +2308,11 @@
         delete state.presetDraftByScope[scopeOf(tg)];
         delete state.probedModelsByScope[scopeOf(tg)];
         await refresh(false);
-        setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
+        if (res.app_running_reload_hint) {
+          setStatus(t('status.reloadCodexAppHint'), 'warn', false);
+        } else {
+          setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
+        }
       } else {
         setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
       }
@@ -2334,7 +2357,7 @@
     await act(t('status.launching', { name: tg.display_name }), async () => {
       const res = await apiPost('/api/workspace', { target_id: tg.target_id });
       if (res.ok) {
-        setStatus(t('status.launched', { name: tg.display_name }), 'ok', false);
+        setStatus(t(res.focused_existing ? 'status.focusedExisting' : 'status.launched', { name: tg.display_name }), 'ok', false);
       } else {
         setStatus(res.title || res.error || t('status.launchFailed'), 'err', true);
       }
@@ -2359,7 +2382,11 @@
       state.dirty = false;
       resetKeyVisibility(true);
       await refresh(false);
-      setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      if (res.ok && res.app_running_reload_hint) {
+        setStatus(t('status.reloadCodexAppHint'), 'warn', false);
+      } else {
+        setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
+      }
     });
   };
 

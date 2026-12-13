@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -49,6 +50,51 @@ type TargetProbe struct {
 	Location  string
 }
 
+// LaunchResult describes the resolved launch target and whether an already-running
+// desktop application instance was brought to the foreground.
+type LaunchResult struct {
+	Target          string
+	FocusedExisting bool
+}
+
+var (
+	desktopAppHooksMu    sync.RWMutex
+	testDesktopRunningFn func(location string) bool
+	testDesktopLaunchFn  func(ctx context.Context, location string, env []string) (bool, error)
+)
+
+// SetDesktopAppHooksForTest installs package-level desktop app probe/launch hooks for
+// cross-package tests without adding fields to engine.Engine.
+func SetDesktopAppHooksForTest(
+	runningFn func(location string) bool,
+	launchFn func(ctx context.Context, location string, env []string) (bool, error),
+) (restore func()) {
+	desktopAppHooksMu.Lock()
+	prevRun, prevLaunch := testDesktopRunningFn, testDesktopLaunchFn
+	testDesktopRunningFn, testDesktopLaunchFn = runningFn, launchFn
+	desktopAppHooksMu.Unlock()
+	return sync.OnceFunc(func() {
+		desktopAppHooksMu.Lock()
+		testDesktopRunningFn, testDesktopLaunchFn = prevRun, prevLaunch
+		desktopAppHooksMu.Unlock()
+	})
+}
+
+// HasDesktopAppHooksForTest reports whether any package-level desktop app test hook is active.
+func HasDesktopAppHooksForTest() bool {
+	desktopAppHooksMu.RLock()
+	active := testDesktopRunningFn != nil || testDesktopLaunchFn != nil
+	desktopAppHooksMu.RUnlock()
+	return active
+}
+
+func currentDesktopAppHooks() (func(string) bool, func(context.Context, string, []string) (bool, error)) {
+	desktopAppHooksMu.RLock()
+	runFn, launchFn := testDesktopRunningFn, testDesktopLaunchFn
+	desktopAppHooksMu.RUnlock()
+	return runFn, launchFn
+}
+
 // Runner is a pure process & terminal launcher with zero config/API-key/network dependencies.
 type Runner struct {
 	UI                *ui.Printer
@@ -68,6 +114,7 @@ type Runner struct {
 	UserHomeDirFn     func() (string, error)
 	LaunchWorkspaceFn func(req WorkspaceLaunchRequest) error
 	LaunchAppFn       func(ctx context.Context, location string) error
+	IsAppRunningFn    func(location string) bool
 	LoginExecFn       func(ctx context.Context, bin string, args []string, env []string) error
 	DaemonStopFn      func(ctx context.Context, bin string, args []string, env []string) error
 	ProbeComponentFn  func(ctx context.Context, componentID string) TargetProbe
@@ -473,7 +520,10 @@ func (r *Runner) resolveWorkspaceTarget(ctx context.Context, agentID string) (ag
 	}
 }
 
-func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, stripConflicts bool) (string, error) {
+func (r *Runner) resolveInstalledDesktopAppLocation(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult) (string, bool) {
+	if adapter == nil || adapter.Meta().Kind != catalog.TargetKindApp {
+		return "", false
+	}
 	meta := adapter.Meta()
 	var probe TargetProbe
 	if r.ProbeComponentFn != nil {
@@ -488,19 +538,56 @@ func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, de
 			probe.Location = det.Location
 		}
 	}
-	if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
-		return "", &ui.UserError{
+	loc := strings.TrimSpace(probe.Location)
+	if !probe.Installed || loc == "" {
+		return "", false
+	}
+	return loc, true
+}
+
+// IsDesktopAppRunning checks on demand whether the installed desktop application for targetID
+// currently has a matching running process on this machine.
+func (r *Runner) IsDesktopAppRunning(ctx context.Context, targetID string) bool {
+	resolved := catalog.ResolveAlias(strings.TrimSpace(targetID))
+	if resolved == "" {
+		return false
+	}
+	adapter, err := r.lookupAgent(resolved)
+	if err != nil || adapter == nil || adapter.Meta().Kind != catalog.TargetKindApp {
+		return false
+	}
+	loc, ok := r.resolveInstalledDesktopAppLocation(ctx, adapter, nil)
+	if !ok {
+		return false
+	}
+	if r.IsAppRunningFn != nil {
+		return r.IsAppRunningFn(loc)
+	}
+	if hookRun, _ := currentDesktopAppHooks(); hookRun != nil {
+		return hookRun(loc)
+	}
+	return defaultIsDesktopAppRunning(loc)
+}
+
+func (r *Runner) launchDesktopAppDetailed(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, stripConflicts bool) (LaunchResult, error) {
+	meta := adapter.Meta()
+	loc, ok := r.resolveInstalledDesktopAppLocation(ctx, adapter, det)
+	if !ok {
+		return LaunchResult{}, &ui.UserError{
 			Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
 			Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
 			Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
 		}
 	}
 	if err := r.checkRequiredDeps(ctx, meta.ID); err != nil {
-		return "", err
+		return LaunchResult{}, err
 	}
-	var lErr error
+	var (
+		focusedExisting bool
+		lErr            error
+	)
 	if r.LaunchAppFn != nil {
-		lErr = r.LaunchAppFn(ctx, probe.Location)
+		lErr = r.LaunchAppFn(ctx, loc)
 	} else {
 		req := r.BuildWorkspaceLaunchRequest(adapter, nil, "")
 		if stripConflicts {
@@ -510,20 +597,30 @@ func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, de
 			stripExtraEnvKeys(req.ExtraEnv, meta.ConflictEnvVars)
 			req.MergedEnv = r.BuildWorkspaceEnv(req)
 		}
-		lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
+		if _, hookLaunch := currentDesktopAppHooks(); hookLaunch != nil {
+			focusedExisting, lErr = hookLaunch(ctx, loc, req.MergedEnv)
+		} else {
+			focusedExisting, lErr = defaultLaunchDesktopAppWithEnv(ctx, loc, req.MergedEnv)
+		}
 	}
 	if lErr != nil {
-		return "", &ui.UserError{
+		return LaunchResult{}, &ui.UserError{
 			Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
 			Cause: lErr.Error(),
 			Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
 		}
 	}
-	return probe.Location, nil
+	return LaunchResult{Target: loc, FocusedExisting: focusedExisting}, nil
 }
 
-// LaunchClient launches either a CLI workspace terminal or a desktop application target.
-func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, stripConflicts bool) (string, error) {
+func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, stripConflicts bool) (string, error) {
+	res, err := r.launchDesktopAppDetailed(ctx, adapter, det, stripConflicts)
+	return res.Target, err
+}
+
+// LaunchClientDetailed launches either a CLI workspace terminal or a desktop application target
+// and reports whether an already-running desktop instance was brought to the foreground.
+func (r *Runner) LaunchClientDetailed(ctx context.Context, agentID, clientID string, stripConflicts bool) (LaunchResult, error) {
 	targetRaw := strings.TrimSpace(clientID)
 	if targetRaw == "" {
 		targetRaw = strings.TrimSpace(agentID)
@@ -531,26 +628,34 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 	if targetRaw == "" {
 		adapter, det, err := r.resolveWorkspaceTarget(ctx, "")
 		if err != nil {
-			return "", err
+			return LaunchResult{}, err
 		}
 		if adapter.Meta().Kind == catalog.TargetKindApp {
-			return r.launchDesktopApp(ctx, adapter, det, stripConflicts)
+			return r.launchDesktopAppDetailed(ctx, adapter, det, stripConflicts)
 		}
 		if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
-			return "", err
+			return LaunchResult{}, err
 		}
-		return r.launchWorkspaceWithAdapter(adapter, det)
+		target, err := r.launchWorkspaceWithAdapter(adapter, det)
+		return LaunchResult{Target: target}, err
 	}
 
 	resolved := catalog.ResolveAlias(targetRaw)
 	adapter, err := r.lookupAgent(resolved)
 	if err != nil {
-		return "", err
+		return LaunchResult{}, err
 	}
 	if adapter.Meta().Kind == catalog.TargetKindApp {
-		return r.launchDesktopApp(ctx, adapter, nil, stripConflicts)
+		return r.launchDesktopAppDetailed(ctx, adapter, nil, stripConflicts)
 	}
-	return r.LaunchWorkspace(ctx, adapter.Meta().ID)
+	target, err := r.LaunchWorkspace(ctx, adapter.Meta().ID)
+	return LaunchResult{Target: target}, err
+}
+
+// LaunchClient launches either a CLI workspace terminal or a desktop application target.
+func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, stripConflicts bool) (string, error) {
+	res, err := r.LaunchClientDetailed(ctx, agentID, clientID, stripConflicts)
+	return res.Target, err
 }
 
 func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.DetectResult) (string, error) {
