@@ -137,7 +137,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## 架构与目录结构
 
-`agent-onboard` 采用严格无环的分层 Go 包结构（`go.mod` 锁定仅 4 个极简直接依赖）：
+以下是当前 Go 包的职责分工。接手开发时，先读[产品与工程共识](docs/product-decisions.md)、[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)和[第一阶段续接卡](docs/audit/2026-12-13-inspection-notes.md)。[早期架构提案](docs/architecture.md)已暂停，不作为实施计划。
 
 ```text
 cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI 错误恢复与退出延迟自删钩子
@@ -145,12 +145,12 @@ internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
   gui/                     本地回环鉴权原生 WebView2 图形工作台（顶部三助手平铺导航、卡片内联双端切换、浮层日志抽屉、Edge --app 兜底 + SSE 实时日志）
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
-  engine/                  单轨 catalog 驱动编排门面，将职责正交下沉至 5 个独立子包
+  engine/                  装配业务操作，协调官方登录、回滚和完整卸载等跨模块流程
   inspect/                 只读环境检测、版本/更新检查、doctor 诊断与脱敏诊断包导出
   setup/                   运行时与目标主程序安装/更新/卸载、state.json 与受管 PATH（零用户配置写入）
   cfgflow/                 100% 离线原样配置写入、.bak 备份还原、0600 本地保险箱与官方 OAuth/API Key 互切
   netprobe/                纯内存主动网络探活（URL/鉴权探测、模型列表发现、极小额对话与 402/额度诊断，不写盘）
-  launch/                  纯进程启动器（主程序与依赖检查、终端/应用拉起、子进程内存动态注入 CLAUDE_CODE_GIT_BASH_PATH）
+  launch/                  主程序与依赖检查、工作目录、终端/应用拉起和子进程环境
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude,antigravity}/ 扁平一等公民目标实现（codex-cli / codex-app / claude-cli / antigravity-cli）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新

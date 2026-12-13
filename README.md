@@ -137,7 +137,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## Architecture & Package Layout
 
-`agent-onboard` follows a layered, acyclic Go package layout (pinned to 4 direct dependencies in `go.mod`):
+The map below describes the current Go packages. For design decisions and implementation status, see the [product principles](docs/product-decisions.md), [package lifecycle review](docs/audit/2026-12-13-package-lifecycle.md), and [Phase 1 handoff](docs/audit/2026-12-13-inspection-notes.md) (in Chinese). The [earlier architecture proposal](docs/architecture.md) is on hold.
 
 ```text
 cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
@@ -145,12 +145,12 @@ internal/
   cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
   gui/                     Loopback-only authenticated native WebView2 workbench (flat 3-agent nav, inline target switch, floating log drawer, Edge --app fallback + SSE logs)
   catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
-  engine/                  Single-track catalog-driven orchestration facade delegating to 5 orthogonal subpackages
+  engine/                  Wires operations and coordinates sign-in, rollback, and full uninstall across packages
   inspect/                 Read-only environment detection, version/update checks, doctor & diagnostic bundle
   setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
   cfgflow/                 100% offline verbatim config save, .bak backup/restore, 0600 vault, Official OAuth/API-Key switching
   netprobe/                Pure in-memory active network probing (URL/auth detection, model discovery, minimal chat & 402 diagnosis)
-  launch/                  Pure process launcher (binary/dep checks, terminal/app launch, child-process CLAUDE_CODE_GIT_BASH_PATH injection)
+  launch/                  Binary and dependency checks, working directories, terminal/app launch, and child-process environment
   agent/                   Adapter contract, declarative Meta, and agent Registry
   agents/{codex,claude,antigravity}/ First-class flat target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
