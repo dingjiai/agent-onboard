@@ -214,6 +214,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/assets/i18n.js", s.serveAuthAsset("application/javascript; charset=utf-8", i18nJS))
 	mux.HandleFunc("/assets/app.js", s.serveAuthAsset("application/javascript; charset=utf-8", appJS))
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
+	mux.HandleFunc("/api/netcheck", s.withAuth(http.MethodGet, s.handleNetCheck))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
 	mux.HandleFunc("/api/profile/key", s.withAuth(http.MethodPost, s.handleProfileKey))
@@ -949,6 +950,24 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		resp["update_ready_version"] = ver
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
+	if s.closing.Load() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": i18n.T("服务正在关闭", "Server is shutting down")})
+		return
+	}
+	reqCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-s.shutdownCh:
+			cancel()
+		case <-reqCtx.Done():
+		}
+	}()
+	status := s.eng.CheckOfficialNetwork(reqCtx)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "netcheck": status})
 }
 
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {

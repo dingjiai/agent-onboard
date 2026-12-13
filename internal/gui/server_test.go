@@ -2661,3 +2661,117 @@ func TestServerCloseSetsClosingBeforeWinClose(t *testing.T) {
 		t.Fatalf("Close() must set s.closing before calling win.Close() to avoid busy close deadlock")
 	}
 }
+
+func TestGUINetCheckEndpointAndShutdownCancel(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Unauthenticated GET /api/netcheck must return 401.
+	resp401, err := client.Get(srv.BaseURL() + "/api/netcheck")
+	if err != nil {
+		t.Fatalf("unauth GET /api/netcheck: %v", err)
+	}
+	resp401.Body.Close()
+	if resp401.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/netcheck status = %d, want 401", resp401.StatusCode)
+	}
+
+	// 2. Normal response with credentialed proxy redaction + works even while opBusy=true.
+	secret := "guiProxyPassSecret777"
+	srv.eng.ProxyOverride = &netutil.ProxyConfig{
+		Mode:       netutil.ProxyModeEnv,
+		Source:     "env",
+		HTTPSProxy: "http://alice:" + secret + "@proxy.internal:8080",
+		Alive:      true,
+	}
+	srv.eng.NetworkProbeFn = func(_ context.Context, targetURL string, _ netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult {
+		if !checkGeo {
+			return netutil.EndpointProbeResult{Reachable: true, StatusCode: http.StatusNoContent, LatencyMs: 42}
+		}
+		if strings.Contains(targetURL, "claude") {
+			return netutil.EndpointProbeResult{Reachable: true, StatusCode: http.StatusOK, LatencyMs: 88, ExitLoc: "HK", GeoBlocked: true}
+		}
+		return netutil.EndpointProbeResult{Reachable: true, StatusCode: http.StatusOK, LatencyMs: 55, ExitLoc: "US"}
+	}
+	srv.opBusy.Store(true)
+	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/netcheck", nil)
+	req.Header.Set(sessionHeaderName, srv.Token())
+	resp, err := client.Do(req)
+	srv.opBusy.Store(false)
+	if err != nil {
+		t.Fatalf("GET /api/netcheck while opBusy=true: %v", err)
+	}
+	rawBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/netcheck status = %d, want 200 (body=%s)", resp.StatusCode, string(rawBody))
+	}
+	if strings.Contains(string(rawBody), secret) {
+		t.Fatalf("/api/netcheck leaked proxy credential: %s", string(rawBody))
+	}
+	var out struct {
+		OK       bool                         `json:"ok"`
+		NetCheck engine.OfficialNetworkStatus `json:"netcheck"`
+	}
+	if err := json.Unmarshal(rawBody, &out); err != nil || !out.OK {
+		t.Fatalf("decode /api/netcheck failed: err=%v body=%s", err, string(rawBody))
+	}
+	if out.NetCheck.Scopes[catalog.AuthScopeCodex].Status != "ok" ||
+		out.NetCheck.Scopes[catalog.AuthScopeClaudeCLI].Status != "warn" ||
+		out.NetCheck.Scopes[catalog.AuthScopeAntigravityCLI].Status != "ok" {
+		t.Fatalf("unexpected /api/netcheck scopes: %+v", out.NetCheck.Scopes)
+	}
+
+	// 3. Frontend static asset invariants for bottom bar net indicator & drawerDot auto-hide.
+	allAssets := string(indexHTML) + "\n" + string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
+	for _, want := range []string{
+		`id="btnNetStatus"`,
+		`id="netStatusDot"`,
+		`id="netStatusTip"`,
+		`syncDrawerDot`,
+		`refreshNetCheck`,
+		`extractProxySig`,
+		`/api/netcheck`,
+	} {
+		if !strings.Contains(allAssets, want) {
+			t.Fatalf("GUI static assets missing expected netcheck invariant %q", want)
+		}
+	}
+
+	// 4. Server.Close() must immediately cancel an in-flight slow /api/netcheck probe (< 1s, not 3s Shutdown).
+	started := make(chan struct{}, 3)
+	srv.eng.NetworkProbeFn = func(ctx context.Context, _ string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return netutil.EndpointProbeResult{Reachable: false, ErrorCategory: "network", ErrorDetail: ctx.Err().Error()}
+	}
+	doneReq := make(chan struct{})
+	go func() {
+		defer close(doneReq)
+		rSlow, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/netcheck", nil)
+		rSlow.Header.Set(sessionHeaderName, srv.Token())
+		if respSlow, err := client.Do(rSlow); err == nil {
+			respSlow.Body.Close()
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("slow /api/netcheck probe did not start in time")
+	}
+	closeStart := time.Now()
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close() during slow /api/netcheck returned error: %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed >= time.Second {
+		t.Fatalf("srv.Close() took %v (>= 1s); expected immediate cancellation of /api/netcheck", elapsed)
+	}
+	select {
+	case <-doneReq:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("in-flight /api/netcheck request did not return after srv.Close()")
+	}
+}

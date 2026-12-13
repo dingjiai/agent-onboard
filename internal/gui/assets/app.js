@@ -58,6 +58,11 @@
     auditDiagCtx: null,
     auditZoomMax: false,
     auditAppOrigSize: null,
+    netCheck: null,
+    netChecking: false,
+    netCheckSeq: 0,
+    lastNetCheckAt: 0,
+    lastProxySig: '',
   };
 
   if (isNative) $('btnMinimize').hidden = false;
@@ -198,12 +203,20 @@
 
   let statusClearTimer = null;
   let statusKind = 'ok';
+  const syncDrawerDot = () => {
+    const dot = $('drawerDot');
+    if (!dot) return;
+    dot.hidden = !state.busy && !$('drawerText').textContent.trim();
+  };
   const scheduleStatusFade = () => {
     if (statusClearTimer) { clearTimeout(statusClearTimer); statusClearTimer = null; }
     if (statusKind === 'ok' && !state.busy && !exiting) {
       statusClearTimer = setTimeout(() => {
         statusClearTimer = null;
-        if (statusKind === 'ok' && !state.busy && !exiting) $('drawerText').textContent = '';
+        if (statusKind === 'ok' && !state.busy && !exiting) {
+          $('drawerText').textContent = '';
+          syncDrawerDot();
+        }
       }, 10000);
     }
   };
@@ -213,10 +226,12 @@
     $('drawerText').textContent = text || (kind === 'ok' ? '' : t('status.ready'));
     const dot = $('drawerDot');
     dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
+    syncDrawerDot();
     if (openLog) setLogOpen(true);
     else updateLogToggleLabel();
     if (kind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
   };
+  syncDrawerDot();
 
   $('btnToggleLog').addEventListener('click', () => setLogOpen(!state.logOpen));
   $('btnCloseLog').addEventListener('click', () => setLogOpen(false));
@@ -250,6 +265,7 @@
       const clean = String(line).replace(/^[•\s]+/, '').trim();
       if (clean) {
         $('drawerText').textContent = clean;
+        syncDrawerDot();
         if ($('compDetailDialog').open) setCompDetailNotice(clean, 'info');
         if (state.activeInstallBtn === 'queue' && $('envQueueDialog').open) {
           const ql = $('envQueueLive');
@@ -267,7 +283,7 @@
     const locked = busy || exiting;
     state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
     ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel'].forEach((id) => {
@@ -281,6 +297,7 @@
       $('drawerDot').classList.remove('busy');
       if (statusKind === 'busy') setStatus('', 'ok', false);
       else if (statusKind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
+      syncDrawerDot();
       render();
     }
   };
@@ -731,7 +748,133 @@
     if ($('compDetailDialog').open) renderCompDetailDialog();
     if ($('advConfigDialog').open && state.advMode === 'apikey') renderAdvModelChips(tg);
     renderUninstallDialog();
+    renderNetStatus();
   };
+
+  const NET_SCOPE_ROWS = [
+    { scope: 'codex', label: 'OpenAI (Codex)' },
+    { scope: 'claude-cli', label: 'Claude' },
+    { scope: 'antigravity-cli', label: 'Google (Antigravity)' },
+  ];
+
+  const extractProxySig = (summary) => {
+    const it = (summary?.advanced_items || []).find((x) => x.id === 'proxy');
+    return it ? `${it.status || ''}|${it.detail || ''}` : '';
+  };
+
+  const formatNetScopeText = (sc) => {
+    if (!sc) return t('net.checking');
+    if (sc.status === 'ok') {
+      const parts = [t('net.ok')];
+      if (sc.exit_loc) parts.push(sc.exit_loc);
+      if (sc.latency_ms > 0) parts.push(`${sc.latency_ms}ms`);
+      return parts.join(' · ');
+    }
+    if (sc.geo_blocked || sc.error_category === 'geo_blocked') {
+      return sc.exit_loc ? t('net.geoBlocked', { loc: sc.exit_loc }) : t('net.geoBlockedUnknown');
+    }
+    if (sc.error_category === 'hijacked' || sc.error_category === 'http_error') {
+      return t('net.abnormal');
+    }
+    if (sc.error_category === 'proxy_auth') {
+      return t('net.proxyAuth');
+    }
+    if (sc.error_category === 'blocked') {
+      return t('net.blocked403');
+    }
+    return t('net.unreachable');
+  };
+
+  const renderNetStatus = () => {
+    const dot = $('netStatusDot');
+    const tip = $('netStatusTip');
+    if (!dot || !tip) return;
+    const curScope = scopeOf(currentTargetObj());
+    const nc = state.netCheck;
+    const curEntry = nc?.scopes?.[curScope];
+
+    if (state.netChecking || !curEntry) {
+      dot.className = 'status-dot is-checking';
+    } else if (curEntry.status === 'ok') {
+      dot.className = 'status-dot';
+    } else if (curEntry.status === 'warn') {
+      dot.className = 'status-dot warn';
+    } else {
+      dot.className = 'status-dot err';
+    }
+
+    tip.textContent = '';
+    const proxyLine = document.createElement('div');
+    proxyLine.className = 'net-tip-proxy';
+    const inspectProxy = (state.summary?.advanced_items || []).find((x) => x.id === 'proxy')?.detail || '';
+    proxyLine.textContent = nc?.proxy?.label || inspectProxy || t('net.proxyUnknown');
+    tip.appendChild(proxyLine);
+
+    const rowsWrap = document.createElement('div');
+    rowsWrap.className = 'net-tip-rows';
+    for (const item of NET_SCOPE_ROWS) {
+      const sc = nc?.scopes?.[item.scope];
+      const row = document.createElement('div');
+      row.className = 'net-tip-row' + (item.scope === curScope ? ' is-current' : '');
+
+      const nameWrap = document.createElement('span');
+      nameWrap.className = 'net-tip-name';
+      const rDot = document.createElement('span');
+      if (state.netChecking && !sc) {
+        rDot.className = 'status-dot is-checking';
+      } else if (!sc) {
+        rDot.className = 'status-dot is-checking';
+      } else if (sc.status === 'ok') {
+        rDot.className = 'status-dot';
+      } else if (sc.status === 'warn') {
+        rDot.className = 'status-dot warn';
+      } else {
+        rDot.className = 'status-dot err';
+      }
+      rDot.setAttribute('aria-hidden', 'true');
+      nameWrap.append(rDot, document.createTextNode(item.label));
+
+      const val = document.createElement('span');
+      const stCls = sc && (sc.status === 'ok' || sc.status === 'warn' || sc.status === 'err') ? ` ${sc.status}` : '';
+      val.className = 'net-tip-val' + stCls;
+      val.textContent = formatNetScopeText(sc);
+
+      row.append(nameWrap, val);
+      rowsWrap.appendChild(row);
+    }
+    tip.appendChild(rowsWrap);
+
+    const foot = document.createElement('div');
+    foot.className = 'net-tip-foot';
+    foot.textContent = state.netChecking ? t('net.tipChecking') : t('net.tipClickRecheck');
+    tip.appendChild(foot);
+  };
+
+  const refreshNetCheck = async (force = false) => {
+    if (exiting) return;
+    if (!force && state.netChecking) return;
+    const seq = ++state.netCheckSeq;
+    state.netChecking = true;
+    renderNetStatus();
+    try {
+      const data = await apiGet('/api/netcheck');
+      if (seq !== state.netCheckSeq || exiting) return;
+      if (data.ok && data.netcheck) {
+        state.netCheck = data.netcheck;
+        state.lastNetCheckAt = Date.now();
+      }
+    } catch (_) {
+    } finally {
+      if (seq === state.netCheckSeq) {
+        state.netChecking = false;
+        renderNetStatus();
+      }
+    }
+  };
+
+  $('btnNetStatus')?.addEventListener('click', () => {
+    if (!exiting) void refreshNetCheck(true);
+  });
 
   const copyText = async (text) => {
     try {
@@ -785,6 +928,7 @@
       } else {
         setStatus(res.title || res.error || t('auth.loginFailed'), 'err', true);
       }
+      void refreshNetCheck(true);
     });
   };
   const activateAuthMode = async (mode) => {
@@ -1256,6 +1400,7 @@
         state.lastInspectAt = Date.now();
         if (checkUpdates) state.updatesChecked = true;
         state.summary = data.summary;
+        state.lastProxySig = extractProxySig(data.summary);
         if (data.summary.locale) {
           const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
           if (nextLoc !== locale) {
@@ -2499,9 +2644,22 @@
     setInterval(() => { if (!exiting) apiPost('/api/heartbeat', {}).catch(() => {}); }, 3000);
   }
 
-  window.addEventListener('focus', () => {
-    if (state.booted && !state.busy && !exiting && state.view === 'main' && !$('diagDialog').open && !$('auditDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open && (Date.now() - state.lastInspectAt >= 1500)) {
-      refresh(false);
+  window.addEventListener('focus', async () => {
+    if (!state.booted || state.busy || exiting) return;
+    if (state.view !== 'main' && state.view !== 'maint') return;
+    if ($('diagDialog').open || $('auditDialog').open || $('compDetailDialog').open || $('uninstallDialog').open || $('uninstallConfirmDialog').open || $('envQueueDialog').open || $('advConfigDialog').open) return;
+    let proxyChanged = false;
+    if (Date.now() - state.lastInspectAt >= 1500) {
+      const prevSig = state.lastProxySig;
+      const ok = await refresh(false);
+      if (ok && prevSig && state.lastProxySig && state.lastProxySig !== prevSig) {
+        proxyChanged = true;
+      }
+    }
+    if (proxyChanged) {
+      void refreshNetCheck(true);
+    } else if (!state.netChecking && (Date.now() - state.lastNetCheckAt >= 15000)) {
+      void refreshNetCheck(false);
     }
   });
 
@@ -2515,8 +2673,11 @@
       $('btnOpenSettings').disabled = false;
       $('bootOverlay').hidden = true;
       $('mainView').hidden = state.view !== 'main';
-      setStatus(t('status.ready'), 'ok', false);
-      if (!state.busy && !exiting) refreshUpdatesOnly();
+      setStatus('', 'ok', false);
+      if (!state.busy && !exiting) {
+        refreshUpdatesOnly();
+        void refreshNetCheck(true);
+      }
     } else {
       $('bootSpinner').hidden = true;
       $('bootText').textContent = t('boot.failed');

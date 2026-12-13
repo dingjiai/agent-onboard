@@ -159,7 +159,7 @@ func ResolveProxyWith(
 		if safePAC != "" {
 			return ProxyConfig{
 				Mode: ProxyModeDirect, Source: "direct", AutoConfigURL: safePAC, Alive: true,
-				Warning: redact.ScrubText(i18n.Tf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用直连；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", "Detected Windows PAC auto-proxy (%s); using direct connection by default. Set HTTP_PROXY/HTTPS_PROXY if needed.", safePAC)),
+				Warning: redact.ScrubText(i18n.Tf("检测到 Windows 自动代理配置（PAC：%s），当前将优先使用系统默认网络；如网络受限，可设置 HTTP_PROXY/HTTPS_PROXY 环境变量。", "Detected Windows PAC auto-proxy (%s); using system network by default. Set HTTP_PROXY/HTTPS_PROXY if needed.", safePAC)),
 			}
 		}
 	}

@@ -88,12 +88,20 @@ func ProbeEndpoint(ctx context.Context, targetURL string, cfg ProxyConfig, check
 				res.Reachable = false
 				res.ErrorCategory = "proxy_auth"
 				res.ErrorDetail = i18n.T("代理服务器需要账号密码认证（HTTP 407）。", "Proxy server requires authentication (HTTP 407).")
+			case resp.StatusCode == http.StatusForbidden:
+				res.Reachable = false
+				res.ErrorCategory = "blocked"
+				res.ErrorDetail = i18n.T("访问被防火墙或 WAF 拒绝（HTTP 403）。", "Access was rejected by firewall or WAF (HTTP 403).")
 			case resp.StatusCode >= 500:
 				res.Reachable = false
 				res.ErrorCategory = "upstream"
 				res.ErrorDetail = i18n.Tf("代理节点或目标服务返回服务端异常（HTTP %d）。", "Proxy node or target service returned server error (HTTP %d).", resp.StatusCode)
+			case resp.StatusCode >= 200 && resp.StatusCode < 300:
+				res.Reachable = true
 			default:
-				res.Reachable = resp.StatusCode > 0
+				res.Reachable = false
+				res.ErrorCategory = "http_error"
+				res.ErrorDetail = i18n.Tf("端点返回非预期状态码（HTTP %d）。", "Endpoint returned unexpected status code (HTTP %d).", resp.StatusCode)
 			}
 			return res
 		}

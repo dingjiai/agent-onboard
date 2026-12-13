@@ -3,10 +3,12 @@ package netprobe
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -463,5 +466,94 @@ func TestRenderTestConfigResultWhenGatewayNotOK(t *testing.T) {
 	rendered := out.String()
 	if strings.Contains(rendered, "接口与密钥连通正常") || strings.Contains(rendered, "Endpoint & key OK") {
 		t.Fatalf("RenderTestConfigResult must not claim gateway OK when GatewayOK=false, got:\n%s", rendered)
+	}
+}
+
+func TestCheckOfficialNetwork(t *testing.T) {
+	secret := "proxySecretPass98765"
+	envProxy := netutil.ProxyConfig{
+		Mode:       netutil.ProxyModeEnv,
+		Source:     "env",
+		HTTPSProxy: "http://corpuser:" + secret + "@proxy.corp.local:8443",
+		Alive:      true,
+	}
+
+	var uiOut bytes.Buffer
+	var emitCalled bool
+	var mu sync.Mutex
+	seenCheckGeo := map[string]bool{}
+
+	r := &Runner{
+		UI:            ui.NewPrinter(strings.NewReader(""), &uiOut, &uiOut),
+		ProxyOverride: &envProxy,
+		EmitProxyOnce: func(netutil.ProxyConfig) { emitCalled = true },
+		NetworkProbeFn: func(_ context.Context, targetURL string, _ netutil.ProxyConfig, checkGeo bool) netutil.EndpointProbeResult {
+			mu.Lock()
+			seenCheckGeo[targetURL] = checkGeo
+			mu.Unlock()
+			switch targetURL {
+			case DefaultProbeURLs[catalog.AuthScopeCodex]:
+				return netutil.EndpointProbeResult{Reachable: true, StatusCode: 200, LatencyMs: 120, ExitLoc: "US"}
+			case DefaultProbeURLs[catalog.AuthScopeClaudeCLI]:
+				return netutil.EndpointProbeResult{Reachable: true, StatusCode: 200, LatencyMs: 95, ExitLoc: "HK", GeoBlocked: true}
+			case DefaultProbeURLs[catalog.AuthScopeAntigravityCLI]:
+				return netutil.EndpointProbeResult{Reachable: false, StatusCode: 403, LatencyMs: 80, ErrorCategory: "blocked", ErrorDetail: "HTTP 403 via http://corpuser:" + secret + "@proxy.corp.local:8443"}
+			default:
+				return netutil.EndpointProbeResult{Reachable: false, ErrorCategory: "timeout", ErrorDetail: "timeout"}
+			}
+		},
+	}
+
+	res := r.CheckOfficialNetwork(context.Background())
+	if uiOut.Len() != 0 || emitCalled {
+		t.Fatalf("CheckOfficialNetwork must not emit UI logs or EmitProxyOnce (uiOut=%q emitCalled=%v)", uiOut.String(), emitCalled)
+	}
+	if !seenCheckGeo[DefaultProbeURLs[catalog.AuthScopeCodex]] || !seenCheckGeo[DefaultProbeURLs[catalog.AuthScopeClaudeCLI]] || seenCheckGeo[DefaultProbeURLs[catalog.AuthScopeAntigravityCLI]] {
+		t.Fatalf("unexpected checkGeo flags: %+v", seenCheckGeo)
+	}
+	if res.Scopes[catalog.AuthScopeCodex].Status != "ok" || res.Scopes[catalog.AuthScopeCodex].ExitLoc != "US" {
+		t.Fatalf("codex scope mismatch: %+v", res.Scopes[catalog.AuthScopeCodex])
+	}
+	if res.Scopes[catalog.AuthScopeClaudeCLI].Status != "warn" || res.Scopes[catalog.AuthScopeClaudeCLI].ErrorCategory != "geo_blocked" {
+		t.Fatalf("claude scope mismatch: %+v", res.Scopes[catalog.AuthScopeClaudeCLI])
+	}
+	if res.Scopes[catalog.AuthScopeAntigravityCLI].Status != "err" || res.Scopes[catalog.AuthScopeAntigravityCLI].ErrorCategory != "blocked" {
+		t.Fatalf("antigravity scope mismatch: %+v", res.Scopes[catalog.AuthScopeAntigravityCLI])
+	}
+
+	rawJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	if strings.Contains(string(rawJSON), secret) {
+		t.Fatalf("CheckOfficialNetwork leaked proxy secret in JSON: %s", string(rawJSON))
+	}
+
+	// Verify hijacked/http_error -> warn and timeout -> err, plus EN zero-Han check.
+	prevLoc := i18n.Current()
+	i18n.Set(i18n.LocaleEN)
+	t.Cleanup(func() { i18n.Set(prevLoc) })
+
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	rEN := &Runner{
+		ProxyOverride: &direct,
+		NetworkProbeFn: func(_ context.Context, targetURL string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
+			switch targetURL {
+			case DefaultProbeURLs[catalog.AuthScopeCodex]:
+				return netutil.EndpointProbeResult{Reachable: false, StatusCode: 200, ErrorCategory: "hijacked", ErrorDetail: "captive portal"}
+			case DefaultProbeURLs[catalog.AuthScopeClaudeCLI]:
+				return netutil.EndpointProbeResult{Reachable: false, StatusCode: 404, ErrorCategory: "http_error", ErrorDetail: "HTTP 404"}
+			default:
+				return netutil.EndpointProbeResult{Reachable: false, ErrorCategory: "timeout", ErrorDetail: "i/o timeout"}
+			}
+		},
+	}
+	resEN := rEN.CheckOfficialNetwork(context.Background())
+	if resEN.Scopes[catalog.AuthScopeCodex].Status != "warn" || resEN.Scopes[catalog.AuthScopeClaudeCLI].Status != "warn" || resEN.Scopes[catalog.AuthScopeAntigravityCLI].Status != "err" {
+		t.Fatalf("unexpected EN scope statuses: %+v", resEN.Scopes)
+	}
+	enJSON, _ := json.Marshal(resEN)
+	if reHan := regexp.MustCompile(`[\x{4e00}-\x{9fff}]`); reHan.Match(enJSON) {
+		t.Fatalf("EN CheckOfficialNetwork JSON contains Han characters: %s", string(enJSON))
 	}
 }

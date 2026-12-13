@@ -385,7 +385,7 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Fix: windowsTimeSyncFix(),
 			})
 		}
-		detail := i18n.Tf("直连正常（%s）", "Direct connection OK (%s)", safeMirror)
+		detail := i18n.Tf("连通正常（%s）", "Reachable (%s)", safeMirror)
 		if proxyCfg.Mode == netutil.ProxyModeWinINET || proxyCfg.Mode == netutil.ProxyModeEnv {
 			detail = i18n.Tf("连通正常（%s，经代理）", "Reachable via proxy (%s)", safeMirror)
 		}
@@ -581,9 +581,9 @@ func buildProxyCheckItem(cfg netutil.ProxyConfig) CheckItem {
 		}
 	default:
 		if cfg.AutoConfigURL != "" {
-			return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("未启用系统代理（直连；检测到 PAC：%s）", "Direct connection (PAC detected: %s)", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
+			return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.Tf("未启用系统代理（检测到 PAC：%s；使用系统默认网络 / TUN）", "No system proxy (PAC detected: %s; using system network / TUN)", redact.ScrubText(redact.StripURLCredentials(cfg.AutoConfigURL)))}
 		}
-		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.T("未启用系统代理（直连）", "Direct connection (no system proxy)")}
+		return CheckItem{ID: CheckIDProxy, Name: name, Status: StatusPass, Detail: i18n.T("未启用系统代理（使用系统默认网络 / TUN）", "No system proxy (using system network / TUN)")}
 	}
 }
 

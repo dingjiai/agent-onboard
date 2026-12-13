@@ -50,14 +50,34 @@ func TestProbeEndpointTraceGeoBlockAndAuthDecoupling(t *testing.T) {
 		t.Fatalf("expected US reachable and not geo-blocked, got %+v", res)
 	}
 
-	// HTTP 401 on custom API endpoint (checkGeoBlock=false) still counts as Reachable=true (decoupled from auth)
-	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = fmt.Fprint(w, `{"error":"unauthorized"}`)
-	}))
-	defer unauthSrv.Close()
-	if res := ProbeEndpoint(context.Background(), unauthSrv.URL, direct, false); !res.Reachable || res.StatusCode != 401 || res.GeoBlocked {
-		t.Fatalf("expected HTTP 401 on custom API endpoint to be Reachable=true, got %+v", res)
+	// Non-geo endpoint (checkGeoBlock=false): 204/200 are Reachable=true, while 403 -> blocked and 401/404 -> http_error.
+	for _, code := range []int{http.StatusNoContent, http.StatusOK} {
+		okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+		}))
+		res := ProbeEndpoint(context.Background(), okSrv.URL, direct, false)
+		okSrv.Close()
+		if !res.Reachable || res.StatusCode != code || res.GeoBlocked {
+			t.Fatalf("non-geo HTTP %d: expected Reachable=true, got %+v", code, res)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		code    int
+		wantCat string
+	}{
+		{"403 WAF", http.StatusForbidden, "blocked"},
+		{"401 Unauthorized", http.StatusUnauthorized, "http_error"},
+		{"404 Not Found", http.StatusNotFound, "http_error"},
+	} {
+		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.code)
+		}))
+		res := ProbeEndpoint(context.Background(), errSrv.URL, direct, false)
+		errSrv.Close()
+		if res.Reachable || res.StatusCode != tc.code || res.ErrorCategory != tc.wantCat || res.ErrorDetail == "" {
+			t.Fatalf("non-geo %s: expected Reachable=false category=%q, got %+v", tc.name, tc.wantCat, res)
+		}
 	}
 
 	// Official /cdn-cgi/trace endpoint (checkGeoBlock=true) MUST reject 403, 407, 502, and hijacked 200 HTML.

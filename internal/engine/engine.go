@@ -66,6 +66,7 @@ type (
 	TestConfigResult        = netprobe.TestConfigResult
 	AuditModelOptions       = netprobe.AuditModelOptions
 	AuditReport             = netprobe.AuditReport
+	OfficialNetworkStatus   = netprobe.OfficialNetworkStatus
 	WorkspaceLaunchRequest  = launch.WorkspaceLaunchRequest
 )
 
@@ -752,6 +753,9 @@ func (e *Engine) AuditModelDirect(ctx context.Context, req AuditModelOptions) (*
 		return nil, err
 	}
 	return e.netprobeRunner().AuditModelDirect(ctx, a, req)
+}
+func (e *Engine) CheckOfficialNetwork(ctx context.Context) OfficialNetworkStatus {
+	return e.netprobeRunner().CheckOfficialNetwork(ctx)
 }
 func (e *Engine) RunVerifyWithOptions(ctx context.Context, opts VerifyOptions) error {
 	return e.withDefaults(func() error {
