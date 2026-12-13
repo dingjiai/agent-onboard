@@ -210,7 +210,7 @@ func TestDefaultDeferredSelfDeletePostPauseHookAndRelocation(t *testing.T) {
 		st.SelfBinDir = binDir
 		store := &spyPathStore{val: binDir}
 
-		if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+		if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{
 			PathStore:  store,
 			CurrentExe: exePath,
 		}); err != nil {

@@ -267,7 +267,7 @@ func TestBuildWorkspaceEnvRespectsRegSZAndQuotedSemicolon(t *testing.T) {
 	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: "windows"})
 	gotPath := extractEnvValue(env, "PATH")
 	for _, want := range []string{
-		`C:\Program Files\Foo;Bar`,
+		`"C:\Program Files\Foo;Bar"`,
 		`%AO_TEST_ROOT%\regsz`,
 		`C:\ExpandedRoot\expand`,
 		`C:\ProcDir\%AO_TEST_ROOT%`,
@@ -278,5 +278,32 @@ func TestBuildWorkspaceEnvRespectsRegSZAndQuotedSemicolon(t *testing.T) {
 	}
 	if strings.Contains(gotPath, `C:\ExpandedRoot\regsz`) {
 		t.Fatalf("REG_SZ entry must not be expanded: %q", gotPath)
+	}
+}
+
+func TestBuildWorkspaceEnvUnsetRunsAfterUserEnvMerge(t *testing.T) {
+	orig := readUserEnvFn
+	readUserEnvFn = func() map[string]string {
+		return map[string]string{
+			"NODE_OPTIONS":   "--require=bad.js",
+			"OPENAI_API_KEY": "sk-from-hkcu",
+			"KEEP_ME":        "ok",
+		}
+	}
+	t.Cleanup(func() { readUserEnvFn = orig })
+
+	r := &Runner{TargetOS: "windows"}
+	env := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{
+		TargetOS: "windows",
+		UnsetEnv: []string{"OPENAI_API_KEY"},
+	})
+	if v := extractEnvValue(env, "NODE_OPTIONS"); v != "" {
+		t.Fatalf("expected NODE_OPTIONS stripped after HKCU merge, got %q", v)
+	}
+	if v := extractEnvValue(env, "OPENAI_API_KEY"); v != "" {
+		t.Fatalf("expected OPENAI_API_KEY stripped after HKCU merge, got %q", v)
+	}
+	if v := extractEnvValue(env, "KEEP_ME"); v != "ok" {
+		t.Fatalf("expected KEEP_ME=ok preserved, got %q", v)
 	}
 }

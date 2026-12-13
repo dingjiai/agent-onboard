@@ -198,3 +198,66 @@ func TestRetryFileOpAndInstanceLock(t *testing.T) {
 	}
 	_ = lk2.Release()
 }
+
+func TestIsSameOrDescendantAndMalformedUNC(t *testing.T) {
+	if IsSameOrDescendant("C:foo", "C:foo") {
+		t.Fatalf("drive-relative C:foo must be rejected by IsSameOrDescendant")
+	}
+	for _, bad := range []string{`\\`, `\\server`, `\\server\`, `\\\server\share`, `\\?\UNC\server`, `\\?\UNC\server\`} {
+		if err := validateInputPath(bad, "test"); err == nil {
+			t.Fatalf("expected malformed UNC %q rejected", bad)
+		}
+		if IsSameOrDescendant(bad, bad) {
+			t.Fatalf("expected IsSameOrDescendant(%q, %q) = false", bad, bad)
+		}
+	}
+	if err := validateInputPath(`\\server\share\dir`, "test"); err != nil {
+		t.Fatalf("expected valid UNC accepted, got %v", err)
+	}
+	if err := validateInputPath(`\\?\UNC\server\share\dir`, "test"); err != nil {
+		t.Fatalf("expected valid extended UNC accepted, got %v", err)
+	}
+}
+
+func TestRemoveFilePreservingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "regular.txt")
+	if err := os.WriteFile(reg, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveFilePreservingSymlink(reg); err != nil {
+		t.Fatalf("RemoveFilePreservingSymlink regular: %v", err)
+	}
+	if _, err := os.Stat(reg); !os.IsNotExist(err) {
+		t.Fatalf("expected regular file removed")
+	}
+	if err := RemoveFilePreservingSymlink(filepath.Join(dir, "nonexistent")); err != nil {
+		t.Fatalf("RemoveFilePreservingSymlink nonexistent: %v", err)
+	}
+
+	target := filepath.Join(dir, "dotfiles-target.json")
+	link := filepath.Join(dir, "settings.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable in this environment: %v", err)
+	}
+	// Simulate dangling symlink -> AtomicWriteFile creates target -> RemoveFilePreservingSymlink deletes target while keeping link.
+	if err := AtomicWriteFile(link, []byte(`{"key":"secret"}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile via dangling symlink: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("expected target file created through symlink: %v", err)
+	}
+	if err := RemoveFilePreservingSymlink(link); err != nil {
+		t.Fatalf("RemoveFilePreservingSymlink symlink: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("expected underlying target file removed, err=%v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink itself preserved, info=%v err=%v", info, err)
+	}
+	// Removing again on dangling symlink is a no-op.
+	if err := RemoveFilePreservingSymlink(link); err != nil {
+		t.Fatalf("RemoveFilePreservingSymlink dangling symlink: %v", err)
+	}
+}

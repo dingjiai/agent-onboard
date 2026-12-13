@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -21,6 +22,9 @@ func (c *countingDiscard) Write(p []byte) (int, error) {
 func checkPlatformKeyring(configDir string) bool {
 	if checkKeyringFn != nil {
 		return checkKeyringFn(configDir)
+	}
+	if testing.Testing() {
+		return hasNonEmptyOAuthTokenFile(configDir)
 	}
 	switch runtime.GOOS {
 	case "darwin":

@@ -55,11 +55,7 @@ func (a *AppAdapter) Meta() agent.Meta {
 func (a *AppAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
 	res := &agent.DetectResult{TargetID: AppTargetID}
 	if w, err := a.Config(deps); err == nil && w != nil {
-		if insp, ok := w.(config.AuthInspector); ok {
-			if st, err := insp.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
-				res.Configured = true
-			}
-		} else if _, err := w.ReadCurrent(); err == nil {
+		if st, err := w.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
 			res.Configured = true
 		}
 	}

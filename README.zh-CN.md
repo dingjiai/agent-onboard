@@ -30,11 +30,11 @@
 | --- | --- |
 | **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`490×560` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），顶部三助手全称平铺导航（`Codex` / `Claude Code` / `Antigravity`）+ 卡片内联双端切换，内置浮层日志抽屉；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
 | **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`；Antigravity CLI **零 Node.js 依赖**）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、原生二进制 **Antigravity CLI**（`agy`，SHA-512 强校验）与 **Codex App 桌面端**。 |
-| **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
+| **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行），支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，保留不可变 `.bak` 备份并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
-| **单副本覆盖更新 & 逐项确认无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交）。所有主程序与运行依赖统一按真实可下载版本检测更新，更新后自动清理电脑原有旧副本以保持单副本。GUI 采用逐项点击 + 二次弹窗确认卸载（覆盖全部已装主程序、`node`/`git`/`pwsh`/`wt` 及底部独立工具本体 `self`，系统目录外部软件在用户确认后按需弹出 UAC 管理员授权），CLI 保留 `--target <id>`（含 `self`）与无头 `--all` 全量清理，同 `auth_scope` 引用归零时自动还原备份并清理保险箱。 |
+| **单副本覆盖更新 & 逐项确认无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交）。所有主程序与运行依赖统一按真实可下载版本检测更新，更新后自动清理电脑原有旧副本以保持单副本。GUI 采用逐项点击 + 二次弹窗确认卸载（覆盖全部已装主程序、`node`/`git`/`pwsh`/`wt` 及底部独立工具本体 `self`，系统目录外部软件在用户确认后按需弹出 UAC 管理员授权）；单项 `uninstall --target <id>` 仅移除目标程序与受管 `PATH`、零触碰用户配置文件与保险箱，仅 `uninstall --all`（或无其他受管组件时的 `--target self`）还原 `.bak` 不可变备份并清理保险箱。 |
 
 ## 支持平台与一等公民目标
 
@@ -42,7 +42,7 @@
   - **`codex-cli`**（`@openai/codex`）：必装便携版 Node.js LTS（`>=18`）；支持 Windows / macOS / Linux。
   - **`codex-app`**（Codex App 桌面端）：Windows 4 级免管理员 Store/MSIX 自动安装，与 `codex-cli` 共享 `auth_scope = "codex"` 及 `~/.codex` 配置。
   - **`claude-cli`**（`@anthropic-ai/claude-code`）：必装便携版 Node.js LTS（`>=22`）；支持 Windows / macOS / Linux；写入 `~/.claude/settings.json` 与 `~/.claude.json`（`hasCompletedOnboarding=true`），Windows 启动终端时进程级动态注入 `CLAUDE_CODE_GIT_BASH_PATH`。
-  - **`antigravity-cli`**（`agy`，Google Antigravity CLI）：原生单文件二进制（**零 Node.js 依赖**，SHA-512 校验）；支持 Windows / macOS / Linux；只读探测系统凭据库共享登录态（`gemini:antigravity`），API Key 模式写入 `~/.gemini/antigravity-cli/settings.json` 与 `0600` `.agent-onboard.env`（Windows 投影至 `HKCU\Environment`，Unix 写入无明文密钥的 Shell RC 围栏块），内置 Gemini `/v1beta/models` + `generateContent` 探活与 `<10ms` 官方/API Key 无损互切。
+  - **`antigravity-cli`**（`agy`，Google Antigravity CLI）：原生单文件二进制（**零 Node.js 依赖**，SHA-512 校验）；支持 Windows / macOS / Linux；只读探测系统凭据库共享登录态（`gemini:antigravity`），API Key 模式写入 `~/.gemini/antigravity-cli/settings.json` 与纯本地 `0600` `.agent-onboard.env`（仅在启动时向子进程内存注入，绝不写入 `HKCU\Environment` 或 Unix Shell RC 围栏），内置 Gemini `/v1beta/models` + `generateContent` 探活与 `<10ms` 官方/API Key 无损互切。
 - **推荐依赖（Windows 按需独立托管，不阻塞主程序安装与启动）**：
   - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`）。
 - **运行平台**：
@@ -119,7 +119,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
 | `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
 | `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 按目标配方安装必装依赖（如需便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
-| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 1.5s 连通性/锁区预检后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
+| `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行）后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
@@ -200,10 +200,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
 
 **可以直接使用官方 ChatGPT / Claude 订阅账号登录吗？**
-可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 1.5s 连通性/锁区预检后重新登录）。
+可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 3.5s 连通性/锁区预检后重新登录）。
 
 **如何彻底卸载并还原原始配置与环境变量？**
-可在 GUI 中逐项点击并经二次确认卸载已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`，含位于 Windows 系统目录的外部软件，确认后按需弹出 UAC）及底部独立工具本体（`self`）；命令行同样支持 `agent-onboard uninstall --target <id>`（`codex-cli` / `codex-app` / `claude-cli` / `antigravity-cli` / `node` / `git` / `pwsh` / `wt` / `self`）或无头全量清理 `--all`。同 `auth_scope` 下所有目标均卸载后自动还原首次修改前的 `.bak` 不可变备份并精确恢复用户 `PATH`。
+可在 GUI 中逐项点击并经二次确认卸载已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`，含位于 Windows 系统目录的外部软件，确认后按需弹出 UAC）及底部独立工具本体（`self`）；命令行同样支持 `agent-onboard uninstall --target <id>`（`codex-cli` / `codex-app` / `claude-cli` / `antigravity-cli` / `node` / `git` / `pwsh` / `wt` / `self`）或无头全量清理 `--all`。单项 `--target <id>` 卸载仅移除程序与受管 `PATH`、零触碰用户配置与保险箱；仅 `agent-onboard uninstall --all`（或无其他受管组件时的 `--target self`）会还原首次修改前的 `.bak` 不可变备份并精确恢复用户 `PATH`。
 
 ## 开源协议
 

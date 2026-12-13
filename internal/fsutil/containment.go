@@ -74,6 +74,12 @@ func NormalizePath(raw string) string {
 
 // IsSameOrDescendant reports whether targetPath equals rootDir or lies strictly inside it.
 func IsSameOrDescendant(rootDir, targetPath string) bool {
+	if err := validateInputPath(rootDir, i18n.T("根目录", "root directory")); err != nil {
+		return false
+	}
+	if err := validateInputPath(targetPath, i18n.T("目标路径", "target path")); err != nil {
+		return false
+	}
 	if SamePath(rootDir, targetPath) {
 		return true
 	}
@@ -113,7 +119,7 @@ func validateInputPath(raw, label string) error {
 	}
 	if strings.HasPrefix(lowerTrimmed, `\\?\`) {
 		rest := trimmed[4:]
-		validUNC := strings.HasPrefix(strings.ToLower(rest), `unc\`) && len(rest) > 4
+		validUNC := strings.HasPrefix(strings.ToLower(rest), `unc\`) && isValidUNCPath(`\\`+rest[4:])
 		if !validUNC && !isDriveAbsPath(rest) {
 			return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
 		}
@@ -127,10 +133,37 @@ func validateInputPath(raw, label string) error {
 	if isDrivePath(stripped) && !isDriveAbsPath(stripped) {
 		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
 	}
-	if !filepath.IsAbs(stripped) && !isDriveAbsPath(stripped) && !strings.HasPrefix(stripped, `\\`) {
+	if strings.HasPrefix(stripped, `\\`) {
+		if !isValidUNCPath(stripped) {
+			return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
+		}
+	} else if !filepath.IsAbs(stripped) && !isDriveAbsPath(stripped) {
 		return fmt.Errorf(i18n.T("%w: %s必须为绝对路径: %q", "%w: %s must be an absolute path: %q"), ErrContainmentViolation, label, raw)
 	}
 	return nil
+}
+
+// isValidUNCPath reports whether p is a well-formed \\<server>\<share>[...] UNC path
+// with non-empty server and share segments (rejecting bare \\, \\server, \\\share, etc.).
+func isValidUNCPath(p string) bool {
+	if !strings.HasPrefix(p, `\\`) || len(p) <= 2 || p[2] == '\\' || p[2] == '/' {
+		return false
+	}
+	rest := strings.ReplaceAll(p[2:], "/", `\`)
+	idx := strings.IndexByte(rest, '\\')
+	if idx <= 0 {
+		return false
+	}
+	server := rest[:idx]
+	afterServer := rest[idx+1:]
+	if server == "." || server == ".." || afterServer == "" || afterServer[0] == '\\' {
+		return false
+	}
+	share := afterServer
+	if next := strings.IndexByte(afterServer, '\\'); next >= 0 {
+		share = afterServer[:next]
+	}
+	return share != "" && share != "." && share != ".."
 }
 
 func isStrictRel(root, target string) bool {

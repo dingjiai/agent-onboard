@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -18,8 +19,6 @@ import (
 // (cfgflow), and pure binary/runtime/PATH teardown (setup).
 func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error {
 	return e.withInstanceLockExt(func(markUnlinkLock func()) error {
-		e.cleanupStaleOldBinariesBestEffort()
-
 		targetID := catalog.ResolveAlias(opts.Target)
 		rawAgentFlag := strings.TrimSpace(opts.Agent)
 
@@ -118,12 +117,20 @@ func (e *Engine) runFullUninstallLocked(ctx context.Context, st *state.State, op
 			return nil
 		}
 	}
+	if err := e.executeFullTeardownLocked(ctx, st, opts, markUnlinkLock); err != nil {
+		return err
+	}
+	e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
+	return nil
+}
+
+func (e *Engine) executeFullTeardownLocked(ctx context.Context, st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
 	cfg := e.cfgflowRunner()
 	sr := e.setupRunner()
 	restoreOpts := config.RestoreOptions{Force: opts.Force}
 
 	// Stage 1: Strictly read-only backup precheck (zero disk writes).
-	plan, err := cfg.ValidateBackups(e.registry().List(), st, restoreOpts)
+	plan, err := cfg.ValidateBackups(e.registry().List(), st)
 	if err != nil {
 		return err
 	}
@@ -144,7 +151,6 @@ func (e *Engine) runFullUninstallLocked(ctx context.Context, st *state.State, op
 	if opts.FullTeardown != nil {
 		*opts.FullTeardown = true
 	}
-	e.UI.OK(i18n.T("卸载完成：已清理 agent-onboard 托管的全部工具与用户级 PATH。", "Uninstall complete: removed all managed tools and user PATH entries."))
 	return nil
 }
 
@@ -190,26 +196,8 @@ func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, op
 			return nil
 		}
 	}
-	cfg := e.cfgflowRunner()
-	restoreOpts := config.RestoreOptions{Force: opts.Force}
-	plan, err := cfg.ValidateBackups(e.registry().List(), st, restoreOpts)
-	if err != nil {
+	if err := e.executeFullTeardownLocked(ctx, st, opts, markUnlinkLock); err != nil {
 		return err
-	}
-	if err := sr.UninstallAllManagedBinariesAndRuntimes(ctx, st); err != nil {
-		return err
-	}
-	if err := cfg.RestoreBackups(plan, st, restoreOpts); err != nil {
-		return err
-	}
-	if err := sr.FinalizeCleanTeardown(ctx, st); err != nil {
-		return err
-	}
-	if markUnlinkLock != nil {
-		markUnlinkLock()
-	}
-	if opts.FullTeardown != nil {
-		*opts.FullTeardown = true
 	}
 	e.UI.OK(i18n.T("已卸载 agent-onboard 工具本体并清理程序目录与用户级 PATH。", "Uninstalled agent-onboard and cleaned up its directory and user PATH."))
 	return nil
@@ -395,6 +383,12 @@ func (e *Engine) syncDiscoveredAgentsIntoState(st *state.State) {
 				installKind = state.InstallKindForDriver(spec.Driver)
 			}
 			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = installKind, true, mdir
+			pathEntry := mdir
+			isWinPath := (len(mdir) >= 2 && mdir[1] == ':') || strings.Contains(mdir, `\`)
+			if installKind == state.InstallKindNpm && e.resolvedTargetOS() != "windows" && !isWinPath {
+				pathEntry = filepath.Join(mdir, "bin")
+			}
+			st.AddTargetPathEntry(id, pathEntry)
 		}
 	}
 }

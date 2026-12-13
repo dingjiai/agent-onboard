@@ -80,7 +80,7 @@ func queueOrRunSelfDelete(spawnFn func() error) error {
 	return nil
 }
 
-// UninstallOptions customizes CleanUninstallWithOptions and UninstallAgent.
+// UninstallOptions customizes FinalizeCleanTeardown and UninstallAgent.
 type UninstallOptions struct {
 	PathStore          PathStore
 	CurrentExe         string
@@ -432,15 +432,6 @@ func FinalizeCleanTeardown(_ context.Context, appHome string, st *state.State, o
 	}
 	_ = os.Remove(appHome)
 	return nil
-}
-
-// CleanUninstallWithOptions removes all managed agents, runtimes, PATH entries, cache/logs/state,
-// and the self-installed bin directory.
-func CleanUninstallWithOptions(ctx context.Context, appHome string, st *state.State, opts UninstallOptions) error {
-	if err := UninstallAllManagedBinariesAndRuntimes(appHome, st, opts); err != nil {
-		return err
-	}
-	return FinalizeCleanTeardown(ctx, appHome, st, opts)
 }
 
 // CleanupStaleOldBinaries performs best-effort cleanup of leftover .old/.new/.part/.tmp/.stage artifacts.

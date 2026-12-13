@@ -18,14 +18,7 @@ import (
 var userHomeDirFn = os.UserHomeDir
 
 // Compile-time interface assertions.
-var (
-	_ config.Writer                    = (*CodexWriter)(nil)
-	_ config.AuthInspector             = (*CodexWriter)(nil)
-	_ config.OfficialLoginPreparer     = (*CodexWriter)(nil)
-	_ config.OfficialLoginPathProvider = (*CodexWriter)(nil)
-	_ config.LiveProfileReader         = (*CodexWriter)(nil)
-	_ config.PresetSyncer              = (*CodexWriter)(nil)
-)
+var _ config.Writer = (*CodexWriter)(nil)
 
 // CodexWriter manages ~/.codex/config.toml using stable pelletier/go-toml/v2 and
 // immutable first-touch .bak snapshots. It never writes or mutates ~/.codex/auth.json
@@ -435,7 +428,9 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 
 	hasTopCustom := topBase != "" && !isChatGPTBaseURL(topBase)
 	isCustomProvider := st.rawProvider != "" && !strings.EqualFold(st.rawProvider, "openai")
-	st.isolatedAPIKey = !hasTopCustom && isCustomProvider &&
+	hasUnisolatedEnvConflict := (envCodexKey != "" && !strings.EqualFold(envKeyName, codexAPIKeyEnv)) ||
+		(envBaseURL != "" && !isChatGPTBaseURL(envBaseURL))
+	st.isolatedAPIKey = !hasTopCustom && !hasUnisolatedEnvConflict && isCustomProvider &&
 		(bearerToken != "" || envKeyVal != "") &&
 		st.baseURL != "" && !isChatGPTBaseURL(st.baseURL) &&
 		reqOpenAIAuthFalse
@@ -487,33 +482,30 @@ func (w *CodexWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 // ReadCurrent reads active Codex connection settings (allowing an empty Model so callers
 // such as in-memory connectivity tests can auto-select or fall back to a default model).
 func (w *CodexWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	st, err := w.resolveReadOnlyState()
+	cfg, err := w.ReadLiveProfile()
 	if err != nil {
 		return nil, err
 	}
-	if !st.configExists && st.effectiveKey == "" {
+	if cfg != nil {
+		return cfg, nil
+	}
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	configPath := filepath.Join(home, configFileName)
+	if _, statErr := os.Stat(configPath); os.IsNotExist(statErr) {
 		return nil, &ui.UserError{
 			Title: i18n.T("未找到 Codex 配置文件", "Codex configuration file not found"),
-			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", st.configPath),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", configPath),
 			Fix:   []string{i18n.T("请先运行 agent-onboard 或 agent-onboard configure 完成配置。", "Run agent-onboard or `agent-onboard configure` first.")},
 		}
 	}
-	baseURL := st.baseURL
-	if baseURL == "" && st.effectiveKey != "" {
-		baseURL = defaultOpenAIBaseURL
+	return nil, &ui.UserError{
+		Title: i18n.T("Codex 配置不完整，无法执行验活", "Codex configuration is incomplete"),
+		Cause: i18n.T("未能从 Codex 配置、auth.json 或环境变量中同时读取到接口地址和 API Key。", "Could not read both Base URL and API Key from Codex config, auth.json, or environment variables."),
+		Fix:   []string{i18n.T("请重新运行 agent-onboard configure 补齐配置。", "Run `agent-onboard configure` to complete the configuration.")},
 	}
-	if baseURL == "" || st.effectiveKey == "" {
-		return nil, &ui.UserError{
-			Title: i18n.T("Codex 配置不完整，无法执行验活", "Codex configuration is incomplete"),
-			Cause: i18n.T("未能从 Codex 配置、auth.json 或环境变量中同时读取到接口地址和 API Key。", "Could not read both Base URL and API Key from Codex config, auth.json, or environment variables."),
-			Fix:   []string{i18n.T("请重新运行 agent-onboard configure 补齐配置。", "Run `agent-onboard configure` to complete the configuration.")},
-		}
-	}
-	return &config.CurrentConfig{
-		Model:   st.model,
-		BaseURL: baseURL,
-		APIKey:  st.effectiveKey,
-	}, nil
 }
 
 func mapStr(m map[string]any, k string) string { s, _ := m[k].(string); return strings.TrimSpace(s) }

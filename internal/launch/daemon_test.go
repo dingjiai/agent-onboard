@@ -303,3 +303,35 @@ func TestLaunchChecksRequiredDepsMinVersion(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchWorkspaceAutoSelectsDesktopApp(t *testing.T) {
+	var appLaunched, cliLaunched int
+	var gotLoc string
+	reg := agent.NewRegistry(codex.NewApp())
+	r := &Runner{
+		Registry: reg,
+		TargetOS: "windows",
+		ProbeComponentFn: func(_ context.Context, id string) TargetProbe {
+			if id == catalog.ComponentCodexApp {
+				return TargetProbe{Installed: true, Location: `shell:AppsFolder\OpenAI.Codex_123!App`}
+			}
+			return TargetProbe{}
+		},
+		LaunchAppFn: func(_ context.Context, loc string) error {
+			appLaunched++
+			gotLoc = loc
+			return nil
+		},
+		LaunchWorkspaceFn: func(WorkspaceLaunchRequest) error {
+			cliLaunched++
+			return nil
+		},
+	}
+	loc, err := r.LaunchWorkspace(context.Background(), "")
+	if err != nil {
+		t.Fatalf("LaunchWorkspace(\"\") with sole codex-app: %v", err)
+	}
+	if appLaunched != 1 || cliLaunched != 0 || loc != gotLoc {
+		t.Fatalf("expected desktop app launcher called once (cli=0), got app=%d cli=%d loc=%q", appLaunched, cliLaunched, loc)
+	}
+}

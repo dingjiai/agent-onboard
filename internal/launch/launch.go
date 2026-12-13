@@ -233,7 +233,7 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 	addEntries(false, os.Getenv("PATH"))
 
 	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
-	base := cmdutil.UnsetEnv(os.Environ(), unset...)
+	base := os.Environ()
 	if userEnv := readPlatformUserEnv(r.PathStore == nil); len(userEnv) > 0 {
 		userPairs := make([]string, 0, len(userEnv))
 		for k, v := range userEnv {
@@ -245,9 +245,18 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 			base = cmdutil.MergeEnv(base, userPairs)
 		}
 	}
+	base = cmdutil.UnsetEnv(base, unset...)
 	overrides := make([]string, 0, len(req.ExtraEnv)+1)
 	if len(ordered) > 0 {
-		overrides = append(overrides, "PATH="+strings.Join(ordered, sep))
+		joined := make([]string, len(ordered))
+		for i, entry := range ordered {
+			if isWin && strings.Contains(entry, ";") {
+				joined[i] = `"` + entry + `"`
+			} else {
+				joined[i] = entry
+			}
+		}
+		overrides = append(overrides, "PATH="+strings.Join(joined, sep))
 	}
 	for k, v := range req.ExtraEnv {
 		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
@@ -401,54 +410,116 @@ func resolveExplicitAgent(flagVal string) string {
 	return ""
 }
 
-// LaunchWorkspace creates Desktop/AI-Workspace and spawns a fresh terminal running the target CLI.
+// LaunchWorkspace creates Desktop/AI-Workspace and spawns a fresh terminal running the target CLI
+// (or launches the desktop app when the resolved target is a TargetKindApp).
 func (r *Runner) LaunchWorkspace(ctx context.Context, agentID string) (string, error) {
-	var (
-		adapter agent.Adapter
-		det     *agent.DetectResult
-	)
-	if explicit := resolveExplicitAgent(agentID); explicit != "" {
-		a, err := r.lookupAgent(explicit)
-		if err != nil {
-			return "", err
-		}
-		adapter = a
-		det = r.DetectAgentForWorkspace(ctx, a)
-		if det == nil || !det.Installed {
-			meta := a.Meta()
-			return "", &ui.UserError{
-				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
-				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
-				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID)},
-			}
-		}
-	} else {
-		installed, dets := r.installedAgentsForWorkspace(ctx)
-		switch len(installed) {
-		case 0:
-			return "", &ui.UserError{
-				Title: i18n.T("尚未检测到已安装的 AI 助手", "No installed AI assistant detected"),
-				Cause: i18n.T("本机未找到可用的 Codex CLI 或 Claude Code 命令。", "Neither Codex CLI nor Claude Code was found on this machine."),
-				Fix:   []string{i18n.T("请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。", "Install at least one assistant first (e.g. `agent-onboard install --agent codex` or `--agent claude`).")},
-			}
-		case 1:
-			adapter, det = installed[0], dets[installed[0].Meta().ID]
-		default:
-			var names, ids []string
-			for _, a := range installed {
-				names, ids = append(names, a.Meta().DisplayName), append(ids, a.Meta().ID)
-			}
-			return "", &ui.UserError{
-				Title: i18n.T("检测到多个已安装的 AI 助手，请指定要启动的助手", "Multiple AI assistants installed; specify which to launch"),
-				Cause: i18n.Tf("当前本机已安装：%s。", "Installed assistants: %s.", strings.Join(names, i18n.T("、", ", "))),
-				Fix:   []string{i18n.Tf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", "Pass --agent (%s), e.g. `agent-onboard workspace --agent %s`.", strings.Join(ids, " / "), ids[0])},
-			}
-		}
+	adapter, det, err := r.resolveWorkspaceTarget(ctx, agentID)
+	if err != nil {
+		return "", err
+	}
+	if adapter.Meta().Kind == catalog.TargetKindApp {
+		return r.launchDesktopApp(ctx, adapter, det, false)
 	}
 	if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
 		return "", err
 	}
 	return r.launchWorkspaceWithAdapter(adapter, det)
+}
+
+func (r *Runner) resolveWorkspaceTarget(ctx context.Context, agentID string) (agent.Adapter, *agent.DetectResult, error) {
+	if explicit := resolveExplicitAgent(agentID); explicit != "" {
+		a, err := r.lookupAgent(explicit)
+		if err != nil {
+			return nil, nil, err
+		}
+		det := r.DetectAgentForWorkspace(ctx, a)
+		if det == nil || !det.Installed {
+			meta := a.Meta()
+			if meta.Kind == catalog.TargetKindApp {
+				return nil, nil, &ui.UserError{
+					Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+					Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
+					Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
+				}
+			}
+			return nil, nil, &ui.UserError{
+				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+				Cause: i18n.Tf("未在本机检测到可用的 %s 命令，暂时无法直接打开工作区终端。", "Could not find the `%s` command on this machine.", meta.BinaryName),
+				Fix:   []string{i18n.Tf("请先安装 %s（命令行可运行：agent-onboard install --agent %s）。", "Install %s first (or run `agent-onboard install --agent %s`).", meta.DisplayName, meta.ID)},
+			}
+		}
+		return a, det, nil
+	}
+	installed, dets := r.installedAgentsForWorkspace(ctx)
+	switch len(installed) {
+	case 0:
+		return nil, nil, &ui.UserError{
+			Title: i18n.T("尚未检测到已安装的 AI 助手", "No installed AI assistant detected"),
+			Cause: i18n.T("本机未找到已安装的受支持 AI 助手。", "No supported AI assistant was found on this machine."),
+			Fix:   []string{i18n.T("请先安装至少一个 AI 助手（例如运行 agent-onboard install --agent codex 或 --agent claude）。", "Install at least one assistant first (e.g. `agent-onboard install --agent codex` or `--agent claude`).")},
+		}
+	case 1:
+		return installed[0], dets[installed[0].Meta().ID], nil
+	default:
+		var names, ids []string
+		for _, a := range installed {
+			names, ids = append(names, a.Meta().DisplayName), append(ids, a.Meta().ID)
+		}
+		return nil, nil, &ui.UserError{
+			Title: i18n.T("检测到多个已安装的 AI 助手，请指定要启动的助手", "Multiple AI assistants installed; specify which to launch"),
+			Cause: i18n.Tf("当前本机已安装：%s。", "Installed assistants: %s.", strings.Join(names, i18n.T("、", ", "))),
+			Fix:   []string{i18n.Tf("请附加 --agent 参数指定目标助手（可选：%s），例如：agent-onboard workspace --agent %s。", "Pass --agent (%s), e.g. `agent-onboard workspace --agent %s`.", strings.Join(ids, " / "), ids[0])},
+		}
+	}
+}
+
+func (r *Runner) launchDesktopApp(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult, stripConflicts bool) (string, error) {
+	meta := adapter.Meta()
+	var probe TargetProbe
+	if r.ProbeComponentFn != nil {
+		probe = r.ProbeComponentFn(ctx, meta.ID)
+	}
+	if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
+		if det == nil {
+			det = r.DetectAgentForWorkspace(ctx, adapter)
+		}
+		if det != nil && det.Installed && strings.TrimSpace(det.Location) != "" {
+			probe.Installed = true
+			probe.Location = det.Location
+		}
+	}
+	if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
+		return "", &ui.UserError{
+			Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
+			Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
+			Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
+		}
+	}
+	if err := r.checkRequiredDeps(ctx, meta.ID); err != nil {
+		return "", err
+	}
+	var lErr error
+	if r.LaunchAppFn != nil {
+		lErr = r.LaunchAppFn(ctx, probe.Location)
+	} else {
+		req := r.BuildWorkspaceLaunchRequest(adapter, nil, "")
+		if stripConflicts {
+			for _, v := range meta.ConflictEnvVars {
+				req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
+			}
+			stripExtraEnvKeys(req.ExtraEnv, meta.ConflictEnvVars)
+			req.MergedEnv = r.BuildWorkspaceEnv(req)
+		}
+		lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
+	}
+	if lErr != nil {
+		return "", &ui.UserError{
+			Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
+			Cause: lErr.Error(),
+			Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
+		}
+	}
+	return probe.Location, nil
 }
 
 // LaunchClient launches either a CLI workspace terminal or a desktop application target.
@@ -458,7 +529,17 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 		targetRaw = strings.TrimSpace(agentID)
 	}
 	if targetRaw == "" {
-		return r.LaunchWorkspace(ctx, "")
+		adapter, det, err := r.resolveWorkspaceTarget(ctx, "")
+		if err != nil {
+			return "", err
+		}
+		if adapter.Meta().Kind == catalog.TargetKindApp {
+			return r.launchDesktopApp(ctx, adapter, det, stripConflicts)
+		}
+		if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
+			return "", err
+		}
+		return r.launchWorkspaceWithAdapter(adapter, det)
 	}
 
 	resolved := catalog.ResolveAlias(targetRaw)
@@ -466,52 +547,10 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 	if err != nil {
 		return "", err
 	}
-	meta := adapter.Meta()
-	if meta.Kind == catalog.TargetKindApp {
-		var probe TargetProbe
-		if r.ProbeComponentFn != nil {
-			probe = r.ProbeComponentFn(ctx, meta.ID)
-		}
-		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
-			if det := r.DetectAgentForWorkspace(ctx, adapter); det != nil && det.Installed && strings.TrimSpace(det.Location) != "" {
-				probe.Installed = true
-				probe.Location = det.Location
-			}
-		}
-		if !probe.Installed || strings.TrimSpace(probe.Location) == "" {
-			return "", &ui.UserError{
-				Title: i18n.Tf("尚未安装 %s", "%s is not installed", meta.DisplayName),
-				Cause: i18n.Tf("未在本机检测到已安装的 %s 桌面应用。", "%s desktop app was not found on this machine.", meta.DisplayName),
-				Fix:   []string{i18n.Tf("请先安装 %s 后再打开。", "Install %s first before opening.", meta.DisplayName)},
-			}
-		}
-		if err := r.checkRequiredDeps(ctx, meta.ID); err != nil {
-			return "", err
-		}
-		var lErr error
-		if r.LaunchAppFn != nil {
-			lErr = r.LaunchAppFn(ctx, probe.Location)
-		} else {
-			req := r.BuildWorkspaceLaunchRequest(adapter, nil, "")
-			if stripConflicts {
-				for _, v := range meta.ConflictEnvVars {
-					req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
-				}
-				stripExtraEnvKeys(req.ExtraEnv, meta.ConflictEnvVars)
-				req.MergedEnv = r.BuildWorkspaceEnv(req)
-			}
-			lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
-		}
-		if lErr != nil {
-			return "", &ui.UserError{
-				Title: i18n.Tf("启动 %s 失败", "Failed to launch %s", meta.DisplayName),
-				Cause: lErr.Error(),
-				Fix:   []string{i18n.Tf("请尝试从开始菜单手动打开 %s。", "Try opening %s manually from the Start menu.", meta.DisplayName)},
-			}
-		}
-		return probe.Location, nil
+	if adapter.Meta().Kind == catalog.TargetKindApp {
+		return r.launchDesktopApp(ctx, adapter, nil, stripConflicts)
 	}
-	return r.LaunchWorkspace(ctx, meta.ID)
+	return r.LaunchWorkspace(ctx, adapter.Meta().ID)
 }
 
 func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.DetectResult) (string, error) {

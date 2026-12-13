@@ -377,9 +377,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			ts.SavedProfile = sum
 		}
 		if w, wErr := a.Config(r.agentRuntimeDeps(a, nil, nil, targetOS, nil)); wErr == nil && w != nil {
-			if ps, ok := w.(config.PresetSyncer); ok {
-				ts.Presets = ps.PresetItems(targetOS, i18n.Current(), stState.ScopePresetPrefs(ts.AuthScope))
-			}
+			ts.Presets = w.PresetItems(targetOS, i18n.Current(), stState.ScopePresetPrefs(ts.AuthScope))
 		}
 
 		for _, envVar := range meta.SecretEnvVars {

@@ -80,7 +80,7 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		st.AddRuntimePathEntry("node", validNodePath)
 		store := &spyPathStore{val: validNodePath}
 
-		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation, got %v", err)
 		}
@@ -94,7 +94,7 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		tg.InstallDir = appHome
 		store := &spyPathStore{val: appHome}
 
-		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation for non-strict appHome target, got %v", err)
 		}
@@ -106,7 +106,7 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		st.SelfBinDir = siblingPrefix
 		store := &spyPathStore{val: siblingPrefix}
 
-		err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation for sibling-prefix binDir, got %v", err)
 		}

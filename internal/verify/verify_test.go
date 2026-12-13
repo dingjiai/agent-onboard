@@ -165,13 +165,13 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	}
 
 	// 7. SSE error frames and ping-only streams are rejected.
-	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"ping\"}\n\n")); ok || sseErr != "" {
+	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"ping\"}\n\n")); ok || sseErr != "" {
 		t.Fatalf("expected ping-only SSE to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
-	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit\"}}\n\n")); ok || sseErr == "" {
+	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"error\",\"error\":{\"message\":\"rate limit\"}}\n\n")); ok || sseErr == "" {
 		t.Fatalf("expected SSE error frame to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
-	if _, _, sseErr, ok := parseSSEReply([]byte("data: {\"type\":\"response.failed\"}\n\n")); ok || sseErr == "" {
+	if _, _, sseErr, _, ok := parseSSEReply([]byte("data: {\"type\":\"response.failed\"}\n\n")); ok || sseErr == "" {
 		t.Fatalf("expected SSE response.failed to be rejected, got ok=%v err=%q", ok, sseErr)
 	}
 
@@ -207,7 +207,7 @@ func TestProbeProtocolStrictnessAndAnthropicAuthFallback(t *testing.T) {
 	if revErr != nil || revRes == nil || revRes.AuthMode != config.AuthModeXAPIKey {
 		t.Fatalf("expected Bearer -> x-api-key fallback on 200 wrapped auth error, got res=%+v err=%v", revRes, revErr)
 	}
-	if _, _, sseErr, ok := parseSSEReply([]byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota for `+secret+`"}}}`+"\n\n"), secret); ok || !strings.Contains(sseErr, "quota") || strings.Contains(sseErr, secret) {
+	if _, _, sseErr, _, ok := parseSSEReply([]byte(`data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota for `+secret+`"}}}`+"\n\n"), secret); ok || !strings.Contains(sseErr, "quota") || strings.Contains(sseErr, secret) {
 		t.Fatalf("expected nested response.failed details with secret redacted, got ok=%v err=%q", ok, sseErr)
 	}
 }
@@ -312,5 +312,42 @@ func TestProbeReasoningBudgetsThoughtFilterAndTruncatedEmptyRejection(t *testing
 				t.Fatalf("expected UserError mentioning %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestParseSSEReplyFiltersThinkingAndDetectsTruncation(t *testing.T) {
+	// OpenAI SSE: reasoning deltas + response.incomplete must NOT leak reasoning text and must return truncReason.
+	openaiTruncSSE := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_t1"}}`,
+		`data: {"type":"response.reasoning_summary_text.delta","delta":"internal thought"}`,
+		`data: {"type":"response.function_call_arguments.delta","delta":"{\"x\":1}"}`,
+		`data: {"type":"response.incomplete","response":{"id":"resp_t1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`,
+		"",
+	}, "\n")
+	if _, reply, sseErr, truncReason, ok := parseSSEReply([]byte(openaiTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_output_tokens" {
+		t.Fatalf("OpenAI reasoning-only incomplete SSE: got reply=%q sseErr=%q trunc=%q ok=%v", reply, sseErr, truncReason, ok)
+	}
+
+	// Anthropic SSE: thinking_delta + message_delta max_tokens must NOT leak thinking text and must return max_tokens.
+	anthTruncSSE := strings.Join([]string{
+		`data: {"type":"message_start","message":{"id":"msg_t1"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","text":"secret chain"}}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`,
+		"",
+	}, "\n")
+	if _, reply, sseErr, truncReason, ok := parseSSEReply([]byte(anthTruncSSE)); !ok || sseErr != "" || reply != "" || truncReason != "max_tokens" {
+		t.Fatalf("Anthropic thinking-only max_tokens SSE: got reply=%q sseErr=%q trunc=%q ok=%v", reply, sseErr, truncReason, ok)
+	}
+
+	// End-to-end ProbeResponses with SSE reasoning-only truncation returns explicit UserError.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(openaiTruncSSE))
+	}))
+	defer srv.Close()
+	if res, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/v1", "sk-test", "o3"); err == nil {
+		t.Fatalf("expected truncated empty SSE to fail, got res=%+v", res)
 	}
 }

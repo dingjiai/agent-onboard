@@ -4,8 +4,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
 // PresetKind defines how a declarative DefaultRule merges into and retracts from a config map.
@@ -29,7 +27,6 @@ type DefaultRule struct {
 	Kind              PresetKind
 	WorkspaceSlash    bool
 	WorkspaceLowerWin bool
-	DefaultOffEn      bool
 	ValuePreview      string
 	DescZH            string
 	DescEN            string
@@ -96,13 +93,6 @@ func (r DefaultRule) AppliesToOS(targetOS string) bool {
 
 // DefaultPresetEnabled reports whether r is checked by default for locale.
 func DefaultPresetEnabled(r DefaultRule, locale string) bool {
-	loc := strings.TrimSpace(locale)
-	if loc == "" {
-		loc = i18n.Current()
-	}
-	if r.DefaultOffEn && strings.EqualFold(loc, "en") {
-		return false
-	}
 	return true
 }
 

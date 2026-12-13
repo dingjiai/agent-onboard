@@ -117,7 +117,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	res := &OfficialLoginResult{AgentID: meta.ID}
 	e.appendOfficialLoginRegistryWarnings(adapter, res, useDesktop)
 
-	// Stage 1: pure in-memory 1.5s network/geo gate (netprobe).
+	// Stage 1: pure in-memory 3.5s network/geo gate (netprobe).
 	if !opts.PrepareOnly && !opts.SkipNetworkProbe {
 		if gateErr := e.netprobeRunner().CheckOfficialLoginGate(ctx, authScopeForAdapter(adapter)); gateErr != nil {
 			return nil, gateErr
@@ -135,6 +135,11 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	res.CleanedConflict = prepRes.CleanedConflict
 	res.BackupDir = prepRes.BackupDir
 	res.Warnings = append(res.Warnings, prepRes.Warnings...)
+	for _, w := range prepRes.Warnings {
+		if strings.TrimSpace(w) != "" {
+			e.UI.Warn(w)
+		}
+	}
 	if !opts.PrepareOnly && (prepRes.CleanedConflict || prepRes.PresetsApplied) {
 		e.stopCodexDaemonIfNeeded(ctx, adapter)
 	}
@@ -219,6 +224,13 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 				swRes, swErr := e.ActivateOfficialAuth(ctx, targetID)
 				if swErr != nil {
 					return swErr
+				}
+				if swRes != nil {
+					for _, w := range swRes.Warnings {
+						if strings.TrimSpace(w) != "" {
+							e.UI.Warn(w)
+						}
+					}
 				}
 				if swRes != nil && swRes.AuthStatus.State == config.CredConflict {
 					reason := strings.TrimSpace(swRes.AuthStatus.ConflictReason)

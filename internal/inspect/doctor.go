@@ -242,33 +242,29 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 						}
 					}
 					inspected := false
-					if insp, ok := w.(config.AuthInspector); ok {
-						if authSt, aErr := insp.InspectAuth(); aErr == nil {
-							inspected = true
-							snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
-							snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.AuthMode, authSt.KeyConfigured
-							snap.OpusModel, snap.SonnetModel, snap.HaikuModel = authSt.OpusModel, authSt.SonnetModel, authSt.HaikuModel
-							if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
-								snap.Configured, det.Configured = true, true
-							}
-							if authSt.OAuthPresent || authSt.KeyConfigured {
-								snap.ConfigExists = true
-							}
-							if authSt.State == config.CredConflict {
-								det.CheckItems = append(det.CheckItems, detect.CheckItem{
-									ID:     "auth_conflict:" + adapter.Meta().ID,
-									Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
-									Status: detect.StatusWarn,
-									Detail: authSt.ConflictReason,
-									Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
-								})
-							}
+					if authSt, aErr := w.InspectAuth(); aErr == nil {
+						inspected = true
+						snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
+						snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.AuthMode, authSt.KeyConfigured
+						snap.OpusModel, snap.SonnetModel, snap.HaikuModel = authSt.OpusModel, authSt.SonnetModel, authSt.HaikuModel
+						if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
+							snap.Configured, det.Configured = true, true
+						}
+						if authSt.OAuthPresent || authSt.KeyConfigured {
+							snap.ConfigExists = true
+						}
+						if authSt.State == config.CredConflict {
+							det.CheckItems = append(det.CheckItems, detect.CheckItem{
+								ID:     "auth_conflict:" + adapter.Meta().ID,
+								Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
+								Status: detect.StatusWarn,
+								Detail: authSt.ConflictReason,
+								Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
+							})
 						}
 					}
-					if lr, ok := w.(config.LiveProfileReader); ok {
-						if live, lErr := lr.ReadLiveProfile(); lErr == nil && live != nil && strings.TrimSpace(live.APIKey) != "" && r.UI != nil {
-							r.UI.RegisterSecret(live.APIKey)
-						}
+					if live, lErr := w.ReadLiveProfile(); lErr == nil && live != nil && strings.TrimSpace(live.APIKey) != "" && r.UI != nil {
+						r.UI.RegisterSecret(live.APIKey)
 					}
 					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
 						if strings.TrimSpace(cur.APIKey) != "" && r.UI != nil {

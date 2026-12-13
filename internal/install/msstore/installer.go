@@ -28,6 +28,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 const (
@@ -225,7 +226,7 @@ func (c *StoreAppInstaller) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 5 * time.Minute}
+	return netutil.NewHTTPClient(5*time.Minute, netutil.ResolveProxy(context.Background()))
 }
 
 func (c *StoreAppInstaller) runner() install.CommandRunner {

@@ -131,7 +131,7 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 	case config.AuthModeXAPIKey:
 		return config.AuthModeXAPIKey
 	}
-	if saved != nil && saved.AuthMode != "" {
+	if saved != nil && saved.AuthMode != "" && config.SameOrigin(saved.BaseURL, baseURL) {
 		return saved.AuthMode
 	}
 	return defaultAnthropicAuthMode(baseURL)
@@ -497,10 +497,6 @@ func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs 
 		if wErr != nil || writer == nil {
 			return wErr
 		}
-		ps, ok := writer.(config.PresetSyncer)
-		if !ok {
-			return nil
-		}
 		st, stErr := r.loadOrRecoverState()
 		if stErr != nil {
 			return stErr
@@ -509,7 +505,7 @@ func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs 
 		if updatePrefs {
 			st.SetScopePresetPrefs(scope, prefs)
 		}
-		res, pErr := ps.ApplyPresets(config.PresetSyncOptions{
+		res, pErr := writer.ApplyPresets(config.PresetSyncOptions{
 			TargetOS:     r.targetOS(),
 			Locale:       i18n.Current(),
 			WorkspaceDir: strings.TrimSpace(workspaceDir),
@@ -670,7 +666,7 @@ type backupRestoreTarget struct {
 
 // ValidateBackups performs a strictly read-only precheck of all manifest.json, .bak files,
 // and path containment fences across adapters, collecting a restore plan with zero disk writes.
-func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State, _ config.RestoreOptions) (*BackupRestorePlan, error) {
+func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State) (*BackupRestorePlan, error) {
 	plan := &BackupRestorePlan{adapters: adapters}
 	seenBackupDir := map[string]struct{}{}
 	for _, a := range adapters {
@@ -746,13 +742,4 @@ func (r *Runner) restoreBackupsInternal(plan *BackupRestorePlan, st *state.State
 		}
 	}
 	return nil
-}
-
-// ValidateAndRestoreBackups performs two-phase atomic precheck and restore across all given adapters.
-func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.State, restoreOpts config.RestoreOptions, deleteProfiles bool) error {
-	plan, err := r.ValidateBackups(adapters, st, restoreOpts)
-	if err != nil {
-		return err
-	}
-	return r.restoreBackupsInternal(plan, st, restoreOpts, deleteProfiles)
 }

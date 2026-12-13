@@ -365,4 +365,34 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatalf("ReadLiveProfile() must return nil when custom env_key is unset, got %+v err=%v", live, err)
 		}
 	})
+
+	t.Run("isolated_provider_with_oauth_and_codex_api_key_reports_conflict", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-isolated\"\nrequires_openai_auth = false\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name string
+			env  map[string]string
+		}{
+			{"codex_api_key", map[string]string{"CODEX_API_KEY": "sk-env-conflict"}},
+			{"openai_base_url", map[string]string{"OPENAI_BASE_URL": "https://other.example.com/v1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := NewCodexWriter(dir)
+				w.LookupEnv = func(k string) string { return tc.env[k] }
+				st, err := w.InspectAuth()
+				if err != nil {
+					t.Fatalf("InspectAuth() error = %v", err)
+				}
+				if st.State != config.CredConflict {
+					t.Fatalf("expected CredConflict for %s, got %+v", tc.name, st)
+				}
+			})
+		}
+	})
 }

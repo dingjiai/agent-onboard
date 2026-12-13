@@ -63,7 +63,6 @@ func TestRankedMirrorFailoverWhenFastestReturns404OnDownload(t *testing.T) {
 	inst := &GitInstaller{
 		AppHome:        appHome,
 		State:          st,
-		UsedByAgent:    "claude",
 		ExpectedSHA256: wantSHA,
 		HTTPClient:     fastFlaky.Client(),
 		PathStore:      &spyPathStore{val: ""},

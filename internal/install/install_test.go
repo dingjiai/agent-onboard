@@ -34,6 +34,13 @@ type memPathStore struct {
 func (m *memPathStore) Get() (string, error) { return m.val, nil }
 func (m *memPathStore) Set(v string) error   { m.val = v; return nil }
 
+func cleanUninstallForTest(ctx context.Context, appHome string, st *state.State, opts UninstallOptions) error {
+	if err := UninstallAllManagedBinariesAndRuntimes(appHome, st, opts); err != nil {
+		return err
+	}
+	return FinalizeCleanTeardown(ctx, appHome, st, opts)
+}
+
 func TestUserPathAddAndRemoveIdempotent(t *testing.T) {
 	base := t.TempDir()
 	existing := filepath.Join(base, "existing")
@@ -165,7 +172,7 @@ func TestNodeInstallerAndCleanUninstallIsolated(t *testing.T) {
 	}
 
 	// Clean uninstall should remove managed dirs and restore PATH store cleanly.
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
 		t.Fatalf("CleanUninstall: %v", err)
 	}
 	if _, err := os.Stat(RuntimeDir(appHome, "node")); !os.IsNotExist(err) {
@@ -382,7 +389,7 @@ func TestCheckPathShadowingAndUninstallRemovesLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := state.New("0.1.0")
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: &memPathStore{}}); err != nil {
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: &memPathStore{}}); err != nil {
 		t.Fatalf("CleanUninstall: %v", err)
 	}
 	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
@@ -1004,7 +1011,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(appHome, "state.json"), []byte("{}"), 0o600)
 	var deferredCalled bool
 	var gotExe, gotBin, gotHome string
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{
 		PathStore:  pathStore,
 		CurrentExe: targetExe,
 		DeferredSelfDelete: func(exePath, bDir, aHome string) error {
@@ -1033,7 +1040,7 @@ func TestSelfInstallCleanupAndUninstallDirectAndDeferred(t *testing.T) {
 	stDirect := state.New("0.1.0")
 	stDirect.SelfBinDir = binDir
 	deferredCalled = false
-	if err := CleanUninstallWithOptions(context.Background(), appHome, stDirect, UninstallOptions{
+	if err := cleanUninstallForTest(context.Background(), appHome, stDirect, UninstallOptions{
 		PathStore:  pathStore,
 		CurrentExe: filepath.Join(t.TempDir(), "agent-onboard.exe"),
 		DeferredSelfDelete: func(string, string, string) error {
@@ -1283,7 +1290,7 @@ func TestNpmPackageInstallerAndUninstallAgentSharedNodeGC(t *testing.T) {
 	if _, err := os.Stat(nodeDir); err != nil {
 		t.Fatalf("expected shared node preserved after single-target UninstallTargetOnly: %v", err)
 	}
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: pathStore}); err != nil {
 		t.Fatalf("CleanUninstallWithOptions: %v", err)
 	}
 	if pathStore.val != existingPath {
@@ -1681,7 +1688,6 @@ func TestNodeInstallerVerifyBeforePathAndNoMutationOnProbeFail(t *testing.T) {
 		inst := &NodeInstaller{
 			AppHome:       appHome,
 			State:         st,
-			UsedByAgent:   "alpha",
 			MirrorBaseURL: srv.URL,
 			HTTPClient:    srv.Client(),
 			PathStore:     badStore,
@@ -2191,7 +2197,7 @@ func TestCleanUninstallRemovesStateJSONCorrupt(t *testing.T) {
 	}
 
 	st := state.New("0.1.0")
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{
 		PathStore:  &memPathStore{},
 		CurrentExe: filepath.Join(t.TempDir(), "outside.exe"),
 	}); err != nil {

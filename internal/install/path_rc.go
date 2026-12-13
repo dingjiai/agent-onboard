@@ -103,7 +103,7 @@ func SyncUnixRCFence(homeDir, goos, shellEnv, fenceBegin, fenceEnd, body string)
 			continue
 		}
 		if block == "" && strings.TrimSpace(stripped) == "" {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := fsutil.RemoveFilePreservingSymlink(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			continue
@@ -115,7 +115,11 @@ func SyncUnixRCFence(homeDir, goos, shellEnv, fenceBegin, fenceEnd, body string)
 			}
 		}
 		if next != string(raw) || rErr != nil {
-			if err := fsutil.AtomicWriteFile(p, []byte(next), 0o644); err != nil {
+			mode := os.FileMode(0o644)
+			if info, sErr := os.Stat(p); sErr == nil && info.Mode().Perm() != 0 {
+				mode = info.Mode().Perm()
+			}
+			if err := fsutil.AtomicWriteFile(p, []byte(next), mode); err != nil {
 				return err
 			}
 		}

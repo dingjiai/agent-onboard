@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/dingjiai/agent-onboard/internal/catalog"
 )
 
 const (
@@ -21,9 +19,6 @@ const (
 	DefaultMirrorRankGraceWindow = 300 * time.Millisecond
 	DefaultMirrorRankCacheTTL    = 2 * time.Minute
 )
-
-// DefaultNpmRegistries is the global candidate pool of npm registries shared across detect and install.
-var DefaultNpmRegistries = catalog.DefaultNpmRegistries
 
 // ProbeResult holds the outcome of a lightweight HTTP reachability and latency probe.
 type ProbeResult struct {

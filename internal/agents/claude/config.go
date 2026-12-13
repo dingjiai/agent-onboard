@@ -18,14 +18,7 @@ import (
 // userHomeDirFn defaults to os.UserHomeDir and allows isolated unit testing.
 var userHomeDirFn = os.UserHomeDir
 
-var (
-	_ config.Writer                    = (*ClaudeWriter)(nil)
-	_ config.AuthInspector             = (*ClaudeWriter)(nil)
-	_ config.OfficialLoginPreparer     = (*ClaudeWriter)(nil)
-	_ config.OfficialLoginPathProvider = (*ClaudeWriter)(nil)
-	_ config.LiveProfileReader         = (*ClaudeWriter)(nil)
-	_ config.PresetSyncer              = (*ClaudeWriter)(nil)
-)
+var _ config.Writer = (*ClaudeWriter)(nil)
 
 // DefaultAuthModeForBaseURL returns the preferred offline Claude Code auth mode for baseURL:
 // official api.anthropic.com defaults to x-api-key (ANTHROPIC_API_KEY), whereas third-party
@@ -657,7 +650,7 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 			statePrimaryKey = strings.TrimSpace(pk)
 		}
 	}
-	if !st.fileOAuth && checkPlatformKeychain(home) {
+	if !st.fileOAuth && checkPlatformKeychain(home, w.lookupEnv) {
 		st.fileOAuth = true
 	}
 
@@ -733,41 +726,33 @@ func (w *ClaudeWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
 // ReadCurrent reads active Claude Code connection settings and AuthMode (allowing an empty
 // Model so callers such as in-memory connectivity tests can auto-select or fall back).
 func (w *ClaudeWriter) ReadCurrent() (*config.CurrentConfig, error) {
-	st, err := w.resolveReadOnlyState()
+	cfg, err := w.ReadLiveProfile()
 	if err != nil {
 		return nil, err
 	}
-	if !st.settingsExists && st.apiKey == "" {
+	if cfg != nil {
+		return cfg, nil
+	}
+	home, err := w.homeDir()
+	if err != nil {
+		return nil, err
+	}
+	settingsPath := filepath.Join(home, settingsFileName)
+	if _, statErr := os.Stat(settingsPath); os.IsNotExist(statErr) {
 		return nil, &ui.UserError{
 			Title: i18n.T("未找到 Claude Code 配置文件", "Claude Code configuration file not found"),
-			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", st.settingsPath),
+			Cause: i18n.Tf("文件 %s 不存在。", "File %s does not exist.", settingsPath),
 			Fix:   []string{i18n.T("请先运行 agent-onboard --agent claude 或 agent-onboard configure --agent claude 完成配置。", "Run `agent-onboard --agent claude` or `agent-onboard configure --agent claude` first.")},
 		}
 	}
-	baseURL := st.baseURL
-	if baseURL == "" && st.apiKey != "" {
-		baseURL = defaultAnthropicBaseURL
+	return nil, &ui.UserError{
+		Title: i18n.T("Claude Code 配置不完整，无法执行验活", "Claude Code configuration is incomplete"),
+		Cause: i18n.T(
+			"未能从 settings.json、.claude.json 或环境变量中同时读取到接口地址（ANTHROPIC_BASE_URL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
+			"Could not read both ANTHROPIC_BASE_URL and credentials (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) from settings.json, .claude.json, or environment variables.",
+		),
+		Fix: []string{i18n.T("请重新运行 agent-onboard configure --agent claude 补齐配置。", "Run `agent-onboard configure --agent claude` to complete the configuration.")},
 	}
-	if baseURL == "" || st.apiKey == "" {
-		return nil, &ui.UserError{
-			Title: i18n.T("Claude Code 配置不完整，无法执行验活", "Claude Code configuration is incomplete"),
-			Cause: i18n.T(
-				"未能从 settings.json、.claude.json 或环境变量中同时读取到接口地址（ANTHROPIC_BASE_URL）和凭证（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）。",
-				"Could not read both ANTHROPIC_BASE_URL and credentials (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN) from settings.json, .claude.json, or environment variables.",
-			),
-			Fix: []string{i18n.T("请重新运行 agent-onboard configure --agent claude 补齐配置。", "Run `agent-onboard configure --agent claude` to complete the configuration.")},
-		}
-	}
-	return &config.CurrentConfig{
-		BaseURL:     baseURL,
-		APIKey:      st.apiKey,
-		Model:       st.model,
-		OpusModel:   st.opusModel,
-		SonnetModel: st.sonnetModel,
-		HaikuModel:  st.haikuModel,
-		AuthMode:    st.authMode,
-		GitBashPath: st.gitBashPath,
-	}, nil
 }
 
 // InspectAuth returns a read-only, secret-free snapshot of Claude Code's effective auth state.

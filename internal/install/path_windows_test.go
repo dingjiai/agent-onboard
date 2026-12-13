@@ -160,7 +160,7 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 	st := state.New("0.1.0")
 	pathStore := &memPathStore{val: filepath.Join(base, "existing")}
 	var deferredCalled bool
-	if err := CleanUninstallWithOptions(context.Background(), appHome, st, UninstallOptions{
+	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{
 		PathStore:  pathStore,
 		CurrentExe: junctionExe,
 		DeferredSelfDelete: func(_, _, _ string) error {

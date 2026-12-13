@@ -20,6 +20,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
@@ -122,7 +123,7 @@ func FetchAntigravityManifest(ctx context.Context, client *http.Client, baseURL,
 		return nil, err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = netutil.NewHTTPClient(15*time.Second, netutil.ResolveProxy(ctx))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
@@ -163,7 +164,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	}
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = netutil.NewHTTPClient(5*time.Minute, netutil.ResolveProxy(ctx))
 	}
 	manifest, err := FetchAntigravityManifest(ctx, client, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
 	if err != nil {

@@ -229,7 +229,7 @@ func runVerifyProbe(
 
 	rawID, rawReply, parseErr := parseFn(probeRes.Body)
 	if parseErr != nil && isSSEResponse(probeRes.ContentType, probeRes.Body) {
-		sseID, sseReply, sseErr, ok := parseSSEReply(probeRes.Body, apiKey)
+		sseID, sseReply, sseErr, truncReason, ok := parseSSEReply(probeRes.Body, apiKey)
 		if sseErr != "" {
 			suffix := provider.FormatAPIErrorSuffix(sseErr, probeRes.RequestID)
 			return nil, &provider.APIError{
@@ -247,6 +247,9 @@ func runVerifyProbe(
 			}
 		}
 		if ok {
+			if strings.TrimSpace(sseReply) == "" && truncReason != "" {
+				return nil, truncatedEmptyReplyError(spec.DisplayName, truncReason)
+			}
 			rawID, rawReply, parseErr = sseID, sseReply, nil
 		}
 	}
@@ -426,11 +429,14 @@ func isSSEResponse(contentType string, body []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
 }
 
-func parseSSEReply(body []byte, secrets ...string) (string, string, string, bool) {
+func parseSSEReply(body []byte, secrets ...string) (string, string, string, string, bool) {
 	var (
-		id      string
-		parts   []string
-		matched bool
+		id          string
+		parts       []string
+		doneText    string
+		truncReason string
+		matched     bool
+		blockTypes  = map[int]string{}
 	)
 	for _, rawLine := range strings.Split(string(body), "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -450,20 +456,27 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, bool
 					msg = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
 				}
 			}
-			return "", "", msg, false
+			return "", "", msg, "", false
 		}
 		var evt struct {
 			ID         string          `json:"id"`
 			Type       string          `json:"type"`
+			Index      int             `json:"index"`
+			Text       string          `json:"text"`
 			OutputText string          `json:"output_text"`
 			Delta      json.RawMessage `json:"delta"`
 			Response   *struct {
-				ID string `json:"id"`
+				ID                string `json:"id"`
+				Status            string `json:"status"`
+				IncompleteDetails *struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
 			} `json:"response"`
 			Message *struct {
 				ID string `json:"id"`
 			} `json:"message"`
 			ContentBlock *struct {
+				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content_block"`
 		}
@@ -471,7 +484,7 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, bool
 			continue
 		}
 		if evt.Type == "error" || evt.Type == "response.failed" {
-			return "", "", i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type), false
+			return "", "", i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type), "", false
 		}
 		if id == "" {
 			switch {
@@ -484,40 +497,75 @@ func parseSSEReply(body []byte, secrets ...string) (string, string, string, bool
 			}
 		}
 		switch evt.Type {
-		case "response.created", "response.in_progress", "response.completed",
+		case "response.created", "response.in_progress", "response.completed", "response.incomplete",
 			"response.output_text.delta", "response.output_text.done",
 			"message_start", "content_block_start", "content_block_delta",
 			"message_delta", "message_stop":
 			matched = true
+		}
+		if evt.Type == "response.incomplete" || (evt.Response != nil && strings.EqualFold(strings.TrimSpace(evt.Response.Status), "incomplete")) {
+			matched = true
+			if evt.Response != nil && evt.Response.IncompleteDetails != nil && strings.TrimSpace(evt.Response.IncompleteDetails.Reason) != "" {
+				truncReason = strings.TrimSpace(evt.Response.IncompleteDetails.Reason)
+			} else if truncReason == "" {
+				truncReason = "incomplete"
+			}
+		}
+		if evt.Type == "response.output_text.done" {
+			if t := strings.TrimSpace(evt.Text); t != "" {
+				doneText = t
+			}
 		}
 		if t := strings.TrimSpace(evt.OutputText); t != "" {
 			parts = append(parts, t)
 			matched = true
 		}
 		if evt.ContentBlock != nil {
-			if t := strings.TrimSpace(evt.ContentBlock.Text); t != "" {
-				parts = append(parts, t)
-				matched = true
+			cbType := strings.TrimSpace(evt.ContentBlock.Type)
+			if evt.Type == "content_block_start" && cbType != "" {
+				blockTypes[evt.Index] = cbType
+			}
+			if cbType == "" || cbType == "text" {
+				if t := strings.TrimSpace(evt.ContentBlock.Text); t != "" {
+					parts = append(parts, t)
+					matched = true
+				}
 			}
 		}
 		if len(evt.Delta) > 0 {
 			var s string
-			if json.Unmarshal(evt.Delta, &s) == nil && s != "" {
-				parts = append(parts, s)
-				matched = true
+			if json.Unmarshal(evt.Delta, &s) == nil {
+				if s != "" && (evt.Type == "" || evt.Type == "response.output_text.delta") {
+					parts = append(parts, s)
+					matched = true
+				}
 			} else {
 				var d struct {
-					Text string `json:"text"`
+					Type       string `json:"type"`
+					Text       string `json:"text"`
+					StopReason string `json:"stop_reason"`
 				}
-				if json.Unmarshal(evt.Delta, &d) == nil && d.Text != "" {
-					parts = append(parts, d.Text)
-					matched = true
+				if json.Unmarshal(evt.Delta, &d) == nil {
+					if evt.Type == "message_delta" && strings.EqualFold(strings.TrimSpace(d.StopReason), "max_tokens") {
+						truncReason = strings.TrimSpace(d.StopReason)
+					}
+					dType := strings.TrimSpace(d.Type)
+					blockType := blockTypes[evt.Index]
+					isTextDelta := dType == "text_delta" || (dType == "" && (blockType == "" || blockType == "text"))
+					if d.Text != "" && (evt.Type == "" || evt.Type == "content_block_delta") && isTextDelta {
+						parts = append(parts, d.Text)
+						matched = true
+					}
 				}
 			}
 		}
 	}
 	if !matched {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
-	return id, strings.TrimSpace(strings.Join(parts, "")), "", true
+	reply := strings.TrimSpace(strings.Join(parts, ""))
+	if reply == "" {
+		reply = doneText
+	}
+	return id, reply, "", truncReason, true
 }

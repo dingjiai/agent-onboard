@@ -48,8 +48,10 @@ var (
 // NewCLI returns the first-class Antigravity CLI (agy) target adapter.
 func NewCLI() agent.Adapter { return &cliAdapter{} }
 
+var userHomeDirFn = os.UserHomeDir
+
 func defaultConfigHome() (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := userHomeDirFn()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", errors.New(i18n.T("无法定位用户主目录", "failed to locate user home directory"))
 	}
@@ -68,6 +70,7 @@ func (a *cliAdapter) Meta() agent.Meta {
 		InstallSourceLabel: "Antigravity CLI (agy)",
 		Protocol:           provider.ProtocolGeminiGenerateContent,
 		SensitiveFileNames: []string{settingsFileName, envFileName, oauthTokenFileName},
+		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{envKeyAPIKey},
 		ConflictEnvVars:    []string{envKeyAPIKey, envKeyBaseURL},
 		SupportsLiveVerify: true,
@@ -112,13 +115,11 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 				break
 			}
 		}
-		if insp, ok := w.(config.AuthInspector); ok {
-			if st, aErr := insp.InspectAuth(); aErr == nil {
-				cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
-				cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
-				cs.Configured = st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
-				res.Configured = cs.Configured
-			}
+		if st, aErr := w.InspectAuth(); aErr == nil {
+			cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
+			cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
+			cs.Configured = st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
+			res.Configured = cs.Configured
 		}
 		res.ConfigSnapshot = cs
 	}
@@ -141,7 +142,11 @@ func (a *cliAdapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewWriter(dir), nil
+	w := NewWriter(dir)
+	if deps.LookupEnv != nil {
+		w.LookupEnv = deps.LookupEnv
+	}
+	return w, nil
 }
 
 func (a *cliAdapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *config.CurrentConfig) (*verify.ProbeResult, error) {

@@ -252,7 +252,7 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	}
 	if r.ProbeComponentFn != nil {
 		if pr := r.ProbeComponentFn(ctx, catalog.ComponentGit); pr.Installed && pr.Managed &&
-			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(install.PinnedGitVersion) {
+			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(catalog.PinnedGitVersion) {
 			ver := catalog.NormalizeVersion(pr.Version)
 			detail := i18n.Tf("便携版 Git 已是最新版本（%s）", "Portable Git is already up to date (%s)", ver)
 			r.warnBinaryShadowing("git", install.GitCmdDir(r.AppHome), r.MachinePathStore, r.userPathStore())
@@ -274,7 +274,7 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 	}
 	_, cleanupWarn := r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentGit, prevExtLoc)
 	r.warnBinaryShadowing("git", install.GitCmdDir(r.AppHome), r.MachinePathStore, r.userPathStore())
-	ver := install.PinnedGitVersion
+	ver := catalog.PinnedGitVersion
 	if rt := st.Runtimes[catalog.ComponentGit]; rt != nil && strings.TrimSpace(rt.Version) != "" {
 		ver = rt.Version
 	}

@@ -504,4 +504,41 @@ func TestProbeGeminiModelsNormalizeAndFilter(t *testing.T) {
 	if err != nil || res404 == nil || res404.Models != nil {
 		t.Fatalf("expected Gemini 404 to degrade cleanly to Stage B, got res=%+v err=%v", res404, err)
 	}
+
+	// 200 SPA HTML degrades cleanly to Stage B; 200 wrapped auth error and 400 invalid key fail fast.
+	for _, tc := range []struct {
+		name    string
+		status  int
+		ctype   string
+		body    string
+		wantErr bool
+	}{
+		{"200_spa_html_degrades", http.StatusOK, "text/html", "<!DOCTYPE html><html><body>SPA</body></html>", false},
+		{"200_wrapped_auth_fails", http.StatusOK, "application/json", `{"error":{"message":"invalid api key"}}`, true},
+		{"400_google_invalid_key_fails", http.StatusBadRequest, "application/json", `{"error":{"message":"API key not valid. Please pass a valid API key."}}`, true},
+		{"429_degrades_to_stage_b", http.StatusTooManyRequests, "application/json", `{"error":{"message":"rate limited"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.ctype)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer s.Close()
+			got, gErr := ProbeModelsWithOptions(context.Background(), s.Client(), ProbeModelsOptions{
+				Protocol: ProtocolGeminiGenerateContent,
+				BaseURL:  s.URL,
+				APIKey:   key,
+			})
+			if tc.wantErr {
+				if gErr == nil {
+					t.Fatalf("expected error, got res=%+v", got)
+				}
+				return
+			}
+			if gErr != nil || got == nil || got.Models != nil {
+				t.Fatalf("expected graceful Stage B degrade (Models:nil), got res=%+v err=%v", got, gErr)
+			}
+		})
+	}
 }

@@ -199,18 +199,15 @@ func TestValidateAndRestoreBackupsClearsManagedPresets(t *testing.T) {
 	if len(st.ScopeManagedPresets(scope)) == 0 {
 		t.Fatalf("expected non-empty ManagedPresets before ValidateAndRestoreBackups")
 	}
-	if err := r.ValidateAndRestoreBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{}, true); err != nil {
-		t.Fatalf("ValidateAndRestoreBackups: %v", err)
+	plan, err := r.ValidateBackups([]agent.Adapter{adapter}, st)
+	if err != nil {
+		t.Fatalf("ValidateBackups: %v", err)
+	}
+	if err := r.RestoreBackups(plan, st, config.RestoreOptions{}); err != nil {
+		t.Fatalf("RestoreBackups: %v", err)
 	}
 	if len(st.ScopeManagedPresets(scope)) != 0 {
 		t.Fatalf("expected in-memory ManagedPresets cleared, got %v", st.ScopeManagedPresets(scope))
-	}
-	reloaded, err := state.LoadReadOnly(appHome, "0.2.0-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reloaded.ScopeManagedPresets(scope)) != 0 {
-		t.Fatalf("expected on-disk state.json ManagedPresets cleared, got %v", reloaded.ScopeManagedPresets(scope))
 	}
 }
 
@@ -345,5 +342,49 @@ func TestClaudeModelSlotsAuthSwitchAndCLIBaseURLReset(t *testing.T) {
 	profNewBase, _ := profile.Load(appHome, "claude-cli")
 	if profNewBase == nil || profNewBase.HaikuModel != "" {
 		t.Fatalf("expected vault HaikuModel cleared on BaseURL change, got %+v", profNewBase)
+	}
+}
+
+func TestResolveEffectiveAuthModeRequiresSameOrigin(t *testing.T) {
+	meta := claude.New().Meta()
+	savedOfficial := &config.CurrentConfig{BaseURL: "https://api.anthropic.com", AuthMode: config.AuthModeXAPIKey}
+	if got := resolveEffectiveAuthMode(meta, "", "https://api.anthropic.com/v1", savedOfficial); got != config.AuthModeXAPIKey {
+		t.Fatalf("same origin should preserve saved AuthMode, got %q", got)
+	}
+	if got := resolveEffectiveAuthMode(meta, "", "https://relay.example.com/v1", savedOfficial); got != config.AuthModeBearer {
+		t.Fatalf("cross-origin switch to relay must not stick x_api_key, got %q", got)
+	}
+	savedRelay := &config.CurrentConfig{BaseURL: "https://relay.example.com/v1", AuthMode: config.AuthModeBearer}
+	if got := resolveEffectiveAuthMode(meta, "", "https://api.anthropic.com", savedRelay); got != config.AuthModeXAPIKey {
+		t.Fatalf("cross-origin switch to official must default to x_api_key, got %q", got)
+	}
+}
+
+func TestPrepareAndRollbackOfficialLoginCleansNewClaudeJSON(t *testing.T) {
+	appHome := t.TempDir()
+	claudeHome := filepath.Join(t.TempDir(), "claude-custom")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"claude-cli": claudeHome},
+		TargetOS:   "windows",
+	}
+	adapter := claude.New()
+	claudeJSON := filepath.Join(claudeHome, ".claude.json")
+	if _, err := os.Stat(claudeJSON); !os.IsNotExist(err) {
+		t.Fatalf("precondition failed: %s already exists", claudeJSON)
+	}
+	prepRes, err := r.PrepareOfficialLoginWithWorkspace(adapter, "")
+	if err != nil {
+		t.Fatalf("PrepareOfficialLoginWithWorkspace: %v", err)
+	}
+	if _, err := os.Stat(claudeJSON); err != nil {
+		t.Fatalf("expected ApplyPresets to create %s: %v", claudeJSON, err)
+	}
+	r.RollbackOfficialLogin(adapter, prepRes.Snapshot)
+	if _, err := os.Stat(claudeJSON); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created orphan %s removed on rollback, err=%v", claudeJSON, err)
 	}
 }

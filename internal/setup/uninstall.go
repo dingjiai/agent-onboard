@@ -253,11 +253,3 @@ func (r *Runner) FinalizeCleanTeardown(ctx context.Context, st *state.State) err
 	}
 	return install.FinalizeCleanTeardown(ctx, r.AppHome, st, r.uninstallInstallOpts())
 }
-
-// CleanTeardownAll removes all managed Store apps, runtimes, CLIs, AppHome, and user PATH entries.
-func (r *Runner) CleanTeardownAll(ctx context.Context, st *state.State) error {
-	if err := r.UninstallAllManagedBinariesAndRuntimes(ctx, st); err != nil {
-		return err
-	}
-	return r.FinalizeCleanTeardown(ctx, st)
-}

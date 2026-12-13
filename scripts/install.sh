@@ -107,7 +107,7 @@ try:
     with open(sys.argv[1], 'r', encoding='utf-8') as f:
         d = json.load(f)
     ver = d.get('version') or ''
-    t = (d.get('targets') or {}).get(sys.argv[2]) or {}
+    t = (d.get('artifacts') or {}).get(sys.argv[2]) or {}
     url = t.get('url') or ''
     sha = (t.get('sha256') or '').lower()
     print(ver)
@@ -121,7 +121,7 @@ PYEOF
   )
 elif command -v jq >/dev/null 2>&1; then
   PARSED=$(jq -r --arg p "$PLATFORM" '
-    [(.version // ""), (.targets[$p].url // ""), ((.targets[$p].sha256 // "") | ascii_downcase)] | join("\n")
+    [(.version // ""), (.artifacts[$p].url // ""), ((.artifacts[$p].sha256 // "") | ascii_downcase)] | join("\n")
   ' "$MANIFEST_FILE" 2>/dev/null || printf '\n\n\n')
 else
   PARSED=$(awk -v plat="$PLATFORM" '
@@ -151,13 +151,13 @@ else
           else if (c == "{") {
             depth++
             if (expect_val) {
-              if (!in_targets && depth == 2 && key == "targets") { in_targets = 1; targets_depth = depth }
-              else if (in_targets && !in_plat && depth == targets_depth + 1 && key == plat) { in_plat = 1; plat_depth = depth }
+              if (!in_artifacts && depth == 2 && key == "artifacts") { in_artifacts = 1; artifacts_depth = depth }
+              else if (in_artifacts && !in_plat && depth == artifacts_depth + 1 && key == plat) { in_plat = 1; plat_depth = depth }
               expect_val = 0; key = ""
             }
           } else if (c == "}") {
             if (in_plat && depth == plat_depth) in_plat = 0
-            if (in_targets && depth == targets_depth) in_targets = 0
+            if (in_artifacts && depth == artifacts_depth) in_artifacts = 0
             depth--; expect_val = 0; key = ""
           } else if (c == "," || c == "[" || c == "]") {
             expect_val = 0; key = ""
@@ -198,6 +198,7 @@ ACTUAL_SHA=$(calc_sha256 "$PART_FILE")
 [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ] || err "SHA-256 mismatch: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}."
 
 chmod 0755 "$PART_FILE"
+if [ -L "$BIN_PATH" ]; then rm -f "$BIN_PATH"; elif [ -d "$BIN_PATH" ]; then err "Refusing to overwrite directory: ${BIN_PATH}"; fi
 mv -f "$PART_FILE" "$BIN_PATH"
 PART_FILE=""
 [ "$OS" = "darwin" ] && command -v xattr >/dev/null 2>&1 && xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true

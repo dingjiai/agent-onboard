@@ -47,7 +47,6 @@ func PwshExePath(appHome string) string {
 type PwshInstaller struct {
 	AppHome        string
 	State          *state.State
-	UsedByAgent    string
 	MirrorBaseURL  string
 	Mirrors        []string
 	ExpectedSHA256 string

@@ -465,7 +465,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 			if item.origExisted {
 				_ = writeAtomicFn(item.path, item.origData, 0o600)
 			} else {
-				_ = fsutil.RemoveAllWithRetry(item.path)
+				_ = fsutil.RemoveFilePreservingSymlink(item.path)
 			}
 		}
 		rollbackBaks()
@@ -477,7 +477,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 		if f.Delete {
 			if f.OrigExisted {
-				if err := fsutil.RemoveAllWithRetry(f.TargetPath); err != nil {
+				if err := fsutil.RemoveFilePreservingSymlink(f.TargetPath); err != nil {
 					rollbackApplied()
 					return nil, fmt.Errorf(i18n.T("移除配置文件 %s 失败：%w", "failed to remove config file %s: %w"), f.TargetPath, err)
 				}
@@ -690,7 +690,7 @@ func RestoreFiles(req RestoreRequest) error {
 			}
 			retractClaudeApprovedFingerprints(curObj, step.approvedFingerprints)
 			if len(curObj) == 0 {
-				if err := fsutil.RemoveAllWithRetry(step.targetPath); err != nil {
+				if err := fsutil.RemoveFilePreservingSymlink(step.targetPath); err != nil {
 					return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
 				}
 				continue
@@ -799,7 +799,7 @@ func RestoreFiles(req RestoreRequest) error {
 			}
 		}
 
-		if err := fsutil.RemoveAllWithRetry(step.targetPath); err != nil {
+		if err := fsutil.RemoveFilePreservingSymlink(step.targetPath); err != nil {
 			return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
 		}
 		if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(step.targetPath)) == filepath.Join(filepath.Clean(cfgHome), "cache") {

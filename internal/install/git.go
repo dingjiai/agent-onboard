@@ -21,23 +21,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-const (
-	// PinnedGitTag and PinnedGitVersion lock a verified official Git for Windows PortableGit
-	// release (shipping full bin\bash.exe, usr\bin\bash.exe, usr\bin\cygpath.exe, and cmd\git.exe,
-	// unlike MinGit which omits bash.exe) so domestic users never depend on api.github.com.
-	PinnedGitTag         = "v2.56.1.windows.2"
-	PinnedGitVersion     = "2.56.1.2"
-	PinnedGitSHA256AMD64 = "61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391"
-	PinnedGitSHA256ARM64 = "6f417e0941afd7fb2db81ffea2984bb77b8df23e595cb183bc38fb3b6d43e30e"
-	DefaultGitMirrorBase = "https://registry.npmmirror.com/-/binary/git-for-windows"
-)
+const DefaultGitMirrorBase = "https://registry.npmmirror.com/-/binary/git-for-windows"
 
 // DefaultGitMirrors is the global candidate pool of Git for Windows release mirrors.
-var DefaultGitMirrors = []string{
-	"https://github.com/git-for-windows/git/releases/download",
-	"https://registry.npmmirror.com/-/binary/git-for-windows",
-	"https://npmmirror.com/mirrors/git-for-windows",
-}
+var DefaultGitMirrors = catalog.DefaultGitMirrors
 
 var gitVersionProbeTimeout = 10 * time.Second
 
@@ -64,7 +51,6 @@ func GitCmdDir(appHome string) string {
 type GitInstaller struct {
 	AppHome        string
 	State          *state.State
-	UsedByAgent    string
 	MirrorBaseURL  string
 	Mirrors        []string
 	ExpectedSHA256 string
@@ -80,9 +66,9 @@ type GitInstaller struct {
 
 func portableGitAssetForArch(goarch string) (fileName, sha256Hex string) {
 	if goarch == "arm64" {
-		return fmt.Sprintf("PortableGit-%s-arm64.7z.exe", PinnedGitVersion), PinnedGitSHA256ARM64
+		return fmt.Sprintf("PortableGit-%s-arm64.7z.exe", catalog.PinnedGitVersion), catalog.PinnedGitSHA256ARM64
 	}
-	return fmt.Sprintf("PortableGit-%s-64-bit.7z.exe", PinnedGitVersion), PinnedGitSHA256AMD64
+	return fmt.Sprintf("PortableGit-%s-64-bit.7z.exe", catalog.PinnedGitVersion), catalog.PinnedGitSHA256AMD64
 }
 
 // Install downloads, SHA-256 verifies, and silently extracts PortableGit into <AppHome>/runtimes/git,
@@ -123,7 +109,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 	mirrors := resolveMirrors(g.MirrorBaseURL, g.Mirrors, DefaultGitMirrors, DefaultGitMirrorBase)
 	if strings.TrimSpace(g.MirrorBaseURL) == "" && len(g.Mirrors) == 0 && len(mirrors) > 1 {
 		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
-			return fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), PinnedGitTag, assetName)
+			return fmt.Sprintf("%s/%s/%s", strings.TrimRight(base, "/"), catalog.PinnedGitTag, assetName)
 		}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
 	}
 	sfxPath, err := g.downloadArchive(ctx, client, mirrors, assetName, expectedHash, paths.cacheDir)
@@ -215,7 +201,7 @@ func (g *GitInstaller) Install(ctx context.Context) error {
 
 	ver := catalog.NormalizeVersion(gitVer)
 	if ver == "" {
-		ver = PinnedGitVersion
+		ver = catalog.PinnedGitVersion
 	}
 	return recordRuntimeInstallAndPath(runtimeRegistration{
 		AppHome:     paths.appHome,
@@ -239,7 +225,7 @@ func (g *GitInstaller) downloadArchive(
 	sfxPath := filepath.Join(cacheDir, assetName)
 	urls := make([]string, 0, len(mirrors))
 	for _, mirror := range mirrors {
-		urls = append(urls, fmt.Sprintf("%s/%s/%s", mirror, PinnedGitTag, assetName))
+		urls = append(urls, fmt.Sprintf("%s/%s/%s", mirror, catalog.PinnedGitTag, assetName))
 	}
 	if err := download.FetchFileFromMirrors(ctx, client, urls, sfxPath, expectedHash, g.Progress); err != nil {
 		return "", err

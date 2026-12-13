@@ -70,7 +70,6 @@ func TestGitInstallerMirrorFailoverSHA256AndUninstallGC(t *testing.T) {
 	badInst := &GitInstaller{
 		AppHome:        appHome,
 		State:          st,
-		UsedByAgent:    "claude",
 		MirrorBaseURL:  srv.URL + "/tampered",
 		ExpectedSHA256: validSHA,
 		HTTPClient:     srv.Client(),
@@ -90,7 +89,6 @@ func TestGitInstallerMirrorFailoverSHA256AndUninstallGC(t *testing.T) {
 	inst := &GitInstaller{
 		AppHome:        appHome,
 		State:          st,
-		UsedByAgent:    "claude",
 		Mirrors:        []string{srv.URL + "/dead", srv.URL + "/mirror"},
 		ExpectedSHA256: validSHA,
 		HTTPClient:     srv.Client(),

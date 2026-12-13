@@ -297,3 +297,40 @@ func TestAntigravityNonForceRestoreClearsRoutingKeysAndPrepOfficialLogin(t *test
 		}
 	})
 }
+
+func TestAntigravityAdapterMetaAndLookupEnv(t *testing.T) {
+	adapter := NewCLI()
+	meta := adapter.Meta()
+	foundBackup := false
+	for _, d := range meta.ExcludedDirNames {
+		if d == config.BackupDirName {
+			foundBackup = true
+		}
+	}
+	if !foundBackup {
+		t.Fatalf("Meta().ExcludedDirNames missing %q: %v", config.BackupDirName, meta.ExcludedDirNames)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"modelProvider":"gemini"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := adapter.Config(agent.RuntimeDeps{
+		ConfigHomeOverride: dir,
+		LookupEnv: func(k string) string {
+			if k == envKeyAPIKey {
+				return "AIzaSy-from-lookup-env"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("Config(): %v", err)
+	}
+	st, err := w.InspectAuth()
+	if err != nil {
+		t.Fatalf("InspectAuth(): %v", err)
+	}
+	if st.State != config.CredAPIKey || !st.KeyConfigured || st.OAuthPresent {
+		t.Fatalf("expected isolated CredAPIKey from LookupEnv without host keyring leak, got %+v", st)
+	}
+}

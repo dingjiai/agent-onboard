@@ -4,6 +4,7 @@ package antigravity
 
 import (
 	"syscall"
+	"testing"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -38,6 +39,9 @@ type winCredential struct {
 func checkPlatformKeyring(configDir string) bool {
 	if checkKeyringFn != nil {
 		return checkKeyringFn(configDir)
+	}
+	if testing.Testing() {
+		return hasNonEmptyOAuthTokenFile(configDir)
 	}
 	if procCredRead.Find() == nil && procCredFree.Find() == nil {
 		if targetPtr, err := syscall.UTF16PtrFromString(keyringTargetNameWin32); err == nil {

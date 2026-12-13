@@ -330,6 +330,41 @@ func TestTestConfigDirectStageBErrorTriage(t *testing.T) {
 			wantQuota:      true,
 			wantModelCount: 0,
 		},
+		{
+			name:         "200_wrapped_auth_error_hard_fail_even_with_models",
+			modelsStatus: http.StatusOK,
+			modelsBody:   `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:   http.StatusOK,
+			chatBody:     `{"code":401,"msg":"invalid api key"}`,
+			wantErr:      true,
+		},
+		{
+			name:         "400_api_key_not_valid_hard_fail_even_with_models",
+			modelsStatus: http.StatusOK,
+			modelsBody:   `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:   http.StatusBadRequest,
+			chatBody:     `{"error":{"message":"API key not valid. Please pass a valid API key."}}`,
+			wantErr:      true,
+		},
+		{
+			name:         "500_without_models_hard_fail",
+			modelsStatus: http.StatusNotFound,
+			modelsBody:   `{"error":{"message":"not found"}}`,
+			chatStatus:   http.StatusInternalServerError,
+			chatBody:     `{"error":{"message":"internal error"}}`,
+			wantErr:      true,
+		},
+		{
+			name:           "402_chinese_key_quota_not_misclassified_as_auth",
+			modelsStatus:   http.StatusNotFound,
+			modelsBody:     `{"error":{"message":"not found"}}`,
+			chatStatus:     http.StatusPaymentRequired,
+			chatBody:       `{"error":{"message":"密钥余额不足"}}`,
+			wantErr:        false,
+			wantGatewayOK:  true,
+			wantQuota:      true,
+			wantModelCount: 0,
+		},
 	}
 
 	for _, tc := range cases {

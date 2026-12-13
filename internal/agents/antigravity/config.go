@@ -11,12 +11,7 @@ import (
 )
 
 var (
-	_ config.Writer                    = (*AntigravityWriter)(nil)
-	_ config.AuthInspector             = (*AntigravityWriter)(nil)
-	_ config.LiveProfileReader         = (*AntigravityWriter)(nil)
-	_ config.OfficialLoginPreparer     = (*AntigravityWriter)(nil)
-	_ config.OfficialLoginPathProvider = (*AntigravityWriter)(nil)
-	_ config.PresetSyncer              = (*AntigravityWriter)(nil)
+	_ config.Writer = (*AntigravityWriter)(nil)
 
 	checkKeyringFn func(configDir string) bool
 	lookupEnvFn    func(key string) (string, bool)
@@ -38,6 +33,7 @@ func SetTestHooks(
 type AntigravityWriter struct {
 	configDir string
 	backupDir string
+	LookupEnv func(string) string
 }
 
 func NewWriter(configDir string) *AntigravityWriter {
@@ -45,7 +41,22 @@ func NewWriter(configDir string) *AntigravityWriter {
 	if dir == "" {
 		dir, _ = defaultConfigHome()
 	}
-	return &AntigravityWriter{configDir: dir, backupDir: filepath.Join(dir, config.BackupDirName)}
+	return &AntigravityWriter{
+		configDir: dir,
+		backupDir: filepath.Join(dir, config.BackupDirName),
+		LookupEnv: os.Getenv,
+	}
+}
+
+func (w *AntigravityWriter) lookupEnv(key string) string {
+	if lookupEnvFn != nil {
+		v, _ := lookupEnvFn(key)
+		return strings.TrimSpace(v)
+	}
+	if w != nil && w.LookupEnv != nil {
+		return strings.TrimSpace(w.LookupEnv(key))
+	}
+	return strings.TrimSpace(os.Getenv(key))
 }
 
 // DefaultRules returns Antigravity CLI's declarative onboarding & power-up presets.
@@ -288,19 +299,11 @@ func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, err erro
 	if err != nil {
 		return "", "", err
 	}
-	lookup := os.LookupEnv
-	if lookupEnvFn != nil {
-		lookup = lookupEnvFn
-	}
 	if strings.TrimSpace(apiKey) == "" {
-		if v, ok := lookup(envKeyAPIKey); ok {
-			apiKey = strings.TrimSpace(v)
-		}
+		apiKey = w.lookupEnv(envKeyAPIKey)
 	}
 	if strings.TrimSpace(baseURL) == "" {
-		if v, ok := lookup(envKeyBaseURL); ok {
-			baseURL = strings.TrimSpace(v)
-		}
+		baseURL = w.lookupEnv(envKeyBaseURL)
 	}
 	return strings.TrimSpace(apiKey), strings.TrimSpace(baseURL), nil
 }

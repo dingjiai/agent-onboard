@@ -276,6 +276,7 @@ func (e *Engine) withInstanceLockExt(fn func(markUnlinkLock func()) error) error
 		}
 	}()
 
+	e.cleanupStaleOldBinariesBestEffort()
 	err = fn(func() { unlinkOnRelease = true })
 	if err != nil {
 		unlinkOnRelease = false
@@ -599,12 +600,10 @@ func (e *Engine) RunInstallWithOptions(ctx context.Context, opts InstallOptions)
 	if err != nil {
 		return nil, err
 	}
-	e.cleanupStaleOldBinariesBestEffort()
 	return e.setupRunner().RunInstallWithOptions(ctx, a)
 }
 func (e *Engine) RunInstallTarget(ctx context.Context, targetID string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {
-		e.cleanupStaleOldBinariesBestEffort()
 		res, err = e.setupRunner().RunInstallTarget(ctx, targetID)
 		return err
 	})
@@ -612,7 +611,6 @@ func (e *Engine) RunInstallTarget(ctx context.Context, targetID string) (res *In
 }
 func (e *Engine) RunInstallSingleComponent(ctx context.Context, id string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {
-		e.cleanupStaleOldBinariesBestEffort()
 		res, err = e.setupRunner().RunInstallSingleComponent(ctx, id)
 		return err
 	})
@@ -620,7 +618,6 @@ func (e *Engine) RunInstallSingleComponent(ctx context.Context, id string) (res 
 }
 func (e *Engine) RunInstallComponents(ctx context.Context, ids []string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {
-		e.cleanupStaleOldBinariesBestEffort()
 		res, err = e.setupRunner().RunInstallComponents(ctx, ids)
 		return err
 	})
@@ -633,7 +630,6 @@ func (e *Engine) StageSelfUpdate(ctx context.Context, opts UpdateOptions) (res *
 }
 func (e *Engine) CommitSelfUpdate(staged *selfupdate.StagedUpdate) (res *selfupdate.ApplyResult, err error) {
 	err = e.withDefaults(func() error {
-		e.cleanupStaleOldBinariesBestEffort()
 		res, err = e.setupRunner().CommitSelfUpdate(staged)
 		return err
 	})
@@ -641,9 +637,6 @@ func (e *Engine) CommitSelfUpdate(staged *selfupdate.StagedUpdate) (res *selfupd
 }
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	return e.withDefaults(func() error {
-		if !opts.CheckOnly {
-			e.cleanupStaleOldBinariesBestEffort()
-		}
 		return e.setupRunner().RunUpdate(ctx, opts)
 	})
 }

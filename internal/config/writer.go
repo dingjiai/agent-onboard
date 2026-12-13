@@ -128,31 +128,6 @@ type AuthStatus struct {
 	ConflictReason string          `json:"conflict_reason,omitempty"`
 }
 
-// AuthInspector inspects on-disk OAuth/API-key/conflict states without exposing secrets.
-type AuthInspector interface {
-	InspectAuth() (AuthStatus, error)
-}
-
-// OfficialLoginPreparer safely clears conflicting third-party API Key / Base URL fields
-// before official OAuth login while preserving platform baselines.
-type OfficialLoginPreparer interface {
-	PrepareOfficialLogin() (*WriteResult, error)
-}
-
-// OfficialLoginPathProvider optionally reports all file paths that PrepareOfficialLogin
-// may mutate (including files intentionally excluded from TargetPaths/manifest.json such as
-// Codex's auth.json) so callers can capture an in-memory PreLoginSnapshot for rollback.
-type OfficialLoginPathProvider interface {
-	OfficialLoginPaths() []string
-}
-
-// PresetSyncer optionally exposes declarative toggleable presets and applies/retracts them
-// offline with first-touch backup protection without mutating auth credentials.
-type PresetSyncer interface {
-	PresetItems(targetOS, locale string, prefs map[string]bool) []PresetItem
-	ApplyPresets(opts PresetSyncOptions) (*WriteResult, error)
-}
-
 // OfficialLoginSnapshotPaths returns the deduplicated list of paths to snapshot in memory
 // before running PrepareOfficialLogin.
 func OfficialLoginSnapshotPaths(w Writer) []string {
@@ -161,35 +136,21 @@ func OfficialLoginSnapshotPaths(w Writer) []string {
 	}
 	seen := make(map[string]struct{})
 	var out []string
-	add := func(paths []string) {
-		for _, p := range paths {
-			trimmed := strings.TrimSpace(p)
-			if trimmed == "" {
-				continue
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			out = append(out, trimmed)
+	for _, p := range w.OfficialLoginPaths() {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
 		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
 	}
-	if prov, ok := w.(OfficialLoginPathProvider); ok {
-		add(prov.OfficialLoginPaths())
-		return out
-	}
-	add(w.TargetPaths())
 	return out
 }
 
-// LiveProfileReader reads the currently active on-disk API key profile permissively
-// (requiring BaseURL and APIKey, allowing an empty Model) so hand-edited configs can
-// be snapshotted losslessly before switching to official OAuth.
-type LiveProfileReader interface {
-	ReadLiveProfile() (*CurrentConfig, error)
-}
-
-// Writer is the unified 7-method configuration contract implemented per AI coding client.
+// Writer is the unified configuration contract implemented per AI coding client.
 type Writer interface {
 	ClientID() string
 	TargetPaths() []string
@@ -198,6 +159,12 @@ type Writer interface {
 	Write(opts WriteOptions) (*WriteResult, error)
 	Restore(opts RestoreOptions) error
 	ReadCurrent() (*CurrentConfig, error)
+	InspectAuth() (AuthStatus, error)
+	PrepareOfficialLogin() (*WriteResult, error)
+	OfficialLoginPaths() []string
+	PresetItems(targetOS, locale string, prefs map[string]bool) []PresetItem
+	ApplyPresets(opts PresetSyncOptions) (*WriteResult, error)
+	ReadLiveProfile() (*CurrentConfig, error)
 }
 
 // ReadLiveProfile reads the active API key profile from w permissively (requiring BaseURL + APIKey).
@@ -205,14 +172,7 @@ func ReadLiveProfile(w Writer) *CurrentConfig {
 	if w == nil {
 		return nil
 	}
-	if lr, ok := w.(LiveProfileReader); ok {
-		if cfg, err := lr.ReadLiveProfile(); err == nil && cfg != nil &&
-			strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" {
-			return cfg
-		}
-		return nil
-	}
-	if cfg, err := w.ReadCurrent(); err == nil && cfg != nil &&
+	if cfg, err := w.ReadLiveProfile(); err == nil && cfg != nil &&
 		strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" {
 		return cfg
 	}

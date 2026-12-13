@@ -534,44 +534,48 @@ func probeGeminiModels(ctx context.Context, httpClient *http.Client, opts ProbeM
 	endpoint := strings.TrimRight(base, "/") + meta.ModelsProbePath
 	probeRes, proxyCfg, reqErr := DoJSONProbe(ctx, JSONProbeOptions{
 		HTTPClient: httpClient, ProxyConfig: opts.ProxyConfig, Timeout: defaultHTTPTimeout,
-		Method: http.MethodGet, Endpoint: endpoint, Headers: map[string]string{"x-goog-api-key": key}, Secrets: []string{key},
+		Method: http.MethodGet, Endpoint: endpoint, Headers: map[string]string{"x-goog-api-key": key},
+		MaxBodyBytes: 2 << 20, Secrets: []string{key},
 	})
 	if reqErr != nil {
 		return nil, buildConnectError(endpoint, reqErr, key, proxyCfg)
 	}
-	if probeRes.StatusCode != http.StatusOK {
-		if probeRes.StatusCode == http.StatusNotFound || probeRes.StatusCode == http.StatusMethodNotAllowed || probeRes.StatusCode == http.StatusNotImplemented {
-			return &ModelsResult{
-				ResolvedBaseURL: base,
-				URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-				AuthMode:        AuthModeXAPIKey,
-				Models:          nil,
-				SelectedModel:   selectProbeModel(opts, nil, meta.DefaultModel),
-			}, nil
-		}
-		if probeRes.StatusCode == http.StatusUnauthorized || (probeRes.StatusCode == http.StatusForbidden && !IsQuotaLikelyError(probeRes.StatusCode, probeRes.ErrorMessage)) {
-			return nil, buildUnauthorizedError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID)
-		}
-		return nil, ClassifyHTTPError(probeRes.StatusCode, probeRes.ErrorMessage, probeRes.RequestID, HTTPErrorOptions{
-			Endpoint:     endpoint,
-			DefaultFixes: []string{i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta).")},
-		})
-	}
-	models, parseErr := parseGeminiModels(probeRes.Body)
-	if parseErr != nil {
-		return nil, &ui.UserError{
-			Title: i18n.T("服务商返回了无法识别的 Gemini 模型列表", "Provider returned an unrecognized Gemini models list"),
-			Cause: fmt.Sprintf("%s (%s)", endpoint, parseErr.Error()),
-			Fix:   []string{i18n.T("请确认地址为 Gemini 原生接口根路径（如 https://generativelanguage.googleapis.com，无需加 /v1beta）。", "Confirm the URL is a Gemini API root (e.g. https://generativelanguage.googleapis.com without /v1beta).")},
+	degradeToStageB := func() *ModelsResult {
+		return &ModelsResult{
+			ResolvedBaseURL: base,
+			URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
+			AuthMode:        AuthModeXAPIKey,
+			Models:          nil,
+			SelectedModel:   selectProbeModel(opts, nil, meta.DefaultModel),
 		}
 	}
-	return &ModelsResult{
-		ResolvedBaseURL: base,
-		URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
-		AuthMode:        AuthModeXAPIKey,
-		Models:          models,
-		SelectedModel:   selectProbeModel(opts, models, meta.DefaultModel),
-	}, nil
+	status := probeRes.StatusCode
+	switch {
+	case status >= 200 && status < 300:
+		if !probeRes.HasErrorPayload {
+			if models, parseErr := parseGeminiModels(probeRes.Body); parseErr == nil {
+				return &ModelsResult{
+					ResolvedBaseURL: base,
+					URLCorrected:    isBaseURLCorrected(opts.BaseURL, base),
+					AuthMode:        AuthModeXAPIKey,
+					Models:          models,
+					SelectedModel:   selectProbeModel(opts, models, meta.DefaultModel),
+				}, nil
+			}
+		}
+		if probeRes.HasErrorPayload && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)) {
+			return nil, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+		}
+		// 200 SPA HTML or non-auth payload: degrade cleanly to Stage B (:generateContent).
+		return degradeToStageB(), nil
+	case status == http.StatusUnauthorized || (status == http.StatusForbidden && !IsQuotaLikelyError(status, probeRes.ErrorMessage)):
+		return nil, buildUnauthorizedError(status, probeRes.ErrorMessage, probeRes.RequestID)
+	case (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && IsAuthFailureMessage(strings.ToLower(probeRes.ErrorMessage)):
+		return nil, buildUnauthorizedError(http.StatusUnauthorized, probeRes.ErrorMessage, probeRes.RequestID)
+	default:
+		// 404/405/501/402/403-quota/429/5xx: degrade cleanly to Stage B (:generateContent).
+		return degradeToStageB(), nil
+	}
 }
 
 func parseGeminiModels(body []byte) ([]string, error) {
@@ -581,7 +585,7 @@ func parseGeminiModels(body []byte) ([]string, error) {
 			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Models == nil {
 		return nil, errors.New("invalid gemini models payload")
 	}
 	var out []string
@@ -680,6 +684,7 @@ func IsAuthFailureMessage(lowerMsg string) bool {
 	}
 	for _, pat := range []string{
 		"unauthorized", "forbidden", "invalid api key", "incorrect api key",
+		"api key not valid", "api_key_invalid",
 		"invalid token", "missing authorization", "authorization header",
 		"bearer", "x-api-key", "access denied", "authentication",
 		"令牌", "密钥", "鉴权", "认证", "无权限",

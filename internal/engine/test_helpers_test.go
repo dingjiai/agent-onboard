@@ -91,6 +91,26 @@ func (s *stubWarningWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	return nil, errors.New("unused")
 }
 
+func (s *stubWarningWriter) InspectAuth() (config.AuthStatus, error) {
+	return config.AuthStatus{}, nil
+}
+
+func (s *stubWarningWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
+	return &config.WriteResult{}, nil
+}
+
+func (s *stubWarningWriter) OfficialLoginPaths() []string { return s.TargetPaths() }
+
+func (s *stubWarningWriter) PresetItems(string, string, map[string]bool) []config.PresetItem {
+	return nil
+}
+
+func (s *stubWarningWriter) ApplyPresets(config.PresetSyncOptions) (*config.WriteResult, error) {
+	return &config.WriteResult{}, nil
+}
+
+func (s *stubWarningWriter) ReadLiveProfile() (*config.CurrentConfig, error) { return nil, nil }
+
 func inspectBundleZip(t *testing.T, zipPath string) map[string][]byte {
 	t.Helper()
 	zr, err := zip.OpenReader(zipPath)

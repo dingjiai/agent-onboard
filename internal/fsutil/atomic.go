@@ -85,6 +85,50 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// RemoveFilePreservingSymlink removes path, or—when path is a symlink—removes the
+// resolved underlying target file while preserving the symlink itself.
+// Dangling symlinks and non-existent paths are treated as no-ops (nil).
+func RemoveFilePreservingSymlink(path string) error {
+	if path == "" {
+		return nil
+	}
+	lp := fixLongPlatformPath(path)
+	info, err := os.Lstat(lp)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return RemoveAllWithRetry(path)
+	}
+	resolved, err := resolveSymlinkTarget(path)
+	if err != nil {
+		return err
+	}
+	target := fixLongPlatformPath(resolved)
+	if tInfo, sErr := os.Stat(target); sErr == nil {
+		if tInfo.IsDir() {
+			return fmt.Errorf(i18n.T("拒绝删除符号链接指向的目录：%s", "refusing to remove directory referenced by symlink: %s"), resolved)
+		}
+	} else if errors.Is(sErr, os.ErrNotExist) {
+		return nil
+	} else {
+		return sErr
+	}
+	return RetryFileOp(func() error {
+		rErr := os.Remove(target)
+		if errors.Is(rErr, os.ErrNotExist) {
+			return nil
+		}
+		if rErr != nil {
+			clearReadOnlyPath(target)
+		}
+		return rErr
+	})
+}
+
 // SwapFileWithOld atomically swaps srcPath into dstPath by first moving an existing
 // dstPath to dstPath+".old" and rolling back if replacement fails.
 // Callers decide whether to remove the returned backupPath (e.g., Windows self-update

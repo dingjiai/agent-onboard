@@ -166,6 +166,13 @@ $shellBytes = Assert-AsciiNoBomFile -Path $shellInstallScriptPath -Label 'script
 if ([System.Array]::IndexOf($shellBytes, [byte]0x0D) -ge 0) {
     throw "scripts/install.sh must use LF line endings only (found CR byte)."
 }
+$shellScriptText = [System.Text.Encoding]::ASCII.GetString($shellBytes)
+if ($shellScriptText -notmatch "d\.get\('artifacts'\)" -or $shellScriptText -notmatch '\.artifacts\[\$p\]' -or $shellScriptText -notmatch 'key == "artifacts"') {
+    throw "scripts/install.sh must parse top-level 'artifacts' in python3, jq, and awk parsers."
+}
+if ($shellScriptText -match 'd\.get\(''targets''\)|\.targets\[\$p\]|key == "targets"') {
+    throw "scripts/install.sh still references legacy top-level 'targets' key."
+}
 [void](Assert-AsciiNoBomFile -Path $webBuilderPath -Label 'scripts/build-web.ps1')
 [void](Assert-AsciiNoBomFile -Path $publishR2Path -Label 'scripts/publish-r2.ps1')
 if (-not (Test-Path -LiteralPath $workerJsPath)) {
@@ -1271,6 +1278,71 @@ exit /b 0
                 throw "Incomplete manifest artifact entry for $uOS/$a"
             }
         }
+    }
+
+    # Contract test: execute scripts/install.sh's actual python3 / jq / awk parser blocks against generated manifest.json
+    $relManifestPath = Join-Path $relDir 'manifest.json'
+    $shSrc = [System.IO.File]::ReadAllText($shellInstallScriptPath, [System.Text.Encoding]::ASCII)
+    $pyMatch = [regex]::Match($shSrc, "(?s)<<'PYEOF'\n(.*?)\nPYEOF")
+    $jqMatch = [regex]::Match($shSrc, "(?s)jq -r --arg p `"\`$PLATFORM`" '\n(.*?)\n  ' `"\`$MANIFEST_FILE`"")
+    $awkMatch = [regex]::Match($shSrc, "(?s)awk -v plat=`"\`$PLATFORM`" '\n(.*?)\n  ' `"\`$MANIFEST_FILE`"")
+    if (-not $pyMatch.Success -or -not $jqMatch.Success -or -not $awkMatch.Success) {
+        throw "Failed to extract python3/jq/awk manifest parser blocks from scripts/install.sh"
+    }
+    $installShPlatforms = @('darwin/amd64', 'linux/arm64')
+    $parserHits = 0
+
+    $awkExe = (Get-Command awk -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+    if (-not $awkExe) {
+        foreach ($cand in @('C:\Program Files\Git\usr\bin\awk.exe', 'C:\Program Files (x86)\Git\usr\bin\awk.exe')) {
+            if (Test-Path -LiteralPath $cand) { $awkExe = $cand; break }
+        }
+    }
+    if ($awkExe) {
+        $awkFile = Join-Path $tmpDir 'install_sh_parser.awk'
+        [System.IO.File]::WriteAllText($awkFile, $awkMatch.Groups[1].Value, [System.Text.UTF8Encoding]::new($false))
+        foreach ($plat in $installShPlatforms) {
+            $exp = $relManifest.artifacts.$plat
+            $lines = @(& $awkExe -v "plat=$plat" -f $awkFile $relManifestPath)
+            if ($LASTEXITCODE -ne 0 -or $lines.Count -lt 3 -or $lines[0] -ne $relManifest.version -or $lines[1] -ne $exp.url -or $lines[2] -ne $exp.sha256.ToLowerInvariant()) {
+                throw "install.sh awk parser contract failed for ${plat}: got=$($lines -join '|')"
+            }
+        }
+        $parserHits++
+    }
+
+    $pyExe = $null
+    foreach ($cmdName in @('python3', 'python')) {
+        $found = Get-Command $cmdName -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+        if ($found -and ($found -notmatch 'WindowsApps\\python3?\.exe$')) { $pyExe = $found; break }
+    }
+    if ($pyExe) {
+        $pyFile = Join-Path $tmpDir 'install_sh_parser.py'
+        [System.IO.File]::WriteAllText($pyFile, $pyMatch.Groups[1].Value, [System.Text.UTF8Encoding]::new($false))
+        foreach ($plat in $installShPlatforms) {
+            $exp = $relManifest.artifacts.$plat
+            $lines = @(& $pyExe $pyFile $relManifestPath $plat)
+            if ($LASTEXITCODE -ne 0 -or $lines.Count -lt 3 -or $lines[0] -ne $relManifest.version -or $lines[1] -ne $exp.url -or $lines[2] -ne $exp.sha256.ToLowerInvariant()) {
+                throw "install.sh python3 parser contract failed for ${plat}: got=$($lines -join '|')"
+            }
+        }
+        $parserHits++
+    }
+
+    $jqExe = (Get-Command jq -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+    if ($jqExe) {
+        $jqExpr = $jqMatch.Groups[1].Value.Trim()
+        foreach ($plat in $installShPlatforms) {
+            $exp = $relManifest.artifacts.$plat
+            $lines = @(& $jqExe -r --arg p $plat $jqExpr $relManifestPath)
+            if ($LASTEXITCODE -ne 0 -or $lines.Count -lt 3 -or $lines[0] -ne $relManifest.version -or $lines[1] -ne $exp.url -or $lines[2] -ne $exp.sha256.ToLowerInvariant()) {
+                throw "install.sh jq parser contract failed for ${plat}: got=$($lines -join '|')"
+            }
+        }
+        $parserHits++
+    }
+    if ($parserHits -eq 0) {
+        throw "No awk/python3/jq runtime found to execute install.sh manifest contract test."
     }
 
     # ========================================================================

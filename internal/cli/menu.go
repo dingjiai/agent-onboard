@@ -216,11 +216,7 @@ func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (bool, error)
 		case "2":
 			return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID, Relogin: true})
 		default:
-			if _, swErr := eng.ActivateOfficialAuth(ctx, targetID); swErr != nil {
-				return false, swErr
-			}
-			eng.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号。", "Saved your API Key and switched to the local %s official account.", adapter.Meta().DisplayName))
-			return false, nil
+			return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID})
 		}
 	}
 	return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID})

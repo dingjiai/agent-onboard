@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,27 @@ func TestUnixUserPathStorePreservesExistingUserContentOnLinux(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(home, ".profile")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected empty .profile to be removed after Set(\"\")")
+	}
+}
+
+func TestSyncUnixRCFencePreservesPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode bits are not enforced on Windows")
+	}
+	home := t.TempDir()
+	zshrc := filepath.Join(home, ".zshrc")
+	if err := os.WriteFile(zshrc, []byte("export FOO=bar\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := unixUserPathStore{HomeDir: home, ShellEnv: "/bin/zsh", GOOS: "darwin"}
+	if err := store.Set("/opt/ao/bin"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	info, err := os.Stat(zshrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected .zshrc mode 0600 preserved, got %04o", info.Mode().Perm())
 	}
 }

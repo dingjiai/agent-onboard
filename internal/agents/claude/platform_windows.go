@@ -11,7 +11,7 @@ func SetKeychainTestHook(fn func(configDir string) bool) func() {
 	return func() { checkKeychainFn = orig }
 }
 
-func checkPlatformKeychain(configDir string) bool {
+func checkPlatformKeychain(configDir string, _ func(string) string) bool {
 	if checkKeychainFn != nil {
 		return checkKeychainFn(configDir)
 	}

@@ -109,11 +109,7 @@ func (r *Runner) InspectAuth(adapter agent.Adapter) (config.AuthStatus, bool) {
 	if err != nil || w == nil {
 		return config.AuthStatus{}, false
 	}
-	insp, ok := w.(config.AuthInspector)
-	if !ok {
-		return config.AuthStatus{}, false
-	}
-	st, err := insp.InspectAuth()
+	st, err := w.InspectAuth()
 	if err != nil {
 		return config.AuthStatus{}, false
 	}
@@ -139,11 +135,7 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 		if wErr != nil {
 			return wErr
 		}
-		insp, ok := writer.(config.AuthInspector)
-		if !ok {
-			return &ui.UserError{Title: i18n.Tf("%s 暂不支持官方账号切换", "%s does not support official account switching", meta.DisplayName), Cause: i18n.T("当前适配器未实现凭证状态检查接口。", "The adapter does not implement AuthInspector.")}
-		}
-		st, aErr := insp.InspectAuth()
+		st, aErr := writer.InspectAuth()
 		if aErr != nil {
 			return aErr
 		}
@@ -159,61 +151,55 @@ func (r *Runner) ActivateOfficialAuthWithWorkspace(_ context.Context, adapter ag
 			return sErr
 		}
 		res.SavedToVault = saved
-		if prep, ok := writer.(config.OfficialLoginPreparer); ok {
-			prepRes, pErr := prep.PrepareOfficialLogin()
+		prepRes, pErr := writer.PrepareOfficialLogin()
+		if pErr != nil {
+			return pErr
+		}
+		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+			res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
+			res.Warnings = append(res.Warnings, prepRes.Warnings...)
+			if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
+				return err
+			}
+		}
+		stCfg, stErr := r.loadOrRecoverState()
+		if stErr != nil {
+			return stErr
+		}
+		if stCfg != nil {
+			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
+				TargetOS:     r.targetOS(),
+				Locale:       i18n.Current(),
+				WorkspaceDir: strings.TrimSpace(workspaceDir),
+				Prefs:        stCfg.ScopePresetPrefs(scope),
+				Managed:      stCfg.ScopeManagedPresets(scope),
+			})
 			if pErr != nil {
 				return pErr
 			}
-			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-				res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
-				res.Warnings = append(res.Warnings, prepRes.Warnings...)
-				if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
-					return err
+			if pRes != nil && len(pRes.WrittenPaths) > 0 {
+				res.PresetsApplied = true
+				if res.BackupDir == "" {
+					res.BackupDir = pRes.BackupDir
 				}
-			}
-		}
-		if ws := strings.TrimSpace(workspaceDir); ws != "" {
-			if ps, ok := writer.(config.PresetSyncer); ok {
-				stCfg, stErr := r.loadOrRecoverState()
-				if stErr != nil {
-					return stErr
-				}
-				if stCfg != nil {
-					pRes, pErr := ps.ApplyPresets(config.PresetSyncOptions{
-						TargetOS:     r.targetOS(),
-						Locale:       i18n.Current(),
-						WorkspaceDir: ws,
-						Prefs:        stCfg.ScopePresetPrefs(scope),
-						Managed:      stCfg.ScopeManagedPresets(scope),
-					})
-					if pErr != nil {
-						return pErr
+				res.Warnings = append(res.Warnings, pRes.Warnings...)
+				prevManaged := stCfg.ScopeManagedPresets(scope)
+				stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+				stateChanged := !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope))
+				if pRes.BackupDir != "" {
+					if recordTargetBackupMeta(stCfg, adapter, deps, pRes.BackupDir) {
+						stateChanged = true
 					}
-					if pRes != nil && len(pRes.WrittenPaths) > 0 {
-						res.PresetsApplied = true
-						if res.BackupDir == "" {
-							res.BackupDir = pRes.BackupDir
-						}
-						res.Warnings = append(res.Warnings, pRes.Warnings...)
-						prevManaged := stCfg.ScopeManagedPresets(scope)
-						stCfg.SetScopeManagedPresets(scope, pRes.ManagedPresets)
-						stateChanged := !slices.Equal(prevManaged, stCfg.ScopeManagedPresets(scope))
-						if pRes.BackupDir != "" {
-							if recordTargetBackupMeta(stCfg, adapter, deps, pRes.BackupDir) {
-								stateChanged = true
-							}
-						}
-						if stateChanged {
-							if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
-								return saveErr
-							}
-						}
+				}
+				if stateChanged {
+					if saveErr := state.Save(r.AppHome, stCfg); saveErr != nil {
+						return saveErr
 					}
 				}
 			}
 		}
 		res.AuthStatus = st
-		if updated, uErr := insp.InspectAuth(); uErr == nil {
+		if updated, uErr := writer.InspectAuth(); uErr == nil {
 			res.AuthStatus = updated
 		}
 		return nil
@@ -287,10 +273,8 @@ func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter age
 				}
 			}
 		}
-		if insp, ok := writer.(config.AuthInspector); ok {
-			if authSt, aErr := insp.InspectAuth(); aErr == nil {
-				res.AuthStatus = authSt
-			}
+		if authSt, aErr := writer.InspectAuth(); aErr == nil {
+			res.AuthStatus = authSt
 		}
 		return nil
 	}); err != nil {
@@ -322,11 +306,6 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			return sErr
 		}
 		out.SavedToVault = saved
-		prep, hasPrep := writer.(config.OfficialLoginPreparer)
-		ps, hasPresets := writer.(config.PresetSyncer)
-		if !hasPrep && !hasPresets {
-			return nil
-		}
 		bDir := strings.TrimSpace(writer.BackupDir())
 		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}, scope: scope}
 		if stSnap, stErr := r.loadOrRecoverState(); stErr == nil && stSnap != nil {
@@ -356,50 +335,77 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				}
 			}
 		}
-		if hasPrep {
-			prepRes, pErr := prep.PrepareOfficialLogin()
+		prepRes, pErr := writer.PrepareOfficialLogin()
+		if pErr != nil {
+			return pErr
+		}
+		if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
+			out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
+			out.Warnings = append(out.Warnings, prepRes.Warnings...)
+			if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
+				return err
+			}
+		}
+		st, stErr := r.loadOrRecoverState()
+		if stErr != nil {
+			return stErr
+		}
+		if st != nil {
+			// Record target paths (e.g. ~/.claude.json) that did not exist prior to
+			// ApplyPresets so RollbackOfficialLogin removes newly created orphan files
+			// without ever whole-file overwriting a pre-existing runtime state file.
+			preAbsent := make([]string, 0, len(writer.TargetPaths()))
+			for _, tp := range writer.TargetPaths() {
+				if strings.TrimSpace(tp) == "" {
+					continue
+				}
+				alreadyTracked := false
+				for _, snapT := range curSnap.targets {
+					if fsutil.SamePath(snapT.path, tp) {
+						alreadyTracked = true
+						break
+					}
+				}
+				if alreadyTracked {
+					continue
+				}
+				if _, sErr := os.Stat(tp); os.IsNotExist(sErr) {
+					preAbsent = append(preAbsent, tp)
+				}
+			}
+			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
+				TargetOS:     r.targetOS(),
+				Locale:       i18n.Current(),
+				WorkspaceDir: strings.TrimSpace(workspaceDir),
+				Prefs:        st.ScopePresetPrefs(scope),
+				Managed:      st.ScopeManagedPresets(scope),
+			})
 			if pErr != nil {
 				return pErr
 			}
-			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
-				out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
-				out.Warnings = append(out.Warnings, prepRes.Warnings...)
-				if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
-					return err
+			if pRes != nil && len(pRes.WrittenPaths) > 0 {
+				for _, wp := range pRes.WrittenPaths {
+					for _, absent := range preAbsent {
+						if fsutil.SamePath(wp, absent) {
+							curSnap.targets = append(curSnap.targets, fileSnap{path: wp, existed: false})
+							break
+						}
+					}
 				}
-			}
-		}
-		if hasPresets {
-			st, stErr := r.loadOrRecoverState()
-			if stErr != nil {
-				return stErr
-			}
-			if st != nil {
-				pRes, pErr := ps.ApplyPresets(config.PresetSyncOptions{
-					TargetOS:     r.targetOS(),
-					Locale:       i18n.Current(),
-					WorkspaceDir: strings.TrimSpace(workspaceDir),
-					Prefs:        st.ScopePresetPrefs(scope),
-					Managed:      st.ScopeManagedPresets(scope),
-				})
-				if pErr != nil {
-					return pErr
+				out.PresetsApplied = true
+				out.Warnings = append(out.Warnings, pRes.Warnings...)
+				if out.Snapshot == nil {
+					out.Snapshot = curSnap
 				}
-				if pRes != nil && len(pRes.WrittenPaths) > 0 {
-					out.PresetsApplied = true
-					if out.Snapshot == nil {
-						out.Snapshot = curSnap
-					}
-					if out.BackupDir == "" {
-						out.BackupDir = pRes.BackupDir
-					}
-					st.SetScopeManagedPresets(scope, pRes.ManagedPresets)
-					if pRes.BackupDir != "" {
-						recordTargetBackupMeta(st, adapter, deps, pRes.BackupDir)
-					}
-					if saveErr := state.Save(r.AppHome, st); saveErr != nil {
-						return saveErr
-					}
+				if out.BackupDir == "" {
+					out.BackupDir = pRes.BackupDir
+				}
+				st.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+				if pRes.BackupDir != "" {
+					recordTargetBackupMeta(st, adapter, deps, pRes.BackupDir)
+				}
+				if saveErr := state.Save(r.AppHome, st); saveErr != nil {
+					return saveErr
 				}
 			}
 		}
@@ -420,7 +426,7 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 			if t.existed {
 				_ = fsutil.AtomicWriteFile(t.path, t.data, 0o600)
 			} else {
-				_ = fsutil.RemoveAllWithRetry(t.path)
+				_ = fsutil.RemoveFilePreservingSymlink(t.path)
 				if strings.EqualFold(filepath.Base(filepath.Dir(t.path)), "cache") {
 					_ = os.Remove(filepath.Dir(t.path))
 				}

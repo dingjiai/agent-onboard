@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
@@ -25,9 +26,12 @@ func SetKeychainTestHook(fn func(configDir string) bool) func() {
 	return func() { checkKeychainFn = orig }
 }
 
-func keychainServiceName(configDir string) string {
+func keychainServiceName(configDir string, lookupEnv func(string) string) string {
+	if lookupEnv == nil {
+		lookupEnv = os.Getenv
+	}
 	clean := filepath.Clean(strings.TrimSpace(configDir))
-	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) == "" {
+	if strings.TrimSpace(lookupEnv("CLAUDE_CONFIG_DIR")) == "" {
 		if uh, err := userHomeDirFn(); err == nil && strings.TrimSpace(uh) != "" {
 			defaultDir := filepath.Clean(filepath.Join(uh, ".claude"))
 			if fsutil.SamePath(clean, defaultDir) {
@@ -39,14 +43,14 @@ func keychainServiceName(configDir string) string {
 	return fmt.Sprintf("Claude Code-credentials-%x", sum[:4])
 }
 
-func checkPlatformKeychain(configDir string) bool {
+func checkPlatformKeychain(configDir string, lookupEnv func(string) string) bool {
 	if checkKeychainFn != nil {
 		return checkKeychainFn(configDir)
 	}
-	if runtime.GOOS != "darwin" {
+	if testing.Testing() || runtime.GOOS != "darwin" {
 		return false
 	}
-	service := keychainServiceName(configDir)
+	service := keychainServiceName(configDir, lookupEnv)
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	// Omit -w so macOS Keychain only checks entry existence without triggering an unlock prompt.

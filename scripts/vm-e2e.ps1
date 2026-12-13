@@ -794,12 +794,16 @@ http.createServer((req, res) => {
     fs.appendFileSync(logFile, `[SPY] ${req.method} ${req.url} anthVer=${anthVer || "-"} auth=${safeAuth || "-"} x-api-key=${safeXKey || "-"}\n`);
 
     if (req.url === "/v1/models") {
-      if (auth !== "Bearer " + codexKey) {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: { message: "bad codex key" } }));
+      if (auth === "Bearer " + codexKey) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ data: [{ id: "gpt-5.4-codex" }] }));
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ data: [{ id: "gpt-5.4-codex" }] }));
+      if (anthVer && auth === "Bearer " + claudeKey && xApiKey === "") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5" }] }));
+      }
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "bad api key" } }));
     }
 
     if (req.url === "/v1/responses") {
@@ -822,17 +826,8 @@ http.createServer((req, res) => {
       return res.end(JSON.stringify({ id: "resp_multi", object: "response", output_text: "CODEX_VERIFY_OK" }));
     }
 
-    if (req.url === "/v1/messages/count_tokens") {
-      if (!anthVer || xApiKey !== claudeKey || auth !== "") {
-        res.writeHead(401, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: { message: "missing API key" } }));
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ input_tokens: 8 }));
-    }
-
     if (req.url === "/v1/messages") {
-      if (!anthVer || xApiKey !== claudeKey || auth !== "") {
+      if (!anthVer || auth !== "Bearer " + claudeKey || xApiKey !== "") {
         res.writeHead(401, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "missing API key" } }));
       }
@@ -1028,7 +1023,7 @@ try {
     & $exe configure --agent claude --base-url 'http://127.0.0.1:18997' --model 'claude-sonnet-4-5' --yes
     if ($LASTEXITCODE -ne 0) { throw "configure --agent claude 失败" }
     $spyBeforeVerify = if (Test-Path -LiteralPath $spyLog) { Get-Content $spyLog -Raw } else { '' }
-    if ($spyBeforeVerify -match 'POST /v1/messages') {
+    if ($spyBeforeVerify -match 'POST /v1/messages|MATCHED_CLAUDE_KEY') {
         throw "离线 configure --agent claude 竟然发起了网络请求：$spyBeforeVerify"
     }
 
@@ -1036,14 +1031,17 @@ try {
     if ($claudeSettings.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18997') {
         throw "Claude ANTHROPIC_BASE_URL 原样写入异常：$($claudeSettings.env.ANTHROPIC_BASE_URL)"
     }
-    if ($claudeSettings.env.ANTHROPIC_MODEL -ne 'claude-sonnet-4-5') {
-        throw "Claude ANTHROPIC_MODEL 异常：$($claudeSettings.env.ANTHROPIC_MODEL)"
+    if ($claudeSettings.model -ne 'claude-sonnet-4-5') {
+        throw "Claude 顶层 model 异常：$($claudeSettings.model)"
     }
-    if ($claudeSettings.env.ANTHROPIC_API_KEY -ne $claudeKey) {
-        throw "Claude 应固定写入 ANTHROPIC_API_KEY（x-api-key），实际配置：$($claudeSettings.env | ConvertTo-Json -Compress)"
+    if ($claudeSettings.env.PSObject.Properties.Name -contains 'ANTHROPIC_MODEL') {
+        throw "Claude env 不应再写入旧版 ANTHROPIC_MODEL！"
     }
-    if ($claudeSettings.env.PSObject.Properties.Name -contains 'ANTHROPIC_AUTH_TOKEN') {
-        throw "写入 ANTHROPIC_API_KEY 时不应同时残留 ANTHROPIC_AUTH_TOKEN！"
+    if ($claudeSettings.env.ANTHROPIC_AUTH_TOKEN -ne $claudeKey) {
+        throw "Claude 非官方中转应默认写入 ANTHROPIC_AUTH_TOKEN（Bearer），实际配置：$($claudeSettings.env | ConvertTo-Json -Compress)"
+    }
+    if ($claudeSettings.env.PSObject.Properties.Name -contains 'ANTHROPIC_API_KEY') {
+        throw "写入 ANTHROPIC_AUTH_TOKEN 时不应同时残留 ANTHROPIC_API_KEY！"
     }
     $claudeState = ([System.IO.File]::ReadAllText($claudeStatePath, $utf8NoBom)) | ConvertFrom-Json
     if ($claudeState.hasCompletedOnboarding -ne $true) {
@@ -1062,8 +1060,8 @@ try {
     Assert-CleanBundle -ZipPath $configuredZip -ForbiddenSubstrings @($codexKey, $claudeKey)
 
     $spyText = Get-Content $spyLog -Raw
-    if ($spyText -notmatch 'POST /v1/messages/count_tokens anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages/count_tokens 免费校验：$spyText" }
-    if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01') { throw "Spy 未记录 Claude /v1/messages 验活：$spyText" }
+    if ($spyText -notmatch 'GET /v1/models anthVer=2023-06-01 auth=Bearer MATCHED_CLAUDE_KEY x-api-key=-') { throw "Spy 未记录 Claude GET /v1/models Bearer 探测：$spyText" }
+    if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01 auth=Bearer MATCHED_CLAUDE_KEY x-api-key=-') { throw "Spy 未记录 Claude POST /v1/messages Bearer 验活：$spyText" }
     Write-Output "[OK] Claude Code install (shared Node) + configure + verify + redacted bundle passed."
 
     Write-Output ">>> STEP 4: AMBIGUOUS UNINSTALL FAIL-CLOSED"

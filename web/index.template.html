@@ -88,7 +88,7 @@
           "name": "How do I completely uninstall and restore my original configs and PATH?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Run 'agent-onboard uninstall --all' or '--target <id>' (codex-cli, codex-app, claude-cli, antigravity-cli, node, git, pwsh, wt, self). Install and uninstall touch zero user config files; dynamic required-dependency protection preserves shared Node.js while referenced, managed recommended components can be removed individually anytime, and first-touch .bak backups plus user PATH are restored cleanly."
+            "text": "Run 'agent-onboard uninstall --target <id>' (codex-cli, codex-app, claude-cli, antigravity-cli, node, git, pwsh, wt, self) or '--all'. Single-target uninstall removes only the binary and managed PATH without touching user configs or the vault; dynamic required-dependency protection preserves shared Node.js while referenced, and 'uninstall --all' (or '--target self' when no other managed components remain) cleanly restores first-touch .bak backups and user PATH."
           }
         }
       ]
@@ -559,7 +559,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq6Q">如何彻底卸载并还原原始配置与环境变量？</summary>
-          <p data-i18n="faq6A">执行 agent-onboard uninstall --all 或 --target &lt;id&gt;（支持 codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt / self）。安装与卸载全程零触碰用户配置文件；工具通过动态必装依赖保护共享 Node.js，推荐组件随时可单卸，并自动还原首次修改前的 .bak 原始配置与用户 PATH。</p>
+          <p data-i18n="faq6A">执行 agent-onboard uninstall --target &lt;id&gt;（支持 codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt / self）或 --all。单项卸载仅移除程序与受管 PATH、零触碰用户配置文件与保险箱；工具通过动态必装依赖保护共享 Node.js，推荐组件随时可单卸；执行 uninstall --all（或无其他受管组件时的 --target self）可自动还原首次修改前的 .bak 原始配置并恢复用户 PATH。</p>
         </details>
       </div>
     </section>
@@ -623,7 +623,7 @@ details.faq-item p {
     faq5Q: 'Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?',
     faq5A: 'Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. Switching to Official OAuth via the GUI or agent-onboard login automatically snapshots your active API Key into a local private vault, enabling <10ms lossless one-click switching between Official OAuth and API Key without re-entering keys or re-logging in.',
     faq6Q: 'How do I completely uninstall and restore original configs and PATH?',
-    faq6A: 'Run agent-onboard uninstall --all or --target <id> (codex-cli, codex-app, claude-cli, antigravity-cli, node, git, pwsh, wt, self). Install and uninstall touch zero user config files; dynamic required-dependency protection preserves shared Node.js while referenced, managed recommended components can be removed individually anytime, and first-touch .bak backups plus user PATH are reverted cleanly.',
+    faq6A: 'Run agent-onboard uninstall --target <id> (codex-cli, codex-app, claude-cli, antigravity-cli, node, git, pwsh, wt, self) or --all. Single-target uninstall removes only the binary and managed PATH without touching user configs or the vault; dynamic required-dependency protection preserves shared Node.js while referenced, and uninstall --all (or --target self when no other managed components remain) cleanly restores first-touch .bak backups and user PATH.',
     altTitle: 'Fallback Script Entries',
     altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
     altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',

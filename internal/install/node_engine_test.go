@@ -165,7 +165,6 @@ func TestNodeInstallerRespectsRequiredEngine(t *testing.T) {
 		inst := &NodeInstaller{
 			AppHome:        appHome,
 			State:          st,
-			UsedByAgent:    "codex",
 			MirrorBaseURL:  srv.URL,
 			HTTPClient:     srv.Client(),
 			PathStore:      &memPathStore{},

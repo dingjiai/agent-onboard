@@ -986,8 +986,7 @@
   const renderAdvModelChips = (tg = currentTargetObj()) => {
     const chipsBox = $('advModelChips');
     if (!chipsBox) return;
-    const gid = tg ? (tg.group_id || tg.target_id) : '';
-    if (gid !== 'codex' && gid !== 'claude') {
+    if (!tg) {
       chipsBox.hidden = true;
       chipsBox.innerHTML = '';
       updateActiveSlotHighlight(tg);
@@ -1076,8 +1075,7 @@
       state.activeModelSlot = 'inpModel';
       $('selAuthMode').value = defaultClaudeAuthMode($('inpBaseURL').value.trim());
       state.dirty = true;
-      const gid = tg ? (tg.group_id || tg.target_id) : '';
-      if (gid === 'codex' || gid === 'claude') {
+      if (tg) {
         delete state.probedModelsByScope[scopeOf(tg)];
         renderAdvModelChips(tg);
       }

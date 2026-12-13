@@ -37,7 +37,6 @@ var nodeVersionProbeTimeout = 10 * time.Second
 type NodeInstaller struct {
 	AppHome        string
 	State          *state.State
-	UsedByAgent    string
 	MirrorBaseURL  string
 	Mirrors        []string
 	HTTPClient     *http.Client
