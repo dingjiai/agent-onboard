@@ -113,7 +113,14 @@
   });
   $('btnBackMain').addEventListener('click', () => setView('main'));
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.view === 'maint' && !state.busy && !$('diagDialog').open && !$('auditDialog').open && !$('compDetailDialog').open && !$('uninstallDialog').open && !$('uninstallConfirmDialog').open && !$('envQueueDialog').open && !$('advConfigDialog').open) {
+    if (e.key !== 'Escape') return;
+    if ($('diagDialog').open || $('auditDialog').open || $('compDetailDialog').open || $('uninstallDialog').open || $('uninstallConfirmDialog').open || $('envQueueDialog').open || $('advConfigDialog').open) return;
+    if (state.logOpen) {
+      e.preventDefault();
+      setLogOpen(false);
+      return;
+    }
+    if (state.view === 'maint' && !state.busy) {
       e.preventDefault();
       setView('main');
     }
@@ -145,16 +152,17 @@
 
   const scopeOf = (tg) => tg?.auth_scope || tg?.target_id || '';
   const groupLabel = (tg) => tg?.group_name || tg?.display_name || tg?.target_id || '';
-  const targetTabLabel = (tg) => {
-    const name = tg?.display_name || tg?.target_id || '';
-    if (tg?.kind === 'cli' && !name.toLowerCase().endsWith('cli')) {
-      return `${name} CLI`;
-    }
-    return name;
-  };
+  const targetTabLabel = (tg) => (tg?.kind === 'app' ? t('env.targetApp') : t('env.targetCLI'));
 
   const updateLogToggleLabel = () => {
     $('btnToggleLog').textContent = state.logOpen ? t('log.hide') : t('log.show');
+    $('btnToggleLog').classList.toggle('is-active', state.logOpen);
+  };
+  const setLogOpen = (open) => {
+    state.logOpen = Boolean(open);
+    $('logDrawer').hidden = !state.logOpen;
+    updateLogToggleLabel();
+    if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
   };
 
   let statusClearTimer = null;
@@ -174,21 +182,13 @@
     $('drawerText').textContent = text || (kind === 'ok' ? '' : t('status.ready'));
     const dot = $('drawerDot');
     dot.className = 'status-dot' + (kind === 'busy' ? ' busy' : kind === 'warn' ? ' warn' : kind === 'err' ? ' err' : '');
-    if (openLog) {
-      state.logOpen = true;
-      $('logBox').hidden = false;
-      $('logBox').scrollTop = $('logBox').scrollHeight;
-    }
-    updateLogToggleLabel();
+    if (openLog) setLogOpen(true);
+    else updateLogToggleLabel();
     if (kind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
   };
 
-  $('btnToggleLog').addEventListener('click', () => {
-    state.logOpen = !state.logOpen;
-    $('logBox').hidden = !state.logOpen;
-    updateLogToggleLabel();
-    if (state.logOpen) $('logBox').scrollTop = $('logBox').scrollHeight;
-  });
+  $('btnToggleLog').addEventListener('click', () => setLogOpen(!state.logOpen));
+  $('btnCloseLog').addEventListener('click', () => setLogOpen(false));
 
   const setBtnLoading = (btn, label) => {
     if (!btn) return;
@@ -236,7 +236,7 @@
     const locked = busy || exiting;
     state.busy = locked;
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
     ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'chkAuditLongCtx'].forEach((id) => {
@@ -290,27 +290,49 @@
     return span;
   };
 
-  const makeCompPill = ({ name, installed, meetsMin = true, updateAvailable = false, title = '', onClick }) => {
-    const pill = document.createElement('button');
-    pill.type = 'button';
-    pill.className = 'rec-pill';
-    if (!installed || !meetsMin) {
-      pill.classList.add('badge-update');
-      pill.textContent = `? ${name}`;
-    } else if (updateAvailable) {
-      pill.classList.add('badge-update');
-      pill.textContent = `↑ ${name}`;
-    } else {
-      pill.classList.add('badge-ok');
-      pill.textContent = `✓ ${name}`;
-    }
-    pill.disabled = state.busy;
-    pill.title = title || name;
-    pill.addEventListener('click', onClick);
-    return pill;
-  };
-
   const normalizeVer = (v) => String(v || '').trim().replace(/^[vV]+/, '');
+
+  const makeCompChip = ({ name, version = '', showVersion = false, optional = false, installed, meetsMin = true, updateAvailable = false, title = '', onClick }) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'env-chip';
+    const verClean = normalizeVer(version);
+    const appendVer = () => {
+      if (!showVersion || !installed || !verClean) return;
+      const vSpan = document.createElement('span');
+      vSpan.className = 'env-chip-ver';
+      vSpan.textContent = `v${verClean}`;
+      chip.appendChild(vSpan);
+    };
+    if (!installed && optional) {
+      chip.classList.add('is-optional-missing');
+      chip.textContent = `+ ${name}`;
+    } else if (!installed || !meetsMin) {
+      chip.classList.add('is-warn');
+      const dot = document.createElement('span');
+      dot.className = 'env-chip-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot, document.createTextNode(name));
+      appendVer();
+    } else if (updateAvailable) {
+      chip.classList.add('is-warn');
+      chip.appendChild(document.createTextNode(`↑ ${name}`));
+      appendVer();
+    } else {
+      chip.classList.add('is-ok');
+      const dot = document.createElement('span');
+      dot.className = 'env-chip-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot, document.createTextNode(name));
+      appendVer();
+    }
+    chip.disabled = state.busy;
+    const tipParts = [title || name];
+    if (installed && verClean) tipParts.push(`v${verClean}`);
+    chip.title = tipParts.join(' · ');
+    chip.addEventListener('click', onClick);
+    return chip;
+  };
 
   const brandIconSVG = (gid) => {
     if (gid === 'codex') {
@@ -328,12 +350,10 @@
   const renderTargetTabs = (groups, grp, tg) => {
     const tabList = $('groupTabs');
     tabList.innerHTML = '';
-    $('agentPanel').classList.toggle('is-first-tab', groups[0].id === grp.id);
-    $('agentPanel').classList.toggle('is-last-tab', groups[groups.length - 1].id === grp.id);
     for (const g of groups) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'folder-tab';
+      btn.className = 'agent-tab';
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', g.id === grp.id ? 'true' : 'false');
       btn.title = g.name;
@@ -361,21 +381,25 @@
 
     const targetRow = $('targetRow');
     targetRow.innerHTML = '';
+    const isSingleTarget = grp.targets.length <= 1;
     for (const item of grp.targets) {
       const b = document.createElement('button');
-      b.className = 'sub-pill' + (item.target_id === tg.target_id ? ' is-active' : '');
+      b.type = 'button';
+      b.className = 'sub-pill' + (item.target_id === tg.target_id ? ' is-active' : '') + (isSingleTarget ? ' is-static' : '');
       b.textContent = targetTabLabel(item);
       b.disabled = state.busy;
-      b.addEventListener('click', () => {
-        if (state.busy || tg.target_id === item.target_id) return;
-        const prevScope = scopeOf(tg);
-        state.activeTargetByGroup[grp.id] = item.target_id;
-        if (scopeOf(item) !== prevScope) {
-          state.dirty = false;
-          state.slotsTouched = false;
-        }
-        render();
-      });
+      if (!isSingleTarget) {
+        b.addEventListener('click', () => {
+          if (state.busy || tg.target_id === item.target_id) return;
+          const prevScope = scopeOf(tg);
+          state.activeTargetByGroup[grp.id] = item.target_id;
+          if (scopeOf(item) !== prevScope) {
+            state.dirty = false;
+            state.slotsTouched = false;
+          }
+          render();
+        });
+      }
       targetRow.appendChild(b);
     }
 
@@ -390,15 +414,33 @@
   };
 
   const renderEnvCard = (tg) => {
+    const cliBox = $('clientBadges');
+    cliBox.innerHTML = '';
+    cliBox.appendChild(makeCompChip({
+      name: tg.display_name,
+      version: tg.version || '',
+      showVersion: true,
+      installed: Boolean(tg.installed),
+      meetsMin: true,
+      updateAvailable: Boolean(tg.update_available),
+      title: tg.short_desc || tg.display_name,
+      onClick: () => openCompDetailDialog('main', tg.target_id),
+    }));
+
     const reqBox = $('reqDepBadges');
     reqBox.innerHTML = '';
     const reqDeps = tg.required_deps || [];
     if (!reqDeps.length) {
-      reqBox.appendChild(makeBadge(t('env.noDeps'), 'outline'));
+      const none = document.createElement('span');
+      none.className = 'env-no-deps';
+      none.textContent = t('env.noDeps');
+      reqBox.appendChild(none);
     } else {
       for (const d of reqDeps) {
-        reqBox.appendChild(makeCompPill({
+        reqBox.appendChild(makeCompChip({
           name: d.name,
+          version: d.version || '',
+          showVersion: true,
           installed: Boolean(d.installed),
           meetsMin: Boolean(d.meets_min),
           updateAvailable: Boolean(d.update_available),
@@ -415,8 +457,11 @@
     if (recDeps.length > 0) {
       recRow.hidden = false;
       for (const d of recDeps) {
-        recBox.appendChild(makeCompPill({
+        recBox.appendChild(makeCompChip({
           name: d.name,
+          version: d.version || '',
+          showVersion: false,
+          optional: true,
           installed: Boolean(d.installed),
           meetsMin: true,
           updateAvailable: Boolean(d.update_available),
@@ -428,19 +473,8 @@
       recRow.hidden = true;
     }
 
-    const cliBox = $('clientBadges');
-    cliBox.innerHTML = '';
-    cliBox.appendChild(makeCompPill({
-      name: tg.display_name,
-      installed: Boolean(tg.installed),
-      meetsMin: true,
-      updateAvailable: Boolean(tg.update_available),
-      title: tg.short_desc || tg.display_name,
-      onClick: () => openCompDetailDialog('main', tg.target_id),
-    }));
-
     const envBtn = $('btnEnvAction');
-    envBtn.className = 'btn hdr-pill';
+    envBtn.className = 'btn env-action-btn';
     delete envBtn.dataset.variant;
     const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
     if (envState === 'missing') {
@@ -453,9 +487,12 @@
       envBtn.disabled = state.busy;
     } else {
       const allConfirmed = Boolean(tg.confirmed_latest) && reqDeps.every((d) => !d.managed || Boolean(d.confirmed_latest));
-      envBtn.textContent = t(allConfirmed ? 'env.upToDate' : 'env.installedBtn');
-      envBtn.dataset.variant = 'outline';
-      envBtn.classList.add('btn-installed');
+      envBtn.className = 'env-action-btn is-ready';
+      envBtn.textContent = '';
+      const dot = document.createElement('span');
+      dot.className = 'env-ready-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      envBtn.append(dot, document.createTextNode(t(allConfirmed ? 'env.upToDate' : 'env.ready')));
       envBtn.disabled = true;
     }
   };
@@ -467,27 +504,28 @@
     const hasAPIKey = Boolean(tg.key_configured) || hasVaultKey;
     const hasOAuth = Boolean(tg.oauth_configured);
 
-    const oauthPill = $('pillOAuthStatus');
-    oauthPill.className = 'rec-pill hdr-pill';
-    if (credState === 'conflict') {
-      oauthPill.classList.add('badge-update');
-      oauthPill.textContent = t('cfg.oauthPillConflict');
-      oauthPill.title = tg.conflict_reason || '';
-    } else if (hasOAuth) {
-      oauthPill.classList.add('badge-ok');
-      oauthPill.textContent = t('cfg.oauthPillOk');
-      oauthPill.title = '';
-    } else {
-      oauthPill.classList.add('badge-update');
-      oauthPill.textContent = t('cfg.oauthPillMissing');
-      oauthPill.title = '';
-    }
-    oauthPill.disabled = state.busy;
-
-    const keyPill = $('pillKeyStatus');
-    keyPill.className = 'rec-pill hdr-pill ' + (hasAPIKey ? 'badge-ok' : 'badge-update');
-    keyPill.textContent = t(hasAPIKey ? 'cfg.keyPillOk' : 'cfg.keyPillMissing');
-    keyPill.disabled = state.busy;
+    const setTabIndicator = (dotEl, tagEl, tabBtn, isActiveCred, isConflict, isStandby, conflictTitle = '') => {
+      dotEl.className = 'auth-dot ' + (isActiveCred ? 'is-active-cred' : isConflict ? 'is-conflict' : isStandby ? 'is-standby' : 'is-empty');
+      if (isActiveCred) {
+        tagEl.textContent = t('auth.badgeActive');
+        tagEl.className = 'auth-tag is-ok';
+        tagEl.hidden = false;
+        tabBtn.title = '';
+      } else if (isConflict) {
+        tagEl.textContent = t('auth.badgeConflict');
+        tagEl.className = 'auth-tag is-conflict';
+        tagEl.hidden = false;
+        tabBtn.title = conflictTitle;
+      } else {
+        tagEl.hidden = true;
+        tagEl.textContent = '';
+        tabBtn.title = '';
+      }
+    };
+    const oauthTabBtn = $('authModeSeg').querySelector('[data-auth-tab="oauth"]');
+    const apiKeyTabBtn = $('authModeSeg').querySelector('[data-auth-tab="apikey"]');
+    setTabIndicator($('dotOAuth'), $('tagOAuth'), oauthTabBtn, credState === 'official_oauth', credState === 'conflict', hasOAuth, tg.conflict_reason || '');
+    setTabIndicator($('dotAPIKey'), $('tagAPIKey'), apiKeyTabBtn, credState === 'api_key', credState === 'conflict', hasAPIKey, tg.conflict_reason || '');
 
     const prevCredState = state.prevCredStateByScope[scope];
     if (!state.authTabByScope[scope]) {
@@ -535,11 +573,6 @@
     if (useOAuthBtn) {
       useOAuthBtn.hidden = !(hasOAuth && credState !== 'official_oauth');
       useOAuthBtn.disabled = state.busy;
-    }
-    const useAPIKeyBtn = $('btnUseAPIKey');
-    if (useAPIKeyBtn) {
-      useAPIKeyBtn.hidden = !(hasAPIKey && credState !== 'api_key' && !state.dirty);
-      useAPIKeyBtn.disabled = state.busy;
     }
 
     $('btnSaveCfg').textContent = t('cfg.saveBtn');
@@ -729,39 +762,37 @@
   };
   const updateLaunchButton = (tg = currentTargetObj()) => {
     const launchBtn = $('btnLaunchClient');
-    const mainEl = $('launchBtnMain');
-    const dirEl = $('launchBtnDir');
+    const wsBar = $('wsBar');
+    const wsDirText = $('wsDirText');
     const pickBtn = $('btnPickWorkspace');
-    if (!launchBtn || !mainEl) return;
+    if (!launchBtn) return;
     if (!tg) {
       launchBtn.disabled = true;
-      mainEl.textContent = t('cfg.launchDefault');
+      launchBtn.textContent = t('cfg.launchDefault');
       launchBtn.title = '';
-      if (dirEl) dirEl.hidden = true;
-      if (pickBtn) pickBtn.hidden = true;
+      if (wsBar) wsBar.hidden = true;
       return;
     }
     const isCLI = tg.kind === 'cli';
     const wsDir = state.summary?.workspace_dir || '';
     const text = t('cfg.openPrefix', { name: tg.display_name });
-    mainEl.textContent = text;
+    launchBtn.textContent = text;
     const canOpen = Boolean(tg.can_launch);
     launchBtn.disabled = state.busy || !canOpen;
     launchBtn.title = canOpen
       ? (isCLI && wsDir ? `${text}\n${wsDir}` : text)
       : t('cfg.installFirst', { name: tg.display_name });
 
-    if (dirEl) {
+    if (wsBar) {
       if (isCLI && wsDir) {
-        dirEl.textContent = `📁 ${wsDir}`;
-        dirEl.title = wsDir;
-        dirEl.hidden = false;
+        wsDirText.textContent = wsDir;
+        wsDirText.title = wsDir;
+        wsBar.hidden = false;
       } else {
-        dirEl.hidden = true;
+        wsBar.hidden = true;
       }
     }
     if (pickBtn) {
-      pickBtn.hidden = !isCLI;
       pickBtn.disabled = state.busy;
       pickBtn.title = wsDir ? t('ws.pickTitleWithDir', { dir: wsDir }) : t('ws.pickTitle');
     }
@@ -862,35 +893,43 @@
       || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer')
       || hasCustomPresets(tg);
   };
+  const syncSaveBtnState = (tg = currentTargetObj()) => {
+    const credState = tg?.credential_state || ((tg?.configured && tg?.key_configured) ? 'api_key' : 'unconfigured');
+    const hasAPIKey = Boolean(tg?.key_configured) || Boolean(tg?.saved_profile?.has_key);
+    const useAPIKeyBtn = $('btnUseAPIKey');
+    if (useAPIKeyBtn) {
+      useAPIKeyBtn.hidden = !(hasAPIKey && credState !== 'api_key' && !state.dirty);
+      useAPIKeyBtn.disabled = state.busy;
+    }
+    const saveBtn = $('btnSaveCfg');
+    if (saveBtn) {
+      const makePrimary = !hasAPIKey || state.dirty;
+      if (makePrimary) delete saveBtn.dataset.variant;
+      else saveBtn.dataset.variant = 'outline';
+    }
+  };
+
   const updateAdvButton = (tg = currentTargetObj()) => {
     const checked = hasAdvConfig(tg);
     const btn = $('btnAdvOptions');
-    if (btn) btn.classList.toggle('is-checked', checked);
-    const chk = $('advChkIcon');
-    if (chk) chk.textContent = checked ? '✓' : '';
+    if (btn) btn.classList.toggle('is-customized', checked);
+    const tag = $('advCustomTag');
+    if (tag) {
+      tag.textContent = checked ? ` · ${t('cfg.advCustomized')}` : '';
+      tag.hidden = !checked;
+    }
     const oauthBtn = $('btnOAuthAdvOptions');
     if (oauthBtn) {
       const oauthChecked = hasCustomPresets(tg);
-      oauthBtn.classList.toggle('is-checked', oauthChecked);
-      const ochk = oauthBtn.querySelector('.adv-chk');
-      if (ochk) ochk.textContent = oauthChecked ? '✓' : '';
+      oauthBtn.classList.toggle('is-customized', oauthChecked);
+      const otag = $('oauthAdvCustomTag');
+      if (otag) {
+        otag.textContent = oauthChecked ? ` · ${t('cfg.advCustomized')}` : '';
+        otag.hidden = !oauthChecked;
+      }
     }
-    const useAPIKeyBtn = $('btnUseAPIKey');
-    if (useAPIKeyBtn && state.dirty) useAPIKeyBtn.hidden = true;
+    syncSaveBtnState(tg);
   };
-
-  $('pillOAuthStatus').addEventListener('click', () => {
-    const tg = currentTargetObj();
-    if (!tg || state.busy) return;
-    state.authTabByScope[scopeOf(tg)] = 'oauth';
-    render();
-  });
-  $('pillKeyStatus').addEventListener('click', () => {
-    const tg = currentTargetObj();
-    if (!tg || state.busy) return;
-    state.authTabByScope[scopeOf(tg)] = 'apikey';
-    render();
-  });
 
   const savePresetsOnlyAction = async (tg, presets) => {
     const lbl = groupLabel(tg);
@@ -1562,7 +1601,7 @@
     $('btnAuditZoom').textContent = '⤢';
     if (isNative) {
       postNative('window_audit');
-    } else if (window.outerWidth <= 560 && window.outerHeight <= 640) {
+    } else if (window.outerWidth <= 600 && window.outerHeight <= 680) {
       state.auditAppOrigSize = [window.outerWidth, window.outerHeight];
       try { window.resizeTo(1040, 760); } catch (_) {}
     }

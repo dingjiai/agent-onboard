@@ -941,9 +941,11 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	// 0. Verify indexHTML exposes workbench DOM IDs and excludes removed network card.
 	html := string(indexHTML)
 	for _, reqID := range []string{
-		`id="regConflictBar"`, `id="btnCopyRegCmd"`,
+		`id="agentNav"`, `id="regConflictBar"`, `id="btnCopyRegCmd"`,
 		`id="authModeSeg"`, `id="btnOfficialLogin"`,
-		`id="btnLaunchClient"`, `id="pillOAuthStatus"`, `id="pillKeyStatus"`, `id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
+		`id="btnLaunchClient"`, `id="wsBar"`, `id="wsDirText"`,
+		`id="logDrawer"`, `id="btnCloseLog"`,
+		`id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
 			t.Fatalf("index.html missing expected element %s", reqID)
@@ -953,6 +955,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		`id="netCard"`, `id="btnNetProbe"`, `id="btnSaveNet"`,
 		`id="btnActivateOfficial"`, `id="btnActivateAPIKey"`, `id="btnRecoverAPIKey"`,
 		`id="savedVaultRow"`, `id="oauthRecoverNote"`,
+		`id="pillOAuthStatus"`, `id="pillKeyStatus"`,
 	} {
 		if strings.Contains(html, removedID) {
 			t.Fatalf("index.html must not contain removed element %s", removedID)
@@ -1263,11 +1266,9 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"auth.useOAuthBtn",
 		"auth.useAPIKeyBtn",
 		"/api/auth/activate",
-		"agent-folder-panel",
-		"folder-tab",
+		"agent-nav",
+		"agent-tab",
 		"brandIconSVG",
-		"is-first-tab",
-		"is-last-tab",
 		"ao-codex-grad",
 		"#D97757",
 		"id=\"envQueueDialog\"",
@@ -1275,18 +1276,19 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"id=\"btnAdvOptions\"",
 		"id=\"btnOAuthAdvOptions\"",
 		"hasAdvConfig",
+		"syncSaveBtnState",
 		"scheduleStatusFade",
-		"envBtn.className = 'btn hdr-pill'",
+		"env-action-btn is-ready",
+		"env-chip",
+		"is-optional-missing",
 		"id=\"btnPickWorkspace\"",
 		"id=\"btnResetWorkspace\"",
-		"id=\"launchBtnMain\"",
-		"id=\"launchBtnDir\"",
+		"id=\"wsBar\"",
+		"id=\"wsDirText\"",
+		"id=\"logDrawer\"",
+		"id=\"btnCloseLog\"",
 		"saveConfigAction",
 		"cfg.advSave",
-		"用官方账号打开 {name} ↗",
-		"用 API Key 打开 {name} ↗",
-		"Open {name} with Official Account ↗",
-		"Open {name} with API Key ↗",
 		"id=\"compDetailTargetVerLabel\"",
 		"comp.bundledVerLabel",
 		"comp.latestUnavailable",
@@ -1342,6 +1344,17 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"auth.oauthDescClaude",
 		"cfg.modelPlaceholderCodex",
 		"cfg.modelPlaceholderClaude",
+		"agent-folder-panel",
+		"folder-tab",
+		"is-first-tab",
+		"is-last-tab",
+		"rec-pill",
+		"hdr-pill",
+		"adv-chk",
+		`id="pillOAuthStatus"`,
+		`id="pillKeyStatus"`,
+		"cfg.launchOAuth",
+		"cfg.launchAPIKey",
 	} {
 		if strings.Contains(allAssets, forbidden) {
 			t.Fatalf("GUI static assets must not contain legacy/forbidden string %q", forbidden)

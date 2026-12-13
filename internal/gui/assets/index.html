@@ -13,7 +13,7 @@
     <div class="title-drag" id="dragRegion">
       <span class="brand-mark" aria-hidden="true"><svg width="15" height="15" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none"><g stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><path d="M38.2 161.4L49.7 197.5L145.9 197.5C181.2 202.3 208.7 169.9 217.8 139.1C158.6 151.1 98.4 157.0 38.2 161.4Z"/><path d="M96.4 156.4L96.4 52.2C124.8 69.8 149.4 96.9 156.4 130.4C135.9 130.7 115.6 134.6 96.4 141.3"/></g><circle cx="167.4" cy="169.1" r="8.7" fill="currentColor"/></svg></span>
       <span class="title-name">agent-onboard</span>
-      <span class="badge" data-variant="secondary" id="verBadge">...</span>
+      <span class="ver-text" id="verBadge">...</span>
       <button class="btn" data-size="xs" id="btnRestartUpdate" hidden></button>
     </div>
     <div class="win-ctrls">
@@ -29,104 +29,98 @@
       <button class="btn" data-variant="outline" data-size="sm" id="btnBootRetry" data-i18n="boot.retry" hidden>重试</button>
     </div>
     <section class="view" id="mainView" hidden>
-      <div class="folder-tabs-row">
-        <div role="tablist" class="folder-tabs" id="groupTabs"></div>
-      </div>
+      <nav class="agent-nav" id="agentNav">
+        <div role="tablist" class="agent-tabs" id="groupTabs"></div>
+      </nav>
 
-      <div class="agent-folder-panel" id="agentPanel">
-      <div class="sub-seg" id="targetRow"></div>
+      <div class="main-content">
+        <div class="reg-bar" id="regConflictBar" hidden>
+          <span class="reg-bar-text" id="regConflictText"></span>
+          <button class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" style="flex-shrink:0" data-i18n="reg.copyBtn">复制清理命令</button>
+        </div>
 
-      <div class="reg-bar" id="regConflictBar" hidden>
-        <span class="reg-bar-text" id="regConflictText"></span>
-        <button class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" style="flex-shrink:0" data-i18n="reg.copyBtn">复制清理命令</button>
-      </div>
-
-      <div class="card compact-card" data-size="sm">
-        <header class="row-between">
-          <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="env.title">运行环境</h2>
-          <button class="btn hdr-pill" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
-        </header>
-        <section style="display:flex;flex-direction:column;gap:3px">
-          <div class="env-line" id="reqDepRow">
-            <span class="env-k" data-i18n="env.requiredDeps">必装依赖</span>
-            <div class="row-wrap" id="reqDepBadges"></div>
-          </div>
-          <div class="env-line" id="recDepRow" hidden>
-            <span class="env-k" data-i18n="env.recommendedDeps">推荐依赖</span>
-            <div class="row-wrap" id="recDepBadges"></div>
-          </div>
-          <div class="env-line">
-            <span class="env-k" data-i18n="env.client">主程序</span>
-            <div class="row-wrap" id="clientBadges"></div>
-          </div>
-        </section>
-      </div>
-
-      <div class="card compact-card" data-size="sm">
-        <header style="display:flex;flex-direction:column;gap:4px">
-          <div class="row-between">
-            <h2 class="card-title" style="font-size:13.5px;margin:0" data-i18n="cfg.title">登录认证</h2>
-            <div class="row-wrap" style="gap:4px">
-              <button type="button" class="rec-pill hdr-pill" id="pillOAuthStatus"></button>
-              <button type="button" class="rec-pill hdr-pill" id="pillKeyStatus"></button>
+        <div class="card compact-card" data-size="sm">
+          <header class="row-between">
+            <div class="card-title-group">
+              <h2 class="card-title" data-i18n="env.title">运行环境</h2>
+              <div class="sub-seg target-seg" id="targetRow"></div>
             </div>
-          </div>
-          <div class="sub-seg" id="authModeSeg">
-            <button type="button" class="sub-pill" data-auth-tab="oauth" data-i18n="auth.tabOAuth">官方账号登录</button>
-            <button type="button" class="sub-pill" data-auth-tab="apikey" data-i18n="auth.tabAPIKey">API Key 接入</button>
-          </div>
-        </header>
-        <section id="authOAuthPane" class="auth-pane" hidden>
-          <div style="display:flex;flex-direction:column;gap:4px">
-            <div class="muted-xs" id="oauthDesc"></div>
-            <div class="diag-banner ok" id="oauthActiveNote" style="padding:4px 8px;font-size:11px;line-height:1.35" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
-            <div class="oauth-note" id="oauthConflictNote" hidden></div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:5px">
-            <div class="auth-row">
-              <span class="env-k" data-i18n="cfg.advLabel">高级选项</span>
-              <button type="button" class="btn adv-opt-btn" data-variant="outline" data-size="sm" id="btnOAuthAdvOptions"><span class="adv-chk" aria-hidden="true"></span><span data-i18n="cfg.advBtn">高级选项</span></button>
+            <button type="button" class="btn env-action-btn" data-size="sm" id="btnEnvAction" data-i18n="env.oneClickInstall">一键下载</button>
+          </header>
+          <section class="env-rows">
+            <div class="env-line">
+              <span class="env-k" data-i18n="env.client">主程序</span>
+              <div class="row-wrap" id="clientBadges"></div>
             </div>
-            <div class="row-between" style="gap:6px">
-              <label class="dev-code-chk" id="deviceAuthWrap" title="启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关" data-i18n-title="auth.deviceAuthTitle" hidden>
-                <input class="input" type="checkbox" id="chkDeviceAuth">
-                <span data-i18n="auth.deviceAuthLabel">设备码</span>
-              </label>
-              <button type="button" class="btn" data-size="sm" id="btnUseOAuth" style="flex:1" hidden data-i18n="auth.useOAuthBtn">启用官方账号</button>
-              <button class="btn" data-size="sm" id="btnOfficialLogin" style="flex:1" data-i18n="auth.loginBtn">官方账号登录</button>
+            <div class="env-line" id="reqDepRow">
+              <span class="env-k" data-i18n="env.requiredDeps">必装依赖</span>
+              <div class="row-wrap" id="reqDepBadges"></div>
             </div>
-          </div>
-        </section>
-        <section id="authAPIKeyPane" class="auth-pane">
-          <div class="auth-row">
-            <label class="env-k" for="inpBaseURL">Base URL</label>
-            <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
-          </div>
-          <div class="auth-row">
-            <label class="env-k" for="inpAPIKey">API Key</label>
-            <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
-          </div>
-          <div class="auth-row">
-            <span class="env-k" data-i18n="cfg.advLabel">高级选项</span>
-            <button type="button" class="btn adv-opt-btn" data-variant="outline" data-size="sm" id="btnAdvOptions"><span class="adv-chk" id="advChkIcon" aria-hidden="true"></span><span data-i18n="cfg.advBtn">高级选项</span></button>
-          </div>
-          <div class="row-between" style="gap:6px">
-            <button class="btn" data-variant="outline" data-size="sm" id="btnTestConn" style="flex:1" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
-            <button type="button" class="btn" data-size="sm" id="btnUseAPIKey" style="flex:1" hidden data-i18n="auth.useAPIKeyBtn">启用 API Key</button>
-            <button class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" style="flex:1" data-i18n="cfg.saveBtn">保存配置</button>
-          </div>
-        </section>
-      </div>
+            <div class="env-line" id="recDepRow" hidden>
+              <span class="env-k" data-i18n="env.recommendedDeps">推荐依赖</span>
+              <div class="row-wrap" id="recDepBadges"></div>
+            </div>
+          </section>
+        </div>
 
-      <div class="launch-footer">
-        <button class="btn launch-btn" id="btnLaunchClient">
-          <span class="launch-main" id="launchBtnMain" data-i18n="cfg.launchDefault">打开客户端</span>
-          <span class="launch-dir" id="launchBtnDir" hidden></span>
-        </button>
-        <button type="button" class="btn launch-pick-btn" data-variant="outline" id="btnPickWorkspace" title="选择项目启动目录" aria-label="选择项目启动目录" data-i18n-title="ws.pickTitle" data-i18n-aria="ws.pickTitle" hidden>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-        </button>
-      </div>
+        <div class="card compact-card" data-size="sm">
+          <header class="row-between">
+            <h2 class="card-title" data-i18n="cfg.title">登录认证</h2>
+            <div class="sub-seg auth-seg" id="authModeSeg">
+              <button type="button" class="sub-pill auth-tab" data-auth-tab="oauth"><span class="auth-dot" id="dotOAuth" aria-hidden="true"></span><span data-i18n="auth.tabOAuth">官方账号</span><span class="auth-tag" id="tagOAuth" hidden></span></button>
+              <button type="button" class="sub-pill auth-tab" data-auth-tab="apikey"><span class="auth-dot" id="dotAPIKey" aria-hidden="true"></span><span data-i18n="auth.tabAPIKey">API Key</span><span class="auth-tag" id="tagAPIKey" hidden></span></button>
+            </div>
+          </header>
+          <section id="authOAuthPane" class="auth-pane" hidden>
+            <div class="auth-oauth-body">
+              <div class="muted-xs" id="oauthDesc"></div>
+              <div class="diag-banner ok" id="oauthActiveNote" style="padding:4px 8px;font-size:11px;line-height:1.35" hidden data-i18n="auth.oauthActiveNote">✓ 当前已使用官方账号登录，可随时切回或重新登录其他账号。</div>
+              <div class="oauth-note" id="oauthConflictNote" hidden></div>
+            </div>
+            <div class="auth-footer">
+              <button type="button" class="adv-ghost-btn" id="btnOAuthAdvOptions"><span data-i18n="cfg.advBtn">高级选项</span><span class="adv-custom-tag" id="oauthAdvCustomTag" hidden></span></button>
+              <div class="auth-actions">
+                <label class="dev-code-chk" id="deviceAuthWrap" title="启用设备码登录 (--device-auth)，需先在 ChatGPT 账号安全设置中开启设备码登录开关" data-i18n-title="auth.deviceAuthTitle" hidden>
+                  <input class="input" type="checkbox" id="chkDeviceAuth">
+                  <span data-i18n="auth.deviceAuthLabel">设备码</span>
+                </label>
+                <button type="button" class="btn" data-size="sm" id="btnUseOAuth" hidden data-i18n="auth.useOAuthBtn">启用官方账号</button>
+                <button type="button" class="btn" data-size="sm" id="btnOfficialLogin" data-i18n="auth.loginBtn">官方账号登录</button>
+              </div>
+            </div>
+          </section>
+          <section id="authAPIKeyPane" class="auth-pane">
+            <div class="auth-fields">
+              <div class="auth-row">
+                <label class="env-k" for="inpBaseURL">Base URL</label>
+                <input class="input" id="inpBaseURL" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1">
+              </div>
+              <div class="auth-row">
+                <label class="env-k" for="inpAPIKey">API Key</label>
+                <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
+              </div>
+            </div>
+            <div class="auth-footer">
+              <button type="button" class="adv-ghost-btn" id="btnAdvOptions"><span data-i18n="cfg.advBtn">高级选项</span><span class="adv-custom-tag" id="advCustomTag" hidden></span></button>
+              <div class="auth-actions">
+                <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnTestConn" title="纯内存检测接口连通性、模型列表与对话回复（不修改本地配置）" data-i18n="cfg.testBtn" data-i18n-title="cfg.testTitle">⚡ 检测</button>
+                <button type="button" class="btn" data-size="sm" id="btnUseAPIKey" hidden data-i18n="auth.useAPIKeyBtn">启用 API Key</button>
+                <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnSaveCfg" data-i18n="cfg.saveBtn">保存配置</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="launch-footer">
+          <div class="ws-bar" id="wsBar" hidden>
+            <span class="ws-bar-info">
+              <span class="ws-bar-lbl" data-i18n="ws.dirLabel">启动目录：</span>
+              <span class="ws-dir-text" id="wsDirText" data-allow-copy></span>
+            </span>
+            <button type="button" class="ws-change-btn" id="btnPickWorkspace" title="选择项目启动目录" aria-label="选择项目启动目录" data-i18n="ws.changeBtn" data-i18n-title="ws.pickTitle" data-i18n-aria="ws.pickTitle">更换目录</button>
+          </div>
+          <button type="button" class="btn launch-btn" id="btnLaunchClient" data-i18n="cfg.launchDefault">打开客户端</button>
+        </div>
       </div>
     </section>
 
@@ -203,7 +197,13 @@
         <button class="log-toggle-btn" id="btnToggleLog" data-i18n="log.show">查看日志 ▴</button>
       </div>
     </div>
-    <pre class="log-box" id="logBox" data-allow-copy hidden></pre>
+    <div class="log-drawer" id="logDrawer" hidden>
+      <div class="log-drawer-head">
+        <span class="log-drawer-title" data-i18n="log.title">运行日志</span>
+        <button type="button" class="log-close-btn" id="btnCloseLog" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
+      </div>
+      <pre class="log-box" id="logBox" data-allow-copy></pre>
+    </div>
   </section>
 </div>
 

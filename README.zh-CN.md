@@ -28,7 +28,7 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`460×540` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Antigravity`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
+| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`490×560` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），顶部三助手全称平铺导航（`Codex` / `Claude Code` / `Antigravity`）+ 卡片内联双端切换，内置浮层日志抽屉；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
 | **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`；Antigravity CLI **零 Node.js 依赖**）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、原生二进制 **Antigravity CLI**（`agy`，SHA-512 强校验）与 **Codex App 桌面端**。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
@@ -143,7 +143,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI 错误恢复与退出延迟自删钩子
 internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
-  gui/                     本地回环鉴权原生 WebView2 图形工作台（双行常驻导航、推荐依赖弹窗、Edge --app 兜底 + SSE 实时日志）
+  gui/                     本地回环鉴权原生 WebView2 图形工作台（顶部三助手平铺导航、卡片内联双端切换、浮层日志抽屉、Edge --app 兜底 + SSE 实时日志）
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
   engine/                  单轨 catalog 驱动编排门面，将职责正交下沉至 5 个独立子包
   inspect/                 只读环境检测、版本/更新检查、doctor 诊断与脱敏诊断包导出

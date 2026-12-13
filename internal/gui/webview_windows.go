@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	nativeLogicalWidth  = 460
-	nativeLogicalHeight = 540
+	nativeLogicalWidth  = 490
+	nativeLogicalHeight = 560
 	auditLogicalWidth   = 1020
 	auditLogicalHeight  = 720
 	nativeWindowClass   = "AgentOnboardWebView2Window"

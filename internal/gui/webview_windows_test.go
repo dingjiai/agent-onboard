@@ -32,7 +32,7 @@ func TestGUIInstanceLockAcquireConflictAndRestartRelease(t *testing.T) {
 func TestComputeExpandedWindowRect(t *testing.T) {
 	t.Run("desktop_1080p_100pct_audit_and_max", func(t *testing.T) {
 		work := winRect{Left: 0, Top: 0, Right: 1920, Bottom: 1032}
-		cur := winRect{Left: 730, Top: 246, Right: 1190, Bottom: 786} // centered 460x540
+		cur := winRect{Left: 715, Top: 236, Right: 1205, Bottom: 796} // centered 490x560
 
 		x, y, w, h := computeExpandedWindowRect(cur, work, 96, false)
 		if w != 1020 || h != 720 {
