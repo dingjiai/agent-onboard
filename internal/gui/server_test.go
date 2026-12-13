@@ -945,7 +945,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 		`id="authModeSeg"`, `id="btnOfficialLogin"`,
 		`id="btnLaunchClient"`, `id="wsBar"`, `id="wsDirText"`,
 		`id="logDrawer"`, `id="btnCloseLog"`,
-		`id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnSaveCfg"`,
+		`id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnToggleKeyVis"`, `id="btnSaveCfg"`,
 	} {
 		if !strings.Contains(html, reqID) {
 			t.Fatalf("index.html missing expected element %s", reqID)
@@ -1611,16 +1611,19 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 	}
 }
 
-func TestGUIProfileKeyRemovedAndZeroInspectLeak(t *testing.T) {
+func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 	srv, mockURL, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	postJSON := func(ep string, payload any) (int, string, map[string]any) {
+	postRaw := func(ep string, body []byte, token, origin string) (int, http.Header, string, map[string]any) {
 		t.Helper()
-		b, _ := json.Marshal(payload)
-		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(b))
-		req.Header.Set(sessionHeaderName, srv.Token())
-		req.Header.Set("Origin", srv.BaseURL())
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+ep, bytes.NewReader(body))
+		if token != "" {
+			req.Header.Set(sessionHeaderName, token)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
@@ -1630,23 +1633,60 @@ func TestGUIProfileKeyRemovedAndZeroInspectLeak(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		var out map[string]any
 		_ = json.Unmarshal(raw, &out)
-		return resp.StatusCode, string(raw), out
+		return resp.StatusCode, resp.Header, string(raw), out
 	}
 
-	// 1. /api/profile/key endpoint must be completely removed (404).
-	if st, raw, _ := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"}); st != http.StatusNotFound {
-		t.Fatalf("expected 404 for removed /api/profile/key, got %d: %s", st, raw)
+	postJSON := func(ep string, payload any) (int, http.Header, string, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		return postRaw(ep, b, srv.Token(), srv.BaseURL())
 	}
 
-	// 2. Configure a secret key, then verify GET /api/inspect and logHub contain ZERO plaintext secret.
+	// 1. Unauthenticated request must return 401.
+	if st, _, raw, _ := postRaw("/api/profile/key", []byte(`{"target_id":"codex-cli"}`), "", srv.BaseURL()); st != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d: %s", st, raw)
+	}
+
+	// 2. Authenticated request with evil Origin must return 403.
+	if st, _, raw, _ := postRaw("/api/profile/key", []byte(`{"target_id":"codex-cli"}`), srv.Token(), "http://evil.example.com"); st != http.StatusForbidden {
+		t.Fatalf("expected 403 for bad Origin, got %d: %s", st, raw)
+	}
+
+	// 3. Missing/empty target_id must return 400.
+	if st, _, raw, _ := postJSON("/api/profile/key", map[string]any{"target_id": "  "}); st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty target_id, got %d: %s", st, raw)
+	}
+
+	// 4. Unknown JSON field must return 400.
+	if st, _, raw, _ := postRaw("/api/profile/key", []byte(`{"target_id":"codex-cli","extra":1}`), srv.Token(), srv.BaseURL()); st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown field, got %d: %s", st, raw)
+	}
+
+	// 5. Before configuring, authorized reveal returns 200 with found=false and empty api_key.
+	if st, hdr, raw, out := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"}); st != http.StatusOK || out["ok"] != true || out["found"] != false || out["api_key"] != "" {
+		t.Fatalf("expected 200 found=false before configure, got %d: %s", st, raw)
+	} else if !strings.Contains(hdr.Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected Cache-Control: no-store, got %q", hdr.Get("Cache-Control"))
+	}
+
+	// 6. Configure a secret key, then verify authorized on-demand reveal returns plaintext,
+	//    while GET /api/inspect and logHub contain ZERO plaintext secret.
 	secretKey := "sk-reveal-test-998877665544"
-	_, rawCfg, cfgOut := postJSON("/api/configure", map[string]any{
+	_, _, rawCfg, cfgOut := postJSON("/api/configure", map[string]any{
 		"target_id": "codex-cli",
 		"base_url":  mockURL + "/v1",
 		"api_key":   secretKey,
 	})
 	if cfgOut["ok"] != true {
 		t.Fatalf("configure failed: %s", rawCfg)
+	}
+
+	st, hdr, rawKey, keyOut := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"})
+	if st != http.StatusOK || keyOut["ok"] != true || keyOut["found"] != true || keyOut["api_key"] != secretKey {
+		t.Fatalf("expected 200 with plaintext api_key, got %d: %s", st, rawKey)
+	}
+	if !strings.Contains(hdr.Get("Cache-Control"), "no-store") {
+		t.Fatalf("expected Cache-Control: no-store on reveal response, got %q", hdr.Get("Cache-Control"))
 	}
 
 	reqInsp, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
@@ -1667,6 +1707,25 @@ func TestGUIProfileKeyRemovedAndZeroInspectLeak(t *testing.T) {
 	for _, line := range history {
 		if strings.Contains(line, secretKey) {
 			t.Fatalf("logHub leaked secretKey: %s", line)
+		}
+	}
+
+	// 7. Verify frontend asset contracts for eye toggle & bottom-pinned launch footer.
+	css := string(appCSS)
+	for _, want := range []string{".key-input-wrap", ".key-vis-btn", "margin-top: auto", "flex-shrink: 0"} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("app.css missing expected rule %q", want)
+		}
+	}
+	js := string(appJS)
+	for _, want := range []string{"/api/profile/key", "keyFromVault", "sameEffectiveBaseURL", "resetKeyVisibility"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing expected token %q", want)
+		}
+	}
+	for _, forbidden := range []string{"MASKED_KEY_SENTINEL", "resolveConfigPayload"} {
+		if strings.Contains(js, forbidden) {
+			t.Fatalf("app.js must not reintroduce %q", forbidden)
 		}
 	}
 }

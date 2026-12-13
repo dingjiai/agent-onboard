@@ -216,6 +216,7 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/inspect", s.withAuth(http.MethodGet, s.handleInspect))
 	mux.HandleFunc("/api/install", s.withAuth(http.MethodPost, s.handleInstall))
 	mux.HandleFunc("/api/configure", s.withAuth(http.MethodPost, s.handleConfigure))
+	mux.HandleFunc("/api/profile/key", s.withAuth(http.MethodPost, s.handleProfileKey))
 	mux.HandleFunc("/api/presets", s.withAuth(http.MethodPost, s.handlePresets))
 	mux.HandleFunc("/api/test", s.withAuth(http.MethodPost, s.handleTestConfig))
 	mux.HandleFunc("/api/audit", s.withAuth(http.MethodPost, s.handleAuditModel))
@@ -1027,6 +1028,31 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 			"warnings":      res.Warnings,
 			"base_url":      redact.ScrubLogText(res.BaseURL, secrets...),
 		})
+	})
+}
+
+func (s *Server) handleProfileKey(w http.ResponseWriter, r *http.Request) {
+	var req targetIDReq
+	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	tid := catalog.ResolveAlias(req.TargetID)
+	if strings.TrimSpace(tid) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少 target_id 参数", "Missing target_id")})
+		return
+	}
+	key, found, err := s.eng.ReadSavedAPIKey(tid)
+	if err != nil {
+		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
+		return
+	}
+	if found && key != "" && s.eng.UI != nil {
+		s.eng.UI.RegisterSecret(key)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"found":   found,
+		"api_key": key,
 	})
 }
 

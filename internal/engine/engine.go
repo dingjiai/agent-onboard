@@ -356,6 +356,15 @@ func (e *Engine) ConfigPaths(a agent.Adapter) []string {
 	return e.cfgflowRunner().ConfigPaths(a)
 }
 
+func (e *Engine) ReadSavedAPIKey(targetID string) (string, bool, error) {
+	a, err := e.lookupFor(targetID)
+	if err != nil {
+		return "", false, err
+	}
+	key, found := e.cfgflowRunner().ReadSavedAPIKey(a)
+	return key, found, nil
+}
+
 func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOptions, bool, bool) {
 	return e.promptInstalledEnvUninstall(ctx)
 }

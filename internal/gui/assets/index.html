@@ -97,7 +97,10 @@
               </div>
               <div class="auth-row">
                 <label class="env-k" for="inpAPIKey">API Key</label>
-                <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
+                <div class="key-input-wrap">
+                  <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
+                  <button type="button" class="key-vis-btn" id="btnToggleKeyVis" title="显示 API Key" aria-label="显示 API Key" data-i18n-title="cfg.showKey" data-i18n-aria="cfg.showKey"></button>
+                </div>
               </div>
             </div>
             <div class="auth-footer">

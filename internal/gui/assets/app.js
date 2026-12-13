@@ -37,6 +37,8 @@
     busy: false,
     summary: null,
     dirty: false,
+    keyRevealed: false,
+    keyFromVault: false,
     advMode: 'apikey',
     activeModelSlot: 'inpModel',
     loadedBaseURL: '',
@@ -96,7 +98,36 @@
     setStatus(t('status.busy'), 'warn', false);
   };
 
+  let keyFetchPending = false;
+  const EYE_OPEN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+
+  const updateKeyVisUI = () => {
+    const inp = $('inpAPIKey');
+    const btn = $('btnToggleKeyVis');
+    if (inp) inp.type = state.keyRevealed ? 'text' : 'password';
+    if (btn) {
+      const lbl = t(state.keyRevealed ? 'cfg.hideKey' : 'cfg.showKey');
+      btn.innerHTML = state.keyRevealed ? EYE_OFF_SVG : EYE_OPEN_SVG;
+      btn.title = lbl;
+      btn.setAttribute('aria-label', lbl);
+      btn.setAttribute('aria-pressed', state.keyRevealed ? 'true' : 'false');
+      btn.disabled = state.busy || keyFetchPending;
+    }
+  };
+  const resetKeyVisibility = (clearIfVault = true) => {
+    const inp = $('inpAPIKey');
+    if (clearIfVault && state.keyFromVault && inp) {
+      inp.value = '';
+    }
+    state.keyRevealed = false;
+    state.keyFromVault = false;
+    updateKeyVisUI();
+  };
+  updateKeyVisUI();
+
   const setView = (v) => {
+    if (v !== 'main') resetKeyVisibility(true);
     state.view = v;
     $('mainView').hidden = v !== 'main';
     $('maintView').hidden = v !== 'maint';
@@ -373,6 +404,7 @@
         if (scopeOf(currentTargetObj()) !== prevScope) {
           state.dirty = false;
           state.slotsTouched = false;
+          resetKeyVisibility(true);
         }
         render();
       });
@@ -396,6 +428,7 @@
           if (scopeOf(item) !== prevScope) {
             state.dirty = false;
             state.slotsTouched = false;
+            resetKeyVisibility(true);
           }
           render();
         });
@@ -582,19 +615,25 @@
     $('claudeSlotsDetails').hidden = !supportsModelSlots;
     if (!state.dirty) {
       const cfgSrc = tg.key_configured ? tg : (savedProf || {});
-      $('inpBaseURL').value = cfgSrc.base_url || '';
-      state.loadedBaseURL = cfgSrc.base_url || '';
+      const nextBaseURL = cfgSrc.base_url || '';
+      const keepVaultReveal = state.keyRevealed && state.keyFromVault && hasAPIKey && sameEffectiveBaseURL(state.loadedBaseURL, nextBaseURL, tg);
+      $('inpBaseURL').value = nextBaseURL;
+      state.loadedBaseURL = nextBaseURL;
       state.slotsTouched = false;
-      $('inpAPIKey').value = '';
+      if (!keepVaultReveal) {
+        resetKeyVisibility(true);
+        $('inpAPIKey').value = '';
+      }
       $('inpModel').value = cfgSrc.model || '';
       $('inpOpusModel').value = supportsModelSlots ? (cfgSrc.opus_model || '') : '';
       $('inpSonnetModel').value = supportsModelSlots ? (cfgSrc.sonnet_model || '') : '';
       $('inpHaikuModel').value = supportsModelSlots ? (cfgSrc.haiku_model || '') : '';
       if (supportsAuthMode) {
-        const mode = cfgSrc.auth_mode || defaultClaudeAuthMode(cfgSrc.base_url || '');
+        const mode = cfgSrc.auth_mode || defaultClaudeAuthMode(nextBaseURL);
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
     }
+    updateKeyVisUI();
     updateAdvButton(tg);
     $('inpAPIKey').placeholder = hasAPIKey
       ? t('cfg.apiKeyConfiguredPlaceholder')
@@ -726,6 +765,7 @@
     const btn = e.target.closest('[data-auth-tab]');
     const tg = currentTargetObj();
     if (!btn || !tg || state.busy) return;
+    if (btn.dataset.authTab !== 'apikey') resetKeyVisibility(true);
     state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
     render();
   });
@@ -738,6 +778,7 @@
       const res = await apiPost('/api/login', { target_id: tg.target_id, device_auth: deviceAuth, relogin: Boolean(relogin) });
       if (res.ok) {
         state.dirty = false;
+        resetKeyVisibility(true);
         await refresh(false);
         const r = res.result || {};
         setStatus(r.launched_desktop_app ? t('auth.launchedDesktop') : t('auth.launchedWindow', { name: tg.display_name }), 'ok', false);
@@ -753,6 +794,7 @@
       const res = await apiPost('/api/auth/activate', { target_id: tg.target_id, mode });
       if (res.ok) {
         state.dirty = false;
+        resetKeyVisibility(true);
         await refresh(false);
         setStatus(t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }), 'ok', false);
       } else {
@@ -1105,6 +1147,9 @@
     if (!el) return;
     const isSubSlot = SUB_MODEL_SLOT_IDS.includes(id);
     const onMod = () => {
+      if (id === 'inpBaseURL' && state.keyFromVault && !sameEffectiveBaseURL(state.loadedBaseURL, el.value, currentTargetObj())) {
+        resetKeyVisibility(true);
+      }
       if (isSubSlot) state.slotsTouched = true;
       state.dirty = true;
       if (MODEL_SLOT_IDS.includes(id)) syncAdvChipSelection();
@@ -1127,12 +1172,58 @@
 
   const keyInp = $('inpAPIKey');
   const onKeyInput = () => {
+    state.keyFromVault = false;
     state.dirty = true;
     updateAdvButton();
     updateLaunchButton();
   };
   keyInp.addEventListener('input', onKeyInput);
   keyInp.addEventListener('change', onKeyInput);
+
+  $('btnToggleKeyVis')?.addEventListener('click', async () => {
+    if (state.busy || keyFetchPending) return;
+    const tg = currentTargetObj();
+    if (!tg) return;
+    if (state.keyRevealed) {
+      if (state.keyFromVault) {
+        resetKeyVisibility(true);
+      } else {
+        state.keyRevealed = false;
+        updateKeyVisUI();
+      }
+      return;
+    }
+    const hasAPIKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile && tg.saved_profile.has_key);
+    if (hasAPIKey && keyInp.value === '' && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg)) {
+      const reqScope = scopeOf(tg);
+      const reqTargetId = tg.target_id;
+      keyFetchPending = true;
+      updateKeyVisUI();
+      try {
+        const res = await apiPost('/api/profile/key', { target_id: reqTargetId });
+        if (state.busy || state.view !== 'main' || scopeOf(currentTargetObj()) !== reqScope || keyInp.value !== '' || !sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, currentTargetObj())) {
+          return;
+        }
+        if (res.ok && res.found && res.api_key) {
+          keyInp.value = res.api_key;
+          state.keyFromVault = true;
+          state.keyRevealed = true;
+          updateKeyVisUI();
+        } else {
+          setStatus(res.title || res.error || t('status.loadKeyFailed'), 'err', false);
+        }
+      } catch (e) {
+        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
+      } finally {
+        keyFetchPending = false;
+        updateKeyVisUI();
+      }
+      return;
+    }
+    state.keyRevealed = true;
+    state.keyFromVault = false;
+    updateKeyVisUI();
+  });
 
   const parseAPIResp = async (resp) => {
     const raw = await resp.text();
@@ -1234,6 +1325,10 @@
     const nb = String(b || '').trim().replace(/\/+$/, '').toLowerCase();
     return na !== '' && na === nb;
   };
+  const effectiveBaseURL = (raw, tg = currentTargetObj()) =>
+    String(raw || '').trim() || String(tg?.default_base_url || '').trim();
+  const sameEffectiveBaseURL = (a, b, tg = currentTargetObj()) =>
+    sameBaseURL(effectiveBaseURL(a, tg), effectiveBaseURL(b, tg));
 
   const readConfigForm = (tg) => {
     maybeClearUntouchedSlotsOnBaseChange(tg);
@@ -1241,7 +1336,7 @@
     const payload = {
       target_id: tg.target_id,
       base_url: $('inpBaseURL').value.trim(),
-      api_key: $('inpAPIKey').value.trim(),
+      api_key: state.keyFromVault ? '' : $('inpAPIKey').value.trim(),
       model: $('inpModel').value.trim(),
     };
     if (gid === 'claude') {
@@ -2045,6 +2140,7 @@
         saved = true;
         state.dirty = false;
         state.slotsTouched = false;
+        resetKeyVisibility(true);
         delete state.presetDraftByScope[scopeOf(tg)];
         delete state.probedModelsByScope[scopeOf(tg)];
         await refresh(false);
@@ -2116,6 +2212,7 @@
       const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
       if (res.ok) delete state.probedModelsByScope[scObj.scope];
       state.dirty = false;
+      resetKeyVisibility(true);
       await refresh(false);
       setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
     });
@@ -2328,6 +2425,7 @@
           return;
         }
         state.dirty = false;
+        resetKeyVisibility(true);
         await refresh(true);
         if (res.ok) {
           setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);

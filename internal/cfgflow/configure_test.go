@@ -388,3 +388,50 @@ func TestPrepareAndRollbackOfficialLoginCleansNewClaudeJSON(t *testing.T) {
 		t.Fatalf("expected newly created orphan %s removed on rollback, err=%v", claudeJSON, err)
 	}
 }
+
+func TestReadSavedAPIKeyLiveAndVaultFallback(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex": codexHome},
+		TargetOS:   "windows",
+	}
+	adapter := codex.New()
+
+	if k, ok := r.ReadSavedAPIKey(nil); ok || k != "" {
+		t.Fatalf("nil adapter should return empty, got (%q, %v)", k, ok)
+	}
+	if k, ok := r.ReadSavedAPIKey(adapter); ok || k != "" {
+		t.Fatalf("empty state should return false, got (%q, %v)", k, ok)
+	}
+
+	// Vault-only fallback
+	if err := profile.Save(appHome, profile.SavedProfile{
+		AgentID: agent.AuthScope(adapter),
+		BaseURL: "https://vault.example.com/v1",
+		APIKey:  "sk-vault-only-key",
+	}); err != nil {
+		t.Fatalf("profile.Save: %v", err)
+	}
+	if k, ok := r.ReadSavedAPIKey(adapter); !ok || k != "sk-vault-only-key" {
+		t.Fatalf("expected vault fallback key, got (%q, %v)", k, ok)
+	}
+
+	// Live config takes precedence over vault
+	if _, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:   "codex",
+		BaseURL: "https://live.example.com/v1",
+		APIKey:  "sk-live-key-override",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect: %v", err)
+	}
+	if k, ok := r.ReadSavedAPIKey(adapter); !ok || k != "sk-live-key-override" {
+		t.Fatalf("expected live key, got (%q, %v)", k, ok)
+	}
+}
