@@ -2777,7 +2777,7 @@ func TestGUINetCheckEndpointAndShutdownCancel(t *testing.T) {
 	}
 }
 
-func TestGUIDesktopAppRunningHintsFocusAndLoginGuard(t *testing.T) {
+func TestGUIDesktopAppFocusAndLoginGuard(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -2788,9 +2788,11 @@ func TestGUIDesktopAppRunningHintsFocusAndLoginGuard(t *testing.T) {
 		}
 		return engine.ComponentProbeResult{}, false
 	}
+	var launchFocusedCalled bool
 	restore := launch.SetDesktopAppHooksForTest(
 		func(loc string) bool { return loc == storeLoc },
 		func(_ context.Context, loc string, _ []string) (bool, error) {
+			launchFocusedCalled = loc == storeLoc
 			return loc == storeLoc, nil
 		},
 	)
@@ -2815,64 +2817,13 @@ func TestGUIDesktopAppRunningHintsFocusAndLoginGuard(t *testing.T) {
 		return out
 	}
 
-	// 1. /api/workspace returns focused_existing=true when desktop app was focused.
+	// 1. /api/workspace launches or focuses the running desktop app cleanly.
 	wsOut := postJSON("/api/workspace", map[string]any{"target_id": catalog.ComponentCodexApp})
-	if wsOut["ok"] != true || wsOut["focused_existing"] != true {
-		t.Fatalf("/api/workspace expected ok=true focused_existing=true, got %+v", wsOut)
+	if wsOut["ok"] != true || wsOut["target"] != storeLoc || !launchFocusedCalled {
+		t.Fatalf("/api/workspace expected ok=true target=%q called=%v, got %+v", storeLoc, launchFocusedCalled, wsOut)
 	}
 
-	// 2. /api/configure on codex-cli and codex-app both emit app_running_reload_hint=true, while claude-cli does not.
-	cfgCodexCLI := postJSON("/api/configure", map[string]any{
-		"target_id": catalog.ComponentCodexCLI,
-		"base_url":  "https://relay.example.com/v1",
-		"api_key":   "sk-codex-hint-123456",
-		"model":     "gpt-5.4-codex",
-	})
-	if cfgCodexCLI["ok"] != true || cfgCodexCLI["app_running_reload_hint"] != true {
-		t.Fatalf("/api/configure(codex-cli) expected app_running_reload_hint=true, got %+v", cfgCodexCLI)
-	}
-	cfgCodexApp := postJSON("/api/configure", map[string]any{
-		"target_id": catalog.ComponentCodexApp,
-		"base_url":  "https://relay.example.com/v1",
-		"api_key":   "sk-codex-hint-123456",
-		"model":     "gpt-5.4-codex",
-	})
-	if cfgCodexApp["ok"] != true || cfgCodexApp["app_running_reload_hint"] != true {
-		t.Fatalf("/api/configure(codex-app) expected app_running_reload_hint=true, got %+v", cfgCodexApp)
-	}
-	cfgClaude := postJSON("/api/configure", map[string]any{
-		"target_id": catalog.ComponentClaudeCLI,
-		"base_url":  "https://relay.anthropic.example.com",
-		"api_key":   "sk-ant-hint-123456",
-		"model":     "claude-sonnet-4-5",
-	})
-	if cfgClaude["ok"] != true || cfgClaude["app_running_reload_hint"] == true {
-		t.Fatalf("/api/configure(claude-cli) must not emit app_running_reload_hint, got %+v", cfgClaude)
-	}
-
-	// 3. /api/presets, /api/auth/activate, and /api/restore on codex scope all emit app_running_reload_hint=true.
-	preOut := postJSON("/api/presets", map[string]any{
-		"target_id": catalog.ComponentCodexCLI,
-		"presets":   map[string]bool{},
-	})
-	if preOut["ok"] != true || preOut["app_running_reload_hint"] != true {
-		t.Fatalf("/api/presets(codex-cli) expected app_running_reload_hint=true, got %+v", preOut)
-	}
-	actOut := postJSON("/api/auth/activate", map[string]any{
-		"target_id": catalog.ComponentCodexApp,
-		"mode":      "api_key",
-	})
-	if actOut["ok"] != true || actOut["app_running_reload_hint"] != true {
-		t.Fatalf("/api/auth/activate(codex-app) expected app_running_reload_hint=true, got %+v", actOut)
-	}
-	restOut := postJSON("/api/restore", map[string]any{
-		"target_id": catalog.ComponentCodexCLI,
-	})
-	if restOut["ok"] != true || restOut["app_running_reload_hint"] != true {
-		t.Fatalf("/api/restore(codex-cli) expected app_running_reload_hint=true, got %+v", restOut)
-	}
-
-	// 4. /api/login on running Windows codex-app returns clear UserError block.
+	// 2. /api/login on running Windows codex-app returns clear UserError block.
 	loginOut := postJSON("/api/login", map[string]any{
 		"target_id": catalog.ComponentCodexApp,
 	})
@@ -2880,19 +2831,29 @@ func TestGUIDesktopAppRunningHintsFocusAndLoginGuard(t *testing.T) {
 		t.Fatalf("/api/login(codex-app) expected blocked UserError, got %+v", loginOut)
 	}
 
-	// 5. Static frontend contract checks for identity-aware launch button & reload hints.
-	allAssets := string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
-	for _, want := range []string{
+	// 3. Static frontend contracts: no arrow on cfg.openPrefix, desktop App sorted first, removed noise absent.
+	i18nStr := string(i18nJS)
+	if !strings.Contains(i18nStr, "'cfg.openPrefix': '打开 {name}'") || !strings.Contains(i18nStr, "'cfg.openPrefix': 'Open {name}'") {
+		t.Fatalf("i18n.js cfg.openPrefix must be concise without ↗ arrow")
+	}
+	if strings.Contains(i18nStr, "↗") {
+		t.Fatalf("i18n.js must not contain ↗ arrow")
+	}
+	jsStr := string(appJS)
+	if !strings.Contains(jsStr, "a.kind === 'app' ? 0 : 1") {
+		t.Fatalf("app.js targetGroups must sort desktop app targets (kind === 'app') first")
+	}
+	allAssets := string(appCSS) + "\n" + i18nStr + "\n" + jsStr
+	for _, removed := range []string{
 		"cfg.openWithCred",
 		"cfg.credOAuth",
 		"cfg.credAPIKey",
 		"status.focusedExisting",
 		"status.reloadCodexAppHint",
-		"focused_existing",
 		"app_running_reload_hint",
 	} {
-		if !strings.Contains(allAssets, want) {
-			t.Fatalf("GUI static assets missing expected token %q", want)
+		if strings.Contains(allAssets, removed) {
+			t.Fatalf("GUI static assets must not contain removed visual-noise token %q", removed)
 		}
 	}
 }
