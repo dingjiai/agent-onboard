@@ -3,33 +3,42 @@
 package launch
 
 import (
+	"context"
 	"errors"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDarwinTerminalCommandFormatting(t *testing.T) {
-	darwinNoDir, err := formatDarwinTerminalCommand(WorkspaceLaunchRequest{Args: []string{"login"}}, "/opt/bin/codex")
+	darwinNoDir, _, err := formatDarwinTerminalCommand(WorkspaceLaunchRequest{Args: []string{"login"}}, "/opt/bin/codex", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if strings.Contains(darwinNoDir, "cd ''") || strings.Contains(darwinNoDir, "cd ") {
 		t.Fatalf("empty WorkspaceDir must not emit cd command: %s", darwinNoDir)
 	}
-	darwinCmd, err := formatDarwinTerminalCommand(WorkspaceLaunchRequest{
+	darwinCmd, payload, err := formatDarwinTerminalCommand(WorkspaceLaunchRequest{
 		WorkspaceDir: "/Users/me/AI Workspace",
 		ExtraPaths:   []string{"/opt/bin"},
 		UnsetEnv:     []string{"OPENAI_API_KEY"},
 		ExtraEnv:     map[string]string{"HTTPS_PROXY": "http://127.0.0.1:7897"},
 		Args:         []string{"login", "--device-auth"},
-	}, "/opt/bin/codex")
+	}, "/opt/bin/codex", "/tmp/example")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(darwinCmd, "127.0.0.1") || payload != "http://127.0.0.1:7897\n" {
+		t.Fatal("proxy value should travel through the pipe only")
 	}
 	for _, want := range []string{
 		`export PATH='/opt/bin':"$PATH"`,
 		`unset OPENAI_API_KEY`,
-		`export HTTPS_PROXY='http://127.0.0.1:7897'`,
+		`IFS= read -r HTTPS_PROXY`,
 		`cd '/Users/me/AI Workspace'`,
 		`'/opt/bin/codex' 'login' '--device-auth'`,
 	} {
@@ -56,10 +65,40 @@ func TestDarwinTerminalCommandRejectsInvalidEnvAndControlChars(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := formatDarwinTerminalCommand(tc.req, tc.targetBin); err == nil {
+			if got, _, err := formatDarwinTerminalCommand(tc.req, tc.targetBin, "/tmp/example"); err == nil {
 				t.Fatalf("expected error for %s, got command %q", tc.name, got)
 			}
 		})
+	}
+}
+
+func TestDarwinTerminalEnvPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "launch env")
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const key = `fake-secret-'$()\value`
+	const proxy = "https://user:fake-password@localhost:8080"
+	req := WorkspaceLaunchRequest{
+		ExtraEnv: map[string]string{"GEMINI_API_KEY": key, "HTTPS_PROXY": proxy},
+		Args:     []string{"-c", `printf '%s\n%s' "$GEMINI_API_KEY" "$HTTPS_PROXY"`},
+	}
+	command, payload, err := formatDarwinTerminalCommand(req, "/bin/sh", pipe)
+	if err != nil || strings.Contains(command, "fake-secret") || strings.Contains(command, "fake-password") {
+		t.Fatalf("expected credential-free command: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	child.Env = []string{"PATH=/usr/bin:/bin"}
+	var output strings.Builder
+	child.Stdout = &output
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sendErr := sendDarwinEnv(ctx, pipe, payload)
+	if err := child.Wait(); err != nil || sendErr != nil || output.String() != key+"\n"+proxy {
+		t.Fatalf("terminal transfer failed: send=%v child=%v", sendErr, err)
 	}
 }
 

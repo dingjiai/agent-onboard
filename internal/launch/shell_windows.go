@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf16"
@@ -208,17 +207,6 @@ func buildPowerShellBootstrapScript(req WorkspaceLaunchRequest, targetBin string
 		seenUnset[low] = struct{}{}
 		lines = append(lines, fmt.Sprintf("Remove-Item -Path ('Env:' + %s) -ErrorAction SilentlyContinue", psSingleQuote(tk)))
 	}
-	keys := make([]string, 0, len(req.ExtraEnv))
-	for k := range req.ExtraEnv {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		tk, tv := strings.TrimSpace(k), strings.TrimSpace(req.ExtraEnv[k])
-		if tk != "" && tv != "" {
-			lines = append(lines, fmt.Sprintf("Set-Item -Path ('Env:' + %s) -Value %s", psSingleQuote(tk), psSingleQuote(tv)))
-		}
-	}
 	lines = append(lines, formatPowerShellLaunchCommand(targetBin, req.Args))
 	return strings.Join(lines, "\n")
 }
@@ -323,14 +311,13 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 
 	if shellKind == "pwsh" || shellKind == "powershell" {
 		encoded := encodePowerShellUTF16LEBase64(buildPowerShellBootstrapScript(req, targetBin))
-		if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
-			wtCmd := exec.Command(wtExe, buildWTLaunchArgs(req.WorkspaceDir, shellExe, encoded)...)
-			wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
-			if err := wtCmd.Start(); err == nil {
-				if wtCmd.Process != nil {
-					_ = wtCmd.Process.Release()
+		if len(req.ExtraEnv) == 0 {
+			if wtExe := detect.FindWindowsTerminalExe(); wtExe != "" {
+				wtCmd := exec.Command(wtExe, buildWTLaunchArgs(req.WorkspaceDir, shellExe, encoded)...)
+				wtCmd.Dir, wtCmd.Env = req.WorkspaceDir, req.MergedEnv
+				if err := startDetachedTerminal(wtCmd); err == nil {
+					return nil
 				}
-				return nil
 			}
 		}
 		c := exec.Command(shellExe, "-NoLogo", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded)

@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf16"
 )
@@ -82,13 +84,45 @@ func TestBuildWTLaunchArgsAndEncodedCommandAvoidsSemicolons(t *testing.T) {
 		`[Environment]::GetEnvironmentVariable('Path','User')`,
 		`Remove-Item -Path ('Env:' + 'NODE_OPTIONS') -ErrorAction SilentlyContinue`,
 		`Remove-Item -Path ('Env:' + 'OPENAI_API_KEY') -ErrorAction SilentlyContinue`,
-		`Set-Item -Path ('Env:' + 'CLAUDE_CODE_GIT_BASH_PATH') -Value 'C:\ao\runtimes\git\bin\bash.exe'`,
-		`Set-Item -Path ('Env:' + 'HTTP_PROXY') -Value 'http://127.0.0.1:7890'`,
 		`& 'C:\ao\agents\codex-cli\npm\codex.cmd' 'login' '--device-auth' 'hello;world' 'it''s'`,
 	} {
 		if !strings.Contains(decoded, wantSub) {
 			t.Fatalf("decoded bootstrap script missing %q:\n%s", wantSub, decoded)
 		}
+	}
+}
+
+func TestPowerShellPassesCredentialsOnlyThroughEnvironment(t *testing.T) {
+	const key = "fake-key-9a73a58b"
+	const proxy = "https://user:fake-password-79e4@localhost:8080"
+	if os.Args[len(os.Args)-1] == "ao-test-launch-child" {
+		if os.Getenv("GEMINI_API_KEY") != key || os.Getenv("HTTPS_PROXY") != proxy {
+			t.Fatal("child did not receive the expected environment")
+		}
+		return
+	}
+	runner := Runner{PathStore: &stubPathStore{}, MachinePathStore: &stubPathStore{}}
+	req := WorkspaceLaunchRequest{
+		TargetOS: "windows",
+		ExtraEnv: map[string]string{"GEMINI_API_KEY": key, "HTTPS_PROXY": proxy},
+		Args:     []string{"-test.run=^TestPowerShellPassesCredentialsOnlyThroughEnvironment$", "ao-test-launch-child"},
+	}
+	req.MergedEnv = runner.BuildWorkspaceEnv(req)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := buildPowerShellBootstrapScript(req, binary) + "; exit $LASTEXITCODE"
+	encoded := encodePowerShellUTF16LEBase64(script)
+	if strings.Contains(script, key) || strings.Contains(script, "fake-password-79e4") {
+		t.Fatal("credential in PowerShell script")
+	}
+	shell := filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`)
+	cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Env = req.MergedEnv
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("PowerShell child check failed: %v", err)
 	}
 }
 

@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"golang.org/x/sys/unix"
 )
 
 var posixEnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -46,17 +50,38 @@ func validatePosixEnvName(name string) error {
 	return nil
 }
 
-func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) (string, error) {
+func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin, pipe string) (string, string, error) {
 	if err := validateNoShellControlChars(targetBin); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := validateNoShellControlChars(req.WorkspaceDir); err != nil {
-		return "", err
+		return "", "", err
 	}
 	var parts, cp, un []string
+	var payload strings.Builder
+	if len(req.ExtraEnv) > 0 {
+		if err := validateNoShellControlChars(pipe); err != nil {
+			return "", "", err
+		}
+		keys := slices.Sorted(maps.Keys(req.ExtraEnv))
+		var reads []string
+		for _, key := range keys {
+			if err := validatePosixEnvName(key); err != nil {
+				return "", "", err
+			}
+			value := req.ExtraEnv[key]
+			if err := validateNoShellControlChars(value); err != nil {
+				return "", "", err
+			}
+			reads = append(reads, "IFS= read -r "+key)
+			payload.WriteString(value)
+			payload.WriteByte('\n')
+		}
+		parts = append(parts, "{ "+strings.Join(reads, " && ")+"; } < "+posixSingleQuote(pipe), "export "+strings.Join(keys, " "))
+	}
 	for _, p := range req.ExtraPaths {
 		if err := validateNoShellControlChars(p); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if t := strings.TrimSpace(p); t != "" {
 			cp = append(cp, t)
@@ -68,7 +93,7 @@ func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) (
 	for _, k := range req.UnsetEnv {
 		if t := strings.TrimSpace(k); t != "" {
 			if err := validatePosixEnvName(t); err != nil {
-				return "", err
+				return "", "", err
 			}
 			un = append(un, t)
 		}
@@ -76,38 +101,27 @@ func formatDarwinTerminalCommand(req WorkspaceLaunchRequest, targetBin string) (
 	if len(un) > 0 {
 		parts = append(parts, "unset "+strings.Join(un, " "))
 	}
-	keys := make([]string, 0, len(req.ExtraEnv))
-	for k := range req.ExtraEnv {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		tk := strings.TrimSpace(k)
-		if tk == "" {
-			continue
-		}
-		if err := validatePosixEnvName(tk); err != nil {
-			return "", err
-		}
-		rawVal := req.ExtraEnv[k]
-		if err := validateNoShellControlChars(rawVal); err != nil {
-			return "", err
-		}
-		if tv := strings.TrimSpace(rawVal); tv != "" {
-			parts = append(parts, "export "+tk+"="+posixSingleQuote(tv))
-		}
-	}
 	cmdParts := []string{posixSingleQuote(targetBin)}
 	for _, a := range req.Args {
 		if err := validateNoShellControlChars(a); err != nil {
-			return "", err
+			return "", "", err
 		}
 		cmdParts = append(cmdParts, posixSingleQuote(a))
 	}
 	if wsDir := strings.TrimSpace(req.WorkspaceDir); wsDir != "" {
 		parts = append(parts, "cd "+posixSingleQuote(wsDir))
 	}
-	return strings.Join(append(parts, strings.Join(cmdParts, " ")), " && "), nil
+	command := strings.Join(append(parts, strings.Join(cmdParts, " ")), " && ")
+	return "( " + command + " )", payload.String(), nil
+}
+
+func sendDarwinEnv(ctx context.Context, pipe, payload string) error {
+	writer := exec.CommandContext(ctx, "/bin/sh", "-c", `test -p "$1" && exec /bin/cat > "$1"`, "agent-onboard", pipe)
+	writer.Stdin = strings.NewReader(payload)
+	if err := writer.Run(); err != nil {
+		return fmt.Errorf(i18n.T("无法向终端传递启动环境：%w", "failed to deliver the terminal environment: %w"), err)
+	}
+	return nil
 }
 
 func mapDarwinOsascriptError(err error, output []byte) error {
@@ -137,7 +151,20 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		return errors.New(i18n.T("未指定要启动的助手命令", "assistant command to launch is not specified"))
 	}
 	if runtime.GOOS == "darwin" {
-		shellCmd, err := formatDarwinTerminalCommand(req, targetBin)
+		var pipe string
+		if len(req.ExtraEnv) > 0 {
+			dir, err := os.MkdirTemp("", "agent-onboard-")
+			if err != nil {
+				return err
+			}
+			defer os.Remove(dir)
+			pipe = filepath.Join(dir, "env")
+			if err := unix.Mkfifo(pipe, 0o600); err != nil {
+				return err
+			}
+			defer os.Remove(pipe)
+		}
+		shellCmd, payload, err := formatDarwinTerminalCommand(req, targetBin, pipe)
 		if err != nil {
 			return err
 		}
@@ -146,9 +173,13 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		defer cancel()
 		c := exec.CommandContext(ctx, "osascript", "-e", appleScript, "--", shellCmd)
 		c.Dir = req.WorkspaceDir
-		c.Env = req.MergedEnv
 		out, runErr := c.CombinedOutput()
-		return mapDarwinOsascriptError(runErr, out)
+		if runErr != nil || pipe == "" {
+			return mapDarwinOsascriptError(runErr, out)
+		}
+		sendCtx, stop := context.WithTimeout(context.Background(), 8*time.Second)
+		defer stop()
+		return sendDarwinEnv(sendCtx, pipe, payload)
 	}
 	return errors.New(i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"))
 }
