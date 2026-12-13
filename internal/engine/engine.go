@@ -372,7 +372,7 @@ func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOpti
 }
 
 func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, needPause bool, eof bool) {
-	summary, err := e.InspectDevice(ctx)
+	summary, err := e.InspectDeviceWithOptions(ctx, InspectOptions{ComponentsOnly: true})
 	if err != nil {
 		e.UI.ClearScreen()
 		e.UI.Warn(i18n.T("检测本机已装环境失败：", "Failed to inspect installed components: ") + err.Error())
@@ -389,7 +389,18 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 		}
 	}
 
-	if len(clients) == 0 && len(deps) == 0 && !summary.CanFullUninstall {
+	canFullUninstall := summary.CanFullUninstall
+	if !canFullUninstall {
+		cfg := e.cfgflowRunner()
+		for _, target := range summary.Targets {
+			adapter, _ := e.registry().Get(target.TargetID)
+			if _, found := cfg.HasBackupOnDisk(adapter, nil); found {
+				canFullUninstall = true
+				break
+			}
+		}
+	}
+	if len(clients) == 0 && len(deps) == 0 && !canFullUninstall {
 		e.UI.ClearScreen()
 		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
 		return UninstallOptions{}, false, true, false
@@ -420,7 +431,7 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	appendSection(i18n.T("主程序", "Client"), clients)
 	appendSection(i18n.T("运行依赖", "Dependency"), deps)
 
-	if summary.CanFullUninstall {
+	if canFullUninstall {
 		actionChoices = append(actionChoices, UninstallOptions{All: true})
 		menuItems = append(menuItems, ui.MenuItem{
 			Key:         strconv.Itoa(len(actionChoices)),

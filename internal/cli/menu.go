@@ -226,7 +226,7 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 func runMenuInstall(ctx context.Context, eng *engine.Engine) (acted bool, readErr error, err error) {
 	eng.UI.ClearScreen()
 	eng.UI.Muted(i18n.T("正在读取组件状态...", "Checking component status..."))
-	summary, sErr := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{CheckUpdates: true})
+	summary, sErr := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{ComponentsOnly: true})
 	var components []engine.InstallComponentInfo
 	var items []ui.MenuItem
 
@@ -331,7 +331,7 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		summary, inspectErr = eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{CheckUpdates: true})
+		summary, inspectErr = eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{ComponentsOnly: true, CheckUpdates: true})
 	}()
 	if !isDev {
 		wg.Add(1)
@@ -387,11 +387,12 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			})
 		}
 	}
+	componentCount := len(upgrades)
 	if !isDev && selfErr == nil && selfRes != nil && selfRes.UpdateAvailable {
 		upgrades = append(upgrades, upgradeEntry{
 			kind: "self", id: "self", displayName: "agent-onboard",
 			currentVer: eng.Version, latestVer: selfRes.RemoteVersion,
-			extraNote: i18n.T("工具本体", "CLI Tool"),
+			extraNote: i18n.T("工具本体，单独升级", "Tool, update separately"),
 		})
 	}
 
@@ -425,10 +426,10 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			Key: strconv.Itoa(i + 1), Title: it.displayName, Desc: formatUpgradeDesc(it),
 		})
 	}
-	items = append(items,
-		ui.MenuItem{Key: "A", Title: i18n.T("一键全部升级", "Upgrade All"), Desc: i18n.Tf("共 %d 项可用更新", "%d update(s) available", len(upgrades)), SpaceBefore: true, Tier: ui.MenuTierPrimary},
-		ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), Tier: ui.MenuTierMuted},
-	)
+	if componentCount > 0 {
+		items = append(items, ui.MenuItem{Key: "A", Title: i18n.T("一键全部升级", "Upgrade All"), Desc: i18n.Tf("共 %d 项组件更新，不含工具本体", "%d component update(s), excluding the tool", componentCount), SpaceBefore: true, Tier: ui.MenuTierPrimary})
+	}
+	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), Tier: ui.MenuTierMuted})
 	eng.UI.Menu(i18n.T("可用升级", "Available Updates"), i18n.Tf("发现 %d 项更新", "%d update(s) found", len(upgrades)), items)
 	if isDev {
 		eng.UI.Muted(i18n.Tf("当前为开发版本（%s），已跳过工具本体更新检查。", "Development build (%s); self-update check skipped.", eng.Version))
@@ -440,7 +441,13 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		pickIdx int
 		pickAll bool
 	)
-	if len(upgrades) <= 9 {
+	if componentCount == 0 {
+		returnChoice, readErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [1 / 0]: ", "\n  Select [1 / 0]: "), 1)
+		if readErr != nil || returnChoice == 0 {
+			return false, readErr, nil
+		}
+		pickIdx = returnChoice
+	} else if len(upgrades) <= 9 {
 		ch, rErr := eng.UI.PromptKey(
 			i18n.Tf("\n  请选择 [1-%d / A / 0]: ", "\n  Select [1-%d / A / 0]: ", len(upgrades)),
 			allowedDigits(len(upgrades))+"a",
@@ -484,18 +491,8 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 
 	if pickAll {
 		var firstErr error
-		hasSelf := false
-		for _, it := range upgrades {
-			if it.kind == "self" {
-				hasSelf = true
-				continue
-			}
+		for _, it := range upgrades[:componentCount] {
 			if uErr := runSingleUpgrade(ctx, eng, it); uErr != nil && firstErr == nil {
-				firstErr = uErr
-			}
-		}
-		if hasSelf {
-			if uErr := eng.RunUpdate(ctx, engine.UpdateOptions{}); uErr != nil && firstErr == nil {
 				firstErr = uErr
 			}
 		}

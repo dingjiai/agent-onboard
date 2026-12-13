@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -446,23 +449,68 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 	}
 }
 
+type menuTransport func(*http.Request) (*http.Response, error)
+
+func (transport menuTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return transport(req)
+}
+
 func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-	var manifestHits int
+	var manifestHits atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/@openai/codex/latest":
 			_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
 		case "/manifest.json":
-			manifestHits++
+			manifestHits.Add(1)
 			_, _ = w.Write([]byte(`{"version":"v9.9.9","artifacts":{}}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
 	}))
 	defer srv.Close()
+
+	t.Run("install list and self-only upgrade avoid account reads and component downloads", func(t *testing.T) {
+		var output bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
+			eng.Version = "v0.1.0"
+			eng.Registry = agent.NewRegistry(codex.NewCLI())
+			eng.UI = ui.NewPrinter(strings.NewReader("0\n0\n"), &output, &output)
+			eng.UpdateManifestURL = srv.URL + "/manifest.json"
+			eng.DetectOpts = &detect.Options{OSOverride: &win11}
+			eng.ConfigWriterFn = func(string) config.Writer {
+				t.Error("component menu opened a config writer")
+				return nil
+			}
+			eng.EnvAuditFn = func(string, string) detect.EnvAudit {
+				t.Error("component menu ran an environment audit")
+				return detect.EnvAudit{}
+			}
+			eng.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() != eng.UpdateManifestURL {
+					t.Errorf("unexpected request: %s", req.URL)
+					return nil, context.Canceled
+				}
+				return srv.Client().Transport.RoundTrip(req)
+			})}
+			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				return engine.ComponentProbeResult{Installed: id == catalog.ComponentCodexCLI, Version: "1.0.0"}, true
+			}
+		})
+		if _, readErr, err := runMenuInstall(context.Background(), eng); err != nil || readErr != nil || manifestHits.Load() != 0 {
+			t.Fatalf("install list: %v %v requests=%d", err, readErr, manifestHits.Load())
+		}
+		eng.ProbeComponentFn = func(context.Context, string) (engine.ComponentProbeResult, bool) {
+			return engine.ComponentProbeResult{}, true
+		}
+		if _, readErr, err := runMenuUpgrade(context.Background(), eng); err != nil || readErr != nil || manifestHits.Load() != 1 ||
+			!strings.Contains(output.String(), "v9.9.9") || strings.Contains(output.String(), "一键全部升级") {
+			t.Fatalf("self-only menu: %v %v requests=%d %s", err, readErr, manifestHits.Load(), output.String())
+		}
+	})
 
 	t.Run("failed package check is not reported as current", func(t *testing.T) {
 		var output bytes.Buffer
@@ -484,7 +532,7 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 	})
 
 	t.Run("dev build skips self-update check and never includes agent-onboard in upgrade list", func(t *testing.T) {
-		manifestHits = 0
+		manifestHits.Store(0)
 		var out, errOut bytes.Buffer
 		// [2] Check Updates -> [0] Back -> [0] Exit
 		p := ui.NewPrinter(strings.NewReader("2\n0\n0\n"), &out, &errOut)
@@ -521,8 +569,8 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("dev upgrade check failed: %v", err)
 		}
-		if manifestHits != 0 {
-			t.Fatalf("dev version must not fetch self-update manifest, got %d hits", manifestHits)
+		if manifestHits.Load() != 0 {
+			t.Fatalf("dev version must not fetch self-update manifest, got %d hits", manifestHits.Load())
 		}
 		got := out.String()
 		for _, want := range []string{"Codex CLI", "0.100.0 → 0.200.0", "一键全部升级", "开发版本"} {
@@ -532,18 +580,30 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 		}
 	})
 
-	t.Run("upgrade all executes component updates before self-update", func(t *testing.T) {
+	t.Run("upgrade all excludes self-update", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("Store version checks are Windows-only")
+		}
+		manifestHits.Store(0)
 		var order []string
 		var out, errOut bytes.Buffer
-		// [2] Check Updates -> [A] Upgrade All -> [0] Exit
-		p := ui.NewPrinter(strings.NewReader("2\nA\n0\n"), &out, &errOut)
+		p := ui.NewPrinter(strings.NewReader("A\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 			e.Version = "v0.1.0"
 			e.UI = p
 			e.Registry = agent.NewRegistry(codex.NewApp())
-			e.HTTPClient = srv.Client()
+			e.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == srv.URL+"/manifest.json" {
+					return srv.Client().Transport.RoundTrip(req)
+				}
+				if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
+					body := `{"schemaVersion":1,"packageVersion":"26.1209.2770.0"}`
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				}
+				return &http.Response{StatusCode: 404, Body: http.NoBody, Request: req}, nil
+			})}
 			e.NpmRegistry = srv.URL
 			e.ProxyOverride = &direct
 			e.UpdateManifestURL = srv.URL + "/manifest.json"
@@ -566,11 +626,9 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			}
 		})
-		// Self-update will attempt Stage after store update (and fail cleanly due to empty artifacts);
-		// verify order recorded store update first and self-update ran.
-		_ = RunInteractiveMenu(context.Background(), eng)
-		if !reflect.DeepEqual(order, []string{"store:codex-app"}) && !strings.Contains(out.String(), "agent-onboard") {
-			t.Fatalf("expected agent-onboard in upgrade list, order=%v out:\n%s", order, out.String())
+		_, readErr, err := runMenuUpgrade(context.Background(), eng)
+		if err != nil || readErr != nil || !reflect.DeepEqual(order, []string{"store:codex-app"}) || manifestHits.Load() != 1 || !strings.Contains(out.String(), "v9.9.9") {
+			t.Fatalf("component-only upgrade: %v %v order=%v manifest=%d out:\n%s\n%s", err, readErr, order, manifestHits.Load(), out.String(), errOut.String())
 		}
 	})
 }

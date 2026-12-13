@@ -47,7 +47,8 @@
     probedModelsByScope: {},
     logOpen: false,
     logs: [],
-    updateReady: '',
+    updateVersion: '',
+    updateReady: false,
     restarting: false,
     inspectSeq: 0,
     booted: false,
@@ -320,6 +321,15 @@
       setBusy(false, '');
     }
   };
+  const runComponentOp = async (label, fn) => {
+    state.updateRequest?.abort();
+    let refreshed = false;
+    await runLocalOp(label, async () => {
+      await fn();
+      if (!exiting) refreshed = await refresh(true);
+    });
+    if (refreshed) void refreshUpdatesOnly();
+  };
   const act = (label, fn, openLogOnErr = true) => runLocalOp(label, async () => {
     try {
       await fn();
@@ -328,15 +338,12 @@
     }
   });
 
-  const setUpdateReady = (ver) => {
-    state.updateReady = ver || '';
+  const setSelfUpdate = (ver, ready) => {
+    state.updateVersion = ver || '';
+    state.updateReady = ready;
     const btn = $('btnRestartUpdate');
-    if (state.updateReady) {
-      btn.textContent = t('status.restartUpdateBtn', { ver: state.updateReady });
-      btn.hidden = false;
-    } else {
-      btn.hidden = true;
-    }
+    btn.hidden = !ver;
+    if (ver) btn.textContent = t(ready ? 'status.restartUpdateBtn' : 'status.downloadUpdateBtn', { ver });
   };
 
   const makeBadge = (text, variant, extraClass = '') => {
@@ -1433,18 +1440,30 @@
     }
   };
 
-  const refresh = async (checkUpdates = false) => {
+  const refresh = async (componentsOnly = false) => {
     const seq = ++state.inspectSeq;
     const previousPatch = state.versionPatch;
-    if (checkUpdates) state.updateRequest?.abort();
     try {
-      const url = checkUpdates ? '/api/inspect?check_updates=1' : '/api/inspect';
+      const url = componentsOnly ? '/api/inspect?components_only=1' : '/api/inspect';
       const data = await apiGet(url);
       if (seq !== state.inspectSeq) return;
       if (data.ok && data.summary) {
         state.lastInspectAt = Date.now();
         state.inventoryID = data.inventory_id;
-        state.summary = data.summary;
+        if (componentsOnly) {
+          state.summary.components = data.summary.components;
+          state.summary.installed_env = data.summary.installed_env;
+          for (const item of data.summary.targets) {
+            const target = state.summary.targets.find((entry) => entry.target_id === item.target_id);
+            if (!target) continue;
+            for (const key of ['installed', 'managed', 'version', 'latest_version', 'update_available',
+              'confirmed_latest', 'location', 'env_state', 'can_launch', 'required_deps', 'recommended_deps']) {
+              target[key] = item[key];
+            }
+          }
+        } else {
+          state.summary = data.summary;
+        }
         if (state.versionPatch !== previousPatch && state.versionPatch?.inventory_id === state.inventoryID) {
           applyVersionPatch(state.versionPatch);
         }
@@ -1454,9 +1473,9 @@
           if (nextLoc !== locale) {
             locale = nextLoc;
             applyStaticI18n();
+            setSelfUpdate(state.updateVersion, state.updateReady);
           }
         }
-        if (data.update_ready_version) setUpdateReady(data.update_ready_version);
         if (localOp) {
           return true;
         }
@@ -1474,7 +1493,6 @@
     try {
       const data = await apiGet('/api/inspect?updates_only=1', request.signal);
       if (request.signal.aborted || exiting || !data.ok || data.inventory_id !== state.inventoryID) return;
-      if (data.update_ready_version) setUpdateReady(data.update_ready_version);
       state.versionPatch = data;
       applyVersionPatch(data);
     } catch (_) {
@@ -2135,13 +2153,12 @@
     setCompDetailNotice('');
     const isUpdate = comp.installed;
     const labelKey = isUpdate ? 'status.updating' : 'status.installing';
-    await runLocalOp(t(labelKey, { name: comp.name }), async () => {
+    await runComponentOp(t(labelKey, { name: comp.name }), async () => {
       state.activeInstallBtn = 'comp';
       setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
         const res = await apiPost('/api/install', { component_id: comp.id });
         state.activeInstallBtn = '';
-        await refresh(true);
         if (res.ok) {
           const sep = locale === 'en' ? '; ' : '；';
           const colon = locale === 'en' ? ': ' : '：';
@@ -2211,7 +2228,7 @@
     liveEl.textContent = '';
     renderEnvQueue([item]);
     envQueueDlg.showModal();
-    await runLocalOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+    await runComponentOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
       setBtnLoading($('btnEnvAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       state.activeInstallBtn = 'queue';
       try {
@@ -2219,7 +2236,6 @@
         state.activeInstallBtn = '';
         item.status = res.ok ? 'done' : 'error';
         renderEnvQueue([item]);
-        await refresh(true);
         if (res.ok) {
           const okMsg = t('status.opDone', { name: tg.display_name });
           liveEl.textContent = '✓ ' + okMsg;
@@ -2435,25 +2451,23 @@
     });
   };
 
-  $('btnCheckUpdate').addEventListener('click', async () => {
+  const requestSelfUpdate = async (download) => {
     if (state.busy) return;
-    await act(t('status.checkingUpdate'), async () => {
-      const res = await apiPost('/api/update', {});
-      if (res.self_update_ready) setUpdateReady(res.self_update_ready);
-      await refresh(true);
-      if (res.ok) {
-        if (res.self_update_ready) {
-          setStatus(t('status.updateReadyMsg', { ver: res.self_update_ready }), 'ok', false);
-        } else if (res.self_update_skipped) {
-          setStatus(t('status.updateSkippedDev'), 'warn', false);
-        } else {
-          setStatus(t('status.updateSynced'), 'ok', false);
-        }
-      } else {
+    const label = download ? t('status.downloadingUpdate', { ver: state.updateVersion }) : t('status.checkingUpdate');
+    await act(label, async () => {
+      const res = await apiPost('/api/update', download ? { download: true } : {});
+      if (!res.ok) {
         setStatus(res.title || res.error || t('status.updateFailed'), 'err', true);
+        return;
       }
+      const ver = res.self_update_ready || res.self_update_available;
+      setSelfUpdate(ver, Boolean(res.self_update_ready));
+      if (res.self_update_skipped) setStatus(t('status.updateSkippedDev'), 'warn', false);
+      else if (!ver) setStatus(t('status.updateSynced'), 'ok', false);
+      else setStatus(t(state.updateReady ? 'status.updateReadyMsg' : 'status.updateAvailableMsg', { ver }), 'ok', false);
     });
-  });
+  };
+  $('btnCheckUpdate').addEventListener('click', () => requestSelfUpdate(false));
 
   const dlg = $('uninstallDialog');
   const confirmDlg = $('uninstallConfirmDialog');
@@ -2630,7 +2644,7 @@
   const runUninstallTarget = async (item) => {
     if (!item || state.busy) return;
     setUninstallNotice('');
-    await runLocalOp(t('status.uninstallingOne', { name: item.name }), async () => {
+    await runComponentOp(t('status.uninstallingOne', { name: item.name }), async () => {
       try {
         const res = await apiPost('/api/uninstall', { target_id: item.id });
         if (res.ok && res.self_exit) {
@@ -2641,9 +2655,6 @@
           setTimeout(() => { if (isNative) postNative('close'); else window.close(); }, 400);
           return;
         }
-        state.dirty = false;
-        resetKeyVisibility(true);
-        await refresh(true);
         if (res.ok) {
           setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);
           setUninstallNotice('✓ ' + t('status.uninstalledOne', { name: item.name }), 'ok');
@@ -2659,9 +2670,10 @@
   };
 
   $('btnRestartUpdate').addEventListener('click', async () => {
-    if (state.busy || state.restarting) return;
+    if (state.busy || state.restarting || !state.updateVersion) return;
+    if (!state.updateReady) return requestSelfUpdate(true);
     state.restarting = true;
-    setBusy(true, t('status.restartingTo', { ver: state.updateReady }));
+    setBusy(true, t('status.restartingTo', { ver: state.updateVersion }));
     try {
       const res = await apiPost('/api/update/restart', {});
       if (!res.ok) {
@@ -2704,10 +2716,10 @@
         }
       } catch (_) {}
     });
-    es.addEventListener('update_ready', (e) => {
+    es.addEventListener('self_update', (e) => {
       try {
-        const d = JSON.parse(e.data);
-        if (d.version) setUpdateReady(d.version);
+        const update = JSON.parse(e.data);
+        setSelfUpdate(update.version, update.ready);
       } catch (_) {}
     });
   };

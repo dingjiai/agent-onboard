@@ -353,6 +353,7 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 }
 
 func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
+	t.Setenv(envNoAutoUpdate, "")
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	exeDir := filepath.Join(root, "bin")
@@ -372,10 +373,16 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 	sum := sha256.Sum256(newPayload)
 	newSHA := hex.EncodeToString(sum[:])
 
+	var downloads atomic.Int32
+	var invalidManifest atomic.Bool
 	var updateSrvURL string
 	updateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/manifest.json":
+			if invalidManifest.Load() {
+				_, _ = w.Write([]byte(`{"version":"invalid"}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(selfupdate.Manifest{
 				Version: "v0.2.0",
 				Artifacts: map[string]selfupdate.Artifact{
@@ -386,6 +393,7 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 				},
 			})
 		case "/new.bin":
+			downloads.Add(1)
 			_, _ = w.Write(newPayload)
 		default:
 			w.WriteHeader(http.StatusOK)
@@ -451,29 +459,49 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 		cancel()
 		_ = srv.Close()
 	}()
+	events, _ := srv.hub.Subscribe()
+	defer srv.hub.Unsubscribe(events)
 	go func() { _ = srv.Serve(ctx) }()
-
-	// Wait for background auto-update staging to finish and reflect in /api/inspect.
-	client := &http.Client{}
-	var readyVer string
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
-		req.Header.Set(sessionHeaderName, srv.Token())
-		resp, err := client.Do(req)
-		if err == nil {
-			var out map[string]any
-			_ = json.NewDecoder(resp.Body).Decode(&out)
-			_ = resp.Body.Close()
-			if v, _ := out["update_ready_version"].(string); v != "" {
-				readyVer = v
-				break
-			}
+	select {
+	case event := <-events:
+		data, ok := event.Data.(map[string]any)
+		if !ok || event.Event != "self_update" || data["version"] != "v0.2.0" || data["ready"] != false || downloads.Load() != 0 {
+			t.Fatalf("background check: event=%+v downloads=%d", event, downloads.Load())
 		}
-		time.Sleep(30 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background update notification")
 	}
-	if readyVer != "v0.2.0" {
-		t.Fatalf("expected update_ready_version=v0.2.0 in /api/inspect, got %q", readyVer)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	update := func(body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(body))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Header.Set("Origin", srv.BaseURL())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	invalidManifest.Store(true)
+	if out := update(`{}`); out["ok"] != false || out["error"] == nil {
+		t.Fatalf("invalid manifest must not be reported as current: %+v", out)
+	}
+	invalidManifest.Store(false)
+	if out := update(`{}`); out["self_update_available"] != "v0.2.0" || downloads.Load() != 0 {
+		t.Fatalf("manual check: %+v downloads=%d", out, downloads.Load())
+	}
+	for range 2 {
+		if out := update(`{"download":true}`); out["self_update_ready"] != "v0.2.0" || downloads.Load() != 1 {
+			t.Fatalf("explicit download: %+v downloads=%d", out, downloads.Load())
+		}
 	}
 
 	// Verify /api/heartbeat returns current version.
@@ -515,7 +543,7 @@ func TestGUIBackgroundAutoUpdateAndHotRestart(t *testing.T) {
 		t.Fatal("timed out waiting for RestartSpawner")
 	}
 
-	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) {
+	if got, _ := os.ReadFile(fakeExe); !bytes.Equal(got, newPayload) || downloads.Load() != 1 {
 		t.Fatalf("expected fakeExe replaced with new payload, got %q", got)
 	}
 }
@@ -706,7 +734,6 @@ func TestSlowBackgroundAutoUpdateNeverBlocksInspectOrClose(t *testing.T) {
 	// Wait until background auto-update is in-flight against the stalled manifest server.
 	time.Sleep(120 * time.Millisecond)
 
-	// 1. GET /api/inspect must NOT block on the in-flight background StageSelfUpdate.
 	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
 	req.Header.Set(sessionHeaderName, srv.Token())
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -1832,7 +1859,7 @@ func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 		})
 		go func() { _ = srv.Serve(ctx) }()
 
-		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{"download":true}`))
 		req.Header.Set(sessionHeaderName, srv.Token())
 		req.Header.Set("Origin", srv.BaseURL())
 		req.Header.Set("Content-Type", "application/json")
@@ -1926,7 +1953,7 @@ func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 		})
 		go func() { _ = srv.Serve(ctx) }()
 
-		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{}`))
+		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/update", strings.NewReader(`{"download":true}`))
 		req.Header.Set(sessionHeaderName, srv.Token())
 		req.Header.Set("Origin", srv.BaseURL())
 		req.Header.Set("Content-Type", "application/json")
@@ -2096,7 +2123,17 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	}
 	respInst.Body.Close()
 
-	sum3, _ := getInspect("")
+	probes.Store(0)
+	before := requests.Load()
+	srv.eng.DetectOpts.EnvAuditFn = func(string, string) detect.EnvAudit {
+		t.Error("component refresh should not audit credentials or registry")
+		return detect.EnvAudit{}
+	}
+	sum3, _ := getInspect("?components_only=1")
+	if len(sum3.InstalledEnv) != 2 || sum3.Targets[0].ConfigDir != "" || len(sum3.Targets[0].RequiredDeps) == 0 ||
+		sum3.WorkspaceDir != "" || requests.Load() != before || int(probes.Load()) != len(sum3.Components) {
+		t.Fatalf("component refresh: installed=%d, requests=%d, probes=%d", len(sum3.InstalledEnv), requests.Load()-before, probes.Load())
+	}
 	if c := sum3.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "" || c.ConfirmedLatest {
 		t.Fatalf("post-install-error /api/inspect codex-cli = %+v, want cache cleared", c)
 	}
@@ -2757,9 +2794,8 @@ func TestLogHubControlEventNeverDroppedWhenBufferFull(t *testing.T) {
 		t.Fatalf("expected full 64-slot buffer, got len=%d", len(ch))
 	}
 
-	// Broadcast terminal status(busy:false) and update_ready control events while buffer is full.
 	hub.BroadcastStatus(false)
-	hub.BroadcastUpdateReady("1.2.3")
+	hub.BroadcastSelfUpdate("1.2.3", true)
 
 	var gotStatusFalse, gotUpdateReady bool
 	for len(ch) > 0 {
@@ -2769,8 +2805,8 @@ func TestLogHubControlEventNeverDroppedWhenBufferFull(t *testing.T) {
 				gotStatusFalse = true
 			}
 		}
-		if evt.Event == "update_ready" {
-			if m, ok := evt.Data.(map[string]any); ok && m["version"] == "1.2.3" {
+		if evt.Event == "self_update" {
+			if data, ok := evt.Data.(map[string]any); ok && data["version"] == "1.2.3" && data["ready"] == true {
 				gotUpdateReady = true
 			}
 		}
@@ -2779,7 +2815,7 @@ func TestLogHubControlEventNeverDroppedWhenBufferFull(t *testing.T) {
 		t.Fatalf("status(busy:false) control event was dropped when 64-slot buffer was full")
 	}
 	if !gotUpdateReady {
-		t.Fatalf("update_ready control event was dropped when 64-slot buffer was full")
+		t.Fatalf("self_update control event was dropped when 64-slot buffer was full")
 	}
 }
 

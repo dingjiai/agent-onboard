@@ -59,8 +59,9 @@ type DoctorOptions struct {
 
 // InspectOptions configures read-only device inspection behavior.
 type InspectOptions struct {
-	CheckUpdates bool
-	Diagnostics  bool
+	CheckUpdates   bool
+	Diagnostics    bool
+	ComponentsOnly bool
 }
 
 // Runner executes strictly read-only environment detection, component probing,
@@ -358,7 +359,9 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		} else {
 			rep.OS = detect.DetectOS()
 		}
-		rep.EnvAudit.RegistryEnvConflicts = r.localRegistryConflicts()
+		if !opts.ComponentsOnly {
+			rep.EnvAudit.RegistryEnvConflicts = r.localRegistryConflicts()
+		}
 		probes = r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stState, nil, nil)
 	}
 
@@ -437,6 +440,39 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			ts.Installed, ts.Managed, ts.Version, ts.Location = det.Installed, det.Managed, det.Version, det.Location
 		}
 
+		if hasRecipe {
+			for _, reqDep := range recipe.RequiredDeps {
+				spec, ok := catalog.GetComponent(reqDep.ComponentID)
+				if !ok || !spec.SupportsPlatform(targetOS) {
+					continue
+				}
+				c := summary.Components[reqDep.ComponentID]
+				ts.RequiredDeps = append(ts.RequiredDeps, ComponentDepStatus{
+					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
+					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
+					MinVersion: reqDep.MinVersion, MeetsMin: c.Installed && catalog.MeetsMinVersion(c.Version, reqDep.MinVersion), Location: c.Location,
+				})
+			}
+			for _, recDep := range recipe.RecommendedDeps {
+				spec, ok := catalog.GetComponent(recDep.ComponentID)
+				if !ok || !spec.SupportsPlatform(targetOS) {
+					continue
+				}
+				c := summary.Components[recDep.ComponentID]
+				ts.RecommendedDeps = append(ts.RecommendedDeps, ComponentDepStatus{
+					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
+					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
+					MeetsMin: c.Installed, Location: c.Location, Reason: recDep.Reason(),
+				})
+			}
+		}
+
+		ts.EnvState, ts.CanLaunch = evaluateTargetEnvState(ts)
+		if opts.ComponentsOnly {
+			summary.Targets = append(summary.Targets, ts)
+			continue
+		}
+
 		deps := r.agentRuntimeDeps(a, nil, nil, targetOS, nil)
 		writer, writerErr := a.Config(deps)
 		if writerErr != nil {
@@ -482,34 +518,6 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 		ts.RegistryConflicts = FilterRegistryConflicts(rep.EnvAudit.RegistryEnvConflicts, meta.ConflictEnvVars)
 
-		if hasRecipe {
-			for _, reqDep := range recipe.RequiredDeps {
-				spec, ok := catalog.GetComponent(reqDep.ComponentID)
-				if !ok || !spec.SupportsPlatform(targetOS) {
-					continue
-				}
-				c := summary.Components[reqDep.ComponentID]
-				ts.RequiredDeps = append(ts.RequiredDeps, ComponentDepStatus{
-					ID: reqDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
-					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
-					MinVersion: reqDep.MinVersion, MeetsMin: c.Installed && catalog.MeetsMinVersion(c.Version, reqDep.MinVersion), Location: c.Location,
-				})
-			}
-			for _, recDep := range recipe.RecommendedDeps {
-				spec, ok := catalog.GetComponent(recDep.ComponentID)
-				if !ok || !spec.SupportsPlatform(targetOS) {
-					continue
-				}
-				c := summary.Components[recDep.ComponentID]
-				ts.RecommendedDeps = append(ts.RecommendedDeps, ComponentDepStatus{
-					ID: recDep.ComponentID, Name: spec.DisplayName, Installed: c.Installed, Managed: c.Managed,
-					Version: c.Version, LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable,
-					MeetsMin: c.Installed, Location: c.Location, Reason: recDep.Reason(),
-				})
-			}
-		}
-
-		ts.EnvState, ts.CanLaunch = evaluateTargetEnvState(ts)
 		summary.Targets = append(summary.Targets, ts)
 
 		coreDupIDs["target_cli:"+meta.ID] = struct{}{}
@@ -528,6 +536,16 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			item.Value = i18n.T("未安装", "Not installed")
 		}
 		targetCoreItems = append(targetCoreItems, item)
+	}
+
+	if opts.CheckUpdates {
+		updates := r.fetchComponentUpdatesConcurrent(ctx, summary.Components, "", rep)
+		ApplyComponentUpdates(summary, updates)
+	}
+	summary.InstalledEnv = buildInstalledEnv(summary.Components, summary.Targets)
+	summary.CanFullUninstall = computeCanFullUninstall(r.AppHome, stState, summary.Targets, summary.InstalledEnv)
+	if opts.ComponentsOnly {
+		return summary, nil
 	}
 
 	osStatus := string(ui.StatusOK)
@@ -572,13 +590,6 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 	summary.PrimaryFix, summary.OtherFixes = SelectDoctorFixes(summary.AdvancedItems)
 
-	if opts.CheckUpdates {
-		updates := r.fetchComponentUpdatesConcurrent(ctx, summary.Components, "", rep)
-		ApplyComponentUpdates(summary, updates)
-	}
-
-	summary.InstalledEnv = buildInstalledEnv(summary.Components, summary.Targets)
-	summary.CanFullUninstall = computeCanFullUninstall(r.AppHome, stState, summary.Targets, summary.InstalledEnv)
 	summary.WorkspaceDir, summary.CustomWorkspace = r.resolveEffectiveWorkspaceDir(stState)
 	return summary, nil
 }

@@ -120,7 +120,8 @@ type Server struct {
 	hub                 *logHub
 
 	stageMu             sync.Mutex
-	stageFetchMu        sync.Mutex
+	manualUpdate        bool
+	availableVersion    string
 	stagedUpdate        *selfupdate.StagedUpdate
 	pendingRestartFn    func()
 	releaseInstanceLock func()
@@ -828,51 +829,52 @@ func (s *Server) withExclusiveOp(w http.ResponseWriter, fn func(http.ResponseWri
 	fn(&beforeWriteResponseWriter{ResponseWriter: w, beforeWrite: releaseBusy})
 }
 
-func (s *Server) stagedVersion() string {
-	s.stageMu.Lock()
-	defer s.stageMu.Unlock()
-	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
-		return s.stagedUpdate.RemoteVersion
+func (s *Server) checkSelfUpdate(ctx context.Context) (string, error) {
+	result, err := s.eng.CheckSelfUpdate(ctx, engine.UpdateOptions{})
+	if err != nil || !result.UpdateAvailable {
+		return "", err
 	}
-	return ""
+	return result.RemoteVersion, nil
 }
 
-func (s *Server) stageSelfUpdateOnce(ctx context.Context) (*selfupdate.StagedUpdate, error) {
+func (s *Server) requestSelfUpdate(ctx context.Context, download bool) (string, bool, error) {
 	s.stageMu.Lock()
-	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
-		staged := s.stagedUpdate
+	s.manualUpdate = true
+	if s.stagedUpdate != nil {
+		version := s.stagedUpdate.RemoteVersion
 		s.stageMu.Unlock()
-		return staged, nil
+		return version, true, nil
 	}
 	s.stageMu.Unlock()
 
-	s.stageFetchMu.Lock()
-	defer s.stageFetchMu.Unlock()
-
-	s.stageMu.Lock()
-	if s.stagedUpdate != nil && s.stagedUpdate.UpdateAvailable {
-		staged := s.stagedUpdate
-		s.stageMu.Unlock()
-		return staged, nil
-	}
-	s.stageMu.Unlock()
-
-	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	staged, err := s.eng.StageSelfUpdate(fetchCtx, engine.UpdateOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if staged != nil && staged.UpdateAvailable {
-		s.stageMu.Lock()
-		if s.stagedUpdate != nil {
-			s.stagedUpdate.Cleanup()
+	var version string
+	var staged *selfupdate.StagedUpdate
+	if download {
+		result, err := s.eng.StageSelfUpdate(ctx, engine.UpdateOptions{})
+		if err != nil {
+			return "", false, err
 		}
-		s.stagedUpdate = staged
-		s.stageMu.Unlock()
-		s.hub.BroadcastUpdateReady(staged.RemoteVersion)
+		if result.UpdateAvailable {
+			version, staged = result.RemoteVersion, result
+		}
+	} else {
+		var err error
+		version, err = s.checkSelfUpdate(ctx)
+		if err != nil {
+			return "", false, err
+		}
 	}
-	return staged, nil
+	s.stageMu.Lock()
+	defer s.stageMu.Unlock()
+	if s.closing.Load() && staged != nil {
+		staged.Cleanup()
+		return "", false, context.Canceled
+	}
+	s.availableVersion, s.stagedUpdate = version, staged
+	s.hub.BroadcastSelfUpdate(version, staged != nil)
+	return version, staged != nil, nil
 }
 
 func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
@@ -891,10 +893,24 @@ func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
-	if !s.eng.CanBackgroundSelfUpdate() {
+	s.stageMu.Lock()
+	manual := s.manualUpdate
+	s.stageMu.Unlock()
+	if manual || !s.eng.CanBackgroundSelfUpdate() {
 		return
 	}
-	_, _ = s.stageSelfUpdateOnce(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	version, err := s.checkSelfUpdate(ctx)
+	if err != nil || version == "" || ctx.Err() != nil {
+		return
+	}
+	s.stageMu.Lock()
+	defer s.stageMu.Unlock()
+	if !s.manualUpdate {
+		s.availableVersion = version
+		s.hub.BroadcastSelfUpdate(version, false)
+	}
 }
 
 type targetIDReq struct {
@@ -963,7 +979,7 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	var summary *engine.DeviceSummary
 	if !updatesOnly {
 		var err error
-		summary, err = s.eng.InspectDevice(ctx)
+		summary, err = s.eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{ComponentsOnly: query.Get("components_only") == "1"})
 		if err != nil {
 			writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
 			return
@@ -1014,9 +1030,6 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.updateCacheMu.Unlock()
 	if !updatesOnly {
 		resp["proxy_signature"] = netutil.ProxySettingsSignature()
-	}
-	if ver := s.stagedVersion(); ver != "" {
-		resp["update_ready_version"] = ver
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1412,15 +1425,14 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	var req struct{}
+	var req struct {
+		Download bool `json:"download"`
+	}
 	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("请求参数格式错误", "Invalid request payload")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		opCtx := r.Context()
-		defer s.clearUpdateCache()
-
 		if !s.eng.CanBackgroundSelfUpdate() {
 			s.eng.UI.Warn(i18n.T(
 				"当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。",
@@ -1432,25 +1444,29 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		staged, selfErr := s.stageSelfUpdateOnce(opCtx)
+		version, ready, selfErr := s.requestSelfUpdate(r.Context(), req.Download)
 		if selfErr != nil {
-			s.eng.UI.Warn(i18n.T("检查或预下载 agent-onboard 本体更新失败：", "Failed to check or stage agent-onboard update: ") + selfErr.Error())
+			s.eng.UI.Warn(i18n.T("检查或下载 agent-onboard 本体更新失败：", "Failed to check or download agent-onboard update: ") + selfErr.Error())
 			writeJSON(rw, http.StatusOK, map[string]any{
 				"ok":    false,
 				"error": redact.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
 			})
 			return
 		}
-		if staged != nil && staged.UpdateAvailable {
+		if ready {
 			s.eng.UI.OK(i18n.Tf(
-				"agent-onboard 新版本 %s 已预下载就绪，请点击顶部「重启更新」原地切换。",
+				"agent-onboard 新版本 %s 已下载，请点击顶部「重启更新」原地切换。",
 				"agent-onboard %s is staged and ready. Click 'Restart & Update' in the title bar to apply.",
-				staged.RemoteVersion,
+				version,
 			))
 			writeJSON(rw, http.StatusOK, map[string]any{
 				"ok":                true,
-				"self_update_ready": staged.RemoteVersion,
+				"self_update_ready": version,
 			})
+			return
+		}
+		if version != "" {
+			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_update_available": version})
 			return
 		}
 		s.eng.UI.OK(i18n.T("agent-onboard 本体已是最新版本：", "agent-onboard is already up to date: ") + s.eng.Version)
@@ -1509,6 +1525,7 @@ func (s *Server) handleUpdateRestart(w http.ResponseWriter, _ *http.Request) {
 		res, err := s.eng.CommitSelfUpdate(staged)
 		if err != nil {
 			staged.Cleanup()
+			s.hub.BroadcastSelfUpdate(staged.RemoteVersion, false)
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
@@ -1587,8 +1604,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeSSE(w, "log", line)
 	}
 	writeSSE(w, "status", map[string]any{"busy": s.opBusy.Load()})
-	if ver := s.stagedVersion(); ver != "" {
-		writeSSE(w, "update_ready", map[string]any{"version": ver})
+	s.stageMu.Lock()
+	version, ready := s.availableVersion, s.stagedUpdate != nil
+	s.stageMu.Unlock()
+	if version != "" {
+		writeSSE(w, "self_update", map[string]any{"version": version, "ready": ready})
 	}
 	flusher.Flush()
 
@@ -1737,13 +1757,10 @@ func (h *logHub) BroadcastStatus(busy bool) {
 	h.broadcastLocked(sseEvent{Event: "status", Data: map[string]any{"busy": busy}})
 }
 
-func (h *logHub) BroadcastUpdateReady(version string) {
-	if strings.TrimSpace(version) == "" {
-		return
-	}
+func (h *logHub) BroadcastSelfUpdate(version string, ready bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.broadcastLocked(sseEvent{Event: "update_ready", Data: map[string]any{"version": version}})
+	h.broadcastLocked(sseEvent{Event: "self_update", Data: map[string]any{"version": version, "ready": ready}})
 }
 
 func (h *logHub) broadcastLocked(evt sseEvent) {

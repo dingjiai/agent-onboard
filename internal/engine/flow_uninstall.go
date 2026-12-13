@@ -228,7 +228,7 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 	isRuntime := hasSpec && spec.Role == catalog.RoleRuntime
 	isStoreApp := hasSpec && spec.Driver == catalog.DriverMSStore
 
-	summary, err := e.InspectDevice(ctx)
+	summary, err := e.InspectDeviceWithOptions(ctx, InspectOptions{ComponentsOnly: true})
 	if err != nil {
 		return err
 	}
