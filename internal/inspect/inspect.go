@@ -103,6 +103,7 @@ type ComponentStatus struct {
 	LatestVersion   string `json:"latest_version,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
 	ConfirmedLatest bool   `json:"confirmed_latest"`
+	UpdateFailed    bool   `json:"update_failed,omitempty"`
 	Location        string `json:"location,omitempty"`
 	PackageFullName string `json:"package_full_name,omitempty"`
 	BundleVersion   string `json:"bundle_version,omitempty"`
@@ -222,8 +223,10 @@ type DeviceSummary struct {
 
 // ComponentUpdateInfo holds lightweight remote-only update status for a single installed component.
 type ComponentUpdateInfo struct {
-	LatestVersion   string `json:"latest_version,omitempty"`
+	LatestVersion   string `json:"latest_version"`
 	UpdateAvailable bool   `json:"update_available"`
+	ConfirmedLatest bool   `json:"confirmed_latest"`
+	UpdateFailed    bool   `json:"update_failed"`
 }
 
 // InstallComponentInfo describes a user-selectable installable component (Target or runtime/recommended tool).
@@ -570,7 +573,8 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	summary.PrimaryFix, summary.OtherFixes = SelectDoctorFixes(summary.AdvancedItems)
 
 	if opts.CheckUpdates {
-		r.populateComponentUpdateStates(ctx, summary, rep)
+		updates := r.fetchComponentUpdatesConcurrent(ctx, summary.Components, "", rep)
+		ApplyComponentUpdates(summary, updates)
 	}
 
 	summary.InstalledEnv = buildInstalledEnv(summary.Components, summary.Targets)
@@ -631,31 +635,8 @@ func evaluateTargetEnvState(ts TargetStatus) (string, bool) {
 }
 
 // CheckComponentUpdatesOnly concurrently queries remote versions for all installed components within 4s.
-func (r *Runner) CheckComponentUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
-	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
-	defer cancel()
-	targetOS := r.resolvedTargetOS(nil)
-	probes := r.probeAllComponentsOnce(checkCtx, targetOS, r.loadStateReadOnlyBestEffort(), nil, nil)
-	return r.fetchComponentUpdatesConcurrent(checkCtx, probes, targetOS, nil)
-}
-
-func (r *Runner) populateComponentUpdateStates(ctx context.Context, summary *DeviceSummary, rep *detect.Report) {
-	if summary == nil || len(summary.Components) == 0 {
-		return
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
-	defer cancel()
-
-	probes := make(map[string]ComponentProbeResult, len(summary.Components))
-	for id, c := range summary.Components {
-		probes[id] = ComponentProbeResult{
-			ID: c.ID, Installed: c.Installed, Managed: c.Managed,
-			Version: c.Version, Location: c.Location,
-			PackageFullName: c.PackageFullName, BundleVersion: c.BundleVersion,
-		}
-	}
-	updates := r.fetchComponentUpdatesConcurrent(checkCtx, probes, r.resolvedTargetOS(rep), rep)
-	ApplyComponentUpdates(summary, updates)
+func (r *Runner) CheckComponentUpdatesOnly(ctx context.Context, components map[string]ComponentStatus, detailID string) map[string]ComponentUpdateInfo {
+	return r.fetchComponentUpdatesConcurrent(ctx, components, detailID, nil)
 }
 
 func compareComponentToLatest(c ComponentStatus, latestVer string) (int, bool) {
@@ -686,9 +667,10 @@ func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentU
 		if !ok {
 			continue
 		}
-		if upd.LatestVersion != "" {
+		if upd.LatestVersion != "" || upd.UpdateFailed {
 			c.LatestVersion = upd.LatestVersion
 		}
+		c.UpdateFailed = upd.UpdateFailed
 		avail := c.Installed && upd.UpdateAvailable
 		cmp, cmpOK := compareComponentToLatest(c, c.LatestVersion)
 		if avail && cmpOK && cmp >= 0 {
@@ -717,47 +699,52 @@ func ApplyComponentUpdates(summary *DeviceSummary, updates map[string]ComponentU
 	}
 }
 
-func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, probes map[string]ComponentProbeResult, targetOS string, rep *detect.Report) map[string]ComponentUpdateInfo {
+func (r *Runner) fetchComponentUpdatesConcurrent(ctx context.Context, components map[string]ComponentStatus, detailID string, rep *detect.Report) map[string]ComponentUpdateInfo {
 	out := map[string]ComponentUpdateInfo{}
-	type checkTask struct {
-		spec  catalog.ComponentSpec
-		probe ComponentProbeResult
-	}
-	var tasks []checkTask
+	targetOS := r.resolvedTargetOS(rep)
+	var tasks []catalog.ComponentSpec
 	for _, spec := range catalog.AllComponents() {
-		pr, ok := probes[spec.ID]
-		if !spec.SupportsPlatform(targetOS) || !ok {
+		component, ok := components[spec.ID]
+		if !ok || !spec.DynamicRemoteVer || !spec.SupportsPlatform(targetOS) {
 			continue
 		}
-		if !spec.DynamicRemoteVer {
-			if spec.PinnedVersion != "" {
-				out[spec.ID] = ComponentUpdateInfo{LatestVersion: spec.PinnedVersion, UpdateAvailable: pr.Installed && catalog.IsUpdateAvailable(pr.Version, spec.PinnedVersion)}
-			}
+		if detailID != "" && spec.ID != detailID || detailID == "" && !component.Installed {
 			continue
 		}
-		tasks = append(tasks, checkTask{spec: spec, probe: pr})
+		tasks = append(tasks, spec)
 	}
 	if len(tasks) == 0 {
 		return out
 	}
-	proxyCfg := r.resolveProxy(ctx)
+	ctx, cancel := context.WithTimeout(ctx, inspectUpdateCheckTimeout)
+	defer cancel()
+	var proxyCfg netutil.ProxyConfig
 	if rep != nil && rep.Proxy.Mode != "" {
 		proxyCfg = rep.Proxy
+	} else {
+		proxyCfg = r.resolveProxy(ctx)
 	}
 	client := r.httpClientFor(inspectUpdateCheckTimeout, proxyCfg)
-	registries := r.resolvedNpmRegistries(ctx, client, proxyCfg)
+	npmRegistries := sync.OnceValue(func() []string {
+		return r.resolvedNpmRegistries(ctx, client, proxyCfg)
+	})
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for _, tk := range tasks {
+	for _, spec := range tasks {
 		wg.Add(1)
-		go func(t checkTask) {
+		go func() {
 			defer wg.Done()
-			if remoteVer, avail := r.fetchRemoteComponentUpdate(ctx, t.spec, t.probe, client, registries, targetOS); remoteVer != "" {
-				mu.Lock()
-				out[t.spec.ID] = ComponentUpdateInfo{LatestVersion: remoteVer, UpdateAvailable: avail}
-				mu.Unlock()
+			component := components[spec.ID]
+			probe := ComponentProbeResult{Installed: component.Installed, Version: component.Version, BundleVersion: component.BundleVersion}
+			var registries []string
+			if spec.Driver == catalog.DriverNpm {
+				registries = npmRegistries()
 			}
-		}(tk)
+			remote, available := r.fetchRemoteComponentUpdate(ctx, spec, probe, client, registries, targetOS)
+			mu.Lock()
+			out[spec.ID] = ComponentUpdateInfo{LatestVersion: remote, UpdateAvailable: available, UpdateFailed: remote == ""}
+			mu.Unlock()
+		}()
 	}
 	wg.Wait()
 	return out

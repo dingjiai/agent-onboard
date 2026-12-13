@@ -1999,19 +1999,23 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "codex") {
-			_, _ = w.Write([]byte(`{"version":"0.118.0"}`))
-			return
+	var probes, requests atomic.Int32
+	srv.eng.NpmRegistry = "https://registry.invalid"
+	srv.eng.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if req.URL.Path != "/@openai/codex/latest" {
+			return nil, errors.New("unexpected package")
 		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer npmSrv.Close()
-	srv.eng.NpmRegistry = npmSrv.URL
-	srv.eng.HTTPClient = npmSrv.Client()
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.118.0"}`)), Request: req}, nil
+	})}
+	var installed, includeClaude atomic.Bool
 	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
-		if id == catalog.ComponentCodexCLI {
+		probes.Add(1)
+		if id == catalog.ComponentCodexCLI && installed.Load() {
 			return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.118.0"}, true
+		}
+		if id == catalog.ComponentClaudeCLI && includeClaude.Load() {
+			return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0"}, true
 		}
 		return engine.ComponentProbeResult{ID: id, Installed: false}, true
 	}
@@ -2030,25 +2034,55 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 			Summary *engine.DeviceSummary                 `json:"summary"`
 			Updates map[string]engine.ComponentUpdateInfo `json:"updates"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.OK || body.Summary == nil {
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.OK {
 			t.Fatalf("GET /api/inspect%s decode failed: ok=%v summary=%v err=%v", query, body.OK, body.Summary != nil, err)
+		}
+		if strings.Contains(query, "updates_only") {
+			if body.Summary != nil {
+				t.Fatal("background response must not replace the local summary")
+			}
+			return engine.DeviceSummary{}, body.Updates
+		}
+		if body.Summary == nil {
+			t.Fatal("missing local summary")
 		}
 		return *body.Summary, body.Updates
 	}
 
-	// 1. updates_only=1 populates server cache and returns merged summary with confirmed_latest=true.
-	sum1, upds := getInspect("?updates_only=1")
-	if upds[catalog.ComponentCodexCLI].LatestVersion != "0.118.0" {
-		t.Fatalf("updates_only codex-cli = %+v, want 0.118.0", upds[catalog.ComponentCodexCLI])
+	local, _ := getInspect("")
+	_, empty := getInspect("?updates_only=1")
+	if len(empty) != 0 || requests.Load() != 0 || int(probes.Load()) != len(local.Components) {
+		t.Fatalf("empty device: probes=%d requests=%d updates=%v", probes.Load(), requests.Load(), empty)
 	}
-	if c := sum1.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "0.118.0" || !c.ConfirmedLatest || c.UpdateAvailable {
-		t.Fatalf("updates_only merged summary codex-cli = %+v, want latest=0.118.0 confirmed_latest=true", c)
+	t.Logf("empty: probes=%d outbound=%d", probes.Load(), requests.Load())
+	_, detail := getInspect("?updates_only=1&component_id=codex-cli")
+	if len(detail) != 1 || detail[catalog.ComponentCodexCLI].LatestVersion != "0.118.0" || requests.Load() != 1 {
+		t.Fatalf("expected one explicit detail lookup, got %v", detail)
+	}
+	probes.Store(0)
+	requests.Store(0)
+	installed.Store(true)
+	local, _ = getInspect("")
+	_, upds := getInspect("?updates_only=1")
+	if len(upds) != 1 || int(probes.Load()) != len(local.Components) || requests.Load() != 1 {
+		t.Fatalf("startup: probes=%d requests=%d updates=%v", probes.Load(), requests.Load(), upds)
+	}
+	t.Logf("one installed: probes=%d outbound=%d", probes.Load(), requests.Load())
+	if update := upds[catalog.ComponentCodexCLI]; update.LatestVersion != "0.118.0" || !update.ConfirmedLatest || update.UpdateFailed {
+		t.Fatalf("updates_only codex-cli = %+v, want 0.118.0", upds[catalog.ComponentCodexCLI])
 	}
 
 	// 2. Subsequent plain /api/inspect merges cached remote version automatically.
 	sum2, _ := getInspect("")
 	if c := sum2.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "0.118.0" || !c.ConfirmedLatest {
 		t.Fatalf("cached plain /api/inspect codex-cli = %+v, want latest=0.118.0 confirmed_latest=true", c)
+	}
+	includeClaude.Store(true)
+	getInspect("")
+	_, partial := getInspect("?updates_only=1")
+	failed := partial[catalog.ComponentClaudeCLI]
+	if !failed.UpdateFailed || failed.ConfirmedLatest || failed.UpdateAvailable || !partial[catalog.ComponentCodexCLI].ConfirmedLatest {
+		t.Fatalf("partial failure must not affect the other result: %+v", partial)
 	}
 
 	// 3. Failing /api/install must still clear server update cache via defer.
@@ -2065,6 +2099,117 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	sum3, _ := getInspect("")
 	if c := sum3.Components[catalog.ComponentCodexCLI]; c.LatestVersion != "" || c.ConfirmedLatest {
 		t.Fatalf("post-install-error /api/inspect codex-cli = %+v, want cache cleared", c)
+	}
+}
+
+func TestGUIUpdateOrderAndComponentIdentity(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var moved atomic.Bool
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		location := "first"
+		if moved.Load() {
+			location = "second"
+		}
+		return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentCodexCLI, Version: "1.0.0", Location: location}, true
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	srv.eng.NpmRegistry = "https://registry.invalid"
+	srv.eng.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/@openai/codex/latest" {
+			return nil, errors.New("unexpected package")
+		}
+		version := "2.0.0"
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			version = "1.0.0"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"` + version + `"}`)), Request: req}, nil
+	})}
+	request := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/inspect"+query, nil)
+		rec := httptest.NewRecorder()
+		srv.handleInspect(rec, req)
+		return rec
+	}
+	request("")
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request("?updates_only=1") }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("first update did not start")
+	}
+	newer := request("?updates_only=1")
+	close(release)
+	older := <-done
+	if !strings.Contains(newer.Body.String(), `"latest_version":"2.0.0"`) || strings.Contains(older.Body.String(), `"latest_version":"1.0.0"`) {
+		t.Fatal("older update was not superseded")
+	}
+	var result struct {
+		Summary engine.DeviceSummary `json:"summary"`
+	}
+	if err := json.Unmarshal(request("").Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if component := result.Summary.Components[catalog.ComponentCodexCLI]; !component.UpdateAvailable || component.LatestVersion != "2.0.0" {
+		t.Fatalf("late response replaced newer result: %+v", component)
+	}
+	moved.Store(true)
+	if err := json.Unmarshal(request("").Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if component := result.Summary.Components[catalog.ComponentCodexCLI]; component.UpdateAvailable || component.LatestVersion != "" {
+		t.Fatalf("new installation inherited stale result: %+v", component)
+	}
+}
+
+func TestGUIStoreUpdatesSkipNpmAndRespectPackageIdentity(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Store")
+	}
+	srv, _, _ := newTestGUIServer(t)
+	var requests atomic.Int32
+	srv.eng.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if req.URL.Path != "/v7.0/products" {
+			return nil, errors.New("unexpected non-Store request")
+		}
+		body := `{"PackageFullName":"Microsoft.WindowsTerminal_2026.215.100.0_neutral_~_8wekyb3d8bbwe"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	store := engine.ComponentProbeResult{Installed: true, Version: "1.20.0", BundleVersion: "2025.1.1.0", PackageFullName: "first"}
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		if id == catalog.ComponentWT {
+			return store, true
+		}
+		return engine.ComponentProbeResult{}, true
+	}
+	load := func(query string) bool {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.handleInspect(rec, httptest.NewRequest(http.MethodGet, "/api/inspect"+query, nil))
+		var result struct {
+			OK      bool                 `json:"ok"`
+			Summary engine.DeviceSummary `json:"summary"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || !result.OK {
+			t.Fatalf("invalid response: %v", err)
+		}
+		return result.Summary.Components[catalog.ComponentWT].UpdateAvailable
+	}
+	if !load("?check_updates=1") || !load("") || requests.Load() != 1 {
+		t.Fatalf("expected one Store lookup and cached update; requests=%d", requests.Load())
+	}
+	store.PackageFullName = "second"
+	if load("") || !load("?check_updates=1") {
+		t.Fatal("package replacement must invalidate the cache until rechecked")
+	}
+	store.BundleVersion = "2026.215.100.0"
+	if load("") {
+		t.Fatal("bundle version change must invalidate the cache")
 	}
 }
 

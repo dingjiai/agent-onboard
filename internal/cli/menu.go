@@ -345,6 +345,7 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	wg.Wait()
 
 	var upgrades []upgradeEntry
+	var failedChecks []string
 	seenID := map[string]struct{}{}
 	if inspectErr == nil && summary != nil {
 		for _, tg := range summary.Targets {
@@ -362,6 +363,9 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			})
 		}
 		for _, spec := range catalog.AllComponents() {
+			if summary.Components[spec.ID].UpdateFailed {
+				failedChecks = append(failedChecks, spec.DisplayName)
+			}
 			if spec.Role != catalog.RoleRuntime {
 				continue
 			}
@@ -392,6 +396,9 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	}
 
 	eng.UI.ClearScreen()
+	if len(failedChecks) > 0 {
+		eng.UI.Warn(i18n.T("未能检查更新：", "Could not check for updates: ") + strings.Join(failedChecks, ", "))
+	}
 	if len(upgrades) == 0 {
 		eng.UI.CardStart(i18n.T("检查升级", "Check Updates"))
 		if inspectErr != nil {
@@ -400,9 +407,9 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		if selfErr != nil {
 			eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
 		}
-		if inspectErr == nil && selfErr == nil {
+		if inspectErr == nil && len(failedChecks) == 0 && selfErr == nil && !isDev {
 			eng.UI.OK(i18n.T("所有已装组件与工具本体均已是最新版本。", "All installed components and agent-onboard are already up to date."))
-		} else if inspectErr == nil {
+		} else if inspectErr == nil && len(failedChecks) == 0 {
 			eng.UI.OK(i18n.T("已装组件均已是最新版本。", "All installed components are already up to date."))
 		}
 		if isDev {

@@ -464,6 +464,25 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Run("failed package check is not reported as current", func(t *testing.T) {
+		var output bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
+			eng.Version = "0.2.0-dev"
+			eng.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
+			eng.HTTPClient, eng.NpmRegistry, eng.ProxyOverride = srv.Client(), srv.URL, &direct
+			eng.DetectOpts = &detect.Options{OSOverride: &win11}
+			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentClaudeCLI, Version: "1.0.0"}, true
+			}
+		})
+		if _, _, err := runMenuUpgrade(context.Background(), eng); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(output.String(), "未能检查更新") || strings.Contains(output.String(), "已是最新版本") {
+			t.Fatalf("unexpected upgrade status: %s", output.String())
+		}
+	})
+
 	t.Run("dev build skips self-update check and never includes agent-onboard in upgrade list", func(t *testing.T) {
 		manifestHits = 0
 		var out, errOut bytes.Buffer

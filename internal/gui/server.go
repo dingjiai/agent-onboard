@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,7 +132,12 @@ type Server struct {
 	sseClients    int
 	lastHeartbeat time.Time
 
-	updateCacheMu sync.RWMutex
+	updateCacheMu sync.Mutex
+	localSeq      uint64
+	inventoryID   uint64
+	updateSeq     uint64
+	updateCancel  context.CancelFunc
+	updateBase    engine.DeviceSummary
 	updateCache   map[string]engine.ComponentUpdateInfo
 }
 
@@ -342,6 +349,7 @@ func (s *Server) Close() error {
 	s.shutdownOnce.Do(func() {
 		// Mark closing BEFORE win.Close() so canClose() returns true and never deadlocks.
 		s.closing.Store(true)
+		s.clearUpdateCache()
 
 		s.nativeMu.Lock()
 		cancelRun := s.cancelRun
@@ -733,33 +741,37 @@ func (s *Server) serveAuthAsset(contentType string, data []byte) http.HandlerFun
 	}
 }
 
-func (s *Server) setUpdateCache(updates map[string]engine.ComponentUpdateInfo) {
-	cp := make(map[string]engine.ComponentUpdateInfo, len(updates))
-	for k, v := range updates {
-		cp[k] = v
+func (s *Server) rememberInventory(summary *engine.DeviceSummary) {
+	if maps.Equal(s.updateBase.Components, summary.Components) {
+		return
 	}
-	s.updateCacheMu.Lock()
-	s.updateCache = cp
-	s.updateCacheMu.Unlock()
-}
-
-func (s *Server) snapshotUpdateCache() map[string]engine.ComponentUpdateInfo {
-	s.updateCacheMu.RLock()
-	defer s.updateCacheMu.RUnlock()
-	if len(s.updateCache) == 0 {
-		return nil
+	s.inventoryID++
+	for id := range s.updateCache {
+		if s.updateBase.Components[id] != summary.Components[id] {
+			delete(s.updateCache, id)
+		}
 	}
-	cp := make(map[string]engine.ComponentUpdateInfo, len(s.updateCache))
-	for k, v := range s.updateCache {
-		cp[k] = v
+	s.updateBase = engine.DeviceSummary{Components: maps.Clone(summary.Components)}
+	for _, target := range summary.Targets {
+		s.updateBase.Targets = append(s.updateBase.Targets, engine.TargetStatus{
+			TargetID: target.TargetID, Installed: target.Installed, Version: target.Version,
+			RequiredDeps: slices.Clone(target.RequiredDeps),
+		})
 	}
-	return cp
 }
 
 func (s *Server) clearUpdateCache() {
 	s.updateCacheMu.Lock()
+	defer s.updateCacheMu.Unlock()
+	s.localSeq++
+	s.inventoryID++
+	s.updateSeq++
+	if s.updateCancel != nil {
+		s.updateCancel()
+		s.updateCancel = nil
+	}
+	s.updateBase = engine.DeviceSummary{}
 	s.updateCache = nil
-	s.updateCacheMu.Unlock()
 }
 
 func (s *Server) touchClient() {
@@ -924,46 +936,102 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 		}})
 		return
 	}
-	uOnly := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("updates_only")))
-	if uOnly == "1" || uOnly == "true" {
-		updates := s.eng.CheckComponentUpdatesOnly(r.Context())
-		s.setUpdateCache(updates)
-		resp := map[string]any{"ok": true, "updates": updates}
-		if summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{CheckUpdates: false}); err == nil && summary != nil {
-			inspect.ApplyComponentUpdates(summary, updates)
-			resp["summary"] = summary
-		}
-		if ver := s.stagedVersion(); ver != "" {
-			resp["update_ready_version"] = ver
-		}
-		writeJSON(w, http.StatusOK, resp)
+	query := r.URL.Query()
+	updatesOnly := query.Get("updates_only") == "1" || strings.EqualFold(query.Get("updates_only"), "true")
+	if id := query.Get("component_id"); updatesOnly && id != "" {
+		s.handleDetailVersion(w, r, id)
 		return
 	}
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("check_updates")))
-	checkUpdates := q == "1" || q == "true"
-	summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{
-		CheckUpdates: checkUpdates,
-	})
-	if err != nil {
-		writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
-		return
+	checkUpdates := updatesOnly || query.Get("check_updates") == "1" || strings.EqualFold(query.Get("check_updates"), "true")
+	ctx := r.Context()
+	s.updateCacheMu.Lock()
+	if !updatesOnly {
+		s.localSeq++
 	}
 	if checkUpdates {
-		cached := make(map[string]engine.ComponentUpdateInfo)
-		for id, c := range summary.Components {
-			if c.DynamicRemote && c.LatestVersion != "" {
-				cached[id] = engine.ComponentUpdateInfo{LatestVersion: c.LatestVersion, UpdateAvailable: c.UpdateAvailable}
+		if s.updateCancel != nil {
+			s.updateCancel()
+		}
+		s.updateSeq++
+		ctx, s.updateCancel = context.WithCancel(ctx)
+		defer s.updateCancel()
+	}
+	localSeq, updateSeq := s.localSeq, s.updateSeq
+	components := s.updateBase.Components
+	s.updateCacheMu.Unlock()
+
+	var summary *engine.DeviceSummary
+	if !updatesOnly {
+		var err error
+		summary, err = s.eng.InspectDevice(ctx)
+		if err != nil {
+			writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
+			return
+		}
+		components = summary.Components
+	}
+	var updates map[string]engine.ComponentUpdateInfo
+	if checkUpdates {
+		updates = s.eng.CheckComponentUpdatesOnly(ctx, components, "")
+	}
+
+	s.updateCacheMu.Lock()
+	if ctx.Err() != nil || (!updatesOnly && localSeq != s.localSeq) || (checkUpdates && updateSeq != s.updateSeq) {
+		s.updateCacheMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "stale": true})
+		return
+	}
+	if summary != nil {
+		s.rememberInventory(summary)
+	}
+	if checkUpdates {
+		for id := range updates {
+			if components[id] != s.updateBase.Components[id] {
+				delete(updates, id)
 			}
 		}
-		s.setUpdateCache(cached)
-	} else if snap := s.snapshotUpdateCache(); len(snap) > 0 {
-		inspect.ApplyComponentUpdates(summary, snap)
+		s.updateCache = updates
 	}
-	resp := map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load(), "proxy_signature": netutil.ProxySettingsSignature()}
+	resp := map[string]any{"ok": true, "inventory_id": s.inventoryID}
+	if updatesOnly {
+		versionView := s.updateBase
+		versionView.Components = maps.Clone(versionView.Components)
+		inspect.ApplyComponentUpdates(&versionView, updates)
+		states := make(map[string]string)
+		for _, target := range versionView.Targets {
+			states[target.TargetID] = target.EnvState
+		}
+		for id, update := range updates {
+			component := versionView.Components[id]
+			update.ConfirmedLatest, update.UpdateAvailable = component.ConfirmedLatest, component.UpdateAvailable
+			updates[id] = update
+		}
+		resp["updates"], resp["env_states"] = maps.Clone(updates), states
+	} else {
+		inspect.ApplyComponentUpdates(summary, s.updateCache)
+		resp["summary"], resp["busy"] = summary, s.opBusy.Load()
+	}
+	s.updateCacheMu.Unlock()
+	if !updatesOnly {
+		resp["proxy_signature"] = netutil.ProxySettingsSignature()
+	}
 	if ver := s.stagedVersion(); ver != "" {
 		resp["update_ready_version"] = ver
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDetailVersion(w http.ResponseWriter, r *http.Request, id string) {
+	s.updateCacheMu.Lock()
+	components, inventoryID := s.updateBase.Components, s.inventoryID
+	s.updateCacheMu.Unlock()
+	component, ok := components[id]
+	if !ok || component.Installed || !component.DynamicRemote {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false})
+		return
+	}
+	updates := s.eng.CheckComponentUpdatesOnly(r.Context(), components, id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "inventory_id": inventoryID, "updates": updates})
 }
 
 func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {

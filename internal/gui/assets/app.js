@@ -51,7 +51,9 @@
     restarting: false,
     inspectSeq: 0,
     booted: false,
-    updatesChecked: false,
+    inventoryID: null,
+    updateRequest: null,
+    versionPatch: null,
     diagTesting: false,
     activeInstallBtn: '',
     auditRunning: false,
@@ -1417,16 +1419,35 @@
     signal,
   }));
 
+  const applyVersionPatch = ({ updates, env_states }) => {
+    const summary = state.summary;
+    for (const [id, update] of Object.entries(updates)) {
+      if (summary.components[id]) Object.assign(summary.components[id], update);
+    }
+    for (const target of summary.targets) {
+      if (updates[target.target_id]) Object.assign(target, updates[target.target_id]);
+      if (env_states?.[target.target_id]) target.env_state = env_states[target.target_id];
+      for (const dep of [...target.required_deps, ...target.recommended_deps]) {
+        if (updates[dep.id]) Object.assign(dep, updates[dep.id]);
+      }
+    }
+  };
+
   const refresh = async (checkUpdates = false) => {
     const seq = ++state.inspectSeq;
+    const previousPatch = state.versionPatch;
+    if (checkUpdates) state.updateRequest?.abort();
     try {
       const url = checkUpdates ? '/api/inspect?check_updates=1' : '/api/inspect';
       const data = await apiGet(url);
       if (seq !== state.inspectSeq) return;
       if (data.ok && data.summary) {
         state.lastInspectAt = Date.now();
-        if (checkUpdates) state.updatesChecked = true;
+        state.inventoryID = data.inventory_id;
         state.summary = data.summary;
+        if (state.versionPatch !== previousPatch && state.versionPatch?.inventory_id === state.inventoryID) {
+          applyVersionPatch(state.versionPatch);
+        }
         state.lastProxySig = extractProxySig(data);
         if (data.summary.locale) {
           const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
@@ -1447,22 +1468,29 @@
   };
 
   const refreshUpdatesOnly = async () => {
-    const seq = ++state.inspectSeq;
+    state.updateRequest?.abort();
+    const request = new AbortController();
+    state.updateRequest = request;
     try {
-      const data = await apiGet('/api/inspect?updates_only=1');
-      if (seq !== state.inspectSeq || localOp || state.busy || exiting) return;
-      if (data.ok) {
-        if (data.update_ready_version) setUpdateReady(data.update_ready_version);
-        if (data.summary) {
-          state.summary = data.summary;
-          render();
+      const data = await apiGet('/api/inspect?updates_only=1', request.signal);
+      if (request.signal.aborted || exiting || !data.ok || data.inventory_id !== state.inventoryID) return;
+      if (data.update_ready_version) setUpdateReady(data.update_ready_version);
+      state.versionPatch = data;
+      applyVersionPatch(data);
+    } catch (_) {
+      if (!request.signal.aborted) {
+        for (const component of Object.values(state.summary.components)) {
+          if (component.installed && component.dynamic_remote) component.update_failed = true;
         }
       }
-    } catch (_) {
     } finally {
-      if (seq === state.inspectSeq && !localOp && !state.busy && !exiting) {
-        state.updatesChecked = true;
-        if ($('compDetailDialog').open) renderCompDetailDialog();
+      if (state.updateRequest === request) {
+        state.updateRequest = null;
+        if (!request.signal.aborted && !exiting && !state.busy) {
+          const target = currentTargetObj();
+          if (target) renderEnvCard(target);
+          if ($('compDetailDialog').open) renderCompDetailDialog();
+        }
       }
     }
   };
@@ -1948,7 +1976,8 @@
       managed: Boolean(src.managed),
       dynamic_remote: dynamicRemote,
       version: src.version || '',
-      latest_version: src.latest_version || c?.latest_version || '',
+      latest_version: src.latest_version || c?.latest_version || (!src.installed && sel.latestVersion) || '',
+      update_failed: src.installed ? c?.update_failed : sel.failed,
       update_available: Boolean(src.update_available),
       confirmed_latest: Boolean(src.confirmed_latest),
       meets_min: true,
@@ -2040,7 +2069,8 @@
     }
 
     $('compDetailTargetVerLabel').textContent = comp.dynamic_remote === false ? t('comp.bundledVerLabel') : t('comp.targetVerLabel');
-    $('compDetailTargetVer').textContent = latestVer || (!state.updatesChecked ? t('comp.checkingLatest') : t('comp.latestUnavailable'));
+    const checking = comp.installed ? state.updateRequest : state.activeCompDetail.request;
+    $('compDetailTargetVer').textContent = latestVer || t(comp.update_failed ? 'comp.checkFailed' : checking ? 'comp.checkingLatest' : 'comp.latestUnavailable');
 
     if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver !== 'msstore') {
       setCompDetailNotice(t('comp.externalTakeoverHint'), 'info');
@@ -2066,14 +2096,29 @@
     $('btnCloseCompDetail').disabled = state.busy;
   };
 
-  const openCompDetailDialog = (role, id) => {
+  const openCompDetailDialog = async (role, id) => {
     if (state.busy || !id) return;
-    state.activeCompDetail = { role, id };
+    const component = state.summary.components[id];
+    const detail = { role, id };
+    if (component?.dynamic_remote && !component.installed) detail.request = new AbortController();
+    state.activeCompDetail = detail;
     setCompDetailNotice('');
     renderCompDetailDialog();
     compDetailDlg.showModal();
+    if (!detail.request) return;
+    const { signal } = detail.request;
+    try {
+      const data = await apiGet(`/api/inspect?updates_only=1&component_id=${encodeURIComponent(id)}`, signal);
+      if (data.ok && data.inventory_id === state.inventoryID) detail.latestVersion = data.updates[id]?.latest_version;
+    } catch (_) {
+    } finally {
+      detail.request = null;
+      detail.failed = !detail.latestVersion;
+      if (!signal.aborted && state.activeCompDetail === detail && compDetailDlg.open) renderCompDetailDialog();
+    }
   };
 
+  compDetailDlg.addEventListener('close', () => state.activeCompDetail?.request?.abort());
   $('btnCloseCompDetail').addEventListener('click', () => {
     if (state.busy) return;
     compDetailDlg.close();

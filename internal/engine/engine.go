@@ -592,11 +592,11 @@ func (e *Engine) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	err = e.withDefaults(func() error { res, err = e.inspectRunner().InspectDeviceWithOptions(ctx, opts); return err })
 	return
 }
-func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context) map[string]ComponentUpdateInfo {
+func (e *Engine) CheckComponentUpdatesOnly(ctx context.Context, components map[string]inspect.ComponentStatus, detailID string) map[string]ComponentUpdateInfo {
 	if err := e.ensureDefaults(); err != nil {
 		return map[string]ComponentUpdateInfo{}
 	}
-	return e.inspectRunner().CheckComponentUpdatesOnly(ctx)
+	return e.inspectRunner().CheckComponentUpdatesOnly(ctx, components, detailID)
 }
 func (e *Engine) RenderDeviceSummary(s *DeviceSummary, showAdvanced bool) {
 	e.inspectRunner().RenderDeviceSummary(s, showAdvanced)
