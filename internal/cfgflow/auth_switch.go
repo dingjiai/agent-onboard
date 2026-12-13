@@ -1,7 +1,9 @@
 package cfgflow
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,9 +31,10 @@ type AuthSwitchResult struct {
 }
 
 type fileSnap struct {
-	path    string
-	data    []byte
-	existed bool
+	path     string
+	data     []byte
+	existed  bool
+	prepared []byte
 }
 
 // PreLoginSnapshot captures pre-login target files and backup directory metadata for atomic rollback.
@@ -45,7 +48,6 @@ type PreLoginSnapshot struct {
 	existingBaks    map[string]struct{}
 	scope           string
 	prevManaged     []string
-	hadPrevState    bool
 }
 
 // PrepareLoginResult summarizes the offline preparation step before launching an official login process.
@@ -301,39 +303,41 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			return wErr
 		}
 		scope := agent.AuthScope(adapter)
-		saved, sErr := r.snapshotLiveProfileToVault(writer, scope)
-		if sErr != nil {
-			return sErr
+		stSnap, err := r.loadOrRecoverState()
+		if err != nil {
+			return err
 		}
-		out.SavedToVault = saved
 		bDir := strings.TrimSpace(writer.BackupDir())
 		curSnap := &PreLoginSnapshot{backupDir: bDir, existingBaks: map[string]struct{}{}, scope: scope}
-		if stSnap, stErr := r.loadOrRecoverState(); stErr == nil && stSnap != nil {
-			curSnap.prevManaged = stSnap.ScopeManagedPresets(scope)
-			curSnap.hadPrevState = true
-		}
+		curSnap.prevManaged = stSnap.ScopeManagedPresets(scope)
 		for _, tp := range config.OfficialLoginSnapshotPaths(writer) {
-			if strings.TrimSpace(tp) == "" {
-				continue
+			raw, existed, err := config.ReadOptional(tp)
+			if err != nil {
+				return err
 			}
-			if raw, existed, rErr := config.ReadOptional(tp); rErr == nil {
-				curSnap.targets = append(curSnap.targets, fileSnap{path: tp, data: raw, existed: existed})
-			}
+			curSnap.targets = append(curSnap.targets, fileSnap{path: tp, data: raw, existed: existed})
 		}
 		if bDir != "" {
-			if info, sErr := os.Stat(bDir); sErr == nil && info.IsDir() {
+			entries, err := os.ReadDir(bDir)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err == nil {
 				curSnap.hadBackupDir, curSnap.manifestPath = true, filepath.Join(bDir, config.ManifestFile)
-				if raw, existed, rErr := config.ReadOptional(curSnap.manifestPath); rErr == nil {
-					curSnap.manifestData, curSnap.manifestExisted = raw, existed
+				curSnap.manifestData, curSnap.manifestExisted, err = config.ReadOptional(curSnap.manifestPath)
+				if err != nil {
+					return err
 				}
-				if entries, dErr := os.ReadDir(bDir); dErr == nil {
-					for _, entry := range entries {
-						if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
-							curSnap.existingBaks[entry.Name()] = struct{}{}
-						}
+				for _, entry := range entries {
+					if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
+						curSnap.existingBaks[entry.Name()] = struct{}{}
 					}
 				}
 			}
+		}
+		out.SavedToVault, err = r.snapshotLiveProfileToVault(writer, scope)
+		if err != nil {
+			return err
 		}
 		prepRes, pErr := writer.PrepareOfficialLogin()
 		if pErr != nil {
@@ -371,6 +375,8 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				}
 				if _, sErr := os.Stat(tp); os.IsNotExist(sErr) {
 					preAbsent = append(preAbsent, tp)
+				} else if sErr != nil {
+					return sErr
 				}
 			}
 			pRes, pErr := writer.ApplyPresets(config.PresetSyncOptions{
@@ -387,7 +393,11 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				for _, wp := range pRes.WrittenPaths {
 					for _, absent := range preAbsent {
 						if fsutil.SamePath(wp, absent) {
-							curSnap.targets = append(curSnap.targets, fileSnap{path: wp, existed: false})
+							prepared, err := os.ReadFile(wp)
+							if err != nil {
+								return err
+							}
+							curSnap.targets = append(curSnap.targets, fileSnap{path: wp, prepared: prepared})
 							break
 						}
 					}
@@ -416,67 +426,73 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 	return out, nil
 }
 
-// RollbackOfficialLogin atomically restores the pre-login config files and backup dir snapshot.
-func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnapshot) {
+func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnapshot) error {
 	if snap == nil || adapter == nil {
-		return
+		return nil
 	}
-	_ = r.withLock(func() error {
-		for _, t := range snap.targets {
-			if t.existed {
-				_ = fsutil.AtomicWriteFile(t.path, t.data, 0o600)
-			} else {
-				_ = fsutil.RemoveFilePreservingSymlink(t.path)
-				if strings.EqualFold(filepath.Base(filepath.Dir(t.path)), "cache") {
-					_ = os.Remove(filepath.Dir(t.path))
+	return r.withLock(func() error {
+		for _, target := range snap.targets {
+			if target.existed {
+				if err := fsutil.AtomicWriteFile(target.path, target.data, 0o600); err != nil {
+					return fmt.Errorf(i18n.T("写回 %s 失败：%w", "failed to restore %s: %w"), target.path, err)
+				}
+				continue
+			}
+			if target.prepared != nil {
+				current, exists, err := config.ReadOptional(target.path)
+				if err != nil {
+					return err
+				}
+				if exists && !bytes.Equal(current, target.prepared) {
+					return fmt.Errorf(i18n.T("登录期间 %s 已更改，已保留该文件", "%s changed during login; the file was retained"), target.path)
 				}
 			}
-		}
-		var stateDirty bool
-		var st *state.State
-		loadSt := func() *state.State {
-			if st == nil {
-				if loaded, stErr := r.loadOrRecoverState(); stErr == nil {
-					st = loaded
-				}
+			if err := fsutil.RemoveFilePreservingSymlink(target.path); err != nil {
+				return err
 			}
-			return st
-		}
-		if snap.backupDir != "" {
-			if !snap.hadBackupDir {
-				_ = fsutil.RemoveAllWithRetry(snap.backupDir)
-				if s := loadSt(); s != nil {
-					if clearScopeBackupDirs(s, snap.scope, snap.backupDir) {
-						stateDirty = true
-					}
-				}
-			} else {
-				if snap.manifestExisted {
-					_ = fsutil.AtomicWriteFile(snap.manifestPath, snap.manifestData, 0o600)
-				} else if snap.manifestPath != "" {
-					_ = fsutil.RemoveAllWithRetry(snap.manifestPath)
-				}
-				if entries, dErr := os.ReadDir(snap.backupDir); dErr == nil {
-					for _, entry := range entries {
-						if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".bak") {
-							if _, existed := snap.existingBaks[entry.Name()]; !existed {
-								_ = fsutil.RemoveAllWithRetry(filepath.Join(snap.backupDir, entry.Name()))
-							}
-						}
-					}
-				}
+			if strings.EqualFold(filepath.Base(filepath.Dir(target.path)), "cache") {
+				_ = os.Remove(filepath.Dir(target.path))
 			}
 		}
-		if snap.hadPrevState && strings.TrimSpace(snap.scope) != "" {
-			if s := loadSt(); s != nil {
-				if !slices.Equal(s.ScopeManagedPresets(snap.scope), snap.prevManaged) {
-					s.SetScopeManagedPresets(snap.scope, snap.prevManaged)
-					stateDirty = true
-				}
+		st, err := state.LoadReadOnly(r.AppHome, r.Version)
+		if err != nil {
+			return err
+		}
+		stateDirty := !snap.hadBackupDir && snap.backupDir != "" && clearScopeBackupDirs(st, snap.scope, snap.backupDir)
+		if !slices.Equal(st.ScopeManagedPresets(snap.scope), snap.prevManaged) {
+			st.SetScopeManagedPresets(snap.scope, snap.prevManaged)
+			stateDirty = true
+		}
+		if stateDirty {
+			if err := state.Save(r.AppHome, st); err != nil {
+				return err
 			}
 		}
-		if stateDirty && st != nil {
-			_ = state.Save(r.AppHome, st)
+		if snap.backupDir == "" {
+			return nil
+		}
+		if !snap.hadBackupDir {
+			return fsutil.RemoveAllWithRetry(snap.backupDir)
+		}
+		entries, err := os.ReadDir(snap.backupDir)
+		if err != nil {
+			return err
+		}
+		if snap.manifestExisted {
+			if err := fsutil.AtomicWriteFile(snap.manifestPath, snap.manifestData, 0o600); err != nil {
+				return fmt.Errorf(i18n.T("写回 %s 失败：%w", "failed to restore %s: %w"), snap.manifestPath, err)
+			}
+		} else if err := fsutil.RemoveFilePreservingSymlink(snap.manifestPath); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			_, existed := snap.existingBaks[entry.Name()]
+			if existed || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".bak") {
+				continue
+			}
+			if err := os.Remove(filepath.Join(snap.backupDir, entry.Name())); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

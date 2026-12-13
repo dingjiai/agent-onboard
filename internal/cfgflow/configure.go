@@ -681,7 +681,8 @@ type backupRestoreTarget struct {
 
 // ValidateBackups performs a strictly read-only precheck of all manifest.json, .bak files,
 // and path containment fences across adapters, collecting a restore plan with zero disk writes.
-func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State) (*BackupRestorePlan, error) {
+func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State, opts config.RestoreOptions) (*BackupRestorePlan, error) {
+	opts.ValidateOnly = true
 	plan := &BackupRestorePlan{adapters: adapters}
 	seenBackupDir := map[string]struct{}{}
 	for _, a := range adapters {
@@ -711,7 +712,7 @@ func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State) (*Ba
 			}
 			return nil, fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
 		}
-		if err := config.ValidateBackupDir(bdir, a.Meta().DisplayName); err != nil {
+		if err := w.Restore(opts); err != nil {
 			return nil, err
 		}
 		seenBackupDir[key] = struct{}{}

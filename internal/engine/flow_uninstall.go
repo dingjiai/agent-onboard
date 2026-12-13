@@ -130,7 +130,7 @@ func (e *Engine) executeFullTeardownLocked(ctx context.Context, st *state.State,
 	restoreOpts := config.RestoreOptions{Force: opts.Force}
 
 	// Stage 1: Strictly read-only backup precheck (zero disk writes).
-	plan, err := cfg.ValidateBackups(e.registry().List(), st)
+	plan, err := cfg.ValidateBackups(e.registry().List(), st, restoreOpts)
 	if err != nil {
 		return err
 	}

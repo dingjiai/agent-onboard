@@ -90,7 +90,8 @@ type WriteResult struct {
 
 // RestoreOptions controls configuration rollback behavior.
 type RestoreOptions struct {
-	Force bool
+	Force        bool
+	ValidateOnly bool
 }
 
 // CurrentConfig captures the currently configured connection details read back from disk.

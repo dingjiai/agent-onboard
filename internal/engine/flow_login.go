@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -182,9 +183,17 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	}
 	if runErr != nil {
 		if !opts.PrepareOnly && !opts.SpawnWindow && !useDesktop && (res.CleanedConflict || prepRes.PresetsApplied) && res.AuthStatus.State != config.CredOfficialOAuth && prepRes.Snapshot != nil {
-			cfg.RollbackOfficialLogin(adapter, prepRes.Snapshot)
+			rollbackErr := cfg.RollbackOfficialLogin(adapter, prepRes.Snapshot)
 			if st, ok := cfg.InspectAuth(adapter); ok {
 				res.AuthStatus = st
+			}
+			if rollbackErr != nil {
+				return res, &ui.UserError{
+					Title: i18n.Tf("%s 官方账号登录未完成", "%s official login did not complete", meta.DisplayName),
+					Cause: i18n.T("登录进程失败，自动恢复登录前配置也未完成。", "The login process failed and the previous configuration could not be fully restored."),
+					Fix:   []string{i18n.T("请保留现有备份，检查配置文件和写入权限，再确认登录方式。", "Keep existing backups, check the configuration files and write permissions, then verify your sign-in method.")},
+					Err:   errors.Join(runErr, rollbackErr),
+				}
 			}
 			if res.CleanedConflict {
 				return res, &ui.UserError{

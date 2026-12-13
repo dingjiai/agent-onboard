@@ -9,6 +9,116 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 )
 
+func TestRestoreFilesRejectsUnsafeChangesBeforeWriting(t *testing.T) {
+	for _, test := range []struct {
+		name, key, original, current string
+		force                        bool
+	}{
+		{"existing TOML", "config.toml", "user = 1", "user_added = 42\n[unfinished", false},
+		{"new TOML", "config.toml", "", "user_added = 42\n[unfinished", false},
+		{"existing JSON", "settings.json", `{}`, `{"secret":"private-value",`, false},
+		{"new JSON", "settings.json", "", `{"user_added":42,`, false},
+		{"existing TOML directory", "config.toml", "user = 1", "", false},
+		{"new TOML directory", "config.toml", "", "", false},
+		{"existing JSON directory", "settings.json", `{}`, "", false},
+		{"new JSON directory", "settings.json", "", "", false},
+		{"incompatible current", "settings.json", `{}`, `{"managed":42}`, false},
+		{"incompatible backup", "settings.json", `{"managed":42}`, `{}`, false},
+		{"invalid backup", "config.toml", "[unfinished", "user = 1", false},
+		{"Claude runtime", ".claude.json", `{}`, `{"projects":`, false},
+		{"forced Claude runtime", ".claude.json", "", `{"projects":`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			target := filepath.Join(home, test.key)
+			other := filepath.Join(home, "other.json")
+			backup := filepath.Join(home, config.BackupDirName)
+			if _, err := config.CommitFiles(config.CommitRequest{
+				BackupDir: backup,
+				Files: []config.StagedWrite{
+					{Key: "other.json", TargetPath: other, NewData: []byte(`{"managed":true}`), CreatedPaths: [][]string{{"managed"}}},
+					{Key: test.key, TargetPath: target, OrigExisted: test.original != "", OrigData: []byte(test.original), NewData: []byte(test.current), CreatedPaths: [][]string{{"managed", "key"}}},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if test.current == "" {
+				if err := os.Remove(target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(target, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := config.RestoreFiles(config.RestoreRequest{ConfigHome: home, BackupDir: backup, Force: test.force})
+			if err == nil || !strings.Contains(err.Error(), test.key) || strings.Contains(err.Error(), "private-value") {
+				t.Errorf("expected safe error identifying %s, got %v", test.key, err)
+			}
+			if test.current == "" {
+				if info, err := os.Stat(target); err != nil || !info.IsDir() {
+					t.Errorf("target directory not preserved: %v", err)
+				}
+			} else if data, err := os.ReadFile(target); err != nil || string(data) != test.current {
+				t.Errorf("current file changed: %v", err)
+			}
+			if data, err := os.ReadFile(other); err != nil || string(data) != `{"managed":true}` {
+				t.Errorf("unrelated target changed: %v", err)
+			}
+			if _, err := config.ReadBackupIndex(backup); err != nil {
+				t.Errorf("backup lost: %v", err)
+			}
+			if test.original != "" {
+				if data, err := os.ReadFile(filepath.Join(backup, test.key+".bak")); err != nil || string(data) != test.original {
+					t.Errorf("original snapshot changed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreFilesMissingTargetAndExplicitForce(t *testing.T) {
+	home := t.TempDir()
+	backup := filepath.Join(home, config.BackupDirName)
+	missing := filepath.Join(home, "config.toml")
+	target := filepath.Join(home, "settings.json")
+	if _, err := config.CommitFiles(config.CommitRequest{
+		BackupDir: backup,
+		Files: []config.StagedWrite{
+			{Key: "config.toml", TargetPath: missing, OrigExisted: true, OrigData: []byte("user = 1"), NewData: []byte("managed = true"), CreatedPaths: [][]string{{"managed"}}},
+			{Key: "settings.json", TargetPath: target, NewData: []byte(`{"managed":true}`), CreatedPaths: [][]string{{"managed"}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	req := config.RestoreRequest{ConfigHome: home, BackupDir: backup, ValidateOnly: true}
+	if err := config.RestoreFiles(req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("validation recreated a missing file: %v", err)
+	}
+	if err := os.WriteFile(target, []byte(`{"unfinished":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req.ValidateOnly = false
+	if err := config.RestoreFiles(req); err == nil {
+		t.Fatal("restore must recheck files modified since validation")
+	}
+	req.Force = true
+	if err := config.RestoreFiles(req); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(missing); err != nil || string(data) != "user = 1" {
+		t.Fatalf("missing original not restored: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("explicit force did not remove new file: %v", err)
+	}
+}
+
 func TestRestoreFilesTOMLCreatedKeysPrunesEmptyParentsAndPreservesUserKeys(t *testing.T) {
 	t.Run("deletes newly created TOML when only created keys exist", func(t *testing.T) {
 		home := t.TempDir()
@@ -498,7 +608,7 @@ func TestRestoreFilesDottedTOMLTableAndClaudeStateForceSafety(t *testing.T) {
 		// Simulate Claude Code writing oauthAccount, mcpServers, and projects after our write.
 		runtimeUpdated, _ := config.MarshalJSONObject(map[string]any{
 			"hasCompletedOnboarding": true,
-			"customApiKeyResponses":  map[string]any{"approved": []string{"user-existing-tail20", "ao-added-tail20", "later-user-tail20"}},
+			"customApiKeyResponses":  map[string]any{"approved": []any{"user-existing-tail20", "ao-added-tail20", "later-user-tail20", true}},
 			"oauthAccount":           map[string]any{"emailAddress": "dev@example.com"},
 			"mcpServers":             map[string]any{"github": map[string]any{"command": "npx"}},
 			"projects":               map[string]any{"/repo": map[string]any{"hasTrustDialogAccepted": true}},
@@ -541,7 +651,7 @@ func TestRestoreFilesDottedTOMLTableAndClaudeStateForceSafety(t *testing.T) {
 			t.Fatalf("expected user fingerprints preserved: %v", obj)
 		}
 		slice, _ := approved.([]any)
-		if len(slice) != 2 || slice[0] != "user-existing-tail20" || slice[1] != "later-user-tail20" {
+		if len(slice) != 3 || slice[0] != "user-existing-tail20" || slice[1] != "later-user-tail20" || slice[2] != true {
 			t.Fatalf("expected only ao-added-tail20 removed, got %v", slice)
 		}
 	})

@@ -585,6 +585,10 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	// Corrupt ONLY the second agent's backup manifest (Claude) while keeping Codex 100% intact.
 	claudeSettingsPath := filepath.Join(claudeHome, "settings.json")
 	claudeManifestPath := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
+	manifest, err := os.ReadFile(claudeManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(claudeManifestPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +630,16 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 
 	// Must abort in Phase 1 PlanRestore BEFORE mutating Codex config/backup or deleting any binary/PATH!
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
-		t.Fatalf("expected uninstall --all --yes to fail when Claude settings.json is tampered")
+		t.Fatal("expected uninstall to reject the corrupt Claude manifest")
+	}
+	if err := os.WriteFile(claudeManifestPath, manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeSettingsPath, []byte(`{"user_added":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil || !strings.Contains(err.Error(), "settings.json") {
+		t.Errorf("expected uninstall to reject invalid live settings.json, got %v", err)
 	}
 
 	for _, mustRemain := range []string{

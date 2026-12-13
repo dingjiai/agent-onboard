@@ -299,6 +299,26 @@ func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
 	if rErr != nil || cur.APIKey != "sk-ant-keep-me-on-cancel" || cur.BaseURL != "https://relay.example.com" {
 		t.Fatalf("expected original API key rolled back intact, got cur=%+v err=%v", cur, rErr)
 	}
+
+	loginErr := errors.New("exit status 130")
+	eng.LoginExecFn = func(_ context.Context, _ string, _, _ []string) error {
+		settings := filepath.Join(eng.AgentHomes["claude"], "settings.json")
+		if err := os.Remove(settings); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(settings, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return loginErr
+	}
+	_, err = eng.RunOfficialLogin(context.Background(), OfficialLoginOptions{AgentID: "claude", SkipNetworkProbe: true})
+	if !errors.As(err, &ue) || !errors.Is(err, loginErr) || !strings.Contains(err.Error(), "settings.json") ||
+		strings.Contains(err.Error(), "已自动恢复") || strings.Contains(err.Error(), "restored automatically") || strings.Contains(err.Error(), "sk-ant-keep-me-on-cancel") {
+		t.Fatalf("expected login and rollback failures without success message or credentials, got %v", err)
+	}
+	if _, err := config.ReadBackupIndex(cw.BackupDir()); err != nil {
+		t.Fatalf("recovery files lost: %v", err)
+	}
 }
 
 func TestRunLoginCLINonTTYGuard(t *testing.T) {

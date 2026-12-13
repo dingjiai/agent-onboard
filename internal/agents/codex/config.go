@@ -306,6 +306,7 @@ func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 		ConfigHome:        home,
 		BackupDir:         filepath.Join(home, config.BackupDirName),
 		Force:             opts.Force,
+		ValidateOnly:      opts.ValidateOnly,
 	})
 }
 

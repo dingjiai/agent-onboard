@@ -539,6 +539,7 @@ func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
 		UserHome:              userHome,
 		BackupDir:             filepath.Join(home, config.BackupDirName),
 		Force:                 opts.Force,
+		ValidateOnly:          opts.ValidateOnly,
 		ExplicitPathOverrides: overrides,
 	})
 }

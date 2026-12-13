@@ -492,6 +492,10 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 
 func (w *AntigravityWriter) Restore(opts config.RestoreOptions) error {
 	return config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Antigravity CLI", ConfigHome: w.configDir, BackupDir: w.backupDir, Force: opts.Force,
+		ClientDisplayName: "Antigravity CLI",
+		ConfigHome:        w.configDir,
+		BackupDir:         w.backupDir,
+		Force:             opts.Force,
+		ValidateOnly:      opts.ValidateOnly,
 	})
 }

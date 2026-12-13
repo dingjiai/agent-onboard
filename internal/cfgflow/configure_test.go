@@ -2,6 +2,7 @@ package cfgflow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,7 +94,9 @@ func TestActivateOfficialAuthSnapshotsAuthJSONAndRollbackRestoresAuthJSON(t *tes
 	if err != nil || prof == nil || prof.APIKey != "sk-relay-in-auth-json" || prof.BaseURL != "https://relay.example.com/v1" {
 		t.Fatalf("vault snapshot mismatch: prof=%+v err=%v", prof, err)
 	}
-	r.RollbackOfficialLogin(adapter, prep.Snapshot)
+	if err := r.RollbackOfficialLogin(adapter, prep.Snapshot); err != nil {
+		t.Fatal(err)
+	}
 	gotAuth, _ := os.ReadFile(authPath)
 	gotCfg, _ := os.ReadFile(cfgPath)
 	if string(gotAuth) != origAuth {
@@ -199,7 +202,7 @@ func TestValidateAndRestoreBackupsClearsManagedPresets(t *testing.T) {
 	if len(st.ScopeManagedPresets(scope)) == 0 {
 		t.Fatalf("expected non-empty ManagedPresets before ValidateAndRestoreBackups")
 	}
-	plan, err := r.ValidateBackups([]agent.Adapter{adapter}, st)
+	plan, err := r.ValidateBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{})
 	if err != nil {
 		t.Fatalf("ValidateBackups: %v", err)
 	}
@@ -236,7 +239,9 @@ func TestRollbackOfficialLoginRestoresManagedPresetsWhenNoConflict(t *testing.T)
 		t.Fatalf("expected ManagedPresets populated before rollback")
 	}
 
-	r.RollbackOfficialLogin(adapter, prep.Snapshot)
+	if err := r.RollbackOfficialLogin(adapter, prep.Snapshot); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
 		t.Fatalf("expected newly created config.toml removed on rollback, err=%v", err)
 	}
@@ -360,6 +365,49 @@ func TestResolveEffectiveAuthModeRequiresSameOrigin(t *testing.T) {
 	}
 }
 
+func TestRollbackOfficialLoginRetainsRecoveryFilesOnFailure(t *testing.T) {
+	for _, fault := range []string{"lock", "target", "manifest", "state"} {
+		t.Run(fault, func(t *testing.T) {
+			runner := &Runner{AppHome: t.TempDir()}
+			backup := t.TempDir()
+			snapshot := &PreLoginSnapshot{
+				backupDir:       backup,
+				hadBackupDir:    fault == "manifest",
+				manifestPath:    filepath.Join(backup, config.ManifestFile),
+				manifestExisted: fault == "manifest",
+				manifestData:    []byte(`{}`),
+				scope:           "codex",
+			}
+			recovery := filepath.Join(backup, "config.toml.bak")
+			if err := os.WriteFile(recovery, []byte("original"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lockErr := errors.New("lock unavailable")
+			switch fault {
+			case "lock":
+				runner.WithLock = func(func() error) error { return lockErr }
+			case "target":
+				snapshot.targets = []fileSnap{{path: t.TempDir(), existed: true, data: []byte("private-value")}}
+			case "manifest":
+				if err := os.Mkdir(snapshot.manifestPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "state":
+				if err := os.Mkdir(filepath.Join(runner.AppHome, "state.json"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := runner.RollbackOfficialLogin(codex.New(), snapshot)
+			if err == nil || strings.Contains(err.Error(), "private-value") || (fault == "lock" && !errors.Is(err, lockErr)) {
+				t.Fatalf("unexpected rollback result: %v", err)
+			}
+			if data, err := os.ReadFile(recovery); err != nil || string(data) != "original" {
+				t.Fatalf("recovery material lost: %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareAndRollbackOfficialLoginCleansNewClaudeJSON(t *testing.T) {
 	appHome := t.TempDir()
 	claudeHome := filepath.Join(t.TempDir(), "claude-custom")
@@ -383,9 +431,25 @@ func TestPrepareAndRollbackOfficialLoginCleansNewClaudeJSON(t *testing.T) {
 	if _, err := os.Stat(claudeJSON); err != nil {
 		t.Fatalf("expected ApplyPresets to create %s: %v", claudeJSON, err)
 	}
-	r.RollbackOfficialLogin(adapter, prepRes.Snapshot)
+	if err := r.RollbackOfficialLogin(adapter, prepRes.Snapshot); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(claudeJSON); !os.IsNotExist(err) {
 		t.Fatalf("expected newly created orphan %s removed on rollback, err=%v", claudeJSON, err)
+	}
+	prepRes, err = r.PrepareOfficialLoginWithWorkspace(adapter, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := `{"projects":{"new":{}}}`
+	if err := os.WriteFile(claudeJSON, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RollbackOfficialLogin(adapter, prepRes.Snapshot); err == nil {
+		t.Fatal("expected rollback to stop when the runtime state changed")
+	}
+	if data, err := os.ReadFile(claudeJSON); err != nil || string(data) != changed {
+		t.Fatalf("lost runtime changes: %v", err)
 	}
 }
 

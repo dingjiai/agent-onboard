@@ -221,6 +221,9 @@ func TestIsSameOrDescendantAndMalformedUNC(t *testing.T) {
 
 func TestRemoveFilePreservingSymlink(t *testing.T) {
 	dir := t.TempDir()
+	if err := RemoveFilePreservingSymlink(dir); err == nil {
+		t.Fatal("expected file removal to reject directories")
+	}
 	reg := filepath.Join(dir, "regular.txt")
 	if err := os.WriteFile(reg, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)

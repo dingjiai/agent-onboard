@@ -84,6 +84,7 @@ type RestoreRequest struct {
 	UserHome              string
 	BackupDir             string
 	Force                 bool
+	ValidateOnly          bool
 	ExplicitPathOverrides map[string]string
 }
 
@@ -137,24 +138,18 @@ func ReadBackupIndex(backupDir string) (*BackupIndex, error) {
 	return &idx, nil
 }
 
-// ValidateBackupDir verifies that backupDir/manifest.json is well-formed and all referenced
-// .bak files exist as regular files, without mutating disk.
-func ValidateBackupDir(backupDir, clientDisplayName string) error {
-	label := strings.TrimSpace(clientDisplayName)
-	if label == "" {
-		label = i18n.T("客户端", "client")
-	}
+func validatedBackupIndex(backupDir, label string) (*BackupIndex, error) {
 	idx, err := ReadBackupIndex(backupDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &ui.UserError{
+			return nil, &ui.UserError{
 				Title: i18n.Tf("未找到 %s 配置备份", "No %s config backup found", label),
 				Cause: i18n.Tf("备份索引 %s 不存在。", "Backup manifest %s does not exist.", filepath.Join(backupDir, ManifestFile)),
 				Fix:   []string{i18n.T("只有通过 agent-onboard 写入过的配置才会生成可还原的初始备份。", "Only configurations written by agent-onboard have a restorable initial backup.")},
 				Err:   err,
 			}
 		}
-		return &ui.UserError{
+		return nil, &ui.UserError{
 			Title: i18n.Tf("%s 配置备份索引已损坏，无法自动还原", "%s config backup manifest is corrupted; cannot restore automatically", label),
 			Cause: i18n.Tf("解析 %s 失败：%v", "Failed to parse %s: %v", filepath.Join(backupDir, ManifestFile), err),
 			Fix:   []string{i18n.Tf("请手动查看目录 %s 下的 .bak 备份文件进行恢复。", "Please inspect the .bak files in %s and restore manually.", backupDir)},
@@ -163,14 +158,14 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 	}
 	for key, entry := range idx.Files {
 		if entry.Scope == ScopeUserHome && key != claudeSiblingStateKey {
-			return &ui.UserError{
+			return nil, &ui.UserError{
 				Title: i18n.Tf("%s 配置备份目标路径校验未通过", "%s config backup target path validation failed", label),
 				Cause: i18n.Tf("不允许将 %q 还原到用户主目录作用域", "Restoring %q into user home scope is not allowed", key),
 				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
 			}
 		}
 		if entry.Scope == ScopeConfigCache && key != antigravityOnboardingKey {
-			return &ui.UserError{
+			return nil, &ui.UserError{
 				Title: i18n.Tf("%s 配置备份目标路径校验未通过", "%s config backup target path validation failed", label),
 				Cause: i18n.Tf("不允许将 %q 还原到缓存子目录作用域", "Restoring %q into cache subdirectory scope is not allowed", key),
 				Fix:   []string{i18n.Tf("请检查备份目录 %s 是否被异常篡改。", "Check whether backup directory %s has been tampered with.", backupDir)},
@@ -184,7 +179,7 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 			bakPath := filepath.Join(backupDir, bakName)
 			info, sErr := os.Lstat(bakPath)
 			if sErr != nil || !info.Mode().IsRegular() {
-				return &ui.UserError{
+				return nil, &ui.UserError{
 					Title: i18n.Tf("缺少 %s 初始备份文件，已中止还原", "Missing initial %s backup file; restore aborted", label),
 					Cause: i18n.Tf("未找到有效的备份快照 %s。", "Valid backup snapshot %s was not found.", bakPath),
 					Fix:   []string{i18n.T("为避免误删你当前的配置，本次还原已中止，请手动检查配置目录。", "Restore was aborted to avoid losing your current config; please inspect the config directory manually.")},
@@ -193,7 +188,7 @@ func ValidateBackupDir(backupDir, clientDisplayName string) error {
 			}
 		}
 	}
-	return nil
+	return idx, nil
 }
 
 func parseStructuredObject(fileKey string, raw []byte) (map[string]any, bool) {
@@ -257,49 +252,31 @@ func mergeStringsUnique(existing, incoming []string) []string {
 	return merged
 }
 
-func retractClaudeApprovedFingerprints(obj map[string]any, fingerprints []string) {
-	if obj == nil || len(fingerprints) == 0 {
-		return
+func retractClaudeApprovedFingerprints(obj map[string]any, fingerprints []string) error {
+	if len(fingerprints) == 0 {
+		return nil
 	}
-	rawResp, ok := obj["customApiKeyResponses"]
+	path := []string{"customApiKeyResponses", "approved"}
+	raw, found, err := GetMapPath(obj, path)
+	if err != nil || !found {
+		return err
+	}
+	items, ok := raw.([]any)
 	if !ok {
-		return
+		return errors.New(i18n.T("customApiKeyResponses.approved 不是数组", "customApiKeyResponses.approved is not an array"))
 	}
-	respMap, ok := rawResp.(map[string]any)
-	if !ok {
-		return
-	}
-	rawApproved, ok := respMap["approved"]
-	if !ok {
-		return
-	}
-	var items []string
-	switch v := rawApproved.(type) {
-	case []string:
-		items = v
-	case []any:
-		for _, it := range v {
-			if s, ok := it.(string); ok {
-				items = append(items, s)
-			}
-		}
-	default:
-		return
-	}
-	filtered := make([]string, 0, len(items))
-	for _, it := range items {
-		if !slices.Contains(fingerprints, it) {
-			filtered = append(filtered, it)
-		}
+	filtered := slices.DeleteFunc(items, func(item any) bool {
+		text, ok := item.(string)
+		return ok && slices.Contains(fingerprints, text)
+	})
+	if len(filtered) == len(items) {
+		return nil
 	}
 	if len(filtered) == 0 {
-		delete(respMap, "approved")
-	} else {
-		respMap["approved"] = filtered
+		DeleteMapPath(obj, path)
+		return nil
 	}
-	if len(respMap) == 0 {
-		delete(obj, "customApiKeyResponses")
-	}
+	return SetMapPath(obj, path, filtered)
 }
 
 // CommitFiles captures immutable first-touch .bak snapshots (never overwriting existing .bak files),
@@ -587,6 +564,71 @@ func resolveRestoreTargetPath(req RestoreRequest, key string, scope TargetScope)
 	}
 }
 
+func planRestoreFile(key, target string, entry BackupFileEntry, backup []byte, force bool) (StagedWrite, error) {
+	step := StagedWrite{TargetPath: target, NewData: backup, Delete: !entry.OriginalExisted}
+	raw, exists, err := ReadOptional(target)
+	if err != nil {
+		return step, err
+	}
+	claudeState := key == claudeSiblingStateKey
+	step.SkipWrite = !exists && (claudeState || step.Delete)
+	ext := strings.ToLower(filepath.Ext(key))
+	if (force && !claudeState) || (ext != ".json" && ext != ".toml") {
+		return step, nil
+	}
+	var original map[string]any
+	if entry.OriginalExisted {
+		var valid bool
+		original, valid = parseStructuredObject(key, backup)
+		if !valid {
+			return step, errors.New(i18n.T("备份快照格式错误，请检查备份文件", "invalid backup snapshot; check the backup file"))
+		}
+	}
+	if !exists {
+		return step, nil
+	}
+	current, valid := parseStructuredObject(key, raw)
+	if !valid {
+		return step, errors.New(i18n.T("当前文件格式错误，请修复后重试", "invalid current file; correct it and retry"))
+	}
+	if !claudeState && len(entry.CreatedPaths) == 0 {
+		return step, nil
+	}
+	for _, path := range entry.CreatedPaths {
+		value, found, err := GetMapPath(original, path)
+		if err != nil {
+			return step, err
+		}
+		if found {
+			if err := SetMapPath(current, path, value); err != nil {
+				return step, err
+			}
+		} else {
+			if _, _, err := GetMapPath(current, path); err != nil {
+				return step, err
+			}
+			DeleteMapPath(current, path)
+		}
+	}
+	if claudeState {
+		if err := retractClaudeApprovedFingerprints(current, entry.ApprovedKeyFingerprints); err != nil {
+			return step, err
+		}
+	} else if entry.OriginalExisted && reflect.DeepEqual(current, original) {
+		return step, nil
+	}
+	if !entry.OriginalExisted && len(current) == 0 {
+		return step, nil
+	}
+	step.Delete = false
+	if ext == ".json" {
+		step.NewData, err = MarshalJSONObject(current)
+	} else {
+		step.NewData, err = MarshalTOMLDoc(current)
+	}
+	return step, err
+}
+
 // RestoreFiles validates all backup snapshots first, restores pre-existing files from their
 // immutable .bak snapshots (or deletes/cleans newly created files), and removes BackupDir.
 func RestoreFiles(req RestoreRequest) error {
@@ -598,24 +640,12 @@ func RestoreFiles(req RestoreRequest) error {
 	if backupDir == "" {
 		return errors.New(i18n.T("未指定配置备份目录", "config backup directory is not specified"))
 	}
-	if err := ValidateBackupDir(backupDir, label); err != nil {
-		return err
-	}
-
-	idx, err := ReadBackupIndex(backupDir)
+	idx, err := validatedBackupIndex(backupDir, label)
 	if err != nil {
 		return err
 	}
 
-	type restoreStep struct {
-		key                  string
-		targetPath           string
-		origExisted          bool
-		bakBytes             []byte
-		createdPaths         [][]string
-		approvedFingerprints []string
-	}
-	steps := make([]restoreStep, 0, len(idx.Files))
+	steps := make([]StagedWrite, 0, len(idx.Files))
 
 	for key, entry := range idx.Files {
 		targetPath, pErr := resolveRestoreTargetPath(req, key, entry.Scope)
@@ -627,183 +657,42 @@ func RestoreFiles(req RestoreRequest) error {
 				Err:   pErr,
 			}
 		}
-		step := restoreStep{
-			key:                  key,
-			targetPath:           targetPath,
-			origExisted:          entry.OriginalExisted,
-			createdPaths:         entry.CreatedPaths,
-			approvedFingerprints: entry.ApprovedKeyFingerprints,
-		}
+		var backup []byte
 		if entry.OriginalExisted {
 			bakName := entry.BackupFile
 			if bakName == "" {
 				bakName = key + ".bak"
 			}
 			bakPath := filepath.Join(backupDir, bakName)
-			bakBytes, rErr := os.ReadFile(bakPath)
-			if rErr != nil {
-				return fmt.Errorf(i18n.T("读取备份快照 %s 失败：%w", "failed to read backup snapshot %s: %w"), bakPath, rErr)
+			backup, err = os.ReadFile(bakPath)
+			if err != nil {
+				return fmt.Errorf(i18n.T("读取备份快照 %s 失败：%w", "failed to read backup snapshot %s: %w"), bakPath, err)
 			}
-			step.bakBytes = bakBytes
 		}
-		steps = append(steps, step)
+		step, err := planRestoreFile(key, targetPath, entry, backup, req.Force)
+		if err != nil {
+			return fmt.Errorf(i18n.T("无法安全还原 %s，已保留当前文件和备份：%w", "cannot safely restore %s; current file and backup retained: %w"), targetPath, err)
+		}
+		if !step.SkipWrite {
+			steps = append(steps, step)
+		}
+	}
+	if req.ValidateOnly {
+		return nil
 	}
 
 	for _, step := range steps {
-		allPaths := step.createdPaths
-
-		// High-churn Claude runtime state (~/.claude.json) NEVER gets whole-file .bak overwrite
-		// or whole-file deletion when non-empty (even with Force=true), preserving oauthAccount,
-		// mcpServers, and projects history.
-		if step.key == claudeSiblingStateKey {
-			raw, exists, rErr := ReadOptional(step.targetPath)
-			if rErr != nil || !exists {
-				continue
-			}
-			curObj, curOK := parseStructuredObject(step.key, raw)
-			if !curOK {
-				continue
-			}
-			if step.origExisted {
-				bakObj, bakOK := parseStructuredObject(step.key, step.bakBytes)
-				for _, path := range allPaths {
-					if bakOK {
-						if bakVal, existedInBak, gErr := GetMapPath(bakObj, path); gErr == nil && existedInBak {
-							_ = SetMapPath(curObj, path, bakVal)
-							continue
-						}
-					}
-					DeleteMapPath(curObj, path)
-				}
-				retractClaudeApprovedFingerprints(curObj, step.approvedFingerprints)
-				outBytes, mErr := MarshalJSONObject(curObj)
-				if mErr != nil {
-					return mErr
-				}
-				if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-					return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
-				}
-				continue
-			}
-			for _, path := range allPaths {
-				DeleteMapPath(curObj, path)
-			}
-			retractClaudeApprovedFingerprints(curObj, step.approvedFingerprints)
-			if len(curObj) == 0 {
-				if err := fsutil.RemoveFilePreservingSymlink(step.targetPath); err != nil {
-					return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
-				}
-				continue
-			}
-			outBytes, mErr := MarshalJSONObject(curObj)
-			if mErr != nil {
-				return mErr
-			}
-			if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-				return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
+		if !step.Delete {
+			if err := writeAtomicFn(step.TargetPath, step.NewData, 0o600); err != nil {
+				return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.TargetPath, err)
 			}
 			continue
 		}
-
-		if step.origExisted {
-			if !req.Force && len(allPaths) > 0 {
-				ext := strings.ToLower(filepath.Ext(step.key))
-				if ext == ".json" || ext == ".toml" {
-					raw, exists, rErr := ReadOptional(step.targetPath)
-					if rErr == nil && exists {
-						bakObj, bakOK := parseStructuredObject(step.key, step.bakBytes)
-						curObj, curOK := parseStructuredObject(step.key, raw)
-						if bakOK && curOK {
-							mergeOK := true
-							for _, path := range allPaths {
-								bakVal, existedInBak, gErr := GetMapPath(bakObj, path)
-								if gErr != nil {
-									mergeOK = false
-									break
-								}
-								if existedInBak {
-									if err := SetMapPath(curObj, path, bakVal); err != nil {
-										mergeOK = false
-										break
-									}
-								} else {
-									DeleteMapPath(curObj, path)
-								}
-							}
-							if mergeOK {
-								outBytes := step.bakBytes
-								if !reflect.DeepEqual(curObj, bakObj) {
-									var mErr error
-									if ext == ".json" {
-										outBytes, mErr = MarshalJSONObject(curObj)
-									} else {
-										outBytes, mErr = MarshalTOMLDoc(curObj)
-									}
-									if mErr != nil {
-										return mErr
-									}
-								}
-								if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-									return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
-								}
-								continue
-							}
-						}
-					}
-				}
-			}
-			if err := writeAtomicFn(step.targetPath, step.bakBytes, 0o600); err != nil {
-				return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
-			}
-			continue
+		if err := fsutil.RemoveFilePreservingSymlink(step.TargetPath); err != nil {
+			return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.TargetPath, err)
 		}
-
-		if !req.Force && len(allPaths) > 0 {
-			ext := strings.ToLower(filepath.Ext(step.key))
-			if ext == ".json" || ext == ".toml" {
-				raw, exists, rErr := ReadOptional(step.targetPath)
-				if rErr == nil && exists {
-					var (
-						obj  map[string]any
-						pErr error
-					)
-					if ext == ".json" {
-						obj, pErr = ParseJSONObject(raw, step.key)
-					} else {
-						obj, pErr = ParseTOMLDoc(raw, step.key)
-					}
-					if pErr == nil {
-						for _, path := range allPaths {
-							DeleteMapPath(obj, path)
-						}
-						if len(obj) > 0 {
-							var (
-								outBytes []byte
-								mErr     error
-							)
-							if ext == ".json" {
-								outBytes, mErr = MarshalJSONObject(obj)
-							} else {
-								outBytes, mErr = MarshalTOMLDoc(obj)
-							}
-							if mErr != nil {
-								return mErr
-							}
-							if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
-								return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
-							}
-							continue
-						}
-					}
-				}
-			}
-		}
-
-		if err := fsutil.RemoveFilePreservingSymlink(step.targetPath); err != nil {
-			return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
-		}
-		if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(step.targetPath)) == filepath.Join(filepath.Clean(cfgHome), "cache") {
-			_ = os.Remove(filepath.Dir(step.targetPath)) // only removes if empty
+		if cfgHome := strings.TrimSpace(req.ConfigHome); cfgHome != "" && filepath.Clean(filepath.Dir(step.TargetPath)) == filepath.Join(filepath.Clean(cfgHome), "cache") {
+			_ = os.Remove(filepath.Dir(step.TargetPath))
 		}
 	}
 
