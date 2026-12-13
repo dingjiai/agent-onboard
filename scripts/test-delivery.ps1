@@ -1331,10 +1331,11 @@ exit /b 0
 
     $jqExe = (Get-Command jq -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
     if ($jqExe) {
-        $jqExpr = $jqMatch.Groups[1].Value.Trim()
+        $jqFile = Join-Path $tmpDir 'install_sh_parser.jq'
+        [System.IO.File]::WriteAllText($jqFile, $jqMatch.Groups[1].Value.Trim(), [System.Text.UTF8Encoding]::new($false))
         foreach ($plat in $installShPlatforms) {
             $exp = $relManifest.artifacts.$plat
-            $lines = @(& $jqExe -r --arg p $plat $jqExpr $relManifestPath)
+            $lines = @(& $jqExe -r --arg p $plat -f $jqFile $relManifestPath)
             if ($LASTEXITCODE -ne 0 -or $lines.Count -lt 3 -or $lines[0] -ne $relManifest.version -or $lines[1] -ne $exp.url -or $lines[2] -ne $exp.sha256.ToLowerInvariant()) {
                 throw "install.sh jq parser contract failed for ${plat}: got=$($lines -join '|')"
             }
