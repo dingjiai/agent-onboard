@@ -13,6 +13,18 @@ import (
 	"testing"
 )
 
+func TestProxySettingsSignature(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://user:proxySecret@127.0.0.1:7890")
+	before := ProxySettingsSignature()
+	if len(before) != 64 || strings.Contains(before, "proxySecret") || before != ProxySettingsSignature() {
+		t.Fatal("proxy signature must be stable and opaque")
+	}
+	t.Setenv("HTTPS_PROXY", "http://user:proxySecret@127.0.0.1:7891")
+	if before == ProxySettingsSignature() {
+		t.Fatal("changed proxy settings did not invalidate the signature")
+	}
+}
+
 func TestResolveProxyPrecedenceWinINETAndRedaction(t *testing.T) {
 	secret := "proxyPassSecret99"
 	env := map[string]string{

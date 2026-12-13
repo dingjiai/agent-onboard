@@ -116,6 +116,15 @@ func TestInspectAndDoctorOfficialOAuthAndConflict(t *testing.T) {
 		if err != nil {
 			t.Fatalf("InspectDevice() error = %v", err)
 		}
+		for _, item := range sum.CoreItems {
+			if item.Key == "config_key" && item.Status != string(ui.StatusWarn) {
+				t.Fatalf("local config_key status = %q, want warn on conflict", item.Status)
+			}
+		}
+		sum, err = e.InspectDeviceWithOptions(context.Background(), InspectOptions{Diagnostics: true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if sum.AdvancedWarnCount < 1 {
 			t.Fatalf("AdvancedWarnCount = %d, want >= 1", sum.AdvancedWarnCount)
 		}

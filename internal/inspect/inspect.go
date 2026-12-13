@@ -60,6 +60,7 @@ type DoctorOptions struct {
 // InspectOptions configures read-only device inspection behavior.
 type InspectOptions struct {
 	CheckUpdates bool
+	Diagnostics  bool
 }
 
 // Runner executes strictly read-only environment detection, component probing,
@@ -280,11 +281,82 @@ func (r *Runner) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	return r.InspectDeviceWithOptions(ctx, InspectOptions{})
 }
 
+func (r *Runner) readConfigSnapshot(home string, writer config.Writer) *agent.ConfigSnapshot {
+	snap := &agent.ConfigSnapshot{ConfigDir: home}
+	if writer == nil {
+		return snap
+	}
+	snap.ConfigPaths = writer.TargetPaths()
+	for _, path := range snap.ConfigPaths {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			snap.ConfigExists = true
+			break
+		}
+	}
+	if dir := strings.TrimSpace(writer.BackupDir()); dir != "" {
+		info, err := os.Stat(filepath.Join(dir, config.ManifestFile))
+		snap.HasBackup = err == nil && !info.IsDir()
+	}
+	auth, authErr := writer.InspectAuth()
+	if authErr == nil {
+		snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = auth.State, auth.OAuthPresent, auth.ConflictReason
+		snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = auth.BaseURL, auth.Model, auth.AuthMode, auth.KeyConfigured
+		snap.OpusModel, snap.SonnetModel, snap.HaikuModel = auth.OpusModel, auth.SonnetModel, auth.HaikuModel
+		snap.Configured = auth.State == config.CredOfficialOAuth || auth.State == config.CredAPIKey
+		snap.ConfigExists = snap.ConfigExists || auth.OAuthPresent || auth.KeyConfigured
+	}
+	if live, err := writer.ReadLiveProfile(); err == nil && live != nil && strings.TrimSpace(live.APIKey) != "" && r.UI != nil {
+		r.UI.RegisterSecret(live.APIKey)
+	}
+	if current, err := writer.ReadCurrent(); err == nil && current != nil {
+		if strings.TrimSpace(current.APIKey) != "" && r.UI != nil {
+			r.UI.RegisterSecret(current.APIKey)
+		}
+		if authErr != nil {
+			snap.Configured = true
+			snap.BaseURL = strings.TrimSpace(current.BaseURL)
+			snap.Model = strings.TrimSpace(current.Model)
+			snap.OpusModel = strings.TrimSpace(current.OpusModel)
+			snap.SonnetModel = strings.TrimSpace(current.SonnetModel)
+			snap.HaikuModel = strings.TrimSpace(current.HaikuModel)
+			snap.AuthMode = current.AuthMode
+			snap.KeyConfigured = strings.TrimSpace(current.APIKey) != ""
+		}
+	}
+	return snap
+}
+
+func (r *Runner) localRegistryConflicts() []detect.RegistryEnvConflict {
+	audit := r.EnvAuditFn
+	if r.DetectOpts != nil && r.DetectOpts.EnvAuditFn != nil {
+		audit = r.DetectOpts.EnvAuditFn
+	}
+	if audit != nil {
+		return audit(r.AppHome, r.resolvePrimaryDoctorTargetHome(nil)).RegistryEnvConflicts
+	}
+	return detect.RegistryEnvConflicts()
+}
+
 // InspectDeviceWithOptions performs a strictly read-only inspection of the current machine.
 func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptions) (*DeviceSummary, error) {
-	rep, targetDets, probes, _, err := r.CollectDoctorWithProbes(ctx, DoctorOptions{})
-	if err != nil {
-		return nil, err
+	stState := r.loadStateReadOnlyBestEffort()
+	rep := &detect.Report{}
+	var targetDets map[string]*agent.DetectResult
+	var probes map[string]ComponentProbeResult
+	if opts.Diagnostics {
+		var err error
+		rep, targetDets, probes, _, err = r.CollectDoctorWithProbes(ctx, DoctorOptions{})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if r.DetectOpts != nil && r.DetectOpts.OSOverride != nil {
+			rep.OS = *r.DetectOpts.OSOverride
+		} else {
+			rep.OS = detect.DetectOS()
+		}
+		rep.EnvAudit.RegistryEnvConflicts = r.localRegistryConflicts()
+		probes = r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stState, nil, nil)
 	}
 
 	summary := &DeviceSummary{
@@ -298,7 +370,6 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	}
 
 	targetOS := rep.OS.GOOS
-	stState := r.loadStateReadOnlyBestEffort()
 
 	for _, spec := range catalog.AllComponents() {
 		if !spec.SupportsPlatform(targetOS) {
@@ -329,6 +400,9 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		detect.CheckNameNodeJS: {},
 	}
 
+	type configKey struct{ scope, home string }
+	snapshots := make(map[configKey]*agent.ConfigSnapshot)
+	profiles := make(map[string]*profile.Summary)
 	for _, a := range r.registry().List() {
 		meta := a.Meta()
 		recipe, hasRecipe := catalog.GetTargetRecipe(meta.ID)
@@ -360,24 +434,42 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			ts.Installed, ts.Managed, ts.Version, ts.Location = det.Installed, det.Managed, det.Version, det.Location
 		}
 
+		deps := r.agentRuntimeDeps(a, nil, nil, targetOS, nil)
+		writer, writerErr := a.Config(deps)
+		if writerErr != nil {
+			writer = nil
+		}
+		var snap *agent.ConfigSnapshot
 		if det != nil {
 			ts.Configured = det.Configured
-			if snap := det.ConfigSnapshot; snap != nil {
-				ts.ConfigDir, ts.ConfigPaths, ts.ConfigExists, ts.HasBackup = snap.ConfigDir, snap.ConfigPaths, snap.ConfigExists, snap.HasBackup
-				if snap.Configured {
-					ts.Configured = true
+			snap = det.ConfigSnapshot
+		} else if !opts.Diagnostics {
+			home, homeErr := a.ConfigHome(deps)
+			if homeErr != nil || home == "" {
+				snap = r.readConfigSnapshot("", writer)
+			} else {
+				key := configKey{ts.AuthScope, home}
+				snap = snapshots[key]
+				if snap == nil {
+					snap = r.readConfigSnapshot(home, writer)
+					snapshots[key] = snap
 				}
-				ts.BaseURL, ts.Model, ts.AuthMode, ts.KeyConfigured = snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured
-				ts.OpusModel, ts.SonnetModel, ts.HaikuModel = snap.OpusModel, snap.SonnetModel, snap.HaikuModel
-				ts.CredentialState, ts.OAuthConfigured, ts.ConflictReason = snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason
 			}
 		}
-
-		if sum, pErr := profile.LoadSummary(r.AppHome, ts.AuthScope); pErr == nil && sum != nil {
-			ts.SavedProfile = sum
+		if snap != nil {
+			ts.ConfigDir, ts.ConfigPaths, ts.ConfigExists, ts.HasBackup = snap.ConfigDir, snap.ConfigPaths, snap.ConfigExists, snap.HasBackup
+			ts.Configured = ts.Configured || snap.Configured
+			ts.BaseURL, ts.Model, ts.AuthMode, ts.KeyConfigured = snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured
+			ts.OpusModel, ts.SonnetModel, ts.HaikuModel = snap.OpusModel, snap.SonnetModel, snap.HaikuModel
+			ts.CredentialState, ts.OAuthConfigured, ts.ConflictReason = snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason
 		}
-		if w, wErr := a.Config(r.agentRuntimeDeps(a, nil, nil, targetOS, nil)); wErr == nil && w != nil {
-			ts.Presets = w.PresetItems(targetOS, i18n.Current(), stState.ScopePresetPrefs(ts.AuthScope))
+
+		if _, loaded := profiles[ts.AuthScope]; !loaded {
+			profiles[ts.AuthScope], _ = profile.LoadSummary(r.AppHome, ts.AuthScope)
+		}
+		ts.SavedProfile = profiles[ts.AuthScope]
+		if writer != nil {
+			ts.Presets = writer.PresetItems(targetOS, i18n.Current(), stState.ScopePresetPrefs(ts.AuthScope))
 		}
 
 		for _, envVar := range meta.SecretEnvVars {

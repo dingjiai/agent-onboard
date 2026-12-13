@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -224,64 +223,27 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 						det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = pr.Installed, pr.Managed, pr.Version, pr.Location, false
 					}
 				}
-				snap := &agent.ConfigSnapshot{Configured: det.Configured}
-				if hErr == nil {
-					snap.ConfigDir = cfgHome
+				if hErr != nil {
+					cfgHome = ""
 				}
-				if w, wErr := adapter.Config(deps); wErr == nil && w != nil {
-					snap.ConfigPaths = w.TargetPaths()
-					for _, p := range snap.ConfigPaths {
-						if info, sErr := os.Stat(p); sErr == nil && !info.IsDir() {
-							snap.ConfigExists = true
-							break
-						}
-					}
-					if bDir := strings.TrimSpace(w.BackupDir()); bDir != "" {
-						if info, sErr := os.Stat(filepath.Join(bDir, config.ManifestFile)); sErr == nil && !info.IsDir() {
-							snap.HasBackup = true
-						}
-					}
-					inspected := false
-					if authSt, aErr := w.InspectAuth(); aErr == nil {
-						inspected = true
-						snap.CredentialState, snap.OAuthConfigured, snap.ConflictReason = authSt.State, authSt.OAuthPresent, authSt.ConflictReason
-						snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured = authSt.BaseURL, authSt.Model, authSt.AuthMode, authSt.KeyConfigured
-						snap.OpusModel, snap.SonnetModel, snap.HaikuModel = authSt.OpusModel, authSt.SonnetModel, authSt.HaikuModel
-						if authSt.State == config.CredOfficialOAuth || authSt.State == config.CredAPIKey {
-							snap.Configured, det.Configured = true, true
-						}
-						if authSt.OAuthPresent || authSt.KeyConfigured {
-							snap.ConfigExists = true
-						}
-						if authSt.State == config.CredConflict {
-							det.CheckItems = append(det.CheckItems, detect.CheckItem{
-								ID:     "auth_conflict:" + adapter.Meta().ID,
-								Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
-								Status: detect.StatusWarn,
-								Detail: authSt.ConflictReason,
-								Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
-							})
-						}
-					}
-					if live, lErr := w.ReadLiveProfile(); lErr == nil && live != nil && strings.TrimSpace(live.APIKey) != "" && r.UI != nil {
-						r.UI.RegisterSecret(live.APIKey)
-					}
-					if cur, rErr := w.ReadCurrent(); rErr == nil && cur != nil {
-						if strings.TrimSpace(cur.APIKey) != "" && r.UI != nil {
-							r.UI.RegisterSecret(cur.APIKey)
-						}
-						if !inspected {
-							snap.Configured = true
-							snap.BaseURL = strings.TrimSpace(cur.BaseURL)
-							snap.Model = strings.TrimSpace(cur.Model)
-							snap.OpusModel = strings.TrimSpace(cur.OpusModel)
-							snap.SonnetModel = strings.TrimSpace(cur.SonnetModel)
-							snap.HaikuModel = strings.TrimSpace(cur.HaikuModel)
-							snap.AuthMode = cur.AuthMode
-							snap.KeyConfigured = strings.TrimSpace(cur.APIKey) != ""
-						}
-					}
+				writer, writerErr := adapter.Config(deps)
+				if writerErr != nil {
+					writer = nil
 				}
+				snap := r.readConfigSnapshot(cfgHome, writer)
+				if snap.CredentialState == config.CredOfficialOAuth || snap.CredentialState == config.CredAPIKey {
+					det.Configured = true
+				}
+				if snap.CredentialState == config.CredConflict {
+					det.CheckItems = append(det.CheckItems, detect.CheckItem{
+						ID:     "auth_conflict:" + adapter.Meta().ID,
+						Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
+						Status: detect.StatusWarn,
+						Detail: snap.ConflictReason,
+						Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
+					})
+				}
+				snap.Configured = snap.Configured || det.Configured
 				det.ConfigSnapshot = snap
 			}
 			slots[idx] = slotResult{adapter: adapter, det: det, err: err, unwritable: unwritable}

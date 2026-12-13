@@ -29,12 +29,17 @@ var (
 	readRegistryEnvConflictsFn func() []RegistryEnvConflict
 )
 
+func RegistryEnvConflicts() []RegistryEnvConflict {
+	if readRegistryEnvConflictsFn != nil {
+		return readRegistryEnvConflictsFn()
+	}
+	return nil
+}
+
 func populateCommonEnvAudit(audit *EnvAudit, appHome, targetHome string, exePathFn func() (string, error)) {
 	audit.AppHomeWritable = InspectDirWritableReadOnly(appHome)
 	audit.TargetHomeWritable = InspectDirWritableReadOnly(targetHome)
-	if readRegistryEnvConflictsFn != nil {
-		audit.RegistryEnvConflicts = readRegistryEnvConflictsFn()
-	}
+	audit.RegistryEnvConflicts = RegistryEnvConflicts()
 	if exePathFn == nil {
 		exePathFn = os.Executable
 	}

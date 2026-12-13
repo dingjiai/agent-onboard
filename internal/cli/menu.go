@@ -562,7 +562,7 @@ func runMenuAccount(ctx context.Context, eng *engine.Engine) (needPause bool, re
 func runMenuInspect(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
 	eng.UI.ClearScreen()
 	eng.UI.Muted(i18n.T("正在检测设备与运行环境...", "Inspecting device and runtime environment..."))
-	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{CheckUpdates: true})
+	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{Diagnostics: true, CheckUpdates: true})
 	if err != nil {
 		eng.UI.ClearScreen()
 		return true, nil, err

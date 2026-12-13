@@ -136,6 +136,7 @@
     state.view = v;
     $('mainView').hidden = v !== 'main';
     $('maintView').hidden = v !== 'maint';
+    if (v !== 'maint') $('diagDetails').open = false;
     $('btnOpenSettings').classList.toggle('is-active', v === 'maint');
   };
   const GITHUB_REPO_URL = 'https://github.com/dingjiai/agent-onboard';
@@ -708,15 +709,39 @@
       btn.addEventListener('click', () => runRestoreForScope(scObj));
       restoreBox.appendChild(btn);
     }
+  };
 
-    const adv = s.advanced_items || [];
-    const warns = s.advanced_warn_count || 0;
-    const fails = s.advanced_fail_count || 0;
-    $('diagDetailsSummary').textContent = fails > 0 || warns > 0
+  let diagnosticsRequest;
+  $('diagDetails').addEventListener('toggle', async () => {
+    diagnosticsRequest?.abort();
+    const title = $('diagDetailsSummary');
+    const diagList = $('diagList');
+    diagList.replaceChildren();
+    if (!$('diagDetails').open) {
+      title.textContent = t('maint.diagSummaryDefault');
+      return;
+    }
+    title.textContent = t('maint.diagLoading');
+    diagnosticsRequest = new AbortController();
+    const { signal } = diagnosticsRequest;
+    let data;
+    try {
+      data = await apiGet('/api/inspect?diagnostics=1', signal);
+    } catch (_) {
+      if (!signal.aborted) title.textContent = t('maint.diagFailed');
+      return;
+    }
+    if (signal.aborted) return;
+    const adv = data.summary?.advanced_items;
+    if (!data.ok || !Array.isArray(adv) || !adv.length) {
+      title.textContent = t('maint.diagFailed');
+      return;
+    }
+    const warns = data.summary.advanced_warn_count || 0;
+    const fails = data.summary.advanced_fail_count || 0;
+    title.textContent = fails > 0 || warns > 0
       ? t('maint.diagSummaryIssues', { fails, warns, total: adv.length })
       : t('maint.diagSummaryOk', { total: adv.length });
-    const diagList = $('diagList');
-    diagList.innerHTML = '';
     for (const item of adv) {
       const row = document.createElement('div');
       row.className = 'row-between muted-xs';
@@ -728,7 +753,7 @@
       row.append(left, right);
       diagList.appendChild(row);
     }
-  };
+  });
 
   const render = () => {
     const s = state.summary;
@@ -763,10 +788,7 @@
     { scope: 'antigravity-cli', label: 'Google (Antigravity)' },
   ];
 
-  const extractProxySig = (summary) => {
-    const it = (summary?.advanced_items || []).find((x) => x.id === 'proxy');
-    return it ? `${it.status || ''}|${it.detail || ''}` : '';
-  };
+  const extractProxySig = (data) => data.proxy_signature || '';
 
   const formatNetScopeText = (sc) => {
     if (!sc) return t('net.checking');
@@ -812,8 +834,7 @@
     tip.textContent = '';
     const proxyLine = document.createElement('div');
     proxyLine.className = 'net-tip-proxy';
-    const inspectProxy = (state.summary?.advanced_items || []).find((x) => x.id === 'proxy')?.detail || '';
-    proxyLine.textContent = nc?.proxy?.label || inspectProxy || t('net.proxyUnknown');
+    proxyLine.textContent = nc?.proxy?.label || t('net.proxyUnknown');
     tip.appendChild(proxyLine);
 
     const rowsWrap = document.createElement('div');
@@ -1387,7 +1408,7 @@
     }
     return { ok: false, status: resp.status, error: raw ? raw.trim().slice(0, 200) : `HTTP ${resp.status}` };
   };
-  const apiGet = async (path) => parseAPIResp(await fetch(path, { credentials: 'same-origin' }));
+  const apiGet = async (path, signal) => parseAPIResp(await fetch(path, { credentials: 'same-origin', signal }));
   const apiPost = async (path, body, signal) => parseAPIResp(await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
@@ -1406,7 +1427,7 @@
         state.lastInspectAt = Date.now();
         if (checkUpdates) state.updatesChecked = true;
         state.summary = data.summary;
-        state.lastProxySig = extractProxySig(data.summary);
+        state.lastProxySig = extractProxySig(data);
         if (data.summary.locale) {
           const nextLoc = data.summary.locale === 'en' ? 'en' : 'zh-CN';
           if (nextLoc !== locale) {

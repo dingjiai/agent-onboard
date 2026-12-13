@@ -26,6 +26,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/inspect"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/redact"
 	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -910,6 +911,19 @@ type testConfigReq struct {
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
+	if r.URL.Query().Get("diagnostics") == "1" {
+		summary, err := s.eng.InspectDeviceWithOptions(r.Context(), engine.InspectOptions{Diagnostics: true})
+		if err != nil {
+			writeErrJSON(w, http.StatusInternalServerError, err, s.eng.UI.Secrets())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": map[string]any{
+			"advanced_items":      summary.AdvancedItems,
+			"advanced_warn_count": summary.AdvancedWarnCount,
+			"advanced_fail_count": summary.AdvancedFailCount,
+		}})
+		return
+	}
 	uOnly := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("updates_only")))
 	if uOnly == "1" || uOnly == "true" {
 		updates := s.eng.CheckComponentUpdatesOnly(r.Context())
@@ -945,7 +959,7 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	} else if snap := s.snapshotUpdateCache(); len(snap) > 0 {
 		inspect.ApplyComponentUpdates(summary, snap)
 	}
-	resp := map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load()}
+	resp := map[string]any{"ok": true, "summary": summary, "busy": s.opBusy.Load(), "proxy_signature": netutil.ProxySettingsSignature()}
 	if ver := s.stagedVersion(); ver != "" {
 		resp["update_ready_version"] = ver
 	}

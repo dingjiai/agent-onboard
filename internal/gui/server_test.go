@@ -174,28 +174,52 @@ func TestGUISecurityAuthAndHostOriginGuards(t *testing.T) {
 func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	srv, mockURL, _ := newTestGUIServer(t)
 	client := &http.Client{}
+	var mirrorCalls, diskChecks atomic.Int32
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		return engine.ComponentProbeResult{ID: id}, true
+	}
+	srv.eng.DetectOpts.FreeDiskFn = func(string) (uint64, error) {
+		diskChecks.Add(1)
+		return 40 << 30, nil
+	}
+	srv.eng.NpmRegistry = mockURL
+	srv.eng.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mirrorCalls.Add(1)
+		if !strings.HasPrefix(req.URL.String(), mockURL+"/") && req.URL.String() != mockURL {
+			return nil, errors.New("unexpected non-local request")
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	srv.eng.DetectOpts.HTTPClient = srv.eng.HTTPClient
 
-	// 1. Authenticated /api/inspect returns 6 core items.
-	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
-	req.Header.Set(sessionHeaderName, srv.Token())
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("GET /api/inspect: %v", err)
+	secretKey := "sk-gui-test-secret-000111222333"
+	inspect := func(query string) *engine.DeviceSummary {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect"+query, nil)
+		req.Header.Set(sessionHeaderName, srv.Token())
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || bytes.Contains(body, []byte(secretKey)) {
+			t.Fatal("inspect response unreadable or contains secret")
+		}
+		var result struct {
+			OK      bool                  `json:"ok"`
+			Summary *engine.DeviceSummary `json:"summary"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil || !result.OK || result.Summary == nil {
+			t.Fatalf("invalid inspect response: %v", err)
+		}
+		return result.Summary
 	}
-	defer resp.Body.Close()
-	var inspectOut struct {
-		OK      bool                  `json:"ok"`
-		Summary *engine.DeviceSummary `json:"summary"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&inspectOut); err != nil {
-		t.Fatalf("decode inspect: %v", err)
-	}
-	if !inspectOut.OK || inspectOut.Summary == nil || len(inspectOut.Summary.CoreItems) != 7 {
-		t.Fatalf("unexpected inspect response: %+v", inspectOut)
+	if summary := inspect(""); len(summary.CoreItems) != 7 || mirrorCalls.Load() != 0 || diskChecks.Load() != 0 {
+		t.Fatalf("startup: core=%d mirror=%d disk=%d", len(summary.CoreItems), mirrorCalls.Load(), diskChecks.Load())
 	}
 
 	// 2. Authenticated /api/configure writes config and NEVER echoes the secret in HTTP response or SSE logs.
-	secretKey := "sk-gui-test-secret-000111222333"
 	payload, _ := json.Marshal(map[string]any{
 		"target_id": "codex-cli",
 		"base_url":  mockURL + "/v1",
@@ -216,6 +240,27 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 	var cfgRes map[string]any
 	if err := json.Unmarshal(bodyBytes, &cfgRes); err != nil || cfgRes["ok"] != true {
 		t.Fatalf("unexpected configure response: %s", string(bodyBytes))
+	}
+
+	refreshed := inspect("")
+	var shared int
+	for _, target := range refreshed.Targets {
+		if target.AuthScope == "codex" && target.KeyConfigured && target.BaseURL == mockURL+"/v1" && target.ConfigExists {
+			shared++
+		}
+	}
+	if shared != 2 || mirrorCalls.Load() != 0 || diskChecks.Load() != 0 {
+		t.Fatalf("after save: shared=%d mirror=%d disk=%d", shared, mirrorCalls.Load(), diskChecks.Load())
+	}
+	report := inspect("?diagnostics=1")
+	var hasMirror bool
+	for _, item := range report.AdvancedItems {
+		if item.ID == detect.CheckIDMirror {
+			hasMirror = true
+		}
+	}
+	if !hasMirror || mirrorCalls.Load() != 1 || diskChecks.Load() == 0 {
+		t.Fatalf("diagnostics: hasMirror=%t mirror=%d disk=%d", hasMirror, mirrorCalls.Load(), diskChecks.Load())
 	}
 
 	// 3. Check logHub history contains zero plaintext secret.

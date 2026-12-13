@@ -53,6 +53,18 @@ type WinINETSettings struct {
 	AutoConfigURL string
 }
 
+func ProxySettingsSignature() string {
+	hash := sha256.New()
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		value := firstNonEmpty(os.Getenv(name), os.Getenv(strings.ToLower(name)))
+		fmt.Fprintf(hash, "%q", value)
+	}
+	if settings, err := readWinINETSettings(); err == nil {
+		fmt.Fprintf(hash, "%t%q%q%q", settings.Enabled, settings.Server, settings.Override, settings.AutoConfigURL)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
 func ResolveProxy(ctx context.Context) ProxyConfig {
 	dialer := &net.Dialer{Timeout: proxyProbeTimeout}
 	return ResolveProxyWith(ctx, os.Getenv, readWinINETSettings, dialer.DialContext)

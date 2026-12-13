@@ -137,6 +137,21 @@ func TestInspectDeviceReadOnlySixCoreItemsAndZeroSecretLeak(t *testing.T) {
 		t.Fatalf("unexpected config_key item: %+v", summary.CoreItems[5])
 	}
 
+	appConfig := filepath.Join(root, "codex-app-only")
+	eng.AgentHomes[catalog.ComponentCodexApp] = appConfig
+	separate, err := eng.InspectDevice(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !separate.Targets[0].KeyConfigured || separate.Targets[1].KeyConfigured || separate.Targets[1].ConfigDir != appConfig {
+		t.Fatal("a shared auth scope must not merge different configuration directories")
+	}
+	delete(eng.AgentHomes, catalog.ComponentCodexApp)
+
+	summary, err = eng.InspectDeviceWithOptions(context.Background(), InspectOptions{Diagnostics: true})
+	if err != nil || len(summary.AdvancedItems) == 0 {
+		t.Fatalf("missing diagnostics: %v", err)
+	}
 	// Render both collapsed and expanded views and assert zero secret leak.
 	eng.RenderDeviceSummary(summary, false)
 	eng.RenderDeviceSummary(summary, true)
@@ -335,7 +350,7 @@ func TestInspectDeviceEnglishLocaleDedupAndReadOnly(t *testing.T) {
 		},
 	}
 
-	summary, err := eng.InspectDevice(context.Background())
+	summary, err := eng.InspectDeviceWithOptions(context.Background(), InspectOptions{Diagnostics: true})
 	if err != nil {
 		t.Fatalf("InspectDevice EN failed: %v", err)
 	}
