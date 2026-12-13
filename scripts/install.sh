@@ -8,7 +8,7 @@ PRIMARY_BASE='https://get.dingjiai.com'
 
 NO_LAUNCH=0
 case "${AGENT_ONBOARD_NO_LAUNCH:-0}" in 1|true) NO_LAUNCH=1 ;; esac
-for arg in "$@"; do case "$arg" in --no-launch) NO_LAUNCH=1 ;; --force) ;; esac; done
+for arg in "$@"; do case "$arg" in --no-launch) NO_LAUNCH=1 ;; esac; done
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -65,7 +65,15 @@ http_get() {
       *)         curl -fsSL --connect-timeout 15 --max-time 120 -o "$2" "$1" ;;
     esac
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --timeout=30 -O "$2" "$1"
+    case "$1" in
+      https://*)
+        if wget --help 2>&1 | grep -q -- '--https-only'; then
+          wget -q --https-only --timeout=30 -O "$2" "$1"
+        else
+          wget -q --timeout=30 -O "$2" "$1"
+        fi ;;
+      *) wget -q --timeout=30 -O "$2" "$1" ;;
+    esac
   else
     err "Neither curl nor wget is installed."
   fi
@@ -92,20 +100,76 @@ for murl in $MANIFEST_URLS; do
 done
 [ "$MANIFEST_OK" = "1" ] || err "Failed to fetch manifest.json from all sources."
 
-PARSED=$(tr '{},' '\n\n\n' < "$MANIFEST_FILE" | awk -v plat="\"${PLATFORM}\"" '
-  ver == "" && match($0, /"version"[ \t]*:[ \t]*"[^"]+"/) {
-    s = substr($0, RSTART, RLENGTH); sub(/^"version"[ \t]*:[ \t]*"/, "", s); sub(/"$/, "", s); ver = s
-  }
-  !found && index($0, plat) > 0 { found = 1; next }
-  found && url == "" && match($0, /"url"[ \t]*:[ \t]*"[^"]+"/) {
-    s = substr($0, RSTART, RLENGTH); sub(/^"url"[ \t]*:[ \t]*"/, "", s); sub(/"$/, "", s); url = s
-  }
-  found && sha == "" && match($0, /"sha256"[ \t]*:[ \t]*"[0-9a-fA-F]+"/) {
-    s = substr($0, RSTART, RLENGTH); sub(/^"sha256"[ \t]*:[ \t]*"/, "", s); sub(/"$/, "", s); sha = tolower(s)
-  }
-  found && url != "" && sha != "" { exit }
-  END { printf "%s\n%s\n%s\n", ver, url, sha }
-')
+if command -v python3 >/dev/null 2>&1; then
+  PARSED=$(python3 - "$MANIFEST_FILE" "$PLATFORM" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], 'r', encoding='utf-8') as f:
+        d = json.load(f)
+    ver = d.get('version') or ''
+    t = (d.get('targets') or {}).get(sys.argv[2]) or {}
+    url = t.get('url') or ''
+    sha = (t.get('sha256') or '').lower()
+    print(ver)
+    print(url)
+    print(sha)
+except Exception:
+    print('')
+    print('')
+    print('')
+PYEOF
+  )
+elif command -v jq >/dev/null 2>&1; then
+  PARSED=$(jq -r --arg p "$PLATFORM" '
+    [(.version // ""), (.targets[$p].url // ""), ((.targets[$p].sha256 // "") | ascii_downcase)] | join("\n")
+  ' "$MANIFEST_FILE" 2>/dev/null || printf '\n\n\n')
+else
+  PARSED=$(awk -v plat="$PLATFORM" '
+    {
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (in_str) {
+          if (esc) { str = str c; esc = 0 }
+          else if (c == "\\") { esc = 1 }
+          else if (c == "\"") {
+            in_str = 0
+            if (expect_val) {
+              if (depth == 1 && key == "version" && ver == "") ver = str
+              else if (in_plat && depth == plat_depth) {
+                if (key == "url" && url == "") url = str
+                else if (key == "sha256" && sha == "") sha = tolower(str)
+              }
+              expect_val = 0; key = ""
+            } else {
+              key = str
+            }
+          } else { str = str c }
+        } else {
+          if (c == "\"") { in_str = 1; esc = 0; str = "" }
+          else if (c == ":") { expect_val = 1 }
+          else if (c == "{") {
+            depth++
+            if (expect_val) {
+              if (!in_targets && depth == 2 && key == "targets") { in_targets = 1; targets_depth = depth }
+              else if (in_targets && !in_plat && depth == targets_depth + 1 && key == plat) { in_plat = 1; plat_depth = depth }
+              expect_val = 0; key = ""
+            }
+          } else if (c == "}") {
+            if (in_plat && depth == plat_depth) in_plat = 0
+            if (in_targets && depth == targets_depth) in_targets = 0
+            depth--; expect_val = 0; key = ""
+          } else if (c == "," || c == "[" || c == "]") {
+            expect_val = 0; key = ""
+          } else if (c != " " && c != "\t" && c != "\r" && c != "\n") {
+            if (expect_val) { expect_val = 0; key = "" }
+          }
+        }
+      }
+    }
+    END { printf "%s\n%s\n%s\n", ver, url, sha }
+  ' "$MANIFEST_FILE")
+fi
 VERSION=$(printf '%s\n' "$PARSED" | sed -n '1p')
 ART_URL=$(printf '%s\n' "$PARSED" | sed -n '2p')
 EXPECTED_SHA=$(printf '%s\n' "$PARSED" | sed -n '3p')
@@ -158,7 +222,8 @@ update_rc_file() {
       $0 == e { skip=0; print; next }
       !skip { print }
     ' "$rc" > "${TMP_DIR}/rc.tmp"
-    mv -f "${TMP_DIR}/rc.tmp" "$rc"
+    cat "${TMP_DIR}/rc.tmp" > "$rc"
+    rm -f "${TMP_DIR}/rc.tmp"
   else
     [ -f "$rc" ] && printf '\n' >> "$rc"
     printf '%s\nexport PATH="%s:$PATH"\n%s\n' "$FENCE_BEGIN" "$ESCAPED_DIR" "$FENCE_END" >> "$rc"

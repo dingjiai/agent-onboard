@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -41,7 +42,7 @@ const (
 
 // DefaultMirrorCheckURLs is the global candidate pool probed concurrently by RunHost
 // when neither MirrorCheckURL nor MirrorCheckURLs is explicitly provided.
-var DefaultMirrorCheckURLs = netutil.DefaultNpmRegistries
+var DefaultMirrorCheckURLs = catalog.DefaultNpmRegistries
 
 func windowsTimeSyncFix() string {
 	return i18n.T(

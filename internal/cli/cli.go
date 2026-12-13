@@ -12,9 +12,8 @@ import (
 // App wraps single-pass CLI parsing and dispatches parsed Invocations into Engine.
 type App struct {
 	Engine      *engine.Engine
-	Runner      EngineRunner // Optional narrow runner override for pure dispatch tests; defaults to Engine.
 	GUILauncher func(ctx context.Context, eng *engine.Engine) error
-	Out         io.Writer // Optional output override when Runner is used without Engine.
+	Out         io.Writer // Optional output override for help/version rendering.
 	Commit      string
 	Date        string
 }

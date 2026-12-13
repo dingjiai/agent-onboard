@@ -168,8 +168,8 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 	// 4. Interactive main menu first-screen render
 	{
 		eng, out, errOut := newEnglishTestEngine(t, "0\n", true)
-		if err := eng.RunDefault(context.Background()); err != nil {
-			t.Fatalf("RunDefault menu EN failed: %v", err)
+		if err := cli.RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu EN failed: %v", err)
 		}
 		assertNoHan(t, "interactive main menu", out.String()+errOut.String())
 	}

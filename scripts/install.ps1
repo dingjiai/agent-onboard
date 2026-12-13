@@ -544,8 +544,26 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                                     $startIdx = 3
                                 }
                                 if ($startIdx -lt $byteArr.Length) {
-                                    $slice = if ($startIdx -eq 0) { $byteArr } else { $byteArr[$startIdx..($byteArr.Length - 1)] }
-                                    $text = ([char[]]$slice) -join ''
+                                    $slice = if ($startIdx -eq 0) { $byteArr } else { [byte[]]($byteArr[$startIdx..($byteArr.Length - 1)]) }
+                                    if ($LangMode -eq 'FullLanguage') {
+                                        $text = [System.Text.Encoding]::UTF8.GetString($slice)
+                                    } else {
+                                        $tmpDir = if ($env:TEMP) { $env:TEMP } elseif ($env:TMP) { $env:TMP } else { '.' }
+                                        $tmpDecode = Join-Path $tmpDir ("ao-utf8-$PID-" + (Get-Random) + '.tmp')
+                                        try {
+                                            if ($PSVersionTable.PSVersion.Major -ge 6) {
+                                                Set-Content -LiteralPath $tmpDecode -Value $slice -AsByteStream -Force
+                                            } else {
+                                                Set-Content -LiteralPath $tmpDecode -Value $slice -Encoding Byte -Force
+                                            }
+                                            $text = Get-Content -LiteralPath $tmpDecode -Encoding UTF8 -Raw
+                                            if ($null -eq $text) { $text = '' }
+                                        } finally {
+                                            if (Test-Path -LiteralPath $tmpDecode) {
+                                                Remove-Item -LiteralPath $tmpDecode -Force -ErrorAction SilentlyContinue
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 $text = "$rawContent"
@@ -929,19 +947,42 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         }
         if ($env:AGENT_ONBOARD_SKIP_PATH -ne '1' -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
             try {
+                $pathUpdated = $false
                 $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
                 try {
                     $userPath = ''
+                    $origKind = $null
                     if ($null -ne $envKey) {
                         $rawVal = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
                         if ($null -ne $rawVal) { $userPath = [string]$rawVal }
+                        try { $origKind = $envKey.GetValueKind('Path') } catch { $origKind = $null }
                     }
                     $entries = @()
-                    if ($userPath) { $entries = @($userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }) }
+                    if ($userPath) {
+                        $segBuf = New-Object System.Text.StringBuilder
+                        $inQuote = $false
+                        for ($ci = 0; $ci -lt $userPath.Length; $ci++) {
+                            $ch = $userPath[$ci]
+                            if ($ch -eq '"') {
+                                $inQuote = -not $inQuote
+                                [void]$segBuf.Append($ch)
+                            } elseif ($ch -eq ';' -and -not $inQuote) {
+                                $seg = $segBuf.ToString()
+                                if ($seg -and $seg.Trim() -ne '') { $entries += $seg }
+                                $segBuf.Length = 0
+                            } else {
+                                [void]$segBuf.Append($ch)
+                            }
+                        }
+                        if ($segBuf.Length -gt 0) {
+                            $seg = $segBuf.ToString()
+                            if ($seg -and $seg.Trim() -ne '') { $entries += $seg }
+                        }
+                    }
                     $normDest = $destDir.TrimEnd('\')
                     $rest = @()
                     foreach ($entry in $entries) {
-                        $trimmedEntry = $entry.Trim()
+                        $trimmedEntry = $entry.Trim().Trim('"')
                         $expandedEntry = [System.Environment]::ExpandEnvironmentVariables($trimmedEntry).TrimEnd('\')
                         if ($trimmedEntry.TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase) -or
                             $expandedEntry.Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -951,17 +992,32 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                     }
                     $newEntries = @($destDir) + $rest
                     $newUserPath = $newEntries -join ';'
+                    $targetKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+                    if ($origKind -eq [Microsoft.Win32.RegistryValueKind]::String -and ($destDir -notmatch '%[^%]+%')) {
+                        $targetKind = [Microsoft.Win32.RegistryValueKind]::String
+                    }
                     if ($null -ne $envKey -and $newUserPath -ne $userPath) {
-                        $envKey.SetValue('Path', $newUserPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+                        $envKey.SetValue('Path', $newUserPath, $targetKind)
+                        $pathUpdated = $true
                     }
                 } finally {
                     if ($null -ne $envKey) { $envKey.Dispose() }
+                }
+                if ($pathUpdated) {
+                    try {
+                        if (-not ('AgentOnboardNativeWin32' -as [type])) {
+                            $nativeSrc = 'using System; using System.Runtime.InteropServices; public static class AgentOnboardNativeWin32 { [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult); }'
+                            Add-Type -TypeDefinition $nativeSrc -ErrorAction Stop
+                        }
+                        $broadcastResult = [UIntPtr]::Zero
+                        [void][AgentOnboardNativeWin32]::SendMessageTimeoutW([IntPtr]0xFFFF, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 1000, [ref]$broadcastResult)
+                    } catch {}
                 }
                 $procEntries = @()
                 if ($env:PATH) { $procEntries = @($env:PATH -split ';' | Where-Object { $_ -and $_.Trim() -ne '' }) }
                 $existsInProc = $false
                 foreach ($pe in $procEntries) {
-                    if ($pe.Trim().TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    if ($pe.Trim().Trim('"').TrimEnd('\').Equals($normDest, [System.StringComparison]::OrdinalIgnoreCase)) {
                         $existsInProc = $true
                         break
                     }

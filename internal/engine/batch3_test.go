@@ -54,21 +54,6 @@ func TestBatch3FormatRegistryConflictsMultilineAndHKLM(t *testing.T) {
 	}
 }
 
-func TestBatch3MenuQuitSupportsQ(t *testing.T) {
-	for _, input := range []string{"q\n", "Q\n", "quit\n"} {
-		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader(input), &out, &errOut)
-		p.IsTTYFunc = func() bool { return true }
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.Version = "0.2.0-test"
-			e.UI = p
-		})
-		if err := eng.runModularMenu(context.Background()); err != nil {
-			t.Fatalf("runModularMenu(%q) returned error: %v", input, err)
-		}
-	}
-}
-
 func TestBatch3UpdateCLIFutureSchemaNotSwallowed(t *testing.T) {
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "0.2.0-test"

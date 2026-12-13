@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 // DriverKind identifies the installation and probing backend for a GlobalCatalog component.
@@ -79,8 +78,13 @@ const (
 	AppxNameWT       = "Microsoft.WindowsTerminal"
 )
 
-// Mirror pools for portable runtime downloads (single source of truth).
+// Mirror pools for portable runtime downloads and npm registries (single source of truth).
 var (
+	DefaultNpmRegistries = []string{
+		"https://registry.npmjs.org",
+		"https://registry.npmmirror.com",
+		"https://mirrors.cloud.tencent.com/npm",
+	}
 	DefaultNodeMirrors = []string{
 		"https://nodejs.org/dist",
 		"https://npmmirror.com/mirrors/node",
@@ -291,7 +295,7 @@ var (
 			BinaryName:       "codex",
 			ManagedSubdir:    "agents/codex-cli/npm",
 			NpmPackage:       "@openai/codex",
-			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			Mirrors:          slices.Clone(DefaultNpmRegistries),
 			DynamicRemoteVer: true,
 		},
 		ComponentClaudeCLI: {
@@ -302,7 +306,7 @@ var (
 			BinaryName:       "claude",
 			ManagedSubdir:    "agents/claude-cli/npm",
 			NpmPackage:       "@anthropic-ai/claude-code",
-			Mirrors:          slices.Clone(netutil.DefaultNpmRegistries),
+			Mirrors:          slices.Clone(DefaultNpmRegistries),
 			DynamicRemoteVer: true,
 		},
 		ComponentAntigravityCLI: {
@@ -558,17 +562,6 @@ func AllTargetRecipes() []TargetRecipe {
 	out := make([]TargetRecipe, 0, len(targetRecipes))
 	for _, r := range targetRecipes {
 		out = append(out, cloneRecipe(r))
-	}
-	return out
-}
-
-// TargetRecipesForOS returns TargetRecipes supported on goos in deterministic order.
-func TargetRecipesForOS(goos string) []TargetRecipe {
-	out := make([]TargetRecipe, 0, len(targetRecipes))
-	for _, r := range targetRecipes {
-		if r.SupportsPlatform(goos) {
-			out = append(out, cloneRecipe(r))
-		}
 	}
 	return out
 }

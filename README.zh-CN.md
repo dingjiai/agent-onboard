@@ -28,12 +28,12 @@
 
 | 特性 | 说明 |
 | --- | --- |
-| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框 `540×620` 原生 WebView2 工作台（自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Antigravity`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
+| **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`460×540` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），双行常驻导航覆盖 `Codex` / `Claude Code` / `Antigravity`；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
 | **全局组件总菜单 & 全平台免 root 免翻墙安装** | 基于 `GlobalCatalog` 与多源并发镜像竞速：**必装依赖**按目标最低版本自动托管并升级便携版 Node.js LTS（Windows `.zip`、macOS/Linux `.tar.gz`，Codex `>=18`、Claude `>=22`；Antigravity CLI **零 Node.js 依赖**）；**推荐依赖（Windows）**支持按需一键托管便携版 Git（`git`）、PowerShell 7（`pwsh`）与 Windows Terminal（`wt`）；支持 `@openai/codex`、`@anthropic-ai/claude-code`、原生二进制 **Antigravity CLI**（`agy`，SHA-512 强校验）与 **Codex App 桌面端**。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 1.5s 连通性/锁区硬门禁，支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
-| **默认零扣费校验 & 两阶段诊断** | 向导默认通过零扣费协议预检验证 Key：**Codex CLI** 调用免费 `GET /models` + 零扣费 `POST /responses` 预检；**Claude Code** 自动适配 `x-api-key` 与 `Bearer` 双鉴权，先测免费 `POST /v1/messages/count_tokens`，遇到不支持的网关（404/405）自动切换零扣费 `POST /v1/messages` 缺参预检。图形工作台（检测按钮）与 CLI（`verify`）均支持统一两阶段纯内存诊断（模型列表 + 实测对话回复，不修改本地文件）。 |
+| **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，保留不可变 `.bak` 备份并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
 | **单副本覆盖更新 & 逐项确认无痕卸载** | 首次修改前自动保存不可变 `.bak` 初始快照（仅修改 `~/.codex/config.toml`，`~/.codex/auth.json` 仅供官方 OAuth 独占；Claude 合并写入 `~/.claude/settings.json` 与 `~/.claude.json`，基于稳定版 `go-toml/v2` 与标准库 `encoding/json` 原子提交）。所有主程序与运行依赖统一按真实可下载版本检测更新，更新后自动清理电脑原有旧副本以保持单副本。GUI 采用逐项点击 + 二次弹窗确认卸载（覆盖全部已装主程序、`node`/`git`/`pwsh`/`wt` 及底部独立工具本体 `self`，系统目录外部软件在用户确认后按需弹出 UAC 管理员授权），CLI 保留 `--target <id>`（含 `self`）与无头 `--all` 全量清理，同 `auth_scope` 引用归零时自动还原备份并清理保险箱。 |
 
 ## 支持平台与一等公民目标
@@ -145,7 +145,12 @@ internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
   gui/                     本地回环鉴权原生 WebView2 图形工作台（双行常驻导航、推荐依赖弹窗、Edge --app 兜底 + SSE 实时日志）
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
-  engine/                  单轨 catalog 驱动工作流编排（probe/inspect/doctor/install/login/configure/verify/uninstall/update/菜单）
+  engine/                  单轨 catalog 驱动编排门面，将职责正交下沉至 5 个独立子包
+  inspect/                 只读环境检测、版本/更新检查、doctor 诊断与脱敏诊断包导出
+  setup/                   运行时与目标主程序安装/更新/卸载、state.json 与受管 PATH（零用户配置写入）
+  cfgflow/                 100% 离线原样配置写入、.bak 备份还原、0600 本地保险箱与官方 OAuth/API Key 互切
+  netprobe/                纯内存主动网络探活（URL/鉴权探测、模型列表发现、极小额对话与 402/额度诊断，不写盘）
+  launch/                  纯进程启动器（主程序与依赖检查、终端/应用拉起、子进程内存动态注入 CLAUDE_CODE_GIT_BASH_PATH）
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude,antigravity}/ 扁平一等公民目标实现（codex-cli / codex-app / claude-cli / antigravity-cli）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
@@ -186,10 +191,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 在 Windows PowerShell 中执行 `irm https://get.dingjiai.com | iex` 或直接双击 `agent-onboard.exe`。所有托管运行时与 CLI 仅安装在用户目录 `%LOCALAPPDATA%\agent-onboard` 下，仅更新当前用户级 `HKCU\Environment\Path`，全程无需 WSL 或 UAC 提权。
 
 **Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？**
-`agent-onboard` 会自动检测系统已装的 Git Bash；若本机未安装，只需在图形工作台 Claude Code 页面的「推荐依赖」栏点击 `+ Git` 胶囊（无需管理员权限），即可一键下载并经 SHA-256 校验托管安装便携版 PortableGit，同时自动向 `~/.claude/settings.json` 写入 `CLAUDE_CODE_GIT_BASH_PATH`（不覆盖已有有效自定义路径；卸载受管 `git` 时自动清理悬空路径）。
+`agent-onboard` 会自动检测系统已装的 Git Bash；若本机未安装，只需在图形工作台 Claude Code 页面的「推荐依赖」栏点击 `+ Git` 胶囊（无需管理员权限），即可一键下载并经 SHA-256 校验托管安装便携版 PortableGit。启动 Claude Code 终端（`workspace` 或 GUI 启动按钮）时，程序会动态探测磁盘上已有的 `bash.exe`，仅在子终端进程内存中动态注入 `CLAUDE_CODE_GIT_BASH_PATH`，绝不向 `~/.claude/settings.json` 写入该路径。
 
-**如何安全配置并实测第三方 OpenAI / Anthropic 兼容 BaseURL 与 API Key？**
-在写入 `~/.codex` 或 `~/.claude` 前，`agent-onboard` 会在内存中完成两阶段连通性校验（Codex 使用免费 `/models` + 零扣费 `/responses` 预检；Claude 自动适配 `x-api-key` / `Bearer` 双鉴权与 `count_tokens` / 实测对话），确认可用后再原子写盘，避免写坏本地配置。
+**如何安全配置并实测第三方 OpenAI / Anthropic / Gemini 兼容 BaseURL 与 API Key？**
+保存配置（GUI 保存按钮或 `agent-onboard configure`）为 **100% 离线原样写入**，绝不发起网络请求或改写 URL，写入前自动保留不可变 `.bak` 备份；点击图形工作台「⚡ 检测」或运行 `agent-onboard verify` 则执行**纯内存主动探活**（URL/鉴权识别、模型列表发现、极小额真实对话验活与 HTTP 402/额度诊断），全程不修改任何磁盘配置文件。
 
 **API Key 安全吗？是否内置商业中转或遥测？**
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。

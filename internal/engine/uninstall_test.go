@@ -54,81 +54,8 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	}
 }
 
-func TestRunDefaultDoubleClickQuickMenuAndLogCleanupOnUninstall(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/responses":
-			_, _ = w.Write([]byte(`{"id":"resp_menu","object":"response","output_text":"菜单验活通过"}`))
-		case "/manifest.json":
-			_, _ = w.Write([]byte(`{"version":"v0.1.0-test","artifacts":{}}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
+func TestRunUninstallClosesOpenDiagLoggerAndRemovesLogs(t *testing.T) {
 	codexHome := t.TempDir()
-	w := codex.NewCodexWriter(codexHome)
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL: srv.URL + "/v1",
-		APIKey:  "sk-menu-secret-1234567890",
-		Model:   "gpt-5.4-codex",
-	}); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-
-	// Choice 4: verify via modular main menu
-	var out1, errOut1 bytes.Buffer
-	p1 := ui.NewPrinter(strings.NewReader("4\n0\n"), &out1, &errOut1)
-	p1.IsTTYFunc = func() bool { return true }
-	eng1 := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.1.0-test"
-		e.UI = p1
-		e.SetAgentHome("codex", codexHome)
-		e.HTTPClient = srv.Client()
-		e.UpdateManifestURL = srv.URL + "/manifest.json"
-	})
-	if err := eng1.RunDefault(context.Background()); err != nil {
-		t.Fatalf("modular menu choice 4 (verify) failed: %v", err)
-	}
-	if !strings.Contains(out1.String(), "AI 编程助手工作台") || !strings.Contains(out1.String(), "菜单验活通过") {
-		t.Fatalf("unexpected menu choice 4 output:\n%s", out1.String())
-	}
-
-	// Choice 6 -> 2: update check via maintenance submenu
-	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader("6\n2\n0\n"), &out3, &errOut3)
-	p3.IsTTYFunc = func() bool { return true }
-	eng3 := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.1.0-test"
-		e.UI = p3
-		e.SetAgentHome("codex", codexHome)
-		e.HTTPClient = srv.Client()
-		e.UpdateManifestURL = srv.URL + "/manifest.json"
-	})
-	if err := eng3.RunDefault(context.Background()); err != nil {
-		t.Fatalf("modular menu choice 5->2 (update) failed: %v", err)
-	}
-	if !strings.Contains(out3.String(), "已是最新版本") {
-		t.Fatalf("unexpected menu choice 5->2 output:\n%s", out3.String())
-	}
-
-	// Choice 0: exit cleanly
-	var out0, errOut0 bytes.Buffer
-	p0 := ui.NewPrinter(strings.NewReader("0\n"), &out0, &errOut0)
-	p0.IsTTYFunc = func() bool { return true }
-	eng0 := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.1.0-test"
-		e.UI = p0
-		e.SetAgentHome("codex", codexHome)
-	})
-	if err := eng0.RunDefault(context.Background()); err != nil {
-		t.Fatalf("quick menu choice 0 failed: %v", err)
-	}
-	if !strings.Contains(out0.String(), "已退出") {
-		t.Fatalf("unexpected menu choice 0 output:\n%s", out0.String())
-	}
-
 	// Verify RunUninstall closes an open DiagLogger handle and deletes appHome/logs cleanly on Windows.
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	logger, err := ui.NewDiagLogger(filepath.Join(appHome, "logs"), 5)
@@ -952,5 +879,42 @@ func TestFullUninstallStage2FailureDoesNotRestoreConfigBackups(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); statErr != nil {
 		t.Fatalf("state.json MUST remain intact when Stage 2 fails: %v", statErr)
+	}
+}
+
+func TestSyncDiscoveredAgentsIntoStateDoesNotReinjectWhenSiblingOwnsBackup(t *testing.T) {
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex")
+	appHome := filepath.Join(root, "app")
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	reg := agent.NewRegistry(codex.NewCLI(), codex.NewApp())
+
+	engApp := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.6.0-test"
+		e.Registry = reg
+		e.AppHome = appHome
+		e.SetAgentHome("codex", codexHome)
+		e.ProxyOverride = &direct
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
+	})
+
+	sharedState := state.New("v0.6.0-test")
+	tgApp := sharedState.EnsureTarget(catalog.ComponentCodexApp)
+	tgApp.AuthScope = catalog.AuthScopeCodex
+	tgApp.ManagedInstall = true
+	backupDir := filepath.Join(codexHome, ".agent-onboard-backup")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, config.ManifestFile), []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engApp.syncDiscoveredAgentsIntoState(sharedState)
+	if sharedState.Targets[catalog.ComponentCodexCLI] != nil {
+		t.Fatalf("expected uninstalled codex-cli not re-injected when codex-app owns backup, got %+v", sharedState.Targets[catalog.ComponentCodexCLI])
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2256,7 +2257,7 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 		t.Fatalf("malformed JSON status = %d, want 400", resp400.StatusCode)
 	}
 
-	// 4. Public plaintext http:// blocked with zero outbound requests (even if client injects allow_insecure_http=true)
+	// 4a. Unknown field (allow_insecure_http) is rejected with 400 and zero outbound requests.
 	var outboundHits atomic.Int32
 	srv.eng.HTTPClient = &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -2264,12 +2265,31 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 			return nil, errors.New("unexpected outbound network call")
 		}),
 	}
-	badPayload, _ := json.Marshal(map[string]any{
+	unknownPayload, _ := json.Marshal(map[string]any{
 		"target_id":           "codex-cli",
 		"base_url":            "http://relay.example.com/v1",
 		"api_key":             secret,
 		"model":               "gpt-5-codex",
 		"allow_insecure_http": true,
+	})
+	reqUnknown, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", bytes.NewReader(unknownPayload))
+	reqUnknown.Header.Set(sessionHeaderName, srv.Token())
+	reqUnknown.Header.Set("Origin", srv.BaseURL())
+	respUnknown, err := client.Do(reqUnknown)
+	if err != nil {
+		t.Fatalf("unknown field POST /api/audit: %v", err)
+	}
+	respUnknown.Body.Close()
+	if respUnknown.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown field status = %d, want 400", respUnknown.StatusCode)
+	}
+
+	// 4b. Public plaintext http:// blocked with zero outbound requests.
+	badPayload, _ := json.Marshal(map[string]any{
+		"target_id": "codex-cli",
+		"base_url":  "http://relay.example.com/v1",
+		"api_key":   secret,
+		"model":     "gpt-5-codex",
 	})
 	reqBlock, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/audit", bytes.NewReader(badPayload))
 	reqBlock.Header.Set(sessionHeaderName, srv.Token())
@@ -2411,5 +2431,157 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 			t.Fatalf("audit must be strictly read-only on disk; found files in %s home: %v", name, entries)
 		}
+	}
+}
+
+func TestGUIDisallowUnknownFieldsRejects400(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		_ = srv.Close()
+	}()
+	go func() { _ = srv.Serve(ctx) }()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"install_components", "/api/install", `{"components":["codex-cli"]}`},
+		{"install_empty", "/api/install", `{}`},
+		{"restore_force", "/api/restore", `{"target_id":"codex-cli","force":true}`},
+		{"uninstall_force", "/api/uninstall", `{"target_id":"codex-cli","force":true}`},
+		{"update_check_only", "/api/update", `{"check_only":true}`},
+		{"test_presets", "/api/test", `{"target_id":"codex-cli","base_url":"https://api.example.com/v1","api_key":"sk-123","presets":{"a":true}}`},
+		{"test_opus_model", "/api/test", `{"target_id":"claude-cli","base_url":"https://api.example.com","api_key":"sk-123","opus_model":"claude-opus"}`},
+		{"audit_unknown", "/api/audit", `{"target_id":"codex-cli","unknown_field":1}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+tc.path, strings.NewReader(tc.body))
+			req.Header.Set(sessionHeaderName, srv.Token())
+			req.Header.Set("Origin", srv.BaseURL())
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("POST %s: %v", tc.path, err)
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("POST %s with %s: status=%d want 400 (body=%s)", tc.path, tc.body, resp.StatusCode, string(raw))
+			}
+		})
+	}
+}
+
+func TestLogHubControlEventNeverDroppedWhenBufferFull(t *testing.T) {
+	hub := newLogHub(200)
+	ch, _ := hub.Subscribe()
+	defer hub.Unsubscribe(ch)
+
+	// Fill all 64 slots of the subscriber channel with log events.
+	for i := 0; i < 64; i++ {
+		hub.EmitInfo(fmt.Sprintf("log-line-%d", i))
+	}
+	if len(ch) != 64 {
+		t.Fatalf("expected full 64-slot buffer, got len=%d", len(ch))
+	}
+
+	// Broadcast terminal status(busy:false) and update_ready control events while buffer is full.
+	hub.BroadcastStatus(false)
+	hub.BroadcastUpdateReady("1.2.3")
+
+	var gotStatusFalse, gotUpdateReady bool
+	for len(ch) > 0 {
+		evt := <-ch
+		if evt.Event == "status" {
+			if m, ok := evt.Data.(map[string]any); ok && m["busy"] == false {
+				gotStatusFalse = true
+			}
+		}
+		if evt.Event == "update_ready" {
+			if m, ok := evt.Data.(map[string]any); ok && m["version"] == "1.2.3" {
+				gotUpdateReady = true
+			}
+		}
+	}
+	if !gotStatusFalse {
+		t.Fatalf("status(busy:false) control event was dropped when 64-slot buffer was full")
+	}
+	if !gotUpdateReady {
+		t.Fatalf("update_ready control event was dropped when 64-slot buffer was full")
+	}
+}
+
+func TestGUIURLFileWrittenCleanedAndValidated(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	srv.writeGUIURLFile()
+
+	got, ok := readExistingGUIURL(srv.eng.AppHome)
+	if !ok || got != srv.BaseURL() {
+		t.Fatalf("readExistingGUIURL = (%q, %v), want (%q, true)", got, ok, srv.BaseURL())
+	}
+
+	// Close() must remove gui.url cleanly.
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close(): %v", err)
+	}
+	if _, ok := readExistingGUIURL(srv.eng.AppHome); ok {
+		t.Fatalf("expected gui.url to be deleted after Close()")
+	}
+
+	// Regex validation must reject non-loopback, query strings, and malformed URLs.
+	badDir := t.TempDir()
+	for _, bad := range []string{
+		"https://127.0.0.1:8080",
+		"http://127.0.0.1:8080/?token=secret",
+		"http://localhost:8080",
+		"http://192.168.1.10:8080",
+		"http://127.0.0.1:8080/evil",
+		"javascript:alert(1)",
+	} {
+		_ = os.WriteFile(filepath.Join(badDir, "gui.url"), []byte(bad), 0o600)
+		if u, ok := readExistingGUIURL(badDir); ok {
+			t.Fatalf("readExistingGUIURL accepted invalid URL %q -> %q", bad, u)
+		}
+	}
+}
+
+type fakeCloseCheckWindow struct {
+	onClose func()
+}
+
+func (f *fakeCloseCheckWindow) Close() {
+	if f.onClose != nil {
+		f.onClose()
+	}
+}
+func (f *fakeCloseCheckWindow) Pos() (int, int, bool) { return 0, 0, false }
+func (f *fakeCloseCheckWindow) HWND() uintptr         { return 0 }
+
+func TestServerCloseSetsClosingBeforeWinClose(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	srv.opBusy.Store(true)
+
+	canClose := func() bool { return srv.closing.Load() || !srv.isBusy() }
+	if canClose() {
+		t.Fatalf("expected canClose() == false while opBusy is true and not closing")
+	}
+
+	var allowedInWinClose bool
+	srv.nativeMu.Lock()
+	srv.nativeWin = &fakeCloseCheckWindow{
+		onClose: func() {
+			allowedInWinClose = canClose()
+		},
+	}
+	srv.nativeMu.Unlock()
+
+	_ = srv.Close()
+	if !allowedInWinClose {
+		t.Fatalf("Close() must set s.closing before calling win.Close() to avoid busy close deadlock")
 	}
 }

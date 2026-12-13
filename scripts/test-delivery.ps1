@@ -213,8 +213,12 @@ foreach ($defaultBase in @('https://get.dingjiai.com', 'https://github.com/dingj
 }
 if (Test-Path -LiteralPath $engineGoPath) {
     $engineGoText = [System.IO.File]::ReadAllText($engineGoPath, [System.Text.Encoding]::UTF8)
-    if ($engineGoText.IndexOf('selfupdate.DefaultUpdateBases', [System.StringComparison]::Ordinal) -lt 0) {
+    if ($engineGoText.IndexOf('DefaultUpdateBases', [System.StringComparison]::Ordinal) -ge 0 -and
+        $engineGoText.IndexOf('selfupdate.DefaultUpdateBases', [System.StringComparison]::Ordinal) -lt 0) {
         throw "Mirror SSOT drift: internal/engine/engine.go must delegate DefaultUpdateBases to selfupdate.DefaultUpdateBases."
+    }
+    if ($engineGoText.IndexOf('get.dingjiai.com', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "Mirror SSOT drift: internal/engine/engine.go must not hardcode mirror URLs."
     }
 }
 

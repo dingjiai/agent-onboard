@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,18 +32,12 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// DefaultUpdateBases lists the ordered manifest mirror bases used by self-update.
-var DefaultUpdateBases = selfupdate.DefaultUpdateBases
-
 // Re-exported constants and type aliases from the 5 orthogonal subpackages
 // (zero struct duplication, 100% API compatibility for CLI, GUI, and tests).
 const (
-	EnvStateMissing            = inspect.EnvStateMissing
 	EnvStateOutdated           = inspect.EnvStateOutdated
 	EnvStateLatest             = inspect.EnvStateLatest
-	EnvCategoryClient          = inspect.EnvCategoryClient
 	EnvCategoryDependency      = inspect.EnvCategoryDependency
-	EnvTierRequired            = inspect.EnvTierRequired
 	EnvTierRecommended         = inspect.EnvTierRecommended
 	DefaultWorkspaceFolderName = launch.DefaultWorkspaceFolderName
 )
@@ -52,7 +47,6 @@ type (
 	DoctorOptions           = inspect.DoctorOptions
 	InspectOptions          = inspect.InspectOptions
 	ComponentProbeResult    = inspect.ComponentProbeResult
-	ComponentStatus         = inspect.ComponentStatus
 	ComponentDepStatus      = inspect.ComponentDepStatus
 	RegistryConflictItem    = inspect.RegistryConflictItem
 	TargetStatus            = inspect.TargetStatus
@@ -345,6 +339,101 @@ func (e *Engine) resolveTargetAgent(flagVal string, warnFallback bool) (agent.Ad
 		e.UI.Warn(hint)
 	}
 	return def, nil
+}
+
+func (e *Engine) EnsureDefaults() error { return e.ensureDefaults() }
+
+func (e *Engine) ConfiguredAgents() []agent.Adapter { return e.configuredAgents() }
+
+func (e *Engine) AuthenticatedAgents() []agent.Adapter { return e.authenticatedAgents() }
+
+func (e *Engine) InspectAuth(a agent.Adapter) (config.AuthStatus, bool) {
+	return e.cfgflowRunner().InspectAuth(a)
+}
+
+func (e *Engine) ConfigPaths(a agent.Adapter) []string {
+	return e.cfgflowRunner().ConfigPaths(a)
+}
+
+func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOptions, bool, bool) {
+	return e.promptInstalledEnvUninstall(ctx)
+}
+
+func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {
+	summary, err := e.InspectDevice(ctx)
+	if err != nil {
+		e.UI.Warn(i18n.T("检测本机已装环境失败：", "Failed to inspect installed components: ") + err.Error())
+		return UninstallOptions{}, false, false
+	}
+
+	var clients []InstalledEnvItem
+	var deps []InstalledEnvItem
+	for _, it := range summary.InstalledEnv {
+		if it.Category == EnvCategoryDependency {
+			deps = append(deps, it)
+		} else {
+			clients = append(clients, it)
+		}
+	}
+
+	if len(clients) == 0 && len(deps) == 0 && !summary.CanFullUninstall {
+		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
+		return UninstallOptions{}, false, false
+	}
+
+	var actionChoices []UninstallOptions
+	var menuItems []ui.MenuItem
+
+	appendSection := func(sectionTitle string, list []InstalledEnvItem) {
+		for _, it := range list {
+			title := it.Name
+			if ver := strings.TrimSpace(it.Version); ver != "" {
+				title += " " + ver
+			}
+			origin := i18n.T("本软件安装", "Managed")
+			if !it.Managed {
+				origin = i18n.T("电脑原有", "Existing PC")
+			}
+			desc := sectionTitle + " · " + origin
+			if len(it.UsedBy) > 0 {
+				desc += i18n.Tf("（供 %s 使用中）", " (used by %s)", strings.Join(it.UsedBy, " / "))
+			}
+			actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
+			menuItems = append(menuItems, ui.MenuItem{Key: strconv.Itoa(len(actionChoices)), Title: title, Desc: desc, Badge: i18n.T("可卸载", "Removable"), BadgeStatus: ui.StatusOK})
+		}
+	}
+
+	appendSection(i18n.T("主程序", "Client"), clients)
+	appendSection(i18n.T("运行依赖", "Dependency"), deps)
+
+	if summary.CanFullUninstall {
+		actionChoices = append(actionChoices, UninstallOptions{All: true})
+		menuItems = append(menuItems, ui.MenuItem{
+			Key:         strconv.Itoa(len(actionChoices)),
+			Title:       i18n.T("一键卸载全部受管环境并退出", "Uninstall All Managed Components & Exit"),
+			Desc:        i18n.T("还原全部配置备份，移除全部受管主程序、依赖与工具本体", "Restore all backups and remove all managed clients, dependencies, and agent-onboard"),
+			Badge:       i18n.T("全量清理", "Full Wipe"),
+			BadgeStatus: ui.StatusFail,
+		})
+	}
+	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
+
+	e.UI.Menu(
+		i18n.T("卸载与环境管理（按组件单项卸载或全量清理）", "Uninstall & Environment Management"),
+		i18n.T("所有已安装组件均可逐项确认卸载；单项卸载不会删除工具本体", "All installed components can be uninstalled individually; agent-onboard stays installed"),
+		menuItems,
+	)
+
+	if len(actionChoices) == 0 {
+		e.UI.Info(i18n.T("当前没有可由本工具卸载的托管项。", "No removable managed items found."))
+		return UninstallOptions{}, false, false
+	}
+
+	idx, isEOF := e.promptLoginChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(actionChoices)), len(actionChoices))
+	if isEOF || idx == 0 {
+		return UninstallOptions{}, false, isEOF
+	}
+	return actionChoices[idx-1], true, false
 }
 
 func (e *Engine) configuredAgents() []agent.Adapter {

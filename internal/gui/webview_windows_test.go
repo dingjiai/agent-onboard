@@ -124,3 +124,22 @@ func TestWin32NativeWindowPosPreservesCompactOriginWhileExpanded(t *testing.T) {
 		t.Fatalf("Pos() in winModeAuditMax = (%d,%d,%v), want (-1440,180,true)", x2, y2, ok2)
 	}
 }
+
+func TestWin32WindowStateAllowClose(t *testing.T) {
+	var nilSt *win32WindowState
+	if !nilSt.allowClose() {
+		t.Fatalf("nil state must allow close")
+	}
+	if !(&win32WindowState{}).allowClose() {
+		t.Fatalf("nil canClose callback must allow close")
+	}
+	busy := true
+	st := &win32WindowState{canClose: func() bool { return !busy }}
+	if st.allowClose() {
+		t.Fatalf("expected allowClose() == false when busy")
+	}
+	busy = false
+	if !st.allowClose() {
+		t.Fatalf("expected allowClose() == true when idle")
+	}
+}

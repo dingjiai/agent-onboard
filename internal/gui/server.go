@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,17 @@ type nativeWindow interface {
 	Pos() (x, y int, ok bool)
 	HWND() uintptr
 }
+
+type nativeWindowOpts struct {
+	URL         string
+	OnReady     func(nativeWindow)
+	OnDestroyed func()
+	OnClosed    func()
+	CanClose    func() bool
+	OnError     func(error)
+}
+
+var loopbackGUIURLPattern = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}/?$`)
 
 type Options struct {
 	Engine              *engine.Engine
@@ -109,6 +121,7 @@ type Server struct {
 	stagedUpdate        *selfupdate.StagedUpdate
 	pendingRestartFn    func()
 	releaseInstanceLock func()
+	guiURLPath          string
 
 	startedAt     time.Time
 	clientMu      sync.Mutex
@@ -238,6 +251,68 @@ func NewServer(opts Options) (*Server, error) {
 func (s *Server) URL() string     { return fmt.Sprintf("http://%s/?token=%s", s.boundAddr, s.token) }
 func (s *Server) BaseURL() string { return "http://" + s.boundAddr }
 func (s *Server) Token() string   { return s.token }
+func (s *Server) isBusy() bool    { return s.opBusy.Load() }
+
+func (s *Server) guiURLFilePath() string {
+	if s.eng == nil || strings.TrimSpace(s.eng.AppHome) == "" {
+		return ""
+	}
+	return filepath.Join(s.eng.AppHome, "gui.url")
+}
+
+func (s *Server) writeGUIURLFile() {
+	p := s.guiURLFilePath()
+	if p == "" {
+		return
+	}
+	u := strings.TrimSpace(s.BaseURL())
+	if !loopbackGUIURLPattern.MatchString(u) {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(p, []byte(u), 0o600); err != nil {
+		return
+	}
+	s.nativeMu.Lock()
+	if s.closing.Load() {
+		s.nativeMu.Unlock()
+		_ = os.Remove(p)
+		return
+	}
+	s.guiURLPath = p
+	s.nativeMu.Unlock()
+}
+
+func readExistingGUIURL(appHome string) (string, bool) {
+	if strings.TrimSpace(appHome) == "" {
+		return "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(appHome, "gui.url"))
+	if err != nil {
+		return "", false
+	}
+	u := strings.TrimSpace(string(raw))
+	if !loopbackGUIURLPattern.MatchString(u) {
+		return "", false
+	}
+	return u, true
+}
+
+func (s *Server) setBrowserClean(cleanup func()) {
+	if cleanup == nil {
+		return
+	}
+	s.nativeMu.Lock()
+	if s.closing.Load() {
+		s.nativeMu.Unlock()
+		cleanup()
+		return
+	}
+	s.browserClean = cleanup
+	s.nativeMu.Unlock()
+}
 
 func (s *Server) captureNativeWindowPos() (int, int, bool) {
 	s.nativeMu.Lock()
@@ -262,19 +337,35 @@ func (s *Server) nativeWindowHWND() uintptr {
 func (s *Server) Close() error {
 	var closeErr error
 	s.shutdownOnce.Do(func() {
-		if s.cancelRun != nil {
-			s.cancelRun()
-		}
+		// Mark closing BEFORE win.Close() so canClose() returns true and never deadlocks.
+		s.closing.Store(true)
+
 		s.nativeMu.Lock()
+		cancelRun := s.cancelRun
+		s.cancelRun = nil
 		win := s.nativeWin
 		s.nativeWin = nil
+		nativeMode := s.nativeMode
+		nativeDone := s.nativeDone
+		s.nativeMode = false
+		s.nativeDone = nil
+		browserClean := s.browserClean
+		s.browserClean = nil
+		releaseLock := s.releaseInstanceLock
+		s.releaseInstanceLock = nil
+		guiURLPath := s.guiURLPath
+		s.guiURLPath = ""
 		s.nativeMu.Unlock()
+
+		if cancelRun != nil {
+			cancelRun()
+		}
 		if win != nil {
 			win.Close()
 		}
-		if s.nativeMode && s.nativeDone != nil {
+		if nativeMode && nativeDone != nil {
 			select {
-			case <-s.nativeDone:
+			case <-nativeDone:
 			case <-time.After(1500 * time.Millisecond):
 			}
 		}
@@ -295,15 +386,17 @@ func (s *Server) Close() error {
 		}
 		s.stageMu.Unlock()
 
-		if s.browserClean != nil {
-			s.browserClean()
+		if browserClean != nil {
+			browserClean()
+		}
+		if guiURLPath != "" {
+			_ = os.Remove(guiURLPath)
 		}
 
 		// Release GUI single-instance mutex before spawning the restarted worker so the
 		// replacement process does not misdetect this exiting instance as already running.
-		if s.releaseInstanceLock != nil {
-			s.releaseInstanceLock()
-			s.releaseInstanceLock = nil
+		if releaseLock != nil {
+			releaseLock()
 		}
 
 		s.stageMu.Lock()
@@ -319,17 +412,46 @@ func (s *Server) Close() error {
 
 func (s *Server) Serve(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
+	s.nativeMu.Lock()
+	if s.closing.Load() {
+		s.nativeMu.Unlock()
+		cancel()
+		return nil
+	}
 	s.cancelRun = cancel
-	defer cancel()
+	s.nativeMu.Unlock()
+	defer func() {
+		s.nativeMu.Lock()
+		s.cancelRun = nil
+		s.nativeMu.Unlock()
+		cancel()
+	}()
 	defer func() { _ = s.Close() }()
 
 	if !s.noOpen && s.openFn == nil {
 		if release, alreadyRunning, lockErr := acquireGUIInstanceLock(s.eng.AppHome); lockErr == nil {
 			if alreadyRunning {
-				activateExistingGUIWindow()
+				if !activateExistingGUIWindow() {
+					if existingURL, ok := readExistingGUIURL(s.eng.AppHome); ok {
+						if _, err := LaunchAppWindow(existingURL); err != nil && s.eng.UI != nil {
+							s.eng.UI.Warn(i18n.T("唤起已有 GUI 实例失败：", "Failed to open existing GUI instance: ") + redact.ScrubLogText(err.Error(), append(s.eng.UI.Secrets(), s.token)...))
+						}
+					} else if s.eng.UI != nil {
+						s.eng.UI.Warn(i18n.T("检测到已有 GUI 实例正在运行，但无法读取其本地地址", "Another GUI instance is already running, but its local URL could not be read"))
+					}
+				}
+				return nil
+			}
+			s.nativeMu.Lock()
+			if s.closing.Load() {
+				s.nativeMu.Unlock()
+				if release != nil {
+					release()
+				}
 				return nil
 			}
 			s.releaseInstanceLock = release
+			s.nativeMu.Unlock()
 		}
 	}
 
@@ -348,9 +470,12 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	useNative := !s.noOpen && s.openFn == nil && canRunNativeWebView()
 	if useNative {
+		doneCh := make(chan struct{})
+		s.nativeMu.Lock()
 		s.nativeMode = true
-		s.nativeDone = make(chan struct{})
-		closeNativeDone := sync.OnceFunc(func() { close(s.nativeDone) })
+		s.nativeDone = doneCh
+		s.nativeMu.Unlock()
+		closeNativeDone := sync.OnceFunc(func() { close(doneCh) })
 		nativeWatchStop := make(chan struct{})
 		nativeWatchDone := make(chan struct{})
 		var serveErr atomic.Pointer[error]
@@ -369,9 +494,9 @@ func (s *Server) Serve(ctx context.Context) error {
 			}
 		}()
 
-		nativeErr := runNativeWebView(
-			s.URL(),
-			func(win nativeWindow) {
+		nativeErr := runNativeWebView(nativeWindowOpts{
+			URL: s.URL(),
+			OnReady: func(win nativeWindow) {
 				s.nativeMu.Lock()
 				select {
 				case <-s.shutdownCh:
@@ -383,14 +508,22 @@ func (s *Server) Serve(ctx context.Context) error {
 				}
 				s.nativeMu.Unlock()
 			},
-			closeNativeDone,
-			func() {
+			OnDestroyed: closeNativeDone,
+			OnClosed: func() {
 				s.nativeMu.Lock()
 				s.nativeWin = nil
 				s.nativeMu.Unlock()
 				_ = s.Close()
 			},
-		)
+			CanClose: func() bool {
+				return s.closing.Load() || !s.isBusy()
+			},
+			OnError: func(err error) {
+				if err != nil && s.eng.UI != nil {
+					s.eng.UI.Warn(i18n.T("WebView2 运行异常：", "WebView2 runtime error: ") + redact.ScrubLogText(err.Error(), append(s.eng.UI.Secrets(), s.token)...))
+				}
+			},
+		})
 		closeNativeDone()
 		close(nativeWatchStop)
 		<-nativeWatchDone
@@ -402,26 +535,32 @@ func (s *Server) Serve(ctx context.Context) error {
 			return nil
 		}
 		// Native WebView2 initialization failed: keep HTTP server alive and fall back to browser app window.
+		if s.eng.UI != nil {
+			s.eng.UI.Warn(i18n.T("原生 WebView2 启动失败，已回退浏览器模式：", "Native WebView2 startup failed; falling back to browser mode: ") + redact.ScrubLogText(nativeErr.Error(), append(s.eng.UI.Secrets(), s.token)...))
+		}
+		s.nativeMu.Lock()
 		s.nativeMode = false
 		s.nativeDone = nil
+		s.nativeMu.Unlock()
 		if p := serveErr.Load(); p != nil {
 			return *p
 		}
 	}
 
 	if !s.noOpen {
+		s.writeGUIURLFile()
 		if s.openFn != nil {
 			cleanup, err := s.openFn(s.URL())
 			if err != nil {
 				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
 			}
-			s.browserClean = cleanup
+			s.setBrowserClean(cleanup)
 		} else {
 			cleanup, err := LaunchAppWindow(s.URL())
 			if err != nil {
 				return fmt.Errorf(i18n.T("启动图形界面窗口失败：%w", "failed to open GUI window: %w"), err)
 			}
-			s.browserClean = cleanup
+			s.setBrowserClean(cleanup)
 		}
 	}
 	if s.idleTimeout > 0 {
@@ -759,6 +898,14 @@ type configureReq struct {
 	Presets     map[string]bool `json:"presets,omitempty"`
 }
 
+type testConfigReq struct {
+	TargetID string `json:"target_id"`
+	BaseURL  string `json:"base_url"`
+	APIKey   string `json:"api_key"`
+	Model    string `json:"model"`
+	AuthMode string `json:"auth_mode,omitempty"`
+}
+
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	s.touchClient()
 	uOnly := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("updates_only")))
@@ -805,11 +952,14 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID    string   `json:"target_id"`
-		ComponentID string   `json:"component_id"`
-		Components  []string `json:"components"`
+		TargetID    string `json:"target_id"`
+		ComponentID string `json:"component_id"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.TargetID) == "" && strings.TrimSpace(req.ComponentID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少安装目标参数", "Missing install target parameter")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
@@ -818,18 +968,14 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 			res *engine.InstallComponentsResult
 			err error
 		)
-		switch {
-		case strings.TrimSpace(req.TargetID) != "":
+		if strings.TrimSpace(req.TargetID) != "" {
 			tid := catalog.ResolveAlias(req.TargetID)
 			s.hub.EmitInfo(i18n.T("开始安装或更新目标：", "Installing or updating target: ") + tid)
 			res, err = s.eng.RunInstallTarget(r.Context(), tid)
-		case strings.TrimSpace(req.ComponentID) != "":
+		} else {
 			cid := catalog.ResolveAlias(req.ComponentID)
 			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating component: ") + cid)
 			res, err = s.eng.RunInstallSingleComponent(r.Context(), cid)
-		default:
-			s.hub.EmitInfo(i18n.T("开始安装所选组件：", "Installing selected components: ") + strings.Join(req.Components, ", "))
-			res, err = s.eng.RunInstallComponents(r.Context(), req.Components)
 		}
 		secrets := s.eng.UI.Secrets()
 		var results []engine.ComponentInstallResult
@@ -909,7 +1055,7 @@ func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
-	var req configureReq
+	var req testConfigReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
@@ -1049,16 +1195,13 @@ func (s *Server) handleAuthActivate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		Force    bool   `json:"force"`
-	}
+	var req targetIDReq
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: targetID, Restore: true, Force: req.Force, Yes: true})
+		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: targetID, Restore: true, Yes: true})
 		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 	})
 }
@@ -1144,20 +1287,13 @@ func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CheckOnly bool `json:"check_only"`
-	}
+	var req struct{}
 	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("请求参数格式错误", "Invalid request payload")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		opCtx := r.Context()
-		if req.CheckOnly {
-			err := s.eng.RunUpdate(opCtx, engine.UpdateOptions{CheckOnly: true})
-			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
 		defer s.clearUpdateCache()
 
 		if !s.eng.CanBackgroundSelfUpdate() {
@@ -1201,7 +1337,6 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID string `json:"target_id"`
 		All      bool   `json:"all"`
-		Force    bool   `json:"force"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
@@ -1213,7 +1348,6 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
 			Target:       resolvedTarget,
 			All:          req.All,
-			Force:        req.Force,
 			Yes:          true,
 			FullTeardown: &fullTeardown,
 		})
@@ -1364,6 +1498,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	defer r.Body.Close()
 	limited := http.MaxBytesReader(w, r.Body, 1<<20)
 	dec := json.NewDecoder(limited)
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
 	}
@@ -1491,6 +1626,16 @@ func (h *logHub) broadcastLocked(evt sseEvent) {
 		select {
 		case ch <- evt:
 		default:
+			if evt.Event != "log" {
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- evt:
+				default:
+				}
+			}
 		}
 	}
 }

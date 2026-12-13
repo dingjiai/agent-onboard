@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -37,6 +38,24 @@ type OfficialLoginResult struct {
 	Warnings           []string          `json:"warnings,omitempty"`
 }
 
+func (e *Engine) promptLoginChoice(prompt string, maxChoice int) (int, bool) {
+	for attempt := 1; attempt <= 3; attempt++ {
+		raw, err := e.UI.PromptLine(prompt)
+		if err != nil {
+			return 0, true
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || trimmed == "0" {
+			return 0, false
+		}
+		if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= maxChoice {
+			return idx, false
+		}
+		e.UI.Warn(i18n.Tf("请输入 0 到 %d 之间的数字编号。", "Please enter a number between 0 and %d.", maxChoice))
+	}
+	return 0, false
+}
+
 func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (string, bool, error) {
 	if explicit := resolveExplicitAgent(flagVal); explicit != "" {
 		a, err := e.lookupAgent(explicit)
@@ -52,7 +71,7 @@ func (e *Engine) resolveCLIAgentOrPrompt(flagVal string, silentJSON bool) (strin
 		}
 		parts[len(all)] = i18n.T("[0] 返回", "[0] Back")
 		e.UI.Println(i18n.T("\n请选择目标助手：", "\nSelect target assistant: ") + strings.Join(parts, "   "))
-		if idx, _, eof := e.promptNumberChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all)); !eof && idx > 0 {
+		if idx, eof := e.promptLoginChoice(i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all)); !eof && idx > 0 {
 			return all[idx-1].Meta().ID, true, nil
 		}
 		return "", false, nil

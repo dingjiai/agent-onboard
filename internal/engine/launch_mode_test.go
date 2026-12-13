@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 )
@@ -153,5 +154,91 @@ func TestAuthActivationPureLaunchAndSetWorkspaceSync(t *testing.T) {
 	// 6. Verify CodexWriter state stayed clean and isolated inside TempDir.
 	if st, err := codex.NewCodexWriter(codexHome).InspectAuth(); err != nil || st.State != config.CredAPIKey {
 		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
+	}
+}
+
+func TestLaunchWorkspaceAutoPickAndUninstalledError(t *testing.T) {
+	root := t.TempDir()
+	desktopDir := filepath.Join(root, "Desktop")
+	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var launched []WorkspaceLaunchRequest
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	lookOnlyCodex := func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+		switch bin {
+		case "codex":
+			return filepath.Join(root, "codex.cmd"), "0.9.0", true
+		case "node":
+			return filepath.Join(root, "node.exe"), "22.0.0", true
+		}
+		return "", "", false
+	}
+
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.4.0-test"
+		e.AppHome = filepath.Join(root, "app")
+		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: lookOnlyCodex,
+		}
+		e.LaunchWorkspaceFn = func(req WorkspaceLaunchRequest) error {
+			launched = append(launched, req)
+			return nil
+		}
+	})
+
+	// 1. Direct LaunchWorkspace with empty agentID auto-picks the sole installed agent (codex).
+	dir, err := eng.LaunchWorkspace(context.Background(), "")
+	if err != nil {
+		t.Fatalf("LaunchWorkspace('') failed: %v", err)
+	}
+	wantDir := filepath.Join(desktopDir, DefaultWorkspaceFolderName)
+	if dir != wantDir {
+		t.Fatalf("workspaceDir = %q, want %q", dir, wantDir)
+	}
+	if _, statErr := os.Stat(wantDir); statErr != nil {
+		t.Fatalf("expected workspace directory created: %v", statErr)
+	}
+	if len(launched) != 1 || launched[0].BinaryName != "codex" {
+		t.Fatalf("unexpected launch requests: %+v", launched)
+	}
+
+	// 2. Explicit uninstalled agent (claude) returns clear UserError.
+	if _, err := eng.LaunchWorkspace(context.Background(), "claude"); err == nil || !strings.Contains(err.Error(), "尚未安装") {
+		t.Fatalf("expected uninstalled error for claude, got %v", err)
+	}
+}
+
+func TestLaunchClientDispatchesDesktopApp(t *testing.T) {
+	var launchedLoc string
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.5.0-test"
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+		e.LaunchAppFn = func(_ context.Context, loc string) error {
+			launchedLoc = loc
+			return nil
+		}
+	})
+	if _, err := eng.LaunchClient(context.Background(), "codex", catalog.ComponentCodexApp); err == nil || !strings.Contains(err.Error(), "尚未安装") {
+		t.Fatalf("expected uninstalled error for codex-app, got %v", err)
+	}
+	// Inject installed Codex App location and verify LaunchClient dispatches LaunchAppFn.
+	wantLoc := `Microsoft Store (OpenAI.Codex_1.2.3.0_x64__2p2nqsd0c76g0)`
+	eng.ProbeComponentFn = func(_ context.Context, id string) (ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexApp {
+			return ComponentProbeResult{ID: id, Installed: true, Version: "1.2.3.0", Location: wantLoc}, true
+		}
+		return ComponentProbeResult{}, false
+	}
+	gotTarget, err := eng.LaunchClient(context.Background(), "codex", catalog.ComponentCodexApp)
+	if err != nil {
+		t.Fatalf("LaunchClient(codex, codex-app) failed: %v", err)
+	}
+	if gotTarget != wantLoc || launchedLoc != wantLoc {
+		t.Fatalf("LaunchClient target=%q launched=%q, want %q", gotTarget, launchedLoc, wantLoc)
 	}
 }

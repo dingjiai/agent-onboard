@@ -23,6 +23,12 @@ type boundaryRule struct {
 	forbidden    []string
 }
 
+type transitiveRule struct {
+	id        string
+	packages  []string
+	forbidden []string
+}
+
 var siblingPackages = []string{
 	"internal/inspect",
 	"internal/setup",
@@ -124,18 +130,67 @@ func architectureRules() []boundaryRule {
 	return rules
 }
 
-func checkSourceImports(relPkg, filename string, src any, rules []boundaryRule) ([]string, error) {
+func transitiveArchitectureRules() []transitiveRule {
+	return []transitiveRule{
+		// R6-base: Pure foundation packages must never transitively depend on exec, HTTP, or Windows APIs.
+		{
+			id: "R6-base-transitive-pure",
+			packages: []string{
+				"internal/catalog",
+				"internal/redact",
+				"internal/i18n",
+			},
+			forbidden: []string{
+				"os/exec",
+				"net/http",
+				"golang.org/x/sys/windows",
+				"golang.org/x/sys/windows/registry",
+			},
+		},
+		// R6-core: All 7 R6 cross-platform core packages must never transitively depend on os/exec.
+		{
+			id: "R6-core-transitive-no-exec",
+			packages: []string{
+				"internal/catalog",
+				"internal/config",
+				"internal/profile",
+				"internal/provider",
+				"internal/verify",
+				"internal/redact",
+				"internal/i18n",
+			},
+			forbidden: []string{
+				"os/exec",
+			},
+		},
+		// R6-offline: Offline R6 packages must never transitively depend on net/http.
+		{
+			id: "R6-offline-transitive-no-http",
+			packages: []string{
+				"internal/config",
+				"internal/profile",
+			},
+			forbidden: []string{
+				"net/http",
+			},
+		},
+	}
+}
+
+func checkSourceImports(relPkg, filename string, src any, rules []boundaryRule) ([]string, []string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ImportsOnly)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var violations []string
+	imports := make([]string, 0, len(file.Imports))
 	for _, imp := range file.Imports {
 		impPath, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
 			continue
 		}
+		imports = append(imports, impPath)
 		pos := fset.Position(imp.Pos())
 		baseName := filepath.Base(filename)
 		for _, rule := range rules {
@@ -150,14 +205,54 @@ func checkSourceImports(relPkg, filename string, src any, rules []boundaryRule) 
 			}
 		}
 	}
-	return violations, nil
+	return violations, imports, nil
+}
+
+func checkTransitiveImports(graph map[string][]string, rules []transitiveRule) []string {
+	var violations []string
+	for _, rule := range rules {
+		for _, rootPkg := range rule.packages {
+			visited := map[string]bool{rootPkg: true}
+			parent := map[string]string{}
+			queue := []string{rootPkg}
+			reported := map[string]bool{}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, imp := range graph[cur] {
+					if slices.Contains(rule.forbidden, imp) && !reported[imp] {
+						reported[imp] = true
+						chain := []string{imp}
+						for n := cur; n != ""; n = parent[n] {
+							chain = append(chain, n)
+						}
+						slices.Reverse(chain)
+						violations = append(violations, fmt.Sprintf("[%s] %s transitively imports forbidden %q (%s)", rule.id, rootPkg, imp, strings.Join(chain, " -> ")))
+						continue
+					}
+					if strings.HasPrefix(imp, modulePrefix) {
+						nextPkg := strings.TrimPrefix(imp, modulePrefix)
+						if !visited[nextPkg] {
+							visited[nextPkg] = true
+							parent[nextPkg] = cur
+							queue = append(queue, nextPkg)
+						}
+					}
+				}
+			}
+		}
+	}
+	return violations
 }
 
 func TestArchitectureImportBoundaries(t *testing.T) {
 	rules := architectureRules()
+	tRules := transitiveArchitectureRules()
 	root := "."
 	scannedFiles := 0
 	var violations []string
+	importGraph := map[string][]string{}
+	seenEdge := map[string]map[string]bool{}
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -176,11 +271,20 @@ func TestArchitectureImportBoundaries(t *testing.T) {
 		if relDir != "." {
 			relPkg = "internal/" + relDir
 		}
-		v, pErr := checkSourceImports(relPkg, path, nil, rules)
+		v, imps, pErr := checkSourceImports(relPkg, path, nil, rules)
 		if pErr != nil {
 			return fmt.Errorf("parse %s: %w", path, pErr)
 		}
 		violations = append(violations, v...)
+		if seenEdge[relPkg] == nil {
+			seenEdge[relPkg] = map[string]bool{}
+		}
+		for _, imp := range imps {
+			if !seenEdge[relPkg][imp] {
+				seenEdge[relPkg][imp] = true
+				importGraph[relPkg] = append(importGraph[relPkg], imp)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -189,10 +293,11 @@ func TestArchitectureImportBoundaries(t *testing.T) {
 	if scannedFiles < 50 {
 		t.Fatalf("fail-closed: expected >= 50 non-test Go files under internal/, scanned only %d", scannedFiles)
 	}
+	violations = append(violations, checkTransitiveImports(importGraph, tRules)...)
 	if len(violations) > 0 {
 		t.Fatalf("architecture import boundary violations (%d):\n  %s", len(violations), strings.Join(violations, "\n  "))
 	}
-	t.Logf("AST architecture boundary gate passed across %d non-test Go files (all OS build tags scanned)", scannedFiles)
+	t.Logf("AST architecture boundary gate passed across %d non-test Go files (all OS build tags scanned, including transitive R6 closure)", scannedFiles)
 }
 
 func TestArchitectureBoundaryDetectorCatchesViolations(t *testing.T) {
@@ -224,12 +329,35 @@ func TestArchitectureBoundaryDetectorCatchesViolations(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		v, err := checkSourceImports(tc.pkg, tc.pkg+"/synthetic.go", tc.src, rules)
+		v, _, err := checkSourceImports(tc.pkg, tc.pkg+"/synthetic.go", tc.src, rules)
 		if err != nil {
 			t.Fatalf("checkSourceImports(%s): %v", tc.pkg, err)
 		}
 		if len(v) == 0 || !strings.Contains(v[0], tc.want) {
 			t.Fatalf("expected violation containing %q for %s, got %v", tc.want, tc.pkg, v)
+		}
+	}
+
+	// Verify transitive closure detector catches indirect violations.
+	tRules := transitiveArchitectureRules()
+	synGraph := map[string][]string{
+		"internal/catalog":  {modulePrefix + "internal/helper_a"},
+		"internal/helper_a": {"net/http"},
+		"internal/provider": {modulePrefix + "internal/helper_b"},
+		"internal/helper_b": {"os/exec"},
+		"internal/config":   {modulePrefix + "internal/helper_a"},
+	}
+	tv := checkTransitiveImports(synGraph, tRules)
+	for _, want := range []string{"R6-base-transitive-pure", "R6-core-transitive-no-exec", "R6-offline-transitive-no-http"} {
+		found := false
+		for _, msg := range tv {
+			if strings.Contains(msg, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected transitive violation containing %q, got %v", want, tv)
 		}
 	}
 }
@@ -270,7 +398,7 @@ func TestEngineAntiBloatRatchets(t *testing.T) {
 	const (
 		maxEngineStructFields   = 43
 		maxEngineExportedFields = 39
-		maxEngineTestFiles      = 20
+		maxEngineTestFiles      = 18
 	)
 	total, exported, found, err := countStructFields("engine/engine.go", nil, "Engine")
 	if err != nil || !found || total == 0 {

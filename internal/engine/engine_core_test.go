@@ -1,23 +1,20 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"github.com/dingjiai/agent-onboard/internal/agents/claude"
-	"github.com/dingjiai/agent-onboard/internal/agents/codex"
-	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
-	"github.com/dingjiai/agent-onboard/internal/ui"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
@@ -126,101 +123,4 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 		t.Fatalf("expected instance lock released after RunConfigure, got: %v", err)
 	}
 	_ = lkAfter.Release()
-}
-
-func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	codexHome := t.TempDir()
-	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
-		BaseURL: srv.URL + "/v1",
-		APIKey:  "sk-menu6-secret-1234567890",
-		Model:   "gpt-5.4-codex",
-	}); err != nil {
-		t.Fatalf("seed config: %v", err)
-	}
-
-	desktopDir := t.TempDir()
-	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
-
-	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("6\n1\n0\n"), &out, &errOut)
-	p.IsTTYFunc = func() bool { return true }
-
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.2.0-test"
-		e.UI = p
-		e.SetAgentHome("codex", codexHome)
-		e.HTTPClient = srv.Client()
-		e.NpmRegistry = srv.URL
-		e.ProxyOverride = &direct
-		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
-		e.DetectOpts = &detect.Options{
-			MirrorCheckURL: srv.URL,
-			HTTPClient:     srv.Client(),
-			OSOverride:     &win11,
-			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
-			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
-		}
-	})
-
-	if err := eng.RunDefault(context.Background()); err != nil {
-		t.Fatalf("modular menu maintenance choice 1 (bundle) failed: %v", err)
-	}
-	wantZip := filepath.Join(desktopDir, "agent-onboard-diag-20261207-160000.zip")
-	if _, err := os.Stat(wantZip); err != nil {
-		t.Fatalf("expected bundle created at %s: %v", wantZip, err)
-	}
-	if !strings.Contains(out.String(), "导出脱敏诊断包") || !strings.Contains(out.String(), wantZip) {
-		t.Fatalf("unexpected maintenance bundle output:\n%s", out.String())
-	}
-}
-
-func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testing.T) {
-	homeRoot := t.TempDir()
-	codexHome := filepath.Join(homeRoot, "codex")
-	claudeHome := filepath.Join(homeRoot, "claude")
-	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
-		BaseURL: "https://api.example.com/v1",
-		APIKey:  "sk-menu-return-codex-123456",
-		Model:   "gpt-5.4-codex",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
-		BaseURL: "https://api.anthropic.example.com",
-		APIKey:  "sk-menu-return-claude-123456",
-		Model:   "claude-sonnet-4-5",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Return from submenu 4 times (exceeds 3 invalidAttempts limit if wrongly counted!), then exit cleanly via 0.
-	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("4\n0\n4\n0\n4\n0\n4\n0\n0\n"), &out, &errOut)
-	p.IsTTYFunc = func() bool { return true }
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.3.0-test"
-		e.UI = p
-		e.AgentHomeRoot = homeRoot
-	})
-	if err := eng.RunDefault(context.Background()); err != nil {
-		t.Fatalf("RunDefault failed: %v", err)
-	}
-	got := out.String()
-	if strings.Contains(got, "多次输入无效") {
-		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
-	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4验活 5打开终端 6维护 7官方登录 0退出）。") {
-		t.Fatalf("expected concise return reminder line:\n%s", got)
-	}
-	if !strings.Contains(got, "已退出。") {
-		t.Fatalf("expected clean exit after [0]:\n%s", got)
-	}
 }

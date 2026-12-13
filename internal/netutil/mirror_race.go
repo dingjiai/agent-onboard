@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 )
 
 const (
@@ -21,11 +23,7 @@ const (
 )
 
 // DefaultNpmRegistries is the global candidate pool of npm registries shared across detect and install.
-var DefaultNpmRegistries = []string{
-	"https://registry.npmjs.org",
-	"https://registry.npmmirror.com",
-	"https://mirrors.cloud.tencent.com/npm",
-}
+var DefaultNpmRegistries = catalog.DefaultNpmRegistries
 
 // ProbeResult holds the outcome of a lightweight HTTP reachability and latency probe.
 type ProbeResult struct {

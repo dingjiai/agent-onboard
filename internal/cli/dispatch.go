@@ -13,75 +13,9 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// EngineRunner is the narrow command execution boundary between CLI parsing and Engine flows.
-type EngineRunner interface {
-	RunDefault(ctx context.Context) error
-	RunDoctor(ctx context.Context, opts engine.DoctorOptions) error
-	RunInstall(ctx context.Context, opts engine.InstallOptions) error
-	RunConfigure(ctx context.Context, opts engine.ConfigureOptions) error
-	RunVerify(ctx context.Context, opts engine.VerifyOptions) error
-	RunWorkspace(ctx context.Context, agentID, clientID string) error
-	RunUninstall(ctx context.Context, opts engine.UninstallOptions) error
-	RunUpdate(ctx context.Context, opts engine.UpdateOptions) error
-	RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error
-}
-
-type engineRunnerAdapter struct {
-	eng *engine.Engine
-}
-
-func (r engineRunnerAdapter) RunDefault(ctx context.Context) error {
-	return r.eng.RunDefault(ctx)
-}
-
-func (r engineRunnerAdapter) RunDoctor(ctx context.Context, opts engine.DoctorOptions) error {
-	_, err := r.eng.RunDoctorWithOptions(ctx, opts)
-	return err
-}
-
-func (r engineRunnerAdapter) RunInstall(ctx context.Context, opts engine.InstallOptions) error {
-	_, err := r.eng.RunInstallWithOptions(ctx, opts)
-	return err
-}
-
-func (r engineRunnerAdapter) RunConfigure(ctx context.Context, opts engine.ConfigureOptions) error {
-	return r.eng.RunConfigure(ctx, opts)
-}
-
-func (r engineRunnerAdapter) RunVerify(ctx context.Context, opts engine.VerifyOptions) error {
-	return r.eng.RunVerifyWithOptions(ctx, opts)
-}
-
-func (r engineRunnerAdapter) RunWorkspace(ctx context.Context, agentID, clientID string) error {
-	target, err := r.eng.LaunchClient(ctx, agentID, clientID)
-	if err != nil {
-		return err
-	}
-	if r.eng.UI != nil {
-		if strings.TrimSpace(clientID) != "" && !strings.EqualFold(strings.TrimSpace(clientID), strings.TrimSpace(agentID)) {
-			r.eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
-		} else {
-			r.eng.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", target))
-		}
-		r.eng.UI.SkipExitPause = true
-	}
-	return nil
-}
-
-func (r engineRunnerAdapter) RunUninstall(ctx context.Context, opts engine.UninstallOptions) error {
-	return r.eng.RunUninstall(ctx, opts)
-}
-
-func (r engineRunnerAdapter) RunUpdate(ctx context.Context, opts engine.UpdateOptions) error {
-	return r.eng.RunUpdate(ctx, opts)
-}
-func (r engineRunnerAdapter) RunLogin(ctx context.Context, opts engine.OfficialLoginOptions) error {
-	return r.eng.RunLoginCLI(ctx, opts)
-}
-
 // RunInvocation dispatches a pre-parsed Invocation without re-parsing argv.
 func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
-	runner, out, ver := a.resolveRuntime()
+	eng, out, ver := a.resolveRuntime()
 
 	if inv.ShowHelp || inv.Command == CommandHelp {
 		topic := inv.HelpTopic
@@ -102,7 +36,7 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		if err := a.validateResolvedAgent(""); err != nil {
 			return err
 		}
-		return runner.RunDefault(ctx)
+		return RunInteractiveMenu(ctx, eng)
 
 	case CommandDoctor:
 		if strings.TrimSpace(inv.Doctor.Agent) != "" {
@@ -110,31 +44,45 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 				return err
 			}
 		}
-		return runner.RunDoctor(ctx, inv.Doctor)
+		_, err := eng.RunDoctorWithOptions(ctx, inv.Doctor)
+		return err
 
 	case CommandInstall:
 		if err := a.validateResolvedAgent(inv.Install.Agent); err != nil {
 			return err
 		}
-		return runner.RunInstall(ctx, inv.Install)
+		_, err := eng.RunInstallWithOptions(ctx, inv.Install)
+		return err
 
 	case CommandConfigure:
 		if err := a.validateResolvedAgent(inv.Configure.Agent); err != nil {
 			return err
 		}
-		return runner.RunConfigure(ctx, inv.Configure)
+		return eng.RunConfigure(ctx, inv.Configure)
 
 	case CommandVerify:
 		if err := a.validateResolvedAgent(inv.Verify.Agent); err != nil {
 			return err
 		}
-		return runner.RunVerify(ctx, inv.Verify)
+		return eng.RunVerifyWithOptions(ctx, inv.Verify)
 
 	case CommandWorkspace:
 		if err := a.validateResolvedAgent(inv.Agent); err != nil {
 			return err
 		}
-		return runner.RunWorkspace(ctx, inv.Agent, inv.WorkspaceClient)
+		target, err := eng.LaunchClient(ctx, inv.Agent, inv.WorkspaceClient)
+		if err != nil {
+			return err
+		}
+		if eng.UI != nil {
+			if strings.TrimSpace(inv.WorkspaceClient) != "" && !strings.EqualFold(strings.TrimSpace(inv.WorkspaceClient), strings.TrimSpace(inv.Agent)) {
+				eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
+			} else {
+				eng.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", target))
+			}
+			eng.UI.SkipExitPause = true
+		}
+		return nil
 
 	case CommandUninstall:
 		if !inv.Uninstall.All && strings.TrimSpace(inv.Uninstall.Target) == "" {
@@ -142,49 +90,29 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 				return err
 			}
 		}
-		return runner.RunUninstall(ctx, inv.Uninstall)
+		return eng.RunUninstall(ctx, inv.Uninstall)
 
 	case CommandUpdate:
-		return runner.RunUpdate(ctx, inv.Update)
+		return eng.RunUpdate(ctx, inv.Update)
 
 	case CommandLogin:
 		if err := a.validateResolvedAgent(inv.Login.AgentID); err != nil {
 			return err
 		}
-		return runner.RunLogin(ctx, inv.Login)
+		return eng.RunLoginCLI(ctx, inv.Login)
 
 	case CommandGUI:
 		if a.GUILauncher == nil {
 			return errors.New(i18n.T("当前版本未启用图形界面工作台，请使用命令行模式（agent-onboard --cli）。", "The GUI workbench is not enabled in this build. Please use CLI mode (agent-onboard --cli)."))
 		}
-		if a.Engine == nil {
-			a.Engine = &engine.Engine{}
-		}
-		if a.Engine.UI == nil {
-			a.Engine.UI = ui.NewPrinter(nil, nil, nil)
-		}
-		return a.GUILauncher(ctx, a.Engine)
+		return a.GUILauncher(ctx, eng)
 
 	default:
-		return runner.RunDefault(ctx)
+		return RunInteractiveMenu(ctx, eng)
 	}
 }
 
-func (a *App) resolveRuntime() (runner EngineRunner, out io.Writer, ver string) {
-	if a.Runner != nil {
-		out = a.Out
-		if out == nil && a.Engine != nil && a.Engine.UI != nil {
-			out = a.Engine.UI.Out
-		}
-		if out == nil {
-			out = io.Discard
-		}
-		if a.Engine != nil {
-			ver = a.Engine.Version
-		}
-		return a.Runner, out, ver
-	}
-
+func (a *App) resolveRuntime() (eng *engine.Engine, out io.Writer, ver string) {
 	if a.Engine == nil {
 		a.Engine = &engine.Engine{}
 	}
@@ -195,7 +123,7 @@ func (a *App) resolveRuntime() (runner EngineRunner, out io.Writer, ver string) 
 	if out == nil {
 		out = a.Engine.UI.Out
 	}
-	return engineRunnerAdapter{eng: a.Engine}, out, a.Engine.Version
+	return a.Engine, out, a.Engine.Version
 }
 
 func (a *App) validateResolvedAgent(flagVal string) error {

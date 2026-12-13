@@ -18,6 +18,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
@@ -1016,73 +1017,6 @@ func TestCLINeverEchoesNonSKPositionalOrUnknownAgentSecrets(t *testing.T) {
 	}
 }
 
-type spyEngineRunner struct {
-	called             string
-	gotConfigureOpts   engine.ConfigureOptions
-	gotDoctorOpts      engine.DoctorOptions
-	gotInstallOpts     engine.InstallOptions
-	gotVerifyOpts      engine.VerifyOptions
-	gotWorkspace       string
-	gotWorkspaceClient string
-	gotUninstallOpts   engine.UninstallOptions
-	gotUpdateOpts      engine.UpdateOptions
-	gotLoginOpts       engine.OfficialLoginOptions
-}
-
-func (s *spyEngineRunner) RunDefault(context.Context) error {
-	s.called = "default"
-	return nil
-}
-
-func (s *spyEngineRunner) RunDoctor(_ context.Context, opts engine.DoctorOptions) error {
-	s.called = "doctor"
-	s.gotDoctorOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunInstall(_ context.Context, opts engine.InstallOptions) error {
-	s.called = "install"
-	s.gotInstallOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunConfigure(_ context.Context, opts engine.ConfigureOptions) error {
-	s.called = "configure"
-	s.gotConfigureOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunVerify(_ context.Context, opts engine.VerifyOptions) error {
-	s.called = "verify"
-	s.gotVerifyOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunWorkspace(_ context.Context, agentID, clientID string) error {
-	s.called = "workspace"
-	s.gotWorkspace = agentID
-	s.gotWorkspaceClient = clientID
-	return nil
-}
-
-func (s *spyEngineRunner) RunUninstall(_ context.Context, opts engine.UninstallOptions) error {
-	s.called = "uninstall"
-	s.gotUninstallOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunUpdate(_ context.Context, opts engine.UpdateOptions) error {
-	s.called = "update"
-	s.gotUpdateOpts = opts
-	return nil
-}
-
-func (s *spyEngineRunner) RunLogin(_ context.Context, opts engine.OfficialLoginOptions) error {
-	s.called = "login"
-	s.gotLoginOpts = opts
-	return nil
-}
-
 func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	// 1. `--agent claude update --help` must reject `--agent` rather than bypassing validation via --help (`[P2-2]`).
 	if _, err := Parse([]string{"--agent", "claude", "update", "--help"}); err == nil {
@@ -1122,17 +1056,34 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected --auth-mode parsed cleanly into ConfigureOptions, got %+v err=%v", invCfg, err)
 	}
 
-	spy := &spyEngineRunner{}
-	var out bytes.Buffer
-	app := &App{Runner: spy, Out: &out}
+	var out, errOut bytes.Buffer
+	var launchedApp string
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.DetectOpts = &detect.Options{OSOverride: &win11}
+		e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+			if id == catalog.ComponentCodexApp {
+				return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0", Location: `C:\Apps\Codex.exe`}, true
+			}
+			return engine.ComponentProbeResult{}, false
+		}
+		e.LaunchAppFn = func(_ context.Context, loc string) error {
+			launchedApp = loc
+			return nil
+		}
+	})
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-cli-dispatch-claude-123456")
+	app := &App{Engine: eng, Out: &out}
 	if err := app.RunInvocation(context.Background(), invCfg); err != nil {
 		t.Fatalf("RunInvocation configure failed: %v", err)
 	}
-	if spy.called != "configure" || spy.gotConfigureOpts.Agent != "claude" || !spy.gotConfigureOpts.Yes || spy.gotConfigureOpts.AuthMode != "bearer" {
-		t.Fatalf("unexpected spy state: %+v", spy)
+	gotClaude, err := claude.NewClaudeWriter(eng.AgentHomes["claude"]).ReadCurrent()
+	if err != nil || gotClaude.BaseURL != "http://example.com/v1" || gotClaude.AuthMode != "bearer" || gotClaude.APIKey != "sk-cli-dispatch-claude-123456" {
+		t.Fatalf("unexpected claude config after dispatch: cfg=%+v err=%v", gotClaude, err)
 	}
 
-	// 5. `workspace --agent codex --client codex-app` parses and dispatches to EngineRunner.RunWorkspace.
+	// 5. `workspace --agent codex --client codex-app` parses and dispatches to Engine.LaunchClient.
 	invWS, err := Parse([]string{"workspace", "--agent", "codex", "--client", "codex-app"})
 	if err != nil || invWS.Command != CommandWorkspace || invWS.Agent != "codex" || invWS.WorkspaceClient != "codex-app" {
 		t.Fatalf("expected workspace --agent codex --client codex-app parsed cleanly, got inv=%+v err=%v", invWS, err)
@@ -1140,8 +1091,8 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 	if err := app.RunInvocation(context.Background(), invWS); err != nil {
 		t.Fatalf("RunInvocation workspace failed: %v", err)
 	}
-	if spy.called != "workspace" || spy.gotWorkspace != "codex" || spy.gotWorkspaceClient != "codex-app" {
-		t.Fatalf("unexpected spy state for workspace: %+v", spy)
+	if launchedApp != `C:\Apps\Codex.exe` || !eng.UI.SkipExitPause {
+		t.Fatalf("unexpected workspace dispatch result: launchedApp=%q SkipExitPause=%v", launchedApp, eng.UI.SkipExitPause)
 	}
 }
 
@@ -1257,40 +1208,80 @@ func TestCLIUninstallTargetParsingAndEnvIsolation(t *testing.T) {
 }
 
 func TestCLILoginParsingAndDispatch(t *testing.T) {
-	spy := &spyEngineRunner{}
-	eng := newIsolatedCLIEngine(t, nil)
-	var out bytes.Buffer
-	app := &App{Engine: eng, Runner: spy, Out: &out}
+	var (
+		out, errOut bytes.Buffer
+		gotBin      string
+		gotArgs     []string
+	)
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				switch name {
+				case "claude":
+					return `C:\claude\claude.cmd`, "1.0.20", true
+				case "codex":
+					return `C:\codex\codex.cmd`, "0.174.0", true
+				case "node":
+					return `C:\node\node.exe`, "v22.14.0", true
+				}
+				return "", "", false
+			},
+		}
+		e.NetworkProbeFn = func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+			return netutil.EndpointProbeResult{Reachable: true}
+		}
+		e.LoginExecFn = func(_ context.Context, bin string, args []string, _ []string) error {
+			gotBin = bin
+			gotArgs = append([]string(nil), args...)
+			return nil
+		}
+	})
+	app := &App{Engine: eng, Out: &out}
 
 	// 1. login flags & companion support.
 	for _, tc := range []struct {
-		args  []string
-		check func(engine.OfficialLoginOptions) bool
+		args      []string
+		wantBin   string
+		wantArgs  string
+		wantParse func(engine.OfficialLoginOptions) bool
 	}{
 		{
-			args: []string{"login", "--agent", "claude"},
-			check: func(o engine.OfficialLoginOptions) bool {
+			args:     []string{"login", "--agent", "claude"},
+			wantBin:  `C:\claude\claude.cmd`,
+			wantArgs: "auth login",
+			wantParse: func(o engine.OfficialLoginOptions) bool {
 				return o.AgentID == "claude" && !o.DeviceAuth && !o.PrepareOnly
 			},
 		},
 		{
-			args:  []string{"login", "--agent", "codex", "--device-auth"},
-			check: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex" && o.DeviceAuth },
+			args:      []string{"login", "--agent", "codex", "--device-auth"},
+			wantBin:   `C:\codex\codex.cmd`,
+			wantArgs:  "login --device-auth",
+			wantParse: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex" && o.DeviceAuth },
 		},
 		{
-			args:  []string{"login", "--agent", "codex-app", "--prepare-only"},
-			check: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex-app" && o.PrepareOnly },
+			args:      []string{"login", "--agent", "codex-app", "--prepare-only"},
+			wantBin:   "",
+			wantArgs:  "",
+			wantParse: func(o engine.OfficialLoginOptions) bool { return o.AgentID == "codex-app" && o.PrepareOnly },
 		},
 	} {
+		gotBin, gotArgs = "", nil
 		inv, err := Parse(tc.args)
 		if err != nil {
 			t.Fatalf("Parse(%v) failed: %v", tc.args, err)
 		}
+		if !tc.wantParse(inv.Login) {
+			t.Fatalf("unexpected parsed login opts for %v: %+v", tc.args, inv.Login)
+		}
 		if err := app.RunInvocation(context.Background(), inv); err != nil {
 			t.Fatalf("RunInvocation(%v) failed: %v", tc.args, err)
 		}
-		if spy.called != "login" || !tc.check(spy.gotLoginOpts) {
-			t.Fatalf("unexpected login dispatch for %v: %+v", tc.args, spy.gotLoginOpts)
+		if gotBin != tc.wantBin || strings.Join(gotArgs, " ") != tc.wantArgs {
+			t.Fatalf("login dispatch for %v: got bin=%q args=%q, want bin=%q args=%q", tc.args, gotBin, strings.Join(gotArgs, " "), tc.wantBin, tc.wantArgs)
 		}
 	}
 
@@ -1348,13 +1339,23 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 		if inv.Command != CommandUninstall || inv.Uninstall.Target != tgt || inv.Uninstall.Agent != "" || !inv.Uninstall.Yes {
 			t.Fatalf("unexpected invocation for --target %s uninstall: %+v", tgt, inv.Uninstall)
 		}
-		spy := &spyEngineRunner{}
-		app := &App{Engine: &engine.Engine{Registry: agent.NewRegistry(codex.New(), claude.New())}, Runner: spy}
+		var out, errOut bytes.Buffer
+		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+			e.DetectOpts = &detect.Options{
+				AppHome:       e.AppHome,
+				OSOverride:    &win11,
+				ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+				FreeDiskFn:    func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn:    func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+				EnvAuditFn:    func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
+			}
+			e.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
+		})
+		app := &App{Engine: eng, Out: &out}
 		if err := app.RunInvocation(context.Background(), inv); err != nil {
 			t.Fatalf("RunInvocation(--target %s uninstall --yes) failed: %v", tgt, err)
-		}
-		if spy.called != "uninstall" || spy.gotUninstallOpts.Target != tgt {
-			t.Fatalf("expected uninstall target=%s, got called=%q opts=%+v", tgt, spy.called, spy.gotUninstallOpts)
 		}
 	}
 	if _, err := Parse([]string{"--target", "node", "uninstall", "--target", "git"}); err == nil {

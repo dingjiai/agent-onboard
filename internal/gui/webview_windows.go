@@ -192,6 +192,7 @@ type dwmMargins struct {
 type win32WindowState struct {
 	hwnd            uintptr
 	chromium        *edge.Chromium
+	canClose        func() bool
 	pickMu          sync.Mutex
 	pendingPick     *folderPickReq
 	modeMu          sync.RWMutex
@@ -199,6 +200,13 @@ type win32WindowState struct {
 	hasSavedCompact bool
 	savedCompactX   int
 	savedCompactY   int
+}
+
+func (st *win32WindowState) allowClose() bool {
+	if st == nil || st.canClose == nil {
+		return true
+	}
+	return st.canClose()
 }
 
 func (st *win32WindowState) cancelPendingPick() {
@@ -574,6 +582,12 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		applyWindowMode(hwnd, st, int(wParam))
 		return 0
 	case wmClose:
+		if st != nil && !st.allowClose() {
+			if st.chromium != nil {
+				st.chromium.Eval("window.__aoNotifyCloseBlocked && window.__aoNotifyCloseBlocked()")
+			}
+			return 0
+		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
@@ -584,7 +598,7 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed func(), onClosed func()) error {
+func runNativeWebView(opts nativeWindowOpts) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -657,7 +671,13 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 	chromium := edge.NewChromium()
 	chromium.DataPath = filepath.Join(os.TempDir(), "agent-onboard-wv2")
 	chromium.Debug = os.Getenv("AGENT_ONBOARD_DEVTOOLS") == "1"
-	chromium.SetErrorCallback(func(error) {})
+	chromium.SetErrorCallback(func(err error) {
+		if err != nil && opts.OnError != nil {
+			opts.OnError(err)
+		}
+	})
+
+	st := &win32WindowState{hwnd: hwnd, chromium: chromium, canClose: opts.CanClose}
 	chromium.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		switch strings.TrimSpace(message) {
 		case "drag":
@@ -666,6 +686,10 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		case "minimize":
 			_, _, _ = procShowWindow.Call(hwnd, swMinimize)
 		case "close":
+			if !st.allowClose() {
+				chromium.Eval("window.__aoNotifyCloseBlocked && window.__aoNotifyCloseBlocked()")
+				return
+			}
 			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
 		case "open_github":
 			_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", "https://github.com/dingjiai/agent-onboard").Start()
@@ -678,7 +702,6 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		}
 	}
 
-	st := &win32WindowState{hwnd: hwnd, chromium: chromium}
 	win32StateMu.Lock()
 	win32States[hwnd] = st
 	win32StateMu.Unlock()
@@ -698,11 +721,11 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 		delete(win32States, hwnd)
 		win32StateMu.Unlock()
 		st.cancelPendingPick()
-		if onDestroyed != nil {
-			onDestroyed()
+		if opts.OnDestroyed != nil {
+			opts.OnDestroyed()
 		}
-		if embedSucceeded && onClosed != nil {
-			onClosed()
+		if embedSucceeded && opts.OnClosed != nil {
+			opts.OnClosed()
 		}
 	}()
 
@@ -731,10 +754,10 @@ func runNativeWebView(targetURL string, onReady func(nativeWindow), onDestroyed 
 	chromium.Resize()
 	_ = chromium.Show()
 	chromium.Focus()
-	chromium.Navigate(targetURL)
+	chromium.Navigate(opts.URL)
 
-	if onReady != nil {
-		onReady(winHandle)
+	if opts.OnReady != nil {
+		opts.OnReady(winHandle)
 	}
 
 	var m winMsg
@@ -792,15 +815,15 @@ func acquireGUIInstanceLock(appHome string) (release func(), alreadyRunning bool
 	}), false, nil
 }
 
-func activateExistingGUIWindow() {
+func activateExistingGUIWindow() bool {
 	classPtr, err := windows.UTF16PtrFromString(nativeWindowClass)
 	if err != nil {
-		return
+		return false
 	}
 	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(classPtr)), 0)
 	runtime.KeepAlive(classPtr)
 	if hwnd == 0 {
-		return
+		return false
 	}
 	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
@@ -808,4 +831,5 @@ func activateExistingGUIWindow() {
 		_, _, _ = procShowWindow.Call(hwnd, swShow)
 	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	return true
 }

@@ -401,35 +401,7 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	// Seed extra Claude sensitive files that must NEVER enter the diagnostic ZIP.
 	_ = os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"token":"`+claudeSecret+`"}`), 0o600)
 
-	// 1. Modular main menu shows both configured agents, and choice 4 -> 2 verifies Claude.
-	var outMenu, errMenu bytes.Buffer
-	pMenu := ui.NewPrinter(strings.NewReader("4\n2\n0\n"), &outMenu, &errMenu)
-	pMenu.IsTTYFunc = func() bool { return true }
-	engMenu := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "v0.3.0-test"
-		e.UI = pMenu
-		e.AppHome = appHome
-		e.SetAgentHome("codex", codexHome)
-		e.SetAgentHome("claude", claudeHome)
-		e.HTTPClient = srv.Client()
-	})
-	if err := engMenu.RunDefault(context.Background()); err != nil {
-		t.Fatalf("multi-agent modular menu verify claude failed: %v", err)
-	}
-	menuOut := outMenu.String()
-	for _, want := range []string{
-		"AI 编程助手工作台",
-		"已配置：Codex、Claude Code",
-		"安装组件",
-		"请选择要操作的助手：",
-		"Claude快捷验活成功",
-	} {
-		if !strings.Contains(menuOut, want) {
-			t.Fatalf("expected %q in modular menu output:\n%s", want, menuOut)
-		}
-	}
-
-	// 2. doctor --json --bundle includes Report.Agents["codex"] & ["claude"], keeps top-level Codex fields,
+	// doctor --json --bundle includes Report.Agents["codex"] & ["claude"], keeps top-level Codex fields,
 	// and leaks ZERO secrets or sensitive files into the ZIP archive.
 	var outDoc, errDoc bytes.Buffer
 	pDoc := ui.NewPrinter(strings.NewReader(""), &outDoc, &errDoc)

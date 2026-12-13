@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
 )
 
 const (
@@ -31,7 +31,7 @@ var DefaultNodeMirrors = []string{
 }
 
 // DefaultNpmRegistries is the global candidate pool of npm registries for CLI installation.
-var DefaultNpmRegistries = netutil.DefaultNpmRegistries
+var DefaultNpmRegistries = catalog.DefaultNpmRegistries
 
 // CommandRunner executes external commands; injectable for isolated unit tests.
 type CommandRunner func(ctx context.Context, name string, args []string, extraEnv []string) (string, error)
