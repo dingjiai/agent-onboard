@@ -209,7 +209,6 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/workspace/dir", s.withAuth(http.MethodPost, s.handleWorkspaceDir))
-	mux.HandleFunc("/api/profile/key", s.withAuth(http.MethodPost, s.handleProfileKey))
 	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
 	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
@@ -747,16 +746,15 @@ type targetIDReq struct {
 }
 
 type configureReq struct {
-	TargetID      string          `json:"target_id"`
-	BaseURL       string          `json:"base_url"`
-	APIKey        string          `json:"api_key"`
-	Model         string          `json:"model"`
-	OpusModel     string          `json:"opus_model,omitempty"`
-	SonnetModel   string          `json:"sonnet_model,omitempty"`
-	HaikuModel    string          `json:"haiku_model,omitempty"`
-	AuthMode      string          `json:"auth_mode,omitempty"`
-	Presets       map[string]bool `json:"presets,omitempty"`
-	CatalogModels []string        `json:"catalog_models,omitempty"`
+	TargetID    string          `json:"target_id"`
+	BaseURL     string          `json:"base_url"`
+	APIKey      string          `json:"api_key"`
+	Model       string          `json:"model"`
+	OpusModel   string          `json:"opus_model,omitempty"`
+	SonnetModel string          `json:"sonnet_model,omitempty"`
+	HaikuModel  string          `json:"haiku_model,omitempty"`
+	AuthMode    string          `json:"auth_mode,omitempty"`
+	Presets     map[string]bool `json:"presets,omitempty"`
 }
 
 func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
@@ -857,16 +855,15 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:         catalog.ResolveAlias(req.TargetID),
-		BaseURL:       req.BaseURL,
-		APIKey:        req.APIKey,
-		Model:         req.Model,
-		OpusModel:     req.OpusModel,
-		SonnetModel:   req.SonnetModel,
-		HaikuModel:    req.HaikuModel,
-		AuthMode:      req.AuthMode,
-		Presets:       req.Presets,
-		CatalogModels: req.CatalogModels,
+		Agent:       catalog.ResolveAlias(req.TargetID),
+		BaseURL:     req.BaseURL,
+		APIKey:      req.APIKey,
+		Model:       req.Model,
+		OpusModel:   req.OpusModel,
+		SonnetModel: req.SonnetModel,
+		HaikuModel:  req.HaikuModel,
+		AuthMode:    req.AuthMode,
+		Presets:     req.Presets,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), directReq)
@@ -1093,31 +1090,6 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 			"workspace_dir":    effective,
 			"custom_workspace": custom,
 		})
-	})
-}
-
-func (s *Server) handleProfileKey(w http.ResponseWriter, r *http.Request) {
-	var req targetIDReq
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	tid := catalog.ResolveAlias(req.TargetID)
-	if strings.TrimSpace(tid) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少 target_id 参数", "Missing target_id")})
-		return
-	}
-	key, found, err := s.eng.ReadSavedAPIKey(tid)
-	if err != nil {
-		writeErrJSON(w, http.StatusOK, err, s.eng.UI.Secrets())
-		return
-	}
-	if found && key != "" && s.eng.UI != nil {
-		s.eng.UI.RegisterSecret(key)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"found":   found,
-		"api_key": key,
 	})
 }
 

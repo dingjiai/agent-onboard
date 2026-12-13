@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -41,7 +42,6 @@ type WriteOptions struct {
 	Locale          string
 	PresetPrefs     map[string]bool
 	ManagedPresets  []string
-	CatalogModels   []string
 }
 
 func containsControlChar(s string) bool {
@@ -146,12 +146,6 @@ type OfficialLoginPathProvider interface {
 	OfficialLoginPaths() []string
 }
 
-// PostRollbackSyncer optionally re-projects platform state (e.g. HKCU\Environment or
-// shell RC fences) after RollbackOfficialLogin restores on-disk config files.
-type PostRollbackSyncer interface {
-	SyncPlatformState() error
-}
-
 // PresetSyncer optionally exposes declarative toggleable presets and applies/retracts them
 // offline with first-touch backup protection without mutating auth credentials.
 type PresetSyncer interface {
@@ -180,10 +174,11 @@ func OfficialLoginSnapshotPaths(w Writer) []string {
 			out = append(out, trimmed)
 		}
 	}
-	add(w.TargetPaths())
 	if prov, ok := w.(OfficialLoginPathProvider); ok {
 		add(prov.OfficialLoginPaths())
+		return out
 	}
+	add(w.TargetPaths())
 	return out
 }
 
@@ -222,4 +217,41 @@ func ReadLiveProfile(w Writer) *CurrentConfig {
 		return cfg
 	}
 	return nil
+}
+
+func parseOrigin(raw string) (scheme, host, port string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.User != nil {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", "", false
+	}
+	host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", "", "", false
+	}
+	port = strings.TrimSpace(u.Port())
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme, host, port, true
+}
+
+// SameOrigin reports whether two HTTP(S) URLs share the exact same origin
+// (scheme + lowercase hostname + effective port), rejecting empty schemes/hosts
+// or URLs carrying userinfo credentials.
+func SameOrigin(a, b string) bool {
+	sa, ha, pa, okA := parseOrigin(a)
+	sb, hb, pb, okB := parseOrigin(b)
+	return okA && okB && sa == sb && ha == hb && pa == pb
 }

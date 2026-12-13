@@ -54,6 +54,8 @@ type Runner struct {
 	UI                *ui.Printer
 	Registry          *agent.Registry
 	AppHome           string
+	AgentHomes        map[string]string
+	AgentHomeRoot     string
 	TargetOS          string
 	TargetArch        string
 	PathStore         install.PathStore
@@ -134,6 +136,7 @@ func (r *Runner) detectDeps(a agent.Adapter) agent.RuntimeDeps {
 	if r.DetectOpts != nil {
 		deps.LookToolFn = r.DetectOpts.LookToolFn
 	}
+	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, nil)
 	return deps
 }
 
@@ -293,8 +296,18 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 	}
 
 	extraEnv := map[string]string{}
+	var unsetEnv []string
 	if strings.EqualFold(targetOS, "windows") && meta.ID == catalog.ComponentClaudeCLI {
 		r.injectGitBashEnv(extraEnv)
+	}
+	if envProv, ok := adapter.(agent.LaunchEnvProvider); ok {
+		extra, unset := envProv.LaunchEnv(r.detectDeps(adapter))
+		for k, v := range extra {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				extraEnv[k] = v
+			}
+		}
+		unsetEnv = append(unsetEnv, unset...)
 	}
 
 	for _, kv := range r.resolveProxy(context.Background()).ChildProxyEnv() {
@@ -310,10 +323,24 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 
 	req := WorkspaceLaunchRequest{
 		AppHome: r.AppHome, WorkspaceDir: workspaceDir, BinaryName: launchCmd, BinaryPath: binPath,
-		DisplayName: meta.DisplayName, TargetOS: targetOS, ExtraPaths: extraPaths, ExtraEnv: extraEnv,
+		DisplayName: meta.DisplayName, TargetOS: targetOS, ExtraPaths: extraPaths, ExtraEnv: extraEnv, UnsetEnv: unsetEnv,
 	}
 	req.MergedEnv = r.BuildWorkspaceEnv(req)
 	return req
+}
+
+func stripExtraEnvKeys(extra map[string]string, keys []string) {
+	if len(extra) == 0 || len(keys) == 0 {
+		return
+	}
+	for k := range extra {
+		for _, drop := range keys {
+			if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(drop)) {
+				delete(extra, k)
+				break
+			}
+		}
+	}
 }
 
 func (r *Runner) injectGitBashEnv(extraEnv map[string]string) {
@@ -464,6 +491,7 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 				for _, v := range meta.ConflictEnvVars {
 					req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
 				}
+				stripExtraEnvKeys(req.ExtraEnv, meta.ConflictEnvVars)
 				req.MergedEnv = r.BuildWorkspaceEnv(req)
 			}
 			lErr = defaultLaunchDesktopAppWithEnv(ctx, probe.Location, req.MergedEnv)
@@ -535,6 +563,7 @@ func (r *Runner) ExecOfficialLogin(ctx context.Context, adapter agent.Adapter, d
 	for _, v := range adapter.Meta().ConflictEnvVars {
 		req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
 	}
+	stripExtraEnvKeys(req.ExtraEnv, adapter.Meta().ConflictEnvVars)
 	req.MergedEnv = r.BuildWorkspaceEnv(req)
 	bin := strings.TrimSpace(req.BinaryPath)
 	if bin == "" {

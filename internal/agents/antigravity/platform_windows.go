@@ -3,11 +3,9 @@
 package antigravity
 
 import (
-	"os"
 	"syscall"
 	"unsafe"
 
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"golang.org/x/sys/windows"
 )
 
@@ -60,15 +58,4 @@ func checkPlatformKeyring(configDir string) bool {
 		}
 	}
 	return hasNonEmptyOAuthTokenFile(configDir)
-}
-
-func projectPlatformEnv(_, backupDir, envPath string, isRestore bool, preloaded *envBaseline) error {
-	return syncBaselineEnv(backupDir, envPath, isRestore, preloaded, envOps{
-		get:       install.GetUserEnvValue,
-		set:       install.SetUserEnvValue,
-		del:       install.DeleteUserEnvValue,
-		setProc:   func(k, v string) { _ = os.Setenv(k, v) },
-		unsetProc: func(k string) { _ = os.Unsetenv(k) },
-		broadcast: install.BroadcastEnvChange,
-	})
 }

@@ -43,11 +43,11 @@ const (
 
 // BackupFileEntry records the first-touch state of one managed config file.
 type BackupFileEntry struct {
-	Scope           TargetScope `json:"scope,omitempty"`
-	OriginalExisted bool        `json:"original_existed"`
-	BackupFile      string      `json:"backup_file,omitempty"`
-	CreatedKeys     []string    `json:"created_keys,omitempty"`
-	CreatedPaths    [][]string  `json:"created_paths,omitempty"`
+	Scope                   TargetScope `json:"scope,omitempty"`
+	OriginalExisted         bool        `json:"original_existed"`
+	BackupFile              string      `json:"backup_file,omitempty"`
+	CreatedPaths            [][]string  `json:"created_paths,omitempty"`
+	ApprovedKeyFingerprints []string    `json:"approved_key_fingerprints,omitempty"`
 }
 
 // BackupIndex is stored in backup-agent-onboard/manifest.json.
@@ -58,16 +58,16 @@ type BackupIndex struct {
 
 // StagedWrite describes one file to back up (on first touch) and atomically write or delete.
 type StagedWrite struct {
-	Key          string
-	TargetPath   string
-	Scope        TargetScope
-	OrigData     []byte
-	OrigExisted  bool
-	NewData      []byte
-	SkipWrite    bool
-	Delete       bool
-	CreatedKeys  []string
-	CreatedPaths [][]string
+	Key                     string
+	TargetPath              string
+	Scope                   TargetScope
+	OrigData                []byte
+	OrigExisted             bool
+	NewData                 []byte
+	SkipWrite               bool
+	Delete                  bool
+	CreatedPaths            [][]string
+	ApprovedKeyFingerprints []string
 }
 
 // CommitRequest commits one or more config files and updates the first-touch backup index.
@@ -242,28 +242,64 @@ func mergeCreatedPathsForEntry(existingPaths, incomingPaths [][]string, origExis
 	return merged
 }
 
-func mergeCreatedKeysForEntry(existingKeys, incomingKeys []string, origExisted bool, fileKey string, origData []byte) []string {
-	if len(incomingKeys) == 0 {
-		return existingKeys
+func mergeStringsUnique(existing, incoming []string) []string {
+	if len(incoming) == 0 {
+		return existing
 	}
-	var origObj map[string]any
-	if !origExisted && len(origData) > 0 {
-		origObj, _ = parseStructuredObject(fileKey, origData)
-	}
-	merged := append([]string(nil), existingKeys...)
-	for _, k := range incomingKeys {
-		k = strings.TrimSpace(k)
-		if k == "" || slices.Contains(merged, k) {
+	merged := append([]string(nil), existing...)
+	for _, s := range incoming {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(merged, s) {
 			continue
 		}
-		if origObj != nil {
-			if _, existsInOrig, err := GetMapPath(origObj, strings.Split(k, ".")); err == nil && existsInOrig {
-				continue
-			}
-		}
-		merged = append(merged, k)
+		merged = append(merged, s)
 	}
 	return merged
+}
+
+func retractClaudeApprovedFingerprints(obj map[string]any, fingerprints []string) {
+	if obj == nil || len(fingerprints) == 0 {
+		return
+	}
+	rawResp, ok := obj["customApiKeyResponses"]
+	if !ok {
+		return
+	}
+	respMap, ok := rawResp.(map[string]any)
+	if !ok {
+		return
+	}
+	rawApproved, ok := respMap["approved"]
+	if !ok {
+		return
+	}
+	var items []string
+	switch v := rawApproved.(type) {
+	case []string:
+		items = v
+	case []any:
+		for _, it := range v {
+			if s, ok := it.(string); ok {
+				items = append(items, s)
+			}
+		}
+	default:
+		return
+	}
+	filtered := make([]string, 0, len(items))
+	for _, it := range items {
+		if !slices.Contains(fingerprints, it) {
+			filtered = append(filtered, it)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(respMap, "approved")
+	} else {
+		respMap["approved"] = filtered
+	}
+	if len(respMap) == 0 {
+		delete(obj, "customApiKeyResponses")
+	}
 }
 
 // CommitFiles captures immutable first-touch .bak snapshots (never overwriting existing .bak files),
@@ -307,9 +343,20 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 	}
 
+	var createdBaks []string
+	rollbackBaks := func() {
+		for i := len(createdBaks) - 1; i >= 0; i-- {
+			_ = fsutil.RemoveAllWithRetry(createdBaks[i])
+		}
+		if existingIdx == nil {
+			_ = os.Remove(backupDir) // removes pre-existing empty backupDir if manifest was never written
+		}
+	}
+
 	// Step 1: Capture initial .bak snapshots ONLY on first touch (never overwrite existing .bak!).
 	for _, f := range req.Files {
 		if err := validateFlatKey(f.Key); err != nil {
+			rollbackBaks()
 			return nil, err
 		}
 		scope := f.Scope
@@ -339,8 +386,10 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 			}
 			if f.OrigExisted {
 				if err := writeAtomicFn(bakPath, f.OrigData, 0o600); err != nil {
+					rollbackBaks()
 					return nil, fmt.Errorf(i18n.T("写入初始备份文件 %s 失败：%w", "failed to write initial backup file %s: %w"), bakPath, err)
 				}
+				createdBaks = append(createdBaks, bakPath)
 				nextIdx.Files[f.Key] = BackupFileEntry{
 					Scope:           scope,
 					OriginalExisted: true,
@@ -351,26 +400,26 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 
 		if alreadyIndexed {
-			if !f.SkipWrite && (len(f.CreatedKeys) > 0 || len(f.CreatedPaths) > 0) {
-				existing.CreatedKeys = mergeCreatedKeysForEntry(existing.CreatedKeys, f.CreatedKeys, existing.OriginalExisted, f.Key, f.OrigData)
+			if !f.SkipWrite && (len(f.CreatedPaths) > 0 || len(f.ApprovedKeyFingerprints) > 0) {
 				existing.CreatedPaths = mergeCreatedPathsForEntry(existing.CreatedPaths, f.CreatedPaths, existing.OriginalExisted, f.Key, f.OrigData)
+				existing.ApprovedKeyFingerprints = mergeStringsUnique(existing.ApprovedKeyFingerprints, f.ApprovedKeyFingerprints)
 				nextIdx.Files[f.Key] = existing
 			}
 			continue
 		}
 		if bakExistsOnDisk {
-			var keys []string
 			var paths [][]string
-			if !f.SkipWrite && (len(f.CreatedKeys) > 0 || len(f.CreatedPaths) > 0) {
-				keys = mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData)
+			var fps []string
+			if !f.SkipWrite {
 				paths = mergeCreatedPathsForEntry(nil, f.CreatedPaths, true, f.Key, f.OrigData)
+				fps = mergeStringsUnique(nil, f.ApprovedKeyFingerprints)
 			}
 			nextIdx.Files[f.Key] = BackupFileEntry{
-				Scope:           scope,
-				OriginalExisted: true,
-				BackupFile:      bakName,
-				CreatedKeys:     keys,
-				CreatedPaths:    paths,
+				Scope:                   scope,
+				OriginalExisted:         true,
+				BackupFile:              bakName,
+				CreatedPaths:            paths,
+				ApprovedKeyFingerprints: fps,
 			}
 			continue
 		}
@@ -379,21 +428,23 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 		}
 		if f.OrigExisted {
 			if err := writeAtomicFn(bakPath, f.OrigData, 0o600); err != nil {
+				rollbackBaks()
 				return nil, fmt.Errorf(i18n.T("写入初始备份文件 %s 失败：%w", "failed to write initial backup file %s: %w"), bakPath, err)
 			}
+			createdBaks = append(createdBaks, bakPath)
 			nextIdx.Files[f.Key] = BackupFileEntry{
-				Scope:           scope,
-				OriginalExisted: true,
-				BackupFile:      bakName,
-				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, true, f.Key, f.OrigData),
-				CreatedPaths:    mergeCreatedPathsForEntry(nil, f.CreatedPaths, true, f.Key, f.OrigData),
+				Scope:                   scope,
+				OriginalExisted:         true,
+				BackupFile:              bakName,
+				CreatedPaths:            mergeCreatedPathsForEntry(nil, f.CreatedPaths, true, f.Key, f.OrigData),
+				ApprovedKeyFingerprints: mergeStringsUnique(nil, f.ApprovedKeyFingerprints),
 			}
 		} else {
 			nextIdx.Files[f.Key] = BackupFileEntry{
-				Scope:           scope,
-				OriginalExisted: false,
-				CreatedKeys:     mergeCreatedKeysForEntry(nil, f.CreatedKeys, false, f.Key, nil),
-				CreatedPaths:    mergeCreatedPathsForEntry(nil, f.CreatedPaths, false, f.Key, nil),
+				Scope:                   scope,
+				OriginalExisted:         false,
+				CreatedPaths:            mergeCreatedPathsForEntry(nil, f.CreatedPaths, false, f.Key, nil),
+				ApprovedKeyFingerprints: mergeStringsUnique(nil, f.ApprovedKeyFingerprints),
 			}
 		}
 	}
@@ -417,6 +468,7 @@ func CommitFiles(req CommitRequest) (*WriteResult, error) {
 				_ = fsutil.RemoveAllWithRetry(item.path)
 			}
 		}
+		rollbackBaks()
 	}
 
 	for _, f := range req.Files {
@@ -556,12 +608,12 @@ func RestoreFiles(req RestoreRequest) error {
 	}
 
 	type restoreStep struct {
-		key          string
-		targetPath   string
-		origExisted  bool
-		bakBytes     []byte
-		createdKeys  []string
-		createdPaths [][]string
+		key                  string
+		targetPath           string
+		origExisted          bool
+		bakBytes             []byte
+		createdPaths         [][]string
+		approvedFingerprints []string
 	}
 	steps := make([]restoreStep, 0, len(idx.Files))
 
@@ -576,11 +628,11 @@ func RestoreFiles(req RestoreRequest) error {
 			}
 		}
 		step := restoreStep{
-			key:          key,
-			targetPath:   targetPath,
-			origExisted:  entry.OriginalExisted,
-			createdKeys:  entry.CreatedKeys,
-			createdPaths: entry.CreatedPaths,
+			key:                  key,
+			targetPath:           targetPath,
+			origExisted:          entry.OriginalExisted,
+			createdPaths:         entry.CreatedPaths,
+			approvedFingerprints: entry.ApprovedKeyFingerprints,
 		}
 		if entry.OriginalExisted {
 			bakName := entry.BackupFile
@@ -597,16 +649,62 @@ func RestoreFiles(req RestoreRequest) error {
 		steps = append(steps, step)
 	}
 
-	collectPaths := func(keys []string, paths [][]string) [][]string {
-		out := make([][]string, 0, len(keys)+len(paths))
-		for _, dotKey := range keys {
-			out = append(out, strings.Split(dotKey, "."))
-		}
-		return append(out, paths...)
-	}
-
 	for _, step := range steps {
-		allPaths := collectPaths(step.createdKeys, step.createdPaths)
+		allPaths := step.createdPaths
+
+		// High-churn Claude runtime state (~/.claude.json) NEVER gets whole-file .bak overwrite
+		// or whole-file deletion when non-empty (even with Force=true), preserving oauthAccount,
+		// mcpServers, and projects history.
+		if step.key == claudeSiblingStateKey {
+			raw, exists, rErr := ReadOptional(step.targetPath)
+			if rErr != nil || !exists {
+				continue
+			}
+			curObj, curOK := parseStructuredObject(step.key, raw)
+			if !curOK {
+				continue
+			}
+			if step.origExisted {
+				bakObj, bakOK := parseStructuredObject(step.key, step.bakBytes)
+				for _, path := range allPaths {
+					if bakOK {
+						if bakVal, existedInBak, gErr := GetMapPath(bakObj, path); gErr == nil && existedInBak {
+							_ = SetMapPath(curObj, path, bakVal)
+							continue
+						}
+					}
+					DeleteMapPath(curObj, path)
+				}
+				retractClaudeApprovedFingerprints(curObj, step.approvedFingerprints)
+				outBytes, mErr := MarshalJSONObject(curObj)
+				if mErr != nil {
+					return mErr
+				}
+				if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
+					return fmt.Errorf(i18n.T("还原配置文件 %s 失败：%w", "failed to restore config file %s: %w"), step.targetPath, err)
+				}
+				continue
+			}
+			for _, path := range allPaths {
+				DeleteMapPath(curObj, path)
+			}
+			retractClaudeApprovedFingerprints(curObj, step.approvedFingerprints)
+			if len(curObj) == 0 {
+				if err := fsutil.RemoveAllWithRetry(step.targetPath); err != nil {
+					return fmt.Errorf(i18n.T("移除新建配置文件 %s 失败：%w", "failed to remove newly created config file %s: %w"), step.targetPath, err)
+				}
+				continue
+			}
+			outBytes, mErr := MarshalJSONObject(curObj)
+			if mErr != nil {
+				return mErr
+			}
+			if err := writeAtomicFn(step.targetPath, outBytes, 0o600); err != nil {
+				return fmt.Errorf(i18n.T("更新配置文件 %s 失败：%w", "failed to update config file %s: %w"), step.targetPath, err)
+			}
+			continue
+		}
+
 		if step.origExisted {
 			if !req.Force && len(allPaths) > 0 {
 				ext := strings.ToLower(filepath.Ext(step.key))

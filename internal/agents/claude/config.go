@@ -3,6 +3,7 @@ package claude
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,12 +19,33 @@ import (
 var userHomeDirFn = os.UserHomeDir
 
 var (
-	_ config.Writer                = (*ClaudeWriter)(nil)
-	_ config.AuthInspector         = (*ClaudeWriter)(nil)
-	_ config.OfficialLoginPreparer = (*ClaudeWriter)(nil)
-	_ config.LiveProfileReader     = (*ClaudeWriter)(nil)
-	_ config.PresetSyncer          = (*ClaudeWriter)(nil)
+	_ config.Writer                    = (*ClaudeWriter)(nil)
+	_ config.AuthInspector             = (*ClaudeWriter)(nil)
+	_ config.OfficialLoginPreparer     = (*ClaudeWriter)(nil)
+	_ config.OfficialLoginPathProvider = (*ClaudeWriter)(nil)
+	_ config.LiveProfileReader         = (*ClaudeWriter)(nil)
+	_ config.PresetSyncer              = (*ClaudeWriter)(nil)
 )
+
+// DefaultAuthModeForBaseURL returns the preferred offline Claude Code auth mode for baseURL:
+// official api.anthropic.com defaults to x-api-key (ANTHROPIC_API_KEY), whereas third-party
+// relay / gateway URLs default to Bearer (ANTHROPIC_AUTH_TOKEN).
+func DefaultAuthModeForBaseURL(baseURL string) config.AuthMode {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return config.AuthModeXAPIKey
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+		if !strings.Contains(raw, "://") {
+			u, err = url.Parse("https://" + raw)
+		}
+	}
+	if err == nil && strings.TrimSpace(u.Hostname()) != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return config.AuthModeBearer
+	}
+	return config.AuthModeXAPIKey
+}
 
 // ClaudeConfigDir resolves the Claude Code config directory, honoring CLAUDE_CONFIG_DIR first.
 func ClaudeConfigDir() (string, error) {
@@ -279,11 +301,15 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 
+	effectiveAuthMode := opts.AuthMode
+	if effectiveAuthMode == config.AuthModeDefault {
+		effectiveAuthMode = DefaultAuthModeForBaseURL(opts.BaseURL)
+	}
 	var (
-		warnings            []string
-		settingsCreatedKeys = []string{"env.ANTHROPIC_BASE_URL"}
+		warnings             []string
+		settingsCreatedPaths = [][]string{{"env", "ANTHROPIC_BASE_URL"}}
 	)
-	if opts.AuthMode == config.AuthModeBearer {
+	if effectiveAuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
 			warnings = append(warnings, i18n.T(
 				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY（原值已保存在备份中），避免与 Bearer 鉴权冲突。",
@@ -294,9 +320,9 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			return nil, err
 		}
 		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}) {
-			settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
+			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_API_KEY"})
 		}
-		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_AUTH_TOKEN")
+		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 	} else {
 		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
 			warnings = append(warnings, i18n.T(
@@ -308,21 +334,21 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			return nil, err
 		}
 		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}) {
-			settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_AUTH_TOKEN")
+			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 		}
-		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_API_KEY")
+		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_API_KEY"})
 	}
 
 	if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}) {
-		settingsCreatedKeys = append(settingsCreatedKeys, "env.ANTHROPIC_MODEL")
+		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_MODEL"})
 	}
 	if opts.Model != "" {
 		if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 			return nil, err
 		}
-		settingsCreatedKeys = append(settingsCreatedKeys, "model")
+		settingsCreatedPaths = append(settingsCreatedPaths, []string{"model"})
 	} else if config.DeleteMapPath(settingsObj, []string{"model"}) {
-		settingsCreatedKeys = append(settingsCreatedKeys, "model")
+		settingsCreatedPaths = append(settingsCreatedPaths, []string{"model"})
 	}
 
 	autoFallbackSlots := isNonClaudePrimaryModel(opts.Model)
@@ -342,9 +368,9 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			if err := config.SetMapPath(settingsObj, []string{"env", slot.envKey}, val); err != nil {
 				return nil, err
 			}
-			settingsCreatedKeys = append(settingsCreatedKeys, "env."+slot.envKey)
+			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", slot.envKey})
 		} else if config.DeleteMapPath(settingsObj, []string{"env", slot.envKey}) {
-			settingsCreatedKeys = append(settingsCreatedKeys, "env."+slot.envKey)
+			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", slot.envKey})
 		}
 	}
 	rules := DefaultRules()
@@ -356,6 +382,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
+	settingsCreatedPaths = append(settingsCreatedPaths, sRes.CreatedPaths...)
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
 		return nil, err
@@ -370,15 +397,15 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	var createdKeys []string
+	var approvedFingerprints []string
 	stateModified := stRes.Modified
-	if opts.AuthMode != config.AuthModeBearer {
-		addedTopKey, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
+	if effectiveAuthMode != config.AuthModeBearer {
+		addedFP, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
 		if changed {
 			stateModified = true
 		}
-		if addedTopKey && !slices.Contains(createdKeys, customAPIKeyResponsesKey) {
-			createdKeys = append(createdKeys, customAPIKeyResponsesKey)
+		if addedFP != "" {
+			approvedFingerprints = append(approvedFingerprints, addedFP)
 		}
 	}
 
@@ -401,19 +428,18 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 				OrigData:     origSettings,
 				OrigExisted:  settingsExisted,
 				NewData:      newSettings,
-				CreatedKeys:  settingsCreatedKeys,
-				CreatedPaths: sRes.CreatedPaths,
+				CreatedPaths: settingsCreatedPaths,
 			},
 			{
-				Key:          stateFileName,
-				TargetPath:   statePath,
-				Scope:        w.stateScope(home, statePath),
-				OrigData:     origState,
-				OrigExisted:  stateExisted,
-				NewData:      newState,
-				SkipWrite:    !stateModified,
-				CreatedKeys:  createdKeys,
-				CreatedPaths: stRes.CreatedPaths,
+				Key:                     stateFileName,
+				TargetPath:              statePath,
+				Scope:                   w.stateScope(home, statePath),
+				OrigData:                origState,
+				OrigExisted:             stateExisted,
+				NewData:                 newState,
+				SkipWrite:               !stateModified,
+				CreatedPaths:            stRes.CreatedPaths,
+				ApprovedKeyFingerprints: approvedFingerprints,
 			},
 		},
 	})
@@ -429,13 +455,15 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 // approveCustomAPIKeyTail20 records the last 20 characters of apiKey in
 // stateObj["customApiKeyResponses"]["approved"] (matching Claude Code's slice(-20) key fingerprint)
 // so first launch never interrupts the user with an English custom-key confirmation screen.
-func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (createdTopKey bool, modified bool) {
+// Returns the newly appended fingerprint (if added in this call) and whether stateObj changed.
+func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (addedFingerprint string, modified bool) {
 	fp := apiKeyTail20(apiKey)
 	if fp == "" || stateObj == nil {
-		return false, false
+		return "", false
 	}
 	rawContainer, hadTop := stateObj[customAPIKeyResponsesKey]
 	container, ok := rawContainer.(map[string]any)
+	createdTopKey := false
 	if !hadTop || !ok || container == nil {
 		container = map[string]any{}
 		stateObj[customAPIKeyResponsesKey] = container
@@ -485,8 +513,9 @@ func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (createdT
 		approved = append(approved, fp)
 		container["approved"] = approved
 		addedApproved = true
+		addedFingerprint = fp
 	}
-	return createdTopKey, createdTopKey || addedApproved || removedRejected
+	return addedFingerprint, createdTopKey || addedApproved || removedRejected
 }
 
 func apiKeyTail20(key string) string {
@@ -594,17 +623,6 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 		if st.haikuModel, err = readStringMapPath(obj, []string{"env", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}); err != nil {
 			return st, err
 		}
-		if st.model != "" && isNonClaudePrimaryModel(st.model) {
-			if st.opusModel == st.model {
-				st.opusModel = ""
-			}
-			if st.sonnetModel == st.model {
-				st.sonnetModel = ""
-			}
-			if st.haikuModel == st.model {
-				st.haikuModel = ""
-			}
-		}
 		st.gitBashPath, _ = readStringMapPath(obj, []string{"env", "CLAUDE_CODE_GIT_BASH_PATH"})
 	}
 
@@ -639,6 +657,9 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 			statePrimaryKey = strings.TrimSpace(pk)
 		}
 	}
+	if !st.fileOAuth && checkPlatformKeychain(home) {
+		st.fileOAuth = true
+	}
 
 	// 3. Unconditionally inspect effective process / Windows registry env vars so residual
 	// ANTHROPIC_* overrides never hide behind local OAuth as a false green light.
@@ -658,6 +679,9 @@ func (w *ClaudeWriter) resolveReadOnlyState() (claudeReadOnlyState, error) {
 	}
 	if st.baseURL == "" {
 		st.baseURL = envBaseURL
+	}
+	if st.model == "" {
+		st.model = w.lookupEnv("ANTHROPIC_MODEL")
 	}
 	if st.apiKey == "" {
 		switch {
@@ -812,6 +836,16 @@ func hasActiveOAuthAccount(acct map[string]any) bool {
 	return false
 }
 
+// OfficialLoginPaths restricts PreLoginSnapshot to settings.json only so ~/.claude.json
+// runtime state (oauthAccount, mcpServers, projects) is never whole-file overwritten on rollback.
+func (w *ClaudeWriter) OfficialLoginPaths() []string {
+	home, err := w.homeDir()
+	if err != nil {
+		return nil
+	}
+	return []string{filepath.Join(home, settingsFileName)}
+}
+
 // PrepareOfficialLogin clears conflicting third-party API key / Base URL / model settings
 // while preserving platform baselines, proxy settings, OAuth tokens, and user keys.
 func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
@@ -819,16 +853,30 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	out := &config.WriteResult{}
+	appendEnvConflictWarning := func() {
+		if ro, roErr := w.resolveReadOnlyState(); roErr == nil && len(ro.envConflictVars) > 0 {
+			out.Warnings = append(out.Warnings, i18n.Tf(
+				"检测到系统/进程环境变量中仍存在冲突变量（%s），请手动清理并重启终端以确保官方 OAuth 生效。",
+				"Conflicting OS/process environment variable(s) (%s) are still set; remove them manually and reopen your terminal for official OAuth to take effect.",
+				strings.Join(ro.envConflictVars, ", "),
+			))
+		}
+	}
 	settingsPath := filepath.Join(home, settingsFileName)
 	orig, existed, err := config.ReadOptional(settingsPath)
-	if err != nil || !existed {
-		return &config.WriteResult{}, err
+	if err != nil {
+		return nil, err
+	}
+	if !existed {
+		appendEnvConflictWarning()
+		return out, nil
 	}
 	obj, err := config.ParseJSONObject(orig, settingsFileName)
 	if err != nil {
 		return nil, err
 	}
-	var deletedKeys []string
+	var deletedPaths [][]string
 	for _, k := range []string{
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_API_KEY",
@@ -842,12 +890,12 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		"CLAUDE_CODE_SUBAGENT_MODEL",
 	} {
 		if config.DeleteMapPath(obj, []string{"env", k}) {
-			deletedKeys = append(deletedKeys, "env."+k)
+			deletedPaths = append(deletedPaths, []string{"env", k})
 		}
 	}
-	if len(deletedKeys) > 0 {
+	if len(deletedPaths) > 0 {
 		if config.DeleteMapPath(obj, []string{"model"}) {
-			deletedKeys = append(deletedKeys, "model")
+			deletedPaths = append(deletedPaths, []string{"model"})
 		}
 	} else {
 		topModel, err := readStringMapPath(obj, []string{"model"})
@@ -856,11 +904,12 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		}
 		if topModel != "" && isNonClaudePrimaryModel(topModel) {
 			if config.DeleteMapPath(obj, []string{"model"}) {
-				deletedKeys = append(deletedKeys, "model")
+				deletedPaths = append(deletedPaths, []string{"model"})
 			}
 		}
-		if len(deletedKeys) == 0 {
-			return &config.WriteResult{}, nil
+		if len(deletedPaths) == 0 {
+			appendEnvConflictWarning()
+			return out, nil
 		}
 	}
 	newData, err := config.MarshalJSONObject(obj)
@@ -869,13 +918,15 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	}
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData, CreatedKeys: deletedKeys}},
+		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData, CreatedPaths: deletedPaths}},
 	})
 	if err != nil {
 		return nil, err
 	}
-	res.Warnings = append(res.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL 配置，以便进行官方账号登录。", "Cleared conflicting custom API Key / Base URL settings from settings.json for official login."))
-	return res, nil
+	out = res
+	out.Warnings = append(out.Warnings, i18n.T("已清理 settings.json 中冲突的自定义 API Key / Base URL 配置，以便进行官方账号登录。", "Cleared conflicting custom API Key / Base URL settings from settings.json for official login."))
+	appendEnvConflictWarning()
+	return out, nil
 }
 
 func isNonClaudePrimaryModel(m string) bool {

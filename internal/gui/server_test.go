@@ -44,7 +44,6 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 	t.Cleanup(antigravity.SetTestHooks(
 		func(string) bool { return false },
 		func(string) (string, bool) { return "", false },
-		func(_, _, _ string, _ bool) error { return nil },
 	))
 
 	mockMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1262,12 +1261,9 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		"envBtn.className = 'btn hdr-pill'",
 		"id=\"btnPickWorkspace\"",
 		"id=\"btnResetWorkspace\"",
-		"id=\"btnToggleKeyVis\"",
 		"id=\"launchBtnMain\"",
 		"id=\"launchBtnDir\"",
-		"MASKED_KEY_SENTINEL",
 		"saveConfigAction",
-		"resolveConfigPayload",
 		"cfg.advSave",
 		"用官方账号打开 {name} ↗",
 		"用 API Key 打开 {name} ↗",
@@ -1581,19 +1577,9 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 	}
 }
 
-func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
+func TestGUIProfileKeyRemovedAndZeroInspectLeak(t *testing.T) {
 	srv, mockURL, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
-
-	// 1. Unauthenticated /api/profile/key must return 401.
-	respUnauth, err := client.Post(srv.BaseURL()+"/api/profile/key", "application/json", strings.NewReader(`{"target_id":"codex-cli"}`))
-	if err != nil {
-		t.Fatalf("unauth POST /api/profile/key: %v", err)
-	}
-	respUnauth.Body.Close()
-	if respUnauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauth /api/profile/key status = %d, want 401", respUnauth.StatusCode)
-	}
 
 	postJSON := func(ep string, payload any) (int, string, map[string]any) {
 		t.Helper()
@@ -1613,12 +1599,12 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 		return resp.StatusCode, string(raw), out
 	}
 
-	// 2. Missing target_id returns 400.
-	if st, raw, _ := postJSON("/api/profile/key", map[string]any{}); st != http.StatusBadRequest {
-		t.Fatalf("expected 400 for missing target_id, got %d: %s", st, raw)
+	// 1. /api/profile/key endpoint must be completely removed (404).
+	if st, raw, _ := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"}); st != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/profile/key, got %d: %s", st, raw)
 	}
 
-	// 3. Configure a secret key, then fetch via POST /api/profile/key.
+	// 2. Configure a secret key, then verify GET /api/inspect and logHub contain ZERO plaintext secret.
 	secretKey := "sk-reveal-test-998877665544"
 	_, rawCfg, cfgOut := postJSON("/api/configure", map[string]any{
 		"target_id": "codex-cli",
@@ -1629,12 +1615,6 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 		t.Fatalf("configure failed: %s", rawCfg)
 	}
 
-	stKey, rawKey, keyOut := postJSON("/api/profile/key", map[string]any{"target_id": "codex-cli"})
-	if stKey != http.StatusOK || keyOut["ok"] != true || keyOut["found"] != true || keyOut["api_key"] != secretKey {
-		t.Fatalf("unexpected /api/profile/key response: status=%d body=%s", stKey, rawKey)
-	}
-
-	// 4. GET /api/inspect and logHub must still contain ZERO plaintext secret.
 	reqInsp, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
 	reqInsp.Header.Set(sessionHeaderName, srv.Token())
 	respInsp, err := client.Do(reqInsp)
@@ -2046,7 +2026,7 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 	}
 
 	// 2. POST /api/presets persists toggle override and applies offline without touching credentials.
-	pReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"features.memories":false}}`))
+	pReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"project_doc_fallback_filenames":false}}`))
 	pReq.Header.Set(sessionHeaderName, srv.Token())
 	pReq.Header.Set("Origin", srv.BaseURL())
 	pReq.Header.Set("Content-Type", "application/json")
@@ -2067,68 +2047,12 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 		t.Fatalf("LoadReadOnly state: %v", err)
 	}
 	prefs := st.ScopePresetPrefs(catalog.AuthScopeCodex)
-	if v, ok := prefs["features.memories"]; !ok || v {
-		t.Fatalf("expected persisted preset override features.memories=false, got %+v", prefs)
+	if v, ok := prefs["project_doc_fallback_filenames"]; !ok || v {
+		t.Fatalf("expected persisted preset override project_doc_fallback_filenames=false, got %+v", prefs)
 	}
 }
 
-func TestGUICodexCatalogModelsEndpoint(t *testing.T) {
-	srv, mockURL, _ := newTestGUIServer(t)
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	postJSON := func(path string, body map[string]any) map[string]any {
-		t.Helper()
-		raw, _ := json.Marshal(body)
-		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+path, bytes.NewReader(raw))
-		req.Header.Set(sessionHeaderName, srv.Token())
-		req.Header.Set("Origin", srv.BaseURL())
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s: %v", path, err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			t.Fatalf("decode %s: %v", path, err)
-		}
-		return out
-	}
-
-	// 1. POST /api/configure with catalog_models writes onboard-models.json.
-	cfgOut := postJSON("/api/configure", map[string]any{
-		"target_id":      "codex-cli",
-		"base_url":       mockURL + "/v1",
-		"api_key":        "sk-gui-catalog-1234",
-		"model":          "deepseek-chat",
-		"catalog_models": []string{"deepseek-chat", "qwen3-coder"},
-	})
-	if cfgOut["ok"] != true {
-		t.Fatalf("POST /api/configure catalog_models failed: %+v", cfgOut)
-	}
-	codexHome := srv.eng.AgentHomes["codex"]
-	catPath := filepath.Join(codexHome, "onboard-models.json")
-	if _, err := os.Stat(catPath); err != nil {
-		t.Fatalf("expected onboard-models.json written at %s: %v", catPath, err)
-	}
-
-	// 2. POST /api/configure with explicit empty catalog_models: [] removes onboard-models.json.
-	clearOut := postJSON("/api/configure", map[string]any{
-		"target_id":      "codex-cli",
-		"base_url":       mockURL + "/v1",
-		"api_key":        "sk-gui-catalog-1234",
-		"model":          "deepseek-chat",
-		"catalog_models": []string{},
-	})
-	if clearOut["ok"] != true {
-		t.Fatalf("POST /api/configure empty catalog_models failed: %+v", clearOut)
-	}
-	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
-		t.Fatalf("expected onboard-models.json deleted on empty catalog_models, err=%v", err)
-	}
-}
-
-func TestGUIClaudeModelSlotsAndCatalogModelsRoundTrip(t *testing.T) {
+func TestGUIClaudeModelSlotsRoundTrip(t *testing.T) {
 	srv, mockURL, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -2176,24 +2100,19 @@ func TestGUIClaudeModelSlotsAndCatalogModelsRoundTrip(t *testing.T) {
 		return engine.TargetStatus{}
 	}
 
-	// 1. Configure Claude with non-Claude primary model + explicit haiku + catalog_models.
+	// 1. Configure Claude with non-Claude primary model + explicit haiku.
 	cfgOut := postJSON("/api/configure", map[string]any{
-		"target_id":      "claude-cli",
-		"base_url":       mockURL + "/anthropic",
-		"api_key":        "sk-ant-gui-slots-1234",
-		"model":          "gpt-6-luna",
-		"haiku_model":    "glm-4-flash",
-		"catalog_models": []string{"gpt-6-luna", "glm-4-flash"},
+		"target_id":   "claude-cli",
+		"base_url":    mockURL + "/anthropic",
+		"api_key":     "sk-ant-gui-slots-1234",
+		"model":       "gpt-6-luna",
+		"haiku_model": "glm-4-flash",
 	})
 	if cfgOut["ok"] != true {
 		t.Fatalf("POST /api/configure claude failed: %+v", cfgOut)
 	}
 
 	claudeHome := srv.eng.AgentHomes["claude"]
-	// Claude must NOT create Codex's onboard-models.json in ~/.claude.
-	if _, err := os.Stat(filepath.Join(claudeHome, "onboard-models.json")); !os.IsNotExist(err) {
-		t.Fatalf("unexpected onboard-models.json in claudeHome")
-	}
 	rawSettings, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
 	if err != nil {
 		t.Fatalf("read claude settings.json: %v", err)
@@ -2209,16 +2128,16 @@ func TestGUIClaudeModelSlotsAndCatalogModelsRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected claude settings.json: %s", string(rawSettings))
 	}
 
-	// 2. GET /api/inspect folds auto-fallback opus/sonnet to empty, preserves explicit haiku, and surfaces saved_profile.catalog_models.
+	// 2. GET /api/inspect preserves all 4 slots verbatim and exposes 6 converged Claude presets.
 	tg := inspectClaude()
-	if tg.Model != "gpt-6-luna" || tg.OpusModel != "" || tg.SonnetModel != "" || tg.HaikuModel != "glm-4-flash" {
+	if tg.Model != "gpt-6-luna" || tg.OpusModel != "gpt-6-luna" || tg.SonnetModel != "gpt-6-luna" || tg.HaikuModel != "glm-4-flash" {
 		t.Fatalf("inspect claude slots mismatch: model=%q opus=%q sonnet=%q haiku=%q", tg.Model, tg.OpusModel, tg.SonnetModel, tg.HaikuModel)
 	}
-	if tg.SavedProfile == nil || tg.SavedProfile.HaikuModel != "glm-4-flash" || len(tg.SavedProfile.CatalogModels) != 2 {
+	if tg.SavedProfile == nil || tg.SavedProfile.HaikuModel != "glm-4-flash" {
 		t.Fatalf("inspect claude saved_profile mismatch: %+v", tg.SavedProfile)
 	}
-	if len(tg.Presets) != 8 {
-		t.Fatalf("expected 8 Claude presets in /api/inspect, got %d", len(tg.Presets))
+	if len(tg.Presets) != 6 {
+		t.Fatalf("expected 6 Claude presets in /api/inspect, got %d", len(tg.Presets))
 	}
 }
 

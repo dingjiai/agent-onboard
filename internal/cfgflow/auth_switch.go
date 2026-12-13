@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -56,23 +57,21 @@ type PrepareLoginResult struct {
 	Snapshot        *PreLoginSnapshot
 }
 
-func (r *Runner) recordTargetBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) {
+func (r *Runner) recordTargetBackupDir(adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) error {
 	if backupDir == "" || adapter == nil {
-		return
+		return nil
 	}
-	if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
-		tg := st.EnsureTarget(adapter.Meta().ID)
-		if tg.AuthScope == "" {
-			tg.AuthScope = agent.AuthScope(adapter)
-		}
-		if tg.ConfigHome == "" {
-			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-				tg.ConfigHome = cfgHome
-			}
-		}
-		tg.BackupDir = backupDir
-		_ = state.Save(r.AppHome, st)
+	st, stErr := r.loadOrRecoverState()
+	if stErr != nil {
+		return stErr
 	}
+	if st == nil {
+		return nil
+	}
+	if recordTargetBackupMeta(st, adapter, deps, backupDir) {
+		return state.Save(r.AppHome, st)
+	}
+	return nil
 }
 
 func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (bool, error) {
@@ -82,11 +81,6 @@ func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (
 	}
 	if r.UI != nil {
 		r.UI.RegisterSecret(cfg.APIKey)
-	}
-	var catalogModels []string
-	if oldProf, pErr := profile.Load(r.AppHome, authScope); pErr == nil && oldProf != nil &&
-		sameBaseURLVerbatim(oldProf.BaseURL, cfg.BaseURL) && len(oldProf.CatalogModels) > 0 {
-		catalogModels = oldProf.CatalogModels
 	}
 	if err := profile.Save(r.AppHome, profile.SavedProfile{
 		AgentID:           authScope,
@@ -98,7 +92,6 @@ func (r *Runner) snapshotLiveProfileToVault(w config.Writer, authScope string) (
 		HaikuModel:        cfg.HaikuModel,
 		AuthMode:          cfg.AuthMode,
 		AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://"),
-		CatalogModels:     catalogModels,
 	}); err != nil {
 		return false, err
 	}
@@ -166,7 +159,9 @@ func (r *Runner) ActivateOfficialAuth(_ context.Context, adapter agent.Adapter) 
 			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
 				res.CleanedConflict, res.BackupDir = true, prepRes.BackupDir
 				res.Warnings = append(res.Warnings, prepRes.Warnings...)
-				r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+				if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
+					return err
+				}
 			}
 		}
 		res.AuthStatus = st
@@ -223,7 +218,6 @@ func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter age
 			TargetOS: r.targetOS(), AuthMode: prof.AuthMode, AllowEmptyModel: true,
 			WorkspaceDir: strings.TrimSpace(workspaceDir), Locale: i18n.Current(),
 			PresetPrefs: st.ScopePresetPrefs(scope), ManagedPresets: st.ScopeManagedPresets(scope),
-			CatalogModels: prof.CatalogModels,
 		})
 		if wrErr != nil {
 			return wrErr
@@ -233,19 +227,11 @@ func (r *Runner) ActivateSavedAPIKeyWithWorkspace(_ context.Context, adapter age
 			res.Warnings = append(res.Warnings, writeRes.Warnings...)
 			prevManaged := st.ScopeManagedPresets(scope)
 			st.SetScopeManagedPresets(scope, writeRes.ManagedPresets)
-			stateChanged := !stringSliceEqual(prevManaged, st.ScopeManagedPresets(scope))
+			stateChanged := !slices.Equal(prevManaged, st.ScopeManagedPresets(scope))
 			if writeRes.BackupDir != "" {
-				tg := st.EnsureTarget(meta.ID)
-				if tg.AuthScope == "" {
-					tg.AuthScope = scope
+				if recordTargetBackupMeta(st, adapter, deps, writeRes.BackupDir) {
+					stateChanged = true
 				}
-				if tg.ConfigHome == "" {
-					if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-						tg.ConfigHome = cfgHome
-					}
-				}
-				tg.BackupDir = writeRes.BackupDir
-				stateChanged = true
 			}
 			if stateChanged {
 				if saveErr := state.Save(r.AppHome, st); saveErr != nil {
@@ -330,11 +316,17 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			if prepRes != nil && len(prepRes.WrittenPaths) > 0 {
 				out.Snapshot, out.CleanedConflict, out.BackupDir = curSnap, true, prepRes.BackupDir
 				out.Warnings = append(out.Warnings, prepRes.Warnings...)
-				r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir)
+				if err := r.recordTargetBackupDir(adapter, deps, prepRes.BackupDir); err != nil {
+					return err
+				}
 			}
 		}
-		if hasPresets && strings.TrimSpace(workspaceDir) != "" {
-			if st, stErr := r.loadOrRecoverState(); stErr == nil && st != nil {
+		if hasPresets {
+			st, stErr := r.loadOrRecoverState()
+			if stErr != nil {
+				return stErr
+			}
+			if st != nil {
 				pRes, pErr := ps.ApplyPresets(config.PresetSyncOptions{
 					TargetOS:     r.targetOS(),
 					Locale:       i18n.Current(),
@@ -355,16 +347,11 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 					}
 					st.SetScopeManagedPresets(scope, pRes.ManagedPresets)
 					if pRes.BackupDir != "" {
-						tg := st.EnsureTarget(adapter.Meta().ID)
-						if tg.AuthScope == "" {
-							tg.AuthScope = scope
-						}
-						if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-							tg.ConfigHome = cfgHome
-						}
-						tg.BackupDir = pRes.BackupDir
+						recordTargetBackupMeta(st, adapter, deps, pRes.BackupDir)
 					}
-					_ = state.Save(r.AppHome, st)
+					if saveErr := state.Save(r.AppHome, st); saveErr != nil {
+						return saveErr
+					}
 				}
 			}
 		}
@@ -380,7 +367,6 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 	if snap == nil || adapter == nil {
 		return
 	}
-	meta := adapter.Meta()
 	_ = r.withLock(func() error {
 		for _, t := range snap.targets {
 			if t.existed {
@@ -406,11 +392,7 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 			if !snap.hadBackupDir {
 				_ = fsutil.RemoveAllWithRetry(snap.backupDir)
 				if s := loadSt(); s != nil {
-					if tg := s.Targets[meta.ID]; tg != nil && tg.BackupDir == snap.backupDir {
-						tg.BackupDir = ""
-						if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
-							delete(s.Targets, meta.ID)
-						}
+					if clearScopeBackupDirs(s, snap.scope, snap.backupDir) {
 						stateDirty = true
 					}
 				}
@@ -433,7 +415,7 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 		}
 		if snap.hadPrevState && strings.TrimSpace(snap.scope) != "" {
 			if s := loadSt(); s != nil {
-				if !stringSliceEqual(s.ScopeManagedPresets(snap.scope), snap.prevManaged) {
+				if !slices.Equal(s.ScopeManagedPresets(snap.scope), snap.prevManaged) {
 					s.SetScopeManagedPresets(snap.scope, snap.prevManaged)
 					stateDirty = true
 				}
@@ -441,11 +423,6 @@ func (r *Runner) RollbackOfficialLogin(adapter agent.Adapter, snap *PreLoginSnap
 		}
 		if stateDirty && st != nil {
 			_ = state.Save(r.AppHome, st)
-		}
-		if w, wErr := adapter.Config(r.offlineDeps(adapter)); wErr == nil {
-			if syncer, ok := w.(config.PostRollbackSyncer); ok {
-				_ = syncer.SyncPlatformState()
-			}
 		}
 		return nil
 	})

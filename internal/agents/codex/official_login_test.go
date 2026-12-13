@@ -116,14 +116,14 @@ func TestCodexPrepareOfficialLoginAPIKeyOnlyAndCaseInsensitiveOpenAI(t *testing.
 	}
 }
 
-func TestCodexPrepareOfficialLoginCleansAuthJSONPreferredAuthAndAllCustomProviders(t *testing.T) {
+func TestCodexPrepareOfficialLoginPreservesUserCustomProviders(t *testing.T) {
 	home := t.TempDir()
 	w := NewCodexWriter(home)
 	w.LookupEnv = func(string) string { return "" }
 
 	cfgPath := filepath.Join(home, configFileName)
 	authPath := filepath.Join(home, authFileName)
-	rawCfg := "preferred_auth_method = \"apikey\"\nmodel = \"gpt-5.4\"\nmodel_provider = \"dingji\"\n[model_providers.dingji]\nbase_url = \"https://relay.example.com/v1\"\n[model_providers.legacy_relay]\nbase_url = \"https://old.example.com/v1\"\n[mcp_servers.demo]\ncommand = \"npx\"\n"
+	rawCfg := "preferred_auth_method = \"apikey\"\nmodel = \"gpt-5.4\"\nmodel_provider = \"dingji\"\n[model_providers.custom]\nbase_url = \"https://managed.example.com/v1\"\n[model_providers.dingji]\nbase_url = \"https://relay.example.com/v1\"\n[model_providers.legacy_relay]\nbase_url = \"https://old.example.com/v1\"\n[mcp_servers.demo]\ncommand = \"npx\"\n"
 	if err := os.WriteFile(cfgPath, []byte(rawCfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +143,27 @@ func TestCodexPrepareOfficialLoginCleansAuthJSONPreferredAuthAndAllCustomProvide
 		t.Fatalf("expected 2 written paths, got %v", res.WrittenPaths)
 	}
 
-	// Verify config.toml cleaned preferred_auth_method and ALL non-openai providers while preserving mcp_servers.
+	// Verify config.toml cleaned preferred_auth_method, model_provider, model, and managed custom provider,
+	// while PRESERVING user-authored [model_providers.dingji], [model_providers.legacy_relay], and mcp_servers.
 	afterCfg, _ := os.ReadFile(cfgPath)
 	doc, _ := config.ParseTOMLDoc(afterCfg, configFileName)
-	for _, removed := range []string{"preferred_auth_method", "model_provider", "model_providers", "model"} {
+	for _, removed := range []string{"preferred_auth_method", "model_provider", "model"} {
 		if _, exists := doc[removed]; exists {
 			t.Fatalf("expected %s removed from config.toml, got %v", removed, doc)
 		}
+	}
+	providers, ok := doc["model_providers"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected model_providers table preserved for user-authored providers, got %v", doc)
+	}
+	if _, exists := providers[CodexProviderID]; exists {
+		t.Fatalf("expected managed custom provider removed, got %v", providers)
+	}
+	if _, exists := providers["dingji"]; !exists {
+		t.Fatalf("user-authored dingji provider must be preserved, got %v", providers)
+	}
+	if _, exists := providers["legacy_relay"]; !exists {
+		t.Fatalf("user-authored legacy_relay provider must be preserved, got %v", providers)
 	}
 	if _, ok := doc["mcp_servers"].(map[string]any); !ok {
 		t.Fatalf("mcp_servers lost: %v", doc)
@@ -243,56 +257,5 @@ func TestCodexTopLevelOpenAIBaseURLAndMultiStepRestorePreservesOAuth(t *testing.
 	}
 	if st2, err := w2.InspectAuth(); err != nil || st2.State != config.CredOfficialOAuth {
 		t.Fatalf("expected CredOfficialOAuth after cleaning openai_base_url, got st=%+v err=%v", st2, err)
-	}
-}
-
-func TestCodexOrphanManagedCatalogConflictAndPrepareOfficialLoginCleanup(t *testing.T) {
-	home := t.TempDir()
-	w := NewCodexWriter(home)
-	w.LookupEnv = func(string) string { return "" }
-
-	absHome, err := filepath.Abs(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catPath := filepath.Join(absHome, catalogFileName)
-	cfgContent := "model_catalog_json = " + `'` + catPath + `'` + "\napproval_policy = \"on-request\"\n"
-	if err := os.WriteFile(filepath.Join(home, configFileName), []byte(cfgContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(catPath, []byte(`{"models":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-acc"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Orphan managed model_catalog_json alongside OAuth must be surfaced as CredConflict.
-	st, err := w.InspectAuth()
-	if err != nil || st.State != config.CredConflict {
-		t.Fatalf("expected CredConflict for orphan managed model_catalog_json, got st=%+v err=%v", st, err)
-	}
-
-	// PrepareOfficialLogin must remove both model_catalog_json and onboard-models.json.
-	prepRes, err := w.PrepareOfficialLogin()
-	if err != nil {
-		t.Fatalf("PrepareOfficialLogin failed: %v", err)
-	}
-	if len(prepRes.WrittenPaths) != 2 {
-		t.Fatalf("expected 2 written paths (config.toml + onboard-models.json), got %v", prepRes.WrittenPaths)
-	}
-	if _, err := os.Stat(catPath); !os.IsNotExist(err) {
-		t.Fatalf("expected %s deleted by PrepareOfficialLogin", catalogFileName)
-	}
-	rawCfg, _ := os.ReadFile(filepath.Join(home, configFileName))
-	doc, _ := config.ParseTOMLDoc(rawCfg, configFileName)
-	if _, exists := doc["model_catalog_json"]; exists {
-		t.Fatalf("expected model_catalog_json removed: %+v", doc)
-	}
-	if doc["approval_policy"] != "on-request" {
-		t.Fatalf("unrelated approval_policy lost: %+v", doc)
-	}
-	if st2, err := w.InspectAuth(); err != nil || st2.State != config.CredOfficialOAuth {
-		t.Fatalf("expected CredOfficialOAuth after cleanup, got st=%+v err=%v", st2, err)
 	}
 }

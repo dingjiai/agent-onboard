@@ -31,11 +31,10 @@ const (
 	WindowsSandboxDefaultKey = "windows.sandbox"
 	windowsSandboxDefaultVal = "unelevated"
 
-	configFileName  = "config.toml"
-	authFileName    = "auth.json"
-	catalogFileName = "onboard-models.json"
-	codexEnvKey     = "OPENAI_API_KEY"
-	codexAPIKeyEnv  = "CODEX_API_KEY"
+	configFileName = "config.toml"
+	authFileName   = "auth.json"
+	codexEnvKey    = "OPENAI_API_KEY"
+	codexAPIKeyEnv = "CODEX_API_KEY"
 
 	windowsSandboxWrapUpHint = "已默认启用免管理员沙箱，首次打开即可直接中文对话（如需更强隔离，后续可用管理员权限重新初始化沙箱）"
 )
@@ -91,17 +90,6 @@ func DefaultRules() []config.DefaultRule {
 			DescEN:       "Hide repetitive Windows world-writable directory warning banners.",
 			Tier:         2,
 			TargetOS:     "windows",
-		},
-		{
-			Key:          "features.memories",
-			DisplayKey:   "features.memories",
-			FileKey:      configFileName,
-			Path:         []string{"features", "memories"},
-			Value:        true,
-			ValuePreview: "true",
-			DescZH:       "开启跨会话长期记忆能力，让 Codex 记住你的编码习惯与项目上下文。",
-			DescEN:       "Enable cross-session memories so Codex remembers your preferences and context.",
-			Tier:         2,
 		},
 		{
 			Key:          "project_doc_fallback_filenames",

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -32,17 +35,16 @@ type ConfigureOptions struct {
 
 // DirectConfigureInput supplies explicit connection values for offline verbatim config writes.
 type DirectConfigureInput struct {
-	Agent         string
-	BaseURL       string
-	APIKey        string
-	Model         string
-	OpusModel     string
-	SonnetModel   string
-	HaikuModel    string
-	AuthMode      string
-	WorkspaceDir  string
-	Presets       map[string]bool
-	CatalogModels []string
+	Agent        string
+	BaseURL      string
+	APIKey       string
+	Model        string
+	OpusModel    string
+	SonnetModel  string
+	HaikuModel   string
+	AuthMode     string
+	WorkspaceDir string
+	Presets      map[string]bool
 }
 
 // Runner performs strictly offline configuration writes, backup/restore, and local 0600 vault operations.
@@ -101,7 +103,24 @@ func isAnthropicProtocol(meta agent.Meta) bool {
 	return strings.EqualFold(strings.TrimSpace(string(meta.Protocol)), "anthropic_messages")
 }
 
-func resolveEffectiveAuthMode(meta agent.Meta, explicit string, saved *config.CurrentConfig) config.AuthMode {
+func defaultAnthropicAuthMode(baseURL string) config.AuthMode {
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		return config.AuthModeXAPIKey
+	}
+	u, err := url.Parse(raw)
+	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+		if !strings.Contains(raw, "://") {
+			u, err = url.Parse("https://" + raw)
+		}
+	}
+	if err == nil && strings.TrimSpace(u.Hostname()) != "" && !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return config.AuthModeBearer
+	}
+	return config.AuthModeXAPIKey
+}
+
+func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *config.CurrentConfig) config.AuthMode {
 	if !isAnthropicProtocol(meta) {
 		return config.AuthModeDefault
 	}
@@ -114,13 +133,56 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit string, saved *config.Cu
 	if saved != nil && saved.AuthMode != "" {
 		return saved.AuthMode
 	}
-	return config.AuthModeXAPIKey
+	return defaultAnthropicAuthMode(baseURL)
 }
 
-func sameBaseURLVerbatim(a, b string) bool {
-	na := strings.TrimRight(strings.TrimSpace(a), "/")
-	nb := strings.TrimRight(strings.TrimSpace(b), "/")
-	return na != "" && strings.EqualFold(na, nb)
+func recordTargetBackupMeta(st *state.State, adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) bool {
+	if st == nil || adapter == nil || strings.TrimSpace(backupDir) == "" {
+		return false
+	}
+	tg := st.EnsureTarget(adapter.Meta().ID)
+	scope := agent.AuthScope(adapter)
+	if tg.AuthScope == "" {
+		tg.AuthScope = scope
+	}
+	if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
+		tg.ConfigHome = cfgHome
+	}
+	tg.BackupDir = backupDir
+	return true
+}
+
+func clearScopeBackupDirs(st *state.State, scope, matchBackupDir string) bool {
+	if st == nil || strings.TrimSpace(scope) == "" {
+		return false
+	}
+	changed := false
+	for id, tg := range st.Targets {
+		if tg == nil {
+			continue
+		}
+		tgScope := strings.TrimSpace(tg.AuthScope)
+		if tgScope == "" {
+			if recipe, ok := catalog.GetTargetRecipe(id); ok {
+				tgScope = strings.TrimSpace(recipe.AuthScope)
+			}
+		}
+		if !strings.EqualFold(tgScope, scope) {
+			continue
+		}
+		if matchBackupDir != "" && tg.BackupDir != matchBackupDir {
+			continue
+		}
+		if tg.BackupDir != "" {
+			tg.BackupDir = ""
+			changed = true
+		}
+		if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
+			delete(st.Targets, id)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
@@ -141,25 +203,6 @@ func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*c
 		}
 	}
 	return nil, false
-}
-
-// ReadSavedAPIKey returns the persisted API key for adapter from its active local config
-// or the 0600 local profile vault without modifying disk or logging secrets.
-func (r *Runner) ReadSavedAPIKey(adapter agent.Adapter) (string, bool) {
-	if adapter == nil {
-		return "", false
-	}
-	deps := r.offlineDeps(adapter)
-	w, err := adapter.Config(deps)
-	if err != nil {
-		w = nil
-	}
-	saved, _ := r.loadReusableProfile(adapter, w)
-	if saved == nil {
-		return "", false
-	}
-	key := strings.TrimSpace(saved.APIKey)
-	return key, key != ""
 }
 
 func changedBaseURLErr(fix string) *ui.UserError {
@@ -192,7 +235,7 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 			baseURL = strings.TrimSpace(savedCfg.BaseURL)
 		}
 		if apiKey == "" && savedCfg != nil && strings.TrimSpace(savedCfg.APIKey) != "" {
-			if !sameBaseURLVerbatim(savedCfg.BaseURL, baseURL) {
+			if !config.SameOrigin(savedCfg.BaseURL, baseURL) {
 				return changedBaseURLErr(i18n.T("请填写新接口地址对应的 API Key 后再保存。", "Enter the API Key for the new Base URL before saving."))
 			}
 			apiKey = strings.TrimSpace(savedCfg.APIKey)
@@ -201,13 +244,12 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 			}
 		}
 
-		authMode := resolveEffectiveAuthMode(adapter.Meta(), req.AuthMode, savedCfg)
+		authMode := resolveEffectiveAuthMode(adapter.Meta(), req.AuthMode, baseURL, savedCfg)
 		res, err = r.commitOfflineConfiguration(adapter, deps, writer, config.WriteOptions{
 			BaseURL: baseURL, APIKey: apiKey, Model: model,
 			OpusModel: strings.TrimSpace(req.OpusModel), SonnetModel: strings.TrimSpace(req.SonnetModel), HaikuModel: strings.TrimSpace(req.HaikuModel),
 			TargetOS: r.targetOS(), AuthMode: authMode,
 			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(), PresetPrefs: req.Presets,
-			CatalogModels: req.CatalogModels,
 		}, req.Presets != nil)
 		return err
 	})
@@ -276,7 +318,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 			r.UI.RegisterSecret(apiKey)
 		}
 		canReuseSaved := savedCfg != nil && strings.TrimSpace(savedCfg.APIKey) != ""
-		sameBase := canReuseSaved && sameBaseURLVerbatim(savedCfg.BaseURL, baseURL)
+		sameBase := canReuseSaved && config.SameOrigin(savedCfg.BaseURL, baseURL)
 
 		if apiKey == "" {
 			if sameBase && (opts.Yes || !r.UI.IsTTY()) {
@@ -335,7 +377,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 			model = strings.TrimSpace(savedCfg.Model)
 		}
 
-		authMode := resolveEffectiveAuthMode(meta, opts.AuthMode, savedCfg)
+		authMode := resolveEffectiveAuthMode(meta, opts.AuthMode, baseURL, savedCfg)
 
 		previews, pErr := writer.PreviewDefaults(targetOS)
 		if pErr != nil {
@@ -411,24 +453,18 @@ func (r *Runner) commitOfflineConfiguration(
 		writeOpts.Locale = i18n.Current()
 	}
 
-	if writeOpts.CatalogModels == nil {
-		if oldProf, pErr := profile.Load(r.AppHome, scope); pErr == nil && oldProf != nil &&
-			sameBaseURLVerbatim(oldProf.BaseURL, writeOpts.BaseURL) && len(oldProf.CatalogModels) > 0 {
-			writeOpts.CatalogModels = oldProf.CatalogModels
-		}
-	}
-
 	writeRes, err := writer.Write(writeOpts)
 	if err != nil {
 		return nil, err
 	}
-	_ = profile.Save(r.AppHome, profile.SavedProfile{
+	if err := profile.Save(r.AppHome, profile.SavedProfile{
 		AgentID: scope, BaseURL: strings.TrimSpace(writeOpts.BaseURL),
 		APIKey: strings.TrimSpace(writeOpts.APIKey), Model: strings.TrimSpace(writeOpts.Model),
 		OpusModel: strings.TrimSpace(writeOpts.OpusModel), SonnetModel: strings.TrimSpace(writeOpts.SonnetModel), HaikuModel: strings.TrimSpace(writeOpts.HaikuModel),
 		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(writeOpts.BaseURL)), "http://"),
-		CatalogModels: writeOpts.CatalogModels,
-	})
+	}); err != nil {
+		return nil, fmt.Errorf(i18n.T("配置已写入，但保存密钥保险箱失败：%w", "config written, but failed to save profile vault: %w"), err)
+	}
 	writeRes.BaseURL = strings.TrimSpace(writeOpts.BaseURL)
 	for _, w := range writeRes.Warnings {
 		if trimmed := strings.TrimSpace(w); trimmed != "" {
@@ -436,16 +472,7 @@ func (r *Runner) commitOfflineConfiguration(
 		}
 	}
 
-	tg := st.EnsureTarget(meta.ID)
-	if tg.AuthScope == "" {
-		tg.AuthScope = scope
-	}
-	if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-		tg.ConfigHome = cfgHome
-	}
-	if writeRes.BackupDir != "" {
-		tg.BackupDir = writeRes.BackupDir
-	}
+	recordTargetBackupMeta(st, adapter, deps, writeRes.BackupDir)
 	st.SetScopeManagedPresets(scope, writeRes.ManagedPresets)
 	st.MarkTargetStep(meta.ID, "configure")
 	st.MarkStep("configure")
@@ -498,16 +525,9 @@ func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs 
 		}
 		wroteFiles := res != nil && len(res.WrittenPaths) > 0
 		if wroteFiles && res.BackupDir != "" {
-			tg := st.EnsureTarget(adapter.Meta().ID)
-			if tg.AuthScope == "" {
-				tg.AuthScope = scope
-			}
-			if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-				tg.ConfigHome = cfgHome
-			}
-			tg.BackupDir = res.BackupDir
+			recordTargetBackupMeta(st, adapter, deps, res.BackupDir)
 		}
-		if updatePrefs || wroteFiles || !stringSliceEqual(prevManaged, st.ScopeManagedPresets(scope)) {
+		if updatePrefs || wroteFiles || !slices.Equal(prevManaged, st.ScopeManagedPresets(scope)) {
 			if saveErr := state.Save(r.AppHome, st); saveErr != nil {
 				return saveErr
 			}
@@ -515,18 +535,6 @@ func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs 
 		return nil
 	})
 	return out, err
-}
-
-func stringSliceEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions) (bool, error) {
@@ -559,14 +567,8 @@ func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 		st.SetScopeManagedPresets(scope, nil)
 		changed = true
 	}
-	if tg := st.Targets[meta.ID]; tg != nil {
-		if tg.BackupDir != "" {
-			tg.BackupDir, changed = "", true
-		}
-		if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
-			delete(st.Targets, meta.ID)
-			changed = true
-		}
+	if clearScopeBackupDirs(st, scope, "") {
+		changed = true
 	}
 	if changed {
 		if saveErr := state.Save(r.AppHome, st); saveErr != nil {
@@ -629,8 +631,8 @@ func (r *Runner) ConfigPaths(a agent.Adapter) []string {
 	return nil
 }
 
-// IsConfigured reports whether adapter has a valid BaseURL + APIKey configured on disk.
-func (r *Runner) IsConfigured(a agent.Adapter) bool {
+// HasAPIKey reports whether adapter has a valid BaseURL + APIKey configured on disk.
+func (r *Runner) HasAPIKey(a agent.Adapter) bool {
 	if a == nil {
 		return false
 	}
@@ -641,6 +643,17 @@ func (r *Runner) IsConfigured(a agent.Adapter) bool {
 	}
 	cfg, err := w.ReadCurrent()
 	return err == nil && cfg != nil && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != ""
+}
+
+// HasAnyAuth reports whether adapter is configured with either an API Key or an official OAuth session.
+func (r *Runner) HasAnyAuth(a agent.Adapter) bool {
+	if a == nil {
+		return false
+	}
+	if st, ok := r.InspectAuth(a); ok {
+		return st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
+	}
+	return r.HasAPIKey(a)
 }
 
 // ValidateAndRestoreBackups performs two-phase atomic precheck and restore across all given adapters.
@@ -696,11 +709,16 @@ func (r *Runner) ValidateAndRestoreBackups(adapters []agent.Adapter, st *state.S
 				st.SetScopeManagedPresets(scope, nil)
 				stateChanged = true
 			}
+			if clearScopeBackupDirs(st, scope, "") {
+				stateChanged = true
+			}
 		}
 		r.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
 	}
 	if st != nil && stateChanged && deleteProfiles && strings.TrimSpace(r.AppHome) != "" {
-		_ = state.Save(r.AppHome, st)
+		if saveErr := state.Save(r.AppHome, st); saveErr != nil {
+			return saveErr
+		}
 	}
 	if deleteProfiles {
 		for _, a := range adapters {

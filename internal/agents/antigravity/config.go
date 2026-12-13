@@ -1,14 +1,11 @@
 package antigravity
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -19,31 +16,22 @@ var (
 	_ config.LiveProfileReader         = (*AntigravityWriter)(nil)
 	_ config.OfficialLoginPreparer     = (*AntigravityWriter)(nil)
 	_ config.OfficialLoginPathProvider = (*AntigravityWriter)(nil)
-	_ config.PostRollbackSyncer        = (*AntigravityWriter)(nil)
 	_ config.PresetSyncer              = (*AntigravityWriter)(nil)
 
-	checkKeyringFn         func(configDir string) bool
-	lookupEnvFn            func(key string) (string, bool)
-	projectPlatformEnvHook func(configDir, backupDir, envPath string, isRestore bool) error
-	syncEnvOpsHook         *envOps
-)
-
-const (
-	unixRCFenceBegin = "# >>> agent-onboard-antigravity >>>"
-	unixRCFenceEnd   = "# <<< agent-onboard-antigravity <<<"
+	checkKeyringFn func(configDir string) bool
+	lookupEnvFn    func(key string) (string, bool)
 )
 
 var shellDQEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
 
-// SetTestHooks overrides platform keyring, env lookup, and env projection hooks for isolated tests.
+// SetTestHooks overrides platform keyring and env lookup hooks for isolated tests.
 func SetTestHooks(
 	keyringFn func(configDir string) bool,
 	envFn func(key string) (string, bool),
-	projectFn func(configDir, backupDir, envPath string, isRestore bool) error,
 ) func() {
-	origK, origL, origP := checkKeyringFn, lookupEnvFn, projectPlatformEnvHook
-	checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = keyringFn, envFn, projectFn
-	return func() { checkKeyringFn, lookupEnvFn, projectPlatformEnvHook = origK, origL, origP }
+	origK, origL := checkKeyringFn, lookupEnvFn
+	checkKeyringFn, lookupEnvFn = keyringFn, envFn
+	return func() { checkKeyringFn, lookupEnvFn = origK, origL }
 }
 
 // AntigravityWriter manages ~/.gemini/antigravity-cli/settings.json and 0600 .agent-onboard.env.
@@ -289,8 +277,8 @@ func formatManagedEnvFile(apiKey, baseURL string) []byte {
 	var b strings.Builder
 	b.WriteString("# Managed by agent-onboard (mode 0600). Do not commit.\n")
 	b.WriteString("export " + envKeyAPIKey + `="` + shellDQEscaper.Replace(apiKey) + "\"\n")
-	if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" && !strings.EqualFold(trimmed, DefaultBaseURL) {
-		b.WriteString("export " + envKeyBaseURL + `="` + shellDQEscaper.Replace(baseURL) + "\"\n")
+	if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
+		b.WriteString("export " + envKeyBaseURL + `="` + shellDQEscaper.Replace(trimmed) + "\"\n")
 	}
 	return []byte(b.String())
 }
@@ -409,14 +397,14 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	}
 	settings["modelProvider"] = providerValueGemini
 	_, hadModel := settings["model"]
-	createdKeys := []string{"modelProvider"}
+	createdPaths := [][]string{{"modelProvider"}}
 	if norm.Model != "" {
 		settings["model"] = norm.Model
-		createdKeys = append(createdKeys, "model")
+		createdPaths = append(createdPaths, []string{"model"})
 	} else {
 		delete(settings, "model")
 		if hadModel {
-			createdKeys = append(createdKeys, "model")
+			createdPaths = append(createdPaths, []string{"model"})
 		}
 	}
 	onb, origOnb, onbExisted, err := w.readOnboarding()
@@ -432,6 +420,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	if err != nil {
 		return nil, err
 	}
+	createdPaths = append(createdPaths, sRes.CreatedPaths...)
 	pOpts.Managed = sRes.Managed
 	oRes, err := config.SyncPresetsInMap(onb, rules, onboardingFileName, pOpts)
 	if err != nil {
@@ -442,7 +431,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	files := []config.StagedWrite{
-		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedKeys: createdKeys, CreatedPaths: sRes.CreatedPaths},
+		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedPaths: createdPaths},
 		{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
 	}
 	if oRes.Modified {
@@ -467,7 +456,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	res.BaseURL = norm.BaseURL
 	res.AppliedDefaults = append(sRes.Applied, oRes.Applied...)
 	res.ManagedPresets = oRes.Managed
-	return res, runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
+	return res, nil
 }
 
 func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
@@ -490,141 +479,16 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 		if mErr != nil {
 			return nil, mErr
 		}
-		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw, CreatedKeys: []string{"modelProvider"}})
+		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw, CreatedPaths: [][]string{{"modelProvider"}}})
 	}
 	if envExisted {
 		staged = append(staged, config.StagedWrite{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: true, Delete: true})
 	}
-	res, err := config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
-	if err != nil {
-		return nil, err
-	}
-	return res, runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
+	return config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
 }
 
 func (w *AntigravityWriter) Restore(opts config.RestoreOptions) error {
-	preloaded := readEnvBaseline(filepath.Join(w.backupDir, baselineFileName))
-	userHome, _ := os.UserHomeDir()
-	if err := config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Antigravity CLI", ConfigHome: w.configDir, UserHome: userHome, BackupDir: w.backupDir, Force: opts.Force,
-	}); err != nil {
-		return err
-	}
-	return runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), true, preloaded)
-}
-
-func (w *AntigravityWriter) SyncPlatformState() error {
-	return runProjectPlatformEnv(w.configDir, w.backupDir, w.envPath(), false, nil)
-}
-
-func runProjectPlatformEnv(configDir, backupDir, envPath string, isRestore bool, preloaded *envBaseline) error {
-	if projectPlatformEnvHook != nil {
-		return projectPlatformEnvHook(configDir, backupDir, envPath, isRestore)
-	}
-	if syncEnvOpsHook != nil {
-		return syncBaselineEnv(backupDir, envPath, isRestore, preloaded, *syncEnvOpsHook)
-	}
-	return projectPlatformEnv(configDir, backupDir, envPath, isRestore, preloaded)
-}
-
-func readEnvBaseline(path string) *envBaseline {
-	raw, ok, err := config.ReadOptional(path)
-	if err != nil || !ok {
-		return nil
-	}
-	var base envBaseline
-	if json.Unmarshal(raw, &base) != nil {
-		return nil
-	}
-	return &base
-}
-
-type envBaselineEntry struct {
-	Existed bool   `json:"existed"`
-	Value   string `json:"value,omitempty"`
-}
-
-type envBaseline struct {
-	APIKey  envBaselineEntry `json:"gemini_api_key"`
-	BaseURL envBaselineEntry `json:"google_gemini_base_url"`
-}
-
-type envOps struct {
-	get       func(name string) (string, bool, error)
-	set       func(name, value string) error
-	del       func(name string) error
-	setProc   func(name, value string)
-	unsetProc func(name string)
-	broadcast func()
-}
-
-// syncBaselineEnv projects .agent-onboard.env into a persistent user env store with first-touch baseline rollback.
-func syncBaselineEnv(backupDir, envPath string, isRestore bool, preloaded *envBaseline, ops envOps) error {
-	apiKey, baseURL, exists, err := readManagedEnvFile(envPath)
-	if err != nil {
-		return err
-	}
-	baselinePath := filepath.Join(backupDir, baselineFileName)
-	if exists && strings.TrimSpace(apiKey) != "" {
-		if _, statErr := os.Stat(baselinePath); errors.Is(statErr, os.ErrNotExist) {
-			kVal, kHad, err := ops.get(envKeyAPIKey)
-			if err != nil {
-				return err
-			}
-			uVal, uHad, err := ops.get(envKeyBaseURL)
-			if err != nil {
-				return err
-			}
-			raw, err := json.MarshalIndent(envBaseline{APIKey: envBaselineEntry{kHad, kVal}, BaseURL: envBaselineEntry{uHad, uVal}}, "", "  ")
-			if err != nil {
-				return err
-			}
-			if err := fsutil.AtomicWriteFile(baselinePath, append(raw, '\n'), 0o600); err != nil {
-				return err
-			}
-		}
-		if err := ops.set(envKeyAPIKey, apiKey); err != nil {
-			return err
-		}
-		ops.setProc(envKeyAPIKey, apiKey)
-		if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed == "" || strings.EqualFold(trimmed, DefaultBaseURL) {
-			if err := ops.del(envKeyBaseURL); err != nil {
-				return err
-			}
-			ops.unsetProc(envKeyBaseURL)
-		} else {
-			if err := ops.set(envKeyBaseURL, baseURL); err != nil {
-				return err
-			}
-			ops.setProc(envKeyBaseURL, baseURL)
-		}
-		ops.broadcast()
-		return nil
-	}
-
-	base := preloaded
-	if base == nil {
-		base = readEnvBaseline(baselinePath)
-	}
-	if base == nil {
-		return nil
-	}
-	for name, entry := range map[string]envBaselineEntry{envKeyAPIKey: base.APIKey, envKeyBaseURL: base.BaseURL} {
-		if entry.Existed {
-			if err := ops.set(name, entry.Value); err != nil {
-				return err
-			}
-			ops.setProc(name, entry.Value)
-		} else {
-			if err := ops.del(name); err != nil {
-				return err
-			}
-			ops.unsetProc(name)
-		}
-	}
-	if isRestore && preloaded == nil {
-		_ = fsutil.RemoveAllWithRetry(baselinePath)
-	}
-	ops.broadcast()
-	return nil
+	return config.RestoreFiles(config.RestoreRequest{
+		ClientDisplayName: "Antigravity CLI", ConfigHome: w.configDir, BackupDir: w.backupDir, Force: opts.Force,
+	})
 }

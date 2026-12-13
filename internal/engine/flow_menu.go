@@ -90,7 +90,7 @@ func (e *Engine) printModularMenuReturnHint() {
 }
 
 func (e *Engine) runModularMenu(ctx context.Context) error {
-	e.printModularMenu(e.configuredAgents())
+	e.printModularMenu(e.authenticatedAgents())
 
 	invalidAttempts := 0
 	for invalidAttempts < 3 {
@@ -485,7 +485,7 @@ func (e *Engine) promptMenuAdapter(title string, showConfigBadge bool) (agent.Ad
 		it := ui.MenuItem{Key: strconv.Itoa(i + 1), Title: a.Meta().DisplayName, Desc: a.Meta().ShortDesc}
 		if showConfigBadge {
 			it.Badge, it.BadgeStatus = i18n.T("未配置", "Not configured"), ui.StatusMuted
-			if e.cfgflowRunner().IsConfigured(a) {
+			if e.cfgflowRunner().HasAnyAuth(a) {
 				it.Badge, it.BadgeStatus = i18n.T("已配置", "Configured"), ui.StatusOK
 			}
 		}

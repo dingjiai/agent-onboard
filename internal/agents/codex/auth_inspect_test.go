@@ -320,4 +320,49 @@ func TestCodexInspectAuthStates(t *testing.T) {
 			t.Fatalf("ReadLiveProfile() = %+v, err=%v", live, err)
 		}
 	})
+
+	t.Run("custom_provider_omitted_requires_openai_auth_defaults_isolated", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-isolated\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(string) string { return "" }
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredAPIKey || !st.KeyConfigured || !st.OAuthPresent {
+			t.Fatalf("omitted requires_openai_auth should default to false (isolated CredAPIKey), got st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("custom_provider_unset_env_key_never_falls_through_to_auth_json_or_openai_env", func(t *testing.T) {
+		dir := t.TempDir()
+		toml := "model_provider = \"myrelay\"\n[model_providers.myrelay]\nbase_url = \"https://relay.example.com/v1\"\nenv_key = \"UNSET_RELAY_KEY\"\n"
+		if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, authFileName), []byte(`{"OPENAI_API_KEY":"sk-leaked-from-auth-json"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := NewCodexWriter(dir)
+		w.LookupEnv = func(k string) string {
+			if k == "OPENAI_API_KEY" {
+				return "sk-leaked-from-env"
+			}
+			return ""
+		}
+		st, err := w.InspectAuth()
+		if err != nil {
+			t.Fatalf("InspectAuth() error = %v", err)
+		}
+		if st.KeyConfigured || st.State != config.CredUnconfigured {
+			t.Fatalf("unset custom env_key must not fall through to auth.json/OPENAI_API_KEY, got st=%+v", st)
+		}
+		if live, err := w.ReadLiveProfile(); err != nil || live != nil {
+			t.Fatalf("ReadLiveProfile() must return nil when custom env_key is unset, got %+v err=%v", live, err)
+		}
+	})
 }

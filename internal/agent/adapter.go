@@ -20,6 +20,12 @@ type ModelRanker interface {
 	RankModels(models []string) []string
 }
 
+// LaunchEnvProvider is an optional interface implemented by adapters that inject
+// target-specific child-process environment variables at workspace launch time.
+type LaunchEnvProvider interface {
+	LaunchEnv(deps RuntimeDeps) (extra map[string]string, unset []string)
+}
+
 // Meta describes static capabilities and security metadata for a first-class AI coding target.
 type Meta struct {
 	ID                 string

@@ -6,12 +6,9 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/dingjiai/agent-onboard/internal/install"
 )
 
 type countingDiscard struct{ n int }
@@ -46,21 +43,4 @@ func checkPlatformKeyring(configDir string) bool {
 		}
 	}
 	return hasNonEmptyOAuthTokenFile(configDir)
-}
-
-func projectPlatformEnv(_, _, envPath string, _ bool, _ *envBaseline) error {
-	apiKey, _, exists, err := readManagedEnvFile(envPath)
-	if err != nil {
-		return err
-	}
-	home, _ := os.UserHomeDir()
-	body := ""
-	if exists && strings.TrimSpace(apiKey) != "" {
-		target := "$HOME/.gemini/antigravity-cli/" + envFileName
-		if defaultEnv := filepath.Join(home, ".gemini", "antigravity-cli", envFileName); strings.TrimSpace(envPath) != "" && filepath.Clean(envPath) != filepath.Clean(defaultEnv) {
-			target = shellDQEscaper.Replace(envPath)
-		}
-		body = `[ -f "` + target + `" ] && . "` + target + `"`
-	}
-	return install.SyncUnixRCFence(home, runtime.GOOS, os.Getenv("SHELL"), unixRCFenceBegin, unixRCFenceEnd, body)
 }

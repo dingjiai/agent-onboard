@@ -103,10 +103,7 @@
           </div>
           <div class="auth-row">
             <label class="env-k" for="inpAPIKey">API Key</label>
-            <div class="key-input-wrap">
-              <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
-              <button type="button" class="key-vis-btn" id="btnToggleKeyVis" title="显示 API Key" aria-label="显示 API Key" data-i18n-title="cfg.showKey" data-i18n-aria="cfg.showKey"></button>
-            </div>
+            <input class="input" id="inpAPIKey" type="password" autocomplete="off" spellcheck="false" placeholder="请输入 API Key" data-i18n-placeholder="cfg.apiKeyPlaceholder">
           </div>
           <div class="auth-row">
             <span class="env-k" data-i18n="cfg.advLabel">高级选项</span>
@@ -236,9 +233,6 @@
         <div class="diag-kv">
           <div class="diag-k" id="diagModelsLabel" data-i18n="diag.modelsLabel">可用模型列表</div>
           <div class="model-chips" id="diagModels"></div>
-        </div>
-        <div class="diag-actions" id="diagCodexActions" hidden>
-          <button type="button" class="btn" data-size="sm" id="btnDiagSyncSave" style="width:100%" data-i18n="diag.syncSaveBtn">同步模型目录并保存</button>
         </div>
         <div class="diag-actions" id="diagAuditWrap" hidden>
           <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnOpenAudit" style="width:100%" data-i18n="audit.openBtn">🔬 大模型掺水检测</button>

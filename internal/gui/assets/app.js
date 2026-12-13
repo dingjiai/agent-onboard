@@ -26,10 +26,6 @@
   };
   applyStaticI18n();
 
-  const MASKED_KEY_SENTINEL = '••••••••••••••••';
-  const EYE_OPEN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
-  const EYE_OFF_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
-
   const state = {
     activeGroup: '',
     activeTargetByGroup: {},
@@ -41,15 +37,12 @@
     busy: false,
     summary: null,
     dirty: false,
-    keyMasked: false,
-    keyRevealed: false,
     advMode: 'apikey',
     activeModelSlot: 'inpModel',
     loadedBaseURL: '',
     slotsTouched: false,
     presetDraftByScope: {},
     probedModelsByScope: {},
-    lastDiagTestedModel: '',
     logOpen: false,
     logs: [],
     updateReady: '',
@@ -64,23 +57,6 @@
     auditZoomMax: false,
     auditAppOrigSize: null,
   };
-
-  const updateKeyVisUI = () => {
-    const btn = $('btnToggleKeyVis');
-    const inp = $('inpAPIKey');
-    if (!btn || !inp) return;
-    inp.type = state.keyRevealed ? 'text' : 'password';
-    btn.innerHTML = state.keyRevealed ? EYE_OFF_SVG : EYE_OPEN_SVG;
-    const lbl = t(state.keyRevealed ? 'cfg.hideKey' : 'cfg.showKey');
-    btn.title = lbl;
-    btn.setAttribute('aria-label', lbl);
-  };
-  const resetKeyVis = () => {
-    state.keyRevealed = false;
-    state.keyMasked = false;
-    updateKeyVisUI();
-  };
-  updateKeyVisUI();
 
   if (isNative) $('btnMinimize').hidden = false;
 
@@ -367,7 +343,6 @@
         if (scopeOf(nextTg) !== prevScope) {
           state.dirty = false;
           state.slotsTouched = false;
-          resetKeyVis();
         }
         render();
       });
@@ -389,7 +364,6 @@
         if (scopeOf(item) !== prevScope) {
           state.dirty = false;
           state.slotsTouched = false;
-          resetKeyVis();
         }
         render();
       });
@@ -561,25 +535,16 @@
       $('inpBaseURL').value = cfgSrc.base_url || '';
       state.loadedBaseURL = cfgSrc.base_url || '';
       state.slotsTouched = false;
-      if (!state.keyRevealed) {
-        if (hasAPIKey) {
-          $('inpAPIKey').value = MASKED_KEY_SENTINEL;
-          state.keyMasked = true;
-        } else {
-          $('inpAPIKey').value = '';
-          state.keyMasked = false;
-        }
-      }
+      $('inpAPIKey').value = '';
       $('inpModel').value = cfgSrc.model || '';
       $('inpOpusModel').value = supportsModelSlots ? (cfgSrc.opus_model || '') : '';
       $('inpSonnetModel').value = supportsModelSlots ? (cfgSrc.sonnet_model || '') : '';
       $('inpHaikuModel').value = supportsModelSlots ? (cfgSrc.haiku_model || '') : '';
       if (supportsAuthMode) {
-        const mode = cfgSrc.auth_mode || 'x_api_key';
+        const mode = cfgSrc.auth_mode || defaultClaudeAuthMode(cfgSrc.base_url || '');
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
     }
-    updateKeyVisUI();
     updateAdvButton(tg);
     $('inpAPIKey').placeholder = hasAPIKey
       ? t('cfg.apiKeyConfiguredPlaceholder')
@@ -704,7 +669,6 @@
         const res = await apiPost('/api/login', { target_id: tg.target_id, device_auth: deviceAuth, relogin: Boolean(relogin) });
         if (res.ok) {
           state.dirty = false;
-          resetKeyVis();
           await refresh(false);
           const r = res.result || {};
           if (r.launched_desktop_app) {
@@ -919,13 +883,8 @@
   const effectiveCatalogModels = (tg, baseURL) => {
     if (!tg) return [];
     const probed = state.probedModelsByScope[scopeOf(tg)];
-    if (probed && probed.clear) return [];
     if (probed && Array.isArray(probed.models) && probed.models.length > 0 && sameBaseURL(probed.base_url, baseURL)) {
       return probed.models;
-    }
-    const saved = tg.saved_profile;
-    if (saved && Array.isArray(saved.catalog_models) && saved.catalog_models.length > 0 && sameBaseURL(saved.base_url, baseURL)) {
-      return saved.catalog_models;
     }
     return [];
   };
@@ -1050,11 +1009,11 @@
       clearSubModelSlots();
       state.slotsTouched = false;
       state.activeModelSlot = 'inpModel';
-      $('selAuthMode').value = 'x_api_key';
+      $('selAuthMode').value = defaultClaudeAuthMode($('inpBaseURL').value.trim());
       state.dirty = true;
       const gid = tg ? (tg.group_id || tg.target_id) : '';
       if (gid === 'codex' || gid === 'claude') {
-        state.probedModelsByScope[scopeOf(tg)] = { base_url: $('inpBaseURL').value.trim(), models: [], clear: true };
+        delete state.probedModelsByScope[scopeOf(tg)];
         renderAdvModelChips(tg);
       }
     }
@@ -1102,80 +1061,13 @@
   });
 
   const keyInp = $('inpAPIKey');
-  keyInp.addEventListener('focus', () => {
-    if (state.keyMasked) keyInp.select();
-  });
-  keyInp.addEventListener('mouseup', () => {
-    if (state.keyMasked && keyInp.selectionStart === keyInp.selectionEnd) {
-      keyInp.select();
-    }
-  });
-  keyInp.addEventListener('beforeinput', (e) => {
-    if (!state.keyMasked) return;
-    if (e.inputType && (e.inputType.startsWith('insert') || e.inputType.startsWith('delete'))) {
-      if (keyInp.selectionStart !== 0 || keyInp.selectionEnd !== keyInp.value.length) {
-        keyInp.value = '';
-      }
-      state.keyMasked = false;
-    }
-  });
-  keyInp.addEventListener('paste', () => {
-    if (state.keyMasked) {
-      keyInp.value = '';
-      state.keyMasked = false;
-    }
-  });
   const onKeyInput = () => {
-    if (state.keyMasked) {
-      if (keyInp.value.includes(MASKED_KEY_SENTINEL)) {
-        keyInp.value = keyInp.value.replaceAll(MASKED_KEY_SENTINEL, '');
-      }
-      state.keyMasked = false;
-    }
     state.dirty = true;
     updateAdvButton();
     updateLaunchButton();
   };
   keyInp.addEventListener('input', onKeyInput);
   keyInp.addEventListener('change', onKeyInput);
-
-  $('btnToggleKeyVis').addEventListener('click', async () => {
-    if (state.busy) return;
-    const tg = currentTargetObj();
-    if (!tg) return;
-    if (state.keyRevealed) {
-      state.keyRevealed = false;
-      const hasAPIKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile && tg.saved_profile.has_key);
-      if (!state.dirty && hasAPIKey) {
-        keyInp.value = MASKED_KEY_SENTINEL;
-        state.keyMasked = true;
-      }
-      updateKeyVisUI();
-      return;
-    }
-    if (state.keyMasked) {
-      const btn = $('btnToggleKeyVis');
-      btn.disabled = true;
-      try {
-        const res = await apiPost('/api/profile/key', { target_id: tg.target_id });
-        if (res.ok && res.api_key) {
-          keyInp.value = res.api_key;
-          state.keyMasked = false;
-          state.keyRevealed = true;
-          updateKeyVisUI();
-        } else {
-          setStatus(res.error || t('status.loadKeyFailed'), 'err', false);
-        }
-      } catch (e) {
-        setStatus(t('status.reqFailed', { msg: e.message }), 'err', false);
-      } finally {
-        btn.disabled = state.busy;
-      }
-      return;
-    }
-    state.keyRevealed = true;
-    updateKeyVisUI();
-  });
 
   const parseAPIResp = async (resp) => {
     const raw = await resp.text();
@@ -1243,7 +1135,32 @@
     }
   };
 
+  const parseOrigin = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || !u.hostname) return '';
+      return u.origin.toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  };
+
+  const defaultClaudeAuthMode = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return 'x_api_key';
+    try {
+      const u = new URL(s.includes('://') ? s : 'https://' + s);
+      if (u.hostname && u.hostname.toLowerCase() !== 'api.anthropic.com') return 'bearer';
+    } catch (_) {}
+    return 'x_api_key';
+  };
+
   const sameBaseURL = (a, b) => {
+    const oa = parseOrigin(a);
+    const ob = parseOrigin(b);
+    if (oa && ob) return oa === ob;
     const na = String(a || '').trim().replace(/\/+$/, '').toLowerCase();
     const nb = String(b || '').trim().replace(/\/+$/, '').toLowerCase();
     return na !== '' && na === nb;
@@ -1252,11 +1169,10 @@
   const readConfigForm = (tg) => {
     maybeClearUntouchedSlotsOnBaseChange(tg);
     const gid = tg.group_id || tg.target_id;
-    const rawKey = $('inpAPIKey').value.trim();
     const payload = {
       target_id: tg.target_id,
       base_url: $('inpBaseURL').value.trim(),
-      api_key: (state.keyMasked || rawKey === MASKED_KEY_SENTINEL) ? '' : rawKey,
+      api_key: $('inpAPIKey').value.trim(),
       model: $('inpModel').value.trim(),
     };
     if (gid === 'claude') {
@@ -1265,37 +1181,12 @@
       payload.haiku_model = $('inpHaikuModel').value.trim();
     }
     if (tg.supports_auth_mode) {
-      payload.auth_mode = $('selAuthMode').value || 'x_api_key';
+      payload.auth_mode = $('selAuthMode').value || defaultClaudeAuthMode(payload.base_url);
     }
     if (getTargetPresets(tg).length > 0) {
       payload.presets = readEffectivePresets(tg);
     }
-    if (gid === 'codex' || gid === 'claude') {
-      const probed = state.probedModelsByScope[scopeOf(tg)];
-      if (probed && probed.clear) {
-        payload.catalog_models = [];
-      } else {
-        const cat = effectiveCatalogModels(tg, payload.base_url);
-        if (cat.length > 0) payload.catalog_models = cat;
-      }
-    }
     return payload;
-  };
-
-  // When the masked sentinel is shown and Base URL changed (e.g. edited or auto-completed by Test),
-  // resolve the saved key on demand so masked and revealed states behave identically on Test/Save.
-  const resolveConfigPayload = async (tg) => {
-    const form = readConfigForm(tg);
-    const savedBase = tg.key_configured ? (tg.base_url || '') : (tg.saved_profile?.base_url || '');
-    if (state.keyMasked && form.api_key === '' && form.base_url && !sameBaseURL(savedBase, form.base_url)) {
-      try {
-        const kr = await apiPost('/api/profile/key', { target_id: tg.target_id });
-        if (kr.ok && kr.api_key) {
-          form.api_key = kr.api_key;
-        }
-      } catch (_) {}
-    }
-    return form;
   };
 
   // Diagnostic result dialog
@@ -1361,10 +1252,6 @@
     const chipsBox = $('diagModels');
     chipsBox.innerHTML = '';
     const tg = currentTargetObj();
-    const isCodex = Boolean(tg && (tg.group_id || tg.target_id) === 'codex');
-    state.lastDiagTestedModel = testedModel;
-    const codexActions = $('diagCodexActions');
-    if (codexActions) codexActions.hidden = !(isCodex && models.length > 0);
     const canAudit = Boolean(res.ok && res.chat_ok === true);
     state.auditDiagCtx = canAudit ? {
       target_id: tg?.target_id || '',
@@ -1387,15 +1274,8 @@
           state.dirty = true;
           updateAdvButton();
           updateLaunchButton();
-          if (isCodex) {
-            chipsBox.querySelectorAll('.model-chip').forEach((el) => {
-              el.classList.toggle('is-current', el.textContent === m);
-            });
-            setStatus(t('status.modelFilled', { model: m }), 'ok', false);
-          } else {
-            diagDlg.close();
-            setStatus(t('status.modelFilled', { model: m }), 'ok', false);
-          }
+          diagDlg.close();
+          setStatus(t('status.modelFilled', { model: m }), 'ok', false);
         });
         chipsBox.appendChild(chip);
       }
@@ -1413,7 +1293,6 @@
     $('diagLiveLog').hidden = true;
     $('diagResultBody').hidden = false;
     $('btnCloseDiag').disabled = false;
-    if ($('diagCodexActions')) $('diagCodexActions').hidden = true;
     if ($('diagAuditWrap')) $('diagAuditWrap').hidden = true;
     state.auditDiagCtx = null;
     const banner = $('diagBanner');
@@ -1692,7 +1571,7 @@
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
     const model = $('selAuditModel').value.trim();
-    const form = await resolveConfigPayload(tg);
+    const form = readConfigForm(tg);
     const payload = {
       target_id: state.auditDiagCtx?.target_id || form.target_id,
       base_url: state.auditDiagCtx?.base_url || form.base_url,
@@ -2099,7 +1978,7 @@
   $('btnTestConn').addEventListener('click', async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
-    const form = await resolveConfigPayload(tg);
+    const form = readConfigForm(tg);
     if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
@@ -2167,7 +2046,7 @@
   const saveConfigAction = async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return false;
-    const form = await resolveConfigPayload(tg);
+    const form = readConfigForm(tg);
     if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
@@ -2189,7 +2068,6 @@
           state.slotsTouched = false;
           delete state.presetDraftByScope[scopeOf(tg)];
           delete state.probedModelsByScope[scopeOf(tg)];
-          resetKeyVis();
           await refresh(false);
           setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
         } else {
@@ -2202,15 +2080,6 @@
     return saved;
   };
   $('btnSaveCfg').addEventListener('click', saveConfigAction);
-  $('btnDiagSyncSave').addEventListener('click', async () => {
-    if (state.busy) return;
-    if (!$('inpModel').value.trim() && state.lastDiagTestedModel) {
-      $('inpModel').value = state.lastDiagTestedModel;
-      state.dirty = true;
-    }
-    diagDlg.close();
-    await saveConfigAction();
-  });
 
   // CLI custom workspace folder picker & reset
   $('btnPickWorkspace').addEventListener('click', async () => {
@@ -2263,7 +2132,6 @@
         if (res.ok) {
           if (res.switched) {
             state.dirty = false;
-            resetKeyVis();
             await refresh(false);
           }
           setStatus(t('status.launched', { name: tg.display_name }), 'ok', false);
@@ -2297,7 +2165,6 @@
           delete state.probedModelsByScope[scObj.scope];
         }
         state.dirty = false;
-        resetKeyVis();
         await refresh(false);
         setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
       } catch (e) { setStatus(t('status.reqFailed', { msg: e.message }), 'err', true); }
@@ -2513,7 +2380,6 @@
           return;
         }
         state.dirty = false;
-        resetKeyVis();
         await refresh(true);
         if (res.ok) {
           setStatus(t('status.uninstalledOne', { name: item.name }), 'ok', false);

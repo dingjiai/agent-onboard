@@ -392,16 +392,24 @@ func SyncPresetsInMap(
 					managed = addManagedToken(managed, rule.Key)
 				}
 				extraApplied := false
-				for ek, ev := range rule.ExtraFields {
-					ep := []string{ek}
-					ea, eErr := SetMapPathIfAbsent(doc, ep, ev)
-					if eErr != nil {
-						return res, eErr
+				if len(rule.ExtraFields) > 0 {
+					extraKeys := make([]string, 0, len(rule.ExtraFields))
+					for ek := range rule.ExtraFields {
+						extraKeys = append(extraKeys, ek)
 					}
-					if ea {
-						extraApplied = true
-						res.CreatedPaths = append(res.CreatedPaths, ep)
-						managed = addManagedToken(managed, rule.Key+"+"+ek)
+					slices.Sort(extraKeys)
+					for _, ek := range extraKeys {
+						ev := rule.ExtraFields[ek]
+						ep := []string{ek}
+						ea, eErr := SetMapPathIfAbsent(doc, ep, ev)
+						if eErr != nil {
+							return res, eErr
+						}
+						if ea {
+							extraApplied = true
+							res.CreatedPaths = append(res.CreatedPaths, ep)
+							managed = addManagedToken(managed, rule.Key+"+"+ek)
+						}
 					}
 				}
 				if applied || extraApplied {
@@ -415,13 +423,20 @@ func SyncPresetsInMap(
 					}
 					managed = removeManagedToken(managed, rule.Key)
 				}
-				for ek := range rule.ExtraFields {
-					tok := rule.Key + "+" + ek
-					if slices.Contains(managed, tok) {
-						if DeleteMapPath(doc, []string{ek}) {
-							res.Modified = true
+				if len(rule.ExtraFields) > 0 {
+					extraKeys := make([]string, 0, len(rule.ExtraFields))
+					for ek := range rule.ExtraFields {
+						extraKeys = append(extraKeys, ek)
+					}
+					slices.Sort(extraKeys)
+					for _, ek := range extraKeys {
+						tok := rule.Key + "+" + ek
+						if slices.Contains(managed, tok) {
+							if DeleteMapPath(doc, []string{ek}) {
+								res.Modified = true
+							}
+							managed = removeManagedToken(managed, tok)
 						}
-						managed = removeManagedToken(managed, tok)
 					}
 				}
 			}

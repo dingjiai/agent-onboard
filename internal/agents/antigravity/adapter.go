@@ -31,7 +31,6 @@ const (
 	settingsFileName    = "settings.json"
 	onboardingFileName  = "onboarding.json"
 	envFileName         = ".agent-onboard.env"
-	baselineFileName    = "env_baseline.json"
 	oauthTokenFileName  = "antigravity-oauth-token"
 	envKeyAPIKey        = "GEMINI_API_KEY"
 	envKeyBaseURL       = "GOOGLE_GEMINI_BASE_URL"
@@ -41,8 +40,9 @@ const (
 type cliAdapter struct{}
 
 var (
-	_ agent.Adapter     = (*cliAdapter)(nil)
-	_ agent.ModelRanker = (*cliAdapter)(nil)
+	_ agent.Adapter           = (*cliAdapter)(nil)
+	_ agent.ModelRanker       = (*cliAdapter)(nil)
+	_ agent.LaunchEnvProvider = (*cliAdapter)(nil)
 )
 
 // NewCLI returns the first-class Antigravity CLI (agy) target adapter.
@@ -67,8 +67,9 @@ func (a *cliAdapter) Meta() agent.Meta {
 		ManagedSubdir:      ManagedSubdir,
 		InstallSourceLabel: "Antigravity CLI (agy)",
 		Protocol:           provider.ProtocolGeminiGenerateContent,
-		SensitiveFileNames: []string{settingsFileName, envFileName, baselineFileName, oauthTokenFileName},
+		SensitiveFileNames: []string{settingsFileName, envFileName, oauthTokenFileName},
 		SecretEnvVars:      []string{envKeyAPIKey},
+		ConflictEnvVars:    []string{envKeyAPIKey, envKeyBaseURL},
 		SupportsLiveVerify: true,
 	}
 }
@@ -115,7 +116,7 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 			if st, aErr := insp.InspectAuth(); aErr == nil {
 				cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
 				cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
-				cs.Configured = st.State == config.CredAPIKey
+				cs.Configured = st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
 				res.Configured = cs.Configured
 			}
 		}
@@ -163,10 +164,38 @@ func (a *cliAdapter) WrapUpHints(_ *agent.DetectResult, _ *config.WriteResult) a
 		LaunchCommand: BinaryName,
 		SamplePrompt:  "Explain the structure of this repository",
 		ExtraLaunchNotes: []string{i18n.T(
-			"若使用 Google 官方账号登录，与本机 Antigravity 桌面端共享登录态；API Key 模式通过 settings.json 与受管环境变量生效。",
-			"Official Google login shares credentials with the local Antigravity desktop app; API Key mode activates via settings.json and managed environment variables.",
+			"若使用 Google 官方账号登录，与本机 Antigravity 桌面端共享登录态；API Key 模式保存在 .agent-onboard.env 中，从本工具启动工作区时自动注入子进程环境变量。",
+			"Official Google login shares credentials with the local Antigravity desktop app; API Key mode is stored in .agent-onboard.env and injected into the child process when launched from this tool.",
 		)},
 	}
+}
+
+func (a *cliAdapter) LaunchEnv(deps agent.RuntimeDeps) (map[string]string, []string) {
+	dir, err := a.ConfigHome(deps)
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return nil, nil
+	}
+	w := NewWriter(dir)
+	settings, _, _, err := w.readSettings()
+	if err != nil {
+		return nil, nil
+	}
+	prov, _ := settings["modelProvider"].(string)
+	if !strings.EqualFold(strings.TrimSpace(prov), providerValueGemini) {
+		return nil, nil
+	}
+	apiKey, baseURL, exists, err := readManagedEnvFile(w.envPath())
+	if err != nil || !exists || strings.TrimSpace(apiKey) == "" {
+		return nil, nil
+	}
+	extra := map[string]string{envKeyAPIKey: strings.TrimSpace(apiKey)}
+	var unset []string
+	if trimmedURL := strings.TrimSpace(baseURL); trimmedURL != "" {
+		extra[envKeyBaseURL] = trimmedURL
+	} else {
+		unset = append(unset, envKeyBaseURL)
+	}
+	return extra, unset
 }
 
 func (a *cliAdapter) SelectModel(models []string) (string, bool) { return SelectModel(models) }

@@ -17,9 +17,10 @@ import (
 const modulePrefix = "github.com/dingjiai/agent-onboard/"
 
 type boundaryRule struct {
-	id        string
-	packages  []string
-	forbidden []string
+	id           string
+	packages     []string
+	excludeFiles []string
+	forbidden    []string
 }
 
 var siblingPackages = []string{
@@ -60,10 +61,16 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "internal/verify",
 			},
 		},
-		// R3: cfgflow must remain 100% offline with zero network or installer imports.
+		// R3: cfgflow and agent config/platform layers must remain 100% offline with zero network or installer imports.
 		boundaryRule{
-			id:       "R3-cfgflow-offline-only",
-			packages: []string{"internal/cfgflow"},
+			id: "R3-cfgflow-offline-only",
+			packages: []string{
+				"internal/cfgflow",
+				"internal/agents/codex",
+				"internal/agents/claude",
+				"internal/agents/antigravity",
+			},
+			excludeFiles: []string{"adapter.go", "app_adapter.go"},
 			forbidden: []string{
 				"net/http",
 				modulePrefix + "internal/netutil",
@@ -130,8 +137,12 @@ func checkSourceImports(relPkg, filename string, src any, rules []boundaryRule) 
 			continue
 		}
 		pos := fset.Position(imp.Pos())
+		baseName := filepath.Base(filename)
 		for _, rule := range rules {
 			if !slices.Contains(rule.packages, relPkg) {
+				continue
+			}
+			if slices.Contains(rule.excludeFiles, baseName) {
 				continue
 			}
 			if slices.Contains(rule.forbidden, impPath) {

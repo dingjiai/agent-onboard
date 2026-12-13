@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,13 +9,45 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 )
 
+const maxSymlinkHops = 16
+
+func resolveSymlinkTarget(path string) (string, error) {
+	cur := path
+	for range maxSymlinkHops {
+		info, err := os.Lstat(fixLongPlatformPath(cur))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return cur, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return cur, nil
+		}
+		linkTarget, err := os.Readlink(fixLongPlatformPath(cur))
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(linkTarget) {
+			linkTarget = filepath.Join(filepath.Dir(cur), linkTarget)
+		}
+		cur = filepath.Clean(linkTarget)
+	}
+	return "", fmt.Errorf(i18n.T("符号链接层数过多或存在循环引用：%s", "too many symlink levels or circular symlink: %s"), path)
+}
+
 // AtomicWriteFile writes data to a temporary sibling file, syncs it, and atomically replaces path.
-// If mode is 0, it defaults to 0o600.
+// If path is a symlink, it resolves the underlying target (up to 16 hops, supporting dangling links)
+// so dotfiles symlinks are preserved. If mode is 0, it defaults to 0o600.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	if mode == 0 {
 		mode = 0o600
 	}
-	target := fixLongPlatformPath(path)
+	resolved, err := resolveSymlinkTarget(path)
+	if err != nil {
+		return err
+	}
+	target := fixLongPlatformPath(resolved)
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

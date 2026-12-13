@@ -30,7 +30,6 @@ type DirectConfigureOptions struct {
 	AuthMode          string          `json:"auth_mode,omitempty"`
 	AllowInsecureHTTP bool            `json:"allow_insecure_http,omitempty"`
 	Presets           map[string]bool `json:"presets,omitempty"`
-	CatalogModels     []string        `json:"catalog_models,omitempty"`
 }
 
 // TestConfigResult summarizes a two-phase pure in-memory connectivity & live chat probe.
@@ -163,7 +162,7 @@ func (r *Runner) resolveDirectCreds(ctx context.Context, adapter agent.Adapter, 
 					if newErr != nil {
 						return nil, newErr
 					}
-					if curErr != nil || curNorm == "" || !strings.EqualFold(newNorm, curNorm) {
+					if curErr != nil || curNorm == "" || !config.SameOrigin(newNorm, curNorm) {
 						return nil, &ui.UserError{
 							Title: i18n.T("更换接口地址时请重新输入对应的 API Key", "Re-enter API Key when changing Base URL"),
 							Cause: i18n.T("出于安全保护，修改 Base URL 指向新地址时不会自动复用原有 API Key。", "For security, the saved API Key is not reused automatically when switching to a different Base URL."),

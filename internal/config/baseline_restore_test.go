@@ -29,12 +29,12 @@ func TestRestoreFilesTOMLCreatedKeysPrunesEmptyParentsAndPreservesUserKeys(t *te
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{
 				{
-					Key:         "config.toml",
-					TargetPath:  cfgPath,
-					Scope:       config.ScopeConfigHome,
-					OrigExisted: false,
-					NewData:     newData,
-					CreatedKeys: []string{"windows.sandbox"},
+					Key:          "config.toml",
+					TargetPath:   cfgPath,
+					Scope:        config.ScopeConfigHome,
+					OrigExisted:  false,
+					NewData:      newData,
+					CreatedPaths: [][]string{{"windows", "sandbox"}},
 				},
 			},
 		}); err != nil {
@@ -74,12 +74,12 @@ func TestRestoreFilesTOMLCreatedKeysPrunesEmptyParentsAndPreservesUserKeys(t *te
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{
 				{
-					Key:         "config.toml",
-					TargetPath:  cfgPath,
-					Scope:       config.ScopeConfigHome,
-					OrigExisted: false,
-					NewData:     initData,
-					CreatedKeys: []string{"windows.sandbox"},
+					Key:          "config.toml",
+					TargetPath:   cfgPath,
+					Scope:        config.ScopeConfigHome,
+					OrigExisted:  false,
+					NewData:      initData,
+					CreatedPaths: [][]string{{"windows", "sandbox"}},
 				},
 			},
 		}); err != nil {
@@ -131,12 +131,12 @@ func TestRestoreFilesJSONCreatedKeysPrunesEmptyParentMap(t *testing.T) {
 		BackupDir:         backupDir,
 		Files: []config.StagedWrite{
 			{
-				Key:         "settings.json",
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigExisted: false,
-				NewData:     initData,
-				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
+				Key:          "settings.json",
+				TargetPath:   settingsPath,
+				Scope:        config.ScopeConfigHome,
+				OrigExisted:  false,
+				NewData:      initData,
+				CreatedPaths: [][]string{{"env", "CLAUDE_CODE_GIT_BASH_PATH"}},
 			},
 		},
 	}); err != nil {
@@ -179,13 +179,13 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			ClientDisplayName: "Claude Code",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "settings.json",
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    orig,
-				OrigExisted: true,
-				NewData:     updated,
-				CreatedKeys: []string{"model", "env.ANTHROPIC_API_KEY"},
+				Key:          "settings.json",
+				TargetPath:   settingsPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     orig,
+				OrigExisted:  true,
+				NewData:      updated,
+				CreatedPaths: [][]string{{"model"}, {"env", "ANTHROPIC_API_KEY"}},
 			}},
 		}); err != nil {
 			t.Fatalf("CommitFiles failed: %v", err)
@@ -252,13 +252,13 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			ClientDisplayName: "Codex",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "config.toml",
-				TargetPath:  cfgPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origTOML,
-				OrigExisted: true,
-				NewData:     newTOML,
-				CreatedKeys: []string{"model"},
+				Key:          "config.toml",
+				TargetPath:   cfgPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     origTOML,
+				OrigExisted:  true,
+				NewData:      newTOML,
+				CreatedPaths: [][]string{{"model"}},
 			}},
 		}); err != nil {
 			t.Fatalf("CommitFiles failed: %v", err)
@@ -281,7 +281,7 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 		}
 	})
 
-	t.Run("cross-phase CreatedKeys does not claim user-added keys on newly created file", func(t *testing.T) {
+	t.Run("cross-phase CreatedPaths does not claim user-added keys on newly created file", func(t *testing.T) {
 		home := t.TempDir()
 		settingsPath := filepath.Join(home, "settings.json")
 		backupDir := filepath.Join(home, config.BackupDirName)
@@ -293,12 +293,12 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			ClientDisplayName: "Claude Code",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "settings.json",
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigExisted: false,
-				NewData:     phase1,
-				CreatedKeys: []string{"env.CLAUDE_CODE_GIT_BASH_PATH"},
+				Key:          "settings.json",
+				TargetPath:   settingsPath,
+				Scope:        config.ScopeConfigHome,
+				OrigExisted:  false,
+				NewData:      phase1,
+				CreatedPaths: [][]string{{"env", "CLAUDE_CODE_GIT_BASH_PATH"}},
 			}},
 		}); err != nil {
 			t.Fatal(err)
@@ -323,13 +323,13 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			ClientDisplayName: "Claude Code",
 			BackupDir:         backupDir,
 			Files: []config.StagedWrite{{
-				Key:         "settings.json",
-				TargetPath:  settingsPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    withUserModel,
-				OrigExisted: true,
-				NewData:     phase2,
-				CreatedKeys: []string{"env.ANTHROPIC_API_KEY", "model"},
+				Key:          "settings.json",
+				TargetPath:   settingsPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     withUserModel,
+				OrigExisted:  true,
+				NewData:      phase2,
+				CreatedPaths: [][]string{{"env", "ANTHROPIC_API_KEY"}, {"model"}},
 			}},
 		}); err != nil {
 			t.Fatal(err)
@@ -400,4 +400,173 @@ func TestRestorePreExistingFileKeyLevelPreservesAdditionsAndTOMLComments(t *test
 			t.Fatalf("expected empty backupDir removed, err=%v", err)
 		}
 	})
+}
+
+func TestRestoreFilesDottedTOMLTableAndClaudeStateForceSafety(t *testing.T) {
+	t.Run("restores dotted TOML table name cleanly via CreatedPaths", func(t *testing.T) {
+		home := t.TempDir()
+		cfgPath := filepath.Join(home, "config.toml")
+		backupDir := filepath.Join(home, config.BackupDirName)
+
+		orig := []byte("[model_providers.\"api.openai.com\"]\nbase_url = \"https://api.openai.com/v1\"\n")
+		if err := os.WriteFile(cfgPath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		updated, err := config.MarshalTOMLDoc(map[string]any{
+			"model_providers": map[string]any{
+				"api.openai.com": map[string]any{"base_url": "https://relay.example.com/v1"},
+			},
+			"user_extra": true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.CommitFiles(config.CommitRequest{
+			ClientDisplayName: "Codex",
+			BackupDir:         backupDir,
+			Files: []config.StagedWrite{{
+				Key:          "config.toml",
+				TargetPath:   cfgPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     orig,
+				OrigExisted:  true,
+				NewData:      updated,
+				CreatedPaths: [][]string{{"model_providers", "api.openai.com"}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.RestoreFiles(config.RestoreRequest{
+			ClientDisplayName: "Codex",
+			ConfigHome:        home,
+			BackupDir:         backupDir,
+			Force:             false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := config.ParseTOMLDoc(raw, "config.toml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		val, ok, _ := config.GetMapPath(doc, []string{"model_providers", "api.openai.com", "base_url"})
+		if !ok || val != "https://api.openai.com/v1" {
+			t.Fatalf("dotted TOML table not restored properly: val=%v ok=%v doc=%v", val, ok, doc)
+		}
+		if doc["user_extra"] != true {
+			t.Fatalf("expected user_extra preserved: %v", doc)
+		}
+	})
+
+	t.Run("claude.json never whole-file overwritten even with Force=true", func(t *testing.T) {
+		userHome := t.TempDir()
+		cfgHome := filepath.Join(userHome, ".claude")
+		if err := os.MkdirAll(cfgHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(userHome, ".claude.json")
+		backupDir := filepath.Join(cfgHome, config.BackupDirName)
+
+		orig := []byte(`{"customApiKeyResponses":{"approved":["user-existing-tail20"]},"numStartups":1}` + "\n")
+		if err := os.WriteFile(statePath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		written, _ := config.MarshalJSONObject(map[string]any{
+			"hasCompletedOnboarding": true,
+			"customApiKeyResponses":  map[string]any{"approved": []string{"user-existing-tail20", "ao-added-tail20"}},
+			"numStartups":            1,
+		})
+		if _, err := config.CommitFiles(config.CommitRequest{
+			ClientDisplayName: "Claude Code",
+			BackupDir:         backupDir,
+			Files: []config.StagedWrite{{
+				Key:                     ".claude.json",
+				TargetPath:              statePath,
+				Scope:                   config.ScopeUserHome,
+				OrigData:                orig,
+				OrigExisted:             true,
+				NewData:                 written,
+				CreatedPaths:            [][]string{{"hasCompletedOnboarding"}},
+				ApprovedKeyFingerprints: []string{"ao-added-tail20"},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate Claude Code writing oauthAccount, mcpServers, and projects after our write.
+		runtimeUpdated, _ := config.MarshalJSONObject(map[string]any{
+			"hasCompletedOnboarding": true,
+			"customApiKeyResponses":  map[string]any{"approved": []string{"user-existing-tail20", "ao-added-tail20", "later-user-tail20"}},
+			"oauthAccount":           map[string]any{"emailAddress": "dev@example.com"},
+			"mcpServers":             map[string]any{"github": map[string]any{"command": "npx"}},
+			"projects":               map[string]any{"/repo": map[string]any{"hasTrustDialogAccepted": true}},
+		})
+		if err := os.WriteFile(statePath, runtimeUpdated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := config.RestoreFiles(config.RestoreRequest{
+			ClientDisplayName: "Claude Code",
+			ConfigHome:        cfgHome,
+			UserHome:          userHome,
+			BackupDir:         backupDir,
+			Force:             true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, err := config.ParseJSONObject(raw, ".claude.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := obj["hasCompletedOnboarding"]; exists {
+			t.Fatalf("expected hasCompletedOnboarding retracted: %v", obj)
+		}
+		if _, ok := obj["oauthAccount"].(map[string]any); !ok {
+			t.Fatalf("oauthAccount must be preserved even under Force=true: %v", obj)
+		}
+		if _, ok := obj["mcpServers"].(map[string]any); !ok {
+			t.Fatalf("mcpServers must be preserved even under Force=true: %v", obj)
+		}
+		if _, ok := obj["projects"].(map[string]any); !ok {
+			t.Fatalf("projects must be preserved even under Force=true: %v", obj)
+		}
+		approved, ok, _ := config.GetMapPath(obj, []string{"customApiKeyResponses", "approved"})
+		if !ok {
+			t.Fatalf("expected user fingerprints preserved: %v", obj)
+		}
+		slice, _ := approved.([]any)
+		if len(slice) != 2 || slice[0] != "user-existing-tail20" || slice[1] != "later-user-tail20" {
+			t.Fatalf("expected only ao-added-tail20 removed, got %v", slice)
+		}
+	})
+}
+
+func TestSameOrigin(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://api.example.com", "https://api.example.com/v1", true},
+		{"https://API.EXAMPLE.COM:443/v1", "https://api.example.com/v2", true},
+		{"http://localhost:80/a", "http://localhost/b", true},
+		{"http://[::1]:8080/v1", "http://[::1]:8080/v2", true},
+		{"http://api.example.com/v1", "https://api.example.com/v1", false},
+		{"https://api.example.com:8443/v1", "https://api.example.com/v1", false},
+		{"https://a.example.com/v1", "https://b.example.com/v1", false},
+		{"https://user:pass@api.example.com/v1", "https://api.example.com/v1", false},
+		{"", "https://api.example.com", false},
+		{"", "", false},
+		{"api.example.com/v1", "https://api.example.com/v1", false},
+	}
+	for _, tc := range cases {
+		if got := config.SameOrigin(tc.a, tc.b); got != tc.want {
+			t.Errorf("SameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

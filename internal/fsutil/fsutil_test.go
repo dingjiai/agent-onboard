@@ -36,6 +36,57 @@ func TestAtomicWriteAndReplaceFile(t *testing.T) {
 	}
 }
 
+func TestAtomicWriteFilePreservesSymlinkAndDanglingTarget(t *testing.T) {
+	base := t.TempDir()
+	dotfilesDir := filepath.Join(base, "dotfiles")
+	if err := os.MkdirAll(dotfilesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realFile := filepath.Join(dotfilesDir, "config.toml")
+	if err := os.WriteFile(realFile, []byte("old = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(base, "codex")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(cfgDir, "config.toml")
+	if err := os.Symlink(realFile, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable in this environment: %v", err)
+	}
+
+	if err := AtomicWriteFile(linkPath, []byte("new = 2\n"), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile through symlink failed: %v", err)
+	}
+	info, err := os.Lstat(linkPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink to remain intact, mode=%v err=%v", info.Mode(), err)
+	}
+	gotReal, err := os.ReadFile(realFile)
+	if err != nil || string(gotReal) != "new = 2\n" {
+		t.Fatalf("expected underlying dotfiles target updated, got %q err=%v", string(gotReal), err)
+	}
+
+	// Dangling relative symlink pointing into a not-yet-created dotfiles subdir.
+	danglingLink := filepath.Join(cfgDir, "dangling.json")
+	relTarget := filepath.Join("..", "dotfiles", "nested", "settings.json")
+	if err := os.Symlink(relTarget, danglingLink); err != nil {
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+	if err := AtomicWriteFile(danglingLink, []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatalf("AtomicWriteFile through dangling symlink failed: %v", err)
+	}
+	dInfo, err := os.Lstat(danglingLink)
+	if err != nil || dInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected dangling symlink to remain symlink, err=%v", err)
+	}
+	resolvedTarget := filepath.Join(dotfilesDir, "nested", "settings.json")
+	gotDangling, err := os.ReadFile(resolvedTarget)
+	if err != nil || string(gotDangling) != `{"ok":true}` {
+		t.Fatalf("expected dangling target created at %s, got %q err=%v", resolvedTarget, string(gotDangling), err)
+	}
+}
+
 func TestEnsureAndRemoveStrictDescendant(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "ao")

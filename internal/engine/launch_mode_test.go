@@ -4,16 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
-	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/state"
 )
 
 func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
@@ -100,9 +97,9 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	}
 	t.Setenv("OPENAI_API_KEY", "")
 
-	// 4. Uncheck features.memories in oauth mode, then launch in api_key mode -> restores vault profile without resurrecting unchecked preset.
-	if _, err := eng.ApplyPresets(context.Background(), "codex-cli", map[string]bool{"features.memories": false}, true); err != nil {
-		t.Fatalf("ApplyPresets uncheck features.memories: %v", err)
+	// 4. Uncheck project_doc_fallback_filenames in oauth mode, then launch in api_key mode -> restores vault profile without resurrecting unchecked preset.
+	if _, err := eng.ApplyPresets(context.Background(), "codex-cli", map[string]bool{"project_doc_fallback_filenames": false}, true); err != nil {
+		t.Fatalf("ApplyPresets uncheck project_doc_fallback_filenames: %v", err)
 	}
 	daemonStops, launchedCount = 0, 0
 	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "api_key"); err != nil || !switched {
@@ -113,8 +110,8 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	}
 	rawCodexCfg, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	codexDoc, _ := config.ParseTOMLDoc(rawCodexCfg, "config.toml")
-	if _, exists, _ := config.GetMapPath(codexDoc, []string{"features", "memories"}); exists {
-		t.Fatalf("unchecked features.memories must not resurrect on api_key switch: %s", string(rawCodexCfg))
+	if _, exists, _ := config.GetMapPath(codexDoc, []string{"project_doc_fallback_filenames"}); exists {
+		t.Fatalf("unchecked project_doc_fallback_filenames must not resurrect on api_key switch: %s", string(rawCodexCfg))
 	}
 
 	// 5. Launch in api_key mode again when already api_key -> NO switch, NO daemon stop.
@@ -146,87 +143,5 @@ func TestLaunchTargetWithModeAndCodexDaemonStopDiscipline(t *testing.T) {
 	// 7. Verify CodexWriter state stayed clean and isolated inside TempDir.
 	if st, err := codex.NewCodexWriter(codexHome).InspectAuth(); err != nil || st.State != config.CredAPIKey {
 		t.Fatalf("expected isolated Codex CredAPIKey, got st=%+v err=%v", st, err)
-	}
-
-	// 8. End-to-end <= v0.2.11 self-healing on plain official_oauth launch:
-	// seed official_oauth state with legacy windows_wsl_setup_acknowledged=true + features.prefer_mxc=true
-	// (plus active features.memories=true) and managed tokens, then verify LaunchTargetWithMode removes
-	// both retired keys, keeps features.memories=true, clears both tokens, synchronously stops daemon
-	// BEFORE invoking LaunchWorkspaceFn, and launches once.
-	if _, err := eng.ActivateOfficialAuth(context.Background(), "codex-cli"); err != nil {
-		t.Fatalf("ActivateOfficialAuth for self-heal setup: %v", err)
-	}
-	curCfgRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedDoc, err := config.ParseTOMLDoc(curCfgRaw, "config.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SetMapPath(seedDoc, []string{"windows_wsl_setup_acknowledged"}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SetMapPath(seedDoc, []string{"features", "prefer_mxc"}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SetMapPath(seedDoc, []string{"features", "memories"}, true); err != nil {
-		t.Fatal(err)
-	}
-	seedRaw, err := config.MarshalTOMLDoc(seedDoc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), seedRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := state.Load(eng.AppHome, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.SetScopePresetPrefs(catalog.AuthScopeCodex, nil)
-	managed := append(st.ScopeManagedPresets(catalog.AuthScopeCodex), "windows_wsl_setup_acknowledged", "features.prefer_mxc", "features.memories")
-	st.SetScopeManagedPresets(catalog.AuthScopeCodex, managed)
-	if err := state.Save(eng.AppHome, st); err != nil {
-		t.Fatal(err)
-	}
-
-	daemonStops, launchedCount = 0, 0
-	stopsSeenAtLaunch := -1
-	eng.LaunchWorkspaceFn = func(WorkspaceLaunchRequest) error {
-		stopsSeenAtLaunch = daemonStops
-		launchedCount++
-		return nil
-	}
-	if _, switched, err := eng.LaunchTargetWithMode(context.Background(), "codex-cli", "oauth"); err != nil || switched {
-		t.Fatalf("LaunchTargetWithMode(oauth) self-heal: switched=%v err=%v", switched, err)
-	}
-	if daemonStops != 1 || launchedCount != 1 || stopsSeenAtLaunch != 1 {
-		t.Fatalf("expected synchronous daemon stop BEFORE launch: stops=%d launches=%d stopsSeenAtLaunch=%d", daemonStops, launchedCount, stopsSeenAtLaunch)
-	}
-	healedRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	healedDoc, err := config.ParseTOMLDoc(healedRaw, "config.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists, _ := config.GetMapPath(healedDoc, []string{"windows_wsl_setup_acknowledged"}); exists {
-		t.Fatalf("expected windows_wsl_setup_acknowledged removed from config.toml:\n%s", string(healedRaw))
-	}
-	if _, exists, _ := config.GetMapPath(healedDoc, []string{"features", "prefer_mxc"}); exists {
-		t.Fatalf("expected features.prefer_mxc removed from config.toml:\n%s", string(healedRaw))
-	}
-	if v, exists, _ := config.GetMapPath(healedDoc, []string{"features", "memories"}); !exists || v != true {
-		t.Fatalf("expected active features.memories preserved in config.toml, got (%v, %v):\n%s", v, exists, string(healedRaw))
-	}
-	stAfter, err := state.Load(eng.AppHome, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	afterManaged := stAfter.ScopeManagedPresets(catalog.AuthScopeCodex)
-	if slices.Contains(afterManaged, "windows_wsl_setup_acknowledged") || slices.Contains(afterManaged, "features.prefer_mxc") {
-		t.Fatalf("expected retired keys removed from state.json ManagedPresets, got %v", afterManaged)
 	}
 }

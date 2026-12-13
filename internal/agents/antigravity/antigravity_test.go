@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 	t.Run("unconfigured_and_contracts", func(t *testing.T) {
-		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(_, _, _ string, _ bool) error { return nil }))
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
 		w := NewWriter(t.TempDir())
 		if st, err := w.InspectAuth(); err != nil || st.State != config.CredUnconfigured {
 			t.Fatalf("InspectAuth = (%+v, %v), want unconfigured", st, err)
@@ -33,16 +34,24 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 		t.Cleanup(SetTestHooks(
 			func(string) bool { return true },
 			func(k string) (string, bool) { return "AIzaSyStrayEnvKey012345678901234567890", k == envKeyAPIKey },
-			func(_, _, _ string, _ bool) error { return nil },
 		))
-		st, err := NewWriter(t.TempDir()).InspectAuth()
+		dir := t.TempDir()
+		st, err := NewWriter(dir).InspectAuth()
 		if err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
 			t.Fatalf("InspectAuth = (%+v, %v), want official_oauth", st, err)
+		}
+		// Adapter.Detect must also mark OAuth-configured state as Configured=true.
+		det, err := NewCLI().Detect(context.Background(), agent.RuntimeDeps{
+			ConfigHomeOverride: dir,
+			LookToolFn:         func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}, nil)
+		if err != nil || !det.Configured || det.ConfigSnapshot == nil || !det.ConfigSnapshot.Configured {
+			t.Fatalf("expected Detect Configured=true for CredOfficialOAuth, got det=%+v err=%v", det, err)
 		}
 	})
 
 	t.Run("conflict_provider_without_key", func(t *testing.T) {
-		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }, func(_, _, _ string, _ bool) error { return nil }))
+		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }))
 		dir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(dir, settingsFileName), []byte(`{"modelProvider":"gemini"}`), 0o600)
 		st, err := NewWriter(dir).InspectAuth()
@@ -51,12 +60,8 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("write_prepare_and_restore_roundtrip", func(t *testing.T) {
-		var syncCalls []bool
-		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }, func(_, _, _ string, isRestore bool) error {
-			syncCalls = append(syncCalls, isRestore)
-			return nil
-		}))
+	t.Run("write_prepare_launch_env_and_restore_roundtrip", func(t *testing.T) {
+		t.Cleanup(SetTestHooks(func(string) bool { return true }, func(string) (string, bool) { return "", false }))
 		dir := t.TempDir()
 		settingsFile := filepath.Join(dir, settingsFileName)
 		orig := `{"$schema":"https://antigravity.google/schemas/v1/settings.json","colorScheme":"dark"}`
@@ -72,11 +77,31 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 		if cur, err := w.ReadCurrent(); err != nil || cur.BaseURL != "https://gw.example.com" || cur.Model != "gemini-2.5-pro" {
 			t.Fatalf("ReadCurrent = (%+v, %v)", cur, err)
 		}
+		// LaunchEnvProvider returns GEMINI_API_KEY + GOOGLE_GEMINI_BASE_URL when modelProvider=="gemini".
+		envProv, ok := NewCLI().(agent.LaunchEnvProvider)
+		if !ok {
+			t.Fatal("expected cliAdapter to implement agent.LaunchEnvProvider")
+		}
+		extra, unset := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir})
+		if extra[envKeyAPIKey] != "AIzaSyTestAntigravityKey01234567890123" || extra[envKeyBaseURL] != "https://gw.example.com" || len(unset) != 0 {
+			t.Fatalf("LaunchEnv = (extra=%+v, unset=%v)", extra, unset)
+		}
+		// Verbatim save: DefaultBaseURL is also preserved in .agent-onboard.env.
+		if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyTestAntigravityKey01234567890123", BaseURL: DefaultBaseURL}); err != nil {
+			t.Fatalf("Write(default URL): %v", err)
+		}
+		envRaw, _ := os.ReadFile(w.envPath())
+		if !strings.Contains(string(envRaw), DefaultBaseURL) {
+			t.Fatalf("expected DefaultBaseURL saved verbatim in .agent-onboard.env, got:\n%s", string(envRaw))
+		}
 		if prep, err := w.PrepareOfficialLogin(); err != nil || len(prep.WrittenPaths) == 0 {
 			t.Fatalf("PrepareOfficialLogin = (%+v, %v)", prep, err)
 		}
 		if _, err := os.Stat(w.envPath()); !os.IsNotExist(err) {
 			t.Fatalf("expected .agent-onboard.env removed, err=%v", err)
+		}
+		if extraAfter, _ := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir}); len(extraAfter) != 0 {
+			t.Fatalf("expected empty LaunchEnv after PrepareOfficialLogin, got %+v", extraAfter)
 		}
 		var m map[string]any
 		raw, _ := os.ReadFile(settingsFile)
@@ -88,80 +113,10 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 			t.Fatalf("Restore: %v", err)
 		}
 		restored, _ := os.ReadFile(settingsFile)
-		if strings.TrimSpace(string(restored)) != orig || len(syncCalls) < 3 || !syncCalls[len(syncCalls)-1] {
-			t.Fatalf("Restore mismatch: content=%q syncCalls=%v", string(restored), syncCalls)
+		if strings.TrimSpace(string(restored)) != orig {
+			t.Fatalf("Restore mismatch: content=%q", string(restored))
 		}
 	})
-}
-
-func TestSyncBaselineEnvAndUnixRCFence(t *testing.T) {
-	// 1. End-to-end Write -> CommitFiles -> Restore -> RestoreFiles (deletes backupDir) -> baseline env restore.
-	dir := filepath.Join(t.TempDir(), "antigravity-cli")
-	reg, proc, broadcasts := map[string]string{envKeyAPIKey: "AIzaSyOrigUserKey01234567890123456789"}, map[string]string{}, 0
-	ops := envOps{
-		get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
-		set:       func(k, v string) error { reg[k] = v; return nil },
-		del:       func(k string) error { delete(reg, k); return nil },
-		setProc:   func(k, v string) { proc[k] = v },
-		unsetProc: func(k string) { delete(proc, k) },
-		broadcast: func() { broadcasts++ },
-	}
-	origOps := syncEnvOpsHook
-	t.Cleanup(func() { syncEnvOpsHook = origOps })
-	t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, nil))
-	syncEnvOpsHook = &ops
-
-	w := NewWriter(dir)
-	if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyManagedNewKey0123456789012345678", BaseURL: "https://gw.example.com"}); err != nil {
-		t.Fatalf("Write(custom): %v", err)
-	}
-	if reg[envKeyAPIKey] != "AIzaSyManagedNewKey0123456789012345678" || reg[envKeyBaseURL] != "https://gw.example.com" || proc[envKeyAPIKey] == "" || broadcasts != 1 {
-		t.Fatalf("active Write env sync failed: reg=%+v proc=%+v broadcasts=%d", reg, proc, broadcasts)
-	}
-	if _, err := os.Stat(filepath.Join(w.BackupDir(), baselineFileName)); err != nil {
-		t.Fatalf("expected env_baseline.json persisted in backupDir, err=%v", err)
-	}
-
-	// Switching to official default URL clears GOOGLE_GEMINI_BASE_URL.
-	if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyManagedNewKey0123456789012345678", BaseURL: DefaultBaseURL}); err != nil {
-		t.Fatalf("Write(default): %v", err)
-	}
-	if _, hasURL := reg[envKeyBaseURL]; hasURL {
-		t.Fatalf("default URL should clear GOOGLE_GEMINI_BASE_URL: reg=%+v", reg)
-	}
-
-	// Restore deletes backupDir via config.RestoreFiles AND still restores pre-takeover env vars from preloaded baseline.
-	if err := w.Restore(config.RestoreOptions{Force: true}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
-		t.Fatalf("expected backupDir removed by RestoreFiles, err=%v", err)
-	}
-	if reg[envKeyAPIKey] != "AIzaSyOrigUserKey01234567890123456789" {
-		t.Fatalf("expected original GEMINI_API_KEY restored after RestoreFiles deleted backupDir, got reg=%+v", reg)
-	}
-	if _, hasURL := reg[envKeyBaseURL]; hasURL {
-		t.Fatalf("expected GOOGLE_GEMINI_BASE_URL absent after Restore, got reg=%+v", reg)
-	}
-
-	// 2. Unix shell RC secret-free fence round-trip via shared install.SyncUnixRCFence.
-	home := t.TempDir()
-	zshrc := filepath.Join(home, ".zshrc")
-	_ = os.WriteFile(zshrc, []byte("export EDITOR=vim\n"), 0o644)
-	body := `[ -f "$HOME/.gemini/antigravity-cli/.agent-onboard.env" ] && . "$HOME/.gemini/antigravity-cli/.agent-onboard.env"`
-	if err := install.SyncUnixRCFence(home, "darwin", "/bin/zsh", unixRCFenceBegin, unixRCFenceEnd, body); err != nil {
-		t.Fatalf("add RC fence: %v", err)
-	}
-	got, _ := os.ReadFile(zshrc)
-	if !strings.Contains(string(got), unixRCFenceBegin) || strings.Contains(string(got), "AIza") {
-		t.Fatalf("unexpected .zshrc with fence: %q", string(got))
-	}
-	if err := install.SyncUnixRCFence(home, "darwin", "/bin/zsh", unixRCFenceBegin, unixRCFenceEnd, ""); err != nil {
-		t.Fatalf("strip RC fence: %v", err)
-	}
-	if after, _ := os.ReadFile(zshrc); string(after) != "export EDITOR=vim\n" {
-		t.Fatalf(".zshrc after strip = %q", string(after))
-	}
 }
 
 func TestSelectModel(t *testing.T) {
@@ -176,7 +131,7 @@ func TestSelectModel(t *testing.T) {
 }
 
 func TestAntigravityPresetsAndOnboardingBackupRestore(t *testing.T) {
-	restore := SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(string, string, string, bool) error { return nil })
+	restore := SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false })
 	defer restore()
 
 	cfgDir := t.TempDir()
@@ -239,19 +194,7 @@ func TestAntigravityPresetsAndOnboardingBackupRestore(t *testing.T) {
 
 func TestAntigravityNonForceRestoreClearsRoutingKeysAndPrepOfficialLogin(t *testing.T) {
 	t.Run("NoInitialSettingsFile", func(t *testing.T) {
-		reg, proc := map[string]string{}, map[string]string{}
-		ops := envOps{
-			get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
-			set:       func(k, v string) error { reg[k] = v; return nil },
-			del:       func(k string) error { delete(reg, k); return nil },
-			setProc:   func(k, v string) { proc[k] = v },
-			unsetProc: func(k string) { delete(proc, k) },
-			broadcast: func() {},
-		}
-		origOps := syncEnvOpsHook
-		t.Cleanup(func() { syncEnvOpsHook = origOps })
-		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(k string) (string, bool) { v, ok := proc[k]; return v, ok }, nil))
-		syncEnvOpsHook = &ops
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
 
 		dir := t.TempDir()
 		w := NewWriter(dir)
@@ -281,19 +224,7 @@ func TestAntigravityNonForceRestoreClearsRoutingKeysAndPrepOfficialLogin(t *test
 	})
 
 	t.Run("ExistingSettingsPreservesUserKeys", func(t *testing.T) {
-		reg, proc := map[string]string{}, map[string]string{}
-		ops := envOps{
-			get:       func(k string) (string, bool, error) { v, ok := reg[k]; return v, ok, nil },
-			set:       func(k, v string) error { reg[k] = v; return nil },
-			del:       func(k string) error { delete(reg, k); return nil },
-			setProc:   func(k, v string) { proc[k] = v },
-			unsetProc: func(k string) { delete(proc, k) },
-			broadcast: func() {},
-		}
-		origOps := syncEnvOpsHook
-		t.Cleanup(func() { syncEnvOpsHook = origOps })
-		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(k string) (string, bool) { v, ok := proc[k]; return v, ok }, nil))
-		syncEnvOpsHook = &ops
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
 
 		dir := t.TempDir()
 		initSettings := "{\n  \"trustedWorkspaces\": [\"D:\\\\keep\"]\n}\n"
@@ -332,7 +263,7 @@ func TestAntigravityNonForceRestoreClearsRoutingKeysAndPrepOfficialLogin(t *test
 	})
 
 	t.Run("PrepareOfficialLoginRestoresInitialModelProvider", func(t *testing.T) {
-		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }, func(string, string, string, bool) error { return nil }))
+		t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
 
 		dir := t.TempDir()
 		initSettings := "{\n  \"modelProvider\": \"gemini\",\n  \"trustedWorkspaces\": [\"D:\\\\keep\"]\n}\n"

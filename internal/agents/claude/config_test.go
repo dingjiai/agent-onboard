@@ -35,6 +35,7 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 		BaseURL:  "https://api.anthropic-relay.com/v1",
 		APIKey:   fullKey,
 		Model:    "claude-sonnet-4-5",
+		AuthMode: config.AuthModeXAPIKey,
 		TargetOS: "windows",
 	})
 	if err != nil {
@@ -141,9 +142,10 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 	}
 
 	res, err := w.Write(config.WriteOptions{
-		BaseURL: "https://relay.example.com/v1",
-		APIKey:  "sk-ant-new",
-		Model:   "claude-sonnet-4-5",
+		BaseURL:  "https://relay.example.com/v1",
+		APIKey:   "sk-ant-new",
+		Model:    "claude-sonnet-4-5",
+		AuthMode: config.AuthModeXAPIKey,
 	})
 	if err != nil {
 		t.Fatalf("Write: %v", err)
@@ -360,24 +362,19 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	w := NewClaudeWriter(home)
 	w.StatePath = statePath
 
-	// English locale must default language=false, while zh-CN defaults language=true.
-	enItems := w.PresetItems("windows", "en", nil)
-	zhItems := w.PresetItems("windows", "zh-CN", nil)
-	findLang := func(items []config.PresetItem) bool {
-		for _, it := range items {
-			if it.Key == "language" {
-				return it.DefaultOn
-			}
-		}
-		t.Fatalf("language preset not found")
-		return false
+	// DefaultRules now has 6 presets (autoCompactWindow and language removed).
+	items := w.PresetItems("windows", "zh-CN", nil)
+	if len(items) != 6 {
+		t.Fatalf("expected 6 Claude presets, got %d", len(items))
 	}
-	if findLang(enItems) || !findLang(zhItems) {
-		t.Fatalf("expected language default_on en=false zh=true, got en=%v zh=%v", findLang(enItems), findLang(zhItems))
+	for _, it := range items {
+		if it.Key == "language" || it.Key == "autoCompactWindow" {
+			t.Fatalf("removed preset %q must not appear in DefaultRules", it.Key)
+		}
 	}
 
-	// Pre-existing user language="zh-CN" must not be overwritten or deleted on uncheck.
-	if err := os.WriteFile(filepath.Join(home, settingsFileName), []byte("{\"language\":\"zh-CN\"}\n"), 0o600); err != nil {
+	// Pre-existing user showThinkingSummaries=false must not be overwritten or deleted on uncheck.
+	if err := os.WriteFile(filepath.Join(home, settingsFileName), []byte("{\"showThinkingSummaries\":false}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ws := `C:\Users\a.b\my.repo`
@@ -392,25 +389,25 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	}
 	rawSet, _ := os.ReadFile(filepath.Join(home, settingsFileName))
 	setObj, _ := config.ParseJSONObject(rawSet, settingsFileName)
-	if setObj["language"] != "zh-CN" {
-		t.Fatalf("expected user language=zh-CN preserved, got %v", setObj["language"])
+	if setObj["showThinkingSummaries"] != false {
+		t.Fatalf("expected user showThinkingSummaries=false preserved, got %v", setObj["showThinkingSummaries"])
 	}
 
-	// Uncheck language and autoCompactWindow: user language stays, managed autoCompactWindow is removed.
+	// Uncheck showThinkingSummaries and feedbackSurveyRate: user setting stays, managed feedbackSurveyRate is retracted.
 	if _, err := w.ApplyPresets(config.PresetSyncOptions{
 		TargetOS: "windows", Locale: "zh-CN", WorkspaceDir: ws,
-		Prefs:   map[string]bool{"language": false, "autoCompactWindow": false},
+		Prefs:   map[string]bool{"showThinkingSummaries": false, "feedbackSurveyRate": false},
 		Managed: res.ManagedPresets,
 	}); err != nil {
 		t.Fatalf("ApplyPresets retract: %v", err)
 	}
 	rawSet2, _ := os.ReadFile(filepath.Join(home, settingsFileName))
 	setObj2, _ := config.ParseJSONObject(rawSet2, settingsFileName)
-	if setObj2["language"] != "zh-CN" {
-		t.Fatalf("unchecking must not delete user-authored language, got %+v", setObj2)
+	if setObj2["showThinkingSummaries"] != false {
+		t.Fatalf("unchecking must not delete user-authored showThinkingSummaries, got %+v", setObj2)
 	}
-	if _, exists := setObj2["autoCompactWindow"]; exists {
-		t.Fatalf("expected managed autoCompactWindow retracted, got %+v", setObj2)
+	if _, exists := setObj2["feedbackSurveyRate"]; exists {
+		t.Fatalf("expected managed feedbackSurveyRate retracted, got %+v", setObj2)
 	}
 
 	if err := w.Restore(config.RestoreOptions{}); err != nil {
@@ -478,20 +475,20 @@ func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
 			t.Fatalf("must never write deprecated ANTHROPIC_SMALL_FAST_MODEL: %+v", env)
 		}
 
-		// ReadCurrent & InspectAuth collapse auto-fallback slots equal to non-Claude primary model, keeping explicit Haiku.
+		// ReadCurrent & InspectAuth preserve actual slot values verbatim without silently clearing slots equal to Model.
 		cur, err := w.ReadCurrent()
 		if err != nil {
 			t.Fatalf("ReadCurrent: %v", err)
 		}
-		if cur.Model != "gpt-6-luna" || cur.OpusModel != "" || cur.SonnetModel != "" || cur.HaikuModel != "glm-4-flash" {
-			t.Fatalf("ReadCurrent collapse mismatch: %+v", cur)
+		if cur.Model != "gpt-6-luna" || cur.OpusModel != "gpt-6-luna" || cur.SonnetModel != "gpt-6-luna" || cur.HaikuModel != "glm-4-flash" || cur.AuthMode != config.AuthModeBearer {
+			t.Fatalf("ReadCurrent mismatch: %+v", cur)
 		}
 		st, err := w.InspectAuth()
 		if err != nil {
 			t.Fatalf("InspectAuth: %v", err)
 		}
-		if st.Model != "gpt-6-luna" || st.OpusModel != "" || st.SonnetModel != "" || st.HaikuModel != "glm-4-flash" {
-			t.Fatalf("InspectAuth collapse mismatch: %+v", st)
+		if st.Model != "gpt-6-luna" || st.OpusModel != "gpt-6-luna" || st.SonnetModel != "gpt-6-luna" || st.HaikuModel != "glm-4-flash" {
+			t.Fatalf("InspectAuth mismatch: %+v", st)
 		}
 
 		// 2. Switch to native Claude primary model with blank slots -> deletes stale ANTHROPIC_DEFAULT_*_MODEL.

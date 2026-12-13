@@ -354,7 +354,24 @@ func (e *Engine) configuredAgents() []agent.Adapter {
 		if _, dup := seenScope[scope]; dup {
 			continue
 		}
-		if cfg.IsConfigured(a) {
+		if cfg.HasAPIKey(a) {
+			seenScope[scope] = struct{}{}
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (e *Engine) authenticatedAgents() []agent.Adapter {
+	var out []agent.Adapter
+	seenScope := map[string]struct{}{}
+	cfg := e.cfgflowRunner()
+	for _, a := range e.registry().List() {
+		scope := authScopeForAdapter(a)
+		if _, dup := seenScope[scope]; dup {
+			continue
+		}
+		if cfg.HasAnyAuth(a) {
 			seenScope[scope] = struct{}{}
 			out = append(out, a)
 		}
@@ -391,7 +408,8 @@ func (e *Engine) launchRunner() *launch.Runner {
 		desktopFn, homeFn = e.BundlePaths.DesktopDirFn, e.BundlePaths.UserHomeDirFn
 	}
 	return &launch.Runner{
-		UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, TargetOS: e.resolvedTargetOS(), TargetArch: e.resolvedTargetArch(),
+		UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
+		TargetOS: e.resolvedTargetOS(), TargetArch: e.resolvedTargetArch(),
 		PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner, DetectOpts: e.DetectOpts,
 		ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, DesktopDirFn: desktopFn, UserHomeDirFn: homeFn,
 		LaunchWorkspaceFn: e.LaunchWorkspaceFn, LaunchAppFn: e.LaunchAppFn, LoginExecFn: e.LoginExecFn, DaemonStopFn: e.DaemonStopFn,
@@ -545,7 +563,6 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model,
 		OpusModel: req.OpusModel, SonnetModel: req.SonnetModel, HaikuModel: req.HaikuModel,
 		AuthMode: req.AuthMode, WorkspaceDir: wsDir, Presets: req.Presets,
-		CatalogModels: req.CatalogModels,
 	})
 	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
 		e.stopCodexDaemonIfNeeded(ctx, a)
@@ -802,15 +819,4 @@ func (e *Engine) SetWorkspaceDir(dir string) (string, bool, error) {
 		return rErr
 	})
 	return effective, custom, err
-}
-
-// ReadSavedAPIKey retrieves the locally saved API key for targetID (live config or 0600 profile vault)
-// strictly offline for on-demand GUI reveal without emitting any logs.
-func (e *Engine) ReadSavedAPIKey(targetID string) (string, bool, error) {
-	a, err := e.lookupFor(targetID)
-	if err != nil {
-		return "", false, err
-	}
-	key, ok := e.cfgflowRunner().ReadSavedAPIKey(a)
-	return key, ok, nil
 }

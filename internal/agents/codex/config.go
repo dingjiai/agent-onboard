@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -109,7 +108,6 @@ func (w *CodexWriter) OfficialLoginPaths() []string {
 	return []string{
 		filepath.Join(home, configFileName),
 		filepath.Join(home, authFileName),
-		filepath.Join(home, catalogFileName),
 	}
 }
 
@@ -151,45 +149,6 @@ func (w *CodexWriter) PresetItems(targetOS, locale string, prefs map[string]bool
 	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
 }
 
-const (
-	retiredWSLSetupPresetKey  = "windows_wsl_setup_acknowledged"
-	retiredPreferMXCPresetKey = "features.prefer_mxc"
-)
-
-var retiredCodexPresets = []struct {
-	key  string
-	path []string
-}{
-	{key: retiredWSLSetupPresetKey, path: []string{retiredWSLSetupPresetKey}},
-	{key: retiredPreferMXCPresetKey, path: []string{"features", "prefer_mxc"}},
-}
-
-func retireDeprecatedCodexPresets(doc map[string]any, pRes *config.PresetSyncResult) {
-	if pRes == nil || len(pRes.Managed) == 0 {
-		return
-	}
-	var toStrip []string
-	for _, item := range retiredCodexPresets {
-		if !slices.Contains(pRes.Managed, item.key) {
-			continue
-		}
-		if doc != nil && config.DeleteMapPath(doc, item.path) {
-			pRes.Modified = true
-		}
-		toStrip = append(toStrip, item.key)
-	}
-	if len(toStrip) == 0 {
-		return
-	}
-	filtered := make([]string, 0, len(pRes.Managed))
-	for _, tok := range pRes.Managed {
-		if !slices.Contains(toStrip, tok) {
-			filtered = append(filtered, tok)
-		}
-	}
-	pRes.Managed = filtered
-}
-
 func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -208,7 +167,6 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 	if err != nil {
 		return nil, err
 	}
-	retireDeprecatedCodexPresets(doc, &pRes)
 	if !pRes.Modified {
 		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: pRes.Managed}, nil
 	}
@@ -232,44 +190,25 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 	return res, nil
 }
 
-func isManagedCatalogPath(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
-	}
-	base := trimmed
-	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
-		base = base[idx+1:]
-	}
-	return strings.EqualFold(base, catalogFileName)
-}
-
-func canManageCatalogPath(raw string) bool {
-	return strings.TrimSpace(raw) == "" || isManagedCatalogPath(raw)
-}
-
 type mergedCodexTOML struct {
 	configBytes    []byte
-	catalogBytes   []byte
-	deleteCatalog  bool
 	applied        []string
-	createdKeys    []string
 	createdPaths   [][]string
 	managedPresets []string
 }
 
-func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath string) (mergedCodexTOML, error) {
+func mergeConfigTOML(original []byte, opts config.WriteOptions) (mergedCodexTOML, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
 		return mergedCodexTOML{}, err
 	}
 	model := strings.TrimSpace(opts.Model)
-	var createdKeys []string
+	var createdPaths [][]string
 	if model != "" {
 		if err := config.SetMapPath(doc, []string{"model"}, model); err != nil {
 			return mergedCodexTOML{}, err
 		}
-		createdKeys = append(createdKeys, "model")
+		createdPaths = append(createdPaths, []string{"model"})
 	} else {
 		delete(doc, "model")
 	}
@@ -293,37 +232,6 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath s
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
 
-	var (
-		catalogBytes  []byte
-		deleteCatalog bool
-	)
-	rawCatalog := mapStr(doc, "model_catalog_json")
-	if canManageCatalogPath(rawCatalog) {
-		if len(opts.CatalogModels) > 0 {
-			catBytes, catErr := BuildCodexModelCatalogJSON(opts.CatalogModels, model)
-			if catErr != nil {
-				return mergedCodexTOML{}, catErr
-			}
-			if len(catBytes) > 0 {
-				if err := config.SetMapPath(doc, []string{"model_catalog_json"}, absCatalogPath); err != nil {
-					return mergedCodexTOML{}, err
-				}
-				createdKeys = append(createdKeys, "model_catalog_json")
-				catalogBytes = catBytes
-			} else {
-				if isManagedCatalogPath(rawCatalog) {
-					delete(doc, "model_catalog_json")
-				}
-				deleteCatalog = true
-			}
-		} else {
-			if isManagedCatalogPath(rawCatalog) {
-				delete(doc, "model_catalog_json")
-			}
-			deleteCatalog = true
-		}
-	}
-
 	pRes, err := config.SyncPresetsInMap(doc, DefaultRules(), configFileName, config.PresetSyncOptions{
 		TargetOS: strings.TrimSpace(opts.TargetOS), Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
 		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
@@ -331,30 +239,26 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, absCatalogPath s
 	if err != nil {
 		return mergedCodexTOML{}, err
 	}
-	retireDeprecatedCodexPresets(doc, &pRes)
 	out, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
 		return mergedCodexTOML{}, err
 	}
-	createdKeys = append(createdKeys,
-		"model_provider",
-		"model_providers."+CodexProviderID,
+	createdPaths = append(createdPaths,
+		[]string{"model_provider"},
+		[]string{"model_providers", CodexProviderID},
 	)
+	createdPaths = append(createdPaths, pRes.CreatedPaths...)
 	return mergedCodexTOML{
 		configBytes:    out,
-		catalogBytes:   catalogBytes,
-		deleteCatalog:  deleteCatalog,
 		applied:        pRes.Applied,
-		createdKeys:    createdKeys,
-		createdPaths:   pRes.CreatedPaths,
+		createdPaths:   createdPaths,
 		managedPresets: pRes.Managed,
 	}, nil
 }
 
 // Write backs up pre-existing config.toml on first touch (.bak), merges isolated
 // third-party provider settings (experimental_bearer_token + requires_openai_auth=false)
-// and active DefaultRules, and atomically commits config.toml (and optional onboard-models.json)
-// without touching auth.json.
+// and active DefaultRules, and atomically commits config.toml without touching auth.json.
 func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -364,64 +268,30 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	if err != nil {
 		return nil, err
 	}
-	absHome, err := filepath.Abs(home)
-	if err != nil {
-		return nil, err
-	}
 
 	configPath := filepath.Join(home, configFileName)
 	origConfig, configExisted, err := config.ReadOptional(configPath)
 	if err != nil {
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
-	catalogPath := filepath.Join(home, catalogFileName)
-	origCat, catExisted, err := config.ReadOptional(catalogPath)
-	if err != nil {
-		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), catalogFileName, err)
-	}
 
-	absCatalogPath := filepath.Join(absHome, catalogFileName)
-	merged, err := mergeConfigTOML(origConfig, opts, absCatalogPath)
+	merged, err := mergeConfigTOML(origConfig, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	stagedFiles := []config.StagedWrite{
-		{
+	res, err := config.CommitFiles(config.CommitRequest{
+		ClientDisplayName: "Codex",
+		BackupDir:         filepath.Join(home, config.BackupDirName),
+		Files: []config.StagedWrite{{
 			Key:          configFileName,
 			TargetPath:   configPath,
 			Scope:        config.ScopeConfigHome,
 			OrigData:     origConfig,
 			OrigExisted:  configExisted,
 			NewData:      merged.configBytes,
-			CreatedKeys:  merged.createdKeys,
 			CreatedPaths: merged.createdPaths,
-		},
-	}
-	if len(merged.catalogBytes) > 0 {
-		stagedFiles = append(stagedFiles, config.StagedWrite{
-			Key:         catalogFileName,
-			TargetPath:  catalogPath,
-			Scope:       config.ScopeConfigHome,
-			OrigData:    origCat,
-			OrigExisted: catExisted,
-			NewData:     merged.catalogBytes,
-		})
-	} else if merged.deleteCatalog && catExisted {
-		stagedFiles = append(stagedFiles, config.StagedWrite{
-			Key:         catalogFileName,
-			TargetPath:  catalogPath,
-			Scope:       config.ScopeConfigHome,
-			OrigData:    origCat,
-			OrigExisted: true,
-			Delete:      true,
-		})
-	}
-
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files:             stagedFiles,
+		}},
 	})
 	if err != nil {
 		return nil, err
@@ -449,21 +319,20 @@ func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
 const defaultOpenAIBaseURL = "https://api.openai.com/v1"
 
 type codexReadOnlyState struct {
-	configPath        string
-	configExists      bool
-	model             string
-	rawProvider       string
-	baseURL           string
-	effectiveKey      string
-	authJSONKey       string
-	authJSONMode      string
-	authJSONErr       error
-	oauthPresent      bool
-	isolatedAPIKey    bool
-	hasCustomRouting  bool
-	hasManagedCatalog bool
-	prefAuthAPIKey    bool
-	envConflictVars   []string
+	configPath       string
+	configExists     bool
+	model            string
+	rawProvider      string
+	baseURL          string
+	effectiveKey     string
+	authJSONKey      string
+	authJSONMode     string
+	authJSONErr      error
+	oauthPresent     bool
+	isolatedAPIKey   bool
+	hasCustomRouting bool
+	prefAuthAPIKey   bool
+	envConflictVars  []string
 }
 
 func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
@@ -498,7 +367,7 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 		secBaseURL         string
 		bearerToken        string
 		envKeyName         string
-		reqOpenAIAuthFalse bool
+		reqOpenAIAuthFalse = true
 	)
 	if raw, ok, err := config.ReadOptional(st.configPath); err != nil {
 		return st, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
@@ -511,7 +380,6 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 		st.model = mapStr(doc, "model")
 		st.rawProvider = mapStr(doc, "model_provider")
 		st.prefAuthAPIKey = strings.EqualFold(mapStr(doc, "preferred_auth_method"), "apikey")
-		st.hasManagedCatalog = isManagedCatalogPath(mapStr(doc, "model_catalog_json"))
 		topBase = mapStr(doc, "openai_base_url")
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
 			sec := findProviderSection(providers, st.rawProvider)
@@ -529,8 +397,8 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 				bearerToken = mapStr(sec, "experimental_bearer_token")
 				envKeyName = mapStr(sec, "env_key")
 				if v, exists := sec["requires_openai_auth"]; exists {
-					if b, isBool := v.(bool); isBool && !b {
-						reqOpenAIAuthFalse = true
+					if b, isBool := v.(bool); isBool && b {
+						reqOpenAIAuthFalse = false
 					}
 				}
 			}
@@ -581,6 +449,8 @@ func (w *CodexWriter) resolveReadOnlyState() (codexReadOnlyState, error) {
 		st.effectiveKey = bearerToken
 	case envKeyVal != "":
 		st.effectiveKey = envKeyVal
+	case isCustomProvider && envKeyName != "":
+		// Custom provider explicitly declares env_key which is unset; do not fall through to auth.json or global keys.
 	case st.authJSONKey != "":
 		st.effectiveKey = st.authJSONKey
 	case envCodexKey != "":
@@ -714,7 +584,7 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 		return config.AuthStatus{}, ro.authJSONErr
 	}
 	hasKey := ro.effectiveKey != ""
-	hasFileConflict := ro.hasCustomRouting || ro.prefAuthAPIKey || ro.authJSONKey != "" || strings.EqualFold(ro.authJSONMode, "apikey") || ro.hasManagedCatalog
+	hasFileConflict := ro.hasCustomRouting || ro.prefAuthAPIKey || ro.authJSONKey != "" || strings.EqualFold(ro.authJSONMode, "apikey")
 	hasEnvConflict := len(ro.envConflictVars) > 0
 	st := config.AuthStatus{
 		State:         config.CredUnconfigured,
@@ -751,14 +621,9 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	}
 	out := &config.WriteResult{}
 
-	// 1. Clean conflicting third-party routing / preferred_auth_method / managed catalog from config.toml (with .bak backup).
+	// 1. Clean conflicting third-party routing / preferred_auth_method from config.toml (with .bak backup).
 	configPath := filepath.Join(home, configFileName)
 	origConfig, configExisted, err := config.ReadOptional(configPath)
-	if err != nil {
-		return nil, err
-	}
-	catalogPath := filepath.Join(home, catalogFileName)
-	origCat, catExisted, err := config.ReadOptional(catalogPath)
 	if err != nil {
 		return nil, err
 	}
@@ -769,84 +634,70 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		var configDeletedKeys []string
+		var configDeletedPaths [][]string
 		rawProvider := mapStr(doc, "model_provider")
 		if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
 			if config.DeleteMapPath(doc, []string{"model_provider"}) {
-				configDeletedKeys = append(configDeletedKeys, "model_provider")
+				configDeletedPaths = append(configDeletedPaths, []string{"model_provider"})
 			}
 		}
 		if strings.EqualFold(mapStr(doc, "preferred_auth_method"), "apikey") {
 			if config.DeleteMapPath(doc, []string{"preferred_auth_method"}) {
-				configDeletedKeys = append(configDeletedKeys, "preferred_auth_method")
+				configDeletedPaths = append(configDeletedPaths, []string{"preferred_auth_method"})
 			}
 		}
 		if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
 			if config.DeleteMapPath(doc, []string{"openai_base_url"}) {
-				configDeletedKeys = append(configDeletedKeys, "openai_base_url")
+				configDeletedPaths = append(configDeletedPaths, []string{"openai_base_url"})
 			}
 		}
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
-			keys := make([]string, 0, len(providers))
-			for k := range providers {
-				keys = append(keys, k)
-			}
-			for _, k := range keys {
-				if !strings.EqualFold(k, "openai") {
-					if config.DeleteMapPath(doc, []string{"model_providers", k}) {
-						configDeletedKeys = append(configDeletedKeys, "model_providers."+k)
-					}
-					continue
+			if _, hasManagedCustom := providers[CodexProviderID]; hasManagedCustom {
+				if config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) {
+					configDeletedPaths = append(configDeletedPaths, []string{"model_providers", CodexProviderID})
 				}
-				if sec, ok := providers[k].(map[string]any); ok {
-					if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
-						configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".experimental_bearer_token")
+			}
+			// Re-check model_providers (may have been pruned if custom was the sole entry).
+			if providers, ok = doc["model_providers"].(map[string]any); ok {
+				for k, v := range providers {
+					if !strings.EqualFold(k, "openai") {
+						continue
 					}
-					if config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) {
-						configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".env_key")
-					}
-					if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
-						if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
-							configDeletedKeys = append(configDeletedKeys, "model_providers."+k+".base_url")
+					if sec, ok := v.(map[string]any); ok {
+						if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
+							configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "experimental_bearer_token"})
+						}
+						if config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) {
+							configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "env_key"})
+						}
+						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
+							if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
+								configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "base_url"})
+							}
 						}
 					}
 				}
 			}
 		}
-		if isManagedCatalogPath(mapStr(doc, "model_catalog_json")) {
-			if config.DeleteMapPath(doc, []string{"model_catalog_json"}) {
-				configDeletedKeys = append(configDeletedKeys, "model_catalog_json")
-			}
-		}
-		if len(configDeletedKeys) > 0 {
+		if len(configDeletedPaths) > 0 {
 			if config.DeleteMapPath(doc, []string{"model"}) {
-				configDeletedKeys = append(configDeletedKeys, "model")
+				configDeletedPaths = append(configDeletedPaths, []string{"model"})
 			}
 			newConfig, err := config.MarshalTOMLDoc(doc)
 			if err != nil {
 				return nil, err
 			}
 			stagedFiles = append(stagedFiles, config.StagedWrite{
-				Key:         configFileName,
-				TargetPath:  configPath,
-				Scope:       config.ScopeConfigHome,
-				OrigData:    origConfig,
-				OrigExisted: true,
-				NewData:     newConfig,
-				CreatedKeys: configDeletedKeys,
+				Key:          configFileName,
+				TargetPath:   configPath,
+				Scope:        config.ScopeConfigHome,
+				OrigData:     origConfig,
+				OrigExisted:  true,
+				NewData:      newConfig,
+				CreatedPaths: configDeletedPaths,
 			})
 			configCleaned = true
 		}
-	}
-	if catExisted {
-		stagedFiles = append(stagedFiles, config.StagedWrite{
-			Key:         catalogFileName,
-			TargetPath:  catalogPath,
-			Scope:       config.ScopeConfigHome,
-			OrigData:    origCat,
-			OrigExisted: true,
-			Delete:      true,
-		})
 	}
 	if len(stagedFiles) > 0 {
 		res, err := config.CommitFiles(config.CommitRequest{

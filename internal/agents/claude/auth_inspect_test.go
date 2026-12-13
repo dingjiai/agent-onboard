@@ -258,4 +258,28 @@ func TestClaudeInspectAuthStates(t *testing.T) {
 			t.Fatalf("oauthAccount + primaryApiKey: got %+v err=%v, want CredOfficialOAuth", st, err)
 		}
 	})
+
+	t.Run("keychain_hook_and_env_model_and_prepare_official_env_warning", func(t *testing.T) {
+		defer SetKeychainTestHook(func(string) bool { return true })()
+		dir := t.TempDir()
+		w := NewClaudeWriter(dir)
+		w.StatePath = filepath.Join(dir, stateFileName)
+		w.LookupEnv = func(k string) string {
+			switch k {
+			case "ANTHROPIC_MODEL":
+				return "claude-sonnet-4-6"
+			case "ANTHROPIC_API_KEY":
+				return "sk-env-conflict"
+			}
+			return ""
+		}
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredConflict || !st.OAuthPresent || st.Model != "claude-sonnet-4-6" {
+			t.Fatalf("expected keychain OAuth + env conflict + OS ANTHROPIC_MODEL, got st=%+v err=%v", st, err)
+		}
+		prep, err := w.PrepareOfficialLogin()
+		if err != nil || len(prep.Warnings) == 0 || !strings.Contains(prep.Warnings[0], "ANTHROPIC_API_KEY") {
+			t.Fatalf("expected PrepareOfficialLogin env conflict warning even without settings.json, got prep=%+v err=%v", prep, err)
+		}
+	})
 }
