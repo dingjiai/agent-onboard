@@ -203,6 +203,19 @@ func (r *Runner) updateManagedNpmCLI(
 	return res
 }
 
+// CheckSelfUpdate silently checks whether a newer agent-onboard release is available
+// without emitting UI logs. Dev versions always report no update available.
+func (r *Runner) CheckSelfUpdate(ctx context.Context, opts UpdateOptions) (*selfupdate.CheckResult, error) {
+	if selfupdate.IsDevVersion(r.Version) {
+		return &selfupdate.CheckResult{CurrentVersion: r.Version, UpdateAvailable: false}, nil
+	}
+	proxyCfg := r.resolveProxy(ctx)
+	client := r.httpClientFor(0, proxyCfg)
+	cfg := r.buildSelfUpdateConfig(opts, client)
+	cfg.OnNewVersion = nil
+	return selfupdate.Check(ctx, cfg)
+}
+
 // RunUpdate checks or updates the agent-onboard binary itself.
 func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 	run := func() error {

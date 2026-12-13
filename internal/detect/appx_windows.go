@@ -14,10 +14,17 @@ import (
 
 const appModelPackagesSubkey = `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
 
-// DetectAppxPackage performs a fast (<5ms) read-only AppModel registry lookup for
-// an installed Microsoft Store / MSIX package, falling back to Get-AppxPackage only
-// when the AppModel registry key cannot be opened.
-func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageInfo, bool) {
+// DetectAppxPackageFast performs a strictly zero-subprocess (<2ms) read-only
+// AppModel registry lookup for an installed Microsoft Store / MSIX package.
+func DetectAppxPackageFast(opts AppxMatchOptions) (AppxPackageInfo, bool) {
+	info, found, err := detectAppxFromAppModelRegistry(opts)
+	if err != nil {
+		return AppxPackageInfo{}, false
+	}
+	return info, found
+}
+
+func detectAppxFromAppModelRegistry(opts AppxMatchOptions) (AppxPackageInfo, bool, error) {
 	listSubkeys := func() ([]string, error) {
 		k, err := registry.OpenKey(
 			registry.CURRENT_USER,
@@ -37,7 +44,14 @@ func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageI
 			"PackageRootFolder",
 		)
 	}
-	if info, found, err := detectAppxFromAppModel(opts, listSubkeys, readRoot, os.Stat); err == nil {
+	return detectAppxFromAppModel(opts, listSubkeys, readRoot, os.Stat)
+}
+
+// DetectAppxPackage performs a fast (<5ms) read-only AppModel registry lookup for
+// an installed Microsoft Store / MSIX package, falling back to Get-AppxPackage only
+// when the AppModel registry key cannot be opened.
+func DetectAppxPackage(ctx context.Context, opts AppxMatchOptions) (AppxPackageInfo, bool) {
+	if info, found, err := detectAppxFromAppModelRegistry(opts); err == nil {
 		return info, found
 	}
 

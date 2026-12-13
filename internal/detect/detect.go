@@ -611,6 +611,38 @@ func LookTool(ctx context.Context, name string, extraDirs []string, versionArg s
 	return lookToolMatching(ctx, name, extraDirs, versionArg, nil)
 }
 
+// HasToolFast checks whether a runnable binary exists in extraDirs or PATH using
+// filesystem stat only (zero subprocess execution, <1ms).
+func HasToolFast(name string, extraDirs []string) bool {
+	dirs := append([]string{}, extraDirs...)
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		if d := strings.TrimSpace(strings.Trim(strings.TrimSpace(entry), `"`)); d != "" {
+			dirs = append(dirs, d)
+		}
+	}
+	seen := map[string]bool{}
+	for _, bin := range candidateBinaries(name, dirs) {
+		clean := filepath.Clean(bin)
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		info, err := os.Stat(clean)
+		if err != nil || info.IsDir() || (runtime.GOOS != "windows" && info.Mode()&0o111 == 0) {
+			continue
+		}
+		if (info.Size() == 0 && info.Mode().IsRegular()) || isWindowsAppsReparseStubForOS(runtime.GOOS, clean, info) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // LookBestNode searches extraDirs and PATH for the best available Node.js binary,
 // preferring the first binary meeting MinNodeMajor or otherwise the highest major version found.
 func LookBestNode(ctx context.Context, extraDirs []string) (string, string, bool) {

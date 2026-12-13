@@ -3,6 +3,7 @@ package ui
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +16,7 @@ import (
 	"golang.org/x/term"
 )
 
-// Printer handles all terminal interaction and structured Chinese output.
+// Printer handles all terminal interaction and structured CLI output.
 type Printer struct {
 	In               io.Reader
 	Out              io.Writer
@@ -30,9 +31,6 @@ type Printer struct {
 	Logger           *DiagLogger
 
 	justCleared bool
-	cardActive  bool
-	cardTitle   string
-	cardLines   []cardBufLine
 
 	inputMu   sync.Mutex
 	reader    *bufio.Reader
@@ -43,6 +41,8 @@ type Printer struct {
 
 	terminalFDFn   func() (int, bool)
 	readPasswordFn func(fd int) ([]byte, error)
+	makeRawFn      func(fd int) (*term.State, error)
+	restoreTermFn  func(fd int, state *term.State) error
 }
 
 func NewPrinter(in io.Reader, out, errOut io.Writer) *Printer {
@@ -123,7 +123,7 @@ func registerActiveTermRestore(fn func()) func() {
 }
 
 // RestoreActiveTerminalState restores any saved terminal state (e.g. from an
-// interrupted term.ReadPassword call) before forceful process termination.
+// interrupted term.ReadPassword or PromptKey raw read) before forceful process termination.
 func RestoreActiveTerminalState() {
 	activeTermMu.Lock()
 	fn := activeTermRestore
@@ -145,6 +145,20 @@ func (p *Printer) callReadPassword(fd int) ([]byte, error) {
 		defer clearRestore()
 	}
 	return term.ReadPassword(fd)
+}
+
+func (p *Printer) callMakeRaw(fd int) (*term.State, error) {
+	if p.makeRawFn != nil {
+		return p.makeRawFn(fd)
+	}
+	return term.MakeRaw(fd)
+}
+
+func (p *Printer) callRestoreTerm(fd int, st *term.State) error {
+	if p.restoreTermFn != nil {
+		return p.restoreTermFn(fd, st)
+	}
+	return term.Restore(fd, st)
 }
 
 func (p *Printer) RegisterSecret(secret string) {
@@ -191,24 +205,20 @@ func (p *Printer) Banner(title, subtitle string) {
 	secrets := p.Secrets()
 	safeTitle := redact.ScrubLogText(title, secrets...)
 	safeSub := redact.ScrubLogText(subtitle, secrets...)
-	leadNL := !p.consumeJustCleared()
+	prefix := "\n"
+	if p.consumeJustCleared() {
+		prefix = ""
+	}
 	if p.RichStyle() {
-		lines := []cardBufLine{{text: ansiBoldCyn + safeTitle + ansiReset}}
-		if subtitle != "" {
-			lines = append(lines, cardBufLine{text: ansiDim + safeSub + ansiReset})
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, ansiBoldCyn+safeTitle+ansiReset)
+		if safeSub != "" {
+			fmt.Fprintf(p.Out, "  %s\n", ansiDim+safeSub+ansiReset)
 		}
-		renderBox(p.Out, boxSpec{
-			borderColor: ansiCyan,
-			maxOuter:    p.maxBoxOuterWidth(),
-			leadNewline: leadNL,
-			lines:       lines,
-		})
 	} else {
-		fmt.Fprintf(p.Out, "============================================================\n  %s\n", safeTitle)
-		if subtitle != "" {
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, safeTitle)
+		if safeSub != "" {
 			fmt.Fprintf(p.Out, "  %s\n", safeSub)
 		}
-		fmt.Fprintln(p.Out, "============================================================")
 	}
 	p.Logger.logPreScrubbed("banner", safeTitle+" | "+safeSub)
 }
@@ -220,9 +230,9 @@ func (p *Printer) Step(index, total int, title string) {
 		prefix = ""
 	}
 	if p.RichStyle() {
-		fmt.Fprintf(p.Out, "%s%s %s %s\n", prefix, ansiCyan+"╭─"+ansiReset, ansiBoldCyn+header+ansiReset, ansiCyan+p.ruleFill(header, defaultCardRuleWidth)+ansiReset)
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, ansiBoldCyn+header+ansiReset)
 	} else {
-		fmt.Fprintf(p.Out, "%s%s\n", prefix, header)
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, header)
 	}
 	p.Logger.logPreScrubbed("step", header)
 }
@@ -277,6 +287,129 @@ func readLineFromBufio(r *bufio.Reader) (string, error) {
 		return "", io.EOF
 	}
 	return strings.TrimSpace(line), nil
+}
+
+func toLowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+// PromptKey reads a single keypress matching allowed (case-insensitive) without
+// requiring Enter when attached to an interactive raw terminal. When allowEnter
+// is true, Enter/Space returns '\r'. On non-raw or buffered test streams, it
+// smoothly falls back to line reading with up to 3 invalid attempts.
+func (p *Printer) PromptKey(prompt string, allowed string, allowEnter bool) (byte, error) {
+	prompt = p.trimJustClearedLeadingNewline(prompt)
+	allowedLower := strings.ToLower(allowed)
+
+	p.inputMu.Lock()
+	r := p.ensureReaderLocked()
+	fd, isTerm := p.terminalInputFD()
+	if isTerm && r.Buffered() == 0 {
+		if oldState, err := p.callMakeRaw(fd); err == nil {
+			defer p.inputMu.Unlock()
+			var once sync.Once
+			restore := func() {
+				once.Do(func() {
+					_ = p.callRestoreTerm(fd, oldState)
+				})
+			}
+			clearRestore := registerActiveTermRestore(restore)
+			defer func() {
+				clearRestore()
+				restore()
+			}()
+
+			fmt.Fprint(p.Out, prompt)
+			var buf [16]byte
+			for {
+				n, rErr := p.In.Read(buf[:])
+				if n > 0 {
+					ch := buf[0]
+					switch ch {
+					case 0x03: // Ctrl+C
+						clearRestore()
+						restore()
+						fmt.Fprintln(p.Out)
+						return 0, context.Canceled
+					case 0x04, 0x1a: // Ctrl+D / Ctrl+Z
+						clearRestore()
+						restore()
+						fmt.Fprintln(p.Out)
+						return 0, io.EOF
+					case 0x1b, 0x00, 0xe0: // ESC or multi-byte arrow/function key sequence
+						continue
+					}
+					if allowEnter && (ch == '\r' || ch == '\n' || ch == ' ') {
+						clearRestore()
+						restore()
+						fmt.Fprintln(p.Out)
+						return '\r', nil
+					}
+					lower := toLowerASCII(ch)
+					if strings.IndexByte(allowedLower, lower) >= 0 {
+						clearRestore()
+						restore()
+						if ch >= 0x20 && ch <= 0x7e {
+							fmt.Fprintf(p.Out, "%c\n", ch)
+						} else {
+							fmt.Fprintln(p.Out)
+						}
+						return lower, nil
+					}
+					continue
+				}
+				if rErr != nil {
+					clearRestore()
+					restore()
+					return 0, rErr
+				}
+			}
+		}
+	}
+	p.inputMu.Unlock()
+
+	// Non-raw or buffered stream fallback: read by line with QuickEdit restored.
+	defer TemporarilyRestoreQuickEdit()()
+	for attempt := 1; attempt <= 3; attempt++ {
+		fmt.Fprint(p.Out, prompt)
+		p.inputMu.Lock()
+		r = p.ensureReaderLocked()
+		var (
+			line string
+			err  error
+		)
+		if _, termOK := p.terminalInputFD(); termOK && r.Buffered() == 0 {
+			line, err = readLineUnbuffered(p.In)
+		} else {
+			line, err = readLineFromBufio(r)
+		}
+		p.inputMu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if trimmed == "" {
+			if allowEnter {
+				return '\r', nil
+			}
+			if strings.IndexByte(allowedLower, '0') >= 0 {
+				return '0', nil
+			}
+		}
+		if trimmed == "quit" && strings.IndexByte(allowedLower, 'q') >= 0 {
+			return 'q', nil
+		}
+		if len(trimmed) == 1 && strings.IndexByte(allowedLower, trimmed[0]) >= 0 {
+			return trimmed[0], nil
+		}
+		if attempt < 3 {
+			p.Warn(i18n.T("无效选项，请重新输入。", "Invalid option, please try again."))
+		}
+	}
+	return 0, nil
 }
 
 func (p *Printer) PromptLine(prompt string) (string, error) {

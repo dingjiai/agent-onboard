@@ -430,12 +430,12 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 			BadgeStatus: ui.StatusFail,
 		})
 	}
-	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
+	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true})
 
 	e.UI.ClearScreen()
 	e.UI.Menu(
-		i18n.T("卸载与环境管理（按组件单项卸载或全量清理）", "Uninstall & Environment Management"),
-		i18n.T("所有已安装组件均可逐项确认卸载；单项卸载不会删除工具本体", "All installed components can be uninstalled individually; agent-onboard stays installed"),
+		i18n.T("卸载与环境管理", "Uninstall & Cleanup"),
+		i18n.T("单项卸载保留配置，全量清理还原备份", "Single uninstall keeps config; full wipe restores backups"),
 		menuItems,
 	)
 
@@ -444,7 +444,7 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 		return UninstallOptions{}, false, true, false
 	}
 
-	idx, isEOF := e.promptLoginChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(actionChoices)), len(actionChoices))
+	idx, isEOF := e.promptLoginChoice(i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(actionChoices)), len(actionChoices))
 	if isEOF || idx == 0 {
 		return UninstallOptions{}, false, false, isEOF
 	}
@@ -581,6 +581,10 @@ func (e *Engine) ProbeComponent(ctx context.Context, id string) ComponentProbeRe
 	_ = e.ensureDefaults()
 	return e.inspectRunner().ProbeComponent(ctx, id)
 }
+func (e *Engine) InstalledTargetGroupsFast(ctx context.Context) []string {
+	_ = e.ensureDefaults()
+	return e.inspectRunner().InstalledTargetGroupsFast(ctx)
+}
 func (e *Engine) InspectDevice(ctx context.Context) (*DeviceSummary, error) {
 	return e.InspectDeviceWithOptions(ctx, InspectOptions{})
 }
@@ -647,6 +651,10 @@ func (e *Engine) CommitSelfUpdate(staged *selfupdate.StagedUpdate) (res *selfupd
 		res, err = e.setupRunner().CommitSelfUpdate(staged)
 		return err
 	})
+	return
+}
+func (e *Engine) CheckSelfUpdate(ctx context.Context, opts UpdateOptions) (res *selfupdate.CheckResult, err error) {
+	err = e.withDefaults(func() error { res, err = e.setupRunner().CheckSelfUpdate(ctx, opts); return err })
 	return
 }
 func (e *Engine) RunUpdate(ctx context.Context, opts UpdateOptions) error {

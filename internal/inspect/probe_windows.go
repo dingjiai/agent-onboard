@@ -113,6 +113,18 @@ func deriveGitExeCandidates(bashOrGitPath string) []string {
 	return []string{filepath.Join(grandparent, "cmd", "git.exe")}
 }
 
+func hasStoreFallbackFast(componentID string) bool {
+	if componentID != catalog.ComponentCodexApp {
+		return false
+	}
+	for _, cand := range codexAppExeFallbacks() {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func codexAppExeFallbacks() []string {
 	var out []string
 	if base := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); base != "" && filepath.IsAbs(base) {

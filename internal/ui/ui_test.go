@@ -2,8 +2,10 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/redact"
+	"golang.org/x/term"
 )
 
 func TestMain(m *testing.M) {
@@ -349,4 +352,98 @@ func TestRestoreActiveTerminalStateRunsOnceAndClears(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("RestoreActiveTerminalState called restore %d times, want 1", calls)
 	}
+}
+
+type chunkedRawReader struct {
+	chunks [][]byte
+	idx    int
+}
+
+func (r *chunkedRawReader) Read(p []byte) (int, error) {
+	if r.idx >= len(r.chunks) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.chunks[r.idx])
+	r.idx++
+	return n, nil
+}
+
+func TestPromptKeyRawAndLineFallback(t *testing.T) {
+	t.Run("raw mode ignores invalid keys and arrow escape sequence without triggering A", func(t *testing.T) {
+		in := &chunkedRawReader{
+			chunks: [][]byte{
+				{'x'},            // invalid key -> ignored
+				{0x1b, '[', 'A'}, // Up arrow VT sequence -> whole packet ignored, must NOT match 'a'
+				{0x1b},           // standalone ESC -> ignored without blocking
+				{'2'},            // valid key -> matches immediately
+			},
+		}
+		var out, errOut bytes.Buffer
+		var events []string
+		p := NewPrinter(in, &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.terminalFDFn = func() (int, bool) { return 42, true }
+		p.makeRawFn = func(fd int) (*term.State, error) {
+			events = append(events, "makeRaw")
+			return &term.State{}, nil
+		}
+		p.restoreTermFn = func(fd int, _ *term.State) error {
+			events = append(events, "restore")
+			return nil
+		}
+
+		ch, err := p.PromptKey("Select: ", "012a", false)
+		if err != nil || ch != '2' {
+			t.Fatalf("PromptKey = (%q, %v), want ('2', nil)", ch, err)
+		}
+		if len(events) != 2 || events[0] != "makeRaw" || events[1] != "restore" {
+			t.Fatalf("raw lifecycle events = %v, want [makeRaw restore]", events)
+		}
+		if !strings.HasSuffix(out.String(), "2\n") {
+			t.Fatalf("expected echoed '2\\n' in output, got %q", out.String())
+		}
+	})
+
+	t.Run("raw mode Ctrl+C restores terminal before newline and returns context.Canceled", func(t *testing.T) {
+		in := &chunkedRawReader{chunks: [][]byte{{0x03}}}
+		var out, errOut bytes.Buffer
+		restoredBeforeWrite := false
+		restored := false
+		p := NewPrinter(in, &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.terminalFDFn = func() (int, bool) { return 42, true }
+		p.makeRawFn = func(int) (*term.State, error) { return &term.State{}, nil }
+		p.restoreTermFn = func(int, *term.State) error {
+			restored = true
+			restoredBeforeWrite = !strings.HasSuffix(out.String(), "\n")
+			return nil
+		}
+
+		_, err := p.PromptKey("Select: ", "012", false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Ctrl+C error = %v, want context.Canceled", err)
+		}
+		if !restored || !restoredBeforeWrite {
+			t.Fatalf("expected terminal restored before newline write (restored=%v beforeWrite=%v)", restored, restoredBeforeWrite)
+		}
+	})
+
+	t.Run("non-raw line fallback supports case-insensitive keys, quit alias, enter default, and 3-attempt cap", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		p := NewPrinter(strings.NewReader("A\nquit\n\n9\n9\n9\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+
+		if ch, err := p.PromptKey("> ", "01a", false); err != nil || ch != 'a' {
+			t.Fatalf("case-insensitive A = (%q, %v), want ('a', nil)", ch, err)
+		}
+		if ch, err := p.PromptKey("> ", "01q", false); err != nil || ch != 'q' {
+			t.Fatalf("quit alias = (%q, %v), want ('q', nil)", ch, err)
+		}
+		if ch, err := p.PromptKey("> ", "0", true); err != nil || ch != '\r' {
+			t.Fatalf("enter default = (%q, %v), want ('\\r', nil)", ch, err)
+		}
+		if ch, err := p.PromptKey("> ", "01", false); err != nil || ch != 0 {
+			t.Fatalf("3 invalid attempts = (%q, %v), want (0, nil)", ch, err)
+		}
+	})
 }

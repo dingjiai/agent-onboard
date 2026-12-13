@@ -321,3 +321,74 @@ func TestCollectDoctorWithProbesMemoizesLookTool(t *testing.T) {
 		t.Fatalf("expected claude-cli installed in both probes and dets: probe=%+v det=%+v", probes[catalog.ComponentClaudeCLI], dets[catalog.ComponentClaudeCLI])
 	}
 }
+
+func TestInstalledTargetGroupsFastDedupAndMockIsolation(t *testing.T) {
+	t.Run("deduplicates codex-cli and codex-app into single Codex group via mocks", func(t *testing.T) {
+		var lookCalls []string
+		var appxCalls int
+		r := &Runner{
+			Registry: agent.NewRegistry(codex.NewCLI(), codex.NewApp(), claude.NewCLI(), antigravity.NewCLI()),
+			AppHome:  t.TempDir(),
+			DetectAppxFn: func(_ context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				appxCalls++
+				if opts.ExactName == catalog.AppxNameCodexApp {
+					return detect.AppxPackageInfo{PackageName: "OpenAI.Codex", ArchVersion: "1.0.0.0"}, true
+				}
+				return detect.AppxPackageInfo{}, false
+			},
+			DetectOpts: &detect.Options{
+				OSOverride: &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					lookCalls = append(lookCalls, name)
+					if name == "codex" || name == "claude" {
+						return `/mock/` + name, "1.0.0", true
+					}
+					return "", "", false
+				},
+			},
+		}
+
+		got := r.InstalledTargetGroupsFast(context.Background())
+		want := []string{"Codex", "Claude Code"}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("InstalledTargetGroupsFast() = %v, want %v", got, want)
+		}
+		if appxCalls != 1 {
+			t.Fatalf("expected DetectAppxFn called once, got %d", appxCalls)
+		}
+		if len(lookCalls) != 3 {
+			t.Fatalf("expected LookToolFn called 3 times (codex/claude/agy), got %v", lookCalls)
+		}
+	})
+
+	t.Run("zero-subprocess filesystem stat detects fake managed binary without executing it", func(t *testing.T) {
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		binName := "codex"
+		if runtime.GOOS == "windows" {
+			binName = "codex.cmd"
+		}
+		// Write invalid non-executable script content: if a subprocess were spawned, it would fail;
+		// stat-only HasToolFast succeeds without spawning anything.
+		managedBin := filepath.Join(appHome, "agents", "codex-cli", "npm", binName)
+		if err := os.MkdirAll(filepath.Dir(managedBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(managedBin, []byte("not-a-valid-program-must-not-run"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", t.TempDir())
+
+		r := &Runner{
+			Registry: agent.NewRegistry(codex.NewCLI(), claude.NewCLI()),
+			AppHome:  appHome,
+			DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			},
+		}
+		got := r.InstalledTargetGroupsFast(context.Background())
+		if len(got) != 1 || got[0] != "Codex" {
+			t.Fatalf("stat-only InstalledTargetGroupsFast() = %v, want [Codex]", got)
+		}
+	})
+}

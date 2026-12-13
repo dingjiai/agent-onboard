@@ -17,7 +17,7 @@ const (
 	maxRenderDetailRunes = 400
 )
 
-// UserError represents a structured, human-friendly Chinese error.
+// UserError represents a structured, human-friendly error.
 type UserError struct {
 	Code        string
 	Title       string
@@ -71,16 +71,16 @@ func ErrorExitCode(err error) int {
 	return ExitGeneral
 }
 
-// RenderError formats err into a human-friendly Chinese block while redacting secrets.
+// RenderError formats err into a human-friendly block while redacting secrets.
 func RenderError(w io.Writer, err error, secrets ...string) {
 	if err == nil || w == nil {
 		return
 	}
 	rich := isWriterTTY(w) && !isNoColorEnv()
-	renderErrorTo(w, rich, maxBoxOuterForWriter(w), true, err, secrets...)
+	renderErrorTo(w, rich, true, err, secrets...)
 }
 
-// RenderError formats err onto p.Err using the Printer's rich-style, width, and clear-screen state.
+// RenderError formats err onto p.Err using the Printer's rich-style and clear-screen state.
 func (p *Printer) RenderError(err error) {
 	if p == nil || err == nil {
 		return
@@ -89,10 +89,10 @@ func (p *Printer) RenderError(err error) {
 	if w == nil {
 		w = p.Out
 	}
-	renderErrorTo(w, p.RichStyle(), p.maxBoxOuterWidth(), !p.consumeJustCleared(), err, p.Secrets()...)
+	renderErrorTo(w, p.RichStyle(), !p.consumeJustCleared(), err, p.Secrets()...)
 }
 
-func renderErrorTo(w io.Writer, rich bool, maxOuter int, leadNewline bool, err error, secrets ...string) {
+func renderErrorTo(w io.Writer, rich bool, leadNewline bool, err error, secrets ...string) {
 	if err == nil || w == nil {
 		return
 	}
@@ -104,9 +104,9 @@ func renderErrorTo(w io.Writer, rich bool, maxOuter int, leadNewline bool, err e
 	if !errors.As(err, &ue) {
 		msg := redact.ScrubLogText(err.Error(), secrets...)
 		if rich {
-			fmt.Fprintf(w, "%s%s %s\n", prefix, ansiBoldRed+"✗ "+i18n.T("错误", "Error")+ansiReset, msg)
+			fmt.Fprintf(w, "%s  %s %s\n", prefix, ansiBoldRed+"✗ "+i18n.T("错误", "Error")+ansiReset, msg)
 		} else {
-			fmt.Fprintf(w, "%s%s %s\n", prefix, i18n.T("[错误]", "[Error]"), msg)
+			fmt.Fprintf(w, "%s  %s %s\n", prefix, i18n.T("[错误]", "[Error]"), msg)
 		}
 		return
 	}
@@ -114,64 +114,51 @@ func renderErrorTo(w io.Writer, rich bool, maxOuter int, leadNewline bool, err e
 	title := redact.ScrubLogText(ue.Title, secrets...)
 	cause := redact.ScrubLogText(ue.Cause, secrets...)
 	if !rich {
-		fmt.Fprintf(w, "%s%s %s\n", prefix, i18n.T("[失败]", "[Failed]"), title)
+		fmt.Fprintf(w, "%s  %s %s\n", prefix, i18n.T("[失败]", "[Failed]"), title)
 		if cause != "" {
-			fmt.Fprintf(w, "  %s%s\n", i18n.T("原因：", "Cause: "), cause)
+			fmt.Fprintf(w, "    %s%s\n", i18n.T("原因：", "Cause: "), cause)
 		}
 		if ue.Err != nil {
 			if detail := compactErrorDetail(ue.Err.Error(), maxRenderDetailRunes, secrets...); detail != "" && !strings.Contains(cause, detail) {
-				fmt.Fprintf(w, "  %s%s\n", i18n.T("详情：", "Detail: "), detail)
+				fmt.Fprintf(w, "    %s%s\n", i18n.T("详情：", "Detail: "), detail)
 			}
 		}
 		if len(ue.Fix) > 0 {
-			fmt.Fprintf(w, "  %s\n", i18n.T("建议处理：", "Suggested Fix:"))
+			fmt.Fprintf(w, "    %s\n", i18n.T("建议处理：", "Suggested Fix:"))
 			for i, step := range ue.Fix {
-				fmt.Fprintf(w, "    %d. %s\n", i+1, redact.ScrubLogText(step, secrets...))
+				fmt.Fprintf(w, "      %d. %s\n", i+1, redact.ScrubLogText(step, secrets...))
 			}
 		}
 		if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
-			fmt.Fprintf(w, "  %s%s\n", i18n.T("参考文档：", "Docs: "), redact.ScrubLogText(docURL, secrets...))
+			fmt.Fprintf(w, "    %s%s\n", i18n.T("参考文档：", "Docs: "), redact.ScrubLogText(docURL, secrets...))
 		}
 		if fallback := strings.TrimSpace(ue.FallbackURL); fallback != "" {
-			fmt.Fprintf(w, "  %s%s\n", i18n.T("备用入口：", "Fallback: "), redact.ScrubLogText(fallback, secrets...))
+			fmt.Fprintf(w, "    %s%s\n", i18n.T("备用入口：", "Fallback: "), redact.ScrubLogText(fallback, secrets...))
 		}
 		return
 	}
 
-	var lines []cardBufLine
+	fmt.Fprintf(w, "%s  %s\n", prefix, ansiBoldRed+"✗ "+title+ansiReset)
 	if cause != "" {
-		lbl := i18n.T("原因：", "Cause: ")
-		lines = append(lines, cardBufLine{text: ansiDim + lbl + ansiReset + cause, hangIndent: displayWidth(lbl)})
+		fmt.Fprintf(w, "    %s%s\n", ansiDim+i18n.T("原因：", "Cause: ")+ansiReset, cause)
 	}
 	if ue.Err != nil {
 		if detail := compactErrorDetail(ue.Err.Error(), maxRenderDetailRunes, secrets...); detail != "" && !strings.Contains(cause, detail) {
-			lbl := i18n.T("详情：", "Detail: ")
-			lines = append(lines, cardBufLine{text: ansiDim + lbl + detail + ansiReset, hangIndent: displayWidth(lbl)})
+			fmt.Fprintf(w, "    %s\n", ansiDim+i18n.T("详情：", "Detail: ")+detail+ansiReset)
 		}
 	}
 	if len(ue.Fix) > 0 {
-		lines = append(lines, cardBufLine{text: ansiBold + i18n.T("建议处理：", "Suggested Fix:") + ansiReset})
+		fmt.Fprintf(w, "    %s\n", ansiBold+i18n.T("建议处理：", "Suggested Fix:")+ansiReset)
 		for i, step := range ue.Fix {
-			numPrefix := fmt.Sprintf("  %d. ", i+1)
-			lines = append(lines, cardBufLine{text: numPrefix + redact.ScrubLogText(step, secrets...), hangIndent: displayWidth(numPrefix)})
+			fmt.Fprintf(w, "      %d. %s\n", i+1, redact.ScrubLogText(step, secrets...))
 		}
 	}
 	if docURL := strings.TrimSpace(ue.DocURL); docURL != "" {
-		lbl := i18n.T("参考文档：", "Docs: ")
-		lines = append(lines, cardBufLine{text: ansiDim + lbl + ansiReset + redact.ScrubLogText(docURL, secrets...), hangIndent: displayWidth(lbl)})
+		fmt.Fprintf(w, "    %s%s\n", ansiDim+i18n.T("参考文档：", "Docs: ")+ansiReset, redact.ScrubLogText(docURL, secrets...))
 	}
 	if fallback := strings.TrimSpace(ue.FallbackURL); fallback != "" {
-		lbl := i18n.T("备用入口：", "Fallback: ")
-		lines = append(lines, cardBufLine{text: ansiDim + lbl + ansiReset + redact.ScrubLogText(fallback, secrets...), hangIndent: displayWidth(lbl)})
+		fmt.Fprintf(w, "    %s%s\n", ansiDim+i18n.T("备用入口：", "Fallback: ")+ansiReset, redact.ScrubLogText(fallback, secrets...))
 	}
-	renderBox(w, boxSpec{
-		title:       "✗ " + title,
-		titleColor:  ansiBoldRed,
-		borderColor: ansiRed,
-		maxOuter:    maxOuter,
-		leadNewline: leadNewline,
-		lines:       lines,
-	})
 }
 
 func compactErrorDetail(raw string, maxRunes int, secrets ...string) string {

@@ -39,6 +39,21 @@ type OfficialLoginResult struct {
 }
 
 func (e *Engine) promptLoginChoice(prompt string, maxChoice int) (int, bool) {
+	if maxChoice >= 1 && maxChoice <= 9 {
+		var allowed strings.Builder
+		allowed.WriteByte('0')
+		for i := 1; i <= maxChoice; i++ {
+			allowed.WriteByte(byte('0' + i))
+		}
+		ch, err := e.UI.PromptKey(prompt, allowed.String(), false)
+		if err != nil {
+			return 0, true
+		}
+		if ch >= '1' && ch <= byte('0'+maxChoice) {
+			return int(ch - '0'), false
+		}
+		return 0, false
+	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		raw, err := e.UI.PromptLine(prompt)
 		if err != nil {

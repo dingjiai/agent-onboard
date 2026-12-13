@@ -17,6 +17,8 @@ func probeSystemPwsh(_ string) ComponentProbeResult {
 func probeSystemGit(_ context.Context, _ string, _ *state.State) ComponentProbeResult {
 	return ComponentProbeResult{ID: catalog.ComponentGit}
 }
+func hasStoreFallbackFast(_ string) bool { return false }
+
 func probeStoreFallback(componentID string, _ *state.State) ComponentProbeResult {
 	return ComponentProbeResult{ID: componentID}
 }

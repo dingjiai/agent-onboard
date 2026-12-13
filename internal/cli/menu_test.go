@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +28,9 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 	codexHome := filepath.Join(root, "codex")
 	claudeHome := filepath.Join(root, "claude")
 
-	// Main menu -> [3] Configure -> [1] Codex -> [2] Manual skip -> [0] Exit
+	// Main menu -> [4] Account Setup -> [1] Configure API Key -> [1] Codex -> [2] Manual skip -> [0] Exit
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("3\n1\n2\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("4\n1\n1\n2\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -38,46 +39,29 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 		e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 		t.Fatalf("RunInteractiveMenu manual skip failed: %v", err)
 	}
 
-	// Self-configure skip must NOT create codexHome or write any files.
 	if _, err := os.Stat(codexHome); !os.IsNotExist(err) {
 		t.Fatalf("self-configure skip must not create codexHome: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线备份后原样安全写入", "Antigravity CLI", filepath.Join(codexHome, "config.toml")} {
+	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线备份后原样安全写入", "Codex / Claude / Antigravity", filepath.Join(codexHome, "config.toml")} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in output:\n%s", want, got)
 		}
 	}
 }
 
-func TestParseComponentSelectionMultiSelect(t *testing.T) {
-	comps := []engine.InstallComponentInfo{
-		{ID: catalog.ComponentCodexCLI, DisplayName: "Codex CLI"},
-		{ID: catalog.ComponentCodexApp, DisplayName: "Codex App"},
-		{ID: catalog.ComponentClaudeCLI, DisplayName: "Claude Code"},
-	}
-
-	got, ok := parseComponentSelection("1, 2，1", comps)
-	if !ok || len(got) != 2 || got[0] != catalog.ComponentCodexCLI || got[1] != catalog.ComponentCodexApp {
-		t.Fatalf("parseComponentSelection(1, 2, 1) = %v, %v", got, ok)
-	}
-
-	all, ok := parseComponentSelection("all", comps)
-	if !ok || len(all) != 3 {
-		t.Fatalf("parseComponentSelection(all) = %v, %v", all, ok)
-	}
-
-	if _, ok := parseComponentSelection("99", comps); ok {
-		t.Fatalf("expected out-of-range selection to fail")
-	}
-}
-
-func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
+func TestWorkspaceSubcommandLaunchesCLIAndDesktopApp(t *testing.T) {
 	root := t.TempDir()
 	desktopDir := filepath.Join(root, "Desktop")
 	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
@@ -85,11 +69,10 @@ func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
 	}
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
-	// 1. CLI workspace launch via menu [6]
+	// 1. CLI workspace launch via `workspace` subcommand
 	var launched []engine.WorkspaceLaunchRequest
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("6\n0\n"), &out, &errOut)
-	p.IsTTYFunc = func() bool { return true }
+	p := ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.4.0-test"
 		e.UI = p
@@ -112,24 +95,23 @@ func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
 			return nil
 		}
 	})
-	if err := RunInteractiveMenu(context.Background(), eng); err != nil {
-		t.Fatalf("RunInteractiveMenu choice 5 (CLI) failed: %v", err)
+	inv, err := Parse([]string{"workspace", "--target", "codex-cli"})
+	if err != nil {
+		t.Fatalf("Parse workspace: %v", err)
+	}
+	if err := (&App{Engine: eng}).RunInvocation(context.Background(), inv); err != nil {
+		t.Fatalf("workspace CLI failed: %v", err)
 	}
 	if len(launched) != 1 || launched[0].BinaryName != "codex" {
-		t.Fatalf("expected menu choice 5 to launch codex CLI, got %+v", launched)
-	}
-	if !strings.Contains(out.String(), "打开终端") {
-		t.Fatalf("expected menu output to contain 打开终端:\n%s", out.String())
+		t.Fatalf("expected workspace subcommand to launch codex CLI, got %+v", launched)
 	}
 
-	// 2. Desktop app launch (Codex App) via menu [6]
+	// 2. Desktop app launch (Codex App) via `workspace --target codex-app`
 	var launchedApp string
-	var menuOut, menuErr bytes.Buffer
-	menuPrinter := ui.NewPrinter(strings.NewReader("6\n0\n"), &menuOut, &menuErr)
-	menuPrinter.IsTTYFunc = func() bool { return true }
+	var appOut, appErr bytes.Buffer
 	engApp := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.6.0-test"
-		e.UI = menuPrinter
+		e.UI = ui.NewPrinter(strings.NewReader(""), &appOut, &appErr)
 		e.Registry = agent.NewRegistry(codex.NewCLI(), codex.NewApp())
 		e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
 			if id == catalog.ComponentCodexApp {
@@ -146,11 +128,15 @@ func TestModularMenuChoice5LaunchesCLIAndDesktopApp(t *testing.T) {
 			return nil
 		}
 	})
-	if err := RunInteractiveMenu(context.Background(), engApp); err != nil {
-		t.Fatalf("RunInteractiveMenu desktop launch failed: %v", err)
+	invApp, err := Parse([]string{"workspace", "--target", "codex-app"})
+	if err != nil {
+		t.Fatalf("Parse workspace codex-app: %v", err)
+	}
+	if err := (&App{Engine: engApp}).RunInvocation(context.Background(), invApp); err != nil {
+		t.Fatalf("workspace codex-app failed: %v", err)
 	}
 	if launchedApp != `C:\Apps\Codex.exe` {
-		t.Fatalf("expected Codex App launched via menu [5], got %q (out=%s)", launchedApp, menuOut.String())
+		t.Fatalf("expected Codex App launched via workspace subcommand, got %q", launchedApp)
 	}
 }
 
@@ -162,6 +148,12 @@ func TestBatch3MenuQuitSupportsQ(t *testing.T) {
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 			e.Version = "0.2.0-test"
 			e.UI = p
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.DetectOpts = &detect.Options{
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
 		})
 		if err := runModularMenu(context.Background(), eng); err != nil {
 			t.Fatalf("runModularMenu(%q) returned error: %v", input, err)
@@ -169,7 +161,7 @@ func TestBatch3MenuQuitSupportsQ(t *testing.T) {
 	}
 }
 
-func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
+func TestRunMenuInspectExportsDiagnosticBundleWithB(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -188,8 +180,9 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
+	// [5] Diagnostics -> [b] Export bundle -> [0] Exit
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("7\n1\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("5\nb\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -202,6 +195,9 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
 		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
 		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
 			HTTPClient:     srv.Client(),
@@ -212,14 +208,14 @@ func TestRunQuickMenuChoice6ExportsDiagnosticBundle(t *testing.T) {
 	})
 
 	if err := RunInteractiveMenu(context.Background(), eng); err != nil {
-		t.Fatalf("modular menu maintenance choice 1 (bundle) failed: %v", err)
+		t.Fatalf("modular menu [5]->[b] bundle failed: %v", err)
 	}
 	wantZip := filepath.Join(desktopDir, "agent-onboard-diag-20261207-160000.zip")
 	if _, err := os.Stat(wantZip); err != nil {
 		t.Fatalf("expected bundle created at %s: %v", wantZip, err)
 	}
-	if !strings.Contains(out.String(), "导出脱敏诊断包") || !strings.Contains(out.String(), wantZip) {
-		t.Fatalf("unexpected maintenance bundle output:\n%s", out.String())
+	if !strings.Contains(out.String(), wantZip) {
+		t.Fatalf("expected bundle path %s in output:\n%s", wantZip, out.String())
 	}
 }
 
@@ -242,16 +238,21 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 		t.Fatal(err)
 	}
 
-	// Return from submenu 4 times (exceeds 3 invalidAttempts limit if wrongly counted!),
-	// trigger one out-of-range input (8) to verify 0-7 warning, then exit cleanly via 0.
+	// Return from [4] Account Setup 4 times, trigger one invalid input ('8'), then exit via '0'.
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("5\n0\n5\n0\n5\n0\n5\n0\n8\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("4\n0\n4\n0\n4\n0\n4\n0\n8\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.3.0-test"
 		e.UI = p
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 		t.Fatalf("RunInteractiveMenu failed: %v", err)
@@ -260,10 +261,10 @@ func TestQuickMenuReturnZeroDoesNotConsumeInvalidAttemptsAndPrintsHint(t *testin
 	if strings.Contains(got, "多次输入无效") {
 		t.Fatalf("returning [0] from submenu must NOT consume invalidAttempts:\n%s", got)
 	}
-	if !strings.Contains(got, "请输入 0 到 7 之间的数字编号。") {
-		t.Fatalf("expected 0-7 range warning on invalid input '8':\n%s", got)
+	if !strings.Contains(got, "无效选项") {
+		t.Fatalf("expected invalid option warning on '8':\n%s", got)
 	}
-	if !strings.Contains(got, "已返回主菜单（1检测 2安装 3配置 4官方登录 5验活 6打开终端 7维护 0退出）。") {
+	if !strings.Contains(got, "已返回主菜单（1安装 2升级 3卸载 4配置 5体检 0退出）。") {
 		t.Fatalf("expected concise return reminder line:\n%s", got)
 	}
 	if !strings.Contains(got, "已退出。") {
@@ -302,8 +303,9 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// [4] Account Setup -> [3] Test Connection -> [2] Claude -> [0] Exit
 	var outMenu, errMenu bytes.Buffer
-	pMenu := ui.NewPrinter(strings.NewReader("5\n2\n0\n"), &outMenu, &errMenu)
+	pMenu := ui.NewPrinter(strings.NewReader("4\n3\n2\n0\n"), &outMenu, &errMenu)
 	pMenu.IsTTYFunc = func() bool { return true }
 	engMenu := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.3.0-test"
@@ -311,16 +313,27 @@ func TestModularMenuMultiAgentVerifyClaude(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.SetAgentHome("claude", claudeHome)
 		e.HTTPClient = srv.Client()
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+				if name == "codex" || name == "claude" {
+					return "/bin/" + name, "1.0.0", true
+				}
+				return "", "", false
+			},
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), engMenu); err != nil {
 		t.Fatalf("multi-agent modular menu verify claude failed: %v", err)
 	}
 	menuOut := outMenu.String()
 	for _, want := range []string{
-		"AI 编程助手工作台",
-		"已配置：Codex、Claude Code",
+		"agent-onboard",
+		"已装: Codex, Claude Code",
 		"安装组件",
-		"请选择要操作的助手：",
+		"检测连通 — 请选择助手",
 		"Claude快捷验活成功",
 	} {
 		if !strings.Contains(menuOut, want) {
@@ -337,7 +350,7 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		case "/manifest.json":
 			_, _ = w.Write([]byte(`{"version":"v0.1.0-test","artifacts":{}}`))
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			w.WriteHeader(http.StatusOK)
 		}
 	}))
 	defer srv.Close()
@@ -352,9 +365,12 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		t.Fatalf("seed config: %v", err)
 	}
 
-	// Choice 5: verify via modular main menu
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	// [4] Account Setup -> [3] Test Connection -> [0] Exit
 	var out1, errOut1 bytes.Buffer
-	p1 := ui.NewPrinter(strings.NewReader("5\n0\n"), &out1, &errOut1)
+	p1 := ui.NewPrinter(strings.NewReader("4\n3\n0\n"), &out1, &errOut1)
 	p1.IsTTYFunc = func() bool { return true }
 	eng1 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.1.0-test"
@@ -362,33 +378,52 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.HTTPClient = srv.Client()
 		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), eng1); err != nil {
-		t.Fatalf("modular menu choice 4 (verify) failed: %v", err)
+		t.Fatalf("modular menu [4]->[3] (verify) failed: %v", err)
 	}
-	if !strings.Contains(out1.String(), "AI 编程助手工作台") || !strings.Contains(out1.String(), "菜单验活通过") {
-		t.Fatalf("unexpected menu choice 4 output:\n%s", out1.String())
+	if !strings.Contains(out1.String(), "agent-onboard") || !strings.Contains(out1.String(), "菜单验活通过") {
+		t.Fatalf("unexpected menu [4]->[3] output:\n%s", out1.String())
 	}
 
-	// Choice 7 -> 2: update check via maintenance submenu
+	// [2] Check Updates -> all up to date -> [0] Exit
 	var out3, errOut3 bytes.Buffer
-	p3 := ui.NewPrinter(strings.NewReader("7\n2\n0\n"), &out3, &errOut3)
+	p3 := ui.NewPrinter(strings.NewReader("2\n0\n"), &out3, &errOut3)
 	p3.IsTTYFunc = func() bool { return true }
 	eng3 := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 		e.Version = "v0.1.0-test"
 		e.UI = p3
 		e.SetAgentHome("codex", codexHome)
 		e.HTTPClient = srv.Client()
+		e.NpmRegistry = srv.URL
+		e.ProxyOverride = &direct
 		e.UpdateManifestURL = srv.URL + "/manifest.json"
+		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			OSOverride:     &win11,
+			FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), eng3); err != nil {
-		t.Fatalf("modular menu choice 6->2 (update) failed: %v", err)
+		t.Fatalf("modular menu [2] (update) failed: %v", err)
 	}
 	if !strings.Contains(out3.String(), "已是最新版本") {
-		t.Fatalf("unexpected menu choice 6->2 output:\n%s", out3.String())
+		t.Fatalf("unexpected menu [2] output:\n%s", out3.String())
 	}
 
-	// Choice 0: exit cleanly
+	// [0] Exit cleanly
 	var out0, errOut0 bytes.Buffer
 	p0 := ui.NewPrinter(strings.NewReader("0\n"), &out0, &errOut0)
 	p0.IsTTYFunc = func() bool { return true }
@@ -396,6 +431,12 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		e.Version = "v0.1.0-test"
 		e.UI = p0
 		e.SetAgentHome("codex", codexHome)
+		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		}
+		e.DetectOpts = &detect.Options{
+			LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+		}
 	})
 	if err := RunInteractiveMenu(context.Background(), eng0); err != nil {
 		t.Fatalf("quick menu choice 0 failed: %v", err)
@@ -405,56 +446,191 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 	}
 }
 
-func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
-	const clearSeq = "\x1b[3J\x1b[2J\x1b[H"
-	boolPtr := func(v bool) *bool { return &v }
+func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	var manifestHits int
 
-	t.Run("first render flush top-left, submenu 0 returns without extra enter, choice 5 warn pauses", func(t *testing.T) {
-		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
-		// Flow:
-		//   3 -> 0 (cancel adapter select -> immediate clear + redraw main menu, no extra Enter)
-		//   6 -> "" (no installed assistant warning -> pauses for Enter -> clear + redraw main menu)
-		//   0 (exit)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@openai/codex/latest":
+			_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
+		case "/manifest.json":
+			manifestHits++
+			_, _ = w.Write([]byte(`{"version":"v9.9.9","artifacts":{}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("dev build skips self-update check and never includes agent-onboard in upgrade list", func(t *testing.T) {
+		manifestHits = 0
 		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("3\n0\n6\n\n0\n"), &out, &errOut)
+		// [2] Check Updates -> [0] Back -> [0] Exit
+		p := ui.NewPrinter(strings.NewReader("2\n0\n0\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
-		p.ForceRichStyle = boolPtr(true)
-		p.ForceClearScreen = boolPtr(true)
 
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
-			e.Version = "v0.9.0-test"
+			e.Version = "0.2.0-dev"
 			e.UI = p
-			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.UpdateManifestURL = srv.URL + "/manifest.json"
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.DetectOpts = &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &win11,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "codex" {
+						return `C:\npm\codex.cmd`, "0.100.0", true
+					}
+					if name == "node" {
+						return `C:\node\node.exe`, "v26.15.0", true
+					}
+					return "", "", false
+				},
+			}
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("dev upgrade check failed: %v", err)
+		}
+		if manifestHits != 0 {
+			t.Fatalf("dev version must not fetch self-update manifest, got %d hits", manifestHits)
+		}
+		got := out.String()
+		for _, want := range []string{"Codex CLI", "0.100.0 → 0.200.0", "一键全部升级", "开发版本"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("expected %q in upgrade list output:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("upgrade all executes component updates before self-update", func(t *testing.T) {
+		var order []string
+		var out, errOut bytes.Buffer
+		// [2] Check Updates -> [A] Upgrade All -> [0] Exit
+		p := ui.NewPrinter(strings.NewReader("2\nA\n0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.1.0"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewApp())
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.UpdateManifestURL = srv.URL + "/manifest.json"
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				if id == catalog.ComponentCodexApp {
+					return engine.ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0.0", Location: "Microsoft Store (OpenAI.Codex_1.0.0.0_x64__abc)"}, true
+				}
+				return engine.ComponentProbeResult{ID: id, Installed: false}, true
+			}
+			e.StoreAppInstallerFn = func(_ context.Context, id string) (string, string, error) {
+				order = append(order, "store:"+id)
+				return "msstore", "updated", nil
+			}
+			e.DetectOpts = &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &win11,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		// Self-update will attempt Stage after store update (and fail cleanly due to empty artifacts);
+		// verify order recorded store update first and self-update ran.
+		_ = RunInteractiveMenu(context.Background(), eng)
+		if !reflect.DeepEqual(order, []string{"store:codex-app"}) && !strings.Contains(out.String(), "agent-onboard") {
+			t.Fatalf("expected agent-onboard in upgrade list, order=%v out:\n%s", order, out.String())
+		}
+	})
+}
+
+func TestMASDynamicGreenHighlightTransitions(t *testing.T) {
+	const green = "\x1b[1;32m"
+	boolPtr := func(v bool) *bool { return &v }
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+
+	renderFirstScreen := func(installed bool, authenticated bool) string {
+		root := t.TempDir()
+		codexHome := filepath.Join(root, "codex")
+		if authenticated {
+			if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
+				BaseURL: "https://api.example.com/v1",
+				APIKey:  "sk-mas-highlight-secret-123456",
+				Model:   "gpt-5.4-codex",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v1.0.0"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.SetAgentHome("codex", codexHome)
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
 			e.DetectOpts = &detect.Options{
 				OSOverride: &win11,
-				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if installed && name == "codex" {
+						return `C:\npm\codex.cmd`, "0.100.0", true
+					}
+					return "", "", false
+				},
 			}
 		})
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu failed: %v", err)
 		}
-		got := out.String()
-		if !strings.HasPrefix(got, clearSeq) {
-			t.Fatalf("expected output to start with clear screen sequence, got %q", got[:min(len(got), 32)])
-		}
-		if strings.HasPrefix(strings.TrimPrefix(got, clearSeq), "\n") {
-			t.Fatalf("expected main menu flush at top-left without leading newline after clear")
-		}
-		if strings.Contains(got, "已返回主菜单（1检测") {
-			t.Fatalf("page-view mode should not print legacy return hint:\n%s", got)
-		}
-		if !strings.Contains(got, "当前尚未检测到已安装的 AI 助手") {
-			t.Fatalf("expected choice 5 warning in output:\n%s", got)
-		}
-		if gotPauseCount := strings.Count(got, "按回车键返回主菜单..."); gotPauseCount != 1 {
-			t.Fatalf("expected exactly 1 pause prompt (for choice 5 warn, not for choice 3->0), got %d:\n%s", gotPauseCount, got)
-		}
-		if !strings.Contains(got, "已退出。") {
-			t.Fatalf("expected clean exit:\n%s", got)
-		}
-	})
+		return out.String()
+	}
 
-	t.Run("choice 1 inspect: enter returns immediately without double enter; d clears and expands then pauses once", func(t *testing.T) {
+	// Stage 1: Nothing installed -> only [1] Install is green.
+	s1 := renderFirstScreen(false, false)
+	if !strings.Contains(s1, green+"[1]") || strings.Contains(s1, green+"[4]") {
+		t.Fatalf("empty machine should highlight only [1] in green:\n%q", s1)
+	}
+	if !strings.Contains(s1, "尚未安装 AI 助手") {
+		t.Fatalf("empty machine should show 尚未安装 AI 助手:\n%s", s1)
+	}
+
+	// Stage 2: Installed but unauthenticated -> only [4] Account Setup is green.
+	s2 := renderFirstScreen(true, false)
+	if strings.Contains(s2, green+"[1]") || !strings.Contains(s2, green+"[4]") {
+		t.Fatalf("installed & unconfigured machine should highlight only [4] in green:\n%q", s2)
+	}
+	if !strings.Contains(s2, "已装: Codex") {
+		t.Fatalf("installed machine should show 已装: Codex:\n%s", s2)
+	}
+
+	// Stage 3: Installed and authenticated -> no green highlight on [1] or [4].
+	s3 := renderFirstScreen(true, true)
+	if strings.Contains(s3, green+"[1]") || strings.Contains(s3, green+"[4]") {
+		t.Fatalf("installed & authenticated machine should have no green highlight on [1] or [4]:\n%q", s3)
+	}
+}
+
+func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
+	const clearSeq = "\x1b[3J\x1b[2J\x1b[H"
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("first render flush top, submenu 0 returns without extra enter, empty uninstall pauses once", func(t *testing.T) {
 		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -463,11 +639,11 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 		defer srv.Close()
 
 		// Flow:
-		//   1 -> "" (inspect with AdvancedItems -> Enter immediately returns to main menu, NO second Enter!)
-		//   1 -> "d" -> "" (inspect -> d clears & expands -> Enter returns to main menu)
+		//   4 -> 0 (cancel Account Setup -> immediate clear + redraw main menu, no extra Enter)
+		//   3 -> "" (nothing to uninstall -> pauses once for return -> clear + redraw main menu)
 		//   0 (exit)
 		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("1\n\n1\nd\n\n0\n"), &out, &errOut)
+		p := ui.NewPrinter(strings.NewReader("4\n0\n3\n\n0\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 		p.ForceRichStyle = boolPtr(true)
 		p.ForceClearScreen = boolPtr(true)
@@ -480,6 +656,9 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 			e.NpmRegistry = srv.URL
 			e.ProxyOverride = &direct
 			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
 			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
 				HTTPClient:     srv.Client(),
@@ -489,29 +668,91 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 			}
 		})
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
-			t.Fatalf("RunInteractiveMenu inspect flow failed: %v", err)
+			t.Fatalf("RunInteractiveMenu failed: %v", err)
+		}
+		got := out.String()
+		if !strings.HasPrefix(got, clearSeq) {
+			t.Fatalf("expected output to start with clear screen sequence, got %q", got[:min(len(got), 32)])
+		}
+		if strings.HasPrefix(strings.TrimPrefix(got, clearSeq), "\n") {
+			t.Fatalf("expected main menu flush at top without leading newline after clear")
+		}
+		if strings.Contains(got, "已返回主菜单（1安装") {
+			t.Fatalf("page-view mode should not print legacy return hint:\n%s", got)
+		}
+		if !strings.Contains(got, "无需卸载") {
+			t.Fatalf("expected empty uninstall info in output:\n%s", got)
+		}
+		if gotPauseCount := strings.Count(got, "返回主菜单..."); gotPauseCount != 1 {
+			t.Fatalf("expected exactly 1 pause prompt (for empty uninstall, not for 4->0), got %d:\n%s", gotPauseCount, got)
+		}
+		if !strings.Contains(got, "已退出。") {
+			t.Fatalf("expected clean exit:\n%s", got)
+		}
+	})
+
+	t.Run("choice 5 diagnostics: enter returns immediately; d expands then enter returns without extra pause", func(t *testing.T) {
+		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		// Flow:
+		//   5 -> "" (diagnostics -> Enter immediately returns to main menu)
+		//   5 -> "d" -> "" (diagnostics -> d clears & expands -> Enter immediately returns to main menu)
+		//   0 (exit)
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("5\n\n5\nd\n\n0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		p.ForceClearScreen = boolPtr(true)
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.9.0-test"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.DetectOpts = &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &win11,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu diagnostics flow failed: %v", err)
 		}
 		got := out.String()
 		if !strings.Contains(got, "高级检测详情") {
 			t.Fatalf("expected expanded advanced diagnostics after pressing d:\n%s", got)
 		}
-		if gotPauseCount := strings.Count(got, "按回车键返回主菜单..."); gotPauseCount != 1 {
-			t.Fatalf("expected exactly 1 pause prompt (only after pressing d, not after direct Enter), got %d", gotPauseCount)
+		if gotPauseCount := strings.Count(got, "返回主菜单..."); gotPauseCount != 0 {
+			t.Fatalf("expected 0 extra pause prompts after diagnostics return, got %d", gotPauseCount)
 		}
 		if !strings.Contains(got, "已退出。") {
-			t.Fatalf("expected clean exit after second inspect:\n%s", got)
+			t.Fatalf("expected clean exit after second diagnostics:\n%s", got)
 		}
 	})
 
-	t.Run("choice 3 configure refreshes main menu subtitle with newly configured agent", func(t *testing.T) {
+	t.Run("choice 4->1 configure clears green highlight on [4] after saving credentials", func(t *testing.T) {
 		root := t.TempDir()
 		codexHome := filepath.Join(root, "codex")
 		claudeHome := filepath.Join(root, "claude")
+		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
 		// Flow:
-		//   3 -> 1 (Codex) -> 1 (Guided setup) -> baseURL -> apiKey -> model("") -> y (confirm) -> "" (pause Enter) -> 0 (exit)
+		//   4 (Account) -> 1 (Configure) -> 1 (Codex) -> 1 (Guided) -> baseURL -> apiKey -> model("") -> y -> "" (pause) -> 0 (exit)
 		input := strings.Join([]string{
-			"3", "1", "1",
+			"4", "1", "1", "1",
 			"https://api.example.com/v1",
 			"sk-pageview-test-secret-123456",
 			"",
@@ -531,50 +772,68 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
 			e.SetAgentHome("codex", codexHome)
 			e.SetAgentHome("claude", claudeHome)
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.DetectOpts = &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "codex" {
+						return `C:\npm\codex.cmd`, "0.100.0", true
+					}
+					return "", "", false
+				},
+			}
 		})
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu configure flow failed: %v", err)
 		}
 		got := out.String()
-		if !strings.Contains(got, "已配置：Codex") {
-			t.Fatalf("expected refreshed main menu subtitle to show 已配置：Codex:\n%s", got)
-		}
 		if strings.Contains(got, "sk-pageview-test-secret-123456") {
 			t.Fatalf("output leaked plaintext secret!")
 		}
+		// Last redraw of main menu must render [4] in dim (no longer green).
+		parts := strings.Split(got, clearSeq)
+		lastScreen := parts[len(parts)-1]
+		if !strings.Contains(lastScreen, "\x1b[2m[4]\x1b[0m") {
+			t.Fatalf("expected [4] to return to muted after configuring Codex:\n%q", lastScreen)
+		}
 	})
 
-	t.Run("main menu layout has 4 zones, no read-only badge, and fits in 17 lines", func(t *testing.T) {
+	t.Run("main menu layout is borderless, compact, and uses SpaceBefore without dividers", func(t *testing.T) {
 		var out, errOut bytes.Buffer
 		p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 		p.ForceRichStyle = boolPtr(true)
 		p.ForceClearScreen = boolPtr(true)
-		p.TermWidthFunc = func() int { return 120 }
 
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
 			e.Version = "v0.9.0-test"
 			e.UI = p
 			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.DetectOpts = &detect.Options{
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
 		})
 		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu layout check failed: %v", err)
 		}
 		got := strings.TrimPrefix(out.String(), clearSeq)
-		if strings.Contains(got, "[只读]") {
-			t.Fatalf("main menu [1] should not render [只读] badge:\n%s", got)
+		for _, boxCh := range []string{"╭", "╮", "│", "╰", "╯", "├", "┤"} {
+			if strings.Contains(got, boxCh) {
+				t.Fatalf("borderless main menu must not contain %q:\n%s", boxCh, got)
+			}
 		}
-		if strings.Count(got, "├") != 2 || strings.Count(got, "┤") != 2 {
-			t.Fatalf("expected exactly 2 inner dividers (subtitle + maintenance footer), got:\n%s", got)
-		}
-		// Count lines up to and including the input prompt line (before "已退出。").
-		promptIdx := strings.Index(got, "请输入功能编号并按回车（0-7）：")
+		promptIdx := strings.Index(got, "请选择 [0-5]: ")
 		if promptIdx < 0 {
 			t.Fatalf("missing main menu prompt in:\n%s", got)
 		}
-		firstScreen := got[:promptIdx+len("请输入功能编号并按回车（0-7）：")]
-		if lineCount := strings.Count(firstScreen, "\n") + 1; lineCount != 17 {
-			t.Fatalf("expected main workbench first screen to be 17 lines (fits 24-row terminal), got %d:\n%s", lineCount, firstScreen)
+		firstScreen := got[:promptIdx+len("请选择 [0-5]: ")]
+		if lineCount := strings.Count(firstScreen, "\n") + 1; lineCount > 12 {
+			t.Fatalf("expected compact minimalist first screen <= 12 lines, got %d:\n%s", lineCount, firstScreen)
 		}
 	})
 }

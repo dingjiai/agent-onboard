@@ -24,6 +24,101 @@ type ComponentProbeResult struct {
 	BundleVersion   string
 }
 
+// InstalledTargetGroupsFast returns deduplicated display group names of installed
+// AI assistant targets using zero-subprocess filesystem/registry checks (<5ms) while
+// preserving 100% parity with ProbeComponentFn, LookToolFn, and DetectAppxFn test mocks.
+func (r *Runner) InstalledTargetGroupsFast(ctx context.Context) []string {
+	targetOS := r.resolvedTargetOS(nil)
+	seen := map[string]struct{}{}
+	var groups []string
+	for _, a := range r.registry().List() {
+		meta := a.Meta()
+		recipe, hasRecipe := catalog.GetTargetRecipe(meta.ID)
+		if hasRecipe && !recipe.SupportsPlatform(targetOS) {
+			continue
+		}
+		if !r.isTargetInstalledFast(ctx, meta.ID, targetOS) {
+			continue
+		}
+		label := ""
+		if hasRecipe {
+			label = strings.TrimSpace(recipe.GroupName)
+		}
+		if label == "" {
+			label = strings.TrimSpace(strings.TrimSuffix(meta.DisplayName, " CLI"))
+		}
+		if label == "" {
+			label = meta.ID
+		}
+		key := strings.ToLower(label)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		groups = append(groups, label)
+	}
+	return groups
+}
+
+func (r *Runner) isTargetInstalledFast(ctx context.Context, componentID, targetOS string) bool {
+	id := catalog.ResolveAlias(componentID)
+	if r.ProbeComponentFn != nil {
+		if res, handled := r.ProbeComponentFn(ctx, id); handled {
+			return res.Installed
+		}
+	}
+	spec, ok := catalog.GetComponent(id)
+	if !ok || !spec.SupportsPlatform(targetOS) {
+		return false
+	}
+
+	switch spec.Driver {
+	case catalog.DriverNpm:
+		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
+		var extraDirs []string
+		if managedDir != "" {
+			extraDirs = append(extraDirs, managedDir, filepath.Join(managedDir, "bin"))
+		}
+		if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+			_, _, ok := r.DetectOpts.LookToolFn(ctx, spec.BinaryName, extraDirs, "--version")
+			return ok
+		}
+		return detect.HasToolFast(spec.BinaryName, extraDirs)
+
+	case catalog.DriverAntigravity:
+		managedDir := install.ManagedInstallDir(r.AppHome, spec.ManagedSubdir)
+		var extraDirs []string
+		if managedDir != "" {
+			extraDirs = append(extraDirs, managedDir)
+		}
+		extraDirs = append(extraDirs, install.AntigravityDefaultDirs(targetOS)...)
+		if r.DetectOpts != nil && r.DetectOpts.LookToolFn != nil {
+			_, _, ok := r.DetectOpts.LookToolFn(ctx, spec.BinaryName, extraDirs, "--version")
+			return ok
+		}
+		return detect.HasToolFast(spec.BinaryName, extraDirs)
+
+	case catalog.DriverMSStore:
+		if !strings.EqualFold(targetOS, "windows") {
+			return false
+		}
+		appxOpts := detect.AppxMatchOptions{ExactName: spec.AppxPackageName}
+		if spec.ID == catalog.ComponentCodexApp {
+			appxOpts.NameContains = []string{"codex"}
+			appxOpts.ExcludeSubstrings = []string{"runtime"}
+		}
+		if r.DetectAppxFn != nil {
+			_, ok := r.DetectAppxFn(ctx, appxOpts)
+			return ok
+		}
+		if _, ok := detect.DetectAppxPackageFast(appxOpts); ok {
+			return true
+		}
+		return hasStoreFallbackFast(spec.ID)
+	}
+	return false
+}
+
 // ProbeComponent performs managed-first read-only detection for any GlobalCatalog component.
 func (r *Runner) ProbeComponent(ctx context.Context, componentID string) ComponentProbeResult {
 	id := catalog.ResolveAlias(componentID)

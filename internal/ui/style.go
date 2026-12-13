@@ -27,28 +27,8 @@ const (
 	ansiBoldRed = "\x1b[1;31m"
 	ansiBoldWht = "\x1b[1;37m"
 
-	defaultCardRuleWidth = 58
-	defaultBoxMaxOuter   = 120
-	minBoxOuterWidth     = 28
-	minBoxInnerWidth     = 22
-	clearScreenSeq       = "\x1b[3J\x1b[2J\x1b[H"
+	clearScreenSeq = "\x1b[3J\x1b[2J\x1b[H"
 )
-
-type cardBufLine struct {
-	text       string
-	hangIndent int
-	blank      bool
-	divider    bool
-}
-
-type boxSpec struct {
-	title       string
-	titleColor  string
-	borderColor string
-	maxOuter    int
-	leadNewline bool
-	lines       []cardBufLine
-}
 
 type StatusKind string
 
@@ -77,14 +57,13 @@ const (
 )
 
 type MenuItem struct {
-	Key           string
-	Title         string
-	Desc          string
-	Badge         string
-	BadgeStatus   StatusKind
-	Tier          MenuTier
-	SpaceBefore   bool
-	DividerBefore bool
+	Key         string
+	Title       string
+	Desc        string
+	Badge       string
+	BadgeStatus StatusKind
+	Tier        MenuTier
+	SpaceBefore bool
 }
 
 func isNoColorEnv() bool {
@@ -157,27 +136,6 @@ func (p *Printer) trimJustClearedLeadingNewline(s string) string {
 	return strings.TrimPrefix(s, "\n")
 }
 
-func maxBoxOuterForWriter(w io.Writer) int {
-	if f, ok := w.(*os.File); ok {
-		if cols, _, err := term.GetSize(int(f.Fd())); err == nil && cols > 0 {
-			return max(cols-1, minBoxOuterWidth)
-		}
-	}
-	return defaultBoxMaxOuter
-}
-
-func (p *Printer) maxBoxOuterWidth() int {
-	if p != nil && p.TermWidthFunc != nil {
-		if cols := p.TermWidthFunc(); cols > 0 {
-			return max(cols-1, minBoxOuterWidth)
-		}
-	}
-	if p != nil {
-		return maxBoxOuterForWriter(p.Out)
-	}
-	return defaultBoxMaxOuter
-}
-
 func (p *Printer) statusIcon(kind StatusKind) string {
 	if !p.RichStyle() {
 		switch kind {
@@ -228,81 +186,33 @@ func (p *Printer) badgeText(badge string, kind StatusKind) string {
 	return color + "[" + badge + "]" + ansiReset
 }
 
-func (p *Printer) cardBar() string {
-	if !p.RichStyle() {
-		return "  "
-	}
-	return ansiCyan + "│" + ansiReset + "  "
-}
-
-func (p *Printer) ruleFill(title string, totalWidth int) string {
-	if totalWidth <= 0 {
-		totalWidth = defaultCardRuleWidth
-	}
-	return strings.Repeat("─", max(totalWidth-displayWidth(title)-4, 6))
-}
-
 func (p *Printer) CardStart(title string) {
 	safeTitle := redact.ScrubLogText(title, p.Secrets()...)
+	prefix := "\n"
+	if p.consumeJustCleared() {
+		prefix = ""
+	}
 	if p.RichStyle() {
-		p.cardActive = true
-		p.cardTitle = safeTitle
-		p.cardLines = p.cardLines[:0]
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, ansiBoldCyn+safeTitle+ansiReset)
 	} else {
-		prefix := "\n"
-		if p.consumeJustCleared() {
-			prefix = ""
-		}
-		fmt.Fprintf(p.Out, "%s--- %s ---\n", prefix, safeTitle)
+		fmt.Fprintf(p.Out, "%s  %s\n", prefix, safeTitle)
 	}
 	p.Logger.logPreScrubbed("card", safeTitle)
-}
-
-func (p *Printer) appendCardLine(text string, hangIndent int, blank bool) {
-	if p.cardActive {
-		p.cardLines = append(p.cardLines, cardBufLine{text: text, hangIndent: hangIndent, blank: blank})
-		return
-	}
-	if blank {
-		fmt.Fprintf(p.Out, "%s\n", ansiCyan+"│"+ansiReset)
-		return
-	}
-	fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), text)
-}
-
-func (p *Printer) CardDivider() {
-	if p.RichStyle() {
-		if p.cardActive {
-			p.cardLines = append(p.cardLines, cardBufLine{divider: true})
-			return
-		}
-		fmt.Fprintf(p.Out, "%s%s%s\n", ansiCyan+"├"+ansiReset, ansiDim+strings.Repeat("─", defaultCardRuleWidth)+ansiReset, ansiCyan+"┤"+ansiReset)
-		return
-	}
-	fmt.Fprintln(p.Out)
 }
 
 func (p *Printer) CardLine(msg string) {
 	safe := redact.ScrubLogText(msg, p.Secrets()...)
 	if safe == "" {
-		if p.RichStyle() {
-			p.appendCardLine("", 0, true)
-		} else {
-			fmt.Fprintln(p.Out)
-		}
+		fmt.Fprintln(p.Out)
 		return
 	}
-	if p.RichStyle() {
-		p.appendCardLine(safe, 0, false)
-	} else {
-		fmt.Fprintf(p.Out, "  %s\n", safe)
-	}
+	fmt.Fprintf(p.Out, "  %s\n", safe)
 }
 
 func (p *Printer) CardMuted(msg string) {
 	safe := redact.ScrubLogText(msg, p.Secrets()...)
 	if p.RichStyle() {
-		p.appendCardLine(ansiDim+safe+ansiReset, 0, false)
+		fmt.Fprintf(p.Out, "  %s\n", ansiDim+safe+ansiReset)
 	} else {
 		fmt.Fprintf(p.Out, "  %s\n", safe)
 	}
@@ -336,12 +246,11 @@ func (p *Printer) CardRows(rows []CardRow) {
 			case StatusMuted:
 				valStyled = ansiDim + safeVal + ansiReset
 			}
-			line := fmt.Sprintf("%s  %s %s", ansiDim+paddedLabel+ansiReset, icon, valStyled)
+			line := fmt.Sprintf("  %s  %s %s", ansiDim+paddedLabel+ansiReset, icon, valStyled)
 			if safeSub != "" {
 				line += "  " + ansiDim + safeSub + ansiReset
 			}
-			hang := maxLabel + 2 + displayWidth(icon) + 1
-			p.appendCardLine(line, hang, false)
+			fmt.Fprintln(p.Out, line)
 		} else {
 			line := fmt.Sprintf("  %s  %s %s", paddedLabel, icon, safeVal)
 			if safeSub != "" {
@@ -353,44 +262,38 @@ func (p *Printer) CardRows(rows []CardRow) {
 	}
 }
 
-func (p *Printer) CardEnd() {
-	if p.RichStyle() {
-		if !p.cardActive {
-			return
-		}
-		spec := boxSpec{
-			title:       p.cardTitle,
-			titleColor:  ansiBoldCyn,
-			borderColor: ansiCyan,
-			maxOuter:    p.maxBoxOuterWidth(),
-			leadNewline: !p.consumeJustCleared(),
-			lines:       p.cardLines,
-		}
-		p.cardActive = false
-		p.cardTitle = ""
-		p.cardLines = nil
-		renderBox(p.Out, spec)
-	} else {
-		fmt.Fprintln(p.Out, strings.Repeat("-", 44))
-	}
-}
+func (p *Printer) CardEnd() {}
 
 func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
-	p.CardStart(title)
-	if strings.TrimSpace(subtitle) != "" {
-		p.CardMuted(subtitle)
-		p.CardDivider()
-	}
 	secrets := p.Secrets()
+	safeTitle := redact.ScrubLogText(title, secrets...)
+	safeSub := redact.ScrubLogText(strings.TrimSpace(subtitle), secrets...)
+	prefix := "\n"
+	if p.consumeJustCleared() {
+		prefix = ""
+	}
+	if p.RichStyle() {
+		if safeSub != "" {
+			fmt.Fprintf(p.Out, "%s  %s  %s\n\n", prefix, ansiBoldCyn+safeTitle+ansiReset, ansiDim+safeSub+ansiReset)
+		} else {
+			fmt.Fprintf(p.Out, "%s  %s\n\n", prefix, ansiBoldCyn+safeTitle+ansiReset)
+		}
+	} else {
+		if safeSub != "" {
+			fmt.Fprintf(p.Out, "%s  %s  %s\n\n", prefix, safeTitle, safeSub)
+		} else {
+			fmt.Fprintf(p.Out, "%s  %s\n\n", prefix, safeTitle)
+		}
+	}
+	p.Logger.logPreScrubbed("card", safeTitle)
+
 	maxTitle := 0
 	for _, it := range items {
 		maxTitle = max(maxTitle, displayWidth(it.Title))
 	}
 	for _, it := range items {
-		if it.DividerBefore {
-			p.CardDivider()
-		} else if it.SpaceBefore {
-			p.CardLine("")
+		if it.SpaceBefore {
+			fmt.Fprintln(p.Out)
 		}
 
 		rawKey := "[" + redact.ScrubLogText(it.Key, secrets...) + "]"
@@ -432,16 +335,10 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 		}
 		line := keyPart + " " + titlePart
 		if len(extras) > 0 {
-			line += "  " + strings.Join(extras, "  ")
+			line += "   " + strings.Join(extras, "  ")
 		}
-		if p.RichStyle() {
-			hang := displayWidth(rawKey) + 1 + maxTitle + 2
-			p.appendCardLine(line, hang, false)
-		} else {
-			fmt.Fprintf(p.Out, "  %s\n", line)
-		}
+		fmt.Fprintf(p.Out, "  %s\n", line)
 	}
-	p.CardEnd()
 }
 
 func (p *Printer) Muted(msg string) {
@@ -452,90 +349,6 @@ func (p *Printer) Muted(msg string) {
 		fmt.Fprintf(p.Out, "  %s\n", redacted)
 	}
 	p.Logger.logPreScrubbed("info", redacted)
-}
-
-func renderBox(w io.Writer, spec boxSpec) {
-	if w == nil {
-		return
-	}
-	maxOuter := max(spec.maxOuter, minBoxOuterWidth)
-	maxInner := maxOuter - 6
-
-	type outRow struct {
-		text    string
-		width   int
-		blank   bool
-		divider bool
-	}
-	var rows []outRow
-	contentW := 0
-	for _, ln := range spec.lines {
-		if ln.divider {
-			rows = append(rows, outRow{divider: true})
-			continue
-		}
-		if ln.blank {
-			rows = append(rows, outRow{blank: true})
-			continue
-		}
-		for _, wrapped := range wrapANSILine(ln.text, maxInner, ln.hangIndent) {
-			if wrapped == "" {
-				rows = append(rows, outRow{blank: true})
-				continue
-			}
-			lw := displayWidth(wrapped)
-			contentW = max(contentW, lw)
-			rows = append(rows, outRow{text: wrapped, width: lw})
-		}
-	}
-
-	W := min(max(contentW, minBoxInnerWidth), maxInner)
-	title := strings.ReplaceAll(strings.ReplaceAll(spec.title, "\r", ""), "\n", " ")
-	title = strings.ReplaceAll(title, "\t", "  ")
-	tw := displayWidth(title)
-	if title != "" {
-		if tw+6 > maxOuter {
-			title = truncateDisplay(title, max(maxOuter-9, 1)) + "..."
-			tw = displayWidth(title)
-		}
-		W = min(max(W, tw+3), maxInner)
-		if W < tw {
-			W = tw
-		}
-	}
-
-	bc := spec.borderColor
-	if bc == "" {
-		bc = ansiCyan
-	}
-	tc := spec.titleColor
-	if tc == "" {
-		tc = ansiBoldCyn
-	}
-
-	if spec.leadNewline {
-		_, _ = io.WriteString(w, "\n")
-	}
-	if title != "" {
-		ruleLen := max(W-tw+1, 1)
-		fmt.Fprintf(w, "%s %s %s\n", bc+"╭─"+ansiReset, tc+title+ansiReset, bc+strings.Repeat("─", ruleLen)+"╮"+ansiReset)
-	} else {
-		fmt.Fprintf(w, "%s\n", bc+"╭"+strings.Repeat("─", W+4)+"╮"+ansiReset)
-	}
-	leftBar := bc + "│" + ansiReset
-	for _, r := range rows {
-		if r.divider {
-			fmt.Fprintf(w, "%s%s%s\n", bc+"├"+ansiReset, ansiDim+strings.Repeat("─", W+4)+ansiReset, bc+"┤"+ansiReset)
-			continue
-		}
-		if r.blank {
-			fmt.Fprintf(w, "%s%s%s\n", leftBar, strings.Repeat(" ", W+4), leftBar)
-			continue
-		}
-		pad := max(W-r.width, 0)
-		fmt.Fprintf(w, "%s  %s%s  %s\n", leftBar, r.text, strings.Repeat(" ", pad), leftBar)
-	}
-	fmt.Fprintf(w, "%s\n", bc+"╰"+strings.Repeat("─", W+4)+"╯"+ansiReset)
 }
 
 func skipANSICSI(s string, i int) (end int, ok bool) {
@@ -555,110 +368,12 @@ func skipANSICSI(s string, i int) (end int, ok bool) {
 	return i + 1, true
 }
 
-func wrapANSILine(raw string, maxWidth, hangIndent int) []string {
-	if maxWidth < 2 {
-		maxWidth = 2
-	}
-	if hangIndent < 0 {
-		hangIndent = 0
-	}
-	if hangIndent > 0 && maxWidth-hangIndent < 12 {
-		hangIndent = 2
-	}
-	if maxWidth-hangIndent < 2 {
-		hangIndent = 0
-	}
-
-	clean := strings.ReplaceAll(strings.ReplaceAll(raw, "\r", ""), "\t", "  ")
-	logical := strings.Split(clean, "\n")
-	out := make([]string, 0, len(logical))
-
-	for _, seg := range logical {
-		if seg == "" {
-			out = append(out, "")
-			continue
-		}
-		var cur strings.Builder
-		curW := 0
-		activeSGR := ""
-		for i := 0; i < len(seg); {
-			if seg[i] == '\x1b' {
-				if end, ok := skipANSICSI(seg, i); ok {
-					seq := seg[i:end]
-					cur.WriteString(seq)
-					if end > i+2 && seg[end-1] == 'm' {
-						if seq == ansiReset || seq == "\x1b[m" {
-							activeSGR = ""
-						} else {
-							activeSGR += seq
-						}
-					}
-					i = end
-					continue
-				}
-			}
-			r, size := decodeRuneAt(seg, i)
-			rw := runeDisplayWidth(r)
-			if curW > 0 && curW+rw > maxWidth {
-				if activeSGR != "" {
-					cur.WriteString(ansiReset)
-				}
-				out = append(out, cur.String())
-				cur.Reset()
-				if hangIndent > 0 {
-					cur.WriteString(strings.Repeat(" ", hangIndent))
-					curW = hangIndent
-				} else {
-					curW = 0
-				}
-				if activeSGR != "" {
-					cur.WriteString(activeSGR)
-				}
-			}
-			cur.WriteString(seg[i : i+size])
-			curW += rw
-			i += size
-		}
-		if activeSGR != "" {
-			cur.WriteString(ansiReset)
-		}
-		out = append(out, cur.String())
-	}
-	return out
-}
-
 func decodeRuneAt(s string, i int) (rune, int) {
 	r, size := utf8.DecodeRuneInString(s[i:])
 	if size <= 0 {
 		return r, 1
 	}
 	return r, size
-}
-
-func truncateDisplay(s string, maxWidth int) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	w := 0
-	for i := 0; i < len(s); {
-		if s[i] == '\x1b' {
-			if end, ok := skipANSICSI(s, i); ok {
-				b.WriteString(s[i:end])
-				i = end
-				continue
-			}
-		}
-		r, size := decodeRuneAt(s, i)
-		rw := runeDisplayWidth(r)
-		if w+rw > maxWidth {
-			break
-		}
-		b.WriteString(s[i : i+size])
-		w += rw
-		i += size
-	}
-	return b.String()
 }
 
 func runeDisplayWidth(r rune) int {

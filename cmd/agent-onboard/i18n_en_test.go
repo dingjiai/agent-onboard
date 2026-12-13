@@ -72,6 +72,9 @@ func newEnglishTestEngine(t *testing.T, in string, tty bool) (*engine.Engine, *b
 			"codex":  filepath.Join(root, "codex"),
 			"claude": filepath.Join(root, "claude"),
 		},
+		DetectAppxFn: func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+			return detect.AppxPackageInfo{}, false
+		},
 		DetectOpts: &detect.Options{
 			OSOverride:    &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Display: "Windows 11", Supported: true},
 			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true},
@@ -165,13 +168,13 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		assertNoHan(t, "inspect summary render", out.String()+errOut.String())
 	}
 
-	// 4. Interactive main menu first-screen render
+	// 4. Interactive main menu first-screen and submenus ([2] Updates, [4] Account, [5] Diagnostics)
 	{
-		eng, out, errOut := newEnglishTestEngine(t, "0\n", true)
+		eng, out, errOut := newEnglishTestEngine(t, "4\n0\n2\n0\n5\n0\n0\n", true)
 		if err := cli.RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu EN failed: %v", err)
 		}
-		assertNoHan(t, "interactive main menu", out.String()+errOut.String())
+		assertNoHan(t, "interactive main menu & submenus", out.String()+errOut.String())
 	}
 
 	// 5. Install error paths
