@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,29 +24,11 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 	"github.com/dingjiai/agent-onboard/internal/ui"
-	"github.com/dingjiai/agent-onboard/internal/verify"
 )
 
-var (
-	reToolEnv     = regexp.MustCompile(`to the (staging|production|canary) environment`)
-	reToolRetries = regexp.MustCompile(`retry_limit set to (\d+)`)
-)
+var reAuditSecretCode = regexp.MustCompile(`AO-[A-Z0-9]{6}`)
 
-func extractMockToolArgs(prompt string) map[string]any {
-	env := "production"
-	if m := reToolEnv.FindStringSubmatch(prompt); len(m) == 2 {
-		env = m[1]
-	}
-	retries := 3
-	if m := reToolRetries.FindStringSubmatch(prompt); len(m) == 2 {
-		retries = int(m[1][0] - '0')
-	}
-	return map[string]any{
-		"environment": env,
-		"retry_limit": retries,
-		"dry_run":     strings.Contains(prompt, "dry_run must be true"),
-	}
-}
+const mockPelicanSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260"><g><animateTransform attributeName="transform" type="rotate" from="0 100 180" to="360 100 180" dur="1.5s" repeatCount="indefinite"/><circle cx="100" cy="180" r="35" fill="none" stroke="#1e293b" stroke-width="4"/></g></svg>`
 
 func newMockAuditServer(t *testing.T, proto provider.Protocol, wantAuthCheck func(*http.Request) bool, hitCounter *atomic.Int32) *httptest.Server {
 	t.Helper()
@@ -60,63 +43,90 @@ func newMockAuditServer(t *testing.T, proto provider.Protocol, wantAuthCheck fun
 		}
 		raw, _ := io.ReadAll(r.Body)
 		bodyStr := string(raw)
-		isTool := strings.Contains(bodyStr, "extract_deployment_spec")
+		isTool := strings.Contains(bodyStr, "confirm_channel")
 		isPelican := strings.Contains(bodyStr, "pelican riding a bicycle")
-		w.Header().Set("Content-Type", "application/json")
+		code := reAuditSecretCode.FindString(bodyStr)
 
 		switch proto {
 		case provider.ProtocolAnthropicMessages:
+			if isPelican {
+				w.Header().Set("Content-Type", "text/event-stream")
+				chunks := []string{mockPelicanSVG[:80], mockPelicanSVG[80:160], mockPelicanSVG[160:]}
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				for _, ch := range chunks {
+					b, _ := json.Marshal(ch)
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", string(b))
+				}
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":80}}\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
 			if isTool {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"stop_reason": "tool_use",
-					"content":     []map[string]any{{"type": "tool_use", "name": "extract_deployment_spec", "input": extractMockToolArgs(bodyStr)}},
-					"usage":       map[string]any{"input_tokens": 50, "output_tokens": 20},
+					"content":     []map[string]any{{"type": "tool_use", "name": "confirm_channel", "input": map[string]any{"code": code}}},
+					"usage":       map[string]any{"input_tokens": 30, "output_tokens": 12},
 				})
 				return
-			}
-			txt := "<answer>42</answer>"
-			if isPelican {
-				txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="30" cy="70" r="15"/></svg>`
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"stop_reason": "end_turn",
-				"content":     []map[string]any{{"type": "text", "text": txt}},
-				"usage":       map[string]any{"input_tokens": 50, "output_tokens": 20},
+				"content":     []map[string]any{{"type": "text", "text": "OK"}},
+				"usage":       map[string]any{"input_tokens": 20, "output_tokens": 5},
 			})
+
 		case provider.ProtocolGeminiGenerateContent:
-			if isTool {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"functionCall": map[string]any{"name": "extract_deployment_spec", "args": extractMockToolArgs(bodyStr)}}}}}},
-					"usageMetadata": map[string]any{"promptTokenCount": 50, "candidatesTokenCount": 20, "totalTokenCount": 70},
-				})
+			if isPelican {
+				w.Header().Set("Content-Type", "text/event-stream")
+				chunks := []string{mockPelicanSVG[:80], mockPelicanSVG[80:160], mockPelicanSVG[160:]}
+				for i, ch := range chunks {
+					frame := map[string]any{"candidates": []map[string]any{{"content": map[string]any{"parts": []map[string]any{{"text": ch}}}}}}
+					if i == len(chunks)-1 {
+						frame["usageMetadata"] = map[string]any{"promptTokenCount": 30, "candidatesTokenCount": 80, "totalTokenCount": 110}
+					}
+					b, _ := json.Marshal(frame)
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", string(b))
+				}
 				return
 			}
-			txt := "<answer>42</answer>"
-			if isPelican {
-				txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="30" cy="70" r="15"/></svg>`
+			w.Header().Set("Content-Type", "application/json")
+			if isTool {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"functionCall": map[string]any{"name": "confirm_channel", "args": map[string]any{"code": code}}}}}}},
+					"usageMetadata": map[string]any{"promptTokenCount": 30, "candidatesTokenCount": 12, "totalTokenCount": 42},
+				})
+				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"text": txt}}}}},
-				"usageMetadata": map[string]any{"promptTokenCount": 50, "candidatesTokenCount": 20, "totalTokenCount": 70},
+				"candidates":    []map[string]any{{"finishReason": "STOP", "content": map[string]any{"parts": []map[string]any{{"text": "OK"}}}}},
+				"usageMetadata": map[string]any{"promptTokenCount": 20, "candidatesTokenCount": 5, "totalTokenCount": 25},
 			})
+
 		default:
-			if isTool {
-				argBytes, _ := json.Marshal(extractMockToolArgs(bodyStr))
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"status": "completed",
-					"output": []map[string]any{{"type": "function_call", "name": "extract_deployment_spec", "arguments": string(argBytes)}},
-					"usage":  map[string]any{"input_tokens": 50, "output_tokens": 20, "total_tokens": 70},
-				})
+			if isPelican {
+				w.Header().Set("Content-Type", "text/event-stream")
+				chunks := []string{mockPelicanSVG[:80], mockPelicanSVG[80:160], mockPelicanSVG[160:]}
+				for _, ch := range chunks {
+					b, _ := json.Marshal(ch)
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":%s}\n\n", string(b))
+				}
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":30,\"output_tokens\":80,\"total_tokens\":110}}}\n\n")
 				return
 			}
-			txt := "<answer>42</answer>"
-			if isPelican {
-				txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="30" cy="70" r="15"/></svg>`
+			w.Header().Set("Content-Type", "application/json")
+			if isTool {
+				argBytes, _ := json.Marshal(map[string]any{"code": code})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "completed",
+					"output": []map[string]any{{"type": "function_call", "name": "confirm_channel", "arguments": string(argBytes)}},
+					"usage":  map[string]any{"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+				})
+				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "completed",
-				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
-				"usage":  map[string]any{"input_tokens": 50, "output_tokens": 20, "total_tokens": 70},
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
+				"usage":  map[string]any{"input_tokens": 20, "output_tokens": 5, "total_tokens": 25},
 			})
 		}
 	}))
@@ -163,11 +173,11 @@ func TestAuditModelDirectCredentialsSecurityAndProtocols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AuditModelDirect with saved profile failed: %v", err)
 		}
-		if hits.Load() == 0 || !rep.ToolProtocolOK || !rep.PelicanValid || rep.Score <= 0 {
-			t.Fatalf("unexpected audit report: hits=%d toolOK=%v pelican=%v score=%d", hits.Load(), rep.ToolProtocolOK, rep.PelicanValid, rep.Score)
+		if hits.Load() == 0 || !rep.SystemToolOK || !rep.PelicanValid || !rep.PelicanAnimated {
+			t.Fatalf("unexpected audit report: hits=%d sysTool=%v pelican=%v anim=%v", hits.Load(), rep.SystemToolOK, rep.PelicanValid, rep.PelicanAnimated)
 		}
-		if strings.Contains(logBuf.String(), savedKey) {
-			t.Fatalf("saved API key leaked into UI logs")
+		if strings.Contains(logBuf.String(), savedKey) || strings.Contains(rep.AISummaryText, savedKey) {
+			t.Fatalf("saved API key leaked into UI logs or AISummaryText")
 		}
 	})
 
@@ -235,7 +245,7 @@ func TestAuditModelDirectCredentialsSecurityAndProtocols(t *testing.T) {
 		}
 	})
 
-	t.Run("three_native_protocols_score_cleanly", func(t *testing.T) {
+	t.Run("three_native_protocols_run_cleanly", func(t *testing.T) {
 		cases := []struct {
 			name     string
 			adapter  agent.Adapter
@@ -287,12 +297,9 @@ func TestAuditModelDirectCredentialsSecurityAndProtocols(t *testing.T) {
 				if err != nil {
 					t.Fatalf("AuditModelDirect(%s) failed: %v", tc.name, err)
 				}
-				if rep.Protocol != string(tc.proto) || !rep.ToolProtocolOK || !rep.PelicanValid || rep.Score <= 0 {
-					t.Fatalf("unexpected report for %s: proto=%s toolOK=%v pelican=%v score=%d verdict=%s",
-						tc.name, rep.Protocol, rep.ToolProtocolOK, rep.PelicanValid, rep.Score, rep.Verdict)
-				}
-				if rep.Verdict == verify.VerdictInconclusive {
-					t.Fatalf("unexpected inconclusive verdict for %s", tc.name)
+				if rep.Protocol != string(tc.proto) || !rep.SystemToolOK || !rep.PelicanValid || rep.Concurrency.Succeeded != 5 {
+					t.Fatalf("unexpected report for %s: proto=%s sysTool=%v pelican=%v conc=%+v",
+						tc.name, rep.Protocol, rep.SystemToolOK, rep.PelicanValid, rep.Concurrency)
 				}
 			})
 		}

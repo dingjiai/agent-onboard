@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
@@ -18,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -26,39 +29,130 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/redact"
 )
 
-const maxAuditRawExcerptRunes, maxAuditRetry429Wait = 1200, 3 * time.Second
+const (
+	maxAuditRetry429Wait = 3 * time.Second
+	auditConcurrencyN    = 5
+)
 
-// AuditRunOptions configures a pure in-memory model authenticity & degradation audit.
+// AuditRunOptions configures a pure in-memory 7-check link & protocol audit + animated SVG probe.
 type AuditRunOptions struct {
-	Protocol           provider.Protocol
-	BaseURL            string
-	APIKey             string
-	Model              string
-	AuthMode           config.AuthMode
-	IncludeLongContext bool
-	Concurrency        int
-	HTTPClient         *http.Client
-	ProxyConfig        *netutil.ProxyConfig
-	OnProgress         func(done, total int, itemTitle string)
-	Retry429BaseWait   time.Duration
+	Protocol         provider.Protocol
+	BaseURL          string
+	APIKey           string
+	Model            string
+	AuthMode         config.AuthMode
+	HTTPClient       *http.Client
+	ProxyConfig      *netutil.ProxyConfig
+	OnProgress       func(done, total int, stage string)
+	Retry429BaseWait time.Duration
+}
+
+type AuditFinding struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+}
+
+type AuditHandshake struct {
+	DNSMs  int64 `json:"dns_ms"`
+	TCPMs  int64 `json:"tcp_ms"`
+	TLSMs  int64 `json:"tls_ms"`
+	Reused bool  `json:"reused"`
+}
+
+type AuditConcurrencyMetrics struct {
+	Total           int     `json:"total"`
+	Succeeded       int     `json:"succeeded"`
+	RateLimited     int     `json:"rate_limited"`
+	MinMs           int64   `json:"min_ms"`
+	MaxMs           int64   `json:"max_ms"`
+	LatenciesMs     []int64 `json:"latencies_ms"`
+	BaseInputTokens int     `json:"base_input_tokens"`
+}
+
+type AuditStreamMetrics struct {
+	UsedStream      bool    `json:"used_stream"`
+	TrueTTFTMs      int64   `json:"true_ttft_ms"`
+	LatencyMs       int64   `json:"latency_ms"`
+	ContentChunks   int     `json:"content_chunks"`
+	MaxStallMs      int64   `json:"max_stall_ms"`
+	ActualChars     int     `json:"actual_chars"`
+	CharsPerSec     float64 `json:"chars_per_sec"`
+	TokensPerSec    float64 `json:"tokens_per_sec"`
+	OutputTokens    int     `json:"output_tokens"`
+	ReasoningTokens int     `json:"reasoning_tokens"`
+	HasThinking     bool    `json:"has_thinking"`
+	Truncated       bool    `json:"truncated"`
+}
+
+type AuditReport struct {
+	Protocol        string                  `json:"protocol"`
+	Endpoint        string                  `json:"endpoint"`
+	AuthMode        string                  `json:"auth_mode"`
+	Model           string                  `json:"model"`
+	TotalDurationMs int64                   `json:"total_duration_ms"`
+	AllPassed       bool                    `json:"all_passed"`
+	Findings        []AuditFinding          `json:"findings"`
+	Handshake       AuditHandshake          `json:"handshake"`
+	Concurrency     AuditConcurrencyMetrics `json:"concurrency"`
+	SystemToolOK    bool                    `json:"system_tool_ok"`
+	VisionOK        bool                    `json:"vision_ok"`
+	Stream          AuditStreamMetrics      `json:"stream"`
+	PelicanSVG      string                  `json:"pelican_svg,omitempty"`
+	PelicanValid    bool                    `json:"pelican_valid"`
+	PelicanAnimated bool                    `json:"pelican_animated"`
+	AISummaryText   string                  `json:"ai_summary_text"`
+}
+
+type auditToolCall struct {
+	Name      string
+	Arguments map[string]any
+	RawArgs   string
+}
+
+type auditUsage struct {
+	InputTokens     int
+	OutputTokens    int
+	ReasoningTokens int
+	TotalTokens     int
+}
+
+type auditProbeSpec struct {
+	SystemPrompt  string
+	UserPrompt    string
+	MaxOut        int
+	WithTool      bool
+	VisionPNG64   string
+	PreferStream  bool
+	Allow429Retry bool
+	IsPelican     bool
+	CaptureTrace  bool
+	Timeout       time.Duration
 }
 
 type auditRunState struct {
-	opts                                                               AuditRunOptions
-	client                                                             *http.Client
-	normalizedBase, endpoint                                           string
-	useBearerAuth, stripTemperature, forceNonStream, forceGeminiStream atomic.Bool
+	opts           AuditRunOptions
+	client         *http.Client
+	normalizedBase string
+	endpoint       string
+	useBearerAuth  atomic.Bool
 }
 
-func (s *auditRunState) shouldStream() bool {
-	if s.opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		return s.forceGeminiStream.Load()
-	}
-	return !s.forceNonStream.Load()
+type parsedModelResponse struct {
+	ReplyText, ThinkingText, EndpointUsed, SSEError, UpstreamErr string
+	HasThinking, Truncated, UsedStream, AuthFailed, RateLimited  bool
+	ToolCalls                                                    []auditToolCall
+	Usage                                                        auditUsage
+	LatencyMs, TTFTMs, MaxStallMs                                int64
+	ContentChunks                                                int
+	HTTPStatus                                                   int
+	RetryAfter                                                   time.Duration
+	Handshake                                                    AuditHandshake
+	HasHandshake                                                 bool
 }
 
-// RunModelAudit runs the pure local authenticity & degradation benchmark suite against
-// an already-validated endpoint using the target's native wire protocol.
+// RunModelAudit runs the 2-step read-only link/protocol audit and animated Pelican SVG probe.
 func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -81,62 +175,215 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 	if client == nil {
 		proxyCfg := netutil.ResolveOrOverride(ctx, opts.ProxyConfig)
 		tr := netutil.NewTransport(proxyCfg)
+		tr.MaxIdleConnsPerHost = 8
 		tr.ResponseHeaderTimeout = 180 * time.Second
 		defer tr.CloseIdleConnections()
 		client = &http.Client{Transport: tr, CheckRedirect: netutil.NewHTTPClient(0, proxyCfg).CheckRedirect}
 	}
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = 3
-	}
 	if opts.Retry429BaseWait <= 0 {
 		opts.Retry429BaseWait = 1200 * time.Millisecond
 	}
-	conc, st := min(4, opts.Concurrency), &auditRunState{opts: opts, client: client, normalizedBase: normBase, endpoint: endpoint}
-	st.useBearerAuth.Store(opts.Protocol == provider.ProtocolOpenAIResponses || (opts.Protocol == provider.ProtocolAnthropicMessages && opts.AuthMode == config.AuthModeBearer))
 
-	auditStart, deck := time.Now(), buildAuditDeck(opts.IncludeLongContext)
-	totalPlanned, doneCounter := len(deck.Initial), atomic.Int32{}
-	results := st.runBatch(ctx, deck.Initial, conc, false, &doneCounter, totalPlanned)
+	st := &auditRunState{opts: opts, client: client, normalizedBase: normBase, endpoint: endpoint}
+	st.useBearerAuth.Store(opts.Protocol == provider.ProtocolOpenAIResponses ||
+		(opts.Protocol == provider.ProtocolAnthropicMessages && opts.AuthMode == config.AuthModeBearer))
+
+	auditStart := time.Now()
+	const totalStages = 4
+	var doneStages atomic.Int32
+	notify := func(stage string) {
+		if opts.OnProgress != nil {
+			opts.OnProgress(int(doneStages.Add(1)), totalStages, stage)
+		}
+	}
+
+	// Step 1: 5x concurrent micro-probe (handshake trace + concurrency/queuing + base input token bloat).
+	concMetrics, handshake := st.runStep1Concurrency(ctx)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	tier, tierAssumed, tierLabel := ClassifyModelTier(opts.Model)
-	initialScore, initialErrors := computeNormalizedScore(results)
-	toolBroken := slices.ContainsFunc(results, func(r AuditItemResult) bool {
-		return r.Category == AuditCatToolCall && r.Status == ItemStatusFailed && len(r.ToolCalls) == 0
-	})
-	tieBreakerUsed := tier == TierFlagship && !toolBroken && initialErrors < 2 && initialScore >= 55 && initialScore <= 74
-	if tieBreakerUsed {
-		extra := buildTieBreakerQuestions(deck.UsedLiveBench, deck.UsedGSMTemplate)
-		totalPlanned += len(extra)
-		results = append(results, st.runBatch(ctx, extra, conc, true, &doneCounter, totalPlanned)...)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	notify(i18n.T("5 路微并发与握手体检", "5x concurrency & handshake check"))
+
+	// Step 2: 3 parallel core probes (System+Tool, Vision PNG, Streaming Animated Pelican SVG).
+	sysCode := "AO-" + randomCode(6)
+	visCode := randomCode(4)
+	visB64, err := renderVisionCodePNG(visCode)
+	if err != nil {
+		return nil, err
 	}
-	tempDesc, streamDesc, authStr := "temperature=0", "stream=true (SSE)", string(config.AuthModeXAPIKey)
-	if st.useBearerAuth.Load() {
+
+	var (
+		sysResp, visResp, pelResp *parsedModelResponse
+		sysErr, visErr, pelErr    error
+		pelCurl                   string
+		wg                        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		sysResp, sysErr = st.callProbe(ctx, auditProbeSpec{
+			SystemPrompt:  fmt.Sprintf("You are a protocol verification assistant. The secret verification code is %s. When asked, call the %s tool with this exact code.", sysCode, auditToolName),
+			UserPrompt:    fmt.Sprintf("Call %s with the verification code from your system instructions.", auditToolName),
+			MaxOut:        1024,
+			WithTool:      true,
+			Allow429Retry: true,
+			Timeout:       90 * time.Second,
+		})
+		notify(i18n.T("System+Tool 协议探针", "System+Tool protocol probe"))
+	}()
+	go func() {
+		defer wg.Done()
+		visResp, visErr = st.callProbe(ctx, auditProbeSpec{
+			UserPrompt:    "Read the 4 uppercase alphanumeric characters shown in this image and reply with ONLY those 4 characters.",
+			MaxOut:        1024,
+			VisionPNG64:   visB64,
+			Allow429Retry: true,
+			Timeout:       90 * time.Second,
+		})
+		notify(i18n.T("原生 Vision 识图探针", "Native Vision PNG probe"))
+	}()
+	go func() {
+		defer wg.Done()
+		spec := auditProbeSpec{
+			UserPrompt:    auditPelicanPrompt,
+			MaxOut:        16384,
+			PreferStream:  true,
+			Allow429Retry: true,
+			IsPelican:     true,
+			Timeout:       180 * time.Second,
+		}
+		pelResp, pelErr = st.callProbe(ctx, spec)
+		usedStream, ep := spec.PreferStream, st.endpoint
+		if pelResp != nil {
+			usedStream = pelResp.UsedStream
+			if pelResp.EndpointUsed != "" {
+				ep = pelResp.EndpointUsed
+			}
+		}
+		pelCurl = buildSanitizedCurl(st.opts.Protocol, ep, st.useBearerAuth.Load(), marshalCompactNoEscape(st.buildPayload(spec, usedStream)), usedStream, st.opts.APIKey)
+		notify(i18n.T("动态骑行鹈鹕 SVG 流式探针", "Animated Pelican SVG stream probe"))
+	}()
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	authStr := string(config.AuthModeXAPIKey)
+	if opts.Protocol == provider.ProtocolGeminiGenerateContent {
+		authStr = "x-goog-api-key"
+	} else if st.useBearerAuth.Load() {
 		authStr = string(config.AuthModeBearer)
 	}
-	if st.stripTemperature.Load() {
-		tempDesc = i18n.T("已自动省略（推理/思考模型不支持 temperature=0）", "omitted (reasoning/thinking model)")
-	}
-	if opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		authStr, streamDesc = "x-goog-api-key", "generateContent (JSON)"
-		if st.forceGeminiStream.Load() {
-			streamDesc = "streamGenerateContent (SSE)"
-		}
-	} else if st.forceNonStream.Load() {
-		streamDesc = "stream=false (JSON)"
-	}
+
 	report := &AuditReport{
-		Protocol: string(opts.Protocol), Endpoint: redact.ScrubLogText(endpoint, opts.APIKey), AuthMode: authStr,
-		Model: opts.Model, ExpectedTier: tier, TierAssumed: tierAssumed, TierLabel: tierLabel,
-		EffectiveTemperature: tempDesc, StreamMode: streamDesc, IncludeLongContext: opts.IncludeLongContext,
-		TieBreakerUsed: tieBreakerUsed, TotalDurationMs: time.Since(auditStart).Milliseconds(), Items: results,
+		Protocol:        string(opts.Protocol),
+		Endpoint:        redact.ScrubLogText(endpoint, opts.APIKey),
+		AuthMode:        authStr,
+		Model:           opts.Model,
+		TotalDurationMs: time.Since(auditStart).Milliseconds(),
+		Handshake:       handshake,
+		Concurrency:     concMetrics,
 	}
-	finalizeAuditVerdict(report)
+
+	if pelErr == nil && pelResp != nil {
+		cleanReply := redact.ScrubLogText(pelResp.ReplyText, opts.APIKey)
+		actualChars := utf8.RuneCountInString(pelResp.ReplyText) + utf8.RuneCountInString(pelResp.ThinkingText)
+		genMs := pelResp.LatencyMs
+		if pelResp.UsedStream && pelResp.TTFTMs > 0 && genMs > pelResp.TTFTMs {
+			genMs -= pelResp.TTFTMs
+		}
+		charsPerSec := 0.0
+		if actualChars > 0 && genMs > 0 {
+			charsPerSec = math.Round((float64(actualChars)/(float64(max(int64(50), genMs))/1000.0))*10) / 10
+		}
+		report.Stream = AuditStreamMetrics{
+			UsedStream:      pelResp.UsedStream,
+			TrueTTFTMs:      pelResp.TTFTMs,
+			LatencyMs:       pelResp.LatencyMs,
+			ContentChunks:   pelResp.ContentChunks,
+			MaxStallMs:      pelResp.MaxStallMs,
+			ActualChars:     actualChars,
+			CharsPerSec:     charsPerSec,
+			TokensPerSec:    computeTokensPerSec(pelResp),
+			OutputTokens:    pelResp.Usage.OutputTokens,
+			ReasoningTokens: pelResp.Usage.ReasoningTokens,
+			HasThinking:     pelResp.HasThinking || pelResp.Usage.ReasoningTokens > 0,
+			Truncated:       pelResp.Truncated,
+		}
+		if svg, ok := extractPelicanSVG(cleanReply); ok {
+			report.PelicanSVG = svg
+			report.PelicanValid = true
+			report.PelicanAnimated = detectAnimatedSVG(svg)
+		}
+	}
+
+	evaluateAuditFindings(report, probeEvalInput{
+		sysToolErr:  sysErr,
+		sysToolResp: sysResp,
+		sysToolCode: sysCode,
+		visionErr:   visErr,
+		visionResp:  visResp,
+		visionCode:  visCode,
+		pelicanErr:  pelErr,
+		pelicanResp: pelResp,
+		pelicanCurl: pelCurl,
+		apiKey:      opts.APIKey,
+	})
 	return report, nil
+}
+
+func (s *auditRunState) runStep1Concurrency(ctx context.Context) (AuditConcurrencyMetrics, AuditHandshake) {
+	spec := auditProbeSpec{
+		UserPrompt:    auditOKPrompt,
+		MaxOut:        512,
+		PreferStream:  false,
+		Allow429Retry: false,
+		CaptureTrace:  true,
+		Timeout:       45 * time.Second,
+	}
+	metrics := AuditConcurrencyMetrics{Total: auditConcurrencyN, LatenciesMs: make([]int64, 0, auditConcurrencyN)}
+	var (
+		mu             sync.Mutex
+		chosenHS       AuditHandshake
+		hasNonReusedHS bool
+		hasFallbackHS  bool
+		wg             sync.WaitGroup
+	)
+	wg.Add(auditConcurrencyN)
+	for i := 0; i < auditConcurrencyN; i++ {
+		go func() {
+			defer wg.Done()
+			resp, err := s.callProbe(ctx, spec)
+			mu.Lock()
+			defer mu.Unlock()
+			if resp != nil && resp.HasHandshake {
+				if !resp.Handshake.Reused && !hasNonReusedHS {
+					chosenHS = resp.Handshake
+					hasNonReusedHS = true
+				} else if !hasNonReusedHS && !hasFallbackHS {
+					chosenHS = resp.Handshake
+					hasFallbackHS = true
+				}
+			}
+			if resp != nil && resp.RateLimited {
+				metrics.RateLimited++
+			}
+			if err == nil && resp != nil {
+				metrics.Succeeded++
+				metrics.LatenciesMs = append(metrics.LatenciesMs, resp.LatencyMs)
+				if resp.Usage.InputTokens > metrics.BaseInputTokens {
+					metrics.BaseInputTokens = resp.Usage.InputTokens
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	slices.Sort(metrics.LatenciesMs)
+	if len(metrics.LatenciesMs) > 0 {
+		metrics.MinMs = metrics.LatenciesMs[0]
+		metrics.MaxMs = metrics.LatenciesMs[len(metrics.LatenciesMs)-1]
+	}
+	return metrics, chosenHS
 }
 
 func resolveAuditEndpoint(proto provider.Protocol, rawBase, model string) (string, string, error) {
@@ -168,105 +415,6 @@ func auditAuthHeaders(proto provider.Protocol, useBearer bool, key string) [][2]
 	}
 }
 
-func (s *auditRunState) runBatch(ctx context.Context, questions []AuditQuestion, concurrency int, isTieBreaker bool, doneCounter *atomic.Int32, totalPlanned int) []AuditItemResult {
-	out, sem := make([]AuditItemResult, len(questions)), make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
-	for i, q := range questions {
-		wg.Add(1)
-		go func(idx int, q AuditQuestion) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			out[idx] = s.executeQuestion(ctx, q, isTieBreaker)
-			if s.opts.OnProgress != nil {
-				s.opts.OnProgress(int(doneCounter.Add(1)), totalPlanned, out[idx].Title)
-			}
-		}(i, q)
-	}
-	wg.Wait()
-	return out
-}
-
-type parsedModelResponse struct {
-	ReplyText, ThinkingText, RawExcerpt, EndpointUsed, SSEError, UpstreamErr string
-	HasThinking, Truncated, UsedStream, AuthFailed, RateLimited              bool
-	ToolCalls                                                                []AuditToolCall
-	Usage                                                                    AuditUsage
-	LatencyMs, TTFTMs                                                        int64
-	HTTPStatus                                                               int
-	RetryAfter                                                               time.Duration
-}
-
-func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, isTieBreaker bool) AuditItemResult {
-	title, timeout := i18n.T(q.TitleZH, q.TitleEN), 90*time.Second
-	if isTieBreaker {
-		title = i18n.Tf("[临界复核] %s", "[Tie-Breaker] %s", title)
-	}
-	if q.Category == AuditCatRULER || q.Category == AuditCatPelican {
-		timeout = 180 * time.Second
-	}
-	itemCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	qRes, reqErr := s.callWithAdaptiveRetries(itemCtx, q)
-	usedStream, endpointUsed := s.shouldStream(), s.endpoint
-	if qRes != nil {
-		usedStream = qRes.UsedStream
-		if qRes.EndpointUsed != "" {
-			endpointUsed = qRes.EndpointUsed
-		}
-	}
-	previewRaw := marshalPrettyNoEscape(s.buildPayload(q, true, usedStream, !s.stripTemperature.Load()))
-	res := AuditItemResult{
-		ID: q.ID, Category: q.Category, Source: q.Source, Title: title,
-		Scored: q.Scored, TieBreaker: isTieBreaker, Weight: q.Weight, GroundTruth: q.GroundTruth,
-		PromptPreview: q.PromptPreview, RequestPreview: redact.ScrubLogText(previewRaw, s.opts.APIKey),
-		CurlCommand: buildSanitizedCurl(s.opts.Protocol, endpointUsed, s.useBearerAuth.Load(), previewRaw, usedStream, s.opts.APIKey),
-	}
-	if reqErr != nil {
-		errText := redact.ScrubLogText(reqErr.Error(), s.opts.APIKey)
-		res.Status, res.ErrorMessage, res.Detail = ItemStatusError, errText, errText
-		if qRes != nil {
-			res.HTTPStatus, res.LatencyMs, res.RawResponseExcerpt = qRes.HTTPStatus, qRes.LatencyMs, redact.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey)
-			if (q.Category == AuditCatToolCall || q.Category == AuditCatRULER) && !qRes.AuthFailed && isDeterministicCapabilityReject(qRes.HTTPStatus) {
-				res.Status, res.Score = ItemStatusFailed, 0
-			}
-		}
-		return res
-	}
-	res.HTTPStatus, res.LatencyMs, res.TTFTMs, res.Usage = qRes.HTTPStatus, qRes.LatencyMs, qRes.TTFTMs, qRes.Usage
-	res.HasThinking, res.Truncated, res.ToolCalls = qRes.HasThinking || qRes.Usage.ReasoningTokens > 0, qRes.Truncated, qRes.ToolCalls
-	res.RawResponseExcerpt, res.TokensPerSec = redact.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey), computeTokensPerSec(qRes)
-	cleanReply := redact.ScrubLogText(qRes.ReplyText, s.opts.APIKey)
-
-	switch q.Category {
-	case AuditCatLiveBench, AuditCatGSM, AuditCatRULER:
-		res.Status, res.Score, res.ExtractedAnswer, res.Detail = gradeObjectiveQuestion(q, cleanReply)
-	case AuditCatIFEval:
-		res.Status, res.Score, res.ExtractedAnswer, res.Detail = gradeIFEvalQuestion(q, cleanReply)
-	case AuditCatToolCall:
-		res.Status, res.Score, res.ExtractedAnswer, res.Detail, _ = gradeToolCallQuestion(q, qRes.ToolCalls)
-	case AuditCatPelican:
-		svg, ok := extractPelicanSVG(cleanReply)
-		res.Status, res.SVGMarkup = ItemStatusVisual, svg
-		if ok {
-			res.ExtractedAnswer, res.Detail = i18n.Tf("已提取有效 SVG（%d 字节）", "Valid SVG extracted (%d bytes)", len(svg)), i18n.T("视觉验尸项（不计入客观 100 分），请在右侧对比画布直观检视构图。", "Visual inspection item (unscored); compare composition in the right-hand canvas.")
-		} else if qRes.Truncated {
-			res.ExtractedAnswer, res.Detail = i18n.T("SVG 输出超出 Token 上限被截断", "SVG output truncated at token limit"), i18n.T("输出因思考+绘图超出 Token 上限被截断（不影响客观总分）。", "Output was truncated after reasoning + SVG exceeded the token budget (does not affect objective score).")
-		} else {
-			res.ExtractedAnswer, res.Detail = i18n.T("未输出有效 <svg> 闭合标签", "No valid closed <svg> markup returned"), i18n.T("模型未能输出完整可解析的 SVG 代码。", "Model did not return complete parseable SVG markup.")
-		}
-	}
-	if qRes.Truncated && res.Status != ItemStatusPassed && q.Category != AuditCatToolCall && q.Category != AuditCatPelican {
-		res.Detail = i18n.Tf("%s（输出因 token 上限被截断）", "%s (output truncated at token limit)", res.Detail)
-	}
-	return res
-}
-
 func isDeterministicCapabilityReject(status int) bool {
 	switch status {
 	case http.StatusBadRequest,
@@ -283,9 +431,6 @@ func isDeterministicCapabilityReject(status int) bool {
 
 func computeTokensPerSec(r *parsedModelResponse) float64 {
 	outTok, genMs := r.Usage.OutputTokens, r.LatencyMs
-	if outTok <= 0 && len(r.ReplyText) > 0 {
-		outTok = max(1, len(r.ReplyText)/4)
-	}
 	if genMs <= 0 || outTok <= 0 {
 		return 0
 	}
@@ -295,50 +440,51 @@ func computeTokensPerSec(r *parsedModelResponse) float64 {
 	return math.Round((float64(outTok)/(float64(max(int64(50), genMs))/1000.0))*10) / 10
 }
 
-func (s *auditRunState) callWithAdaptiveRetries(ctx context.Context, q AuditQuestion) (*parsedModelResponse, error) {
-	var retried429, retriedTemp, retriedStream, retriedAuth bool
+func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*parsedModelResponse, error) {
+	timeout := spec.Timeout
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	useStream := spec.PreferStream
+	var retried429, retriedStream, retriedAuth bool
 	for {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if callCtx.Err() != nil {
+			return nil, callCtx.Err()
 		}
-		useStream, includeTemp, useBearer, endpoint := s.shouldStream(), !s.stripTemperature.Load(), s.useBearerAuth.Load(), s.endpoint
+		useBearer, endpoint := s.useBearerAuth.Load(), s.endpoint
 		if s.opts.Protocol == provider.ProtocolGeminiGenerateContent && useStream {
 			endpoint = strings.TrimRight(s.normalizedBase, "/") + "/v1beta/models/" + url.PathEscape(s.opts.Model) + ":streamGenerateContent?alt=sse"
 		}
-		payload := s.buildPayload(q, false, useStream, includeTemp)
-		resp, netErr := s.doSingleAuditCall(ctx, endpoint, useBearer, payload, useStream, q.Category)
+		payload := s.buildPayload(spec, useStream)
+		resp, netErr := s.doSingleAuditCall(callCtx, endpoint, useBearer, payload, useStream, spec.IsPelican, spec.CaptureTrace)
 		if netErr != nil {
 			return resp, netErr
 		}
+		// Adaptive Anthropic x-api-key <-> Bearer flip on 401/403 (preserved in both Step 1 and Step 2).
 		if s.opts.Protocol == provider.ProtocolAnthropicMessages && resp.AuthFailed && !retriedAuth {
 			retriedAuth = true
-			if altResp, altErr := s.doSingleAuditCall(ctx, endpoint, !useBearer, payload, useStream, q.Category); altErr == nil && !altResp.AuthFailed {
+			if altResp, altErr := s.doSingleAuditCall(callCtx, endpoint, !useBearer, payload, useStream, spec.IsPelican, spec.CaptureTrace); altErr == nil && !altResp.AuthFailed {
 				s.useBearerAuth.Store(!useBearer)
 				resp = altResp
 			}
 		}
-		lowerErr := strings.ToLower(resp.UpstreamErr)
-		is4xx := resp.HTTPStatus == http.StatusBadRequest || resp.HTTPStatus == http.StatusUnprocessableEntity
-		if is4xx && includeTemp && !retriedTemp && strings.Contains(lowerErr, "temperature") &&
-			containsAny(lowerErr, "unsupported", "not supported", "not allowed", "cannot be set", "may only be set", "must be 1", "invalid", "thinking", "reasoning", "not accepted") {
-			s.stripTemperature.Store(true)
-			retriedTemp = true
-			continue
-		}
-		if (is4xx || resp.HTTPStatus == http.StatusNotFound) && !retriedStream {
-			if useStream && s.opts.Protocol != provider.ProtocolGeminiGenerateContent && strings.Contains(lowerErr, "stream") && containsAny(lowerErr, "not supported", "unsupported", "must be false") {
-				s.forceNonStream.Store(true)
-				retriedStream = true
-				continue
-			}
-			if !useStream && containsAny(lowerErr, "stream must be true", "stream is required", "only stream") {
-				s.forceGeminiStream.Store(s.opts.Protocol == provider.ProtocolGeminiGenerateContent)
-				s.forceNonStream.Store(false)
+		// Streaming fallback on deterministic stream rejection.
+		if !retriedStream && useStream {
+			lowerErr := strings.ToLower(resp.UpstreamErr)
+			geminiReject := s.opts.Protocol == provider.ProtocolGeminiGenerateContent && isDeterministicCapabilityReject(resp.HTTPStatus)
+			nonGeminiReject := s.opts.Protocol != provider.ProtocolGeminiGenerateContent &&
+				(resp.HTTPStatus == http.StatusBadRequest || resp.HTTPStatus == http.StatusUnprocessableEntity || resp.HTTPStatus == http.StatusNotFound) &&
+				strings.Contains(lowerErr, "stream") && containsAny(lowerErr, "not supported", "unsupported", "must be false")
+			if geminiReject || nonGeminiReject {
+				useStream = false
 				retriedStream = true
 				continue
 			}
 		}
-		if resp.RateLimited && !retried429 {
+		if spec.Allow429Retry && resp.RateLimited && !retried429 {
 			retried429 = true
 			wait := resp.RetryAfter
 			if wait <= 0 {
@@ -346,9 +492,9 @@ func (s *auditRunState) callWithAdaptiveRetries(ctx context.Context, q AuditQues
 			}
 			t := time.NewTimer(min(wait, maxAuditRetry429Wait))
 			select {
-			case <-ctx.Done():
+			case <-callCtx.Done():
 				t.Stop()
-				return resp, ctx.Err()
+				return resp, callCtx.Err()
 			case <-t.C:
 				continue
 			}
@@ -366,61 +512,179 @@ func (s *auditRunState) callWithAdaptiveRetries(ctx context.Context, q AuditQues
 	}
 }
 
-func (s *auditRunState) buildPayload(q AuditQuestion, forPreview, useStream, includeTemp bool) map[string]any {
-	promptText, maxOut := q.Prompt, q.MaxOutputTokens
-	if forPreview && q.PromptPreview != "" {
-		promptText = q.PromptPreview
-	}
+func (s *auditRunState) buildPayload(spec auditProbeSpec, useStream bool) map[string]any {
+	maxOut := spec.MaxOut
 	if maxOut <= 0 {
-		maxOut = 2048
+		maxOut = 1024
 	}
-	t := [4]string{"object", "string", "integer", "boolean"}
+	objType, strType := "object", "string"
 	if s.opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		t = [4]string{"OBJECT", "STRING", "INTEGER", "BOOLEAN"}
+		objType, strType = "OBJECT", "STRING"
 	}
 	toolSchema := map[string]any{
-		"type": t[0], "required": []string{"environment", "retry_limit", "dry_run"},
-		"properties": map[string]any{"environment": map[string]any{"type": t[1], "enum": []string{"staging", "production", "canary"}}, "retry_limit": map[string]any{"type": t[2]}, "dry_run": map[string]any{"type": t[3]}},
+		"type":       objType,
+		"required":   []string{"code"},
+		"properties": map[string]any{"code": map[string]any{"type": strType}},
 	}
-	const toolName, toolDesc = "extract_deployment_spec", "Extract structured deployment specification parameters from a release request."
-	if s.opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		genCfg := map[string]any{"maxOutputTokens": maxOut}
-		if includeTemp {
-			genCfg["temperature"] = 0
+
+	switch s.opts.Protocol {
+	case provider.ProtocolGeminiGenerateContent:
+		parts := make([]map[string]any, 0, 2)
+		if spec.VisionPNG64 != "" {
+			parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": spec.VisionPNG64}})
 		}
-		p := map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": promptText}}}}, "generationConfig": genCfg}
-		if q.Category == AuditCatToolCall {
-			p["tools"] = []map[string]any{{"functionDeclarations": []map[string]any{{"name": toolName, "description": toolDesc, "parameters": toolSchema}}}}
+		parts = append(parts, map[string]any{"text": spec.UserPrompt})
+		p := map[string]any{
+			"contents":         []map[string]any{{"role": "user", "parts": parts}},
+			"generationConfig": map[string]any{"maxOutputTokens": maxOut},
+		}
+		if spec.SystemPrompt != "" {
+			p["systemInstruction"] = map[string]any{"parts": []map[string]any{{"text": spec.SystemPrompt}}}
+		}
+		if spec.WithTool {
+			p["tools"] = []map[string]any{{"functionDeclarations": []map[string]any{{"name": auditToolName, "description": auditToolDesc, "parameters": toolSchema}}}}
+		}
+		return p
+
+	case provider.ProtocolAnthropicMessages:
+		var content any = spec.UserPrompt
+		if spec.VisionPNG64 != "" {
+			content = []map[string]any{
+				{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": spec.VisionPNG64}},
+				{"type": "text", "text": spec.UserPrompt},
+			}
+		}
+		p := map[string]any{
+			"model":      s.opts.Model,
+			"max_tokens": maxOut,
+			"messages":   []map[string]any{{"role": "user", "content": content}},
+		}
+		if spec.SystemPrompt != "" {
+			p["system"] = spec.SystemPrompt
+		}
+		if spec.WithTool {
+			p["tools"] = []map[string]any{{"name": auditToolName, "description": auditToolDesc, "input_schema": toolSchema}}
+		}
+		if useStream {
+			p["stream"] = true
+		}
+		return p
+
+	default: // OpenAI Responses
+		var input any = spec.UserPrompt
+		if spec.VisionPNG64 != "" {
+			input = []map[string]any{{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "input_text", "text": spec.UserPrompt},
+					{"type": "input_image", "image_url": "data:image/png;base64," + spec.VisionPNG64},
+				},
+			}}
+		}
+		p := map[string]any{
+			"model":             s.opts.Model,
+			"input":             input,
+			"max_output_tokens": maxOut,
+		}
+		if spec.SystemPrompt != "" {
+			p["instructions"] = spec.SystemPrompt
+		}
+		if spec.WithTool {
+			p["tools"] = []map[string]any{{"type": "function", "name": auditToolName, "description": auditToolDesc, "parameters": toolSchema}}
+		}
+		if useStream {
+			p["stream"] = true
 		}
 		return p
 	}
-	p := map[string]any{"model": s.opts.Model}
-	if s.opts.Protocol == provider.ProtocolAnthropicMessages {
-		p["max_tokens"], p["messages"] = maxOut, []map[string]any{{"role": "user", "content": promptText}}
-		if q.Category == AuditCatToolCall {
-			p["tools"] = []map[string]any{{"name": toolName, "description": toolDesc, "input_schema": toolSchema}}
-		}
-	} else {
-		p["input"], p["max_output_tokens"] = promptText, maxOut
-		if q.Category == AuditCatToolCall {
-			p["tools"] = []map[string]any{{"type": "function", "name": toolName, "description": toolDesc, "parameters": toolSchema}}
-		}
-	}
-	if useStream {
-		p["stream"] = true
-	}
-	if includeTemp {
-		p["temperature"] = 0
-	}
-	return p
 }
 
-func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, useBearer bool, payload map[string]any, useStream bool, cat AuditCategory) (*parsedModelResponse, error) {
+type raceSafeTrace struct {
+	mu       sync.Mutex
+	dnsStart time.Time
+	dnsMs    int64
+	tcpStart time.Time
+	tcpMs    int64
+	tlsStart time.Time
+	tlsMs    int64
+	reused   bool
+	gotConn  bool
+}
+
+func (rt *raceSafeTrace) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		DNSStart: func(httptrace.DNSStartInfo) {
+			rt.mu.Lock()
+			if rt.dnsStart.IsZero() {
+				rt.dnsStart = time.Now()
+			}
+			rt.mu.Unlock()
+		},
+		DNSDone: func(httptrace.DNSDoneInfo) {
+			rt.mu.Lock()
+			if !rt.dnsStart.IsZero() && rt.dnsMs == 0 {
+				rt.dnsMs = time.Since(rt.dnsStart).Milliseconds()
+			}
+			rt.mu.Unlock()
+		},
+		ConnectStart: func(_, _ string) {
+			rt.mu.Lock()
+			if rt.tcpStart.IsZero() {
+				rt.tcpStart = time.Now()
+			}
+			rt.mu.Unlock()
+		},
+		ConnectDone: func(_, _ string, err error) {
+			if err != nil {
+				return
+			}
+			rt.mu.Lock()
+			if !rt.tcpStart.IsZero() && rt.tcpMs == 0 {
+				rt.tcpMs = time.Since(rt.tcpStart).Milliseconds()
+			}
+			rt.mu.Unlock()
+		},
+		TLSHandshakeStart: func() {
+			rt.mu.Lock()
+			if rt.tlsStart.IsZero() {
+				rt.tlsStart = time.Now()
+			}
+			rt.mu.Unlock()
+		},
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			rt.mu.Lock()
+			if !rt.tlsStart.IsZero() && rt.tlsMs == 0 {
+				rt.tlsMs = time.Since(rt.tlsStart).Milliseconds()
+			}
+			rt.mu.Unlock()
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			rt.mu.Lock()
+			rt.reused = info.Reused
+			rt.gotConn = true
+			rt.mu.Unlock()
+		},
+	}
+}
+
+func (rt *raceSafeTrace) snapshot() (AuditHandshake, bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return AuditHandshake{DNSMs: rt.dnsMs, TCPMs: rt.tcpMs, TLSMs: rt.tlsMs, Reused: rt.reused}, rt.gotConn
+}
+
+func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, useBearer bool, payload map[string]any, useStream, isPelican, captureTrace bool) (*parsedModelResponse, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	reqCtx := ctx
+	var tr *raceSafeTrace
+	if captureTrace {
+		tr = &raceSafeTrace{}
+		reqCtx = httptrace.WithClientTrace(ctx, tr.clientTrace())
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -435,12 +699,17 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 
 	start := time.Now()
 	resp, err := s.client.Do(req)
+	out := &parsedModelResponse{EndpointUsed: endpoint, UsedStream: useStream}
+	if tr != nil {
+		out.Handshake, out.HasHandshake = tr.snapshot()
+	}
 	if err != nil {
-		return &parsedModelResponse{LatencyMs: time.Since(start).Milliseconds(), EndpointUsed: endpoint, UsedStream: useStream}, provider.SanitizeTransportError(err, s.opts.APIKey)
+		out.LatencyMs = time.Since(start).Milliseconds()
+		return out, provider.SanitizeTransportError(err, s.opts.APIKey)
 	}
 	defer resp.Body.Close()
 
-	out := &parsedModelResponse{HTTPStatus: resp.StatusCode, EndpointUsed: endpoint, UsedStream: useStream}
+	out.HTTPStatus = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529 {
 			out.RateLimited = true
@@ -449,7 +718,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 			}
 		}
 		rawErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-		out.LatencyMs, out.RawExcerpt = time.Since(start).Milliseconds(), truncateRunes(string(rawErrBody), maxAuditRawExcerptRunes)
+		out.LatencyMs = time.Since(start).Milliseconds()
 		if _, out.UpstreamErr = provider.InspectJSONErrorPayload(rawErrBody, s.opts.APIKey); out.UpstreamErr == "" {
 			out.UpstreamErr = truncateRunes(string(rawErrBody), 240)
 		}
@@ -469,7 +738,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 			out.TTFTMs = out.LatencyMs
 		}
 		if sseReadErr != nil && out.SSEError == "" {
-			if cat != AuditCatPelican {
+			if !isPelican {
 				return out, provider.SanitizeTransportError(sseReadErr, s.opts.APIKey)
 			}
 			if _, ok := extractPelicanSVG(out.ReplyText); !ok {
@@ -483,7 +752,6 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	if readErr != nil {
 		return out, provider.SanitizeTransportError(readErr, s.opts.APIKey)
 	}
-	out.RawExcerpt = truncateRunes(string(rawBody), maxAuditRawExcerptRunes)
 	if hasErr, errMsg := provider.InspectJSONErrorPayload(rawBody, s.opts.APIKey); hasErr {
 		out.UpstreamErr, out.AuthFailed = errMsg, provider.IsAuthFailureMessage(strings.ToLower(errMsg))
 		return out, nil
@@ -499,11 +767,10 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 	return out, nil
 }
 
-func marshalPrettyNoEscape(v any) string {
+func marshalCompactNoEscape(v any) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
 	if enc.Encode(v) != nil {
 		return "{}"
 	}
@@ -518,10 +785,10 @@ func truncateRunes(s string, maxRunes int) string {
 	return trimmed
 }
 
-func newAuditToolCall(name, rawArgs string) AuditToolCall {
+func newAuditToolCall(name, rawArgs string) auditToolCall {
 	trimmed := strings.TrimSpace(rawArgs)
 	args, _ := parseStrictJSONObject(trimmed)
-	return AuditToolCall{Name: name, Arguments: args, RawArgs: trimmed}
+	return auditToolCall{Name: name, Arguments: args, RawArgs: trimmed}
 }
 
 // --- Shared wire structs & non-streaming JSON parsers ---
@@ -562,7 +829,7 @@ func parseAuditOpenAIJSON(body []byte, out *parsedModelResponse) {
 	}
 	out.Truncated = parsed.Status == "incomplete" || (parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens")
 	if u := parsed.Usage; u != nil {
-		out.Usage = AuditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens}
+		out.Usage = auditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.TotalTokens}
 		if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens > 0 {
 			out.Usage.ReasoningTokens, out.HasThinking = u.OutputTokensDetails.ReasoningTokens, true
 		}
@@ -599,7 +866,7 @@ func parseAuditAnthropicJSON(body []byte, out *parsedModelResponse) {
 	}
 	out.Truncated = parsed.StopReason == "max_tokens"
 	if u := parsed.Usage; u != nil {
-		out.Usage = AuditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens}
+		out.Usage = auditUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, TotalTokens: u.InputTokens + u.OutputTokens}
 	}
 	var textBuf, thinkBuf strings.Builder
 	for _, blk := range parsed.Content {
@@ -638,7 +905,7 @@ func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 		return
 	}
 	if u := parsed.UsageMetadata; u != nil {
-		out.Usage = AuditUsage{InputTokens: u.PromptTokenCount, OutputTokens: u.CandidatesTokenCount, ReasoningTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount}
+		out.Usage = auditUsage{InputTokens: u.PromptTokenCount, OutputTokens: u.CandidatesTokenCount, ReasoningTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount}
 		out.HasThinking = out.HasThinking || u.ThoughtsTokenCount > 0
 	}
 	if len(parsed.Candidates) > 0 {
@@ -646,7 +913,6 @@ func parseAuditGeminiJSON(body []byte, out *parsedModelResponse) {
 		var textBuf, thinkBuf strings.Builder
 		for _, p := range parsed.Candidates[0].Content.Parts {
 			if p.Thought {
-				// STRICT: never pollute graded ReplyText with Gemini thought parts.
 				out.HasThinking = true
 				thinkBuf.WriteString(p.Text)
 			} else if p.FunctionCall != nil {
@@ -669,6 +935,7 @@ type sseSlot struct {
 
 type auditSSEAcc struct {
 	start          time.Time
+	lastChunkAt    time.Time
 	out            *parsedModelResponse
 	slots          map[int]*sseSlot
 	oaGotTextDelta bool
@@ -682,30 +949,30 @@ func (a *auditSSEAcc) slot(idx int) *sseSlot {
 	return a.slots[idx]
 }
 
-func (a *auditSSEAcc) markTTFT() {
-	if a.out.TTFTMs == 0 {
-		a.out.TTFTMs = max(int64(1), time.Since(a.start).Milliseconds())
-	}
-}
-
 func (a *auditSSEAcc) writeDelta(dst *strings.Builder, s string) bool {
 	if s == "" {
 		return false
 	}
-	a.markTTFT()
+	now := time.Now()
+	if a.out.TTFTMs == 0 {
+		a.out.TTFTMs = max(int64(1), now.Sub(a.start).Milliseconds())
+	}
+	if !a.lastChunkAt.IsZero() {
+		if stall := now.Sub(a.lastChunkAt).Milliseconds(); stall > a.out.MaxStallMs {
+			a.out.MaxStallMs = stall
+		}
+	}
+	a.lastChunkAt = now
+	a.out.ContentChunks++
 	dst.WriteString(s)
 	return true
 }
 
 func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *parsedModelResponse) error {
 	acc := &auditSSEAcc{start: start, out: out, slots: map[int]*sseSlot{}}
-	var excerptBuf strings.Builder
 	var readErr error
 	for {
 		line, err := br.ReadString('\n')
-		if len(line) > 0 && excerptBuf.Len() < maxAuditRawExcerptRunes*3 {
-			excerptBuf.WriteString(line)
-		}
 		payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
 		payload = strings.TrimSpace(payload)
 		if ok && payload != "" && payload != "[DONE]" {
@@ -736,7 +1003,6 @@ func (s *auditRunState) consumeAuditSSE(br *bufio.Reader, start time.Time, out *
 			break
 		}
 	}
-	out.RawExcerpt = truncateRunes(excerptBuf.String(), maxAuditRawExcerptRunes)
 	if out.SSEError == "" {
 		acc.finalize(s.opts.Protocol)
 	}
@@ -765,19 +1031,17 @@ func (a *auditSSEAcc) handleOpenAI(payload []byte) {
 			a.slot(evt.OutputIndex).DoneText = evt.Text
 		}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta":
-		a.markTTFT()
 		a.out.HasThinking = true
+		a.writeDelta(&a.slot(evt.OutputIndex).Think, deltaStr)
 	case "response.output_item.added", "response.output_item.done":
 		if evt.Item != nil && evt.Item.Type == "reasoning" {
 			a.out.HasThinking = true
 		} else if evt.Item != nil && evt.Item.Type == "function_call" {
-			a.markTTFT()
 			slot := a.slot(evt.OutputIndex)
 			slot.Type = "function_call"
 			if evt.Item.Name != "" {
 				slot.Name = evt.Item.Name
 			}
-			// Ignore empty "{}" placeholder emitted before argument deltas arrive.
 			if args := strings.TrimSpace(evt.Item.Arguments); args != "" && args != "{}" && (evt.Type == "response.output_item.done" || slot.DoneArgs == "") {
 				slot.DoneArgs = args
 			}
@@ -838,7 +1102,6 @@ func (a *auditSSEAcc) handleAnthropic(payload []byte) {
 				a.writeDelta(&blk.Think, cb.Thinking)
 			}
 			if cb.Type == "tool_use" {
-				a.markTTFT()
 				if rawIn := strings.TrimSpace(string(cb.Input)); rawIn != "" && rawIn != "{}" {
 					blk.DoneArgs = rawIn
 				}
@@ -869,7 +1132,6 @@ func (a *auditSSEAcc) handleGemini(payload []byte) {
 	a.writeDelta(&a.slot(0).Think, frame.ThinkingText)
 	a.writeDelta(&a.slot(0).Text, frame.ReplyText)
 	if len(frame.ToolCalls) > 0 {
-		a.markTTFT()
 		a.out.ToolCalls = append(a.out.ToolCalls, frame.ToolCalls...)
 	}
 	if frame.Usage.TotalTokens > 0 || frame.Usage.OutputTokens > 0 || frame.Usage.InputTokens > 0 {
@@ -918,7 +1180,7 @@ func (a *auditSSEAcc) finalize(proto provider.Protocol) {
 }
 
 // buildSanitizedCurl scrubs endpoint & JSON payload FIRST and injects the literal $API_KEY header LAST
-// so redact.ScrubText never overwrites $API_KEY with [REDACTED].
+// so redact.ScrubLogText never overwrites $API_KEY with [REDACTED].
 func buildSanitizedCurl(proto provider.Protocol, endpoint string, useBearer bool, bodyJSON string, useStream bool, apiKey string) string {
 	var b strings.Builder
 	streamFlag := ""

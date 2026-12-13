@@ -404,22 +404,22 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		}
 	}
 
-	// 13. Model Authenticity Audit (AuditModelDirect): verify zero Han in AuditReport JSON and UI output.
+	// 13. Model Link & Protocol Audit (AuditModelDirect): verify zero Han in AuditReport JSON and UI output.
 	{
 		eng, out, errOut := newEnglishTestEngine(t, "", false)
 		auditSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			raw, _ := io.ReadAll(r.Body)
 			bodyStr := string(raw)
 			w.Header().Set("Content-Type", "application/json")
-			if strings.Contains(bodyStr, "extract_deployment_spec") {
+			if strings.Contains(bodyStr, "confirm_channel") {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"status": "completed",
-					"output": []map[string]any{{"type": "function_call", "name": "extract_deployment_spec", "arguments": `{"environment":"staging","retry_limit":3,"dry_run":false}`}},
+					"output": []map[string]any{{"type": "function_call", "name": "confirm_channel", "arguments": `{"code":"AO-EN0001"}`}},
 					"usage":  map[string]any{"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
 				})
 				return
 			}
-			txt := "<answer>42</answer>"
+			txt := "OK"
 			if strings.Contains(bodyStr, "pelican riding a bicycle") {
 				txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>`
 			}

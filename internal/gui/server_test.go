@@ -2332,22 +2332,28 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(r.Body)
 		bodyStr := string(raw)
+		if strings.Contains(bodyStr, "pelican riding a bicycle") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g><animateTransform attributeName="transform" type="rotate" from="0 50 50" to="360 50 50" dur="1s" repeatCount="indefinite"/><circle cx="50" cy="50" r="20"/></g></svg>`
+			for _, ch := range []string{svg[:60], svg[60:120], svg[120:]} {
+				b, _ := json.Marshal(ch)
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":%s}\n\n", string(b))
+			}
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":30,\"output_tokens\":80,\"total_tokens\":110}}}\n\n")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(bodyStr, "extract_deployment_spec") {
+		if strings.Contains(bodyStr, "confirm_channel") {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status": "completed",
-				"output": []map[string]any{{"type": "function_call", "name": "extract_deployment_spec", "arguments": `{"environment":"production","retry_limit":3,"dry_run":false}`}},
+				"output": []map[string]any{{"type": "function_call", "name": "confirm_channel", "arguments": `{"code":"AO-TEST01"}`}},
 				"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
 			})
 			return
 		}
-		txt := "<answer>42</answer>"
-		if strings.Contains(bodyStr, "pelican riding a bicycle") {
-			txt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>`
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": "completed",
-			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": txt}}}},
+			"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
 			"usage":  map[string]any{"input_tokens": 30, "output_tokens": 15, "total_tokens": 45},
 		})
 	}))
@@ -2418,13 +2424,11 @@ func TestGUIAuditModelEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(res1.body), &parsed); err != nil || !parsed.OK || parsed.Report == nil {
 		t.Fatalf("unexpected /api/audit payload: %s", res1.body)
 	}
-	if len(parsed.Report.Items) == 0 || !parsed.Report.PelicanValid {
-		t.Fatalf("expected populated audit report items and valid pelican SVG, got %+v", parsed.Report)
+	if !parsed.Report.PelicanValid || !parsed.Report.PelicanAnimated || parsed.Report.Concurrency.Succeeded != 5 {
+		t.Fatalf("expected valid animated pelican SVG and 5/5 concurrency, got %+v", parsed.Report)
 	}
-	for _, it := range parsed.Report.Items {
-		if !strings.Contains(it.CurlCommand, "$API_KEY") || strings.Contains(it.CurlCommand, secret) {
-			t.Fatalf("item %s curl_command missing $API_KEY or leaked secret: %s", it.ID, it.CurlCommand)
-		}
+	if !strings.Contains(parsed.Report.AISummaryText, "$API_KEY") || strings.Contains(parsed.Report.AISummaryText, secret) {
+		t.Fatalf("ai_summary_text missing $API_KEY or leaked secret: %s", parsed.Report.AISummaryText)
 	}
 
 	// Verify SSE logHub history has zero plaintext secret.

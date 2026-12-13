@@ -213,7 +213,7 @@
     }
     if (state.auditRunning && $('auditDialog')?.open) {
       const clean = String(line).replace(/^[•\s]+/, '').trim();
-      if (clean && /\[[0-9]+\/[0-9]+\]/.test(clean)) $('auditVerdictSummary').textContent = clean;
+      if (clean && /\[[0-9]+\/[0-9]+\]/.test(clean)) $('auditDiagSub').textContent = clean;
     }
     if (state.activeInstallBtn) {
       const clean = String(line).replace(/^[•\s]+/, '').trim();
@@ -239,7 +239,7 @@
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
-    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel', 'chkAuditLongCtx'].forEach((id) => {
+    ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel'].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = locked;
     });
@@ -1405,15 +1405,10 @@
     if (!diagDlg.open) diagDlg.showModal();
   };
 
-  // Deep Model Authenticity & Degradation Audit Workbench (#auditDialog)
+  // Link & Protocol Audit Workbench (#auditDialog)
   const auditDlg = $('auditDialog');
   let auditAbortCtrl = null;
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const toCanonMap = (s) => Object.fromEntries(s.split(' ').map((k) => [k.toLowerCase(), k]));
-  const SVG_TAGS = toCanonMap('svg g path circle ellipse rect line polyline polygon defs linearGradient radialGradient stop clipPath text tspan');
-  const SVG_ATTRS = toCanonMap('viewBox width height d cx cy r rx ry x y x1 y1 x2 y2 points fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity opacity transform offset stop-color stop-opacity id clip-path gradientUnits gradientTransform font-size font-family font-weight text-anchor preserveAspectRatio');
-  const SVG_STYLE_PROPS = new Set('fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity opacity'.split(' '));
-  const SAFE_STYLE_VAL = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|[0-9.]+(%|px)?|(rgb|rgba|hsl|hsla)\([0-9.,%\s]+\))$/;
+  const SVG_DROP_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'applet']);
   const mkEl = (tag, cls, txt) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -1421,157 +1416,102 @@
     return e;
   };
   const sanitizePelicanSVG = (raw) => {
-    if (!raw || typeof raw !== 'string') return null;
+    if (!raw || typeof raw !== 'string') return '';
     const doc = new DOMParser().parseFromString(raw.trim(), 'image/svg+xml');
     const root = doc && !doc.querySelector('parsererror') ? doc.documentElement : null;
-    if (!root || root.localName.toLowerCase() !== 'svg') return null;
-    const rebuild = (src) => {
-      const tag = SVG_TAGS[String(src.localName || '').toLowerCase()];
-      if (!tag) return null;
-      const dst = document.createElementNS(SVG_NS, tag);
-      let rawStyle = '';
-      for (const attr of Array.from(src.attributes || [])) {
+    if (!root || String(root.localName || '').toLowerCase() !== 'svg') return '';
+    const scrubNode = (el) => {
+      for (const child of Array.from(el.children || [])) {
+        const tag = String(child.localName || '').toLowerCase();
+        if (SVG_DROP_TAGS.has(tag)) { child.remove(); continue; }
+        if (tag === 'style') {
+          child.textContent = (child.textContent || '').replace(/@import[^;]*;?/gi, '').replace(/url\s*\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, 'none');
+        }
+        scrubNode(child);
+      }
+      for (const attr of Array.from(el.attributes || [])) {
         const lk = attr.name.toLowerCase();
-        if (lk === 'style') { rawStyle = String(attr.value || ''); continue; }
-        const canon = (lk.startsWith('on') || lk === 'href' || lk === 'xlink:href') ? '' : SVG_ATTRS[lk];
-        const val = canon ? String(attr.value || '').trim() : '';
-        if (!val || /(?:javascript:|data:|https?:)/i.test(val)) continue;
-        if (/url\s*\(/i.test(val) && !/^url\(\s*#[-A-Za-z0-9_:]+\s*\)$/i.test(val)) continue;
-        dst.setAttribute(canon, val);
-      }
-      if (rawStyle) {
-        for (const decl of rawStyle.split(';')) {
-          const colon = decl.indexOf(':');
-          if (colon <= 0) continue;
-          const prop = decl.slice(0, colon).trim().toLowerCase();
-          const cleanVal = decl.slice(colon + 1).trim();
-          if (SVG_STYLE_PROPS.has(prop) && !dst.hasAttribute(prop) && !/url|[:\\@;]/i.test(cleanVal) && SAFE_STYLE_VAL.test(cleanVal)) {
-            dst.setAttribute(prop, cleanVal);
-          }
+        const val = String(attr.value || '').trim();
+        if (lk.startsWith('on') || /(?:javascript:|vbscript:|https?:|\/\/)/i.test(val)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if ((lk === 'href' || lk === 'xlink:href') && !val.startsWith('#')) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (/url\s*\(/i.test(val) && !/^url\(\s*#[-A-Za-z0-9_:]+\s*\)$/i.test(val)) {
+          el.removeAttribute(attr.name);
         }
       }
-      for (const child of Array.from(src.childNodes || [])) {
-        if (child.nodeType === 1) {
-          const cleanChild = rebuild(child);
-          if (cleanChild) dst.appendChild(cleanChild);
-        } else if (child.nodeType === 3 && (tag === 'text' || tag === 'tspan')) {
-          dst.appendChild(document.createTextNode(child.textContent || ''));
-        }
-      }
-      return dst;
     };
-    const clean = rebuild(root);
-    if (!clean) return null;
-    if (!clean.getAttribute('viewBox')) {
+    scrubNode(root);
+    if (!root.getAttribute('viewBox')) {
       const pw = parseFloat(root.getAttribute('width') || '');
       const ph = parseFloat(root.getAttribute('height') || '');
-      clean.setAttribute('viewBox', (pw > 0 && ph > 0) ? `0 0 ${pw} ${ph}` : '0 0 512 512');
+      root.setAttribute('viewBox', (pw > 0 && ph > 0) ? `0 0 ${pw} ${ph}` : '0 0 420 260');
     }
-    clean.setAttribute('width', '100%');
-    clean.setAttribute('height', '100%');
-    clean.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-    return clean;
+    root.setAttribute('width', '100%');
+    root.setAttribute('height', '100%');
+    root.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    return new XMLSerializer().serializeToString(root);
   };
-
-  const classifyTierLocal = (modelID) => {
-    const low = String(modelID || '').trim().toLowerCase();
-    if (/(?:^|[-_./:\s])(?:haiku|mini|nano|lite|small|tiny|spark|0\.5b|1\.5b|1b|2b|3b|4b|7b|8b|9b|12b|14b)(?:$|[-_./:\s])/.test(low) || /flash-lite|glm-4-flash|glm-4\.5-air|qwen-turbo/.test(low)) {
-      return { key: 'audit.tierLite', cls: '' };
+  const renderPelicanSandbox = (svgMarkup) => {
+    const clean = sanitizePelicanSVG(svgMarkup);
+    if (!clean) {
+      $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+      return;
     }
-    if (/opus|sonnet|claude-|gpt-|chatgpt-|codex|o3|o4|o1|gemini-|deepseek-|glm-5|glm-4|kimi-k|qwen3-coder|qwen-max|qwen-plus|qwq|grok-/.test(low)) {
-      return { key: 'audit.tierFlagship', cls: 'badge-ok' };
-    }
-    return { key: 'audit.tierAssumed', cls: 'badge-update' };
-  };
-
-  const syncAuditTierBadge = () => {
-    const badge = $('auditTierBadge');
-    const info = classifyTierLocal($('selAuditModel').value);
-    badge.textContent = t(info.key);
-    badge.className = 'badge' + (info.cls ? ' ' + info.cls : '');
+    const iframe = document.createElement('iframe');
+    iframe.className = 'pelican-frame';
+    iframe.setAttribute('sandbox', '');
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('style', 'pointer-events:none');
+    iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>html,body{margin:0;width:100%;height:100%;display:grid;place-items:center;overflow:hidden;background:#fff}svg{max-width:100%;max-height:100%;display:block}</style></head><body>${clean}</body></html>`;
+    $('auditPelicanCanvas').replaceChildren(iframe);
   };
 
   const resetAuditView = () => {
-    $('auditVerdictBanner').className = 'audit-verdict-banner is-idle';
-    $('auditVerdictTitle').textContent = t('audit.idleTitle');
-    $('auditVerdictSummary').textContent = t('audit.idleSummary');
-    ['kpiScore', 'kpiTool', 'kpiLatency', 'kpiSpeed'].forEach((id) => { $(id).textContent = '—'; });
-    ['kpiScoreSub', 'kpiToolSub', 'kpiLatencySub', 'kpiSpeedSub'].forEach((id) => { $(id).textContent = ''; });
-    $('auditItemsList').replaceChildren(mkEl('div', 'uninstall-empty', t('audit.itemsEmpty')));
+    state.lastAuditSummary = '';
+    const diag = $('auditDiagArea');
+    diag.className = 'audit-diag is-idle';
+    $('auditDiagHead').textContent = t('audit.idleTitle');
+    $('auditDiagSub').textContent = t('audit.idleSummary');
+    $('auditDiagSub').hidden = false;
+    $('auditFindings').hidden = true;
+    $('auditFindings').replaceChildren();
     $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
+    $('btnAuditCopyAI').hidden = true;
     $('btnAuditUseModel').hidden = true;
     $('btnAuditCancel').hidden = true;
-    $('auditParamsBar').textContent = t('audit.paramsIdle', { url: state.auditDiagCtx?.base_url || $('inpBaseURL').value.trim() });
   };
 
   const renderAuditReport = (rep) => {
-    const banner = $('auditVerdictBanner');
-    banner.className = 'audit-verdict-banner is-' + (rep.verdict || 'inconclusive');
-    const icon = rep.verdict === 'pass' ? '🟢 ' : rep.verdict === 'honest_lite' ? '🔵 ' : rep.verdict === 'watered_down' ? '🔴 ' : '🟡 ';
-    $('auditVerdictTitle').textContent = icon + (rep.verdict_title || '');
-    $('auditVerdictSummary').textContent = rep.verdict_summary || '';
-    $('auditParamsBar').textContent = t('audit.paramsLive', {
-      proto: rep.protocol, auth: rep.auth_mode, temp: rep.effective_temperature, stream: rep.stream_mode, endpoint: rep.endpoint,
-    });
-    if (rep.tier_label) $('auditTierBadge').textContent = rep.tier_label;
-    $('kpiScore').textContent = `${rep.score ?? 0} / ${rep.max_score || 100}`;
-    $('kpiScoreSub').textContent = rep.tie_breaker_used ? t('audit.kpiScoreTie') : t('audit.kpiScoreBase');
-    $('kpiTool').textContent = rep.tool_protocol_broken ? t('audit.kpiToolBroken') : t('audit.kpiToolOk');
-    $('kpiToolSub').textContent = rep.has_thinking_observed ? t('audit.kpiThinkYes') : t('audit.kpiThinkNo');
-    $('kpiLatency').textContent = rep.avg_ttft_ms > 0 ? `${rep.avg_ttft_ms} ms` : '—';
-    $('kpiLatencySub').textContent = t('audit.kpiLatencySub', { ms: rep.avg_latency_ms || 0 });
-    $('kpiSpeed').textContent = rep.avg_tokens_per_sec > 0 ? `${rep.avg_tokens_per_sec} t/s` : '—';
-    $('kpiSpeedSub').textContent = t('audit.kpiTokensSub', { tok: rep.total_usage?.total_tokens || 0 });
+    state.lastAuditSummary = rep.ai_summary_text || '';
+    $('btnAuditCopyAI').hidden = !state.lastAuditSummary;
     $('btnAuditUseModel').hidden = !rep.model;
-
-    const list = $('auditItemsList');
-    list.innerHTML = '';
-    for (const it of (rep.items || [])) {
-      const det = mkEl('details', 'audit-item');
-      const sum = document.createElement('summary');
-      const stCls = it.status === 'passed' ? 'audit-st-ok' : it.status === 'failed' ? 'audit-st-fail' : it.status === 'visual' ? 'audit-st-vis' : 'audit-st-err';
-      const stGlyph = it.status === 'passed' ? '✓' : it.status === 'failed' ? '✗' : it.status === 'visual' ? '👁' : '!';
-      const left = mkEl('div', 'audit-item-l');
-      const top = mkEl('div', 'audit-item-top');
-      top.append(mkEl('span', stCls, stGlyph), mkEl('span', '', it.title || it.id), makeBadge(it.source || '', 'outline', 'tier-tag'));
-      const metaText = it.status === 'error' ? (it.error_message || it.detail || '') : t('audit.answerPair', { truth: it.ground_truth || '—', got: it.extracted_answer || '—' });
-      left.append(top, mkEl('div', 'audit-item-meta', metaText));
-      const scStr = it.scored ? `${Math.round(it.score * 10) / 10}/${it.weight}` : 'SVG';
-      sum.append(left, mkEl('div', 'audit-item-r', `${scStr} · ${it.latency_ms || 0}ms`));
-
-      const body = mkEl('div', 'audit-item-body');
-      if (it.detail) body.appendChild(mkEl('div', '', `${t('audit.detailLabel')}: ${it.detail}`));
-      const addCodeBlock = (lbl, content, withCurlCopy) => {
-        if (!content) return;
-        const hd = mkEl('div', 'audit-ev-head');
-        hd.appendChild(mkEl('span', '', lbl));
-        if (withCurlCopy && it.curl_command) {
-          const btn = mkEl('button', 'btn', t('audit.copyCurlBtn'));
-          btn.type = 'button';
-          btn.dataset.variant = 'outline';
-          btn.dataset.size = 'sm';
-          btn.style.cssText = 'height:22px;padding:0 7px;font-size:11px';
-          btn.addEventListener('click', async () => {
-            if (await copyText(it.curl_command)) {
-              btn.textContent = t('audit.copiedBtn');
-              setTimeout(() => { btn.textContent = t('audit.copyCurlBtn'); }, 1600);
-            }
-          });
-          hd.appendChild(btn);
-        }
-        const pre = mkEl('pre', 'audit-code', content);
-        pre.setAttribute('data-allow-copy', '');
-        body.append(hd, pre);
-      };
-      addCodeBlock(t('audit.promptLabel'), it.prompt_preview, false);
-      addCodeBlock(t('audit.reqLabel'), it.request_preview, true);
-      addCodeBlock(t('audit.rawLabel'), it.raw_response_excerpt, false);
-      det.append(sum, body);
-      list.appendChild(det);
+    const diag = $('auditDiagArea');
+    const list = $('auditFindings');
+    list.replaceChildren();
+    if (rep.all_passed) {
+      diag.className = 'audit-diag is-pass';
+      $('auditDiagHead').textContent = t('audit.allPass', { ttft: rep.stream?.true_ttft_ms || 0, tps: rep.stream?.tokens_per_sec || 0 });
+      $('auditDiagSub').hidden = true;
+      list.hidden = true;
+    } else {
+      const hasErr = (rep.findings || []).some((f) => f.severity === 'error');
+      diag.className = 'audit-diag ' + (hasErr ? 'is-fail' : 'is-warn');
+      $('auditDiagHead').textContent = (hasErr ? '🔴 ' : '🟡 ') + t('audit.issuesHead', { count: (rep.findings || []).length });
+      $('auditDiagSub').hidden = true;
+      for (const f of (rep.findings || [])) {
+        const row = mkEl('div', 'audit-finding-row ' + (f.severity === 'error' ? 'is-error' : 'is-warn'));
+        row.append(mkEl('span', 'audit-finding-title', f.title || f.id), mkEl('span', '', f.detail || ''));
+        list.appendChild(row);
+      }
+      list.hidden = false;
     }
-
-    const cleanSVG = rep.pelican_valid ? sanitizePelicanSVG(rep.pelican_svg) : null;
-    $('auditPelicanCanvas').replaceChildren(cleanSVG || mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+    if (rep.pelican_valid) renderPelicanSandbox(rep.pelican_svg);
+    else $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
   };
 
   const openAuditModal = () => {
@@ -1593,8 +1533,6 @@
       sel.appendChild(opt);
     }
     sel.value = curInp || ctx.tested_model || list[0] || '';
-    $('chkAuditLongCtx').checked = false;
-    syncAuditTierBadge();
     resetAuditView();
     state.auditZoomMax = false;
     auditDlg.classList.remove('is-max');
@@ -1609,7 +1547,6 @@
   };
 
   $('btnOpenAudit')?.addEventListener('click', openAuditModal);
-  $('selAuditModel')?.addEventListener('change', syncAuditTierBadge);
   $('auditDragBar')?.addEventListener('mousedown', (e) => {
     if (!isNative || e.button !== 0 || e.target.closest('button, select, input, label, a, summary')) return;
     e.preventDefault();
@@ -1635,6 +1572,14 @@
       try { window.resizeTo(ow, oh); } catch (_) {}
     }
   });
+  $('btnAuditCopyAI')?.addEventListener('click', async () => {
+    if (!state.lastAuditSummary) return;
+    const btn = $('btnAuditCopyAI');
+    if (await copyText(state.lastAuditSummary)) {
+      btn.textContent = t('audit.copiedBtn');
+      setTimeout(() => { btn.textContent = t('audit.copyAIBtn'); }, 1600);
+    }
+  });
   $('btnAuditUseModel')?.addEventListener('click', () => {
     const m = $('selAuditModel').value.trim();
     if (!m) return;
@@ -1655,41 +1600,47 @@
       api_key: form.api_key,
       model: model || state.auditDiagCtx?.tested_model || form.model,
       auth_mode: state.auditDiagCtx?.auth_mode || form.auth_mode,
-      include_long_context: $('chkAuditLongCtx').checked,
     };
     auditAbortCtrl = new AbortController();
     await runLocalOp(t('audit.runningTitle', { model: payload.model }), async () => {
       state.auditRunning = true;
       $('btnAuditCancel').hidden = false;
+      $('btnAuditCopyAI').hidden = true;
       $('btnAuditUseModel').hidden = true;
       setBtnLoading($('btnRunAudit'), t('audit.runningBtn'));
-      const banner = $('auditVerdictBanner');
-      banner.className = 'audit-verdict-banner is-idle';
-      $('auditVerdictTitle').textContent = '';
+      const diag = $('auditDiagArea');
+      diag.className = 'audit-diag is-idle';
+      $('auditFindings').hidden = true;
+      $('auditFindings').replaceChildren();
+      $('auditDiagHead').textContent = '';
       const sp = document.createElement('span');
       sp.className = 'ao-spinner sm';
-      $('auditVerdictTitle').append(sp, document.createTextNode(t('audit.runningTitle', { model: payload.model })));
-      $('auditVerdictSummary').textContent = t('audit.runningSub');
+      $('auditDiagHead').append(sp, document.createTextNode(t('audit.runningTitle', { model: payload.model })));
+      $('auditDiagSub').textContent = t('audit.runningSub');
+      $('auditDiagSub').hidden = false;
       try {
         const res = await apiPost('/api/audit', payload, auditAbortCtrl.signal);
         if (res.ok && res.report) {
           renderAuditReport(res.report);
-          setStatus(`${res.report.score}/${res.report.max_score} · ${res.report.verdict_title}`, res.report.verdict === 'pass' || res.report.verdict === 'honest_lite' ? 'ok' : 'warn', false);
+          setStatus(res.report.all_passed ? t('audit.allPass', { ttft: res.report.stream?.true_ttft_ms || 0, tps: res.report.stream?.tokens_per_sec || 0 }) : t('audit.issuesHead', { count: (res.report.findings || []).length }), res.report.all_passed ? 'ok' : 'warn', false);
         } else {
-          banner.className = 'audit-verdict-banner is-watered_down';
-          $('auditVerdictTitle').textContent = '✗ ' + (res.title || t('audit.errTitle'));
-          $('auditVerdictSummary').textContent = res.cause || res.error || t('diag.noUpstreamErr');
+          diag.className = 'audit-diag is-fail';
+          $('auditDiagHead').textContent = '✗ ' + (res.title || t('audit.errTitle'));
+          $('auditDiagSub').textContent = res.cause || res.error || t('diag.noUpstreamErr');
+          $('auditDiagSub').hidden = false;
           setStatus(res.title || res.error || t('audit.errTitle'), 'err', true);
         }
       } catch (e) {
         if (e && e.name === 'AbortError') {
-          banner.className = 'audit-verdict-banner is-inconclusive';
-          $('auditVerdictTitle').textContent = t('audit.cancelledTitle');
-          $('auditVerdictSummary').textContent = t('audit.cancelledSub');
+          diag.className = 'audit-diag is-warn';
+          $('auditDiagHead').textContent = t('audit.cancelledTitle');
+          $('auditDiagSub').textContent = t('audit.cancelledSub');
+          $('auditDiagSub').hidden = false;
         } else {
-          banner.className = 'audit-verdict-banner is-watered_down';
-          $('auditVerdictTitle').textContent = '✗ ' + t('audit.errTitle');
-          $('auditVerdictSummary').textContent = e.message || '';
+          diag.className = 'audit-diag is-fail';
+          $('auditDiagHead').textContent = '✗ ' + t('audit.errTitle');
+          $('auditDiagSub').textContent = e.message || '';
+          $('auditDiagSub').hidden = false;
           setStatus(t('status.reqFailed', { msg: e.message }), 'err', true);
         }
       } finally {

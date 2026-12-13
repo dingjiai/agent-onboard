@@ -1098,12 +1098,11 @@ func (s *Server) handleTestConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID           string `json:"target_id"`
-		BaseURL            string `json:"base_url"`
-		APIKey             string `json:"api_key"`
-		Model              string `json:"model"`
-		AuthMode           string `json:"auth_mode,omitempty"`
-		IncludeLongContext bool   `json:"include_long_context,omitempty"`
+		TargetID string `json:"target_id"`
+		BaseURL  string `json:"base_url"`
+		APIKey   string `json:"api_key"`
+		Model    string `json:"model"`
+		AuthMode string `json:"auth_mode,omitempty"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
@@ -1112,12 +1111,11 @@ func (s *Server) handleAuditModel(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	auditReq := engine.AuditModelOptions{
-		Agent:              catalog.ResolveAlias(req.TargetID),
-		BaseURL:            req.BaseURL,
-		APIKey:             req.APIKey,
-		Model:              req.Model,
-		AuthMode:           req.AuthMode,
-		IncludeLongContext: req.IncludeLongContext,
+		Agent:    catalog.ResolveAlias(req.TargetID),
+		BaseURL:  req.BaseURL,
+		APIKey:   req.APIKey,
+		Model:    req.Model,
+		AuthMode: req.AuthMode,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		rep, err := s.eng.AuditModelDirect(r.Context(), auditReq)
