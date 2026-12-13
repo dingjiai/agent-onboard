@@ -54,7 +54,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 			explicit = resolveExplicitAgent(opts.Agent)
 		}
 		if !opts.All && explicit == "" && !opts.Yes && e.UI.IsTTY() {
-			pickedOpts, ok, _ := e.promptInstalledEnvUninstall(ctx)
+			pickedOpts, ok, _, _ := e.promptInstalledEnvUninstall(ctx)
 			if !ok {
 				e.UI.Info(i18n.T("已取消卸载。", "Uninstall canceled."))
 				return nil

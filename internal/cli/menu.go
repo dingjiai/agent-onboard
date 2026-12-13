@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -112,41 +113,50 @@ func printModularMenuReturnHint(eng *engine.Engine) {
 }
 
 func runModularMenu(ctx context.Context, eng *engine.Engine) error {
+	eng.UI.ClearScreen()
 	printModularMenu(eng, eng.AuthenticatedAgents())
 
 	invalidAttempts := 0
+	needRedraw := false
 	for invalidAttempts < 3 {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if needRedraw && eng.UI.CanClearScreen() {
+			eng.UI.ClearScreen()
+			printModularMenu(eng, eng.AuthenticatedAgents())
+			needRedraw = false
 		}
 		choice, err := eng.UI.PromptLine(i18n.T("\n请输入功能编号并按回车（0-7）：", "\nEnter option number (0-7): "))
 		if err != nil {
 			return nil
 		}
 		var (
+			needPause  bool
 			eof        bool
 			shouldExit bool
 			opErr      error
 		)
 		switch strings.TrimSpace(choice) {
 		case "1":
-			opErr = runMenuInspect(ctx, eng)
+			needPause, eof, opErr = runMenuInspect(ctx, eng)
 		case "2":
 			var acted bool
 			acted, eof, opErr = runMenuInstall(ctx, eng)
+			needPause = acted
 			if !eof && opErr == nil && acted {
 				eng.UI.Info(i18n.T("安装步骤已完成。如需写入接口与密钥，请在主菜单选择 [3] 配置密钥。", "Installation finished. Select [3] Configure API Key from the main menu to set up your endpoint and key."))
 			}
 		case "3":
-			_, eof, opErr = runMenuConfigure(ctx, eng)
+			needPause, eof, opErr = runMenuConfigure(ctx, eng)
 		case "4":
-			eof, opErr = runMenuVerify(ctx, eng, false)
+			needPause, eof, opErr = runMenuVerify(ctx, eng, false)
 		case "5":
-			eof, opErr = runMenuWorkspace(ctx, eng)
+			needPause, eof, opErr = runMenuWorkspace(ctx, eng)
 		case "6":
-			shouldExit, eof, opErr = runMenuMaintenance(ctx, eng)
+			shouldExit, needPause, eof, opErr = runMenuMaintenance(ctx, eng)
 		case "7":
-			eof, opErr = runMenuOfficialLogin(ctx, eng)
+			needPause, eof, opErr = runMenuOfficialLogin(ctx, eng)
 		case "0", "", "q", "Q", "quit":
 			eng.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
@@ -160,21 +170,32 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 			return nil
 		}
 		if opErr != nil {
-			ui.RenderError(eng.UI.Err, opErr, eng.UI.Secrets()...)
+			eng.UI.RenderError(opErr)
+			needPause = true
 		}
 		if shouldExit {
 			return nil
 		}
-		printModularMenuReturnHint(eng)
+		if eng.UI.CanClearScreen() {
+			if needPause {
+				if _, pErr := eng.UI.PromptLine(i18n.T("\n按回车键返回主菜单...", "\nPress Enter to return to main menu...")); pErr != nil {
+					return nil
+				}
+			}
+			needRedraw = true
+		} else {
+			printModularMenuReturnHint(eng)
+		}
 	}
 	eng.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 	return nil
 }
 
-func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (bool, error) {
+func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (needPause bool, eof bool, err error) {
+	eng.UI.ClearScreen()
 	all := menuRegistry(eng).List()
 	if len(all) == 0 {
-		return false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
+		return true, false, errors.New(i18n.T("未注册任何 AI 助手适配器", "no AI assistant adapters registered"))
 	}
 	adapter := all[0]
 	if len(all) >= 2 {
@@ -184,9 +205,9 @@ func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (bool, error)
 		}
 		parts[len(all)] = i18n.T("[0] 返回", "[0] Back")
 		eng.UI.Println(i18n.T("\n请选择目标助手：", "\nSelect target assistant: ") + strings.Join(parts, "   "))
-		idx, eof := promptNumberChoice(eng.UI, i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all))
-		if eof || idx == 0 {
-			return eof, nil
+		idx, isEOF := promptNumberChoice(eng.UI, i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(all)), len(all))
+		if isEOF || idx == 0 {
+			return false, isEOF, nil
 		}
 		adapter = all[idx-1]
 	}
@@ -196,10 +217,16 @@ func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (bool, error)
 		if st.State == config.CredOfficialOAuth {
 			eng.UI.Info(i18n.Tf("%s 当前已处于官方账号登录状态。", "%s is already signed in with an official account.", adapter.Meta().DisplayName))
 			relogin, cErr := eng.UI.Confirm(i18n.T("是否重新登录或切换其他官方账号？(y/N): ", "Sign in again or switch official account? (y/N): "))
-			if cErr != nil || !relogin {
-				return false, cErr
+			if errors.Is(cErr, io.EOF) {
+				return false, true, nil
 			}
-			return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID, Relogin: true})
+			if cErr != nil {
+				return true, false, cErr
+			}
+			if !relogin {
+				return false, false, nil
+			}
+			return eng.RunLoginCLIFromMenu(ctx, engine.OfficialLoginOptions{AgentID: targetID, Relogin: true})
 		}
 		eng.UI.Println(i18n.Tf(
 			"\n检测到本地已有 %s 官方账号凭证，请选择操作：\n  [1] 直接秒切回本地已登录官方账号（推荐，无需重新登录，原 API Key 自动存入保险箱）\n  [2] 重新登录 / 切换其他官方账号（将进行连通性检测并打开登录流程）\n  [0] 返回",
@@ -208,21 +235,22 @@ func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (bool, error)
 		))
 		raw, pErr := eng.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
 		if pErr != nil {
-			return true, nil
+			return false, true, nil
 		}
 		switch strings.TrimSpace(raw) {
 		case "0":
-			return false, nil
+			return false, false, nil
 		case "2":
-			return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID, Relogin: true})
+			return eng.RunLoginCLIFromMenu(ctx, engine.OfficialLoginOptions{AgentID: targetID, Relogin: true})
 		default:
-			return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID})
+			return eng.RunLoginCLIFromMenu(ctx, engine.OfficialLoginOptions{AgentID: targetID})
 		}
 	}
-	return false, eng.RunLoginCLI(ctx, engine.OfficialLoginOptions{AgentID: targetID})
+	return eng.RunLoginCLIFromMenu(ctx, engine.OfficialLoginOptions{AgentID: targetID})
 }
 
-func runMenuWorkspace(ctx context.Context, eng *engine.Engine) (eof bool, err error) {
+func runMenuWorkspace(ctx context.Context, eng *engine.Engine) (needPause bool, eof bool, err error) {
+	eng.UI.ClearScreen()
 	type launchChoice struct {
 		agentID  string
 		clientID string
@@ -243,7 +271,7 @@ func runMenuWorkspace(ctx context.Context, eng *engine.Engine) (eof bool, err er
 	}
 	if len(choices) == 0 {
 		eng.UI.Warn(i18n.T("当前尚未检测到已安装的 AI 助手，请先在主菜单选择 [2] 安装组件。", "No installed AI assistants detected. Select [2] Install Components from the main menu first."))
-		return false, nil
+		return true, false, nil
 	}
 	picked := choices[0]
 	if len(choices) > 1 {
@@ -255,42 +283,49 @@ func runMenuWorkspace(ctx context.Context, eng *engine.Engine) (eof bool, err er
 		eng.UI.Println(i18n.T("\n请选择要启动的客户端：", "\nSelect a client to launch: ") + strings.Join(parts, "   "))
 		idx, isEOF := promptNumberChoice(eng.UI, i18n.Tf("请输入数字编号（0-%d）：", "Enter option number (0-%d): ", len(choices)), len(choices))
 		if isEOF || idx == 0 {
-			return isEOF, nil
+			return false, isEOF, nil
 		}
 		picked = choices[idx-1]
 	}
 	dir, launchErr := eng.LaunchClient(ctx, picked.agentID, picked.clientID)
 	if launchErr != nil {
-		return false, launchErr
+		return true, false, launchErr
 	}
 	if picked.kind == catalog.TargetKindApp {
 		eng.UI.OK(i18n.Tf("已为你启动 %s 桌面客户端。", "Launched %s desktop app.", picked.name))
 	} else {
 		eng.UI.OK(i18n.Tf("已为你打开 %s 终端并进入工作目录：%s", "Opened %s terminal in workspace: %s", picked.name, dir))
 	}
-	return false, nil
+	return true, false, nil
 }
 
-func runMenuInspect(ctx context.Context, eng *engine.Engine) error {
+func runMenuInspect(ctx context.Context, eng *engine.Engine) (needPause bool, eof bool, err error) {
+	eng.UI.ClearScreen()
+	eng.UI.Muted(i18n.T("正在检测设备与运行环境...", "Inspecting device and runtime environment..."))
 	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{CheckUpdates: true})
 	if err != nil {
-		return err
+		eng.UI.ClearScreen()
+		return true, false, err
 	}
+	eng.UI.ClearScreen()
 	eng.RenderDeviceSummary(summary, false)
 	if len(summary.AdvancedItems) == 0 {
-		return nil
+		return true, false, nil
 	}
 	ans, pErr := eng.UI.PromptLine(i18n.T("\n输入 d 展开高级详情，直接按回车返回主菜单：", "\nPress d to expand advanced details, or Enter to return to main menu: "))
 	if pErr != nil {
-		return nil
+		return false, true, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(ans), "d") {
+		eng.UI.ClearScreen()
 		eng.RenderDeviceSummary(summary, true)
+		return true, false, nil
 	}
-	return nil
+	return false, false, nil
 }
 
-func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (eof bool, err error) {
+func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (needPause bool, eof bool, err error) {
+	eng.UI.ClearScreen()
 	if !forceTemp {
 		configured := eng.ConfiguredAgents()
 		if len(configured) == 1 {
@@ -299,7 +334,7 @@ func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (eof
 				"提示：如需纯内存检测临时 URL + Key（不改本地配置），可在主菜单选择 [4] 或运行 agent-onboard verify --base-url <URL>。",
 				"Tip: To test a temporary URL + Key in memory without changing local config, run `agent-onboard verify --base-url <URL>`.",
 			))
-			return false, err
+			return true, false, err
 		}
 		if len(configured) >= 2 {
 			var parts []string
@@ -321,54 +356,57 @@ func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (eof
 				return false, i18n.Tf("请输入 0 到 %d 之间的数字编号，或输入 T 检测临时 URL+Key。", "Enter a number between 0 and %d, or T to test a temporary URL+Key.", len(configured))
 			})
 			if isEOF {
-				return true, nil
+				return false, true, nil
 			}
 			if verifyIdx > 0 {
-				return false, eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[verifyIdx-1].Meta().ID})
+				return true, false, eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: configured[verifyIdx-1].Meta().ID})
 			}
 			if !forceTemp {
-				return false, nil
+				return false, false, nil
 			}
+			eng.UI.ClearScreen()
 		}
 	}
 
 	target, isEOF, pErr := promptMenuAdapter(eng, i18n.T("纯内存临时检测 — 请选择助手协议", "In-Memory Test — Select Assistant Protocol"), false)
 	if pErr != nil || isEOF || target == nil {
-		return isEOF, pErr
+		return pErr != nil, isEOF, pErr
 	}
 
 	rawBase, bErr := eng.UI.PromptLine(i18n.T("请输入待测接口地址（BaseURL，纯内存检测不落盘）：", "Enter Base URL to test (in-memory, not saved): "))
 	if bErr != nil {
-		return true, nil
+		return false, true, nil
 	}
 	rawBase = strings.TrimSpace(rawBase)
 	if rawBase == "" {
 		eng.UI.Info(i18n.T("已取消检测。", "Test canceled."))
-		return false, nil
+		return false, false, nil
 	}
 	rawKey, kErr := eng.UI.PromptSecret(i18n.T("请输入待测 API Key（输入已关闭回显，回车确认）：", "Enter API Key to test (input hidden, press Enter): "))
 	if kErr != nil {
-		return true, nil
+		return false, true, nil
 	}
 	rawKey = strings.TrimSpace(rawKey)
 	if rawKey == "" {
 		eng.UI.Info(i18n.T("已取消检测。", "Test canceled."))
-		return false, nil
+		return false, false, nil
 	}
 	eng.UI.RegisterSecret(rawKey)
 	rawModel, mErr := eng.UI.PromptLine(i18n.T("可选：指定模型 ID（直接回车自动挑选）：", "Optional: Model ID (press Enter to auto-select): "))
 	if mErr != nil {
-		return true, nil
+		return false, true, nil
 	}
 	res, err := eng.TestConfigDirect(ctx, engine.DirectConfigureOptions{Agent: target.Meta().ID, BaseURL: rawBase, APIKey: rawKey, Model: strings.TrimSpace(rawModel)})
 	if err != nil {
-		return false, err
+		return true, false, err
 	}
 	eng.RenderTestConfigResult(res)
-	return false, nil
+	return true, false, nil
 }
 
 func runMenuInstall(ctx context.Context, eng *engine.Engine) (acted bool, eof bool, err error) {
+	eng.UI.ClearScreen()
+	eng.UI.Muted(i18n.T("正在读取组件状态...", "Checking component status..."))
 	summary, sErr := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{CheckUpdates: true})
 	var components []engine.InstallComponentInfo
 	var items []ui.MenuItem
@@ -397,10 +435,12 @@ func runMenuInstall(ctx context.Context, eng *engine.Engine) (acted bool, eof bo
 		}
 	}
 	if len(components) == 0 {
+		eng.UI.ClearScreen()
 		return false, false, errors.New(i18n.T("当前没有可安装的组件", "no installable components available"))
 	}
 
 	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")})
+	eng.UI.ClearScreen()
 	eng.UI.Menu(
 		i18n.T("安装或更新组件（支持多选，用逗号或空格分隔）", "Install or Update Components (multi-select with comma or space)"),
 		i18n.T("仅处理你勾选的组件；CLI 所需的便携运行依赖会自动按需补齐与复用", "Only selected components are processed; portable dependencies are managed automatically"),
@@ -522,6 +562,7 @@ func promptMenuAdapter(eng *engine.Engine, title string, showConfigBadge bool) (
 }
 
 func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, eof bool, err error) {
+	eng.UI.ClearScreen()
 	target, isEOF, pErr := promptMenuAdapter(eng, i18n.T("配置接口与密钥 — 请选择助手", "Configure API & Key — Select Assistant"), true)
 	if pErr != nil || isEOF || target == nil {
 		return false, isEOF, pErr
@@ -534,6 +575,7 @@ func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, eof 
 		{Key: "3", Title: i18n.T("还原配置备份", "Restore Backup"), Desc: i18n.T("恢复到首次写入前的原始配置", "Restore original config files saved before first write")},
 		{Key: "0", Title: i18n.T("返回主菜单", "Back to Main Menu")},
 	}
+	eng.UI.ClearScreen()
 	eng.UI.Menu(i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", meta.DisplayName), "", modeItems)
 
 	mode, isEOF := promptNumberChoice(eng.UI, i18n.T("\n请输入数字编号（0-3）：", "\nEnter option number (0-3): "), 3)
@@ -573,7 +615,8 @@ func PrintManualConfigPaths(eng *engine.Engine, adapter agent.Adapter) {
 	eng.UI.CardEnd()
 }
 
-func runMenuMaintenance(ctx context.Context, eng *engine.Engine) (shouldExit bool, eof bool, err error) {
+func runMenuMaintenance(ctx context.Context, eng *engine.Engine) (shouldExit bool, needPause bool, eof bool, err error) {
+	eng.UI.ClearScreen()
 	items := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("导出脱敏诊断包", "Export Diagnostic Bundle"), Desc: i18n.T("在桌面生成 ZIP 诊断包，方便发给客服排障", "Generate a redacted ZIP diagnostic bundle on your Desktop")},
 		{Key: "2", Title: i18n.T("检查工具更新", "Check for Updates"), Desc: i18n.T("检查并升级 agent-onboard 到最新版本", "Check and update agent-onboard to the latest version")},
@@ -584,30 +627,32 @@ func runMenuMaintenance(ctx context.Context, eng *engine.Engine) (shouldExit boo
 
 	choice, isEOF := promptNumberChoice(eng.UI, i18n.T("\n请输入数字编号（0-3）：", "\nEnter option number (0-3): "), 3)
 	if isEOF {
-		return false, true, nil
+		return false, false, true, nil
 	}
 	switch choice {
 	case 1:
 		_, bErr := eng.RunDoctorWithOptions(ctx, engine.DoctorOptions{Bundle: true})
-		return false, false, bErr
+		return false, true, false, bErr
 	case 2:
-		return false, false, eng.RunUpdate(ctx, engine.UpdateOptions{})
+		return false, true, false, eng.RunUpdate(ctx, engine.UpdateOptions{})
 	case 3:
-		uOpts, ok, isEOF := eng.PromptInstalledEnvUninstall(ctx)
+		eng.UI.ClearScreen()
+		eng.UI.Muted(i18n.T("正在检测已安装组件...", "Inspecting installed components..."))
+		uOpts, ok, np, isEOF := eng.PromptInstalledEnvUninstall(ctx)
 		if isEOF {
-			return false, true, nil
+			return false, false, true, nil
 		}
 		if !ok {
-			return false, false, nil
+			return false, np, false, nil
 		}
 		var fullTeardown bool
 		uOpts.FullTeardown = &fullTeardown
 		if uErr := eng.RunUninstall(ctx, uOpts); uErr != nil {
-			return false, false, uErr
+			return false, true, false, uErr
 		}
 		// Only exit the menu loop after a full teardown so single-component uninstalls stay in menu.
-		return fullTeardown, false, nil
+		return fullTeardown, !fullTeardown, false, nil
 	default:
-		return false, false, nil
+		return false, false, false, nil
 	}
 }

@@ -404,3 +404,143 @@ func TestRunInteractiveMenuVerifyUpdateAndExit(t *testing.T) {
 		t.Fatalf("unexpected menu choice 0 output:\n%s", out0.String())
 	}
 }
+
+func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
+	const clearSeq = "\x1b[3J\x1b[2J\x1b[H"
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("first render flush top-left, submenu 0 returns without extra enter, choice 5 warn pauses", func(t *testing.T) {
+		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+		// Flow:
+		//   3 -> 0 (cancel adapter select -> immediate clear + redraw main menu, no extra Enter)
+		//   5 -> "" (no installed assistant warning -> pauses for Enter -> clear + redraw main menu)
+		//   0 (exit)
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("3\n0\n5\n\n0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		p.ForceClearScreen = boolPtr(true)
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.9.0-test"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.DetectOpts = &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu failed: %v", err)
+		}
+		got := out.String()
+		if !strings.HasPrefix(got, clearSeq) {
+			t.Fatalf("expected output to start with clear screen sequence, got %q", got[:min(len(got), 32)])
+		}
+		if strings.HasPrefix(strings.TrimPrefix(got, clearSeq), "\n") {
+			t.Fatalf("expected main menu flush at top-left without leading newline after clear")
+		}
+		if strings.Contains(got, "已返回主菜单（1检测") {
+			t.Fatalf("page-view mode should not print legacy return hint:\n%s", got)
+		}
+		if !strings.Contains(got, "当前尚未检测到已安装的 AI 助手") {
+			t.Fatalf("expected choice 5 warning in output:\n%s", got)
+		}
+		if gotPauseCount := strings.Count(got, "按回车键返回主菜单..."); gotPauseCount != 1 {
+			t.Fatalf("expected exactly 1 pause prompt (for choice 5 warn, not for choice 3->0), got %d:\n%s", gotPauseCount, got)
+		}
+		if !strings.Contains(got, "已退出。") {
+			t.Fatalf("expected clean exit:\n%s", got)
+		}
+	})
+
+	t.Run("choice 1 inspect: enter returns immediately without double enter; d clears and expands then pauses once", func(t *testing.T) {
+		win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+		direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		// Flow:
+		//   1 -> "" (inspect with AdvancedItems -> Enter immediately returns to main menu, NO second Enter!)
+		//   1 -> "d" -> "" (inspect -> d clears & expands -> Enter returns to main menu)
+		//   0 (exit)
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader("1\n\n1\nd\n\n0\n"), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		p.ForceClearScreen = boolPtr(true)
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.9.0-test"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.HTTPClient = srv.Client()
+			e.NpmRegistry = srv.URL
+			e.ProxyOverride = &direct
+			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
+			e.DetectOpts = &detect.Options{
+				MirrorCheckURL: srv.URL,
+				HTTPClient:     srv.Client(),
+				OSOverride:     &win11,
+				FreeDiskFn:     func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu inspect flow failed: %v", err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "高级检测详情") {
+			t.Fatalf("expected expanded advanced diagnostics after pressing d:\n%s", got)
+		}
+		if gotPauseCount := strings.Count(got, "按回车键返回主菜单..."); gotPauseCount != 1 {
+			t.Fatalf("expected exactly 1 pause prompt (only after pressing d, not after direct Enter), got %d", gotPauseCount)
+		}
+		if !strings.Contains(got, "已退出。") {
+			t.Fatalf("expected clean exit after second inspect:\n%s", got)
+		}
+	})
+
+	t.Run("choice 3 configure refreshes main menu subtitle with newly configured agent", func(t *testing.T) {
+		root := t.TempDir()
+		codexHome := filepath.Join(root, "codex")
+		claudeHome := filepath.Join(root, "claude")
+
+		// Flow:
+		//   3 -> 1 (Codex) -> 1 (Guided setup) -> baseURL -> apiKey -> model("") -> y (confirm) -> "" (pause Enter) -> 0 (exit)
+		input := strings.Join([]string{
+			"3", "1", "1",
+			"https://api.example.com/v1",
+			"sk-pageview-test-secret-123456",
+			"",
+			"y",
+			"",
+			"0",
+		}, "\n") + "\n"
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(input), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+		p.ForceClearScreen = boolPtr(true)
+
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.9.0-test"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
+			e.SetAgentHome("codex", codexHome)
+			e.SetAgentHome("claude", claudeHome)
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu configure flow failed: %v", err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "已配置：Codex") {
+			t.Fatalf("expected refreshed main menu subtitle to show 已配置：Codex:\n%s", got)
+		}
+		if strings.Contains(got, "sk-pageview-test-secret-123456") {
+			t.Fatalf("output leaked plaintext secret!")
+		}
+	})
+}

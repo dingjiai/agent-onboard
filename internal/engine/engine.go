@@ -366,15 +366,16 @@ func (e *Engine) ReadSavedAPIKey(targetID string) (string, bool, error) {
 	return key, found, nil
 }
 
-func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOptions, bool, bool) {
+func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOptions, bool, bool, bool) {
 	return e.promptInstalledEnvUninstall(ctx)
 }
 
-func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, eof bool) {
+func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, needPause bool, eof bool) {
 	summary, err := e.InspectDevice(ctx)
 	if err != nil {
+		e.UI.ClearScreen()
 		e.UI.Warn(i18n.T("检测本机已装环境失败：", "Failed to inspect installed components: ") + err.Error())
-		return UninstallOptions{}, false, false
+		return UninstallOptions{}, false, true, false
 	}
 
 	var clients []InstalledEnvItem
@@ -388,8 +389,9 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	}
 
 	if len(clients) == 0 && len(deps) == 0 && !summary.CanFullUninstall {
+		e.UI.ClearScreen()
 		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
-		return UninstallOptions{}, false, false
+		return UninstallOptions{}, false, true, false
 	}
 
 	var actionChoices []UninstallOptions
@@ -429,6 +431,7 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 	}
 	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back")})
 
+	e.UI.ClearScreen()
 	e.UI.Menu(
 		i18n.T("卸载与环境管理（按组件单项卸载或全量清理）", "Uninstall & Environment Management"),
 		i18n.T("所有已安装组件均可逐项确认卸载；单项卸载不会删除工具本体", "All installed components can be uninstalled individually; agent-onboard stays installed"),
@@ -437,14 +440,14 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 
 	if len(actionChoices) == 0 {
 		e.UI.Info(i18n.T("当前没有可由本工具卸载的托管项。", "No removable managed items found."))
-		return UninstallOptions{}, false, false
+		return UninstallOptions{}, false, true, false
 	}
 
 	idx, isEOF := e.promptLoginChoice(i18n.Tf("\n请输入数字编号（0-%d）：", "\nEnter option number (0-%d): ", len(actionChoices)), len(actionChoices))
 	if isEOF || idx == 0 {
-		return UninstallOptions{}, false, isEOF
+		return UninstallOptions{}, false, false, isEOF
 	}
-	return actionChoices[idx-1], true, false
+	return actionChoices[idx-1], true, false, false
 }
 
 func (e *Engine) configuredAgents() []agent.Adapter {

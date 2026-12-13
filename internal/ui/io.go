@@ -17,15 +17,22 @@ import (
 
 // Printer handles all terminal interaction and structured Chinese output.
 type Printer struct {
-	In             io.Reader
-	Out            io.Writer
-	Err            io.Writer
-	IsTTYFunc      func() bool
-	IsOutTTYFunc   func() bool
-	ForceRichStyle *bool
-	SkipExitPause  bool
-	ReadSecretFn   func(prompt string) (string, error)
-	Logger         *DiagLogger
+	In               io.Reader
+	Out              io.Writer
+	Err              io.Writer
+	IsTTYFunc        func() bool
+	IsOutTTYFunc     func() bool
+	ForceRichStyle   *bool
+	ForceClearScreen *bool
+	TermWidthFunc    func() int
+	SkipExitPause    bool
+	ReadSecretFn     func(prompt string) (string, error)
+	Logger           *DiagLogger
+
+	justCleared bool
+	cardActive  bool
+	cardTitle   string
+	cardLines   []cardBufLine
 
 	inputMu   sync.Mutex
 	reader    *bufio.Reader
@@ -171,23 +178,31 @@ func (p *Printer) IsTTY() bool {
 }
 
 func (p *Printer) Printf(format string, args ...any) {
-	fmt.Fprint(p.Out, redact.ScrubLogText(fmt.Sprintf(format, args...), p.Secrets()...))
+	s := redact.ScrubLogText(fmt.Sprintf(format, args...), p.Secrets()...)
+	fmt.Fprint(p.Out, p.trimJustClearedLeadingNewline(s))
 }
 
 func (p *Printer) Println(args ...any) {
-	fmt.Fprint(p.Out, redact.ScrubLogText(fmt.Sprintln(args...), p.Secrets()...))
+	s := redact.ScrubLogText(fmt.Sprintln(args...), p.Secrets()...)
+	fmt.Fprint(p.Out, p.trimJustClearedLeadingNewline(s))
 }
 
 func (p *Printer) Banner(title, subtitle string) {
 	secrets := p.Secrets()
 	safeTitle := redact.ScrubLogText(title, secrets...)
 	safeSub := redact.ScrubLogText(subtitle, secrets...)
+	leadNL := !p.consumeJustCleared()
 	if p.RichStyle() {
-		fmt.Fprintf(p.Out, "\n%s\n%s%s\n", ansiCyan+"╭"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset, p.cardBar(), ansiBoldCyn+safeTitle+ansiReset)
+		lines := []cardBufLine{{text: ansiBoldCyn + safeTitle + ansiReset}}
 		if subtitle != "" {
-			fmt.Fprintf(p.Out, "%s%s\n", p.cardBar(), ansiDim+safeSub+ansiReset)
+			lines = append(lines, cardBufLine{text: ansiDim + safeSub + ansiReset})
 		}
-		fmt.Fprintf(p.Out, "%s\n", ansiCyan+"╰"+strings.Repeat("─", defaultCardRuleWidth)+ansiReset)
+		renderBox(p.Out, boxSpec{
+			borderColor: ansiCyan,
+			maxOuter:    p.maxBoxOuterWidth(),
+			leadNewline: leadNL,
+			lines:       lines,
+		})
 	} else {
 		fmt.Fprintf(p.Out, "============================================================\n  %s\n", safeTitle)
 		if subtitle != "" {
@@ -200,16 +215,20 @@ func (p *Printer) Banner(title, subtitle string) {
 
 func (p *Printer) Step(index, total int, title string) {
 	header := fmt.Sprintf("[%d/%d] %s", index, total, redact.ScrubLogText(title, p.Secrets()...))
+	prefix := "\n"
+	if p.consumeJustCleared() {
+		prefix = ""
+	}
 	if p.RichStyle() {
-		fmt.Fprintf(p.Out, "\n%s %s %s\n", ansiCyan+"╭─"+ansiReset, ansiBoldCyn+header+ansiReset, ansiCyan+p.ruleFill(header, defaultCardRuleWidth)+ansiReset)
+		fmt.Fprintf(p.Out, "%s%s %s %s\n", prefix, ansiCyan+"╭─"+ansiReset, ansiBoldCyn+header+ansiReset, ansiCyan+p.ruleFill(header, defaultCardRuleWidth)+ansiReset)
 	} else {
-		fmt.Fprintf(p.Out, "\n%s\n", header)
+		fmt.Fprintf(p.Out, "%s%s\n", prefix, header)
 	}
 	p.Logger.logPreScrubbed("step", header)
 }
 
 func (p *Printer) emitStatus(level, richPrefix, plainPrefix, msg string) {
-	redacted := redact.ScrubLogText(msg, p.Secrets()...)
+	redacted := p.trimJustClearedLeadingNewline(redact.ScrubLogText(msg, p.Secrets()...))
 	if p.RichStyle() {
 		fmt.Fprintf(p.Out, "  %s %s\n", richPrefix, redacted)
 	} else {
@@ -262,7 +281,7 @@ func readLineFromBufio(r *bufio.Reader) (string, error) {
 
 func (p *Printer) PromptLine(prompt string) (string, error) {
 	defer TemporarilyRestoreQuickEdit()()
-	fmt.Fprint(p.Out, prompt)
+	fmt.Fprint(p.Out, p.trimJustClearedLeadingNewline(prompt))
 	p.inputMu.Lock()
 	defer p.inputMu.Unlock()
 	r := p.ensureReaderLocked()
@@ -273,6 +292,7 @@ func (p *Printer) PromptLine(prompt string) (string, error) {
 }
 
 func (p *Printer) PromptSecret(prompt string) (string, error) {
+	prompt = p.trimJustClearedLeadingNewline(prompt)
 	if p.ReadSecretFn != nil {
 		return p.ReadSecretFn(prompt)
 	}

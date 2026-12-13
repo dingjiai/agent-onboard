@@ -207,6 +207,18 @@ func EnableVirtualTerminal() func() {
 	})
 }
 
+func isOutputVTEnabled() bool {
+	h, err := getStdOutputHandleFn()
+	if err != nil || h == 0 || h == windows.InvalidHandle {
+		return false
+	}
+	var mode uint32
+	if err := getConsoleModeFn(h, &mode); err != nil {
+		return false
+	}
+	return (mode & windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+}
+
 // ShowErrorMessageBox displays a native Windows modal error dialog (MB_OK | MB_ICONERROR).
 // Used by the console-less GUI worker when startup fails before the browser window opens.
 func ShowErrorMessageBox(title, message string) {

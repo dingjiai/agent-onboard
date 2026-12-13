@@ -205,12 +205,20 @@ func (e *Engine) appendOfficialLoginRegistryWarnings(adapter agent.Adapter, res 
 }
 
 func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) error {
+	_, _, err := e.RunLoginCLIFromMenu(ctx, opts)
+	return err
+}
+
+func (e *Engine) RunLoginCLIFromMenu(ctx context.Context, opts OfficialLoginOptions) (acted bool, eof bool, err error) {
 	if err := e.ensureDefaults(); err != nil {
-		return err
+		return false, false, err
 	}
 	targetID, ok, err := e.resolveCLIAgentOrPrompt(opts.AgentID, false)
-	if err != nil || !ok {
-		return err
+	if err != nil {
+		return true, false, err
+	}
+	if !ok {
+		return false, false, nil
 	}
 	opts.AgentID, opts.SpawnWindow = targetID, false
 
@@ -219,11 +227,11 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 			if st, ok := e.cfgflowRunner().InspectAuth(adapter); ok && st.OAuthPresent {
 				if st.State == config.CredOfficialOAuth {
 					e.UI.OK(i18n.Tf("%s 当前已处于官方账号登录状态（如需重新登录或切换账号，请附加 --relogin）。", "%s is already signed in with an official account (pass --relogin to sign in again).", adapter.Meta().DisplayName))
-					return nil
+					return true, false, nil
 				}
 				swRes, swErr := e.ActivateOfficialAuth(ctx, targetID)
 				if swErr != nil {
-					return swErr
+					return true, false, swErr
 				}
 				if swRes != nil {
 					for _, w := range swRes.Warnings {
@@ -238,16 +246,16 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 						reason = i18n.T("本地配置文件冲突已清理，但仍存在环境变量冲突，请手动清理后重试。", "Local file conflicts were cleaned, but conflicting environment variables remain; please remove them manually.")
 					}
 					e.UI.Warn(reason)
-					return nil
+					return true, false, nil
 				}
 				e.UI.OK(i18n.Tf("已自动保存原 API Key 并秒切至本地 %s 官方账号（如需重新登录，请运行 agent-onboard login --agent %s --relogin）。", "Saved your API Key and switched to the local %s official account (run `agent-onboard login --agent %s --relogin` to sign in again).", adapter.Meta().DisplayName, adapter.Meta().ID))
-				return nil
+				return true, false, nil
 			}
 		}
 	}
 
 	if !e.UI.IsTTY() && !opts.PrepareOnly && e.LoginExecFn == nil {
-		return &ui.UserError{
+		return true, false, &ui.UserError{
 			Title: i18n.T("非交互终端无法直接执行官方 OAuth 登录", "Cannot run interactive official OAuth login in a non-interactive terminal"),
 			Cause: i18n.T("官方账号登录需要交互式终端或浏览器回调，当前标准输入并非交互式终端（TTY）。", "Official login requires an interactive terminal or browser callback, but stdin is not a TTY."),
 			Fix:   []string{i18n.T("请在交互式终端中运行 `agent-onboard login`，或在自动化脚本中使用 `--prepare-only` 仅清理冲突配置。", "Run `agent-onboard login` in an interactive terminal, or pass `--prepare-only` in automation to only clear conflicting configs.")},
@@ -256,8 +264,11 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 	if e.UI.IsTTY() && !opts.DeviceAuth && !opts.PrepareOnly && targetID == catalog.ComponentCodexCLI {
 		e.UI.Println(i18n.T("\n请选择 Codex 登录方式：[1] 浏览器授权（默认）   [2] 设备码 (--device-auth)   [0] 取消", "\nSelect Codex login mode: [1] Browser OAuth (default)   [2] Device Auth (--device-auth)   [0] Cancel"))
 		raw, pErr := e.UI.PromptLine(i18n.T("请输入选项（回车默认 1）：", "Enter choice (Enter for 1): "))
-		if pErr != nil || strings.TrimSpace(raw) == "0" {
-			return nil
+		if pErr != nil {
+			return false, true, nil
+		}
+		if strings.TrimSpace(raw) == "0" {
+			return false, false, nil
 		}
 		opts.DeviceAuth = strings.TrimSpace(raw) == "2"
 	}
@@ -269,5 +280,5 @@ func (e *Engine) RunLoginCLI(ctx context.Context, opts OfficialLoginOptions) err
 			e.UI.OK(i18n.T("未检测到冲突的第三方密钥配置，已就绪。", "No conflicting third-party key settings detected; ready."))
 		}
 	}
-	return err
+	return true, false, err
 }
