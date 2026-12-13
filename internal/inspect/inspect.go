@@ -528,7 +528,7 @@ func evaluateTargetEnvState(ts TargetStatus) (string, bool) {
 	reqEvals := make([]catalog.RequiredDepEval, 0, len(ts.RequiredDeps))
 	for _, d := range ts.RequiredDeps {
 		reqEvals = append(reqEvals, catalog.RequiredDepEval{
-			ComponentEval: catalog.ComponentEval{Installed: d.Installed, Version: d.Version, UpdateAvailable: d.UpdateAvailable},
+			ComponentEval: catalog.ComponentEval{Installed: d.Installed, Version: d.Version, UpdateAvailable: d.Managed && d.UpdateAvailable},
 			MinVersion:    d.MinVersion,
 		})
 	}

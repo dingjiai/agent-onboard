@@ -284,10 +284,8 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 			}
 		}
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
-			allowHotUpdate:        true,
-			manageNodeDep:         true,
-			upgradeCompatibleNode: false,
-			bestEffortCLIUpdate:   true,
+			manageNodeDep:       true,
+			bestEffortCLIUpdate: true,
 		})
 		return err
 	})
@@ -328,10 +326,9 @@ func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, r
 }
 
 type npmInstallPolicy struct {
-	allowHotUpdate        bool
-	manageNodeDep         bool
-	upgradeCompatibleNode bool
-	bestEffortCLIUpdate   bool
+	manageNodeDep       bool
+	upgradeManagedNode  bool
+	bestEffortCLIUpdate bool
 }
 
 func (r *Runner) installNpmTargetLocked(
@@ -369,23 +366,22 @@ func (r *Runner) installNpmTargetLocked(
 	usingManagedNode := false
 
 	var (
-		fetchedNpmMeta     *install.NpmLatestMeta
-		externalUpToDate   bool
-		externalTakeover   bool
-		externalTakeoverTo string
+		fetchedNpmMeta   *install.NpmLatestMeta
+		externalUpToDate bool
+		managedVersion   string
 	)
 	isExternalInstalled := det.Installed && !det.NeedsInstall &&
 		strings.TrimSpace(meta.NpmPackage) != "" &&
 		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
 
-	if policy.allowHotUpdate && isExternalInstalled {
+	if isExternalInstalled {
 		if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
 			metaCopy := npmMeta
 			fetchedNpmMeta = &metaCopy
 			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
 			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
-				det.NeedsInstall, externalTakeover, externalTakeoverTo = true, true, remoteVer
-				r.UI.Info(i18n.Tf("检测到外部旧版 %s（%s），将安装托管最新版（%s）并置顶用户 PATH 接管...", "Detected older external %s (%s); installing managed latest (%s) and prioritizing it in user PATH...", meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer))
+				det.NeedsInstall, managedVersion = true, remoteVer
+				r.UI.Info(i18n.Tf("将保留原有 %s（%s），另装托管版（%s）并优先使用。", "Keeping the existing %s (%s) and installing a separate managed version (%s) with higher priority.", meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer))
 			} else if remoteVer != "" {
 				externalUpToDate = true
 			}
@@ -432,7 +428,7 @@ func (r *Runner) installNpmTargetLocked(
 
 		lowOS := strings.ToLower(strings.TrimSpace(targetOS))
 		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
-		if policy.manageNodeDep && !needNodeInstall && !needNodeUpgrade && policy.upgradeCompatibleNode && canManageNodeOS {
+		if policy.upgradeManagedNode && !needNodeInstall && !needNodeUpgrade && canManageNodeOS && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
 				targetNodeVer := nodeSpec.PinnedVersion
 				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -447,11 +443,6 @@ func (r *Runner) installNpmTargetLocked(
 		}
 
 		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
-			var prevExtNodeLoc string
-			if rep.NodeFound && strings.TrimSpace(rep.NodePath) != "" &&
-				(managedNodeDir == "" || !fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath)) {
-				prevExtNodeLoc = strings.TrimSpace(rep.NodePath)
-			}
 			if needNodeUpgrade && canManageNodeOS {
 				r.UI.Info(i18n.Tf("%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...", "%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...", meta.DisplayName, rep.NodeVersion))
 			} else if !needNodeUpgrade {
@@ -462,9 +453,6 @@ func (r *Runner) installNpmTargetLocked(
 				requiredEngine: requiredEngine, currentNodeVer: rep.NodeVersion, label: meta.DisplayName, upgrade: needNodeUpgrade,
 			}); err != nil {
 				return rep, det, "", false, err
-			}
-			if prevExtNodeLoc != "" {
-				_, _ = r.CleanupExternalCopyBestEffort(ctx, catalog.ComponentNode, prevExtNodeLoc)
 			}
 			usingManagedNode = true
 			nodeRT := st.EnsureRuntime(catalog.ComponentNode)
@@ -514,7 +502,7 @@ func (r *Runner) installNpmTargetLocked(
 	}
 
 	alreadyLoggedUpToDate := false
-	if policy.allowHotUpdate && det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
+	if det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
 			item := r.updateManagedNpmCLI(ctx, adapter, dlClient, proxyCfg, st, policy.manageNodeDep)
 			if item.Error != nil && (!policy.bestEffortCLIUpdate || item.Available) {
@@ -554,19 +542,11 @@ func (r *Runner) installNpmTargetLocked(
 			i18n.T(srcLabel, meta.DisplayName), i18n.T(meta.DisplayName, srcLabel)))
 	}
 
-	var prevExtCLILoc string
-	if externalTakeover {
-		prevExtCLILoc = strings.TrimSpace(det.Location)
-	}
-	var cliCleanupWarn string
 	if err := adapter.Install(ctx, deps, det, st); err != nil {
 		return rep, det, "", false, err
 	}
 
 	if needInstall {
-		if prevExtCLILoc != "" {
-			_, cliCleanupWarn = r.CleanupExternalCopyBestEffort(ctx, meta.ID, prevExtCLILoc)
-		}
 		tg := st.EnsureTarget(meta.ID)
 		if tg.AuthScope == "" {
 			tg.AuthScope = agent.AuthScope(adapter)
@@ -591,11 +571,9 @@ func (r *Runner) installNpmTargetLocked(
 		}
 		r.warnBinaryShadowing(meta.BinaryName, expectedBinDir, machineStore, userStore)
 		det.Installed, det.NeedsInstall = true, false
-		if externalTakeover {
+		if managedVersion != "" {
 			det.Managed = true
-			if externalTakeoverTo != "" {
-				det.Version = externalTakeoverTo
-			}
+			det.Version = managedVersion
 			if expectedBinDir != "" && meta.BinaryName != "" {
 				det.Location = filepath.Join(expectedBinDir, meta.BinaryName)
 			}
@@ -639,13 +617,10 @@ func (r *Runner) installNpmTargetLocked(
 	}
 
 	detail := i18n.T("安装并自检通过", "Installed and verified")
-	if externalTakeover && externalTakeoverTo != "" {
-		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + externalTakeoverTo
+	if managedVersion != "" {
+		detail = i18n.T("已通过托管安装更新至 ", "Updated via managed install to ") + managedVersion
 	} else if strings.TrimSpace(det.Version) != "" {
 		detail = i18n.Tf("就绪（%s）", "Ready (%s)", catalog.NormalizeVersion(det.Version))
-	}
-	if cliCleanupWarn != "" {
-		detail += "；" + cliCleanupWarn
 	}
 	return rep, det, detail, false, nil
 }

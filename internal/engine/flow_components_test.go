@@ -121,14 +121,15 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
 	zipBytes, zipHash := makeFakeNodeZip(t)
-	var nodeDownloads atomic.Int32
+	var nodeDownloads, nodeIndexHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/npm/":
 			w.WriteHeader(http.StatusOK)
 		case "/npm/@openai/codex/latest":
-			_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
+			_, _ = w.Write([]byte(`{"version":"0.200.0","engines":{"node":">=20.0.0"}}`))
 		case "/node/index.json":
+			nodeIndexHits.Add(1)
 			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]}]`))
 		case "/node/v24.14.0/SHASUMS256.txt":
 			_, _ = w.Write([]byte(zipHash + "  node-v24.14.0-win-x64.zip\n" + zipHash + "  node-v24.14.0-win-arm64.zip\n"))
@@ -145,8 +146,13 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
 			nodeDownloads.Store(0)
+			nodeIndexHits.Store(0)
 			root := t.TempDir()
 			appHome := filepath.Join(root, "app")
+			externalNode := filepath.Join(root, "node.exe")
+			if err := os.WriteFile(externalNode, []byte("external-node"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 			direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 			ok := true
@@ -187,7 +193,7 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 							if managedInitial {
 								return managedNode, initialVer, true
 							}
-							return `C:\Program Files\nodejs\node.exe`, initialVer, true
+							return externalNode, initialVer, true
 						case "codex":
 							managedCodex := filepath.Join(appHome, "agents", "codex-cli", "npm", "codex.cmd")
 							if _, err := os.Stat(managedCodex); err == nil {
@@ -228,6 +234,12 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 			if nodeDownloads.Load() != wantNodeDownloads {
 				t.Fatalf("nodeDownloads = %d, want %d", nodeDownloads.Load(), wantNodeDownloads)
 			}
+			if !wantManagedNodeInState && nodeIndexHits.Load() != 0 {
+				t.Fatal("compatible external Node should not require a mirror lookup")
+			}
+			if data, err := os.ReadFile(externalNode); err != nil || string(data) != "external-node" {
+				t.Fatalf("external Node modified: %v", err)
+			}
 			if npmInstallHits.Load() != 1 {
 				t.Fatalf("expected codex-cli npm install called once, got %d", npmInstallHits.Load())
 			}
@@ -247,7 +259,8 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 	}
 
 	runCase(t, "external already-latest Node is reused without downloading managed LTS", false, "v24.14.0", 0, false)
-	runCase(t, "external outdated Node upgrades to managed LTS without touching RecommendedDeps", false, "v20.18.0", 1, true)
+	runCase(t, "compatible external Node is reused even when a newer LTS exists", false, "v20.18.0", 0, false)
+	runCase(t, "external Node meets catalog floor but not npm engines", false, "v18.19.0", 1, true)
 	runCase(t, "managed outdated Node upgrades to latest LTS without touching RecommendedDeps", true, "v20.18.0", 1, true)
 	runCase(t, "external below-min Node installs managed LTS without touching RecommendedDeps", false, "v16.20.2", 1, true)
 }
@@ -298,8 +311,15 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 	// Case 2: External outdated codex-cli (0.166.0) + compatible Node (v22.14.0 < Pinned 26.15.0)
 	// -> RunInstallSingleComponent must perform managed takeover to 0.177.0 WITHOUT touching Node mirror.
 	var appHome string
+	externalDir := t.TempDir()
+	externalCLI := filepath.Join(externalDir, "codex.cmd")
+	if err := os.WriteFile(externalCLI, []byte("external-cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userPath := &memPathStore{val: externalDir}
 	engTakeover := testEngineBuilder(t, func(e *Engine) {
 		appHome = e.AppHome
+		e.PathStore = userPath
 		e.HTTPClient = srv.Client()
 		e.NodeMirrorBase = srv.URL + "/node"
 		e.NpmRegistry = srv.URL
@@ -317,7 +337,7 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 					if _, err := os.Stat(managedCodex); err == nil {
 						return managedCodex, "codex-cli 0.177.0", true
 					}
-					return `C:\Users\demo\AppData\Roaming\npm\codex.cmd`, "codex-cli 0.166.0", true
+					return externalCLI, "codex-cli 0.166.0", true
 				default:
 					return "", "", false
 				}
@@ -329,7 +349,8 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "uninstall") && strings.Contains(joined, "@openai/codex") {
-				return "removed 1 package", nil
+				t.Error("managed update attempted to uninstall the external CLI")
+				return "", os.ErrPermission
 			}
 			if strings.Contains(joined, "@openai/codex") {
 				npmInstallHits.Add(1)
@@ -365,6 +386,15 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 	}
 	if pr := engTakeover.ProbeComponent(context.Background(), catalog.ComponentCodexCLI); !pr.Managed || pr.Version != "0.177.0" {
 		t.Fatalf("expected managed codex-cli 0.177.0 after takeover, got %+v", pr)
+	}
+	if data, err := os.ReadFile(externalCLI); err != nil || string(data) != "external-cli" {
+		t.Fatalf("external CLI changed during update: %v", err)
+	}
+	if err := engTakeover.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(externalCLI); err != nil || string(data) != "external-cli" || userPath.val != externalDir {
+		t.Fatalf("external CLI or PATH not preserved after cleanup: %v", err)
 	}
 }
 

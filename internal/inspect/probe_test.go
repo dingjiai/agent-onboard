@@ -248,8 +248,12 @@ func TestApplyComponentUpdatesSameScaleAndClamping(t *testing.T) {
 	if c := summary.Components["codex-cli"]; c.UpdateAvailable || !c.ConfirmedLatest {
 		t.Fatalf("codex-cli = %+v, want clamped UpdateAvailable=false ConfirmedLatest=true", c)
 	}
-	if tg := summary.Targets[0]; tg.EnvState != EnvStateOutdated || !tg.ConfirmedLatest || tg.UpdateAvailable {
-		t.Fatalf("target codex-cli = %+v, want EnvState=outdated (from outdated required dep) ConfirmedLatest=true UpdateAvailable=false", tg)
+	if tg := summary.Targets[0]; tg.EnvState != EnvStateLatest || !tg.ConfirmedLatest || tg.UpdateAvailable || !tg.RequiredDeps[0].UpdateAvailable {
+		t.Fatalf("compatible external Node should offer an individual update only: %+v", tg)
+	}
+	summary.Targets[0].RequiredDeps[0].Managed = true
+	if status, ready := evaluateTargetEnvState(summary.Targets[0]); status != EnvStateOutdated || !ready {
+		t.Fatal("managed dependency updates must still be offered for the target")
 	}
 	// 4. Static pinned component (DynamicRemote=false) always has ConfirmedLatest=false.
 	if c := summary.Components["pinned-tool"]; c.ConfirmedLatest {

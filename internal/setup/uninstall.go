@@ -125,29 +125,6 @@ func (r *Runner) uninstallExternalComponent(ctx context.Context, componentID, ex
 	return nil
 }
 
-// CleanupExternalCopyBestEffort removes a previously detected external old copy after a managed
-// upgrade succeeds. Declined UAC or manual-only paths never fail or roll back the new version.
-func (r *Runner) CleanupExternalCopyBestEffort(ctx context.Context, componentID, prevExternalLocation string) (cleaned bool, warning string) {
-	loc := strings.TrimSpace(prevExternalLocation)
-	if loc == "" || (strings.TrimSpace(r.AppHome) != "" && fsutil.IsSameOrDescendant(r.AppHome, loc)) {
-		return false, ""
-	}
-	spec, ok := catalog.GetComponent(componentID)
-	if !ok || spec.Driver == catalog.DriverMSStore {
-		return false, ""
-	}
-	if err := r.uninstallExternalComponent(ctx, componentID, loc); err != nil {
-		msg := i18n.Tf("新版已生效，但旧版 %s（%s）未能自动清理：%v", "New version is active, but old %s (%s) could not be removed automatically: %v", spec.DisplayName, loc, err)
-		if errors.Is(err, install.ErrElevationCanceled) {
-			msg = i18n.Tf("你取消了管理员授权，旧版 %s（%s）未自动清理，可稍后在「卸载与环境管理」中手动移除。", "Administrator authorization canceled; old %s (%s) was not removed and can be uninstalled later.", spec.DisplayName, loc)
-		}
-		r.UI.Warn(msg)
-		return false, msg
-	}
-	r.UI.OK(i18n.Tf("已自动清理电脑原有的旧版 %s（%s），本机仅保留最新单副本。", "Removed old external %s (%s); only the latest single copy remains.", spec.DisplayName, loc))
-	return true, ""
-}
-
 // UninstallRuntime removes a single runtime component (managed or external: node, git, pwsh, or Store wt)
 // without ever reading or modifying user config files or profile vaults.
 func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID string) error {

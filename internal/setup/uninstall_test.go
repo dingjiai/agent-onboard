@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -65,7 +66,7 @@ func TestUninstallNilStateCleansDiskWithoutOverwritingStateJSON(t *testing.T) {
 	}
 }
 
-func TestExternalUninstallAndCleanupExternalCopyBestEffort(t *testing.T) {
+func TestExplicitExternalUninstall(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	if err := os.MkdirAll(appHome, 0o755); err != nil {
@@ -76,10 +77,11 @@ func TestExternalUninstallAndCleanupExternalCopyBestEffort(t *testing.T) {
 	var removedCmd string
 	var out bytes.Buffer
 	r := &Runner{
-		Version:  "0.6.0-test",
-		UI:       ui.NewPrinter(strings.NewReader(""), &out, &out),
-		AppHome:  appHome,
-		TargetOS: "windows",
+		Version:   "0.6.0-test",
+		UI:        ui.NewPrinter(strings.NewReader(""), &out, &out),
+		AppHome:   appHome,
+		TargetOS:  "windows",
+		PathStore: &memSetupPathStore{},
 		CmdRunner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			removedCmd = strings.Join(args, " ")
 			return "", nil
@@ -103,29 +105,20 @@ func TestExternalUninstallAndCleanupExternalCopyBestEffort(t *testing.T) {
 		t.Fatalf("unexpected external wt remove command: %q", removedCmd)
 	}
 
-	// 2. CleanupExternalCopyBestEffort cleans external single-binary agy copy after managed upgrade.
 	extDir := filepath.Join(root, "ext-agy")
 	_ = os.MkdirAll(extDir, 0o755)
 	extAgy := filepath.Join(extDir, "agy.exe")
 	_ = os.WriteFile(extAgy, []byte("old-agy"), 0o755)
-	cleaned, warn := r.CleanupExternalCopyBestEffort(context.Background(), catalog.ComponentAntigravityCLI, extAgy)
-	if !cleaned || warn != "" {
-		t.Fatalf("expected external agy cleaned with empty warning, got cleaned=%v warn=%q", cleaned, warn)
+	r.ProbeComponentFn = func(_ context.Context, id string) ComponentProbe {
+		return ComponentProbe{Installed: id == catalog.ComponentAntigravityCLI, Location: extAgy}
+	}
+	if err := r.UninstallTargetBinary(context.Background(), state.New(r.Version), catalog.ComponentAntigravityCLI, antigravity.NewCLI(), false); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(extAgy); !os.IsNotExist(err) {
 		t.Fatalf("expected old external agy.exe removed, stat err=%v", err)
 	}
 
-	// 3. CleanupExternalCopyBestEffort on unknown runtime dir returns honest warning without panicking/failing.
-	unknownNode := filepath.Join(root, "custom-node", "node.exe")
-	_ = os.MkdirAll(filepath.Dir(unknownNode), 0o755)
-	_ = os.WriteFile(unknownNode, []byte("node"), 0o755)
-	cleaned2, warn2 := r.CleanupExternalCopyBestEffort(context.Background(), catalog.ComponentNode, unknownNode)
-	if cleaned2 || warn2 == "" {
-		t.Fatalf("expected cleaned=false with honest warning for unknown runtime dir, got cleaned=%v warn=%q", cleaned2, warn2)
-	}
-
-	// 4. Residual-file guard: if externalLocation still exists on disk after uninstall, must return error (no fake success).
 	residualFile := filepath.Join(root, "ext-custom", "claude-wrapper.exe")
 	_ = os.MkdirAll(filepath.Dir(residualFile), 0o755)
 	_ = os.WriteFile(residualFile, []byte("still-here"), 0o755)
