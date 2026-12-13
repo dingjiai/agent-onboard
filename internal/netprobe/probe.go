@@ -85,9 +85,6 @@ func (r *Runner) targetOS() string {
 func (r *Runner) resolveProxy(ctx context.Context) netutil.ProxyConfig {
 	return netutil.ResolveOrOverride(ctx, r.ProxyOverride)
 }
-func (r *Runner) httpClientFor(timeout time.Duration, proxyCfg netutil.ProxyConfig) *http.Client {
-	return netutil.ClientOrDefault(r.HTTPClient, timeout, proxyCfg)
-}
 
 func (r *Runner) probeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *netutil.ProxyConfig) agent.RuntimeDeps {
 	deps := agent.RuntimeDeps{
@@ -236,10 +233,16 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 		return nil, err
 	}
 	rawBase, apiKey, requestedModel, authHint, proxyCfg := creds.RawBase, creds.APIKey, creds.Model, creds.AuthMode, creds.ProxyCfg
-	probeClient := r.httpClientFor(15*time.Second, proxyCfg)
+	client := r.HTTPClient
+	if client == nil {
+		client = netutil.NewHTTPClient(0, proxyCfg)
+		defer client.CloseIdleConnections()
+	}
 	fallbackModel, _ := adapter.SelectModel(nil)
 
-	probeRes, pErr := provider.ProbeModelsWithOptions(ctx, probeClient, provider.ProbeModelsOptions{
+	stageACtx, cancelA := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelA()
+	probeRes, pErr := provider.ProbeModelsWithOptions(stageACtx, client, provider.ProbeModelsOptions{
 		Protocol: meta.Protocol, BaseURL: rawBase, APIKey: apiKey, RequestedModel: requestedModel, AuthModeHint: authHint,
 		SelectModel: func(models []string) string {
 			if picked, isFallback := adapter.SelectModel(models); !isFallback {
@@ -257,23 +260,54 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 		selectedModel = probeRes.SelectedModel
 	}
 	tempCfg := &config.CurrentConfig{BaseURL: probeRes.ResolvedBaseURL, APIKey: apiKey, Model: selectedModel, AuthMode: config.AuthMode(probeRes.AuthMode)}
+	urlCorrected := probeRes.URLCorrected
 
 	rankedModels, modelCount := rankAndCapModels(adapter, probeRes.Models, maxDiagnosticModels)
 	if r.UI != nil {
 		if modelCount > 0 {
 			r.UI.OK(i18n.Tf("网关与鉴权通过（%s），发现 %d 个可用模型", "Gateway & auth passed (%s), found %d available models", tempCfg.BaseURL, modelCount))
 		} else {
-			r.UI.OK(i18n.Tf("网关与鉴权通过（%s）", "Gateway & auth passed (%s)", tempCfg.BaseURL))
+			r.UI.Info(i18n.Tf("接口未开放模型列表（%s），将直接通过对话探测验证鉴权...", "Model listing unavailable (%s); verifying auth via live chat probe...", tempCfg.BaseURL))
 		}
 	}
-	verifyClient := r.httpClientFor(30*time.Second, proxyCfg)
-	verifyDeps := r.probeDeps(adapter, verifyClient, proxyCfg.Ptr())
+	stageBCtx, cancelB := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelB()
+	verifyDeps := r.probeDeps(adapter, client, proxyCfg.Ptr())
 
 	if r.UI != nil {
 		r.UI.Info(i18n.Tf("即将对 %s（模型：%s）发送一次极小额真实对话检测（不修改本地配置）...", "Sending a minimal live chat probe to %s (model: %s, no local config modified)...", tempCfg.BaseURL, tempCfg.Model))
 	}
 	stageBStart := time.Now()
-	res, err := adapter.Verify(ctx, verifyDeps, tempCfg)
+	res, err := adapter.Verify(stageBCtx, verifyDeps, tempCfg)
+	if err != nil && meta.Protocol == provider.ProtocolOpenAIResponses && len(rankedModels) == 0 {
+		var firstAPIErr *provider.APIError
+		if errors.As(err, &firstAPIErr) && firstAPIErr != nil && (firstAPIErr.StatusCode == http.StatusNotFound || firstAPIErr.StatusCode == http.StatusMethodNotAllowed) {
+			tried := strings.TrimRight(tempCfg.BaseURL, "/")
+			rawTrim := strings.TrimRight(strings.TrimSpace(rawBase), "/")
+			for _, cand := range provider.CandidateBaseURLs(creds.NormBase) {
+				candTrim := strings.TrimRight(strings.TrimSpace(cand), "/")
+				if candTrim == "" || candTrim == tried {
+					continue
+				}
+				candCfg := *tempCfg
+				candCfg.BaseURL = cand
+				candRes, candErr := adapter.Verify(stageBCtx, verifyDeps, &candCfg)
+				if candErr == nil {
+					tempCfg.BaseURL = cand
+					urlCorrected = rawTrim != "" && rawTrim != candTrim
+					res, err = candRes, nil
+					break
+				}
+				var candAPIErr *provider.APIError
+				if !errors.As(candErr, &candAPIErr) || candAPIErr == nil || (candAPIErr.StatusCode != http.StatusNotFound && candAPIErr.StatusCode != http.StatusMethodNotAllowed) {
+					tempCfg.BaseURL = cand
+					urlCorrected = rawTrim != "" && rawTrim != candTrim
+					res, err = nil, candErr
+					break
+				}
+			}
+		}
+	}
 	if err != nil {
 		latencyMs := time.Since(stageBStart).Milliseconds()
 		var apiErr *provider.APIError
@@ -281,6 +315,11 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 			tempCfg.AuthMode = config.AuthMode(apiErr.AuthMode)
 		}
 		statusCode, chatErrMsg, quotaLikely := classifyStageBError(err, r.secretList())
+		if statusCode == http.StatusUnauthorized ||
+			(statusCode == http.StatusForbidden && !quotaLikely) ||
+			(statusCode == http.StatusNotFound && len(rankedModels) == 0) {
+			return nil, err
+		}
 		if r.UI != nil {
 			if statusCode > 0 {
 				r.UI.Warn(i18n.Tf("接口与密钥连通正常，但大模型对话返回 HTTP %d：%s", "Endpoint & API key OK, but live chat returned HTTP %d: %s", statusCode, chatErrMsg))
@@ -290,7 +329,7 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 		}
 		return &TestConfigResult{
 			AgentID: meta.ID, GatewayOK: true, ChatOK: false, BaseURL: tempCfg.BaseURL,
-			URLCorrected: probeRes.URLCorrected, AuthMode: string(tempCfg.AuthMode),
+			URLCorrected: urlCorrected, AuthMode: string(tempCfg.AuthMode),
 			Models: rankedModels, ModelCount: modelCount, TestedModel: tempCfg.Model,
 			LatencyMs: latencyMs, ChatStatusCode: statusCode, QuotaLikely: quotaLikely, ChatError: chatErrMsg,
 		}, nil
@@ -304,7 +343,7 @@ func (r *Runner) TestConfigDirect(ctx context.Context, adapter agent.Adapter, re
 	}
 	return &TestConfigResult{
 		AgentID: meta.ID, GatewayOK: true, ChatOK: true, BaseURL: tempCfg.BaseURL,
-		URLCorrected: probeRes.URLCorrected, AuthMode: string(tempCfg.AuthMode),
+		URLCorrected: urlCorrected, AuthMode: string(tempCfg.AuthMode),
 		Models: rankedModels, ModelCount: modelCount, TestedModel: tempCfg.Model,
 		ReplyText: res.ReplyText, LatencyMs: res.Latency.Milliseconds(),
 	}, nil

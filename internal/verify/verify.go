@@ -43,7 +43,7 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	payload := map[string]any{
 		"model":             model,
 		"input":             i18n.T("请只回复：你好", "Please reply only: Hello"),
-		"max_output_tokens": 64,
+		"max_output_tokens": 256,
 	}
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
 }
@@ -67,7 +67,7 @@ func ProbeAnthropicMessagesWithAuth(
 	endpoint := strings.TrimRight(normalizedBase, "/") + spec.VerifyPath
 	payload := map[string]any{
 		"model":      model,
-		"max_tokens": 16,
+		"max_tokens": 256,
 		"messages":   []map[string]string{{"role": "user", "content": i18n.T("请只回复：你好", "Please reply only: Hello")}},
 	}
 	makeHeaders := func(mode config.AuthMode) map[string]string {
@@ -140,7 +140,7 @@ func ProbeGeminiGenerateContent(ctx context.Context, httpClient *http.Client, ba
 			{"role": "user", "parts": []map[string]any{{"text": "Reply with OK"}}},
 		},
 		"generationConfig": map[string]any{
-			"maxOutputTokens": 16,
+			"maxOutputTokens": 256,
 		},
 	}
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseGeminiReply)
@@ -264,10 +264,28 @@ func runVerifyProbe(
 	}, nil
 }
 
+func truncatedEmptyReplyError(protocolLabel, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "max_tokens"
+	}
+	return &ui.UserError{
+		Title: i18n.T("真实验活失败：模型思考/输出预算耗尽且未返回正文", "Live verification failed: model exhausted output budget without returning reply text"),
+		Cause: i18n.Tf("%s 返回 HTTP 200，但模型在输出正文前因 %s 被截断（常见于推理/思考模型消耗完所有输出 token）。", "%s returned HTTP 200, but generation was truncated (%s) before producing reply text (common when reasoning/thinking tokens exhaust the output budget).", protocolLabel, reason),
+		Fix: []string{
+			i18n.T("确认该模型或中转网关未将输出/思考预算限制过低，或切换非强制深度思考模型后重试。", "Ensure the model or relay does not cap output/thinking tokens too aggressively, or retry with a standard model."),
+		},
+	}
+}
+
 func parseResponsesReply(body []byte) (string, string, error) {
 	var parsed struct {
-		ID         string          `json:"id"`
-		Object     string          `json:"object"`
+		ID                string `json:"id"`
+		Object            string `json:"object"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		OutputText string          `json:"output_text"`
 		Choices    json.RawMessage `json:"choices"`
 		Output     []struct {
@@ -313,14 +331,22 @@ func parseResponsesReply(body []byte) (string, string, error) {
 		}
 		reply = strings.Join(parts, " ")
 	}
+	if reply == "" && strings.EqualFold(strings.TrimSpace(parsed.Status), "incomplete") {
+		reason := "incomplete"
+		if parsed.IncompleteDetails != nil && strings.TrimSpace(parsed.IncompleteDetails.Reason) != "" {
+			reason = parsed.IncompleteDetails.Reason
+		}
+		return "", "", truncatedEmptyReplyError(provider.ProtocolMeta[provider.ProtocolOpenAIResponses].DisplayName, reason)
+	}
 	return parsed.ID, reply, nil
 }
 
 func parseAnthropicReply(body []byte) (string, string, error) {
 	var parsed struct {
-		ID      string `json:"id"`
-		Type    string `json:"type"`
-		Content []struct {
+		ID         string `json:"id"`
+		Type       string `json:"type"`
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
@@ -348,6 +374,9 @@ func parseAnthropicReply(body []byte) (string, string, error) {
 		}
 	}
 	reply := strings.Join(parts, " ")
+	if reply == "" && strings.EqualFold(strings.TrimSpace(parsed.StopReason), "max_tokens") {
+		return "", "", truncatedEmptyReplyError(provider.ProtocolMeta[provider.ProtocolAnthropicMessages].DisplayName, parsed.StopReason)
+	}
 	return parsed.ID, reply, nil
 }
 
@@ -360,9 +389,11 @@ func parseGeminiReply(body []byte) (string, string, error) {
 	var parsed struct {
 		ResponseID string `json:"responseId"`
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
@@ -370,13 +401,21 @@ func parseGeminiReply(body []byte) (string, string, error) {
 	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Candidates) == 0 {
 		return "", "", badErr
 	}
+	cand := parsed.Candidates[0]
 	var parts []string
-	for _, p := range parsed.Candidates[0].Content.Parts {
+	for _, p := range cand.Content.Parts {
+		if p.Thought {
+			continue
+		}
 		if t := strings.TrimSpace(p.Text); t != "" {
 			parts = append(parts, t)
 		}
 	}
-	return parsed.ResponseID, strings.Join(parts, " "), nil
+	reply := strings.Join(parts, " ")
+	if reply == "" && strings.EqualFold(strings.TrimSpace(cand.FinishReason), "MAX_TOKENS") {
+		return "", "", truncatedEmptyReplyError(provider.ProtocolMeta[provider.ProtocolGeminiGenerateContent].DisplayName, cand.FinishReason)
+	}
+	return parsed.ResponseID, reply, nil
 }
 
 func isSSEResponse(contentType string, body []byte) bool {

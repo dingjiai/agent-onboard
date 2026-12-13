@@ -64,6 +64,19 @@ func (r *Runner) RunVerifyWithOptions(ctx context.Context, adapter agent.Adapter
 	r.RenderTestConfigResult(res)
 
 	if !res.ChatOK {
+		if !res.GatewayOK {
+			title := i18n.T("连通性检测未通过", "Connectivity test failed")
+			if res.ChatStatusCode > 0 {
+				title = i18n.Tf("连通性检测未通过（HTTP %d）", "Connectivity test failed (HTTP %d)", res.ChatStatusCode)
+			}
+			return &ui.UserError{
+				Title: title,
+				Cause: res.ChatError,
+				Fix: []string{
+					i18n.T("请核对接口地址（Base URL）、API Key 及鉴权方式后重试。", "Verify your Base URL, API Key, and auth mode, then retry."),
+				},
+			}
+		}
 		fixes := []string{
 			i18n.T("如上方已列出可用模型，可通过 --model <模型ID> 切换模型重试。", "If available models are listed above, retry with `--model <model-id>`."),
 			i18n.T("请核对服务商接口状态或模型权限。", "Verify provider service status and model permissions."),
@@ -92,6 +105,12 @@ func (r *Runner) RenderTestConfigResult(res *TestConfigResult) {
 	var rows []ui.CardRow
 	if res.ChatOK {
 		rows = append(rows, ui.CardRow{Label: i18n.T("检测结论", "Verdict"), Value: i18n.T("连通通过 · 模型对话正常", "Connected · Live chat succeeded"), Status: ui.StatusOK})
+	} else if !res.GatewayOK {
+		verdict := i18n.T("连通性检测未通过", "Connectivity test failed")
+		if res.ChatStatusCode > 0 {
+			verdict = i18n.Tf("连通性检测未通过（HTTP %d）", "Connectivity test failed (HTTP %d)", res.ChatStatusCode)
+		}
+		rows = append(rows, ui.CardRow{Label: i18n.T("检测结论", "Verdict"), Value: verdict, Status: ui.StatusFail})
 	} else {
 		verdict := i18n.T("接口与密钥连通正常，但大模型对话失败", "Endpoint & key OK, but live chat failed")
 		if res.ChatStatusCode > 0 {

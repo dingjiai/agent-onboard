@@ -1237,6 +1237,12 @@
     if (res.chat_ok) {
       banner.className = 'diag-banner ok';
       banner.textContent = t('diag.bannerOk');
+    } else if (res.gateway_ok === false) {
+      banner.className = 'diag-banner err';
+      const errDetail = res.chat_status_code > 0
+        ? `${t('status.connFailed')} (HTTP ${res.chat_status_code})`
+        : t('status.connFailed');
+      banner.textContent = '✗ ' + errDetail;
     } else {
       banner.className = 'diag-banner warn';
       const statusText = res.chat_status_code > 0
@@ -2039,11 +2045,22 @@
             setStatus(model
               ? t('status.connPass', { model, ms: res.latency_ms, reply })
               : t('status.connPassNoModel', { ms: res.latency_ms, reply }), 'ok', false);
+            showDiagDialog(res);
+          } else if (res.gateway_ok === false) {
+            const errTitle = res.chat_status_code > 0
+              ? `${t('status.connFailed')} (HTTP ${res.chat_status_code})`
+              : t('status.connFailed');
+            setStatus(res.chat_error || errTitle, 'err', false);
+            showDiagErrorDialog({
+              title: errTitle,
+              cause: res.chat_error || res.error || '',
+              error: res.chat_error || res.error || '',
+            }, res.base_url || form.base_url);
           } else {
             const codeHint = res.chat_status_code > 0 ? `HTTP ${res.chat_status_code}` : t('status.chatFailedShort');
             setStatus(t('status.gatewayOkChatFail', { hint: codeHint, quota: res.quota_likely ? t('status.quotaHint') : '' }), 'warn', false);
+            showDiagDialog(res);
           }
-          showDiagDialog(res);
         } else {
           setStatus(res.title || res.error || t('status.connFailed'), 'err', false);
           showDiagErrorDialog(res, form.base_url);

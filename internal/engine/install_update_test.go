@@ -343,10 +343,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 		t.Fatal(err)
 	}
 	sysNodeDir := t.TempDir()
-	sysNodeBin := "node"
-	if runtime.GOOS == "windows" {
-		sysNodeBin = "node.exe"
-	}
+	sysNodeBin := "node.exe"
 	if err := os.WriteFile(filepath.Join(sysNodeDir, sysNodeBin), []byte("old-sys-node"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -442,10 +439,7 @@ func TestRunInstallCheckpointsPartialRecoveryAndHKLMShadowing(t *testing.T) {
 	_ = os.WriteFile(preCodexCmd, []byte("@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & \"%_prog%\" %*\r\n"), 0o755)
 	_ = os.WriteFile(preCodexPS1, []byte("ps1-shim"), 0o644)
 
-	sysCodexBin := "codex"
-	if runtime.GOOS == "windows" {
-		sysCodexBin = "codex.cmd"
-	}
+	sysCodexBin := "codex.cmd"
 	if err := os.WriteFile(filepath.Join(sysNodeDir, sysCodexBin), []byte("old-sys-codex"), 0o755); err != nil {
 		t.Fatal(err)
 	}

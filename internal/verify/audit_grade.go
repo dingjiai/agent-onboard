@@ -528,7 +528,7 @@ func finalizeAuditVerdict(rep *AuditReport) {
 		rep.TotalUsage.OutputTokens += it.Usage.OutputTokens
 		rep.TotalUsage.ReasoningTokens += it.Usage.ReasoningTokens
 		rep.TotalUsage.TotalTokens += it.Usage.TotalTokens
-		if it.Status != ItemStatusError {
+		if it.Status != ItemStatusError && it.HTTPStatus >= 200 && it.HTTPStatus < 300 {
 			addMetric(&allM, it)
 			if it.Category != AuditCatPelican && it.Category != AuditCatRULER {
 				addMetric(&coreM, it)

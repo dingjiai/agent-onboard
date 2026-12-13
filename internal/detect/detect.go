@@ -299,9 +299,6 @@ func RunHost(ctx context.Context, opts Options) *Report {
 			return
 		}
 		res, err := netutil.RaceFirstReachable(ctx, client, mirrorCandidates, mirrorProbeTimeout)
-		if err == nil {
-			netutil.WarmMirrorRankCacheForClient(client, proxyCfg.CacheKey(), mirrorCandidates, res.URL, 0)
-		}
 		chosenURL := res.URL
 		if chosenURL == "" && len(mirrorCandidates) > 0 {
 			chosenURL = mirrorCandidates[0]

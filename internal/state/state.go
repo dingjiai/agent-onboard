@@ -206,13 +206,23 @@ func InstallKindForDriver(driver catalog.DriverKind) string {
 // FallbackFromDisk reconstructs a best-effort v3 State by scanning managed directories under appHome
 // (bin, runtimes/node, runtimes/git, runtimes/pwsh, agents/<target_id>/<subdir>) when state.json is missing or corrupt.
 func FallbackFromDisk(appHome, toolVersion string, targetIDs []string) *State {
+	return FallbackFromDiskForOS(appHome, "", toolVersion, targetIDs)
+}
+
+// FallbackFromDiskForOS behaves like FallbackFromDisk while allowing an explicit targetOS
+// override (e.g. "windows" vs "linux") to select OS-specific managed PATH layouts.
+func FallbackFromDiskForOS(appHome, targetOS, toolVersion string, targetIDs []string) *State {
 	s := New(toolVersion)
 	appHome = cleanNonEmptyPath(appHome)
 	if appHome == "" {
 		return s
 	}
 
+	normOS := strings.ToLower(strings.TrimSpace(targetOS))
 	isWinPath := func(p string) bool {
+		if normOS != "" {
+			return normOS == "windows"
+		}
 		return runtime.GOOS == "windows" || (len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
 	}
 

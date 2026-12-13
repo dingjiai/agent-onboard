@@ -186,6 +186,12 @@ func TestClassifyNetworkErrorAndRedirectPolicy(t *testing.T) {
 		t.Fatalf("expected cross-host credential redirect refusal, got %v", err)
 	}
 
+	reqGoog, _ := http.NewRequest(http.MethodGet, origin.URL, nil)
+	reqGoog.Header.Set("X-Goog-Api-Key", "AIzaSySecretKey0123456789012345")
+	if _, err := client.Do(reqGoog); err == nil || !strings.Contains(err.Error(), "refusing cross-host redirect") {
+		t.Fatalf("expected cross-host X-Goog-Api-Key redirect refusal, got %v", err)
+	}
+
 	uHTTPS, _ := url.Parse("https://a.example.com/file")
 	uHTTP, _ := url.Parse("http://a.example.com/file")
 	err := defaultCheckRedirect(&http.Request{Method: http.MethodGet, URL: uHTTP}, []*http.Request{{Method: http.MethodGet, URL: uHTTPS}})

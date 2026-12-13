@@ -241,7 +241,7 @@ func (r *Runner) recordManagedRuntimePath(st *state.State, runtimeName, installD
 }
 
 func (r *Runner) warnNodeShadowing(nodeDir string, machineStore, userStore install.PathStore) {
-	if shadow, shadowed := install.CheckPathShadowingWithStores("node", nodeDir, machineStore, userStore); shadowed {
+	if shadow, shadowed := install.CheckPathShadowingForOS(r.targetOS(nil), "node", nodeDir, machineStore, userStore); shadowed {
 		r.UI.Warn(i18n.Tf(
 			"检测到系统 PATH 中存在优先级更高的旧版 node（%s），若新终端中版本未切换，可调整系统环境变量顺序。",
 			"An older node binary (%s) has higher precedence in system PATH; adjust PATH order if new terminals still pick it up.",
@@ -254,7 +254,7 @@ func (r *Runner) warnBinaryShadowing(binaryName, binDir string, machineStore, us
 	if binaryName == "" || binDir == "" {
 		return
 	}
-	if shadow, shadowed := install.CheckPathShadowingWithStores(binaryName, binDir, machineStore, userStore); shadowed {
+	if shadow, shadowed := install.CheckPathShadowingForOS(r.targetOS(nil), binaryName, binDir, machineStore, userStore); shadowed {
 		r.UI.Warn(i18n.Tf(
 			"检测到 PATH 中存在优先级更高的同名 %s（%s），新开终端若未命中刚安装的版本，请检查系统 PATH 顺序。",
 			"Another %s binary (%s) has higher precedence in PATH; check PATH order if new terminals launch the older one.",

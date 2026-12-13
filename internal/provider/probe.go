@@ -44,7 +44,7 @@ var ProtocolMeta = map[Protocol]ProtocolSpec{
 		DisplayName:     "Anthropic Messages API (/v1/messages)",
 		DefaultModel:    "claude-sonnet-4-5",
 		VerifyPath:      "/v1/messages",
-		ModelsProbePath: "/v1/messages/count_tokens",
+		ModelsProbePath: "/v1/models",
 	},
 	ProtocolGeminiGenerateContent: {
 		Protocol:        ProtocolGeminiGenerateContent,
@@ -415,13 +415,22 @@ func IsQuotaLikelyError(statusCode int, upstreamMsg string) bool {
 	if statusCode == http.StatusPaymentRequired {
 		return true
 	}
+	switch statusCode {
+	case 0, http.StatusOK, http.StatusBadRequest, http.StatusForbidden,
+		http.StatusTooManyRequests, http.StatusInternalServerError:
+	default:
+		return false
+	}
 	lower := strings.ToLower(strings.TrimSpace(upstreamMsg))
 	if lower == "" {
 		return false
 	}
 	for _, kw := range []string{
 		"insufficient_quota", "exceeded your current quota", "out of quota",
-		"quota exhausted", "remaining quota", "balance", "credit", "billing", "arrear",
+		"quota exhausted", "remaining quota",
+		"credit balance", "insufficient balance", "account balance", "low balance", "no balance", "zero balance",
+		"out of credits", "insufficient credits", "purchase credits", "credit limit", "no credits",
+		"billing", "arrear",
 		"余额", "额度", "欠费", "预扣费", "充值", "资源包", "可用金额",
 	} {
 		if strings.Contains(lower, kw) {
@@ -490,7 +499,7 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 				i18n.T("确认该 Key 与你填写的接口地址属于同一家服务商。", "Confirm this API key belongs to the same provider as the base URL."),
 			},
 		}
-	case http.StatusPaymentRequired, http.StatusTooManyRequests:
+	case http.StatusTooManyRequests:
 		if opts.LiveProbe {
 			return &ui.UserError{
 				Title: i18n.T("真实验活失败：触发频率限制或限流", "Live verification failed: rate limit exceeded"),
@@ -505,6 +514,37 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 			Title: i18n.T("服务商接口触发频率限制（HTTP 429）", "Provider API rate limit exceeded (HTTP 429)"),
 			Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
 			Fix:   []string{i18n.T("请稍等几秒后重试，或检查服务商后台并发/RPM 限流策略。", "Wait a few seconds and try again, or check your concurrency/RPM limits in the provider dashboard.")},
+		}
+	case 529:
+		if opts.LiveProbe {
+			return &ui.UserError{
+				Title: i18n.T("真实验活失败：服务商过载（HTTP 529）", "Live verification failed: provider overloaded (HTTP 529)"),
+				Cause: i18n.Tf("服务商返回 HTTP %d（Anthropic/上游服务临时过载）%s", "Provider returned HTTP %d (Anthropic/upstream temporarily overloaded)%s", status, suffix),
+				Fix: []string{
+					i18n.T("这是服务商侧临时高峰过载，请稍等片刻后重试。", "This is temporary peak overload on the provider side; wait a moment and try again."),
+					i18n.T("若持续出现，可切换其他模型或查看服务商状态页。", "If it persists, switch models or check your provider's status page."),
+				},
+			}
+		}
+		return &ui.UserError{
+			Title: i18n.T("服务商服务临时过载（HTTP 529）", "Provider service temporarily overloaded (HTTP 529)"),
+			Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
+			Fix:   []string{i18n.T("请稍等片刻后重试，或检查服务商状态页。", "Wait a moment and try again, or check your provider's status page.")},
+		}
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		if opts.LiveProbe {
+			return &ui.UserError{
+				Title: i18n.Tf("真实验活失败：上游网关繁忙（HTTP %d）", "Live verification failed: upstream gateway unavailable (HTTP %d)", status),
+				Cause: i18n.Tf("服务商返回 HTTP %d（上游网关或中转节点暂时不可用）%s", "Provider returned HTTP %d (upstream gateway or relay temporarily unavailable)%s", status, suffix),
+				Fix: []string{
+					i18n.T("请稍后重试，或检查服务商状态页与中转节点健康状况。", "Try again later, or check your provider's status page and relay health."),
+				},
+			}
+		}
+		return &ui.UserError{
+			Title: i18n.Tf("上游网关暂时不可用（HTTP %d）", "Upstream gateway temporarily unavailable (HTTP %d)", status),
+			Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
+			Fix:   []string{i18n.T("请稍后重试，或检查服务商状态页与中转节点健康状况。", "Try again later, or check your provider's status page and relay health.")},
 		}
 	case http.StatusNotFound:
 		if opts.LiveProbe {
@@ -539,49 +579,4 @@ func ClassifyHTTPError(status int, errMsg, reqID string, opts HTTPErrorOptions) 
 		Cause: i18n.Tf("请求 %s 返回 HTTP %d%s。", "Request to %s returned HTTP %d%s.", opts.Endpoint, status, suffix),
 		Fix:   fixes,
 	}
-}
-
-// InspectSSEStream inspects a buffered HTTP response to determine whether it is an SSE stream,
-// whether it contains a recognized non-error generation frame (ignoring heartbeat "ping" frames),
-// and whether any data frame carries an upstream error payload.
-func InspectSSEStream(contentType string, body []byte, secrets ...string) (isSSE bool, hasValidFrame bool, hasError bool, errMsg string) {
-	hasCT := strings.Contains(strings.ToLower(contentType), "text/event-stream")
-	hasDataLine := false
-	for _, rawLine := range strings.Split(string(body), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		hasDataLine = true
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" || payload == "[DONE]" {
-			continue
-		}
-		if hasErr, msg := InspectJSONErrorPayload([]byte(payload), secrets...); hasErr {
-			if msg == "" {
-				var evt struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal([]byte(payload), &evt) == nil && evt.Type != "" {
-					msg = i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
-				}
-			}
-			return true, false, true, msg
-		}
-		var evt struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal([]byte(payload), &evt) == nil {
-			switch evt.Type {
-			case "error", "response.failed":
-				return true, false, true, i18n.Tf("上游 SSE 返回错误事件（%s）", "Upstream SSE returned an error event (%s)", evt.Type)
-			case "response.created", "response.in_progress", "response.completed",
-				"response.output_text.delta", "response.output_text.done",
-				"message_start", "content_block_start", "content_block_delta",
-				"message_delta", "message_stop":
-				hasValidFrame = true
-			}
-		}
-	}
-	return hasCT || hasDataLine, hasValidFrame, false, ""
 }

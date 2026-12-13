@@ -260,10 +260,21 @@ func matchesAnyTargetEntry(storeItem string, expandStoreItem bool, targets []str
 // On Windows, effective PATH is machineStore followed by userStore; on Unix,
 // user rc files prepend userStore ahead of machineStore.
 func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, userStore PathStore) (shadowPath string, shadowed bool) {
+	return CheckPathShadowingForOS(runtime.GOOS, cmdName, expectedDir, machineStore, userStore)
+}
+
+// CheckPathShadowingForOS behaves like CheckPathShadowingWithStores using targetOS
+// (falling back to runtime.GOOS when empty) to determine store precedence, executable
+// candidate suffixes, and Unix +x permission checks.
+func CheckPathShadowingForOS(targetOS, cmdName, expectedDir string, machineStore, userStore PathStore) (shadowPath string, shadowed bool) {
 	cmdName = strings.TrimSpace(cmdName)
 	expectedDir = strings.TrimSpace(expectedDir)
 	if cmdName == "" || expectedDir == "" {
 		return "", false
+	}
+	targetOS = strings.ToLower(strings.TrimSpace(targetOS))
+	if targetOS == "" {
+		targetOS = runtime.GOOS
 	}
 	if machineStore == nil {
 		machineStore = DefaultMachinePathStore()
@@ -285,7 +296,7 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 			}
 		}
 	}
-	if runtime.GOOS == "windows" {
+	if targetOS == "windows" {
 		appendStore(machineStore)
 		appendStore(userStore)
 	} else {
@@ -297,7 +308,7 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 	if wantDir == "" || wantDir == "." {
 		return "", false
 	}
-	candidates := commandFileCandidates(cmdName)
+	candidates := commandFileCandidatesForOS(targetOS, cmdName)
 	for _, entry := range dirs {
 		cleanDir := normalizePathEntryWithMode(entry.raw, entry.expand)
 		if cleanDir == "" || cleanDir == "." {
@@ -312,7 +323,7 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 			if err != nil || info.IsDir() {
 				continue
 			}
-			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+			if targetOS != "windows" && info.Mode()&0o111 == 0 {
 				continue
 			}
 			return p, true
@@ -321,8 +332,12 @@ func CheckPathShadowingWithStores(cmdName, expectedDir string, machineStore, use
 	return "", false
 }
 
-func commandFileCandidates(cmdName string) []string {
-	if runtime.GOOS == "windows" {
+func commandFileCandidatesForOS(targetOS, cmdName string) []string {
+	targetOS = strings.ToLower(strings.TrimSpace(targetOS))
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if targetOS == "windows" {
 		ext := strings.ToLower(filepath.Ext(cmdName))
 		switch ext {
 		case ".exe", ".cmd", ".bat", ".com", ".ps1":

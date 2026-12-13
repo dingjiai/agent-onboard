@@ -71,9 +71,9 @@ func TestRunOfficialLoginCodexDeviceAuthAndLockReleaseAndGeoWarn(t *testing.T) {
 	defer traceSrv.Close()
 	origURLs := netprobe.DefaultProbeURLs
 	t.Cleanup(func() { netprobe.DefaultProbeURLs = origURLs })
-	netprobe.DefaultProbeURLs = map[string][2]string{
-		"codex":  {traceSrv.URL, traceSrv.URL},
-		"claude": {traceSrv.URL, traceSrv.URL},
+	netprobe.DefaultProbeURLs = map[string]string{
+		"codex":  traceSrv.URL,
+		"claude": traceSrv.URL,
 	}
 
 	// Pre-configure third-party API key and alive WinINET system proxy.

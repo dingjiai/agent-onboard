@@ -239,3 +239,78 @@ func TestProbeGeminiGenerateContentAndQuotaExhausted(t *testing.T) {
 		t.Fatalf("expected 429 APIError, got %v", errQuota)
 	}
 }
+
+func TestProbeReasoningBudgetsThoughtFilterAndTruncatedEmptyRejection(t *testing.T) {
+	const secret = "sk-reasoning-probe-secret-123456"
+	var gotOpenAIBudget, gotAnthropicBudget, gotGeminiBudget float64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/ok/v1/responses":
+			gotOpenAIBudget, _ = body["max_output_tokens"].(float64)
+			_, _ = w.Write([]byte(`{"id":"resp_ok","object":"response","status":"completed","output":[{"content":[{"text":"你好"}]}]}`))
+		case "/ok/v1/messages":
+			gotAnthropicBudget, _ = body["max_tokens"].(float64)
+			_, _ = w.Write([]byte(`{"id":"msg_ok","type":"message","stop_reason":"end_turn","content":[{"type":"thinking","text":"internal"},{"type":"text","text":"你好"}]}`))
+		case "/ok/v1beta/models/gemini-2.5-pro:generateContent":
+			if genCfg, ok := body["generationConfig"].(map[string]any); ok {
+				gotGeminiBudget, _ = genCfg["maxOutputTokens"].(float64)
+			}
+			_, _ = w.Write([]byte(`{"responseId":"gem_ok","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"internal chain of thought","thought":true},{"text":"OK"}]}}]}`))
+		case "/trunc/v1/responses":
+			_, _ = w.Write([]byte(`{"id":"resp_trunc","object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning","summary":[]}]}`))
+		case "/trunc/v1/messages":
+			_, _ = w.Write([]byte(`{"id":"msg_trunc","type":"message","stop_reason":"max_tokens","content":[{"type":"thinking","text":"still thinking..."}]}`))
+		case "/trunc/v1beta/models/gemini-2.5-pro:generateContent":
+			_, _ = w.Write([]byte(`{"responseId":"gem_trunc","candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"thinking only...","thought":true}]}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. All three protocols must send a 256-token output budget, and Gemini must filter thought:true parts.
+	if res, err := ProbeResponses(context.Background(), srv.Client(), srv.URL+"/ok/v1", secret, "o3"); err != nil || res.ReplyText != "你好" {
+		t.Fatalf("ProbeResponses ok failed: res=%+v err=%v", res, err)
+	}
+	if res, err := ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/ok", secret, "claude-opus-4-6", config.AuthModeXAPIKey); err != nil || res.ReplyText != "你好" {
+		t.Fatalf("ProbeAnthropic ok failed: res=%+v err=%v", res, err)
+	}
+	if res, err := ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/ok", secret, "gemini-2.5-pro"); err != nil || res.ReplyText != "OK" {
+		t.Fatalf("ProbeGemini ok (thought filtered) failed: res=%+v err=%v", res, err)
+	}
+	if gotOpenAIBudget != 256 || gotAnthropicBudget != 256 || gotGeminiBudget != 256 {
+		t.Fatalf("unexpected probe output budgets: openai=%v anthropic=%v gemini=%v (want all 256)", gotOpenAIBudget, gotAnthropicBudget, gotGeminiBudget)
+	}
+
+	// 2. Truncated empty replies across all three protocols must return explicit UserError (never "(valid response received)").
+	for _, tc := range []struct {
+		name string
+		call func() (*ProbeResult, error)
+		want string
+	}{
+		{"openai_incomplete_max_output_tokens", func() (*ProbeResult, error) {
+			return ProbeResponses(context.Background(), srv.Client(), srv.URL+"/trunc/v1", secret, "o3")
+		}, "max_output_tokens"},
+		{"anthropic_stop_reason_max_tokens", func() (*ProbeResult, error) {
+			return ProbeAnthropicMessagesWithAuth(context.Background(), srv.Client(), srv.URL+"/trunc", secret, "claude-opus-4-6", config.AuthModeXAPIKey)
+		}, "max_tokens"},
+		{"gemini_finish_reason_max_tokens_thought_only", func() (*ProbeResult, error) {
+			return ProbeGeminiGenerateContent(context.Background(), srv.Client(), srv.URL+"/trunc", secret, "gemini-2.5-pro")
+		}, "MAX_TOKENS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := tc.call()
+			if err == nil {
+				t.Fatalf("expected truncation error, got nil (res=%+v)", res)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) || !strings.Contains(ue.Cause, tc.want) {
+				t.Fatalf("expected UserError mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

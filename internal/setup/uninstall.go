@@ -21,6 +21,7 @@ func (r *Runner) uninstallInstallOpts() install.UninstallOptions {
 	return install.UninstallOptions{
 		PathStore:          r.PathStore,
 		CurrentExe:         r.resolveCurrentExe(),
+		TargetOS:           r.targetOS(nil),
 		DeferredSelfDelete: r.DeferredSelfDeleteFn,
 	}
 }

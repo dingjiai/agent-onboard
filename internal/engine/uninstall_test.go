@@ -282,12 +282,12 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 			}
 			responsesHits.Add(1)
 			_, _ = w.Write([]byte(`{"id":"resp_coexist","object":"response","output_text":"Codex正常"}`))
-		case "/anthropic/v1/messages/count_tokens":
+		case "/anthropic/v1/models":
 			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"input_tokens":8}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
 		case "/anthropic/v1/messages":
 			messagesHits.Add(1)
 			if r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" {

@@ -54,13 +54,16 @@ func TestWave4ProbeFailFastOnChatOnlyGatewayWithoutTouchingDisk(t *testing.T) {
 		}
 	})
 
-	_, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
+	res, err := eng.TestConfigDirect(context.Background(), DirectConfigureOptions{
 		Agent:   "codex",
 		BaseURL: srv.URL + "/chatonly",
 		APIKey:  "sk-test-failfast-key-12345678",
 	})
-	if err == nil || !strings.Contains(err.Error(), "Responses 接口") {
-		t.Fatalf("expected /responses failure from TestConfigDirect, got %v", err)
+	if err != nil {
+		t.Fatalf("expected semi-pass with models list on /models 200 + /responses 404, got err=%v", err)
+	}
+	if res == nil || !res.GatewayOK || res.ChatOK || res.ChatStatusCode != http.StatusNotFound || len(res.Models) != 1 || res.Models[0] != "gpt-5.4-codex" {
+		t.Fatalf("expected GatewayOK=true, ChatOK=false, ChatStatusCode=404, Models=[gpt-5.4-codex], got %+v", res)
 	}
 	if nodeIndexHits.Load() != 0 || npmInstallOps.Load() != 0 {
 		t.Fatalf("expected ZERO Node downloads and ZERO npm installs, got nodeHits=%d npmOps=%d", nodeIndexHits.Load(), npmInstallOps.Load())

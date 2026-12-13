@@ -618,17 +618,170 @@ func TestAuditSVGExtractionTimeoutAndLatencyMetrics(t *testing.T) {
 		t.Fatal("expected timeout error when SSE stream breaks mid-SVG, got nil")
 	}
 
-	// 3. Slow Pelican SVG & RULER latency must NOT pollute AvgLatencyMs/AvgTTFTMs of core objective tasks.
+	// 3. Slow Pelican SVG & RULER latency AND fast 4xx failed items must NOT pollute AvgLatencyMs/AvgTTFTMs of core objective tasks.
 	rep := &AuditReport{
 		ExpectedTier: TierFlagship,
 		Items: []AuditItemResult{
-			{Category: AuditCatLiveBench, Scored: true, Weight: 35, Score: 35, Status: ItemStatusPassed, LatencyMs: 3000, TTFTMs: 600, TokensPerSec: 80},
-			{Category: AuditCatToolCall, Scored: true, Weight: 65, Score: 65, Status: ItemStatusPassed, LatencyMs: 4000, TTFTMs: 800, TokensPerSec: 100, ToolCalls: []AuditToolCall{{Name: "extract_deployment_spec"}}},
-			{Category: AuditCatPelican, Scored: false, Status: ItemStatusVisual, LatencyMs: 90000, TTFTMs: 45000, TokensPerSec: 10, SVGMarkup: "<svg></svg>"},
+			{Category: AuditCatLiveBench, Scored: true, Weight: 35, Score: 35, Status: ItemStatusPassed, HTTPStatus: http.StatusOK, LatencyMs: 3000, TTFTMs: 600, TokensPerSec: 80},
+			{Category: AuditCatToolCall, Scored: true, Weight: 65, Score: 65, Status: ItemStatusPassed, HTTPStatus: http.StatusOK, LatencyMs: 4000, TTFTMs: 800, TokensPerSec: 100, ToolCalls: []AuditToolCall{{Name: "extract_deployment_spec"}}},
+			{Category: AuditCatPelican, Scored: false, Status: ItemStatusVisual, HTTPStatus: http.StatusOK, LatencyMs: 90000, TTFTMs: 45000, TokensPerSec: 10, SVGMarkup: "<svg></svg>"},
+			{Category: AuditCatToolCall, Scored: true, Weight: 10, Score: 0, Status: ItemStatusFailed, HTTPStatus: http.StatusBadRequest, LatencyMs: 40},
 		},
 	}
 	finalizeAuditVerdict(rep)
 	if rep.AvgLatencyMs != 3500 || rep.AvgTTFTMs != 700 || rep.AvgTokensPerSec != 90 {
-		t.Fatalf("Pelican polluted core metrics: avgLat=%d avgTTFT=%d avgTPS=%.1f (want 3500, 700, 90.0)", rep.AvgLatencyMs, rep.AvgTTFTMs, rep.AvgTokensPerSec)
+		t.Fatalf("Pelican or fast 4xx polluted core metrics: avgLat=%d avgTTFT=%d avgTPS=%.1f (want 3500, 700, 90.0)", rep.AvgLatencyMs, rep.AvgTTFTMs, rep.AvgTokensPerSec)
 	}
+}
+
+func TestRunModelAuditDeterministicHTTPRejectAndRetry529(t *testing.T) {
+	const secret = "sk-audit-http-reject-secret-123456"
+
+	runWithFault := func(targetCat AuditCategory, statusCode int, includeRULER bool, hang bool) *AuditReport {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body["input"].(string)
+			ans, tool, _ := solveMockPrompt(prompt)
+			isTarget := (targetCat == AuditCatToolCall && tool != nil) ||
+				(targetCat == AuditCatRULER && strings.Contains(prompt, "IMPORTANT ASSIGNMENT:"))
+			if isTarget {
+				if hang {
+					// Simulate network/connection drop via hijacked EOF (HTTPStatus == 0).
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+							return
+						}
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(statusCode)
+				_, _ = fmt.Fprintf(w, `{"error":{"message":"upstream rejected capability with %d"}}`, statusCode)
+				return
+			}
+			writeMockOpenAIResp(w, ans, tool)
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:           provider.ProtocolOpenAIResponses,
+			BaseURL:            srv.URL + "/v1",
+			APIKey:             secret,
+			Model:              "gpt-5.4-codex",
+			IncludeLongContext: includeRULER,
+			Concurrency:        2,
+			HTTPClient:         srv.Client(),
+			Retry429BaseWait:   5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit failed: %v", err)
+		}
+		return rep
+	}
+
+	// 1. ToolCall receiving HTTP 400 / 422 / 501 must become ItemStatusFailed -> ToolProtocolBroken + VerdictWateredDown (never 100/100 VerdictPass).
+	for _, code := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotImplemented} {
+		t.Run(fmt.Sprintf("tool_call_http_%d_watered_down", code), func(t *testing.T) {
+			rep := runWithFault(AuditCatToolCall, code, false, false)
+			var toolItem *AuditItemResult
+			for i := range rep.Items {
+				if rep.Items[i].Category == AuditCatToolCall {
+					toolItem = &rep.Items[i]
+					break
+				}
+			}
+			if toolItem == nil || toolItem.Status != ItemStatusFailed || toolItem.Score != 0 || toolItem.HTTPStatus != code || toolItem.ErrorMessage == "" {
+				t.Fatalf("unexpected tool item for HTTP %d: %+v", code, toolItem)
+			}
+			if !rep.ToolProtocolBroken || rep.Verdict != VerdictWateredDown || rep.Score >= 100 {
+				t.Fatalf("HTTP %d on ToolCall bypassed audit: verdict=%s score=%d broken=%v", code, rep.Verdict, rep.Score, rep.ToolProtocolBroken)
+			}
+		})
+	}
+
+	// 2. RULER receiving HTTP 400 / 413 / 422 must become ItemStatusFailed -> LongContextStatus == ItemStatusFailed + VerdictWateredDown.
+	for _, code := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprintf("ruler_http_%d_watered_down", code), func(t *testing.T) {
+			rep := runWithFault(AuditCatRULER, code, true, false)
+			var rulerItem *AuditItemResult
+			for i := range rep.Items {
+				if rep.Items[i].Category == AuditCatRULER {
+					rulerItem = &rep.Items[i]
+					break
+				}
+			}
+			if rulerItem == nil || rulerItem.Status != ItemStatusFailed || rulerItem.Score != 0 || rulerItem.HTTPStatus != code || rulerItem.ErrorMessage == "" {
+				t.Fatalf("unexpected RULER item for HTTP %d: %+v", code, rulerItem)
+			}
+			if rep.LongContextStatus != ItemStatusFailed || rep.Verdict != VerdictWateredDown {
+				t.Fatalf("HTTP %d on RULER bypassed audit: verdict=%s rulerStatus=%s", code, rep.Verdict, rep.LongContextStatus)
+			}
+		})
+	}
+
+	// 3. Transient/infra failures (408, 429, 500, network drop) on ToolCall must stay ItemStatusError (no false watered_down).
+	for _, tc := range []struct {
+		name string
+		code int
+		hang bool
+	}{
+		{"tool_call_http_408", http.StatusRequestTimeout, false},
+		{"tool_call_http_429", http.StatusTooManyRequests, false},
+		{"tool_call_http_500", http.StatusInternalServerError, false},
+		{"tool_call_network_drop", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := runWithFault(AuditCatToolCall, tc.code, false, tc.hang)
+			var toolItem *AuditItemResult
+			for i := range rep.Items {
+				if rep.Items[i].Category == AuditCatToolCall {
+					toolItem = &rep.Items[i]
+					break
+				}
+			}
+			if toolItem == nil || toolItem.Status != ItemStatusError {
+				t.Fatalf("%s expected ItemStatusError, got %+v", tc.name, toolItem)
+			}
+			if rep.ToolProtocolBroken || rep.Verdict == VerdictWateredDown {
+				t.Fatalf("%s falsely marked watered_down: verdict=%s broken=%v", tc.name, rep.Verdict, rep.ToolProtocolBroken)
+			}
+		})
+	}
+
+	// 4. HTTP 529 (Anthropic overloaded) must trigger rate-limit backoff retry and recover on second attempt.
+	t.Run("http_529_triggers_backoff_retry", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			prompt, _ := body["input"].(string)
+			ans, tool, _ := solveMockPrompt(prompt)
+			if tool != nil && attempts.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(529)
+				_, _ = w.Write([]byte(`{"error":{"type":"overloaded_error","message":"Overloaded"}}`))
+				return
+			}
+			writeMockOpenAIResp(w, ans, tool)
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:         provider.ProtocolOpenAIResponses,
+			BaseURL:          srv.URL + "/v1",
+			APIKey:           secret,
+			Model:            "gpt-5.4-codex",
+			Concurrency:      2,
+			HTTPClient:       srv.Client(),
+			Retry429BaseWait: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit(529 retry) failed: %v", err)
+		}
+		if attempts.Load() != 2 || rep.Verdict != VerdictPass || rep.Score != 100 {
+			t.Fatalf("expected HTTP 529 to retry once and pass: attempts=%d verdict=%s score=%d", attempts.Load(), rep.Verdict, rep.Score)
+		}
+	})
 }

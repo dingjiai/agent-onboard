@@ -84,6 +84,7 @@ func queueOrRunSelfDelete(spawnFn func() error) error {
 type UninstallOptions struct {
 	PathStore          PathStore
 	CurrentExe         string
+	TargetOS           string
 	DeferredSelfDelete func(exePath, binDir, appHome string) error
 }
 
@@ -150,7 +151,7 @@ func UninstallTargetOnly(appHome, targetID string, st *state.State, opts Uninsta
 	}
 	workSt := st
 	if workSt == nil {
-		workSt = state.FallbackFromDisk(appHome, "", []string{targetID})
+		workSt = state.FallbackFromDiskForOS(appHome, opts.TargetOS, "", []string{targetID})
 	}
 	pathStore := opts.PathStore
 	if pathStore == nil {
@@ -246,11 +247,11 @@ func allCatalogTargetIDs() []string {
 	return ids
 }
 
-func resolveCleanState(appHome string, st *state.State) *state.State {
+func resolveCleanState(appHome, targetOS string, st *state.State) *state.State {
 	if st != nil {
 		return st
 	}
-	return state.FallbackFromDisk(appHome, "", allCatalogTargetIDs())
+	return state.FallbackFromDiskForOS(appHome, targetOS, "", allCatalogTargetIDs())
 }
 
 func resolvedBinDir(appHome string, st *state.State) string {
@@ -264,7 +265,7 @@ func resolvedBinDir(appHome string, st *state.State) string {
 // ValidateCleanUninstallTargets verifies that binDir and all managed target/runtime directories
 // in st are strict descendants of appHome before any destructive teardown begins.
 func ValidateCleanUninstallTargets(appHome string, st *state.State) error {
-	workSt := resolveCleanState(appHome, st)
+	workSt := resolveCleanState(appHome, "", st)
 	return validateCleanUninstallTargets(appHome, workSt, resolvedBinDir(appHome, workSt))
 }
 
@@ -293,7 +294,7 @@ func validateCleanUninstallTargets(appHome string, st *state.State, binDir strin
 // validates containment fences, removes all managed target and runtime directories and their PATH entries,
 // while preserving state.json, profiles, logs, and bin until Stage 3 finalization.
 func UninstallAllManagedBinariesAndRuntimes(appHome string, st *state.State, opts UninstallOptions) error {
-	workSt := resolveCleanState(appHome, st)
+	workSt := resolveCleanState(appHome, opts.TargetOS, st)
 	binDir := resolvedBinDir(appHome, workSt)
 	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
 		return err
@@ -361,7 +362,7 @@ func UninstallAllManagedBinariesAndRuntimes(appHome string, st *state.State, opt
 // removes remaining tracked user PATH entries, profiles/cache/logs/state.json, bin directory,
 // and schedules deferred self-deletion when running from inside managed binDir.
 func FinalizeCleanTeardown(_ context.Context, appHome string, st *state.State, opts UninstallOptions) error {
-	workSt := resolveCleanState(appHome, st)
+	workSt := resolveCleanState(appHome, opts.TargetOS, st)
 	binDir := resolvedBinDir(appHome, workSt)
 	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
 		return err

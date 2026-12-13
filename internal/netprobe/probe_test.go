@@ -1,13 +1,19 @@
 package netprobe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
+	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -57,8 +63,46 @@ func TestCheckOfficialLoginGateBlocksUnreachableAndGeoBlocked(t *testing.T) {
 		if err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeAntigravityCLI); err != nil {
 			t.Fatalf("expected antigravity gate ok, got %v", err)
 		}
-		if gotCheckGeo || gotURL != DefaultProbeURLs[catalog.AuthScopeAntigravityCLI][0] {
+		if gotCheckGeo || gotURL != DefaultProbeURLs[catalog.AuthScopeAntigravityCLI] {
 			t.Fatalf("expected checkGeo=false and Google probe URL, got checkGeo=%v url=%q", gotCheckGeo, gotURL)
+		}
+	})
+
+	t.Run("non_trace_http_200_and_404_warn_and_allow", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			pr   netutil.EndpointProbeResult
+		}{
+			{
+				name: "hijacked_http_200",
+				pr:   netutil.EndpointProbeResult{Reachable: false, StatusCode: http.StatusOK, ErrorCategory: "hijacked", ErrorDetail: "non-trace 200"},
+			},
+			{
+				name: "http_error_404",
+				pr:   netutil.EndpointProbeResult{Reachable: false, StatusCode: http.StatusNotFound, ErrorCategory: "http_error", ErrorDetail: "HTTP 404"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var out bytes.Buffer
+				r := &Runner{
+					UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+					ProxyOverride: &direct,
+					NetworkProbeFn: func(context.Context, string, netutil.ProxyConfig, bool) netutil.EndpointProbeResult {
+						return tc.pr
+					},
+				}
+				if err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeCodex); err != nil {
+					t.Fatalf("expected non-trace HTTP response to warn and allow, got %v", err)
+				}
+				if out.Len() == 0 {
+					t.Fatalf("expected warning output when r.UI is set")
+				}
+				// Also verify nil UI does not panic.
+				r.UI = nil
+				if err := r.CheckOfficialLoginGate(context.Background(), catalog.AuthScopeCodex); err != nil {
+					t.Fatalf("expected nil UI pass-through, got %v", err)
+				}
+			})
 		}
 	})
 }
@@ -122,4 +166,267 @@ func TestRankAndCapModels(t *testing.T) {
 			t.Fatalf("rankAndCapModels(over-cap) = (len=%d, total=%d), want (60, 64)", len(models), total)
 		}
 	})
+}
+
+type spyRoundTripper struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	reqs []string
+	dead []bool
+}
+
+func (s *spyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, hasDeadline := req.Context().Deadline()
+	s.mu.Lock()
+	s.reqs = append(s.reqs, req.Method+" "+req.URL.Path)
+	s.dead = append(s.dead, hasDeadline)
+	s.mu.Unlock()
+	return s.base.RoundTrip(req)
+}
+
+func TestTestConfigDirectOpenAIStageBFallbackAndURLCorrected(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+
+	t.Run("fallback_candidate_succeeds_200", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/custom/models", "/custom/v1/models":
+				w.WriteHeader(http.StatusNotFound)
+			case "/custom/responses":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+			case "/custom/v1/responses":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"output_text":"pong"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		r := &Runner{
+			HTTPClient:    srv.Client(),
+			ProxyOverride: &direct,
+		}
+		res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+			Agent:   "codex",
+			BaseURL: srv.URL + "/custom",
+			APIKey:  "sk-test-fallback-key-1234",
+			Model:   "gpt-5.4",
+		})
+		if err != nil {
+			t.Fatalf("expected fallback to succeed, got err=%v", err)
+		}
+		wantBase := srv.URL + "/custom/v1"
+		if !res.GatewayOK || !res.ChatOK || res.BaseURL != wantBase || !res.URLCorrected {
+			t.Fatalf("expected ChatOK=true BaseURL=%q URLCorrected=true, got %+v", wantBase, res)
+		}
+	})
+
+	t.Run("fallback_candidate_returns_402_locks_url", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/custom/models", "/custom/v1/models":
+				w.WriteHeader(http.StatusNotFound)
+			case "/custom/responses":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+			case "/custom/v1/responses":
+				w.WriteHeader(http.StatusPaymentRequired)
+				_, _ = w.Write([]byte(`{"error":{"message":"insufficient quota"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		r := &Runner{
+			HTTPClient:    srv.Client(),
+			ProxyOverride: &direct,
+		}
+		res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+			Agent:   "codex",
+			BaseURL: srv.URL + "/custom",
+			APIKey:  "sk-test-fallback-402-1234",
+			Model:   "gpt-5.4",
+		})
+		if err != nil {
+			t.Fatalf("expected 402 semi-pass, got err=%v", err)
+		}
+		wantBase := srv.URL + "/custom/v1"
+		if !res.GatewayOK || res.ChatOK || res.BaseURL != wantBase || !res.URLCorrected || res.ChatStatusCode != http.StatusPaymentRequired || !res.QuotaLikely {
+			t.Fatalf("unexpected 402 fallback result: %+v", res)
+		}
+	})
+}
+
+func TestTestConfigDirectStageBErrorTriage(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+
+	cases := []struct {
+		name           string
+		modelsStatus   int
+		modelsBody     string
+		chatStatus     int
+		chatBody       string
+		wantErr        bool
+		wantGatewayOK  bool
+		wantQuota      bool
+		wantModelCount int
+	}{
+		{
+			name:         "401_hard_fail_even_with_models",
+			modelsStatus: http.StatusOK,
+			modelsBody:   `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:   http.StatusUnauthorized,
+			chatBody:     `{"error":{"message":"invalid_api_key"}}`,
+			wantErr:      true,
+		},
+		{
+			name:         "403_non_quota_hard_fail",
+			modelsStatus: http.StatusOK,
+			modelsBody:   `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:   http.StatusForbidden,
+			chatBody:     `{"error":{"message":"access denied"}}`,
+			wantErr:      true,
+		},
+		{
+			name:           "403_quota_semi_pass",
+			modelsStatus:   http.StatusOK,
+			modelsBody:     `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:     http.StatusForbidden,
+			chatBody:       `{"error":{"message":"insufficient_quota"}}`,
+			wantErr:        false,
+			wantGatewayOK:  true,
+			wantQuota:      true,
+			wantModelCount: 1,
+		},
+		{
+			name:         "404_without_models_hard_fail",
+			modelsStatus: http.StatusNotFound,
+			modelsBody:   `{"error":{"message":"not found"}}`,
+			chatStatus:   http.StatusNotFound,
+			chatBody:     `{"error":{"message":"not found"}}`,
+			wantErr:      true,
+		},
+		{
+			name:           "404_with_models_semi_pass",
+			modelsStatus:   http.StatusOK,
+			modelsBody:     `{"data":[{"id":"gpt-5.4"}]}`,
+			chatStatus:     http.StatusNotFound,
+			chatBody:       `{"error":{"message":"model not found"}}`,
+			wantErr:        false,
+			wantGatewayOK:  true,
+			wantModelCount: 1,
+		},
+		{
+			name:           "402_semi_pass",
+			modelsStatus:   http.StatusNotFound,
+			modelsBody:     `{"error":{"message":"not found"}}`,
+			chatStatus:     http.StatusPaymentRequired,
+			chatBody:       `{"error":{"message":"balance exhausted"}}`,
+			wantErr:        false,
+			wantGatewayOK:  true,
+			wantQuota:      true,
+			wantModelCount: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/models"):
+					w.WriteHeader(tc.modelsStatus)
+					_, _ = w.Write([]byte(tc.modelsBody))
+				case strings.HasSuffix(r.URL.Path, "/responses"):
+					w.WriteHeader(tc.chatStatus)
+					_, _ = w.Write([]byte(tc.chatBody))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			r := &Runner{
+				HTTPClient:    srv.Client(),
+				ProxyOverride: &direct,
+			}
+			res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+				Agent:   "codex",
+				BaseURL: srv.URL + "/v1",
+				APIKey:  "sk-test-triage-key-123456",
+				Model:   "gpt-5.4",
+			})
+			if tc.wantErr {
+				if err == nil || res != nil {
+					t.Fatalf("expected hard error (res=nil), got res=%+v err=%v", res, err)
+				}
+				return
+			}
+			if err != nil || res == nil {
+				t.Fatalf("expected semi-pass result, got res=%+v err=%v", res, err)
+			}
+			if res.GatewayOK != tc.wantGatewayOK || res.ChatOK || res.ChatStatusCode != tc.chatStatus || res.QuotaLikely != tc.wantQuota || len(res.Models) != tc.wantModelCount {
+				t.Fatalf("unexpected semi-pass result: %+v", res)
+			}
+		})
+	}
+}
+
+func TestTestConfigDirectReusesSingleHTTPClientWithDeadlines(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"}]}`))
+		case "/v1/responses":
+			_, _ = w.Write([]byte(`{"output_text":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	spy := &spyRoundTripper{base: srv.Client().Transport}
+	sharedClient := &http.Client{Transport: spy}
+	r := &Runner{
+		HTTPClient:    sharedClient,
+		ProxyOverride: &direct,
+	}
+	res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+		Agent:   "codex",
+		BaseURL: srv.URL + "/v1",
+		APIKey:  "sk-test-single-client-1234",
+		Model:   "gpt-5.4",
+	})
+	if err != nil || res == nil || !res.ChatOK {
+		t.Fatalf("expected TestConfigDirect pass, got res=%+v err=%v", res, err)
+	}
+	if len(spy.reqs) < 2 {
+		t.Fatalf("expected Stage A and Stage B to reuse shared client, got reqs=%v", spy.reqs)
+	}
+	for i, hasDeadline := range spy.dead {
+		if !hasDeadline {
+			t.Fatalf("request %d (%s) missing context deadline", i, spy.reqs[i])
+		}
+	}
+}
+
+func TestRenderTestConfigResultWhenGatewayNotOK(t *testing.T) {
+	var out bytes.Buffer
+	r := &Runner{UI: ui.NewPrinter(strings.NewReader(""), &out, &out)}
+	r.RenderTestConfigResult(&TestConfigResult{
+		AgentID:        "codex-cli",
+		GatewayOK:      false,
+		ChatOK:         false,
+		BaseURL:        "https://example.com/v1",
+		TestedModel:    "gpt-5.4",
+		ChatStatusCode: http.StatusUnauthorized,
+		ChatError:      "invalid_api_key",
+	})
+	rendered := out.String()
+	if strings.Contains(rendered, "接口与密钥连通正常") || strings.Contains(rendered, "Endpoint & key OK") {
+		t.Fatalf("RenderTestConfigResult must not claim gateway OK when GatewayOK=false, got:\n%s", rendered)
+	}
 }

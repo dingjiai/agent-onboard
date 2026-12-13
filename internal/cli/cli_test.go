@@ -793,11 +793,15 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		case "/npm/":
 			w.WriteHeader(http.StatusOK)
 		case "/v1/models":
-			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
-				w.WriteHeader(http.StatusUnauthorized)
+			if r.Header.Get("Authorization") == "Bearer "+codexSecret {
+				_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4-codex"}]}`))
+			if r.Header.Get("x-api-key") == claudeSecret && r.Header.Get("Authorization") == "" && r.Header.Get("anthropic-version") == "2023-06-01" {
+				_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
 		case "/v1/responses":
 			if r.Header.Get("Authorization") != "Bearer "+codexSecret {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -805,12 +809,6 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"missing input"}}`))
-		case "/v1/messages/count_tokens":
-			if r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" || r.Header.Get("anthropic-version") != "2023-06-01" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			_, _ = w.Write([]byte(`{"input_tokens":8}`))
 		case "/v1/messages":
 			messagesHits++
 			if r.Header.Get("x-api-key") != claudeSecret || r.Header.Get("Authorization") != "" || r.Header.Get("anthropic-version") != "2023-06-01" {

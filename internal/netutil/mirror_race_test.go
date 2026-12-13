@@ -172,7 +172,7 @@ func TestRankMirrorsRedirectPenetration(t *testing.T) {
 	}
 }
 
-func TestRankMirrorsCacheIsolationAndWarmProtection(t *testing.T) {
+func TestRankMirrorsCacheIsolation(t *testing.T) {
 	ResetMirrorRankCache()
 	t.Cleanup(ResetMirrorRankCache)
 
@@ -194,7 +194,7 @@ func TestRankMirrorsCacheIsolationAndWarmProtection(t *testing.T) {
 	directKey := (ProxyConfig{Mode: ProxyModeDirect, Alive: true}).CacheKey()
 	proxyKey := (ProxyConfig{Mode: ProxyModeEnv, HTTPProxy: "http://127.0.0.1:7890", Alive: true}).CacheKey()
 
-	// 1. First authoritative rank caches [srvB, srvA].
+	// 1. First rank caches [srvB, srvA].
 	r1 := RankMirrors(context.Background(), srvB.Client(), candidates, nil, RankOptions{
 		CacheKey:    directKey,
 		GraceWindow: 300 * time.Millisecond,
@@ -204,25 +204,22 @@ func TestRankMirrorsCacheIsolationAndWarmProtection(t *testing.T) {
 	}
 	a1, b1 := hitsA.Load(), hitsB.Load()
 
-	// 2. WarmMirrorRankCache must NOT overwrite existing authoritative entry.
-	WarmMirrorRankCache(directKey, candidates, srvA.URL, time.Minute)
-
-	// 3. Second call with same CacheKey hits cache (zero new HTTP requests) and still returns [srvB, srvA].
+	// 2. Second call with same CacheKey hits cache (zero new HTTP requests) and still returns [srvB, srvA].
 	r2 := RankMirrors(context.Background(), srvB.Client(), candidates, nil, RankOptions{CacheKey: directKey})
 	if len(r2) != 2 || r2[0] != srvB.URL {
-		t.Fatalf("expected cached authoritative [srvB, srvA], got %v", r2)
+		t.Fatalf("expected cached [srvB, srvA], got %v", r2)
 	}
 	if hitsA.Load() != a1 || hitsB.Load() != b1 {
 		t.Fatalf("expected cache hit without new probes: hitsA %d->%d, hitsB %d->%d", a1, hitsA.Load(), b1, hitsB.Load())
 	}
 
-	// 4. Different proxy CacheKey misses cache and probes again.
+	// 3. Different proxy CacheKey misses cache and probes again.
 	_ = RankMirrors(context.Background(), srvB.Client(), candidates, nil, RankOptions{CacheKey: proxyKey})
 	if hitsB.Load() <= b1 {
 		t.Fatalf("expected different ProxyConfig CacheKey to bypass prior cache entry")
 	}
 
-	// 5. ResetMirrorRankCache clears entries.
+	// 4. ResetMirrorRankCache clears entries.
 	ResetMirrorRankCache()
 	bBeforeReset := hitsB.Load()
 	_ = RankMirrors(context.Background(), srvB.Client(), candidates, nil, RankOptions{CacheKey: directKey})
@@ -253,7 +250,7 @@ func TestRaceFirstReachableClockSkewPriority(t *testing.T) {
 	}
 }
 
-func TestProbeURLRejectsCaptivePortalHTMLAndWarmCacheDoesNotSuppressRank(t *testing.T) {
+func TestProbeURLRejectsCaptivePortalHTML(t *testing.T) {
 	ResetMirrorRankCache()
 	t.Cleanup(ResetMirrorRankCache)
 
@@ -276,14 +273,12 @@ func TestProbeURLRejectsCaptivePortalHTMLAndWarmCacheDoesNotSuppressRank(t *test
 		t.Fatalf("expected captive portal text/html to be rejected, got %+v", res)
 	}
 
-	// Non-authoritative WarmMirrorRankCache entry MUST NOT suppress authoritative RankMirrors probing.
 	candidates := []string{portalSrv.URL, realSrv.URL}
 	key := (ProxyConfig{Mode: ProxyModeDirect, Alive: true}).CacheKey()
-	WarmMirrorRankCache(key, candidates, portalSrv.URL, time.Minute)
 	ranked := RankMirrors(context.Background(), realSrv.Client(), candidates, func(base string) string {
 		return base + "/index.json"
 	}, RankOptions{CacheKey: key, Timeout: time.Second, GraceWindow: 200 * time.Millisecond})
 	if len(ranked) != 2 || ranked[0] != realSrv.URL {
-		t.Fatalf("expected real JSON mirror to beat warm-cached captive portal, got %v", ranked)
+		t.Fatalf("expected real JSON mirror to beat captive portal, got %v", ranked)
 	}
 }

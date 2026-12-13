@@ -228,9 +228,13 @@ func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, is
 		CurlCommand: buildSanitizedCurl(s.opts.Protocol, endpointUsed, s.useBearerAuth.Load(), previewRaw, usedStream, s.opts.APIKey),
 	}
 	if reqErr != nil {
-		res.Status, res.ErrorMessage, res.Detail = ItemStatusError, redact.ScrubLogText(reqErr.Error(), s.opts.APIKey), redact.ScrubLogText(reqErr.Error(), s.opts.APIKey)
+		errText := redact.ScrubLogText(reqErr.Error(), s.opts.APIKey)
+		res.Status, res.ErrorMessage, res.Detail = ItemStatusError, errText, errText
 		if qRes != nil {
 			res.HTTPStatus, res.LatencyMs, res.RawResponseExcerpt = qRes.HTTPStatus, qRes.LatencyMs, redact.ScrubLogText(qRes.RawExcerpt, s.opts.APIKey)
+			if (q.Category == AuditCatToolCall || q.Category == AuditCatRULER) && !qRes.AuthFailed && isDeterministicCapabilityReject(qRes.HTTPStatus) {
+				res.Status, res.Score = ItemStatusFailed, 0
+			}
 		}
 		return res
 	}
@@ -261,6 +265,20 @@ func (s *auditRunState) executeQuestion(ctx context.Context, q AuditQuestion, is
 		res.Detail = i18n.Tf("%s（输出因 token 上限被截断）", "%s (output truncated at token limit)", res.Detail)
 	}
 	return res
+}
+
+func isDeterministicCapabilityReject(status int) bool {
+	switch status {
+	case http.StatusBadRequest,
+		http.StatusNotFound,
+		http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity,
+		http.StatusNotImplemented:
+		return true
+	default:
+		return false
+	}
 }
 
 func computeTokensPerSec(r *parsedModelResponse) float64 {
@@ -424,7 +442,7 @@ func (s *auditRunState) doSingleAuditCall(ctx context.Context, endpoint string, 
 
 	out := &parsedModelResponse{HTTPStatus: resp.StatusCode, EndpointUsed: endpoint, UsedStream: useStream}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 529 {
 			out.RateLimited = true
 			if secs, sErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); sErr == nil && secs > 0 {
 				out.RetryAfter = min(maxAuditRetry429Wait, max(500*time.Millisecond, time.Duration(secs)*time.Second))

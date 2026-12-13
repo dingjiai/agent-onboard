@@ -45,9 +45,8 @@ type RankOptions struct {
 }
 
 type mirrorRankCacheEntry struct {
-	ranked        []string
-	expiresAt     time.Time
-	authoritative bool
+	ranked    []string
+	expiresAt time.Time
 }
 
 var (
@@ -102,58 +101,6 @@ func mirrorPoolCacheKey(proxyKey string, candidates []string) string {
 		b.WriteString(strings.TrimRight(strings.TrimSpace(c), "/"))
 	}
 	return b.String()
-}
-
-// WarmMirrorRankCacheForClient warms the cache only when client uses a standard transport.
-func WarmMirrorRankCacheForClient(client *http.Client, cacheKey string, candidates []string, winner string, ttl time.Duration) {
-	if !shouldUseMirrorCache(client, cacheKey) {
-		return
-	}
-	WarmMirrorRankCache(cacheKey, candidates, winner, ttl)
-}
-
-// WarmMirrorRankCache records a first-winner ordering from a fast race (such as doctor)
-// without overwriting an existing non-expired authoritative RankMirrors entry.
-func WarmMirrorRankCache(cacheKey string, candidates []string, winner string, ttl time.Duration) {
-	if strings.TrimSpace(cacheKey) == "" || strings.TrimSpace(winner) == "" {
-		return
-	}
-	clean := cleanMirrorList(candidates)
-	if len(clean) <= 1 {
-		return
-	}
-	normWinner := strings.TrimRight(strings.TrimSpace(winner), "/")
-	matched := ""
-	rest := make([]string, 0, len(clean))
-	for _, c := range clean {
-		if matched == "" && strings.TrimRight(c, "/") == normWinner {
-			matched = c
-			continue
-		}
-		rest = append(rest, c)
-	}
-	if matched == "" {
-		return
-	}
-	if ttl <= 0 {
-		ttl = DefaultMirrorRankCacheTTL
-	}
-	ordered := make([]string, 0, len(clean))
-	ordered = append(ordered, matched)
-	ordered = append(ordered, rest...)
-
-	key := mirrorPoolCacheKey(cacheKey, clean)
-	now := time.Now()
-	mirrorRankCacheMu.Lock()
-	defer mirrorRankCacheMu.Unlock()
-	if existing, ok := mirrorRankCache[key]; ok && existing.authoritative && now.Before(existing.expiresAt) {
-		return
-	}
-	mirrorRankCache[key] = mirrorRankCacheEntry{
-		ranked:        ordered,
-		expiresAt:     now.Add(ttl),
-		authoritative: false,
-	}
 }
 
 func shouldFallbackHeadToGet(statusCode int) bool {
@@ -397,7 +344,6 @@ func RankMirrors(
 
 	useCache := shouldUseMirrorCache(client, opts.CacheKey)
 	cacheKey := ""
-	var warmFallback []string
 	if useCache {
 		cacheKey = mirrorPoolCacheKey(opts.CacheKey, clean)
 		now := time.Now()
@@ -405,10 +351,7 @@ func RankMirrors(
 		entry, ok := mirrorRankCache[cacheKey]
 		mirrorRankCacheMu.RUnlock()
 		if ok && now.Before(entry.expiresAt) && len(entry.ranked) == len(clean) {
-			if entry.authoritative {
-				return append([]string(nil), entry.ranked...)
-			}
-			warmFallback = append([]string(nil), entry.ranked...)
+			return append([]string(nil), entry.ranked...)
 		}
 	}
 
@@ -501,9 +444,6 @@ collect:
 	cancel()
 
 	if len(reachable) == 0 {
-		if len(warmFallback) == len(clean) {
-			return warmFallback
-		}
 		return clean
 	}
 
@@ -527,9 +467,8 @@ collect:
 	if useCache {
 		mirrorRankCacheMu.Lock()
 		mirrorRankCache[cacheKey] = mirrorRankCacheEntry{
-			ranked:        append([]string(nil), ordered...),
-			expiresAt:     time.Now().Add(ttl),
-			authoritative: true,
+			ranked:    append([]string(nil), ordered...),
+			expiresAt: time.Now().Add(ttl),
 		}
 		mirrorRankCacheMu.Unlock()
 	}

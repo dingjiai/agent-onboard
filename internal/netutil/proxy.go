@@ -284,11 +284,11 @@ func defaultCheckRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("refusing redirect method downgrade from %s to %s", prev.Method, req.Method)
 	}
 	if !strings.EqualFold(urlHostWithPort(req.URL), urlHostWithPort(prev.URL)) {
-		for _, h := range []string{"X-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
+		for _, h := range []string{"X-Api-Key", "X-Goog-Api-Key", "Authorization", "Proxy-Authorization", "Cookie"} {
 			req.Header.Del(h)
 		}
 		hasAuth := func(r *http.Request) bool {
-			return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "")
+			return r != nil && (r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Goog-Api-Key") != "")
 		}
 		if hasAuth(prev) || hasAuth(via[0]) {
 			return fmt.Errorf("refusing cross-host redirect with credentials from %s to %s", redact.ScrubText(prev.URL.Host), redact.ScrubText(req.URL.Host))
