@@ -61,7 +61,6 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .env-rows { display: flex; flex-direction: column; gap: 5px; }
 .env-action-btn { height: 26px !important; padding: 0 10px !important; border-radius: 6px !important; font-size: 12px !important; line-height: 1 !important; white-space: nowrap; flex-shrink: 0; }
 .env-action-btn.is-ready { border: 0 !important; background: transparent !important; color: var(--muted-foreground) !important; font-weight: 500; padding: 0 2px !important; cursor: default !important; opacity: 1 !important; box-shadow: none !important; display: inline-flex; align-items: center; gap: 5px; }
-.env-ready-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
 .env-chip { height: 22px; max-width: 100%; padding: 0 7px; border-radius: 5px; border: 1px solid #e2e8f0; background: #f8fafc; color: var(--foreground); font-size: 11px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; line-height: 1; white-space: nowrap; transition: background .12s, border-color .12s; }
 .env-chip:hover:not(:disabled) { border-color: #94a3b8; background: #f1f5f9; }
 .env-chip:disabled { opacity: .6; cursor: default; }

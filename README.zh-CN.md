@@ -29,12 +29,12 @@
 | 特性 | 说明 |
 | --- | --- |
 | **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`490×560` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），顶部三助手全称平铺导航（`Codex` / `Claude Code` / `Antigravity`）+ 卡片内联双端切换，内置浮层日志抽屉；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
-| **自动补齐依赖** | 一键安装时，复用满足助手最低版本和 npm 包要求的 Node.js。未检测到时安装便携版；已有版本不兼容时，更新本工具托管的原件，或提示你通过原安装方式更新，不另装第二份。Antigravity CLI（`agy`，SHA-512 校验）不需要 Node.js。Windows 上的 Git（`git`）、PowerShell 7（`pwsh`）和 Windows Terminal（`wt`）按需选装。 |
+| **按需安装依赖** | 图形界面默认勾选缺失的主程序和必需依赖，可取消任意一项。只安装或更新勾选项；如果取消了安装所需的 Node.js 且本机没有兼容版本，助手会提示你先补齐。命令行默认安装仍按需补齐，复用符合要求的 Node.js，不另装第二份替代外部版本。Antigravity CLI（`agy`，SHA-512 校验）不需要 Node.js。Windows 上的 Git（`git`）、PowerShell 7（`pwsh`）和 Windows Terminal（`wt`）按需选装。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行），支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，保留不可变 `.bak` 备份并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
-| **托管更新与逐项卸载** | 安装或更新 CLI 和便携运行环境时，不会自动卸载电脑原有的版本。由于 `PATH` 顺序变化，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。全量卸载（`uninstall --all`）会先检查当前配置和首次修改前的 `.bak` 备份，再移除托管程序。 |
+| **托管更新与逐项卸载** | 普通安装、组合安装和单项更新不会自动接管电脑原有的 CLI；外部 CLI 只能在 GUI 明确点击「另装并切换」或 CLI 交互确认后保留原版并切换到托管版。Node.js 不提供另装切换兜底。由于明确切换会改变 `PATH` 优先级，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。全量卸载（`uninstall --all`）会先检查当前配置和首次修改前的 `.bak` 备份，再移除托管程序。 |
 
 ## 支持平台与一等公民目标
 

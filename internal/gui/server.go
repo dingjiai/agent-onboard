@@ -1065,32 +1065,90 @@ func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "netcheck": status})
 }
 
+func (s *Server) installSelection(ctx context.Context, target string, ids []string, inventoryID uint64) []string {
+	recipe, ok := catalog.GetTargetRecipe(target)
+	if !ok || recipe.ID != target || len(ids) == 0 || len(ids) > len(recipe.RequiredDeps)+1 {
+		return nil
+	}
+	s.updateCacheMu.Lock()
+	if inventoryID == 0 || inventoryID != s.inventoryID {
+		s.updateCacheMu.Unlock()
+		return nil
+	}
+	view := engine.DeviceSummary{Components: maps.Clone(s.updateBase.Components)}
+	inspect.ApplyComponentUpdates(&view, s.updateCache)
+	s.updateCacheMu.Unlock()
+
+	if _, ok := view.Components[recipe.MainComponentID]; !ok {
+		return nil
+	}
+	var ordered []string
+	for _, dep := range recipe.RequiredDeps {
+		if slices.Contains(ids, dep.ComponentID) {
+			ordered = append(ordered, dep.ComponentID)
+		}
+	}
+	if slices.Contains(ids, recipe.MainComponentID) {
+		ordered = append(ordered, recipe.MainComponentID)
+	}
+	if len(ordered) != len(ids) {
+		return nil
+	}
+	for _, id := range ordered {
+		item, ok := view.Components[id]
+		if !ok || item.Installed && (!item.UpdateAvailable || item.UpdateFailed || (!item.Managed && item.Driver != string(catalog.DriverMSStore))) {
+			return nil
+		}
+		current := s.eng.ProbeComponent(ctx, id)
+		if current.Installed != item.Installed || current.Managed != item.Managed || current.Version != item.Version ||
+			current.Location != item.Location || current.PackageFullName != item.PackageFullName || current.BundleVersion != item.BundleVersion {
+			return nil
+		}
+	}
+	return ordered
+}
+
 func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID    string `json:"target_id"`
-		ComponentID string `json:"component_id"`
+		TargetID      string   `json:"target_id"`
+		ComponentID   string   `json:"component_id"`
+		ComponentIDs  []string `json:"component_ids"`
+		InventoryID   uint64   `json:"inventory_id"`
+		AllowTakeover bool     `json:"allow_takeover"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.TargetID) == "" && strings.TrimSpace(req.ComponentID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("缺少安装目标参数", "Missing install target parameter")})
+	single := strings.TrimSpace(req.ComponentID) != ""
+	if single && (req.TargetID != "" || req.ComponentIDs != nil || req.InventoryID != 0) || !single && (req.TargetID == "" || req.AllowTakeover) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("安装参数无效", "Invalid install parameters")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		var selected []string
+		if !single {
+			selected = s.installSelection(r.Context(), req.TargetID, req.ComponentIDs, req.InventoryID)
+			if len(selected) == 0 {
+				writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("选择无效或组件状态已变化，请刷新后重新选择。", "Invalid selection or component status changed. Refresh and select again.")})
+				return
+			}
+		}
 		defer s.clearUpdateCache()
 		var (
 			res *engine.InstallComponentsResult
 			err error
 		)
-		if strings.TrimSpace(req.TargetID) != "" {
-			tid := catalog.ResolveAlias(req.TargetID)
-			s.hub.EmitInfo(i18n.T("开始安装或更新目标：", "Installing or updating target: ") + tid)
-			res, err = s.eng.RunInstallTarget(r.Context(), tid)
+		if !single {
+			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating components: ") + strings.Join(selected, ", "))
+			res, err = s.eng.RunInstallComponents(r.Context(), selected)
 		} else {
 			cid := catalog.ResolveAlias(req.ComponentID)
 			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating component: ") + cid)
-			res, err = s.eng.RunInstallSingleComponent(r.Context(), cid)
+			if req.AllowTakeover {
+				res, err = s.eng.RunInstallExternalTakeover(r.Context(), cid)
+			} else {
+				res, err = s.eng.RunInstallSingleComponent(r.Context(), cid)
+			}
 		}
 		secrets := s.eng.UI.Secrets()
 		var results []engine.ComponentInstallResult

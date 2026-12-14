@@ -18,6 +18,32 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+func TestExplicitSelectionDoesNotRestoreMissingNode(t *testing.T) {
+	runner := &Runner{
+		AppHome: t.TempDir(), TargetOS: "windows", TargetArch: "amd64",
+		Registry:  agent.NewRegistry(codex.NewCLI()),
+		UI:        ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		PathStore: &memSetupPathStore{}, MachinePathStore: &memSetupPathStore{},
+		ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+		NpmRegistry:   "https://npm.test/", NodeMirrorBase: "https://node.test/",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host != "npm.test" {
+				t.Errorf("unchecked dependency requested: %s", req.URL)
+				return nil, context.Canceled
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.200.0"}`)), Request: req}, nil
+		})},
+		ProbeComponentFn: func(context.Context, string) ComponentProbe { return ComponentProbe{} },
+		PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+			return &detect.Report{}, nil, nil
+		},
+	}
+	result, err := runner.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI})
+	if err == nil || !strings.Contains(err.Error(), "Node.js") || len(result.Results) != 1 || result.Results[0].Success {
+		t.Fatalf("expected only a missing Node error for the selected CLI, got %+v, %v", result, err)
+	}
+}
+
 func TestNodeUpdateDoesNotReplaceAnotherCopy(t *testing.T) {
 	for _, scenario := range []string{"external", "unknown location", "nested copy", "CLI update", "changed copy"} {
 		t.Run(scenario, func(t *testing.T) {

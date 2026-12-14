@@ -276,7 +276,7 @@ func runMenuInstall(ctx context.Context, eng *engine.Engine) (acted bool, readEr
 		return false, rErr, nil
 	}
 
-	res, runErr := eng.RunInstallComponents(ctx, []string{components[idx-1].ID})
+	res, runErr := eng.RunInstallWithDependencies(ctx, components[idx-1].ID)
 	renderInstallResults(eng, res)
 	return true, nil, runErr
 }
@@ -301,6 +301,7 @@ type upgradeEntry struct {
 	currentVer  string
 	latestVer   string
 	extraNote   string
+	external    bool
 }
 
 func formatUpgradeDesc(it upgradeEntry) string {
@@ -356,10 +357,14 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			if tg.TargetID == catalog.ComponentCodexApp {
 				note = "Microsoft Store"
 			}
+			external := false
+			if spec, ok := catalog.GetComponent(tg.TargetID); ok {
+				external = spec.Driver == catalog.DriverNpm && !tg.Managed
+			}
 			seenID[tg.TargetID] = struct{}{}
 			upgrades = append(upgrades, upgradeEntry{
 				id: tg.TargetID, displayName: tg.DisplayName,
-				currentVer: tg.Version, latestVer: tg.LatestVersion, extraNote: note,
+				currentVer: tg.Version, latestVer: tg.LatestVersion, extraNote: note, external: external,
 			})
 		}
 		for _, spec := range catalog.AllComponents() {
@@ -388,6 +393,7 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			upgrades = append(upgrades, upgradeEntry{
 				id: spec.ID, displayName: spec.DisplayName,
 				currentVer: c.Version, latestVer: c.LatestVersion, extraNote: note,
+				external: spec.Driver == catalog.DriverNpm && !c.Managed,
 			})
 		}
 	}
@@ -448,6 +454,20 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	id := upgrades[choice-1].id
 	if id == "self" {
 		return true, nil, eng.RunUpdate(ctx, engine.UpdateOptions{})
+	}
+	selected := upgrades[choice-1]
+	if selected.external && eng.UI.IsTTY() {
+		ok, confirmErr := eng.UI.Confirm(i18n.Tf(
+			"%s 无法确认可原地更新。是否保留原版并另装托管版后切换？(y/N): ",
+			"%s cannot be confirmed for in-place updating. Keep the original and install a managed copy, then switch? (y/N): ",
+			selected.displayName,
+		))
+		if confirmErr != nil || !ok {
+			return true, confirmErr, nil
+		}
+		res, err := eng.RunInstallExternalTakeover(ctx, selected.id)
+		renderInstallResults(eng, res)
+		return true, nil, err
 	}
 	res, err := eng.RunInstallSingleComponent(ctx, id)
 	renderInstallResults(eng, res)

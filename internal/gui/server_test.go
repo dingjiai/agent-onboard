@@ -28,6 +28,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
+	"github.com/dingjiai/agent-onboard/internal/inspect"
 	"github.com/dingjiai/agent-onboard/internal/install/msstore"
 	"github.com/dingjiai/agent-onboard/internal/launch"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -2020,6 +2021,118 @@ func TestGUIAuthStaticAssetsNoStore(t *testing.T) {
 			t.Fatalf("auth GET %s mismatch: status=%d cc=%q ct=%q len=%d wantLen=%d", a.path, respGet.StatusCode, respGet.Header.Get("Cache-Control"), respGet.Header.Get("Content-Type"), len(gotBody), len(a.want))
 		}
 	}
+}
+
+func TestGUIExplicitInstallSelection(t *testing.T) {
+	srv, mirror, _ := newTestGUIServer(t)
+	srv.eng.PathStore, srv.eng.MachinePathStore = &testMemPathStore{}, &testMemPathStore{}
+	srv.eng.NpmRegistry, srv.eng.NodeMirrorBase = mirror+"/npm/", mirror+"/node"
+	srv.eng.ProbeComponentFn = func(context.Context, string) (engine.ComponentProbeResult, bool) {
+		return engine.ComponentProbeResult{}, true
+	}
+	srv.eng.Runner = func(context.Context, string, []string, []string) (string, error) {
+		t.Error("unexpected command")
+		return "", context.Canceled
+	}
+	var nodeHits, npmHits atomic.Int32
+	srv.eng.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body := `{}`
+		switch req.URL.Path {
+		case "/node/index.json":
+			nodeHits.Add(1)
+			body = `[]`
+		case "/npm/@openai/codex/latest":
+			npmHits.Add(1)
+			body = `{"version":"0.200.0"}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})}
+	srv.eng.DetectOpts.HTTPClient = srv.eng.HTTPClient
+	post := func(body string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		srv.handleInstall(response, httptest.NewRequest(http.MethodPost, "/api/install", strings.NewReader(body)))
+		return response
+	}
+	for _, test := range []struct {
+		ids  string
+		want string
+	}{
+		{`["codex-cli"]`, "codex-cli"},
+		{`["node"]`, "node"},
+		{`["codex-cli","node"]`, "node,codex-cli"},
+	} {
+		inspection := httptest.NewRecorder()
+		srv.handleInspect(inspection, httptest.NewRequest(http.MethodGet, "/api/inspect?components_only=1", nil))
+		var snapshot struct {
+			InventoryID uint64 `json:"inventory_id"`
+		}
+		if err := json.Unmarshal(inspection.Body.Bytes(), &snapshot); err != nil || snapshot.InventoryID == 0 {
+			t.Fatalf("inspect: %v, %s", err, inspection.Body)
+		}
+		prefix := fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d,`, snapshot.InventoryID)
+		for _, invalid := range []string{
+			`{"target_id":"codex-cli"}`, `{"component_ids":["node"]}`,
+			`{"target_id":"codex-cli","component_ids":["node"],"inventory_id":999}`,
+			prefix + `"component_ids":[]}`, prefix + `"component_ids":null}`,
+			prefix + `"component_ids":["node","node"]}`, prefix + `"component_ids":["codex-cli","git"]}`,
+			prefix + `"component_ids":["node","claude-cli"]}`, prefix + `"component_ids":["agent-onboard"]}`,
+			prefix + `"component_id":"node","component_ids":["node"]}`,
+			prefix + `"component_ids":["node"],"allow_takeover":true}`,
+		} {
+			if response := post(invalid); response.Code != http.StatusBadRequest {
+				t.Fatalf("did not reject %s: %d %s", invalid, response.Code, response.Body)
+			}
+		}
+		if nodeHits.Load() != 0 || npmHits.Load() != 0 {
+			t.Fatal("invalid selection started an install")
+		}
+		response := post(prefix + `"component_ids":` + test.ids + `}`)
+		var result engine.InstallComponentsResult
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("install: %v, %s", err, response.Body)
+		}
+		var got []string
+		for _, item := range result.Results {
+			if item.Success {
+				t.Fatalf("unexpected success with unavailable Node: %+v", item)
+			}
+			got = append(got, item.ID)
+		}
+		if strings.Join(got, ",") != test.want || (nodeHits.Load() > 0) != strings.Contains(test.want, "node") ||
+			(npmHits.Load() > 0) != strings.Contains(test.want, "codex-cli") {
+			t.Fatalf("selection %s: node=%d npm=%d, %s", test.ids, nodeHits.Load(), npmHits.Load(), response.Body)
+		}
+		nodeHits.Store(0)
+		npmHits.Store(0)
+	}
+}
+
+func TestGUIInstallSelectionRequiresConfirmedUpdateAndSameCopy(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	item := inspect.ComponentStatus{ID: "node", Installed: true, Managed: true, Location: "original", Version: "20.0.0"}
+	srv.rememberInventory(&engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{"codex-cli": {}, "node": item}})
+	srv.eng.ProbeComponentFn = func(context.Context, string) (engine.ComponentProbeResult, bool) {
+		return engine.ComponentProbeResult{Installed: true, Managed: item.Managed, Location: item.Location, Version: item.Version}, true
+	}
+	check := func(want bool) {
+		t.Helper()
+		got := srv.installSelection(context.Background(), "codex-cli", []string{"node"}, srv.inventoryID)
+		if (len(got) == 1) != want {
+			t.Fatalf("selection=%v, want accepted=%v", got, want)
+		}
+	}
+	check(false)
+	srv.updateCache = map[string]engine.ComponentUpdateInfo{"node": {UpdateFailed: true}}
+	check(false)
+	srv.updateCache["node"] = engine.ComponentUpdateInfo{LatestVersion: "20.0.0", UpdateAvailable: true}
+	check(false)
+	srv.updateCache["node"] = engine.ComponentUpdateInfo{LatestVersion: "24.0.0", UpdateAvailable: true}
+	check(true)
+	item.Location = "different"
+	check(false)
+	item.Managed = false
+	srv.updateBase.Components["node"] = item
+	check(false)
 }
 
 func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {

@@ -1,6 +1,6 @@
 # agent-onboard 工程路线图与决策记录
 
-2026-12-14 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，真实交付验证待补。第二阶段进行中，见下方 2A、2B-1 记录。这里的阶段编号以[宏观审计](audit/2026-12-13-package-lifecycle.md)为主线；[旧架构提案](architecture.md)中的 A～E 已暂停，不是本路线的阶段编号。
+2026-12-14 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，真实交付验证待补。第二阶段进行中，见下方 2A、2B-1、2B-2 记录。这里的阶段编号以[宏观审计](audit/2026-12-13-package-lifecycle.md)为主线；[旧架构提案](architecture.md)中的 A～E 已暂停，不是本路线的阶段编号。
 
 **目标：小工具的体量，工业级的可靠性，消费级的易用性，优秀开源项目的代码品质。**
 
@@ -10,7 +10,7 @@
 
 1. 在干净的 `main` 上运行 `git pull --ff-only origin main`，有本地改动先保留。读[仓库规则](../AGENTS.md)、[产品共识](product-decisions.md)、本页和[第一阶段续接卡](audit/2026-12-13-inspection-notes.md)。产品共识回答「要做成什么」，本页回答「怎么走」，历史审计保留当时的证据，不覆盖后续决定。
 2. 五轮讨论均已完成，不等于九个工程阶段已实施。第二、三阶段是既定主线；第四至第九阶段按[首轮工程审计](audit/2026-12-13-product-engineering-review.md)归组，具体改法仍须取证。验证和文档更新贯穿各阶段。
-3. **下一步：第二阶段 2B，明确选择范围。** 2B-1 已保护检测到的外部 Node.js。下一单元先验证只选主程序、只选依赖和取消全部，区分显式清单与默认补缺。不要同时替换下载渠道、改目录或重写卸载。
+3. **下一步：第二阶段 2B，外部助手的更新验证。** 普通操作已阻止外部助手的隐式接管，并提供明确的 GUI/CLI 切换动作。下一单元验证真实 WebView、CLI 交互和失败恢复，核对原版保留、PATH 变化及再次查新语义。不要同时替换下载渠道、改目录或重写卸载。
 
 **不要把目标当现状。** 仍有完整卸载与配置还原路径、诊断 ZIP 和预发布流程。当前版本不能按「卸载必定保留配置」的未来规则操作。Windows 交付脚本与真实界面验证仍待在可恢复的干净系统中完成，不能用宿主机代替。
 
@@ -34,7 +34,7 @@
 
 保留体检、网络指示、镜像和代理。Windows 交付脚本涉及宿主注册表 PATH，应在干净、可恢复的隔离环境运行，并补真实 WebView 冒烟测试。见[验证记录](audit/2026-12-13-inspection-notes.md#7-c-实施与验证2026-12-14)。
 
-### 2. 安装与更新｜2A、2B-1 已实施，待交付验证
+### 2. 安装与更新｜2A、2B-1、2B-2 已实施，待交付验证
 
 同一操作在 GUI、CLI 和不同安装来源下应尊重同一份选择。现有审计复现过相同且合格的 Node.js 因来源不同被区别升级。先用同版本不同来源、用户取消依赖、同名多副本、仅本体有更新四类样例验证，再改公共判断。`setup` 决定本次范围，`install` 执行渠道动作，`state` 记录事实；不新建通用依赖求解器。
 
@@ -49,7 +49,22 @@
 - **验证**：`gofmt -l .` 无输出，`git diff --check`、`go vet ./...` 和隔离 `go test -count=1 -timeout=120s ./...` 通过。随附 JS 运行时模拟中英文组件详情 12 例、就绪文案 8 例通过。未在真实系统安装或升级，未验 macOS/Linux 真机。`scripts/test-delivery.ps1` 读取宿主注册表 PATH，须在干净可回滚的 Windows VM 补跑，并验证真实 WebView，未通过前不作发布验收。
 - **范围**：仅保护执行时识别到的 Node.js，不保证发现所有磁盘副本。界面展示到点击之间的副本绑定、npm 实际命令选择、外部助手另装并切换仍待验证。GUI 组合入口仍传 `target_id`，CLI 默认安装仍补依赖；后续显式清单不能落回 `RunInstallComponents` 的自动补缺策略。回退仅撤销本单元代码、测试和文案，无状态迁移；回退会恢复上述另装风险。
 
-区分安装工具与运行条件。缩小安装预检到当前目标、必要工具、位置、权限、空间和实际下载需求，不因其他助手的账号目录不可写而阻断。验证当前助手「一键更新」的触发和范围，保留单项管理，不新增 GUI 全局入口。最后逐个对照安装渠道，不同时改策略和下载器。
+**2B-2 · 2026-12-14｜组合操作只执行勾选项。** 在 `1529413` 上，[只传 Codex CLI 的回归](../internal/setup/install_test.go)仍请求了未选 Node 的 `/index.json`。对照 [WinGet 升级参数](https://learn.microsoft.com/windows/package-manager/winget/upgrade)与[多包处理源码](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerCLICore/Commands/UpgradeCommand.cpp)，明确区分「选了哪些包」与「是否自动处理依赖」。不引入通用依赖求解器。
+
+- [界面](../internal/gui/assets/app.js)只为当前主程序和必需依赖中缺失或确认可更新的项提供勾选。保留每个助手在当前窗口内取消的选择；全部取消不发送请求。按钮按选择显示安装、补缺、更新或混合操作，结果按组件展示。推荐项仍单独管理。
+- [组合请求](../internal/gui/server.go)传 `target_id`、`component_ids`、`inventory_id`。先核对候选、版本、位置或包标识，拒绝空、重复、混用、越界及已失效的清单，再按依赖在前的顺序一次执行。旧的仅传助手 ID 的内部请求不再有效。[执行层](../internal/setup/components.go)不补回未选 Node，也不借复用调整它的用户 PATH；预检发现外部 npm 助手有新版时不另装切换。CLI 默认安装仍按需补缺，单项更新不联动。
+- **验证**：[GUI 模拟请求](../internal/gui/server_test.go)覆盖只选任一项、越界、同版本换路径、查新失败和依赖失败后仍返回主程序结果；[模拟安装](../internal/engine/flow_components_test.go)验证两项各执行一次、未选 Node 不下载也不提升 PATH、外部 npm 助手不自动切换。双语脚本模拟覆盖取消后重绘、取消全部、实际请求、混合结果和按钮状态。`gofmt -l .`、`git diff --check`、`go vet ./...`、隔离 `go test -count=1 -timeout=120s ./...` 通过。
+- **边界**：请求前复核不能排除执行期间的外部改动。npm 实际命令选择、Node 跨大版本影响提示、预检范围仍待处理。未做真实 WebView、macOS/Linux 实机或 Windows 交付验证；`scripts/test-delivery.ps1` 仍限干净可恢复的 Windows VM。无新依赖或状态迁移，回退须同时撤销界面与内部请求协议。
+
+**2B-3 · 2026-12-15｜外部助手不再隐式接管。** 2B-2 的组合清单已经拒绝外部助手，但 GUI 单项和 CLI 更新菜单仍可能进入“保留原版、另装托管版、改变默认入口”的旧路径。产品共识允许这条路径，但要求它是用户明确选择的例外，且 Node.js 不适用另装兜底。
+
+- [执行策略](../internal/setup/components.go)：普通单项、默认安装、组合安装和 GUI 一键操作均阻止外部 npm 助手自动切换，并继续允许兼容 Node.js 复用。新增独立的 `RunInstallExternalTakeover`，只接受 npm 助手；Node.js、Store 应用、Antigravity 和其他运行组件不能借此另装。
+- [GUI](../internal/gui/server.go)：单项详情对外部 npm 助手显示「另装并切换」，请求显式携带 `allow_takeover`；组合请求仍不能携带该字段。服务端不把普通 `component_id` 请求升级为接管动作。
+- [CLI](../internal/cli/menu.go)：交互式更新菜单识别外部 npm 助手并要求确认；非交互调用不自动接管，返回原有可执行错误。Node.js 仍只提示通过原安装方式更新。
+- **验证**：[执行回归](../internal/engine/flow_components_test.go)覆盖普通更新停止、显式接管成功、外部原件保留和 Node 镜像不被触碰；CLI 菜单回归覆盖非交互拒绝接管与 Store 应用不误触发。专项 `go test` 已通过；全仓隔离验证待完成。
+- **边界**：明确接管仍使用现有 npm 前缀和 PATH 机制，不新增迁移或回滚系统；执行前后若外部文件被其他程序替换，只能依赖现有安装后探测。真实 WebView、macOS/Linux 实机和 Windows 交付仍未验证。
+
+区分安装工具与运行条件。缩小安装预检到当前目标、必要工具、位置、权限、空间和实际下载需求，不因其他助手的账号目录不可写而阻断。保留单项管理，不新增 GUI 全局入口。最后逐个对照安装渠道，不同时改策略和下载器。
 
 对照对象：Node.js 官方包和现有安装；Git、PowerShell 的官方及便携路线；Windows Terminal、Codex App 的 Store、系统包管理器与既有回退；Codex CLI、Claude Code 和 Antigravity 的官方安装、更新与卸载路线。考察平台、权限、国内连接、完整性校验、升级、卸载及总维护成本。若影响未选程序、偷偷增加副本、无法确认实际结果或引入额外启动门槛，不合并。
 

@@ -645,6 +645,20 @@ func (e *Engine) RunInstallSingleComponent(ctx context.Context, id string) (res 
 	})
 	return
 }
+func (e *Engine) RunInstallWithDependencies(ctx context.Context, id string) (res *InstallComponentsResult, err error) {
+	err = e.withDefaults(func() error {
+		res, err = e.setupRunner().RunInstallWithDependencies(ctx, id)
+		return err
+	})
+	return
+}
+func (e *Engine) RunInstallExternalTakeover(ctx context.Context, id string) (res *InstallComponentsResult, err error) {
+	err = e.withDefaults(func() error {
+		res, err = e.setupRunner().RunInstallExternalTakeover(ctx, id)
+		return err
+	})
+	return
+}
 func (e *Engine) RunInstallComponents(ctx context.Context, ids []string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {
 		res, err = e.setupRunner().RunInstallComponents(ctx, ids)

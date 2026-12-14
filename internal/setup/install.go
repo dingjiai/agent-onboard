@@ -286,6 +286,7 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
 			manageNodeDep:       true,
 			bestEffortCLIUpdate: true,
+			preventTakeover:     true,
 		})
 		return err
 	})
@@ -342,9 +343,11 @@ func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, n
 }
 
 type npmInstallPolicy struct {
-	manageNodeDep       bool
-	upgradeManagedNode  bool
-	bestEffortCLIUpdate bool
+	manageNodeDep         bool
+	upgradeManagedNode    bool
+	bestEffortCLIUpdate   bool
+	preventTakeover       bool
+	allowExternalTakeover bool
 }
 
 func (r *Runner) installNpmTargetLocked(
@@ -384,6 +387,7 @@ func (r *Runner) installNpmTargetLocked(
 	var (
 		fetchedNpmMeta   *install.NpmLatestMeta
 		externalUpToDate bool
+		externalUpdate   bool
 		managedVersion   string
 	)
 	isExternalInstalled := det.Installed && !det.NeedsInstall &&
@@ -396,6 +400,7 @@ func (r *Runner) installNpmTargetLocked(
 			fetchedNpmMeta = &metaCopy
 			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
 			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
+				externalUpdate = true
 				det.NeedsInstall, managedVersion = true, remoteVer
 				r.UI.Info(i18n.Tf("将保留原有 %s（%s），另装托管版（%s）并优先使用。", "Keeping the existing %s (%s) and installing a separate managed version (%s) with higher priority.", meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer))
 			} else if remoteVer != "" {
@@ -486,8 +491,8 @@ func (r *Runner) installNpmTargetLocked(
 			rep.NodeFound, rep.NodeVersion, rep.NodeMajor = true, nodeRT.Version, detect.ParseNodeMajor(nodeRT.Version)
 			rep.NodePath = install.NodeBinaryPath(nodeDir, targetOS)
 		} else {
-			if managedNode {
-				usingManagedNode = true
+			usingManagedNode = managedNode
+			if managedNode && policy.manageNodeDep {
 				managedNodeBinDir := install.NodeBinDir(managedNodeDir, targetOS)
 				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeBinDir})
 				if addErr != nil {
@@ -504,6 +509,13 @@ func (r *Runner) installNpmTargetLocked(
 				r.warnNodeShadowing(managedNodeBinDir, machineStore, userStore)
 			}
 			r.UI.OK(i18n.T("复用本机已有的 Node.js：", "Reusing existing Node.js: ") + rep.NodeVersion)
+		}
+	}
+
+	if externalUpdate && policy.preventTakeover && !policy.allowExternalTakeover {
+		return rep, det, "", false, &ui.UserError{
+			Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
+			Cause: i18n.T("请使用原安装方式更新，或明确选择“另装并切换”。本次不会自动切换。", "Update using the original installation method, or explicitly choose “install and switch”. This operation will not switch automatically."),
 		}
 	}
 

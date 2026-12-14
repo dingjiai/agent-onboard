@@ -31,17 +31,38 @@ type InstallComponentsResult struct {
 
 // RunInstallTarget installs or updates a first-class Target together with its RequiredDeps.
 func (r *Runner) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, []string{targetID}, npmInstallPolicy{manageNodeDep: true, upgradeManagedNode: true})
+	return r.runInstallComponentsWithPolicy(ctx, []string{targetID}, npmInstallPolicy{
+		manageNodeDep: true, upgradeManagedNode: true, preventTakeover: true,
+	})
 }
 
 // RunInstallSingleComponent installs or updates a single component without auto-installing Node.js for CLIs.
 func (r *Runner) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{})
+	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{preventTakeover: true})
+}
+
+func (r *Runner) RunInstallWithDependencies(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
+	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{
+		manageNodeDep: true, preventTakeover: true,
+	})
+}
+
+func (r *Runner) RunInstallExternalTakeover(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
+	spec, ok := catalog.GetComponent(componentID)
+	if !ok || spec.Driver != catalog.DriverNpm {
+		return &InstallComponentsResult{}, &ui.UserError{
+			Title: i18n.T("该组件不支持另装并切换", "This component does not support install-and-switch"),
+			Cause: i18n.T("只能对外部安装的 npm 助手使用此操作。", "This operation is only available for externally installed npm assistants."),
+		}
+	}
+	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{
+		allowExternalTakeover: true,
+	})
 }
 
 // RunInstallComponents installs or updates the selected component IDs under one instance lock.
 func (r *Runner) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{manageNodeDep: true})
+	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{preventTakeover: true})
 }
 
 func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, policy npmInstallPolicy) (*InstallComponentsResult, error) {

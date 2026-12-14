@@ -292,6 +292,7 @@
   const setBusy = (busy, label) => {
     const locked = busy || exiting;
     state.busy = locked;
+    document.querySelectorAll('.env-rows input[type="checkbox"]').forEach((box) => { box.disabled = locked; });
     document.querySelectorAll('button').forEach((b) => {
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
@@ -479,9 +480,65 @@
     }
   };
 
+  const uncheckedEnv = new Set();
+  const envItems = (tg) => {
+    const entries = [...(tg.required_deps || []), { id: tg.target_id }];
+    return entries.map(({ id, meets_min }) => {
+      const comp = state.summary.components[id];
+      const key = `${tg.target_id}:${id}`;
+      const manual = comp.installed && !comp.managed && comp.driver !== 'msstore';
+      const eligible = !comp.installed || (comp.update_available && !comp.update_failed && !manual);
+      return { id, key, name: comp.name, isUpdate: comp.installed, belowMin: meets_min === false, eligible, selected: eligible && !uncheckedEnv.has(key) };
+    });
+  };
+
+  const renderEnvAction = (items) => {
+    const btn = $('btnEnvAction');
+    const installing = items.some((item) => item.selected && !item.isUpdate);
+    const updating = items.some((item) => item.selected && item.isUpdate);
+    btn.className = 'btn env-action-btn';
+    delete btn.dataset.variant;
+    btn.disabled = state.busy || (!installing && !updating);
+    if (installing) {
+      const fresh = items.every((item) => !item.isUpdate);
+      btn.textContent = t(updating ? 'env.installAndUpdate' : fresh ? 'env.oneClickInstall' : 'env.completeInstall');
+    } else if (updating) {
+      btn.textContent = t('env.oneClickUpdate');
+      btn.dataset.variant = 'outline';
+      btn.classList.add('btn-update-accent');
+    } else {
+      btn.className = 'env-action-btn is-ready';
+      const components = items.map((item) => state.summary.components[item.id]);
+      if (items.some((item) => item.eligible)) btn.textContent = t('env.noneSelected');
+      else if (components.some((comp) => comp.update_failed)) btn.textContent = t('comp.checkFailed');
+      else if (components.some((comp) => comp.update_available)) btn.textContent = t('comp.manualUpdate');
+      else if (items.some((item) => item.belowMin)) btn.textContent = t('comp.statusBelowMin');
+      else if (components.every((comp) => comp.confirmed_latest)) btn.textContent = t('env.upToDate');
+      else btn.textContent = t(state.updateRequest ? 'comp.checkingLatest' : 'env.installedBtn');
+    }
+  };
+
   const renderEnvCard = (tg) => {
+    const items = envItems(tg);
+    const addChoice = (container, id) => {
+      const item = items.find((entry) => entry.id === id);
+      if (!item.eligible) return;
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'input';
+      box.checked = item.selected;
+      box.disabled = state.busy;
+      box.setAttribute('aria-label', t(item.isUpdate ? 'env.selectUpdate' : 'env.selectInstall', { name: item.name }));
+      box.addEventListener('change', () => {
+        if (box.checked) uncheckedEnv.delete(item.key);
+        else uncheckedEnv.add(item.key);
+        renderEnvAction(envItems(tg));
+      });
+      container.appendChild(box);
+    };
     const cliBox = $('clientBadges');
     cliBox.innerHTML = '';
+    addChoice(cliBox, tg.target_id);
     cliBox.appendChild(makeCompChip({
       name: tg.display_name,
       version: tg.version || '',
@@ -503,6 +560,7 @@
       reqBox.appendChild(none);
     } else {
       for (const d of reqDeps) {
+        addChoice(reqBox, d.id);
         reqBox.appendChild(makeCompChip({
           name: d.name,
           version: d.version || '',
@@ -539,28 +597,7 @@
       recRow.hidden = true;
     }
 
-    const envBtn = $('btnEnvAction');
-    envBtn.className = 'btn env-action-btn';
-    delete envBtn.dataset.variant;
-    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
-    if (envState === 'missing') {
-      envBtn.textContent = t('env.oneClickInstall');
-      envBtn.disabled = state.busy;
-    } else if (envState === 'outdated') {
-      envBtn.textContent = t('env.oneClickUpdate');
-      envBtn.dataset.variant = 'outline';
-      envBtn.classList.add('btn-update-accent');
-      envBtn.disabled = state.busy;
-    } else {
-      const allConfirmed = Boolean(tg.confirmed_latest) && reqDeps.every((d) => d.confirmed_latest);
-      envBtn.className = 'env-action-btn is-ready';
-      envBtn.textContent = '';
-      const dot = document.createElement('span');
-      dot.className = 'env-ready-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      envBtn.append(dot, document.createTextNode(t(allConfirmed ? 'env.upToDate' : 'env.ready')));
-      envBtn.disabled = true;
-    }
+    renderEnvAction(items);
   };
 
   const renderAuthCard = (tg, scope) => {
@@ -2091,6 +2128,8 @@
     $('compDetailTargetVer').textContent = latestVer || t(comp.update_failed ? 'comp.checkFailed' : checking ? 'comp.checkingLatest' : 'comp.latestUnavailable');
 
     const externalNode = comp.id === 'node' && comp.installed && !comp.managed;
+    const externalTakeover = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
+      (comp.update_available || belowMin) && !externalNode;
     if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.driver !== 'msstore' && (comp.update_available || belowMin)) {
       setCompDetailNotice(t(externalNode ? 'comp.externalNodeHint' : 'comp.externalTakeoverHint'), 'info');
     }
@@ -2102,7 +2141,7 @@
       actBtn.textContent = t('env.install');
       actBtn.disabled = state.busy;
     } else if (belowMin || comp.update_available) {
-      actBtn.textContent = t(externalNode ? 'comp.manualUpdate' : 'env.update');
+      actBtn.textContent = t(externalNode ? 'comp.manualUpdate' : externalTakeover ? 'comp.installAndSwitch' : 'env.update');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-update-accent');
       actBtn.disabled = state.busy || externalNode;
@@ -2154,11 +2193,13 @@
     setCompDetailNotice('');
     const isUpdate = comp.installed;
     const labelKey = isUpdate ? 'status.updating' : 'status.installing';
+    const allowTakeover = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
+      comp.id !== 'node' && (comp.update_available || belowMin);
     await runComponentOp(t(labelKey, { name: comp.name }), async () => {
       state.activeInstallBtn = 'comp';
       setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
-        const res = await apiPost('/api/install', { component_id: comp.id });
+        const res = await apiPost('/api/install', { component_id: comp.id, allow_takeover: allowTakeover });
         state.activeInstallBtn = '';
         if (res.ok) {
           const sep = locale === 'en' ? '; ' : '；';
@@ -2208,6 +2249,8 @@
         st.textContent = t('queue.done');
       } else if (item.status === 'error') {
         st.textContent = t('queue.failed');
+      } else if (item.status === 'unknown') {
+        st.textContent = t('queue.unknown');
       } else {
         st.textContent = t('queue.pending');
       }
@@ -2219,41 +2262,44 @@
   $('btnEnvAction').addEventListener('click', async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
-    const envState = tg.env_state || (tg.installed ? 'latest' : 'missing');
-    if (envState === 'latest') return;
-    const isUpdate = envState === 'outdated';
-    const item = { id: tg.target_id, name: tg.display_name, isUpdate, status: 'running' };
-    $('envQueueTitle').textContent = t(isUpdate ? 'env.oneClickUpdate' : 'env.oneClickInstall');
+    const queue = envItems(tg).filter((item) => item.selected);
+    if (!queue.length) return;
+    const isUpdate = queue.every((item) => item.isUpdate);
+    const names = queue.map((item) => item.name).join(', ');
+    const request = { target_id: tg.target_id, component_ids: queue.map((item) => item.id), inventory_id: state.inventoryID };
+    $('envQueueTitle').textContent = $('btnEnvAction').textContent;
     const liveEl = $('envQueueLive');
     liveEl.hidden = true;
     liveEl.textContent = '';
-    renderEnvQueue([item]);
+    queue[0].status = 'running';
+    renderEnvQueue(queue);
     envQueueDlg.showModal();
-    await runComponentOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: tg.display_name }), async () => {
+    await runComponentOp(t(isUpdate ? 'status.updating' : 'status.installing', { name: names }), async () => {
       setBtnLoading($('btnEnvAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       state.activeInstallBtn = 'queue';
       try {
-        const res = await apiPost('/api/install', { target_id: tg.target_id });
-        state.activeInstallBtn = '';
-        item.status = res.ok ? 'done' : 'error';
-        renderEnvQueue([item]);
+        const res = await apiPost('/api/install', request);
+        for (const item of queue) {
+          const result = res.results?.find((entry) => entry.id === item.id);
+          item.status = result ? (result.success ? 'done' : 'error') : 'unknown';
+        }
+        renderEnvQueue(queue);
         if (res.ok) {
-          const okMsg = t('status.opDone', { name: tg.display_name });
+          const okMsg = t('status.opDone', { name: names });
           liveEl.textContent = '✓ ' + okMsg;
           liveEl.className = 'uninstall-notice ok';
           liveEl.hidden = false;
           setStatus(okMsg, 'ok', false);
         } else {
-          const errMsg = res.error || t('status.installFailed', { name: tg.display_name });
+          const errMsg = res.error || t('status.installFailed', { name: names });
           liveEl.textContent = errMsg;
           liveEl.className = 'uninstall-notice err';
           liveEl.hidden = false;
           setStatus(errMsg, 'err', true);
         }
       } catch (e) {
-        state.activeInstallBtn = '';
-        item.status = 'error';
-        renderEnvQueue([item]);
+        for (const item of queue) item.status = 'unknown';
+        renderEnvQueue(queue);
         const errMsg = t('status.reqFailed', { msg: e.message });
         liveEl.textContent = errMsg;
         liveEl.className = 'uninstall-notice err';

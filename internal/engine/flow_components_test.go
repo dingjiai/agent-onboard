@@ -158,7 +158,7 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 	reuse := outcome{npmInstalls: 1}
 	upgrade := outcome{downloads: 1, npmInstalls: 1}
 	blocked := outcome{}
-	runCase := func(name string, managedInitial bool, initialVer string, oneClick bool, want outcome) {
+	runCase := func(name string, managedInitial bool, initialVer string, oneClick bool, want outcome, selected ...string) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PATH", bin)
@@ -186,7 +186,9 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 
 			var out, errOut bytes.Buffer
 			var npmInstallHits atomic.Int32
+			userPath := &memPathStore{}
 			eng := testEngineBuilder(t, func(e *Engine) {
+				e.PathStore = userPath
 				e.Version = "0.6.0-test"
 				e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
 				e.AppHome = appHome
@@ -243,13 +245,17 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 
 			var res *InstallComponentsResult
 			var err error
-			if oneClick {
+			wantResults := 1
+			if len(selected) > 0 {
+				res, err = eng.RunInstallComponents(context.Background(), selected)
+				wantResults = len(selected)
+			} else if oneClick {
 				res, err = eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
 			} else {
-				res, err = eng.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI})
+				res, err = eng.RunInstallWithDependencies(context.Background(), catalog.ComponentCodexCLI)
 			}
 			wantSuccess := want != blocked
-			if (err == nil) != wantSuccess || res == nil || len(res.Results) != 1 || res.Results[0].Success != wantSuccess {
+			if (err == nil) != wantSuccess || res == nil || len(res.Results) != wantResults || res.Results[0].Success != wantSuccess {
 				t.Errorf("want success=%v, result=%+v, error=%v", wantSuccess, res, err)
 			}
 			if want == blocked && (err == nil || !strings.Contains(err.Error(), "Node.js")) {
@@ -268,11 +274,14 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 			if data, err := os.ReadFile(externalNode); err != nil || string(data) != "external-node" {
 				t.Fatalf("external Node modified: %v", err)
 			}
+			if len(selected) == 1 && strings.Contains(userPath.val, filepath.Dir(managedNode)) {
+				t.Fatal("CLI-only selection promoted the unchecked Node directory")
+			}
 			st, err := state.Load(appHome, eng.Version)
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
-			wantManagedNodeInState := managedInitial || want.downloads > 0
+			wantManagedNodeInState := (managedInitial && wantSuccess) || want.downloads > 0
 			if (st.Runtimes[catalog.ComponentNode] != nil) != wantManagedNodeInState {
 				t.Fatalf("managed node in state = %v, want %v", st.Runtimes[catalog.ComponentNode] != nil, wantManagedNodeInState)
 			}
@@ -292,6 +301,9 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 	runCase("one-click updates managed Node to newer LTS", true, "v20.18.0", true, upgrade)
 	runCase("external below-min Node cannot be replaced", false, "v16.20.2", true, blocked)
 	runCase("install updates incompatible managed Node", true, "v16.20.2", false, upgrade)
+	runCase("checked Node and CLI install once each", true, "v20.18.0", false, upgrade, catalog.ComponentNode, catalog.ComponentCodexCLI)
+	runCase("unchecked compatible Node is reused", true, "v20.18.0", false, reuse, catalog.ComponentCodexCLI)
+	runCase("unchecked Node cannot be upgraded for npm", true, "v18.19.0", false, blocked, catalog.ComponentCodexCLI)
 	nodeIndexOffline.Store(true)
 	runCase("unavailable Node index cannot authorize an upgrade", true, "v20.18.0", true, reuse)
 }
@@ -339,8 +351,8 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 		t.Fatalf("expected 0 Node mirror hits when Node is missing, got %d", nodeMirrorHits.Load())
 	}
 
-	// Case 2: External outdated codex-cli (0.166.0) + compatible Node (v22.14.0 < Pinned 26.15.0)
-	// -> RunInstallSingleComponent must perform managed takeover to 0.177.0 WITHOUT touching Node mirror.
+	// Case 2: External outdated codex-cli (0.166.0) + compatible Node (v22.14.0)
+	// -> normal selection must stop before takeover; explicit takeover may proceed.
 	var appHome string
 	externalDir := t.TempDir()
 	externalCLI := filepath.Join(externalDir, "codex.cmd")
@@ -402,9 +414,18 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 		t.Fatalf("ProbeComponent(node).Version = %q, want 22.14.0", pr.Version)
 	}
 
+	if _, err := engTakeover.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI}); err == nil ||
+		npmInstallHits.Load() != 0 || nodeMirrorHits.Load() != 0 || userPath.val != externalDir {
+		t.Fatalf("selection must not switch to a second CLI: error=%v, PATH=%s", err, userPath.val)
+	}
 	res, err := engTakeover.RunInstallSingleComponent(context.Background(), catalog.ComponentCodexCLI)
+	if err == nil || res == nil || len(res.Results) != 1 || res.Results[0].Success ||
+		npmInstallHits.Load() != 0 || nodeMirrorHits.Load() != 0 || userPath.val != externalDir {
+		t.Fatalf("normal update must not switch to a second CLI: result=%+v error=%v PATH=%s", res, err, userPath.val)
+	}
+	res, err = engTakeover.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI)
 	if err != nil {
-		t.Fatalf("RunInstallSingleComponent(codex-cli) takeover failed: %v", err)
+		t.Fatalf("RunInstallExternalTakeover(codex-cli) failed: %v", err)
 	}
 	if len(res.Results) != 1 || !res.Results[0].Success || res.Results[0].Skipped {
 		t.Fatalf("expected non-skipped managed takeover result, got %+v", res.Results)
