@@ -345,6 +345,7 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 
 	var upgrades []upgradeEntry
 	var failedChecks []string
+	var manualNode string
 	seenID := map[string]struct{}{}
 	if inspectErr == nil && summary != nil {
 		for _, tg := range summary.Targets {
@@ -375,6 +376,10 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			if !ok || !c.Installed || !c.UpdateAvailable {
 				continue
 			}
+			if spec.ID == catalog.ComponentNode && !c.Managed {
+				manualNode = i18n.Tf("Node.js 有新版 %s，请通过原安装方式更新。", "Node.js %s is available. Update it using the original installation method.", c.LatestVersion)
+				continue
+			}
 			note := i18n.T("运行依赖", "Runtime")
 			if spec.Driver == catalog.DriverMSStore {
 				note = "Microsoft Store"
@@ -398,6 +403,9 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	if len(failedChecks) > 0 {
 		eng.UI.Warn(i18n.T("未能检查更新：", "Could not check for updates: ") + strings.Join(failedChecks, ", "))
 	}
+	if manualNode != "" {
+		eng.UI.Warn(manualNode)
+	}
 	if len(upgrades) == 0 {
 		eng.UI.CardStart(i18n.T("检查升级", "Check Updates"))
 		if inspectErr != nil {
@@ -406,9 +414,10 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		if selfErr != nil {
 			eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
 		}
-		if inspectErr == nil && len(failedChecks) == 0 && selfErr == nil && !isDev {
+		componentsCurrent := inspectErr == nil && len(failedChecks) == 0 && manualNode == ""
+		if componentsCurrent && selfErr == nil && !isDev {
 			eng.UI.OK(i18n.T("所有已装组件与工具本体均已是最新版本。", "All installed components and agent-onboard are already up to date."))
-		} else if inspectErr == nil && len(failedChecks) == 0 {
+		} else if componentsCurrent {
 			eng.UI.OK(i18n.T("已装组件均已是最新版本。", "All installed components are already up to date."))
 		}
 		if isDev {

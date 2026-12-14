@@ -407,8 +407,8 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Name:   CheckNameNodeJS,
 				Status: StatusWarn,
 				Detail: i18n.Tf(
-					"已检测到 %s，低于要求的 v%d，将自动优选高速软件源安装便携版 Node LTS。",
-					"Detected %s (requires v%d+); a portable Node LTS runtime will be installed automatically.",
+					"已检测到 %s，低于要求的 v%d，请更新这份 Node.js。",
+					"Detected %s (requires v%d+). Update this Node.js installation.",
 					nodeVer, MinNodeMajor,
 				),
 			})

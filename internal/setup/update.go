@@ -110,6 +110,7 @@ func (r *Runner) updateManagedNpmCLI(
 	client *http.Client,
 	proxyCfg netutil.ProxyConfig,
 	st *state.State,
+	rep *detect.Report,
 	allowNodeUpgrade bool,
 ) managedNpmUpdateResult {
 	meta := a.Meta()
@@ -151,37 +152,26 @@ func (r *Runner) updateManagedNpmCLI(
 	}
 
 	if requiredEngine := strings.TrimSpace(npmMeta.NodeEngine); requiredEngine != "" {
-		if nodePr := r.ProbeComponentFn(ctx, catalog.ComponentNode); nodePr.Installed && strings.TrimSpace(nodePr.Version) != "" {
-			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, nodePr.Version); parseOK && !matched {
-				if !allowNodeUpgrade {
-					res.Error = nodeVersionMismatchErr(meta.DisplayName, remoteVer, requiredEngine, nodePr.Version)
-					r.UI.Warn(res.Error.Error())
-					return res
-				}
-				targetOS := r.targetOS(nil)
-				lowOS := strings.ToLower(strings.TrimSpace(targetOS))
-				if lowOS == "windows" || lowOS == "darwin" || lowOS == "linux" {
-					r.UI.Info(i18n.Tf(
-						"%s %s 要求 Node.js %s（当前为 %s），将先自动升级托管便携版 Node.js，再执行 CLI 热更新...",
-						"%s %s requires Node.js %s (current: %s); upgrading managed portable Node.js before updating the CLI...",
-						meta.DisplayName, remoteVer, requiredEngine, nodePr.Version,
-					))
-				}
-				if st == nil {
-					st = state.New(r.Version)
-				}
-				if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
-					client: client, proxyCfg: proxyCfg, targetOS: targetOS, targetArch: r.targetArch(),
-					requiredEngine: requiredEngine, currentNodeVer: nodePr.Version,
-					label: meta.DisplayName + " " + remoteVer, upgrade: true,
-				}); err != nil {
-					res.Error = err
-					r.UI.Warn(res.Error.Error())
-					return res
-				}
-				if rt := st.Runtimes["node"]; rt != nil && rt.Version != "" {
-					r.UI.OK(i18n.T("托管便携版 Node.js 已升级至：", "Managed portable Node.js upgraded to: ") + rt.Version)
-				}
+		node, err := r.probeNodeForInstall(ctx, rep)
+		if err != nil {
+			res.Error = err
+			return res
+		}
+		if matched, parseOK := install.MatchesNodeEngine(requiredEngine, node.Version); parseOK && !matched {
+			if !allowNodeUpgrade {
+				res.Error = nodeVersionMismatchErr(meta.DisplayName, remoteVer, requiredEngine, node.Version)
+			} else {
+				res.Error = r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
+					client: client, proxyCfg: proxyCfg, targetOS: r.targetOS(rep), targetArch: r.targetArch(),
+					requiredEngine: requiredEngine,
+				})
+			}
+			if res.Error != nil {
+				r.UI.Warn(res.Error.Error())
+				return res
+			}
+			if rt := st.Runtimes[catalog.ComponentNode]; rt != nil && rt.Version != "" {
+				r.UI.OK(i18n.T("托管便携版 Node.js 已升级至：", "Managed portable Node.js upgraded to: ") + rt.Version)
 			}
 		}
 	}

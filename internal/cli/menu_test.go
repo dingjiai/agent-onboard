@@ -534,6 +534,31 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 		}
 	})
 
+	t.Run("external Node update is reported without offering a second copy", func(t *testing.T) {
+		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/index.json" {
+				t.Errorf("unexpected download: %s", req.URL)
+			}
+			_, _ = io.WriteString(w, `[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]}]`)
+		}))
+		defer mirror.Close()
+		var output bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
+			eng.Version = "0.2.0-dev"
+			eng.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
+			eng.HTTPClient, eng.NodeMirrorBase, eng.ProxyOverride = mirror.Client(), mirror.URL, &direct
+			eng.DetectOpts = &detect.Options{OSOverride: &win11}
+			eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentNode, Version: "20.18.0"}, true
+			}
+		})
+		_, readErr, err := runMenuUpgrade(context.Background(), eng)
+		if err != nil || readErr != nil || !strings.Contains(output.String(), "24.14.0") ||
+			!strings.Contains(output.String(), "原安装方式") || strings.Contains(output.String(), "已是最新版本") {
+			t.Fatalf("unexpected upgrade status: %v %v\n%s", err, readErr, output.String())
+		}
+	})
+
 	t.Run("selecting an assistant update does not install missing Node", func(t *testing.T) {
 		var output bytes.Buffer
 		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {

@@ -154,7 +154,11 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	runCase := func(name string, managedInitial bool, initialVer string, oneClick bool, wantNodeDownloads int32) {
+	type outcome struct{ downloads, npmInstalls int32 }
+	reuse := outcome{npmInstalls: 1}
+	upgrade := outcome{downloads: 1, npmInstalls: 1}
+	blocked := outcome{}
+	runCase := func(name string, managedInitial bool, initialVer string, oneClick bool, want outcome) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PATH", bin)
@@ -244,33 +248,31 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 			} else {
 				res, err = eng.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI})
 			}
-			if err != nil {
-				t.Fatalf("install codex-cli failed: %v\nout:\n%s", err, out.String())
+			wantSuccess := want != blocked
+			if (err == nil) != wantSuccess || res == nil || len(res.Results) != 1 || res.Results[0].Success != wantSuccess {
+				t.Errorf("want success=%v, result=%+v, error=%v", wantSuccess, res, err)
 			}
-			if len(res.Results) != 1 || !res.Results[0].Success {
-				t.Fatalf("expected successful codex-cli result, got %+v", res.Results)
+			if want == blocked && (err == nil || !strings.Contains(err.Error(), "Node.js")) {
+				t.Errorf("expected Node.js guidance, got %v", err)
 			}
-			if nodeDownloads.Load() != wantNodeDownloads {
-				t.Fatalf("nodeDownloads = %d, want %d", nodeDownloads.Load(), wantNodeDownloads)
+			if nodeDownloads.Load() != want.downloads || npmInstallHits.Load() != want.npmInstalls {
+				t.Fatalf("downloads=%d, npm installs=%d, want %+v", nodeDownloads.Load(), npmInstallHits.Load(), want)
 			}
 			if nodeIndexOffline.Load() {
 				if nodeIndexHits.Load() == 0 || !strings.Contains(out.String()+errOut.String(), "Node.js") {
 					t.Fatal("expected a failed Node update check and a warning")
 				}
-			} else if wantNodeDownloads == 0 && nodeIndexHits.Load() != 0 {
-				t.Fatal("reusing compatible Node should not require a mirror lookup")
+			} else if want.downloads == 0 && nodeIndexHits.Load() != 0 {
+				t.Fatal("unexpected Node mirror lookup")
 			}
 			if data, err := os.ReadFile(externalNode); err != nil || string(data) != "external-node" {
 				t.Fatalf("external Node modified: %v", err)
-			}
-			if npmInstallHits.Load() != 1 {
-				t.Fatalf("expected codex-cli npm install called once, got %d", npmInstallHits.Load())
 			}
 			st, err := state.Load(appHome, eng.Version)
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
-			wantManagedNodeInState := managedInitial || wantNodeDownloads > 0
+			wantManagedNodeInState := managedInitial || want.downloads > 0
 			if (st.Runtimes[catalog.ComponentNode] != nil) != wantManagedNodeInState {
 				t.Fatalf("managed node in state = %v, want %v", st.Runtimes[catalog.ComponentNode] != nil, wantManagedNodeInState)
 			}
@@ -282,15 +284,16 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 		})
 	}
 
-	runCase("install reuses compatible external Node", false, "v20.18.0", false, 0)
-	runCase("install reuses compatible managed Node", true, "v20.18.0", false, 0)
-	runCase("one-click reuses external latest Node", false, "v24.14.0", true, 0)
-	runCase("one-click does not replace compatible external Node", false, "v20.18.0", true, 0)
-	runCase("external Node meets catalog floor but not npm engines", false, "v18.19.0", true, 1)
-	runCase("one-click updates managed Node to newer LTS", true, "v20.18.0", true, 1)
-	runCase("external below-min Node installs managed LTS", false, "v16.20.2", true, 1)
+	runCase("install reuses compatible external Node", false, "v20.18.0", false, reuse)
+	runCase("install reuses compatible managed Node", true, "v20.18.0", false, reuse)
+	runCase("one-click reuses external latest Node", false, "v24.14.0", true, reuse)
+	runCase("one-click does not replace compatible external Node", false, "v20.18.0", true, reuse)
+	runCase("external Node meets catalog floor but not npm engines", false, "v18.19.0", true, blocked)
+	runCase("one-click updates managed Node to newer LTS", true, "v20.18.0", true, upgrade)
+	runCase("external below-min Node cannot be replaced", false, "v16.20.2", true, blocked)
+	runCase("install updates incompatible managed Node", true, "v16.20.2", false, upgrade)
 	nodeIndexOffline.Store(true)
-	runCase("unavailable Node index cannot authorize an upgrade", true, "v20.18.0", true, 0)
+	runCase("unavailable Node index cannot authorize an upgrade", true, "v20.18.0", true, reuse)
 }
 
 func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) {

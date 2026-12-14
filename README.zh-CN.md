@@ -29,7 +29,7 @@
 | 特性 | 说明 |
 | --- | --- |
 | **原生 WebView2 图形工作台（Windows）& 跨平台 CLI** | Windows 下双击 `agent-onboard.exe` 自动打开无边框原生 WebView2 工作台（`490×560` 紧凑面板 / `1020×720` 审计工作台，自动兜底 Edge `--app`），顶部三助手全称平铺导航（`Codex` / `Claude Code` / `Antigravity`）+ 卡片内联双端切换，内置浮层日志抽屉；Windows 终端、macOS 与 Linux 服务器直接运行 `agent-onboard` 进入中英双语模块化 CLI 主菜单（Windows 下 `--cli` 强制终端模式）。 |
-| **自动补齐依赖** | 一键安装时，如果电脑原有的 Node.js 满足助手最低版本和 npm 包的要求，就直接复用；否则另装托管的便携版。Antigravity CLI（`agy`，SHA-512 校验）不需要 Node.js。Windows 上的 Git（`git`）、PowerShell 7（`pwsh`）和 Windows Terminal（`wt`）按需选装。 |
+| **自动补齐依赖** | 一键安装时，复用满足助手最低版本和 npm 包要求的 Node.js。未检测到时安装便携版；已有版本不兼容时，更新本工具托管的原件，或提示你通过原安装方式更新，不另装第二份。Antigravity CLI（`agy`，SHA-512 校验）不需要 Node.js。Windows 上的 Git（`git`）、PowerShell 7（`pwsh`）和 Windows Terminal（`wt`）按需选装。 |
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行），支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |

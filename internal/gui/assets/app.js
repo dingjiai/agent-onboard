@@ -552,7 +552,7 @@
       envBtn.classList.add('btn-update-accent');
       envBtn.disabled = state.busy;
     } else {
-      const allConfirmed = Boolean(tg.confirmed_latest) && reqDeps.every((d) => !d.managed || Boolean(d.confirmed_latest));
+      const allConfirmed = Boolean(tg.confirmed_latest) && reqDeps.every((d) => d.confirmed_latest);
       envBtn.className = 'env-action-btn is-ready';
       envBtn.textContent = '';
       const dot = document.createElement('span');
@@ -2090,8 +2090,9 @@
     const checking = comp.installed ? state.updateRequest : state.activeCompDetail.request;
     $('compDetailTargetVer').textContent = latestVer || t(comp.update_failed ? 'comp.checkFailed' : checking ? 'comp.checkingLatest' : 'comp.latestUnavailable');
 
-    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.update_available && comp.driver !== 'msstore') {
-      setCompDetailNotice(t('comp.externalTakeoverHint'), 'info');
+    const externalNode = comp.id === 'node' && comp.installed && !comp.managed;
+    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.driver !== 'msstore' && (comp.update_available || belowMin)) {
+      setCompDetailNotice(t(externalNode ? 'comp.externalNodeHint' : 'comp.externalTakeoverHint'), 'info');
     }
 
     const actBtn = $('btnCompDetailAction');
@@ -2101,10 +2102,10 @@
       actBtn.textContent = t('env.install');
       actBtn.disabled = state.busy;
     } else if (belowMin || comp.update_available) {
-      actBtn.textContent = t('env.update');
+      actBtn.textContent = t(externalNode ? 'comp.manualUpdate' : 'env.update');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-update-accent');
-      actBtn.disabled = state.busy;
+      actBtn.disabled = state.busy || externalNode;
     } else {
       actBtn.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
       actBtn.dataset.variant = 'outline';

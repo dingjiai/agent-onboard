@@ -116,7 +116,6 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		t.Fatalf("uninstall must not touch user existing node/npm dir: %v", err)
 	}
 
-	// Case 2: Existing old Node v16 (<18) must trigger portable Node LTS download & install.
 	appHome2 := t.TempDir()
 	var out2, errOut2 bytes.Buffer
 	pathStore2 := &memPathStore{val: fakeUserBin}
@@ -154,14 +153,14 @@ func TestRunInstallReusesExistingNodeAndHandlesOldNode(t *testing.T) {
 		}
 	})
 
-	if _, err := eng2.RunInstallWithOptions(context.Background(), InstallOptions{}); err != nil {
-		t.Fatalf("RunInstall (old node <18): %v", err)
+	if _, err := eng2.RunInstallWithOptions(context.Background(), InstallOptions{}); err == nil || !strings.Contains(err.Error(), "Node.js") {
+		t.Errorf("expected an actionable error for incompatible external Node, got %v", err)
 	}
-	if nodeDownloadHits != 1 {
-		t.Fatalf("expected portable node download for old Node v16, got hits=%d", nodeDownloadHits)
+	if nodeDownloadHits != 0 || pathStore2.val != fakeUserBin {
+		t.Errorf("unexpected external Node replacement: downloads=%d PATH=%q", nodeDownloadHits, pathStore2.val)
 	}
-	if _, err := os.Stat(filepath.Join(install.RuntimeDir(appHome2, "node"), "node.exe")); err != nil {
-		t.Fatalf("expected managed portable node.exe installed: %v", err)
+	if _, err := os.Stat(install.RuntimeDir(appHome2, "node")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected managed Node directory: %v", err)
 	}
 }
 

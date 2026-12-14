@@ -170,11 +170,15 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}
+	node, err := r.probeNodeForInstall(ctx, nil)
+	if err != nil {
+		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Detail: err.Error()}, err
+	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
-	if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
+	if err := r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
 		client: r.httpClientFor(0, proxyCfg), proxyCfg: proxyCfg,
-		targetOS: r.targetOS(nil), targetArch: r.targetArch(), label: "Node.js",
+		targetOS: r.targetOS(nil), targetArch: r.targetArch(),
 	}); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}

@@ -298,23 +298,39 @@ type managedNodeReq struct {
 	targetOS       string
 	targetArch     string
 	requiredEngine string
-	currentNodeVer string
-	label          string
-	upgrade        bool
 }
 
-func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, req managedNodeReq) error {
-	goos := strings.ToLower(strings.TrimSpace(req.targetOS))
-	if req.upgrade && goos != "windows" && goos != "darwin" && goos != "linux" {
-		label := strings.TrimSpace(req.label)
-		if label == "" {
-			label = "Node.js"
+func (r *Runner) probeNodeForInstall(ctx context.Context, before *detect.Report) (ComponentProbe, error) {
+	if r.ProbeComponentFn == nil {
+		return ComponentProbe{}, &ui.UserError{Title: i18n.T("无法确认 Node.js 的安装位置", "Cannot verify the Node.js installation location")}
+	}
+	node := r.ProbeComponentFn(ctx, catalog.ComponentNode)
+	if before != nil && (before.NodeFound != node.Installed ||
+		(before.NodeFound && !fsutil.SamePath(before.NodePath, node.Location))) {
+		return ComponentProbe{}, &ui.UserError{
+			Title: i18n.T("两次检测到的 Node.js 不一致", "Node.js detection results differ"),
+			Cause: i18n.T("请确认正在使用的 Node.js，刷新后重试。", "Check which Node.js installation is active, refresh and retry."),
+		}
+	}
+	return node, nil
+}
+
+func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, node ComponentProbe, req managedNodeReq) error {
+	expected := install.NodeBinaryPath(install.RuntimeDir(r.AppHome, catalog.ComponentNode), req.targetOS)
+	if node.Installed && (!node.Managed || !fsutil.SamePath(expected, node.Location)) {
+		cause := i18n.T("请通过原安装方式更新 Node.js。", "Update Node.js using its original installation method.")
+		if matched, ok := install.MatchesNodeEngine(req.requiredEngine, node.Version); ok && !matched {
+			cause = i18n.Tf("请通过原安装方式将 Node.js 更新至满足 %s 后重试。", "Use the original installation method to update Node.js to satisfy %s, then retry.", req.requiredEngine)
 		}
 		return &ui.UserError{
-			Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", label),
-			Cause: i18n.Tf("%s 要求 Node.js %s，但当前检测到 %s。", "%s requires Node.js %s, but %s was detected.", label, req.requiredEngine, req.currentNodeVer),
-			Fix:   []string{i18n.Tf("请通过系统包管理器（如 nvm / Homebrew / apt）或 https://nodejs.org 升级 Node.js 至满足 %s 后重试。", "Upgrade Node.js to satisfy %s via your package manager (nvm / Homebrew / apt) or https://nodejs.org, then retry.", req.requiredEngine)},
+			Title: i18n.T("无法原地更新这份 Node.js", "Cannot update this Node.js installation in place"),
+			Cause: cause,
 		}
+	}
+	if node.Installed {
+		r.UI.Info(i18n.T("正在更新托管的 Node.js…", "Updating managed Node.js..."))
+	} else {
+		r.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS…", "Downloading and installing portable Node.js LTS..."))
 	}
 	nodeInst := &install.NodeInstaller{
 		AppHome: r.AppHome, State: st, MirrorBaseURL: r.NodeMirrorBase, HTTPClient: req.client,
@@ -401,16 +417,17 @@ func (r *Runner) installNpmTargetLocked(
 			}
 		}
 
-		needNodeInstall := !rep.NodeFound || !catalog.MeetsMinVersion(rep.NodeVersion, minNodeVer)
-		needNodeUpgrade := false
-		if !needNodeInstall && requiredEngine != "" {
+		needNodeInstall := !rep.NodeFound
+		belowMin := rep.NodeFound && !catalog.MeetsMinVersion(rep.NodeVersion, minNodeVer)
+		needNodeUpgrade := belowMin
+		if rep.NodeFound && requiredEngine != "" {
 			if matched, parseOK := install.MatchesNodeEngine(requiredEngine, rep.NodeVersion); parseOK && !matched {
 				needNodeUpgrade = true
 			}
 		}
 
 		if !policy.manageNodeDep {
-			if needNodeInstall {
+			if needNodeInstall || belowMin {
 				curDesc := i18n.T("未安装", "not installed")
 				if rep.NodeFound && strings.TrimSpace(rep.NodeVersion) != "" {
 					curDesc = catalog.NormalizeVersion(rep.NodeVersion)
@@ -428,7 +445,8 @@ func (r *Runner) installNpmTargetLocked(
 
 		lowOS := strings.ToLower(strings.TrimSpace(targetOS))
 		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
-		if policy.upgradeManagedNode && !needNodeInstall && !needNodeUpgrade && canManageNodeOS && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
+		managedNode := rep.NodeFound && fsutil.SamePath(install.NodeBinaryPath(managedNodeDir, targetOS), rep.NodePath)
+		if policy.upgradeManagedNode && managedNode && !needNodeUpgrade && canManageNodeOS {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
 				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				targetNodeVer, checkErr := install.FetchLatestNodeLTSVersion(nodeCtx, dlClient, r.NodeMirrorBase, nodeSpec.Mirrors, targetOS, r.targetArch())
@@ -442,14 +460,13 @@ func (r *Runner) installNpmTargetLocked(
 		}
 
 		if policy.manageNodeDep && (needNodeInstall || needNodeUpgrade) {
-			if needNodeUpgrade && canManageNodeOS {
-				r.UI.Info(i18n.Tf("%s 依赖的 Node.js 可升级（当前为 %s），正在自动升级托管便携版 Node.js...", "%s required Node.js can be upgraded (current: %s); upgrading managed portable Node.js...", meta.DisplayName, rep.NodeVersion))
-			} else if !needNodeUpgrade {
-				r.UI.Info(i18n.T("正在下载并安装便携版 Node.js LTS（自动优选高速源 · 免管理员权限）...", "Downloading and installing portable Node.js LTS (no admin privileges required)..."))
+			node, err := r.probeNodeForInstall(ctx, rep)
+			if err != nil {
+				return rep, det, "", false, err
 			}
-			if err := r.ensureManagedNodeLocked(ctx, st, managedNodeReq{
-				client: dlClient, proxyCfg: proxyCfg, targetOS: rep.OS.GOOS, targetArch: rep.OS.GOARCH,
-				requiredEngine: requiredEngine, currentNodeVer: rep.NodeVersion, label: meta.DisplayName, upgrade: needNodeUpgrade,
+			if err := r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
+				client: dlClient, proxyCfg: proxyCfg, targetOS: targetOS, targetArch: rep.OS.GOARCH,
+				requiredEngine: requiredEngine,
 			}); err != nil {
 				return rep, det, "", false, err
 			}
@@ -469,7 +486,7 @@ func (r *Runner) installNpmTargetLocked(
 			rep.NodeFound, rep.NodeVersion, rep.NodeMajor = true, nodeRT.Version, detect.ParseNodeMajor(nodeRT.Version)
 			rep.NodePath = install.NodeBinaryPath(nodeDir, targetOS)
 		} else {
-			if fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
+			if managedNode {
 				usingManagedNode = true
 				managedNodeBinDir := install.NodeBinDir(managedNodeDir, targetOS)
 				added, addErr := install.PromoteUserPathEntries(userStore, []string{managedNodeBinDir})
@@ -503,7 +520,7 @@ func (r *Runner) installNpmTargetLocked(
 	alreadyLoggedUpToDate := false
 	if det.Installed && !det.NeedsInstall && strings.TrimSpace(meta.NpmPackage) != "" {
 		if managedAgentDir != "" && fsutil.IsSameOrDescendant(managedAgentDir, det.Location) {
-			item := r.updateManagedNpmCLI(ctx, adapter, dlClient, proxyCfg, st, policy.manageNodeDep)
+			item := r.updateManagedNpmCLI(ctx, adapter, dlClient, proxyCfg, st, rep, policy.manageNodeDep)
 			if item.Error != nil && (!policy.bestEffortCLIUpdate || item.Available) {
 				return rep, det, "", false, item.Error
 			}
