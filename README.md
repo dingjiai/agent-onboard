@@ -137,7 +137,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## Architecture & Package Layout
 
-The map below describes the current Go packages. For design decisions and implementation status, see the [product principles](docs/product-decisions.md), [package lifecycle review](docs/audit/2026-12-13-package-lifecycle.md), and [Phase 1 handoff](docs/audit/2026-12-13-inspection-notes.md) (in Chinese). The [earlier architecture proposal](docs/architecture.md) is on hold.
+The map below describes the current Go packages. Start with the [product principles](docs/product-decisions.md), [engineering roadmap and decisions](docs/engineering-roadmap.md), and [Phase 1 handoff](docs/audit/2026-12-13-inspection-notes.md) (in Chinese). The roadmap describes intended behavior, not current usage. The [package lifecycle review](docs/audit/2026-12-13-package-lifecycle.md) records the original evidence. The [earlier architecture proposal](docs/architecture.md) is on hold.
 
 ```text
 cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring

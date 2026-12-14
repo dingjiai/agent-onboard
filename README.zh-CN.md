@@ -137,7 +137,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## 架构与目录结构
 
-以下是当前 Go 包的职责分工。接手开发时，先读[产品与工程共识](docs/product-decisions.md)、[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)和[第一阶段续接卡](docs/audit/2026-12-13-inspection-notes.md)。[早期架构提案](docs/architecture.md)已暂停，不作为实施计划。
+以下是当前 Go 包的职责分工。接手开发时，先读[产品与工程共识](docs/product-decisions.md)、[工程路线图与五轮决策](docs/engineering-roadmap.md)和[第一阶段续接卡](docs/audit/2026-12-13-inspection-notes.md)。路线图描述目标，不是当前版本操作说明。[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)保留原始证据，[早期架构提案](docs/architecture.md)已暂停。
 
 ```text
 cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI 错误恢复与退出延迟自删钩子
