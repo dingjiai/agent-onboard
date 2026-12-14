@@ -418,7 +418,7 @@ func (r *Runner) installNpmTargetLocked(
 				return rep, det, "", false, &ui.UserError{
 					Title: i18n.T("缺少满足要求的 Node.js 运行环境", "Compatible Node.js runtime required"),
 					Cause: i18n.Tf("单独安装或更新 %s 需要 Node.js >= %s（当前：%s）。", "Installing or updating %s individually requires Node.js >= %s (current: %s).", meta.DisplayName, minNodeVer, curDesc),
-					Fix:   []string{i18n.T("请先点击「Node.js」胶囊完成安装或升级，或点击右上角「一键下载」自动补齐必装依赖。", "Click the Node.js pill to install/upgrade it first, or use One-Click Install in the top-right corner.")},
+					Fix:   []string{i18n.T("请先安装或升级 Node.js，然后重试。", "Install or update Node.js first, then retry.")},
 				}
 			}
 			if needNodeUpgrade {
@@ -430,14 +430,13 @@ func (r *Runner) installNpmTargetLocked(
 		canManageNodeOS := lowOS == "windows" || lowOS == "darwin" || lowOS == "linux"
 		if policy.upgradeManagedNode && !needNodeInstall && !needNodeUpgrade && canManageNodeOS && fsutil.IsSameOrDescendant(managedNodeDir, rep.NodePath) {
 			if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
-				targetNodeVer := nodeSpec.PinnedVersion
 				nodeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				if dynVer, err := install.FetchLatestNodeLTSVersion(nodeCtx, dlClient, r.NodeMirrorBase, nodeSpec.Mirrors, targetOS, r.targetArch()); err == nil && dynVer != "" {
-					targetNodeVer = dynVer
-				}
+				targetNodeVer, checkErr := install.FetchLatestNodeLTSVersion(nodeCtx, dlClient, r.NodeMirrorBase, nodeSpec.Mirrors, targetOS, r.targetArch())
 				cancel()
-				if targetNodeVer != "" && catalog.IsUpdateAvailable(rep.NodeVersion, targetNodeVer) {
-					needNodeUpgrade = true
+				if checkErr != nil || targetNodeVer == "" {
+					r.UI.Warn(i18n.T("未能检查 Node.js 更新，继续使用当前版本。", "Could not check for Node.js updates. Keeping the current version."))
+				} else {
+					needNodeUpgrade = catalog.IsUpdateAvailable(rep.NodeVersion, targetNodeVer)
 				}
 			}
 		}
@@ -633,6 +632,6 @@ func nodeVersionMismatchErr(displayName, remoteVer, requiredEngine, currentNodeV
 	return &ui.UserError{
 		Title: i18n.Tf("当前 Node.js 版本不满足 %s 要求", "Current Node.js version does not satisfy %s requirements", displayName),
 		Cause: i18n.Tf("%s 需要 Node.js %s，但当前本机版本为 %s。", "%s requires Node.js %s, but local version is %s.", nameVer, requiredEngine, catalog.NormalizeVersion(currentNodeVer)),
-		Fix:   []string{i18n.T("请先点击「Node.js」胶囊升级后再更新该组件，或点击右上角「一键更新」。", "Upgrade Node.js via its pill first, or use One-Click Update in the top-right corner.")},
+		Fix:   []string{i18n.T("请先将 Node.js 更新到满足要求的版本，然后重试。", "Update Node.js to a compatible version, then retry.")},
 	}
 }

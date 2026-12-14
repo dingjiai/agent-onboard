@@ -296,7 +296,6 @@ func renderInstallResults(eng *engine.Engine, res *engine.InstallComponentsResul
 }
 
 type upgradeEntry struct {
-	kind        string // "target", "runtime", "self"
 	id          string
 	displayName string
 	currentVer  string
@@ -358,7 +357,7 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			}
 			seenID[tg.TargetID] = struct{}{}
 			upgrades = append(upgrades, upgradeEntry{
-				kind: "target", id: tg.TargetID, displayName: tg.DisplayName,
+				id: tg.TargetID, displayName: tg.DisplayName,
 				currentVer: tg.Version, latestVer: tg.LatestVersion, extraNote: note,
 			})
 		}
@@ -382,15 +381,14 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			}
 			seenID[spec.ID] = struct{}{}
 			upgrades = append(upgrades, upgradeEntry{
-				kind: "runtime", id: spec.ID, displayName: spec.DisplayName,
+				id: spec.ID, displayName: spec.DisplayName,
 				currentVer: c.Version, latestVer: c.LatestVersion, extraNote: note,
 			})
 		}
 	}
-	componentCount := len(upgrades)
 	if !isDev && selfErr == nil && selfRes != nil && selfRes.UpdateAvailable {
 		upgrades = append(upgrades, upgradeEntry{
-			kind: "self", id: "self", displayName: "agent-onboard",
+			id: "self", displayName: "agent-onboard",
 			currentVer: eng.Version, latestVer: selfRes.RemoteVersion,
 			extraNote: i18n.T("工具本体，单独升级", "Tool, update separately"),
 		})
@@ -420,14 +418,11 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		return true, nil, nil
 	}
 
-	items := make([]ui.MenuItem, 0, len(upgrades)+2)
+	items := make([]ui.MenuItem, 0, len(upgrades)+1)
 	for i, it := range upgrades {
 		items = append(items, ui.MenuItem{
 			Key: strconv.Itoa(i + 1), Title: it.displayName, Desc: formatUpgradeDesc(it),
 		})
-	}
-	if componentCount > 0 {
-		items = append(items, ui.MenuItem{Key: "A", Title: i18n.T("一键全部升级", "Upgrade All"), Desc: i18n.Tf("共 %d 项组件更新，不含工具本体", "%d component update(s), excluding the tool", componentCount), SpaceBefore: true, Tier: ui.MenuTierPrimary})
 	}
 	items = append(items, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), Tier: ui.MenuTierMuted})
 	eng.UI.Menu(i18n.T("可用升级", "Available Updates"), i18n.Tf("发现 %d 项更新", "%d update(s) found", len(upgrades)), items)
@@ -437,85 +432,17 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
 	}
 
-	var (
-		pickIdx int
-		pickAll bool
-	)
-	if componentCount == 0 {
-		returnChoice, readErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [1 / 0]: ", "\n  Select [1 / 0]: "), 1)
-		if readErr != nil || returnChoice == 0 {
-			return false, readErr, nil
-		}
-		pickIdx = returnChoice
-	} else if len(upgrades) <= 9 {
-		ch, rErr := eng.UI.PromptKey(
-			i18n.Tf("\n  请选择 [1-%d / A / 0]: ", "\n  Select [1-%d / A / 0]: ", len(upgrades)),
-			allowedDigits(len(upgrades))+"a",
-			false,
-		)
-		if rErr != nil {
-			return false, rErr, nil
-		}
-		switch {
-		case ch == 'a':
-			pickAll = true
-		case ch >= '1' && ch <= byte('0'+len(upgrades)):
-			pickIdx = int(ch - '0')
-		default:
-			return false, nil, nil
-		}
-	} else {
-		for attempt := 1; attempt <= 3; attempt++ {
-			raw, rErr := eng.UI.PromptLine(i18n.Tf("\n  请输入编号（1-%d）、A 或 0 返回：", "\n  Enter number (1-%d), A, or 0 to go back: ", len(upgrades)))
-			if rErr != nil {
-				return false, rErr, nil
-			}
-			trimmed := strings.ToLower(strings.TrimSpace(raw))
-			if trimmed == "" || trimmed == "0" {
-				return false, nil, nil
-			}
-			if trimmed == "a" {
-				pickAll = true
-				break
-			}
-			if idx, parseErr := strconv.Atoi(trimmed); parseErr == nil && idx >= 1 && idx <= len(upgrades) {
-				pickIdx = idx
-				break
-			}
-			eng.UI.Warn(i18n.T("无效选项，请重新输入。", "Invalid option, please try again."))
-		}
-		if !pickAll && pickIdx == 0 {
-			return false, nil, nil
-		}
+	choice, readErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(upgrades)), len(upgrades))
+	if readErr != nil || choice == 0 {
+		return false, readErr, nil
 	}
-
-	if pickAll {
-		var firstErr error
-		for _, it := range upgrades[:componentCount] {
-			if uErr := runSingleUpgrade(ctx, eng, it); uErr != nil && firstErr == nil {
-				firstErr = uErr
-			}
-		}
-		return true, nil, firstErr
+	id := upgrades[choice-1].id
+	if id == "self" {
+		return true, nil, eng.RunUpdate(ctx, engine.UpdateOptions{})
 	}
-	return true, nil, runSingleUpgrade(ctx, eng, upgrades[pickIdx-1])
-}
-
-func runSingleUpgrade(ctx context.Context, eng *engine.Engine, it upgradeEntry) error {
-	switch it.kind {
-	case "target":
-		res, err := eng.RunInstallTarget(ctx, it.id)
-		renderInstallResults(eng, res)
-		return err
-	case "runtime":
-		res, err := eng.RunInstallSingleComponent(ctx, it.id)
-		renderInstallResults(eng, res)
-		return err
-	case "self":
-		return eng.RunUpdate(ctx, engine.UpdateOptions{})
-	default:
-		return nil
-	}
+	res, err := eng.RunInstallSingleComponent(ctx, id)
+	renderInstallResults(eng, res)
+	return true, nil, err
 }
 
 func runMenuUninstall(ctx context.Context, eng *engine.Engine) (shouldExit bool, needPause bool, readErr error, err error) {

@@ -31,20 +31,20 @@ type InstallComponentsResult struct {
 
 // RunInstallTarget installs or updates a first-class Target together with its RequiredDeps.
 func (r *Runner) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(targetID)}, true)
+	return r.runInstallComponentsWithPolicy(ctx, []string{targetID}, npmInstallPolicy{manageNodeDep: true, upgradeManagedNode: true})
 }
 
 // RunInstallSingleComponent installs or updates a single component without auto-installing Node.js for CLIs.
 func (r *Runner) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, []string{catalog.ResolveAlias(componentID)}, false)
+	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{})
 }
 
 // RunInstallComponents installs or updates the selected component IDs under one instance lock.
 func (r *Runner) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, componentIDs, true)
+	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{manageNodeDep: true})
 }
 
-func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, manageNodeDep bool) (*InstallComponentsResult, error) {
+func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, policy npmInstallPolicy) (*InstallComponentsResult, error) {
 	if len(componentIDs) == 0 {
 		return &InstallComponentsResult{}, &ui.UserError{Title: i18n.T("未选择任何要安装的组件", "No components selected"), Cause: i18n.T("请至少勾选一个组件后再开始安装。", "Select at least one component before installing.")}
 	}
@@ -100,7 +100,7 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			res, updatedRep, updatedDet, err := r.installComponentLocked(ctx, id, manageNodeDep, ensureDoctor)
+			res, updatedRep, updatedDet, err := r.installComponentLocked(ctx, id, policy, ensureDoctor)
 			if updatedRep != nil {
 				hostRep = updatedRep
 			}
@@ -124,7 +124,7 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 func (r *Runner) installComponentLocked(
 	ctx context.Context,
 	id string,
-	manageNodeDep bool,
+	policy npmInstallPolicy,
 	ensureDoctor func(targetID string) (*detect.Report, *agent.DetectResult, error),
 ) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
 	if spec, ok := catalog.GetComponent(id); ok {
@@ -158,10 +158,7 @@ func (r *Runner) installComponentLocked(
 		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: dErr.Error()}, nil, nil, dErr
 	}
 
-	updatedRep, updatedDet, detail, skipped, iErr := r.installNpmTargetLocked(ctx, adapter, rep, det, npmInstallPolicy{
-		manageNodeDep:      manageNodeDep,
-		upgradeManagedNode: manageNodeDep,
-	})
+	updatedRep, updatedDet, detail, skipped, iErr := r.installNpmTargetLocked(ctx, adapter, rep, det, policy)
 	if iErr != nil {
 		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: iErr.Error()}, updatedRep, updatedDet, iErr
 	}

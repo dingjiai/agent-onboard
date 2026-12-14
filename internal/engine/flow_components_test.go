@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,12 +117,19 @@ func TestRunInstallComponentsMultiSelectCLIAndApp(t *testing.T) {
 	}
 }
 
-func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedDeps(t *testing.T) {
-	origPath := os.Getenv("PATH")
-	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
+func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
+	bin := t.TempDir()
+	npm := "npm"
+	if runtime.GOOS == "windows" {
+		npm = "npm.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(bin, npm), []byte("test-only"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	zipBytes, zipHash := makeFakeNodeZip(t)
 	var nodeDownloads, nodeIndexHits atomic.Int32
+	var nodeIndexOffline atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/npm/":
@@ -130,6 +138,10 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 			_, _ = w.Write([]byte(`{"version":"0.200.0","engines":{"node":">=20.0.0"}}`))
 		case "/node/index.json":
 			nodeIndexHits.Add(1)
+			if nodeIndexOffline.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			_, _ = w.Write([]byte(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip"]}]`))
 		case "/node/v24.14.0/SHASUMS256.txt":
 			_, _ = w.Write([]byte(zipHash + "  node-v24.14.0-win-x64.zip\n" + zipHash + "  node-v24.14.0-win-arm64.zip\n"))
@@ -142,9 +154,10 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 	}))
 	defer srv.Close()
 
-	runCase := func(t *testing.T, name string, managedInitial bool, initialVer string, wantNodeDownloads int32, wantManagedNodeInState bool) {
+	runCase := func(name string, managedInitial bool, initialVer string, oneClick bool, wantNodeDownloads int32) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
+			t.Setenv("PATH", bin)
 			nodeDownloads.Store(0)
 			nodeIndexHits.Store(0)
 			root := t.TempDir()
@@ -224,9 +237,15 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 				}
 			})
 
-			res, err := eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
+			var res *InstallComponentsResult
+			var err error
+			if oneClick {
+				res, err = eng.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
+			} else {
+				res, err = eng.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI})
+			}
 			if err != nil {
-				t.Fatalf("RunInstallTarget(codex-cli) failed: %v\nout:\n%s", err, out.String())
+				t.Fatalf("install codex-cli failed: %v\nout:\n%s", err, out.String())
 			}
 			if len(res.Results) != 1 || !res.Results[0].Success {
 				t.Fatalf("expected successful codex-cli result, got %+v", res.Results)
@@ -234,8 +253,12 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 			if nodeDownloads.Load() != wantNodeDownloads {
 				t.Fatalf("nodeDownloads = %d, want %d", nodeDownloads.Load(), wantNodeDownloads)
 			}
-			if !wantManagedNodeInState && nodeIndexHits.Load() != 0 {
-				t.Fatal("compatible external Node should not require a mirror lookup")
+			if nodeIndexOffline.Load() {
+				if nodeIndexHits.Load() == 0 || !strings.Contains(out.String()+errOut.String(), "Node.js") {
+					t.Fatal("expected a failed Node update check and a warning")
+				}
+			} else if wantNodeDownloads == 0 && nodeIndexHits.Load() != 0 {
+				t.Fatal("reusing compatible Node should not require a mirror lookup")
 			}
 			if data, err := os.ReadFile(externalNode); err != nil || string(data) != "external-node" {
 				t.Fatalf("external Node modified: %v", err)
@@ -247,6 +270,7 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
+			wantManagedNodeInState := managedInitial || wantNodeDownloads > 0
 			if (st.Runtimes[catalog.ComponentNode] != nil) != wantManagedNodeInState {
 				t.Fatalf("managed node in state = %v, want %v", st.Runtimes[catalog.ComponentNode] != nil, wantManagedNodeInState)
 			}
@@ -258,11 +282,15 @@ func TestRunInstallTargetUpgradesOutdatedRequiredNodeWithoutTouchingRecommendedD
 		})
 	}
 
-	runCase(t, "external already-latest Node is reused without downloading managed LTS", false, "v24.14.0", 0, false)
-	runCase(t, "compatible external Node is reused even when a newer LTS exists", false, "v20.18.0", 0, false)
-	runCase(t, "external Node meets catalog floor but not npm engines", false, "v18.19.0", 1, true)
-	runCase(t, "managed outdated Node upgrades to latest LTS without touching RecommendedDeps", true, "v20.18.0", 1, true)
-	runCase(t, "external below-min Node installs managed LTS without touching RecommendedDeps", false, "v16.20.2", 1, true)
+	runCase("install reuses compatible external Node", false, "v20.18.0", false, 0)
+	runCase("install reuses compatible managed Node", true, "v20.18.0", false, 0)
+	runCase("one-click reuses external latest Node", false, "v24.14.0", true, 0)
+	runCase("one-click does not replace compatible external Node", false, "v20.18.0", true, 0)
+	runCase("external Node meets catalog floor but not npm engines", false, "v18.19.0", true, 1)
+	runCase("one-click updates managed Node to newer LTS", true, "v20.18.0", true, 1)
+	runCase("external below-min Node installs managed LTS", false, "v16.20.2", true, 1)
+	nodeIndexOffline.Store(true)
+	runCase("unavailable Node index cannot authorize an upgrade", true, "v20.18.0", true, 0)
 }
 
 func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) {

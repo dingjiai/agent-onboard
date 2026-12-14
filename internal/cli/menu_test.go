@@ -455,7 +455,7 @@ func (transport menuTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return transport(req)
 }
 
-func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
+func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 	var manifestHits atomic.Int32
@@ -464,6 +464,9 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 		switch r.URL.Path {
 		case "/@openai/codex/latest":
 			_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
+		case "/node/index.json":
+			t.Error("single assistant update contacted the Node installer")
+			w.WriteHeader(http.StatusNotFound)
 		case "/manifest.json":
 			manifestHits.Add(1)
 			_, _ = w.Write([]byte(`{"version":"v9.9.9","artifacts":{}}`))
@@ -531,6 +534,31 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 		}
 	})
 
+	t.Run("selecting an assistant update does not install missing Node", func(t *testing.T) {
+		var output bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
+			eng.Version = "0.2.0-dev"
+			eng.Registry = agent.NewRegistry(codex.NewCLI())
+			eng.UI = ui.NewPrinter(strings.NewReader("1\n"), &output, &output)
+			eng.HTTPClient, eng.NpmRegistry = srv.Client(), srv.URL
+			eng.NodeMirrorBase = srv.URL + "/node"
+			eng.DetectOpts = &detect.Options{
+				OSOverride: &win11, MirrorCheckURL: srv.URL, HTTPClient: srv.Client(),
+				FreeDiskFn: func(string) (uint64, error) { return 20 << 30, nil },
+				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+					if name == "codex" {
+						return filepath.Join(eng.AppHome, "codex.cmd"), "0.100.0", true
+					}
+					return "", "", false
+				},
+			}
+		})
+		acted, readErr, err := runMenuUpgrade(context.Background(), eng)
+		if !acted || readErr != nil || err == nil || !strings.Contains(err.Error(), "Node.js") {
+			t.Fatalf("expected missing Node error, got %v %v %v\n%s", acted, readErr, err, output.String())
+		}
+	})
+
 	t.Run("dev build skips self-update check and never includes agent-onboard in upgrade list", func(t *testing.T) {
 		manifestHits.Store(0)
 		var out, errOut bytes.Buffer
@@ -573,21 +601,24 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 			t.Fatalf("dev version must not fetch self-update manifest, got %d hits", manifestHits.Load())
 		}
 		got := out.String()
-		for _, want := range []string{"Codex CLI", "0.100.0 → 0.200.0", "一键全部升级", "开发版本"} {
+		if strings.Contains(got, "一键全部升级") {
+			t.Fatalf("global upgrade must not be offered:\n%s", got)
+		}
+		for _, want := range []string{"Codex CLI", "0.100.0 → 0.200.0", "开发版本"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("expected %q in upgrade list output:\n%s", want, got)
 			}
 		}
 	})
 
-	t.Run("upgrade all excludes self-update", func(t *testing.T) {
+	t.Run("old upgrade-all key does nothing and numeric selection updates only the app", func(t *testing.T) {
 		if runtime.GOOS != "windows" {
 			t.Skip("Store version checks are Windows-only")
 		}
 		manifestHits.Store(0)
 		var order []string
 		var out, errOut bytes.Buffer
-		p := ui.NewPrinter(strings.NewReader("A\n"), &out, &errOut)
+		p := ui.NewPrinter(strings.NewReader("A\n0\n1\n"), &out, &errOut)
 		p.IsTTYFunc = func() bool { return true }
 
 		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -626,8 +657,11 @@ func TestMenuUpgradeSingleAllAndDevProtection(t *testing.T) {
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
 			}
 		})
+		if acted, readErr, err := runMenuUpgrade(context.Background(), eng); acted || readErr != nil || err != nil || len(order) != 0 || manifestHits.Load() != 1 {
+			t.Fatalf("retired shortcut triggered an operation: %v %v %v order=%v", acted, readErr, err, order)
+		}
 		_, readErr, err := runMenuUpgrade(context.Background(), eng)
-		if err != nil || readErr != nil || !reflect.DeepEqual(order, []string{"store:codex-app"}) || manifestHits.Load() != 1 || !strings.Contains(out.String(), "v9.9.9") {
+		if err != nil || readErr != nil || !reflect.DeepEqual(order, []string{"store:codex-app"}) || manifestHits.Load() != 2 || !strings.Contains(out.String(), "v9.9.9") {
 			t.Fatalf("component-only upgrade: %v %v order=%v manifest=%d out:\n%s\n%s", err, readErr, order, manifestHits.Load(), out.String(), errOut.String())
 		}
 	})
