@@ -1,6 +1,6 @@
 # agent-onboard 工程路线图与决策记录
 
-2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段 2A、2B 已收尾于 `e0b37bf` / `1015989`（`v0.2.16`），经作者确认已切入第三阶段并完成 **3A（卸载确认与执行锁定同一副本）**，下一步推进 **3B（只卸本体）**。阶段编号沿用[宏观审计](audit/2026-12-13-package-lifecycle.md)，[旧架构提案](architecture.md)中的 A～E 已暂停。
+2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段 2A、2B 已收尾于 `e0b37bf` / `1015989`（`v0.2.16`），第三阶段 **3A**（`436150d`）与 **3B**（`d0e34e1`）已提交推送，下一步推进 **3C（退出 `uninstall --all` 批量清理并迁移测试清场）**。阶段编号沿用[宏观审计](audit/2026-12-13-package-lifecycle.md)，[旧架构提案](architecture.md)中的 A～E 已暂停。
 
 **目标：小工具的体量，工业级的可靠性，消费级的易用性，优秀开源项目的代码品质。**
 
@@ -10,7 +10,7 @@
 
 1. 按[根目录交接稿](../HANDOFF.md)先核对工作区、提交和远端，保留本地改动。读[仓库规则](../AGENTS.md)、[产品共识](product-decisions.md)、本页和[第一阶段续接卡](audit/2026-12-13-inspection-notes.md)。产品共识回答「要做成什么」，本页回答「怎么走」，历史审计保留当时的证据，不覆盖后续决定。
 2. 五轮讨论均已完成，不等于九个工程阶段已实施。第二、三阶段是既定主线；第四至第九阶段按[首轮工程审计](audit/2026-12-13-product-engineering-review.md)归组，具体改法仍须取证。验证和文档更新贯穿各阶段。
-3. **当前停在第三阶段 3A 已完成、准备进入 3B**：2B 核心修复已通过 Windows 10 VM 复验与 10/10 交付脚本；经作者确认保留[第二阶段后续](#第二阶段后续)四项评估余项不扩大 2B 范围，已落地并提交 [3A 卸载副本锁定](#3a-实施与验证记录)（暂缓 VM 集中验证）。下一步进入 **3B（只卸本体）**。
+3. **当前停在第三阶段 3A（`436150d`）与 3B（`d0e34e1`）已完成，下一步做 3C**：已落地 [3A 卸载副本锁定](#3a-实施与验证记录) 与 [3B 只卸本体](#3b-实施与验证记录)（暂缓 VM 集中验证）。开机后按下方 [3C 精确施工清单](#3c-待实施精确施工清单) 退出 `uninstall --all` 批量清理。
 
 **不要把目标当现状。** 仍有完整卸载与配置还原路径、诊断 ZIP 和预发布流程。当前版本不能按「卸载必定保留配置」的未来规则操作。Windows 交付脚本与真实界面验证仍待在可恢复的干净系统中完成，不能用宿主机代替。
 
@@ -112,7 +112,7 @@
   - **用例 2（通过）**：`git`/`pwsh`/`antigravity-cli` 发送 `allow_takeover: true` 均返回 400 拦截；外部 `antigravity-cli`（`ext-tools\agy.cmd`）普通更新返回 `ok: false`（`无法原地更新这份 Antigravity CLI：请通过原安装方式更新 Antigravity CLI。`）。
   - **用例 3（通过）**：单项缺 `inventory_id`（400）、过期 `inventory_id=999999`（400）、外部副本 A 换路径为同版本 B 后持旧 `inventory_id=9` 发 `allow_takeover: true`（400 拦截，0 安装）。
   - **用例 4（通过）**：重新 `/api/inspect` 拿到新 `inventory_id=10` 后显式接管成功（`0.177.4`），外部原件 `ext-codex-b\codex.cmd` 保留，新终端命中托管副本，再次 `/api/inspect` 一致。
-- **未测项与清场**：人工 TTY CLI 菜单按键、人工 WebView 点击交互、`scripts/test-delivery.ps1` 第 10 项（需 `awk`/`python3`/`jq`）及 macOS/Linux 实机仍标注未测；本轮结束已恢复 `clean-base` 快照并核对基线归零。
+- **未测项与清场**：人工 TTY CLI 菜单按键、人工 WebView 点击交互仍未覆盖；`scripts/test-delivery.ps1` 第 10 项已在 Windows VM 通过临时 `jq` 补测。Linux 实机仍待可回滚环境，macOS 暂不纳入本轮，待获得 macOS 虚拟机后单独验收。本轮结束已恢复 `clean-base` 快照并核对基线归零。
 - **回退与下一步**：本次改动仅涉及 `internal/setup`、`internal/gui` 及对应单测，无状态迁移、无 `Engine` 字段新增，可按单元独立回退。待作者确认后提交本次修复，再推进[第二阶段后续](#第二阶段后续)。
 
 **2026-12-15 第三轮复验 · 基线 `000a750` 加工作区修复，Windows 10 VM `novice`，CLI 构建 SHA-256 前缀 `adbc5fca995d7fa8`。**
@@ -120,7 +120,7 @@
 - [CLI 菜单](../internal/cli/menu.go)和 [GUI](../internal/gui/server.go)把用户确认的路径和版本传到[安装预检](../internal/setup/install.go)。原来菜单选 A、预检发现同版本 B 仍继续检查 Node，现在锁内发现副本变化立即停止。普通操作默认不能接管。模拟 npm 查新返回 503 时，原来误报旧版“就绪”，现在明确失败，恢复网络后重新操作成功。
 - **CLI 实测**。缺少 Node、托管 Node 位于 PATH 末尾两种条件下，普通安装都拒绝接管并保持 PATH 不变。前者未创建 Node 或状态文件。通过 SSH 分配真实 TTY，在更新菜单按 `n` 取消，以及临时移开原件后按 `y` 确认，均未生成托管 CLI，用户 PATH 与 `state.json` 哈希不变。后者明确报组件状态变化。
 - **GUI 接口实测**。在来宾运行当前源码构建的 `gui.Server`，使用外部命令替身。Node、Git、PowerShell、Antigravity、Store 的接管请求返回 400。外部 Git、PowerShell、Antigravity 普通更新均提示通过原渠道更新。清单缺失、失效、同版本换路径和原件消失均返回 400。缺 Node 的接管失败，单独安装 Node 后未自动续跑。重新请求接管后，原件保留，新 PowerShell 命中托管 `codex.cmd`，概览回读 `0.177.4`、`managed=true`。
-- **门禁与边界**。隔离 Go 1.26.2 全仓测试、vet、格式、差异检查通过。中英文脚本模拟通过 20 个单项和 12 个组合场景，含取消依赖、全部取消、仅本体有新版、查新失败。来宾临时提供 Go 和 jq 1.8.1，Windows PowerShell 5.1 运行 `scripts/test-delivery.ps1`，10/10 通过，退出码 0。真实 WebView 点击、TTY 确认成功安装、macOS/Linux 实机仍未测。锁内复核不能阻止其他程序在预检完成后替换文件。回退须同步还原 CLI、GUI、Engine 和 setup 的接管参数，无状态迁移。
+- **门禁与边界**。隔离 Go 1.26.2 全仓测试、vet、格式、差异检查通过。中英文脚本模拟通过 20 个单项和 12 个组合场景，含取消依赖、全部取消、仅本体有新版、查新失败。来宾临时提供 Go 和 jq 1.8.1，Windows PowerShell 5.1 运行 `scripts/test-delivery.ps1`，10/10 通过，退出码 0。Windows VM 已完成 CLI、GUI 接口和交付脚本验收，真实 WebView 点击和 CLI 确认成功安装仍待补。Linux 保留为后续可测平台，当前只有隔离测试和交叉构建证据。macOS 因暂无虚拟机暂缓，获得环境后单独验收。锁内复核不能阻止其他程序在预检完成后替换文件。回退须同步还原 CLI、GUI、Engine 和 setup 的接管参数，无状态迁移。
 
 - **清场**。在 `finally` 中恢复 `clean-base`，SSH 重连后确认用户 PATH 恢复为单项 WindowsApps，托管目录、外部替身、测试目录和助手配置均与测试前一致。本机临时构建和测试工具已删除。
 
@@ -130,7 +130,7 @@
 
 对照对象：Node.js 官方包和现有安装；Git、PowerShell 的官方及便携路线；Windows Terminal、Codex App 的 Store、系统包管理器与既有回退；Codex CLI、Claude Code 和 Antigravity 的官方安装、更新与卸载路线。考察平台、权限、国内连接、完整性校验、升级、卸载及总维护成本。若影响未选程序、偷偷增加副本、无法确认实际结果或引入额外启动门槛，不合并。
 
-**何时转入第三阶段**：逐项核对 2B 实机结果、依赖与预检、渠道对照。每项写明「已验证」「保留现状及理由」或「未解决及影响」，附测试提交和平台。没有环境就保留未测标记，不视为已通过；即使 VM 通过也不代表第二阶段自动结束。向作者汇报余项，确认后再切换阶段。
+**何时转入第三阶段**：逐项核对 2B 实机结果、依赖与预检、渠道对照。每项写明「已验证」「保留现状及理由」或「未解决及影响」，附测试提交和平台。Windows 已完成当前 VM 验收，Linux 保留为可测平台并单独补证，macOS 明确延期到获得虚拟机后单独验收。其余人工 WebView 和 CLI 成功安装路径保留未测影响，不回写成已通过。经作者确认后可继续第三阶段，不因 macOS 暂无环境阻塞当前路线。
 
 **2026-12-15 阶段切换确认**：作者确认 2B 核心修复（`e0b37bf`、`1015989`）收尾，不在 2B 继续扩大功能改动；上述四项（`npm` 实际命令定位、Node 跨大版本影响提示、安装预检范围评估、各安装渠道长期对照）连同 2B 未测人工交互与非 Windows 实机项保留为独立待评估/待测项，先行切入第三阶段 3A 处理卸载对象一致性风险。
 
@@ -148,7 +148,7 @@
 
 #### 3A 实施与验证记录
 
-**2026-12-15 · 基于 `1015989`（`v0.2.16`）实施并提交（暂缓 VM，继续推进 3B）。**
+**2026-12-15 · 提交 `436150d`（基于 `1015989` / `v0.2.16`，暂缓 VM 集中验证）。**
 
 - **基线反例复现**：改动前先用隔离用例在 `1015989` 上复现三项真实偏差：1) `POST /api/uninstall` 发送 `{}` 空请求会落入默认全量清理并返回 `self_exit: true`；2) CLI 菜单或 GUI 确认外部副本 A 后，执行前同版本副本 B 成为默认路径，旧实现会直接删除 B 并报“已卸载”；3) 确认期间副本 A 消失或托管副本消失暴露外部副本时，旧实现会静默假报成功或回退误删另一归属副本。
 - **最小改动**：
@@ -157,7 +157,35 @@
   3. [server.go](../internal/gui/server.go)、[app.js](../internal/gui/assets/app.js)：`POST /api/uninstall` 拒绝空请求及 `target_id` 与 `all` 混用，单项组件卸载复用 `singleComponentSelection` 强制校验 `inventory_id` 与实时副本快照（失配返回 400）；前端携带 `state.inventoryID`，失配后提示错误并刷新列表供重新确认。本体 `self` 与 `--all` 暂保持原行为，留待 3B、3C 独立处理。
 - **已验证（Windows amd64 隔离环境，零宿主写入）**：`gofmt -l .` 无输出、`git diff --check`、`go vet ./...`、AST 架构与 Engine 字段/测试文件棘轮、隔离 `USERPROFILE`/`LOCALAPPDATA` 下全仓 32 包 `go test -count=1 ./...` 全部通过（含新增 [uninstall_test.go](../internal/setup/uninstall_test.go)、[server_test.go](../internal/gui/server_test.go)、[menu_test.go](../internal/cli/menu_test.go) 回归用例）；`node --check` 语法与双语前端 DOM 模拟覆盖 `inventory_id` 传递、400 漂移拦截刷新、重选副本 B 成功与 `self` 请求参数校验。
 - **未测项与边界**：尚未在可回滚 Windows VM 中跑 3A 真实 WebView 人工点击、真实系统目录 UAC 拒绝弹窗及 `scripts/test-delivery.ps1`；macOS/Linux 实机未测。执行前复核无法阻止外部进程在删除系统调用发起瞬间并发替换目标文件。
-- **回退与下一步**：无状态格式迁移、无新依赖；回退只需撤销本次 3A 提交。下一步进入 **3B（只卸 agent-onboard 本体，脱离 `executeFullTeardownLocked`）**。
+- **回退与下一步**：无状态格式迁移、无新依赖；回退只需撤销 `436150d`。
+
+#### 3B 实施与验证记录
+
+**2026-12-15 · 提交 `d0e34e1`（基于 `436150d`，完成反膨胀瘦身后生产代码 10 文件 `+184/-69`、净增 115 行，暂缓 VM 集中验证）。**
+
+- **产品选择与边界**：作者拍板方案 A——卸载本体时一并清理 `<AppHome>/bin` 下的已安装本体与当前正在运行的外部独立单文件 `agent-onboard*.exe`，但绝不删除同目录其他文件、外层文件夹（如 `Downloads`）、已装助手与运行依赖、共享/组件 `PATH`、用户配置、`.bak` 备份、`profiles/*` 账号档案及仍有托管记录的 `state.json`，且绝不触发配置还原。
+- **最小改动（瘦身后）**：
+  1. [uninstall.go](../internal/install/uninstall.go)、[uninstall_windows.go](../internal/install/uninstall_windows.go)、[uninstall_unix.go](../internal/install/uninstall_unix.go)：新增 `UninstallSelfOnly` 与 4 行 `HasRemovableSelf`（`FinalizeCleanTeardown` 保持 0 行改动以便 3C 整块删除）；复用 `AllTrackedPathEntries` 过滤并仅移除本体独占 `PATH`，仅清理托管 `bin` 下的 `agent-onboard[.exe]` 及其暂存残留或当前独立运行的 `agent-onboard` 单文件（排除 `*.test[.exe]` 测试运行器），目录仅做非递归 `os.Remove`（非空自动保留）；`state.json` 仅清空 `SelfBinDir`/`SelfPathEntries`（无其余托管与偏好记录时才移除状态文件）。
+  2. [setup/uninstall.go](../internal/setup/uninstall.go)、[flow_uninstall.go](../internal/engine/flow_uninstall.go)：`runUninstallSelfLocked` 脱离 `executeFullTeardownLocked` 改调 `UninstallSelf`，并移除“需先逐项卸载托管组件”的前置拦截（`flow_uninstall.go` 净减 25 行）。
+  3. [engine.go](../internal/engine/engine.go)、[menu.go](../internal/cli/menu.go)、[app.js](../internal/gui/assets/app.js)、[i18n.js](../internal/gui/assets/i18n.js)、[index.html](../internal/gui/assets/index.html)：GUI 解除本体卸载按钮置灰并更新双语说明（`app.js` 纯删 3 行）；CLI 卸载菜单补充“工具本体”独立入口并在卸载本体后自动退出菜单循环。`--all` 暂保留至 3C 统一退出。
+- **已验证（Windows amd64 隔离环境，零宿主写入）**：`gofmt -l .` 无输出、`git diff --check`、`go vet ./...`、`GOOS=linux go vet ./internal/install/...`、`node --check`、AST 架构与 Engine 棘轮、隔离 `USERPROFILE`/`LOCALAPPDATA` 下全仓 32 包 `go test -count=1 ./...` 全部通过（[server_test.go](../internal/gui/server_test.go) 验证托管组件在机时卸本体保留组件/同目录文件/`config.toml`/`.bak`/`profiles` 及组件 `PATH` 逐字节不变且重开可读取档案；[uninstall_test.go](../internal/setup/uninstall_test.go) 验证托管 `bin` 自删、外部独立单文件自删与 `*.test.exe` 保护）。
+- **回退**：无状态格式迁移、无新依赖；回退只需撤销 `d0e34e1`。
+
+#### 3C 待实施精确施工清单
+
+**目标**：彻底退出 `uninstall --all` 批量清理、连带配置还原及隐式孤儿运行时回收，使卸载模块 100% 回归“纯单项二进制/独占 `PATH` 卸载”（彻底消除卸载流程触碰用户配置文件的最后历史例外，与架构铁律 #3 完全对齐）。
+
+1. **第一步：迁移依赖 `uninstall --all` / `CleanUninstall` 的测试与脚本（切勿在 `internal/engine` 新建 `*_test.go` 文件）**
+   - [install_test.go](../internal/install/install_test.go)、[uninstall_windows_test.go](../internal/install/uninstall_windows_test.go)：将 `cleanUninstallForTest` 驱动的延迟自删钩子测试迁移到 `UninstallSelfOnly`，删除对 `UninstallAllManagedBinariesAndRuntimes` / `FinalizeCleanTeardown` 的测试包装。
+   - `internal/engine/` 现有测试原地更新（`flow_components_test.go`、`flow_login_test.go`、`flow_uninstall_target_test.go`、`install_update_test.go`、`uninstall_test.go`、`wave3_uci_test.go`、`wave5_closure_test.go`）：备份防篡改与原子还原断言改由显式配置还原接口（`RestoreInitialConfig` / `cfgflow`）直接覆盖；组件拆卸改为显式单项 `--target <id>` + `--target self`，并补齐“最后一个托管助手卸载后不自动回收共享 Node/Git 运行时”与“传入 `All: true` 明确报错拒绝”的断言。
+   - [cli_test.go](../internal/cli/cli_test.go)、[server_test.go](../internal/gui/server_test.go)：断言 CLI `uninstall --all`（及无 `--target` 的非交互 `uninstall --yes`）显式失败并指引 `--target <id>` 与配置还原命令；断言 GUI `POST /api/uninstall` 传 `{"all":true}` 返回 400，仅 `target_id:"self"` 返回 `self_exit:true`。
+   - [testing-hygiene.md](../.agents/rules/testing-hygiene.md)、[vm-e2e.ps1](../scripts/vm-e2e.ps1)（及核对 `scripts/test-delivery.ps1`）：将清场规则与脚本中的 `uninstall --all --yes` 改为恢复干净 VM 快照 / 隔离临时目录清场 + 逐项卸载验证。
+2. **第二步：净删生产代码中的全量拆卸分支与死代码（预计净减数百行）**
+   - [flow_uninstall.go](../internal/engine/flow_uninstall.go)、[engine.go](../internal/engine/engine.go)：删除 `runFullUninstallLocked`、`executeFullTeardownLocked`、`FullTeardown *bool`、CLI 菜单中的 `canFullUninstall` 全量清理项，以及无参 `uninstall` 默认滑向全量清理或单托管助手猜测的分支（非交互必须显式指定 `--target` / `--agent`；卸载提示文案去掉 `或 uninstall --all`）。检查并移除 `flow_uninstall.go` 中不再需要的 `internal/config` / `cfgflowRunner` 依赖。
+   - [setup/uninstall.go](../internal/setup/uninstall.go)、[install/uninstall.go](../internal/install/uninstall.go)：整块删除 `UninstallAllManagedBinariesAndRuntimes`、`FinalizeCleanTeardown`、`ValidateCleanUninstallTargets` / `validateCleanUninstallTargets`（保留 `UninstallSelfOnly` 所用的 `defaultDeferredSelfDelete` 与 `SetDeferredExitHook`）。
+   - [gui/server.go](../internal/gui/server.go)、[cli/cli.go](../internal/cli/cli.go)、[cli/menu.go](../internal/cli/menu.go)、[cli/help.go](../internal/cli/help.go)、[inspect/inspect.go](../internal/inspect/inspect.go)、[README.md](../README.md)：`cli` 遇到旧 `--all`（及无用 `--force`）显式报错提示已退出批量清理并列出单项 `--target <id>` 与配置还原用法（绝不静默转换成其他删除）；`gui` 移除 `req.All` 执行路径与 `FullTeardown` 指针；无消费者后同步清理 `CanFullUninstall` / `computeCanFullUninstall` 及中英文帮助与 README 描述。
+3. **第三步：第三阶段收尾后的 Windows VM 集中实测清单**
+   - 在可回滚 Windows 10/11 VM `clean-base` 快照上依次验证：1) 3A 真实 WebView 卸载确认期间副本切换拦截、系统目录 UAC 拒绝与通过；2) 3B 双击外部目录独立 `agent-onboard.exe` 与已安装 `<AppHome>\bin\agent-onboard.exe` 自卸载后的延迟自删、同目录文件/已装助手/Node/配置/档案逐字节保留、重开识别旧安装；3) 3C `uninstall --all` 明确拒绝且零磁盘改动、最后一个助手卸载后 Node 保留；4) `scripts/test-delivery.ps1` 全项通过，最后在 `finally` 恢复 `clean-base` 快照。
 
 ### 4. 核心架构与职责收敛
 
