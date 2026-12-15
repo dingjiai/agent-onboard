@@ -75,9 +75,11 @@ func (a *Adapter) ConfigHome(deps agent.RuntimeDeps) (string, error) {
 func (a *Adapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
 	res := a.npmSpec().DetectCLI(ctx, deps)
 
-	if w, err := a.Config(deps); err == nil && w != nil {
-		if st, err := w.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
-			res.Configured = true
+	if !deps.SkipConfigRead {
+		if w, err := a.Config(deps); err == nil && w != nil {
+			if st, err := w.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
+				res.Configured = true
+			}
 		}
 	}
 

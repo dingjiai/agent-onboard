@@ -127,11 +127,6 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 		}
 		if reconciled && st != nil {
 			s.recordTargetState(deps, st)
-			if appHome != "" {
-				if err := state.Save(appHome, st); err != nil {
-					return err
-				}
-			}
 		}
 		return nil
 	}
@@ -145,9 +140,6 @@ func (s NpmAgentSpec) InstallCLI(ctx context.Context, deps RuntimeDeps, det *Det
 
 	if st != nil {
 		s.recordTargetState(deps, st)
-		if err := state.Save(appHome, st); err != nil {
-			return err
-		}
 	}
 	return nil
 }

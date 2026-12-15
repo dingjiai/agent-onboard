@@ -105,23 +105,25 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 		res.NeedsInstall = true
 	}
 
-	if w, err := a.Config(deps); err == nil && w != nil {
-		cfgDir, _ := a.ConfigHome(deps)
-		_, manifestErr := os.Stat(filepath.Join(w.BackupDir(), "manifest.json"))
-		cs := &agent.ConfigSnapshot{ConfigDir: cfgDir, ConfigPaths: w.TargetPaths(), HasBackup: manifestErr == nil}
-		for _, p := range w.TargetPaths() {
-			if _, sErr := os.Stat(p); sErr == nil {
-				cs.ConfigExists = true
-				break
+	if !deps.SkipConfigRead {
+		if w, err := a.Config(deps); err == nil && w != nil {
+			cfgDir, _ := a.ConfigHome(deps)
+			_, manifestErr := os.Stat(filepath.Join(w.BackupDir(), "manifest.json"))
+			cs := &agent.ConfigSnapshot{ConfigDir: cfgDir, ConfigPaths: w.TargetPaths(), HasBackup: manifestErr == nil}
+			for _, p := range w.TargetPaths() {
+				if _, sErr := os.Stat(p); sErr == nil {
+					cs.ConfigExists = true
+					break
+				}
 			}
+			if st, aErr := w.InspectAuth(); aErr == nil {
+				cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
+				cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
+				cs.Configured = st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
+				res.Configured = cs.Configured
+			}
+			res.ConfigSnapshot = cs
 		}
-		if st, aErr := w.InspectAuth(); aErr == nil {
-			cs.CredentialState, cs.OAuthConfigured, cs.KeyConfigured = st.State, st.OAuthPresent, st.KeyConfigured
-			cs.BaseURL, cs.Model, cs.AuthMode, cs.ConflictReason = st.BaseURL, st.Model, st.AuthMode, st.ConflictReason
-			cs.Configured = st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
-			res.Configured = cs.Configured
-		}
-		res.ConfigSnapshot = cs
 	}
 	return res, nil
 }

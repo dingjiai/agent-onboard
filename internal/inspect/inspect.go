@@ -472,7 +472,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			continue
 		}
 
-		deps := r.agentRuntimeDeps(a, nil, nil, targetOS, nil)
+		deps := r.agentRuntimeDeps(a, nil, nil, targetOS, nil, false)
 		writer, writerErr := a.Config(deps)
 		if writerErr != nil {
 			writer = nil
@@ -1172,7 +1172,7 @@ func (r *Runner) resolvedNpmRegistries(ctx context.Context, client *http.Client,
 	})
 }
 
-func (r *Runner) agentRuntimeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *netutil.ProxyConfig, targetOS string, dOpts *detect.Options) agent.RuntimeDeps {
+func (r *Runner) agentRuntimeDeps(a agent.Adapter, httpClient *http.Client, proxyCfg *netutil.ProxyConfig, targetOS string, dOpts *detect.Options, skipConfig bool) agent.RuntimeDeps {
 	if strings.TrimSpace(targetOS) == "" {
 		targetOS = r.resolvedTargetOS(nil)
 	}
@@ -1190,9 +1190,11 @@ func (r *Runner) agentRuntimeDeps(a agent.Adapter, httpClient *http.Client, prox
 	deps := agent.RuntimeDeps{
 		AppHome: r.AppHome, NpmRegistry: r.NpmRegistry, TargetOS: targetOS, TargetArch: r.resolvedTargetArch(),
 		HTTPClient: httpClient, ProxyConfig: proxyCfg, PathStore: userStore, MachinePathStore: machineStore,
-		Runner: r.CmdRunner, LookupEnv: lookupEnv,
+		Runner: r.CmdRunner, LookupEnv: lookupEnv, SkipConfigRead: skipConfig,
 	}
-	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, r.ConfigWriterFn)
+	if !skipConfig {
+		agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, r.ConfigWriterFn)
+	}
 	if dOpts != nil {
 		deps.LookToolFn = dOpts.LookToolFn
 	}

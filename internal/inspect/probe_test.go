@@ -445,6 +445,10 @@ func TestCollectInstallPreflightScopedAndSkipsConfigs(t *testing.T) {
 		Registry:      reg,
 		AppHome:       appHome,
 		AgentHomeRoot: filepath.Join(root, "homes"),
+		ConfigWriterFn: func(home string) config.Writer {
+			t.Fatalf("preflight must never open config writer (home=%q)", home)
+			return nil
+		},
 		ProbeComponentFn: func(_ context.Context, id string) (ComponentProbeResult, bool) {
 			probedIDs = append(probedIDs, id)
 			return ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.118.0", Location: filepath.Join(appHome, "codex.cmd")}, true
@@ -467,27 +471,33 @@ func TestCollectInstallPreflightScopedAndSkipsConfigs(t *testing.T) {
 		t.Fatal("CollectInstallPreflight(\"\") should reject empty target")
 	}
 
-	rep, dets, err := r.CollectInstallPreflight(context.Background(), catalog.ComponentCodexCLI)
-	if err != nil {
-		t.Fatalf("CollectInstallPreflight(codex-cli) error = %v", err)
-	}
-	if len(probedIDs) != 1 || probedIDs[0] != catalog.ComponentCodexCLI {
-		t.Fatalf("component probes = %v, want [%s]", probedIDs, catalog.ComponentCodexCLI)
-	}
-	if got := detectCalls.Load(); got != 1 {
-		t.Fatalf("adapter.Detect calls = %d, want 1", got)
-	}
-	if got := configCalls.Load(); got != 0 {
-		t.Fatalf("adapter.Config calls = %d, want 0", got)
-	}
-	if auditedTargetHome != "" {
-		t.Fatalf("EnvAudit targetHome = %q, want empty (must not audit user config home)", auditedTargetHome)
-	}
-	if len(dets) != 1 || dets[catalog.ComponentCodexCLI] == nil || dets[catalog.ComponentCodexCLI].ConfigSnapshot != nil {
-		t.Fatalf("unexpected dets: %+v", dets)
-	}
-	if len(rep.Agents) != 1 || rep.Agents[catalog.ComponentCodexCLI].AgentID != catalog.ComponentCodexCLI {
-		t.Fatalf("rep.Agents = %+v, want only codex-cli", rep.Agents)
+	for _, targetID := range []string{catalog.ComponentCodexCLI, catalog.ComponentClaudeCLI, catalog.ComponentAntigravityCLI} {
+		probedIDs = nil
+		detectCalls.Store(0)
+		configCalls.Store(0)
+		auditedTargetHome = "unset"
+		rep, dets, err := r.CollectInstallPreflight(context.Background(), targetID)
+		if err != nil {
+			t.Fatalf("CollectInstallPreflight(%s) error = %v", targetID, err)
+		}
+		if len(probedIDs) != 1 || probedIDs[0] != targetID {
+			t.Fatalf("%s component probes = %v, want [%s]", targetID, probedIDs, targetID)
+		}
+		if got := detectCalls.Load(); got != 1 {
+			t.Fatalf("%s adapter.Detect calls = %d, want 1", targetID, got)
+		}
+		if got := configCalls.Load(); got != 0 {
+			t.Fatalf("%s adapter.Config calls = %d, want 0", targetID, got)
+		}
+		if auditedTargetHome != "" {
+			t.Fatalf("%s EnvAudit targetHome = %q, want empty", targetID, auditedTargetHome)
+		}
+		if len(dets) != 1 || dets[targetID] == nil || dets[targetID].ConfigSnapshot != nil {
+			t.Fatalf("%s unexpected dets: %+v", targetID, dets)
+		}
+		if len(rep.Agents) != 1 || rep.Agents[targetID].AgentID != targetID {
+			t.Fatalf("%s rep.Agents = %+v, want only %s", targetID, rep.Agents, targetID)
+		}
 	}
 	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(statErr) {
 		t.Fatalf("state.json must not be created during preflight: %v", statErr)

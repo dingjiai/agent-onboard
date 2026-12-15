@@ -60,7 +60,7 @@ func (r *Runner) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) str
 	if override := agent.ResolveConfigHomeOverride(r.AgentHomes, r.AgentHomeRoot, primary.Meta().ID); override != "" {
 		return override
 	}
-	deps := r.agentRuntimeDeps(primary, nil, nil, r.resolvedTargetOS(nil), nil)
+	deps := r.agentRuntimeDeps(primary, nil, nil, r.resolvedTargetOS(nil), nil, false)
 	if home, err := primary.ConfigHome(deps); err == nil {
 		return home
 	}
@@ -225,7 +225,7 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 		wg.Add(1)
 		go func(idx int, adapter agent.Adapter) {
 			defer wg.Done()
-			deps := r.agentRuntimeDeps(adapter, dOpts.HTTPClient, proxyPtr, rep.OS.GOOS, &dOpts)
+			deps := r.agentRuntimeDeps(adapter, dOpts.HTTPClient, proxyPtr, rep.OS.GOOS, &dOpts, preflight)
 			var (
 				unwritable string
 				cfgHome    string
@@ -520,7 +520,7 @@ func (r *Runner) collectBundleSecurityRules(targetAdapter agent.Adapter) (homes,
 			}
 			continue
 		}
-		deps := r.agentRuntimeDeps(a, nil, nil, r.resolvedTargetOS(nil), nil)
+		deps := r.agentRuntimeDeps(a, nil, nil, r.resolvedTargetOS(nil), nil, false)
 		if home, err := a.ConfigHome(deps); err == nil {
 			addUnique(&homes, seenHome, home)
 		}

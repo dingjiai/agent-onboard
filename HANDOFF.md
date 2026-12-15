@@ -1,6 +1,6 @@
 # agent-onboard 工程交接
 
-**2026-12-15：作者负责第三阶段 Windows VM 验收（固定 `3399428`，待回传结果），开发线并行推进[第四阶段 4A](docs/engineering-roadmap.md#4a-npm-助手安装信息)。** 第二阶段 2B 已于 `e0b37bf`、`1015989`（`v0.2.16`）收尾，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
+**2026-12-16：第一至第四阶段核心逻辑收口（含 4A `40ca307`、4B `d69b9c1` + 4B/4C 收尾、1～3 阶段审计修补 `d1ea9b3`、Windows 终端 stdin 修复 `f2bf394`），下一步推进[第五阶段](docs/engineering-roadmap.md#5-配置登录与启动)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机交互与交付脚本（含第三阶段卸载实测与 WebView2 冒烟）收拢至干净可回滚 Windows 沙盒/VM 集中验收，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
 - **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
 - **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
 
@@ -10,7 +10,7 @@
 
 新会话可以直接从这句话开始：
 
-> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对 4A 工作区、提交状态和第三阶段反馈。4A 收尾后再从 GUI、CLI 各追一次单项调用（4B）。不接管作者的 VM，不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
+> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对工作区和提交状态，继续按[第五阶段](docs/engineering-roadmap.md#5-配置登录与启动)取证验证保存、登录切换/回滚与启动边界。不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
 
 ## 开机或换电脑后，先确认拿到了哪一版
 
@@ -36,6 +36,11 @@ git diff --stat HEAD
 | `e0b37bf`、`1015989` | 2B 收尾（`v0.2.16`）：拦截外部非 npm 接管与单项副本漂移，记录 Windows 10 VM 复验及交付脚本 10/10。 |
 | `436150d` | 3A（精简后净增约 90 行生产代码）：移除无快照外部盲探，GUI `inventory_id`、CLI 菜单与确认提示、`setup` 锁内复核绑定同一卸载副本。 |
 | `d0e34e1` | 3B（精简后净增 115 行生产代码）：本体独立自卸载（含已装 `bin` 与外部独立单文件 EXE），脱离全量清理与配置还原，解除有组件在机拦截。 |
+| `3399428` | 3C：退役 `--all`/`--force` 批量清理与连带配置还原，测试清场改由隔离目录或快照负责。 |
+| `40ca307` | 4A：Codex / Claude npm 助手包名、命令、托管目录与 `catalog` 共用编译期常量。 |
+| `d69b9c1` | 4B 前半：安装预检收窄到显式目标并跳过配置目录可写检查与 `Doctor` 侧配置快照读取。 |
+| `f2bf394` | 启动修复：Windows `CREATE_NEW_CONSOLE` 改直调 `CreateProcess` 避免绑定 NUL stdin 导致新终端 EOF 闪退。 |
+| `d1ea9b3` | 1～3 阶段审计修补（独立子代理复审通过）：CLI 升级菜单过滤外部非 npm 组件、GUI 本体下载超时拆为 5 分钟且只读目录不亮假下载按钮、修复 `updates_only` 切片浅拷贝污染、托管 Node 已最新短路跳过与接管路径/版本规范化。 |
 
 **Git 带走的是源码、测试和文档。** 上一台电脑的 Hyper-V 虚拟机、ISO、建机脚本、虚拟硬盘和本地构建产物不在仓库内。不要依赖旧机器的盘符、权限、聊天附件或临时脚本，也不要复制真实用户配置和凭据。若从离线 Git 包克隆，先核对 `origin` 是否仍指向本地文件。
 

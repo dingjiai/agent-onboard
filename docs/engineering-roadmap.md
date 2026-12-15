@@ -207,7 +207,19 @@
 - **复现**：隔离环境用 Go `-overlay` 和现有模拟服务，仅将组件目录的 Codex CLI 包名改为 `@example/ao-4a`。基线 6 项通过；改后概览请求 `/@example/ao-4a/latest`，概览测试失败，模拟新装与托管更新仍分别执行 `@openai/codex` 和 `@openai/codex@0.119.0`，两项测试仍通过。不是现有版本已装错包。
 - **收敛**：[组件目录](../internal/catalog/catalog.go)的名称、命令、npm 包名、托管目录与 [Codex](../internal/agents/codex/adapter.go)、[Claude](../internal/agents/claude/adapter.go) 共用编译期常量。[概览探测](../internal/inspect/probe.go)、查新和外部卸载读组件；安装、更新、启动读 `npmSpec` 或 `Meta`。不合并结构体，不给高频 `Meta()` 增加目录查询或切片复制。适配器测试对照组件包名、更新元数据和实际安装参数。
 - **保留差异**：平台与依赖仍按组件和目标配方过滤。Codex CLI 要求 Node ≥18，Claude Code ≥22；Claude 检测标签仍为 `Claude Code CLI`。Codex App 虽共享账号，但仅走 Windows Store/MSIX，不要求 Node；Antigravity 用原生二进制。协议、配置、别名、旧目录兼容和卸载逻辑均不变。
-- **验证与回退**：Windows amd64，Go 1.27.4，隔离环境 `go vet ./...`、`go test -count=1 -timeout=120s ./...`（32 包）通过；Linux、macOS 目标对上述三个包交叉 vet 通过，未做实机或交付验收。可单独撤回这组常量引用与测试，无状态迁移。下一步 4B：先量出同一单项操作在 GUI、CLI 实际触发的探测与写入，再判断是否需要改回调。
+- **验证与回退**：Windows amd64，Go 1.27.4，隔离环境 `go vet ./...`、`go test -count=1 -timeout=120s ./...`（32 包）通过；Linux、macOS 目标对上述三个包交叉 vet 通过，未做实机或交付验收。可单独撤回这组常量引用与测试，无状态迁移。
+
+#### 4B、4C 实施与验证记录
+
+**2026-12-16 · 基于 `40ca307` → `d69b9c1` → `f2bf394` → `d1ea9b3` + 4B/4C 收口。**
+
+- **4B（缩小单次调用职责与写入）**：`d69b9c1` 将安装预检收窄至显式单目标；本轮补齐 `RuntimeDeps.SkipConfigRead` 使 `Codex`/`Claude`/`Antigravity` 在预检期真正实现零配置读取，将 `setup.Runner` 上的 `PreflightFn` 与 `DoctorFn` 合并为单一受限回调 `PreflightFn(ctx, targetID, verbose)`（移除 `DoctorFn`，`Engine` 零新增字段），并去掉 `agent/npm.go` 与 `setup/install.go` 重复的中间 `state.Save` 落盘。
+- **4C（区分程序已安装与记录已保存、保持外部 Store 原归属）**：
+  1. 升级用户原本自行安装的微软商店应用（`codex-app`、`wt`，即操作前 `Installed && !Managed`）时，不再写入托管标记，**保持“电脑原有”归属不变**；仅新装或升级已有托管副本时写入托管记录（升级复用 `afterPr.Location` 避免第三次 Appx 探测）。
+  2. 统一在 [runtime_common.go](../internal/install/runtime_common.go) 提供 `StateSaveAfterInstallErr`，覆盖 Store（含实装 MSIX 与托管升级）、npm（新装、接管与热更新）、便携运行时（Node/Git/Pwsh）与 Antigravity CLI 的最终 `state.Save` 失败路径，移除 [store.go](../internal/setup/store.go) 的静默吞错；最终写盘失败一律返回诚实的 `*ui.UserError`，不报完整成功，重试时先复核已装版本并跳过重装。
+  3. 保留失败路径上的最佳努力恢复检查点（[npm.go](../internal/install/npm.go#L353)、[runtime_common.go](../internal/install/runtime_common.go#L191)），与最终状态提交清晰区分。
+- **附：1～3 阶段审计修补（`d1ea9b3`）与启动修复（`f2bf394`）**：`d1ea9b3` 修复了 CLI 升级菜单漏滤外部非 npm 组件、GUI 本体下载 30s 超时与只读目录假下载按钮、`updates_only` 原地污染 `updateBase.Targets` 切片、托管 Node 已最新未短路跳过与接管路径/版本规范化；`f2bf394` 修复 Windows `CREATE_NEW_CONSOLE` 绑定 NUL stdin 导致新终端立即 EOF。
+- **验证与回退**：Windows amd64 隔离环境 `gofmt -l .`、`git diff --check`、`go vet ./...`、Linux/macOS 交叉 vet 及隔离包回归（含 AST 架构与 Engine 棘轮）通过；未做真机 Windows 沙盒/VM 交付与 WebView2 实测（收拢至后期集中验收）。无状态格式迁移、无新依赖，可按提交独立回退。下一步推进[第五阶段 5A](#5-配置登录与启动)。
 
 ### 5. 配置、登录与启动
 

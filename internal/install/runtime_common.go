@@ -205,9 +205,20 @@ func recordRuntimeInstallAndPath(reg runtimeRegistration) error {
 		reg.State.AddRuntimePathEntry(reg.RuntimeID, reg.PathDir)
 		if reg.AppHome != "" {
 			if err := state.Save(reg.AppHome, reg.State); err != nil {
-				return fmt.Errorf(i18n.T("保存 %s 安装状态失败：%w", "failed to save %s installation state: %w"), reg.Label, err)
+				return StateSaveAfterInstallErr(reg.Label, err)
 			}
 		}
 	}
 	return nil
+}
+
+// StateSaveAfterInstallErr returns an honest partial-success error when a program
+// finished installing or updating, but persisting state.json failed.
+func StateSaveAfterInstallErr(displayName string, err error) *ui.UserError {
+	return &ui.UserError{
+		Title: i18n.Tf("%s 已安装完成，但保存托管记录失败", "%s was installed, but saving its state record failed", displayName),
+		Cause: i18n.Tf("程序本身已安装或更新成功，但写入 state.json 失败（%v）。程序可正常使用，但工具可能无法将其识别为托管安装。", "The program was installed or updated, but writing state.json failed (%v). The program is usable, though this tool may not recognize it as a managed installation.", err),
+		Fix:   []string{i18n.T("请检查应用数据目录权限或磁盘空间。", "Check permissions and free disk space for the app data directory.")},
+		Err:   err,
+	}
 }

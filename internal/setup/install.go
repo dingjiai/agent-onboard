@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,8 +74,7 @@ type Runner struct {
 	// Narrow coordinator hooks (avoiding sibling package imports).
 	WithLock         func(fn func() error) error
 	EmitProxyOnce    func(netutil.ProxyConfig)
-	PreflightFn      func(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error)
-	DoctorFn         func(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error)
+	PreflightFn      func(ctx context.Context, agentID string, verbose bool) (*detect.Report, map[string]*agent.DetectResult, error)
 	ProbeComponentFn func(ctx context.Context, componentID string) ComponentProbe
 }
 
@@ -275,13 +275,14 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 			_, err := r.installAntigravityCLILocked(ctx)
 			return err
 		}
+		if r.PreflightFn == nil {
+			return errors.New("preflight callback not configured")
+		}
 		var dets map[string]*agent.DetectResult
 		var err error
-		if r.DoctorFn != nil {
-			rep, dets, err = r.DoctorFn(ctx, adapter.Meta().ID)
-			if err != nil {
-				return err
-			}
+		rep, dets, err = r.PreflightFn(ctx, adapter.Meta().ID, true)
+		if err != nil {
+			return err
 		}
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
 			manageNodeDep:       true,
@@ -591,10 +592,6 @@ func (r *Runner) installNpmTargetLocked(
 				tg.ConfigHome = cfgHome
 			}
 		}
-		st.MarkTargetStep(meta.ID, "install")
-		if err := state.Save(r.AppHome, st); err != nil {
-			return rep, det, "", false, err
-		}
 		r.UI.OK(meta.DisplayName + i18n.T(" 安装并自检通过", " installed and verified"))
 
 		expectedBinDir := tg.InstallDir
@@ -648,6 +645,9 @@ func (r *Runner) installNpmTargetLocked(
 	st.MarkStep("install")
 	st.MarkTargetStep(meta.ID, "install")
 	if err := state.Save(r.AppHome, st); err != nil {
+		if needInstall {
+			return rep, det, "", false, install.StateSaveAfterInstallErr(meta.DisplayName, err)
+		}
 		return rep, det, "", false, err
 	}
 

@@ -420,7 +420,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 		if appHome != "" {
 			if err := state.Save(appHome, n.State); err != nil {
-				return fmt.Errorf(i18n.T("保存 %s 安装状态失败：%w", "failed to save %s installation state: %w"), label, err)
+				return StateSaveAfterInstallErr(label, err)
 			}
 		}
 	}

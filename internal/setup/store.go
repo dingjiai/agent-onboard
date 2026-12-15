@@ -25,6 +25,16 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 	}
 	displayName := spec.DisplayName
 
+	var beforePr ComponentProbe
+	var installedVer string
+	if r.ProbeComponentFn != nil {
+		beforePr = r.ProbeComponentFn(ctx, componentID)
+		if beforePr.Installed {
+			installedVer = strings.TrimSpace(beforePr.Version)
+		}
+	}
+	wasExternal := beforePr.Installed && !beforePr.Managed
+
 	var customFn func(context.Context) (string, string, error)
 	if r.StoreAppInstallerFn != nil {
 		customFn = func(ctx context.Context) (string, string, error) {
@@ -38,22 +48,20 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		if err != nil {
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: err.Error()}, err
 		}
-		r.recordManagedStoreApp(ctx, componentID, channel)
+		if !wasExternal {
+			if saveErr := r.recordManagedStoreApp(ctx, componentID, channel, ""); saveErr != nil {
+				if r.UI != nil {
+					r.UI.Warn(saveErr.Error())
+				}
+				return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: channel, Detail: saveErr.Error()}, saveErr
+			}
+		}
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: channel, Detail: detail}, nil
 	}
 
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	dlClient := r.httpClientFor(0, proxyCfg)
-
-	var beforePr ComponentProbe
-	var installedVer string
-	if r.ProbeComponentFn != nil {
-		beforePr = r.ProbeComponentFn(ctx, componentID)
-		if beforePr.Installed {
-			installedVer = strings.TrimSpace(beforePr.Version)
-		}
-	}
 
 	base := msstore.StoreAppInstaller{
 		AppHome: r.AppHome, TargetOS: r.targetOS(nil), TargetArch: r.targetArch(),
@@ -108,8 +116,10 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 		r.UI.OK(displayName + ": " + res.Detail)
 		return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Skipped: true, Channel: string(res.Channel), Detail: res.Detail}, nil
 	}
+	var afterLoc string
 	if installedVer != "" && r.ProbeComponentFn != nil {
 		afterPr := r.ProbeComponentFn(ctx, componentID)
+		afterLoc = afterPr.Location
 		afterVer := strings.TrimSpace(afterPr.Version)
 		archUpgraded := catalog.IsUpdateAvailable(installedVer, afterVer)
 		bundleUpgraded := strings.TrimSpace(beforePr.BundleVersion) != "" &&
@@ -128,8 +138,17 @@ func (r *Runner) installStoreAppComponent(ctx context.Context, componentID strin
 			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: string(res.Channel), Detail: ue.Error()}, ue
 		}
 	}
-	r.recordManagedStoreApp(ctx, componentID, string(res.Channel))
-	r.UI.OK(res.Detail)
+	if !wasExternal {
+		if saveErr := r.recordManagedStoreApp(ctx, componentID, string(res.Channel), afterLoc); saveErr != nil {
+			if r.UI != nil {
+				r.UI.Warn(saveErr.Error())
+			}
+			return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: false, Channel: string(res.Channel), Detail: saveErr.Error()}, saveErr
+		}
+	}
+	if r.UI != nil {
+		r.UI.OK(res.Detail)
+	}
 	return ComponentInstallResult{ID: componentID, DisplayName: displayName, Success: true, Channel: string(res.Channel), Detail: res.Detail}, nil
 }
 
@@ -164,28 +183,30 @@ func isSafeStoreAppxPackageName(componentID, pkgName string) bool {
 	}
 }
 
-func (r *Runner) recordManagedStoreApp(ctx context.Context, componentID, channel string) {
+func (r *Runner) recordManagedStoreApp(ctx context.Context, componentID, channel, probedLocation string) error {
 	if strings.TrimSpace(r.AppHome) == "" {
-		return
+		return nil
 	}
 	spec, ok := catalog.GetComponent(componentID)
 	if !ok {
-		return
+		return nil
 	}
 	pkgName := spec.AppxPackageName
-	if r.ProbeComponentFn != nil {
+	loc := strings.TrimSpace(probedLocation)
+	if loc == "" && r.ProbeComponentFn != nil {
 		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
-			if detectedPkg := extractStorePackageName(pr.Location); detectedPkg != "" && isSafeStoreAppxPackageName(componentID, detectedPkg) {
-				pkgName = detectedPkg
-			}
+			loc = pr.Location
 		}
 	}
+	if detectedPkg := extractStorePackageName(loc); detectedPkg != "" && isSafeStoreAppxPackageName(componentID, detectedPkg) {
+		pkgName = detectedPkg
+	}
 	if !isSafeStoreAppxPackageName(componentID, pkgName) {
-		return
+		return nil
 	}
 	st, err := r.loadOrRecoverState()
-	if err != nil || st == nil {
-		return
+	if err != nil {
+		return install.StateSaveAfterInstallErr(spec.DisplayName, err)
 	}
 	now := time.Now().UTC()
 	if r.NowFn != nil {
@@ -217,7 +238,10 @@ func (r *Runner) recordManagedStoreApp(ctx context.Context, componentID, channel
 			rt.InstalledAt = now
 		}
 	}
-	_ = state.Save(r.AppHome, st)
+	if err := state.Save(r.AppHome, st); err != nil {
+		return install.StateSaveAfterInstallErr(spec.DisplayName, err)
+	}
+	return nil
 }
 
 func buildRemoveStoreAppxCommand(pkgName string) string {

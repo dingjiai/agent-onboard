@@ -545,11 +545,11 @@ func (e *Engine) setupRunner() *setup.Runner {
 		DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn,
 		DeferredSelfDeleteFn: e.DeferredSelfDeleteFn, CodexAppInstallerFn: e.CodexAppInstallerFn, StoreAppInstallerFn: e.StoreAppInstallerFn,
 		WithLock: e.withInstanceLock, EmitProxyOnce: e.emitProxyNoticeOnce,
-		PreflightFn: func(ctx context.Context, id string) (*detect.Report, map[string]*agent.DetectResult, error) {
+		PreflightFn: func(ctx context.Context, id string, verbose bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+			if verbose {
+				return e.inspectRunner().RunInstallPreflight(ctx, id)
+			}
 			return e.inspectRunner().CollectInstallPreflight(ctx, id)
-		},
-		DoctorFn: func(ctx context.Context, id string) (*detect.Report, map[string]*agent.DetectResult, error) {
-			return e.inspectRunner().RunInstallPreflight(ctx, id)
 		},
 		ProbeComponentFn: func(ctx context.Context, id string) setup.ComponentProbe {
 			pr := e.inspectRunner().ProbeComponent(ctx, id)

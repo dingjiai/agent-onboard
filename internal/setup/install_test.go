@@ -3,10 +3,13 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +39,7 @@ func TestExplicitSelectionDoesNotRestoreMissingNode(t *testing.T) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.200.0"}`)), Request: req}, nil
 		})},
 		ProbeComponentFn: func(context.Context, string) ComponentProbe { return ComponentProbe{} },
-		PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+		PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 			return &detect.Report{}, nil, nil
 		},
 	}
@@ -97,7 +100,7 @@ func TestNodeUpdateDoesNotReplaceAnotherCopy(t *testing.T) {
 					}
 					return ComponentProbe{Installed: true, Managed: true, Location: cli, Version: "0.170.0"}
 				},
-				PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+				PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 					report := &detect.Report{NodeFound: true, NodePath: node.Location, NodeVersion: node.Version}
 					return report, map[string]*agent.DetectResult{
 						catalog.ComponentCodexCLI: {Installed: true, Location: cli, Version: "0.170.0"},
@@ -163,7 +166,7 @@ func TestExternalNpmRejectionDoesNotTouchNodeOrPath(t *testing.T) {
 					return "", context.Canceled
 				},
 				ProbeComponentFn: func(context.Context, string) ComponentProbe { return ComponentProbe{} },
-				PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+				PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 					return rep, map[string]*agent.DetectResult{
 						catalog.ComponentCodexCLI: {Installed: true, Location: extCLI, Version: "0.1.0"},
 					}, nil
@@ -245,7 +248,7 @@ func TestRunInstallComponentsPassesExplicitTargetToPreflight(t *testing.T) {
 		TargetArch: "amd64",
 		UI:         ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
 		Registry:   agent.NewRegistry(codex.NewCLI(), claude.NewCLI()),
-		PreflightFn: func(_ context.Context, targetID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+		PreflightFn: func(_ context.Context, targetID string, _ bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 			seenTargets = append(seenTargets, targetID)
 			return &detect.Report{
 				OS:    detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
@@ -345,7 +348,7 @@ func TestTakeoverCopyVerificationNormalizesVersionAndWindowsPath(t *testing.T) {
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"0.1.0"}`)), Request: req}, nil
 		})},
-		PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+		PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
 			return &detect.Report{
 				OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
 				NodeFound:   true,
@@ -369,4 +372,141 @@ func TestTakeoverCopyVerificationNormalizesVersionAndWindowsPath(t *testing.T) {
 	if _, err := runner.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI, `C:\OtherTools\codex.cmd`, "0.1.0"); err == nil || !strings.Contains(err.Error(), "组件状态已变化") {
 		t.Fatalf("expected mismatched path to be rejected, got %v", err)
 	}
+}
+
+func TestRunInstallPreflightSingleCallbackAndSaveFailureHonesty(t *testing.T) {
+	t.Run("CLI and component paths share single scoped PreflightFn with verbose flag", func(t *testing.T) {
+		type call struct {
+			id      string
+			verbose bool
+		}
+		var calls []call
+		runner := &Runner{
+			AppHome:    t.TempDir(),
+			TargetOS:   "windows",
+			TargetArch: "amd64",
+			UI:         ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:   agent.NewRegistry(codex.NewCLI()),
+			PreflightFn: func(_ context.Context, targetID string, verbose bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+				calls = append(calls, call{id: targetID, verbose: verbose})
+				return &detect.Report{
+					OS:    detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+					Items: []detect.CheckItem{{Name: "disk", Status: detect.StatusFail, Blocking: true, Detail: "low disk"}},
+				}, map[string]*agent.DetectResult{}, errors.New("blocked")
+			},
+		}
+		if _, err := runner.RunInstallWithOptions(context.Background(), codex.NewCLI()); err == nil {
+			t.Fatal("expected RunInstallWithOptions preflight error")
+		}
+		if _, err := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentCodexCLI); err == nil {
+			t.Fatal("expected RunInstallSingleComponent preflight error")
+		}
+		want := []call{{id: catalog.ComponentCodexCLI, verbose: true}, {id: catalog.ComponentCodexCLI, verbose: false}}
+		if len(calls) != len(want) || calls[0] != want[0] || calls[1] != want[1] {
+			t.Fatalf("PreflightFn calls = %+v, want %+v", calls, want)
+		}
+	})
+
+	t.Run("real npm adapter reports partial success when state.Save fails, then retry skips reinstall", func(t *testing.T) {
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		fakeBinDir := filepath.Join(root, "fake-npm")
+		if err := os.MkdirAll(fakeBinDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		npmName := "npm"
+		shimName := "codex"
+		managedDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+		managedBinDir := filepath.Join(managedDir, "bin")
+		if runtime.GOOS == "windows" {
+			npmName = "npm.cmd"
+			shimName = "codex.cmd"
+			managedBinDir = managedDir
+		}
+		if err := os.WriteFile(filepath.Join(fakeBinDir, npmName), []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		stateBlocker := filepath.Join(appHome, "state.json")
+		managedBin := filepath.Join(managedBinDir, shimName)
+		var npmInstallCalls int
+		var installedOnDisk bool
+		runner := &Runner{
+			AppHome:       appHome,
+			TargetOS:      runtime.GOOS,
+			TargetArch:    runtime.GOARCH,
+			UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:      agent.NewRegistry(codex.NewCLI()),
+			PathStore:     &memSetupPathStore{},
+			ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			NpmRegistry:   "https://npm.test/",
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"0.200.0"}`)), Request: req}, nil
+			})},
+			CmdRunner: func(_ context.Context, name string, args []string, _ []string) (string, error) {
+				if slices.Contains(args, "install") {
+					npmInstallCalls++
+					if err := os.MkdirAll(managedBinDir, 0o755); err != nil {
+						return "", err
+					}
+					if err := os.WriteFile(managedBin, []byte("@echo off\r\necho codex-cli 0.200.0\r\n"), 0o755); err != nil {
+						return "", err
+					}
+					installedOnDisk = true
+					return "added 1 package", nil
+				}
+				if slices.Contains(args, "--version") {
+					// Block state.json right after binary verification succeeds.
+					if err := os.MkdirAll(stateBlocker, 0o755); err != nil {
+						return "", err
+					}
+					return "codex-cli 0.200.0", nil
+				}
+				return "", nil
+			},
+			ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+				if id == catalog.ComponentCodexCLI && installedOnDisk {
+					return ComponentProbe{Installed: true, Managed: true, Version: "0.200.0", Location: managedBin}
+				}
+				return ComponentProbe{}
+			},
+			PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+				det := &agent.DetectResult{TargetID: catalog.ComponentCodexCLI, NeedsInstall: true}
+				if installedOnDisk {
+					det = &agent.DetectResult{TargetID: catalog.ComponentCodexCLI, Installed: true, Managed: true, Version: "0.200.0", Location: managedBin}
+				}
+				return &detect.Report{
+					OS:          detect.OSInfo{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Supported: true},
+					NodeFound:   true,
+					NodeVersion: "v22.14.0",
+					NodePath:    filepath.Join(fakeBinDir, "node"),
+				}, map[string]*agent.DetectResult{catalog.ComponentCodexCLI: det}, nil
+			},
+		}
+
+		res, err := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentCodexCLI)
+		if err == nil || len(res.Results) != 1 || res.Results[0].Success {
+			t.Fatalf("expected partial-success error when state.Save fails on real npm install, res=%+v err=%v", res, err)
+		}
+		var ue *ui.UserError
+		if !errors.As(err, &ue) || (!strings.Contains(ue.Title, "已安装完成") && !strings.Contains(ue.Title, "was installed")) {
+			t.Fatalf("expected UserError distinguishing installed binary from state save error, got %T: %v", err, err)
+		}
+		if npmInstallCalls != 1 {
+			t.Fatalf("expected 1 npm install call, got %d", npmInstallCalls)
+		}
+
+		// Unblock state.json and retry: must detect already-installed latest copy and skip reinstall.
+		if err := os.RemoveAll(stateBlocker); err != nil {
+			t.Fatal(err)
+		}
+		retryRes, retryErr := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentCodexCLI)
+		if retryErr != nil || len(retryRes.Results) != 1 || !retryRes.Results[0].Success || !retryRes.Results[0].Skipped {
+			t.Fatalf("expected retry to skip already-latest managed npm CLI, res=%+v err=%v", retryRes, retryErr)
+		}
+		if npmInstallCalls != 1 {
+			t.Fatalf("retry must not re-run npm install, got %d total calls", npmInstallCalls)
+		}
+	})
 }

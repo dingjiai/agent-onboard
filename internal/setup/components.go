@@ -97,12 +97,12 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 		var hostRep *detect.Report
 		var allDets map[string]*agent.DetectResult
 
-		ensureDoctor := func(targetID string) (*detect.Report, *agent.DetectResult, error) {
+		ensurePreflight := func(targetID string) (*detect.Report, *agent.DetectResult, error) {
 			if hostRep == nil || allDets[targetID] == nil {
 				if r.PreflightFn == nil {
 					return nil, nil, errors.New("preflight callback not configured")
 				}
-				rep, dets, err := r.PreflightFn(ctx, targetID)
+				rep, dets, err := r.PreflightFn(ctx, targetID, false)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -130,7 +130,7 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			res, updatedRep, updatedDet, err := r.installComponentLocked(ctx, id, policy, ensureDoctor)
+			res, updatedRep, updatedDet, err := r.installComponentLocked(ctx, id, policy, ensurePreflight)
 			if updatedRep != nil {
 				hostRep = updatedRep
 			}
@@ -155,7 +155,7 @@ func (r *Runner) installComponentLocked(
 	ctx context.Context,
 	id string,
 	policy npmInstallPolicy,
-	ensureDoctor func(targetID string) (*detect.Report, *agent.DetectResult, error),
+	ensurePreflight func(targetID string) (*detect.Report, *agent.DetectResult, error),
 ) (ComponentInstallResult, *detect.Report, *agent.DetectResult, error) {
 	if spec, ok := catalog.GetComponent(id); ok {
 		switch spec.Driver {
@@ -183,7 +183,7 @@ func (r *Runner) installComponentLocked(
 		return ComponentInstallResult{ID: id, DisplayName: id, Success: false, Detail: i18n.T("不支持的组件标识", "Unsupported component ID")}, nil, nil, err
 	}
 
-	rep, det, dErr := ensureDoctor(adapter.Meta().ID)
+	rep, det, dErr := ensurePreflight(adapter.Meta().ID)
 	if dErr != nil {
 		return ComponentInstallResult{ID: id, DisplayName: adapter.Meta().DisplayName, Success: false, Detail: dErr.Error()}, nil, nil, dErr
 	}

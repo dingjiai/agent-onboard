@@ -225,7 +225,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 		st.AddTargetPathEntry(catalog.ComponentAntigravityCLI, managedDir)
 		st.MarkTargetStep(catalog.ComponentAntigravityCLI, "install")
 		if err := state.Save(opts.AppHome, st); err != nil {
-			return nil, err
+			return nil, StateSaveAfterInstallErr("Antigravity CLI", err)
 		}
 	}
 	return &AntigravityInstallResult{Version: manifest.Version, InstallDir: managedDir, BinaryPath: binPath}, nil

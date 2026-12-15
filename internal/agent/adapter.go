@@ -64,6 +64,7 @@ type RuntimeDeps struct {
 	LookToolFn           func(ctx context.Context, name string, extraDirs []string, versionArg string) (string, string, bool)
 	LookupEnv            func(name string) string
 	ConfigWriterOverride config.Writer
+	SkipConfigRead       bool
 }
 
 // ConfigSnapshot caches read-only configuration metadata gathered during detection

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -125,7 +127,7 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 		}
 	})
 
-	t.Run("Succeeds and records managed state when arch version advances", func(t *testing.T) {
+	t.Run("Succeeds and preserves unmanaged ownership when upgrading external install", func(t *testing.T) {
 		t.Setenv("AGENT_ONBOARD_CODEX_APP_URL", srv.URL+"/codex.msix")
 		appHome := t.TempDir()
 		var out bytes.Buffer
@@ -142,9 +144,9 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 			ProbeComponentFn: func(context.Context, string) ComponentProbe {
 				probeCalls++
 				if probeCalls == 1 {
-					return ComponentProbe{Installed: true, Version: "26.1209.2770.0"}
+					return ComponentProbe{Installed: true, Managed: false, Version: "26.1209.2770.0"}
 				}
-				return ComponentProbe{Installed: true, Version: "26.1209.4107.0"}
+				return ComponentProbe{Installed: true, Managed: false, Version: "26.1209.4107.0"}
 			},
 		}
 
@@ -152,13 +154,12 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 		if err != nil || !res.Success {
 			t.Fatalf("expected upgrade success when arch version advances, got res=%+v err=%v", res, err)
 		}
-		st, loadErr := state.Load(appHome, r.Version)
-		if loadErr != nil || !st.HasManagedTarget(catalog.ComponentCodexApp) {
-			t.Fatalf("expected codex-app recorded as managed in state.json, err=%v st=%+v", loadErr, st)
+		if st, loadErr := state.LoadReadOnly(appHome, r.Version); loadErr == nil && st.HasManagedTarget(catalog.ComponentCodexApp) {
+			t.Fatalf("upgrading external codex-app must preserve unmanaged ownership, got st=%+v", st)
 		}
 	})
 
-	t.Run("Succeeds and records managed state when bundle version advances", func(t *testing.T) {
+	t.Run("Succeeds and keeps managed state when upgrading managed install via bundle version", func(t *testing.T) {
 		t.Setenv("AGENT_ONBOARD_CODEX_APP_URL", srv.URL+"/codex.msix")
 		appHome := t.TempDir()
 		var out bytes.Buffer
@@ -175,9 +176,9 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 			ProbeComponentFn: func(context.Context, string) ComponentProbe {
 				probeCalls++
 				if probeCalls == 1 {
-					return ComponentProbe{Installed: true, Version: "1.22.10352.0", BundleVersion: "2026.100.1.0"}
+					return ComponentProbe{Installed: true, Managed: true, Version: "1.22.10352.0", BundleVersion: "2026.100.1.0"}
 				}
-				return ComponentProbe{Installed: true, Version: "1.22.10352.0", BundleVersion: "2026.215.100.0"}
+				return ComponentProbe{Installed: true, Managed: true, Version: "1.22.10352.0", BundleVersion: "2026.215.100.0"}
 			},
 		}
 
@@ -187,7 +188,7 @@ func TestInstallStoreAppComponentPostUpgradeVersionVerification(t *testing.T) {
 		}
 		st, loadErr := state.Load(appHome, r.Version)
 		if loadErr != nil || !st.HasManagedTarget(catalog.ComponentCodexApp) {
-			t.Fatalf("expected codex-app recorded as managed in state.json, err=%v st=%+v", loadErr, st)
+			t.Fatalf("expected managed codex-app recorded in state.json, err=%v st=%+v", loadErr, st)
 		}
 	})
 }
@@ -235,4 +236,156 @@ func TestInstallStoreAppComponentElevationCanceledReturnsFriendlyErrorAndLeavesU
 	if st, loadErr := state.Load(appHome, r.Version); loadErr == nil && st.HasManagedTarget(catalog.ComponentCodexApp) {
 		t.Fatalf("UAC-canceled install must NOT mark codex-app as managed in state.json")
 	}
+}
+
+func TestInstallStoreAppStateSaveFailureReportsPartialSuccessAndRetrySkips(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+
+	t.Run("fresh install fails honestly when state.json save fails, then retry skips without reinstall", func(t *testing.T) {
+		t.Setenv("AGENT_ONBOARD_CODEX_APP_URL", "")
+		root := t.TempDir()
+		// Block state.json creation by making AppHome a regular file.
+		blockedHome := filepath.Join(root, "blocked-home")
+		if err := os.WriteFile(blockedHome, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var installed bool
+		var installCalls int
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			AppHome:       blockedHome,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			ProxyOverride: &direct,
+			StoreAppInstallerFn: func(context.Context, string) (string, string, error) {
+				installCalls++
+				installed = true
+				return "openai-cdn", "installed 26.1209.4107.0", nil
+			},
+			ProbeComponentFn: func(context.Context, string) ComponentProbe {
+				if !installed {
+					return ComponentProbe{}
+				}
+				return ComponentProbe{Installed: true, Managed: false, Version: "26.1209.4107.0"}
+			},
+		}
+
+		res, err := r.installStoreAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if err == nil || res.Success {
+			t.Fatalf("expected partial-success error when state.Save fails, got res=%+v err=%v", res, err)
+		}
+		var ue *ui.UserError
+		if !errors.As(err, &ue) || (!strings.Contains(ue.Title, "已安装完成") && !strings.Contains(ue.Title, "was installed")) {
+			t.Fatalf("expected UserError distinguishing installed app from failed state save, got %v", err)
+		}
+		if installCalls != 1 {
+			t.Fatalf("expected 1 install call, got %d", installCalls)
+		}
+
+		// Retry after AppHome becomes writable, using live Store path pre-check: must NOT reinstall.
+		writableHome := filepath.Join(root, "writable-home")
+		var msixHits, cmdHits int
+		r.AppHome = writableHome
+		r.StoreAppInstallerFn = nil
+		r.CmdRunner = func(context.Context, string, []string, []string) (string, error) {
+			cmdHits++
+			return "", nil
+		}
+		r.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/windows-release.json") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"schemaVersion":1,"packageVersion":"26.1209.4107.0"}`)),
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}
+			if strings.Contains(strings.ToLower(req.URL.Path), ".msix") {
+				msixHits++
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Header: make(http.Header), Request: req}, nil
+		})}
+		retryRes, retryErr := r.installStoreAppComponent(context.Background(), catalog.ComponentCodexApp)
+		if retryErr != nil || !retryRes.Success || !retryRes.Skipped || msixHits != 0 || cmdHits != 0 {
+			t.Fatalf("expected retry to detect already-latest installed app without reinstall, res=%+v err=%v msixHits=%d cmdHits=%d", retryRes, retryErr, msixHits, cmdHits)
+		}
+	})
+
+	t.Run("upgrading external Windows Terminal preserves unmanaged state even if AppHome is unwritable", func(t *testing.T) {
+		root := t.TempDir()
+		blockedHome := filepath.Join(root, "blocked-home")
+		if err := os.WriteFile(blockedHome, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := &Runner{
+			Version:       "0.6.0-test",
+			UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			AppHome:       blockedHome,
+			TargetOS:      "windows",
+			TargetArch:    "amd64",
+			ProxyOverride: &direct,
+			StoreAppInstallerFn: func(context.Context, string) (string, string, error) {
+				return "msstore-fe3", "updated wt", nil
+			},
+			ProbeComponentFn: func(context.Context, string) ComponentProbe {
+				return ComponentProbe{Installed: true, Managed: false, Version: "1.22.10352.0"}
+			},
+		}
+		res, err := r.installStoreAppComponent(context.Background(), catalog.ComponentWT)
+		if err != nil || !res.Success {
+			t.Fatalf("external WT upgrade should not write managed state, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("live Store MSIX path reports partial success when state.json save fails on fresh install and managed upgrade", func(t *testing.T) {
+		msixSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("MOCK_MSIX_PAYLOAD"))
+		}))
+		defer msixSrv.Close()
+		t.Setenv("AGENT_ONBOARD_CODEX_APP_URL", msixSrv.URL+"/codex.msix")
+
+		for _, managedUpgrade := range []bool{false, true} {
+			appHome := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(appHome, "state.json"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var probes int
+			r := &Runner{
+				Version:       "0.6.0-test",
+				UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+				AppHome:       appHome,
+				TargetOS:      "windows",
+				TargetArch:    "amd64",
+				HTTPClient:    msixSrv.Client(),
+				ProxyOverride: &direct,
+				CmdRunner:     func(context.Context, string, []string, []string) (string, error) { return "", nil },
+				ProbeComponentFn: func(context.Context, string) ComponentProbe {
+					probes++
+					if managedUpgrade {
+						if probes == 1 {
+							return ComponentProbe{Installed: true, Managed: true, Version: "26.1209.2770.0"}
+						}
+						return ComponentProbe{Installed: true, Managed: true, Version: "26.1209.4107.0", Location: "Microsoft Store (OpenAI.Codex_26.1209.4107.0_x64__2p2nqsd0c76g0)"}
+					}
+					if probes == 1 {
+						return ComponentProbe{}
+					}
+					return ComponentProbe{Installed: true, Version: "26.1209.4107.0", Location: "Microsoft Store (OpenAI.Codex_26.1209.4107.0_x64__2p2nqsd0c76g0)"}
+				},
+			}
+			res, err := r.installStoreAppComponent(context.Background(), catalog.ComponentCodexApp)
+			if err == nil || res.Success {
+				t.Fatalf("managedUpgrade=%v: expected partial-success error when state.json blocked, res=%+v err=%v", managedUpgrade, res, err)
+			}
+			var ue *ui.UserError
+			if !errors.As(err, &ue) || (!strings.Contains(ue.Title, "已安装完成") && !strings.Contains(ue.Title, "was installed")) {
+				t.Fatalf("managedUpgrade=%v: expected StateSaveAfterInstallErr UserError, got %T: %v", managedUpgrade, err, err)
+			}
+			if managedUpgrade && probes != 2 {
+				t.Fatalf("managed Store upgrade should reuse afterPr.Location without 3rd probe, got %d probes", probes)
+			}
+		}
+	})
 }
