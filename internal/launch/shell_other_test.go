@@ -3,14 +3,18 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/sys/unix"
 )
 
@@ -116,5 +120,92 @@ func TestMapDarwinOsascriptError(t *testing.T) {
 	otherErr := mapDarwinOsascriptError(errors.New("exit status 1"), []byte("syntax error"))
 	if otherErr == nil || !strings.Contains(otherErr.Error(), "syntax error") {
 		t.Fatalf("expected output preserved for non-1743 error, got %v", otherErr)
+	}
+}
+
+func TestRunForegroundWorkspaceEnvDirSignalAndExitCode(t *testing.T) {
+	wsDir := t.TempDir()
+	homeDir := t.TempDir()
+	const secret = "fake-antigravity-token-7b"
+
+	// 1. Success: inherits controlled WorkspaceDir and in-memory MergedEnv without writing shell RC files.
+	var stdout, stderr bytes.Buffer
+	err := runForegroundWorkspace(WorkspaceLaunchRequest{
+		BinaryName:   "agy",
+		WorkspaceDir: wsDir,
+		Args:         []string{"-c", `printf '%s|%s' "$PWD" "$GEMINI_API_KEY"`},
+		MergedEnv: []string{
+			"PATH=/usr/bin:/bin",
+			"HOME=" + homeDir,
+			"GEMINI_API_KEY=" + secret,
+		},
+	}, "/bin/sh", strings.NewReader(""), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runForegroundWorkspace success case failed: %v (stderr=%s)", err, stderr.String())
+	}
+	resolvedWS, _ := filepath.EvalSymlinks(wsDir)
+	if resolvedWS == "" {
+		resolvedWS = wsDir
+	}
+	wantOut := resolvedWS + "|" + secret
+	if stdout.String() != wantOut && stdout.String() != wsDir+"|"+secret {
+		t.Fatalf("foreground output = %q, want %q", stdout.String(), wantOut)
+	}
+	if entries, rErr := os.ReadDir(homeDir); rErr != nil || len(entries) != 0 {
+		t.Fatalf("foreground launch must not write shell config files in HOME, entries=%v err=%v", entries, rErr)
+	}
+
+	// 2. Non-zero exit code is preserved via ui.UserError.ExitCode.
+	err = runForegroundWorkspace(WorkspaceLaunchRequest{
+		BinaryName:   "codex",
+		WorkspaceDir: wsDir,
+		Args:         []string{"-c", "exit 7"},
+		MergedEnv:    []string{"PATH=/usr/bin:/bin"},
+	}, "/bin/sh", strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || ue.ExitCode != 7 {
+		t.Fatalf("expected UserError with ExitCode 7, got %v", err)
+	}
+
+	// 3. Signal termination (SIGINT) reports standard POSIX exit code 130 (128 + SIGINT).
+	err = runForegroundWorkspace(WorkspaceLaunchRequest{
+		BinaryName:   "codex",
+		WorkspaceDir: wsDir,
+		Args:         []string{"-c", "kill -INT $$"},
+		MergedEnv:    []string{"PATH=/usr/bin:/bin"},
+	}, "/bin/sh", strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+	ue = nil
+	if !errors.As(err, &ue) || ue.ExitCode != 130 {
+		t.Fatalf("expected UserError with ExitCode 130 on SIGINT, got %v", err)
+	}
+	if ui.HasForegroundChild() {
+		t.Fatal("foreground child counter must return to zero after exit")
+	}
+
+	// 4. Bare binary name resolves via req.MergedEnv PATH (not only parent process PATH).
+	binDir := t.TempDir()
+	toolPath := filepath.Join(binDir, "ao-fake-cli")
+	if err := os.WriteFile(toolPath, []byte("#!/bin/sh\nprintf 'managed-ok'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	err = runForegroundWorkspace(WorkspaceLaunchRequest{
+		BinaryName:   "ao-fake-cli",
+		WorkspaceDir: wsDir,
+		MergedEnv:    []string{"PATH=" + binDir + ":/usr/bin:/bin"},
+	}, "ao-fake-cli", strings.NewReader(""), &stdout, &bytes.Buffer{})
+	if err != nil || stdout.String() != "managed-ok" {
+		t.Fatalf("expected bare binary resolved from MergedEnv PATH, got out=%q err=%v", stdout.String(), err)
+	}
+
+	// 5. RequireNewWindow fails fast on non-macOS instead of blocking synchronously.
+	if runtime.GOOS != "darwin" {
+		if err := defaultLaunchWorkspace(WorkspaceLaunchRequest{
+			BinaryName:       "codex",
+			BinaryPath:       "/bin/sh",
+			RequireNewWindow: true,
+		}); err == nil {
+			t.Fatal("expected RequireNewWindow=true to fail fast on non-macOS/non-Windows")
+		}
 	}
 }

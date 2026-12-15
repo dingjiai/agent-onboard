@@ -226,3 +226,36 @@ func TestComputeTargetEnvStateThreeStateIronLaw(t *testing.T) {
 		})
 	}
 }
+
+// TestVersionParserIrreducibleSemanticsCounterexamples documents concrete inputs where
+// catalog's strict 3-part SemVer and 4-part Windows/Git version parsers intentionally
+// diverge from Go x/mod/semver and npm engines.node ranges.
+func TestVersionParserIrreducibleSemanticsCounterexamples(t *testing.T) {
+	// 1. Strict 3-part ParseSemVer rejects shorthand (accepted by x/mod/semver), leading zeros,
+	//    and 4-part Windows/MSIX strings.
+	for _, invalid := range []string{"v1", "1.2", "v1.2", "01.2.3", "1.02.3", "1.2.3.4", "2.56.1.windows.2", ">=18.0.0"} {
+		if sv, err := ParseSemVer(invalid); err == nil {
+			t.Fatalf("ParseSemVer(%q) unexpectedly succeeded: %+v", invalid, sv)
+		}
+	}
+
+	// 2. ParseSemVer accepts bare 3-part versions without a leading "v" (rejected by x/mod/semver).
+	if sv, err := ParseSemVer("22.14.0"); err != nil || sv.String() != "22.14.0" {
+		t.Fatalf("ParseSemVer(22.14.0) = (%+v, %v), want 22.14.0", sv, err)
+	}
+
+	// 3. ParseVersion handles 4-part Git for Windows & MSIX versions that pure SemVer cannot represent.
+	gitV, ok := ParseVersion("git version 2.56.1.windows.2")
+	if !ok || !gitV.HasFourth || gitV.Normalized != "2.56.1.2" {
+		t.Fatalf("ParseVersion(git) = (%+v, %v), want 4-part 2.56.1.2", gitV, ok)
+	}
+	msixV, ok := ParseVersion("1.22.10352.0")
+	if !ok || !msixV.HasFourth || msixV.Normalized != "1.22.10352.0" {
+		t.Fatalf("ParseVersion(msix) = (%+v, %v), want 4-part 1.22.10352.0", msixV, ok)
+	}
+	// 4th segment matters: 2.56.1.2 > 2.56.1.1 even though first 3 segments are identical.
+	gitOld, _ := ParseVersion("2.56.1.1")
+	if gitV.Compare(gitOld) <= 0 {
+		t.Fatalf("expected 2.56.1.2 > 2.56.1.1, got cmp=%d", gitV.Compare(gitOld))
+	}
+}

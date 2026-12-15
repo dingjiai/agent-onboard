@@ -89,7 +89,12 @@ calc_sha256() {
 
 TMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t agent-onboard)
 PART_FILE=""
-cleanup() { [ -n "$PART_FILE" ] && rm -f "$PART_FILE"; rm -rf "$TMP_DIR"; }
+RC_TMP_FILE=""
+cleanup() {
+  [ -n "$PART_FILE" ] && rm -f "$PART_FILE"
+  [ -n "$RC_TMP_FILE" ] && rm -f "$RC_TMP_FILE"
+  rm -rf "$TMP_DIR"
+}
 trap cleanup EXIT INT TERM
 
 say "Installing agent-onboard CLI (${PLATFORM})..."
@@ -207,39 +212,89 @@ ESCAPED_DIR=$(printf '%s' "$BIN_DIR" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; 
 FENCE_BEGIN='# >>> agent-onboard >>>'
 FENCE_END='# <<< agent-onboard <<<'
 
+resolve_rc_target() {
+  cur="$1"; hops=0
+  while [ -L "$cur" ] && [ "$hops" -lt 16 ]; do
+    link=$(readlink "$cur" 2>/dev/null || true)
+    [ -n "$link" ] || break
+    case "$link" in /*) cur="$link" ;; *) cur="$(dirname "$cur")/${link}" ;; esac
+    hops=$((hops + 1))
+  done
+  printf '%s' "$cur"
+}
+
 update_rc_file() {
-  rc="$1"
-  if [ -f "$rc" ] && grep -Fqx "$FENCE_BEGIN" "$rc" 2>/dev/null && grep -Fqx "$FENCE_END" "$rc" 2>/dev/null; then
-    existing=$(awk -v b="$FENCE_BEGIN" -v e="$FENCE_END" '
-      $0 == b { inside=1; next } $0 == e { exit }
-      inside && /^export PATH=".*"$/ {
-        s = $0; sub(/^export PATH="/, "", s); sub(/"$/, "", s); sub(/:\$PATH$/, "", s); sub(/:\$\{PATH\}$/, "", s); print s; exit
-      }
-    ' "$rc")
-    case ":${existing}:" in *":${ESCAPED_DIR}:"*) return 0 ;; esac
-    new_inner="${ESCAPED_DIR}${existing:+:${existing}}"
-    AWK_FENCE_LINE="export PATH=\"${new_inner}:\$PATH\"" awk -v b="$FENCE_BEGIN" -v e="$FENCE_END" '
-      $0 == b { print; print ENVIRON["AWK_FENCE_LINE"]; skip=1; next }
-      $0 == e { skip=0; print; next }
-      !skip { print }
-    ' "$rc" > "${TMP_DIR}/rc.tmp"
-    cat "${TMP_DIR}/rc.tmp" > "$rc"
-    rm -f "${TMP_DIR}/rc.tmp"
+  target=$(resolve_rc_target "$1")
+  if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then return 0; fi
+  target_dir=$(dirname "$target")
+  mkdir -p "$target_dir" 2>/dev/null || return 0
+  [ -w "$target_dir" ] || return 0
+  RC_TMP_FILE="${target}.agent-onboard.$$.tmp"
+  was_ro=0; src_file="/dev/null"
+  if [ -f "$target" ]; then
+    cp -p "$target" "$RC_TMP_FILE" 2>/dev/null || : > "$RC_TMP_FILE"
+    if [ ! -w "$RC_TMP_FILE" ]; then was_ro=1; chmod u+w "$RC_TMP_FILE" 2>/dev/null || true; fi
+    src_file="$target"
   else
-    [ -f "$rc" ] && printf '\n' >> "$rc"
-    printf '%s\nexport PATH="%s:$PATH"\n%s\n' "$FENCE_BEGIN" "$ESCAPED_DIR" "$FENCE_END" >> "$rc"
+    : > "$RC_TMP_FILE"; chmod 0644 "$RC_TMP_FILE" 2>/dev/null || true
   fi
+  AWK_ESCAPED_DIR="$ESCAPED_DIR" awk -v b="$FENCE_BEGIN" -v e="$FENCE_END" '
+    {
+      sub(/\r$/, "")
+      if ($0 == b) {
+        if (in_f) { for (i = 1; i <= np; i++) k[++nk] = p[i] }
+        in_f = 1; np = 0; closed = 0; next
+      }
+      if ($0 == e) {
+        if (in_f) {
+          for (i = 1; i <= np && ex == ""; i++) {
+            ln = p[i]
+            if (ln ~ /^[ \t]*export PATH=".*"[ \t]*$/) {
+              sub(/^[ \t]*export PATH="/, "", ln); sub(/"[ \t]*$/, "", ln)
+              sub(/:\$PATH$/, "", ln); sub(/:\$\{PATH\}$/, "", ln)
+              if (ln != "$PATH" && ln != "${PATH}") ex = ln
+            }
+          }
+          in_f = 0; np = 0; closed = 1
+        }
+        next
+      }
+      if (in_f) { p[++np] = $0; next }
+      if (closed && $0 == "" && nk > 0 && k[nk] == "") { closed = 0; next }
+      closed = 0; k[++nk] = $0
+    }
+    END {
+      if (in_f) { for (i = 1; i <= np; i++) k[++nk] = p[i] }
+      while (nk > 0 && k[nk] == "") nk--
+      s = 1; while (s <= nk && k[s] == "") s++
+      for (i = s; i <= nk; i++) print k[i]
+      if (s <= nk) print ""
+      d = ENVIRON["AWK_ESCAPED_DIR"]
+      inner = (ex == "") ? d : (index(":" ex ":", ":" d ":") > 0 ? ex : d ":" ex)
+      printf "%s\nexport PATH=\"%s:$PATH\"\n%s\n", b, inner, e
+    }
+  ' "$src_file" > "$RC_TMP_FILE"
+  [ "$was_ro" = "1" ] && chmod a-w "$RC_TMP_FILE" 2>/dev/null || true
+  if [ -f "$target" ] && cmp -s "$RC_TMP_FILE" "$target" 2>/dev/null; then
+    rm -f "$RC_TMP_FILE"; RC_TMP_FILE=""; return 0
+  fi
+  mv -f "$RC_TMP_FILE" "$target"
+  RC_TMP_FILE=""
 }
 
 if [ "$OS" = "darwin" ]; then
-  PRIMARY_RCS=".zshrc"; OPT_RCS=".bash_profile .bashrc"
+  PRIMARY_RCS=".zshrc"; OPT_RCS=".bash_profile .bashrc .profile"
 elif [ "$(basename "${SHELL:-sh}")" = "zsh" ]; then
-  PRIMARY_RCS=".zshrc .profile"; OPT_RCS=".bashrc"
+  PRIMARY_RCS=".zshrc .profile"; OPT_RCS=".bashrc .bash_profile"
 else
-  PRIMARY_RCS=".bashrc .profile"; OPT_RCS=".zshrc"
+  PRIMARY_RCS=".bashrc .profile"; OPT_RCS=".zshrc .bash_profile"
 fi
 for f in $PRIMARY_RCS; do update_rc_file "${HOME}/${f}"; done
-for f in $OPT_RCS; do [ -f "${HOME}/${f}" ] && update_rc_file "${HOME}/${f}"; done
+for f in $OPT_RCS; do
+  if [ -f "${HOME}/${f}" ]; then
+    update_rc_file "${HOME}/${f}"
+  fi
+done
 
 export PATH="${BIN_DIR}:${PATH}"
 say "Installed agent-onboard ${VERSION} -> ${BIN_PATH}"

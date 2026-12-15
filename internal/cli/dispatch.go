@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -77,8 +78,10 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		if eng.UI != nil {
 			if strings.TrimSpace(inv.WorkspaceClient) != "" && !strings.EqualFold(strings.TrimSpace(inv.WorkspaceClient), strings.TrimSpace(inv.Agent)) {
 				eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
-			} else {
+			} else if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 				eng.UI.OK(i18n.Tf("已为你打开新终端并进入工作目录：%s", "Opened a new terminal in workspace: %s", target))
+			} else {
+				eng.UI.OK(i18n.Tf("已在工作目录运行完成：%s", "Finished session in workspace: %s", target))
 			}
 			eng.UI.SkipExitPause = true
 		}

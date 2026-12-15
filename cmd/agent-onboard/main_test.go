@@ -751,3 +751,48 @@ func TestRunWithDepsEnglishLocaleRestoresPreviousLocale(t *testing.T) {
 		t.Fatalf("postcondition: runWithDeps leaked locale %q instead of restoring %q", got, i18n.LocaleZHCN)
 	}
 }
+
+func TestRunWithDepsDefersDoubleSIGINTDuringForegroundChild(t *testing.T) {
+	var sigSink chan<- os.Signal
+	var forced atomic.Bool
+	var out, errOut bytes.Buffer
+
+	deps := runDeps{
+		stdin:         &bytes.Buffer{},
+		stdout:        &out,
+		stderr:        &errOut,
+		notifySignals: func(ch chan<- os.Signal) { sigSink = ch },
+		stopSignals:   func(chan<- os.Signal) {},
+		forceExit:     func(int) { forced.Store(true) },
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
+			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
+		},
+		runApp: func(ctx context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
+			leave := ui.EnterForegroundChild()
+			defer leave()
+			if sigSink == nil {
+				t.Fatal("expected notifySignals channel")
+			}
+			// Simulate two Ctrl-C interrupts while interactive foreground child owns TTY.
+			sigSink <- os.Interrupt
+			sigSink <- os.Interrupt
+			// Send a 3rd interrupt to prove the signal goroutine drained the first two without blocking or canceling ctx.
+			sigSink <- os.Interrupt
+			time.Sleep(20 * time.Millisecond)
+			if ctx.Err() != nil {
+				t.Fatalf("ctx must not be canceled by SIGINT during foreground child, got %v", ctx.Err())
+			}
+			return nil
+		},
+	}
+
+	if code := runWithDeps([]string{"doctor"}, deps); code != 0 {
+		t.Fatalf("runWithDeps exit code = %d, want 0", code)
+	}
+	if forced.Load() {
+		t.Fatal("double SIGINT during foreground child must NOT trigger forceExit")
+	}
+	if ui.HasForegroundChild() {
+		t.Fatal("foreground child counter must be 0 after exit")
+	}
+}

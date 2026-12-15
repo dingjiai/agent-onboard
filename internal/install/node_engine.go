@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dingjiai/agent-onboard/internal/selfupdate"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 )
 
 type verTuple [3]uint64
@@ -33,7 +33,7 @@ func MatchesNodeEngine(expr, nodeVersion string) (matched bool, parseOK bool) {
 	if strings.HasPrefix(raw, "V") {
 		raw = "v" + raw[1:]
 	}
-	sv, err := selfupdate.ParseSemVer(raw)
+	sv, err := catalog.ParseSemVer(raw)
 	if err != nil {
 		return true, false
 	}

@@ -246,25 +246,37 @@ func runWithDeps(args []string, deps runDeps) int {
 	defer close(done)
 
 	go func() {
-		select {
-		case <-sigCh:
-			cancel()
-		case <-done:
-			return
-		}
-		select {
-		case <-sigCh:
-			ui.RestoreActiveTerminalState()
-			restoreConsole()
-			restoreVT()
-			restoreUTF8()
-			closeLogger()
-			runDeferredSelfDelete()
-			if deps.forceExit != nil {
-				deps.forceExit(exitInterrupted)
+		for {
+			select {
+			case sig := <-sigCh:
+				if sig == os.Interrupt && ui.HasForegroundChild() {
+					continue
+				}
+				cancel()
+			case <-done:
+				return
 			}
-		case <-done:
-			return
+			break
+		}
+		for {
+			select {
+			case sig := <-sigCh:
+				if sig == os.Interrupt && ui.HasForegroundChild() {
+					continue
+				}
+				ui.RestoreActiveTerminalState()
+				restoreConsole()
+				restoreVT()
+				restoreUTF8()
+				closeLogger()
+				runDeferredSelfDelete()
+				if deps.forceExit != nil {
+					deps.forceExit(exitInterrupted)
+				}
+				return
+			case <-done:
+				return
+			}
 		}
 	}()
 

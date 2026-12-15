@@ -8,14 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
-)
-
-var (
-	kernel32DLL         = windows.NewLazySystemDLL("kernel32.dll")
-	procIsWow64Process2 = kernel32DLL.NewProc("IsWow64Process2")
 )
 
 // DetectOS inspects Windows version and architecture against the v1 floor
@@ -28,23 +22,22 @@ func DetectOS() OSInfo {
 }
 
 func detectWindowsHostArch() string {
-	if procIsWow64Process2.Find() != nil {
-		return runtime.GOARCH
+	return detectWindowsHostArchWith(runtime.GOARCH, windows.IsWow64Process2)
+}
+
+func detectWindowsHostArchWith(goarch string, query func(windows.Handle, *uint16, *uint16) error) string {
+	if query == nil {
+		return goarch
 	}
 	var processMachine uint16
 	var nativeMachine uint16
-	r1, _, _ := procIsWow64Process2.Call(
-		uintptr(windows.CurrentProcess()),
-		uintptr(unsafe.Pointer(&processMachine)),
-		uintptr(unsafe.Pointer(&nativeMachine)),
-	)
-	if r1 == 0 {
-		return runtime.GOARCH
+	if err := query(windows.CurrentProcess(), &processMachine, &nativeMachine); err != nil {
+		return goarch
 	}
 	if arch := mapWindowsMachineArch(nativeMachine); arch != "" {
 		return arch
 	}
-	return runtime.GOARCH
+	return goarch
 }
 
 // FreeDiskBytes returns free bytes available to the current user at path.

@@ -34,6 +34,69 @@ func TestAtomicWriteAndReplaceFile(t *testing.T) {
 	if string(got) != `{"v":2}` {
 		t.Fatalf("unexpected overwritten content: %q", got)
 	}
+
+	// Refuses non-regular target (directory) and leaves no temp sibling files behind.
+	dirTarget := filepath.Join(dir, "existing-dir")
+	if err := os.MkdirAll(dirTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(dirTarget, []byte("bad"), 0o600); err == nil {
+		t.Fatal("expected AtomicWriteFile to reject directory target")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if len(ent.Name()) > 0 && ent.Name()[0] == '.' {
+			t.Fatalf("unexpected leftover temp file %q after failed AtomicWriteFile", ent.Name())
+		}
+	}
+}
+
+func TestSwapFileWithOldSuccessAndRollback(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "app.bin")
+	src := filepath.Join(dir, "app.new")
+	if err := os.WriteFile(dst, []byte("old-binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("new-binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulated replacement failure must roll back dst from dst.old cleanly.
+	_, err := SwapFileWithOld(
+		src,
+		dst,
+		os.Rename,
+		func(string, string) error { return errors.New("disk full") },
+		os.Remove,
+	)
+	if err == nil {
+		t.Fatal("expected SwapFileWithOld to fail when replaceFn fails")
+	}
+	gotDst, readErr := os.ReadFile(dst)
+	if readErr != nil || string(gotDst) != "old-binary" {
+		t.Fatalf("expected dst rolled back to old-binary, got %q (err=%v)", string(gotDst), readErr)
+	}
+
+	// Successful swap moves old binary to dst.old and installs new binary at dst.
+	backupPath, err := SwapFileWithOld(src, dst, os.Rename, ReplaceFile, os.Remove)
+	if err != nil {
+		t.Fatalf("SwapFileWithOld success path failed: %v", err)
+	}
+	if backupPath != dst+".old" {
+		t.Fatalf("backupPath = %q, want %q", backupPath, dst+".old")
+	}
+	gotDst, readErr = os.ReadFile(dst)
+	if readErr != nil || string(gotDst) != "new-binary" {
+		t.Fatalf("expected dst=new-binary, got %q (err=%v)", string(gotDst), readErr)
+	}
+	gotBak, bakErr := os.ReadFile(backupPath)
+	if bakErr != nil || string(gotBak) != "old-binary" {
+		t.Fatalf("expected backup=old-binary, got %q (err=%v)", string(gotBak), bakErr)
+	}
 }
 
 func TestAtomicWriteFilePreservesSymlinkAndDanglingTarget(t *testing.T) {

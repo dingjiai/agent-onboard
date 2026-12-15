@@ -349,19 +349,21 @@ func TestTakeoverCopyVerificationNormalizesVersionAndWindowsPath(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"0.1.0"}`)), Request: req}, nil
 		})},
 		PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
-			return &detect.Report{
+			rep := &detect.Report{
 				OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
 				NodeFound:   true,
 				NodeVersion: "v22.14.0",
 				NodePath:    `C:\Node\node.exe`,
-			}, map[string]*agent.DetectResult{
+			}
+			dets := map[string]*agent.DetectResult{
 				catalog.ComponentCodexCLI: {
 					Installed: true,
 					Managed:   false,
 					Version:   "0.1.0",
 					Location:  `C:\ExtTools\codex.cmd`,
 				},
-			}, nil
+			}
+			return rep, dets, nil
 		},
 	}
 

@@ -543,3 +543,33 @@ func TestBatch3EnvManifestLoopbackPolicy(t *testing.T) {
 		t.Fatal("expected non-loopback HTTP AGENT_ONBOARD_MANIFEST_URL to remain disallowed")
 	}
 }
+
+// TestEvaluateUpdateIrreducibleSelfUpdateSemantics documents counterexamples where
+// self-update evaluation intentionally diverges from catalog.ParseVersion and npm ranges.
+func TestEvaluateUpdateIrreducibleSelfUpdateSemantics(t *testing.T) {
+	// 1. Dev builds ("dev", "0.2.18-dev") may upgrade to stable releases, but not to prereleases when disallowed.
+	if ok, err := EvaluateUpdate("dev", "0.2.18", false); err != nil || !ok {
+		t.Fatalf("dev -> 0.2.18 stable = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := EvaluateUpdate("dev", "0.2.19-beta.1", false); err != nil || ok {
+		t.Fatalf("dev -> 0.2.19-beta.1 (stable-only) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := EvaluateUpdate("0.2.18-dev", "0.2.18", false); err != nil || !ok {
+		t.Fatalf("0.2.18-dev -> 0.2.18 = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// 2. Anti-downgrade and same-version rejection.
+	if ok, err := EvaluateUpdate("0.2.18", "0.2.18", false); err != nil || ok {
+		t.Fatalf("same version 0.2.18 -> 0.2.18 = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := EvaluateUpdate("0.2.18", "0.2.17", false); err != nil || ok {
+		t.Fatalf("downgrade 0.2.18 -> 0.2.17 = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// 3. Rejects 4-part Windows/MSIX versions and 2-part shorthand (unlike catalog.ParseVersion / x/mod/semver).
+	for _, badRemote := range []string{"0.2.18.1", "0.2", ">=0.2.18"} {
+		if _, err := EvaluateUpdate("0.2.18", badRemote, false); err == nil {
+			t.Fatalf("EvaluateUpdate(0.2.18, %q) expected strict SemVer error, got nil", badRemote)
+		}
+	}
+}

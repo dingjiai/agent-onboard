@@ -1,6 +1,6 @@
 # agent-onboard 工程交接
 
-**2026-12-16：第一至第六阶段核心逻辑收口（含 4A `40ca307`、4B/4C `8be0c64`、第五阶段 `730edd6`、第六阶段 6A～6C，1～3 阶段审计修补 `d1ea9b3`、Windows 终端 stdin 修复 `f2bf394`），下一步推进[第七阶段](docs/engineering-roadmap.md#7-跨平台与底层实现)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机交互与交付脚本（含第三阶段卸载实测与 WebView2 冒烟）收拢至干净可回滚 Windows 沙盒/VM 集中验收，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
+**2026-12-16：第一至第七阶段核心逻辑收口（含 4A `40ca307`、4B/4C `8be0c64`、第五阶段 `730edd6`、第六阶段 `a8d5bc0` / `v0.2.18` 真机沙盒验收通过、第七阶段 7A～7C），下一步推进[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机交互与交付脚本（含第三阶段卸载实测与 WebView2 冒烟）收拢至干净可回滚 Windows 沙盒/VM 集中验收，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
 - **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
 - **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
 
@@ -10,7 +10,7 @@
 
 新会话可以直接从这句话开始：
 
-> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对工作区和提交状态，继续按[第七阶段](docs/engineering-roadmap.md#7-跨平台与底层实现)推进：先逐项对照平台调用（7A），再核对跨平台文件与进程行为（7B）及不可合并的版本/渠道差异（7C）。不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
+> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对工作区和提交状态，继续按[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)推进：先建立可重复的产品体验与性能基线（8A），再按场景梳理新手卡点（8B），最后一次只改一个经量化的瓶颈（8C）。不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
 
 ## 开机或换电脑后，先确认拿到了哪一版
 
@@ -43,6 +43,8 @@ git diff --stat HEAD
 | `d1ea9b3` | 1～3 阶段审计修补（独立子代理复审通过）：CLI 升级菜单过滤外部非 npm 组件、GUI 本体下载超时拆为 5 分钟且只读目录不亮假下载按钮、修复 `updates_only` 切片浅拷贝污染、托管 Node 已最新短路跳过与接管路径/版本规范化。 |
 | `8be0c64` | 4B/4C 收尾（独立子代理复审通过）：`RuntimeDeps.SkipConfigRead` 消除预检配置读取、合并单一 `PreflightFn`、移除重复 `state.Save`、统一 `StateSaveAfterInstallErr` 诚实报错、保持外部 Store 原归属不变。 |
 | `730edd6` | 第五阶段（5A～5C，独立子代理复审通过）：保存/检测严格隔离回归、还原保险箱失败诚实上报、GUI 无配置平等认证入口、启动消除隐性配置读取与 Antigravity 运行环境注入隔离。 |
+| `a8d5bc0` | 第六阶段（6A～6C，独立子代理复审 + Windows 11 沙盒 9/9 真机实测）：工作区定位下沉 `fsutil`、彻底退役诊断 ZIP、模型审计全鉴权/额度失败短路（8→5 请求）。 |
+| 第七阶段 | 第七阶段（7A～7C + Go 1.23 `gofmt` 修复，随 `v0.2.18` 发布）：Windows 平台调用复用 `x/sys` 保留回退、`path_rc.go` 与 `install.sh` 防吞行状态机与原子写回、Linux 交互前台启动与信号/GUI 隔离、消除 `install` 对 `selfupdate` 版本转发并固化不可合并反例。 |
 
 **Git 带走的是源码、测试和文档。** 上一台电脑的 Hyper-V 虚拟机、ISO、建机脚本、虚拟硬盘和本地构建产物不在仓库内。不要依赖旧机器的盘符、权限、聊天附件或临时脚本，也不要复制真实用户配置和凭据。若从离线 Git 包克隆，先核对 `origin` 是否仍指向本地文件。
 

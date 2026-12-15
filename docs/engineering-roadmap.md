@@ -269,6 +269,19 @@
 
 **验收与回退**：逐平台记录旧实现与候选实现的结果、错误类别及维护成本。交叉编译不能替代真机启动和中断恢复。任何平台丢失保护、增加隐性依赖或缺少等效覆盖，保留该平台旧实现；不要求三平台共用一种实现。
 
+#### 第七阶段（7A～7C）实施与验证记录（2026-12-16）
+
+- **7A（平台调用去重与等价核对）**：逐项对照 `go.mod` 已锁定的 `golang.org/x/sys v0.30.0` 源码后完成三处无新增依赖替换，同时保留所有旧系统保护与回退语义：
+  1. [peversion_windows.go](../internal/detect/peversion_windows.go)：复用 `windows.GetFileVersionInfoSize`、`GetFileVersionInfo`、`VerQueryValue` 与 `windows.VS_FIXEDFILEINFO`，完整保留 4 MiB 上限、8 字节对齐缓冲、`runtime.KeepAlive(buf)`、签名校验及 `ProductVersion → FileVersion` 回退；抽离 `selectPEFixedFileVersion` 补齐单测。
+  2. [locale_windows.go](../internal/detect/locale_windows.go)：复用 `windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)`，明确**保留** `x/sys` 缺失的 `GetUserDefaultLocaleName` 作为首选语言为空/失败时的二阶回退。
+  3. [os_windows.go](../internal/detect/os_windows.go)：复用内部自带 `procIsWow64Process2.Find()` 的 `windows.IsWow64Process2`（旧系统缺 API 安全返回错误、不 panic），移除手写 DLL 装载与 `unsafe`，不向跨平台 [os_eval.go](../internal/detect/os_eval.go) 泄漏平台代码；在 [locale_windows_test.go](../internal/detect/locale_windows_test.go) 补齐缺失 API、ARM64 模拟、签名错误与回退回归。
+- **7B（跨平台文件与进程可靠性）**：
+  1. **PATH 围栏抗损坏与原子写入**：将 [path_rc.go](../internal/install/path_rc.go) 的 `stripUnixFence` / `parseUnixPathFence` 与 [install.sh](../scripts/install.sh) 的 `update_rc_file` 统一为防吞行状态机，覆盖重复安装、用户自定义内容、孤立开始/结束围栏、逆序围栏、重复块与 CRLF，确保永不吞掉用户行；[install.sh](../scripts/install.sh) 同步补齐可选 RC 列表（macOS `.profile`、Linux `.bash_profile`），改用同目录临时文件原子 `mv -f` 替换，并兼容只读 RC 文件、跳过不可解/循环符号链接与不可写目录，不增加 `jq`/`python3` 等必装依赖。在 [path_rc_test.go](../internal/install/path_rc_test.go) 与 [fsutil_test.go](../internal/fsutil/fsutil_test.go) 补齐损坏围栏与 `SwapFileWithOld` 失败回滚回归。
+  2. **Linux 前台启动与信号/窗口隔离**：解除 [launch.go](../internal/launch/launch.go) 对 Linux 启动的过早拦截，在 [shell_other.go](../internal/launch/shell_other.go) 补齐当前终端交互式前台执行（复用受控工作目录、`MergedEnv` 内存环境与 `PATH` 命令解析，密钥绝不落盘写进 shell 配置），同步通过 [io.go](../internal/ui/io.go) `EnterForegroundChild` 与 [main.go](../cmd/agent-onboard/main.go) 保护前台子进程期间免被双 `Ctrl-C` 强杀孤立、透传 `SIGTERM` 与真实退出码（含 `128+SIGINT=130`）；并通过 `launch.WithRequireNewWindow` 与交互 TTY 校验严格隔离 GUI `/api/workspace`、`ExecOfficialLogin(spawnWindow=true)` 及非 TTY 场景（快速报错不阻塞）。
+  3. **macOS 与 Windows UAC 复核**：在 [node_engine_test.go](../internal/install/node_engine_test.go) 补齐 `darwin`/`linux`/`windows` 64 位归档规范与路径回归；核实 Windows `msstore` 取消 UAC 已走 `ErrElevationCanceled` 快速中止并保留版本化缓存，不自动重试也不静默换源。
+- **7C（不可合并差异与下载回退）**：消除 [node.go](../internal/install/node.go)、[node_engine.go](../internal/install/node_engine.go) 与 [update.go](../internal/setup/update.go) 经 `internal/selfupdate` 绕行 `catalog` 的薄转发（`internal/install` 不再依赖 `internal/selfupdate`），并在 [catalog_test.go](../internal/catalog/catalog_test.go)、[node_engine_test.go](../internal/install/node_engine_test.go) 与 [selfupdate_test.go](../internal/selfupdate/selfupdate_test.go) 固化三套版本解析器的不可合并反例（4 段 Windows/Git 版本 vs npm 范围与 fail-open vs 本体 `dev`/防降级）。核实镜像竞速与回退仅作用于等价可信源，保留代理分桶、大陆镜像、SHA-256 与防降级；系统包管理器渠道评估保持留在第二阶段后续不混作普通换源。
+- **验证与未测项**：经零上下文独立子代理对抗式复审并修复 3 项阻塞问题（Linux 前台双 `SIGINT` 孤立风险、GUI/无 TTY 阻塞、`install.sh` 只读 RC 与循环符号链接）及 2 项边界优化后，完成 `gofmt -l .`、`git diff --check`、`install.sh` LF/7-bit ASCII 与 POSIX `sh -n` 及临时目录实测、6 平台（`windows`/`linux`/`darwin` × `amd64`/`arm64`）交叉 `go vet`、Linux/macOS `launch` 单测交叉编译、全受影响包隔离测试及 `scripts/test-delivery.ps1 -CheckStaticOnly` 全部通过。未测项：真实 Linux / macOS 终端真机交互启动与信号实测仍须在原生机或 CI 原生 runner 补充。无新依赖、无 `Engine` 字段新增；下一步推进[第八阶段 8A](#8-产品体验与性能)。
+
 ### 8. 产品体验与性能
 
 **先观察再优化**：[第一阶段](audit/2026-12-13-inspection-notes.md)减少了模拟探测次数，但不能据此推算新手等待时间。目标是让新手独立完成首次使用，也让已有用户能快速完成一次单项操作。

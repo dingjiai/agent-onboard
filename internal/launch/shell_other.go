@@ -6,19 +6,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 var posixEnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -181,5 +187,80 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 		defer stop()
 		return sendDarwinEnv(sendCtx, pipe, payload)
 	}
-	return errors.New(i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"))
+	if req.RequireNewWindow || !isInteractiveTTY(os.Stdin, os.Stdout) {
+		return errors.New(i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"))
+	}
+	return runForegroundWorkspace(req, targetBin, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func isInteractiveTTY(stdin, stdout *os.File) bool {
+	if stdin == nil || stdout == nil {
+		return false
+	}
+	return term.IsTerminal(int(stdin.Fd())) && term.IsTerminal(int(stdout.Fd()))
+}
+
+// runForegroundWorkspace executes the assistant directly in the current terminal
+// with the controlled workspace directory and in-memory environment (never writing
+// credentials into shell RC files), forwarding SIGTERM and preserving exit codes.
+func runForegroundWorkspace(req WorkspaceLaunchRequest, targetBin string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd, err := cmdutil.PrepareCommandWithBaseEnv(context.Background(), targetBin, req.Args, req.MergedEnv, nil)
+	if err != nil {
+		return err
+	}
+	if wsDir := strings.TrimSpace(req.WorkspaceDir); wsDir != "" {
+		cmd.Dir = wsDir
+	}
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	leaveForeground := ui.EnterForegroundChild()
+	defer leaveForeground()
+
+	termCh := make(chan os.Signal, 1)
+	signal.Notify(termCh, syscall.SIGTERM)
+	defer signal.Stop(termCh)
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	waitDone := make(chan struct{})
+	go func() {
+		select {
+		case <-termCh:
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+			}
+		case <-waitDone:
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	close(waitDone)
+	if waitErr == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		code := exitErr.ExitCode()
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			code = 128 + int(ws.Signal())
+		}
+		if code <= 0 {
+			code = 1
+		}
+		label := strings.TrimSpace(req.BinaryName)
+		if label == "" {
+			label = filepath.Base(targetBin)
+		}
+		return &ui.UserError{
+			Title:    i18n.Tf("%s 已退出（退出码 %d）", "%s exited with status %d", label, code),
+			Cause:    exitErr.Error(),
+			ExitCode: code,
+			Err:      exitErr,
+		}
+	}
+	return waitErr
 }

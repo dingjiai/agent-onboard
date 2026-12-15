@@ -128,14 +128,8 @@ func SyncUnixRCFence(homeDir, goos, shellEnv, fenceBegin, fenceEnd, body string)
 }
 
 func parseUnixPathFence(content string) []string {
-	_, body, ok := strings.Cut(strings.ReplaceAll(content, "\r\n", "\n"), unixPathFenceBegin+"\n")
-	if !ok {
-		return nil
-	}
-	if body, _, ok = strings.Cut(body, unixPathFenceEnd); !ok {
-		return nil
-	}
-	for _, ln := range strings.Split(body, "\n") {
+	_, _, block := scanUnixFence(content, unixPathFenceBegin, unixPathFenceEnd)
+	for _, ln := range block {
 		if t := strings.TrimSpace(ln); strings.HasPrefix(t, `export PATH="`) && strings.HasSuffix(t, `"`) {
 			inner := strings.TrimSuffix(strings.TrimSuffix(t[13:len(t)-1], ":$PATH"), ":${PATH}")
 			var out []string
@@ -150,19 +144,66 @@ func parseUnixPathFence(content string) []string {
 	return nil
 }
 
+// stripUnixFence removes all well-formed fenced blocks and any orphaned or
+// out-of-order fence markers without discarding surrounding user lines.
 func stripUnixFence(content, fenceBegin, fenceEnd string) (string, bool) {
-	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	before, rest, ok := strings.Cut(norm, fenceBegin)
-	if !ok {
-		return norm, false
+	stripped, had, _ := scanUnixFence(content, fenceBegin, fenceEnd)
+	return stripped, had
+}
+
+func scanUnixFence(content, fenceBegin, fenceEnd string) (stripped string, had bool, firstBlock []string) {
+	norm := strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\r", "\n")
+	if norm == "" {
+		return norm, false, nil
 	}
-	_, after, ok := strings.Cut(rest, fenceEnd)
-	if !ok {
-		return norm, false
+	lines := strings.Split(strings.TrimSuffix(norm, "\n"), "\n")
+
+	var kept, pending []string
+	inFence, justClosed := false, false
+	for _, line := range lines {
+		switch line {
+		case fenceBegin:
+			had, justClosed = true, false
+			if inFence {
+				kept = append(kept, pending...)
+			}
+			inFence, pending = true, pending[:0]
+		case fenceEnd:
+			had = true
+			if inFence {
+				if len(firstBlock) == 0 && len(pending) > 0 {
+					firstBlock = append([]string(nil), pending...)
+				}
+				inFence, pending, justClosed = false, nil, true
+			}
+		default:
+			if inFence {
+				pending = append(pending, line)
+				continue
+			}
+			if justClosed && line == "" && len(kept) > 0 && kept[len(kept)-1] == "" {
+				justClosed = false
+				continue
+			}
+			justClosed = false
+			kept = append(kept, line)
+		}
 	}
-	res := strings.Trim(strings.TrimRight(before, "\n")+"\n"+strings.TrimLeft(after, "\n"), "\n")
+	if inFence {
+		kept = append(kept, pending...)
+	}
+	if !had {
+		return norm, false, nil
+	}
+	for len(kept) > 0 && kept[0] == "" {
+		kept = kept[1:]
+	}
+	for len(kept) > 0 && kept[len(kept)-1] == "" {
+		kept = kept[:len(kept)-1]
+	}
+	res := strings.Join(kept, "\n")
 	if strings.TrimSpace(res) == "" {
-		return "", true
+		return "", true, firstBlock
 	}
-	return res + "\n", true
+	return res + "\n", true, firstBlock
 }

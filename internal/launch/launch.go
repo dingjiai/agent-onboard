@@ -29,17 +29,38 @@ const DefaultWorkspaceFolderName = fsutil.DefaultWorkspaceFolderName
 // WorkspaceLaunchRequest describes a request to create/open a workspace folder and spawn
 // a fresh terminal session running the selected AI coding agent.
 type WorkspaceLaunchRequest struct {
-	AppHome      string
-	WorkspaceDir string
-	BinaryName   string
-	BinaryPath   string
-	Args         []string
-	DisplayName  string
-	TargetOS     string
-	ExtraPaths   []string
-	ExtraEnv     map[string]string
-	UnsetEnv     []string
-	MergedEnv    []string
+	AppHome          string
+	WorkspaceDir     string
+	BinaryName       string
+	BinaryPath       string
+	Args             []string
+	DisplayName      string
+	TargetOS         string
+	ExtraPaths       []string
+	ExtraEnv         map[string]string
+	UnsetEnv         []string
+	MergedEnv        []string
+	RequireNewWindow bool
+}
+
+type requireNewWindowCtxKey struct{}
+
+// WithRequireNewWindow marks a launch context as requiring a detached new
+// terminal window (e.g., GUI HTTP handlers) so headless/Linux environments fail
+// fast instead of blocking synchronously in the foreground.
+func WithRequireNewWindow(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, requireNewWindowCtxKey{}, true)
+}
+
+func requireNewWindowFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(requireNewWindowCtxKey{}).(bool)
+	return v
 }
 
 // TargetProbe is the minimal installation probe result needed by the pure launcher.
@@ -457,7 +478,7 @@ func (r *Runner) LaunchWorkspace(ctx context.Context, agentID string) (string, e
 	if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
 		return "", err
 	}
-	return r.launchWorkspaceWithAdapter(adapter, det)
+	return r.launchWorkspaceWithAdapter(ctx, adapter, det)
 }
 
 func (r *Runner) resolveWorkspaceTarget(ctx context.Context, agentID string) (agent.Adapter, *agent.DetectResult, error) {
@@ -623,7 +644,7 @@ func (r *Runner) LaunchClientDetailed(ctx context.Context, agentID, clientID str
 		if err := r.checkRequiredDeps(ctx, adapter.Meta().ID); err != nil {
 			return LaunchResult{}, err
 		}
-		target, err := r.launchWorkspaceWithAdapter(adapter, det)
+		target, err := r.launchWorkspaceWithAdapter(ctx, adapter, det)
 		return LaunchResult{Target: target}, err
 	}
 
@@ -645,15 +666,8 @@ func (r *Runner) LaunchClient(ctx context.Context, agentID, clientID string, str
 	return res.Target, err
 }
 
-func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.DetectResult) (string, error) {
+func (r *Runner) launchWorkspaceWithAdapter(ctx context.Context, adapter agent.Adapter, det *agent.DetectResult) (string, error) {
 	launchFn := r.LaunchWorkspaceFn
-	if launchFn == nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		return "", &ui.UserError{
-			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
-			Cause: i18n.T("当前非图形终端环境不支持自动弹出新窗口", "opening a new terminal window automatically is not supported in this non-graphical environment"),
-			Fix:   []string{i18n.Tf("请手动在终端中输入 %s 启动。", "Run `%s` directly in your terminal.", adapter.Meta().BinaryName)},
-		}
-	}
 	workspaceDir, isCustom, err := r.ResolveEffectiveWorkspaceDir()
 	if err != nil || strings.TrimSpace(workspaceDir) == "" {
 		return "", &ui.UserError{
@@ -673,10 +687,15 @@ func (r *Runner) launchWorkspaceWithAdapter(adapter agent.Adapter, det *agent.De
 	}
 
 	req := r.BuildWorkspaceLaunchRequest(adapter, det, workspaceDir)
+	req.RequireNewWindow = requireNewWindowFromContext(ctx)
 	if launchFn == nil {
 		launchFn = defaultLaunchWorkspace
 	}
 	if err := launchFn(req); err != nil {
+		var ue *ui.UserError
+		if errors.As(err, &ue) {
+			return "", err
+		}
 		return "", &ui.UserError{
 			Title: i18n.Tf("自动拉起 %s 终端窗口失败", "Failed to launch %s terminal window", adapter.Meta().DisplayName),
 			Cause: err.Error(),
@@ -709,6 +728,7 @@ func (r *Runner) ExecOfficialLogin(ctx context.Context, adapter agent.Adapter, d
 	command = append([]string{bin}, args...)
 
 	if spawnWindow {
+		req.RequireNewWindow = true
 		launchFn := defaultLaunchWorkspace
 		if r.LaunchWorkspaceFn != nil {
 			launchFn = r.LaunchWorkspaceFn

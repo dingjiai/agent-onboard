@@ -227,3 +227,53 @@ func TestNodeInstallerRespectsRequiredEngine(t *testing.T) {
 		}
 	})
 }
+
+func TestNodeArchiveSpecAndBinPathsAcrossPlatforms(t *testing.T) {
+	cases := []struct {
+		goos      string
+		goarch    string
+		wantTag   string
+		wantExt   string
+		wantBin   string
+		wantNoErr bool
+	}{
+		{"darwin", "amd64", "osx-x64-tar", ".tar.gz", "bin/node", true},
+		{"darwin", "arm64", "osx-arm64-tar", ".tar.gz", "bin/node", true},
+		{"linux", "amd64", "linux-x64", ".tar.gz", "bin/node", true},
+		{"linux", "arm64", "linux-arm64", ".tar.gz", "bin/node", true},
+		{"windows", "amd64", "win-x64-zip", ".zip", "node.exe", true},
+		{"windows", "arm64", "win-arm64-zip", ".zip", "node.exe", true},
+		{"darwin", "386", "", "", "", false},
+		{"freebsd", "amd64", "", "", "", false},
+	}
+
+	for _, tc := range cases {
+		spec, err := resolveNodeArchiveSpec(tc.goos, tc.goarch)
+		if !tc.wantNoErr {
+			if err == nil {
+				t.Fatalf("resolveNodeArchiveSpec(%s, %s) expected error, got %+v", tc.goos, tc.goarch, spec)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("resolveNodeArchiveSpec(%s, %s) unexpected error: %v", tc.goos, tc.goarch, err)
+		}
+		if spec.fileTag != tc.wantTag || spec.archiveExt != tc.wantExt {
+			t.Fatalf("resolveNodeArchiveSpec(%s, %s) = (%q, %q), want (%q, %q)",
+				tc.goos, tc.goarch, spec.fileTag, spec.archiveExt, tc.wantTag, tc.wantExt)
+		}
+		gotBin := strings.ReplaceAll(NodeBinaryPath("/opt/ao/runtimes/node", tc.goos), `\`, "/")
+		if !strings.HasSuffix(gotBin, "/"+tc.wantBin) {
+			t.Fatalf("NodeBinaryPath(%s) = %q, want suffix /%s", tc.goos, gotBin, tc.wantBin)
+		}
+	}
+
+	// Counterexample proving npm engines.node cannot be merged with strict SemVer comparison:
+	// uppercase V prefix, partial major/minor bounds, and fail-open on unknown syntax.
+	if matched, ok := MatchesNodeEngine("^20.19 || >=22.12", "V22.14.0"); !matched || !ok {
+		t.Fatalf("expected uppercase V22.14.0 to match npm range, got matched=%v ok=%v", matched, ok)
+	}
+	if matched, ok := MatchesNodeEngine("2.56.1.2", "v22.14.0"); !matched || ok {
+		t.Fatalf("4-part Windows version is not valid npm range and must fail-open (true, false), got (%v, %v)", matched, ok)
+	}
+}

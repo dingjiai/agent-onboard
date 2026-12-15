@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
-	"github.com/dingjiai/agent-onboard/internal/selfupdate"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -372,13 +372,13 @@ func (n *NodeInstaller) downloadFromSingleMirror(
 	return zipPath, nil
 }
 
-func parseNodeVersionTriplet(ver string) (selfupdate.SemVer, bool) {
+func parseNodeVersionTriplet(ver string) (catalog.SemVer, bool) {
 	if !strings.HasPrefix(ver, "v") {
-		return selfupdate.SemVer{}, false
+		return catalog.SemVer{}, false
 	}
-	sv, err := selfupdate.ParseSemVer(ver)
+	sv, err := catalog.ParseSemVer(ver)
 	if err != nil || !sv.IsStable() || sv.Build != "" {
-		return selfupdate.SemVer{}, false
+		return catalog.SemVer{}, false
 	}
 	return sv, true
 }
@@ -407,9 +407,9 @@ func fetchLatestNodeVersion(ctx context.Context, client *http.Client, mirrorBase
 	filterByEngine := isValidNodeEngineExpr(engineExpr)
 
 	var (
-		bestLTS       selfupdate.SemVer
+		bestLTS       catalog.SemVer
 		bestLTSRaw    string
-		bestStable    selfupdate.SemVer
+		bestStable    catalog.SemVer
 		bestStableRaw string
 	)
 	for _, entry := range entries {

@@ -55,7 +55,7 @@ func (r *Runner) SelfUpdateBlockReason() string {
 	if selfupdate.IsDevVersion(r.Version) {
 		return "dev"
 	}
-	if _, err := selfupdate.ParseSemVer(r.Version); err != nil {
+	if _, err := catalog.ParseSemVer(r.Version); err != nil {
 		return "dev"
 	}
 	exeFn := r.ExePathFn
@@ -136,7 +136,7 @@ func (r *Runner) updateManagedNpmCLI(
 	managedDir := r.ManagedInstallDirForAdapter(a)
 
 	curDisplay := strings.TrimSpace(pr.Version)
-	curSemVer, hasCurSemVer := selfupdate.ExtractSemVer(pr.Version)
+	curSemVer, hasCurSemVer := catalog.ExtractSemVer(pr.Version)
 	if hasCurSemVer {
 		curDisplay = curSemVer
 	}

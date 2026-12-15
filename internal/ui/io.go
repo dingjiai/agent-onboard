@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -120,6 +121,23 @@ func registerActiveTermRestore(fn func()) func() {
 		activeTermRestore = nil
 		activeTermMu.Unlock()
 	}
+}
+
+var foregroundChildCount atomic.Int32
+
+// EnterForegroundChild marks an interactive foreground child process as active
+// so top-level SIGINT handlers defer Ctrl-C to the child instead of force-exiting.
+func EnterForegroundChild() func() {
+	foregroundChildCount.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() { foregroundChildCount.Add(-1) })
+	}
+}
+
+// HasForegroundChild reports whether an interactive foreground child process is active.
+func HasForegroundChild() bool {
+	return foregroundChildCount.Load() > 0
 }
 
 // RestoreActiveTerminalState restores any saved terminal state (e.g. from an
