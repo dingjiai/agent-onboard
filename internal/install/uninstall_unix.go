@@ -8,17 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	"golang.org/x/sys/unix"
 )
 
-func defaultDeferredSelfDelete(_, binDir, appHome string) error {
-	_ = fsutil.RemoveStrictDescendant(appHome, binDir)
-	_ = os.Remove(appHome)
-	return nil
-}
+func defaultDeferredSelfDelete(exePath, _, _ string) error { return os.Remove(exePath) }
 
 func isProtectedWindowsDir(string) bool { return false }
 

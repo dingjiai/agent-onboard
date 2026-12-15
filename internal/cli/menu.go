@@ -490,8 +490,8 @@ func runMenuUninstall(ctx context.Context, eng *engine.Engine) (shouldExit bool,
 	if uErr := eng.RunUninstall(ctx, uOpts); uErr != nil {
 		return false, true, nil, uErr
 	}
-	// Only exit the menu loop after a full teardown so single-component uninstalls stay in menu.
-	return fullTeardown, !fullTeardown, nil, nil
+	exitAfter := fullTeardown || uOpts.Target == "self"
+	return exitAfter, !exitAfter, nil, nil
 }
 
 func runMenuAccount(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {

@@ -2541,7 +2541,6 @@
     const items = state.summary?.installed_env || [];
     const clients = items.filter((it) => it.category === 'client');
     const deps = items.filter((it) => it.category === 'dependency');
-    const hasManagedItems = items.some((it) => it.managed);
 
     const appendGroup = (title, list) => {
       if (!list.length) return;
@@ -2615,8 +2614,6 @@
       name: 'agent-onboard',
       version: state.summary?.version || '',
       managed: true,
-      disabled: hasManagedItems,
-      sub_note: hasManagedItems ? t('uninstall.selfBlockedNote') : '',
     }]);
 
     $('btnCancelUninstall').disabled = state.busy;

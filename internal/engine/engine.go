@@ -410,7 +410,8 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 			}
 		}
 	}
-	if len(clients) == 0 && len(deps) == 0 && !canFullUninstall {
+	hasRemovableSelf := install.HasRemovableSelf(e.AppHome, e.resolveCurrentExe())
+	if len(clients) == 0 && len(deps) == 0 && !canFullUninstall && !hasRemovableSelf {
 		e.UI.ClearScreen()
 		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
 		return UninstallOptions{}, false, true, false
@@ -448,6 +449,17 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 
 	appendSection(i18n.T("主程序", "Client"), clients)
 	appendSection(i18n.T("运行依赖", "Dependency"), deps)
+
+	if hasRemovableSelf {
+		actionChoices = append(actionChoices, UninstallOptions{Target: "self"})
+		menuItems = append(menuItems, ui.MenuItem{
+			Key:         strconv.Itoa(len(actionChoices)),
+			Title:       strings.TrimSpace("agent-onboard " + strings.TrimSpace(e.Version)),
+			Desc:        i18n.T("工具本体 · 仅移除本工具，保留已装组件、配置与密钥", "This Tool · Remove only agent-onboard; keep installed components, configs, and keys"),
+			Badge:       i18n.T("可卸载", "Removable"),
+			BadgeStatus: ui.StatusOK,
+		})
+	}
 
 	if canFullUninstall {
 		actionChoices = append(actionChoices, UninstallOptions{All: true})

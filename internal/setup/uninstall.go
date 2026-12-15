@@ -260,6 +260,15 @@ func (r *Runner) UninstallAllManagedBinariesAndRuntimes(ctx context.Context, st 
 	return install.UninstallAllManagedBinariesAndRuntimes(r.AppHome, st, r.uninstallInstallOpts())
 }
 
+// UninstallSelf removes only the agent-onboard binary, its exclusive user PATH, and temporary WebView2 cache
+// without touching installed clients, runtimes, user configs, backups, or profile vaults.
+func (r *Runner) UninstallSelf(st *state.State) error {
+	if r.UI != nil {
+		r.UI.CloseLogger()
+	}
+	return install.UninstallSelfOnly(r.AppHome, st, r.uninstallInstallOpts())
+}
+
 // FinalizeCleanTeardown performs Stage 3 of full teardown:
 // closes any open diagnostic logger and removes remaining profiles/cache/logs/state.json/PATH/bin
 // (or schedules deferred self-deletion when running from managed bin).

@@ -434,6 +434,128 @@ func FinalizeCleanTeardown(_ context.Context, appHome string, st *state.State, o
 	return nil
 }
 
+func isSelfBinaryFile(exePath string) bool {
+	clean := strings.TrimSpace(exePath)
+	base := strings.ToLower(filepath.Base(clean))
+	if clean == "" || strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") || !strings.Contains(base, "agent-onboard") {
+		return false
+	}
+	info, err := os.Stat(clean)
+	return err == nil && !info.IsDir()
+}
+
+// HasRemovableSelf reports whether a managed bin binary or running standalone agent-onboard executable exists on disk.
+func HasRemovableSelf(appHome, currentExe string) bool {
+	home := strings.TrimSpace(appHome)
+	return isSelfBinaryFile(currentExe) ||
+		(home != "" && (isSelfBinaryFile(filepath.Join(home, "bin", "agent-onboard.exe")) || isSelfBinaryFile(filepath.Join(home, "bin", "agent-onboard"))))
+}
+
+func removeSelfFileOrDefer(cleanExe, rmdirBin, rmdirHome string, deferredFn func(string, string, string) error) error {
+	if deferredFn != nil {
+		return deferredFn(cleanExe, rmdirBin, rmdirHome)
+	}
+	if err := os.Remove(cleanExe); err == nil || os.IsNotExist(err) {
+		_ = os.Remove(cleanExe + ".old")
+		if rmdirBin != "" {
+			_ = os.Remove(rmdirBin)
+		}
+		if rmdirHome != "" {
+			_ = os.Remove(rmdirHome)
+		}
+		return nil
+	}
+	if err := defaultDeferredSelfDelete(cleanExe, rmdirBin, rmdirHome); err != nil {
+		return fmt.Errorf(i18n.T("安排延迟清理程序目录失败：%w", "failed to schedule deferred cleanup of application directory: %w"), err)
+	}
+	return nil
+}
+
+// UninstallSelfOnly removes only agent-onboard's own binary (managed bin and/or standalone running exe),
+// its exclusive user PATH entries, and temporary WebView2 cache, while preserving all installed clients,
+// runtimes, sibling files, user configs, backups, and saved profiles.
+func UninstallSelfOnly(appHome string, st *state.State, opts UninstallOptions) error {
+	workSt := resolveCleanState(appHome, opts.TargetOS, st)
+	binDir := ""
+	if strings.TrimSpace(appHome) != "" {
+		binDir = resolvedBinDir(appHome, workSt)
+		if _, err := fsutil.EnsureStrictDescendant(appHome, binDir); err != nil {
+			return fmt.Errorf(i18n.T("拒绝清理越界托管 bin 目录：%w", "refusing to clean up out-of-bounds managed bin directory: %w"), err)
+		}
+	}
+
+	candPaths := append(append([]string(nil), workSt.SelfPathEntries...), workSt.SelfBinDir, binDir)
+	savedDir, savedPaths := workSt.SelfBinDir, workSt.SelfPathEntries
+	workSt.SelfBinDir, workSt.SelfPathEntries = "", nil
+	kept := workSt.AllTrackedPathEntries()
+	var selfPaths []string
+	for _, p := range candPaths {
+		if p = strings.TrimSpace(p); p != "" && !containsPath(kept, p) && !containsPath(selfPaths, p) {
+			selfPaths = append(selfPaths, p)
+		}
+	}
+	if len(selfPaths) > 0 {
+		pathStore := opts.PathStore
+		if pathStore == nil {
+			pathStore = DefaultUserPathStore()
+		}
+		if err := RemoveUserPathEntries(pathStore, selfPaths); err != nil {
+			workSt.SelfBinDir, workSt.SelfPathEntries = savedDir, savedPaths
+			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
+		}
+	}
+
+	if st != nil && strings.TrimSpace(appHome) != "" {
+		st.SelfBinDir, st.SelfPathEntries = "", nil
+		statePath := filepath.Join(appHome, "state.json")
+		if _, err := os.Stat(statePath); err == nil {
+			if len(st.Targets) == 0 && len(st.Runtimes) == 0 && len(st.PresetPrefs) == 0 && len(st.ManagedPresets) == 0 && strings.TrimSpace(st.WorkspaceDir) == "" {
+				_ = os.Remove(statePath)
+			} else if err := state.Save(appHome, st); err != nil {
+				return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save post-uninstall state: %w"), err)
+			}
+		}
+	}
+
+	_ = fsutil.RemoveAllWithRetry(filepath.Join(os.TempDir(), "agent-onboard-wv2"))
+	currentExe := strings.TrimSpace(opts.CurrentExe)
+	if currentExe == "" {
+		if exe, err := os.Executable(); err == nil {
+			currentExe = exe
+		}
+	}
+	runningFromBin := binDir != "" && currentExe != "" && fsutil.SamePath(filepath.Dir(currentExe), binDir)
+	if binDir != "" {
+		sweepStaleManagedBinDir(appHome, binDir)
+		for _, name := range []string{"agent-onboard.exe", "agent-onboard"} {
+			cand := filepath.Join(binDir, name)
+			if runningFromBin && fsutil.SamePath(cand, currentExe) {
+				continue
+			}
+			if err := os.Remove(cand); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf(i18n.T("清理托管程序文件失败：%w", "failed to remove managed binary: %w"), err)
+			}
+		}
+		if !runningFromBin {
+			_ = os.Remove(binDir)
+		}
+	}
+	if runningFromBin {
+		return removeSelfFileOrDefer(filepath.Clean(currentExe), filepath.Clean(binDir), filepath.Clean(appHome), opts.DeferredSelfDelete)
+	}
+	if isSelfBinaryFile(currentExe) {
+		cleanExe := filepath.Clean(currentExe)
+		sweepStaleDir(filepath.Dir(cleanExe), strings.ToLower(filepath.Base(cleanExe)))
+		if err := removeSelfFileOrDefer(cleanExe, "", "", opts.DeferredSelfDelete); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(appHome) != "" {
+		_ = os.Remove(appHome)
+	}
+	return nil
+}
+
 // CleanupStaleOldBinaries performs best-effort cleanup of leftover .old/.new/.part/.tmp/.stage artifacts.
 func CleanupStaleOldBinaries(appHome, currentExe string) {
 	if cleanExe := strings.TrimSpace(currentExe); cleanExe != "" {

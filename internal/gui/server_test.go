@@ -2580,64 +2580,87 @@ func TestGUIStoreUpdatesSkipNpmAndRespectPackageIdentity(t *testing.T) {
 	}
 }
 
-func TestGUIUninstallSelfTargetBlocksManagedAndAllowsBackupOnlyCleanup(t *testing.T) {
-	srv, _, _ := newTestGUIServer(t)
-	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
-	srv.eng.MachinePathStore = &testMemPathStore{}
-	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
-	postUninstall := func(targetID string) map[string]any {
-		t.Helper()
-		payload, _ := json.Marshal(map[string]any{"target_id": targetID})
-		req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", bytes.NewReader(payload))
-		req.Header.Set(sessionHeaderName, srv.Token())
-		req.Header.Set("Origin", srv.BaseURL())
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
-		if err != nil {
-			t.Fatalf("POST /api/uninstall (%s): %v", targetID, err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			t.Fatalf("decode uninstall response: %v", err)
-		}
-		return out
-	}
-
-	// 1. Seed a managed codex-cli target -> target_id="self" MUST refuse batch wipe.
+func TestGUIUninstallSelfOnlyPreservesComponentsConfigsAndProfiles(t *testing.T) {
+	srv, _, codexHome := newTestGUIServer(t)
+	binDir := filepath.Join(srv.eng.AppHome, "bin")
+	binExe, siblingExe := filepath.Join(binDir, "agent-onboard.exe"), filepath.Join(binDir, "other-tool.exe")
+	dlDir := filepath.Join(t.TempDir(), "Downloads")
+	standaloneExe, dlSibling := filepath.Join(dlDir, "agent-onboard.exe"), filepath.Join(dlDir, "notes.txt")
 	managedCodexDir := agent.ManagedInstallDir(srv.eng.AppHome, codex.ManagedSubdir)
-	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
+	managedNodeDir := filepath.Join(srv.eng.AppHome, "runtimes", "node")
+
+	for _, f := range []string{binExe, siblingExe, standaloneExe, dlSibling, filepath.Join(managedCodexDir, "codex.cmd"), filepath.Join(managedNodeDir, "node.exe")} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("payload-"+filepath.Base(f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(codexHome, "config.toml")
+	_ = os.MkdirAll(codexHome, 0o755)
+	if err := os.WriteFile(cfgPath, []byte("model = \"original-before-onboard\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st := state.New(srv.eng.Version)
+	if _, err := srv.eng.ConfigureDirect(context.Background(), engine.DirectConfigureOptions{
+		Agent: "codex-cli", BaseURL: "https://api.example.com/v1", APIKey: "sk-keep-me-123456", Model: "gpt-5-codex",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect: %v", err)
+	}
+	cfgBefore, _ := os.ReadFile(cfgPath)
+
+	st, err := state.Load(srv.eng.AppHome, srv.eng.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SelfBinDir = binDir
+	st.AddSelfPathEntry(binDir)
 	tg := st.EnsureTarget(catalog.ComponentCodexCLI)
-	tg.ManagedInstall = true
-	tg.InstallDir = managedCodexDir
+	tg.ManagedInstall, tg.InstallDir = true, managedCodexDir
+	st.AddTargetPathEntry(catalog.ComponentCodexCLI, managedCodexDir)
+	rt := st.EnsureRuntime(catalog.ComponentNode)
+	rt.InstallDir = managedNodeDir
+	st.AddRuntimePathEntry(catalog.ComponentNode, managedNodeDir)
 	if err := state.Save(srv.eng.AppHome, st); err != nil {
 		t.Fatal(err)
 	}
 
-	blocked := postUninstall("self")
-	if ok, _ := blocked["ok"].(bool); ok {
-		t.Fatalf("expected self uninstall blocked while managed codex-cli remains, got %+v", blocked)
+	ps := &testMemPathStore{val: strings.Join([]string{binDir, managedCodexDir, managedNodeDir, `C:\Windows\System32`}, string(os.PathListSeparator))}
+	srv.eng.PathStore, srv.eng.MachinePathStore = ps, &testMemPathStore{}
+	srv.eng.ExePathFn = func() (string, error) { return standaloneExe, nil }
+
+	rec := httptest.NewRecorder()
+	srv.handleUninstall(rec, httptest.NewRequest(http.MethodPost, "/api/uninstall", strings.NewReader(`{"target_id":"self"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), `"self_exit":true`) {
+		t.Fatalf("expected 200 ok=true self_exit=true with managed components installed, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Remove managed target, leaving only an unmanaged external backup record -> self uninstall succeeds and returns self_exit=true.
-	_ = os.RemoveAll(managedCodexDir)
-	st.RemoveTarget(catalog.ComponentCodexCLI)
-	extTG := st.EnsureTarget(catalog.ComponentCodexCLI)
-	extTG.ManagedInstall = false
-	extTG.ConfigHome = srv.eng.AgentHomes["codex"]
-	if err := state.Save(srv.eng.AppHome, st); err != nil {
-		t.Fatal(err)
+	for _, removed := range []string{binExe, standaloneExe} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected self binary %s removed, err=%v", removed, err)
+		}
 	}
-
-	okRes := postUninstall("self")
-	if ok, _ := okRes["ok"].(bool); !ok {
-		t.Fatalf("expected self uninstall to succeed when no managed components remain, got %+v", okRes)
+	for _, kept := range []string{
+		siblingExe, dlSibling,
+		filepath.Join(managedCodexDir, "codex.cmd"),
+		filepath.Join(managedNodeDir, "node.exe"),
+		filepath.Join(srv.eng.AppHome, "profiles", "codex.json"),
+		filepath.Join(srv.eng.AppHome, "state.json"),
+	} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s preserved: %v", kept, err)
+		}
 	}
-	if exit, _ := okRes["self_exit"].(bool); !exit {
-		t.Fatalf("expected self_exit=true on self uninstall, got %+v", okRes)
+	if cfgAfter, err := os.ReadFile(cfgPath); err != nil || !bytes.Equal(cfgAfter, cfgBefore) {
+		t.Fatalf("config.toml was mutated or restored during self uninstall")
+	}
+	if strings.Contains(strings.ToLower(ps.val), strings.ToLower(binDir)) ||
+		!strings.Contains(strings.ToLower(ps.val), strings.ToLower(managedCodexDir)) ||
+		!strings.Contains(strings.ToLower(ps.val), strings.ToLower(managedNodeDir)) {
+		t.Fatalf("unexpected PATH after self uninstall: %q", ps.val)
+	}
+	if key, found, kErr := srv.eng.ReadSavedAPIKey("codex-cli"); kErr != nil || !found || key != "sk-keep-me-123456" {
+		t.Fatalf("expected profile vault intact on reopen, found=%v err=%v", found, kErr)
 	}
 }
 

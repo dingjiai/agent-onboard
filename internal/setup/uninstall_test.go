@@ -237,3 +237,67 @@ func TestUninstallCopyConsistencyAndNoManagedExternalCrossfall(t *testing.T) {
 		t.Fatalf("expected confirmed OpenAI.CodexBeta removed, err=%v cmd=%q", err, lastCmd)
 	}
 }
+
+func TestUninstallSelfDeferredModesAndEmptyStateCleanup(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	binDir := filepath.Join(appHome, "bin")
+	binExe := filepath.Join(binDir, "agent-onboard.exe")
+	standaloneExe := filepath.Join(root, "Downloads", "agent-onboard-x64.exe")
+	testBinaryExe := filepath.Join(root, "tmp", "agent-onboard.test.exe")
+	for _, f := range []string{binExe, standaloneExe, testBinaryExe} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := state.New("0.6.0-test")
+	st.SelfBinDir = binDir
+	st.AddSelfPathEntry(binDir)
+	if err := state.Save(appHome, st); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotExe, gotBin, gotHome string
+	curExe := binExe
+	r := &Runner{
+		AppHome:   appHome,
+		TargetOS:  "windows",
+		PathStore: &memSetupPathStore{val: binDir},
+		ExePathFn: func() (string, error) { return curExe, nil },
+		DeferredSelfDeleteFn: func(exePath, bDir, aHome string) error {
+			gotExe, gotBin, gotHome = exePath, bDir, aHome
+			return nil
+		},
+	}
+
+	// 1. Running from <AppHome>/bin schedules deferred delete for (binExe, binDir, appHome) and removes self-only state.json.
+	if err := r.UninstallSelf(st); err != nil {
+		t.Fatalf("UninstallSelf from binDir: %v", err)
+	}
+	if gotExe != binExe || gotBin != binDir || gotHome != appHome {
+		t.Fatalf("unexpected bin deferred args: exe=%q bin=%q home=%q", gotExe, gotBin, gotHome)
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected self-only state.json removed, stat err=%v", err)
+	}
+
+	// 2. Running standalone exe schedules deferred delete for (standaloneExe, "", "") without touching parent directory.
+	gotExe, gotBin, gotHome = "", "dirty", "dirty"
+	curExe = standaloneExe
+	if err := r.UninstallSelf(state.New("0.6.0-test")); err != nil {
+		t.Fatalf("UninstallSelf standalone: %v", err)
+	}
+	if gotExe != standaloneExe || gotBin != "" || gotHome != "" {
+		t.Fatalf("unexpected standalone deferred args: exe=%q bin=%q home=%q", gotExe, gotBin, gotHome)
+	}
+
+	// 3. Running *.test.exe never invokes self-delete on test runner binaries.
+	gotExe = ""
+	curExe = testBinaryExe
+	if err := r.UninstallSelf(state.New("0.6.0-test")); err != nil || gotExe != "" {
+		t.Fatalf("test runner binary must never be self-deleted: err=%v gotExe=%q", err, gotExe)
+	}
+}

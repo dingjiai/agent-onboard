@@ -157,40 +157,12 @@ func (e *Engine) executeFullTeardownLocked(ctx context.Context, st *state.State,
 	return nil
 }
 
-func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
-	sr := e.setupRunner()
-	var remaining []string
-	for _, a := range e.registry().List() {
-		id := a.Meta().ID
-		_, hasDir := sr.HasManagedInstallDirOnDisk(a)
-		if (st != nil && st.HasManagedTarget(id)) || hasDir {
-			remaining = append(remaining, a.Meta().DisplayName)
-		}
-	}
-	for _, spec := range catalog.AllComponents() {
-		if spec.Role != catalog.RoleRuntime {
-			continue
-		}
-		hasManaged := st != nil && st.Runtimes[spec.ID] != nil
-		if !hasManaged && spec.Driver != catalog.DriverMSStore {
-			if d := install.RuntimeDir(e.AppHome, spec.ID); d != "" {
-				if info, err := os.Stat(d); err == nil && info.IsDir() {
-					hasManaged = true
-				}
-			}
-		}
-		if hasManaged {
-			remaining = append(remaining, spec.DisplayName)
-		}
-	}
-	if len(remaining) > 0 {
-		return &ui.UserError{
-			Title: i18n.T("请先逐项卸载由本软件安装的组件，再卸载工具本体", "Uninstall managed components individually before removing agent-onboard"),
-			Cause: i18n.Tf("当前仍有托管组件在机：%s。为避免连坐批量删除，请先在上方列表中逐项卸载它们。", "Managed components are still installed: %s. Uninstall them individually above first.", strings.Join(remaining, " / ")),
-		}
-	}
+func (e *Engine) runUninstallSelfLocked(st *state.State, opts UninstallOptions, markUnlinkLock func()) error {
 	if !opts.Yes {
-		ok, cErr := e.UI.Confirm(i18n.T("将还原剩余配置备份并移除 agent-onboard 工具本体与用户 PATH，确认继续？(y/N): ", "Restore remaining config backups and remove agent-onboard and its user PATH? (y/N): "))
+		ok, cErr := e.UI.Confirm(i18n.T(
+			"确认仅卸载 agent-onboard 工具本体？（已安装的助手、运行依赖、本机配置与密钥均会保留）(y/N): ",
+			"Confirm uninstall of agent-onboard only? (Installed assistants, dependencies, local configs, and keys will be preserved) (y/N): ",
+		))
 		if cErr != nil {
 			return cErr
 		}
@@ -199,17 +171,20 @@ func (e *Engine) runUninstallSelfLocked(ctx context.Context, st *state.State, op
 			return nil
 		}
 	}
-	if err := e.executeFullTeardownLocked(ctx, st, opts, markUnlinkLock); err != nil {
+	if err := e.setupRunner().UninstallSelf(st); err != nil {
 		return err
 	}
-	e.UI.OK(i18n.T("已卸载 agent-onboard 工具本体并清理程序目录与用户级 PATH。", "Uninstalled agent-onboard and cleaned up its directory and user PATH."))
+	if markUnlinkLock != nil {
+		markUnlinkLock()
+	}
+	e.UI.OK(i18n.T("已卸载 agent-onboard 工具本体（已装组件、配置与密钥均已保留）。", "Uninstalled agent-onboard (installed components, configs, and keys were preserved)."))
 	return nil
 }
 
 func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, targetID string, opts UninstallOptions, markUnlinkLock func()) error {
 	targetID = catalog.ResolveAlias(targetID)
-	if strings.EqualFold(targetID, "self") || strings.EqualFold(targetID, "agent-onboard") {
-		return e.runUninstallSelfLocked(ctx, st, opts, markUnlinkLock)
+	if targetID == "self" || targetID == "agent-onboard" {
+		return e.runUninstallSelfLocked(st, opts, markUnlinkLock)
 	}
 	spec, hasSpec := catalog.GetComponent(targetID)
 	adapter, hasAdapter := e.registry().Get(targetID)

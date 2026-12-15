@@ -96,12 +96,14 @@ func relocateRunningExeForSelfDelete(cleanExe, cleanBin, cleanHome string) (reap
 			return cand, true
 		}
 	}
-	parentDir := filepath.Dir(cleanHome)
-	if parentDir != "" && parentDir != cleanHome && !isSameOrSubDir(parentDir, cleanHome) {
-		cand := filepath.Join(parentDir, fmt.Sprintf(".ao-del-%d.exe", pid))
-		_ = os.Remove(cand)
-		if err := renameFn(cleanExe, cand); err == nil {
-			return cand, true
+	if cleanHome != "" {
+		parentDir := filepath.Dir(cleanHome)
+		if parentDir != "" && parentDir != cleanHome && !isSameOrSubDir(parentDir, cleanHome) {
+			cand := filepath.Join(parentDir, fmt.Sprintf(".ao-del-%d.exe", pid))
+			_ = os.Remove(cand)
+			if err := renameFn(cleanExe, cand); err == nil {
+				return cand, true
+			}
 		}
 	}
 	return cleanExe, false
@@ -189,25 +191,30 @@ func spawnDetachedSelfDeleteReaper(workDir, reapExePath, oldPath, rmdirBin, rmdi
 
 func defaultDeferredSelfDelete(exePath, binDir, appHome string) error {
 	cleanExe := filepath.Clean(exePath)
-	cleanBin := filepath.Clean(binDir)
-	cleanHome := filepath.Clean(appHome)
+	cleanBin := cleanOrEmpty(binDir)
+	cleanHome := cleanOrEmpty(appHome)
 
 	workDir := resolveDeferredWorkDir(cleanHome, cleanBin)
 	if selfDeleteChdirFn != nil {
 		_ = selfDeleteChdirFn(workDir)
 	}
-	sweepStaleManagedBinDir(cleanHome, cleanBin)
+	if cleanHome != "" && cleanBin != "" {
+		sweepStaleManagedBinDir(cleanHome, cleanBin)
+	}
+	_ = os.Remove(cleanExe + ".old")
 
 	reapExe, relocated := relocateRunningExeForSelfDelete(cleanExe, cleanBin, cleanHome)
 	oldPath := ""
 	rmdirBin := cleanBin
 	rmdirHome := cleanHome
 	if relocated {
-		if err := os.Remove(cleanBin); err == nil || os.IsNotExist(err) {
-			rmdirBin = ""
+		if rmdirBin != "" {
+			if err := os.Remove(rmdirBin); err == nil || os.IsNotExist(err) {
+				rmdirBin = ""
+			}
 		}
-		if rmdirBin == "" {
-			if err := os.Remove(cleanHome); err == nil || os.IsNotExist(err) {
+		if rmdirBin == "" && rmdirHome != "" {
+			if err := os.Remove(rmdirHome); err == nil || os.IsNotExist(err) {
 				rmdirHome = ""
 			}
 		}
