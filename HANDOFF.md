@@ -1,6 +1,6 @@
 # agent-onboard 工程交接
 
-**2026-12-16：第一至第七阶段核心逻辑收口（含 4A `40ca307`、4B/4C `8be0c64`、第五阶段 `730edd6`、第六阶段 `a8d5bc0` / `v0.2.18` 真机沙盒验收通过、第七阶段 7A～7C），下一步推进[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机交互与交付脚本（含第三阶段卸载实测与 WebView2 冒烟）收拢至干净可回滚 Windows 沙盒/VM 集中验收，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
+**2026-12-16：第一至第七阶段全部收口并于 `5edb87d` 正式发布 `v0.2.18`（三平台 CI 全绿、Windows 11 沙盒 9/9 自动化闭环与 GUI 抽查通过、GitHub Releases 与 Cloudflare R2 已上线），下一步推进[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机人工交互与交付脚本在干净可回滚 Windows 沙盒/VM 执行，剩余未完成项见下方清单。
 - **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
 - **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
 
@@ -44,7 +44,25 @@ git diff --stat HEAD
 | `8be0c64` | 4B/4C 收尾（独立子代理复审通过）：`RuntimeDeps.SkipConfigRead` 消除预检配置读取、合并单一 `PreflightFn`、移除重复 `state.Save`、统一 `StateSaveAfterInstallErr` 诚实报错、保持外部 Store 原归属不变。 |
 | `730edd6` | 第五阶段（5A～5C，独立子代理复审通过）：保存/检测严格隔离回归、还原保险箱失败诚实上报、GUI 无配置平等认证入口、启动消除隐性配置读取与 Antigravity 运行环境注入隔离。 |
 | `a8d5bc0` | 第六阶段（6A～6C，独立子代理复审 + Windows 11 沙盒 9/9 真机实测）：工作区定位下沉 `fsutil`、彻底退役诊断 ZIP、模型审计全鉴权/额度失败短路（8→5 请求）。 |
-| 第七阶段 | 第七阶段（7A～7C + Go 1.23 `gofmt` 修复，随 `v0.2.18` 发布）：Windows 平台调用复用 `x/sys` 保留回退、`path_rc.go` 与 `install.sh` 防吞行状态机与原子写回、Linux 交互前台启动与信号/GUI 隔离、消除 `install` 对 `selfupdate` 版本转发并固化不可合并反例。 |
+| `5edb87d` | 第七阶段（7A～7C + Go 1.23 `gofmt` 修复，`v0.2.18` 正式发布、三平台 CI 全绿）：Windows 平台调用复用 `x/sys` 保留回退、`path_rc.go` 与 `install.sh` 防吞行状态机与原子写回、Linux 交互前台启动与信号/GUI 隔离、消除 `install` 对 `selfupdate` 版本转发并固化不可合并反例。 |
+
+## 本次迭代剩余未完成清单（截至 `v0.2.18` / `5edb87d`）
+
+换电脑接续时直接从以下三类未完成项选下一步：
+
+1. **主路线图剩余两个阶段**：
+   - **[第 8 阶段 · 产品体验与性能](docs/engineering-roadmap.md#8-产品体验与性能)**：`8A` 建立可重复基线（冷/热启动、首屏可操作、查新耗时、体积/内存/子进程与退出残留）；`8B` 走全场景梳理中英文新手卡点（干净机、已有安装、依赖过旧、代理/断网、无管理员权限、下载中断、登录/额度失败、卸载重装）；`8C` 一次只改一个经量化的真实瓶颈。
+   - **[第 9 阶段 · 测试、交付与开源维护](docs/engineering-roadmap.md#9-测试交付与开源维护)**：`9A` 替换 `internal/gui/server_test.go` 中锁死 JS 源码表达式的断言并核对无宿主 npm 接管测试；`9B` 补齐 `.github/workflows/ci.yml` 交叉检查对 `linux/arm64` 与 `darwin/amd64` 的缺口并精简重复轮次；`9C` 收窄 `release.yml` / `publish-r2.ps1` 为只对外发布正式版（退役公开 beta/预发布分发，保留旧版识别与防降级）；`9D` 按真实命令全面对齐中英文文档与贡献者复现指南。
+2. **前期刻意挂账的 4 项独立评估（[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)）**：
+   - 多版本并存时的 `npm` 实际命令定位核对；
+   - 升级已有 Node.js 跨大版本时的界面内轻量提示（不加额外确认弹窗）；
+   - 区分「安装依赖」与「运行依赖」（避免原生独立二进制如 `claude` 因 npm 安装门槛被误拦启动）；
+   - 各软件安装渠道长期对照（Node / Git / PowerShell / WT / Codex App 及三款助手的官方原生、便携、Store 路线评估）。
+3. **真机与人工交互验收尾项**：
+   - **Windows 真实 WebView2 人工点击全闭环**：在干净可回滚 Windows 沙盒/VM 里用鼠标完整跑通「一键安装 → 配置 API Key / 官方登录 → 检测 → 启动助手对话「你好」→ 单独卸载 → 副本漂移拦截与 UAC 取消弹窗」；
+   - **真实 Linux / macOS 终端手工实测**：验证第 7 阶段新增的 Linux 前台启动实时按键体验（`Ctrl-C` / `SIGTERM`），以及 macOS 真实 `Terminal.app` 自动化权限（`-1743`）与 `scripts/install.sh` 真机流程。
+
+**换机防坑提醒**：CI 按 [go.mod](go.mod) 使用 Go 1.23，若新电脑安装了更高版本 Go（如 Go 1.26/1.27），提交前建议同时用 `GOTOOLCHAIN=go1.23.6` 核对 `gofmt -l .`，避免高/低版本 `gofmt` 缩进差异导致 CI 失败。
 
 **Git 带走的是源码、测试和文档。** 上一台电脑的 Hyper-V 虚拟机、ISO、建机脚本、虚拟硬盘和本地构建产物不在仓库内。不要依赖旧机器的盘符、权限、聊天附件或临时脚本，也不要复制真实用户配置和凭据。若从离线 Git 包克隆，先核对 `origin` 是否仍指向本地文件。
 
