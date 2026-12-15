@@ -57,6 +57,7 @@ type (
 	ComponentUpdateInfo     = inspect.ComponentUpdateInfo
 	InstallComponentInfo    = inspect.InstallComponentInfo
 	InstallOptions          = setup.InstallOptions
+	ComponentProbe          = setup.ComponentProbe
 	ComponentInstallResult  = setup.ComponentInstallResult
 	InstallComponentsResult = setup.InstallComponentsResult
 	UpdateOptions           = setup.UpdateOptions
@@ -79,6 +80,15 @@ type UninstallOptions struct {
 	Yes          bool
 	Force        bool
 	FullTeardown *bool
+	Expected     *ComponentProbe
+}
+
+// ComponentStatusProbe extracts the copy-identity probe fields from an inspected ComponentStatus.
+func ComponentStatusProbe(c inspect.ComponentStatus) ComponentProbe {
+	return ComponentProbe{
+		Installed: c.Installed, Managed: c.Managed, Version: c.Version,
+		Location: c.Location, PackageFullName: c.PackageFullName, BundleVersion: c.BundleVersion,
+	}
 }
 
 // Engine is the thin top-level coordinator composing inspect, setup, cfgflow, netprobe, and launch.
@@ -420,10 +430,18 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 				origin = i18n.T("电脑原有", "Existing PC")
 			}
 			desc := sectionTitle + " · " + origin
+			if loc := strings.TrimSpace(it.Location); loc != "" {
+				desc += " · " + loc
+			}
 			if len(it.UsedBy) > 0 {
 				desc += i18n.Tf("（供 %s 使用中）", " (used by %s)", strings.Join(it.UsedBy, " / "))
 			}
-			actionChoices = append(actionChoices, UninstallOptions{Target: it.ID})
+			var expected *ComponentProbe
+			if comp, ok := summary.Components[it.ID]; ok {
+				p := ComponentStatusProbe(comp)
+				expected = &p
+			}
+			actionChoices = append(actionChoices, UninstallOptions{Target: it.ID, Expected: expected})
 			menuItems = append(menuItems, ui.MenuItem{Key: strconv.Itoa(len(actionChoices)), Title: title, Desc: desc, Badge: i18n.T("可卸载", "Removable"), BadgeStatus: ui.StatusOK})
 		}
 	}

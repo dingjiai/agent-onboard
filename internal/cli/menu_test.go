@@ -1014,3 +1014,82 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 		}
 	})
 }
+
+func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T) {
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	setupEnv := func(t *testing.T, input string, probeAt func(call int32, copyA, copyB string) engine.ComponentProbeResult) (*engine.Engine, *bytes.Buffer, string, string) {
+		t.Helper()
+		root := t.TempDir()
+		copyA, copyB := filepath.Join(root, "ext-a", "codex.cmd"), filepath.Join(root, "ext-b", "codex.cmd")
+		for _, p := range []string{copyA, copyB} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("@echo off\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var calls atomic.Int32
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(input), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.Runner = func(context.Context, string, []string, []string) (string, error) { return "", nil }
+			e.DetectOpts = &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				if id != catalog.ComponentCodexCLI {
+					return engine.ComponentProbeResult{ID: id}, true
+				}
+				return probeAt(calls.Add(1), copyA, copyB), true
+			}
+		})
+		return eng, &out, copyA, copyB
+	}
+
+	// 1. Menu selection sees copy A (calls 1-2), then PATH swaps to same-version copy B before RunUninstall (call 3).
+	engMenu, outMenu, menuA, menuB := setupEnv(t, "3\n1\n\n0\n", func(n int32, copyA, copyB string) engine.ComponentProbeResult {
+		loc := copyA
+		if n >= 3 {
+			loc = copyB
+		}
+		return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: loc}
+	})
+	_ = RunInteractiveMenu(context.Background(), engMenu)
+	for _, p := range []string{menuA, menuB} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s preserved after menu drift: %v\n%s", p, err, outMenu.String())
+		}
+	}
+	if strings.Contains(outMenu.String(), "已卸载") {
+		t.Fatalf("must not report uninstall success after menu drift:\n%s", outMenu.String())
+	}
+
+	// 2. Direct interactive uninstall sees copy A at (y/N) prompt (call 1), then swaps to B or disappears before deletion (call 2).
+	for _, disappear := range []bool{false, true} {
+		eng, out, copyA, copyB := setupEnv(t, "y\n", func(n int32, copyA, copyB string) engine.ComponentProbeResult {
+			if n == 1 {
+				return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyA}
+			}
+			if disappear {
+				return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI}
+			}
+			return engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyB}
+		})
+		if err := eng.RunUninstall(context.Background(), engine.UninstallOptions{Target: "codex-cli"}); err == nil {
+			t.Fatalf("expected error on drift (disappear=%v), got nil\n%s", disappear, out.String())
+		}
+		if !strings.Contains(out.String(), copyA) || strings.Contains(out.String(), "已卸载") {
+			t.Fatalf("unexpected confirmation/output (disappear=%v):\n%s", disappear, out.String())
+		}
+		for _, p := range []string{copyA, copyB} {
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("expected %s untouched (disappear=%v): %v", p, disappear, err)
+			}
+		}
+	}
+}

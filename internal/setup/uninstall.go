@@ -10,7 +10,6 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
@@ -36,32 +35,47 @@ func (r *Runner) HasManagedInstallDirOnDisk(a agent.Adapter) (string, bool) {
 	return "", false
 }
 
-func (r *Runner) probeExternalLocation(ctx context.Context, componentID string) string {
-	if r.ProbeComponentFn == nil {
-		return ""
+// UninstallCopyChangedError returns a user-facing error when the detected component
+// copy no longer matches the copy confirmed by the user.
+func UninstallCopyChangedError() error {
+	return &ui.UserError{
+		Title: i18n.T("组件状态已变化", "Component status changed"),
+		Cause: i18n.T("请刷新后重新选择要卸载的副本。", "Refresh and select the installation to uninstall again."),
 	}
-	pr := r.ProbeComponentFn(ctx, componentID)
-	if !pr.Installed || pr.Managed {
-		return ""
+}
+
+// ComponentProbeMatches reports whether a live probe matches the expected installed snapshot.
+func ComponentProbeMatches(cur, exp ComponentProbe) bool {
+	return exp.Installed &&
+		cur.Installed &&
+		cur.Managed == exp.Managed &&
+		catalog.NormalizeVersion(cur.Version) == catalog.NormalizeVersion(exp.Version) &&
+		strings.TrimSpace(cur.Location) == strings.TrimSpace(exp.Location) &&
+		strings.TrimSpace(cur.PackageFullName) == strings.TrimSpace(exp.PackageFullName) &&
+		strings.TrimSpace(cur.BundleVersion) == strings.TrimSpace(exp.BundleVersion)
+}
+
+func (r *Runner) verifyExpectedUninstallCopy(ctx context.Context, componentID string, expected *ComponentProbe) error {
+	if expected == nil {
+		return nil
 	}
-	loc := strings.TrimSpace(pr.Location)
-	if loc != "" && strings.TrimSpace(r.AppHome) != "" && fsutil.IsSameOrDescendant(r.AppHome, loc) {
-		return ""
+	if r.ProbeComponentFn == nil || !ComponentProbeMatches(r.ProbeComponentFn(ctx, componentID), *expected) {
+		return UninstallCopyChangedError()
 	}
-	return loc
+	return nil
 }
 
 func (r *Runner) uninstallStoreComponent(ctx context.Context, st *state.State, componentID, fallbackLoc string, isRuntime, saveState bool) error {
 	pkgName := ""
-	if st != nil {
+	if fallbackLoc != "" {
+		pkgName = extractStorePackageName(fallbackLoc)
+	}
+	if pkgName == "" && st != nil {
 		if isRuntime && st.Runtimes[componentID] != nil {
 			pkgName = st.Runtimes[componentID].PackageName
 		} else if !isRuntime && st.Targets[componentID] != nil {
 			pkgName = st.Targets[componentID].PackageName
 		}
-	}
-	if pkgName == "" && fallbackLoc != "" {
-		pkgName = extractStorePackageName(fallbackLoc)
 	}
 	if pkgName == "" && r.ProbeComponentFn != nil {
 		if pr := r.ProbeComponentFn(ctx, componentID); pr.Installed {
@@ -127,14 +141,32 @@ func (r *Runner) uninstallExternalComponent(ctx context.Context, componentID, ex
 
 // UninstallRuntime removes a single runtime component (managed or external: node, git, pwsh, or Store wt)
 // without ever reading or modifying user config files or profile vaults.
-func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID string) error {
+func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID string, expected *ComponentProbe) error {
+	if err := r.verifyExpectedUninstallCopy(ctx, targetID, expected); err != nil {
+		return err
+	}
 	spec, _ := catalog.GetComponent(targetID)
 	displayName := spec.DisplayName
 	if displayName == "" {
 		displayName = targetID
 	}
+	if expected != nil && !expected.Managed {
+		if err := r.uninstallExternalComponent(ctx, targetID, expected.Location); err != nil {
+			return err
+		}
+		if spec.Driver == catalog.DriverMSStore {
+			r.UI.OK(i18n.Tf("已卸载 %s。", "Uninstalled %s.", displayName))
+		} else {
+			r.UI.OK(i18n.Tf("已卸载 %s（%s）。", "Uninstalled %s (%s).", displayName, strings.TrimSpace(expected.Location)))
+		}
+		return nil
+	}
 	if spec.Driver == catalog.DriverMSStore {
-		if err := r.uninstallStoreComponent(ctx, st, targetID, "", true, true); err != nil {
+		loc := ""
+		if expected != nil {
+			loc = expected.Location
+		}
+		if err := r.uninstallStoreComponent(ctx, st, targetID, loc, true, true); err != nil {
 			return err
 		}
 		r.UI.OK(i18n.Tf("已卸载 %s。", "Uninstalled %s.", displayName))
@@ -158,20 +190,27 @@ func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID
 		r.UI.OK(i18n.Tf("已卸载托管组件 %s 并清理其独占用户级 PATH。", "Uninstalled managed component %s and cleaned up its user PATH entry.", displayName))
 		return nil
 	}
-	if extLoc := r.probeExternalLocation(ctx, targetID); extLoc != "" {
-		if err := r.uninstallExternalComponent(ctx, targetID, extLoc); err != nil {
-			return err
-		}
-		r.UI.OK(i18n.Tf("已卸载 %s（%s）。", "Uninstalled %s (%s).", displayName, extLoc))
+	if expected != nil {
+		return UninstallCopyChangedError()
 	}
 	return nil
 }
 
 // UninstallTargetBinary removes a single target (managed or external: npm CLI, agy, or Store desktop app)
 // and cleans up its exclusive PATH without touching user config files.
-func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, targetID string, adapter agent.Adapter, isStoreApp bool) error {
+func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, targetID string, adapter agent.Adapter, isStoreApp bool, expected *ComponentProbe) error {
+	if err := r.verifyExpectedUninstallCopy(ctx, targetID, expected); err != nil {
+		return err
+	}
+	if expected != nil && !expected.Managed {
+		return r.uninstallExternalComponent(ctx, targetID, expected.Location)
+	}
 	if isStoreApp {
-		return r.uninstallStoreComponent(ctx, st, targetID, "", false, true)
+		loc := ""
+		if expected != nil {
+			loc = expected.Location
+		}
+		return r.uninstallStoreComponent(ctx, st, targetID, loc, false, true)
 	}
 	hasManagedDir := false
 	if mdir, ok := r.HasManagedInstallDirOnDisk(adapter); ok {
@@ -187,8 +226,8 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 	if hasManagedDir || (st != nil && st.HasManagedTarget(targetID)) {
 		return install.UninstallTargetOnly(r.AppHome, targetID, st, r.uninstallInstallOpts())
 	}
-	if extLoc := r.probeExternalLocation(ctx, targetID); extLoc != "" {
-		return r.uninstallExternalComponent(ctx, targetID, extLoc)
+	if expected != nil {
+		return UninstallCopyChangedError()
 	}
 	return nil
 }

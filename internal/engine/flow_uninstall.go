@@ -11,6 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/setup"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -60,6 +61,8 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 				return nil
 			}
 			if pickedTarget := catalog.ResolveAlias(pickedOpts.Target); pickedTarget != "" {
+				opts.Target = pickedTarget
+				opts.Expected = pickedOpts.Expected
 				return e.runUninstallTargetLocked(ctx, st, pickedTarget, opts, markUnlinkLock)
 			}
 			if pickedOpts.All {
@@ -239,6 +242,10 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			break
 		}
 	}
+	expected := opts.Expected
+	if comp, ok := summary.Components[targetID]; expected != nil && (!ok || !setup.ComponentProbeMatches(ComponentStatusProbe(comp), *expected)) {
+		return setup.UninstallCopyChangedError()
+	}
 
 	sr := e.setupRunner()
 	if envItem == nil {
@@ -260,10 +267,16 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 			e.UI.Info(i18n.Tf("未检测到已安装的 %s，无需卸载。", "%s is not installed; nothing to uninstall.", displayName))
 			return nil
 		}
+	} else if expected == nil {
+		p := ComponentStatusProbe(summary.Components[targetID])
+		expected = &p
 	}
 
 	if !opts.Yes {
 		var notes []string
+		if envItem != nil && strings.TrimSpace(envItem.Location) != "" {
+			notes = append(notes, strings.TrimSpace(envItem.Location))
+		}
 		if envItem != nil && len(envItem.UsedBy) > 0 {
 			notes = append(notes, i18n.Tf("当前供 %s 使用中", "currently used by %s", strings.Join(envItem.UsedBy, " / ")))
 		}
@@ -294,11 +307,11 @@ func (e *Engine) runUninstallTargetLocked(ctx context.Context, st *state.State, 
 
 	// Runtime uninstall: 100% pure setup (ZERO cfgflow / user config touches).
 	if isRuntime {
-		return sr.UninstallRuntime(ctx, st, targetID)
+		return sr.UninstallRuntime(ctx, st, targetID, expected)
 	}
 
 	// Single-target uninstall: 100% pure binary/PATH teardown (ZERO user config or profile vault touches).
-	if err := sr.UninstallTargetBinary(ctx, st, targetID, adapter, isStoreApp); err != nil {
+	if err := sr.UninstallTargetBinary(ctx, st, targetID, adapter, isStoreApp, expected); err != nil {
 		return err
 	}
 

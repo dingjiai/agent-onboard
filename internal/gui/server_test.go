@@ -309,12 +309,25 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
 
 	// Seed state with two managed targets (codex-cli + claude-cli).
+	managedCodexDir := agent.ManagedInstallDir(srv.eng.AppHome, codex.ManagedSubdir)
+	if err := os.MkdirAll(managedCodexDir, 0o755); err != nil {
+		t.Fatalf("mkdir managed codex dir: %v", err)
+	}
 	st := state.New("0.5.0-test")
-	st.EnsureTarget("codex-cli").ManagedInstall = true
+	codexTG := st.EnsureTarget("codex-cli")
+	codexTG.ManagedInstall, codexTG.InstallDir = true, managedCodexDir
 	st.EnsureTarget("claude-cli").ManagedInstall = true
 	if err := state.Save(srv.eng.AppHome, st); err != nil {
 		t.Fatalf("state.Save: %v", err)
 	}
+	codexLoc := filepath.Join(managedCodexDir, "codex.cmd")
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		_, err := os.Stat(managedCodexDir)
+		return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentCodexCLI && err == nil, Managed: true, Version: "0.25.0", Location: codexLoc}, true
+	}
+	srv.rememberInventory(&engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{
+		catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Installed: true, Managed: true, Version: "0.25.0", Location: codexLoc},
+	}})
 
 	client := &http.Client{}
 	postUninstall := func(body string) map[string]any {
@@ -335,7 +348,7 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	}
 
 	// 1. Uninstalling one of two managed agents must NOT trigger self_exit.
-	res1 := postUninstall(`{"target_id":"codex-cli"}`)
+	res1 := postUninstall(fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d}`, srv.inventoryID))
 	if res1["ok"] != true {
 		t.Fatalf("first uninstall failed: %+v", res1)
 	}
@@ -885,8 +898,16 @@ func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 	if err := state.Save(srv.eng.AppHome, st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
+	codexLoc := filepath.Join(managedCodexDir, "codex.cmd")
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		_, err := os.Stat(managedCodexDir)
+		return engine.ComponentProbeResult{ID: id, Installed: id == catalog.ComponentCodexCLI && err == nil, Managed: true, Version: "0.25.0", Location: codexLoc}, true
+	}
+	srv.rememberInventory(&engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{
+		catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Installed: true, Managed: true, Version: "0.25.0", Location: codexLoc},
+	}})
 
-	payload, _ := json.Marshal(map[string]any{"target_id": "codex-cli"})
+	payload, _ := json.Marshal(map[string]any{"target_id": "codex-cli", "inventory_id": srv.inventoryID})
 	req, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/uninstall", bytes.NewReader(payload))
 	req.Header.Set(sessionHeaderName, srv.Token())
 	req.Header.Set("Origin", srv.BaseURL())
@@ -2210,6 +2231,121 @@ func TestHandleInstallSingleComponentInventoryAndDriftGuard(t *testing.T) {
 	extInstalled = false
 	if rec := post(validBody); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
 		t.Fatalf("expected 400 after disappearing, got %d (installs=%d): %s", rec.Code, installs.Load(), rec.Body)
+	}
+}
+
+func TestHandleUninstallSingleComponentInventoryAndDriftGuard(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	root := t.TempDir()
+	copyA, copyB := filepath.Join(root, "ext-a", "codex.cmd"), filepath.Join(root, "ext-b", "codex.cmd")
+	for _, p := range []string{copyA, copyB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("@echo off\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var runnerCalls atomic.Int32
+	srv.eng.Runner = func(context.Context, string, []string, []string) (string, error) {
+		runnerCalls.Add(1)
+		return "", nil
+	}
+
+	codexProbe := engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyA}
+	wtProbe := engine.ComponentProbeResult{
+		ID: catalog.ComponentWT, Installed: true, Version: "1.22.10731.0",
+		Location:        "Microsoft Store (Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe)",
+		PackageFullName: "Microsoft.WindowsTerminal_1.22.10731.0_x64__8wekyb3d8bbwe",
+		BundleVersion:   "2026.100.1.0",
+	}
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		switch id {
+		case catalog.ComponentCodexCLI:
+			return codexProbe, true
+		case catalog.ComponentWT:
+			return wtProbe, true
+		default:
+			return engine.ComponentProbeResult{ID: id}, true
+		}
+	}
+
+	inspect := func() uint64 {
+		rec := httptest.NewRecorder()
+		srv.handleInspect(rec, httptest.NewRequest(http.MethodGet, "/api/inspect", nil))
+		var snap struct {
+			InventoryID uint64 `json:"inventory_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil || snap.InventoryID == 0 {
+			t.Fatalf("inspect failed: %v, %s", err, rec.Body)
+		}
+		return snap.InventoryID
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.handleUninstall(rec, httptest.NewRequest(http.MethodPost, "/api/uninstall", strings.NewReader(body)))
+		return rec
+	}
+
+	invID := inspect()
+	for _, body := range []string{
+		`{}`,
+		`{"target_id":"codex-cli"}`,
+		`{"target_id":"codex-cli","all":true}`,
+		fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d}`, invID+99),
+		fmt.Sprintf(`{"target_id":"claude-cli","inventory_id":%d}`, invID),
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest || runnerCalls.Load() != 0 {
+			t.Fatalf("expected 400 for %s, got %d: %s", body, rec.Code, rec.Body)
+		}
+	}
+
+	validCodex := fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d}`, invID)
+	for _, drift := range []engine.ComponentProbeResult{
+		{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyB},
+		{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.26.0", Location: copyA},
+		{ID: catalog.ComponentCodexCLI, Installed: true, Managed: true, Version: "0.25.0", Location: copyA},
+		{ID: catalog.ComponentCodexCLI, Installed: false},
+	} {
+		codexProbe = drift
+		if rec := post(validCodex); rec.Code != http.StatusBadRequest || runnerCalls.Load() != 0 {
+			t.Fatalf("expected 400 on codex drift %+v, got %d: %s", drift, rec.Code, rec.Body)
+		}
+	}
+
+	validWT := fmt.Sprintf(`{"target_id":"wt","inventory_id":%d}`, invID)
+	wtBase := wtProbe
+	for _, mutate := range []func(*engine.ComponentProbeResult){
+		func(p *engine.ComponentProbeResult) {
+			p.PackageFullName = "Microsoft.WindowsTerminal_1.24.11911.0_x64__8wekyb3d8bbwe"
+			p.Location = "Microsoft Store (" + p.PackageFullName + ")"
+		},
+		func(p *engine.ComponentProbeResult) { p.BundleVersion = "2026.215.100.0" },
+	} {
+		wtProbe = wtBase
+		mutate(&wtProbe)
+		if rec := post(validWT); rec.Code != http.StatusBadRequest || runnerCalls.Load() != 0 {
+			t.Fatalf("expected 400 on Store drift %+v, got %d: %s", wtProbe, rec.Code, rec.Body)
+		}
+	}
+	for _, p := range []string{copyA, copyB} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s untouched after rejected drifts: %v", p, err)
+		}
+	}
+
+	// Re-inspecting copy B and confirming new inventory_id deletes ONLY copy B.
+	codexProbe = engine.ComponentProbeResult{ID: catalog.ComponentCodexCLI, Installed: true, Version: "0.25.0", Location: copyB}
+	recOK := post(fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d}`, inspect()))
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), `"ok":true`) {
+		t.Fatalf("expected 200 ok=true after fresh inspect of copy B, got %d: %s", recOK.Code, recOK.Body)
+	}
+	if _, err := os.Stat(copyB); !os.IsNotExist(err) {
+		t.Fatalf("expected confirmed copy B removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(copyA); err != nil {
+		t.Fatalf("expected unconfirmed copy A preserved: %v", err)
 	}
 }
 

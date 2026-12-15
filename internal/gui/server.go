@@ -1571,14 +1571,30 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID string `json:"target_id"`
-		All      bool   `json:"all"`
+		TargetID    string `json:"target_id"`
+		All         bool   `json:"all"`
+		InventoryID uint64 `json:"inventory_id"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	resolvedTarget := catalog.ResolveAlias(req.TargetID)
+	isSelf := strings.EqualFold(resolvedTarget, "self") || strings.EqualFold(resolvedTarget, "agent-onboard")
+	if (resolvedTarget == "" && !req.All) || (resolvedTarget != "" && req.All) || (!req.All && !isSelf && req.InventoryID == 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("卸载参数无效", "Invalid uninstall parameters")})
+		return
+	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
+		var expected *engine.ComponentProbe
+		if !req.All && !isSelf {
+			item, ok := s.singleComponentSelection(r.Context(), resolvedTarget, req.InventoryID, false)
+			if !ok || !item.Installed {
+				writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("选择无效或组件状态已变化，请刷新后重新选择。", "Invalid selection or component status changed. Refresh and select again.")})
+				return
+			}
+			p := engine.ComponentStatusProbe(item)
+			expected = &p
+		}
 		defer s.clearUpdateCache()
 		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
@@ -1586,12 +1602,13 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 			All:          req.All,
 			Yes:          true,
 			FullTeardown: &fullTeardown,
+			Expected:     expected,
 		})
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		if resolvedTarget == "self" || req.All || fullTeardown {
+		if isSelf || req.All || fullTeardown {
 			s.purgeWebViewOnClose.Store(true)
 			s.closing.Store(true)
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_exit": true})

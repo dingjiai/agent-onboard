@@ -2707,7 +2707,10 @@
     setUninstallNotice('');
     await runComponentOp(t('status.uninstallingOne', { name: item.name }), async () => {
       try {
-        const res = await apiPost('/api/uninstall', { target_id: item.id });
+        const payload = item.id === 'self'
+          ? { target_id: item.id }
+          : { target_id: item.id, inventory_id: state.inventoryID };
+        const res = await apiPost('/api/uninstall', payload);
         if (res.ok && res.self_exit) {
           exiting = true;
           const finalMsg = t('status.uninstalledSelfExit');
