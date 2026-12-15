@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -233,5 +234,39 @@ func TestExternalNonNpmUpdateDoesNotInstallSecondCopy(t *testing.T) {
 				t.Fatalf("state.json must not be created for rejected external %s: %v", tc.id, err)
 			}
 		})
+	}
+}
+
+func TestRunInstallComponentsPassesExplicitTargetToPreflight(t *testing.T) {
+	var seenTargets []string
+	runner := &Runner{
+		AppHome:    t.TempDir(),
+		TargetOS:   "windows",
+		TargetArch: "amd64",
+		UI:         ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:   agent.NewRegistry(codex.NewCLI(), claude.NewCLI()),
+		PreflightFn: func(_ context.Context, targetID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+			seenTargets = append(seenTargets, targetID)
+			return &detect.Report{
+				OS:    detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+				Items: []detect.CheckItem{{Name: "disk", Status: detect.StatusFail, Blocking: true, Detail: "low disk"}},
+			}, map[string]*agent.DetectResult{}, nil
+		},
+	}
+
+	if _, err := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentCodexCLI); err == nil {
+		t.Fatal("expected blocking preflight error")
+	}
+	if len(seenTargets) != 1 || seenTargets[0] != catalog.ComponentCodexCLI {
+		t.Fatalf("single-component preflight targets = %v, want [%s]", seenTargets, catalog.ComponentCodexCLI)
+	}
+
+	seenTargets = nil
+	if _, err := runner.RunInstallComponents(context.Background(), []string{catalog.ComponentCodexCLI, catalog.ComponentClaudeCLI}); err == nil {
+		t.Fatal("expected blocking preflight error for multi-target batch")
+	}
+	want := []string{catalog.ComponentCodexCLI, catalog.ComponentClaudeCLI}
+	if len(seenTargets) != len(want) || seenTargets[0] != want[0] || seenTargets[1] != want[1] {
+		t.Fatalf("batch preflight targets = %v, want %v", seenTargets, want)
 	}
 }

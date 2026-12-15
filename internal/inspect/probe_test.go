@@ -1,7 +1,9 @@
 package inspect
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
@@ -16,9 +19,11 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 func TestProbeComponentManagedFirstAndUnmanagedWT(t *testing.T) {
@@ -395,4 +400,106 @@ func TestInstalledTargetGroupsFastDedupAndMockIsolation(t *testing.T) {
 			t.Fatalf("stat-only InstalledTargetGroupsFast() = %v, want [Codex]", got)
 		}
 	})
+}
+
+type countingAdapter struct {
+	agent.Adapter
+	detectCalls *atomic.Int32
+	configCalls *atomic.Int32
+}
+
+func (c *countingAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, host *detect.Report) (*agent.DetectResult, error) {
+	c.detectCalls.Add(1)
+	return c.Adapter.Detect(ctx, deps, host)
+}
+
+func (c *countingAdapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
+	c.configCalls.Add(1)
+	return c.Adapter.Config(deps)
+}
+
+func TestCollectInstallPreflightScopedAndSkipsConfigs(t *testing.T) {
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var detectCalls, configCalls atomic.Int32
+	var probedIDs []string
+	var auditedTargetHome string
+	okTrue := true
+	okFalse := false
+
+	reg := agent.NewRegistry(
+		&countingAdapter{Adapter: codex.NewCLI(), detectCalls: &detectCalls, configCalls: &configCalls},
+		&countingAdapter{Adapter: codex.NewApp(), detectCalls: &detectCalls, configCalls: &configCalls},
+		&countingAdapter{Adapter: claude.NewCLI(), detectCalls: &detectCalls, configCalls: &configCalls},
+		&countingAdapter{Adapter: antigravity.NewCLI(), detectCalls: &detectCalls, configCalls: &configCalls},
+	)
+
+	r := &Runner{
+		Version:       "0.2.0-test",
+		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:      reg,
+		AppHome:       appHome,
+		AgentHomeRoot: filepath.Join(root, "homes"),
+		ProbeComponentFn: func(_ context.Context, id string) (ComponentProbeResult, bool) {
+			probedIDs = append(probedIDs, id)
+			return ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.118.0", Location: filepath.Join(appHome, "codex.cmd")}, true
+		},
+		DetectOpts: &detect.Options{
+			OSOverride:     &detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+			TargetHome:     filepath.Join(root, "should-not-audit"),
+			LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			FreeDiskFn:     func(string) (uint64, error) { return 50 << 30, nil },
+			MirrorCheckURL: srv.URL,
+			HTTPClient:     srv.Client(),
+			EnvAuditFn: func(_, targetHome string) detect.EnvAudit {
+				auditedTargetHome = targetHome
+				return detect.EnvAudit{System32InPath: true, AppHomeWritable: &okTrue}
+			},
+		},
+	}
+
+	if _, _, err := r.CollectInstallPreflight(context.Background(), ""); err == nil {
+		t.Fatal("CollectInstallPreflight(\"\") should reject empty target")
+	}
+
+	rep, dets, err := r.CollectInstallPreflight(context.Background(), catalog.ComponentCodexCLI)
+	if err != nil {
+		t.Fatalf("CollectInstallPreflight(codex-cli) error = %v", err)
+	}
+	if len(probedIDs) != 1 || probedIDs[0] != catalog.ComponentCodexCLI {
+		t.Fatalf("component probes = %v, want [%s]", probedIDs, catalog.ComponentCodexCLI)
+	}
+	if got := detectCalls.Load(); got != 1 {
+		t.Fatalf("adapter.Detect calls = %d, want 1", got)
+	}
+	if got := configCalls.Load(); got != 0 {
+		t.Fatalf("adapter.Config calls = %d, want 0", got)
+	}
+	if auditedTargetHome != "" {
+		t.Fatalf("EnvAudit targetHome = %q, want empty (must not audit user config home)", auditedTargetHome)
+	}
+	if len(dets) != 1 || dets[catalog.ComponentCodexCLI] == nil || dets[catalog.ComponentCodexCLI].ConfigSnapshot != nil {
+		t.Fatalf("unexpected dets: %+v", dets)
+	}
+	if len(rep.Agents) != 1 || rep.Agents[catalog.ComponentCodexCLI].AgentID != catalog.ComponentCodexCLI {
+		t.Fatalf("rep.Agents = %+v, want only codex-cli", rep.Agents)
+	}
+	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("state.json must not be created during preflight: %v", statErr)
+	}
+
+	// AppHome unwritable must still block RunInstallPreflight.
+	var out bytes.Buffer
+	r.UI = ui.NewPrinter(strings.NewReader(""), &out, &out)
+	r.DetectOpts.EnvAuditFn = func(_, _ string) detect.EnvAudit {
+		return detect.EnvAudit{System32InPath: true, AppHomeWritable: &okFalse}
+	}
+	if _, _, err := r.RunInstallPreflight(context.Background(), catalog.ComponentCodexCLI); ui.ErrorExitCode(err) != ui.ExitEnvBlocked {
+		t.Fatalf("RunInstallPreflight with unwritable AppHome err = %v, want ExitEnvBlocked", err)
+	}
 }

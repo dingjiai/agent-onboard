@@ -67,14 +67,44 @@ func (r *Runner) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) str
 	return ""
 }
 
+// CollectInstallPreflight runs scoped, read-only host + single-target preflight for installation.
+func (r *Runner) CollectInstallPreflight(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return nil, nil, &ui.UserError{
+			Title: i18n.T("缺少安装预检目标", "Missing install preflight target"),
+			Cause: i18n.T("安装预检必须指定明确的目标程序。", "Install preflight requires an explicit target component."),
+		}
+	}
+	rep, dets, _, _, err := r.collectDoctor(ctx, DoctorOptions{Agent: trimmed}, true)
+	return rep, dets, err
+}
+
+// RunInstallPreflight executes scoped install preflight, renders human-readable items, and enforces blocking checks.
+func (r *Runner) RunInstallPreflight(ctx context.Context, agentID string) (*detect.Report, map[string]*agent.DetectResult, error) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return nil, nil, &ui.UserError{
+			Title: i18n.T("缺少安装预检目标", "Missing install preflight target"),
+			Cause: i18n.T("安装预检必须指定明确的目标程序。", "Install preflight requires an explicit target component."),
+		}
+	}
+	rep, dets, _, err := r.runDoctorInternal(ctx, DoctorOptions{Agent: trimmed}, true)
+	return rep, dets, err
+}
+
 // CollectDoctor runs read-only host + per-agent detection and returns the report and target results.
 func (r *Runner) CollectDoctor(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, agent.Adapter, error) {
-	rep, dets, _, targetAdapter, err := r.CollectDoctorWithProbes(ctx, opts)
+	rep, dets, _, targetAdapter, err := r.collectDoctor(ctx, opts, false)
 	return rep, dets, targetAdapter, err
 }
 
 // CollectDoctorWithProbes performs a single-pass read-only host, component, and adapter detection.
 func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, map[string]ComponentProbeResult, agent.Adapter, error) {
+	return r.collectDoctor(ctx, opts, false)
+}
+
+func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, preflight bool) (*detect.Report, map[string]*agent.DetectResult, map[string]ComponentProbeResult, agent.Adapter, error) {
 	var targetAdapter agent.Adapter
 	if trimmedAgent := strings.TrimSpace(opts.Agent); trimmedAgent != "" {
 		a, err := r.registry().LookupOrUserError(trimmedAgent)
@@ -85,7 +115,6 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 	}
 
 	mirrorCheckURL := strings.TrimSpace(r.NpmRegistry)
-	primaryTargetHome := r.resolvePrimaryDoctorTargetHome(targetAdapter)
 	var dOpts detect.Options
 	if r.DetectOpts != nil {
 		dOpts = *r.DetectOpts
@@ -96,7 +125,11 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 		}
 	}
 	setIfEmpty(&dOpts.AppHome, r.AppHome)
-	setIfEmpty(&dOpts.TargetHome, primaryTargetHome)
+	if preflight {
+		dOpts.TargetHome = ""
+	} else {
+		setIfEmpty(&dOpts.TargetHome, r.resolvePrimaryDoctorTargetHome(targetAdapter))
+	}
 	setIfEmpty(&dOpts.MirrorCheckURL, mirrorCheckURL)
 	if dOpts.HTTPClient == nil {
 		dOpts.HTTPClient = r.HTTPClient
@@ -118,19 +151,21 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 	rep.Agents = map[string]detect.AgentReport{}
 	agentDets := map[string]*agent.DetectResult{}
 
-	if _, stErr := state.LoadReadOnly(r.AppHome, r.Version); stErr != nil {
-		if errors.Is(stErr, state.ErrFutureSchemaVersion) {
-			installedBin := filepath.Join(r.AppHome, "bin", install.SelfBinaryName(rep.OS.GOOS))
-			rep.Items = append(rep.Items, detect.CheckItem{
-				ID: "state_file", Name: i18n.T("状态文件 (state.json)", "State File (state.json)"), Status: detect.StatusWarn,
-				Detail: stErr.Error(), Fix: i18n.Tf("请改用已安装的新版程序（%s）或运行 agent-onboard update 升级当前工具。", "Use the newer installed binary (%s) or run `agent-onboard update`.", installedBin),
-			})
-		} else {
-			rep.Items = append(rep.Items, detect.CheckItem{
-				ID: "state_file", Name: i18n.T("状态文件 (state.json)", "State File (state.json)"), Status: detect.StatusWarn,
-				Detail: i18n.Tf("读取状态文件异常（%v）；后续执行 install 时将自动备份损坏文件并按磁盘现状重建。", "Failed to read state file (%v); install will back it up and rebuild from disk.", stErr),
-				Fix:    i18n.T("可运行 agent-onboard install 自动修复状态文件。", "Run `agent-onboard install` to repair the state file automatically."),
-			})
+	if !preflight {
+		if _, stErr := state.LoadReadOnly(r.AppHome, r.Version); stErr != nil {
+			if errors.Is(stErr, state.ErrFutureSchemaVersion) {
+				installedBin := filepath.Join(r.AppHome, "bin", install.SelfBinaryName(rep.OS.GOOS))
+				rep.Items = append(rep.Items, detect.CheckItem{
+					ID: "state_file", Name: i18n.T("状态文件 (state.json)", "State File (state.json)"), Status: detect.StatusWarn,
+					Detail: stErr.Error(), Fix: i18n.Tf("请改用已安装的新版程序（%s）或运行 agent-onboard update 升级当前工具。", "Use the newer installed binary (%s) or run `agent-onboard update`.", installedBin),
+				})
+			} else {
+				rep.Items = append(rep.Items, detect.CheckItem{
+					ID: "state_file", Name: i18n.T("状态文件 (state.json)", "State File (state.json)"), Status: detect.StatusWarn,
+					Detail: i18n.Tf("读取状态文件异常（%v）；后续执行 install 时将自动备份损坏文件并按磁盘现状重建。", "Failed to read state file (%v); install will back it up and rebuild from disk.", stErr),
+					Fix:    i18n.T("可运行 agent-onboard install 自动修复状态文件。", "Run `agent-onboard install` to repair the state file automatically."),
+				})
+			}
 		}
 	}
 
@@ -149,7 +184,15 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 		memoizedLook = memoizeLookTool(baseLook)
 		dOpts.LookToolFn = memoizedLook
 	}
-	probes := r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
+	var probes map[string]ComponentProbeResult
+	if preflight && targetAdapter != nil {
+		probes = map[string]ComponentProbeResult{}
+		if spec, ok := catalog.GetComponent(targetAdapter.Meta().ID); ok && spec.SupportsPlatform(rep.OS.GOOS) {
+			probes[spec.ID] = r.probeComponentWithState(ctx, spec, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
+		}
+	} else {
+		probes = r.probeAllComponentsOnce(ctx, rep.OS.GOOS, stReadOnly, rep, memoizedLook)
+	}
 
 	var proxyPtr *netutil.ProxyConfig
 	if rep.Proxy.Mode != "" {
@@ -183,19 +226,25 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 		go func(idx int, adapter agent.Adapter) {
 			defer wg.Done()
 			deps := r.agentRuntimeDeps(adapter, dOpts.HTTPClient, proxyPtr, rep.OS.GOOS, &dOpts)
-			var unwritable string
-			cfgHome, hErr := adapter.ConfigHome(deps)
-			if !hasCustomEnvAudit && hErr == nil && strings.TrimSpace(cfgHome) != "" {
-				key := fsutil.NormalizePath(cfgHome)
-				auditMu.Lock()
-				_, already := seenAuditedDir[key]
-				if !already {
-					seenAuditedDir[key] = struct{}{}
-				}
-				auditMu.Unlock()
-				if !already {
-					if writable := detect.InspectDirWritableReadOnly(cfgHome); writable != nil && !*writable {
-						unwritable = cfgHome
+			var (
+				unwritable string
+				cfgHome    string
+				hErr       error
+			)
+			if !preflight {
+				cfgHome, hErr = adapter.ConfigHome(deps)
+				if !hasCustomEnvAudit && hErr == nil && strings.TrimSpace(cfgHome) != "" {
+					key := fsutil.NormalizePath(cfgHome)
+					auditMu.Lock()
+					_, already := seenAuditedDir[key]
+					if !already {
+						seenAuditedDir[key] = struct{}{}
+					}
+					auditMu.Unlock()
+					if !already {
+						if writable := detect.InspectDirWritableReadOnly(cfgHome); writable != nil && !*writable {
+							unwritable = cfgHome
+						}
 					}
 				}
 			}
@@ -223,28 +272,30 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 						det.Installed, det.Managed, det.Version, det.Location, det.NeedsInstall = pr.Installed, pr.Managed, pr.Version, pr.Location, false
 					}
 				}
-				if hErr != nil {
-					cfgHome = ""
+				if !preflight {
+					if hErr != nil {
+						cfgHome = ""
+					}
+					writer, writerErr := adapter.Config(deps)
+					if writerErr != nil {
+						writer = nil
+					}
+					snap := r.readConfigSnapshot(cfgHome, writer)
+					if snap.CredentialState == config.CredOfficialOAuth || snap.CredentialState == config.CredAPIKey {
+						det.Configured = true
+					}
+					if snap.CredentialState == config.CredConflict {
+						det.CheckItems = append(det.CheckItems, detect.CheckItem{
+							ID:     "auth_conflict:" + adapter.Meta().ID,
+							Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
+							Status: detect.StatusWarn,
+							Detail: snap.ConflictReason,
+							Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
+						})
+					}
+					snap.Configured = snap.Configured || det.Configured
+					det.ConfigSnapshot = snap
 				}
-				writer, writerErr := adapter.Config(deps)
-				if writerErr != nil {
-					writer = nil
-				}
-				snap := r.readConfigSnapshot(cfgHome, writer)
-				if snap.CredentialState == config.CredOfficialOAuth || snap.CredentialState == config.CredAPIKey {
-					det.Configured = true
-				}
-				if snap.CredentialState == config.CredConflict {
-					det.CheckItems = append(det.CheckItems, detect.CheckItem{
-						ID:     "auth_conflict:" + adapter.Meta().ID,
-						Name:   adapter.Meta().DisplayName + i18n.T(" 凭证冲突", " Auth Conflict"),
-						Status: detect.StatusWarn,
-						Detail: snap.ConflictReason,
-						Fix:    i18n.T("如需保留官方登录请清理自定义 API Key / Base URL 配置；如需改用第三方中转请先登出官方账号或重新运行 configure。", "Remove custom API Key / Base URL settings to keep official login, or sign out / re-run configure to use an API key."),
-					})
-				}
-				snap.Configured = snap.Configured || det.Configured
-				det.ConfigSnapshot = snap
 			}
 			slots[idx] = slotResult{adapter: adapter, det: det, err: err, unwritable: unwritable}
 		}(i, a)
@@ -316,7 +367,11 @@ func (r *Runner) CollectDoctorWithProbes(ctx context.Context, opts DoctorOptions
 
 // RunDoctorInternal executes doctor collection, optional bundle export, rendering, and blocking checks.
 func (r *Runner) RunDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, string, error) {
-	rep, agentDets, targetAdapter, err := r.CollectDoctor(ctx, opts)
+	return r.runDoctorInternal(ctx, opts, false)
+}
+
+func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, preflight bool) (*detect.Report, map[string]*agent.DetectResult, string, error) {
+	rep, agentDets, _, targetAdapter, err := r.collectDoctor(ctx, opts, preflight)
 	if err != nil {
 		return nil, nil, "", err
 	}

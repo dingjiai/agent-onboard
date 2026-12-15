@@ -95,11 +95,11 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 		var allDets map[string]*agent.DetectResult
 
 		ensureDoctor := func(targetID string) (*detect.Report, *agent.DetectResult, error) {
-			if hostRep == nil {
+			if hostRep == nil || allDets[targetID] == nil {
 				if r.PreflightFn == nil {
 					return nil, nil, errors.New("preflight callback not configured")
 				}
-				rep, dets, err := r.PreflightFn(ctx, "")
+				rep, dets, err := r.PreflightFn(ctx, targetID)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -112,7 +112,13 @@ func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentID
 					}
 				}
 				hostRep = rep
-				allDets = dets
+				if allDets == nil {
+					allDets = dets
+				} else {
+					for id, det := range dets {
+						allDets[id] = det
+					}
+				}
 			}
 			return hostRep, allDets[targetID], nil
 		}
