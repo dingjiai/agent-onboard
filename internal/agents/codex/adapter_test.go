@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -101,8 +102,8 @@ func TestCodexAdapterDetect(t *testing.T) {
 	if det1.Installed || !det1.NeedsInstall || det1.Configured {
 		t.Fatalf("unexpected DetectResult (missing): %+v", det1)
 	}
-	if len(det1.CheckItems) != 1 {
-		t.Fatalf("expected 1 CheckItem, got %+v", det1.CheckItems)
+	if len(det1.CheckItems) != 1 || det1.CheckItems[0].Name != "Codex CLI" {
+		t.Fatalf("unexpected CLI label: %+v", det1.CheckItems)
 	}
 
 	// Write valid config so Configured becomes true.
@@ -157,7 +158,6 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 		t.Fatalf("Install must not invoke runner when already installed")
 	}
 
-	// 2. Install into symmetric <AppHome>/agents/codex/npm using managed node + mock runner.
 	managedNodeDir := filepath.Join(appHome, "runtimes", "node")
 	npmCliJS := filepath.Join(managedNodeDir, "node_modules", "npm", "bin", "npm-cli.js")
 	if err := os.MkdirAll(filepath.Dir(npmCliJS), 0o755); err != nil {
@@ -195,9 +195,12 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 	if len(seenArgs) < 2 {
 		t.Fatalf("expected npm install + --version calls, got %v", seenArgs)
 	}
-	joined := strings.Join(seenArgs[0], " ")
-	if !strings.Contains(joined, NpmPackage) || !strings.Contains(joined, expectedDir) {
-		t.Fatalf("unexpected npm install args: %v", seenArgs[0])
+	spec, ok := catalog.GetComponent(TargetID)
+	if !ok || spec.NpmPackage != a.Meta().NpmPackage {
+		t.Fatalf("npm package: catalog %q, adapter %q", spec.NpmPackage, a.Meta().NpmPackage)
+	}
+	if !slices.Contains(seenArgs[0], spec.NpmPackage) || !slices.Contains(seenArgs[0], expectedDir) {
+		t.Fatalf("expected %q in %q, got %v", spec.NpmPackage, expectedDir, seenArgs[0])
 	}
 
 	tg := st.Targets["codex-cli"]

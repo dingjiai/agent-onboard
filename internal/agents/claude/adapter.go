@@ -37,7 +37,7 @@ func (a *Adapter) npmSpec() agent.NpmAgentSpec {
 	return agent.NpmAgentSpec{
 		TargetID:      TargetID,
 		AuthScope:     AuthScope,
-		DisplayName:   "Claude Code",
+		DisplayName:   catalog.ClaudeCLIName,
 		CLILabel:      "Claude Code CLI",
 		BinaryName:    BinaryName,
 		NpmPackage:    NpmPackage,
@@ -52,7 +52,7 @@ func (a *Adapter) Meta() agent.Meta {
 		ID:                 TargetID,
 		Kind:               catalog.TargetKindCLI,
 		AuthScope:          AuthScope,
-		DisplayName:        "Claude Code",
+		DisplayName:        catalog.ClaudeCLIName,
 		ShortDesc:          i18n.T("Anthropic 协议 · 长上下文终端编程助手", "Anthropic protocol · Long-context terminal coding assistant"),
 		BinaryName:         BinaryName,
 		NpmPackage:         NpmPackage,

@@ -1,16 +1,16 @@
 # agent-onboard 工程交接
 
-**2026-12-15：第三阶段 3A～3C 代码已实施，3C 基于 `12442f2`，本地 32 包隔离测试通过。第三阶段 Windows VM 实测未做，不能算验收通过。** 第二阶段 2B 已于 `e0b37bf`、`1015989`（`v0.2.16`）收尾，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
+**2026-12-15：作者负责第三阶段 Windows VM 验收（固定 `3399428`，待回传结果），开发线并行推进[第四阶段 4A](docs/engineering-roadmap.md#4a-npm-助手安装信息)。** 第二阶段 2B 已于 `e0b37bf`、`1015989`（`v0.2.16`）收尾，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
 - **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
 - **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
 
-- **3C**：退出批量卸载和连带配置还原。`uninstall --all`、卸载的 `--force` 及无明确目标的 `uninstall --yes` 均拒绝；不会从环境变量或仅剩的助手猜目标。最后一个助手卸掉也保留依赖。还原只走独立配置操作。
+- **3C（`3399428`）**：退出批量卸载和连带配置还原。`uninstall --all`、卸载的 `--force` 及无明确目标的 `uninstall --yes` 均拒绝；不会从环境变量或仅剩的助手猜目标。最后一个助手卸掉也保留依赖。还原只走独立配置操作。
 
-**下一步：经作者确认后，在可回滚的专用 Windows VM 集中验收 3A～3C**，见[验收清单](docs/engineering-roadmap.md#第三阶段-windows-vm-集中验收待执行)。不要用 2B 的旧 VM 结果替代本轮实测，不自动进入第四阶段。
+**验收线**：按[清单](docs/engineering-roadmap.md#第三阶段-windows-vm-集中验收待执行)从干净的 `3399428` 构建，不混入开发线改动。发现缺陷优先复现、修复并同步；影响卸载的后续改动须重测相应场景。2B 旧结果不能替代本轮实测。
 
 新会话可以直接从这句话开始：
 
-> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，只读核对当前工作区是否包含 3C。向我简报第三阶段 VM 验收计划、可用快照和回滚边界，等我确认后再启动。不要在宿主机试跑真实卸载或 `scripts/test-delivery.ps1`，不要把测试清场做成产品功能。
+> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对 4A 工作区、提交状态和第三阶段反馈。4A 收尾后再从 GUI、CLI 各追一次单项调用（4B）。不接管作者的 VM，不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
 
 ## 开机或换电脑后，先确认拿到了哪一版
 
@@ -20,12 +20,12 @@
 git status -sb
 git log -8 --oneline --decorate
 git log -1 --oneline -- HANDOFF.md docs/engineering-roadmap.md
-git merge-base --is-ancestor d0e34e1 HEAD
+git merge-base --is-ancestor 3399428 HEAD
 git log -1 --oneline -- internal/engine/flow_uninstall.go
 git diff --stat HEAD
 ```
 
-`merge-base` 退出码为 0 只说明已包含 3A、3B。`12442f2` 仅有 3C 计划；核对后续提交及本地差异，确认 `flow_uninstall.go` 已无 `executeFullTeardownLocked`，并有旧参数拒绝测试。先保留本地改动，不用重置、清理或重复实施来“同步”。
+`merge-base` 退出码为 0 只说明包含 3C，不代表当前源码正好是验收基线。验收前核对 `git rev-parse HEAD` 和 `git status --porcelain`；缺少该提交时先同步，不能用 `12442f2`（仅有计划）替代，也不要重置开发工作区。
 
 | 提交 | 已做的工作 |
 | --- | --- |
@@ -57,7 +57,7 @@ git diff --stat HEAD
 
 ## 当前与后续阶段怎么接
 
-当前正处于 **第三阶段代码完成、VM 待验收**；每完成一个单元仍须暂停汇报，经作者确认后再提交、推送或切换下一阶段。**五轮讨论是决策记录，九个阶段才是工程顺序。**
+每完成一个单元仍须暂停汇报，经作者确认后再提交、推送或切换下一阶段。**五轮讨论是决策记录，九个阶段才是工程顺序。**
 
 | 阶段 | 获得授权后，先回答这个问题 |
 | --- | --- |

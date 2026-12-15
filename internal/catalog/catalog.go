@@ -57,6 +57,18 @@ const (
 	AuthScopeAntigravityCLI = "antigravity-cli"
 )
 
+const (
+	CodexCLIName          = "Codex CLI"
+	CodexCLIBinary        = "codex"
+	CodexCLINpmPackage    = "@openai/codex"
+	CodexCLIManagedSubdir = "agents/codex-cli/npm"
+
+	ClaudeCLIName          = "Claude Code"
+	ClaudeCLIBinary        = "claude"
+	ClaudeCLINpmPackage    = "@anthropic-ai/claude-code"
+	ClaudeCLIManagedSubdir = "agents/claude-cli/npm"
+)
+
 // Verified pinned release constants for deterministic, zero-metadata-dependency installs.
 const (
 	PinnedNodeLTSBaseline = "26.15.0"
@@ -289,23 +301,23 @@ var (
 	globalCatalog = map[string]ComponentSpec{
 		ComponentCodexCLI: {
 			ID:               ComponentCodexCLI,
-			DisplayName:      "Codex CLI",
+			DisplayName:      CodexCLIName,
 			Role:             RoleApp,
 			Driver:           DriverNpm,
-			BinaryName:       "codex",
-			ManagedSubdir:    "agents/codex-cli/npm",
-			NpmPackage:       "@openai/codex",
+			BinaryName:       CodexCLIBinary,
+			ManagedSubdir:    CodexCLIManagedSubdir,
+			NpmPackage:       CodexCLINpmPackage,
 			Mirrors:          slices.Clone(DefaultNpmRegistries),
 			DynamicRemoteVer: true,
 		},
 		ComponentClaudeCLI: {
 			ID:               ComponentClaudeCLI,
-			DisplayName:      "Claude Code",
+			DisplayName:      ClaudeCLIName,
 			Role:             RoleApp,
 			Driver:           DriverNpm,
-			BinaryName:       "claude",
-			ManagedSubdir:    "agents/claude-cli/npm",
-			NpmPackage:       "@anthropic-ai/claude-code",
+			BinaryName:       ClaudeCLIBinary,
+			ManagedSubdir:    ClaudeCLIManagedSubdir,
+			NpmPackage:       ClaudeCLINpmPackage,
 			Mirrors:          slices.Clone(DefaultNpmRegistries),
 			DynamicRemoteVer: true,
 		},
@@ -395,7 +407,7 @@ var (
 			ID:               ComponentCodexCLI,
 			GroupID:          "codex",
 			GroupName:        "Codex",
-			DisplayName:      "Codex CLI",
+			DisplayName:      CodexCLIName,
 			ShortDescZH:      "OpenAI 协议 · 终端代码生成与编辑",
 			ShortDescEN:      "OpenAI protocol · Terminal code generation & editing",
 			Kind:             TargetKindCLI,
@@ -459,7 +471,7 @@ var (
 			ID:               ComponentClaudeCLI,
 			GroupID:          "claude",
 			GroupName:        "Claude Code",
-			DisplayName:      "Claude Code",
+			DisplayName:      ClaudeCLIName,
 			ShortDescZH:      "Anthropic 协议 · 长上下文终端编程助手",
 			ShortDescEN:      "Anthropic protocol · Long-context terminal coding assistant",
 			Kind:             TargetKindCLI,

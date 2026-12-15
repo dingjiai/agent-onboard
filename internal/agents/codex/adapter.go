@@ -37,8 +37,7 @@ func (a *Adapter) npmSpec() agent.NpmAgentSpec {
 	return agent.NpmAgentSpec{
 		TargetID:      TargetID,
 		AuthScope:     AuthScope,
-		DisplayName:   "Codex CLI",
-		CLILabel:      "Codex CLI",
+		DisplayName:   catalog.CodexCLIName,
 		BinaryName:    BinaryName,
 		NpmPackage:    NpmPackage,
 		ManagedSubdir: ManagedSubdir,
@@ -52,7 +51,7 @@ func (a *Adapter) Meta() agent.Meta {
 		ID:                 TargetID,
 		Kind:               catalog.TargetKindCLI,
 		AuthScope:          AuthScope,
-		DisplayName:        "Codex CLI",
+		DisplayName:        catalog.CodexCLIName,
 		ShortDesc:          i18n.T("OpenAI 协议 · 终端代码生成与编辑", "OpenAI protocol · Terminal code generation & editing"),
 		BinaryName:         BinaryName,
 		NpmPackage:         NpmPackage,

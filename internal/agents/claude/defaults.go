@@ -13,9 +13,9 @@ const (
 	AuthScope = catalog.AuthScopeClaudeCLI
 	// AgentID is retained as a package-internal alias for TargetID.
 	AgentID       = TargetID
-	BinaryName    = "claude"
-	NpmPackage    = "@anthropic-ai/claude-code"
-	ManagedSubdir = "agents/claude-cli/npm"
+	BinaryName    = catalog.ClaudeCLIBinary
+	NpmPackage    = catalog.ClaudeCLINpmPackage
+	ManagedSubdir = catalog.ClaudeCLIManagedSubdir
 	FallbackModel = "claude-sonnet-4-5"
 
 	settingsFileName    = "settings.json"

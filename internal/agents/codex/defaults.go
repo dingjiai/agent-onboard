@@ -16,13 +16,13 @@ const (
 	// AgentID is retained as a package-internal alias for TargetID.
 	AgentID = TargetID
 	// BinaryName is the CLI executable name for Codex CLI.
-	BinaryName = "codex"
+	BinaryName = catalog.CodexCLIBinary
 	// CodexProviderID is the custom model provider table ID written in config.toml.
 	CodexProviderID = "custom"
 	// NpmPackage is the npm package installed for Codex CLI.
-	NpmPackage = "@openai/codex"
+	NpmPackage = catalog.CodexCLINpmPackage
 	// ManagedSubdir is the isolated managed npm prefix relative to AppHome.
-	ManagedSubdir = "agents/codex-cli/npm"
+	ManagedSubdir = catalog.CodexCLIManagedSubdir
 	// FallbackModel is the conservative default Codex model when probing returns no match.
 	FallbackModel = "gpt-5-codex"
 

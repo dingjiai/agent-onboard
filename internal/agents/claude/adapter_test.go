@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/provider"
@@ -171,6 +172,9 @@ func TestClaudeAdapterDetectAndWrapUpHints(t *testing.T) {
 	if det.Installed || !det.NeedsInstall || det.Configured {
 		t.Fatalf("unexpected DetectResult: %+v", det)
 	}
+	if len(det.CheckItems) != 1 || det.CheckItems[0].Name != "Claude Code CLI" {
+		t.Fatalf("unexpected CLI label: %+v", det.CheckItems)
+	}
 
 	hintsApplied := a.WrapUpHints(det, &config.WriteResult{AppliedDefaults: []string{DefaultKeyOnboarding}})
 	if hintsApplied.LaunchCommand != "claude" {
@@ -272,20 +276,24 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 	if len(calls) < 2 {
 		t.Fatalf("expected at least 2 runner calls (install + --version), got %d: %v", len(calls), calls)
 	}
-	installCmd := strings.Join(calls[0], " ")
-	if !strings.Contains(installCmd, NpmPackage) || !strings.Contains(installCmd, agent.ManagedInstallDir(appHome, ManagedSubdir)) {
-		t.Fatalf("unexpected npm install command: %s", installCmd)
+	spec, ok := catalog.GetComponent(TargetID)
+	if !ok || spec.NpmPackage != a.Meta().NpmPackage {
+		t.Fatalf("npm package: catalog %q, adapter %q", spec.NpmPackage, a.Meta().NpmPackage)
+	}
+	expectedDir := agent.ManagedInstallDir(appHome, spec.ManagedSubdir)
+	if !slices.Contains(calls[0], spec.NpmPackage) || !slices.Contains(calls[0], expectedDir) {
+		t.Fatalf("expected %q in %q, got %v", spec.NpmPackage, expectedDir, calls[0])
 	}
 
 	tg := st.Targets[TargetID]
-	if tg == nil || !tg.ManagedInstall || tg.InstallDir != agent.ManagedInstallDir(appHome, ManagedSubdir) || tg.ConfigHome != deps.ConfigHomeOverride || tg.AuthScope != AuthScope {
+	if tg == nil || !tg.ManagedInstall || tg.InstallDir != expectedDir || tg.ConfigHome != deps.ConfigHomeOverride || tg.AuthScope != AuthScope {
 		t.Fatalf("unexpected st.Targets[claude-cli]: %+v", tg)
 	}
 	if !slices.Contains(tg.CompletedSteps, "install") {
 		t.Fatalf("expected claude-cli install step recorded")
 	}
 	if runtime.GOOS == "windows" {
-		if _, err := os.Stat(filepath.Join(agent.ManagedInstallDir(appHome, ManagedSubdir), "claude.ps1")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(expectedDir, "claude.ps1")); !os.IsNotExist(err) {
 			t.Fatalf("expected claude.ps1 shim removed on Windows")
 		}
 	}
