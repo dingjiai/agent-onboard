@@ -632,17 +632,29 @@
 
     const prevCredState = state.prevCredStateByScope[scope];
     if (!state.authTabByScope[scope]) {
-      state.authTabByScope[scope] = (credState === 'official_oauth' || credState === 'conflict') ? 'oauth' : 'apikey';
+      if (credState === 'official_oauth' || credState === 'conflict') {
+        state.authTabByScope[scope] = 'oauth';
+      } else if (credState === 'api_key' || hasAPIKey) {
+        state.authTabByScope[scope] = 'apikey';
+      }
     } else if (!state.dirty && prevCredState && prevCredState !== credState) {
       if (credState === 'official_oauth') state.authTabByScope[scope] = 'oauth';
       else if (credState === 'api_key') state.authTabByScope[scope] = 'apikey';
+      else if (credState === 'unconfigured' && !hasOAuth && !hasAPIKey) delete state.authTabByScope[scope];
     }
     state.prevCredStateByScope[scope] = credState;
-    const authTab = state.authTabByScope[scope];
+    const authTab = state.authTabByScope[scope] || '';
     $('authModeSeg').querySelectorAll('[data-auth-tab]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.authTab === authTab);
+      b.classList.toggle('is-active', authTab !== '' && b.dataset.authTab === authTab);
       b.disabled = state.busy;
     });
+    const choosePane = $('authChoosePane');
+    if (choosePane) {
+      choosePane.hidden = authTab !== '';
+      choosePane.querySelectorAll('[data-auth-choose]').forEach((b) => {
+        b.disabled = state.busy;
+      });
+    }
     $('authOAuthPane').hidden = authTab !== 'oauth';
     $('authAPIKeyPane').hidden = authTab !== 'apikey';
 
@@ -983,6 +995,14 @@
     if (!btn || !tg || state.busy) return;
     if (btn.dataset.authTab !== 'apikey') resetKeyVisibility(true);
     state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
+    render();
+  });
+  $('authChoosePane')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-auth-choose]');
+    const tg = currentTargetObj();
+    if (!btn || !tg || state.busy) return;
+    if (btn.dataset.authChoose !== 'apikey') resetKeyVisibility(true);
+    state.authTabByScope[scopeOf(tg)] = btn.dataset.authChoose;
     render();
   });
 
@@ -2504,7 +2524,11 @@
     if (!scObj || state.busy || !scObj.hasBackup) return;
     await act(t('status.restoring', { name: scObj.label }), async () => {
       const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
-      if (res.ok) delete state.probedModelsByScope[scObj.scope];
+      if (res.ok) {
+        delete state.probedModelsByScope[scObj.scope];
+        delete state.presetDraftByScope[scObj.scope];
+        delete state.authTabByScope[scObj.scope];
+      }
       state.dirty = false;
       resetKeyVisibility(true);
       await refresh(false);

@@ -2,6 +2,7 @@ package cfgflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -44,6 +45,8 @@ type DirectConfigureInput struct {
 	WorkspaceDir string
 	Presets      map[string]bool
 }
+
+var deleteProfileFn = profile.Delete
 
 // Runner performs strictly offline configuration writes, backup/restore, and local 0600 vault operations.
 // It never performs network I/O or installs runtimes.
@@ -565,10 +568,15 @@ func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
 		return false, err
 	}
-	_ = profile.Delete(r.AppHome, agent.AuthScope(adapter))
+	var vaultErr error
+	if strings.TrimSpace(r.AppHome) != "" {
+		if err := deleteProfileFn(r.AppHome, agent.AuthScope(adapter)); err != nil {
+			vaultErr = fmt.Errorf(i18n.T("配置已还原，但清理密钥保险箱失败：%w", "config restored, but failed to clear saved API key profile: %w"), err)
+		}
+	}
 	st, stErr := r.loadOrRecoverState()
 	if stErr != nil {
-		return false, fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr)
+		return false, errors.Join(fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr), vaultErr)
 	}
 	changed := false
 	scope := agent.AuthScope(adapter)
@@ -581,8 +589,11 @@ func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	}
 	if changed {
 		if saveErr := state.Save(r.AppHome, st); saveErr != nil {
-			return false, fmt.Errorf(i18n.T("配置已还原，但更新托管状态文件失败：%w", "config restored, but failed to update state file: %w"), saveErr)
+			return false, errors.Join(fmt.Errorf(i18n.T("配置已还原，但更新托管状态文件失败：%w", "config restored, but failed to update state file: %w"), saveErr), vaultErr)
 		}
+	}
+	if vaultErr != nil {
+		return false, vaultErr
 	}
 	r.UI.OK(i18n.Tf("%s 配置已成功还原至备份版本。", "%s configuration restored from backup.", meta.DisplayName))
 	return false, nil

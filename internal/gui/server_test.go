@@ -274,27 +274,102 @@ func TestGUIInspectAndConfigureNoSecretLeak(t *testing.T) {
 }
 
 func TestConfigureSavesOfflineVerbatimWithoutHTTP(t *testing.T) {
-	eng := &engine.Engine{
-		Version:  "0.2.0-test",
-		AppHome:  t.TempDir(),
-		UI:       ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
-		Registry: agent.NewRegistry(codex.New(), claude.New()),
+	var outboundCalls atomic.Int32
+	blockClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			outboundCalls.Add(1)
+			return nil, fmt.Errorf("unexpected outbound HTTP during offline save: %s", req.URL)
+		}),
 	}
-	eng.SetAgentHome("codex", t.TempDir())
-	eng.SetAgentHome("claude", t.TempDir())
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	appHome := t.TempDir()
+	codexHome := t.TempDir()
+	claudeHome := t.TempDir()
+	eng := &engine.Engine{
+		Version:       "0.2.0-test",
+		AppHome:       appHome,
+		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:      agent.NewRegistry(codex.New(), claude.New()),
+		HTTPClient:    blockClient,
+		ProxyOverride: &direct,
+	}
+	eng.SetAgentHome("codex", codexHome)
+	eng.SetAgentHome("claude", claudeHome)
 	srv, err := NewServer(Options{Engine: eng, NoOpen: true})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
 	defer srv.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/configure", strings.NewReader(`{"target_id":"codex-cli","base_url":"http://8.8.8.8/v1","api_key":"sk-1234567890"}`))
-	req.Header.Set(sessionHeaderName, srv.Token())
-	req.Host = srv.boundAddr
-	rec := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rec, req)
-	if !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), `"http://8.8.8.8/v1"`) {
-		t.Fatalf("/api/configure expected offline verbatim ok, got %s", rec.Body.String())
+	post := func(path, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set(sessionHeaderName, srv.Token())
+		req.Host = srv.boundAddr
+		rec := httptest.NewRecorder()
+		srv.httpServer.Handler.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+
+	// 1. Offline save preserves custom paths with and without /v1 verbatim with zero outbound HTTP.
+	body1 := post("/api/configure", `{"target_id":"codex-cli","base_url":"http://8.8.8.8/custom","api_key":"sk-1234567890"}`)
+	if !strings.Contains(body1, `"ok":true`) || !strings.Contains(body1, `"http://8.8.8.8/custom"`) {
+		t.Fatalf("/api/configure codex without /v1 expected verbatim ok, got %s", body1)
+	}
+	body2 := post("/api/configure", `{"target_id":"claude-cli","base_url":"https://relay.example.com/custom/v1","api_key":"sk-ant-1234567890"}`)
+	if !strings.Contains(body2, `"ok":true`) || !strings.Contains(body2, `"https://relay.example.com/custom/v1"`) {
+		t.Fatalf("/api/configure claude with /v1 expected verbatim ok, got %s", body2)
+	}
+	if outboundCalls.Load() != 0 {
+		t.Fatalf("offline /api/configure triggered %d outbound HTTP calls", outboundCalls.Load())
+	}
+	rawClaude, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
+	if err != nil {
+		t.Fatalf("read claude settings.json: %v", err)
+	}
+	if strings.Contains(string(rawClaude), "CLAUDE_CODE_GIT_BASH_PATH") {
+		t.Fatalf("/api/configure must never write CLAUDE_CODE_GIT_BASH_PATH: %s", string(rawClaude))
+	}
+
+	// 2. Active probe (/api/test) tries /custom -> /custom/v1 in memory and leaves all disk files untouched on both pass & fail.
+	codexBefore, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	vaultBefore, _ := os.ReadFile(filepath.Join(appHome, "profiles", "codex.json"))
+	stateBefore, _ := os.ReadFile(filepath.Join(appHome, "state.json"))
+
+	var failProbe atomic.Bool
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failProbe.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key"}}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/custom/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"}]}`))
+		case "/custom/v1/responses":
+			_, _ = w.Write([]byte(`{"output_text":"你好"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockAPI.Close()
+	eng.HTTPClient = mockAPI.Client()
+
+	testOK := post("/api/test", fmt.Sprintf(`{"target_id":"codex-cli","base_url":"%s/custom","api_key":"sk-ephemeral-gui-test","model":"gpt-5.4"}`, mockAPI.URL))
+	if !strings.Contains(testOK, `"ok":true`) || !strings.Contains(testOK, `"chat_ok":true`) || !strings.Contains(testOK, `"url_corrected":true`) {
+		t.Fatalf("/api/test expected in-memory pass with url_corrected, got %s", testOK)
+	}
+	failProbe.Store(true)
+	testFail := post("/api/test", fmt.Sprintf(`{"target_id":"codex-cli","base_url":"%s/custom","api_key":"sk-ephemeral-gui-bad","model":"gpt-5.4"}`, mockAPI.URL))
+	if !strings.Contains(testFail, `"ok":false`) {
+		t.Fatalf("/api/test expected ok:false on 401, got %s", testFail)
+	}
+
+	codexAfter, _ := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	vaultAfter, _ := os.ReadFile(filepath.Join(appHome, "profiles", "codex.json"))
+	stateAfter, _ := os.ReadFile(filepath.Join(appHome, "state.json"))
+	if string(codexAfter) != string(codexBefore) || string(vaultAfter) != string(vaultBefore) || string(stateAfter) != string(stateBefore) {
+		t.Fatalf("/api/test mutated disk files (codex/vault/state changed)")
 	}
 }
 
@@ -1028,7 +1103,7 @@ func TestGUINetworkLoginAndInspectWorkbenchEndpoints(t *testing.T) {
 	html := string(indexHTML)
 	for _, reqID := range []string{
 		`id="agentNav"`, `id="regConflictBar"`, `id="btnCopyRegCmd"`,
-		`id="authModeSeg"`, `id="btnOfficialLogin"`,
+		`id="authModeSeg"`, `id="authChoosePane"`, `id="btnChooseOAuth"`, `id="btnChooseAPIKey"`, `id="btnOfficialLogin"`,
 		`id="btnLaunchClient"`, `id="wsBar"`, `id="wsDirText"`,
 		`id="logDrawer"`, `id="btnCloseLog"`,
 		`id="inpBaseURL"`, `id="inpAPIKey"`, `id="btnToggleKeyVis"`, `id="btnSaveCfg"`,

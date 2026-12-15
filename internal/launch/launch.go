@@ -171,7 +171,7 @@ func (r *Runner) managedInstallDirForAdapter(a agent.Adapter) string {
 	return install.ManagedInstallDir(r.AppHome, sub)
 }
 
-func (r *Runner) detectDeps(a agent.Adapter) agent.RuntimeDeps {
+func (r *Runner) detectDeps(a agent.Adapter, skipConfig bool) agent.RuntimeDeps {
 	lookupEnv := r.LookupEnvFn
 	if lookupEnv == nil {
 		lookupEnv = detect.LookupEffectiveEnv
@@ -179,11 +179,14 @@ func (r *Runner) detectDeps(a agent.Adapter) agent.RuntimeDeps {
 	deps := agent.RuntimeDeps{
 		AppHome: r.AppHome, TargetOS: r.targetOS(), TargetArch: r.TargetArch,
 		PathStore: r.userPathStore(), MachinePathStore: r.machinePathStore(), Runner: r.CmdRunner, LookupEnv: lookupEnv,
+		SkipConfigRead: skipConfig,
 	}
 	if r.DetectOpts != nil {
 		deps.LookToolFn = r.DetectOpts.LookToolFn
 	}
-	agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, nil)
+	if !skipConfig {
+		agent.AttachConfigOverrides(&deps, r.registry(), a, r.AgentHomes, r.AgentHomeRoot, nil)
+	}
 	return deps
 }
 
@@ -319,6 +322,15 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 	det *agent.DetectResult,
 	workspaceDir string,
 ) WorkspaceLaunchRequest {
+	return r.buildWorkspaceLaunchRequest(adapter, det, workspaceDir, true)
+}
+
+func (r *Runner) buildWorkspaceLaunchRequest(
+	adapter agent.Adapter,
+	det *agent.DetectResult,
+	workspaceDir string,
+	includeLaunchEnv bool,
+) WorkspaceLaunchRequest {
 	meta := adapter.Meta()
 	targetOS := r.targetOS()
 	hints := adapter.WrapUpHints(det, nil)
@@ -356,14 +368,16 @@ func (r *Runner) BuildWorkspaceLaunchRequest(
 	if strings.EqualFold(targetOS, "windows") && meta.ID == catalog.ComponentClaudeCLI {
 		r.injectGitBashEnv(extraEnv)
 	}
-	if envProv, ok := adapter.(agent.LaunchEnvProvider); ok {
-		extra, unset := envProv.LaunchEnv(r.detectDeps(adapter))
-		for k, v := range extra {
-			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-				extraEnv[k] = v
+	if includeLaunchEnv {
+		if envProv, ok := adapter.(agent.LaunchEnvProvider); ok {
+			extra, unset := envProv.LaunchEnv(r.detectDeps(adapter, false))
+			for k, v := range extra {
+				if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+					extraEnv[k] = v
+				}
 			}
+			unsetEnv = append(unsetEnv, unset...)
 		}
-		unsetEnv = append(unsetEnv, unset...)
 	}
 
 	for _, kv := range r.resolveProxy(context.Background()).ChildProxyEnv() {
@@ -422,7 +436,7 @@ func (r *Runner) DetectAgentForWorkspace(ctx context.Context, a agent.Adapter) *
 	if a == nil {
 		return nil
 	}
-	det, err := a.Detect(ctx, r.detectDeps(a), nil)
+	det, err := a.Detect(ctx, r.detectDeps(a, true), nil)
 	if err != nil || det == nil {
 		det = &agent.DetectResult{TargetID: a.Meta().ID}
 	}
@@ -589,7 +603,7 @@ func (r *Runner) launchDesktopAppDetailed(ctx context.Context, adapter agent.Ada
 	if r.LaunchAppFn != nil {
 		lErr = r.LaunchAppFn(ctx, loc)
 	} else {
-		req := r.BuildWorkspaceLaunchRequest(adapter, nil, "")
+		req := r.buildWorkspaceLaunchRequest(adapter, nil, "", !stripConflicts)
 		if stripConflicts {
 			for _, v := range meta.ConflictEnvVars {
 				req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))
@@ -708,7 +722,7 @@ func (r *Runner) ExecOfficialLogin(ctx context.Context, adapter agent.Adapter, d
 			wsDir = dir
 		}
 	}
-	req := r.BuildWorkspaceLaunchRequest(adapter, det, wsDir)
+	req := r.buildWorkspaceLaunchRequest(adapter, det, wsDir, false)
 	req.Args = args
 	for _, v := range adapter.Meta().ConflictEnvVars {
 		req.UnsetEnv = append(req.UnsetEnv, v, strings.ToLower(v))

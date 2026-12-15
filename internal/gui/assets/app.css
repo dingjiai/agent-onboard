@@ -88,6 +88,13 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .sub-pill.is-active .auth-tag.is-ok { background: rgb(16 185 129 / 0.24); color: #a7f3d0; }
 .sub-pill.is-active .auth-tag.is-conflict { background: rgb(245 158 11 / 0.26); color: #fde68a; }
 .auth-pane { height: 124px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.auth-choose-pane { justify-content: center; gap: 8px; }
+.auth-choose-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.auth-choose-btn { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; min-height: 76px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--foreground); text-align: left; cursor: pointer; transition: border-color .12s, background .12s; }
+.auth-choose-btn:hover:not(:disabled) { border-color: var(--primary); background: var(--accent); }
+.auth-choose-btn:disabled { opacity: .55; cursor: default; }
+.auth-choose-title { font-size: 13px; font-weight: 600; line-height: 1.25; }
+.auth-choose-sub { font-size: 11px; color: var(--muted-foreground); line-height: 1.35; }
 .auth-oauth-body { display: flex; flex-direction: column; gap: 5px; }
 .auth-fields { display: flex; flex-direction: column; gap: 7px; }
 .auth-row { display: flex; align-items: center; gap: 8px; min-height: 28px; }

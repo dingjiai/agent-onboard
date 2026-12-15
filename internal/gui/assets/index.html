@@ -71,6 +71,19 @@
               <button type="button" class="sub-pill auth-tab" data-auth-tab="apikey"><span class="auth-dot" id="dotAPIKey" aria-hidden="true"></span><span data-i18n="auth.tabAPIKey">API Key</span><span class="auth-tag" id="tagAPIKey" hidden></span></button>
             </div>
           </header>
+          <section id="authChoosePane" class="auth-pane auth-choose-pane">
+            <div class="muted-xs" data-i18n="auth.choosePrompt">选择登录方式（随时可切换，不选择也可直接打开客户端）</div>
+            <div class="auth-choose-grid">
+              <button type="button" class="auth-choose-btn" id="btnChooseOAuth" data-auth-choose="oauth">
+                <span class="auth-choose-title" data-i18n="auth.tabOAuth">官方账号</span>
+                <span class="auth-choose-sub" data-i18n="auth.chooseOAuthSub">使用官方账号授权登录</span>
+              </button>
+              <button type="button" class="auth-choose-btn" id="btnChooseAPIKey" data-auth-choose="apikey">
+                <span class="auth-choose-title" data-i18n="auth.tabAPIKey">API Key</span>
+                <span class="auth-choose-sub" data-i18n="auth.chooseAPIKeySub">填写接口地址与密钥</span>
+              </button>
+            </div>
+          </section>
           <section id="authOAuthPane" class="auth-pane" hidden>
             <div class="auth-oauth-body">
               <div class="muted-xs" id="oauthDesc"></div>
@@ -89,7 +102,7 @@
               </div>
             </div>
           </section>
-          <section id="authAPIKeyPane" class="auth-pane">
+          <section id="authAPIKeyPane" class="auth-pane" hidden>
             <div class="auth-fields">
               <div class="auth-row">
                 <label class="env-k" for="inpBaseURL">Base URL</label>

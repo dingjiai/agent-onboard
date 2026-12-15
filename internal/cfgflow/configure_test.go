@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/config"
@@ -497,5 +498,194 @@ func TestReadSavedAPIKeyLiveAndVaultFallback(t *testing.T) {
 	}
 	if k, ok := r.ReadSavedAPIKey(adapter); !ok || k != "sk-live-key-override" {
 		t.Fatalf("expected live key, got (%q, %v)", k, ok)
+	}
+}
+
+func TestConfigureDirectVerbatimCustomPathsAndClaudeNoGitBash(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	urls := []string{
+		"https://relay.example.com/custom",
+		"https://relay.example.com/custom/v1",
+	}
+	for _, rawURL := range urls {
+		t.Run(rawURL, func(t *testing.T) {
+			appHome := t.TempDir()
+			codexHome := filepath.Join(t.TempDir(), "codex")
+			claudeHome := filepath.Join(t.TempDir(), "claude")
+			agyHome := filepath.Join(t.TempDir(), "antigravity")
+			r := &Runner{
+				Version: "0.2.0-test",
+				UI:      ui.NewPrinter(nil, nil, nil),
+				AppHome: appHome,
+				AgentHomes: map[string]string{
+					"codex-cli":       codexHome,
+					"claude-cli":      claudeHome,
+					"antigravity-cli": agyHome,
+				},
+				TargetOS: "windows",
+			}
+
+			for _, tc := range []struct {
+				adapter agent.Adapter
+				id      string
+				model   string
+			}{
+				{codex.NewCLI(), "codex-cli", "gpt-5.4"},
+				{claude.NewCLI(), "claude-cli", "claude-sonnet-4-5"},
+				{antigravity.NewCLI(), "antigravity-cli", "gemini-2.5-pro"},
+			} {
+				res, err := r.ConfigureDirect(context.Background(), tc.adapter, DirectConfigureInput{
+					Agent:   tc.id,
+					BaseURL: rawURL,
+					APIKey:  "sk-verbatim-5a-test-key",
+					Model:   tc.model,
+				})
+				if err != nil {
+					t.Fatalf("%s ConfigureDirect(%q): %v", tc.id, rawURL, err)
+				}
+				if res.BaseURL != rawURL {
+					t.Fatalf("%s BaseURL rewritten: got %q, want %q", tc.id, res.BaseURL, rawURL)
+				}
+				w, err := tc.adapter.Config(r.offlineDeps(tc.adapter))
+				if err != nil {
+					t.Fatalf("%s Config: %v", tc.id, err)
+				}
+				cur, err := w.ReadCurrent()
+				if err != nil || cur == nil || cur.BaseURL != rawURL {
+					t.Fatalf("%s ReadCurrent BaseURL mismatch: cur=%+v err=%v", tc.id, cur, err)
+				}
+			}
+
+			rawClaude, err := os.ReadFile(filepath.Join(claudeHome, "settings.json"))
+			if err != nil {
+				t.Fatalf("read claude settings.json: %v", err)
+			}
+			if strings.Contains(string(rawClaude), "CLAUDE_CODE_GIT_BASH_PATH") {
+				t.Fatalf("ClaudeWriter.Write must never persist CLAUDE_CODE_GIT_BASH_PATH: %s", string(rawClaude))
+			}
+		})
+	}
+}
+
+func TestSharedScopeRestorePreservesUserFieldsAndProtectsCorruptBackup(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(codexHome, "config.toml")
+	origUserTOML := "approval_policy = \"on-request\"\n\n[mcp_servers.orig]\ncommand = \"npx\"\n"
+	if err := os.WriteFile(cfgPath, []byte(origUserTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cliAdapter := codex.NewCLI()
+	appAdapter := codex.NewApp()
+	r := &Runner{
+		Version:  "0.2.0-test",
+		UI:       ui.NewPrinter(nil, nil, nil),
+		Registry: agent.NewRegistry(cliAdapter, appAdapter),
+		AppHome:  appHome,
+		AgentHomes: map[string]string{
+			"codex-cli": codexHome,
+			"codex-app": codexHome,
+		},
+		TargetOS: "windows",
+	}
+
+	// 1. Configure via codex-cli -> shared scope is immediately visible to codex-app.
+	if _, err := r.ConfigureDirect(context.Background(), cliAdapter, DirectConfigureInput{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay.example.com/custom",
+		APIKey:  "sk-shared-scope-5b",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("ConfigureDirect(codex-cli): %v", err)
+	}
+	if st, ok := r.InspectAuth(appAdapter); !ok || st.State != config.CredAPIKey || st.BaseURL != "https://relay.example.com/custom" {
+		t.Fatalf("expected codex-app to share codex-cli config, got ok=%v st=%+v", ok, st)
+	}
+
+	// User adds a new custom TOML table after onboarding.
+	curRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLaterUser := string(curRaw) + "\n[mcp_servers.later]\ncommand = \"uvx\"\n"
+	if err := os.WriteFile(cfgPath, []byte(withLaterUser), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Corrupt backup manifest -> Restore must fail closed, keeping current config, .bak, and vault intact.
+	manifestPath := filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)
+	origManifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, []byte("{corrupt-manifest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunConfigure(context.Background(), appAdapter, ConfigureOptions{Restore: true, Yes: true}); err == nil {
+		t.Fatal("expected Restore to fail on corrupt manifest.json")
+	}
+	if got, _ := os.ReadFile(cfgPath); string(got) != withLaterUser {
+		t.Fatalf("corrupt backup restore mutated live config.toml:\n%s", string(got))
+	}
+	if prof, err := profile.Load(appHome, "codex"); err != nil || prof == nil {
+		t.Fatalf("corrupt backup restore deleted vault profile: prof=%+v err=%v", prof, err)
+	}
+
+	// 3. Valid manifest restored via codex-app cleans managed keys + vault while preserving both original and later user fields.
+	if err := os.WriteFile(manifestPath, origManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunConfigure(context.Background(), appAdapter, ConfigureOptions{Restore: true, Yes: true}); err != nil {
+		t.Fatalf("RunConfigure(codex-app, Restore): %v", err)
+	}
+	restoredRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := config.ParseTOMLDoc(restoredRaw, "config.toml")
+	if err != nil {
+		t.Fatalf("parse restored config.toml: %v", err)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"mcp_servers", "orig", "command"}); !ok || v != "npx" {
+		t.Fatalf("original user mcp_servers.orig lost after restore: %+v", doc)
+	}
+	if v, ok, _ := config.GetMapPath(doc, []string{"mcp_servers", "later", "command"}); !ok || v != "uvx" {
+		t.Fatalf("post-write user mcp_servers.later lost after restore: %+v", doc)
+	}
+	if _, exists := doc["model_provider"]; exists {
+		t.Fatalf("managed model_provider not removed on restore: %+v", doc)
+	}
+	if prof, err := profile.Load(appHome, "codex"); err != nil || prof != nil {
+		t.Fatalf("expected shared vault deleted on restore, got prof=%+v err=%v", prof, err)
+	}
+
+	// 4. If profile.Delete fails after config restore, RunConfigure must report the error honestly
+	// while still clearing managed state metadata.
+	if _, err := r.ConfigureDirect(context.Background(), cliAdapter, DirectConfigureInput{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay.example.com/custom",
+		APIKey:  "sk-vault-delete-fail-5b",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("re-configure for vault failure test: %v", err)
+	}
+	prevDel := deleteProfileFn
+	vaultDelErr := errors.New("vault permission denied")
+	deleteProfileFn = func(string, string) error { return vaultDelErr }
+	t.Cleanup(func() { deleteProfileFn = prevDel })
+	err = r.RunConfigure(context.Background(), cliAdapter, ConfigureOptions{Restore: true, Yes: true})
+	if !errors.Is(err, vaultDelErr) {
+		t.Fatalf("expected vault deletion failure surfaced honestly, got %v", err)
+	}
+	if stAfter, sErr := state.LoadReadOnly(appHome, r.Version); sErr != nil || len(stAfter.ScopeManagedPresets("codex")) != 0 {
+		t.Fatalf("expected managed presets still cleared in state.json after config restore, err=%v presets=%v", sErr, stAfter.ScopeManagedPresets("codex"))
 	}
 }

@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
@@ -19,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
+	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -555,5 +559,113 @@ func TestCheckOfficialNetwork(t *testing.T) {
 	enJSON, _ := json.Marshal(resEN)
 	if reHan := regexp.MustCompile(`[\x{4e00}-\x{9fff}]`); reHan.Match(enJSON) {
 		t.Fatalf("EN CheckOfficialNetwork JSON contains Han characters: %s", string(enJSON))
+	}
+}
+
+func snapshotDirTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, rErr := filepath.Rel(root, p)
+		if rErr != nil {
+			return rErr
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			return rErr
+		}
+		out[filepath.ToSlash(rel)] = string(raw)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshotDirTree(%s): %v", root, err)
+	}
+	return out
+}
+
+func TestTestConfigDirectLeavesDiskUntouchedOnSuccessAndFailure(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	codexHome := filepath.Join(root, "codex")
+	if err := os.MkdirAll(appHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appHome, "state.json"), []byte(`{"schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"keep-me\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.Save(appHome, profile.SavedProfile{
+		AgentID: "codex",
+		BaseURL: "https://saved.example.com/custom",
+		APIKey:  "sk-saved-vault-key-5a",
+		Model:   "gpt-5.4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotDirTree(t, root)
+
+	// 1. Mock server requires /custom/v1 (so probe corrects /custom -> /custom/v1 in memory).
+	var fail401 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail401.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key"}}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/custom/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"}]}`))
+		case "/custom/v1/responses":
+			_, _ = w.Write([]byte(`{"output_text":"你好"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	r := &Runner{
+		AppHome:       appHome,
+		AgentHomes:    map[string]string{"codex-cli": codexHome},
+		HTTPClient:    srv.Client(),
+		ProxyOverride: &direct,
+	}
+
+	res, err := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: srv.URL + "/custom",
+		APIKey:  "sk-ephemeral-probe-key-5a",
+		Model:   "gpt-5.4",
+	})
+	if err != nil || res == nil || !res.ChatOK || !res.URLCorrected || res.BaseURL != srv.URL+"/custom/v1" {
+		t.Fatalf("expected in-memory URL correction pass, got res=%+v err=%v", res, err)
+	}
+	if after := snapshotDirTree(t, root); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("TestConfigDirect mutated disk on success:\nbefore=%v\nafter=%v", before, after)
+	}
+
+	// 2. Failure (401) must also leave config, vault, and state.json untouched.
+	fail401.Store(true)
+	if resFail, errFail := r.TestConfigDirect(context.Background(), codex.NewCLI(), DirectConfigureOptions{
+		Agent:   "codex-cli",
+		BaseURL: srv.URL + "/custom",
+		APIKey:  "sk-bad-probe-key-5a",
+		Model:   "gpt-5.4",
+	}); errFail == nil || resFail != nil {
+		t.Fatalf("expected 401 failure, got res=%+v err=%v", resFail, errFail)
+	}
+	if after := snapshotDirTree(t, root); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("TestConfigDirect mutated disk on failure:\nbefore=%v\nafter=%v", before, after)
 	}
 }

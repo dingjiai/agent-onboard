@@ -231,6 +231,17 @@
 
 **验收与回退**：用临时配置和虚构值对比操作前后文件、模拟请求与子进程参数，确认无关配置零读写，命令文本、日志和全局环境不含凭据。异常时只撤回对应保存、切换或启动分支的改动，保留还原预检与回滚失败提示；未证明安全前不得覆盖或删除用户文件。
 
+#### 第五阶段（5A～5C）实施与验证记录（2026-12-16）
+
+- **5A（保存与检测分离验证）**：核实 `cfgflow.ConfigureDirect`、`RunConfigure` 与 GUI `POST /api/configure` 全链路离线零 HTTP、保留自定义路径及有无 `/v1` 原样落盘且 `ClaudeWriter.Write` 不写 `CLAUDE_CODE_GIT_BASH_PATH`；`netprobe.TestConfigDirect` 与 GUI `POST /api/test` 纯内存候选探测且成功/失败均零写盘。已在 [configure_test.go](../internal/cfgflow/configure_test.go)、[probe_test.go](../internal/netprobe/probe_test.go) 与 [server_test.go](../internal/gui/server_test.go) 补齐端到端隔离回归。
+- **5B（登录切换、还原诚实性与平等认证入口）**：
+  1. 修复 [configure.go](../internal/cfgflow/configure.go#L568) 还原配置后静默忽略 `profile.Delete` 错误的问题：清理状态元数据后如实上报保险箱删除失败，不再伪报完整还原成功；并在 [configure_test.go](../internal/cfgflow/configure_test.go) 补齐 `codex-cli`/`codex-app` 共享作用域还原、原始与后增自定义字段保留、损坏备份拦截及保险箱删错回归。
+  2. 按[产品共识](product-decisions.md#L40)调整 GUI 卡片 2（[index.html](../internal/gui/assets/index.html)、[app.css](../internal/gui/assets/app.css)、[i18n.js](../internal/gui/assets/i18n.js)、[app.js](../internal/gui/assets/app.js)）：首次无配置时顶部分段不预选、无推荐标记，主区并列展示同等醒目的「官方账号 / API Key」入口卡片，点击后展开对应操作区；已有配置时照常直接展示当前方式，还原回无配置态时自动恢复中性选择区。
+- **5C（缩小启动检查，消除隐性配置读取）**：
+  1. 修复 [launch.go](../internal/launch/launch.go) `DetectAgentForWorkspace` 未传 `SkipConfigRead: true` 导致普通启动（尤其未指定 `--agent` 扫描全部适配器时）偷读 `~/.codex`、`~/.claude`、Antigravity 配置的漏洞，并补齐 [app_adapter.go](../internal/agents/codex/app_adapter.go) `Codex App` 的 `SkipConfigRead` 保护。
+  2. 仅在正常启动 `Antigravity CLI`（非官方登录）时保留其既有 `LaunchEnv` 内存环境变量注入（Windows 走 `CreateProcess` 进程环境块，macOS 走 `0600` FIFO 管道，凭据不进命令文本、日志或全局环境）；在 [launch_test.go](../internal/launch/launch_test.go) 补齐无关/自身配置不可读下离线启动、缺失/过旧必需依赖阻断与显式重跑、以及 Antigravity 运行环境注入与官方登录隔离回归。
+- **验证与回退**：Windows amd64 隔离环境 `gofmt -l .`、`git diff --check`、`go vet ./...`、Linux/macOS 交叉 vet 及隔离包回归（`internal`、`cfgflow`、`netprobe`、`config`、`profile`、`launch`、`agents/...`、`gui`、`engine`、`cli`）通过；真机 WebView2 视觉/交互抽查收拢至后期集中验收。无数据格式迁移、无新依赖，可按模块独立回退。下一步推进[第六阶段 6A](#6-功能减法与网络行为)。
+
 ### 6. 功能减法与网络行为
 
 **已决定取消诊断 ZIP，但不能直接删包**：[启动流程](../internal/launch/launch.go#L206)仍借用 `diagbundle.DefaultDesktopDir`。诊断导出、环境体检和工作区定位是三件事。另一个独立问题是[首轮模拟](audit/2026-12-13-product-engineering-review.md#L125)中，默认协议全部返回 401 仍产生 8 次请求。

@@ -54,9 +54,11 @@ func (a *AppAdapter) Meta() agent.Meta {
 // Installation status and AppX/PE version probing are provided centrally by Engine.ProbeComponent.
 func (a *AppAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _ *detect.Report) (*agent.DetectResult, error) {
 	res := &agent.DetectResult{TargetID: AppTargetID}
-	if w, err := a.Config(deps); err == nil && w != nil {
-		if st, err := w.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
-			res.Configured = true
+	if !deps.SkipConfigRead {
+		if w, err := a.Config(deps); err == nil && w != nil {
+			if st, err := w.InspectAuth(); err == nil && (st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth) {
+				res.Configured = true
+			}
 		}
 	}
 	return res, nil
