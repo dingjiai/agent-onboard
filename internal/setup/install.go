@@ -362,7 +362,7 @@ func (r *Runner) installNpmTargetLocked(
 		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
 	// Preflight runs under the install lock, after the menu or GUI confirmation.
 	if expected := policy.takeover; expected != nil && (!isExternalInstalled || det.Managed ||
-		expected.Location == "" || det.Location != expected.Location || catalog.NormalizeVersion(det.Version) != expected.Version) {
+		expected.Location == "" || !fsutil.SamePath(det.Location, expected.Location) || catalog.NormalizeVersion(det.Version) != catalog.NormalizeVersion(expected.Version)) {
 		return rep, det, "", false, &ui.UserError{
 			Title: i18n.T("组件状态已变化", "Component status changed"),
 			Cause: i18n.T("请刷新后重新选择要切换的副本。", "Refresh and select the installation to switch again."),

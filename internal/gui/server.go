@@ -50,11 +50,13 @@ var i18nJS []byte
 var appJS []byte
 
 const (
-	sessionCookieName      = "ao_session"
-	sessionHeaderName      = "X-Session-Token"
-	defaultShutdownTimeout = 8 * time.Second
-	defaultAutoUpdateDelay = 1500 * time.Millisecond
-	maxLogHistoryLines     = 200
+	sessionCookieName         = "ao_session"
+	sessionHeaderName         = "X-Session-Token"
+	defaultShutdownTimeout    = 8 * time.Second
+	defaultAutoUpdateDelay    = 1500 * time.Millisecond
+	selfUpdateCheckTimeout    = 30 * time.Second
+	selfUpdateDownloadTimeout = 5 * time.Minute
+	maxLogHistoryLines        = 200
 
 	envGUIPos       = "AGENT_ONBOARD_GUI_POS"
 	envNoAutoUpdate = "AGENT_ONBOARD_NO_AUTO_UPDATE"
@@ -847,7 +849,11 @@ func (s *Server) requestSelfUpdate(ctx context.Context, download bool) (string, 
 	}
 	s.stageMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := selfUpdateCheckTimeout
+	if download {
+		timeout = selfUpdateDownloadTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var version string
 	var staged *selfupdate.StagedUpdate
@@ -899,7 +905,7 @@ func (s *Server) runBackgroundAutoUpdate(ctx context.Context) {
 	if manual || !s.eng.CanBackgroundSelfUpdate() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, selfUpdateCheckTimeout)
 	defer cancel()
 	version, err := s.checkSelfUpdate(ctx)
 	if err != nil || version == "" || ctx.Err() != nil {
@@ -1010,8 +1016,14 @@ func (s *Server) handleInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"ok": true, "inventory_id": s.inventoryID}
 	if updatesOnly {
-		versionView := s.updateBase
-		versionView.Components = maps.Clone(versionView.Components)
+		versionView := engine.DeviceSummary{
+			Components: maps.Clone(s.updateBase.Components),
+			Targets:    make([]engine.TargetStatus, len(s.updateBase.Targets)),
+		}
+		for i, target := range s.updateBase.Targets {
+			target.RequiredDeps = slices.Clone(target.RequiredDeps)
+			versionView.Targets[i] = target
+		}
 		inspect.ApplyComponentUpdates(&versionView, updates)
 		states := make(map[string]string)
 		for _, target := range versionView.Targets {
@@ -1528,7 +1540,8 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		if !s.eng.CanBackgroundSelfUpdate() {
+		switch reason := s.eng.SelfUpdateBlockReason(); reason {
+		case "dev", "zip_preview":
 			s.eng.UI.Warn(i18n.T(
 				"当前处于开发版本或压缩包预览目录，已跳过 agent-onboard 本体在线更新。",
 				"Running a dev build or from an archive preview folder; skipped agent-onboard self-update.",
@@ -1537,6 +1550,39 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 				"ok":                  true,
 				"self_update_skipped": true,
 			})
+			return
+		case "unwritable":
+			if req.Download {
+				msg := i18n.T(
+					"当前程序目录无写入权限，无法在线替换本体；请将 agent-onboard 移动到可写目录或手动下载覆盖。",
+					"The current executable directory is not writable for online self-update. Move agent-onboard to a writable folder or replace it manually.",
+				)
+				s.eng.UI.Warn(msg)
+				writeJSON(rw, http.StatusOK, map[string]any{"ok": false, "error": msg})
+				return
+			}
+			checkCtx, cancel := context.WithTimeout(r.Context(), selfUpdateCheckTimeout)
+			version, selfErr := s.checkSelfUpdate(checkCtx)
+			cancel()
+			if selfErr != nil {
+				s.eng.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + selfErr.Error())
+				writeJSON(rw, http.StatusOK, map[string]any{
+					"ok":    false,
+					"error": redact.ScrubLogText(selfErr.Error(), s.eng.UI.Secrets()...),
+				})
+				return
+			}
+			if version != "" {
+				s.eng.UI.Warn(i18n.Tf(
+					"发现 agent-onboard 新版本 %s，但当前程序目录无写入权限；请移至可写目录或手动下载覆盖。",
+					"agent-onboard %s is available, but the executable directory is not writable. Move it to a writable folder or replace it manually.",
+					version,
+				))
+				writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_update_manual": version})
+				return
+			}
+			s.eng.UI.OK(i18n.T("agent-onboard 本体已是最新版本：", "agent-onboard is already up to date: ") + s.eng.Version)
+			writeJSON(rw, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
 		version, ready, selfErr := s.requestSelfUpdate(r.Context(), req.Download)

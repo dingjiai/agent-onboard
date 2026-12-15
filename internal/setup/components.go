@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
+	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -203,9 +206,34 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
+	client := r.httpClientFor(0, proxyCfg)
+	targetOS, targetArch := r.targetOS(nil), r.targetArch()
+	expectedNode := install.NodeBinaryPath(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)
+	if _, parsedOK := catalog.ParseVersion(node.Version); node.Installed && node.Managed && fsutil.SamePath(expectedNode, node.Location) && parsedOK {
+		if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
+			mirrors := nodeSpec.Mirrors
+			if strings.TrimSpace(r.NodeMirrorBase) == "" && len(mirrors) > 1 {
+				mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
+					return strings.TrimRight(base, "/") + "/index.json"
+				}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
+			}
+			checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			targetVer, checkErr := install.FetchLatestNodeLTSVersion(checkCtx, client, r.NodeMirrorBase, mirrors, targetOS, targetArch)
+			cancel()
+			if ctx.Err() != nil {
+				return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: ctx.Err().Error()}, ctx.Err()
+			}
+			if checkErr == nil && targetVer != "" && !catalog.IsUpdateAvailable(node.Version, targetVer) {
+				ver := catalog.NormalizeVersion(node.Version)
+				detail := i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
+				r.UI.OK("Node.js: " + detail)
+				return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Skipped: true, Detail: detail}, nil
+			}
+		}
+	}
 	if err := r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
-		client: r.httpClientFor(0, proxyCfg), proxyCfg: proxyCfg,
-		targetOS: r.targetOS(nil), targetArch: r.targetArch(),
+		client: client, proxyCfg: proxyCfg,
+		targetOS: targetOS, targetArch: targetArch,
 	}); err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: err.Error()}, err
 	}

@@ -1984,6 +1984,136 @@ func TestGUIUpdateEndpointSelfUpdateOnly(t *testing.T) {
 			t.Fatalf("expected ok=true and self_update_ready=0.3.0, got %+v (raw=%s)", out, string(raw))
 		}
 	})
+
+	t.Run("unwritable release exe allows version check and reports actionable download error", func(t *testing.T) {
+		root := t.TempDir()
+		appHome := filepath.Join(root, "app")
+		blocker := filepath.Join(root, "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		missingExe := filepath.Join(blocker, "agent-onboard.exe")
+
+		updateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/manifest.json" {
+				_ = json.NewEncoder(w).Encode(selfupdate.Manifest{
+					Version: "0.3.0",
+					Artifacts: map[string]selfupdate.Artifact{
+						runtime.GOOS + "/" + runtime.GOARCH: {URL: "https://example.invalid/bin", SHA256: strings.Repeat("a", 64)},
+					},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer updateSrv.Close()
+
+		eng := &engine.Engine{
+			Version:           "0.2.0",
+			UI:                ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			Registry:          agent.NewRegistry(codex.NewCLI()),
+			AppHome:           appHome,
+			UpdateManifestURL: updateSrv.URL + "/manifest.json",
+			AllowLoopbackHTTP: true,
+			HTTPClient:        updateSrv.Client(),
+			ProxyOverride:     &direct,
+			ExePathFn:         func() (string, error) { return missingExe, nil },
+		}
+		srv, err := NewServer(Options{Engine: eng, NoOpen: true})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+
+		recCheck := httptest.NewRecorder()
+		srv.handleUpdate(recCheck, httptest.NewRequest(http.MethodPost, "/api/update", strings.NewReader(`{}`)))
+		var checkOut map[string]any
+		if err := json.Unmarshal(recCheck.Body.Bytes(), &checkOut); err != nil || checkOut["ok"] != true || checkOut["self_update_manual"] != "0.3.0" || checkOut["self_update_available"] != nil {
+			t.Fatalf("expected check-only in unwritable dir to report self_update_manual=0.3.0 without downloadable CTA, got %s", recCheck.Body.String())
+		}
+		srv.stageMu.Lock()
+		avail := srv.availableVersion
+		srv.stageMu.Unlock()
+		if avail != "" {
+			t.Fatalf("unwritable dir check must not cache downloadable availableVersion, got %q", avail)
+		}
+
+		recDl := httptest.NewRecorder()
+		srv.handleUpdate(recDl, httptest.NewRequest(http.MethodPost, "/api/update", strings.NewReader(`{"download":true}`)))
+		var dlOut map[string]any
+		if err := json.Unmarshal(recDl.Body.Bytes(), &dlOut); err != nil || dlOut["ok"] != false || !strings.Contains(fmt.Sprint(dlOut["error"]), "写入权限") {
+			t.Fatalf("expected download in unwritable dir to fail with writable-dir hint, got %s", recDl.Body.String())
+		}
+	})
+}
+
+func TestGUIUpdatesOnlyDoesNotMutateUpdateBaseTargets(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var failRemote atomic.Bool
+	npmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failRemote.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/@openai/codex/latest":
+			_, _ = io.WriteString(w, `{"version":"0.999.0"}`)
+		case "/index.json":
+			_, _ = io.WriteString(w, `[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip","osx-x64-tar","osx-arm64-tar","linux-x64","linux-arm64"]}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer npmSrv.Close()
+	srv.eng.HTTPClient = npmSrv.Client()
+	srv.eng.NpmRegistry = npmSrv.URL
+	srv.eng.NodeMirrorBase = npmSrv.URL
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		switch id {
+		case catalog.ComponentCodexCLI:
+			return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.100.0", Location: filepath.Join(srv.eng.AppHome, "agents", "codex-cli", "npm", "codex.cmd")}, true
+		case catalog.ComponentNode:
+			return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "22.14.0", Location: filepath.Join(srv.eng.AppHome, "runtimes", "node", "node.exe")}, true
+		default:
+			return engine.ComponentProbeResult{ID: id}, true
+		}
+	}
+
+	rec1 := httptest.NewRecorder()
+	srv.handleInspect(rec1, httptest.NewRequest(http.MethodGet, "/api/inspect", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("initial inspect failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+
+	rec2 := httptest.NewRecorder()
+	srv.handleInspect(rec2, httptest.NewRequest(http.MethodGet, "/api/inspect?updates_only=1", nil))
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"codex-cli":"outdated"`) {
+		t.Fatalf("first updates_only expected codex-cli=outdated, got %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	srv.updateCacheMu.Lock()
+	for _, tg := range srv.updateBase.Targets {
+		if tg.TargetID == catalog.ComponentCodexCLI {
+			if tg.UpdateAvailable || tg.LatestVersion != "" || tg.EnvState == inspect.EnvStateOutdated {
+				srv.updateCacheMu.Unlock()
+				t.Fatalf("updates_only mutated s.updateBase.Targets in place: %+v", tg)
+			}
+			for _, dep := range tg.RequiredDeps {
+				if dep.UpdateAvailable || dep.LatestVersion != "" || dep.ConfirmedLatest {
+					srv.updateCacheMu.Unlock()
+					t.Fatalf("updates_only mutated s.updateBase.Targets.RequiredDeps in place: %+v", dep)
+				}
+			}
+		}
+	}
+	srv.updateCacheMu.Unlock()
+
+	failRemote.Store(true)
+	rec3 := httptest.NewRecorder()
+	srv.handleInspect(rec3, httptest.NewRequest(http.MethodGet, "/api/inspect?updates_only=1", nil))
+	if strings.Contains(rec3.Body.String(), `"codex-cli":"outdated"`) {
+		t.Fatalf("failed second updates_only leaked stale outdated env_state: %s", rec3.Body.String())
+	}
 }
 
 func TestGUIAuthStaticAssetsNoStore(t *testing.T) {

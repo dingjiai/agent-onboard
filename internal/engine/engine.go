@@ -662,6 +662,7 @@ func (e *Engine) RunInstallComponents(ctx context.Context, ids []string) (res *I
 	})
 	return
 }
+func (e *Engine) SelfUpdateBlockReason() string { return e.setupRunner().SelfUpdateBlockReason() }
 func (e *Engine) CanBackgroundSelfUpdate() bool { return e.setupRunner().CanBackgroundSelfUpdate() }
 func (e *Engine) StageSelfUpdate(ctx context.Context, opts UpdateOptions) (res *selfupdate.StagedUpdate, err error) {
 	err = e.withDefaults(func() error { res, err = e.setupRunner().StageSelfUpdate(ctx, opts); return err })

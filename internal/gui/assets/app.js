@@ -2521,6 +2521,10 @@
         setStatus(res.title || res.error || t('status.updateFailed'), 'err', true);
         return;
       }
+      if (res.self_update_manual) {
+        setStatus(t('status.updateManualMsg', { ver: res.self_update_manual }), 'warn', false);
+        return;
+      }
       const ver = res.self_update_ready || res.self_update_available;
       setSelfUpdate(ver, Boolean(res.self_update_ready));
       if (res.self_update_skipped) setStatus(t('status.updateSkippedDev'), 'warn', false);

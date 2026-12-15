@@ -270,3 +270,103 @@ func TestRunInstallComponentsPassesExplicitTargetToPreflight(t *testing.T) {
 		t.Fatalf("batch preflight targets = %v, want %v", seenTargets, want)
 	}
 }
+
+func TestRunInstallStandaloneManagedNodeSkipsWhenAlreadyLatest(t *testing.T) {
+	cases := []struct {
+		name           string
+		version        string
+		wantSkip       bool
+		wantArchiveReq bool
+	}{
+		{name: "latest_skips", version: "24.14.0", wantSkip: true, wantArchiveReq: false},
+		{name: "empty_version_repairs", version: "", wantSkip: false, wantArchiveReq: true},
+		{name: "outdated_updates", version: "22.14.0", wantSkip: false, wantArchiveReq: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			appHome := t.TempDir()
+			nodeExe := install.NodeBinaryPath(install.RuntimeDir(appHome, catalog.ComponentNode), "windows")
+			var archiveReqs int
+			runner := &Runner{
+				AppHome:        appHome,
+				TargetOS:       "windows",
+				TargetArch:     "amd64",
+				UI:             ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+				PathStore:      &memSetupPathStore{},
+				ProxyOverride:  &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+				NodeMirrorBase: "https://node.test/",
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/index.json" {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(strings.NewReader(`[{"version":"v24.14.0","lts":"Krypton","files":["win-x64-zip"]}]`)),
+							Request:    req,
+						}, nil
+					}
+					archiveReqs++
+					return nil, context.Canceled
+				})},
+				ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+					if id == catalog.ComponentNode {
+						return ComponentProbe{Installed: true, Managed: true, Version: tc.version, Location: nodeExe}
+					}
+					return ComponentProbe{}
+				},
+			}
+
+			res, err := runner.RunInstallSingleComponent(context.Background(), catalog.ComponentNode)
+			if tc.wantSkip {
+				if err != nil || len(res.Results) != 1 || !res.Results[0].Success || !res.Results[0].Skipped {
+					t.Fatalf("expected managed latest node to skip cleanly, err=%v res=%+v", err, res.Results)
+				}
+				if archiveReqs != 0 {
+					t.Fatalf("expected 0 archive requests, got %d", archiveReqs)
+				}
+				return
+			}
+			if err == nil || archiveReqs == 0 {
+				t.Fatalf("expected %s to proceed to download/repair, err=%v archiveReqs=%d", tc.name, err, archiveReqs)
+			}
+		})
+	}
+}
+
+func TestTakeoverCopyVerificationNormalizesVersionAndWindowsPath(t *testing.T) {
+	appHome := t.TempDir()
+	runner := &Runner{
+		AppHome:       appHome,
+		TargetOS:      "windows",
+		TargetArch:    "amd64",
+		UI:            ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+		Registry:      agent.NewRegistry(codex.NewCLI()),
+		PathStore:     &memSetupPathStore{},
+		ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+		NpmRegistry:   "https://npm.test/",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"0.1.0"}`)), Request: req}, nil
+		})},
+		PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+			return &detect.Report{
+				OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+				NodeFound:   true,
+				NodeVersion: "v22.14.0",
+				NodePath:    `C:\Node\node.exe`,
+			}, map[string]*agent.DetectResult{
+				catalog.ComponentCodexCLI: {
+					Installed: true,
+					Managed:   false,
+					Version:   "0.1.0",
+					Location:  `C:\ExtTools\codex.cmd`,
+				},
+			}, nil
+		},
+	}
+
+	res, err := runner.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI, `c:\exttools\codex.cmd`, "v0.1.0")
+	if err != nil || len(res.Results) != 1 || !res.Results[0].Success || !res.Results[0].Skipped {
+		t.Fatalf("expected normalized copy match to succeed cleanly, err=%v res=%+v", err, res.Results)
+	}
+	if _, err := runner.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI, `C:\OtherTools\codex.cmd`, "0.1.0"); err == nil || !strings.Contains(err.Error(), "组件状态已变化") {
+		t.Fatalf("expected mismatched path to be rejected, got %v", err)
+	}
+}

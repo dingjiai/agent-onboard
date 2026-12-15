@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
+	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
@@ -556,6 +557,44 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 		if err != nil || readErr != nil || !strings.Contains(output.String(), "24.14.0") ||
 			!strings.Contains(output.String(), "原安装方式") || strings.Contains(output.String(), "已是最新版本") {
 			t.Fatalf("unexpected upgrade status: %v %v\n%s", err, readErr, output.String())
+		}
+	})
+
+	t.Run("external non-npm updates are warned without offering doomed upgrade entries", func(t *testing.T) {
+		var output bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "0.2.0-dev"
+			e.Registry = agent.NewRegistry(codex.NewCLI(), antigravity.NewCLI())
+			e.UI = ui.NewPrinter(strings.NewReader(""), &output, &output)
+			e.ProxyOverride = &direct
+			e.HTTPClient = &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, ".json") {
+					body := `{"version":"2.0.0","url":"https://example.invalid/agy.exe","sha512":"` + strings.Repeat("a", 128) + `"}`
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				}
+				t.Errorf("unexpected network request: %s", req.URL)
+				return nil, context.Canceled
+			})}
+			e.DetectOpts = &detect.Options{OSOverride: &win11}
+			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				switch id {
+				case catalog.ComponentAntigravityCLI:
+					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "1.0.0", Location: `C:\Tools\agy\agy.exe`}, true
+				case catalog.ComponentGit:
+					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "2.30.0", Location: `C:\Program Files\Git\cmd\git.exe`}, true
+				case catalog.ComponentPwsh:
+					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: false, Version: "7.0.0", Location: `C:\Program Files\PowerShell\7\pwsh.exe`}, true
+				default:
+					return engine.ComponentProbeResult{ID: id}, true
+				}
+			}
+		})
+		_, readErr, err := runMenuUpgrade(context.Background(), eng)
+		out := output.String()
+		if err != nil || readErr != nil ||
+			!strings.Contains(out, "Antigravity CLI") || !strings.Contains(out, "Git") || !strings.Contains(out, "PowerShell 7") ||
+			!strings.Contains(out, "原安装方式") || strings.Contains(out, "可用升级") || strings.Contains(out, "已是最新版本") {
+			t.Fatalf("unexpected upgrade menu for external antigravity/git/pwsh: err=%v readErr=%v\n%s", err, readErr, out)
 		}
 	})
 

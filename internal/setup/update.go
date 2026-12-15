@@ -49,13 +49,14 @@ func (r *Runner) buildSelfUpdateConfig(opts UpdateOptions, client *http.Client) 
 	}
 }
 
-// CanBackgroundSelfUpdate reports whether this binary is eligible for silent background self-update staging.
-func (r *Runner) CanBackgroundSelfUpdate() bool {
+// SelfUpdateBlockReason returns why in-place self-update cannot proceed
+// ("dev", "zip_preview", "unwritable"), or "" when eligible.
+func (r *Runner) SelfUpdateBlockReason() string {
 	if selfupdate.IsDevVersion(r.Version) {
-		return false
+		return "dev"
 	}
 	if _, err := selfupdate.ParseSemVer(r.Version); err != nil {
-		return false
+		return "dev"
 	}
 	exeFn := r.ExePathFn
 	if exeFn == nil {
@@ -63,12 +64,23 @@ func (r *Runner) CanBackgroundSelfUpdate() bool {
 	}
 	exePath, err := exeFn()
 	if err != nil || strings.TrimSpace(exePath) == "" {
-		return false
+		return "unwritable"
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && strings.TrimSpace(resolved) != "" {
+		exePath = resolved
 	}
 	if detect.DetectZipPreviewLaunch(exePath, detect.DefaultTempRoots()...).Detected {
-		return false
+		return "zip_preview"
 	}
-	return selfupdate.IsExecutableDirWritable(exePath)
+	if !selfupdate.IsExecutableDirWritable(exePath) {
+		return "unwritable"
+	}
+	return ""
+}
+
+// CanBackgroundSelfUpdate reports whether this binary is eligible for silent background self-update staging.
+func (r *Runner) CanBackgroundSelfUpdate() bool {
+	return r.SelfUpdateBlockReason() == ""
 }
 
 // StageSelfUpdate checks for a newer release and stages it without replacing the running binary.

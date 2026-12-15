@@ -346,21 +346,24 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 
 	var upgrades []upgradeEntry
 	var failedChecks []string
-	var manualNode string
+	var manualUpdates []string
 	seenID := map[string]struct{}{}
 	if inspectErr == nil && summary != nil {
 		for _, tg := range summary.Targets {
 			if !tg.Installed || !tg.UpdateAvailable {
 				continue
 			}
+			spec, hasSpec := catalog.GetComponent(tg.TargetID)
+			if hasSpec && !tg.Managed && spec.Driver != catalog.DriverMSStore && spec.Driver != catalog.DriverNpm {
+				manualUpdates = append(manualUpdates, i18n.Tf("%s 有新版 %s，请通过原安装方式更新。", "%s %s is available. Update it using the original installation method.", tg.DisplayName, tg.LatestVersion))
+				seenID[tg.TargetID] = struct{}{}
+				continue
+			}
 			note := ""
 			if tg.TargetID == catalog.ComponentCodexApp {
 				note = "Microsoft Store"
 			}
-			external := false
-			if spec, ok := catalog.GetComponent(tg.TargetID); ok {
-				external = spec.Driver == catalog.DriverNpm && !tg.Managed
-			}
+			external := hasSpec && spec.Driver == catalog.DriverNpm && !tg.Managed
 			seenID[tg.TargetID] = struct{}{}
 			upgrades = append(upgrades, upgradeEntry{
 				id: tg.TargetID, displayName: tg.DisplayName,
@@ -381,8 +384,8 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 			if !ok || !c.Installed || !c.UpdateAvailable {
 				continue
 			}
-			if spec.ID == catalog.ComponentNode && !c.Managed {
-				manualNode = i18n.Tf("Node.js 有新版 %s，请通过原安装方式更新。", "Node.js %s is available. Update it using the original installation method.", c.LatestVersion)
+			if !c.Managed && spec.Driver != catalog.DriverMSStore && spec.Driver != catalog.DriverNpm {
+				manualUpdates = append(manualUpdates, i18n.Tf("%s 有新版 %s，请通过原安装方式更新。", "%s %s is available. Update it using the original installation method.", spec.DisplayName, c.LatestVersion))
 				continue
 			}
 			note := i18n.T("运行依赖", "Runtime")
@@ -409,18 +412,18 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	if len(failedChecks) > 0 {
 		eng.UI.Warn(i18n.T("未能检查更新：", "Could not check for updates: ") + strings.Join(failedChecks, ", "))
 	}
-	if manualNode != "" {
-		eng.UI.Warn(manualNode)
-	}
 	if len(upgrades) == 0 {
 		eng.UI.CardStart(i18n.T("检查升级", "Check Updates"))
+		for _, msg := range manualUpdates {
+			eng.UI.Warn(msg)
+		}
 		if inspectErr != nil {
 			eng.UI.Warn(i18n.T("组件更新检查未完成：", "Component update check failed: ") + inspectErr.Error())
 		}
 		if selfErr != nil {
 			eng.UI.Warn(i18n.T("工具本体更新检查未完成：", "Self-update check failed: ") + selfErr.Error())
 		}
-		componentsCurrent := inspectErr == nil && len(failedChecks) == 0 && manualNode == ""
+		componentsCurrent := inspectErr == nil && len(failedChecks) == 0 && len(manualUpdates) == 0
 		if componentsCurrent && selfErr == nil && !isDev {
 			eng.UI.OK(i18n.T("所有已装组件与工具本体均已是最新版本。", "All installed components and agent-onboard are already up to date."))
 		} else if componentsCurrent {
@@ -431,6 +434,9 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		}
 		eng.UI.CardEnd()
 		return true, nil, nil
+	}
+	for _, msg := range manualUpdates {
+		eng.UI.Warn(msg)
 	}
 
 	items := make([]ui.MenuItem, 0, len(upgrades)+1)
