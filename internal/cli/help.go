@@ -216,23 +216,24 @@ Options:
 func printUninstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard uninstall [选项]
 
-逐项卸载本机已装主程序、运行依赖（零触碰用户配置文件与密钥）；使用 --all 或 --target self 时还原配置备份并彻底清理用户级 PATH 与程序目录。
+只卸载所选程序，保留其他程序、配置、密钥和备份。交互终端可直接运行并选择一项。
+如需还原配置，请单独运行 agent-onboard configure --agent <id> --restore。
 
 选项：
-  --target <组件>      逐项卸载单个已装主程序或运行依赖（codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt，仅删程序并保留用户配置；含电脑原有安装，Windows 系统目录按需请求 UAC 管理员授权）或 self（仅在无受管组件残留时还原配置并卸载工具本体）
+  --target <id>        codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt
+                       self 仅卸载 agent-onboard 本体。卸载系统目录中的程序可能需要管理员授权。
   --agent <名称>       仅卸载指定主程序并保留用户配置（支持简写 codex / claude / agy）
-  --all                全量清理：还原配置备份并卸载全部受管目标、运行依赖与工具本体
-  --yes                跳过交互确认
-  --force              配合 --all 或 --target self 使用，忽略防篡改检查强制还原备份配置`, `Usage: agent-onboard uninstall [options]
+  --yes                跳过确认，必须明确指定 --target 或 --agent`, `Usage: agent-onboard uninstall [options]
 
-Uninstall individual installed clients or runtime dependencies (zero touches to user config files or keys); pass --all or --target self to restore configuration backups and remove user-level PATH and program directories.
+Remove only the selected program. Keep other programs, configs, keys, and backups.
+In a terminal, run without options to choose one item.
+To restore config separately, run agent-onboard configure --agent <id> --restore.
 
 Options:
-  --target <component> Uninstall a single installed client or dependency (codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt, removing binaries only while preserving user configs; including existing PC installs—requests UAC elevation on Windows system directories as needed) or self (restores backups and removes this tool only when no managed components remain)
+  --target <id>        codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt
+                       self removes only agent-onboard. System locations may require admin approval.
   --agent <name>       Uninstall only the specified client while preserving user configs (shorthand: codex / claude / agy)
-  --all                Full cleanup: restore config backups and remove all managed targets, dependencies, and agent-onboard itself
-  --yes                Skip interactive confirmation
-  --force              Use with --all or --target self to bypass tamper check and force restore of configuration backups`))
+  --yes                Skip confirmation; requires an explicit --target or --agent`))
 }
 
 func printUpdateHelp(w io.Writer) {

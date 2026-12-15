@@ -2,11 +2,9 @@ package cfgflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,7 +12,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/profile"
 	"github.com/dingjiai/agent-onboard/internal/redact"
@@ -591,41 +588,6 @@ func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions
 	return false, nil
 }
 
-// AgentBackupDir locates the backup directory for adapter from its writer or state.
-func (r *Runner) AgentBackupDir(a agent.Adapter, st *state.State) string {
-	if a == nil {
-		return ""
-	}
-	deps := r.offlineDeps(a)
-	if w, err := a.Config(deps); err == nil && w != nil {
-		if dir := strings.TrimSpace(w.BackupDir()); dir != "" {
-			return dir
-		}
-	}
-	if st != nil {
-		if tg := st.Targets[a.Meta().ID]; tg != nil && strings.TrimSpace(tg.BackupDir) != "" {
-			return strings.TrimSpace(tg.BackupDir)
-		}
-		scope := agent.AuthScope(a)
-		for _, tg := range st.Targets {
-			if tg != nil && strings.EqualFold(tg.AuthScope, scope) && strings.TrimSpace(tg.BackupDir) != "" {
-				return strings.TrimSpace(tg.BackupDir)
-			}
-		}
-	}
-	return ""
-}
-
-// HasBackupOnDisk reports whether adapter has a manifest-backed backup directory on disk.
-func (r *Runner) HasBackupOnDisk(a agent.Adapter, st *state.State) (string, bool) {
-	if bdir := r.AgentBackupDir(a, st); bdir != "" {
-		if _, err := os.Stat(filepath.Join(bdir, config.ManifestFile)); err == nil {
-			return bdir, true
-		}
-	}
-	return "", false
-}
-
 // ConfigPaths returns the read-only target config paths (or config home directory) for adapter.
 func (r *Runner) ConfigPaths(a agent.Adapter) []string {
 	if a == nil {
@@ -666,96 +628,4 @@ func (r *Runner) HasAnyAuth(a agent.Adapter) bool {
 		return st.State == config.CredAPIKey || st.State == config.CredOfficialOAuth
 	}
 	return r.HasAPIKey(a)
-}
-
-// BackupRestorePlan holds pre-validated backup targets ready for atomic restore.
-type BackupRestorePlan struct {
-	adapters []agent.Adapter
-	targets  []backupRestoreTarget
-}
-
-type backupRestoreTarget struct {
-	adapter agent.Adapter
-	writer  config.Writer
-}
-
-// ValidateBackups performs a strictly read-only precheck of all manifest.json, .bak files,
-// and path containment fences across adapters, collecting a restore plan with zero disk writes.
-func (r *Runner) ValidateBackups(adapters []agent.Adapter, st *state.State, opts config.RestoreOptions) (*BackupRestorePlan, error) {
-	opts.ValidateOnly = true
-	plan := &BackupRestorePlan{adapters: adapters}
-	seenBackupDir := map[string]struct{}{}
-	for _, a := range adapters {
-		deps := r.offlineDeps(a)
-		w, wErr := a.Config(deps)
-		if wErr != nil {
-			return nil, fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：%w", "failed to initialize config restorer for %s: %w"), a.Meta().DisplayName, wErr)
-		}
-		if w == nil {
-			return nil, fmt.Errorf(i18n.T("初始化 %s 配置还原器失败：返回空 Writer", "failed to initialize config restorer for %s: nil writer"), a.Meta().DisplayName)
-		}
-		bdir := strings.TrimSpace(w.BackupDir())
-		if bdir == "" {
-			bdir = r.AgentBackupDir(a, st)
-		}
-		if bdir == "" {
-			return nil, fmt.Errorf(i18n.T("无法定位 %s 的配置备份目录", "cannot locate config backup directory for %s"), a.Meta().DisplayName)
-		}
-		key := fsutil.NormalizePath(bdir)
-		if _, dup := seenBackupDir[key]; dup {
-			continue
-		}
-		manifestPath := filepath.Join(bdir, config.ManifestFile)
-		if _, statErr := os.Stat(manifestPath); statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf(i18n.T("读取 %s 配置备份清单失败：%w", "failed to read config backup manifest for %s: %w"), a.Meta().DisplayName, statErr)
-		}
-		if err := w.Restore(opts); err != nil {
-			return nil, err
-		}
-		seenBackupDir[key] = struct{}{}
-		plan.targets = append(plan.targets, backupRestoreTarget{adapter: a, writer: w})
-	}
-	return plan, nil
-}
-
-// RestoreBackups executes the disk writes for a pre-validated BackupRestorePlan.
-func (r *Runner) RestoreBackups(plan *BackupRestorePlan, st *state.State, restoreOpts config.RestoreOptions) error {
-	return r.restoreBackupsInternal(plan, st, restoreOpts, false)
-}
-
-func (r *Runner) restoreBackupsInternal(plan *BackupRestorePlan, st *state.State, restoreOpts config.RestoreOptions, deleteProfiles bool) error {
-	if plan == nil {
-		return nil
-	}
-	stateChanged := false
-	for _, item := range plan.targets {
-		if err := item.writer.Restore(restoreOpts); err != nil {
-			return err
-		}
-		if st != nil {
-			scope := agent.AuthScope(item.adapter)
-			if len(st.ScopeManagedPresets(scope)) > 0 {
-				st.SetScopeManagedPresets(scope, nil)
-				stateChanged = true
-			}
-			if clearScopeBackupDirs(st, scope, "") {
-				stateChanged = true
-			}
-		}
-		r.UI.OK(i18n.Tf("已还原 %s 配置文件至安装前状态。", "Restored %s config files to their pre-install state.", item.adapter.Meta().DisplayName))
-	}
-	if st != nil && stateChanged && deleteProfiles && strings.TrimSpace(r.AppHome) != "" {
-		if saveErr := state.Save(r.AppHome, st); saveErr != nil {
-			return saveErr
-		}
-	}
-	if deleteProfiles {
-		for _, a := range plan.adapters {
-			_ = profile.Delete(r.AppHome, agent.AuthScope(a))
-		}
-	}
-	return nil
 }

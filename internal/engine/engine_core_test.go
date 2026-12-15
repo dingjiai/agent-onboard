@@ -91,7 +91,7 @@ func TestEngineSingleInstanceLockContentionAndReentrancy(t *testing.T) {
 	assertLocked("RunInstall", installErr)
 	assertLocked("RunConfigure", engLocked.RunConfigure(context.Background(), ConfigureOptions{BaseURL: srv.URL, Yes: true}))
 	assertLocked("RunUpdate(full)", engLocked.RunUpdate(context.Background(), UpdateOptions{CheckOnly: false}))
-	assertLocked("RunUninstall", engLocked.RunUninstall(context.Background(), UninstallOptions{Yes: true}))
+	assertLocked("RunUninstall", engLocked.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}))
 
 	// 2. Read-only RunDoctor, RunVerify, and RunUpdate(CheckOnly) MUST remain unlocked while another instance holds the lock.
 	if _, err := engLocked.RunDoctorWithOptions(context.Background(), DoctorOptions{}); err != nil {

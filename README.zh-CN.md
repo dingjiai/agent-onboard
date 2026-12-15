@@ -34,7 +34,7 @@
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
 | **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，保留不可变 `.bak` 备份并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
-| **托管更新与逐项卸载** | 普通安装、组合安装和单项更新不会自动接管电脑原有的 CLI；外部 CLI 只能在 GUI 明确点击「另装并切换」或 CLI 交互确认后保留原版并切换到托管版。Node.js 不提供另装切换兜底。由于明确切换会改变 `PATH` 优先级，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。全量卸载（`uninstall --all`）会先检查当前配置和首次修改前的 `.bak` 备份，再移除托管程序。 |
+| **托管更新与逐项卸载** | 普通安装、组合安装和单项更新不会自动接管电脑原有的 CLI；外部 CLI 只能在 GUI 明确点击「另装并切换」或 CLI 交互确认后保留原版并切换到托管版。Node.js 不提供另装切换兜底。由于明确切换会改变 `PATH` 优先级，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。 |
 
 ## 支持平台与一等公民目标
 
@@ -47,7 +47,7 @@
   - 便携版 **Git for Windows**（`git`）、便携版 **PowerShell 7**（`pwsh`）与 **Windows Terminal**（`wt`）。
 - **运行平台**：
   - **Windows 10/11**（`amd64` / `arm64`）：原生 WebView2 图形工作台 + CLI。
-  - **macOS 与 Linux 服务器**（`amd64` / `arm64`）：免 root 无头/终端 CLI，支持便携版 Node.js `.tar.gz` 与受管围栏块（`~/.zshrc`、`~/.bashrc`、`~/.profile`）PATH 持久化及零残留卸载。
+  - **macOS 与 Linux 服务器**（`amd64` / `arm64`）：免 root 无头/终端 CLI，支持便携版 Node.js `.tar.gz` 与受管围栏块（`~/.zshrc`、`~/.bashrc`、`~/.profile`）PATH 持久化及逐项卸载。
 - **零内置商业渠道**：完全中立，由用户自行输入 API BaseURL 与 API Key。
 
 ## 快速开始
@@ -123,7 +123,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
-| `agent-onboard uninstall [--target <id> \| --all]` | 逐项卸载已装主程序、运行依赖或工具本体（`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt\|self`，兼容 `--agent`，Windows 系统目录按需请求 UAC 管理员授权）或使用 `--all` 无头全量清理（支持 `--yes`、`--force`） |
+| `agent-onboard uninstall --target <id>` | 一次卸载一个程序：`codex-cli`、`codex-app`、`claude-cli`、`antigravity-cli`、`node`、`git`、`pwsh`、`wt` 或 `self`。交互终端可省略目标，从菜单选择。脚本须显式指定 `--target` 或 `--agent`，并用 `--yes` 跳过确认。 |
 | `agent-onboard update` | 基于严格 SemVer 2.0.0 防降级、逐跳 HTTPS 重定向校验与 SHA-256 校验检查并自我更新（`--check`、`--manifest <URL>`） |
 | `agent-onboard version` | 打印版本号、提交哈希与构建时间 |
 
@@ -145,7 +145,7 @@ internal/
   cli/                     单遍 CLI 参数解析 -> Invocation、明文密钥参数防护、子命令分发
   gui/                     本地回环鉴权原生 WebView2 图形工作台（顶部三助手平铺导航、卡片内联双端切换、浮层日志抽屉、Edge --app 兜底 + SSE 实时日志）
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
-  engine/                  装配业务操作，协调官方登录、回滚和完整卸载等跨模块流程
+  engine/                  装配业务操作，协调官方登录、回滚和单项卸载
   inspect/                 只读环境检测、版本/更新检查、doctor 诊断与脱敏诊断包导出
   setup/                   运行时与目标主程序安装/更新/卸载、state.json 与受管 PATH（零用户配置写入）
   cfgflow/                 100% 离线原样配置写入、.bak 备份还原、0600 本地保险箱与官方 OAuth/API Key 互切
@@ -183,7 +183,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
 - **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），诊断包采用目录级物理排除，永不上传或写入日志。
-- **零残留卸载**：可在 GUI 卸载弹窗中逐项二次确认卸载全部已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`）及底部独立工具本体（`self`，Windows 系统目录按需请求 UAC），或在命令行运行 `agent-onboard uninstall --target <id>`（含 `self`）与无头 `agent-onboard uninstall --all`。
+- **点谁卸谁**：在卸载窗口核对安装位置后确认。即使卸掉最后一个助手，Node.js 和 Git 也会保留。只清理所选程序独占的 `PATH` 入口。
 
 ## 常见问题与 Windows 排障
 
@@ -202,8 +202,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 **可以直接使用官方 ChatGPT / Claude 订阅账号登录吗？**
 可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 3.5s 连通性/锁区预检后重新登录）。
 
-**如何彻底卸载并还原原始配置与环境变量？**
-可在 GUI 中逐项点击并经二次确认卸载已装主程序、运行依赖（`node` / `git` / `pwsh` / `wt`，含位于 Windows 系统目录的外部软件，确认后按需弹出 UAC）及底部独立工具本体（`self`）；命令行同样支持 `agent-onboard uninstall --target <id>`（`codex-cli` / `codex-app` / `claude-cli` / `antigravity-cli` / `node` / `git` / `pwsh` / `wt` / `self`）或无头全量清理 `--all`。单项 `--target <id>` 卸载仅移除程序与受管 `PATH`、零触碰用户配置与保险箱；仅 `agent-onboard uninstall --all`（或无其他受管组件时的 `--target self`）会还原首次修改前的 `.bak` 不可变备份并精确恢复用户 `PATH`。
+**能只卸载 agent-onboard，保留助手吗？**
+可以。在卸载窗口选择 **agent-onboard**，或运行 `agent-onboard uninstall --target self`。这只移除已安装的工具本体和当前运行的独立副本，保留助手、运行依赖、配置、密钥、备份和工作文件。如需还原某个助手的初始配置，请在移除工具前单独使用设置页的「还原初始配置备份」，或运行相应命令，例如 `agent-onboard configure --agent codex --restore`。
 
 ## 开源协议
 

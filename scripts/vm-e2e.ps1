@@ -97,6 +97,7 @@ function Wait-VmSsh([string]$User = 'novice', [int]$TimeoutSec = 180) {
     return $false
 }
 
+function Invoke-VmAction([string]$Action) {
 switch ($Action) {
     'status' {
         docker ps -a --filter "name=agent-onboard-win10" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
@@ -198,8 +199,6 @@ Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
 if ($isAdmin) { throw "测试账号不应该是管理员！" }
 
 $origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
-[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "OrigUserPath=$origUserPath"
 
 $spyProc = $null
@@ -248,17 +247,22 @@ try {
         Start-Sleep -Milliseconds 500
     }
 
-    Write-Output ">>> STEP 5: CLEAN UNINSTALL & ZERO-TRACE ASSERTIONS"
-    & $exe uninstall --all --yes
-    if ($LASTEXITCODE -ne 0) { throw "uninstall 失败" }
+    Write-Output ">>> STEP 5: REMOVE CODEX, THEN NODE, THEN EXPLICITLY RESTORE CONFIG"
+    $config = "$env:USERPROFILE\.codex\config.toml"
+    $configHash = (Get-FileHash -LiteralPath $config).Hash
+    & $exe uninstall --target codex-cli --yes
+    if ($LASTEXITCODE -ne 0 -or (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm")) { throw "卸载 Codex CLI 失败" }
+    if (-not (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node\node.exe")) { throw "卸载 Codex 时误删了 Node" }
+    & $exe uninstall --target node --yes
+    if ($LASTEXITCODE -ne 0 -or (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node")) { throw "卸载 Node 失败" }
+    if ((Get-FileHash -LiteralPath $config).Hash -ne $configHash) { throw "卸载改动了 Codex 配置" }
+    & $exe configure --agent codex --restore --yes
+    if ($LASTEXITCODE -ne 0) { throw "显式还原 Codex 配置失败" }
     $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     $normOrigPath = ($origUserPath -replace ';+$', '')
     Write-Output "FinalUserPath=$finalUserPath"
     if ($finalUserPath -ne $normOrigPath) {
         throw "卸载后用户 PATH 未完全还原！期望=$normOrigPath 实际=$finalUserPath"
-    }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
-        throw "卸载后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
     }
     foreach ($managedCodexPath in @(
         "$env:USERPROFILE\.codex\config.toml",
@@ -266,7 +270,7 @@ try {
         "$env:USERPROFILE\.codex\backup-agent-onboard"
     )) {
         if (Test-Path -LiteralPath $managedCodexPath) {
-            throw "卸载后新建的受管 Codex 配置项未彻底移除：$managedCodexPath"
+            throw "显式还原后新建的受管 Codex 配置项未移除：$managedCodexPath"
         }
     }
     if (Test-Path "$env:USERPROFILE\.claude") {
@@ -275,18 +279,9 @@ try {
     if (Test-Path "$env:USERPROFILE\.claude.json") {
         throw "卸载后 %USERPROFILE%\.claude.json 存在意外残留！"
     }
-    Write-Output ">>> ALL WINDOWS VM E2E CHECKS PASSED & ZERO TRACES LEFT!"
+    Write-Output ">>> WINDOWS VM E2E CHECKS PASSED"
 } finally {
     if ($spyProc) { Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue }
-    Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
-    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
-    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test" -ErrorAction SilentlyContinue
-    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
 '@
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($remoteScript))
@@ -294,9 +289,8 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows 虚拟机 E2E 测试失败（退出码 $LASTEXITCODE）"
             }
-            Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收全部通过且零残留！" -ForegroundColor Green
+            Write-Host "`n[PASS] Windows 虚拟机非管理员全链路验收通过。" -ForegroundColor Green
         } finally {
-            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:USERPROFILE\ao-test\agent-onboard.exe") { $env:AGENT_ONBOARD_NO_PAUSE="1"; & "$env:USERPROFILE\ao-test\agent-onboard.exe" uninstall --all --yes --force 2>$null }; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
             Remove-Item -Force $exePath -ErrorAction SilentlyContinue
         }
     }
@@ -360,9 +354,8 @@ Write-Output "[CLEANUP] Overseas firewall & hosts blocks removed and verified."
         try {
             & ssh.exe @sshBaseArgs 'tester@127.0.0.1' "powershell -NoProfile -EncodedCommand $encBlock"
             if ($LASTEXITCODE -ne 0) { throw "设置断外网规则失败" }
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Action test-novice
-            if ($LASTEXITCODE -ne 0) { throw "断外网环境下 test-novice 失败" }
-            Write-Host "`n[PASS] 真·断外网（封外网源 + 仅国内镜像）全链路验收通过且零残留！" -ForegroundColor Green
+            Invoke-VmAction 'test-novice'
+            Write-Host "`n[PASS] 断外网（封外网源 + 仅国内镜像）全链路验收通过。" -ForegroundColor Green
         } catch {
             $mainErr = $_
         } finally {
@@ -501,8 +494,6 @@ $exeV2 = "$aoDir\agent-onboard-v2.exe"
 $installPs1 = "$aoDir\install.ps1"
 
 $origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
-[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
 Write-Output "OrigUserPath=$origUserPath"
 
 $mockScriptPath = "$aoDir\mock-http.ps1"
@@ -530,7 +521,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "install.ps1 正常引导失败：$goodOut" }
     Write-Output $goodOut
     if ($goodOut -notmatch '0\.2\.0-vmnew') { throw "install.ps1 启动后的版本输出不符：$goodOut" }
-    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
     Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
 
     Write-Output ">>> SCENARIO 2: WINDOWS SELF-UPDATE (.old RENAME SWAP + BAD SHA-256 SAFETY)"
@@ -637,8 +627,6 @@ try {
     if ($restoredToml -ne $origToml) { throw "还原后 config.toml 与原文件不一致！" }
     if ($restoredAuth -ne $origAuth) { throw "还原后 auth.json 与原文件不一致！" }
     if (Test-Path $vaultFile) { throw "configure --restore --yes 后未同步删除本地密钥保险箱：$vaultFile" }
-    Remove-Item -Recurse -Force $codexDir -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
 
     Write-Output ">>> SCENARIO 4A: EXISTING NODE >= 18 REUSE & SAFE UNINSTALL"
     $node20Dir = "$aoDir\user-node20"
@@ -676,12 +664,12 @@ exit /b 0
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node") { throw "复用 Node 20 时不应下载托管 node 目录！" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm\codex.ps1") { throw "codex.ps1 shim 未被清理！" }
 
-    & $selfExe uninstall --all --yes
+    & $selfExe uninstall --target codex-cli --yes
     if ($LASTEXITCODE -ne 0) { throw "Node 20 场景 uninstall 失败" }
     if (-not (Test-Path "$node20Dir\node.cmd")) { throw "卸载误删了用户原有的 Node 20 目录！" }
     if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm") { throw "卸载未清理托管 agents\codex-cli\npm 目录！" }
 
-    Write-Output ">>> SCENARIO 4B: EXISTING OLD NODE < 18 SHADOWED BY PORTABLE NODE LTS"
+    Write-Output ">>> SCENARIO 4B: INCOMPATIBLE EXTERNAL NODE MUST NOT BE REPLACED"
     $node16Dir = "$aoDir\user-node16"
     New-Item -ItemType Directory -Force -Path $node16Dir | Out-Null
     Set-Content -Path "$node16Dir\node.cmd" -Value "@echo off`r`necho v16.20.2" -Encoding ASCII
@@ -692,28 +680,20 @@ exit /b 0
     Write-Output $doc16Out
     if ($doc16Out -notmatch 'v16\.20\.2') { throw "doctor 未检测到旧版 Node 16：$doc16Out" }
 
-    $inst16Out = (& $selfExe install) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "旧 Node 16 接管 install 失败：$inst16Out" }
-    $afterUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:PATH = "$afterUserPath;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $resolvedNodeVer = (& node -v) -join "`n"
-    Write-Output "ResolvedNodeAfterShadow=$resolvedNodeVer"
-    if ($resolvedNodeVer -match '^v16\.') { throw "托管便携 Node 未成功覆盖旧版 Node 16：$resolvedNodeVer" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node\npm.ps1") { throw "托管 Node 的 npm.ps1 shim 未被清理！" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm\codex.ps1") { throw "托管 Codex 的 codex.ps1 shim 未被清理！" }
-    $resolvedCodexVer = (& codex --version) -join "`n"
-    Write-Output "ResolvedCodexAfterShadow=$resolvedCodexVer"
-    if ($LASTEXITCODE -ne 0) { throw "接管后 codex --version 失败" }
-
-    & $selfExe uninstall --all --yes
-    if ($LASTEXITCODE -ne 0) { throw "旧 Node 16 场景 uninstall 失败" }
-    $afterUninstPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
-    $expectedPathWithNode16 = ("$node16Dir;$origUserPath" -replace ';+$', '')
-    if ($afterUninstPath -ne $expectedPathWithNode16) {
-        throw "卸载后用户 PATH 恢复异常：期望=$expectedPathWithNode16 实际=$afterUninstPath"
+    $beforeInstall = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $inst16Out = (& $selfExe install --agent codex 2>&1) -join "`n"
+    $inst16Code = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($inst16Code -eq 0 -or $inst16Out -notmatch 'Node\.js') { throw "应提示外部 Node 不兼容：$inst16Out" }
+    if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $beforeInstall -or
+        (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node") -or
+        (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\codex-cli\npm") -or
+        (& node -v) -notmatch '^v16\.20\.2') {
+        throw "不兼容的外部 Node 不应触发接管、安装或 PATH 变更"
     }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
-        throw "卸载后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
+    if ([System.IO.File]::ReadAllText("$codexDir\config.toml") -cne $origToml -or [System.IO.File]::ReadAllText("$codexDir\auth.json") -cne $origAuth) {
+        throw "卸载改动了原有 Codex 配置"
     }
     if (Test-Path "$env:USERPROFILE\.claude") {
         throw "卸载后 %USERPROFILE%\.claude 存在意外残留！"
@@ -725,15 +705,6 @@ exit /b 0
     Write-Output ">>> ALL 4 WINDOWS VM REGRESSION SCENARIOS PASSED!"
 } finally {
     if ($mockProc) { Stop-Process -Id $mockProc.Id -Force -ErrorAction SilentlyContinue }
-    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
-    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
-    Remove-Item Env:\AGENT_ONBOARD_MIRROR -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
-    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
-    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
 '@
             $remoteScript = $remoteScript.Replace('__MOCK_B64__', $mockB64)
@@ -746,10 +717,9 @@ exit /b 0
                 if ($LASTEXITCODE -ne 0) {
                     throw "Windows 虚拟机回归测试失败（退出码 $LASTEXITCODE）"
                 }
-                Write-Host "`n[PASS] Windows 虚拟机 4 大回归场景全部通过且零残留！" -ForegroundColor Green
+                Write-Host "`n[PASS] Windows 虚拟机 4 大回归场景通过。" -ForegroundColor Green
             } finally {
                 Remove-Item -Force $tmpRemotePs1 -ErrorAction SilentlyContinue
-                $null = Test-VmSshOnce -User 'novice' -Command 'Get-CimInstance Win32_Process -Filter "Name=''powershell.exe''" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*mock-http.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
             }
         } finally {
             Remove-Item -Force $exeV1 -ErrorAction SilentlyContinue
@@ -917,11 +887,6 @@ Write-Output ">>> STEP 0: WHOAMI, NON-ADMIN & CLEAN BASELINE CHECK"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
 if ($isAdmin) { throw "测试账号不应该是管理员！" }
-$origUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$pathBackupFile = "$env:TEMP\ao-orig-user-path.txt"
-[System.IO.File]::WriteAllText($pathBackupFile, "$origUserPath", (New-Object System.Text.UTF8Encoding($false)))
-Write-Output "OrigUserPath=$origUserPath"
-$normOrigPath = ($origUserPath -replace ';+$', '')
 
 $spyProc = $null
 try {
@@ -1065,18 +1030,24 @@ try {
     Write-Output "[OK] Claude Code install (shared Node) + configure + verify + redacted bundle passed."
 
     Write-Output ">>> STEP 4: AMBIGUOUS UNINSTALL FAIL-CLOSED"
+    $beforePath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $configHashes = Get-FileHash -LiteralPath @($codexTomlPath, $claudeSettingsPath, $claudeStatePath)
+    $stateHash = Get-FileHash -LiteralPath "$env:LOCALAPPDATA\agent-onboard\state.json"
     $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $ambigOut = (& $exe uninstall --yes 2>&1) -join "`n"
     $ambigCode = $LASTEXITCODE
+    $legacyOut = (& $exe uninstall --all --yes 2>&1) -join "`n"
+    $legacyCode = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
-    if ($ambigCode -eq 0) { throw "双 Agent 托管时 uninstall --yes（无 --agent/--all）必须 Fail-Closed 拒绝！" }
+    if ($ambigCode -eq 0 -or $legacyCode -eq 0 -or $ambigOut -notmatch '--target' -or $legacyOut -notmatch '--target') { throw "无目标和旧批量参数均须拒绝并提示 --target" }
+    if ($beforePath -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or (Get-FileHash -LiteralPath $stateHash.Path).Hash -ne $stateHash.Hash) { throw "拒绝卸载时改动了 PATH 或状态" }
     Write-Output "[OK] Ambiguous uninstall --yes refused Fail-Closed as expected."
 
     Write-Output ">>> STEP 5: SINGLE-AGENT UNINSTALL (CLAUDE) PRESERVES USER CONFIG, SHARED NODE & CODEX"
     & $exe uninstall --agent claude --yes
     if ($LASTEXITCODE -ne 0) { throw "uninstall --agent claude --yes 失败" }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard\agents\claude") {
-        throw "卸载 Claude 后 agents\claude 目录仍存在！"
+    if (Test-Path $managedClaudeDir) {
+        throw "卸载 Claude 后托管目录仍存在！"
     }
     if (-not (Test-Path "$env:USERPROFILE\.claude\settings.json")) {
         throw "单卸 Claude 不应删除用户配置文件 ~/.claude/settings.json！"
@@ -1101,51 +1072,29 @@ try {
     }
     Write-Output "[OK] Single-agent uninstall kept Claude config, shared Node & Codex healthy."
 
-    Write-Output ">>> STEP 6: FULL UNINSTALL (--all --yes) -> RESTORE CONFIGS + ZERO RUNTIME/PATH TRACES"
-    # Stop spy node process first so Windows releases the lock on managed node.exe before full teardown
+    Write-Output ">>> STEP 6: REMOVE LAST CLIENT, KEEP NODE AND BOTH CONFIGS"
     if ($spyProc) {
         Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue
         $spyProc = $null
         Start-Sleep -Milliseconds 500
     }
-    & $exe uninstall --all --yes
-    if ($LASTEXITCODE -ne 0) { throw "uninstall --all --yes 失败" }
-
-    if (Test-Path $codexTomlPath) {
-        throw "卸载新建的 Codex 配置后 config.toml 未被清理！"
+    & $exe uninstall --target codex-cli --yes
+    if ($LASTEXITCODE -ne 0 -or (Test-Path $managedCodexDir)) { throw "卸载 Codex CLI 失败" }
+    foreach ($saved in $configHashes) {
+        if ((Get-FileHash -LiteralPath $saved.Path).Hash -ne $saved.Hash) { throw "卸载改动了 $($saved.Path)" }
     }
-    if (Test-Path "$env:LOCALAPPDATA\agent-onboard") {
-        throw "卸载全部 Agent 后 %LOCALAPPDATA%\agent-onboard 仍有残留！"
+    $entries = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+    if ($entries -contains $managedCodexDir -or $entries -notcontains (Split-Path -Parent $managedNodeExe)) {
+        throw "卸载后 Codex 或 Node 的 PATH 不符合预期"
     }
-    if (Test-Path "$env:USERPROFILE\.codex\backup-agent-onboard") {
-        throw "卸载全部 Agent 后 ~/.codex/backup-agent-onboard 备份目录仍有残留！"
-    }
-    if (Test-Path "$env:USERPROFILE\.claude") {
-        throw "卸载新建的 Claude 配置后 ~/.claude 目录仍有残留！"
-    }
-    if (Test-Path $claudeStatePath) {
-        throw "卸载新建的 Claude 配置后 ~/.claude.json 未被清理！"
-    }
-    $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
-    Write-Output "FinalUserPath=$finalUserPath"
-    if ($finalUserPath -ne $normOrigPath) {
-        throw "卸载后用户 PATH 与初始值不一致！期望=$normOrigPath 实际=$finalUserPath"
-    }
+    & $managedNodeExe --version
+    if ($LASTEXITCODE -ne 0) { throw "卸载最后一个助手后 Node 不可用" }
 
     Write-Output ">>> SPY LOG SUMMARY"
     Get-Content $spyLog
     Write-Output ">>> ALL MULTI-AGENT (CODEX + CLAUDE CODE) VM E2E CHECKS PASSED!"
 } finally {
     if ($spyProc) { Stop-Process -Id $spyProc.Id -Force -ErrorAction SilentlyContinue }
-    Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    [Environment]::SetEnvironmentVariable('Path', $origUserPath, 'User')
-    Remove-Item Env:\AGENT_ONBOARD_API_KEY -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.codex" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.claude" -ErrorAction SilentlyContinue
-    Remove-Item -Force "$env:USERPROFILE\.claude.json" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\agent-onboard" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force $aoDir -ErrorAction SilentlyContinue
-    Remove-Item -Force $pathBackupFile -ErrorAction SilentlyContinue
 }
 '@
             $remoteScript = $remoteScript.Replace('__SPY_JS_B64__', $spyJsB64)
@@ -1156,11 +1105,10 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Windows 虚拟机多 Agent 全覆盖验收失败（退出码 $LASTEXITCODE）"
             }
-            Write-Host "`n[PASS] Windows 虚拟机多 Agent（Codex + Claude Code）全覆盖验收全部通过且零残留！" -ForegroundColor Green
+            Write-Host "`n[PASS] Windows 虚拟机多 Agent（Codex + Claude Code）验收通过。" -ForegroundColor Green
         } finally {
             Remove-Item -Force $tmpRemotePs1 -ErrorAction SilentlyContinue
             Remove-Item -Force $exePath -ErrorAction SilentlyContinue
-            $null = Test-VmSshOnce -User 'novice' -Command 'Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if (Test-Path "$env:TEMP\ao-orig-user-path.txt") { $savedP = [System.IO.File]::ReadAllText("$env:TEMP\ao-orig-user-path.txt"); [Environment]::SetEnvironmentVariable("Path", $savedP, "User") }; Remove-Item -Recurse -Force "$env:USERPROFILE\ao-test","$env:USERPROFILE\.codex","$env:USERPROFILE\.claude","$env:USERPROFILE\.claude.json","$env:LOCALAPPDATA\agent-onboard","$env:TEMP\ao-orig-user-path.txt" -ErrorAction SilentlyContinue'
         }
     }
 
@@ -1177,4 +1125,17 @@ try {
         }
         Write-Host "`n[PASS] Windows 10 虚拟机全量 4 大 E2E 验收套件 100% 全部通过且零残留！" -ForegroundColor Green
     }
+}
+}
+
+if ($Action -like 'test-*' -and $Action -ne 'test-all') {
+    $SnapshotName = 'clean-base'
+    Invoke-VmAction 'restore'
+    try {
+        Invoke-VmAction $Action
+    } finally {
+        Invoke-VmAction 'restore'
+    }
+} else {
+    Invoke-VmAction $Action
 }

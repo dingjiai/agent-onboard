@@ -45,7 +45,7 @@ func TestConfigureDirectOfflineVerbatimAndProfileVault(t *testing.T) {
 	if !r.HasAPIKey(adapter) {
 		t.Fatal("expected HasAPIKey=true after ConfigureDirect")
 	}
-	if _, ok := r.HasBackupOnDisk(adapter, nil); !ok {
+	if _, err := os.Stat(filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)); err != nil {
 		t.Fatal("expected backup manifest on disk after ConfigureDirect")
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "profiles", "codex.json")); err != nil {
@@ -180,7 +180,7 @@ func TestActivateSavedAPIKeyRespectsPresetPrefsAndManaged(t *testing.T) {
 	}
 }
 
-func TestValidateAndRestoreBackupsClearsManagedPresets(t *testing.T) {
+func TestExplicitRestoreClearsManagedPresets(t *testing.T) {
 	appHome := t.TempDir()
 	codexHome := filepath.Join(t.TempDir(), "codex")
 	r := &Runner{
@@ -200,17 +200,17 @@ func TestValidateAndRestoreBackupsClearsManagedPresets(t *testing.T) {
 	}
 	scope := agent.AuthScope(adapter)
 	if len(st.ScopeManagedPresets(scope)) == 0 {
-		t.Fatalf("expected non-empty ManagedPresets before ValidateAndRestoreBackups")
+		t.Fatal("expected non-empty ManagedPresets before restore")
 	}
-	plan, err := r.ValidateBackups([]agent.Adapter{adapter}, st, config.RestoreOptions{})
+	if err := r.RunConfigure(context.Background(), adapter, ConfigureOptions{Restore: true, Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = state.LoadReadOnly(appHome, r.Version)
 	if err != nil {
-		t.Fatalf("ValidateBackups: %v", err)
-	}
-	if err := r.RestoreBackups(plan, st, config.RestoreOptions{}); err != nil {
-		t.Fatalf("RestoreBackups: %v", err)
+		t.Fatal(err)
 	}
 	if len(st.ScopeManagedPresets(scope)) != 0 {
-		t.Fatalf("expected in-memory ManagedPresets cleared, got %v", st.ScopeManagedPresets(scope))
+		t.Fatalf("expected stored ManagedPresets cleared, got %v", st.ScopeManagedPresets(scope))
 	}
 }
 

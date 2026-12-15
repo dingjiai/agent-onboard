@@ -371,15 +371,25 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 		t.Fatalf("expected model reply in verify output")
 	}
 
-	// 3. `uninstall --all --yes` must cleanly restore configs and remove managed dirs & PATH.
-	if err := app.Run(context.Background(), []string{"uninstall", "--all", "--yes"}); err != nil {
-		t.Fatalf("uninstall --all failed: %v", err)
+	configPath := filepath.Join(codexHome, "config.toml")
+	before, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "codex-cli", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(configPath); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("uninstall changed config.toml")
+	}
+	if err := app.Run(context.Background(), []string{"configure", "--agent", "codex", "--restore", "--yes"}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatalf("expected config.toml removed after uninstall")
+		t.Fatal("expected generated config removed by explicit restore")
 	}
-	if _, err := os.Stat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected auth.json removed after uninstall")
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--yes"}); err != nil {
+		t.Fatal(err)
 	}
 	if pathStore.val != existingPath {
 		t.Fatalf("expected user PATH restored cleanly, got %q want %q", pathStore.val, existingPath)
@@ -891,33 +901,38 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		t.Fatalf("expected Claude verify reply in output:\n%s", out.String())
 	}
 
-	// 3. Configure Codex too so both agents are managed, then verify uninstall Fail-Closed & --all.
 	t.Setenv("AGENT_ONBOARD_API_KEY", codexSecret)
 	if err := app.Run(context.Background(), []string{"configure", "--agent", "codex", "--base-url", srv.URL, "--yes"}); err != nil {
 		t.Fatalf("configure --agent codex failed: %v", err)
 	}
 
-	if err := app.Run(context.Background(), []string{"uninstall", "--yes"}); err == nil {
-		t.Fatalf("expected Fail-Closed refusal for ambiguous uninstall --yes with 2 agents")
-	}
-	if err := app.Run(context.Background(), []string{"uninstall", "--all", "--yes"}); err != nil {
-		t.Fatalf("uninstall --all --yes failed: %v", err)
+	beforePath := pathStore.val
+	for _, args := range [][]string{
+		{"uninstall", "--yes"},
+		{"uninstall", "--all"},
+		{"uninstall", "--all", "--yes"},
+		{"uninstall", "--force", "--target", "self", "--yes"},
+		{"uninstall", "--all", "--target", "claude-cli", "--yes"},
+		{"uninstall", "--all=false", "--agent", "claude", "--yes"},
+	} {
+		err := app.Run(context.Background(), args)
+		if err == nil || !strings.Contains(err.Error(), "uninstall --target <id>") || !strings.Contains(err.Error(), "configure --agent <id> --restore") {
+			t.Fatalf("%v: expected single-target and restore guidance, got %v", args, err)
+		}
 	}
 	for _, p := range []string{
 		filepath.Join(codexHome, "config.toml"),
-		filepath.Join(codexHome, "auth.json"),
 		filepath.Join(claudeHome, "settings.json"),
 		filepath.Join(claudeHome, ".claude.json"),
 	} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Fatalf("expected %s removed after uninstall --all --yes", p)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if pathStore.val != existingPath {
-		t.Fatalf("expected PATH restored to %q, got %q", existingPath, pathStore.val)
+	if pathStore.val != beforePath {
+		t.Fatal("invalid uninstall changed PATH")
 	}
 
-	// 4. Verify subcommand --help documents --agent (and uninstall --help documents --all).
 	for _, tc := range []struct {
 		args []string
 		want []string
@@ -925,12 +940,15 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		{[]string{"install", "--help"}, []string{"--agent"}},
 		{[]string{"configure", "--help"}, []string{"--agent"}},
 		{[]string{"verify", "--help"}, []string{"--agent"}},
-		{[]string{"uninstall", "--help"}, []string{"--agent", "--all"}},
+		{[]string{"uninstall", "--help"}, []string{"--agent", "--target", "--restore"}},
 	} {
 		var hOut, hErr bytes.Buffer
 		app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &hOut, &hErr)
 		if err := app.Run(context.Background(), tc.args); err != nil {
 			t.Fatalf("%v failed: %v", tc.args, err)
+		}
+		if tc.args[0] == "uninstall" && (strings.Contains(hOut.String(), "--all") || strings.Contains(hOut.String(), "--force")) {
+			t.Fatal("help advertises retired uninstall flags")
 		}
 		for _, w := range tc.want {
 			if !strings.Contains(hOut.String(), w) {
@@ -1199,6 +1217,9 @@ func TestCLIUninstallTargetParsingAndEnvIsolation(t *testing.T) {
 	}
 
 	// Conflicting flags must fail with error.
+	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--target", "self", "--yes"}); err == nil {
+		t.Fatal("uninstall must not silently choose the last target")
+	}
 	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--all", "--yes"}); err == nil {
 		t.Fatalf("expected error for conflicting --target and --all")
 	}

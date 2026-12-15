@@ -258,7 +258,7 @@ func TestWave3_UCI7_And_ENG_P1_8_ReadOnlyDoctorFutureSchemaAndDetectErrors(t *te
 	}
 }
 
-func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing.T) {
+func TestWave3_UCI8_UninstallSelfUnlinksInstanceLockAndKeepsClients(t *testing.T) {
 	origPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
@@ -298,16 +298,18 @@ func TestWave3_UCI8_FullUninstallUnlinksInstanceLockAndRemovesAppHome(t *testing
 		}
 	})
 
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
-		t.Fatalf("RunUninstall(--all --yes) failed: %v", err)
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
+		t.Fatal(err)
 	}
 
 	lockPath := filepath.Join(appHome, ".agent-onboard.lock")
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
-		t.Fatalf("UCI-8 violated: .agent-onboard.lock remained after full uninstall: %v", err)
+		t.Fatalf("UCI-8 violated: .agent-onboard.lock remained after self uninstall: %v", err)
 	}
-	if _, err := os.Stat(appHome); !os.IsNotExist(err) {
-		t.Fatalf("UCI-8 violated: appHome %s remained after full uninstall: %v", appHome, err)
+	for _, kept := range []string{tg.InstallDir, tg.BackupDir, filepath.Join(codexHome, "config.toml")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -670,7 +672,7 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 }
 
 func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
-	t.Run("ENG_P1_2_UninstallFailsClosedOnAdapterConfigError", func(t *testing.T) {
+	t.Run("ENG_P1_2_ExplicitRestoreFailsClosedOnAdapterConfigError", func(t *testing.T) {
 		appHome := t.TempDir()
 		st := state.New("0.2.0-test")
 		st.EnsureTarget("broken").ManagedInstall = true
@@ -681,7 +683,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			e.AppHome = appHome
 			e.Registry = agent.NewRegistry(&failingDetectAdapter{home: t.TempDir()})
 		})
-		err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true})
+		err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "broken", Restore: true, Yes: true})
 		if err == nil || !strings.Contains(err.Error(), "simulated config writer init error") {
 			t.Fatalf("expected Phase-1 fail-closed error from Adapter.Config, got: %v", err)
 		}
@@ -788,7 +790,7 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		}
 	})
 
-	t.Run("CrossAgentUninstallPrevalidatesBackupManifestsBeforeMutatingDisk", func(t *testing.T) {
+	t.Run("ExplicitRestoreRejectsCorruptBackupAndRetriesIndependently", func(t *testing.T) {
 		appHome := filepath.Join(t.TempDir(), "agent-onboard")
 		codexHome := t.TempDir()
 		claudeHome := t.TempDir()
@@ -820,7 +822,6 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Corrupt Claude's backup manifest -> uninstall --all must fail closed BEFORE restoring Codex!
 		claudeManifest := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
 		goodClaudeManifest, err := os.ReadFile(claudeManifest)
 		if err != nil {
@@ -841,7 +842,8 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			}
 		})
 
-		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
+		restore := ConfigureOptions{Agent: "claude", Restore: true, Yes: true}
+		if err := eng.RunConfigure(context.Background(), restore); err == nil {
 			t.Fatalf("expected pre-validation failure on corrupt Claude manifest.json")
 		}
 
@@ -850,12 +852,14 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			t.Fatalf("Codex config.toml was mutated despite Claude manifest pre-check failure")
 		}
 
-		// Repair manifest -> retry uninstall --all succeeds cleanly!
 		if err := os.WriteFile(claudeManifest, goodClaudeManifest, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
-			t.Fatalf("retry RunUninstall(--all) failed: %v", err)
+		if err := eng.RunConfigure(context.Background(), restore); err != nil {
+			t.Fatalf("retry restore failed: %v", err)
+		}
+		if data, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err != nil || !bytes.Equal(data, codexManagedSnapshot) {
+			t.Fatal("Claude restore changed Codex config")
 		}
 	})
 

@@ -1572,21 +1572,20 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID    string `json:"target_id"`
-		All         bool   `json:"all"`
 		InventoryID uint64 `json:"inventory_id"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	resolvedTarget := catalog.ResolveAlias(req.TargetID)
-	isSelf := strings.EqualFold(resolvedTarget, "self") || strings.EqualFold(resolvedTarget, "agent-onboard")
-	if (resolvedTarget == "" && !req.All) || (resolvedTarget != "" && req.All) || (!req.All && !isSelf && req.InventoryID == 0) {
+	isSelf := resolvedTarget == "self"
+	if resolvedTarget == "" || (!isSelf && req.InventoryID == 0) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("卸载参数无效", "Invalid uninstall parameters")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		var expected *engine.ComponentProbe
-		if !req.All && !isSelf {
+		if !isSelf {
 			item, ok := s.singleComponentSelection(r.Context(), resolvedTarget, req.InventoryID, false)
 			if !ok || !item.Installed {
 				writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("选择无效或组件状态已变化，请刷新后重新选择。", "Invalid selection or component status changed. Refresh and select again.")})
@@ -1596,19 +1595,16 @@ func (s *Server) handleUninstall(w http.ResponseWriter, r *http.Request) {
 			expected = &p
 		}
 		defer s.clearUpdateCache()
-		var fullTeardown bool
 		err := s.eng.RunUninstall(r.Context(), engine.UninstallOptions{
-			Target:       resolvedTarget,
-			All:          req.All,
-			Yes:          true,
-			FullTeardown: &fullTeardown,
-			Expected:     expected,
+			Target:   resolvedTarget,
+			Yes:      true,
+			Expected: expected,
 		})
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return
 		}
-		if isSelf || req.All || fullTeardown {
+		if isSelf {
 			s.purgeWebViewOnClose.Store(true)
 			s.closing.Store(true)
 			writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "self_exit": true})

@@ -95,7 +95,7 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 			FreeDiskFn:     func(string) (uint64, error) { return 20 * 1024 * 1024 * 1024, nil },
 			LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 				if name == "claude" {
-					p := filepath.Join(appHome, "agents", "claude", "npm", "claude.cmd")
+					p := filepath.Join(appHome, "agents", "claude-cli", "npm", "claude.cmd")
 					if _, err := os.Stat(p); err == nil {
 						return p, "1.0.0", true
 					}
@@ -128,7 +128,7 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		e.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "install") && strings.Contains(joined, "@anthropic-ai/claude-code") {
-				npmDir := filepath.Join(appHome, "agents", "claude", "npm")
+				npmDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
 				_ = os.MkdirAll(npmDir, 0o755)
 				_ = os.WriteFile(filepath.Join(npmDir, "claude.cmd"), []byte("@echo 1.0.0\r\n"), 0o755)
 				return "added 1 package\n", nil
@@ -223,22 +223,27 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		}
 	}
 
-	// 3. Full uninstall (--all) cleans up Claude, shared Node, AND PortableGit zero-trace!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
-		t.Fatalf("RunUninstall --all failed: %v", err)
+	cliDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "claude-cli", Yes: true}); err != nil {
+		t.Fatal(err)
 	}
-	for _, gone := range []string{
-		install.RuntimeDir(appHome, "git"),
+	if _, err := os.Stat(cliDir); !os.IsNotExist(err) || strings.Contains(userStore.val, cliDir) {
+		t.Fatal("Claude CLI or its PATH entry remains")
+	}
+	for _, kept := range []string{
+		wantWorkspace,
+		wantBash,
 		install.RuntimeDir(appHome, "node"),
-		filepath.Join(appHome, "agents", "claude", "npm"),
 		filepath.Join(claudeHome, "settings.json"),
 	} {
-		if _, err := os.Stat(gone); !os.IsNotExist(err) {
-			t.Fatalf("expected %s removed after uninstall", gone)
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if userStore.val != staleSysPath {
-		t.Fatalf("expected user PATH restored to %q, got %q", staleSysPath, userStore.val)
+	for _, entry := range []string{staleSysPath, install.RuntimeDir(appHome, "node"), install.GitCmdDir(appHome)} {
+		if !strings.Contains(userStore.val, entry) {
+			t.Fatalf("lost PATH entry %q after removing last assistant", entry)
+		}
 	}
 }
 

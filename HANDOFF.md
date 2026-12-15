@@ -1,14 +1,16 @@
 # agent-onboard 工程交接
 
-**2026-12-15 关机交接：停在第三阶段 3A（`436150d`）与 3B（`d0e34e1`）已全部提交并推送，开机下一步直接进入 3C（退出 `uninstall --all` 批量清理）。** 第二阶段 2B 已于 `e0b37bf`、`1015989`（`v0.2.16`）收尾；经作者确认保留[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估余项并暂缓 Windows VM，先行推进第三阶段代码开发。今日已完成并通过全仓 32 包隔离验证及反膨胀瘦身：
+**2026-12-15：第三阶段 3A～3C 代码已实施，3C 基于 `12442f2`，本地 32 包隔离测试通过。第三阶段 Windows VM 实测未做，不能算验收通过。** 第二阶段 2B 已于 `e0b37bf`、`1015989`（`v0.2.16`）收尾，[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)四项独立评估保留。
 - **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
 - **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
 
-下一步唯一目标是 **3C（退出 `uninstall --all` 批量清理并迁移测试清场）**，详见路线图 [3B 实施记录与 3C 精确施工清单](docs/engineering-roadmap.md#3b-实施与验证记录)；待 3C 完成后再集中启动 Windows VM 做第三阶段实机总验收。
+- **3C**：退出批量卸载和连带配置还原。`uninstall --all`、卸载的 `--force` 及无明确目标的 `uninstall --yes` 均拒绝；不会从环境变量或仅剩的助手猜目标。最后一个助手卸掉也保留依赖。还原只走独立配置操作。
+
+**下一步：经作者确认后，在可回滚的专用 Windows VM 集中验收 3A～3C**，见[验收清单](docs/engineering-roadmap.md#第三阶段-windows-vm-集中验收待执行)。不要用 2B 的旧 VM 结果替代本轮实测，不自动进入第四阶段。
 
 新会话可以直接从这句话开始：
 
-> 请阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`（重点看「3A/3B 实施记录」与「3C 施工清单」），用只读命令核对 `d0e34e1` 已在当前 `HEAD` 祖先链上。用中文向我简报 3C（退出 `uninstall --all` 批量清理）的分步删除与测试迁移方案，经我确认后严格遵守反膨胀与极简小 diff 原则实施 3C。暂不跑 VM，也绝不在宿主机试跑真实卸载或 `scripts/test-delivery.ps1`。
+> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，只读核对当前工作区是否包含 3C。向我简报第三阶段 VM 验收计划、可用快照和回滚边界，等我确认后再启动。不要在宿主机试跑真实卸载或 `scripts/test-delivery.ps1`，不要把测试清场做成产品功能。
 
 ## 开机或换电脑后，先确认拿到了哪一版
 
@@ -19,9 +21,11 @@ git status -sb
 git log -8 --oneline --decorate
 git log -1 --oneline -- HANDOFF.md docs/engineering-roadmap.md
 git merge-base --is-ancestor d0e34e1 HEAD
+git log -1 --oneline -- internal/engine/flow_uninstall.go
+git diff --stat HEAD
 ```
 
-最后一条退出码为 0 表示已包含 3A（`436150d`）与 3B（`d0e34e1`）完整代码基线，且工作区应是干净状态。若只到 `1015989` 或 `bab910c`，先 `git pull --ff-only` 找齐提交；若历史已改写，先比对差异，不要用重置、清理或重复实施来“同步”。
+`merge-base` 退出码为 0 只说明已包含 3A、3B。`12442f2` 仅有 3C 计划；核对后续提交及本地差异，确认 `flow_uninstall.go` 已无 `executeFullTeardownLocked`，并有旧参数拒绝测试。先保留本地改动，不用重置、清理或重复实施来“同步”。
 
 | 提交 | 已做的工作 |
 | --- | --- |
@@ -35,14 +39,14 @@ git merge-base --is-ancestor d0e34e1 HEAD
 
 **Git 带走的是源码、测试和文档。** 上一台电脑的 Hyper-V 虚拟机、ISO、建机脚本、虚拟硬盘和本地构建产物不在仓库内。不要依赖旧机器的盘符、权限、聊天附件或临时脚本，也不要复制真实用户配置和凭据。若从离线 Git 包克隆，先核对 `origin` 是否仍指向本地文件。
 
-**复测前注意**：Go 最低版本看 [go.mod](go.mod)。当前接管模拟测试自带临时 npm 替身，无需给宿主机安装 Node.js。Windows VM 交付脚本第 10 项需要可用的 awk、Python 或 jq，本轮使用临时 jq。
+**复测前注意**：Go 最低版本看 [go.mod](go.mod)。当前接管模拟测试自带临时 npm 替身，无需给宿主机安装 Node.js。Windows VM 交付脚本第 10 项需要可用的 awk、Python 或 jq，2B 使用临时 jq。`scripts/vm-e2e.ps1` 面向仓库 `.vm` 的 Docker/WSL 测试机，测试会用 `clean-base` 覆盖来宾磁盘；不适用于已有工作数据的机器，也不会自动还原 Hyper-V 检查点。
 
 ## 先理解约束，再选一个小任务
 
 1. 读 [AGENTS.md](AGENTS.md)、[架构边界](.agents/rules/architecture-decoupling.md)、[宿主保护与清场](.agents/rules/testing-hygiene.md)、[减法规则](.agents/rules/anti-bloat.md)。不放宽安全边界，不新增 Engine 字段，不在 `internal/engine` 新建测试文件。
 2. 读[产品共识](docs/product-decisions.md)和完整[路线图](docs/engineering-roadmap.md)。五轮产品讨论已经结束，九个工程阶段尚未完成。共识描述目标，代码和测试说明现状；[旧架构提案](docs/architecture.md)已暂停。
 3. 按顺序核对[第一阶段实测](docs/audit/2026-12-13-inspection-notes.md)、[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)、[首轮工程审计](docs/audit/2026-12-13-product-engineering-review.md)。保留历史证据，不把旧建议当成新的实施授权。
-4. 回到路线图的 [3A](docs/engineering-roadmap.md#3a-实施与验证记录)、[3B 实施记录与 3C 精确施工清单](docs/engineering-roadmap.md#3b-实施与验证记录)：下一步只做 **3C（退出 `uninstall --all` 批量清理并迁移测试清场）**，严格保持极简减法与小 diff（先迁移依赖 `--all` 的测试与脚本，再整块删掉全量拆卸函数，最后让旧 `--all` 显式报错指引单项操作）。第三阶段 3C 收尾后集中上 Windows VM 补齐实机点击、延迟自删与交付脚本验证。
+4. 对照路线图的 [3A](docs/engineering-roadmap.md#3a-实施与验证记录)、[3B](docs/engineering-roadmap.md#3b-实施与验证记录)、[3C](docs/engineering-roadmap.md#3c-实施与验证记录) 核对验收边界，重点看副本切换、延迟自删、程序与用户数据保留及交付脚本。
 
 ## 当前已拍板的关键工程约定（开机直接沿用，无需重议）
 
@@ -53,7 +57,7 @@ git merge-base --is-ancestor d0e34e1 HEAD
 
 ## 当前与后续阶段怎么接
 
-当前正处于 **第三阶段 3C 待启动（3A 为 `436150d`、3B 为 `d0e34e1`）**；每完成一个单元仍须暂停汇报，经作者确认后再提交、推送或切换下一阶段。**五轮讨论是决策记录，九个阶段才是工程顺序。**
+当前正处于 **第三阶段代码完成、VM 待验收**；每完成一个单元仍须暂停汇报，经作者确认后再提交、推送或切换下一阶段。**五轮讨论是决策记录，九个阶段才是工程顺序。**
 
 | 阶段 | 获得授权后，先回答这个问题 |
 | --- | --- |
@@ -74,7 +78,7 @@ git merge-base --is-ancestor d0e34e1 HEAD
 - 软件包管理是核心能力，规模约十个程序。保留单项管理；不做通用商店、常驻服务或强制向导。下载源、有限回退等技术细节由程序处理。
 - 默认补齐必要依赖，显式取消就不补回。推荐项精选且默认不选。安装工具和启动依赖分开；用户补齐后主动重试，不自动续跑。
 - 一键更新只针对当前助手和必要依赖。单项操作不连带升级。外部原件、当前生效副本、托管副本要分清，不能把另装切换说成原地升级。
-- 逐项卸载（3A 已锁定确认副本）、本体独立卸载保留组件与用户数据（3B 已在工作区完成）均已落地；当前代码中仍暂留 `uninstall --all` 完整清理与连带配置还原路径，由 3C 专门退出。绝不在宿主机真实用户环境试跑卸载或 `scripts/test-delivery.ps1`。
+- 卸载一次只处理用户明确确认的目标，不顺带删依赖、不恢复配置、不删除账号档案。测试环境由临时目录或快照清场。绝不在宿主机真实用户环境试跑卸载或 `scripts/test-delivery.ps1`。
 - 安装、配置、检测、启动保持独立。官方账号与 API Key 平等展示；中英文正式维护，不做遥测，赞助不影响选择。只发正式版、移除诊断 ZIP 等决定按各自阶段落地。
 
 ## 如何推进和汇报

@@ -303,7 +303,7 @@ type testMemPathStore struct{ val string }
 func (m *testMemPathStore) Get() (string, error)    { return m.val, nil }
 func (m *testMemPathStore) Set(newVal string) error { m.val = newVal; return nil }
 
-func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
+func TestGUIUninstallClientDoesNotExit(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	srv.eng.PathStore = &testMemPathStore{val: `C:\Windows\System32`}
 	srv.eng.DeferredSelfDeleteFn = func(string, string, string) error { return nil }
@@ -354,15 +354,6 @@ func TestGUIUninstallSelfExitOnlyOnFullTeardown(t *testing.T) {
 	}
 	if res1["self_exit"] == true {
 		t.Fatalf("unexpected self_exit=true when another managed agent remains: %+v", res1)
-	}
-
-	// 2. Full uninstall (all=true) triggers fullTeardown and MUST return self_exit=true.
-	res2 := postUninstall(`{"all":true}`)
-	if res2["ok"] != true {
-		t.Fatalf("full uninstall failed: %+v", res2)
-	}
-	if res2["self_exit"] != true {
-		t.Fatalf("expected self_exit=true on full uninstall, got %+v", res2)
 	}
 }
 
@@ -2291,8 +2282,11 @@ func TestHandleUninstallSingleComponentInventoryAndDriftGuard(t *testing.T) {
 	invID := inspect()
 	for _, body := range []string{
 		`{}`,
+		`{"all":true}`,
+		`{"target_id":"self","all":true}`,
+		`{"target_id":"self","all":false}`,
 		`{"target_id":"codex-cli"}`,
-		`{"target_id":"codex-cli","all":true}`,
+		fmt.Sprintf(`{"target_id":"codex-cli","all":true,"inventory_id":%d}`, invID),
 		fmt.Sprintf(`{"target_id":"codex-cli","inventory_id":%d}`, invID+99),
 		fmt.Sprintf(`{"target_id":"claude-cli","inventory_id":%d}`, invID),
 	} {

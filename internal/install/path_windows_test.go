@@ -3,7 +3,6 @@
 package install
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,7 +139,6 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. NTFS Junction equivalence (dir, file, EnsureSelfInstalled skip, and CleanUninstall runningFromBinDir).
 	junctionDir := filepath.Join(base, "bin-junction")
 	cmd := exec.Command(resolveSystemExe("cmd.exe"), "/d", "/c", "mklink", "/J", junctionDir, binDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -156,11 +154,10 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 		t.Fatalf("expected sameFilePath(%q, %q) == true for file inside NTFS junction", junctionExe, realExe)
 	}
 
-	// CleanUninstallWithOptions must detect runningFromBinDir via junction and invoke DeferredSelfDelete.
 	st := state.New("0.1.0")
 	pathStore := &memPathStore{val: filepath.Join(base, "existing")}
 	var deferredCalled bool
-	if err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{
+	if err := UninstallSelfOnly(appHome, st, UninstallOptions{
 		PathStore:  pathStore,
 		CurrentExe: junctionExe,
 		DeferredSelfDelete: func(_, _, _ string) error {
@@ -168,7 +165,7 @@ func TestSameDirAndFilePathHandlesShortPathAndJunction(t *testing.T) {
 			return nil
 		},
 	}); err != nil {
-		t.Fatalf("CleanUninstallWithOptions via junction: %v", err)
+		t.Fatalf("UninstallSelfOnly via junction: %v", err)
 	}
 	if !deferredCalled {
 		t.Fatalf("expected DeferredSelfDelete invoked when CurrentExe is inside NTFS junction to binDir")

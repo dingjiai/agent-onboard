@@ -1,6 +1,6 @@
 # agent-onboard 工程路线图与决策记录
 
-2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段 2A、2B 已收尾于 `e0b37bf` / `1015989`（`v0.2.16`），第三阶段 **3A**（`436150d`）与 **3B**（`d0e34e1`）已提交推送，下一步推进 **3C（退出 `uninstall --all` 批量清理并迁移测试清场）**。阶段编号沿用[宏观审计](audit/2026-12-13-package-lifecycle.md)，[旧架构提案](architecture.md)中的 A～E 已暂停。
+2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段 2A、2B 已收尾于 `e0b37bf` / `1015989`（`v0.2.16`）。第三阶段 3A～3C 已实施，**Windows VM 集中验收待执行**。阶段编号沿用[宏观审计](audit/2026-12-13-package-lifecycle.md)，[旧架构提案](architecture.md)中的 A～E 已暂停。
 
 **目标：小工具的体量，工业级的可靠性，消费级的易用性，优秀开源项目的代码品质。**
 
@@ -10,9 +10,9 @@
 
 1. 按[根目录交接稿](../HANDOFF.md)先核对工作区、提交和远端，保留本地改动。读[仓库规则](../AGENTS.md)、[产品共识](product-decisions.md)、本页和[第一阶段续接卡](audit/2026-12-13-inspection-notes.md)。产品共识回答「要做成什么」，本页回答「怎么走」，历史审计保留当时的证据，不覆盖后续决定。
 2. 五轮讨论均已完成，不等于九个工程阶段已实施。第二、三阶段是既定主线；第四至第九阶段按[首轮工程审计](audit/2026-12-13-product-engineering-review.md)归组，具体改法仍须取证。验证和文档更新贯穿各阶段。
-3. **当前停在第三阶段 3A（`436150d`）与 3B（`d0e34e1`）已完成，下一步做 3C**：已落地 [3A 卸载副本锁定](#3a-实施与验证记录) 与 [3B 只卸本体](#3b-实施与验证记录)（暂缓 VM 集中验证）。开机后按下方 [3C 精确施工清单](#3c-待实施精确施工清单) 退出 `uninstall --all` 批量清理。
+3. 核对 [3A 卸载副本锁定](#3a-实施与验证记录)、[3B 只卸本体](#3b-实施与验证记录)、[3C 退出批量清理](#3c-实施与验证记录)。下一步经作者确认后执行[第三阶段 Windows VM 集中验收](#第三阶段-windows-vm-集中验收待执行)，不自动进入第四阶段。
 
-**不要把目标当现状。** 仍有完整卸载与配置还原路径、诊断 ZIP 和预发布流程。当前版本不能按「卸载必定保留配置」的未来规则操作。Windows 交付脚本与真实界面验证仍待在可恢复的干净系统中完成，不能用宿主机代替。
+**不要把源码当成已发布版本。** 老版本仍可能执行批量清理与连带配置还原，不要拿旧二进制试跑退役参数。诊断 ZIP 和预发布流程仍在。第三阶段交付脚本与真实界面验证不能用宿主机代替。
 
 ## 一、从产品行为到代码结构
 
@@ -138,7 +138,7 @@
 
 ### 3. 卸载与生命周期
 
-**为什么先做这个**：[GUI 确认后只发送目标 ID](../internal/gui/assets/app.js#L2696)，[执行时又选择副本](../internal/setup/uninstall.go#L172)；[本体卸载](../internal/engine/flow_uninstall.go#L157)仍会进入完整清理和配置还原。[历史审计](audit/2026-12-13-package-lifecycle.md#L45)解释了风险，其中「一起卸载」的建议已被[最终决定](product-decisions.md#L92)否决。先解决删谁、删什么，再放开入口。
+**为什么先做这个**：旧实现确认后只发送目标 ID，执行时又选择副本；卸本体也会触发完整清理和配置还原。[历史审计](audit/2026-12-13-package-lifecycle.md#L45)解释了风险，其中「一起卸载」的建议已被[最终决定](product-decisions.md#L92)否决。先解决删谁、删什么，再放开入口。
 
 - **3A · 确认和执行同一副本。** 从 [GUI 接口](../internal/gui/server.go#L1535)、CLI 与[单项卸载](../internal/setup/uninstall.go)追到实际删除。先用替身模拟同版本 A、B，确认 A 后切换 PATH、移走 A 或改变系统包标识。目标变了就停止，不能改删 B。来源决定卸载方式，不剥夺用户主动卸载可准确识别的外部程序的权利。说明影响和必要权限，拒绝提权即停止。
 - **3B · 只卸本体。** 先为下载后直接运行的 EXE、已安装本体和同目录其他程序建立保留清单。让本体退出 `executeFullTeardownLocked`，证明只处理本体文件及其独占入口后，再解除「还有托管组件」的拦截。不能清空根目录、迁移助手、删除共享 PATH、账号档案或备份；配置还原只能由用户单独发起。
@@ -171,21 +171,24 @@
 - **已验证（Windows amd64 隔离环境，零宿主写入）**：`gofmt -l .` 无输出、`git diff --check`、`go vet ./...`、`GOOS=linux go vet ./internal/install/...`、`node --check`、AST 架构与 Engine 棘轮、隔离 `USERPROFILE`/`LOCALAPPDATA` 下全仓 32 包 `go test -count=1 ./...` 全部通过（[server_test.go](../internal/gui/server_test.go) 验证托管组件在机时卸本体保留组件/同目录文件/`config.toml`/`.bak`/`profiles` 及组件 `PATH` 逐字节不变且重开可读取档案；[uninstall_test.go](../internal/setup/uninstall_test.go) 验证托管 `bin` 自删、外部独立单文件自删与 `*.test.exe` 保护）。
 - **回退**：无状态格式迁移、无新依赖；回退只需撤销 `d0e34e1`。
 
-#### 3C 待实施精确施工清单
+#### 3C 实施与验证记录
 
-**目标**：彻底退出 `uninstall --all` 批量清理、连带配置还原及隐式孤儿运行时回收，使卸载模块 100% 回归“纯单项二进制/独占 `PATH` 卸载”（彻底消除卸载流程触碰用户配置文件的最后历史例外，与架构铁律 #3 完全对齐）。
+**2026-12-15 · 基于 `12442f2`。一次只卸载用户选中的程序，测试清场不再依赖产品功能。**
 
-1. **第一步：迁移依赖 `uninstall --all` / `CleanUninstall` 的测试与脚本（切勿在 `internal/engine` 新建 `*_test.go` 文件）**
-   - [install_test.go](../internal/install/install_test.go)、[uninstall_windows_test.go](../internal/install/uninstall_windows_test.go)：将 `cleanUninstallForTest` 驱动的延迟自删钩子测试迁移到 `UninstallSelfOnly`，删除对 `UninstallAllManagedBinariesAndRuntimes` / `FinalizeCleanTeardown` 的测试包装。
-   - `internal/engine/` 现有测试原地更新（`flow_components_test.go`、`flow_login_test.go`、`flow_uninstall_target_test.go`、`install_update_test.go`、`uninstall_test.go`、`wave3_uci_test.go`、`wave5_closure_test.go`）：备份防篡改与原子还原断言改由显式配置还原接口（`RestoreInitialConfig` / `cfgflow`）直接覆盖；组件拆卸改为显式单项 `--target <id>` + `--target self`，并补齐“最后一个托管助手卸载后不自动回收共享 Node/Git 运行时”与“传入 `All: true` 明确报错拒绝”的断言。
-   - [cli_test.go](../internal/cli/cli_test.go)、[server_test.go](../internal/gui/server_test.go)：断言 CLI `uninstall --all`（及无 `--target` 的非交互 `uninstall --yes`）显式失败并指引 `--target <id>` 与配置还原命令；断言 GUI `POST /api/uninstall` 传 `{"all":true}` 返回 400，仅 `target_id:"self"` 返回 `self_exit:true`。
-   - [testing-hygiene.md](../.agents/rules/testing-hygiene.md)、[vm-e2e.ps1](../scripts/vm-e2e.ps1)（及核对 `scripts/test-delivery.ps1`）：将清场规则与脚本中的 `uninstall --all --yes` 改为恢复干净 VM 快照 / 隔离临时目录清场 + 逐项卸载验证。
-2. **第二步：净删生产代码中的全量拆卸分支与死代码（预计净减数百行）**
-   - [flow_uninstall.go](../internal/engine/flow_uninstall.go)、[engine.go](../internal/engine/engine.go)：删除 `runFullUninstallLocked`、`executeFullTeardownLocked`、`FullTeardown *bool`、CLI 菜单中的 `canFullUninstall` 全量清理项，以及无参 `uninstall` 默认滑向全量清理或单托管助手猜测的分支（非交互必须显式指定 `--target` / `--agent`；卸载提示文案去掉 `或 uninstall --all`）。检查并移除 `flow_uninstall.go` 中不再需要的 `internal/config` / `cfgflowRunner` 依赖。
-   - [setup/uninstall.go](../internal/setup/uninstall.go)、[install/uninstall.go](../internal/install/uninstall.go)：整块删除 `UninstallAllManagedBinariesAndRuntimes`、`FinalizeCleanTeardown`、`ValidateCleanUninstallTargets` / `validateCleanUninstallTargets`（保留 `UninstallSelfOnly` 所用的 `defaultDeferredSelfDelete` 与 `SetDeferredExitHook`）。
-   - [gui/server.go](../internal/gui/server.go)、[cli/cli.go](../internal/cli/cli.go)、[cli/menu.go](../internal/cli/menu.go)、[cli/help.go](../internal/cli/help.go)、[inspect/inspect.go](../internal/inspect/inspect.go)、[README.md](../README.md)：`cli` 遇到旧 `--all`（及无用 `--force`）显式报错提示已退出批量清理并列出单项 `--target <id>` 与配置还原用法（绝不静默转换成其他删除）；`gui` 移除 `req.All` 执行路径与 `FullTeardown` 指针；无消费者后同步清理 `CanFullUninstall` / `computeCanFullUninstall` 及中英文帮助与 README 描述。
-3. **第三步：第三阶段收尾后的 Windows VM 集中实测清单**
-   - 在可回滚 Windows 10/11 VM `clean-base` 快照上依次验证：1) 3A 真实 WebView 卸载确认期间副本切换拦截、系统目录 UAC 拒绝与通过；2) 3B 双击外部目录独立 `agent-onboard.exe` 与已安装 `<AppHome>\bin\agent-onboard.exe` 自卸载后的延迟自删、同目录文件/已装助手/Node/配置/档案逐字节保留、重开识别旧安装；3) 3C `uninstall --all` 明确拒绝且零磁盘改动、最后一个助手卸载后 Node 保留；4) `scripts/test-delivery.ps1` 全项通过，最后在 `finally` 恢复 `clean-base` 快照。
+- [CLI](../internal/cli/parse.go) 与 [Engine](../internal/engine/flow_uninstall.go)：退役 `uninstall --all` 和卸载的 `--force`，即使混用目标也拒绝；非交互和 `--yes` 必须给 `--target` 或 `--agent`。无参交互只能从菜单点选，不从 `AGENT_ONBOARD_AGENT`、状态记录或备份猜测。取消本体卸载不退出菜单。
+- [GUI](../internal/gui/server.go)：移除 `all` 请求字段，沿用严格 JSON 解码拒绝旧请求（400）。组件仍校验 `inventory_id`；仅 `self` 成功后退出。清除 `can_full_uninstall`、全量菜单与中英文帮助、网站中的旧承诺。
+- 删除 [setup](../internal/setup/uninstall.go) 和 [install](../internal/install/uninstall.go) 批量拆卸、[cfgflow](../internal/cfgflow/configure.go) 批量还原计划及跨助手备份扫描。保留 3A 的副本复核、3B 的延迟自删、单项缺记录恢复和独占 `PATH` 过滤。卸载不再顺手清扫其他程序的更新残留。需要还原时另行执行 `agent-onboard configure --agent <id> --restore`。
+- [测试清场](../.agents/rules/testing-hygiene.md)：本地用临时目录和替身；[VM 脚本](../scripts/vm-e2e.ps1) 各独立测试套件开始前及 `finally` 恢复 `clean-base`，断网场景的嵌套用例共用一次隔离。不要手删用户配置、重写 PATH 清场或终止所有 Node 进程。旧 Node 16 场景按 2B 验证拒绝隐式接管；`--all` 仅作拒绝测试。
+- **本地验证**：Windows amd64，临时用户环境，`gofmt -l .`、`git diff --check`、`go vet ./...`、`go test -count=1 -timeout=120s ./...`（32 包）通过；Linux 目标 `install`、`setup`、`engine`、`cli`、`gui` 交叉 vet 通过。覆盖旧请求、无目标、取消、最后一个助手卸载保留 Node/Git、损坏备份不阻塞卸载且显式还原失败不波及其他助手。PowerShell 主脚本及内嵌脚本仅静态解析；官网脚本、JSON-LD 与 Worker 路由在工具自带运行时检查。未运行真实卸载或交付脚本。
+- **减法与回退**：未增加依赖、Engine 字段、测试文件或状态迁移。回退前注意 `12442f2` 仍会执行批量清理；遇到风险先停用相关入口，不能把旧版全量清理当作替代方案。
+
+#### 第三阶段 Windows VM 集中验收（待执行）
+
+1. 仅使用可丢弃的 Windows 10/11 测试机，先核对源码、二进制和可还原快照。`vm-e2e.ps1` 针对 `.vm` 的 Docker/WSL 环境，**会覆盖来宾磁盘**。Hyper-V 另用对应检查点。不要对有工作数据的机器操作。
+2. **3A**：真实 WebView/TTY 确认期间将同版本副本 A 切换至 B，验证拒绝改删；覆盖系统目录 UAC 拒绝与通过。
+3. **3B**：分别从外部独立 EXE 与 `<AppHome>\bin` 启动并卸载本体，验证延迟自删、同目录文件及助手、依赖、配置、备份、档案、工作文件不变。重开终端验证保留的程序，重装本体后能重新识别。单独记录 Antigravity 子进程环境依赖。
+4. **3C**：旧参数、无目标、混用目标均拒绝且无磁盘和 PATH 变化；最后一个助手卸掉后 Node/Git 保留。验证单独卸依赖与主动还原，检查陈旧记录、目标缺失和损坏备份。
+5. 在来宾执行 `scripts/test-delivery.ps1`，记录逐项结果、退出码和未测项。成功失败均在 `finally` 恢复 `clean-base` 并确认清场。**2B 的 10/10 不能代替本轮结果。**
 
 ### 4. 核心架构与职责收敛
 
@@ -358,7 +361,7 @@
 
 ### 现行规则与后续变更的交接
 
-- **第二、三阶段**：旧版帮助和脚本仍描述全局升级、全量清理。先核对调用者，随实现同步修订。第三阶段退出 `uninstall --all` 时，同步修订[测试清场规则](../.agents/rules/testing-hygiene.md)，使用隔离目录或恢复快照，不能以保留清场命令为由保留产品里的批量删除。
+- **第二、三阶段**：全局升级、全量清理已退出。遵守[测试清场规则](../.agents/rules/testing-hygiene.md)，使用隔离目录或恢复快照，不能为了清场恢复产品里的批量删除。
 - **第五阶段**：[架构规则](../.agents/rules/architecture-decoupling.md)禁止启动模块读写配置或用凭据校验拦截启动。若确有特定助手需要子进程注入，先核对现有传递路径与边界，不放宽为通用配置读取。
 - **第六阶段**：[仓库职责表](../AGENTS.md)仍描述诊断包导出。移除 ZIP 时同步更新职责表、帮助、网站和测试；主动检测、只读体检及日志脱敏仍保留。
 - **全程**：继续遵守[减法规则](../.agents/rules/anti-bloat.md)中的 Engine 字段冻结、测试归属和新增依赖审批。约十个程序包括主程序与依赖，不等于要求扩展到十个助手，更不需要插件框架。

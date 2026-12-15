@@ -12,7 +12,7 @@ Every test run—whether local Go unit/integration tests, WSL tests, or Windows 
 
 ## 2. Zero-Trace Cleanup After Every Test Run (VM & WSL)
 After **every** test execution (pass OR fail, enforced via `try / finally` or `trap EXIT`):
-1. **Uninstall & Restore**: Execute `agent-onboard uninstall --all --yes` (or restore the clean VM snapshot) and assert:
+1. **Restore the test environment**: Discard the isolated temporary home and test-only stores, or restore the clean VM snapshot. Never rely on product uninstall for cleanup, delete a real user profile, or stop unrelated processes. Verify individual uninstall behavior before teardown. After teardown assert:
    - `%USERPROFILE%\.codex` (`~/.codex`), `%USERPROFILE%\.claude` (`~/.claude`), and `%USERPROFILE%\.claude.json` (`~/.claude.json`) are restored to their pre-test state (or removed if newly created).
    - `%LOCALAPPDATA%\agent-onboard` (managed `node`, `npm-global`, `cache`, `state.json`) is completely removed.
    - `HKCU\Environment\Path` matches its pre-test value.

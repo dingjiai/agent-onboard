@@ -85,10 +85,8 @@ func (a *App) RunInvocation(ctx context.Context, inv Invocation) error {
 		return nil
 
 	case CommandUninstall:
-		if !inv.Uninstall.All && strings.TrimSpace(inv.Uninstall.Target) == "" {
-			if err := a.validateResolvedAgent(inv.Uninstall.Agent); err != nil {
-				return err
-			}
+		if err := a.validateExplicitAgent(inv.Uninstall.Agent); err != nil {
+			return err
 		}
 		return eng.RunUninstall(ctx, inv.Uninstall)
 

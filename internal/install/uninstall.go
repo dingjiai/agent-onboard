@@ -80,7 +80,6 @@ func queueOrRunSelfDelete(spawnFn func() error) error {
 	return nil
 }
 
-// UninstallOptions customizes FinalizeCleanTeardown and UninstallAgent.
 type UninstallOptions struct {
 	PathStore          PathStore
 	CurrentExe         string
@@ -88,7 +87,7 @@ type UninstallOptions struct {
 	DeferredSelfDelete func(exePath, binDir, appHome string) error
 }
 
-func removeManagedRuntimeDir(appHome, runtimeID, rtDir string, tryRemoveParent bool) error {
+func removeManagedRuntimeDir(appHome, runtimeID, rtDir string) error {
 	rtDir = strings.TrimSpace(rtDir)
 	if rtDir == "" {
 		return nil
@@ -98,11 +97,9 @@ func removeManagedRuntimeDir(appHome, runtimeID, rtDir string, tryRemoveParent b
 	}
 	_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".old")
 	_ = fsutil.RemoveStrictDescendant(appHome, rtDir+".staging")
-	if tryRemoveParent {
-		runtimesRoot := filepath.Join(appHome, "runtimes")
-		if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
-			_ = os.Remove(runtimesRoot)
-		}
+	runtimesRoot := filepath.Join(appHome, "runtimes")
+	if _, rErr := fsutil.EnsureStrictDescendant(appHome, runtimesRoot); rErr == nil {
+		_ = os.Remove(runtimesRoot)
 	}
 	return nil
 }
@@ -199,7 +196,7 @@ func UninstallRuntimeOnly(appHome, runtimeID, fallbackDir string, fallbackPathEn
 		pathStore = DefaultUserPathStore()
 	}
 
-	if err := removeManagedRuntimeDir(appHome, runtimeID, rtDir, true); err != nil {
+	if err := removeManagedRuntimeDir(appHome, runtimeID, rtDir); err != nil {
 		return err
 	}
 
@@ -247,191 +244,12 @@ func allCatalogTargetIDs() []string {
 	return ids
 }
 
-func resolveCleanState(appHome, targetOS string, st *state.State) *state.State {
-	if st != nil {
-		return st
-	}
-	return state.FallbackFromDiskForOS(appHome, targetOS, "", allCatalogTargetIDs())
-}
-
 func resolvedBinDir(appHome string, st *state.State) string {
 	binDir := filepath.Join(appHome, "bin")
 	if st != nil && strings.TrimSpace(st.SelfBinDir) != "" {
 		binDir = strings.TrimSpace(st.SelfBinDir)
 	}
 	return binDir
-}
-
-// ValidateCleanUninstallTargets verifies that binDir and all managed target/runtime directories
-// in st are strict descendants of appHome before any destructive teardown begins.
-func ValidateCleanUninstallTargets(appHome string, st *state.State) error {
-	workSt := resolveCleanState(appHome, "", st)
-	return validateCleanUninstallTargets(appHome, workSt, resolvedBinDir(appHome, workSt))
-}
-
-func validateCleanUninstallTargets(appHome string, st *state.State, binDir string) error {
-	if _, err := fsutil.EnsureStrictDescendant(appHome, binDir); err != nil {
-		return fmt.Errorf(i18n.T("拒绝清理越界托管 bin 目录：%w", "refusing to clean up out-of-bounds managed bin directory: %w"), err)
-	}
-	for id, tg := range st.Targets {
-		if tg != nil && tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) != "" {
-			if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(tg.InstallDir)); err != nil {
-				return fmt.Errorf(i18n.T("拒绝删除越界托管 %s 目录：%w", "refusing to delete out-of-bounds managed %s directory: %w"), id, err)
-			}
-		}
-	}
-	for id, rt := range st.Runtimes {
-		if rt != nil && strings.TrimSpace(rt.InstallDir) != "" {
-			if _, err := fsutil.EnsureStrictDescendant(appHome, strings.TrimSpace(rt.InstallDir)); err != nil {
-				return fmt.Errorf(i18n.T("拒绝删除越界托管运行时 %s 目录：%w", "refusing to delete out-of-bounds managed runtime %s directory: %w"), id, err)
-			}
-		}
-	}
-	return nil
-}
-
-// UninstallAllManagedBinariesAndRuntimes performs Stage 2 of full teardown:
-// validates containment fences, removes all managed target and runtime directories and their PATH entries,
-// while preserving state.json, profiles, logs, and bin until Stage 3 finalization.
-func UninstallAllManagedBinariesAndRuntimes(appHome string, st *state.State, opts UninstallOptions) error {
-	workSt := resolveCleanState(appHome, opts.TargetOS, st)
-	binDir := resolvedBinDir(appHome, workSt)
-	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
-		return err
-	}
-
-	pathStore := opts.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-
-	var compPaths []string
-	for _, tg := range workSt.Targets {
-		if tg != nil {
-			for _, p := range tg.PathEntries {
-				if p = strings.TrimSpace(p); p != "" && !containsPath(compPaths, p) {
-					compPaths = append(compPaths, p)
-				}
-			}
-		}
-	}
-	for _, rt := range workSt.Runtimes {
-		if rt != nil {
-			for _, p := range rt.PathEntries {
-				if p = strings.TrimSpace(p); p != "" && !containsPath(compPaths, p) {
-					compPaths = append(compPaths, p)
-				}
-			}
-		}
-	}
-	if len(compPaths) > 0 {
-		if err := RemoveUserPathEntries(pathStore, compPaths); err != nil {
-			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
-		}
-	}
-
-	for id, tg := range workSt.Targets {
-		if tg != nil && tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) != "" {
-			if err := fsutil.RemoveStrictDescendant(appHome, strings.TrimSpace(tg.InstallDir)); err != nil {
-				return fmt.Errorf(i18n.T("删除托管 %s 目录失败：%w", "failed to remove managed %s directory: %w"), id, err)
-			}
-		}
-		if st != nil {
-			st.RemoveTarget(id)
-		}
-	}
-
-	for id, rt := range workSt.Runtimes {
-		if rt != nil {
-			if err := removeManagedRuntimeDir(appHome, id, rt.InstallDir, false); err != nil {
-				return err
-			}
-		}
-		if st != nil {
-			st.RemoveRuntime(id)
-		}
-	}
-
-	for _, rel := range []string{"agents", "runtimes"} {
-		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(appHome, rel))
-	}
-	return nil
-}
-
-// FinalizeCleanTeardown performs Stage 3 of full teardown:
-// removes remaining tracked user PATH entries, profiles/cache/logs/state.json, bin directory,
-// and schedules deferred self-deletion when running from inside managed binDir.
-func FinalizeCleanTeardown(_ context.Context, appHome string, st *state.State, opts UninstallOptions) error {
-	workSt := resolveCleanState(appHome, opts.TargetOS, st)
-	binDir := resolvedBinDir(appHome, workSt)
-	if err := validateCleanUninstallTargets(appHome, workSt, binDir); err != nil {
-		return err
-	}
-
-	pathStore := opts.PathStore
-	if pathStore == nil {
-		pathStore = DefaultUserPathStore()
-	}
-
-	pathEntries := workSt.AllTrackedPathEntries()
-	if strings.TrimSpace(binDir) != "" && !containsPath(pathEntries, binDir) {
-		pathEntries = append(pathEntries, binDir)
-	}
-	if strings.TrimSpace(workSt.SelfBinDir) != "" && !containsPath(pathEntries, workSt.SelfBinDir) {
-		pathEntries = append(pathEntries, workSt.SelfBinDir)
-	}
-	if len(pathEntries) > 0 {
-		if err := RemoveUserPathEntries(pathStore, pathEntries); err != nil {
-			return fmt.Errorf(i18n.T("清理用户级 PATH 失败：%w", "failed to clean up user PATH entries: %w"), err)
-		}
-		if st != nil {
-			st.SelfPathEntries = nil
-		}
-	}
-
-	for _, rel := range []string{
-		"agents",
-		"runtimes",
-		"profiles",
-		"cache",
-		"logs",
-		"state.json",
-		"state.json.corrupt",
-	} {
-		_ = fsutil.RemoveStrictDescendant(appHome, filepath.Join(appHome, rel))
-	}
-	_ = fsutil.RemoveAllWithRetry(filepath.Join(os.TempDir(), "agent-onboard-wv2"))
-
-	sweepStaleManagedBinDir(appHome, binDir)
-
-	currentExe := strings.TrimSpace(opts.CurrentExe)
-	if currentExe == "" {
-		if exe, err := os.Executable(); err == nil {
-			currentExe = exe
-		}
-	}
-
-	runningFromBinDir := currentExe != "" && sameDirPath(normalizeDirPath(filepath.Dir(currentExe)), normalizeDirPath(binDir))
-	if st != nil {
-		st.SelfBinDir = ""
-	}
-
-	if runningFromBinDir && (runtime.GOOS == "windows" || opts.DeferredSelfDelete != nil) {
-		deferredFn := opts.DeferredSelfDelete
-		if deferredFn == nil {
-			deferredFn = defaultDeferredSelfDelete
-		}
-		if err := deferredFn(filepath.Clean(currentExe), filepath.Clean(binDir), filepath.Clean(appHome)); err != nil {
-			return fmt.Errorf(i18n.T("安排延迟清理程序目录失败：%w", "failed to schedule deferred cleanup of application directory: %w"), err)
-		}
-		return nil
-	}
-
-	if err := fsutil.RemoveStrictDescendant(appHome, binDir); err != nil {
-		return fmt.Errorf(i18n.T("清理托管程序目录失败：%w", "failed to clean up managed application directory: %w"), err)
-	}
-	_ = os.Remove(appHome)
-	return nil
 }
 
 func isSelfBinaryFile(exePath string) bool {
@@ -475,7 +293,10 @@ func removeSelfFileOrDefer(cleanExe, rmdirBin, rmdirHome string, deferredFn func
 // its exclusive user PATH entries, and temporary WebView2 cache, while preserving all installed clients,
 // runtimes, sibling files, user configs, backups, and saved profiles.
 func UninstallSelfOnly(appHome string, st *state.State, opts UninstallOptions) error {
-	workSt := resolveCleanState(appHome, opts.TargetOS, st)
+	workSt := st
+	if workSt == nil {
+		workSt = state.FallbackFromDiskForOS(appHome, opts.TargetOS, "", allCatalogTargetIDs())
+	}
 	binDir := ""
 	if strings.TrimSpace(appHome) != "" {
 		binDir = resolvedBinDir(appHome, workSt)

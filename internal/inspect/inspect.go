@@ -211,7 +211,6 @@ type DeviceSummary struct {
 	Targets           []TargetStatus             `json:"targets"`
 	Components        map[string]ComponentStatus `json:"components"`
 	InstalledEnv      []InstalledEnvItem         `json:"installed_env,omitempty"`
-	CanFullUninstall  bool                       `json:"can_full_uninstall"`
 	WorkspaceDir      string                     `json:"workspace_dir,omitempty"`
 	CustomWorkspace   bool                       `json:"custom_workspace,omitempty"`
 	CoreItems         []SummaryItem              `json:"core_items"`
@@ -543,7 +542,6 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		ApplyComponentUpdates(summary, updates)
 	}
 	summary.InstalledEnv = buildInstalledEnv(summary.Components, summary.Targets)
-	summary.CanFullUninstall = computeCanFullUninstall(r.AppHome, stState, summary.Targets, summary.InstalledEnv)
 	if opts.ComponentsOnly {
 		return summary, nil
 	}
@@ -1133,26 +1131,6 @@ func buildInstalledEnv(components map[string]ComponentStatus, targets []TargetSt
 		})
 	}
 	return append(clients, deps...)
-}
-
-func computeCanFullUninstall(appHome string, st *state.State, targets []TargetStatus, installed []InstalledEnvItem) bool {
-	if slices.ContainsFunc(installed, func(it InstalledEnvItem) bool { return it.Managed }) ||
-		slices.ContainsFunc(targets, func(tg TargetStatus) bool { return tg.HasBackup }) {
-		return true
-	}
-	if st != nil && (len(st.Targets) > 0 || len(st.Runtimes) > 0 || strings.TrimSpace(st.SelfBinDir) != "" || len(st.SelfPathEntries) > 0) {
-		return true
-	}
-	if home := strings.TrimSpace(appHome); home != "" {
-		if _, err := os.Stat(filepath.Join(home, "state.json")); err == nil {
-			return true
-		}
-		if info, err := os.Stat(filepath.Join(home, "bin")); err == nil && info.IsDir() {
-			return true
-		}
-		return profile.HasAny(home)
-	}
-	return false
 }
 
 func (r *Runner) registry() *agent.Registry {

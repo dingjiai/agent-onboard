@@ -295,12 +295,8 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 	)
 
 	// 1. Uninstall codex-cli only: must keep config & profile (zero config touches).
-	var fullTeardown bool
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true, FullTeardown: &fullTeardown}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex", Yes: true}); err != nil {
 		t.Fatalf("uninstall target codex: %v", err)
-	}
-	if fullTeardown {
-		t.Fatalf("single-target uninstall must NEVER trigger fullTeardown")
 	}
 	if _, err := os.Stat(managedCodexDir); !os.IsNotExist(err) {
 		t.Fatalf("expected managed codex-cli dir removed, err=%v", err)
@@ -313,11 +309,8 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 	}
 
 	// 3. Uninstall managed codex-app: single-target uninstall still preserves config & profiles/codex.json.
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true, FullTeardown: &fullTeardown}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true}); err != nil {
 		t.Fatalf("uninstall target codex-app: %v", err)
-	}
-	if fullTeardown {
-		t.Fatalf("codex-app single uninstall must NEVER trigger fullTeardown")
 	}
 	if !strings.Contains(removedAppxCmd, "-eq 'OpenAI.Codex'") || !strings.Contains(removedAppxCmd, "Remove-AppxPackage") {
 		t.Fatalf("unexpected PowerShell remove command: %q", removedAppxCmd)
@@ -329,36 +322,25 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		t.Fatalf("expected profiles/codex.json preserved on single-target codex-app uninstall")
 	}
 
-	// 4. Now node is unlocked: uninstall target node succeeds without self-exit.
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "node", Yes: true, FullTeardown: &fullTeardown}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "node", Yes: true}); err != nil {
 		t.Fatalf("uninstall target node: %v", err)
-	}
-	if fullTeardown {
-		t.Fatalf("node single uninstall must NEVER trigger fullTeardown")
 	}
 	if _, err := os.Stat(managedNodeDir); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node dir removed, err=%v", err)
 	}
 
-	// 5. Full uninstall (All: true) triggers fullTeardown, restores config backup, and removes profiles & state.json.
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true, FullTeardown: &fullTeardown}); err != nil {
-		t.Fatalf("uninstall all: %v", err)
-	}
-	if !fullTeardown {
-		t.Fatalf("expected fullTeardown=true for All: true")
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err != nil {
+		t.Fatalf("explicit restore after uninstall: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatalf("expected codex config restored (removed) after full uninstall")
+		t.Fatal("expected explicit restore to remove generated config")
 	}
 	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p != nil {
-		t.Fatalf("expected profiles/codex.json removed after full uninstall")
-	}
-	if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected state.json removed after full uninstall")
+		t.Fatal("expected explicit restore to remove Codex profile")
 	}
 }
 
-func TestUninstallGitClearsManagedClaudeBashPathAndRefusesUnmanagedWT(t *testing.T) {
+func TestUninstallGitPreservesClaudeSettingsAndAllowsExplicitWT(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")

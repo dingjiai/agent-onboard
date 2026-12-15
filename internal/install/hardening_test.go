@@ -72,7 +72,7 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		}
 	}
 
-	t.Run("CleanUninstallRejectsOutsideRuntimeDir", func(t *testing.T) {
+	t.Run("UninstallRuntimeRejectsOutsideRuntimeDir", func(t *testing.T) {
 		st := state.New("0.2.0")
 		rt := st.EnsureRuntime("node")
 		rt.InstallDir = outsideVictim
@@ -80,33 +80,33 @@ func TestContainmentRailsRejectOutOfBoundsManagedDirs(t *testing.T) {
 		st.AddRuntimePathEntry("node", validNodePath)
 		store := &spyPathStore{val: validNodePath}
 
-		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := UninstallRuntimeOnly(appHome, "node", "", nil, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation, got %v", err)
 		}
 		assertUntouched(t, store)
 	})
 
-	t.Run("CleanUninstallRejectsAppHomeItselfAsAgentInstallDir", func(t *testing.T) {
+	t.Run("UninstallTargetRejectsAppHomeItselfAsAgentInstallDir", func(t *testing.T) {
 		st := state.New("0.2.0")
 		tg := st.EnsureTarget("codex-cli")
 		tg.ManagedInstall = true
 		tg.InstallDir = appHome
 		store := &spyPathStore{val: appHome}
 
-		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := UninstallTargetOnly(appHome, "codex-cli", st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation for non-strict appHome target, got %v", err)
 		}
 		assertUntouched(t, store)
 	})
 
-	t.Run("CleanUninstallRejectsSiblingPrefixSelfBinDir", func(t *testing.T) {
+	t.Run("UninstallSelfRejectsSiblingPrefixSelfBinDir", func(t *testing.T) {
 		st := state.New("0.2.0")
 		st.SelfBinDir = siblingPrefix
 		store := &spyPathStore{val: siblingPrefix}
 
-		err := cleanUninstallForTest(context.Background(), appHome, st, UninstallOptions{PathStore: store})
+		err := UninstallSelfOnly(appHome, st, UninstallOptions{PathStore: store})
 		if !errors.Is(err, fsutil.ErrContainmentViolation) {
 			t.Fatalf("expected ErrContainmentViolation for sibling-prefix binDir, got %v", err)
 		}
@@ -234,7 +234,7 @@ func TestNodeInstallerBoundedVersionProbeTimeoutAndHighestModernLTS(t *testing.T
 	}
 }
 
-func TestCleanupStaleOldBinariesAndCleanUninstallSweepAllStaleArtifacts(t *testing.T) {
+func TestCleanupStaleOldBinariesSweepsStaleArtifacts(t *testing.T) {
 	appHome := t.TempDir()
 	binDir := filepath.Join(appHome, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {

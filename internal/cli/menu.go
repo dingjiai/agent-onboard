@@ -136,7 +136,7 @@ func printModularMenu(ctx context.Context, eng *engine.Engine) {
 	items := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("安装组件", "Install"), Desc: "Codex / Claude / Antigravity", Tier: installTier},
 		{Key: "2", Title: i18n.T("检查升级", "Check Updates"), Desc: i18n.T("已装助手、运行依赖与工具本体", "Installed assistants, runtimes, and CLI tool")},
-		{Key: "3", Title: i18n.T("卸载清理", "Uninstall"), Desc: i18n.T("单项移除 / 全量还原", "Remove single component / full restore")},
+		{Key: "3", Title: i18n.T("卸载程序", "Uninstall"), Desc: i18n.T("只卸载所选程序，保留配置和密钥", "Remove one program, keep configs and keys")},
 		{Key: "4", Title: i18n.T("账号配置", "Account Setup"), Desc: i18n.T("API Key / 官方登录 / 测连通", "API Key / Official Login / Test Connection"), SpaceBefore: true, Tier: accountTier},
 		{Key: "5", Title: i18n.T("环境体检", "Diagnostics"), Desc: i18n.T("设备状态 / 导出诊断包", "Device status / export diagnostic bundle"), Tier: ui.MenuTierMuted},
 		{Key: "0", Title: i18n.T("退出", "Exit"), Tier: ui.MenuTierMuted},
@@ -485,12 +485,10 @@ func runMenuUninstall(ctx context.Context, eng *engine.Engine) (shouldExit bool,
 	if !ok {
 		return false, np, nil, nil
 	}
-	var fullTeardown bool
-	uOpts.FullTeardown = &fullTeardown
 	if uErr := eng.RunUninstall(ctx, uOpts); uErr != nil {
 		return false, true, nil, uErr
 	}
-	exitAfter := fullTeardown || uOpts.Target == "self"
+	exitAfter := uOpts.Target == "self"
 	return exitAfter, !exitAfter, nil, nil
 }
 

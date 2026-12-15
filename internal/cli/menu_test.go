@@ -857,7 +857,7 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 		if strings.Contains(got, "已返回主菜单（1安装") {
 			t.Fatalf("page-view mode should not print legacy return hint:\n%s", got)
 		}
-		if !strings.Contains(got, "无需卸载") {
+		if !strings.Contains(got, "未检测到可卸载的程序") {
 			t.Fatalf("expected empty uninstall info in output:\n%s", got)
 		}
 		if gotPauseCount := strings.Count(got, "返回主菜单..."); gotPauseCount != 1 {
@@ -1013,6 +1013,28 @@ func TestPageViewMenuClearScreenStateMachine(t *testing.T) {
 			t.Fatalf("expected compact minimalist first screen <= 12 lines, got %d:\n%s", lineCount, firstScreen)
 		}
 	})
+}
+
+func TestMenuUninstallSelfExitsOnlyAfterConfirmation(t *testing.T) {
+	eng := newIsolatedCLIEngine(t)
+	exe := filepath.Join(t.TempDir(), "agent-onboard.exe")
+	if err := os.WriteFile(exe, []byte("standalone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng.ExePathFn = func() (string, error) { return exe, nil }
+	eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		return engine.ComponentProbeResult{ID: id}, true
+	}
+	for _, answer := range []string{"n", "y"} {
+		var out bytes.Buffer
+		eng.UI = ui.NewPrinter(strings.NewReader("1\n"+answer+"\n"), &out, &out)
+		eng.UI.IsTTYFunc = func() bool { return true }
+		exit, _, readErr, err := runMenuUninstall(context.Background(), eng)
+		_, statErr := os.Stat(exe)
+		if err != nil || readErr != nil || exit != (answer == "y") || os.IsNotExist(statErr) != exit {
+			t.Fatalf("answer=%s exit=%v read=%v err=%v stat=%v\n%s", answer, exit, readErr, err, statErr, out.String())
+		}
+	}
 }
 
 func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T) {

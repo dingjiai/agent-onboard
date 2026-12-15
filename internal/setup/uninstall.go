@@ -65,7 +65,7 @@ func (r *Runner) verifyExpectedUninstallCopy(ctx context.Context, componentID st
 	return nil
 }
 
-func (r *Runner) uninstallStoreComponent(ctx context.Context, st *state.State, componentID, fallbackLoc string, isRuntime, saveState bool) error {
+func (r *Runner) uninstallStoreComponent(ctx context.Context, st *state.State, componentID, fallbackLoc string, isRuntime bool) error {
 	pkgName := ""
 	if fallbackLoc != "" {
 		pkgName = extractStorePackageName(fallbackLoc)
@@ -94,7 +94,7 @@ func (r *Runner) uninstallStoreComponent(ctx context.Context, st *state.State, c
 			st.RemoveTarget(componentID)
 			changed = true
 		}
-		if saveState && changed {
+		if changed {
 			if err := state.Save(r.AppHome, st); err != nil {
 				return fmt.Errorf(i18n.T("保存卸载后状态失败：%w", "failed to save state after uninstall: %w"), err)
 			}
@@ -111,7 +111,7 @@ func (r *Runner) uninstallExternalComponent(ctx context.Context, componentID, ex
 	var err error
 	switch spec.Driver {
 	case catalog.DriverMSStore:
-		return r.uninstallStoreComponent(ctx, nil, componentID, externalLocation, spec.Role == catalog.RoleRuntime, false)
+		return r.uninstallStoreComponent(ctx, nil, componentID, externalLocation, spec.Role == catalog.RoleRuntime)
 	case catalog.DriverNpm:
 		err = install.UninstallExternalNpmPackage(ctx, r.AppHome, spec.NpmPackage, spec.BinaryName, externalLocation, r.targetOS(nil), r.CmdRunner)
 	case catalog.DriverAntigravity:
@@ -166,7 +166,7 @@ func (r *Runner) UninstallRuntime(ctx context.Context, st *state.State, targetID
 		if expected != nil {
 			loc = expected.Location
 		}
-		if err := r.uninstallStoreComponent(ctx, st, targetID, loc, true, true); err != nil {
+		if err := r.uninstallStoreComponent(ctx, st, targetID, loc, true); err != nil {
 			return err
 		}
 		r.UI.OK(i18n.Tf("已卸载 %s。", "Uninstalled %s.", displayName))
@@ -210,7 +210,7 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 		if expected != nil {
 			loc = expected.Location
 		}
-		return r.uninstallStoreComponent(ctx, st, targetID, loc, false, true)
+		return r.uninstallStoreComponent(ctx, st, targetID, loc, false)
 	}
 	hasManagedDir := false
 	if mdir, ok := r.HasManagedInstallDirOnDisk(adapter); ok {
@@ -220,6 +220,11 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 			tg.ManagedInstall = true
 			if strings.TrimSpace(tg.InstallDir) == "" {
 				tg.InstallDir = mdir
+				entry := mdir
+				if spec, ok := catalog.GetComponent(targetID); ok && spec.Driver == catalog.DriverNpm && r.targetOS(nil) != "windows" {
+					entry = filepath.Join(mdir, "bin")
+				}
+				st.AddTargetPathEntry(targetID, entry)
 			}
 		}
 	}
@@ -232,34 +237,6 @@ func (r *Runner) UninstallTargetBinary(ctx context.Context, st *state.State, tar
 	return nil
 }
 
-// UninstallAllManagedBinariesAndRuntimes performs Stage 2 of full teardown:
-// validates containment fences, removes managed Store apps, managed agents/* and runtimes/*
-// without yet deleting state.json, profiles, logs, bin, or scheduling deferred self-delete.
-func (r *Runner) UninstallAllManagedBinariesAndRuntimes(ctx context.Context, st *state.State) error {
-	if err := install.ValidateCleanUninstallTargets(r.AppHome, st); err != nil {
-		return err
-	}
-	if st != nil {
-		if tg := st.Targets[catalog.ComponentCodexApp]; tg != nil && tg.ManagedInstall {
-			if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentCodexApp, "", false, false); err != nil {
-				return err
-			}
-			if r.UI != nil {
-				r.UI.OK(i18n.T("已卸载受管 Codex App（桌面端）。", "Uninstalled managed Codex App (Desktop)."))
-			}
-		}
-		if st.Runtimes[catalog.ComponentWT] != nil {
-			if err := r.uninstallStoreComponent(ctx, st, catalog.ComponentWT, "", true, false); err != nil {
-				return err
-			}
-			if r.UI != nil {
-				r.UI.OK(i18n.T("已卸载受管 Windows Terminal。", "Uninstalled managed Windows Terminal."))
-			}
-		}
-	}
-	return install.UninstallAllManagedBinariesAndRuntimes(r.AppHome, st, r.uninstallInstallOpts())
-}
-
 // UninstallSelf removes only the agent-onboard binary, its exclusive user PATH, and temporary WebView2 cache
 // without touching installed clients, runtimes, user configs, backups, or profile vaults.
 func (r *Runner) UninstallSelf(st *state.State) error {
@@ -267,14 +244,4 @@ func (r *Runner) UninstallSelf(st *state.State) error {
 		r.UI.CloseLogger()
 	}
 	return install.UninstallSelfOnly(r.AppHome, st, r.uninstallInstallOpts())
-}
-
-// FinalizeCleanTeardown performs Stage 3 of full teardown:
-// closes any open diagnostic logger and removes remaining profiles/cache/logs/state.json/PATH/bin
-// (or schedules deferred self-deletion when running from managed bin).
-func (r *Runner) FinalizeCleanTeardown(ctx context.Context, st *state.State) error {
-	if r.UI != nil {
-		r.UI.CloseLogger()
-	}
-	return install.FinalizeCleanTeardown(ctx, r.AppHome, st, r.uninstallInstallOpts())
 }

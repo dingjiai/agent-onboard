@@ -34,7 +34,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | **Zero Admin Rights for Install** | Installs and managed runtimes live exclusively under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only (no admin rights needed); when explicitly uninstalling an existing system-wide PC installation on Windows, UAC elevation is requested on demand after user confirmation. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
 | **100% Offline Verbatim Save & Pure In-Memory Probing** | Installing or uninstalling runtimes and CLIs touches **zero** user config files. Saving configuration (GUI Save / `agent-onboard configure`) is **100% offline verbatim** (zero HTTP requests, zero URL rewriting, atomic write with immutable `.bak` backup and `0600` local vault sync). Active probing (GUI `⚡ Test` / CLI `verify`) runs **100% in memory** with zero disk writes: URL/auth detection (including `x-api-key` / `Bearer` dual-auth for Claude), model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis. |
-| **Managed updates and explicit uninstall** | Normal, combined, and single-component operations never silently take over an existing external CLI. An external CLI can only be kept alongside a managed copy and switched explicitly from the GUI or after an interactive CLI confirmation. Node.js has no install-and-switch fallback. An explicit switch may change `PATH` precedence for new terminals. To remove an external installation, explicitly select it in the uninstall dialog and confirm its location. Full cleanup (`uninstall --all`) checks your current configuration and first-touch `.bak` backups before removing managed tools. |
+| **Managed updates and explicit uninstall** | Normal, combined, and single-component operations never silently take over an existing external CLI. An external CLI can only be kept alongside a managed copy and switched explicitly from the GUI or after an interactive CLI confirmation. Node.js has no install-and-switch fallback. An explicit switch may change `PATH` precedence for new terminals. To remove an external installation, explicitly select it in the uninstall dialog and confirm its location. |
 
 ## Supported Platforms & Targets
 
@@ -123,7 +123,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`) |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Launch a workspace terminal (preferring `wt.exe` + `pwsh.exe` on Windows) or open the `codex-app` desktop app |
-| `agent-onboard uninstall [--target <id> \| --all]` | Uninstall a single installed client, dependency, or this tool (`codex-cli\|codex-app\|claude-cli\|antigravity-cli\|node\|git\|pwsh\|wt\|self`, `--agent` supported; requests UAC on demand for Windows system directories) or run headless full cleanup with `--all` (`--yes`, `--force`) |
+| `agent-onboard uninstall --target <id>` | Remove one program: `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, `node`, `git`, `pwsh`, `wt`, or `self`. In a terminal, omit the target to choose from a menu. Scripts must specify `--target` or `--agent` and use `--yes` to skip confirmation. |
 | `agent-onboard update` | Check and self-update with strict SemVer 2.0.0 anti-downgrade, per-hop HTTPS redirect verification, and SHA-256 verification (`--check`, `--manifest <URL>`) |
 | `agent-onboard version` | Print version, commit, and build date |
 
@@ -145,7 +145,7 @@ internal/
   cli/                     Single-pass CLI parser -> Invocation, secret-flag/echo guards, subcommand dispatch
   gui/                     Loopback-only authenticated native WebView2 workbench (flat 3-agent nav, inline target switch, floating log drawer, Edge --app fallback + SSE logs)
   catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
-  engine/                  Wires operations and coordinates sign-in, rollback, and full uninstall across packages
+  engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
   inspect/                 Read-only environment detection, version/update checks, doctor & diagnostic bundle
   setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
   cfgflow/                 100% offline verbatim config save, .bak backup/restore, 0600 vault, Official OAuth/API-Key switching
@@ -183,7 +183,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
 - **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), physically excluded from diagnostic bundles at the directory level, and never uploaded or logged.
-- **Zero-trace uninstallation**: Use the GUI uninstall dialog to remove any installed client, dependency (`node` / `git` / `pwsh` / `wt`), or `agent-onboard` itself (`self`) one by one with confirmation (requesting UAC on demand for Windows system directories), or run `agent-onboard uninstall --target <id>` (including `self`) / headless `agent-onboard uninstall --all` in the CLI.
+- **Uninstall one program at a time**: Check the location in the uninstall dialog before confirming. Removing the last assistant leaves Node.js and Git in place. Only `PATH` entries exclusive to the selected program are removed.
 
 ## FAQ & Windows Common Issues
 
@@ -202,8 +202,8 @@ Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline v
 **Can I use my official ChatGPT / Claude subscription instead of a third-party API Key?**
 Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 3.5s reachability/geo-block preflight).
 
-**How do I completely uninstall and restore my original configs and PATH?**
-Run `agent-onboard uninstall --target <id>` (`codex-cli` / `codex-app` / `claude-cli` / `antigravity-cli` / `node` / `git` / `pwsh` / `wt` / `self`), use the GUI's item-by-item confirmation uninstall dialog (covering managed installs, existing PC installs with on-demand Windows UAC elevation for system directories, and `self` at the bottom), or run `agent-onboard uninstall --all` for headless full cleanup. Single-target `--target <id>` uninstall removes only the binary and managed `PATH` without touching user configs or the vault; `agent-onboard uninstall --all` (or `--target self` when no other managed components remain) cleanly restores immutable first-touch `.bak` backups and user `PATH`.
+**Can I remove agent-onboard and keep my assistants?**
+Yes. Choose **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. This removes the installed tool and the running standalone copy, not your assistants, dependencies, configs, credentials, backups, or work. To restore a particular assistant's original config, use **Restore Initial Backup** in Settings or run, for example, `agent-onboard configure --agent codex --restore`. Do this before removing the tool if you still need it.
 
 ## License
 

@@ -33,7 +33,7 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("n\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return false }
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "0.1.0-test"
@@ -41,8 +41,13 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 		e.AppHome = appHome
 		e.PathStore = &memPathStore{}
 	})
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{}); err == nil {
-		t.Fatalf("expected non-TTY uninstall refusal without --yes")
+	for _, opts := range []UninstallOptions{{}, {Yes: true}, {All: true, Yes: true}, {All: true, Target: "self", Yes: true}} {
+		if err := eng.RunUninstall(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "--target") {
+			t.Fatalf("expected single-target guidance for %+v, got %v", opts, err)
+		}
+	}
+	if entries, err := os.ReadDir(appHome); err != nil || len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Fatalf("rejected requests touched disk: %v %v", entries, err)
 	}
 
 	p.IsTTYFunc = func() bool { return true }
@@ -54,9 +59,8 @@ func TestRunUninstallNonTTYRefusalAndCancelNoOp(t *testing.T) {
 	}
 }
 
-func TestRunUninstallClosesOpenDiagLoggerAndRemovesLogs(t *testing.T) {
+func TestUninstallSelfPreservesLogs(t *testing.T) {
 	codexHome := t.TempDir()
-	// Verify RunUninstall closes an open DiagLogger handle and deletes appHome/logs cleanly on Windows.
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	logger, err := ui.NewDiagLogger(filepath.Join(appHome, "logs"), 5)
 	if err != nil {
@@ -65,6 +69,7 @@ func TestRunUninstallClosesOpenDiagLoggerAndRemovesLogs(t *testing.T) {
 	var outU, errOutU bytes.Buffer
 	pU := ui.NewPrinter(strings.NewReader(""), &outU, &errOutU)
 	pU.Logger = logger
+	defer pU.CloseLogger()
 	engU := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.1.0-test"
 		e.UI = pU
@@ -72,11 +77,11 @@ func TestRunUninstallClosesOpenDiagLoggerAndRemovesLogs(t *testing.T) {
 		e.SetAgentHome("codex", codexHome)
 		e.PathStore = &memPathStore{}
 	})
-	if err := engU.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+	if err := engU.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
 		t.Fatalf("RunUninstall with open logger failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "logs")); !os.IsNotExist(err) {
-		t.Fatalf("expected logs dir removed cleanly on uninstall even with open logger")
+	if _, err := os.Stat(filepath.Join(appHome, "logs")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -144,7 +149,12 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 	if err := os.WriteFile(installedExe, []byte("self-exe-v1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	userStore.val = userStore.val + string(os.PathListSeparator) + filepath.Dir(installedExe)
+	beforeSelf := userStore.val
+	staleNode := install.RuntimeDir(appHome, "node") + ".old"
+	if err := os.MkdirAll(staleNode, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userStore.val = beforeSelf + string(os.PathListSeparator) + filepath.Dir(installedExe)
 	var deferredExe, deferredBin, deferredHome string
 	{
 		exeVal := installedExe
@@ -154,18 +164,21 @@ func TestRunInstallSelfInstallAndDeferredUninstall(t *testing.T) {
 		deferredExe, deferredBin, deferredHome = exePath, binDir, aHome
 		return nil
 	}
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
 		t.Fatalf("RunUninstall (deferred): %v", err)
 	}
 	if deferredExe != installedExe || deferredBin != filepath.Join(appHome, "bin") || deferredHome != appHome {
 		t.Fatalf("unexpected deferred delete args: exe=%q bin=%q home=%q", deferredExe, deferredBin, deferredHome)
 	}
-	if userStore.val != existingUserPath {
-		t.Fatalf("expected user PATH restored to %q, got %q", existingUserPath, userStore.val)
+	if userStore.val != beforeSelf {
+		t.Fatalf("expected user PATH restored to %q, got %q", beforeSelf, userStore.val)
+	}
+	if _, err := os.Stat(staleNode); err != nil {
+		t.Fatalf("self uninstall swept unrelated runtime files: %v", err)
 	}
 }
 
-func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
+func TestDualAgentUninstallPreservesSharedNodeAndConfig(t *testing.T) {
 	origPath := os.Getenv("PATH")
 	t.Cleanup(func() { _ = os.Setenv("PATH", origPath) })
 
@@ -364,7 +377,7 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(claudeHome, ".claude.json")); err != nil {
 		t.Fatalf("expected Claude .claude.json preserved after single uninstall: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(appHome, "agents", "claude", "npm")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(appHome, "agents", "claude-cli", "npm")); !os.IsNotExist(err) {
 		t.Fatalf("expected Claude npm dir removed after single uninstall")
 	}
 	if _, err := os.Stat(filepath.Join(install.RuntimeDir(appHome, "node"), "node.exe")); err != nil {
@@ -373,11 +386,12 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 	if !strings.Contains(userStore.val, install.RuntimeDir(appHome, "node")) {
 		t.Fatalf("shared Node PATH entry must remain in user PATH, got %q", userStore.val)
 	}
-	if strings.Contains(userStore.val, filepath.Join(appHome, "agents", "claude", "npm")) {
+	if strings.Contains(userStore.val, filepath.Join(appHome, "agents", "claude-cli", "npm")) {
 		t.Fatalf("Claude exclusive PATH entry should be removed, got %q", userStore.val)
 	}
-	if !strings.Contains(out.String(), "自动保留") || !strings.Contains(out.String(), "Codex CLI") {
-		t.Fatalf("expected shared Node preserved notice with DisplayName, got:\n%s", out.String())
+	t.Setenv("AGENT_ONBOARD_AGENT", "codex")
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true}); err == nil {
+		t.Fatal("must not guess the only remaining client")
 	}
 
 	// Codex must continue working cleanly.
@@ -388,37 +402,39 @@ func TestDualAgentCoexistenceSharedNodeGCAndFullTeardown(t *testing.T) {
 		t.Fatalf("expected 1 /openai/v1/responses hit, got %d", responsesHits.Load())
 	}
 
-	// 4. Full uninstall (--all) -> restores all configs & zero-trace teardown!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
-		t.Fatalf("full uninstall (--all) failed: %v", err)
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-cli", Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(appHome, "agents", "codex-cli", "npm")); !os.IsNotExist(err) {
+		t.Fatal("expected Codex CLI removed")
 	}
 	for _, p := range []string{
 		filepath.Join(codexHome, "config.toml"),
-		filepath.Join(codexHome, "auth.json"),
 		filepath.Join(claudeHome, "settings.json"),
 		filepath.Join(claudeHome, ".claude.json"),
-		filepath.Join(appHome, "agents", "codex", "npm"),
+		filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
+		filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
 		install.RuntimeDir(appHome, "node"),
 		filepath.Join(appHome, "state.json"),
 	} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Fatalf("expected %s removed after full uninstall", p)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if userStore.val != existingPath {
-		t.Fatalf("expected user PATH restored to %q, got %q", existingPath, userStore.val)
+	if !strings.Contains(userStore.val, install.RuntimeDir(appHome, "node")) || !strings.Contains(userStore.val, existingPath) {
+		t.Fatalf("lost existing PATH entries: %q", userStore.val)
 	}
 }
 
-func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
+func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) {
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	codexHome := t.TempDir()
 	claudeHome := t.TempDir()
 	existingPath := filepath.Join(t.TempDir(), "sysbin")
 
 	nodeDir := install.RuntimeDir(appHome, "node")
-	codexDir := filepath.Join(appHome, "agents", "codex", "npm")
-	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
+	codexDir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+	claudeDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
 	for _, d := range []string{nodeDir, codexDir, claudeDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -428,7 +444,11 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(codexDir, "codex.cmd"), []byte("codex"), 0o755)
 	_ = os.WriteFile(filepath.Join(claudeDir, "claude.cmd"), []byte("claude"), 0o755)
 
-	// Seed configs with backups for both Codex and Claude.
+	authPath := filepath.Join(codexHome, "auth.json")
+	const originalAuth = `{"existing":true}`
+	if err := os.WriteFile(authPath, []byte(originalAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	codexRes, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL:  "https://api.example.com/v1",
 		APIKey:   "sk-codex-failclosed-12345678",
@@ -485,9 +505,9 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 		e.PathStore = userStore
 	})
 
-	// 1. Fail-Closed: uninstall --yes without --agent/--all MUST refuse when >=2 agents are managed.
+	before := userStore.val
 	err = eng.RunUninstall(context.Background(), UninstallOptions{Yes: true})
-	if err == nil || !strings.Contains(err.Error(), "托管多个 AI 助手") {
+	if err == nil || !strings.Contains(err.Error(), "--target") {
 		t.Fatalf("expected Fail-Closed refusal for ambiguous uninstall --yes, got: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); statErr != nil {
@@ -505,50 +525,43 @@ func TestDualAgentUninstallFailClosedAndAllTeardown(t *testing.T) {
 		t.Fatalf("expected conflict error when both --agent and --all are set")
 	}
 
-	// 3. Config backup pre-check BEFORE binary deletion: corrupt Codex manifest.json -> --all --yes
-	// MUST abort before deleting any binary or PATH!
 	codexManifest := filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)
-	goodCodexManifest, _ := os.ReadFile(codexManifest)
 	if err := os.WriteFile(codexManifest, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
-		t.Fatalf("expected corrupt manifest failure on --all --yes")
+	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err == nil {
+		t.Fatal("restore must reject a corrupt manifest")
 	}
-	if _, statErr := os.Stat(nodeDir); statErr != nil {
-		t.Fatalf("must NOT delete node dir when config restore pre-check failed: %v", statErr)
+	if userStore.val != before {
+		t.Fatal("rejected requests changed PATH")
 	}
-	if _, statErr := os.Stat(claudeDir); statErr != nil {
-		t.Fatalf("must NOT delete claude dir when config restore pre-check failed: %v", statErr)
-	}
-	if err := os.WriteFile(codexManifest, goodCodexManifest, 0o600); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-cli", Yes: true}); err != nil {
 		t.Fatal(err)
 	}
-
-	// 4. --all --yes MUST cleanly wipe both agents, shared Node, state.json, and PATH!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true, Force: true}); err != nil {
-		t.Fatalf("uninstall --all --yes --force failed: %v", err)
+	if _, err := os.Stat(codexDir); !os.IsNotExist(err) {
+		t.Fatal("broken backup must not block binary removal")
+	}
+	if data, err := os.ReadFile(codexManifest); err != nil || string(data) != "{corrupt" {
+		t.Fatal("uninstall changed broken backup")
+	}
+	if data, err := os.ReadFile(authPath); err != nil || string(data) != originalAuth {
+		t.Fatal("uninstall changed existing auth.json")
 	}
 	for _, p := range []string{
 		filepath.Join(codexHome, "config.toml"),
-		filepath.Join(codexHome, "auth.json"),
 		filepath.Join(claudeHome, "settings.json"),
 		filepath.Join(claudeHome, ".claude.json"),
 		nodeDir,
-		codexDir,
 		claudeDir,
 		filepath.Join(appHome, "state.json"),
 	} {
-		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
-			t.Fatalf("expected %s removed after --all --yes --force", p)
+		if _, statErr := os.Stat(p); statErr != nil {
+			t.Fatal(statErr)
 		}
-	}
-	if userStore.val != existingPath {
-		t.Fatalf("expected user PATH restored to %q, got %q", existingPath, userStore.val)
 	}
 }
 
-func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.T) {
+func TestExplicitRestoreRejectsTamperedClaudeWithoutChangingCodex(t *testing.T) {
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	codexHome := t.TempDir()
 	claudeHome := t.TempDir()
@@ -628,9 +641,9 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 		e.PathStore = userStore
 	})
 
-	// Must abort in Phase 1 PlanRestore BEFORE mutating Codex config/backup or deleting any binary/PATH!
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil {
-		t.Fatal("expected uninstall to reject the corrupt Claude manifest")
+	restore := ConfigureOptions{Agent: "claude", Restore: true, Yes: true}
+	if err := eng.RunConfigure(context.Background(), restore); err == nil {
+		t.Fatal("expected restore to reject the corrupt Claude manifest")
 	}
 	if err := os.WriteFile(claudeManifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
@@ -638,8 +651,8 @@ func TestUninstallAllTwoPhaseAtomicPrecheckCodexIntactClaudeTampered(t *testing.
 	if err := os.WriteFile(claudeSettingsPath, []byte(`{"user_added":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err == nil || !strings.Contains(err.Error(), "settings.json") {
-		t.Errorf("expected uninstall to reject invalid live settings.json, got %v", err)
+	if err := eng.RunConfigure(context.Background(), restore); err == nil || !strings.Contains(err.Error(), "settings.json") {
+		t.Errorf("expected restore to reject invalid live settings.json, got %v", err)
 	}
 
 	for _, mustRemain := range []string{
@@ -711,19 +724,22 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 			}
 		})
 
-		if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+		if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-cli", Yes: true}); err != nil {
 			t.Fatalf("RunUninstall with corrupt state.json failed: %v", err)
 		}
 		if !strings.Contains(out.String(), "state.json") {
 			t.Fatalf("expected corrupt state.json warning in output:\n%s", out.String())
 		}
-		for _, p := range []string{nodeDir, npmDir, binDir, filepath.Join(appHome, "state.json")} {
-			if _, err := os.Stat(p); !os.IsNotExist(err) {
-				t.Fatalf("expected %s removed on uninstall recovery, stat err=%v", p, err)
+		if _, err := os.Stat(npmDir); !os.IsNotExist(err) {
+			t.Fatal("expected recovered Codex CLI removed")
+		}
+		for _, p := range []string{nodeDir, binDir, filepath.Join(appHome, "state.json")} {
+			if _, err := os.Stat(p); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if userStore.val != keepUserDir {
-			t.Fatalf("expected user PATH restored to %q, got %q", keepUserDir, userStore.val)
+		if userStore.val != strings.Join([]string{binDir, nodeDir, keepUserDir}, string(os.PathListSeparator)) {
+			t.Fatalf("unexpected PATH after recovery: %q", userStore.val)
 		}
 	})
 
@@ -830,15 +846,12 @@ func TestOrphanBackupDirWithoutManifestDoesNotWedgeUninstall(t *testing.T) {
 		e.SetAgentHome("claude", claudeHome)
 	})
 
-	if managed := eng.discoverManagedAgents(nil); len(managed) != 0 {
-		t.Fatalf("orphan manifest-less backup dirs must not mark agents as managed, got %d", len(managed))
-	}
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
 		t.Fatalf("RunUninstall must not be wedged by orphan manifest-less backup dirs: %v", err)
 	}
 }
 
-func TestFullUninstallStage2FailureDoesNotRestoreConfigBackups(t *testing.T) {
+func TestStoreUninstallFailurePreservesConfigBackups(t *testing.T) {
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
 
@@ -880,22 +893,22 @@ func TestFullUninstallStage2FailureDoesNotRestoreConfigBackups(t *testing.T) {
 		}
 	})
 
-	err := eng.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true})
+	err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "codex-app", Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "simulated Remove-AppxPackage failure") {
-		t.Fatalf("expected Stage 2 Store app uninstall failure, got: %v", err)
+		t.Fatalf("expected Store app uninstall failure, got: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); statErr != nil {
-		t.Fatalf("Stage 3 MUST NOT restore/remove config.toml when Stage 2 fails: %v", statErr)
+		t.Fatal(statErr)
 	}
 	if _, statErr := os.Stat(filepath.Join(cw.BackupDir(), config.ManifestFile)); statErr != nil {
-		t.Fatalf("Stage 3 MUST NOT consume backup manifest when Stage 2 fails: %v", statErr)
+		t.Fatal(statErr)
 	}
 	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); statErr != nil {
-		t.Fatalf("state.json MUST remain intact when Stage 2 fails: %v", statErr)
+		t.Fatal(statErr)
 	}
 }
 
-func TestSyncDiscoveredAgentsIntoStateDoesNotReinjectWhenSiblingOwnsBackup(t *testing.T) {
+func TestUninstallSelfDoesNotInferSiblingFromBackup(t *testing.T) {
 	root := t.TempDir()
 	codexHome := filepath.Join(root, "codex")
 	appHome := filepath.Join(root, "app")
@@ -926,8 +939,14 @@ func TestSyncDiscoveredAgentsIntoStateDoesNotReinjectWhenSiblingOwnsBackup(t *te
 	if err := os.WriteFile(filepath.Join(backupDir, config.ManifestFile), []byte(`{"version":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	engApp.syncDiscoveredAgentsIntoState(sharedState)
-	if sharedState.Targets[catalog.ComponentCodexCLI] != nil {
-		t.Fatalf("expected uninstalled codex-cli not re-injected when codex-app owns backup, got %+v", sharedState.Targets[catalog.ComponentCodexCLI])
+	if err := state.Save(appHome, sharedState); err != nil {
+		t.Fatal(err)
+	}
+	if err := engApp.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := state.Load(appHome, engApp.Version)
+	if err != nil || saved.Targets[catalog.ComponentCodexCLI] != nil || !saved.HasManagedTarget(catalog.ComponentCodexApp) || saved.Targets[catalog.ComponentCodexApp].BackupDir != "" {
+		t.Fatalf("uninstall inferred install or backup records: %+v, %v", saved, err)
 	}
 }

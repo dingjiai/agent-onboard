@@ -461,7 +461,7 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 	if data, err := os.ReadFile(externalCLI); err != nil || string(data) != "external-cli" {
 		t.Fatalf("external CLI changed during update: %v", err)
 	}
-	if err := engTakeover.RunUninstall(context.Background(), UninstallOptions{All: true, Yes: true}); err != nil {
+	if err := engTakeover.RunUninstall(context.Background(), UninstallOptions{Target: catalog.ComponentCodexCLI, Yes: true}); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(externalCLI); err != nil || string(data) != "external-cli" || userPath.val != externalDir {

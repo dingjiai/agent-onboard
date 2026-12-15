@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,13 +75,11 @@ type (
 
 // UninstallOptions controls uninstall behavior.
 type UninstallOptions struct {
-	Target       string
-	Agent        string
-	All          bool
-	Yes          bool
-	Force        bool
-	FullTeardown *bool
-	Expected     *ComponentProbe
+	Target   string
+	Agent    string
+	All      bool
+	Yes      bool
+	Expected *ComponentProbe
 }
 
 // ComponentStatusProbe extracts the copy-identity probe fields from an inspected ComponentStatus.
@@ -259,7 +258,10 @@ func (e *Engine) loadOrRecoverState() (*state.State, error) {
 }
 
 func (e *Engine) withInstanceLock(fn func() error) error {
-	return e.withInstanceLockExt(func(_ func()) error { return fn() })
+	return e.withInstanceLockExt(func(_ func()) error {
+		e.cleanupStaleOldBinariesBestEffort()
+		return fn()
+	})
 }
 
 func (e *Engine) withInstanceLockExt(fn func(markUnlinkLock func()) error) error {
@@ -288,7 +290,6 @@ func (e *Engine) withInstanceLockExt(fn func(markUnlinkLock func()) error) error
 		}
 	}()
 
-	e.cleanupStaleOldBinariesBestEffort()
 	err = fn(func() { unlinkOnRelease = true })
 	if err != nil {
 		unlinkOnRelease = false
@@ -317,16 +318,6 @@ func resolveExplicitAgent(flagVal string) string {
 }
 
 func authScopeForAdapter(a agent.Adapter) string { return agent.AuthScope(a) }
-
-func (e *Engine) defaultAgentIDForHint() string {
-	if def := e.registry().Default(); def != nil {
-		return def.Meta().ID
-	}
-	if ids := e.registry().IDs(); len(ids) > 0 {
-		return ids[0]
-	}
-	return catalog.ComponentCodexCLI
-}
 
 func (e *Engine) lookupAgent(id string) (agent.Adapter, error) {
 	return e.registry().LookupOrUserError(id)
@@ -377,11 +368,7 @@ func (e *Engine) ReadSavedAPIKey(targetID string) (string, bool, error) {
 	return key, found, nil
 }
 
-func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (UninstallOptions, bool, bool, bool) {
-	return e.promptInstalledEnvUninstall(ctx)
-}
-
-func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, needPause bool, eof bool) {
+func (e *Engine) PromptInstalledEnvUninstall(ctx context.Context) (opts UninstallOptions, ok bool, needPause bool, eof bool) {
 	summary, err := e.InspectDeviceWithOptions(ctx, InspectOptions{ComponentsOnly: true})
 	if err != nil {
 		e.UI.ClearScreen()
@@ -399,21 +386,10 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 		}
 	}
 
-	canFullUninstall := summary.CanFullUninstall
-	if !canFullUninstall {
-		cfg := e.cfgflowRunner()
-		for _, target := range summary.Targets {
-			adapter, _ := e.registry().Get(target.TargetID)
-			if _, found := cfg.HasBackupOnDisk(adapter, nil); found {
-				canFullUninstall = true
-				break
-			}
-		}
-	}
 	hasRemovableSelf := install.HasRemovableSelf(e.AppHome, e.resolveCurrentExe())
-	if len(clients) == 0 && len(deps) == 0 && !canFullUninstall && !hasRemovableSelf {
+	if len(clients) == 0 && len(deps) == 0 && !hasRemovableSelf {
 		e.UI.ClearScreen()
-		e.UI.Info(i18n.T("当前本机未检测到已安装的运行环境或受管足迹，无需卸载。", "No installed components or managed state found; nothing to uninstall."))
+		e.UI.Info(i18n.T("未检测到可卸载的程序。", "No programs available to uninstall."))
 		return UninstallOptions{}, false, true, false
 	}
 
@@ -461,35 +437,27 @@ func (e *Engine) promptInstalledEnvUninstall(ctx context.Context) (opts Uninstal
 		})
 	}
 
-	if canFullUninstall {
-		actionChoices = append(actionChoices, UninstallOptions{All: true})
-		menuItems = append(menuItems, ui.MenuItem{
-			Key:         strconv.Itoa(len(actionChoices)),
-			Title:       i18n.T("一键卸载全部受管环境并退出", "Uninstall All Managed Components & Exit"),
-			Desc:        i18n.T("还原全部配置备份，移除全部受管主程序、依赖与工具本体", "Restore all backups and remove all managed clients, dependencies, and agent-onboard"),
-			Badge:       i18n.T("全量清理", "Full Wipe"),
-			BadgeStatus: ui.StatusFail,
-		})
-	}
 	menuItems = append(menuItems, ui.MenuItem{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true})
 
 	e.UI.ClearScreen()
 	e.UI.Menu(
-		i18n.T("卸载与环境管理", "Uninstall & Cleanup"),
-		i18n.T("单项卸载保留配置，全量清理还原备份", "Single uninstall keeps config; full wipe restores backups"),
+		i18n.T("卸载程序", "Uninstall a program"),
+		i18n.T("只卸载所选程序，保留其他程序、配置和密钥", "Remove only the selected program. Keep other programs, configs, and keys."),
 		menuItems,
 	)
-
-	if len(actionChoices) == 0 {
-		e.UI.Info(i18n.T("当前没有可由本工具卸载的托管项。", "No removable managed items found."))
-		return UninstallOptions{}, false, true, false
-	}
 
 	idx, isEOF := e.promptLoginChoice(i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(actionChoices)), len(actionChoices))
 	if isEOF || idx == 0 {
 		return UninstallOptions{}, false, false, isEOF
 	}
-	return actionChoices[idx-1], true, false, false
+	opts = actionChoices[idx-1]
+	if opts.Target == "self" {
+		opts.Yes, err = e.confirmUninstallSelf()
+		if err != nil || !opts.Yes {
+			return UninstallOptions{}, false, false, errors.Is(err, io.EOF)
+		}
+	}
+	return opts, true, false, false
 }
 
 func (e *Engine) configuredAgents() []agent.Adapter {
