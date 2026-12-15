@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/provider"
 )
 
@@ -410,6 +411,439 @@ func TestEvaluateAuditFindingsThresholdsAndAntiFalsePositive(t *testing.T) {
 		})
 		if !rep.AllPassed || len(rep.Findings) != 0 {
 			t.Fatalf("expected zero false-positive findings, got %+v", rep.Findings)
+		}
+	})
+}
+
+func TestRunModelAuditShortCircuitAuthAndQuotaAndNoFalseSkip(t *testing.T) {
+	const secretKey = "sk-audit-shortcircuit-secret-112233"
+
+	t.Run("default_openai_all_401_reduces_requests_from_8_to_5", func(t *testing.T) {
+		var totalReqs atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key"}}`))
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolOpenAIResponses,
+			BaseURL:    srv.URL + "/v1",
+			APIKey:     secretKey,
+			Model:      "gpt-5.4-codex",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if got := totalReqs.Load(); got != 5 {
+			t.Fatalf("total requests = %d, want exact 5 (down from 8)", got)
+		}
+		if rep.AllPassed {
+			t.Fatal("expected AllPassed=false on confirmed 401")
+		}
+		wantSkipped := []string{"system_tool", "vision", "pelican_svg"}
+		if strings.Join(rep.SkippedProbes, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("SkippedProbes = %v, want %v", rep.SkippedProbes, wantSkipped)
+		}
+		hasAuth := false
+		for _, f := range rep.Findings {
+			if f.ID == "auth" {
+				hasAuth = true
+			}
+			if f.ID == "system_tool" || f.ID == "vision" || f.ID == "pelican_svg" || f.ID == "concurrency" {
+				t.Fatalf("short-circuited 401 should not emit misleading %q finding: %+v", f.ID, rep.Findings)
+			}
+		}
+		if !hasAuth {
+			t.Fatalf("expected auth finding, got %+v", rep.Findings)
+		}
+		if strings.Contains(rep.AISummaryText, secretKey) {
+			t.Fatal("AISummaryText leaked secret key")
+		}
+		if !strings.Contains(rep.AISummaryText, "system_tool, vision, pelican_svg") {
+			t.Fatalf("AISummaryText should list skipped probes:\n%s", rep.AISummaryText)
+		}
+	})
+
+	t.Run("quota_exhaustion_402_and_403_short_circuit_to_5_requests", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{name: "http_402", status: http.StatusPaymentRequired, body: `{"error":{"message":"payment required"}}`},
+			{name: "http_403_insufficient_quota", status: http.StatusForbidden, body: `{"error":{"message":"insufficient_quota: credit balance is too low"}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var totalReqs atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					totalReqs.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+					Protocol:   provider.ProtocolOpenAIResponses,
+					BaseURL:    srv.URL + "/v1",
+					APIKey:     secretKey,
+					Model:      "gpt-5.4-codex",
+					HTTPClient: srv.Client(),
+				})
+				if err != nil {
+					t.Fatalf("RunModelAudit: %v", err)
+				}
+				if got := totalReqs.Load(); got != 5 {
+					t.Fatalf("total requests = %d, want 5", got)
+				}
+				if rep.AllPassed || len(rep.SkippedProbes) != 3 {
+					t.Fatalf("expected short-circuit on %s, got AllPassed=%v SkippedProbes=%v", tc.name, rep.AllPassed, rep.SkippedProbes)
+				}
+				if len(rep.Findings) == 0 || rep.Findings[0].ID != "quota" {
+					t.Fatalf("expected quota finding on %s, got %+v", tc.name, rep.Findings)
+				}
+			})
+		}
+	})
+
+	t.Run("anthropic_auth_flip_succeeds_and_runs_step2", func(t *testing.T) {
+		var step2Calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+secretKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			body := string(raw)
+			if !strings.Contains(body, auditOKPrompt) {
+				step2Calls.Add(1)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(body, auditToolName) {
+				code := reSecretCode.FindString(body)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"stop_reason": "tool_use",
+					"content":     []map[string]any{{"type": "tool_use", "name": auditToolName, "input": map[string]any{"code": code}}},
+				})
+				return
+			}
+			txt := "OK"
+			if strings.Contains(body, "image/png") {
+				if m := reBase64PNG.FindStringSubmatch(body); len(m) == 2 {
+					txt = decodeMockVisionPNG(m[1])
+				}
+			} else if strings.Contains(body, "pelican riding a bicycle") {
+				txt = sampleAnimatedPelicanSVG
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"stop_reason": "end_turn",
+				"content":     []map[string]any{{"type": "text", "text": txt}},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolAnthropicMessages,
+			BaseURL:    srv.URL,
+			APIKey:     secretKey,
+			Model:      "claude-sonnet-4-5",
+			AuthMode:   config.AuthModeXAPIKey,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if len(rep.SkippedProbes) != 0 {
+			t.Fatalf("Anthropic header flip succeeded; must not skip Step 2, got SkippedProbes=%v", rep.SkippedProbes)
+		}
+		if step2Calls.Load() != 3 {
+			t.Fatalf("expected all 3 Step 2 probes after auth flip, got %d", step2Calls.Load())
+		}
+		if rep.AuthMode != string(config.AuthModeBearer) || !rep.SystemToolOK || !rep.VisionOK || !rep.PelicanValid {
+			t.Fatalf("unexpected report after auth flip: auth=%s sysTool=%v vision=%v pelican=%v", rep.AuthMode, rep.SystemToolOK, rep.VisionOK, rep.PelicanValid)
+		}
+	})
+
+	t.Run("transport_error_or_timeout_does_not_short_circuit_step2", func(t *testing.T) {
+		var step2Calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := string(raw)
+			if strings.Contains(body, auditOKPrompt) {
+				// Simulate transport drop/reset during Step 1.
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			step2Calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolOpenAIResponses,
+			BaseURL:    srv.URL + "/v1",
+			APIKey:     secretKey,
+			Model:      "gpt-5.4-codex",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if len(rep.SkippedProbes) != 0 {
+			t.Fatalf("transport drop in Step 1 must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
+		}
+		if step2Calls.Load() != 3 {
+			t.Fatalf("expected all 3 Step 2 probes after Step 1 transport drop, got %d", step2Calls.Load())
+		}
+	})
+
+	t.Run("step1_http_timeout_does_not_short_circuit_step2", func(t *testing.T) {
+		var step2Calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := string(raw)
+			if strings.Contains(body, auditOKPrompt) {
+				select {
+				case <-time.After(120 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+				return
+			}
+			step2Calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
+			})
+		}))
+		defer srv.Close()
+
+		client := *srv.Client()
+		client.Timeout = 40 * time.Millisecond
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolOpenAIResponses,
+			BaseURL:    srv.URL + "/v1",
+			APIKey:     secretKey,
+			Model:      "gpt-5.4-codex",
+			HTTPClient: &client,
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if len(rep.SkippedProbes) != 0 {
+			t.Fatalf("Step 1 timeout must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
+		}
+		if step2Calls.Load() != 3 {
+			t.Fatalf("expected all 3 Step 2 probes after Step 1 timeout, got %d", step2Calls.Load())
+		}
+	})
+
+	t.Run("rate_limit_429_does_not_short_circuit_step2", func(t *testing.T) {
+		var step2Calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := string(raw)
+			if strings.Contains(body, auditOKPrompt) {
+				// All 5 Step 1 probes hit bare RPM 429 rate-limit (NOT quota exhaustion).
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"RPM rate limit quota exceeded for requests per minute"}}`))
+				return
+			}
+			step2Calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "completed",
+				"output": []map[string]any{{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "OK"}}}},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:         provider.ProtocolOpenAIResponses,
+			BaseURL:          srv.URL + "/v1",
+			APIKey:           secretKey,
+			Model:            "gpt-5.4-codex",
+			HTTPClient:       srv.Client(),
+			Retry429BaseWait: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if len(rep.SkippedProbes) != 0 {
+			t.Fatalf("RPM 429 rate limit must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
+		}
+		if rep.Concurrency.RateLimited != 5 {
+			t.Fatalf("Concurrency.RateLimited = %d, want 5", rep.Concurrency.RateLimited)
+		}
+		if step2Calls.Load() != 3 {
+			t.Fatalf("expected all 3 Step 2 probes to run after 429 rate limit, got %d", step2Calls.Load())
+		}
+	})
+
+	t.Run("anthropic_auth_flip_transport_drop_does_not_short_circuit_step2", func(t *testing.T) {
+		var step2Calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			body := string(raw)
+			if strings.Contains(body, auditOKPrompt) {
+				// First try (x-api-key) gets 401; flipped try (Bearer) drops connection.
+				if r.Header.Get("Authorization") == "Bearer "+secretKey {
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+							return
+						}
+					}
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid x-api-key"}}`))
+				return
+			}
+			step2Calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"stop_reason": "end_turn",
+				"content":     []map[string]any{{"type": "text", "text": "OK"}},
+			})
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolAnthropicMessages,
+			BaseURL:    srv.URL,
+			APIKey:     secretKey,
+			Model:      "claude-sonnet-4-5",
+			AuthMode:   config.AuthModeXAPIKey,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit: %v", err)
+		}
+		if len(rep.SkippedProbes) != 0 {
+			t.Fatalf("Anthropic flipped-header transport error must not short-circuit Step 2, got SkippedProbes=%v", rep.SkippedProbes)
+		}
+		if step2Calls.Load() != 3 {
+			t.Fatalf("expected all 3 Step 2 probes to run when flipped header drops, got %d", step2Calls.Load())
+		}
+	})
+
+	t.Run("anthropic_both_headers_401_and_gemini_401_and_429_quota_short_circuit", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			proto       provider.Protocol
+			authMode    config.AuthMode
+			status      int
+			body        string
+			wantFinding string
+			wantReqs    int32
+		}{
+			{
+				name:        "anthropic_both_headers_401",
+				proto:       provider.ProtocolAnthropicMessages,
+				authMode:    config.AuthModeXAPIKey,
+				status:      http.StatusUnauthorized,
+				body:        `{"error":{"message":"invalid auth"}}`,
+				wantFinding: "auth",
+				wantReqs:    10, // 5 initial x-api-key + 5 flipped Bearer, zero Step 2 calls
+			},
+			{
+				name:        "gemini_401",
+				proto:       provider.ProtocolGeminiGenerateContent,
+				status:      http.StatusUnauthorized,
+				body:        `{"error":{"message":"API key not valid"}}`,
+				wantFinding: "auth",
+				wantReqs:    5,
+			},
+			{
+				name:        "openai_429_billing_quota",
+				proto:       provider.ProtocolOpenAIResponses,
+				status:      http.StatusTooManyRequests,
+				body:        `{"error":{"message":"You exceeded your current quota, please check your plan and billing details"}}`,
+				wantFinding: "quota",
+				wantReqs:    5,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var reqs atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					reqs.Add(1)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				base := srv.URL
+				if tc.proto == provider.ProtocolOpenAIResponses {
+					base += "/v1"
+				}
+				rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+					Protocol:   tc.proto,
+					BaseURL:    base,
+					APIKey:     secretKey,
+					Model:      "test-model",
+					AuthMode:   tc.authMode,
+					HTTPClient: srv.Client(),
+				})
+				if err != nil {
+					t.Fatalf("RunModelAudit: %v", err)
+				}
+				if got := reqs.Load(); got != tc.wantReqs {
+					t.Fatalf("requests = %d, want %d", got, tc.wantReqs)
+				}
+				if len(rep.SkippedProbes) != 3 || len(rep.Findings) == 0 || rep.Findings[0].ID != tc.wantFinding {
+					t.Fatalf("expected short-circuit %q with 3 skipped probes, got skipped=%v findings=%+v", tc.wantFinding, rep.SkippedProbes, rep.Findings)
+				}
+			})
+		}
+	})
+
+	t.Run("short_circuit_en_locale_has_zero_han", func(t *testing.T) {
+		origLocale := i18n.Current()
+		i18n.Set(i18n.LocaleEN)
+		t.Cleanup(func() { i18n.Set(origLocale) })
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":{"message":"payment required"}}`))
+		}))
+		defer srv.Close()
+
+		rep, err := RunModelAudit(context.Background(), AuditRunOptions{
+			Protocol:   provider.ProtocolOpenAIResponses,
+			BaseURL:    srv.URL + "/v1",
+			APIKey:     secretKey,
+			Model:      "gpt-5.4-codex",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("RunModelAudit EN: %v", err)
+		}
+		var combined strings.Builder
+		combined.WriteString(rep.AISummaryText)
+		for _, f := range rep.Findings {
+			combined.WriteString(f.Title)
+			combined.WriteString(f.Detail)
+		}
+		for _, r := range combined.String() {
+			if r >= 0x4E00 && r <= 0x9FFF {
+				t.Fatalf("EN short-circuited AuditReport contained Han character %q:\n%s", r, combined.String())
+			}
 		}
 	})
 }

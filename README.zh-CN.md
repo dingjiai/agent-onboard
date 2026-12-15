@@ -117,7 +117,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard gui` | 显式启动本地回环 Web GUI 工作台 |
 | `agent-onboard doctor [--target <id>]` | 只读环境诊断（系统版本、架构、代理、时钟偏差、磁盘、多源镜像、Node.js、`codex-cli`、`codex-app`、`claude-cli`、`antigravity-cli` 与 Windows 可选组件；支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
-| `agent-onboard doctor --bundle [--bundle-out <路径>]` | 导出统一脱敏的诊断 `.zip` 压缩包（默认保存至桌面） |
 | `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 按目标配方安装必装依赖（如需便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行）后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
@@ -131,7 +130,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 - **密钥绝不进入命令行参数、日志或终端历史**：显式拒绝明文密钥参数及内嵌 `user:pass@` 的 BaseURL；公网明文 `http://` 网关须经显式二次确认。
 - **不可变写前 `.bak` 备份与原子提交**：首次修改前自动备份原配置文件，写入采用原子替换与失败自动回滚，并校验备份清单版本兼容性。
-- **单一脱敏底座（`internal/redact`）**：运行日志（`logs/run-*.jsonl`）、终端报错与 `doctor --bundle` 诊断包统一清洗凭据、代理账密及本机路径隐私（`<APPHOME>`、`<HOME>`、`<TEMP>`）。
+- **单一脱敏底座（`internal/redact`）**：运行日志（`logs/run-*.jsonl`）、终端报错与 `doctor --json` 输出统一清洗凭据、代理账密及本机路径隐私（`<APPHOME>`、`<HOME>`、`<TEMP>`）。
 - **先校验后执行（SHA-256 + 严格 SemVer 2.0.0 + 逐跳 HTTPS 校验）**：运行时归档、`scripts/install.ps1` 与 `agent-onboard update` 均强制校验 SHA-256 与防降级门禁。
 - **最小权限原则**：内嵌 `asInvoker` 清单，安装与托管运行时全程免管理员并受 `fsutil.EnsureStrictDescendant` 目录围栏保护；仅当用户显式确认卸载位于 Windows 系统目录的电脑原有软件时按需弹出 UAC 授权。
 
@@ -146,7 +145,7 @@ internal/
   gui/                     本地回环鉴权原生 WebView2 图形工作台（顶部三助手平铺导航、卡片内联双端切换、浮层日志抽屉、Edge --app 兜底 + SSE 实时日志）
   catalog/                 全局组件总菜单 GlobalCatalog、目标配方 TargetRecipe 与必装/推荐双层依赖三态计算
   engine/                  装配业务操作，协调官方登录、回滚和单项卸载
-  inspect/                 只读环境检测、版本/更新检查、doctor 诊断与脱敏诊断包导出
+  inspect/                 只读环境检测、版本/更新检查与 doctor 诊断
   setup/                   运行时与目标主程序安装/更新/卸载、state.json 与受管 PATH（零用户配置写入）
   cfgflow/                 100% 离线原样配置写入、.bak 备份还原、0600 本地保险箱与官方 OAuth/API Key 互切
   netprobe/                纯内存主动网络探活（URL/鉴权探测、模型列表发现、极小额对话与 402/额度诊断，不写盘）
@@ -159,7 +158,6 @@ internal/
   install/                 便携版 Node.js LTS、PortableGit、便携版 PowerShell 7（pwsh）、通用 msstore 驱动（Codex App / Windows Terminal）、PATH 前移置顶与 .cmd 垫片重绑
   detect/                  助手无关的只读系统、代理、时钟、镜像连通性、Win32 PE 版本号直读与 AppX/MSIX 包探测
   provider/ & verify/      BaseURL 传输安全分级、OpenAI/Anthropic 双鉴权零扣费预检、真实对话验活探针
-  diagbundle/              白名单采集、凭据与路径统一脱敏的诊断 .zip 导出器
   download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、配额保护 ZIP 解压、多源并发镜像竞速、WinINET 死代理回退与 NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、v3 扁平 Targets + Runtimes 状态存储与磁盘重建
   i18n/                    无状态中英双语（zh-CN / en）自动检测与文案目录
@@ -182,7 +180,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 ## 安全与校验说明
 
 - **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
-- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），诊断包采用目录级物理排除，永不上传或写入日志。
+- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），永不上传或写入日志。
 - **点谁卸谁**：在卸载窗口核对安装位置后确认。即使卸掉最后一个助手，Node.js 和 Git 也会保留。只清理所选程序独占的 `PATH` 入口。
 
 ## 常见问题与 Windows 排障

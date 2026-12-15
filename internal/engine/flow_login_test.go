@@ -194,7 +194,7 @@ func TestRunOfficialLoginClaudeAuthLoginAndEnvStripping(t *testing.T) {
 
 func TestRunOfficialLoginSpawnWindowDesktopAppAndCommandEscaping(t *testing.T) {
 	eng := newLoginTestEngine(t)
-	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return t.TempDir(), nil }}
+	eng.WorkspacePaths = &WorkspacePathHooks{DesktopDirFn: func() (string, error) { return t.TempDir(), nil }}
 	eng.DetectOpts.LookToolFn = func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 		if name == "codex" {
 			return `C:\Program Files\Codex\codex.cmd`, "0.2.0", true

@@ -16,7 +16,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/diagbundle"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -36,25 +36,19 @@ const (
 	EnvTierRequired    = "required"
 	EnvTierRecommended = "recommended"
 
-	defaultWorkspaceFolderName = "AI-Workspace"
-
 	inspectUpdateCheckTimeout = 4 * time.Second
 )
 
-// BundlePathHooks groups optional diagnostic-bundle directory overrides for isolated unit tests.
-type BundlePathHooks struct {
+// WorkspacePathHooks groups optional desktop/home directory overrides for isolated unit tests.
+type WorkspacePathHooks struct {
 	DesktopDirFn  func() (string, error)
 	UserHomeDirFn func() (string, error)
-	CwdFn         func() (string, error)
-	TempDirFn     func() string
 }
 
-// DoctorOptions controls doctor output formatting and diagnostic bundle export.
+// DoctorOptions controls doctor output formatting.
 type DoctorOptions struct {
-	Agent     string
-	JSON      bool
-	Bundle    bool
-	BundleOut string
+	Agent string
+	JSON  bool
 }
 
 // InspectOptions configures read-only device inspection behavior.
@@ -65,7 +59,7 @@ type InspectOptions struct {
 }
 
 // Runner executes strictly read-only environment detection, component probing,
-// device summary assembly, remote update checks, and redacted doctor/bundle export.
+// device summary assembly, remote update checks, and redacted doctor reports.
 type Runner struct {
 	Version          string
 	UI               *ui.Printer
@@ -86,7 +80,7 @@ type Runner struct {
 	LookupEnvFn      func(name string) string
 	NowFn            func() time.Time
 	ExePathFn        func() (string, error)
-	BundlePaths      *BundlePathHooks
+	WorkspacePaths   *WorkspacePathHooks
 	ConfigWriterFn   func(home string) config.Writer
 	DetectAppxFn     func(ctx context.Context, opts detect.AppxMatchOptions) (detect.AppxPackageInfo, bool)
 }
@@ -592,41 +586,17 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 	return summary, nil
 }
 
-func (r *Runner) resolveDefaultWorkspaceDir() string {
-	if r.BundlePaths != nil && r.BundlePaths.DesktopDirFn != nil {
-		if d, err := r.BundlePaths.DesktopDirFn(); err == nil && strings.TrimSpace(d) != "" {
-			return filepath.Join(filepath.Clean(strings.TrimSpace(d)), defaultWorkspaceFolderName)
-		}
-	}
-	if r.BundlePaths != nil && r.BundlePaths.UserHomeDirFn != nil {
-		if h, err := r.BundlePaths.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
-			return filepath.Join(filepath.Clean(strings.TrimSpace(h)), "Desktop", defaultWorkspaceFolderName)
-		}
-	}
-	if desktop, err := diagbundle.DefaultDesktopDir(); err == nil && strings.TrimSpace(desktop) != "" {
-		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
-			return filepath.Join(filepath.Clean(desktop), defaultWorkspaceFolderName)
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		desktop := filepath.Join(filepath.Clean(home), "Desktop")
-		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
-			return filepath.Join(desktop, defaultWorkspaceFolderName)
-		}
-		return filepath.Join(filepath.Clean(home), defaultWorkspaceFolderName)
-	}
-	return ""
-}
-
 func (r *Runner) resolveEffectiveWorkspaceDir(st *state.State) (string, bool) {
+	var custom string
 	if st != nil {
-		if custom := strings.TrimSpace(st.WorkspaceDir); custom != "" {
-			if info, err := os.Stat(custom); err == nil && info.IsDir() {
-				return filepath.Clean(custom), true
-			}
-		}
+		custom = st.WorkspaceDir
 	}
-	return r.resolveDefaultWorkspaceDir(), false
+	var desktopFn, homeFn func() (string, error)
+	if r.WorkspacePaths != nil {
+		desktopFn, homeFn = r.WorkspacePaths.DesktopDirFn, r.WorkspacePaths.UserHomeDirFn
+	}
+	dir, isCustom, _ := fsutil.ResolveEffectiveWorkspaceDir(custom, desktopFn, homeFn)
+	return dir, isCustom
 }
 
 func evaluateTargetEnvState(ts TargetStatus) (string, bool) {

@@ -111,30 +111,6 @@ func (s *stubWarningWriter) ApplyPresets(config.PresetSyncOptions) (*config.Writ
 
 func (s *stubWarningWriter) ReadLiveProfile() (*config.CurrentConfig, error) { return nil, nil }
 
-func inspectBundleZip(t *testing.T, zipPath string) map[string][]byte {
-	t.Helper()
-	zr, err := zip.OpenReader(zipPath)
-	if err != nil {
-		t.Fatalf("open bundle zip %s: %v", zipPath, err)
-	}
-	defer zr.Close()
-	out := make(map[string][]byte, len(zr.File))
-	for _, f := range zr.File {
-		rc, err := f.Open()
-		if err != nil {
-			t.Fatalf("open zip entry %s: %v", f.Name, err)
-		}
-		var buf bytes.Buffer
-		if _, err := buf.ReadFrom(rc); err != nil {
-			_ = rc.Close()
-			t.Fatalf("read zip entry %s: %v", f.Name, err)
-		}
-		_ = rc.Close()
-		out[f.Name] = buf.Bytes()
-	}
-	return out
-}
-
 type stubNonNodeAdapter struct {
 	installCalled bool
 	seenHome      string

@@ -81,7 +81,7 @@ func TestWorkspaceSubcommandLaunchesCLIAndDesktopApp(t *testing.T) {
 		e.Version = "v0.4.0-test"
 		e.UI = p
 		e.Registry = agent.NewRegistry(codex.NewCLI(), claude.NewCLI())
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.DetectOpts = &detect.Options{
 			OSOverride: &win11,
 			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
@@ -165,7 +165,7 @@ func TestBatch3MenuQuitSupportsQ(t *testing.T) {
 	}
 }
 
-func TestRunMenuInspectExportsDiagnosticBundleWithB(t *testing.T) {
+func TestRunMenuInspectExpandsDetailsWithoutBundleOption(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -184,9 +184,9 @@ func TestRunMenuInspectExportsDiagnosticBundleWithB(t *testing.T) {
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
-	// [5] Diagnostics -> [b] Export bundle -> [0] Exit
+	// [5] Diagnostics -> [d] Expand advanced details -> Enter pause -> [0] Exit
 	var out, errOut bytes.Buffer
-	p := ui.NewPrinter(strings.NewReader("5\nb\n0\n"), &out, &errOut)
+	p := ui.NewPrinter(strings.NewReader("5\nd\n\n0\n"), &out, &errOut)
 	p.IsTTYFunc = func() bool { return true }
 
 	eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
@@ -197,7 +197,7 @@ func TestRunMenuInspectExportsDiagnosticBundleWithB(t *testing.T) {
 		e.NpmRegistry = srv.URL
 		e.ProxyOverride = &direct
 		e.NowFn = func() time.Time { return time.Date(2026, 12, 7, 16, 0, 0, 0, time.UTC) }
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
 		e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
 			return detect.AppxPackageInfo{}, false
@@ -212,14 +212,13 @@ func TestRunMenuInspectExportsDiagnosticBundleWithB(t *testing.T) {
 	})
 
 	if err := RunInteractiveMenu(context.Background(), eng); err != nil {
-		t.Fatalf("modular menu [5]->[b] bundle failed: %v", err)
+		t.Fatalf("modular menu [5]->[d] inspect failed: %v", err)
 	}
-	wantZip := filepath.Join(desktopDir, "agent-onboard-diag-20261207-160000.zip")
-	if _, err := os.Stat(wantZip); err != nil {
-		t.Fatalf("expected bundle created at %s: %v", wantZip, err)
+	if strings.Contains(out.String(), "导出诊断包") {
+		t.Fatalf("menu [5] must not offer retired diagnostic ZIP export:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), wantZip) {
-		t.Fatalf("expected bundle path %s in output:\n%s", wantZip, out.String())
+	if entries, err := os.ReadDir(desktopDir); err != nil || len(entries) != 0 {
+		t.Fatalf("menu [5] must not create any files in desktop dir, entries=%v err=%v", entries, err)
 	}
 }
 

@@ -160,7 +160,7 @@ func runWithDeps(args []string, deps runDeps) int {
 		}
 	}
 	if autoGUI {
-		inv = cli.Invocation{Command: cli.CommandGUI, EnableDiagLog: inv.EnableDiagLog, ShowBundleHint: false}
+		inv = cli.Invocation{Command: cli.CommandGUI, EnableDiagLog: inv.EnableDiagLog}
 		parseErr = nil
 	}
 	if guiWorker {
@@ -291,12 +291,6 @@ func runWithDeps(args []string, deps runDeps) int {
 				if _, statErr := os.Stat(logPath); statErr == nil {
 					fmt.Fprintf(deps.stderr, i18n.T("\n  诊断日志（已脱敏）：%s\n", "\n  Diagnostic log (redacted): %s\n"), logPath)
 				}
-			}
-			if inv.ShowBundleHint && !errors.Is(err, context.Canceled) {
-				fmt.Fprintln(deps.stderr, i18n.T(
-					"\n  如需协助排障，可运行 agent-onboard doctor --bundle 在桌面生成脱敏诊断包。",
-					"\n  For troubleshooting, run `agent-onboard doctor --bundle` to export a redacted diagnostic bundle to your Desktop.",
-				))
 			}
 		}
 	}

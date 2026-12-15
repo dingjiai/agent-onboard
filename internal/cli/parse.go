@@ -43,7 +43,6 @@ type Invocation struct {
 	ForceCLI        bool
 	JSONMode        bool
 	EnableDiagLog   bool
-	ShowBundleHint  bool
 
 	Doctor    engine.DoctorOptions
 	Install   engine.InstallOptions
@@ -79,18 +78,11 @@ var subcmdSpecs = map[string]subcmdSpec{
 		kind: CommandDoctor, diagOnErr: true, excess: excessArgsSubcommand,
 		bind: func(fs *flag.FlagSet, inv *Invocation) {
 			fs.BoolVar(&inv.Doctor.JSON, "json", false, "")
-			fs.BoolVar(&inv.Doctor.Bundle, "bundle", false, "")
-			fs.StringVar(&inv.Doctor.BundleOut, "bundle-out", "", "")
 		},
 		finalize: func(inv *Invocation) {
 			inv.Doctor.Agent = inv.Agent
-			inv.Doctor.BundleOut = strings.TrimSpace(inv.Doctor.BundleOut)
-			if inv.Doctor.BundleOut != "" {
-				inv.Doctor.Bundle = true
-			}
 			inv.JSONMode = inv.Doctor.JSON
 			inv.EnableDiagLog = !inv.Doctor.JSON
-			inv.ShowBundleHint = !inv.Doctor.JSON && !inv.Doctor.Bundle
 		},
 	},
 	"install": {
@@ -200,12 +192,11 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 	"gui": {
 		kind: CommandGUI, diagOnErr: true, excess: excessArgsFlagError, noAgent: true,
-		finalize: func(inv *Invocation) { inv.ShowBundleHint = false },
 	},
 }
 
 func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, spec subcmdSpec) (Invocation, error) {
-	inv := Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr, ShowBundleHint: true}
+	inv := Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr}
 	var agentFlag agentFlagValue
 	showHelp, err := runSubcommandFlagSet(name, flagArgs, spec.excess, func(fs *flag.FlagSet) {
 		if !spec.noAgent {
@@ -219,10 +210,10 @@ func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, 
 		}
 	})
 	if err != nil {
-		return errInvocation(spec.kind, spec.diagOnErr, true), err
+		return errInvocation(spec.kind, spec.diagOnErr), err
 	}
 	if spec.noAgent && (leadingAgent != "" || leadingTarget != "") {
-		return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, errors.New(i18n.Tf("%s 命令不支持 --agent 参数", "command %s does not support the --agent option", name)))
+		return errInvocation(spec.kind, spec.diagOnErr), flagError(name, errors.New(i18n.Tf("%s 命令不支持 --agent 参数", "command %s does not support the --agent option", name)))
 	}
 	if showHelp {
 		cmd, topic := spec.helpCmd, spec.helpTopic
@@ -235,12 +226,12 @@ func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, 
 		if name == "uninstall" {
 			inv.Agent, err = mergeAgentFlag(name, leadingAgent, agentFlag.val)
 			if err != nil {
-				return errInvocation(spec.kind, spec.diagOnErr, true), err
+				return errInvocation(spec.kind, spec.diagOnErr), err
 			}
 			lt := strings.ToLower(strings.TrimSpace(leadingTarget))
 			tt := strings.ToLower(strings.TrimSpace(inv.Uninstall.Target))
 			if lt != "" && tt != "" && lt != tt {
-				return errInvocation(spec.kind, spec.diagOnErr, true), flagError(name, errors.New(i18n.T("重复指定了不同的 --target 参数", "conflicting --target options specified")))
+				return errInvocation(spec.kind, spec.diagOnErr), flagError(name, errors.New(i18n.T("重复指定了不同的 --target 参数", "conflicting --target options specified")))
 			}
 			if tt == "" {
 				inv.Uninstall.Target = lt
@@ -248,11 +239,11 @@ func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, 
 		} else {
 			combinedLeading, mErr := mergeAgentFlag(name, leadingAgent, leadingTarget)
 			if mErr != nil {
-				return errInvocation(spec.kind, spec.diagOnErr, true), mErr
+				return errInvocation(spec.kind, spec.diagOnErr), mErr
 			}
 			inv.Agent, err = mergeAgentFlag(name, combinedLeading, agentFlag.val)
 			if err != nil {
-				return errInvocation(spec.kind, spec.diagOnErr, true), err
+				return errInvocation(spec.kind, spec.diagOnErr), err
 			}
 		}
 	}
@@ -261,7 +252,7 @@ func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, 
 	}
 	if spec.validate != nil {
 		if err := spec.validate(&inv); err != nil {
-			return errInvocation(spec.kind, spec.diagOnErr, true), err
+			return errInvocation(spec.kind, spec.diagOnErr), err
 		}
 	}
 	return inv, nil
@@ -271,8 +262,8 @@ func helpInvocation(cmd, topic CommandKind) Invocation {
 	return Invocation{Command: cmd, HelpTopic: topic, ShowHelp: true}
 }
 
-func errInvocation(cmd CommandKind, diagLog, bundleHint bool) Invocation {
-	return Invocation{Command: cmd, EnableDiagLog: diagLog, ShowBundleHint: bundleHint}
+func errInvocation(cmd CommandKind, diagLog bool) Invocation {
+	return Invocation{Command: cmd, EnableDiagLog: diagLog}
 }
 
 // Parse resolves leading `--agent`, security red-line secret flags, top-level help/version
@@ -295,33 +286,33 @@ func Parse(args []string) (Invocation, error) {
 
 	leadingAgent, leadingTarget, rest, err := extractLeadingFlags(cleanedArgs)
 	if err != nil {
-		inv := errInvocation("", true, true)
+		inv := errInvocation("", true)
 		inv.ForceCLI = forceCLI
 		return inv, flagError("agent-onboard", err)
 	}
 
 	if len(rest) == 0 {
 		if leadingAgent != "" || leadingTarget != "" {
-			return errInvocation("", true, true), &ui.UserError{
+			return errInvocation("", true), &ui.UserError{
 				Title: i18n.T("缺少子命令", "Missing subcommand"),
 				Cause: i18n.T("指定 --target / --agent 时需要配合具体子命令（如 install / configure / verify / login / workspace）。", "Specifying --target / --agent requires a subcommand (such as install / configure / verify / login / workspace)."),
 				Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用子命令。", "Run agent-onboard --help to see all available subcommands.")},
 			}
 		}
-		return Invocation{Command: CommandDefault, ForceCLI: forceCLI, EnableDiagLog: true, ShowBundleHint: true}, nil
+		return Invocation{Command: CommandDefault, ForceCLI: forceCLI, EnableDiagLog: true}, nil
 	}
 
 	first := strings.TrimSpace(rest[0])
 	if isRootSwitchToken(first, "help", "h") {
 		if strings.EqualFold(first, "help") && len(rest) > 1 {
 			if len(rest) > 2 {
-				return errInvocation(CommandHelp, false, false), flagError("help", errors.New(i18n.T("help 命令最多接受一个子命令名称", "help accepts at most one subcommand name")))
+				return errInvocation(CommandHelp, false), flagError("help", errors.New(i18n.T("help 命令最多接受一个子命令名称", "help accepts at most one subcommand name")))
 			}
 			target := strings.ToLower(strings.TrimSpace(rest[1]))
 			if spec, ok := subcmdSpecs[target]; ok {
 				return helpInvocation(CommandHelp, spec.kind), nil
 			}
-			return errInvocation(CommandHelp, false, false), &ui.UserError{
+			return errInvocation(CommandHelp, false), &ui.UserError{
 				Title: i18n.T("未知的帮助主题", "Unknown help topic"),
 				Cause: i18n.Tf("未找到名为 %q 的子命令帮助。", "No help topic found for subcommand %q.", target),
 				Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用子命令。", "Run agent-onboard --help to see all available subcommands.")},
@@ -334,7 +325,7 @@ func Parse(args []string) (Invocation, error) {
 			if len(rest) == 2 && isRootSwitchToken(rest[1], "help", "h") {
 				return helpInvocation(CommandHelp, CommandDefault), nil
 			}
-			return errInvocation(CommandVersion, false, false), flagError("version", errors.New(i18n.T("version 命令不接受额外参数", "version does not accept extra arguments")))
+			return errInvocation(CommandVersion, false), flagError("version", errors.New(i18n.T("version 命令不接受额外参数", "version does not accept extra arguments")))
 		}
 		return Invocation{Command: CommandVersion, ShowVersion: true}, nil
 	}
@@ -343,10 +334,10 @@ func Parse(args []string) (Invocation, error) {
 		return parseWithSpec(first, leadingAgent, leadingTarget, rest[1:], spec)
 	}
 	if strings.HasPrefix(first, "-") {
-		return errInvocation("", true, true), flagError("agent-onboard", errors.New(i18n.T("顶层命令不接受配置参数，请先指定子命令（如 configure / install / verify）", "root command does not accept subcommand flags; specify a subcommand such as configure, install, or verify")))
+		return errInvocation("", true), flagError("agent-onboard", errors.New(i18n.T("顶层命令不接受配置参数，请先指定子命令（如 configure / install / verify）", "root command does not accept subcommand flags; specify a subcommand such as configure, install, or verify")))
 	}
 
-	return errInvocation("", true, true), &ui.UserError{
+	return errInvocation("", true), &ui.UserError{
 		Title: i18n.T("检测到未知子命令", "Unknown subcommand"),
 		Cause: i18n.T("请检查命令拼写（为保护潜在敏感输入，已隐藏原始参数回显）。", "Please check the command spelling (raw arguments are hidden to protect potentially sensitive input)."),
 		Fix:   []string{i18n.T("运行 agent-onboard --help 查看所有可用命令。", "Run agent-onboard --help to see all available commands.")},

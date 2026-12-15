@@ -68,7 +68,7 @@ var (
 const MinRegisteredSecretLen = 6
 
 // DefaultSecretEnvVars lists environment variables whose values are automatically
-// collected for exact-match redaction in logs, JSON output, and diagnostic bundles.
+// collected for exact-match redaction in logs and JSON output.
 var DefaultSecretEnvVars = []string{
 	"AGENT_ONBOARD_API_KEY",
 	"OPENAI_API_KEY",

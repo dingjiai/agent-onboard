@@ -117,7 +117,6 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard gui` | Explicitly launch the local loopback Web GUI workbench |
 | `agent-onboard doctor [--target <id>]` | Read-only environment diagnostics (OS, arch, proxy, clock skew, disk, mirrors, Node.js, `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, and Windows optional tools; supports `codex\|claude\|agy` shorthand & `--agent`) |
 | `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
-| `agent-onboard doctor --bundle [--bundle-out <path>]` | Export a scrubbed, secret-free diagnostic `.zip` bundle (saved to Desktop by default) |
 | `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Install required dependencies (portable Node.js LTS where needed) and the selected target with zero user config writes (supports `codex\|claude\|agy` shorthand & `--agent`) |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (3.5s, warning on non-Cloudflare responses) and launch official OAuth login (`--relogin`, `--device-auth`, `--prepare-only`) |
 | `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`) |
@@ -131,7 +130,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 - **Secrets never enter CLI arguments, logs, or shell history**: Plaintext CLI secret flags and embedded `user:pass@` BaseURL credentials are rejected upfront. Public-internet plaintext `http://` gateways require explicit confirmation.
 - **Immutable first-touch `.bak` backups & atomic commit**: Existing config files are backed up prior to first modification with atomic writes, rollback on failure, and schema-versioned backup manifests.
-- **Unified diagnostic redaction (`internal/redact`)**: Diagnostic logs (`logs/run-*.jsonl`), terminal errors, and `doctor --bundle` `.zip` archives scrub credentials, proxy userinfo, and local path PII (`<APPHOME>`, `<HOME>`, `<TEMP>`) through a single zero-dependency redaction engine.
+- **Unified diagnostic redaction (`internal/redact`)**: Diagnostic logs (`logs/run-*.jsonl`), terminal errors, and `doctor --json` output scrub credentials, proxy userinfo, and local path PII (`<APPHOME>`, `<HOME>`, `<TEMP>`) through a single zero-dependency redaction engine.
 - **Checksum, SemVer 2.0.0 & redirect verification before run**: Runtime archives, `scripts/install.ps1`, and `agent-onboard update` validate 64-hex SHA-256 digests before extraction or execution, enforce strict SemVer 2.0.0 anti-downgrade rules, and block `https://` → `http://` redirect downgrades.
 - **Least-privilege user-space installs**: Embedded `asInvoker` manifest; all installs and managed runtimes live under `%LOCALAPPDATA%\agent-onboard` (fenced by `fsutil.EnsureStrictDescendant`) and user-level `HKCU\Environment\Path`. UAC elevation is only requested on demand when the user explicitly confirms uninstalling an existing system-directory installation on Windows.
 
@@ -146,7 +145,7 @@ internal/
   gui/                     Loopback-only authenticated native WebView2 workbench (flat 3-agent nav, inline target switch, floating log drawer, Edge --app fallback + SSE logs)
   catalog/                 GlobalComponent catalog (GlobalCatalog), TargetRecipe definitions, and dual-tier EnvState evaluation
   engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
-  inspect/                 Read-only environment detection, version/update checks, doctor & diagnostic bundle
+  inspect/                 Read-only environment detection, version/update checks, and doctor reports
   setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
   cfgflow/                 100% offline verbatim config save, .bak backup/restore, 0600 vault, Official OAuth/API-Key switching
   netprobe/                Pure in-memory active network probing (URL/auth detection, model discovery, minimal chat & 402 diagnosis)
@@ -159,7 +158,6 @@ internal/
   install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
   detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, Win32 PE ProductVersion reader, and AppX/MSIX detection
   provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic dual-auth preflight, live probes
-  diagbundle/              Allowlisted, credential- & PII-scrubbed diagnostic .zip bundle exporter
   download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, local proxy sniffer, geo-block probe, WinINET & NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat Targets + Runtimes state store & disk fallback
   i18n/                    Stateless bilingual (zh-CN / en) locale auto-detection & message catalog
@@ -182,7 +180,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 ## Security & Verification
 
 - **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
-- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), physically excluded from diagnostic bundles at the directory level, and never uploaded or logged.
+- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), and are never uploaded or logged.
 - **Uninstall one program at a time**: Check the location in the uninstall dialog before confirming. Removing the last assistant leaves Node.js and Git in place. Only `PATH` entries exclusive to the selected program are removed.
 
 ## FAQ & Windows Common Issues

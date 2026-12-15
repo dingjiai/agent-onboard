@@ -4,10 +4,12 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"golang.org/x/sys/windows"
 )
 
@@ -101,6 +103,16 @@ func clearReadOnlyPath(path string) {
 	if ptr, err := windows.UTF16PtrFromString(fixLongWinPath(path)); err == nil {
 		clearReadOnlyAttr(ptr)
 	}
+}
+
+// DefaultDesktopDir resolves the active user's Desktop folder via KnownFolderPath,
+// which transparently follows OneDrive Desktop redirection on Windows.
+func DefaultDesktopDir() (string, error) {
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return "", fmt.Errorf(i18n.T("定位 Windows 桌面目录失败：%w", "failed to locate Windows Desktop directory: %w"), err)
+	}
+	return dir, nil
 }
 
 // ReplaceFile atomically replaces target with source on Windows using

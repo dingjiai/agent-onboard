@@ -49,7 +49,7 @@ func TestAuthActivationPureLaunchAndSetWorkspaceSync(t *testing.T) {
 		return nil
 	}
 	desktopDir := t.TempDir()
-	eng.BundlePaths = &BundlePathHooks{DesktopDirFn: func() (string, error) { return desktopDir, nil }}
+	eng.WorkspacePaths = &WorkspacePathHooks{DesktopDirFn: func() (string, error) { return desktopDir, nil }}
 
 	// Seed Codex with API key config + OAuth tokens in auth.json.
 	codexHome := eng.AgentHomes["codex"]
@@ -179,7 +179,7 @@ func TestLaunchWorkspaceAutoPickAndUninstalledError(t *testing.T) {
 	eng := testEngineBuilder(t, func(e *Engine) {
 		e.Version = "v0.4.0-test"
 		e.AppHome = filepath.Join(root, "app")
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.DetectOpts = &detect.Options{
 			OSOverride: &win11,
 			LookToolFn: lookOnlyCodex,
@@ -241,4 +241,91 @@ func TestLaunchClientDispatchesDesktopApp(t *testing.T) {
 	if gotTarget != wantLoc || launchedLoc != wantLoc {
 		t.Fatalf("LaunchClient target=%q launched=%q, want %q", gotTarget, launchedLoc, wantLoc)
 	}
+}
+
+func TestWorkspaceDirPreviewMatchesLaunchAcrossModes(t *testing.T) {
+	root := t.TempDir()
+	redirectedDesktop := filepath.Join(root, "OneDrive", "Desktop")
+	if err := os.MkdirAll(redirectedDesktop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userHome := filepath.Join(root, "user-home")
+	if err := os.MkdirAll(userHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	customDir := filepath.Join(root, "my-projects", "repo-a")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var desktopErr error
+	desktopPath := redirectedDesktop
+	var launchedDir string
+
+	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
+	eng := testEngineBuilder(t, func(e *Engine) {
+		e.Version = "v0.6.0-test"
+		e.AppHome = filepath.Join(root, "app")
+		e.WorkspacePaths = &WorkspacePathHooks{
+			DesktopDirFn:  func() (string, error) { return desktopPath, desktopErr },
+			UserHomeDirFn: func() (string, error) { return userHome, nil },
+		}
+		e.DetectOpts = &detect.Options{
+			OSOverride: &win11,
+			LookToolFn: func(_ context.Context, bin string, _ []string, _ string) (string, string, bool) {
+				switch bin {
+				case "codex":
+					return filepath.Join(root, "codex.cmd"), "0.9.0", true
+				case "node":
+					return filepath.Join(root, "node.exe"), "22.0.0", true
+				}
+				return "", "", false
+			},
+		}
+		e.LaunchWorkspaceFn = func(req WorkspaceLaunchRequest) error {
+			launchedDir = req.WorkspaceDir
+			return nil
+		}
+	})
+
+	assertPreviewMatchesLaunch := func(label, want string, wantCustom bool) {
+		t.Helper()
+		launchedDir = ""
+		summary, err := eng.InspectDevice(context.Background())
+		if err != nil {
+			t.Fatalf("%s: InspectDevice failed: %v", label, err)
+		}
+		if summary.WorkspaceDir != want || summary.CustomWorkspace != wantCustom {
+			t.Fatalf("%s: InspectDevice WorkspaceDir=%q custom=%v, want %q custom=%v", label, summary.WorkspaceDir, summary.CustomWorkspace, want, wantCustom)
+		}
+		got, err := eng.LaunchWorkspace(context.Background(), "codex")
+		if err != nil {
+			t.Fatalf("%s: LaunchWorkspace failed: %v", label, err)
+		}
+		if got != want || launchedDir != want {
+			t.Fatalf("%s: LaunchWorkspace got=%q launched=%q, want %q", label, got, launchedDir, want)
+		}
+	}
+
+	// 1. Redirected Desktop (e.g. OneDrive Desktop).
+	wantDefault := filepath.Join(redirectedDesktop, DefaultWorkspaceFolderName)
+	assertPreviewMatchesLaunch("redirected-desktop", wantDefault, false)
+
+	// 2. Custom workspace path via SetWorkspaceDir.
+	if eff, isCustom, err := eng.SetWorkspaceDir(customDir); err != nil || !isCustom || eff != customDir {
+		t.Fatalf("SetWorkspaceDir(custom) = (%q, %v, %v), want (%q, true, nil)", eff, isCustom, err, customDir)
+	}
+	assertPreviewMatchesLaunch("custom-dir", customDir, true)
+
+	// 3. Reset to default via SetWorkspaceDir("").
+	if eff, isCustom, err := eng.SetWorkspaceDir(""); err != nil || isCustom || eff != wantDefault {
+		t.Fatalf("SetWorkspaceDir('') = (%q, %v, %v), want (%q, false, nil)", eff, isCustom, err, wantDefault)
+	}
+	assertPreviewMatchesLaunch("reset-default", wantDefault, false)
+
+	// 4. Desktop unavailable -> fallback to userHome/AI-Workspace.
+	desktopPath = ""
+	desktopErr = os.ErrNotExist
+	wantHomeFallback := filepath.Join(userHome, DefaultWorkspaceFolderName)
+	assertPreviewMatchesLaunch("no-desktop-fallback", wantHomeFallback, false)
 }

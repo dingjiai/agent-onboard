@@ -77,7 +77,7 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		e.UI = p
 		e.AppHome = appHome
 		e.SetAgentHome("claude", claudeHome)
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.Registry = agent.NewRegistry(
 			codex.NewCLI(),
 			claude.NewCLI(),

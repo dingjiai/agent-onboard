@@ -45,7 +45,7 @@ const (
 )
 
 type (
-	BundlePathHooks         = inspect.BundlePathHooks
+	WorkspacePathHooks      = inspect.WorkspacePathHooks
 	DoctorOptions           = inspect.DoctorOptions
 	InspectOptions          = inspect.InspectOptions
 	ComponentProbeResult    = inspect.ComponentProbeResult
@@ -125,7 +125,7 @@ type Engine struct {
 	LookupEnvFn          func(name string) string
 	NowFn                func() time.Time
 	ExePathFn            func() (string, error)
-	BundlePaths          *BundlePathHooks
+	WorkspacePaths       *WorkspacePathHooks
 	ConfigWriterFn       func(home string) config.Writer
 	DeferredSelfDeleteFn func(exePath, binDir, appHome string) error
 	CodexAppInstallerFn  func(ctx context.Context) (channel string, detail string, err error)
@@ -501,7 +501,7 @@ func (e *Engine) inspectRunner() *inspect.Runner {
 		Version: e.Version, UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
 		HTTPClient: e.HTTPClient, NodeMirrorBase: e.NodeMirrorBase, NpmRegistry: e.NpmRegistry, PathStore: e.PathStore, MachinePathStore: e.MachinePathStore, CmdRunner: e.Runner,
 		ProbeComponentFn: e.ProbeComponentFn, DetectOpts: e.DetectOpts, ProxyOverride: e.ProxyOverride, EnvAuditFn: e.EnvAuditFn,
-		LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn, BundlePaths: e.BundlePaths, ConfigWriterFn: e.ConfigWriterFn, DetectAppxFn: e.DetectAppxFn,
+		LookupEnvFn: e.LookupEnvFn, NowFn: e.NowFn, ExePathFn: e.ExePathFn, WorkspacePaths: e.WorkspacePaths, ConfigWriterFn: e.ConfigWriterFn, DetectAppxFn: e.DetectAppxFn,
 	}
 }
 func (e *Engine) cfgflowRunner() *cfgflow.Runner {
@@ -519,8 +519,8 @@ func (e *Engine) netprobeRunner() *netprobe.Runner {
 }
 func (e *Engine) launchRunner() *launch.Runner {
 	var desktopFn, homeFn func() (string, error)
-	if e.BundlePaths != nil {
-		desktopFn, homeFn = e.BundlePaths.DesktopDirFn, e.BundlePaths.UserHomeDirFn
+	if e.WorkspacePaths != nil {
+		desktopFn, homeFn = e.WorkspacePaths.DesktopDirFn, e.WorkspacePaths.UserHomeDirFn
 	}
 	return &launch.Runner{
 		UI: e.UI, Registry: e.registry(), AppHome: e.AppHome, AgentHomes: e.AgentHomes, AgentHomeRoot: e.AgentHomeRoot,
@@ -610,10 +610,6 @@ func (e *Engine) RenderDeviceSummary(s *DeviceSummary, showAdvanced bool) {
 }
 func (e *Engine) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (rep *detect.Report, err error) {
 	err = e.withDefaults(func() error { rep, err = e.inspectRunner().RunDoctorWithOptions(ctx, opts); return err })
-	return
-}
-func (e *Engine) ExportDiagnosticBundle(ctx context.Context, opts DoctorOptions) (path string, err error) {
-	err = e.withDefaults(func() error { path, err = e.inspectRunner().ExportDiagnosticBundle(ctx, opts); return err })
 	return
 }
 func (e *Engine) ListInstallableComponents(ctx context.Context) []InstallComponentInfo {

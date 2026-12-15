@@ -49,61 +49,46 @@ type mainMemPathStore struct{ val string }
 func (m *mainMemPathStore) Get() (string, error) { return m.val, nil }
 func (m *mainMemPathStore) Set(v string) error   { m.val = v; return nil }
 
-func TestInspectInvocationJSONModeDiagLogAndBundleHint(t *testing.T) {
+func TestInspectInvocationJSONModeAndDiagLog(t *testing.T) {
 	cases := []struct {
 		args        []string
 		wantJSON    bool
 		wantDiagLog bool
-		wantHint    bool
 	}{
-		{nil, false, true, true},
-		{[]string{"install"}, false, true, true},
-		{[]string{"configure"}, false, true, true},
-		{[]string{"update"}, false, true, true},
-		{[]string{"doctor"}, false, true, true},
-		{[]string{"doctor", "--bundle"}, false, true, false},
-		{[]string{"doctor", "-bundle"}, false, true, false},
-		{[]string{"doctor", "--bundle=true"}, false, true, false},
-		{[]string{"doctor", "--bundle=false"}, false, true, true},
-		{[]string{"doctor", "--bundle-out", "diag.zip"}, false, true, false},
-		{[]string{"doctor", "--bundle-out=diag.zip"}, false, true, false},
-		{[]string{"doctor", "--json"}, true, false, false},
-		{[]string{"doctor", "--json", "--bundle"}, true, false, false},
-		{[]string{"doctor", "--bundle", "--json"}, true, false, false},
-		{[]string{"doctor", "--json", "--bundle-out", "diag.zip"}, true, false, false},
-		{[]string{"doctor", "--bundle-out", "--json"}, false, true, false},
-		{[]string{"doctor", "-json"}, true, false, false},
-		{[]string{"doctor", "--json=true"}, true, false, false},
-		{[]string{"doctor", "--json=t"}, true, false, false},
-		{[]string{"doctor", "--json=false"}, false, true, true},
-		{[]string{"doctor", "--json=f"}, false, true, true},
-		{[]string{"doctor", "--json", "--help"}, false, false, false},
-		{[]string{"doctor", "--json", "-help"}, false, false, false},
-		{[]string{"doctor", "--json", "--help=true"}, false, false, false},
-		{[]string{"doctor", "--json", "-h=true"}, false, false, false},
-		{[]string{"doctor", "--bundle", "--help"}, false, false, false},
-		{[]string{"doctor", "-h"}, false, false, false},
-		{[]string{"doctor", "--", "--json"}, false, true, true},
-		{[]string{"doctor", "extra", "--json"}, false, true, true},
-		{[]string{"doctor", "--bundle-out", "-h"}, false, true, false},
-		{[]string{"install", "--help"}, false, false, false},
-		{[]string{"--help"}, false, false, false},
-		{[]string{"-help"}, false, false, false},
-		{[]string{"--help=true"}, false, false, false},
-		{[]string{"help"}, false, false, false},
-		{[]string{"uninstall", "--yes"}, false, false, true},
-		{[]string{"uninstall", "--unknown-flag"}, false, false, true},
-		{[]string{"--version"}, false, false, false},
-		{[]string{"-version"}, false, false, false},
-		{[]string{"version"}, false, false, false},
-		{[]string{"--agent", "claude", "doctor", "--json"}, true, false, false},
-		{[]string{"--agent=claude", "doctor", "--json", "--bundle"}, true, false, false},
-		{[]string{"doctor", "--agent", "claude", "--json"}, true, false, false},
-		{[]string{"doctor", "--agent", "--json"}, false, true, true},
-		{[]string{"--agent", "claude", "doctor", "--bundle"}, false, true, false},
-		{[]string{"--agent", "claude", "uninstall", "--yes"}, false, false, true},
-		{[]string{"--agent", "claude", "--help"}, false, false, false},
-		{[]string{"configure", "--apikey=my-secret"}, false, false, false},
+		{nil, false, true},
+		{[]string{"install"}, false, true},
+		{[]string{"configure"}, false, true},
+		{[]string{"update"}, false, true},
+		{[]string{"doctor"}, false, true},
+		{[]string{"doctor", "--json"}, true, false},
+		{[]string{"doctor", "-json"}, true, false},
+		{[]string{"doctor", "--json=true"}, true, false},
+		{[]string{"doctor", "--json=t"}, true, false},
+		{[]string{"doctor", "--json=false"}, false, true},
+		{[]string{"doctor", "--json=f"}, false, true},
+		{[]string{"doctor", "--json", "--help"}, false, false},
+		{[]string{"doctor", "--json", "-help"}, false, false},
+		{[]string{"doctor", "--json", "--help=true"}, false, false},
+		{[]string{"doctor", "--json", "-h=true"}, false, false},
+		{[]string{"doctor", "-h"}, false, false},
+		{[]string{"doctor", "--", "--json"}, false, true},
+		{[]string{"doctor", "extra", "--json"}, false, true},
+		{[]string{"install", "--help"}, false, false},
+		{[]string{"--help"}, false, false},
+		{[]string{"-help"}, false, false},
+		{[]string{"--help=true"}, false, false},
+		{[]string{"help"}, false, false},
+		{[]string{"uninstall", "--yes"}, false, false},
+		{[]string{"uninstall", "--unknown-flag"}, false, false},
+		{[]string{"--version"}, false, false},
+		{[]string{"-version"}, false, false},
+		{[]string{"version"}, false, false},
+		{[]string{"--agent", "claude", "doctor", "--json"}, true, false},
+		{[]string{"doctor", "--agent", "claude", "--json"}, true, false},
+		{[]string{"doctor", "--agent", "--json"}, false, true},
+		{[]string{"--agent", "claude", "uninstall", "--yes"}, false, false},
+		{[]string{"--agent", "claude", "--help"}, false, false},
+		{[]string{"configure", "--apikey=my-secret"}, false, false},
 	}
 
 	for _, tc := range cases {
@@ -113,9 +98,6 @@ func TestInspectInvocationJSONModeDiagLogAndBundleHint(t *testing.T) {
 		}
 		if inv.EnableDiagLog != tc.wantDiagLog {
 			t.Fatalf("InspectInvocation(%v).EnableDiagLog = %v, want %v", tc.args, inv.EnableDiagLog, tc.wantDiagLog)
-		}
-		if inv.ShowBundleHint != tc.wantHint {
-			t.Fatalf("InspectInvocation(%v).ShowBundleHint = %v, want %v", tc.args, inv.ShowBundleHint, tc.wantHint)
 		}
 	}
 }
@@ -578,7 +560,7 @@ func TestRunTwoStageSignalHandling(t *testing.T) {
 	})
 }
 
-func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) {
+func TestRunWithDepsFatalErrorRendersRedactedLogPath(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "logs")
 	secret := "myNonSkRuntimeSecretValue778899"
 
@@ -625,8 +607,8 @@ func TestRunWithDepsFatalErrorRendersRedactedLogPathAndBundleHint(t *testing.T) 
 	if !strings.Contains(rendered, "诊断日志（已脱敏）："+logPath) {
 		t.Fatalf("expected diagnostic log path in stderr:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "doctor --bundle") {
-		t.Fatalf("expected bundle hint in stderr:\n%s", rendered)
+	if strings.Contains(rendered, "doctor --bundle") {
+		t.Fatalf("stderr must not mention retired doctor --bundle hint:\n%s", rendered)
 	}
 
 	rawLog, err := os.ReadFile(logPath)

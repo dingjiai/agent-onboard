@@ -1879,7 +1879,7 @@
       list.hidden = false;
     }
     if (rep.pelican_valid) renderPelicanSandbox(rep.pelican_svg);
-    else $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanInvalid')));
+    else $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', (rep.skipped_probes || []).length ? t('audit.pelicanSkipped') : t('audit.pelicanInvalid')));
   };
 
   const openAuditModal = () => {
@@ -2511,15 +2511,6 @@
   });
 
   // Maintenance actions
-  $('btnBundle').addEventListener('click', async () => {
-    if (state.busy) return;
-    await act(t('status.bundling'), async () => {
-      const res = await apiPost('/api/bundle', {});
-      await refresh(false);
-      setStatus(res.ok ? t('status.bundledOk') : (res.title || res.error || t('status.bundleFailed')), res.ok ? 'ok' : 'err', !res.ok);
-    });
-  });
-
   const runRestoreForScope = async (scObj) => {
     if (!scObj || state.busy || !scObj.hasBackup) return;
     await act(t('status.restoring', { name: scObj.label }), async () => {

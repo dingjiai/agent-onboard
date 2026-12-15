@@ -237,7 +237,6 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/workspace/dir", s.withAuth(http.MethodPost, s.handleWorkspaceDir))
-	mux.HandleFunc("/api/bundle", s.withAuth(http.MethodPost, s.handleBundle))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
 	mux.HandleFunc("/api/update/restart", s.withAuth(http.MethodPost, s.handleUpdateRestart))
 	mux.HandleFunc("/api/uninstall", s.withAuth(http.MethodPost, s.handleUninstall))
@@ -1509,25 +1508,6 @@ func (s *Server) handleWorkspaceDir(w http.ResponseWriter, r *http.Request) {
 			"workspace_dir":    effective,
 			"custom_workspace": custom,
 		})
-	})
-}
-
-func (s *Server) handleBundle(w http.ResponseWriter, r *http.Request) {
-	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		bundlePath, err := s.eng.ExportDiagnosticBundle(r.Context(), engine.DoctorOptions{Bundle: true})
-		var ue *ui.UserError
-		if errors.As(err, &ue) && ue.ExitCode == ui.ExitEnvBlocked {
-			err = nil
-		}
-		if err != nil {
-			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
-			return
-		}
-		resp := map[string]any{"ok": true}
-		if strings.TrimSpace(bundlePath) != "" {
-			resp["bundle_path"] = bundlePath
-		}
-		writeJSON(rw, http.StatusOK, resp)
 	})
 }
 

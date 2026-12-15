@@ -60,7 +60,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard                  在终端打开模块化主菜单；在 Windows 直接双击启动原生图形界面工作台
   agent-onboard gui              强制启动原生 WebView2 图形界面工作台（自动降级 Edge/浏览器独立窗口）
   agent-onboard --cli            强制使用命令行模式（即使双击启动）
-  agent-onboard doctor           只读环境体检（支持 --json 与 --bundle 导出脱敏诊断包）
+  agent-onboard doctor           只读环境体检（支持 --json 输出脱敏诊断报告）
   agent-onboard install          按目标配方安装必装依赖（Node.js LTS）与目标主程序（零触碰用户配置目录）
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
   agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网，支持 --restore 还原）
@@ -82,7 +82,7 @@ Usage:
   agent-onboard                  Open the modular interactive menu in terminal; double-click on Windows to launch the native GUI workbench
   agent-onboard gui              Launch the native WebView2 GUI workbench (auto-fallback to standalone Edge/browser window)
   agent-onboard --cli            Force CLI mode (even when double-clicked)
-  agent-onboard doctor           Read-only environment diagnostics (supports --json and --bundle to export a redacted diagnostic bundle)
+  agent-onboard doctor           Read-only environment diagnostics (supports --json for redacted machine-readable output)
   agent-onboard install          Install required dependencies (portable Node.js LTS) and target app/CLI (zero user config writes)
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
   agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests; supports --restore)
@@ -118,17 +118,13 @@ func printDoctorHelp(w io.Writer) {
 
 选项：
   --agent <名称>          仅诊断指定助手（不填则诊断全部已支持助手）
-  --json                  以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）
-  --bundle                导出脱敏诊断包 ZIP 到桌面（不含 API Key 与敏感配置）
-  --bundle-out <路径>     指定脱敏诊断包 ZIP 的输出文件或目录路径（自动启用 --bundle）`, `Usage: agent-onboard doctor [options]
+  --json                  以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）`, `Usage: agent-onboard doctor [options]
 
 Read-only check of OS version, architecture, system proxy, environment health, system clock, disk space, mirror connectivity, Node.js, and supported AI assistants (Codex CLI/App, Claude Code, Antigravity CLI) without modifying any files.
 
 Options:
   --agent <name>          Diagnose only the specified assistant (diagnoses all supported assistants if omitted)
-  --json                  Output the diagnostic report in machine-readable JSON format (no extra prompt text)
-  --bundle                Export a redacted diagnostic bundle ZIP to Desktop (excludes API Keys and sensitive configs)
-  --bundle-out <path>     Specify output file or directory path for the diagnostic bundle ZIP (implies --bundle)`))
+  --json                  Output the diagnostic report in machine-readable JSON format (no extra prompt text)`))
 }
 
 func printInstallHelp(w io.Writer) {

@@ -252,6 +252,13 @@
 
 **验收与回退**：ZIP 入口退出后，体检、JSON 输出及工作区仍独立可用。复用同一 401 模拟对照 8 次降至 5 次的预期，不把次数推广到其他协议。若误跳过有效探测，只回退短路规则；目录行为不一致先停在 6A，不把两项改动捆绑。
 
+#### 第六阶段（6A～6C）实施与验证记录（2026-12-16）
+
+- **6A（独立桌面定位与默认工作区）**：将桌面定位 `DefaultDesktopDir()` 下沉至跨平台底层 [replace_windows.go](../internal/fsutil/replace_windows.go)（`FOLDERID_Desktop`）与 [replace_other.go](../internal/fsutil/replace_other.go)（`XDG_DESKTOP_DIR` 回退 `home/Desktop`），并在 [workspace.go](../internal/fsutil/workspace.go) 建立唯一事实源 `ResolveDefaultWorkspaceDir` / `ResolveEffectiveWorkspaceDir`。`inspect` 与 `launch` 统一复用 `fsutil`，完全解除对诊断包的依赖；在 [fsutil_test.go](../internal/fsutil/fsutil_test.go) 与 [launch_mode_test.go](../internal/engine/launch_mode_test.go) 补齐重定向桌面、自定义目录、无桌面回退用户主目录、重置默认值下「概览预览目录 == 实际启动目录」的端到端一致性回归。
+- **6B（彻底退役诊断 ZIP）**：删除 `internal/diagbundle/`，移除 `doctor --bundle` / `--bundle-out`、GUI `/api/bundle` 与 `#btnBundle`、交互菜单 `[b] 导出诊断包`、`ShowBundleHint` 及 `ExportDiagnosticBundle`，将 `BundlePaths` / `BundlePathHooks` 收口为仅服务工作区的 `WorkspacePaths` / `WorkspacePathHooks`；同步更新双语 README、网站 Worker、职责表、交付脚本及所有 CLI/GUI/Engine 回归。完整保留 `doctor`、`doctor --json`、脱敏实时日志与 `internal/redact`；`WrapUpHints` 经核查仅由 `internal/launch/launch.go` 正常使用，本阶段保留不动。
+- **6C（模型审计确认鉴权/额度失败短路）**：在 [audit.go](../internal/verify/audit.go) 与 [audit_probes.go](../internal/verify/audit_probes.go) 区分确认鉴权失败（`AuthFailed`）与确认额度耗尽（复用 `provider.IsQuotaLikelyError`），仅在 Step 1 全部 5 路均确认为鉴权失败或额度耗尽（0 成功、0 超时/传输错、0 普通 429 限流、且已完成 Anthropic 头自适应切换）时跳过 Step 2 的 3 项重探针，并在 `AuditReport.SkippedProbes`、单条根因 `AuditFinding`、`AISummaryText` 与 GUI 沙箱画布（[app.js](../internal/gui/assets/app.js)、[i18n.js](../internal/gui/assets/i18n.js)）中明确标注未测项（未追加未经评审的费用提示文案）。在 [audit_test.go](../internal/verify/audit_test.go) 验证默认 OpenAI Responses 全 401 精确由 8 次降至 5 次、HTTP 402/403 额度耗尽降至 5 次，以及 Anthropic 头切换成功、连接断开、请求超时与普通 RPM 429 限流均不误跳过 Step 2。
+- **验证与回退**：Windows amd64 隔离环境 `gofmt -l .`、`git diff --check`、`go vet ./...`、Linux/macOS 交叉 vet 与全受影响包隔离单测通过；无新依赖、无 `Engine` 字段新增、无数据迁移。若需回退短路策略仅需还原 `internal/verify/audit*.go`；下一步推进[第七阶段 7A](#7-跨平台与底层实现)。
+
 ### 7. 跨平台与底层实现
 
 **先找一处可以等价替换的实现**：[底层审计](audit/2026-12-13-product-engineering-review.md#L143)指出部分 Windows 调用可对照 `go.mod` 已有的 `x/sys`。相似代码不一定语义相同，不能按文件长度决定替换。

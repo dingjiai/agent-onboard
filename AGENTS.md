@@ -11,7 +11,7 @@ Before modifying code, follow both repository-wide rule constitutions:
 
 | Area | Allowed Responsibility | Strictly Forbidden |
 |---|---|---|
-| **Inspect / Doctor** | Read-only environment detection, version/update checks, diagnostic bundle export | Writing user config files or mutating PATH |
+| **Inspect / Doctor** | Read-only environment detection, version/update checks, redacted doctor & JSON output | Writing user config files or mutating PATH |
 | **Install / Update / Uninstall** | Managing runtimes (`node`, `git`, `pwsh`), CLIs, Store apps, `state.json`, managed PATH | Reading/writing `~/.codex`, `~/.claude`, `~/.claude.json`; implicit self-copy of `agent-onboard.exe` |
 | **Configure / Official Login** | Offline verbatim config write, `.bak` backup/restore, `0600` profile vault, OAuth/API-key switching | Any HTTP request, URL rewriting (`/v1` add/strip), writing `CLAUDE_CODE_GIT_BASH_PATH`, installing runtimes |
 | **Active Probe (`⚡ 检测` / `verify`)** | Pure in-memory URL/auth probing, model discovery, minimal chat & 402/quota diagnosis | Writing config files or modifying installation state |

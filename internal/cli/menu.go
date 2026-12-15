@@ -138,7 +138,7 @@ func printModularMenu(ctx context.Context, eng *engine.Engine) {
 		{Key: "2", Title: i18n.T("检查升级", "Check Updates"), Desc: i18n.T("已装助手、运行依赖与工具本体", "Installed assistants, runtimes, and CLI tool")},
 		{Key: "3", Title: i18n.T("卸载程序", "Uninstall"), Desc: i18n.T("只卸载所选程序，保留配置和密钥", "Remove one program, keep configs and keys")},
 		{Key: "4", Title: i18n.T("账号配置", "Account Setup"), Desc: i18n.T("API Key / 官方登录 / 测连通", "API Key / Official Login / Test Connection"), SpaceBefore: true, Tier: accountTier},
-		{Key: "5", Title: i18n.T("环境体检", "Diagnostics"), Desc: i18n.T("设备状态 / 导出诊断包", "Device status / export diagnostic bundle"), Tier: ui.MenuTierMuted},
+		{Key: "5", Title: i18n.T("环境体检", "Diagnostics"), Desc: i18n.T("设备状态 / 详细体检", "Device status / detailed checks"), Tier: ui.MenuTierMuted},
 		{Key: "0", Title: i18n.T("退出", "Exit"), Tier: ui.MenuTierMuted},
 	}
 	eng.UI.Menu("agent-onboard", subtitle, items)
@@ -538,35 +538,23 @@ func runMenuInspect(ctx context.Context, eng *engine.Engine) (needPause bool, re
 	expanded := false
 	for {
 		canExpand := !expanded && len(summary.AdvancedItems) > 0
-		var (
-			prompt  string
-			allowed string
-		)
+		prompt := i18n.T("\n  [0/回车] 返回主菜单: ", "\n  [0/Enter] Back: ")
+		valid := "0"
 		if canExpand {
-			prompt = i18n.T("\n  [d] 展开高级详情  [b] 导出诊断包  [0/回车] 返回主菜单: ", "\n  [d] Expand details  [b] Export bundle  [0/Enter] Back: ")
-			allowed = "db0"
-		} else {
-			prompt = i18n.T("\n  [b] 导出诊断包  [0/回车] 返回主菜单: ", "\n  [b] Export bundle  [0/Enter] Back: ")
-			allowed = "b0"
+			prompt = i18n.T("\n  [d] 展开高级详情  [0/回车] 返回主菜单: ", "\n  [d] Expand details  [0/Enter] Back: ")
+			valid = "d0"
 		}
-		ch, rErr := eng.UI.PromptKey(prompt, allowed, true)
+		ch, rErr := eng.UI.PromptKey(prompt, valid, true)
 		if rErr != nil {
 			return false, rErr, nil
 		}
-		switch ch {
-		case 'd':
-			if canExpand {
-				expanded = true
-				eng.UI.ClearScreen()
-				eng.RenderDeviceSummary(summary, true)
-				continue
-			}
-		case 'b':
-			_, bErr := eng.RunDoctorWithOptions(ctx, engine.DoctorOptions{Bundle: true})
-			return true, nil, bErr
-		default:
-			return false, nil, nil
+		if canExpand && ch == 'd' {
+			expanded = true
+			eng.UI.ClearScreen()
+			eng.RenderDeviceSummary(summary, true)
+			continue
 		}
+		return false, nil, nil
 	}
 }
 

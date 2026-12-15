@@ -76,7 +76,7 @@ func newTestGUIServer(t *testing.T) (*Server, string, string) {
 		HTTPClient:    mockMirror.Client(),
 		ProxyOverride: &direct,
 		LookupEnvFn:   os.Getenv,
-		BundlePaths: &engine.BundlePathHooks{
+		WorkspacePaths: &engine.WorkspacePathHooks{
 			DesktopDirFn:  func() (string, error) { return filepath.Join(root, "Desktop"), nil },
 			UserHomeDirFn: func() (string, error) { return root, nil },
 		},
@@ -665,7 +665,7 @@ func TestGUIWorkspaceTestAndConfigureEndpoints(t *testing.T) {
 		},
 		HTTPClient:    mockAPI.Client(),
 		ProxyOverride: &direct,
-		BundlePaths: &engine.BundlePathHooks{
+		WorkspacePaths: &engine.WorkspacePathHooks{
 			DesktopDirFn: func() (string, error) { return desktopDir, nil },
 		},
 		DetectOpts: &detect.Options{
@@ -1351,24 +1351,12 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 		t.Fatalf("expected 400 for trailing JSON token, got %d: %s", code, raw)
 	}
 
-	// 2. /api/bundle returns bundle_path on success.
-	bundleDir := t.TempDir()
-	srv.eng.BundlePaths = &engine.BundlePathHooks{
-		DesktopDirFn:  func() (string, error) { return bundleDir, nil },
-		UserHomeDirFn: func() (string, error) { return bundleDir, nil },
-		CwdFn:         func() (string, error) { return bundleDir, nil },
-		TempDirFn:     func() string { return bundleDir },
+	// 2. Retired /api/bundle returns 404 and index.html omits btnBundle.
+	if codeBundle, rawBundle, _ := postRaw("/api/bundle", `{}`); codeBundle != http.StatusNotFound {
+		t.Fatalf("expected retired /api/bundle to return 404, got %d: %s", codeBundle, rawBundle)
 	}
-	codeBundle, rawBundle, bodyBundle := postRaw("/api/bundle", `{}`)
-	if codeBundle != http.StatusOK || bodyBundle["ok"] != true {
-		t.Fatalf("expected /api/bundle ok=true, got %d: %s", codeBundle, rawBundle)
-	}
-	bp, _ := bodyBundle["bundle_path"].(string)
-	if strings.TrimSpace(bp) == "" {
-		t.Fatalf("expected non-empty bundle_path from /api/bundle, got: %s", rawBundle)
-	}
-	if _, err := os.Stat(bp); err != nil {
-		t.Fatalf("expected bundle_path %q to exist on disk: %v", bp, err)
+	if strings.Contains(string(indexHTML), `id="btnBundle"`) {
+		t.Fatalf("index.html must not contain retired btnBundle button")
 	}
 
 	// 3. /api/shutdown returns 409 when an exclusive op is busy.
@@ -1385,7 +1373,7 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 
 	// 5. Once closing is set, new exclusive ops are rejected with 409.
 	srv.closing.Store(true)
-	codeClosing, rawClosing, _ := postRaw("/api/bundle", `{}`)
+	codeClosing, rawClosing, _ := postRaw("/api/workspace/dir", `{}`)
 	if codeClosing != http.StatusConflict {
 		t.Fatalf("expected 409 when server is closing, got %d: %s", codeClosing, rawClosing)
 	}
@@ -1626,7 +1614,7 @@ func TestGUIWorkspaceDirCustomFallbackAndReset(t *testing.T) {
 			"claude": filepath.Join(root, "claude"),
 		},
 		ProxyOverride: &direct,
-		BundlePaths: &engine.BundlePathHooks{
+		WorkspacePaths: &engine.WorkspacePathHooks{
 			DesktopDirFn: func() (string, error) { return desktopDir, nil },
 		},
 		DetectOpts: &detect.Options{

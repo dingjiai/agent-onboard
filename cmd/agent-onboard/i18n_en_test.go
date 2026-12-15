@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -314,9 +313,9 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 	}
 
 	// 12. Batch 1-3 EN Zero-Han regression: official login (prepare-only & not-installed UserError),
-	// and ExportDiagnosticBundle README.txt + [REDACTED] scrubbing.
+	// and doctor --json + secret redaction.
 	{
-		eng, _, _ := newEnglishTestEngine(t, "", false)
+		eng, out, _ := newEnglishTestEngine(t, "", false)
 
 		// Official login: not-installed error path (claude has no companion desktop app) & prepare-only conflict cleanup.
 		if _, err := eng.RunOfficialLogin(context.Background(), engine.OfficialLoginOptions{
@@ -350,60 +349,22 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 			_ = i
 		}
 
-		// ExportDiagnosticBundle: verify EN README.txt & [REDACTED] log scrubbing.
-		logsDir := filepath.Join(eng.AppHome, "logs")
-		if err := os.MkdirAll(logsDir, 0o755); err != nil {
-			t.Fatalf("mkdir logs: %v", err)
+		// Doctor JSON in EN mode: verify zero Han & zero secret leakage.
+		secretVal := "sk-doctor-en-secret-999999"
+		eng.UI.RegisterSecret(secretVal)
+		wsDir := t.TempDir()
+		eng.WorkspacePaths = &engine.WorkspacePathHooks{
+			DesktopDirFn:  func() (string, error) { return wsDir, nil },
+			UserHomeDirFn: func() (string, error) { return wsDir, nil },
 		}
-		secretVal := "sk-bundle-en-secret-999999"
-		if err := os.WriteFile(filepath.Join(logsDir, "run-test.jsonl"), []byte(`{"msg":"Authorization: Bearer `+secretVal+`"}`+"\n"), 0o600); err != nil {
-			t.Fatalf("write test log: %v", err)
+		out.Reset()
+		if _, err := eng.RunDoctorWithOptions(context.Background(), engine.DoctorOptions{JSON: true}); err != nil {
+			t.Fatalf("RunDoctorWithOptions(JSON) EN failed: %v", err)
 		}
-		bundleOut := filepath.Join(t.TempDir(), "diag-en.zip")
-		eng.BundlePaths = &engine.BundlePathHooks{
-			DesktopDirFn:  func() (string, error) { return filepath.Dir(bundleOut), nil },
-			UserHomeDirFn: func() (string, error) { return filepath.Dir(bundleOut), nil },
-			CwdFn:         func() (string, error) { return filepath.Dir(bundleOut), nil },
-			TempDirFn:     func() string { return filepath.Dir(bundleOut) },
-		}
-		gotBundle, err := eng.ExportDiagnosticBundle(context.Background(), engine.DoctorOptions{BundleOut: bundleOut})
-		if err != nil {
-			t.Fatalf("ExportDiagnosticBundle EN failed: %v", err)
-		}
-		zr, err := zip.OpenReader(gotBundle)
-		if err != nil {
-			t.Fatalf("open diagnostic bundle zip: %v", err)
-		}
-		defer zr.Close()
-		var sawReadme, sawLog bool
-		for _, f := range zr.File {
-			rc, err := f.Open()
-			if err != nil {
-				t.Fatalf("open zip entry %s: %v", f.Name, err)
-			}
-			raw, err := io.ReadAll(rc)
-			_ = rc.Close()
-			if err != nil {
-				t.Fatalf("read zip entry %s: %v", f.Name, err)
-			}
-			content := string(raw)
-			if strings.Contains(content, secretVal) {
-				t.Fatalf("bundle entry %s leaked secret %q", f.Name, secretVal)
-			}
-			if f.Name == "README.txt" {
-				sawReadme = true
-				assertNoHan(t, "EN bundle README.txt", content)
-			}
-			if strings.HasSuffix(f.Name, "run-test.jsonl") {
-				sawLog = true
-				assertNoHan(t, "EN bundle run-test.jsonl", content)
-				if !strings.Contains(content, "[REDACTED]") {
-					t.Fatalf("expected [REDACTED] in EN bundle log, got:\n%s", content)
-				}
-			}
-		}
-		if !sawReadme || !sawLog {
-			t.Fatalf("expected README.txt (%v) and run-test.jsonl (%v) in EN diagnostic bundle", sawReadme, sawLog)
+		docJSON := out.String()
+		assertNoHan(t, "EN doctor --json", docJSON)
+		if strings.Contains(docJSON, secretVal) {
+			t.Fatalf("EN doctor --json leaked secret %q", secretVal)
 		}
 	}
 

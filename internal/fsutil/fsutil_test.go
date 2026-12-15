@@ -264,3 +264,102 @@ func TestRemoveFilePreservingSymlink(t *testing.T) {
 		t.Fatalf("RemoveFilePreservingSymlink dangling symlink: %v", err)
 	}
 }
+
+func TestResolveWorkspaceDirRedirectedCustomNoDesktopAndReset(t *testing.T) {
+	root := t.TempDir()
+	oneDriveDesktop := filepath.Join(root, "OneDrive", "Desktop")
+	if err := os.MkdirAll(oneDriveDesktop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	homeNoDesktop := filepath.Join(root, "home-no-desktop")
+	if err := os.MkdirAll(homeNoDesktop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	homeWithDesktop := filepath.Join(root, "home-with-desktop")
+	if err := os.MkdirAll(filepath.Join(homeWithDesktop, "Desktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	customDir := filepath.Join(root, "projects", "my-repo")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	desktopOK := func() (string, error) { return oneDriveDesktop, nil }
+	desktopErr := func() (string, error) { return "", errors.New("no desktop") }
+	homeNoDeskFn := func() (string, error) { return homeNoDesktop, nil }
+	homeWithDeskFn := func() (string, error) { return homeWithDesktop, nil }
+
+	// 1. Redirected desktop (e.g. OneDrive Desktop).
+	got, custom, err := ResolveEffectiveWorkspaceDir("", desktopOK, homeNoDeskFn)
+	want := filepath.Join(oneDriveDesktop, DefaultWorkspaceFolderName)
+	if err != nil || custom || got != want {
+		t.Fatalf("redirected desktop = (%q, %v, %v), want (%q, false, nil)", got, custom, err, want)
+	}
+
+	// 2. Existing custom directory overrides default.
+	got, custom, err = ResolveEffectiveWorkspaceDir(customDir, desktopOK, homeNoDeskFn)
+	if err != nil || !custom || got != customDir {
+		t.Fatalf("custom dir = (%q, %v, %v), want (%q, true, nil)", got, custom, err, customDir)
+	}
+
+	// 3. Deleted custom directory falls back to default.
+	if err := os.RemoveAll(customDir); err != nil {
+		t.Fatal(err)
+	}
+	got, custom, err = ResolveEffectiveWorkspaceDir(customDir, desktopOK, homeNoDeskFn)
+	if err != nil || custom || got != want {
+		t.Fatalf("deleted custom fallback = (%q, %v, %v), want (%q, false, nil)", got, custom, err, want)
+	}
+
+	// 4. No Desktop directory on disk -> falls back to Home/AI-Workspace.
+	got, custom, err = ResolveEffectiveWorkspaceDir("", desktopErr, homeNoDeskFn)
+	wantHome := filepath.Join(homeNoDesktop, DefaultWorkspaceFolderName)
+	if err != nil || custom || got != wantHome {
+		t.Fatalf("no desktop fallback = (%q, %v, %v), want (%q, false, nil)", got, custom, err, wantHome)
+	}
+
+	// 5. Home with existing Desktop directory -> uses Home/Desktop/AI-Workspace.
+	got, custom, err = ResolveEffectiveWorkspaceDir("", nil, homeWithDeskFn)
+	wantHomeDesk := filepath.Join(homeWithDesktop, "Desktop", DefaultWorkspaceFolderName)
+	if err != nil || custom || got != wantHomeDesk {
+		t.Fatalf("home with desktop = (%q, %v, %v), want (%q, false, nil)", got, custom, err, wantHomeDesk)
+	}
+}
+
+func TestResolveXDGDesktopDirQuotesHomeExpansionAndUserDirsFile(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	cfgDir := filepath.Join(root, "xdg-config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "user-dirs.dirs"), []byte("# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\nXDG_DESKTOP_DIR=\"$HOME/桌面\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Quoted $HOME in XDG_DESKTOP_DIR env var.
+	if got, want := resolveXDGDesktopDir(home, `"$HOME/桌面"`, cfgDir), filepath.Join(home, "桌面"); got != want {
+		t.Fatalf("quoted $HOME = %q, want %q", got, want)
+	}
+	// 2. ${HOME} and ~ expansion.
+	if got, want := resolveXDGDesktopDir(home, `${HOME}/MyDesktop`, cfgDir), filepath.Join(home, "MyDesktop"); got != want {
+		t.Fatalf("${HOME} = %q, want %q", got, want)
+	}
+	if got, want := resolveXDGDesktopDir(home, `'~/Desk'`, cfgDir), filepath.Join(home, "Desk"); got != want {
+		t.Fatalf("tilde = %q, want %q", got, want)
+	}
+	// 3. Unquoted absolute path.
+	absDesk := filepath.Join(root, "custom-desktop")
+	if got := resolveXDGDesktopDir(home, absDesk, cfgDir); got != absDesk {
+		t.Fatalf("absolute path = %q, want %q", got, absDesk)
+	}
+	// 4. Falls back to XDG_CONFIG_HOME/user-dirs.dirs when env var is empty.
+	if got, want := resolveXDGDesktopDir(home, "", cfgDir), filepath.Join(home, "桌面"); got != want {
+		t.Fatalf("user-dirs.dirs = %q, want %q", got, want)
+	}
+	// 5. Falls back to home/Desktop when neither env nor user-dirs.dirs defines XDG_DESKTOP_DIR.
+	emptyCfg := filepath.Join(root, "empty-cfg")
+	if got, want := resolveXDGDesktopDir(home, "", emptyCfg), filepath.Join(home, "Desktop"); got != want {
+		t.Fatalf("default home/Desktop = %q, want %q", got, want)
+	}
+}

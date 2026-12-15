@@ -15,7 +15,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/diagbundle"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -24,7 +24,7 @@ import (
 )
 
 // DefaultWorkspaceFolderName is the dedicated novice coding workspace folder created on Desktop.
-const DefaultWorkspaceFolderName = "AI-Workspace"
+const DefaultWorkspaceFolderName = fsutil.DefaultWorkspaceFolderName
 
 // WorkspaceLaunchRequest describes a request to create/open a workspace folder and spawn
 // a fresh terminal session running the selected AI coding agent.
@@ -196,46 +196,19 @@ func (r *Runner) lookupAgent(id string) (agent.Adapter, error) {
 
 // ResolveDefaultWorkspaceDir resolves Desktop/AI-Workspace (or Home/AI-Workspace fallback).
 func (r *Runner) ResolveDefaultWorkspaceDir() (string, error) {
-	if r.DesktopDirFn != nil {
-		if d, err := r.DesktopDirFn(); err == nil && strings.TrimSpace(d) != "" {
-			return filepath.Join(filepath.Clean(strings.TrimSpace(d)), DefaultWorkspaceFolderName), nil
-		}
-	}
-	if r.UserHomeDirFn != nil {
-		if h, err := r.UserHomeDirFn(); err == nil && strings.TrimSpace(h) != "" {
-			return filepath.Join(filepath.Clean(strings.TrimSpace(h)), "Desktop", DefaultWorkspaceFolderName), nil
-		}
-	}
-	if desktop, err := diagbundle.DefaultDesktopDir(); err == nil && strings.TrimSpace(desktop) != "" {
-		if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
-			return filepath.Join(filepath.Clean(desktop), DefaultWorkspaceFolderName), nil
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New(i18n.T("无法解析当前用户主目录", "failed to resolve user home directory"))
-	}
-	desktop := filepath.Join(filepath.Clean(home), "Desktop")
-	if info, statErr := os.Stat(desktop); statErr == nil && info.IsDir() {
-		return filepath.Join(desktop, DefaultWorkspaceFolderName), nil
-	}
-	return filepath.Join(filepath.Clean(home), DefaultWorkspaceFolderName), nil
+	return fsutil.ResolveDefaultWorkspaceDir(r.DesktopDirFn, r.UserHomeDirFn)
 }
 
 // ResolveEffectiveWorkspaceDir returns the user's custom workspace directory from state.json
 // if it still exists on disk as a directory; otherwise it falls back to ResolveDefaultWorkspaceDir.
 func (r *Runner) ResolveEffectiveWorkspaceDir() (string, bool, error) {
+	var custom string
 	if strings.TrimSpace(r.AppHome) != "" {
-		if st, err := state.LoadReadOnly(r.AppHome, ""); err == nil && st != nil {
-			if custom := strings.TrimSpace(st.WorkspaceDir); custom != "" {
-				if info, statErr := os.Stat(custom); statErr == nil && info.IsDir() {
-					return filepath.Clean(custom), true, nil
-				}
-			}
+		if st, _ := state.LoadReadOnly(r.AppHome, ""); st != nil {
+			custom = st.WorkspaceDir
 		}
 	}
-	defDir, err := r.ResolveDefaultWorkspaceDir()
-	return defDir, false, err
+	return fsutil.ResolveEffectiveWorkspaceDir(custom, r.DesktopDirFn, r.UserHomeDirFn)
 }
 
 // BuildWorkspaceEnv synthesizes a clean child environment block with newly managed

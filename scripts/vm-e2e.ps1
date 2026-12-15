@@ -853,36 +853,6 @@ function Assert-PrivateAcl([string]$FilePath) {
     Write-Output "[ACL-OK] $FilePath (Protected=$($acl.AreAccessRulesProtected), Rules=$($acl.Access.Count), UserSID=$currentUserSid)"
 }
 
-function Assert-CleanBundle([string]$ZipPath, [string[]]$ForbiddenSubstrings) {
-    if (-not (Test-Path $ZipPath)) { throw "诊断包未生成：$ZipPath" }
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
-    try {
-        $names = @($zip.Entries | ForEach-Object { $_.FullName })
-        Write-Output ("[BUNDLE] " + $ZipPath + " entries=" + ($names -join ', '))
-        if ($names -notcontains 'doctor.json') { throw "诊断包缺少 doctor.json！" }
-        if ($names -notcontains 'README.txt') { throw "诊断包缺少 README.txt！" }
-        $deniedFilePattern = '(^|/)(auth\.json|config\.toml|settings\.json|settings\.local\.json|\.claude\.json|\.credentials\.json)$'
-        foreach ($entry in $zip.Entries) {
-            if ($entry.FullName -match $deniedFilePattern) {
-                throw "诊断包泄露了敏感配置文件：$($entry.FullName)"
-            }
-            $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
-            try {
-                $content = $sr.ReadToEnd()
-            } finally {
-                $sr.Dispose()
-            }
-            foreach ($secret in $ForbiddenSubstrings) {
-                if ($secret -and $content.Contains($secret)) {
-                    throw "诊断包 $($entry.FullName) 泄露了敏感凭证！"
-                }
-            }
-        }
-    } finally {
-        $zip.Dispose()
-    }
-}
-
 Write-Output ">>> STEP 0: WHOAMI, NON-ADMIN & CLEAN BASELINE CHECK"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Output "User=$env:USERNAME IsAdmin=$isAdmin"
@@ -890,7 +860,7 @@ if ($isAdmin) { throw "测试账号不应该是管理员！" }
 
 $spyProc = $null
 try {
-    Write-Output ">>> STEP 1: CLEAN DOCTOR / DOCTOR --JSON / DOCTOR --BUNDLE"
+    Write-Output ">>> STEP 1: CLEAN DOCTOR / DOCTOR --JSON"
     $docOut = (& $exe doctor) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "clean doctor 失败：$docOut" }
     if ($docOut -notmatch 'Codex CLI' -or $docOut -notmatch 'Claude Code CLI') {
@@ -904,11 +874,6 @@ try {
     if ($docObj.report.agents.'codex-cli'.agent_id -ne 'codex-cli' -or $docObj.report.agents.'claude-cli'.agent_id -ne 'claude-cli') {
         throw "doctor --json 缺少 codex-cli/claude-cli 节点：$docJsonRaw"
     }
-
-    $cleanZip = "$aoDir\clean-bundle.zip"
-    $bundleOut = (& $exe doctor --bundle --bundle-out $cleanZip) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "clean doctor --bundle 失败：$bundleOut" }
-    Assert-CleanBundle -ZipPath $cleanZip -ForbiddenSubstrings @('sk-codex-multi', 'sk-ant-multi')
 
     Write-Output ">>> STEP 2: INSTALL & CONFIGURE CODEX CLI (PORTABLE NODE + UNELEVATED SANDBOX)"
     $codexInstOut = (& $exe install --agent codex) -join "`n"
@@ -1018,16 +983,17 @@ try {
         throw "verify --agent claude 失败：$verifyClaudeOut"
     }
 
-    # Verify doctor --bundle after BOTH agents are configured leaks zero keys/config files
-    $configuredZip = "$aoDir\configured-bundle.zip"
-    $bundleCfgOut = (& $exe doctor --bundle --bundle-out $configuredZip) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "configured doctor --bundle 失败：$bundleCfgOut" }
-    Assert-CleanBundle -ZipPath $configuredZip -ForbiddenSubstrings @($codexKey, $claudeKey)
+    # Verify doctor --json after BOTH agents are configured leaks zero keys
+    $docCfgJson = (& $exe doctor --json) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "configured doctor --json 失败：$docCfgJson" }
+    if ($docCfgJson.Contains($codexKey) -or $docCfgJson.Contains($claudeKey)) {
+        throw "configured doctor --json 泄露了敏感凭证！"
+    }
 
     $spyText = Get-Content $spyLog -Raw
     if ($spyText -notmatch 'GET /v1/models anthVer=2023-06-01 auth=Bearer MATCHED_CLAUDE_KEY x-api-key=-') { throw "Spy 未记录 Claude GET /v1/models Bearer 探测：$spyText" }
     if ($spyText -notmatch 'POST /v1/messages anthVer=2023-06-01 auth=Bearer MATCHED_CLAUDE_KEY x-api-key=-') { throw "Spy 未记录 Claude POST /v1/messages Bearer 验活：$spyText" }
-    Write-Output "[OK] Claude Code install (shared Node) + configure + verify + redacted bundle passed."
+    Write-Output "[OK] Claude Code install (shared Node) + configure + verify + redacted doctor --json passed."
 
     Write-Output ">>> STEP 4: AMBIGUOUS UNINSTALL FAIL-CLOSED"
     $beforePath = [Environment]::GetEnvironmentVariable('Path', 'User')

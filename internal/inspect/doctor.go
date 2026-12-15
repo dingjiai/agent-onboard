@@ -13,7 +13,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
-	"github.com/dingjiai/agent-onboard/internal/diagbundle"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
@@ -24,25 +23,16 @@ import (
 )
 
 type doctorJSONEnvelope struct {
-	SchemaVersion  int            `json:"schema_version"`
-	Version        string         `json:"version"`
-	Report         *detect.Report `json:"report"`
-	BundlePath     string         `json:"bundle_path,omitempty"`
-	BundleWarnings []string       `json:"bundle_warnings,omitempty"`
+	SchemaVersion int            `json:"schema_version"`
+	Version       string         `json:"version"`
+	Report        *detect.Report `json:"report"`
 }
 
 // RunDoctorWithOptions executes strictly read-only environment diagnostics in human-readable
-// or pure JSON mode (`schema_version: 3`), optionally exporting a redacted diagnostic ZIP bundle.
+// or pure JSON mode (`schema_version: 3`).
 func (r *Runner) RunDoctorWithOptions(ctx context.Context, opts DoctorOptions) (*detect.Report, error) {
-	rep, _, _, err := r.RunDoctorInternal(ctx, opts)
+	rep, _, err := r.RunDoctorInternal(ctx, opts)
 	return rep, err
-}
-
-// ExportDiagnosticBundle runs read-only diagnostics with bundle export enabled and returns the ZIP path.
-func (r *Runner) ExportDiagnosticBundle(ctx context.Context, opts DoctorOptions) (string, error) {
-	opts.Bundle = true
-	_, _, bundlePath, err := r.RunDoctorInternal(ctx, opts)
-	return bundlePath, err
 }
 
 func (r *Runner) resolvePrimaryDoctorTargetHome(targetAdapter agent.Adapter) string {
@@ -89,7 +79,7 @@ func (r *Runner) RunInstallPreflight(ctx context.Context, agentID string) (*dete
 			Cause: i18n.T("安装预检必须指定明确的目标程序。", "Install preflight requires an explicit target component."),
 		}
 	}
-	rep, dets, _, err := r.runDoctorInternal(ctx, DoctorOptions{Agent: trimmed}, true)
+	rep, dets, err := r.runDoctorInternal(ctx, DoctorOptions{Agent: trimmed}, true)
 	return rep, dets, err
 }
 
@@ -365,15 +355,15 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 	return rep, agentDets, probes, targetAdapter, nil
 }
 
-// RunDoctorInternal executes doctor collection, optional bundle export, rendering, and blocking checks.
-func (r *Runner) RunDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, string, error) {
+// RunDoctorInternal executes doctor collection, rendering, and blocking checks.
+func (r *Runner) RunDoctorInternal(ctx context.Context, opts DoctorOptions) (*detect.Report, map[string]*agent.DetectResult, error) {
 	return r.runDoctorInternal(ctx, opts, false)
 }
 
-func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, preflight bool) (*detect.Report, map[string]*agent.DetectResult, string, error) {
-	rep, agentDets, _, targetAdapter, err := r.collectDoctor(ctx, opts, preflight)
+func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, preflight bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+	rep, agentDets, _, _, err := r.collectDoctor(ctx, opts, preflight)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 
 	env := doctorJSONEnvelope{
@@ -411,61 +401,17 @@ func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, pref
 		}
 	}
 
-	bundleOut := strings.TrimSpace(opts.BundleOut)
-	if opts.Bundle || bundleOut != "" {
-		if r.UI.Logger != nil {
-			_ = r.UI.Logger.Sync()
-		}
-		agentHomes, deniedFiles, excludedDirs := r.collectBundleSecurityRules(targetAdapter)
-		var hooks BundlePathHooks
-		if r.BundlePaths != nil {
-			hooks = *r.BundlePaths
-		}
-		bundleRes, bundleErr := diagbundle.Create(diagbundle.Options{
-			AppHome: r.AppHome, CodexHome: agent.ResolveConfigHomeOverride(r.AgentHomes, r.AgentHomeRoot, "codex"),
-			AgentHomes: agentHomes, ExtraDeniedFiles: deniedFiles, ExtraExcludedDirs: excludedDirs,
-			Version: r.Version, Report: env, OutputPath: bundleOut, Secrets: r.UI.Secrets(),
-			NowFn: r.NowFn, DesktopDirFn: hooks.DesktopDirFn, UserHomeDirFn: hooks.UserHomeDirFn,
-			CwdFn: hooks.CwdFn, TempDirFn: hooks.TempDirFn,
-		})
-		if bundleErr != nil {
-			var ue *ui.UserError
-			if errors.As(bundleErr, &ue) {
-				return rep, agentDets, "", bundleErr
-			}
-			return rep, agentDets, "", &ui.UserError{
-				Title: i18n.T("导出脱敏诊断包失败", "Failed to export diagnostic bundle"),
-				Cause: bundleErr.Error(),
-				Fix:   []string{i18n.T("请检查目标路径是否可写，或通过 --bundle-out 指定其他可写目录。", "Check write permissions for the target path, or specify another directory via --bundle-out.")},
-				Err:   bundleErr,
-			}
-		}
-		env.BundlePath = bundleRes.Path
-		env.BundleWarnings = bundleRes.Warnings
-		if !opts.JSON {
-			r.UI.OK(i18n.T("已导出脱敏诊断包：", "Exported redacted diagnostic bundle: ") + bundleRes.Path)
-			if len(bundleRes.TruncatedLogs) > 0 {
-				r.UI.Info(i18n.Tf("提示：以下较长日志已仅保留尾部最新内容：%s", "Note: large logs were truncated to recent tail lines: %s", strings.Join(bundleRes.TruncatedLogs, i18n.T("、", ", "))))
-			}
-			for _, w := range bundleRes.Warnings {
-				if trimmed := strings.TrimSpace(w); trimmed != "" {
-					r.UI.Warn(trimmed)
-				}
-			}
-		}
-	}
-
 	if opts.JSON {
 		raw, err := json.Marshal(env)
 		if err != nil {
-			return rep, agentDets, env.BundlePath, err
+			return rep, agentDets, err
 		}
 		scrubbed, _, err := redact.ScrubJSONBytes(raw, true, r.UI.Secrets()...)
 		if err != nil {
-			return rep, agentDets, env.BundlePath, err
+			return rep, agentDets, err
 		}
 		if _, err := r.UI.Out.Write(scrubbed); err != nil {
-			return rep, agentDets, env.BundlePath, err
+			return rep, agentDets, err
 		}
 	}
 
@@ -483,49 +429,14 @@ func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, pref
 				}
 			}
 		}
-		title := i18n.T("当前电脑环境暂不满足自动安装条件，已安全退出", "Environment does not meet auto-install requirements")
-		if env.BundlePath != "" {
-			title = i18n.Tf("当前电脑环境暂不满足自动安装条件，已安全退出（脱敏诊断包已成功生成：%s）", "Environment does not meet auto-install requirements (diagnostic bundle saved to %s)", env.BundlePath)
-		}
-		return rep, agentDets, env.BundlePath, &ui.UserError{
-			Title: title, Cause: strings.Join(causes, i18n.T("；", "; ")), Fix: fixes,
+		return rep, agentDets, &ui.UserError{
+			Title:  i18n.T("当前电脑环境暂不满足自动安装条件，已安全退出", "Environment does not meet auto-install requirements"),
+			Cause:  strings.Join(causes, i18n.T("；", "; ")),
+			Fix:    fixes,
 			DocURL: "https://github.com/dingjiai/agent-onboard#v1-scope-windows", ExitCode: ui.ExitEnvBlocked,
 		}
 	}
-	return rep, agentDets, env.BundlePath, nil
-}
-
-func (r *Runner) collectBundleSecurityRules(targetAdapter agent.Adapter) (homes, deniedFiles, excludedDirs []string) {
-	seenHome, seenDenied, seenExcluded := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
-	addUnique := func(dst *[]string, seen map[string]struct{}, val string) {
-		if trimmed := strings.TrimSpace(val); trimmed != "" {
-			key := strings.ToLower(trimmed)
-			if _, dup := seen[key]; !dup {
-				seen[key] = struct{}{}
-				*dst = append(*dst, trimmed)
-			}
-		}
-	}
-	for _, a := range r.registry().List() {
-		meta := a.Meta()
-		for _, f := range meta.SensitiveFileNames {
-			addUnique(&deniedFiles, seenDenied, f)
-		}
-		for _, d := range meta.ExcludedDirNames {
-			addUnique(&excludedDirs, seenExcluded, d)
-		}
-		if targetAdapter != nil && targetAdapter.Meta().ID != meta.ID {
-			if override := agent.ResolveConfigHomeOverride(r.AgentHomes, r.AgentHomeRoot, meta.ID); override != "" {
-				addUnique(&homes, seenHome, override)
-			}
-			continue
-		}
-		deps := r.agentRuntimeDeps(a, nil, nil, r.resolvedTargetOS(nil), nil, false)
-		if home, err := a.ConfigHome(deps); err == nil {
-			addUnique(&homes, seenHome, home)
-		}
-	}
-	return homes, deniedFiles, excludedDirs
+	return rep, agentDets, nil
 }
 
 // SelectDoctorFixes orders doctor fix suggestions with blocking failures first.

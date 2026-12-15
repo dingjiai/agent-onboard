@@ -124,8 +124,6 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 	claudeHome := filepath.Join(root, "claude-home")
 	desktopDir := filepath.Join(root, "desktop")
 	userHomeDir := filepath.Join(root, "user-home")
-	cwdDir := filepath.Join(root, "cwd")
-	tempDir := filepath.Join(root, "temp")
 
 	fakeExeDir := filepath.Join(root, "exe")
 	if err := os.MkdirAll(fakeExeDir, 0o755); err != nil {
@@ -171,11 +169,9 @@ func testEngineBuilder(t testing.TB, opts ...func(*Engine)) *Engine {
 			return detect.AppxPackageInfo{}, false
 		},
 		ExePathFn: func() (string, error) { return fakeExe, nil },
-		BundlePaths: &BundlePathHooks{
+		WorkspacePaths: &WorkspacePathHooks{
 			DesktopDirFn:  func() (string, error) { return desktopDir, nil },
 			UserHomeDirFn: func() (string, error) { return userHomeDir, nil },
-			CwdFn:         func() (string, error) { return cwdDir, nil },
-			TempDirFn:     func() string { return tempDir },
 		},
 	}
 

@@ -202,25 +202,22 @@ func TestRunDoctorJSONOutputIsPureValidJSON(t *testing.T) {
 	}
 }
 
-func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
+func TestRunDoctorJSONAndBlockingZeroTrace(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	secret := "sk-bundle-engine-secret-9988776655"
+	secret := "sk-doctor-engine-secret-9988776655"
 	fixedNow := func() time.Time { return time.Date(2026, 12, 7, 15, 30, 0, 0, time.UTC) }
 
-	newEnv := func(t *testing.T, osInfo detect.OSInfo) (*Engine, *bytes.Buffer, *bytes.Buffer, string) {
+	newEnv := func(t *testing.T, osInfo detect.OSInfo) (*Engine, *bytes.Buffer, *bytes.Buffer) {
 		t.Helper()
 		appHome := t.TempDir()
 		codexHome := t.TempDir()
 		desktopDir := t.TempDir()
 		fakeHome := t.TempDir()
-		fakeCwd := t.TempDir()
-		fakeTemp := t.TempDir()
 
-		// Seed state.json, diag log, and sensitive auth.json/config.toml (must NEVER enter zip).
 		st := state.New("0.2.0-test")
 		st.MarkStep("doctor")
 		if err := state.Save(appHome, st); err != nil {
@@ -254,10 +251,8 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 			e.NpmRegistry = srv.URL
 			e.ProxyOverride = &direct
 			e.NowFn = fixedNow
-			e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
-			e.BundlePaths.UserHomeDirFn = func() (string, error) { return fakeHome, nil }
-			e.BundlePaths.CwdFn = func() (string, error) { return fakeCwd, nil }
-			e.BundlePaths.TempDirFn = func() string { return fakeTemp }
+			e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+			e.WorkspacePaths.UserHomeDirFn = func() (string, error) { return fakeHome, nil }
 			e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
 			e.DetectOpts = &detect.Options{
 				MirrorCheckURL: srv.URL,
@@ -267,105 +262,49 @@ func TestRunDoctorBundleJSONAndBlockingZeroTrace(t *testing.T) {
 				LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "ok", "v22.14.0", true },
 			}
 		})
-		return eng, &out, &errOut, desktopDir
+		return eng, &out, &errOut
 	}
 
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 
-	// 1. Text mode `doctor --bundle` writes zip into injected Desktop dir with valid doctor.json and no secrets.
-	eng1, out1, _, desktop1 := newEnv(t, win11)
-	if _, err := eng1.RunDoctorWithOptions(context.Background(), DoctorOptions{Bundle: true}); err != nil {
-		t.Fatalf("doctor --bundle failed: %v", err)
+	// 1. Healthy `doctor --json` outputs pure valid JSON with zero secret leakage.
+	eng1, out1, _ := newEnv(t, win11)
+	if _, err := eng1.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
+		t.Fatalf("doctor --json failed: %v", err)
 	}
-	wantZip1 := filepath.Join(desktop1, "agent-onboard-diag-20261207-153000.zip")
-	if !strings.Contains(out1.String(), "已导出脱敏诊断包："+wantZip1) {
-		t.Fatalf("expected bundle OK path %q in stdout:\n%s", wantZip1, out1.String())
+	raw1 := strings.TrimSpace(out1.String())
+	if !strings.HasPrefix(raw1, "{") || !strings.HasSuffix(raw1, "}") {
+		t.Fatalf("stdout must be pure JSON, got:\n%s", raw1)
 	}
-	files1 := inspectBundleZip(t, wantZip1)
-	if _, ok := files1["doctor.json"]; !ok {
-		t.Fatalf("missing doctor.json in bundle")
+	if strings.Contains(raw1, secret) {
+		t.Fatalf("doctor --json leaked secret!")
 	}
-	if _, ok := files1["auth.json"]; ok {
-		t.Fatalf("auth.json must NEVER be included in bundle")
+	var env1 struct {
+		SchemaVersion int           `json:"schema_version"`
+		Version       string        `json:"version"`
+		Report        detect.Report `json:"report"`
 	}
-	if _, ok := files1["config.toml"]; ok {
-		t.Fatalf("config.toml must NEVER be included in bundle")
+	if err := json.Unmarshal([]byte(raw1), &env1); err != nil {
+		t.Fatalf("parse doctor --json stdout: %v\nraw:\n%s", err, raw1)
 	}
-	for name, content := range files1 {
-		if strings.Contains(string(content), secret) {
-			t.Fatalf("bundle entry %s leaked secret!", name)
-		}
-	}
-	var docParsed map[string]any
-	if err := json.Unmarshal(files1["doctor.json"], &docParsed); err != nil {
-		t.Fatalf("doctor.json inside zip is not valid JSON: %v", err)
+	if env1.SchemaVersion != 3 {
+		t.Fatalf("schema_version = %d, want 3", env1.SchemaVersion)
 	}
 
-	// 2. Combined `doctor --json --bundle` keeps stdout 100% pure JSON including bundle_path.
-	eng2, out2, _, desktop2 := newEnv(t, win11)
-	if _, err := eng2.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, Bundle: true}); err != nil {
-		t.Fatalf("doctor --json --bundle failed: %v", err)
-	}
-	raw2 := strings.TrimSpace(out2.String())
-	if !strings.HasPrefix(raw2, "{") || !strings.HasSuffix(raw2, "}") {
-		t.Fatalf("stdout must be pure JSON, got:\n%s", raw2)
-	}
-	var env2 struct {
-		SchemaVersion  int           `json:"schema_version"`
-		Version        string        `json:"version"`
-		Report         detect.Report `json:"report"`
-		BundlePath     string        `json:"bundle_path"`
-		BundleWarnings []string      `json:"bundle_warnings"`
-	}
-	if err := json.Unmarshal([]byte(raw2), &env2); err != nil {
-		t.Fatalf("parse doctor --json --bundle stdout: %v\nraw:\n%s", err, raw2)
-	}
-	wantZip2 := filepath.Join(desktop2, "agent-onboard-diag-20261207-153000.zip")
-	if env2.BundlePath != wantZip2 {
-		t.Fatalf("bundle_path = %q, want %q", env2.BundlePath, wantZip2)
-	}
-	files2 := inspectBundleZip(t, env2.BundlePath)
-	if _, ok := files2["doctor.json"]; !ok {
-		t.Fatalf("missing doctor.json in --json --bundle zip")
-	}
-
-	// 3. Blocking failure environment STILL emits the diagnostic bundle before returning ExitEnvBlocked!
+	// 2. Blocking failure with --json still emits pure valid JSON AND returns ExitEnvBlocked.
 	badOS := detect.OSInfo{GOOS: "windows", GOARCH: "386", Display: "Windows 7", Supported: false, Reason: "系统版本过旧"}
-	eng3, out3, _, desktop3 := newEnv(t, badOS)
-	_, err3 := eng3.RunDoctorWithOptions(context.Background(), DoctorOptions{Bundle: true})
-	if err3 == nil || ui.ErrorExitCode(err3) != ui.ExitEnvBlocked {
-		t.Fatalf("expected ExitEnvBlocked, got %v", err3)
+	eng2, out2, _ := newEnv(t, badOS)
+	_, err2 := eng2.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true})
+	if err2 == nil || ui.ErrorExitCode(err2) != ui.ExitEnvBlocked {
+		t.Fatalf("expected ExitEnvBlocked in --json, got %v", err2)
 	}
-	wantZip3 := filepath.Join(desktop3, "agent-onboard-diag-20261207-153000.zip")
-	if _, statErr := os.Stat(wantZip3); statErr != nil {
-		t.Fatalf("expected bundle created even on blocking failure: %v", statErr)
-	}
-	if !strings.Contains(out3.String(), "已导出脱敏诊断包："+wantZip3) {
-		t.Fatalf("expected bundle path printed before ExitEnvBlocked:\n%s", out3.String())
-	}
-
-	// 4. Blocking failure with BOTH --json and --bundle emits pure JSON with bundle_path AND returns ExitEnvBlocked!
-	eng4, out4, _, _ := newEnv(t, badOS)
-	customOut4 := filepath.Join(t.TempDir(), "broken-diag.zip")
-	_, err4 := eng4.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, BundleOut: customOut4})
-	if err4 == nil || ui.ErrorExitCode(err4) != ui.ExitEnvBlocked {
-		t.Fatalf("expected ExitEnvBlocked in --json --bundle-out, got %v", err4)
-	}
-	var env4 struct {
-		BundlePath string `json:"bundle_path"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out4.String())), &env4); err != nil {
-		t.Fatalf("expected pure valid JSON on blocking --json --bundle-out: %v\nraw:\n%s", err, out4.String())
-	}
-	if env4.BundlePath != customOut4 {
-		t.Fatalf("bundle_path = %q, want %q", env4.BundlePath, customOut4)
-	}
-	if _, statErr := os.Stat(customOut4); statErr != nil {
-		t.Fatalf("expected custom bundle zip created on disk: %v", statErr)
+	var env2 map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out2.String())), &env2); err != nil {
+		t.Fatalf("expected pure valid JSON on blocking --json: %v\nraw:\n%s", err, out2.String())
 	}
 }
 
-func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
+func TestMultiAgentDoctorJSONZeroLeak(t *testing.T) {
 	codexSecret := "sk-multi-codex-secret-1111222233"
 	claudeSecret := "sk-multi-claude-secret-4444555566"
 
@@ -398,11 +337,8 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Seed extra Claude sensitive files that must NEVER enter the diagnostic ZIP.
 	_ = os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"token":"`+claudeSecret+`"}`), 0o600)
 
-	// doctor --json --bundle includes Report.Agents["codex"] & ["claude"], keeps top-level Codex fields,
-	// and leaks ZERO secrets or sensitive files into the ZIP archive.
 	var outDoc, errDoc bytes.Buffer
 	pDoc := ui.NewPrinter(strings.NewReader(""), &outDoc, &errDoc)
 	pDoc.RegisterSecret(codexSecret)
@@ -425,7 +361,7 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		e.NpmRegistry = srv.URL
 		e.ProxyOverride = &direct
 		e.NowFn = func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }
-		e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+		e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 		e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
 		e.DetectOpts = &detect.Options{
 			MirrorCheckURL: srv.URL,
@@ -452,15 +388,18 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 		}
 	})
 
-	if _, err := engDoc.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true, Bundle: true}); err != nil {
-		t.Fatalf("doctor --json --bundle failed: %v", err)
+	if _, err := engDoc.RunDoctorWithOptions(context.Background(), DoctorOptions{JSON: true}); err != nil {
+		t.Fatalf("doctor --json failed: %v", err)
+	}
+	rawJSON := strings.TrimSpace(outDoc.String())
+	if strings.Contains(rawJSON, codexSecret) || strings.Contains(rawJSON, claudeSecret) {
+		t.Fatalf("doctor --json leaked plaintext secret!")
 	}
 	var env struct {
-		Report     detect.Report `json:"report"`
-		BundlePath string        `json:"bundle_path"`
+		Report detect.Report `json:"report"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(outDoc.String())), &env); err != nil {
-		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, outDoc.String())
+	if err := json.Unmarshal([]byte(rawJSON), &env); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v\nraw:\n%s", err, rawJSON)
 	}
 	if !env.Report.Agents["codex-app"].Installed {
 		t.Fatalf("expected report.agents[codex-app].installed=true: %+v", env.Report.Agents["codex-app"])
@@ -470,19 +409,6 @@ func TestMultiAgentQuickMenuAndDoctorBundleZeroLeak(t *testing.T) {
 	}
 	if !env.Report.Agents["claude-cli"].Installed || !env.Report.Agents["claude-cli"].Configured {
 		t.Fatalf("expected report.agents[claude-cli] installed & configured, got %+v", env.Report.Agents["claude-cli"])
-	}
-
-	files := inspectBundleZip(t, env.BundlePath)
-	for _, forbidden := range []string{"auth.json", "config.toml", "settings.json", ".claude.json", ".credentials.json"} {
-		if _, exists := files[forbidden]; exists {
-			t.Fatalf("forbidden sensitive file %s found in diagnostic bundle!", forbidden)
-		}
-	}
-	for name, content := range files {
-		text := string(content)
-		if strings.Contains(text, codexSecret) || strings.Contains(text, claudeSecret) {
-			t.Fatalf("bundle entry %s leaked plaintext secret!", name)
-		}
 	}
 }
 

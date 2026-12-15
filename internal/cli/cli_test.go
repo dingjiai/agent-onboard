@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
@@ -87,11 +86,9 @@ func newIsolatedCLIEngine(t *testing.T, opts ...func(*engine.Engine)) *engine.En
 		ProxyOverride:    &direct,
 		EnvAuditFn:       func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} },
 		ExePathFn:        func() (string, error) { return fakeExe, nil },
-		BundlePaths: &engine.BundlePathHooks{
+		WorkspacePaths: &engine.WorkspacePathHooks{
 			DesktopDirFn:  func() (string, error) { return filepath.Join(root, "desktop"), nil },
 			UserHomeDirFn: func() (string, error) { return filepath.Join(root, "user-home"), nil },
-			CwdFn:         func() (string, error) { return filepath.Join(root, "cwd"), nil },
-			TempDirFn:     func() string { return filepath.Join(root, "temp") },
 		},
 	}
 	for _, fn := range opts {
@@ -598,30 +595,34 @@ func TestCLIDoctorJSONOutputsPureValidJSON(t *testing.T) {
 		t.Fatalf("expected non-empty report.items in JSON output")
 	}
 
-	// Verify `doctor --help` documents --json, --bundle, and --bundle-out.
+	// Verify `doctor --help` documents --agent and --json, and omits retired --bundle flags.
 	var helpOut, helpErr bytes.Buffer
 	app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &helpOut, &helpErr)
 	if err := app.Run(context.Background(), []string{"doctor", "--help"}); err != nil {
 		t.Fatalf("doctor --help failed: %v", err)
 	}
-	for _, wantFlag := range []string{"--agent", "--json", "--bundle", "--bundle-out"} {
+	for _, wantFlag := range []string{"--agent", "--json"} {
 		if !strings.Contains(helpOut.String(), wantFlag) {
 			t.Fatalf("doctor --help must document %s:\n%s", wantFlag, helpOut.String())
 		}
 	}
+	for _, retired := range []string{"--bundle", "--bundle-out"} {
+		if strings.Contains(helpOut.String(), retired) {
+			t.Fatalf("doctor --help must not document retired %s:\n%s", retired, helpOut.String())
+		}
+	}
 }
 
-func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
+func TestCLIDoctorJSONAndRetiredBundleFlags(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	fixedNow := func() time.Time { return time.Date(2026, 12, 7, 17, 45, 0, 0, time.UTC) }
 	win11 := detect.EvaluateWindowsOS(10, 0, 22631, "amd64", "amd64")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
-	newApp := func(t *testing.T) (*App, *bytes.Buffer, *bytes.Buffer, string) {
+	newApp := func(t *testing.T) (*App, *bytes.Buffer, *bytes.Buffer) {
 		t.Helper()
 		var out, errOut bytes.Buffer
 		desktopDir := t.TempDir()
@@ -632,8 +633,7 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 				e.HTTPClient = srv.Client()
 				e.NpmRegistry = srv.URL
 				e.ProxyOverride = &direct
-				e.NowFn = fixedNow
-				e.BundlePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+				e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
 				e.EnvAuditFn = func(string, string) detect.EnvAudit { return detect.EnvAudit{System32InPath: true} }
 				e.DetectOpts = &detect.Options{
 					MirrorCheckURL: srv.URL,
@@ -644,95 +644,48 @@ func TestCLIDoctorBundleAndJSONBundleFlags(t *testing.T) {
 				}
 			}),
 		}
-		return app, &out, &errOut, desktopDir
+		return app, &out, &errOut
 	}
 
-	assertZipHasValidDoctorJSON := func(t *testing.T, zipPath string) {
-		t.Helper()
-		zr, err := zip.OpenReader(zipPath)
-		if err != nil {
-			t.Fatalf("open bundle zip %s: %v", zipPath, err)
-		}
-		defer zr.Close()
-		found := false
-		for _, f := range zr.File {
-			if f.Name == "doctor.json" {
-				found = true
-				rc, err := f.Open()
-				if err != nil {
-					t.Fatalf("open doctor.json: %v", err)
-				}
-				var buf bytes.Buffer
-				_, _ = buf.ReadFrom(rc)
-				_ = rc.Close()
-				var parsed map[string]any
-				if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
-					t.Fatalf("doctor.json invalid JSON: %v", err)
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("bundle %s missing doctor.json", zipPath)
+	// 1. Retired `--bundle` and `--bundle-out` flags are rejected cleanly.
+	for _, args := range [][]string{
+		{"doctor", "--bundle"},
+		{"doctor", "--bundle-out", filepath.Join(t.TempDir(), "custom-diag.zip")},
+		{"doctor", "--json", "--bundle"},
+	} {
+		if _, err := Parse(args); err == nil {
+			t.Fatalf("expected retired bundle args %v to be rejected", args)
 		}
 	}
 
-	// 1. `doctor --bundle` writes to injected Desktop dir.
-	app1, out1, _, desktop1 := newApp(t)
-	if err := app1.Run(context.Background(), []string{"doctor", "--bundle"}); err != nil {
-		t.Fatalf("doctor --bundle failed: %v", err)
+	// 2. `doctor --json` outputs pure valid JSON without bundle fields.
+	app, out, errOut := newApp(t)
+	if err := app.Run(context.Background(), []string{"doctor", "--json"}); err != nil {
+		t.Fatalf("doctor --json failed: %v\nstderr:\n%s", err, errOut.String())
 	}
-	wantZip1 := filepath.Join(desktop1, "agent-onboard-diag-20261207-174500.zip")
-	if !strings.Contains(out1.String(), "已导出脱敏诊断包："+wantZip1) {
-		t.Fatalf("expected bundle path in output:\n%s", out1.String())
+	if errOut.Len() != 0 {
+		t.Fatalf("expected empty stderr on healthy doctor --json, got:\n%s", errOut.String())
 	}
-	assertZipHasValidDoctorJSON(t, wantZip1)
+	raw := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(raw, "{") || !strings.HasSuffix(raw, "}") {
+		t.Fatalf("doctor --json must output pure JSON:\n%s", raw)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("unmarshal doctor --json stdout: %v\nraw:\n%s", err, raw)
+	}
+	if _, has := payload["bundle_path"]; has {
+		t.Fatalf("doctor --json must not include retired bundle_path field:\n%s", raw)
+	}
 
-	// 2. `doctor --bundle-out <path>` auto-enables --bundle without needing explicit --bundle.
-	app2, out2, _, _ := newApp(t)
-	customZip := filepath.Join(t.TempDir(), "custom-diag.zip")
-	if err := app2.Run(context.Background(), []string{"doctor", "--bundle-out", customZip}); err != nil {
-		t.Fatalf("doctor --bundle-out failed: %v", err)
-	}
-	if !strings.Contains(out2.String(), "已导出脱敏诊断包："+customZip) {
-		t.Fatalf("expected custom bundle path in output:\n%s", out2.String())
-	}
-	assertZipHasValidDoctorJSON(t, customZip)
-
-	// 3. `doctor --json --bundle` outputs pure valid JSON containing bundle_path AND creates zip.
-	app3, out3, errOut3, desktop3 := newApp(t)
-	if err := app3.Run(context.Background(), []string{"doctor", "--json", "--bundle"}); err != nil {
-		t.Fatalf("doctor --json --bundle failed: %v\nstderr:\n%s", err, errOut3.String())
-	}
-	if errOut3.Len() != 0 {
-		t.Fatalf("expected empty stderr on healthy doctor --json --bundle, got:\n%s", errOut3.String())
-	}
-	raw3 := strings.TrimSpace(out3.String())
-	if !strings.HasPrefix(raw3, "{") || !strings.HasSuffix(raw3, "}") {
-		t.Fatalf("doctor --json --bundle must output pure JSON:\n%s", raw3)
-	}
-	var payload3 struct {
-		SchemaVersion int           `json:"schema_version"`
-		Version       string        `json:"version"`
-		Report        detect.Report `json:"report"`
-		BundlePath    string        `json:"bundle_path"`
-	}
-	if err := json.Unmarshal([]byte(raw3), &payload3); err != nil {
-		t.Fatalf("unmarshal doctor --json --bundle stdout: %v\nraw:\n%s", err, raw3)
-	}
-	wantZip3 := filepath.Join(desktop3, "agent-onboard-diag-20261207-174500.zip")
-	if payload3.BundlePath != wantZip3 {
-		t.Fatalf("bundle_path = %q, want %q", payload3.BundlePath, wantZip3)
-	}
-	assertZipHasValidDoctorJSON(t, payload3.BundlePath)
-
-	// 4. Root `--help` mentions --bundle cleanly.
+	// 3. Root `--help` does not mention retired `--bundle`.
 	var rootHelpOut, rootHelpErr bytes.Buffer
-	app3.Engine.UI = ui.NewPrinter(strings.NewReader(""), &rootHelpOut, &rootHelpErr)
-	if err := app3.Run(context.Background(), []string{"--help"}); err != nil {
+	app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &rootHelpOut, &rootHelpErr)
+	if err := app.Run(context.Background(), []string{"--help"}); err != nil {
 		t.Fatalf("root --help failed: %v", err)
 	}
-	if !strings.Contains(rootHelpOut.String(), "--bundle") {
-		t.Fatalf("root --help should mention --bundle:\n%s", rootHelpOut.String())
+	if strings.Contains(rootHelpOut.String(), "--bundle") {
+		t.Fatalf("root --help must not mention retired --bundle:\n%s", rootHelpOut.String())
 	}
 }
 
@@ -1053,15 +1006,15 @@ func TestSinglePassParseConsistencyAndEdgeCases(t *testing.T) {
 
 	// 3. Single-dash `-help`, `--help=true`, and `--` / positional terminators never drift (`ENG-P1-5`).
 	invHelp, err := Parse([]string{"doctor", "--json", "-help"})
-	if err != nil || !invHelp.ShowHelp || invHelp.JSONMode || invHelp.EnableDiagLog || invHelp.ShowBundleHint {
+	if err != nil || !invHelp.ShowHelp || invHelp.JSONMode || invHelp.EnableDiagLog {
 		t.Fatalf("unexpected `doctor --json -help` invocation: %+v err=%v", invHelp, err)
 	}
 	if invTerm, _ := Parse([]string{"doctor", "--", "--json"}); invTerm.JSONMode {
 		t.Fatalf("`doctor -- --json` must not set JSONMode=true: %+v", invTerm)
 	}
-	invBundleDashH, err := Parse([]string{"doctor", "--bundle-out", "-h"})
-	if err != nil || invBundleDashH.ShowHelp || !invBundleDashH.Doctor.Bundle || invBundleDashH.Doctor.BundleOut != "-h" {
-		t.Fatalf("`doctor --bundle-out -h` must treat `-h` as bundle-out path, got %+v err=%v", invBundleDashH, err)
+	invModelDashH, err := Parse([]string{"configure", "--model", "-h"})
+	if err != nil || invModelDashH.ShowHelp || invModelDashH.Configure.Model != "-h" {
+		t.Fatalf("`configure --model -h` must treat `-h` as model value, got %+v err=%v", invModelDashH, err)
 	}
 
 	// 4. `configure --auth-mode` parses cleanly into typed ConfigureOptions and dispatches through narrow EngineRunner,
@@ -1391,8 +1344,8 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 	if err != nil || invCLI.Command != CommandDefault || !invCLI.ForceCLI {
 		t.Fatalf("expected `--cli --cli` -> CommandDefault with ForceCLI=true, got inv=%+v err=%v", invCLI, err)
 	}
-	invDoc, err := Parse([]string{"doctor", "--bundle-out", "--cli"})
-	if err != nil || invDoc.Command != CommandDoctor || invDoc.ForceCLI || invDoc.Doctor.BundleOut != "--cli" {
-		t.Fatalf("expected `doctor --bundle-out --cli` to preserve --cli as value, got inv=%+v err=%v", invDoc, err)
+	invCfgCLI, err := Parse([]string{"configure", "--model", "--cli"})
+	if err != nil || invCfgCLI.Command != CommandConfigure || invCfgCLI.ForceCLI || invCfgCLI.Configure.Model != "--cli" {
+		t.Fatalf("expected `configure --model --cli` to preserve --cli as value, got inv=%+v err=%v", invCfgCLI, err)
 	}
 }

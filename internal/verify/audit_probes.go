@@ -205,16 +205,18 @@ func matchVisionCode(reply, expected string) bool {
 }
 
 type probeEvalInput struct {
-	sysToolErr  error
-	sysToolResp *parsedModelResponse
-	sysToolCode string
-	visionErr   error
-	visionResp  *parsedModelResponse
-	visionCode  string
-	pelicanErr  error
-	pelicanResp *parsedModelResponse
-	pelicanCurl string
-	apiKey      string
+	shortCircuitReason string
+	shortCircuitDetail string
+	sysToolErr         error
+	sysToolResp        *parsedModelResponse
+	sysToolCode        string
+	visionErr          error
+	visionResp         *parsedModelResponse
+	visionCode         string
+	pelicanErr         error
+	pelicanResp        *parsedModelResponse
+	pelicanCurl        string
+	apiKey             string
 }
 
 func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
@@ -233,6 +235,53 @@ func evaluateAuditFindings(rep *AuditReport, in probeEvalInput) {
 				hsTotal, rep.Handshake.DNSMs, rep.Handshake.TCPMs, rep.Handshake.TLSMs,
 			),
 		})
+	}
+
+	// Short-circuit path: Step 1 confirmed auth failure or quota exhaustion on all probes.
+	if in.shortCircuitReason != "" {
+		rep.SystemToolOK = false
+		rep.VisionOK = false
+		detailErr := strings.TrimSpace(redact.ScrubLogText(in.shortCircuitDetail, in.apiKey))
+		skippedNames := i18n.T(
+			"System+Tool 协议、原生 Vision (PNG)、动态鹈鹕 SVG / 流式",
+			"System+Tool protocol, Native Vision (PNG), Animated Pelican SVG / Streaming",
+		)
+		switch in.shortCircuitReason {
+		case "quota":
+			detail := i18n.Tf(
+				"前置 5 路校验全部返回余额或额度不足，已停止后续探测（未测项目：%s）。",
+				"All 5 initial probes returned insufficient balance/quota; stopped remaining probes (not tested: %s).",
+				skippedNames,
+			)
+			if detailErr != "" {
+				detail += " " + i18n.Tf("上游返回：%s", "Upstream: %s", detailErr)
+			}
+			findings = append(findings, AuditFinding{
+				ID:       "quota",
+				Severity: "error",
+				Title:    i18n.T("账户额度不足，已提前终止后续探测", "Quota exhausted; remaining probes skipped"),
+				Detail:   detail,
+			})
+		default:
+			detail := i18n.Tf(
+				"前置 5 路校验全部鉴权失败，已停止后续探测（未测项目：%s）。请检查 API Key 或鉴权方式是否正确。",
+				"All 5 initial probes failed authentication; stopped remaining probes (not tested: %s). Check your API key or auth mode.",
+				skippedNames,
+			)
+			if detailErr != "" {
+				detail += " " + i18n.Tf("上游返回：%s", "Upstream: %s", detailErr)
+			}
+			findings = append(findings, AuditFinding{
+				ID:       "auth",
+				Severity: "error",
+				Title:    i18n.T("鉴权失败，已提前终止后续探测", "Authentication failed; remaining probes skipped"),
+				Detail:   detail,
+			})
+		}
+		rep.Findings = findings
+		rep.AllPassed = false
+		rep.AISummaryText = buildAISummaryText(rep, "")
+		return
 	}
 
 	// 2. 5x micro-concurrency throttling or serial queuing
@@ -482,12 +531,18 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl string) string {
 	var b strings.Builder
 	passTag := i18n.T("通过", "PASS")
 	failTag := i18n.T("异常", "FAIL")
+	skipTag := i18n.T("未测", "SKIPPED")
+	skipped := len(rep.SkippedProbes) > 0
 	sysStatus, visStatus := failTag, failTag
-	if rep.SystemToolOK {
-		sysStatus = passTag
-	}
-	if rep.VisionOK {
-		visStatus = passTag
+	if skipped {
+		sysStatus, visStatus = skipTag, skipTag
+	} else {
+		if rep.SystemToolOK {
+			sysStatus = passTag
+		}
+		if rep.VisionOK {
+			visStatus = passTag
+		}
 	}
 
 	fmt.Fprintf(&b, "%s\n", i18n.T("[agent-onboard 模型链路与协议体检报告]", "[agent-onboard Model Link & Protocol Audit Report]"))
@@ -512,17 +567,25 @@ func buildAISummaryText(rep *AuditReport, pelicanCurl string) string {
 		"Agent Protocol: System+Tool=%s | Native Vision(PNG)=%s",
 		sysStatus, visStatus,
 	))
-	fmt.Fprintf(&b, "%s\n", i18n.Tf(
-		"流式与速度（动态鹈鹕 SVG）：stream=%t，TTFT=%d ms，分块=%d，最大停顿=%d ms，实测=%.1f 字符/s，账单=%.1f t/s（out=%d，reasoning=%d，thinking=%t）",
-		"Streaming (Animated Pelican SVG): stream=%t, TTFT=%d ms, chunks=%d, max_stall=%d ms, local=%.1f chars/s, billed=%.1f tok/s (out=%d, reasoning=%d, thinking=%t)",
-		rep.Stream.UsedStream, rep.Stream.TrueTTFTMs, rep.Stream.ContentChunks, rep.Stream.MaxStallMs,
-		rep.Stream.CharsPerSec, rep.Stream.TokensPerSec, rep.Stream.OutputTokens, rep.Stream.ReasoningTokens, rep.Stream.HasThinking,
-	))
-	fmt.Fprintf(&b, "%s\n", i18n.Tf(
-		"SVG 结果：有效=%t，含动画=%t，大小=%d 字节",
-		"SVG Result: valid=%t, animated=%t, bytes=%d",
-		rep.PelicanValid, rep.PelicanAnimated, len(rep.PelicanSVG),
-	))
+	if skipped {
+		fmt.Fprintf(&b, "%s\n", i18n.Tf(
+			"流式与速度（动态鹈鹕 SVG）：%s（已跳过：%s）",
+			"Streaming (Animated Pelican SVG): %s (skipped: %s)",
+			skipTag, strings.Join(rep.SkippedProbes, ", "),
+		))
+	} else {
+		fmt.Fprintf(&b, "%s\n", i18n.Tf(
+			"流式与速度（动态鹈鹕 SVG）：stream=%t，TTFT=%d ms，分块=%d，最大停顿=%d ms，实测=%.1f 字符/s，账单=%.1f t/s（out=%d，reasoning=%d，thinking=%t）",
+			"Streaming (Animated Pelican SVG): stream=%t, TTFT=%d ms, chunks=%d, max_stall=%d ms, local=%.1f chars/s, billed=%.1f tok/s (out=%d, reasoning=%d, thinking=%t)",
+			rep.Stream.UsedStream, rep.Stream.TrueTTFTMs, rep.Stream.ContentChunks, rep.Stream.MaxStallMs,
+			rep.Stream.CharsPerSec, rep.Stream.TokensPerSec, rep.Stream.OutputTokens, rep.Stream.ReasoningTokens, rep.Stream.HasThinking,
+		))
+		fmt.Fprintf(&b, "%s\n", i18n.Tf(
+			"SVG 结果：有效=%t，含动画=%t，大小=%d 字节",
+			"SVG Result: valid=%t, animated=%t, bytes=%d",
+			rep.PelicanValid, rep.PelicanAnimated, len(rep.PelicanSVG),
+		))
+	}
 	if len(rep.Findings) == 0 {
 		fmt.Fprintf(&b, "%s\n", i18n.T("异常项（0）：无，全部 7 项体检均通过。", "Anomalies (0): None — all 7 checks passed."))
 	} else {
