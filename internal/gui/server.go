@@ -1065,19 +1065,49 @@ func (s *Server) handleNetCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "netcheck": status})
 }
 
+func (s *Server) componentMatchesSnapshot(ctx context.Context, id string, item inspect.ComponentStatus) bool {
+	current := s.eng.ProbeComponent(ctx, id)
+	return current.Installed == item.Installed &&
+		current.Managed == item.Managed &&
+		current.Version == item.Version &&
+		current.Location == item.Location &&
+		current.PackageFullName == item.PackageFullName &&
+		current.BundleVersion == item.BundleVersion
+}
+
+func (s *Server) snapshotForInventory(inventoryID uint64) (engine.DeviceSummary, bool) {
+	s.updateCacheMu.Lock()
+	defer s.updateCacheMu.Unlock()
+	if inventoryID == 0 || inventoryID != s.inventoryID {
+		return engine.DeviceSummary{}, false
+	}
+	view := engine.DeviceSummary{Components: maps.Clone(s.updateBase.Components)}
+	inspect.ApplyComponentUpdates(&view, s.updateCache)
+	return view, true
+}
+
+func (s *Server) singleComponentSelection(ctx context.Context, componentID string, inventoryID uint64, allowTakeover bool) (inspect.ComponentStatus, bool) {
+	cid := catalog.ResolveAlias(componentID)
+	view, ok := s.snapshotForInventory(inventoryID)
+	if !ok {
+		return inspect.ComponentStatus{}, false
+	}
+	item, ok := view.Components[cid]
+	if !ok || allowTakeover && (!item.Installed || item.Managed || item.Driver != string(catalog.DriverNpm)) {
+		return inspect.ComponentStatus{}, false
+	}
+	return item, s.componentMatchesSnapshot(ctx, cid, item)
+}
+
 func (s *Server) installSelection(ctx context.Context, target string, ids []string, inventoryID uint64) []string {
 	recipe, ok := catalog.GetTargetRecipe(target)
 	if !ok || recipe.ID != target || len(ids) == 0 || len(ids) > len(recipe.RequiredDeps)+1 {
 		return nil
 	}
-	s.updateCacheMu.Lock()
-	if inventoryID == 0 || inventoryID != s.inventoryID {
-		s.updateCacheMu.Unlock()
+	view, ok := s.snapshotForInventory(inventoryID)
+	if !ok {
 		return nil
 	}
-	view := engine.DeviceSummary{Components: maps.Clone(s.updateBase.Components)}
-	inspect.ApplyComponentUpdates(&view, s.updateCache)
-	s.updateCacheMu.Unlock()
 
 	if _, ok := view.Components[recipe.MainComponentID]; !ok {
 		return nil
@@ -1099,9 +1129,7 @@ func (s *Server) installSelection(ctx context.Context, target string, ids []stri
 		if !ok || item.Installed && (!item.UpdateAvailable || item.UpdateFailed || (!item.Managed && item.Driver != string(catalog.DriverMSStore))) {
 			return nil
 		}
-		current := s.eng.ProbeComponent(ctx, id)
-		if current.Installed != item.Installed || current.Managed != item.Managed || current.Version != item.Version ||
-			current.Location != item.Location || current.PackageFullName != item.PackageFullName || current.BundleVersion != item.BundleVersion {
+		if !s.componentMatchesSnapshot(ctx, id, item) {
 			return nil
 		}
 	}
@@ -1120,15 +1148,25 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	single := strings.TrimSpace(req.ComponentID) != ""
-	if single && (req.TargetID != "" || req.ComponentIDs != nil || req.InventoryID != 0) || !single && (req.TargetID == "" || req.AllowTakeover) {
+	if single && (req.TargetID != "" || req.ComponentIDs != nil || req.InventoryID == 0) || !single && (req.TargetID == "" || req.AllowTakeover) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("安装参数无效", "Invalid install parameters")})
 		return
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		var selected []string
+		var (
+			selected []string
+			item     inspect.ComponentStatus
+		)
 		if !single {
 			selected = s.installSelection(r.Context(), req.TargetID, req.ComponentIDs, req.InventoryID)
 			if len(selected) == 0 {
+				writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("选择无效或组件状态已变化，请刷新后重新选择。", "Invalid selection or component status changed. Refresh and select again.")})
+				return
+			}
+		} else {
+			var ok bool
+			item, ok = s.singleComponentSelection(r.Context(), req.ComponentID, req.InventoryID, req.AllowTakeover)
+			if !ok {
 				writeJSON(rw, http.StatusBadRequest, map[string]any{"ok": false, "error": i18n.T("选择无效或组件状态已变化，请刷新后重新选择。", "Invalid selection or component status changed. Refresh and select again.")})
 				return
 			}
@@ -1142,12 +1180,11 @@ func (s *Server) handleInstall(w http.ResponseWriter, r *http.Request) {
 			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating components: ") + strings.Join(selected, ", "))
 			res, err = s.eng.RunInstallComponents(r.Context(), selected)
 		} else {
-			cid := catalog.ResolveAlias(req.ComponentID)
-			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating component: ") + cid)
+			s.hub.EmitInfo(i18n.T("开始安装或更新组件：", "Installing or updating component: ") + item.ID)
 			if req.AllowTakeover {
-				res, err = s.eng.RunInstallExternalTakeover(r.Context(), cid)
+				res, err = s.eng.RunInstallExternalTakeover(r.Context(), item.ID, item.Location, item.Version)
 			} else {
-				res, err = s.eng.RunInstallSingleComponent(r.Context(), cid)
+				res, err = s.eng.RunInstallSingleComponent(r.Context(), item.ID)
 			}
 		}
 		secrets := s.eng.UI.Secrets()

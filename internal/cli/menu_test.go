@@ -559,6 +559,47 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 		}
 	})
 
+	t.Run("external takeover confirmation applies only to the displayed copy", func(t *testing.T) {
+		for _, answer := range []string{"n", "y"} {
+			var output bytes.Buffer
+			var preflight atomic.Int32
+			eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+				e.Version = "0.2.0-dev"
+				e.Registry = agent.NewRegistry(codex.NewCLI())
+				e.UI = ui.NewPrinter(strings.NewReader("1\n"+answer+"\n"), &output, &output)
+				e.UI.IsTTYFunc = func() bool { return true }
+				e.HTTPClient, e.NpmRegistry = srv.Client(), srv.URL
+				e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+					if id == catalog.ComponentCodexCLI {
+						return engine.ComponentProbeResult{Installed: true, Location: "A/codex.cmd", Version: "0.100.0"}, true
+					}
+					return engine.ComponentProbeResult{}, true
+				}
+				e.DetectOpts = &detect.Options{
+					OSOverride: &win11, MirrorCheckURL: srv.URL, HTTPClient: srv.Client(),
+					FreeDiskFn: func(string) (uint64, error) { return 20 << 30, nil },
+					LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
+						if name == "codex" {
+							preflight.Add(1)
+							return "B/codex.cmd", "0.100.0", true
+						}
+						return "", "", false
+					},
+				}
+			})
+			acted, readErr, err := runMenuUpgrade(context.Background(), eng)
+			if !acted || readErr != nil || !strings.Contains(output.String(), "另装托管版") {
+				t.Fatalf("confirmation not reached: %v %v %s", readErr, err, output.String())
+			}
+			if answer == "n" && (err != nil || preflight.Load() != 0) {
+				t.Fatalf("cancelled takeover entered preflight: %v", err)
+			}
+			if answer == "y" && (err == nil || !strings.Contains(err.Error(), "组件状态已变化")) {
+				t.Fatalf("expected copy change before dependency processing, got %v", err)
+			}
+		}
+	})
+
 	t.Run("selecting an assistant update does not install missing Node", func(t *testing.T) {
 		var output bytes.Buffer
 		eng := newIsolatedCLIEngine(t, func(eng *engine.Engine) {
@@ -572,7 +613,7 @@ func TestMenuUpgradeSelectionAndDevProtection(t *testing.T) {
 				FreeDiskFn: func(string) (uint64, error) { return 20 << 30, nil },
 				LookToolFn: func(_ context.Context, name string, _ []string, _ string) (string, string, bool) {
 					if name == "codex" {
-						return filepath.Join(eng.AppHome, "codex.cmd"), "0.100.0", true
+						return filepath.Join(eng.AppHome, "agents", "codex-cli", "npm", "codex.cmd"), "0.100.0", true
 					}
 					return "", "", false
 				},

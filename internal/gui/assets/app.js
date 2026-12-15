@@ -2128,10 +2128,17 @@
     $('compDetailTargetVer').textContent = latestVer || t(comp.update_failed ? 'comp.checkFailed' : checking ? 'comp.checkingLatest' : 'comp.latestUnavailable');
 
     const externalNode = comp.id === 'node' && comp.installed && !comp.managed;
-    const externalTakeover = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
-      (comp.update_available || belowMin) && !externalNode;
-    if (!state.activeInstallBtn && $('compDetailNotice').hidden && comp.installed && !comp.managed && comp.driver !== 'msstore' && (comp.update_available || belowMin)) {
-      setCompDetailNotice(t(externalNode ? 'comp.externalNodeHint' : 'comp.externalTakeoverHint'), 'info');
+    const externalTakeover = comp.installed && !comp.managed && comp.driver === 'npm' &&
+      (comp.update_available || belowMin);
+    const externalManual = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
+      comp.driver !== 'npm' && (comp.update_available || belowMin);
+    if (!state.activeInstallBtn && $('compDetailNotice').hidden && (externalTakeover || externalManual)) {
+      const hint = externalTakeover
+        ? t('comp.externalTakeoverHint')
+        : externalNode
+          ? t('comp.externalNodeHint')
+          : t('comp.externalManualHint', { name: comp.name });
+      setCompDetailNotice(hint, 'info');
     }
 
     const actBtn = $('btnCompDetailAction');
@@ -2141,10 +2148,10 @@
       actBtn.textContent = t('env.install');
       actBtn.disabled = state.busy;
     } else if (belowMin || comp.update_available) {
-      actBtn.textContent = t(externalNode ? 'comp.manualUpdate' : externalTakeover ? 'comp.installAndSwitch' : 'env.update');
+      actBtn.textContent = t(externalManual ? 'comp.manualUpdate' : externalTakeover ? 'comp.installAndSwitch' : 'env.update');
       actBtn.dataset.variant = 'outline';
       actBtn.classList.add('btn-update-accent');
-      actBtn.disabled = state.busy || externalNode;
+      actBtn.disabled = state.busy || externalManual;
     } else {
       actBtn.textContent = confirmedLatest ? t('comp.statusInstalled') : t('env.installedBtn');
       actBtn.dataset.variant = 'outline';
@@ -2193,13 +2200,20 @@
     setCompDetailNotice('');
     const isUpdate = comp.installed;
     const labelKey = isUpdate ? 'status.updating' : 'status.installing';
-    const allowTakeover = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
-      comp.id !== 'node' && (comp.update_available || belowMin);
+    const externalManual = comp.installed && !comp.managed && comp.driver !== 'msstore' &&
+      comp.driver !== 'npm' && (comp.update_available || belowMin);
+    if (externalManual) return;
+    const allowTakeover = comp.installed && !comp.managed && comp.driver === 'npm' &&
+      (comp.update_available || belowMin);
     await runComponentOp(t(labelKey, { name: comp.name }), async () => {
       state.activeInstallBtn = 'comp';
       setBtnLoading($('btnCompDetailAction'), t(isUpdate ? 'env.updating' : 'env.downloading'));
       try {
-        const res = await apiPost('/api/install', { component_id: comp.id, allow_takeover: allowTakeover });
+        const res = await apiPost('/api/install', {
+          component_id: comp.id,
+          inventory_id: state.inventoryID,
+          allow_takeover: allowTakeover,
+        });
         state.activeInstallBtn = '';
         if (res.ok) {
           const sep = locale === 'en' ? '; ' : '；';

@@ -286,7 +286,6 @@ func (r *Runner) RunInstallWithOptions(ctx context.Context, adapter agent.Adapte
 		rep, _, _, _, err = r.installNpmTargetLocked(ctx, adapter, rep, dets[adapter.Meta().ID], npmInstallPolicy{
 			manageNodeDep:       true,
 			bestEffortCLIUpdate: true,
-			preventTakeover:     true,
 		})
 		return err
 	})
@@ -343,11 +342,10 @@ func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, n
 }
 
 type npmInstallPolicy struct {
-	manageNodeDep         bool
-	upgradeManagedNode    bool
-	bestEffortCLIUpdate   bool
-	preventTakeover       bool
-	allowExternalTakeover bool
+	manageNodeDep       bool
+	upgradeManagedNode  bool
+	bestEffortCLIUpdate bool
+	takeover            *ComponentProbe
 }
 
 func (r *Runner) installNpmTargetLocked(
@@ -357,11 +355,23 @@ func (r *Runner) installNpmTargetLocked(
 	det *agent.DetectResult,
 	policy npmInstallPolicy,
 ) (*detect.Report, *agent.DetectResult, string, bool, error) {
+	meta := adapter.Meta()
+	managedAgentDir := r.ManagedInstallDirForAdapter(adapter)
+	isExternalInstalled := det != nil && det.Installed && !det.NeedsInstall &&
+		strings.TrimSpace(meta.NpmPackage) != "" &&
+		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
+	// Preflight runs under the install lock, after the menu or GUI confirmation.
+	if expected := policy.takeover; expected != nil && (!isExternalInstalled || det.Managed ||
+		expected.Location == "" || det.Location != expected.Location || catalog.NormalizeVersion(det.Version) != expected.Version) {
+		return rep, det, "", false, &ui.UserError{
+			Title: i18n.T("组件状态已变化", "Component status changed"),
+			Cause: i18n.T("请刷新后重新选择要切换的副本。", "Refresh and select the installation to switch again."),
+		}
+	}
 	st, err := r.loadOrRecoverState()
 	if err != nil {
 		return rep, det, "", false, err
 	}
-	meta := adapter.Meta()
 	st.MarkStep("doctor")
 	st.MarkTargetStep(meta.ID, "doctor")
 
@@ -381,31 +391,31 @@ func (r *Runner) installNpmTargetLocked(
 
 	minNodeVer := agent.RequiredNodeMinVersion(meta.ID)
 	managedNodeDir := install.RuntimeDir(r.AppHome, catalog.ComponentNode)
-	managedAgentDir := r.ManagedInstallDirForAdapter(adapter)
 	usingManagedNode := false
 
 	var (
 		fetchedNpmMeta   *install.NpmLatestMeta
 		externalUpToDate bool
-		externalUpdate   bool
 		managedVersion   string
 	)
-	isExternalInstalled := det.Installed && !det.NeedsInstall &&
-		strings.TrimSpace(meta.NpmPackage) != "" &&
-		(managedAgentDir == "" || !fsutil.IsSameOrDescendant(managedAgentDir, det.Location))
-
 	if isExternalInstalled {
 		if npmMeta, mErr := install.FetchLatestNpmMeta(ctx, dlClient, r.resolvedNpmRegistries(ctx, dlClient, proxyCfg), meta.NpmPackage); mErr == nil {
 			metaCopy := npmMeta
 			fetchedNpmMeta = &metaCopy
 			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
 			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
-				externalUpdate = true
+				if policy.takeover == nil {
+					return rep, det, "", false, &ui.UserError{
+						Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
+						Cause: i18n.T("请使用原安装方式更新，或明确选择“另装并切换”。本次不会自动切换。", "Update using the original installation method, or explicitly choose “install and switch”. This operation will not switch automatically."),
+					}
+				}
 				det.NeedsInstall, managedVersion = true, remoteVer
-				r.UI.Info(i18n.Tf("将保留原有 %s（%s），另装托管版（%s）并优先使用。", "Keeping the existing %s (%s) and installing a separate managed version (%s) with higher priority.", meta.DisplayName, catalog.NormalizeVersion(det.Version), remoteVer))
 			} else if remoteVer != "" {
 				externalUpToDate = true
 			}
+		} else if policy.takeover != nil {
+			return rep, det, "", false, mErr
 		}
 	}
 
@@ -512,11 +522,8 @@ func (r *Runner) installNpmTargetLocked(
 		}
 	}
 
-	if externalUpdate && policy.preventTakeover && !policy.allowExternalTakeover {
-		return rep, det, "", false, &ui.UserError{
-			Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
-			Cause: i18n.T("请使用原安装方式更新，或明确选择“另装并切换”。本次不会自动切换。", "Update using the original installation method, or explicitly choose “install and switch”. This operation will not switch automatically."),
-		}
+	if managedVersion != "" {
+		r.UI.Info(i18n.Tf("将保留原有 %s（%s），另装托管版（%s）并优先使用。", "Keeping the existing %s (%s) and installing a separate managed version (%s) with higher priority.", meta.DisplayName, catalog.NormalizeVersion(det.Version), managedVersion))
 	}
 
 	if externalUpToDate {

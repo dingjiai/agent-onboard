@@ -465,7 +465,8 @@ func runMenuUpgrade(ctx context.Context, eng *engine.Engine) (needPause bool, re
 		if confirmErr != nil || !ok {
 			return true, confirmErr, nil
 		}
-		res, err := eng.RunInstallExternalTakeover(ctx, selected.id)
+		item := summary.Components[selected.id]
+		res, err := eng.RunInstallExternalTakeover(ctx, selected.id, item.Location, item.Version)
 		renderInstallResults(eng, res)
 		return true, nil, err
 	}

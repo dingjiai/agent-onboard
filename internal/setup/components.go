@@ -32,22 +32,22 @@ type InstallComponentsResult struct {
 // RunInstallTarget installs or updates a first-class Target together with its RequiredDeps.
 func (r *Runner) RunInstallTarget(ctx context.Context, targetID string) (*InstallComponentsResult, error) {
 	return r.runInstallComponentsWithPolicy(ctx, []string{targetID}, npmInstallPolicy{
-		manageNodeDep: true, upgradeManagedNode: true, preventTakeover: true,
+		manageNodeDep: true, upgradeManagedNode: true,
 	})
 }
 
 // RunInstallSingleComponent installs or updates a single component without auto-installing Node.js for CLIs.
 func (r *Runner) RunInstallSingleComponent(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{preventTakeover: true})
+	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{})
 }
 
 func (r *Runner) RunInstallWithDependencies(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
 	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{
-		manageNodeDep: true, preventTakeover: true,
+		manageNodeDep: true,
 	})
 }
 
-func (r *Runner) RunInstallExternalTakeover(ctx context.Context, componentID string) (*InstallComponentsResult, error) {
+func (r *Runner) RunInstallExternalTakeover(ctx context.Context, componentID, location, version string) (*InstallComponentsResult, error) {
 	spec, ok := catalog.GetComponent(componentID)
 	if !ok || spec.Driver != catalog.DriverNpm {
 		return &InstallComponentsResult{}, &ui.UserError{
@@ -56,13 +56,13 @@ func (r *Runner) RunInstallExternalTakeover(ctx context.Context, componentID str
 		}
 	}
 	return r.runInstallComponentsWithPolicy(ctx, []string{componentID}, npmInstallPolicy{
-		allowExternalTakeover: true,
+		takeover: &ComponentProbe{Location: location, Version: version},
 	})
 }
 
 // RunInstallComponents installs or updates the selected component IDs under one instance lock.
 func (r *Runner) RunInstallComponents(ctx context.Context, componentIDs []string) (*InstallComponentsResult, error) {
-	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{preventTakeover: true})
+	return r.runInstallComponentsWithPolicy(ctx, componentIDs, npmInstallPolicy{})
 }
 
 func (r *Runner) runInstallComponentsWithPolicy(ctx context.Context, componentIDs []string, policy npmInstallPolicy) (*InstallComponentsResult, error) {
@@ -215,26 +215,39 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: true, Detail: detail}, nil
 }
 
+func externalInPlaceUpdateErr(displayName string) error {
+	return &ui.UserError{
+		Title: i18n.Tf("无法原地更新这份 %s", "Cannot update this %s installation in place", displayName),
+		Cause: i18n.Tf("请通过原安装方式更新 %s。", "Update %s using its original installation method.", displayName),
+	}
+}
+
 func (r *Runner) installAntigravityCLILocked(ctx context.Context) (ComponentInstallResult, error) {
 	st, err := r.loadOrRecoverState()
 	if err != nil {
 		return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
 	}
+	var beforePr ComponentProbe
+	if r.ProbeComponentFn != nil {
+		beforePr = r.ProbeComponentFn(ctx, catalog.ComponentAntigravityCLI)
+		if beforePr.Installed && !beforePr.Managed {
+			err := externalInPlaceUpdateErr("Antigravity CLI")
+			return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: false, Detail: err.Error()}, err
+		}
+	}
 	proxyCfg := r.resolveProxy(ctx)
 	r.emitProxy(proxyCfg)
 	dlClient := r.httpClientFor(0, proxyCfg)
 	isMusl := install.DetectLinuxMusl()
-	if r.ProbeComponentFn != nil {
-		if beforePr := r.ProbeComponentFn(ctx, catalog.ComponentAntigravityCLI); beforePr.Installed {
-			if m, mErr := install.FetchAntigravityManifest(ctx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl); mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
-				ver := catalog.NormalizeVersion(beforePr.Version)
-				detail := i18n.T("已是最新版本", "Already up to date")
-				if ver != "" {
-					detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
-				}
-				r.UI.OK("Antigravity CLI: " + detail)
-				return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Skipped: true, Detail: detail}, nil
+	if beforePr.Installed {
+		if m, mErr := install.FetchAntigravityManifest(ctx, dlClient, "", r.targetOS(nil), r.targetArch(), isMusl); mErr == nil && m != nil && !catalog.IsUpdateAvailable(beforePr.Version, m.Version) {
+			ver := catalog.NormalizeVersion(beforePr.Version)
+			detail := i18n.T("已是最新版本", "Already up to date")
+			if ver != "" {
+				detail = i18n.Tf("已是最新版本（%s）", "Already up to date (%s)", ver)
 			}
+			r.UI.OK("Antigravity CLI: " + detail)
+			return ComponentInstallResult{ID: catalog.ComponentAntigravityCLI, DisplayName: "Antigravity CLI", Success: true, Skipped: true, Detail: detail}, nil
 		}
 	}
 	r.UI.Info(i18n.T("正在下载并校验 Antigravity CLI (agy)...", "Downloading and verifying Antigravity CLI (agy)..."))
@@ -261,7 +274,12 @@ func (r *Runner) installManagedGitLocked(ctx context.Context) (ComponentInstallR
 		return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
 	}
 	if r.ProbeComponentFn != nil {
-		if pr := r.ProbeComponentFn(ctx, catalog.ComponentGit); pr.Installed && pr.Managed &&
+		pr := r.ProbeComponentFn(ctx, catalog.ComponentGit)
+		if pr.Installed && !pr.Managed {
+			err := externalInPlaceUpdateErr("Git")
+			return ComponentInstallResult{ID: catalog.ComponentGit, DisplayName: "Git", Success: false, Detail: err.Error()}, err
+		}
+		if pr.Installed && pr.Managed &&
 			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(catalog.PinnedGitVersion) {
 			ver := catalog.NormalizeVersion(pr.Version)
 			detail := i18n.Tf("便携版 Git 已是最新版本（%s）", "Portable Git is already up to date (%s)", ver)
@@ -297,7 +315,12 @@ func (r *Runner) installManagedPwshLocked(ctx context.Context) (ComponentInstall
 		return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
 	}
 	if r.ProbeComponentFn != nil {
-		if pr := r.ProbeComponentFn(ctx, catalog.ComponentPwsh); pr.Installed && pr.Managed &&
+		pr := r.ProbeComponentFn(ctx, catalog.ComponentPwsh)
+		if pr.Installed && !pr.Managed {
+			err := externalInPlaceUpdateErr("PowerShell 7")
+			return ComponentInstallResult{ID: catalog.ComponentPwsh, DisplayName: "PowerShell 7", Success: false, Detail: err.Error()}, err
+		}
+		if pr.Installed && pr.Managed &&
 			catalog.NormalizeVersion(pr.Version) == catalog.NormalizeVersion(install.PinnedPwshVersion) {
 			ver := catalog.NormalizeVersion(pr.Version)
 			detail := i18n.Tf("便携版 PowerShell 7 已是最新版本（%s）", "Portable PowerShell 7 is already up to date (%s)", ver)

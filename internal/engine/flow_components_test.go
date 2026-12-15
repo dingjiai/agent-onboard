@@ -309,8 +309,17 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 }
 
 func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) {
+	fakeNpmDir := t.TempDir()
+	for _, name := range []string{"npm.cmd", "npm"} {
+		if err := os.WriteFile(filepath.Join(fakeNpmDir, name), []byte("@echo off\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeNpmDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	var nodeMirrorHits atomic.Int32
 	var npmInstallHits atomic.Int32
+	var offline atomic.Bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -318,6 +327,10 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 			nodeMirrorHits.Add(1)
 			http.Error(w, "node mirror must not be called in single-component CLI mode", http.StatusInternalServerError)
 		case "/@openai/codex/latest":
+			if offline.Load() {
+				http.Error(w, "offline", http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = w.Write([]byte(`{"version":"0.177.0","engines":{"node":">=18.0.0"}}`))
 		default:
 			w.WriteHeader(http.StatusOK)
@@ -423,7 +436,13 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 		npmInstallHits.Load() != 0 || nodeMirrorHits.Load() != 0 || userPath.val != externalDir {
 		t.Fatalf("normal update must not switch to a second CLI: result=%+v error=%v PATH=%s", res, err, userPath.val)
 	}
-	res, err = engTakeover.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI)
+	offline.Store(true)
+	res, err = engTakeover.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI, externalCLI, "0.166.0")
+	if err == nil || len(res.Results) != 1 || res.Results[0].Success || npmInstallHits.Load() != 0 || userPath.val != externalDir {
+		t.Fatalf("failed takeover check must not report success or switch: result=%+v error=%v PATH=%s", res, err, userPath.val)
+	}
+	offline.Store(false)
+	res, err = engTakeover.RunInstallExternalTakeover(context.Background(), catalog.ComponentCodexCLI, externalCLI, "0.166.0")
 	if err != nil {
 		t.Fatalf("RunInstallExternalTakeover(codex-cli) failed: %v", err)
 	}

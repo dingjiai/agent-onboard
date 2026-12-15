@@ -2135,6 +2135,84 @@ func TestGUIInstallSelectionRequiresConfirmedUpdateAndSameCopy(t *testing.T) {
 	check(false)
 }
 
+func TestHandleInstallSingleComponentInventoryAndDriftGuard(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	var installs atomic.Int32
+	extPath := `C:\ext-a\codex.cmd`
+	extManaged := false
+	extInstalled := true
+
+	srv.eng.Runner = func(_ context.Context, _ string, _ []string, _ []string) (string, error) {
+		installs.Add(1)
+		return "", errors.New("unexpected install execution")
+	}
+	srv.eng.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+		if id == catalog.ComponentCodexCLI {
+			return engine.ComponentProbeResult{
+				Installed: extInstalled,
+				Managed:   extManaged,
+				Version:   "0.166.0",
+				Location:  extPath,
+			}, true
+		}
+		return engine.ComponentProbeResult{}, true
+	}
+
+	inspectRec := httptest.NewRecorder()
+	srv.handleInspect(inspectRec, httptest.NewRequest(http.MethodGet, "/api/inspect", nil))
+	var snap struct {
+		InventoryID uint64 `json:"inventory_id"`
+	}
+	if err := json.Unmarshal(inspectRec.Body.Bytes(), &snap); err != nil || snap.InventoryID == 0 {
+		t.Fatalf("inspect failed: %v, %s", err, inspectRec.Body)
+	}
+
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.handleInstall(rec, httptest.NewRequest(http.MethodPost, "/api/install", strings.NewReader(body)))
+		return rec
+	}
+
+	// Missing or stale inventory_id must be rejected with 400.
+	for _, body := range []string{
+		`{"component_id":"codex-cli","allow_takeover":true}`,
+		fmt.Sprintf(`{"component_id":"codex-cli","allow_takeover":true,"inventory_id":%d}`, snap.InventoryID+99),
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
+			t.Fatalf("expected 400 for %s, got %d (installs=%d): %s", body, rec.Code, installs.Load(), rec.Body)
+		}
+	}
+
+	// Non-npm external component must be rejected for allow_takeover even with valid inventory_id.
+	srv.rememberInventory(&engine.DeviceSummary{Components: map[string]inspect.ComponentStatus{
+		catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Driver: string(catalog.DriverNpm), Installed: true, Managed: false, Version: "0.166.0", Location: extPath},
+		catalog.ComponentGit:      {ID: catalog.ComponentGit, Driver: string(catalog.DriverPortableGit), Installed: true, Managed: false, Version: "2.30.0", Location: `C:\Git\git.exe`},
+	}})
+	invID := srv.inventoryID
+	if rec := post(fmt.Sprintf(`{"component_id":"git","allow_takeover":true,"inventory_id":%d}`, invID)); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
+		t.Fatalf("expected 400 for non-npm takeover, got %d (installs=%d): %s", rec.Code, installs.Load(), rec.Body)
+	}
+
+	// Same-version path swap (A -> B) before confirmation must be rejected with 400.
+	extPath = `C:\ext-b\codex.cmd`
+	validBody := fmt.Sprintf(`{"component_id":"codex-cli","allow_takeover":true,"inventory_id":%d}`, invID)
+	if rec := post(validBody); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
+		t.Fatalf("expected 400 after path swap, got %d (installs=%d): %s", rec.Code, installs.Load(), rec.Body)
+	}
+
+	// Turning managed or disappearing before confirmation must also be rejected with 400.
+	extPath = `C:\ext-a\codex.cmd`
+	extManaged = true
+	if rec := post(validBody); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
+		t.Fatalf("expected 400 after becoming managed, got %d (installs=%d): %s", rec.Code, installs.Load(), rec.Body)
+	}
+	extManaged = false
+	extInstalled = false
+	if rec := post(validBody); rec.Code != http.StatusBadRequest || installs.Load() != 0 {
+		t.Fatalf("expected 400 after disappearing, got %d (installs=%d): %s", rec.Code, installs.Load(), rec.Body)
+	}
+}
+
 func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	srv, _, _ := newTestGUIServer(t)
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -2226,7 +2304,10 @@ func TestGUIUpdateCachePopulateMergeAndInvalidateOnError(t *testing.T) {
 	}
 
 	// 3. Failing /api/install must still clear server update cache via defer.
-	reqInst, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/install", strings.NewReader(`{"component_id":"nonexistent-comp"}`))
+	srv.updateCacheMu.Lock()
+	curInvID := srv.inventoryID
+	srv.updateCacheMu.Unlock()
+	reqInst, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/install", strings.NewReader(fmt.Sprintf(`{"component_id":"claude-cli","inventory_id":%d}`, curInvID)))
 	reqInst.Header.Set(sessionHeaderName, srv.Token())
 	reqInst.Header.Set("Origin", srv.BaseURL())
 	reqInst.Header.Set("Content-Type", "application/json")

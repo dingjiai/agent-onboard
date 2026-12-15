@@ -652,9 +652,9 @@ func (e *Engine) RunInstallWithDependencies(ctx context.Context, id string) (res
 	})
 	return
 }
-func (e *Engine) RunInstallExternalTakeover(ctx context.Context, id string) (res *InstallComponentsResult, err error) {
+func (e *Engine) RunInstallExternalTakeover(ctx context.Context, id, location, version string) (res *InstallComponentsResult, err error) {
 	err = e.withDefaults(func() error {
-		res, err = e.setupRunner().RunInstallExternalTakeover(ctx, id)
+		res, err = e.setupRunner().RunInstallExternalTakeover(ctx, id, location, version)
 		return err
 	})
 	return

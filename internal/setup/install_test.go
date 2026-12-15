@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -116,6 +117,120 @@ func TestNodeUpdateDoesNotReplaceAnotherCopy(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
 				t.Fatalf("unexpected state write: %v", err)
+			}
+		})
+	}
+}
+
+func TestExternalNpmRejectionDoesNotTouchNodeOrPath(t *testing.T) {
+	for _, scenario := range []string{"missing node", "managed node behind in PATH"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			appHome := filepath.Join(root, "app")
+			extDir := filepath.Join(root, "ext-codex")
+			extCLI := filepath.Join(extDir, "codex.cmd")
+			managedNodeDir := install.RuntimeDir(appHome, catalog.ComponentNode)
+			managedNodeBin := install.NodeBinaryPath(managedNodeDir, "windows")
+
+			initPath := extDir + `;C:\Users\novice\AppData\Local\Microsoft\WindowsApps`
+			rep := &detect.Report{}
+			if scenario == "managed node behind in PATH" {
+				initPath = initPath + ";" + managedNodeDir
+				rep.NodeFound = true
+				rep.NodePath = managedNodeBin
+				rep.NodeVersion = "v22.14.0"
+			}
+			userPath := &memSetupPathStore{val: initPath}
+			var outBuf bytes.Buffer
+
+			runner := &Runner{
+				AppHome: appHome, TargetOS: "windows", TargetArch: "amd64",
+				UI:        ui.NewPrinter(strings.NewReader(""), &outBuf, &outBuf),
+				Registry:  agent.NewRegistry(codex.NewCLI()),
+				PathStore: userPath, MachinePathStore: &memSetupPathStore{},
+				ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+				NpmRegistry:   "https://npm.test/", NodeMirrorBase: "https://node.test/",
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Host != "npm.test" {
+						t.Errorf("unexpected non-npm request before external rejection: %s", req.URL)
+						return nil, context.Canceled
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.200.0"}`)), Request: req}, nil
+				})},
+				CmdRunner: func(context.Context, string, []string, []string) (string, error) {
+					t.Error("unexpected command execution when external npm takeover is rejected")
+					return "", context.Canceled
+				},
+				ProbeComponentFn: func(context.Context, string) ComponentProbe { return ComponentProbe{} },
+				PreflightFn: func(context.Context, string) (*detect.Report, map[string]*agent.DetectResult, error) {
+					return rep, map[string]*agent.DetectResult{
+						catalog.ComponentCodexCLI: {Installed: true, Location: extCLI, Version: "0.1.0"},
+					}, nil
+				},
+			}
+
+			_, err := runner.RunInstallTarget(context.Background(), catalog.ComponentCodexCLI)
+			if err == nil {
+				t.Fatalf("expected external takeover rejection error")
+			}
+			if userPath.val != initPath {
+				t.Fatalf("user PATH mutated on rejection: got %q, want %q", userPath.val, initPath)
+			}
+			if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(statErr) {
+				t.Fatalf("state.json must not be created on rejection: %v", statErr)
+			}
+			if strings.Contains(outBuf.String(), "另装托管版") || strings.Contains(outBuf.String(), "installing a separate managed version") {
+				t.Fatalf("misleading takeover message emitted on rejection: %s", outBuf.String())
+			}
+		})
+	}
+}
+
+func TestExternalNonNpmUpdateDoesNotInstallSecondCopy(t *testing.T) {
+	cases := []struct {
+		id       string
+		location string
+		version  string
+	}{
+		{id: catalog.ComponentGit, location: `C:\Program Files\Git\cmd\git.exe`, version: "2.30.0"},
+		{id: catalog.ComponentPwsh, location: `C:\Program Files\PowerShell\7\pwsh.exe`, version: "7.0.0"},
+		{id: catalog.ComponentAntigravityCLI, location: `C:\Tools\agy\agy.exe`, version: "0.1.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			appHome := t.TempDir()
+			userPath := &memSetupPathStore{val: `C:\Tools`}
+			runner := &Runner{
+				AppHome: appHome, TargetOS: "windows", TargetArch: "amd64",
+				UI:        ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+				PathStore: userPath, MachinePathStore: &memSetupPathStore{},
+				ProxyOverride: &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+				HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					t.Errorf("unexpected network request for external %s: %s", tc.id, req.URL)
+					return nil, context.Canceled
+				})},
+				CmdRunner: func(context.Context, string, []string, []string) (string, error) {
+					t.Errorf("unexpected command execution for external %s", tc.id)
+					return "", context.Canceled
+				},
+				ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+					if id == tc.id {
+						return ComponentProbe{Installed: true, Managed: false, Location: tc.location, Version: tc.version}
+					}
+					return ComponentProbe{}
+				},
+			}
+			if _, err := runner.RunInstallSingleComponent(context.Background(), tc.id); err == nil {
+				t.Fatalf("RunInstallSingleComponent(%s) should reject external installation", tc.id)
+			}
+			if _, err := runner.RunInstallExternalTakeover(context.Background(), tc.id, tc.location, tc.version); err == nil {
+				t.Fatalf("RunInstallExternalTakeover(%s) should reject non-npm component", tc.id)
+			}
+			if userPath.val != `C:\Tools` {
+				t.Fatalf("user PATH mutated for external %s: %q", tc.id, userPath.val)
+			}
+			if _, err := os.Stat(filepath.Join(appHome, "state.json")); !os.IsNotExist(err) {
+				t.Fatalf("state.json must not be created for rejected external %s: %v", tc.id, err)
 			}
 		})
 	}
