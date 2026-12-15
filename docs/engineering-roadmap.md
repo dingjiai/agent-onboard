@@ -1,6 +1,6 @@
 # agent-onboard 工程路线图与决策记录
 
-2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段已实施至 2B-3（`28987f1`），两阶段的 Windows 真实交付验证均未完成。这里的阶段编号以[宏观审计](audit/2026-12-13-package-lifecycle.md)为主线；[旧架构提案](architecture.md)中的 A～E 已暂停，不是本路线的阶段编号。
+2026-12-15 · 五轮决策基线 `bab910c`。第一阶段 A、B、C 已实施，第二阶段已实施至 2B-3（`28987f1`）。首轮三项缺陷已通过 Windows 10 VM 复验，第三轮补测接管确认、失败与重试，交付脚本 10/10 通过。真实 WebView 操作等余项见 [2B 验收记录](#2b-验收记录)。阶段编号沿用[宏观审计](audit/2026-12-13-package-lifecycle.md)，[旧架构提案](architecture.md)中的 A～E 已暂停。
 
 **目标：小工具的体量，工业级的可靠性，消费级的易用性，优秀开源项目的代码品质。**
 
@@ -10,7 +10,7 @@
 
 1. 按[根目录交接稿](../HANDOFF.md)先核对工作区、提交和远端，保留本地改动。读[仓库规则](../AGENTS.md)、[产品共识](product-decisions.md)、本页和[第一阶段续接卡](audit/2026-12-13-inspection-notes.md)。产品共识回答「要做成什么」，本页回答「怎么走」，历史审计保留当时的证据，不覆盖后续决定。
 2. 五轮讨论均已完成，不等于九个工程阶段已实施。第二、三阶段是既定主线；第四至第九阶段按[首轮工程审计](audit/2026-12-13-product-engineering-review.md)归组，具体改法仍须取证。验证和文档更新贯穿各阶段。
-3. **停在第二阶段 2B：Windows VM 验收未通过（环境阻塞，未执行）。** 先取得可恢复的干净 Windows 环境，再按 [2B 验收记录](#2b-验收记录)验证外部助手的更新、拒绝和失败恢复。不能以 Go 测试通过代替真实交付，不进入第三阶段。
+3. **停在第二阶段 2B 收尾（`v0.2.16`）：2026-12-15 三项 2B 缺陷及副本复核已修复并通过 Windows 10 VM 复验与 10/10 交付脚本验证。** 见下方 [2B 验收记录](#2b-验收记录)。交代[第二阶段后续](#第二阶段后续)余项、经作者确认后再进入第三阶段。
 
 **不要把目标当现状。** 仍有完整卸载与配置还原路径、诊断 ZIP 和预发布流程。当前版本不能按「卸载必定保留配置」的未来规则操作。Windows 交付脚本与真实界面验证仍待在可恢复的干净系统中完成，不能用宿主机代替。
 
@@ -82,6 +82,47 @@
 | 4 | 真实 WebView 与 [CLI 菜单](../internal/cli/menu.go)分别验证取消、确认、安装失败后手动重试；另测组合取消依赖、仅本体有新版和查新失败。 | 明确接管才另装，原件保留，新终端命中预期副本。失败不报成功、不自动续跑；未选项不补回，逐项结果与再次查新一致。 |
 
 **交付与清场**：仅在来宾内从仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1`。脚本会读取当前用户注册表 PATH，不能只看脚本头部的隔离说明。另补第一阶段概览、查新和本体更新的真实界面冒烟。每轮无论成功或失败都在 `finally` 中恢复干净快照并核对基线。记录测试提交、环境、实际结果、未测项和恢复结果；失败或未测时不放行对应发布。
+
+**2026-12-15 实机验收结果（`agent-onboard-win10` VM，验收未通过）**：
+
+- **测试提交与环境**：基线 `000a750`（构建 `0.2.15-000a750`，windows/amd64）；来宾系统 `Windows 10 Enterprise LTSC 2021 Evaluation 21H2 Build 19044.1288 (amd64)`，PowerShell `5.1.19041.1237`，WebView2 `158.0.4370.61`，非管理员用户 `novice`（`IsAdmin=False`），测试前无 `go`/`node`/`npm`/`git`/`pwsh`/`codex`/`claude`，用户 PATH 仅含 `C:\Users\novice\AppData\Local\Microsoft\WindowsApps`。从 `clean-base` 快照恢复后在来宾内执行。
+- **用例 1（不通过，实机复现缺陷）**：
+  - **1A（缺失 Node）**：置外部旧版 `C:\Users\novice\ext-codex\codex.cmd`（`0.1.0`）并加入用户 PATH，本机无 Node.js，运行 `agent-onboard.exe install --target codex-cli`。程序虽以 `EXIT_CODE: 1` 拒绝外部接管，但拒绝前先输出了“另装托管版”误导日志，并实际下载安装了 39.3 MB 便携版 Node.js `v26.15.0` 至 `%LOCALAPPDATA%\agent-onboard\runtimes\node`，修改用户 PATH 并写入 `state.json`。
+  - **1B（托管 Node 在 PATH 末尾）**：将托管 Node 目录置于用户 PATH 末尾后再运行 `install --target codex-cli`，拒绝前将托管 Node 提升到了用户 PATH 最前面（`UserPathPromoted: True`）。
+  - **代码根因**：[install.go](../internal/setup/install.go#L397-L520) 中 `preventTakeover` 拒绝判断位于第 515 行，排在 Node 安装/升级（467–492 行）和托管 Node PATH 提升（495–510 行）之后，且第 405 行提前打印了接管提示。
+- **用例 2（不通过，实机复现前后端不一致）**：前端 [app.js](../internal/gui/assets/app.js#L2130-L2197) 仅排除 `msstore` 和 `node`，会对外部 Git、PowerShell、Antigravity 误示「另装并切换」并发送 `allow_takeover: true`；实机对真实 `gui.Server` 发送 `POST /api/install`（`git`、`pwsh`，`allow_takeover: true`）均返回 `ok: false`（`该组件不支持另装并切换：只能对外部安装的 npm 助手使用此操作。`）。同时外部 Git / PowerShell / Antigravity 的普通更新分支也未阻止对外部原件的静默另装。
+- **用例 3（不通过，实机复现对象变更未拦截）**：单项请求携带 `inventory_id` 被 [server.go](../internal/gui/server.go#L1122-L1126) 以 400（`安装参数无效`）拒绝；`/api/inspect` 看到外部副本 A（`ext-codex\codex.cmd` `0.1.0`）后，未重新 inspect 即替换为同版本外部副本 B（`ext-codex-b\codex.cmd` `0.1.0`）并更新 PATH，随后发送 `POST /api/install {component_id: "codex-cli", allow_takeover: true}`，后端未拦截对象变化而直接执行接管。
+- **用例 4（部分通过）**：显式接管本身成功——外部原件 `ext-codex-b\codex.cmd` 保留，新终端 `Get-Command codex` 命中托管副本 `%LOCALAPPDATA%\agent-onboard\agents\codex-cli\npm\codex.cmd`（`codex-cli 0.177.4`），再次 `/api/inspect` 识别为 `managed=true, ver=0.177.4`；组合请求携带失效 `inventory_id=1` 被 400 拦截。
+- **第一阶段冒烟（通过）**：真实 `agent-onboard.exe gui` 在 VM 内成功拉起原生 WebView2（`[WebView2] Environment created successfully`，6 个 `msedgewebview2` 进程存活）；`GET /api/inspect` 本地概览 1617ms 返回（`inventory_id=1`）；`GET /api/inspect?updates_only=1` 异步查新 1481ms 返回同一 `inventory_id`（检出 `codex-cli` `0.177.4` 可更新、`node` `26.15.0` 无更新）。
+- **交付脚本（9/10 通过，1/10 环境缺工具）**：在 VM 仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1`（PS `5.1.19041.1237`，临时导入便携 Go `1.26.2`），`[1/10]`～`[9/10]` 全部通过（含 6 个脚本 AST/ASCII、StrictMode、ConstrainedLanguage、防降级/回退、R2 原子发布与重试、6 平台交叉构建及 PE/manifest 校验）；`[10/10]` 因干净 Windows 10 VM 未预装 `awk`/`python3`/`jq` 无法执行 `install.sh` 契约测试而以退出码 1 结束。
+- **未测项**：真实 TTY 终端下 CLI 交互菜单手工取消/确认（SSH 非 TTY 下 `--cli` 按预期拒绝进入交互菜单）；真实 WebView 窗口内人工点击取消、安装失败后手动重试、组合取消依赖、仅本体有新版与查新失败；`scripts/test-delivery.ps1` 第 10 项（需含 `awk`/`python3`/`jq` 的环境）；macOS/Linux 实机。
+- **清场与恢复**：验收结束后已执行 `scripts/vm-e2e.ps1 -Action restore` 恢复 `clean-base` 快照并核对来宾基线归零（`UserPath=C:\Users\novice\AppData\Local\Microsoft\WindowsApps`、`AppHome=False`、`AoTest=False`），宿主机 Git 工作区无修改。
+- **下一步**：保持在第二阶段 2B，不放行发布、不进入第三阶段。按顺序独立修复并回归测试：1) 提前 `preventTakeover` 拒绝判断到 Node 处理与提示日志之前（并补齐接管单测自带 `npm` 替身）；2) 对齐前端与后端对非 npm 外部组件的处理边界；3) 为单项 `/api/install` 增加 `inventory_id` 与副本一致性校验；修完后回到 VM 复验。
+
+**2026-12-15 修复与第二轮 VM 复验结果（`agent-onboard-win10`，用例 1～3 通过，用例 4 验证了接口接管成功路径）**：
+
+- **三项最小修复**：
+  1. [install.go](../internal/setup/install.go)：将外部 npm 助手的 `preventTakeover` 拒绝判断提前到 Node 安装/升级/PATH 提升与提示日志之前；为 [flow_components_test.go](../internal/engine/flow_components_test.go) 接管测试自带 `npm.cmd`/`npm` 临时替身；修正 [menu_test.go](../internal/cli/menu_test.go#L575) 托管 `codex.cmd` 模拟路径。
+  2. [components.go](../internal/setup/components.go)、[app.js](../internal/gui/assets/app.js)、[i18n.js](../internal/gui/assets/i18n.js)：前端将「另装并切换」收窄为 `driver === 'npm'` 白名单，外部非 npm/非 Store 组件统一展示“需手动更新”并禁用按钮；后端 `installAntigravityCLILocked`、`installManagedGitLocked`、`installManagedPwshLocked` 统一拦截外部已安装副本（不静默另装）。
+  3. [server.go](../internal/gui/server.go)、[app.js](../internal/gui/assets/app.js)：单项 `/api/install` 强制要求并校验 `inventory_id`，复用 `componentMatchesSnapshot` 在执行前实时核对副本位置/版本/归属/包标识，并校验 `allow_takeover` 仅作用于外部 npm 助手。
+- **本地门禁**：`gofmt -l .` 无输出、`git diff --check`、`go vet ./...`、架构边界测试及隔离全仓 `go test -count=1 ./...` 全部通过（新增 [install_test.go](../internal/setup/install_test.go) 与 [server_test.go](../internal/gui/server_test.go) 回归用例）。
+- **第二轮 VM 实机复验（Windows 10 LTSC Build 19044.1288，非管理员 `novice`，构建 `0.2.15-2bfix`）**：
+  - **用例 1A（通过）**：缺失 Node + 外部 `codex.cmd 0.1.0` 运行 `install --target codex-cli` → `EXIT_CODE: 1`，`HasMisleadingLog=False`、`UserPathChanged=False`、`RuntimesExists=False`、`StateJsonExists=False`。
+  - **用例 1B（通过）**：托管 Node 在 PATH 末尾 + 外部 `codex.cmd 0.1.0` 运行 `install --target codex-cli` → `EXIT_CODE: 1`，`HasMisleadingLog=False`、`UserPathPromoted=False`。
+  - **用例 2（通过）**：`git`/`pwsh`/`antigravity-cli` 发送 `allow_takeover: true` 均返回 400 拦截；外部 `antigravity-cli`（`ext-tools\agy.cmd`）普通更新返回 `ok: false`（`无法原地更新这份 Antigravity CLI：请通过原安装方式更新 Antigravity CLI。`）。
+  - **用例 3（通过）**：单项缺 `inventory_id`（400）、过期 `inventory_id=999999`（400）、外部副本 A 换路径为同版本 B 后持旧 `inventory_id=9` 发 `allow_takeover: true`（400 拦截，0 安装）。
+  - **用例 4（通过）**：重新 `/api/inspect` 拿到新 `inventory_id=10` 后显式接管成功（`0.177.4`），外部原件 `ext-codex-b\codex.cmd` 保留，新终端命中托管副本，再次 `/api/inspect` 一致。
+- **未测项与清场**：人工 TTY CLI 菜单按键、人工 WebView 点击交互、`scripts/test-delivery.ps1` 第 10 项（需 `awk`/`python3`/`jq`）及 macOS/Linux 实机仍标注未测；本轮结束已恢复 `clean-base` 快照并核对基线归零。
+- **回退与下一步**：本次改动仅涉及 `internal/setup`、`internal/gui` 及对应单测，无状态迁移、无 `Engine` 字段新增，可按单元独立回退。待作者确认后提交本次修复，再推进[第二阶段后续](#第二阶段后续)。
+
+**2026-12-15 第三轮复验 · 基线 `000a750` 加工作区修复，Windows 10 VM `novice`，CLI 构建 SHA-256 前缀 `adbc5fca995d7fa8`。**
+
+- [CLI 菜单](../internal/cli/menu.go)和 [GUI](../internal/gui/server.go)把用户确认的路径和版本传到[安装预检](../internal/setup/install.go)。原来菜单选 A、预检发现同版本 B 仍继续检查 Node，现在锁内发现副本变化立即停止。普通操作默认不能接管。模拟 npm 查新返回 503 时，原来误报旧版“就绪”，现在明确失败，恢复网络后重新操作成功。
+- **CLI 实测**。缺少 Node、托管 Node 位于 PATH 末尾两种条件下，普通安装都拒绝接管并保持 PATH 不变。前者未创建 Node 或状态文件。通过 SSH 分配真实 TTY，在更新菜单按 `n` 取消，以及临时移开原件后按 `y` 确认，均未生成托管 CLI，用户 PATH 与 `state.json` 哈希不变。后者明确报组件状态变化。
+- **GUI 接口实测**。在来宾运行当前源码构建的 `gui.Server`，使用外部命令替身。Node、Git、PowerShell、Antigravity、Store 的接管请求返回 400。外部 Git、PowerShell、Antigravity 普通更新均提示通过原渠道更新。清单缺失、失效、同版本换路径和原件消失均返回 400。缺 Node 的接管失败，单独安装 Node 后未自动续跑。重新请求接管后，原件保留，新 PowerShell 命中托管 `codex.cmd`，概览回读 `0.177.4`、`managed=true`。
+- **门禁与边界**。隔离 Go 1.26.2 全仓测试、vet、格式、差异检查通过。中英文脚本模拟通过 20 个单项和 12 个组合场景，含取消依赖、全部取消、仅本体有新版、查新失败。来宾临时提供 Go 和 jq 1.8.1，Windows PowerShell 5.1 运行 `scripts/test-delivery.ps1`，10/10 通过，退出码 0。真实 WebView 点击、TTY 确认成功安装、macOS/Linux 实机仍未测。锁内复核不能阻止其他程序在预检完成后替换文件。回退须同步还原 CLI、GUI、Engine 和 setup 的接管参数，无状态迁移。
+
+- **清场**。在 `finally` 中恢复 `clean-base`，SSH 重连后确认用户 PATH 恢复为单项 WindowsApps，托管目录、外部替身、测试目录和助手配置均与测试前一致。本机临时构建和测试工具已删除。
 
 #### 第二阶段后续
 

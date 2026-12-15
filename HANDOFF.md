@@ -1,6 +1,6 @@
 # agent-onboard 工程交接
 
-**2026-12-15 交接点：第二阶段 2B-3 已提交代码，Windows VM 验收未通过，原因是环境未就绪，测试尚未执行。** 不要重做 2A 或 2B，也不要直接进入第三阶段。后续进度以[工程路线图](docs/engineering-roadmap.md)和实际 Git 历史为准。
+**2026-12-15 停在第二阶段 2B 收尾（`v0.2.16`）。** 首轮三项缺陷已通过 Windows 10 VM 复验。第三轮补上接管确认后的副本复核和 npm 查新失败处理，交付脚本 10/10 通过。真实 WebView 点击流程、CLI 确认成功路径和非 Windows 实机仍待验。详见[2B 验收记录](docs/engineering-roadmap.md#2b-验收记录)。核对[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)并经作者确认后再切换阶段。
 
 新会话可以直接从这句话开始：
 
@@ -28,14 +28,14 @@ git merge-base --is-ancestor 28987f1 HEAD
 
 **Git 带走的是源码、测试和文档。** 上一台电脑的 Hyper-V 虚拟机、ISO、建机脚本、虚拟硬盘和本地构建产物不在仓库内。不要依赖旧机器的盘符、权限、聊天附件或临时脚本，也不要复制真实用户配置和凭据。若从离线 Git 包克隆，先核对 `origin` 是否仍指向本地文件。
 
-**复测前注意**：Go 最低版本看 [go.mod](go.mod)。换到没有 npm 的干净环境，外部接管模拟测试可能在命令定位时失败。见[复现和隔离条件](docs/engineering-roadmap.md#2b-验收记录)，不要为通过模拟测试给宿主机安装 Node.js。
+**复测前注意**：Go 最低版本看 [go.mod](go.mod)。当前接管模拟测试自带临时 npm 替身，无需给宿主机安装 Node.js。Windows VM 交付脚本第 10 项需要可用的 awk、Python 或 jq，本轮使用临时 jq。
 
 ## 先理解约束，再选一个小任务
 
 1. 读 [AGENTS.md](AGENTS.md)、[架构边界](.agents/rules/architecture-decoupling.md)、[宿主保护与清场](.agents/rules/testing-hygiene.md)、[减法规则](.agents/rules/anti-bloat.md)。不放宽安全边界，不新增 Engine 字段，不在 `internal/engine` 新建测试文件。
 2. 读[产品共识](docs/product-decisions.md)和完整[路线图](docs/engineering-roadmap.md)。五轮产品讨论已经结束，九个工程阶段尚未完成。共识描述目标，代码和测试说明现状；[旧架构提案](docs/architecture.md)已暂停。
 3. 按顺序核对[第一阶段实测](docs/audit/2026-12-13-inspection-notes.md)、[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)、[首轮工程审计](docs/audit/2026-12-13-product-engineering-review.md)。保留历史证据，不把旧建议当成新的实施授权。
-4. 回到路线图的 [2B 验收记录](docs/engineering-roadmap.md#2b-验收记录)。从普通更新被拒绝时是否已经改动 Node.js 或 PATH 开始，先复现，再决定改哪里。没有 VM 时，代码审阅和隔离模拟能提供线索，但不能代替真实验收。
+4. 回到路线图的 [2B 验收记录](docs/engineering-roadmap.md#2b-验收记录)。优先补真实 WebView 取消、失败后重试及组合取消依赖。保留 CLI 和接口已验证的结果，单独记录实际点击和终端按键结果。
 
 ## 第二阶段之后怎么接
 
