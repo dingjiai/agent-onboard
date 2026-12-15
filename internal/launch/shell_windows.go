@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf16"
+	"unsafe"
 
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -320,9 +321,8 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 				}
 			}
 		}
-		c := exec.Command(shellExe, "-NoLogo", "-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded)
-		c.Dir, c.Env, c.SysProcAttr = req.WorkspaceDir, req.MergedEnv, &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
-		return startDetachedTerminal(c)
+		cmdLine := syscall.EscapeArg(shellExe) + " -NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand " + encoded
+		return startDetachedConsoleProcess(shellExe, cmdLine, req.WorkspaceDir, req.MergedEnv)
 	}
 
 	if shellExe == "" {
@@ -332,9 +332,61 @@ func defaultLaunchWorkspace(req WorkspaceLaunchRequest) error {
 	if err != nil {
 		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
 	}
-	c := exec.Command(shellExe)
-	c.Dir, c.Env, c.SysProcAttr = req.WorkspaceDir, req.MergedEnv, &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, CmdLine: cmdLine}
-	return startDetachedTerminal(c)
+	return startDetachedConsoleProcess(shellExe, cmdLine, req.WorkspaceDir, req.MergedEnv)
+}
+
+func buildUnicodeEnvBlock(env []string) ([]uint16, error) {
+	if len(env) == 0 {
+		return nil, nil
+	}
+	var block []uint16
+	for _, entry := range env {
+		if strings.IndexByte(entry, 0) >= 0 {
+			return nil, errors.New("environment entry contains NUL byte")
+		}
+		block = append(block, utf16.Encode([]rune(entry))...)
+		block = append(block, 0)
+	}
+	block = append(block, 0)
+	return block, nil
+}
+
+// startDetachedConsoleProcess spawns a console shell in a fresh console window without
+// binding Go's os.DevNull handles (which causes -NoExit shells and interactive CLIs to see immediate EOF).
+func startDetachedConsoleProcess(exePath, cmdLine, workDir string, env []string) error {
+	appPtr, err := windows.UTF16PtrFromString(exePath)
+	if err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	cmdPtr, err := windows.UTF16PtrFromString(cmdLine)
+	if err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	var dirPtr *uint16
+	if d := strings.TrimSpace(workDir); d != "" {
+		if dirPtr, err = windows.UTF16PtrFromString(d); err != nil {
+			return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+		}
+	}
+	envBlock, err := buildUnicodeEnvBlock(env)
+	if err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	var envPtr *uint16
+	flags := uint32(windows.CREATE_NEW_CONSOLE)
+	if len(envBlock) > 0 {
+		envPtr = &envBlock[0]
+		flags |= windows.CREATE_UNICODE_ENVIRONMENT
+	}
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcess(appPtr, cmdPtr, nil, nil, false, flags, envPtr, dirPtr, &si, &pi); err != nil {
+		return fmt.Errorf(i18n.T("启动终端进程失败：%w", "failed to start terminal process: %w"), err)
+	}
+	_ = windows.CloseHandle(pi.Thread)
+	_ = windows.CloseHandle(pi.Process)
+	return nil
 }
 
 func startDetachedTerminal(c *exec.Cmd) error {

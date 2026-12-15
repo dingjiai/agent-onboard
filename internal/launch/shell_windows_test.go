@@ -341,3 +341,24 @@ func TestBuildWorkspaceEnvUnsetRunsAfterUserEnvMerge(t *testing.T) {
 		t.Fatalf("expected KEEP_ME=ok preserved, got %q", v)
 	}
 }
+
+func TestBuildUnicodeEnvBlock(t *testing.T) {
+	if block, err := buildUnicodeEnvBlock(nil); err != nil || block != nil {
+		t.Fatalf("buildUnicodeEnvBlock(nil) = (%v, %v), want (nil, nil)", block, err)
+	}
+	block, err := buildUnicodeEnvBlock([]string{"A=1", "CLAUDE_CODE_GIT_BASH_PATH=C:\\Git\\bin\\bash.exe"})
+	if err != nil {
+		t.Fatalf("buildUnicodeEnvBlock error: %v", err)
+	}
+	if len(block) < 2 || block[len(block)-1] != 0 || block[len(block)-2] != 0 {
+		t.Fatalf("expected double-NUL terminated UTF-16 env block, got tail=%v", block)
+	}
+	decoded := string(utf16.Decode(block[:len(block)-2]))
+	want := "A=1\x00CLAUDE_CODE_GIT_BASH_PATH=C:\\Git\\bin\\bash.exe"
+	if decoded != want {
+		t.Fatalf("decoded env block = %q, want %q", decoded, want)
+	}
+	if _, err := buildUnicodeEnvBlock([]string{"BAD=a\x00b"}); err == nil {
+		t.Fatal("expected NUL byte in env entry to be rejected")
+	}
+}
