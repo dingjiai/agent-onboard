@@ -242,14 +242,12 @@ html[lang="en"] .env-k { min-width: 78px; }
 .diag-k { font-size: 11px; color: var(--muted-foreground); }
 .diag-v { font-size: 12.5px; color: var(--foreground); word-break: break-all; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 104px; overflow-y: auto; padding-top: 2px; }
-.adv-model-chips { max-height: 58px; }
 .adv-apikey-fields { display: flex; flex-direction: column; gap: 8px; }
 .claude-slots-details { border-top: 1px solid var(--border); padding-top: 5px; }
 .claude-slots-body { display: flex; flex-direction: column; gap: 4px; padding-top: 5px; }
 .claude-slot-row { display: flex; align-items: center; gap: 6px; }
 .claude-slot-k { width: 46px; flex-shrink: 0; font-size: 11.5px; color: var(--muted-foreground); font-family: Consolas, "Cascadia Mono", monospace; }
 .claude-slot-input { flex: 1; min-width: 0; height: 26px !important; font-size: 12px; }
-.is-slot-target { border-color: var(--primary) !important; box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 35%, transparent); }
 .diag-actions { padding-top: 8px; }
 .model-chip { border: 1px solid var(--border); background: var(--background); color: var(--foreground); border-radius: 999px; padding: 2px 8px; font-size: 11.5px; font-family: Consolas, "Cascadia Mono", monospace; cursor: pointer; transition: background .12s, border-color .12s; }
 .model-chip:hover { border-color: var(--primary); background: var(--accent); }
@@ -264,24 +262,31 @@ html[lang="en"] .env-k { min-width: 78px; }
 .audit-toolbar { flex-shrink: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .audit-model-sel { width: 260px; max-width: 100%; height: 28px !important; font-size: 12px; font-family: Consolas, "Cascadia Mono", monospace; }
 .audit-tb-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
-.audit-diag { flex-shrink: 0; padding: 8px 11px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--muted); display: flex; flex-direction: column; gap: 4px; max-height: 185px; overflow-y: auto; }
+.audit-diag { flex-shrink: 0; padding: 8px 11px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--muted); display: flex; flex-direction: column; gap: 3px; }
 .audit-diag.is-pass { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
 .audit-diag.is-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
 .audit-diag.is-fail { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
 .audit-diag-head { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
 .audit-diag-sub { font-size: 11.5px; line-height: 1.4; opacity: .92; }
-.audit-findings { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
-.audit-finding-row { font-size: 11.5px; line-height: 1.4; padding: 4px 7px; border-radius: 5px; background: rgba(255,255,255,.72); border: 1px solid rgba(0,0,0,.08); }
-.audit-finding-row.is-error { border-left: 3px solid #dc2626; }
-.audit-finding-row.is-warn { border-left: 3px solid #d97706; }
-.audit-finding-title { font-weight: 700; margin-right: 6px; }
-.audit-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(240px, 1fr); gap: 10px; overflow: hidden; }
-.audit-canvas-col, .audit-refs-col { min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.audit-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(300px, 1fr); gap: 10px; overflow: hidden; }
+.audit-canvas-col, .audit-checks-col { min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
 .audit-pane-head { flex-shrink: 0; font-size: 11.5px; font-weight: 600; color: var(--muted-foreground); }
 .pelican-stage { flex: 1; min-height: 220px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); display: grid; place-items: center; overflow: hidden; }
 .pelican-frame { width: 100%; height: 100%; border: 0; display: block; pointer-events: none; background: #fff; }
-.pelican-ref-card { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
-.pelican-ref-cap { flex-shrink: 0; font-size: 11px; font-weight: 600; color: var(--muted-foreground); text-align: center; }
-.pelican-ref-box { flex: 1; min-height: 0; background: #fff; border-radius: 4px; display: grid; place-items: center; overflow: hidden; }
+.audit-checks-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.audit-check-item { border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); padding: 7px 9px; display: flex; flex-direction: column; gap: 3px; }
+.audit-check-item.is-pass { border-color: #a7f3d0; background: #f0fdf4; }
+.audit-check-item.is-warn { border-color: #fde68a; background: #fffbeb; }
+.audit-check-item.is-fail { border-color: #fecaca; background: #fef2f2; }
+.audit-check-item.is-skip { opacity: .72; background: var(--muted); }
+.audit-check-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.audit-check-name { font-size: 12px; font-weight: 600; color: var(--foreground); }
+.audit-check-badge { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; background: var(--muted); color: var(--muted-foreground); }
+.audit-check-item.is-pass .audit-check-badge { background: #dcfce7; color: #047857; }
+.audit-check-item.is-warn .audit-check-badge { background: #fef3c7; color: #b45309; }
+.audit-check-item.is-fail .audit-check-badge { background: #fee2e2; color: #b91c1c; }
+.audit-check-detail { font-size: 11px; line-height: 1.4; color: var(--muted-foreground); word-break: break-word; }
+.audit-check-item.is-warn .audit-check-detail { color: #92400e; }
+.audit-check-item.is-fail .audit-check-detail { color: #991b1b; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -252,7 +252,7 @@
           <div class="model-chips" id="diagModels"></div>
         </div>
         <div class="diag-actions" id="diagAuditWrap" hidden>
-          <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnOpenAudit" style="width:100%" data-i18n="audit.openBtn">🔬 大模型掺水检测</button>
+          <button type="button" class="btn" data-size="sm" id="btnOpenAudit" style="width:100%" data-i18n="audit.openBtn">⚡ 检测更多细节</button>
         </div>
       </div>
     </section>
@@ -344,7 +344,6 @@
         <div class="field" style="gap:3px">
           <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
           <input class="input" id="inpModel" type="text" autocomplete="off" spellcheck="false" placeholder="">
-          <div class="model-chips adv-model-chips" id="advModelChips" hidden></div>
         </div>
         <details class="adv-details claude-slots-details" id="claudeSlotsDetails" hidden>
           <summary data-i18n="cfg.modelSlotsSummary">▸ 分档模型映射（Opus / Sonnet / Haiku）</summary>
@@ -406,8 +405,8 @@
     <header class="audit-header" id="auditDragBar">
       <div class="dialog-head-row" style="align-items:center">
         <div class="dialog-head-main">
-          <h2 style="font-size:15px;margin:0" data-i18n="audit.title">大模型链路与协议体检</h2>
-          <p class="muted-xs" style="margin:2px 0 0" data-i18n="audit.subtitle">7 项零题库链路与协议探针 · 动态骑行鹈鹕 SVG 沙箱 · 全链路只读零落盘</p>
+          <h2 style="font-size:15px;margin:0" data-i18n="audit.title">检测更多细节</h2>
+          <p class="muted-xs" style="margin:2px 0 0" data-i18n="audit.subtitle">7 项链路与协议检测 · 动态 SVG 沙箱画布 · 全程只读零落盘</p>
         </div>
         <div class="row-wrap" style="gap:4px;flex-shrink:0">
           <button type="button" class="audit-zoom-btn" id="btnAuditZoom" title="铺满工作区 / 还原尺寸" aria-label="铺满工作区 / 还原尺寸" data-i18n-title="audit.zoomToggle" data-i18n-aria="audit.zoomToggle">⤢</button>
@@ -419,30 +418,22 @@
       <select class="input audit-model-sel" id="selAuditModel" aria-label="Model"></select>
       <div class="audit-tb-actions">
         <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAuditCopyAI" hidden data-i18n="audit.copyAIBtn">复制给 AI 解读</button>
-        <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAuditUseModel" hidden data-i18n="audit.useModelBtn">选用此模型</button>
         <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAuditCancel" hidden data-i18n="audit.cancelBtn">停止检测</button>
         <button type="button" class="btn" data-size="sm" id="btnRunAudit" data-i18n="audit.runBtn">开始检测</button>
       </div>
     </div>
     <div class="audit-diag is-idle" id="auditDiagArea">
       <div class="audit-diag-head" id="auditDiagHead" data-i18n="audit.idleTitle">就绪 · 请选择待验模型后点击「开始检测」</div>
-      <div class="audit-diag-sub" id="auditDiagSub" data-i18n="audit.idleSummary">依次执行 5 路微并发握手测压 + System/Tool/Vision/动态鹈鹕流式探针，仅提示不合格项。</div>
-      <div class="audit-findings" id="auditFindings" hidden></div>
+      <div class="audit-diag-sub" id="auditDiagSub" data-i18n="audit.idleSummary">依次执行 5 路微并发握手测压 + System/Tool/Vision/流式 SVG 探针，右侧实时呈现全部 7 项明细。</div>
     </div>
     <div class="audit-stage">
       <div class="audit-canvas-col">
         <div class="audit-pane-head" data-i18n="audit.pelicanTitle">动态骑行鹈鹕 SVG 沙箱画布（零脚本隔离渲染）</div>
         <div class="pelican-stage" id="auditPelicanCanvas"><span class="muted-xs" data-i18n="audit.pelicanEmpty">运行检测后将在此安全渲染模型生成的动态 SVG</span></div>
       </div>
-      <div class="audit-refs-col">
-        <div class="pelican-ref-card">
-          <div class="pelican-ref-cap" data-i18n="audit.refGood">满血旗舰动态参考（绕轴平顺旋转）</div>
-          <div class="pelican-ref-box"><svg viewBox="0 0 220 140" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><line x1="12" y1="124" x2="208" y2="124" stroke="#e2e8f0" stroke-width="2"/><g><animateTransform attributeName="transform" type="rotate" from="0 62 100" to="360 62 100" dur="1.5s" repeatCount="indefinite"/><circle cx="62" cy="100" r="22" fill="none" stroke="#334155" stroke-width="3.2"/><line x1="62" y1="78" x2="62" y2="122" stroke="#94a3b8" stroke-width="1.4"/><line x1="40" y1="100" x2="84" y2="100" stroke="#94a3b8" stroke-width="1.4"/><circle cx="62" cy="100" r="3" fill="#0f766e"/></g><g><animateTransform attributeName="transform" type="rotate" from="0 156 100" to="360 156 100" dur="1.5s" repeatCount="indefinite"/><circle cx="156" cy="100" r="22" fill="none" stroke="#334155" stroke-width="3.2"/><line x1="156" y1="78" x2="156" y2="122" stroke="#94a3b8" stroke-width="1.4"/><line x1="134" y1="100" x2="178" y2="100" stroke="#94a3b8" stroke-width="1.4"/><circle cx="156" cy="100" r="3" fill="#0f766e"/></g><path d="M62 100 L102 100 L132 68 L84 68 Z M102 100 L84 68 M132 68 L156 100 M128 56 L144 56" fill="none" stroke="#0f766e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><g><animateTransform attributeName="transform" type="rotate" from="0 102 100" to="360 102 100" dur="1.5s" repeatCount="indefinite"/><line x1="102" y1="100" x2="112" y2="108" stroke="#ea580c" stroke-width="2.6" stroke-linecap="round"/><circle cx="112" cy="108" r="2.5" fill="#ea580c"/></g><line x1="78" y1="62" x2="94" y2="62" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/><g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2;0 0" dur="0.75s" repeatCount="indefinite"/><ellipse cx="96" cy="48" rx="22" ry="15" fill="#f8fafc" stroke="#334155" stroke-width="2.2"/><path d="M78 44 Q94 34 114 48 Q98 56 80 54 Z" fill="#cbd5e1"/><path d="M110 42 Q122 26 118 18" fill="none" stroke="#334155" stroke-width="4.8" stroke-linecap="round"/><circle cx="120" cy="18" r="8" fill="#f8fafc" stroke="#334155" stroke-width="2"/><circle cx="122" cy="16" r="1.8" fill="#0f172a"/><path d="M127 16 L160 22 L127 25 Z" fill="#f59e0b" stroke="#b45309" stroke-width="1.5"/><path d="M128 24 Q142 35 154 23 Z" fill="#fbbf24" stroke="#b45309" stroke-width="1.4"/><path d="M108 56 L138 56 M96 62 L102 100" fill="none" stroke="#ea580c" stroke-width="2.5" stroke-linecap="round"/></g></svg></div>
-        </div>
-        <div class="pelican-ref-card">
-          <div class="pelican-ref-cap" data-i18n="audit.refBad">小模型典型翻车参考（脱轴散架）</div>
-          <div class="pelican-ref-box"><svg viewBox="0 0 220 140" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg"><g><animateTransform attributeName="transform" type="rotate" from="0 40 94" to="360 40 94" dur="1.8s" repeatCount="indefinite"/><circle cx="54" cy="106" r="17" fill="none" stroke="#94a3b8" stroke-width="2.5"/><line x1="54" y1="89" x2="54" y2="123" stroke="#cbd5e1" stroke-width="1.4"/></g><g><animateTransform attributeName="transform" type="rotate" from="0 180 78" to="360 180 78" dur="1.4s" repeatCount="indefinite"/><circle cx="166" cy="92" r="23" fill="none" stroke="#94a3b8" stroke-width="2.5"/><line x1="166" y1="69" x2="166" y2="115" stroke="#cbd5e1" stroke-width="1.4"/></g><line x1="68" y1="88" x2="132" y2="96" stroke="#94a3b8" stroke-width="2.5"/><line x1="95" y1="70" x2="118" y2="112" stroke="#94a3b8" stroke-width="2.5"/><ellipse cx="105" cy="46" rx="18" ry="10" fill="#e2e8f0" stroke="#94a3b8" stroke-width="2"/><circle cx="134" cy="34" r="9" fill="#e2e8f0" stroke="#94a3b8" stroke-width="2"/><polygon points="142,30 162,38 140,40" fill="#fcd34d" stroke="#d97706" stroke-width="1.5"/><line x1="98" y1="56" x2="86" y2="78" stroke="#f97316" stroke-width="2"/><line x1="112" y1="56" x2="128" y2="74" stroke="#f97316" stroke-width="2"/></svg></div>
-        </div>
+      <div class="audit-checks-col">
+        <div class="audit-pane-head" data-i18n="audit.checksTitle">7 项检测明细</div>
+        <div class="audit-checks-list" id="auditChecksList"></div>
       </div>
     </div>
   </div>

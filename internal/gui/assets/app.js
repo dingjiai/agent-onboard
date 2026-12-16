@@ -41,11 +41,9 @@
     keyFromVault: false,
     keyMaskedSaved: false,
     advMode: 'apikey',
-    activeModelSlot: 'inpModel',
     loadedBaseURL: '',
     slotsTouched: false,
     presetDraftByTarget: {},
-    probedModelsByScope: {},
     logOpen: false,
     logs: [],
     updateVersion: '',
@@ -852,7 +850,6 @@
     renderMaintView(s);
 
     if ($('compDetailDialog').open) renderCompDetailDialog();
-    if ($('advConfigDialog').open && state.advMode === 'apikey') renderAdvModelChips(tg);
     renderUninstallDialog();
     renderNetStatus();
   };
@@ -1406,7 +1403,6 @@
     });
   };
 
-  const MODEL_SLOT_IDS = ['inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel'];
   const SUB_MODEL_SLOT_IDS = ['inpOpusModel', 'inpSonnetModel', 'inpHaikuModel'];
 
   const hasSubModelSlots = () => SUB_MODEL_SLOT_IDS.some((id) => ($(id)?.value || '').trim() !== '');
@@ -1490,94 +1486,12 @@
     });
   };
 
-  const effectiveCatalogModels = (tg, baseURL) => {
-    if (!tg) return [];
-    const probed = state.probedModelsByScope[scopeOf(tg)];
-    if (probed && Array.isArray(probed.models) && probed.models.length > 0 && sameBaseURL(probed.base_url, baseURL)) {
-      return probed.models;
-    }
-    return [];
-  };
-
-  const resolveActiveModelSlotId = (tg = currentTargetObj()) => {
-    const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
-    if (supportsModelSlots && MODEL_SLOT_IDS.includes(state.activeModelSlot)) {
-      return state.activeModelSlot;
-    }
-    return 'inpModel';
-  };
-
-  const updateActiveSlotHighlight = (tg = currentTargetObj()) => {
-    const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
-    const chipsVisible = Boolean($('advModelChips') && !$('advModelChips').hidden);
-    const activeId = resolveActiveModelSlotId(tg);
-    MODEL_SLOT_IDS.forEach((id) => {
-      const el = $(id);
-      if (!el) return;
-      el.classList.toggle('is-slot-target', supportsModelSlots && chipsVisible && id === activeId);
-    });
-  };
-
-  const syncAdvChipSelection = (tg = currentTargetObj()) => {
-    const chipsBox = $('advModelChips');
-    if (!chipsBox || chipsBox.hidden) return;
-    const activeId = resolveActiveModelSlotId(tg);
-    const curVal = ($(activeId)?.value || '').trim();
-    chipsBox.querySelectorAll('.model-chip').forEach((el) => {
-      el.classList.toggle('is-current', el.textContent === curVal);
-    });
-  };
-
-  const renderAdvModelChips = (tg = currentTargetObj()) => {
-    const chipsBox = $('advModelChips');
-    if (!chipsBox) return;
-    if (!tg) {
-      chipsBox.hidden = true;
-      chipsBox.innerHTML = '';
-      updateActiveSlotHighlight(tg);
-      return;
-    }
-    const models = effectiveCatalogModels(tg, $('inpBaseURL').value.trim());
-    chipsBox.innerHTML = '';
-    if (models.length === 0) {
-      chipsBox.hidden = true;
-      updateActiveSlotHighlight(tg);
-      return;
-    }
-    chipsBox.hidden = false;
-    const activeId = resolveActiveModelSlotId(tg);
-    const curModel = ($(activeId)?.value || '').trim();
-    for (const m of models) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'model-chip' + (m === curModel ? ' is-current' : '');
-      chip.textContent = m;
-      chip.disabled = state.busy;
-      chip.addEventListener('click', () => {
-        if (state.busy) return;
-        const targetId = resolveActiveModelSlotId(tg);
-        const targetEl = $(targetId) || $('inpModel');
-        targetEl.value = m;
-        if (SUB_MODEL_SLOT_IDS.includes(targetId)) {
-          state.slotsTouched = true;
-        }
-        state.dirty = true;
-        syncAdvChipSelection(tg);
-        updateAdvButton(tg);
-        updateLaunchButton(tg);
-      });
-      chipsBox.appendChild(chip);
-    }
-    updateActiveSlotHighlight(tg);
-  };
-
   const advDlg = $('advConfigDialog');
   const openAdvDialog = (mode) => {
     if (state.busy) return;
     const tg = currentTargetObj();
     const isOAuth = mode === 'oauth';
     state.advMode = isOAuth ? 'oauth' : 'apikey';
-    state.activeModelSlot = 'inpModel';
     $('advAPIKeyFields').hidden = isOAuth;
     $('btnAdvReset').hidden = false;
     $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
@@ -1588,7 +1502,6 @@
       $('claudeSlotsDetails').open = supportsModelSlots && hasSubModelSlots();
     }
     renderPresetList(tg);
-    if (!isOAuth) renderAdvModelChips(tg);
     advDlg.showModal();
   };
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
@@ -1626,13 +1539,8 @@
       $('inpModel').value = '';
       clearSubModelSlots();
       state.slotsTouched = false;
-      state.activeModelSlot = 'inpModel';
       $('selAuthMode').value = defaultClaudeAuthMode($('inpBaseURL').value.trim());
       state.dirty = true;
-      if (tg) {
-        delete state.probedModelsByScope[scopeOf(tg)];
-        renderAdvModelChips(tg);
-      }
     }
     const items = getTargetPresets(tg);
     const toggles = {};
@@ -1684,7 +1592,6 @@
       }
       if (isSubSlot) state.slotsTouched = true;
       state.dirty = true;
-      if (MODEL_SLOT_IDS.includes(id)) syncAdvChipSelection();
       updateAdvButton();
       updateLaunchButton();
     };
@@ -1693,13 +1600,6 @@
       if (id === 'inpBaseURL') maybeClearUntouchedSlotsOnBaseChange();
       onMod();
     });
-    if (MODEL_SLOT_IDS.includes(id)) {
-      el.addEventListener('focus', () => {
-        state.activeModelSlot = id;
-        updateActiveSlotHighlight();
-        syncAdvChipSelection();
-      });
-    }
   });
 
   const keyInp = $('inpAPIKey');
@@ -2161,6 +2061,111 @@
     $('auditPelicanCanvas').replaceChildren(iframe);
   };
 
+  const AUDIT_CHECKS = [
+    { id: 'handshake', nameKey: 'audit.chkHandshakeName', descKey: 'audit.chkHandshakeDesc' },
+    { id: 'concurrency', nameKey: 'audit.chkConcurrencyName', descKey: 'audit.chkConcurrencyDesc' },
+    { id: 'input_bloat', nameKey: 'audit.chkInputName', descKey: 'audit.chkInputDesc' },
+    { id: 'system_tool', nameKey: 'audit.chkSysToolName', descKey: 'audit.chkSysToolDesc' },
+    { id: 'vision', nameKey: 'audit.chkVisionName', descKey: 'audit.chkVisionDesc' },
+    { id: 'streaming', nameKey: 'audit.chkStreamName', descKey: 'audit.chkStreamDesc' },
+    { id: 'billing_speed', nameKey: 'audit.chkSpeedName', descKey: 'audit.chkSpeedDesc' },
+  ];
+
+  const evalAuditCheckItem = (chk, rep, byId) => {
+    const skipped = Array.isArray(rep.skipped_probes) && rep.skipped_probes.length > 0;
+    const fmtFinding = (f) => (f.title && f.detail ? `${f.title}：${f.detail}` : (f.detail || f.title || ''));
+    const statusFromFinding = (f) => (f.severity === 'error' ? 'fail' : 'warn');
+    switch (chk.id) {
+      case 'handshake': {
+        const f = byId.handshake;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        const hs = rep.handshake || {};
+        if (hs.reused) return { status: 'pass', detail: t('audit.chkHandshakeReused') };
+        const total = (hs.dns_ms || 0) + (hs.tcp_ms || 0) + (hs.tls_ms || 0);
+        return { status: 'pass', detail: t('audit.chkHandshakeOk', { total, dns: hs.dns_ms || 0, tcp: hs.tcp_ms || 0, tls: hs.tls_ms || 0 }) };
+      }
+      case 'concurrency': {
+        const f = byId.auth || byId.quota || byId.concurrency;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        const c = rep.concurrency || {};
+        return { status: 'pass', detail: t('audit.chkConcurrencyOk', { ok: c.succeeded || 0, total: c.total || 5, min: c.min_ms || 0, max: c.max_ms || 0 }) };
+      }
+      case 'input_bloat': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.input_bloat;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        const toks = rep.concurrency?.base_input_tokens || 0;
+        return { status: 'pass', detail: toks > 0 ? t('audit.chkInputOk', { tokens: toks }) : t('audit.chkInputOkNoUsage') };
+      }
+      case 'system_tool': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.system_tool;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        return { status: 'pass', detail: t('audit.chkSysToolOk') };
+      }
+      case 'vision': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.vision;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        return { status: 'pass', detail: t('audit.chkVisionOk') };
+      }
+      case 'streaming': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.streaming;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        if (byId.pelican_svg && !rep.stream?.used_stream) return { status: statusFromFinding(byId.pelican_svg), detail: fmtFinding(byId.pelican_svg) };
+        const st = rep.stream || {};
+        return { status: 'pass', detail: t('audit.chkStreamOk', { chunks: st.content_chunks || 0, stall: st.max_stall_ms || 0 }) };
+      }
+      case 'billing_speed': {
+        if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
+        const f = byId.billing_speed || byId.pelican_svg;
+        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        const st = rep.stream || {};
+        return { status: 'pass', detail: t('audit.chkSpeedOk', { ttft: st.true_ttft_ms || 0, tps: st.tokens_per_sec || 0, cps: st.chars_per_sec || 0 }) };
+      }
+      default:
+        return { status: 'pass', detail: '' };
+    }
+  };
+
+  const renderAuditChecks = (mode, rep = null) => {
+    const box = $('auditChecksList');
+    if (!box) return;
+    box.replaceChildren();
+    const byId = {};
+    if (rep && Array.isArray(rep.findings)) {
+      for (const f of rep.findings) {
+        if (f?.id && !byId[f.id]) byId[f.id] = f;
+      }
+    }
+    const badgeKeyMap = {
+      idle: 'audit.stIdle',
+      running: 'audit.stRunning',
+      pass: 'audit.stPass',
+      warn: 'audit.stWarn',
+      fail: 'audit.stFail',
+      skip: 'audit.stSkip',
+    };
+    for (const chk of AUDIT_CHECKS) {
+      let status = mode;
+      let detail = t(chk.descKey);
+      if (mode === 'report' && rep) {
+        const res = evalAuditCheckItem(chk, rep, byId);
+        status = res.status;
+        detail = res.detail;
+      }
+      const item = mkEl('div', `audit-check-item is-${status}`);
+      const head = mkEl('div', 'audit-check-head');
+      head.append(
+        mkEl('span', 'audit-check-name', t(chk.nameKey)),
+        mkEl('span', 'audit-check-badge', t(badgeKeyMap[status] || 'audit.stIdle')),
+      );
+      item.append(head, mkEl('div', 'audit-check-detail', detail));
+      box.appendChild(item);
+    }
+  };
+
   const resetAuditView = () => {
     state.lastAuditSummary = '';
     const diag = $('auditDiagArea');
@@ -2168,38 +2173,27 @@
     $('auditDiagHead').textContent = t('audit.idleTitle');
     $('auditDiagSub').textContent = t('audit.idleSummary');
     $('auditDiagSub').hidden = false;
-    $('auditFindings').hidden = true;
-    $('auditFindings').replaceChildren();
+    renderAuditChecks('idle');
     $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', t('audit.pelicanEmpty')));
     $('btnAuditCopyAI').hidden = true;
-    $('btnAuditUseModel').hidden = true;
     $('btnAuditCancel').hidden = true;
   };
 
   const renderAuditReport = (rep) => {
     state.lastAuditSummary = rep.ai_summary_text || '';
     $('btnAuditCopyAI').hidden = !state.lastAuditSummary;
-    $('btnAuditUseModel').hidden = !rep.model;
     const diag = $('auditDiagArea');
-    const list = $('auditFindings');
-    list.replaceChildren();
     if (rep.all_passed) {
       diag.className = 'audit-diag is-pass';
       $('auditDiagHead').textContent = t('audit.allPass', { ttft: rep.stream?.true_ttft_ms || 0, tps: rep.stream?.tokens_per_sec || 0 });
       $('auditDiagSub').hidden = true;
-      list.hidden = true;
     } else {
       const hasErr = (rep.findings || []).some((f) => f.severity === 'error');
       diag.className = 'audit-diag ' + (hasErr ? 'is-fail' : 'is-warn');
       $('auditDiagHead').textContent = (hasErr ? '🔴 ' : '🟡 ') + t('audit.issuesHead', { count: (rep.findings || []).length });
       $('auditDiagSub').hidden = true;
-      for (const f of (rep.findings || [])) {
-        const row = mkEl('div', 'audit-finding-row ' + (f.severity === 'error' ? 'is-error' : 'is-warn'));
-        row.append(mkEl('span', 'audit-finding-title', f.title || f.id), mkEl('span', '', f.detail || ''));
-        list.appendChild(row);
-      }
-      list.hidden = false;
     }
+    renderAuditChecks('report', rep);
     if (rep.pelican_valid) renderPelicanSandbox(rep.pelican_svg);
     else $('auditPelicanCanvas').replaceChildren(mkEl('span', 'muted-xs', (rep.skipped_probes || []).length ? t('audit.pelicanSkipped') : t('audit.pelicanInvalid')));
   };
@@ -2270,15 +2264,6 @@
       setTimeout(() => { btn.textContent = t('audit.copyAIBtn'); }, 1600);
     }
   });
-  $('btnAuditUseModel')?.addEventListener('click', () => {
-    const m = $('selAuditModel').value.trim();
-    if (!m) return;
-    $('inpModel').value = m;
-    state.dirty = true;
-    updateAdvButton();
-    updateLaunchButton();
-    setStatus(t('status.modelFilled', { model: m }), 'ok', false);
-  });
   $('btnRunAudit')?.addEventListener('click', async () => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return;
@@ -2296,12 +2281,10 @@
       state.auditRunning = true;
       $('btnAuditCancel').hidden = false;
       $('btnAuditCopyAI').hidden = true;
-      $('btnAuditUseModel').hidden = true;
       setBtnLoading($('btnRunAudit'), t('audit.runningBtn'));
       const diag = $('auditDiagArea');
       diag.className = 'audit-diag is-idle';
-      $('auditFindings').hidden = true;
-      $('auditFindings').replaceChildren();
+      renderAuditChecks('running');
       $('auditDiagHead').textContent = '';
       const sp = document.createElement('span');
       sp.className = 'ao-spinner sm';
@@ -2318,9 +2301,11 @@
           $('auditDiagHead').textContent = '✗ ' + (res.title || t('audit.errTitle'));
           $('auditDiagSub').textContent = res.cause || res.error || t('diag.noUpstreamErr');
           $('auditDiagSub').hidden = false;
+          renderAuditChecks('idle');
           setStatus(res.title || res.error || t('audit.errTitle'), 'err', true);
         }
       } catch (e) {
+        renderAuditChecks('idle');
         if (e && e.name === 'AbortError') {
           diag.className = 'audit-diag is-warn';
           $('auditDiagHead').textContent = t('audit.cancelledTitle');
@@ -2704,9 +2689,6 @@
             $('inpBaseURL').value = res.base_url;
             state.dirty = true;
           }
-          if (Array.isArray(res.models) && res.models.length > 0) {
-            state.probedModelsByScope[scopeOf(tg)] = { base_url: res.base_url || form.base_url, models: res.models };
-          }
           if (tg.supports_auth_mode && (res.auth_mode === 'bearer' || res.auth_mode === 'x_api_key')) {
             if ($('selAuthMode').value !== res.auth_mode) {
               $('selAuthMode').value = res.auth_mode;
@@ -2778,7 +2760,6 @@
         state.slotsTouched = false;
         resetKeyVisibility(true);
         delete state.presetDraftByTarget[tg.target_id];
-        delete state.probedModelsByScope[scopeOf(tg)];
         await refresh(false);
         setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
       } else {
@@ -2838,7 +2819,6 @@
     await act(t('status.restoring', { name: scObj.label }), async () => {
       const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
       if (res.ok) {
-        delete state.probedModelsByScope[scObj.scope];
         for (const item of allTargets()) {
           if (scopeOf(item) === scObj.scope) delete state.presetDraftByTarget[item.target_id];
         }
