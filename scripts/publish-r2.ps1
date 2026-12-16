@@ -7,8 +7,8 @@
 #   -Mode validate         : Atomically validate the 5 R2 secrets from env vars
 #                            (0/5 = clean skip; 1..4/5 = fail fast; 5/5 = enabled).
 #   -Mode upload-versioned : Upload immutable versioned artifacts under releases/<Version>/.
-#   -Mode promote-channel  : Promote live channel pointers (/manifest.json, /install.ps1, /index.html
-#                            for stable, or /beta/* for prereleases) after GitHub Release succeeds.
+#   -Mode promote-channel  : Promote live stable release pointers (/manifest.json, /install.ps1,
+#                            /install.sh, /index.html) after GitHub Release succeeds, with anti-downgrade check.
 
 [CmdletBinding()]
 param(
@@ -18,8 +18,6 @@ param(
     [string]$Version = '',
 
     [string]$DistDir = 'dist',
-
-    [switch]$IsPrerelease,
 
     [switch]$IsSigned,
 
@@ -41,7 +39,20 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
 
-$semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
+$stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
+
+function Compare-StableTag {
+    param([string]$A, [string]$B)
+    if ($A -notmatch $stableTagRegex) { return $null }
+    $aParts = @([int64]$Matches[1], [int64]$Matches[2], [int64]$Matches[3])
+    if ($B -notmatch $stableTagRegex) { return $null }
+    $bParts = @([int64]$Matches[1], [int64]$Matches[2], [int64]$Matches[3])
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($aParts[$i] -lt $bParts[$i]) { return -1 }
+        if ($aParts[$i] -gt $bParts[$i]) { return 1 }
+    }
+    return 0
+}
 
 $secretNames = @(
     'R2_PUBLIC_BASE_URL',
@@ -119,8 +130,8 @@ if ($Mode -eq 'validate') {
 }
 
 $ver = $Version.Trim()
-if (-not [regex]::IsMatch($ver, $semverTagRegex)) {
-    throw "Invalid -Version '$Version' for R2 publish: must match strict SemVer 2.0.0 vX.Y.Z tag."
+if (-not [regex]::IsMatch($ver, $stableTagRegex)) {
+    throw "Invalid -Version '$Version' for R2 publish: only stable SemVer vX.Y.Z tags are allowed (no prerelease or build metadata)."
 }
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -239,57 +250,30 @@ if ($Mode -eq 'upload-versioned') {
         CacheControl = 'public, max-age=300'
     }
 } elseif ($Mode -eq 'promote-channel') {
-    # Upload bootstrap script & landing page first, then flip manifest.json pointer last.
-    if ($IsPrerelease) {
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'beta-install.ps1')
-            Key          = 'beta/install.ps1'
-            ContentType  = 'text/plain; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'beta-install.sh')
-            Key          = 'beta/install.sh'
-            ContentType  = 'text/plain; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'beta-index.html')
-            Key          = 'beta/index.html'
-            ContentType  = 'text/html; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'manifest.json')
-            Key          = 'beta/manifest.json'
-            ContentType  = 'application/json; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-    } else {
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'install.ps1')
-            Key          = 'install.ps1'
-            ContentType  = 'text/plain; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'install.sh')
-            Key          = 'install.sh'
-            ContentType  = 'text/plain; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'index.html')
-            Key          = 'index.html'
-            ContentType  = 'text/html; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
-        $uploadPlan += @{
-            LocalPath    = (Join-Path $distAbs 'manifest.json')
-            Key          = 'manifest.json'
-            ContentType  = 'application/json; charset=utf-8'
-            CacheControl = 'public, max-age=300'
-        }
+    # Upload bootstrap scripts & landing page first, then flip manifest.json pointer last.
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'install.ps1')
+        Key          = 'install.ps1'
+        ContentType  = 'text/plain; charset=utf-8'
+        CacheControl = 'public, max-age=300'
+    }
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'install.sh')
+        Key          = 'install.sh'
+        ContentType  = 'text/plain; charset=utf-8'
+        CacheControl = 'public, max-age=300'
+    }
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'index.html')
+        Key          = 'index.html'
+        ContentType  = 'text/html; charset=utf-8'
+        CacheControl = 'public, max-age=300'
+    }
+    $uploadPlan += @{
+        LocalPath    = (Join-Path $distAbs 'manifest.json')
+        Key          = 'manifest.json'
+        ContentType  = 'application/json; charset=utf-8'
+        CacheControl = 'public, max-age=300'
     }
 }
 
@@ -309,6 +293,37 @@ try {
     $env:AWS_SECRET_ACCESS_KEY = $values['R2_SECRET_ACCESS_KEY']
     $env:AWS_DEFAULT_REGION = 'auto'
 
+    if ($Mode -eq 'promote-channel') {
+        # Anti-downgrade guard: if live /manifest.json already points to a newer stable version, refuse overwrite.
+        $liveTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("ao-r2-live-manifest-" + [System.Guid]::NewGuid().ToString('N') + '.json')
+        try {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $null = & $AwsCliPath s3 cp "s3://$bucket/manifest.json" $liveTmp --endpoint-url $endpoint 2>&1
+                $fetchExit = $LASTEXITCODE
+            } catch {
+                $fetchExit = 1
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            if ($fetchExit -eq 0 -and (Test-Path -LiteralPath $liveTmp)) {
+                $liveObj = [System.IO.File]::ReadAllText($liveTmp, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                $liveVer = if ($liveObj -and $liveObj.PSObject.Properties['version'] -and $null -ne $liveObj.version) { "$($liveObj.version)".Trim() } else { '' }
+                if ($liveVer -match $stableTagRegex) {
+                    $cmp = Compare-StableTag -A $ver -B $liveVer
+                    if ($null -ne $cmp -and $cmp -lt 0) {
+                        throw "Refusing R2 channel downgrade: target version '$ver' is older than live manifest version '$liveVer'."
+                    }
+                }
+            }
+        } finally {
+            if (Test-Path -LiteralPath $liveTmp) {
+                Remove-Item -LiteralPath $liveTmp -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     foreach ($item in $uploadPlan) {
         Invoke-R2UploadWithRetry `
             -LocalPath $item['LocalPath'] `
@@ -319,12 +334,10 @@ try {
 
     if ($Mode -eq 'upload-versioned') {
         Write-Host "Uploaded $($uploadPlan.Count) versioned release artifact(s) to R2 /releases/$ver/."
-    } elseif ($IsPrerelease) {
-        Write-Host "Prerelease synced to R2 /releases/$ver/ and /beta/ (root stable channel untouched)."
     } elseif ($IsSigned) {
-        Write-Host "Stable signed release promoted to R2 root /install.ps1, /index.html, and /manifest.json."
+        Write-Host "Stable signed release promoted to R2 root /install.ps1, /install.sh, /index.html, and /manifest.json."
     } else {
-        Write-Host "Stable unsigned community release promoted to R2 root /install.ps1, /index.html, and /manifest.json."
+        Write-Host "Stable unsigned community release promoted to R2 root /install.ps1, /install.sh, /index.html, and /manifest.json."
     }
 } finally {
     [System.Environment]::SetEnvironmentVariable('AWS_ACCESS_KEY_ID', $origAwsKeyId, 'Process')

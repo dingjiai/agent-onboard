@@ -15,7 +15,6 @@ jobs:
     permissions:
       contents: read
     outputs:
-      is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       should_sign: ${{ steps.release_meta.outputs.should_sign }}
       verify_signed_mode: ${{ steps.release_meta.outputs.verify_signed_mode }}
       r2_enabled: ${{ steps.r2_validate.outputs.r2_enabled }}
@@ -24,7 +23,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate SemVer 2.0.0 tag & determine signing policy
+      - name: Validate stable SemVer tag & determine signing policy
         id: release_meta
         shell: pwsh
         env:
@@ -33,20 +32,18 @@ jobs:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
-          SIGNPATH_SIGN_PRERELEASE: ${{ vars.SIGNPATH_SIGN_PRERELEASE }}
           SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           SIGNPATH_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
           SIGNPATH_RELEASE_POLICY_SLUG: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
-          SIGNPATH_TEST_POLICY_SLUG: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
           EXPECTED_SIGNER_SUBJECT: ${{ vars.EXPECTED_SIGNER_SUBJECT }}
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
 
           $tag = if ($null -ne $env:REF_NAME) { $env:REF_NAME } else { '' }
-          $semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
-          if (-not [regex]::IsMatch($tag, $semverTagRegex)) {
-            throw "Rejected invalid release tag '$tag': must strictly match SemVer 2.0.0 vX.Y.Z[-prerelease][+build] without leading zeros."
+          $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
+          if (-not [regex]::IsMatch($tag, $stableTagRegex)) {
+            throw "Rejected release tag '$tag': public releases accept stable SemVer tags vX.Y.Z only (no prerelease or build metadata)."
           }
 
           $repo = if ($null -ne $env:REPO_NAME) { $env:REPO_NAME } else { '' }
@@ -54,32 +51,16 @@ jobs:
             throw "Rejected invalid repository identifier '$repo'."
           }
 
-          $tagWithoutBuild = $tag -replace '\+.*$', ''
-          $isPrerelease = ($tagWithoutBuild -match '-')
-          $signPrerelease = ("$($env:SIGNPATH_SIGN_PRERELEASE)".Trim().ToLowerInvariant() -eq 'true')
           $requireSigning = ("$($env:REQUIRE_WINDOWS_SIGNING)".Trim().ToLowerInvariant() -eq 'true')
-
           $hasSignPathCreds = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and
                               (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
 
           if ($hasSignPathCreds) {
-            if (-not $isPrerelease) {
-              $shouldSign = $true
-              $verifyMode = 'strict'
-            } elseif ($signPrerelease) {
-              $shouldSign = $true
-              $verifyMode = 'test'
-            } else {
-              $shouldSign = $false
-              $verifyMode = 'none'
-            }
+            $shouldSign = $true
+            $verifyMode = 'strict'
           } else {
-            if ($signPrerelease) {
-              Write-Error "vars.SIGNPATH_SIGN_PRERELEASE is 'true' but secrets.SIGNPATH_API_TOKEN or secrets.SIGNPATH_ORGANIZATION_ID is missing."
-              exit 1
-            }
-            if ((-not $isPrerelease) -and $requireSigning) {
-              Write-Error "Hard release gate: vars.REQUIRE_WINDOWS_SIGNING is 'true', so stable Windows release ($tag) requires SignPath signing (secrets.SIGNPATH_API_TOKEN and secrets.SIGNPATH_ORGANIZATION_ID)."
+            if ($requireSigning) {
+              Write-Error "Hard release gate: vars.REQUIRE_WINDOWS_SIGNING is 'true', so Windows release ($tag) requires SignPath signing (secrets.SIGNPATH_API_TOKEN and secrets.SIGNPATH_ORGANIZATION_ID)."
               exit 1
             }
             Write-Host "SignPath credentials not configured; building unsigned community release (SHA-256 verified via GitHub Actions)."
@@ -89,15 +70,10 @@ jobs:
 
           $projectSlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG)) { $env:SIGNPATH_PROJECT_SLUG.Trim() } else { 'agent-onboard' }
           $artifactConfigSlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ARTIFACT_CONFIG_SLUG)) { $env:SIGNPATH_ARTIFACT_CONFIG_SLUG.Trim() } else { 'default' }
-          $signingPolicySlug = if (-not $isPrerelease) {
-            if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_RELEASE_POLICY_SLUG)) { $env:SIGNPATH_RELEASE_POLICY_SLUG.Trim() } else { 'release-signing' }
-          } else {
-            if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_TEST_POLICY_SLUG)) { $env:SIGNPATH_TEST_POLICY_SLUG.Trim() } else { 'test-signing' }
-          }
+          $signingPolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_RELEASE_POLICY_SLUG)) { $env:SIGNPATH_RELEASE_POLICY_SLUG.Trim() } else { 'release-signing' }
           $expectedSigner = if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SIGNER_SUBJECT)) { $env:EXPECTED_SIGNER_SUBJECT.Trim() } else { 'SignPath Foundation' }
 
           $outputs = [ordered]@{
-            is_prerelease           = $isPrerelease.ToString().ToLowerInvariant()
             should_sign             = $shouldSign.ToString().ToLowerInvariant()
             verify_signed_mode      = $verifyMode
             project_slug            = $projectSlug
@@ -114,7 +90,7 @@ jobs:
             [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "${k}=${v}`n", $utf8NoBom)
           }
 
-          Write-Host "Release mode: tag=$tag, prerelease=$isPrerelease, shouldSign=$shouldSign, verifyMode=$verifyMode, requireSigning=$requireSigning, policy=$signingPolicySlug, signer=$expectedSigner"
+          Write-Host "Release mode: tag=$tag, shouldSign=$shouldSign, verifyMode=$verifyMode, requireSigning=$requireSigning, policy=$signingPolicySlug, signer=$expectedSigner"
 
       - name: Validate Cloudflare R2 secret atomicity
         id: r2_validate
@@ -304,37 +280,24 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
           REPO_NAME: ${{ github.repository }}
-          IS_PRERELEASE: ${{ steps.release_meta.outputs.is_prerelease }}
           R2_ENABLED: ${{ steps.r2_validate.outputs.r2_enabled }}
           R2_PUBLIC_BASE_URL: ${{ steps.r2_validate.outputs.r2_public_base_url }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ver = $env:REF_NAME
-          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
           $publicBase = if ($env:R2_ENABLED -eq 'true' -and -not [string]::IsNullOrWhiteSpace($env:R2_PUBLIC_BASE_URL)) {
             $env:R2_PUBLIC_BASE_URL.Trim().TrimEnd('/')
           } else {
             'https://get.dingjiai.com'
           }
 
-          if ($isPrerelease) {
-            & .\scripts\build-web.ps1 `
-              -OutputPath dist\beta-index.html `
-              -ScriptOutputPath dist\beta-install.ps1 `
-              -ShellOutputPath dist\beta-install.sh `
-              -PublicBaseUrl $publicBase `
-              -Repo $env:REPO_NAME `
-              -Version $ver `
-              -Beta
-          } else {
-            & .\scripts\build-web.ps1 `
-              -OutputPath dist\index.html `
-              -ScriptOutputPath dist\install.ps1 `
-              -ShellOutputPath dist\install.sh `
-              -PublicBaseUrl $publicBase `
-              -Repo $env:REPO_NAME `
-              -Version $ver
-          }
+          & .\scripts\build-web.ps1 `
+            -OutputPath dist\index.html `
+            -ScriptOutputPath dist\install.ps1 `
+            -ShellOutputPath dist\install.sh `
+            -PublicBaseUrl $publicBase `
+            -Repo $env:REPO_NAME `
+            -Version $ver
 
       - name: Upload versioned release artifacts to Cloudflare R2
         shell: pwsh
@@ -366,9 +329,9 @@ jobs:
             dist/agent-onboard-linux-arm64
             dist/checksums.txt
             dist/manifest.json
-            dist/*index.html
-            dist/*install.ps1
-            dist/*install.sh
+            dist/index.html
+            dist/install.ps1
+            dist/install.sh
           if-no-files-found: error
 
   publish-github-release:
@@ -390,21 +353,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF_NAME: ${{ github.ref_name }}
           REPO_NAME: ${{ github.repository }}
-          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
 
           $ver = $env:REF_NAME
-          $semverTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
-          if (-not [regex]::IsMatch($ver, $semverTagRegex)) {
-            throw "Invalid release tag '$ver'."
+          $stableTagRegex = '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
+          if (-not [regex]::IsMatch($ver, $stableTagRegex)) {
+            throw "Invalid release tag '$ver': only stable vX.Y.Z tags may be published."
           }
           $repo = $env:REPO_NAME
           if (-not [regex]::IsMatch($repo, '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z')) {
             throw "Invalid repository '$repo'."
           }
-          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
 
           $checksumMap = @{}
           foreach ($line in (Get-Content -LiteralPath 'dist/checksums.txt')) {
@@ -458,7 +419,6 @@ jobs:
             & gh release upload $ver @files --clobber --repo $repo
           } else {
             $argsList = @('release', 'create', $ver) + $files + @('--repo', $repo, '--title', "agent-onboard $ver", '--generate-notes')
-            if ($isPrerelease) { $argsList += '--prerelease' }
             & gh @argsList
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -485,7 +445,6 @@ jobs:
         shell: pwsh
         env:
           REF_NAME: ${{ github.ref_name }}
-          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
           SHOULD_SIGN: ${{ needs.build-and-package.outputs.should_sign }}
           R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -493,11 +452,9 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          $isPrerelease = ($env:IS_PRERELEASE -eq 'true')
           $isSigned = ($env:SHOULD_SIGN -eq 'true')
           & .\scripts\publish-r2.ps1 `
             -Mode promote-channel `
             -Version $env:REF_NAME `
             -DistDir dist `
-            -IsPrerelease:$isPrerelease `
             -IsSigned:$isSigned

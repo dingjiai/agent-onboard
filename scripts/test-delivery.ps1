@@ -735,6 +735,13 @@ if (`$Mode -ne 'FullLanguage') {
         throw "Normal upgrade v0.1.4 -> v0.2.0 failed: Output='$($upRes['Output'])' Errors='$($upRes['Errors'])'"
     }
 
+    # Attempt 4b: prerelease remote manifest v0.3.0-beta.1 refused on stable-only channel without -Force
+    $srvState['ManifestBytes'] = [System.Text.Encoding]::UTF8.GetBytes("{`"version`":`"v0.3.0-beta.1`",`"artifacts`":{`"windows/$arch`":{`"url`":`"http://127.0.0.1:$srvPort/agent-onboard.exe`",`"sha256`":`"$exeV20Sha`"}}}")
+    $preRes = Invoke-ScriptInRunspace -ScriptText $installScriptText -Arguments @('--version')
+    if (-not $preRes['HadErrors'] -and ($preRes['Info'] -notmatch 'prerelease')) {
+        throw "Prerelease manifest v0.3.0-beta.1 should have been rejected: Output='$($preRes['Output'])' Info='$($preRes['Info'])'"
+    }
+
     # (4c) Custom R2 primary mirror -> GitHub Releases mirror fallback (DL-P1-3)
     $customR2Html = Join-Path $tmpDir 'r2-custom\index.html'
     $customR2Ps1 = Join-Path $tmpDir 'r2-custom\install.ps1'
@@ -745,10 +752,9 @@ if (`$Mode -ne 'FullLanguage') {
         -Repo 'dingjiai/agent-onboard' `
         -Version 'v0.2.0'
     $customR2Text = [System.IO.File]::ReadAllText($customR2Ps1, [System.Text.Encoding]::ASCII)
-    if ($customR2Text.IndexOf("`$channel = 'stable'", [System.StringComparison]::Ordinal) -lt 0 -or
-        $customR2Text.IndexOf("`$primaryBase = 'https://r2.custom.example.com'", [System.StringComparison]::Ordinal) -lt 0 -or
+    if ($customR2Text.IndexOf("`$primaryBase = 'https://r2.custom.example.com'", [System.StringComparison]::Ordinal) -lt 0 -or
         $customR2Text.IndexOf('releases/latest/download', [System.StringComparison]::Ordinal) -lt 0) {
-        throw "Custom R2 stable install.ps1 dropped stable channel / GitHub Releases fallback marker."
+        throw "Custom R2 stable install.ps1 dropped primary base / GitHub Releases fallback marker."
     }
 
     # Test real runtime failover from failing primary mirror (503) to secondary GitHub fallback (application/octet-stream)
@@ -1170,17 +1176,57 @@ exit /b 0
     $env:R2_SECRET_ACCESS_KEY = 'test-sk'
     $env:R2_BUCKET = 'agent-onboard-dist'
 
+    # Reject prerelease & malformed tags on R2 publish
+    foreach ($badR2Ver in @('v0.3.0-rc.1', 'v01.02.03')) {
+        $r2Rejected = $false
+        try {
+            & $publishR2Path -Mode promote-channel -Version $badR2Ver -DistDir $r2Dist -AwsCliPath $mockAwsCmd -MaxAttempts 1 -BaseDelayMs 0
+        } catch {
+            if ("$_" -match 'only stable SemVer') { $r2Rejected = $true }
+        }
+        if (-not $r2Rejected) {
+            throw "publish-r2.ps1 failed to reject non-stable/malformed version '$badR2Ver'."
+        }
+    }
+
     & $publishR2Path -Mode upload-versioned -Version 'v0.2.0' -DistDir $r2Dist -Arches @('amd64') -AwsCliPath $mockAwsCmd -MaxAttempts 3 -BaseDelayMs 20
     & $publishR2Path -Mode promote-channel -Version 'v0.2.0' -DistDir $r2Dist -AwsCliPath $mockAwsCmd -MaxAttempts 3 -BaseDelayMs 20
 
     $awsCalls = [System.IO.File]::ReadAllLines($awsLogFile)
-    # 6 versioned files (+1 retry on first file = 7 calls) + 4 channel pointers = 11 calls
-    if ($awsCalls.Count -ne 11) {
-        throw "Expected 11 aws s3 cp invocations (10 artifacts + 1 retry), got $($awsCalls.Count)."
+    # 6 versioned files (+1 retry on first file = 7 calls) + 1 live manifest read + 4 channel pointers = 12 calls
+    if ($awsCalls.Count -ne 12) {
+        throw "Expected 12 aws s3 cp invocations (10 uploads + 1 retry + 1 live manifest check), got $($awsCalls.Count)."
     }
     # Last promoted pointer must be manifest.json (after install.ps1, install.sh, and index.html)
-    if ($awsCalls[10] -notmatch 's3://agent-onboard-dist/manifest\.json') {
-        throw "Expected manifest.json to be promoted last, got: $($awsCalls[10])"
+    if ($awsCalls[11] -notmatch 's3://agent-onboard-dist/manifest\.json') {
+        throw "Expected manifest.json to be promoted last, got: $($awsCalls[11])"
+    }
+
+    # Anti-downgrade guard: if live R2 manifest is v0.2.5, promoting v0.2.0 must fail with zero uploads
+    $mockAwsLiveLog = Join-Path $tmpDir 'aws-live-calls.log'
+    $mockAwsLiveCmd = Join-Path $tmpDir 'mock-aws-live.cmd'
+    $mockAwsLiveBody = @"
+@echo off
+echo %*>> "$mockAwsLiveLog"
+if "%~3"=="s3://agent-onboard-dist/manifest.json" (
+  echo {"version":"v0.2.5"}> "%~4"
+  exit /b 0
+)
+exit /b 0
+"@
+    [System.IO.File]::WriteAllText($mockAwsLiveCmd, $mockAwsLiveBody, [System.Text.Encoding]::ASCII)
+    $r2DowngradeBlocked = $false
+    try {
+        & $publishR2Path -Mode promote-channel -Version 'v0.2.0' -DistDir $r2Dist -AwsCliPath $mockAwsLiveCmd -MaxAttempts 1 -BaseDelayMs 0
+    } catch {
+        if ("$_" -match 'Refusing R2 channel downgrade') { $r2DowngradeBlocked = $true }
+    }
+    if (-not $r2DowngradeBlocked) {
+        throw "publish-r2.ps1 failed to block R2 channel downgrade (v0.2.0 vs live v0.2.5)."
+    }
+    $liveCalls = [System.IO.File]::ReadAllLines($mockAwsLiveLog)
+    if ($liveCalls.Count -ne 1) {
+        throw "Downgrade check must abort before any upload, got $($liveCalls.Count) aws calls."
     }
     foreach ($r2Name in @('R2_PUBLIC_BASE_URL', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET')) {
         [System.Environment]::SetEnvironmentVariable($r2Name, $null, 'Process')
@@ -1349,58 +1395,55 @@ exit /b 0
     # ========================================================================
     # 10. Pure Web/Script Dual-Output Builder + Edge User-Agent Routing Verification
     # ========================================================================
-    Write-Host "[$psEditionLabel] [10/10] Testing scripts/build-web.ps1 pure separation & User-Agent routing..."
+    Write-Host "[$psEditionLabel] [10/10] Testing scripts/build-web.ps1 stable-only separation & User-Agent routing..."
     $webOutDir = Join-Path $tmpDir 'web-dist'
     $stableHtml = Join-Path $webOutDir 'index.html'
     $stablePs1 = Join-Path $webOutDir 'install.ps1'
     $stableSh = Join-Path $webOutDir 'install.sh'
-    $betaHtml = Join-Path $webOutDir 'beta\index.html'
-    $betaPs1 = Join-Path $webOutDir 'beta\install.ps1'
-    $betaSh = Join-Path $webOutDir 'beta\install.sh'
 
-    & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -ShellOutputPath $stableSh -Version 'v0.0.0-ci'
-    & $webBuilderPath -OutputPath $betaHtml -ScriptOutputPath $betaPs1 -ShellOutputPath $betaSh -Version 'v0.0.0-ci' -Beta
-    foreach ($shFile in @($stableSh, $betaSh)) {
-        $shOutBytes = Assert-AsciiNoBomFile -Path $shFile -Label $shFile
-        if ([System.Array]::IndexOf($shOutBytes, [byte]0x0D) -ge 0) {
-            throw "Generated shell script $shFile must use LF line endings only."
-        }
+    # Reject prerelease version on public landing page builder
+    $webPreRejected = $false
+    try {
+        & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -Version 'v0.0.0-ci'
+    } catch {
+        if ("$_" -match 'stable SemVer') { $webPreRejected = $true }
+    }
+    if (-not $webPreRejected) {
+        throw "build-web.ps1 failed to reject prerelease version v0.0.0-ci."
     }
 
-    foreach ($htmlFile in @($stableHtml, $betaHtml)) {
-        $htmlText = [System.IO.File]::ReadAllText($htmlFile, [System.Text.Encoding]::UTF8)
-        if (-not $htmlText.StartsWith('<!DOCTYPE html>', [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Expected clean <!DOCTYPE html> in $htmlFile."
-        }
-        if ($htmlText.IndexOf('<#', [System.StringComparison]::Ordinal) -ge 0) {
-            throw "Landing page $htmlFile must contain zero PowerShell polyglot block comments."
-        }
+    & $webBuilderPath -OutputPath $stableHtml -ScriptOutputPath $stablePs1 -ShellOutputPath $stableSh -Version 'v0.0.0'
+    $shOutBytes = Assert-AsciiNoBomFile -Path $stableSh -Label $stableSh
+    if ([System.Array]::IndexOf($shOutBytes, [byte]0x0D) -ge 0) {
+        throw "Generated shell script $stableSh must use LF line endings only."
     }
+
     $stableHtmlText = [System.IO.File]::ReadAllText($stableHtml, [System.Text.Encoding]::UTF8)
+    if (-not $stableHtmlText.StartsWith('<!DOCTYPE html>', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Expected clean <!DOCTYPE html> in $stableHtml."
+    }
+    if ($stableHtmlText.IndexOf('<#', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "Landing page $stableHtml must contain zero PowerShell polyglot block comments."
+    }
     foreach ($seoMarker in @('application/ld+json', 'Codex CLI', 'Claude Code', 'index, follow', '<table', '<details', '/llms.txt', 'data-i18n="dlArm64"', 'aria-pressed="true"')) {
         if ($stableHtmlText.IndexOf($seoMarker, [System.StringComparison]::Ordinal) -lt 0) {
             throw "Stable landing page missing required SEO/GEO/a11y marker '$seoMarker'."
         }
     }
-    $betaHtmlText = [System.IO.File]::ReadAllText($betaHtml, [System.Text.Encoding]::UTF8)
-    foreach ($betaMarker in @('noindex, nofollow', 'rel="canonical" href="https://get.dingjiai.com/beta"', 'property="og:url" content="https://get.dingjiai.com/beta"')) {
-        if ($betaHtmlText.IndexOf($betaMarker, [System.StringComparison]::Ordinal) -lt 0) {
-            throw "Beta landing page missing required marker '$betaMarker'."
-        }
-    }
     $workerJsText = [System.IO.File]::ReadAllText($workerJsPath, [System.Text.Encoding]::UTF8)
-    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'install.sh', 'beta/install.sh', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
+    foreach ($workerMarker in @('X-Frame-Options', 'Referrer-Policy', 'strict-origin-when-cross-origin', 'agent-onboard login', 'install.sh', 'releases\/[A-Za-z0-9._+-]+\/[A-Za-z0-9._-]+')) {
         if ($workerJsText.IndexOf($workerMarker, [System.StringComparison]::Ordinal) -lt 0) {
             throw "web/worker.js missing required contract marker '$workerMarker'."
         }
     }
-    foreach ($psFile in @($stablePs1, $betaPs1)) {
-        [void](Assert-AsciiNoBomFile -Path $psFile -Label $psFile)
-        [void](Assert-PowerShellSyntaxFile -Path $psFile)
-        $psText = [System.IO.File]::ReadAllText($psFile, [System.Text.Encoding]::ASCII)
-        if ($psText.IndexOf('<html', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw "Bootstrap script $psFile must contain zero HTML markup."
-        }
+    if ($workerJsText.IndexOf('beta/install', [System.StringComparison]::Ordinal) -ge 0) {
+        throw "web/worker.js must not retain retired beta/install routes."
+    }
+    [void](Assert-AsciiNoBomFile -Path $stablePs1 -Label $stablePs1)
+    [void](Assert-PowerShellSyntaxFile -Path $stablePs1)
+    $psText = [System.IO.File]::ReadAllText($stablePs1, [System.Text.Encoding]::ASCII)
+    if ($psText.IndexOf('<html', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "Bootstrap script $stablePs1 must contain zero HTML markup."
     }
 
     $edgePort = Get-FreeLoopbackPort
@@ -1408,23 +1451,19 @@ exit /b 0
     $edgeListener.Prefixes.Add("http://127.0.0.1:$edgePort/")
     $edgeListener.Start()
     $stablePsBytes = [System.IO.File]::ReadAllBytes($stablePs1)
-    $betaPsBytes = [System.IO.File]::ReadAllBytes($betaPs1)
     $stableHtmlBytes = [System.IO.File]::ReadAllBytes($stableHtml)
 
     $edgePs = [powershell]::Create()
     $edgeAsync = $null
     try {
         [void]$edgePs.AddScript({
-            param($Listener, $StablePs, $BetaPs, $StableHtml)
-            for ($i = 0; $i -lt 3; $i++) {
+            param($Listener, $StablePs, $StableHtml)
+            for ($i = 0; $i -lt 2; $i++) {
                 $ctx = $Listener.GetContext()
                 $resp = $ctx.Response
                 $ua = [string]$ctx.Request.UserAgent
                 $isCli = $ua -match '(?i)\b(PowerShell|WindowsPowerShell|curl|Wget)\b'
-                if ($ctx.Request.Url.AbsolutePath -like '/beta*') {
-                    $resp.ContentType = 'text/plain; charset=utf-8'
-                    $payload = $BetaPs
-                } elseif ($isCli) {
+                if ($isCli) {
                     $resp.ContentType = 'text/plain; charset=utf-8'
                     $payload = $StablePs
                 } else {
@@ -1435,11 +1474,10 @@ exit /b 0
                 $resp.OutputStream.Write($payload, 0, $payload.Length)
                 $resp.OutputStream.Close()
             }
-        }).AddArgument($edgeListener).AddArgument($stablePsBytes).AddArgument($betaPsBytes).AddArgument($stableHtmlBytes)
+        }).AddArgument($edgeListener).AddArgument($stablePsBytes).AddArgument($stableHtmlBytes)
         $edgeAsync = $edgePs.BeginInvoke()
 
         $stableResp = Invoke-RestMethod -Uri "http://127.0.0.1:$edgePort/" -TimeoutSec 10
-        $betaResp = Invoke-RestMethod -Uri "http://127.0.0.1:$edgePort/beta" -TimeoutSec 10
         $browserReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$edgePort/")
         $browserReq.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         $browserHttpResp = $browserReq.GetResponse()
@@ -1451,23 +1489,18 @@ exit /b 0
         if (-not $browserBody.StartsWith('<!DOCTYPE html>', [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "Browser User-Agent did not receive clean <!DOCTYPE html> landing page."
         }
-        foreach ($pair in @(
-            @{ Name = 'stable'; Body = $stableResp; MustContain = "'https://get.dingjiai.com'"; Channel = "`$channel = 'stable'" },
-            @{ Name = 'beta';   Body = $betaResp;   MustContain = "'https://get.dingjiai.com/beta'"; Channel = "`$channel = 'beta'" }
-        )) {
-            if ($pair['Body'] -isnot [System.String]) {
-                throw "Bare irm for $($pair['Name']) returned $($pair['Body'].GetType().FullName) instead of [System.String]."
-            }
-            $tokens = $null
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseInput($pair['Body'], [ref]$tokens, [ref]$errors)
-            if ($errors -and $errors.Count -gt 0) {
-                throw "AST parse error(s) in $($pair['Name']) irm response."
-            }
-            if ($pair['Body'].IndexOf($pair['MustContain'], [System.StringComparison]::Ordinal) -lt 0 -or
-                $pair['Body'].IndexOf($pair['Channel'], [System.StringComparison]::Ordinal) -lt 0) {
-                throw "irm $($pair['Name']) response missing expected channel markers."
-            }
+        if ($stableResp -isnot [System.String]) {
+            throw "Bare irm returned $($stableResp.GetType().FullName) instead of [System.String]."
+        }
+        $tokens = $null
+        $errors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($stableResp, [ref]$tokens, [ref]$errors)
+        if ($errors -and $errors.Count -gt 0) {
+            throw "AST parse error(s) in stable irm response."
+        }
+        if ($stableResp.IndexOf("'https://get.dingjiai.com'", [System.StringComparison]::Ordinal) -lt 0 -or
+            $stableResp.IndexOf('releases/latest/download', [System.StringComparison]::Ordinal) -lt 0) {
+            throw "irm stable response missing expected primary base / GitHub fallback markers."
         }
         [void]$edgePs.EndInvoke($edgeAsync)
     } finally {

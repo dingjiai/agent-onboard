@@ -24,9 +24,7 @@ param(
 
     [string]$Repo = 'dingjiai/agent-onboard',
 
-    [string]$Version = '',
-
-    [switch]$Beta
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,9 +110,9 @@ if (-not [regex]::IsMatch($base, '\Ahttps://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])
 }
 
 $verTrimmed = $Version.Trim()
-$semver2Regex = '\Av?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z'
-if (-not [string]::IsNullOrWhiteSpace($verTrimmed) -and -not [regex]::IsMatch($verTrimmed, $semver2Regex)) {
-    throw "Invalid -Version '$Version': must match strict SemVer 2.0.0."
+$stableSemverRegex = '\Av?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z'
+if (-not [string]::IsNullOrWhiteSpace($verTrimmed) -and -not [regex]::IsMatch($verTrimmed, $stableSemverRegex)) {
+    throw "Invalid -Version '$Version': public landing page only accepts stable SemVer vX.Y.Z."
 }
 
 if (-not (Test-Path -LiteralPath $TemplatePath)) {
@@ -140,21 +138,8 @@ if ($Repo -ne 'dingjiai/agent-onboard' -and $psBody.IndexOf($repoMarker, [System
     $psBody = $psBody.Replace($repoMarker, "`$repo = '$Repo'")
 }
 
-$channelStableMarker = "`$channel = 'stable'"
-$channelBetaMarker = "`$channel = 'beta'"
 $defaultBaseLiteral = "'https://get.dingjiai.com'"
-
-if ($Beta) {
-    if ($psBody.IndexOf($channelStableMarker, [System.StringComparison]::Ordinal) -ge 0) {
-        $psBody = $psBody.Replace($channelStableMarker, $channelBetaMarker)
-    }
-    $betaTarget = "'$base/beta'"
-    if ($psBody.IndexOf($defaultBaseLiteral, [System.StringComparison]::Ordinal) -ge 0) {
-        $psBody = $psBody.Replace($defaultBaseLiteral, $betaTarget)
-    } elseif ($psBody.IndexOf($betaTarget, [System.StringComparison]::Ordinal) -lt 0) {
-        throw "Beta rewrite failed: install script does not contain $defaultBaseLiteral or $betaTarget."
-    }
-} elseif ($base -ne 'https://get.dingjiai.com') {
+if ($base -ne 'https://get.dingjiai.com') {
     if ($psBody.IndexOf($defaultBaseLiteral, [System.StringComparison]::Ordinal) -ge 0) {
         $psBody = $psBody.Replace($defaultBaseLiteral, "'$base'")
     } elseif ($psBody.IndexOf("'$base'", [System.StringComparison]::Ordinal) -lt 0) {
@@ -202,10 +187,7 @@ if (-not [string]::IsNullOrWhiteSpace($shellOutAbs)) {
     if ($Repo -ne 'dingjiai/agent-onboard' -and $shBody.IndexOf($shRepoMarker, [System.StringComparison]::Ordinal) -ge 0) {
         $shBody = $shBody.Replace($shRepoMarker, "REPO='$Repo'")
     }
-    if ($Beta) {
-        $shBody = $shBody.Replace("CHANNEL='stable'", "CHANNEL='beta'")
-        $shBody = $shBody.Replace("'https://get.dingjiai.com'", "'$base/beta'")
-    } elseif ($base -ne 'https://get.dingjiai.com') {
+    if ($base -ne 'https://get.dingjiai.com') {
         $shBody = $shBody.Replace("'https://get.dingjiai.com'", "'$base'")
     }
 
@@ -227,35 +209,14 @@ $releasesUrl = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
 }
 $repoUrl = "https://github.com/$Repo"
 
-if ($Beta) {
-    $canonicalUrl = "$base/beta"
-    $titlePrefix = '[Beta] '
-    $robotsMeta = 'noindex, nofollow'
-    $channelBadge = 'Beta Pre-release'
-    $channelClass = 'badge-beta'
-    $betaBannerHtml = '<div class="channel-note" data-i18n="betaNote">Beta Pre-release channel: for testing and verification only.</div>'
-    $installCmd = "irm $base/beta | iex"
-    $fallbackCmd = "irm $base/beta/install.ps1 | iex"
-    $unixInstallCmd = "curl -fsSL $base/beta/install.sh | sh"
-    $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/beta/install.ps1 | Out-String | iex"
-    $downloadBase = if ([string]::IsNullOrWhiteSpace($verTrimmed)) {
-        "https://github.com/$Repo/releases/latest/download"
-    } else {
-        "https://github.com/$Repo/releases/download/$verTrimmed"
-    }
-} else {
-    $canonicalUrl = "$base/"
-    $titlePrefix = ''
-    $robotsMeta = 'index, follow, max-snippet:-1, max-image-preview:large'
-    $channelBadge = 'Stable'
-    $channelClass = 'badge-stable'
-    $betaBannerHtml = ''
-    $installCmd = "irm $base | iex"
-    $fallbackCmd = "irm $base/install.ps1 | iex"
-    $unixInstallCmd = "curl -fsSL $base/install.sh | sh"
-    $dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
-    $downloadBase = "https://github.com/$Repo/releases/latest/download"
-}
+$canonicalUrl = "$base/"
+$titlePrefix = ''
+$robotsMeta = 'index, follow, max-snippet:-1, max-image-preview:large'
+$installCmd = "irm $base | iex"
+$fallbackCmd = "irm $base/install.ps1 | iex"
+$unixInstallCmd = "curl -fsSL $base/install.sh | sh"
+$dohCmd = "curl.exe -fsSL --doh-url https://1.1.1.1/dns-query $base/install.ps1 | Out-String | iex"
+$downloadBase = "https://github.com/$Repo/releases/latest/download"
 
 $downloadX64Url = "$downloadBase/agent-onboard.exe"
 $downloadArm64Url = "$downloadBase/agent-onboard-arm64.exe"
@@ -264,9 +225,6 @@ $replacements = [ordered]@{
     '{{TITLE_PREFIX}}'       = (Escape-HtmlText $titlePrefix)
     '{{ROBOTS_META}}'        = (Escape-HtmlText $robotsMeta)
     '{{CANONICAL_URL}}'      = (Escape-HtmlText $canonicalUrl)
-    '{{CHANNEL_BADGE}}'      = (Escape-HtmlText $channelBadge)
-    '{{CHANNEL_CLASS}}'      = (Escape-HtmlText $channelClass)
-    '{{BETA_BANNER}}'        = $betaBannerHtml
     '{{VERSION_DISPLAY}}'    = (Escape-HtmlText $versionDisplay)
     '{{INSTALL_CMD}}'        = (Escape-HtmlText $installCmd)
     '{{FALLBACK_CMD}}'       = (Escape-HtmlText $fallbackCmd)
@@ -294,5 +252,4 @@ if (-not [string]::IsNullOrWhiteSpace($outDir)) {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 }
 [System.IO.File]::WriteAllText($outAbs, $renderedHtml + "`n", $utf8NoBom)
-$channelLabel = if ($Beta) { 'beta' } else { 'stable' }
-Write-Host "Built & verified standard UTF-8 landing page ($channelLabel): $outAbs."
+Write-Host "Built & verified standard UTF-8 landing page (stable): $outAbs."

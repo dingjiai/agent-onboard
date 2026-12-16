@@ -663,7 +663,6 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         return
     }
 
-    $channel = 'stable'
     $repo = 'dingjiai/agent-onboard'
     $primaryBase = 'https://get.dingjiai.com'
     $customMirror = ''
@@ -706,11 +705,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
                 throw "Rejected insecure primary mirror '$primaryBase': must use https://."
             }
             $manifestBases = @($primaryBase)
-            if ($channel -eq 'stable') {
-                $ghFallback = "https://github.com/$repo/releases/latest/download"
-                if ($manifestBases -notcontains $ghFallback) {
-                    $manifestBases += $ghFallback
-                }
+            $ghFallback = "https://github.com/$repo/releases/latest/download"
+            if ($manifestBases -notcontains $ghFallback) {
+                $manifestBases += $ghFallback
             }
         }
 
@@ -762,6 +759,9 @@ $isFileInvoke = (Test-Path Variable:PSCommandPath) -and ($null -ne $PSCommandPat
         $parsedRemoteVer = Parse-SemVer2 $manifestVerStr
         if (-not $forceBootstrap -and $null -eq $parsedRemoteVer) {
             throw "Refusing invalid or non-SemVer 2.0.0 manifest version '$manifestVerStr'. Pass -Force to override."
+        }
+        if (-not $forceBootstrap -and $null -ne $parsedRemoteVer -and $parsedRemoteVer['Pre'] -ne '') {
+            throw "Refusing prerelease manifest version '$manifestVerStr' on stable-only channel. Pass -Force to override."
         }
 
         $artifacts = Get-Prop $manifest 'artifacts'

@@ -2,7 +2,6 @@
 # agent-onboard macOS & Linux rootless CLI bootstrap script (POSIX sh, 7-bit ASCII, LF, mawk-safe).
 set -eu
 
-CHANNEL='stable'
 REPO='dingjiai/agent-onboard'
 PRIMARY_BASE='https://get.dingjiai.com'
 
@@ -53,8 +52,7 @@ if [ -n "$CUSTOM_MIRROR" ]; then
   case "$CUSTOM_MIRROR" in https://*) ALLOW_LOCAL_HTTP=0 ;; esac
   MANIFEST_URLS="${CUSTOM_MIRROR}/manifest.json"
 else
-  MANIFEST_URLS="${PRIMARY_BASE}/manifest.json"
-  [ "$CHANNEL" = "stable" ] && MANIFEST_URLS="${MANIFEST_URLS} https://github.com/${REPO}/releases/latest/download/manifest.json"
+  MANIFEST_URLS="${PRIMARY_BASE}/manifest.json https://github.com/${REPO}/releases/latest/download/manifest.json"
 fi
 
 http_get() {

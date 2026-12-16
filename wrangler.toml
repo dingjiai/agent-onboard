@@ -12,7 +12,7 @@ routes = [
   { pattern = "get.dingjiai.com/*", zone_name = "dingjiai.com" }
 ]
 
-# Bind Cloudflare R2 bucket storing index.html, install.ps1, manifest.json, beta/*, and releases/*.
+# Bind Cloudflare R2 bucket storing index.html, install.ps1, install.sh, manifest.json, and releases/*.
 # Ensure bucket_name matches the R2_BUCKET secret configured in GitHub Actions (scripts/publish-r2.ps1).
 [[r2_buckets]]
 binding = "R2_BUCKET"

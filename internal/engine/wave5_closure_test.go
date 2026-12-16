@@ -267,7 +267,7 @@ const mod = await import(pathToFileURL(process.env.AO_WORKER_PATH).href);
 const { resolveRoute } = mod;
 const worker = mod.default;
 
-// 1. PowerShell 5.1 & PowerShell 7 & curl hitting / and /beta receive pure install.ps1
+// 1. PowerShell 5.1 & PowerShell 7 & curl hitting / receive pure install.ps1; retired /beta* returns 404 (null)
 for (const ua of [
   "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.22621.2506",
   "PowerShell/7.4.6",
@@ -279,12 +279,13 @@ for (const ua of [
   assert.equal(rStable.contentType, "text/plain; charset=utf-8");
   assert.equal(rStable.vary, true);
 
-  const rBeta = resolveRoute("/beta", ua, "*/*");
-  assert.equal(rBeta.key, "beta/install.ps1");
-  assert.equal(rBeta.contentType, "text/plain; charset=utf-8");
+  assert.equal(resolveRoute("/beta", ua, "*/*"), null);
+  assert.equal(resolveRoute("/beta/install.ps1", ua, "*/*"), null);
+  assert.equal(resolveRoute("/beta/install.sh", ua, "*/*"), null);
+  assert.equal(resolveRoute("/beta/manifest.json", ua, "*/*"), null);
 }
 
-// 2. Browsers and search/AI crawlers hitting / and /beta receive clean UTF-8 index.html
+// 2. Browsers and search/AI crawlers hitting / receive clean UTF-8 index.html; retired /beta returns 404 (null)
 for (const ua of [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
@@ -298,9 +299,8 @@ for (const ua of [
   assert.equal(rStable.key, "index.html");
   assert.equal(rStable.contentType, "text/html; charset=utf-8");
 
-  const rBeta = resolveRoute("/beta/", ua, "text/html");
-  assert.equal(rBeta.key, "beta/index.html");
-  assert.equal(rBeta.contentType, "text/html; charset=utf-8");
+  assert.equal(resolveRoute("/beta/", ua, "text/html"), null);
+  assert.equal(resolveRoute("/beta/index.html", ua, "text/html"), null);
 }
 
 // 3. Native edge SEO/GEO endpoints (/robots.txt, /sitemap.xml, /llms.txt) without R2 dependency

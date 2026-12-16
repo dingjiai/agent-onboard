@@ -128,17 +128,11 @@ export function resolveRoute(pathname, userAgent = "", accept = "") {
       : { key: "index.html", contentType: "text/html; charset=utf-8", vary: true, immutable: false };
   }
 
-  if (cleanPath === "beta" || cleanPath === "beta/index.html") {
-    return isCli
-      ? { key: "beta/install.ps1", contentType: "text/plain; charset=utf-8", vary: true, immutable: false }
-      : { key: "beta/index.html", contentType: "text/html; charset=utf-8", vary: true, immutable: false };
-  }
-
-  if (cleanPath === "install.ps1" || cleanPath === "beta/install.ps1" || cleanPath === "install.sh" || cleanPath === "beta/install.sh") {
+  if (cleanPath === "install.ps1" || cleanPath === "install.sh") {
     return { key: cleanPath, contentType: "text/plain; charset=utf-8", vary: false, immutable: false };
   }
 
-  if (cleanPath === "manifest.json" || cleanPath === "beta/manifest.json") {
+  if (cleanPath === "manifest.json") {
     return { key: cleanPath, contentType: "application/json; charset=utf-8", vary: false, immutable: false };
   }
 
