@@ -292,6 +292,61 @@
 
 **验收与回退**：同时报告用户是否需要帮助和量化结果，不先定任意体积或毫秒目标。差异落在正常波动内、以额外后台负担换取首屏改善或使失败恢复更难，就撤回该项优化，保留测量方法。
 
+#### 8A 性能与体验基线记录（2026-12-16 · 提交 `363d2d4`）
+
+- **固定测试环境与构建口径**：Windows 11（Build 26200, amd64），Intel 16 逻辑核心，Go `1.26.2`，`CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`。所有测量在隔离临时 `USERPROFILE` / `HOME` / `LOCALAPPDATA` / `APPDATA` 中执行（`AGENT_ONBOARD_NO_AUTO_UPDATE=1`、清零 `AGENT_ONBOARD_GUI_WORKER`，退出后确认临时目录零残留），分两组受控条件：
+  - **场景 A（干净最小 PATH）**：`PATH` 仅保留 `System32;Windows`（仅系统已有 Appx `codex-app` / `wt`，其余组件未装，离线无网）。
+  - **场景 B（已有常见软件环境）**：宿主机 PATH（已装 `codex-cli 0.166.0`、`claude-cli 2.1.330`、`antigravity-cli 1.5.31`、`node 24.15.0`、`git 2.53.0.3`、`codex-app`、`wt`，缺 `pwsh`），隔离空配置目录，查新对本地可控 mock HTTP 服务（0 ms / 500 ms 延迟）。
+- **包体与静态资源基线**：
+  - 发布二进制：`windows/amd64` **11.19 MiB**（11,732,992 B）、`windows/arm64` **10.15 MiB**、`linux/amd64` **9.29 MiB**、`darwin/arm64` **8.70 MiB**。
+  - 内嵌 GUI 资源合计 **247.3 KB**（未压缩）：`app.js` 119.1 KB、`i18n.js` 33.4 KB、`index.html` 33.0 KB、`app.css` 30.4 KB、`icon.ico` 21.7 KB、`basecoat.min.css` 9.7 KB。
+- **CLI 启动与诊断基线（每项 5 次，释放版 EXE）**：
+  - `version`（场景 A）：首跑 **88.0 ms**，中位 **67.8 ms**（波动 `62.3–88.0 ms`），CPU 中位 `31.2 ms`，PeakRSS 中位 **8.0 MiB**（峰值 `12.4 MiB`），残留 `0`。
+  - `doctor --json`（场景 A 断网阻断 `exit=60`）：首跑 **112.6 ms**，中位 **110.3 ms**（`107.8–112.6 ms`），PeakRSS **16.9 MiB**；`doctor --agent codex --json` 中位 **109.2 ms**（`106.0–110.1 ms`）。
+  - `doctor --json`（场景 B 已有软件 `exit=0`）：首跑 **1603.5 ms**，中位 **622.4 ms**（`603.5–1603.5 ms`），CPU 中位 `187.5 ms`，PeakRSS **20.8 MiB**（峰值 `21.3 MiB`），残留 `0`。
+- **首屏与逐组件探测拆解（决定 GUI「首个按钮可用」与 `window.focus` 刷新耗时）**：
+  - 场景 A 8 组件串行总计：冷 **7.8 ms** / 热 **6.4 ms**；`InspectDevice(full)` 中位 **20.3 ms**（`18.6–22.1 ms`，`LookTool=6`）；`ComponentsOnly` 中位 **5.2 ms**。
+  - 场景 B 8 组件串行总计：冷 **4100.2 ms** / 热 **716.0 ms**（`InspectDevice(full)` 中位 **741.5 ms**、`ComponentsOnly` 中位 **696.5 ms**，`LookTool=6`），逐项拆解如下：
+    - `codex-cli` 冷 **1833.7 ms** / 热 **224.4 ms**；`claude-cli` 冷 **1428.9 ms** / 热 **105.1 ms**；`antigravity-cli` 冷 **652.7 ms** / 热 **213.3 ms**；
+    - `git` 冷 **96.0 ms** / 热 **75.2 ms**；`node` 冷 **78.1 ms** / 热 **85.6 ms**；`pwsh`（未装）冷 **8.8 ms** / 热 **10.3 ms**；
+    - `codex-app` / `wt`（零子进程 Appx 快速探测）各 **1.0 ms**（`LookTool=0`）。
+- **GUI 回环服务、查新并发、长时与退出残留基线（场景 B）**：
+  - `NewServer` + 首跳 `GET /` 就绪：**1.6 ms**。
+  - 首屏 `GET /api/inspect`（阻塞 `#bootOverlay` 至首个按钮可操作，0 外网请求）：5 次中位 **634.3–704.3 ms**（载荷 `19.9 KB`）。
+  - 异步查新 `GET /api/inspect?updates_only=1`：0 ms mock 耗时 **7.6 ms**（3 请求），500 ms mock 耗时 **501.3 ms**（3 请求，证实并发非串行）。
+  - 10 次连续 `components_only` 刷新压测（含活跃 SSE 订阅）：中位 **632.4–748.5 ms**（长尾尖峰曾达 **2075.0 ms**）；堆内存 `HeapAlloc` 始 `0.68 MiB` → 峰 `1.96 MiB` → 关闭 GC 后 `1.07 MiB`（`Sys 19.6 MiB`）。
+  - 任务占用期（`opBusy=true`）响应性：`POST /api/heartbeat` **0.0 ms**（200），并发写操作 `POST /api/restore` **0.6 ms** 即时拒绝（409）。
+  - 退出残留：`srv.Close()` 后经 `runtime.Stack` 核查，**`gui.Server` 零协程泄露**（仅剩测试 harness 与未关闭 `httptest.Server` 的连接）。
+- **8A 直接暴露出的两项高价值真实问题（记账留待 8B/8C 按优先级独立处理，本步零改代码）**：
+  1. **性能主瓶颈——[probe.go](../internal/inspect/probe.go#L151) `probeAllComponentsOnce` 串行探测**：在已装多助手的常见用户机器上，冷启动需串行等待 `1834 + 1429 + 653 + 96 + 78 = 4.1 s`（热态 `~716 ms`，且 [app.js](../internal/gui/assets/app.js#L2818) 每次 `window.focus` 切回窗口都会再次触发完整串行探测），而最慢单项热态仅 `224 ms`、冷态 `1.83 s`；改为有界并发预计可将首屏与切回刷新耗时直接压缩至原来的 `1/3～1/2` 且不增加子进程数或后台常驻负担。
+  2. **真机实测暴露的隐蔽卡死缺陷——`AGENT_ONBOARD_GUI_WORKER=1` 泄漏至启动的终端且非 GUI 子命令误弹阻塞弹窗**：从 GUI 启动助手终端后，子终端继承 `AGENT_ONBOARD_GUI_WORKER=1`；而 [main.go](../cmd/agent-onboard/main.go#L295) 仅凭 `if guiWorker && deps.showErrorBox != nil` 决定弹窗（未限定 `isGUI && !inv.JSONMode`），导致用户在 GUI 打开的终端里执行 `agent-onboard doctor --json` 或任意失败的 CLI 子命令时，进程直接弹出模态 Win32 `MessageBox` 卡死终端（无界面/脚本调用永久挂起）。
+- **真机多轮次基线补齐（Windows 11 沙盒 Build 26100 / i5-13400F 16 线程 / 4 GB RAM / WebView2 `159.0.4402.55` / 真实外网）**：
+  - 干净沙盒 CLI：`version`（10 轮）中位 **30.6 ms**（P90 `34.6`，PeakRSS `8.1 MiB`）；`doctor --json`（7 轮）中位 **215.0 ms**（`152.1–565.2`，PeakRSS `19.3 MiB`）；单助手 `doctor --agent <x>`（各 5 轮）中位 `149.4–187.6 ms` 且严格单目标。
+  - 原生 WebView2 GUI（干净机）：清缓存冷启窗口可见（2 轮）**331.2–428.1 ms**（中位 **379.6 ms**）；热启窗口可见（5 轮）中位 **269.4 ms**（`266.2–299.1`，WebView2 拉起 `93.3 ms`，空闲 AO `37.3 MiB` + 6 进程 WV2 `305.4 MiB`）；`WM_CLOSE` 退出中位 **57.4 ms**，全部 `msedgewebview2` 清空 **212.6 ms**，**0 孤立进程、0 `gui.url` 残留**；单实例互斥唤起仅 **36.7 ms**。
+  - 三大助手实装与装后对比：`codex-cli`（含 Node）**95.9 s**（峰值 RSS `413.9 MiB`）、`claude-cli` **79.7 s**（`147.1 MiB`）、`antigravity-cli` **150.1 s**（`26.5 MiB`）；三款全装后 `doctor --json`（7 轮）**首跑飙至 24,475 ms（24.5 s）**、第二轮 `3,073 ms`、热态中位 **1,017.9 ms**（单助手热态 `468–565 ms`），原生 GUI 热启窗口可见中位 **327.8 ms**（首跑 `658.0 ms`）。
+  - 全量验证通过项：20 项中英文 `--help`、S5 离线原样保存/还原与零 `GIT_BASH` 写入、S8 Codex/Claude 401/402/429/500/200 检测、S9 安全红线与退役参数拦截、Suite 5 三份配置文件 SHA-256 逐字节保全与独立自卸载。仅 Linux/macOS 原生终端基线仍待原生机补证。
+
+#### 8B 全场景新手卡点与实测问题总清单（2026-12-16 · 提交 `363d2d4`，V2 全功能多轮沙盒补全，共 13 项）
+
+基于宿主机隔离压测 + Windows 11 沙盒 V2 全功能多轮实测，**先完整记账全部 13 项已证实问题（按影响分层，暂不混入实现细节）**：
+
+- **P1 · 卡死缺陷、性能雪崩、磁盘永久囤包与安装缺必需依赖**：
+  1. **【卡死缺陷】`AGENT_ONBOARD_GUI_WORKER=1` 泄漏 + 非 GUI 子命令误弹阻塞弹窗**：从 GUI 启动终端会继承 `AGENT_ONBOARD_GUI_WORKER=1`；[main.go](../cmd/agent-onboard/main.go#L166-L169) 与 [main.go](../cmd/agent-onboard/main.go#L295-L300) 未限定 `isGUI && !inv.JSONMode`，导致在 GUI 打开的终端执行 `doctor --json` 或任意报错 CLI 命令时弹出模态 `MessageBox` 卡死（宿主机与沙盒 S9 双重实机复现，5016 ms 超时无 stderr）。
+  2. **【性能主瓶颈】首屏 & 切回窗口全组件串行探测（装全 3 CLI 后冷态雪崩）**：[probe.go](../internal/inspect/probe.go#L151-L157) `probeAllComponentsOnce` 串行执行 `--version`，宿主机多助手冷态 **4100.2 ms** / 热态 **716.0 ms**（最慢单项仅 1833.7 / 224.4 ms）；沙盒装全 3 CLI 后 `doctor --json` 首跑飙升至 **24,475 ms**、热态中位 **1,017.9 ms**（干净机仅 `215.0 ms`，慢 4.7 倍）；且 [app.js](../internal/gui/assets/app.js#L2811-L2822) 每次 `window.focus`（≥1.5 s）均完整重跑（10 次连刷尖峰 **2075 ms**）。
+  3. **【磁盘永久囤包 / 违背首轮共识 #9】`cache/npm-cache` 成功后永不清理且全卸后仍留 344.9 MiB 垃圾**：V2 精确目录审计证实 `node.go` 与 `antigravity.go` 均无残留，**100% 垃圾均来自 [npm.go](../internal/install/npm.go) 的 `cache/npm-cache/_cacache`**——装 `codex-cli` 留 **184.56 MiB**，再装 `claude-cli` 增至 **344.89 MiB**（32 文件）；即使 Suite 5 将全部 3 个助手 + Node.js + 本体全部卸载后，`%LOCALAPPDATA%\agent-onboard` 仍永久残留 **344.9 MiB**（34 文件）。
+  4. **【CLI 安装缺失必需依赖】Windows 执行 `install --target claude-cli` 未自动补齐 Git Bash**：V2 实测在干净 Windows 沙盒执行 `agent-onboard install --target claude-cli` 返回 `exit=0`（`安装并自检通过`），但 `runtimes/` 仍只有 Node（107.6 MiB），未安装 Windows 上启动 Claude Code 必需的便携 Git Bash，导致新手按成功提示启动时立即受阻（CLI 直接 `install` 路径与交互菜单/GUI `RunInstallWithDependencies` 行为不一致）。
+- **P2 · 产品承诺失实、版本门槛矛盾与新手关键卡点**：
+  5. **【文案与 3C 行为矛盾】配置预览仍承诺“卸载时自动撤回”**：[codex/defaults.go](../internal/agents/codex/defaults.go#L57-L58) 与 [claude/defaults.go](../internal/agents/claude/defaults.go#L28) / [L48](../internal/agents/claude/defaults.go#L48) 中英文仍写“卸载时自动撤回 / reverted on uninstall”，与第 3 阶段 3C 退役卸载连带配置还原的真实行为相悖。
+  6. **【版本门槛不一致】`install --target claude-cli` 遇旧 Node 16 错报要求 `>=18.0.0`**：V2 S3 实测 `install --target claude-cli` 面对 `Node 16.20.2` 提示“低于要求的 v18 / 请更新至满足 `>=18.0.0`”，与目录中 Claude Code 要求 `>=22`（或统一基准）不一致，可能误导用户升级到 Node 18/20 后仍不达标。
+  7. **【S2 / S3 新手断头路】外部 `codex`/`claude` 与外部旧版 `Node 16` 拦截缺少可执行指引与路径**：S2 拒绝外部 CLI 时无 `Suggested Fix`（新手不知去哪选「另装并切换」），且报错前先输出误导的「将自动安装便携版 Node LTS」；S3 拒绝外部旧 Node 时未告知该旧 Node 的磁盘路径，也无 `Suggested Fix`，且 `doctor --agent codex` 返回 `exit=0` 后紧接 `install` 才阻断。
+  8. **【S4 死代理下 `update --check` 空等 6 秒且无代理诊断】**：同为 `127.0.0.1:19999` 拒绝连接，`doctor`（68 ms）与 `verify`（127 ms）均快速给出代理排查建议，而 `update --check` 白等 **6,043 ms**（对立即拒绝的代理仍做重退避重试）且仅吐出两段原始 Go URL 报错，无代理根因分类。
+  9. **【S6 无权限写入配置暴露内部临时文件名且缺修复建议】**：`configure` 遇只读 `.codex` 目录仅输出裸 `[错误]`：`open ...\.codex\.agent-onboard-673446369: Access is denied.`（非结构化 `*ui.UserError`），未像 `doctor` 那样提示检查目录写权限或 Windows 受控文件夹访问。
+  10. **【S7 断流报错粗糙与重复】`update --check` 中断输出套娃并暴露底层错误**：stdout 打印双层套娃「检查更新失败：检查更新失败：... `wsarecv` 英文原始错」，stderr 又完整重复一遍。
+  11. **【S4 / S6 失效文档锚点与输出冗余】`doctor` 阻断失败链接过期且双倍输出**：[doctor.go](../internal/inspect/doctor.go#L436) 仍指向已过时锚点 `#v1-scope-windows`，且阻断失败时 stdout 已输出全部条目和根因建议，stderr 再次复读。
+- **P3 · 一致性与轻度体验瑕疵**：
+  12. **【S1 列表不一致】干净机 `doctor` 漏列 `Antigravity CLI`**：干净沙盒 `doctor` 列出了 `Codex CLI` / `Codex App` / `Claude Code CLI` 三项未安装提示，[antigravity/adapter.go](../internal/agents/antigravity/adapter.go#L100-L106) 未安装时未追加 `CheckItem`。
+  13. **【S8 429 限流建议偏差】`verify` 遇 HTTP 429 未提示限流重试**：401/402 诊断精准，但 429（RPM 限流）落入通用建议（切换 `--model` / 查模型权限），未提示请求过频与稍后重试。
+
 ### 9. 测试、交付与开源维护
 
 **为什么贯穿全程**：模拟、交叉构建、原生执行和真实交付回答的问题不同。当前 2B 的 VM 阻塞和 npm 命令替身就是两个例子。每阶段都执行适用门禁，不等到第九阶段才补证据。
