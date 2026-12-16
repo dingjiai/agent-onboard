@@ -39,69 +39,101 @@ const (
 	windowsSandboxWrapUpHint = "已默认启用免管理员沙箱，首次打开即可直接中文对话（如需更强隔离，后续可用管理员权限重新初始化沙箱）"
 )
 
-// DefaultRules returns Codex CLI's out-of-box Set-if-Absent defaults and toggleable presets.
+func windowsSandboxRule() config.DefaultRule {
+	return config.DefaultRule{
+		Key:        WindowsSandboxDefaultKey,
+		DisplayKey: WindowsSandboxDefaultKey,
+		Control:    config.PresetControlSelect,
+		Options: []config.PresetOption{
+			{
+				Value:  "unelevated",
+				DescZH: "免管理员权限运行沙箱，日常够用且不会弹管理员提权窗口（推荐）。",
+				DescEN: "Runs sandbox without admin rights; skips UAC elevation prompts (recommended).",
+			},
+			{
+				Value:  "elevated",
+				DescZH: "管理员级强隔离沙箱，安全隔离更严格，但初始化时需要管理员授权。",
+				DescEN: "Stronger admin-level sandbox isolation; requires administrator approval to initialize.",
+			},
+		},
+		FileKey:      configFileName,
+		Path:         []string{"windows", "sandbox"},
+		Value:        windowsSandboxDefaultVal,
+		ValuePreview: `"unelevated"`,
+		DescZH:       "默认启用 Windows 免管理员沙箱，跳过首启权限选择。",
+		DescEN:       "Enable non-admin Windows sandbox to skip the first-run elevation prompt.",
+		Tier:         2,
+		TargetOS:     "windows",
+		ApplyLabel: i18n.T(
+			"Windows 免管理员沙箱（unelevated，避免首次打开弹出英文选择界面；可通过还原配置恢复）",
+			"Windows non-admin sandbox (unelevated, avoids first-run elevation prompt; reversible via restore)",
+		),
+		KeptLabel: i18n.T(
+			"检测到你已配置过 Windows 沙箱模式，将保持原样不修改",
+			"Existing Windows sandbox mode detected; keeping your setting unchanged",
+		),
+		WrapUpNote: i18n.T(
+			windowsSandboxWrapUpHint,
+			"Non-admin Windows sandbox is enabled by default so you can start right away (re-initialize with admin rights later if stronger isolation is needed).",
+		),
+	}
+}
+
+func projectDocFallbackRule() config.DefaultRule {
+	return config.DefaultRule{
+		Key:          "project_doc_fallback_filenames",
+		DisplayKey:   "project_doc_fallback_filenames",
+		Control:      config.PresetControlText,
+		FileKey:      configFileName,
+		Path:         []string{"project_doc_fallback_filenames"},
+		Value:        []string{"CLAUDE.md", "GEMINI.md"},
+		ValuePreview: `["CLAUDE.md", "GEMINI.md"]`,
+		DescZH:       "项目里没有 AGENTS.md 时，自动去读这里填的规则文件（多个用逗号隔开，如 CLAUDE.md, GEMINI.md）。",
+		DescEN:       "Rule files read automatically when AGENTS.md is absent (comma-separated, e.g. CLAUDE.md, GEMINI.md).",
+		Tier:         2,
+	}
+}
+
+// DefaultRules returns Codex CLI's out-of-box Set-if-Absent defaults and presets.
 func DefaultRules() []config.DefaultRule {
 	return []config.DefaultRule{
-		{
-			Key:          WindowsSandboxDefaultKey,
-			DisplayKey:   WindowsSandboxDefaultKey,
-			FileKey:      configFileName,
-			Path:         []string{"windows", "sandbox"},
-			Value:        windowsSandboxDefaultVal,
-			ValuePreview: `"unelevated"`,
-			DescZH:       "启用 Windows 免管理员沙箱，避免首次打开弹出英文权限选择（若你已选 elevated 则保留原样）。",
-			DescEN:       "Enable non-admin Windows sandbox to skip the first-run elevation prompt (keeps existing elevated mode).",
-			Tier:         2,
-			TargetOS:     "windows",
-			ApplyLabel: i18n.T(
-				"Windows 免管理员沙箱（unelevated，避免首次打开弹出英文选择界面；可通过还原配置恢复）",
-				"Windows non-admin sandbox (unelevated, avoids first-run elevation prompt; reversible via restore)",
-			),
-			KeptLabel: i18n.T(
-				"检测到你已配置过 Windows 沙箱模式，将保持原样不修改",
-				"Existing Windows sandbox mode detected; keeping your setting unchanged",
-			),
-			WrapUpNote: i18n.T(
-				windowsSandboxWrapUpHint,
-				"Non-admin Windows sandbox is enabled by default so you can start right away (re-initialize with admin rights later if stronger isolation is needed).",
-			),
-		},
+		windowsSandboxRule(),
 		{
 			Key:               "projects.trust",
 			DisplayKey:        "projects.*.trust_level",
+			Control:           config.PresetControlSwitch,
 			FileKey:           configFileName,
 			Path:              []string{"projects", "trust_level"},
 			Value:             "trusted",
 			Kind:              config.PresetKindWorkspaceMap,
 			WorkspaceLowerWin: true,
 			ValuePreview:      `"trusted"`,
-			DescZH:            "将当前选定的启动工作区目录标记为受信任项目，打开时不弹信任确认。",
-			DescEN:            "Mark the selected workspace directory as trusted so Codex opens without prompting.",
+			DescZH:            "将选定的启动工作区标记为受信任项目，打开时不弹确认。",
+			DescEN:            "Mark the selected workspace directory as trusted to skip startup prompts.",
 			Tier:              1,
 		},
 		{
 			Key:          "notice.hide_world_writable_warning",
 			DisplayKey:   "notice.hide_world_writable_warning",
+			Control:      config.PresetControlSwitch,
 			FileKey:      configFileName,
 			Path:         []string{"notice", "hide_world_writable_warning"},
 			Value:        true,
 			ValuePreview: "true",
-			DescZH:       "隐藏 Windows 目录权限过宽（world-writable）的重复黄色告警提示。",
-			DescEN:       "Hide repetitive Windows world-writable directory warning banners.",
+			DescZH:       "隐藏 Windows 上重复弹出的「目录权限过宽」黄色警告提示，不影响正常使用。",
+			DescEN:       "Hide repetitive Windows world-writable directory warning banners without affecting normal use.",
 			Tier:         2,
 			TargetOS:     "windows",
 		},
-		{
-			Key:          "project_doc_fallback_filenames",
-			DisplayKey:   "project_doc_fallback_filenames",
-			FileKey:      configFileName,
-			Path:         []string{"project_doc_fallback_filenames"},
-			Value:        []string{"CLAUDE.md", "GEMINI.md"},
-			ValuePreview: `["CLAUDE.md", "GEMINI.md"]`,
-			DescZH:       "当项目无 AGENTS.md 时自动兼容读取 CLAUDE.md / GEMINI.md 规则文件。",
-			DescEN:       "Automatically fall back to CLAUDE.md / GEMINI.md when a project has no AGENTS.md.",
-			Tier:         2,
-		},
+		projectDocFallbackRule(),
+	}
+}
+
+// AppDefaultRules returns Codex App's independent preset manifest (separate from CLI-only rules).
+func AppDefaultRules() []config.DefaultRule {
+	return []config.DefaultRule{
+		windowsSandboxRule(),
+		projectDocFallbackRule(),
 	}
 }
 

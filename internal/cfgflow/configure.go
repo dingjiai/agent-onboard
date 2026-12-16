@@ -34,16 +34,18 @@ type ConfigureOptions struct {
 
 // DirectConfigureInput supplies explicit connection values for offline verbatim config writes.
 type DirectConfigureInput struct {
-	Agent        string
-	BaseURL      string
-	APIKey       string
-	Model        string
-	OpusModel    string
-	SonnetModel  string
-	HaikuModel   string
-	AuthMode     string
-	WorkspaceDir string
-	Presets      map[string]bool
+	Agent          string
+	BaseURL        string
+	APIKey         string
+	Model          string
+	OpusModel      string
+	SonnetModel    string
+	HaikuModel     string
+	AuthMode       string
+	WorkspaceDir   string
+	Presets        map[string]bool
+	PresetValues   map[string]string
+	PresetExplicit bool
 }
 
 var deleteProfileFn = profile.Delete
@@ -265,8 +267,9 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 			BaseURL: baseURL, APIKey: apiKey, Model: model,
 			OpusModel: strings.TrimSpace(req.OpusModel), SonnetModel: strings.TrimSpace(req.SonnetModel), HaikuModel: strings.TrimSpace(req.HaikuModel),
 			TargetOS: r.targetOS(), AuthMode: authMode,
-			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(), PresetPrefs: req.Presets,
-		}, req.Presets != nil)
+			AllowEmptyModel: true, WorkspaceDir: req.WorkspaceDir, Locale: i18n.Current(),
+			PresetPrefs: req.Presets, PresetValues: req.PresetValues, PresetExplicit: req.PresetExplicit,
+		}, req.Presets != nil || req.PresetValues != nil)
 		return err
 	})
 	return res, err
@@ -447,6 +450,20 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 	})
 }
 
+func mergePresetValuePrefs(prefs map[string]bool, values map[string]string) map[string]bool {
+	if len(prefs) == 0 && len(values) == 0 {
+		return nil
+	}
+	merged := make(map[string]bool, len(prefs)+len(values))
+	for k, v := range prefs {
+		merged[k] = v
+	}
+	for k, raw := range values {
+		merged[k] = strings.TrimSpace(raw) != ""
+	}
+	return merged
+}
+
 func (r *Runner) commitOfflineConfiguration(
 	adapter agent.Adapter,
 	deps agent.RuntimeDeps,
@@ -461,7 +478,7 @@ func (r *Runner) commitOfflineConfiguration(
 		return nil, fmt.Errorf(i18n.T("加载托管状态文件失败：%w", "failed to load state file: %w"), stErr)
 	}
 	if updatePresetPrefs {
-		st.SetScopePresetPrefs(scope, writeOpts.PresetPrefs)
+		st.MergeScopePresetPrefs(scope, mergePresetValuePrefs(writeOpts.PresetPrefs, writeOpts.PresetValues))
 	}
 	writeOpts.PresetPrefs = st.ScopePresetPrefs(scope)
 	writeOpts.ManagedPresets = st.ScopeManagedPresets(scope)
@@ -518,6 +535,17 @@ func (r *Runner) commitOfflineConfiguration(
 // ApplyPresets persists optional user preset overrides (when updatePrefs is true) and
 // applies/retracts toggleable presets strictly offline with first-touch backup protection.
 func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs map[string]bool, updatePrefs bool) (*config.WriteResult, error) {
+	return r.ApplyPresetsWithValues(adapter, workspaceDir, prefs, nil, updatePrefs)
+}
+
+// ApplyPresetsWithValues persists optional preset toggle/value overrides and syncs them offline.
+func (r *Runner) ApplyPresetsWithValues(
+	adapter agent.Adapter,
+	workspaceDir string,
+	prefs map[string]bool,
+	values map[string]string,
+	updatePrefs bool,
+) (*config.WriteResult, error) {
 	if adapter == nil {
 		return nil, nil
 	}
@@ -534,13 +562,15 @@ func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs 
 		}
 		scope := agent.AuthScope(adapter)
 		if updatePrefs {
-			st.SetScopePresetPrefs(scope, prefs)
+			st.MergeScopePresetPrefs(scope, mergePresetValuePrefs(prefs, values))
 		}
 		res, pErr := writer.ApplyPresets(config.PresetSyncOptions{
 			TargetOS:     r.targetOS(),
 			Locale:       i18n.Current(),
 			WorkspaceDir: strings.TrimSpace(workspaceDir),
 			Prefs:        st.ScopePresetPrefs(scope),
+			Values:       values,
+			Explicit:     updatePrefs,
 			Managed:      st.ScopeManagedPresets(scope),
 		})
 		if pErr != nil {

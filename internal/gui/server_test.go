@@ -2782,10 +2782,14 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 		OK      bool `json:"ok"`
 		Summary struct {
 			Targets []struct {
-				TargetID string `json:"target_id"`
-				Presets  []struct {
-					Key     string `json:"key"`
-					Enabled bool   `json:"enabled"`
+				TargetID        string `json:"target_id"`
+				ConfigFileLabel string `json:"config_file_label"`
+				Presets         []struct {
+					Key          string `json:"key"`
+					Control      string `json:"control"`
+					DefaultValue string `json:"default_value"`
+					Value        string `json:"value"`
+					Enabled      bool   `json:"enabled"`
 				} `json:"presets"`
 			} `json:"targets"`
 		} `json:"summary"`
@@ -2797,14 +2801,27 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 	if !insp.OK || len(insp.Summary.Targets) == 0 {
 		t.Fatalf("unexpected inspect response: %+v", insp)
 	}
+	presetsByTarget := map[string]int{}
 	for _, tg := range insp.Summary.Targets {
 		if len(tg.Presets) == 0 {
 			t.Fatalf("expected non-empty presets for target %s", tg.TargetID)
 		}
+		if tg.ConfigFileLabel == "" {
+			t.Fatalf("expected non-empty config_file_label for target %s", tg.TargetID)
+		}
+		presetsByTarget[tg.TargetID] = len(tg.Presets)
+		for _, p := range tg.Presets {
+			if p.Control == "" {
+				t.Fatalf("expected non-empty control for preset %s on %s", p.Key, tg.TargetID)
+			}
+		}
+	}
+	if appCnt, ok := presetsByTarget[catalog.ComponentCodexApp]; ok && appCnt >= presetsByTarget[catalog.ComponentCodexCLI] {
+		t.Fatalf("expected codex-app presets (%d) to exclude CLI-only presets from codex-cli (%d)", appCnt, presetsByTarget[catalog.ComponentCodexCLI])
 	}
 
-	// 2. POST /api/presets persists toggle override and applies offline without touching credentials.
-	pReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"project_doc_fallback_filenames":false}}`))
+	// 2. POST /api/presets persists toggle & value overrides offline without touching credentials.
+	pReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"project_doc_fallback_filenames":false},"preset_values":{"project_doc_fallback_filenames":""}}`))
 	pReq.Header.Set(sessionHeaderName, srv.Token())
 	pReq.Header.Set("Origin", srv.BaseURL())
 	pReq.Header.Set("Content-Type", "application/json")
@@ -2827,6 +2844,53 @@ func TestGUIPresetsEndpointAndInspectMetadata(t *testing.T) {
 	prefs := st.ScopePresetPrefs(catalog.AuthScopeCodex)
 	if v, ok := prefs["project_doc_fallback_filenames"]; !ok || v {
 		t.Fatalf("expected persisted preset override project_doc_fallback_filenames=false, got %+v", prefs)
+	}
+
+	// 3. POST /api/presets with explicit custom text value writes and reflects back in /api/inspect.
+	vReq, _ := http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/presets", strings.NewReader(`{"target_id":"codex-cli","presets":{"project_doc_fallback_filenames":true},"preset_values":{"project_doc_fallback_filenames":"CLAUDE.md, CURSOR.md"}}`))
+	vReq.Header.Set(sessionHeaderName, srv.Token())
+	vReq.Header.Set("Origin", srv.BaseURL())
+	vReq.Header.Set("Content-Type", "application/json")
+	vResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(vReq)
+	if err != nil {
+		t.Fatalf("POST /api/presets custom value: %v", err)
+	}
+	vResp.Body.Close()
+
+	insp2Req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	insp2Req.Header.Set(sessionHeaderName, srv.Token())
+	insp2Resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(insp2Req)
+	if err != nil {
+		t.Fatalf("GET /api/inspect after custom value: %v", err)
+	}
+	var insp2 struct {
+		Summary struct {
+			Targets []struct {
+				TargetID string `json:"target_id"`
+				Presets  []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"presets"`
+			} `json:"targets"`
+		} `json:"summary"`
+	}
+	if err := json.NewDecoder(insp2Resp.Body).Decode(&insp2); err != nil {
+		t.Fatalf("decode inspect2: %v", err)
+	}
+	insp2Resp.Body.Close()
+	foundCustom := false
+	for _, tg := range insp2.Summary.Targets {
+		if tg.TargetID != catalog.ComponentCodexCLI {
+			continue
+		}
+		for _, p := range tg.Presets {
+			if p.Key == "project_doc_fallback_filenames" && p.Value == "CLAUDE.md, CURSOR.md" {
+				foundCustom = true
+			}
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("expected reflected custom preset value in /api/inspect: %+v", insp2)
 	}
 }
 

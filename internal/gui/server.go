@@ -924,15 +924,17 @@ type targetIDReq struct {
 }
 
 type configureReq struct {
-	TargetID    string          `json:"target_id"`
-	BaseURL     string          `json:"base_url"`
-	APIKey      string          `json:"api_key"`
-	Model       string          `json:"model"`
-	OpusModel   string          `json:"opus_model,omitempty"`
-	SonnetModel string          `json:"sonnet_model,omitempty"`
-	HaikuModel  string          `json:"haiku_model,omitempty"`
-	AuthMode    string          `json:"auth_mode,omitempty"`
-	Presets     map[string]bool `json:"presets,omitempty"`
+	TargetID       string            `json:"target_id"`
+	BaseURL        string            `json:"base_url"`
+	APIKey         string            `json:"api_key"`
+	Model          string            `json:"model"`
+	OpusModel      string            `json:"opus_model,omitempty"`
+	SonnetModel    string            `json:"sonnet_model,omitempty"`
+	HaikuModel     string            `json:"haiku_model,omitempty"`
+	AuthMode       string            `json:"auth_mode,omitempty"`
+	Presets        map[string]bool   `json:"presets,omitempty"`
+	PresetValues   map[string]string `json:"preset_values,omitempty"`
+	PresetExplicit bool              `json:"preset_explicit,omitempty"`
 }
 
 type testConfigReq struct {
@@ -1225,15 +1227,17 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		s.eng.UI.RegisterSecret(req.APIKey)
 	}
 	directReq := engine.DirectConfigureOptions{
-		Agent:       catalog.ResolveAlias(req.TargetID),
-		BaseURL:     req.BaseURL,
-		APIKey:      req.APIKey,
-		Model:       req.Model,
-		OpusModel:   req.OpusModel,
-		SonnetModel: req.SonnetModel,
-		HaikuModel:  req.HaikuModel,
-		AuthMode:    req.AuthMode,
-		Presets:     req.Presets,
+		Agent:          catalog.ResolveAlias(req.TargetID),
+		BaseURL:        req.BaseURL,
+		APIKey:         req.APIKey,
+		Model:          req.Model,
+		OpusModel:      req.OpusModel,
+		SonnetModel:    req.SonnetModel,
+		HaikuModel:     req.HaikuModel,
+		AuthMode:       req.AuthMode,
+		Presets:        req.Presets,
+		PresetValues:   req.PresetValues,
+		PresetExplicit: req.PresetExplicit,
 	}
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
 		res, err := s.eng.ConfigureDirect(r.Context(), directReq)
@@ -1279,15 +1283,16 @@ func (s *Server) handleProfileKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID string          `json:"target_id"`
-		Presets  map[string]bool `json:"presets"`
+		TargetID     string            `json:"target_id"`
+		Presets      map[string]bool   `json:"presets"`
+		PresetValues map[string]string `json:"preset_values,omitempty"`
 	}
 	if !decodeOrBadRequest(w, r, &req) {
 		return
 	}
 	targetID := catalog.ResolveAlias(req.TargetID)
 	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		res, err := s.eng.ApplyPresets(r.Context(), targetID, req.Presets, true)
+		res, err := s.eng.ApplyPresetsWithValues(r.Context(), targetID, req.Presets, req.PresetValues, true)
 		if err != nil {
 			writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 			return

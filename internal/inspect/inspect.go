@@ -172,6 +172,7 @@ type TargetStatus struct {
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
 	HasBackup         bool                   `json:"has_backup"`
+	ConfigFileLabel   string                 `json:"config_file_label,omitempty"`
 	Presets           []config.PresetItem    `json:"presets,omitempty"`
 }
 
@@ -419,7 +420,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 		}
 		if hasRecipe {
 			ts.GroupID, ts.GroupName, ts.SharedAuthNote, ts.SupportsDevAuth = recipe.GroupID, recipe.GroupName, recipe.SharedAuthNote, recipe.SupportsDevAuth
-			ts.DefaultBaseURL, ts.SupportsAuthMode = recipe.DefaultBaseURL, recipe.SupportsAuthMode
+			ts.DefaultBaseURL, ts.SupportsAuthMode, ts.ConfigFileLabel = recipe.DefaultBaseURL, recipe.SupportsAuthMode, recipe.ConfigFileLabel
 			if ts.ShortDesc == "" {
 				ts.ShortDesc = recipe.ShortDesc()
 			}

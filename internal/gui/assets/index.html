@@ -223,8 +223,8 @@
 </div>
 
 <dialog class="dialog" id="diagDialog">
-  <div style="max-width:416px;width:90vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-std">
+    <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main">
           <h2 style="font-size:15px" data-i18n="diag.title">连通性诊断结果</h2>
@@ -233,7 +233,7 @@
         <button type="button" class="dialog-close-btn" id="btnCloseDiag" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
-    <section style="display:flex;flex-direction:column;gap:6px">
+    <section class="dialog-std-body" style="gap:6px">
       <div class="diag-banner ok" id="diagBanner"></div>
       <pre class="log-box" id="diagLiveLog" style="margin:0;height:128px" data-allow-copy hidden></pre>
       <div id="diagResultBody">
@@ -260,8 +260,8 @@
 </dialog>
 
 <dialog class="dialog" id="compDetailDialog">
-  <div style="max-width:416px;width:90vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-std">
+    <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main row-wrap" style="gap:7px">
           <h2 id="compDetailTitle" style="font-size:15px;margin:0"></h2>
@@ -271,7 +271,7 @@
       </div>
     </header>
     <div class="uninstall-notice" id="compDetailNotice" hidden></div>
-    <section style="display:flex;flex-direction:column;gap:4px">
+    <section class="dialog-std-body" style="gap:4px">
       <div class="diag-kv">
         <div class="diag-k" id="compDetailDescLabel" data-i18n="comp.aboutLabel">组件说明</div>
         <div class="diag-v" id="compDetailDesc" style="font-size:12px;line-height:1.45"></div>
@@ -287,15 +287,15 @@
         <div class="diag-v" id="compDetailTargetVer"></div>
       </div>
     </section>
-    <footer style="padding-top:8px">
+    <footer>
       <button class="btn" data-size="sm" id="btnCompDetailAction" data-i18n="env.install">点击安装</button>
     </footer>
   </div>
 </dialog>
 
 <dialog class="dialog" id="uninstallDialog">
-  <div style="max-width:416px;width:90vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-std">
+    <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main">
           <h2 style="font-size:15px" data-i18n="uninstall.title">卸载与环境管理</h2>
@@ -305,7 +305,7 @@
       </div>
     </header>
     <div class="uninstall-notice" id="uninstallNotice" hidden></div>
-    <section id="uninstallBody" style="display:flex;flex-direction:column;gap:10px;max-height:320px;overflow-y:auto"></section>
+    <section id="uninstallBody" class="dialog-std-body" style="gap:10px"></section>
   </div>
 </dialog>
 
@@ -332,14 +332,14 @@
 </dialog>
 
 <dialog class="dialog" id="advConfigDialog">
-  <div style="max-width:416px;width:90vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-std">
+    <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main"><h2 style="font-size:15px;margin:0" data-i18n="cfg.advTitle">高级选项</h2></div>
         <button type="button" class="dialog-close-btn" id="btnCloseAdvConfig" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
-    <section style="display:flex;flex-direction:column;gap:8px;overflow:visible">
+    <section class="dialog-std-body">
       <div id="advAPIKeyFields" class="adv-apikey-fields">
         <div class="field" style="gap:3px">
           <label class="label" for="inpModel" style="font-size:12px" data-i18n="cfg.modelLabel">Model（可选，留空自动挑选）</label>
@@ -372,11 +372,13 @@
         </div>
       </div>
       <div class="preset-section" id="advPresetsWrap" hidden>
-        <div class="label" style="font-size:12px" data-i18n="cfg.presetsLabel">开箱免打扰与能力预设</div>
-        <div class="preset-grid" id="advPresetsGrid"></div>
+        <div class="label preset-section-title" id="advPresetsTitle">config</div>
+        <div class="preset-list" id="advPresetsList"></div>
       </div>
     </section>
-    <footer class="row-between" style="padding-top:10px;gap:8px">
+    <div class="preset-select-menu" id="presetSelectMenu" role="listbox" hidden></div>
+    <div class="preset-float-tip" id="presetFloatTip" role="tooltip" hidden></div>
+    <footer class="row-between" style="gap:8px">
       <button type="button" class="btn" data-variant="outline" data-size="sm" id="btnAdvReset" data-i18n="cfg.advReset">恢复默认</button>
       <button type="button" class="btn" data-size="sm" id="btnAdvDone" data-i18n="cfg.advDone">确定</button>
     </footer>
@@ -384,16 +386,16 @@
 </dialog>
 
 <dialog class="dialog" id="envQueueDialog">
-  <div style="max-width:416px;width:90vw">
-    <header style="padding-bottom:6px">
+  <div class="dialog-std">
+    <header>
       <div class="dialog-head-row">
         <div class="dialog-head-main"><h2 id="envQueueTitle" style="font-size:15px;margin:0"></h2></div>
         <button type="button" class="dialog-close-btn" id="btnCloseEnvQueue" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button>
       </div>
     </header>
     <div class="uninstall-notice info" id="envQueueLive" hidden></div>
-    <section id="envQueueList" style="display:flex;flex-direction:column"></section>
-    <footer style="padding-top:8px">
+    <section id="envQueueList" class="dialog-std-body" style="gap:0"></section>
+    <footer>
       <button class="btn" data-size="sm" id="btnEnvQueueDone" data-i18n="queue.doneBtn">完成</button>
     </footer>
   </div>

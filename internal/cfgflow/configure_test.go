@@ -730,3 +730,64 @@ func TestConfigureDirectPermissionErrorWrappedAsUserError(t *testing.T) {
 		t.Fatalf("expected actionable Fix steps for permission error, got none")
 	}
 }
+
+func TestApplyPresetsWithValuesMergesSharedScopePrefsWithoutClobber(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex")
+	cliAdapter := codex.NewCLI()
+	appAdapter := codex.NewApp()
+	r := &Runner{
+		Version:  "0.2.0-test",
+		UI:       ui.NewPrinter(nil, nil, nil),
+		Registry: agent.NewRegistry(cliAdapter, appAdapter),
+		AppHome:  appHome,
+		AgentHomes: map[string]string{
+			"codex-cli": codexHome,
+			"codex-app": codexHome,
+		},
+		TargetOS: "windows",
+	}
+
+	// 1. Disable a CLI-only preset via codex-cli.
+	if _, err := r.ApplyPresetsWithValues(cliAdapter, `C:\work\demo`, map[string]bool{
+		"projects.trust": false,
+	}, nil, true); err != nil {
+		t.Fatalf("CLI ApplyPresetsWithValues: %v", err)
+	}
+
+	// 2. Save codex-app presets with custom values: must NOT wipe CLI's projects.trust=false.
+	if _, err := r.ApplyPresetsWithValues(appAdapter, "", map[string]bool{
+		codex.WindowsSandboxDefaultKey:   true,
+		"project_doc_fallback_filenames": true,
+	}, map[string]string{
+		codex.WindowsSandboxDefaultKey:   "elevated",
+		"project_doc_fallback_filenames": "CLAUDE.md, CURSOR.md",
+	}, true); err != nil {
+		t.Fatalf("App ApplyPresetsWithValues: %v", err)
+	}
+
+	st, err := state.LoadReadOnly(appHome, r.Version)
+	if err != nil {
+		t.Fatalf("LoadReadOnly: %v", err)
+	}
+	prefs := st.ScopePresetPrefs("codex")
+	if v, ok := prefs["projects.trust"]; !ok || v {
+		t.Fatalf("expected codex-cli pref projects.trust=false preserved after codex-app save, got %+v", prefs)
+	}
+
+	// 3. Clearing a text preset via empty string retracts the key and records pref=false.
+	if _, err := r.ApplyPresetsWithValues(appAdapter, "", map[string]bool{
+		"project_doc_fallback_filenames": false,
+	}, map[string]string{
+		"project_doc_fallback_filenames": "",
+	}, true); err != nil {
+		t.Fatalf("App clear ApplyPresetsWithValues: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	if strings.Contains(string(raw), "project_doc_fallback_filenames") {
+		t.Fatalf("expected project_doc_fallback_filenames retracted on empty value:\n%s", string(raw))
+	}
+}

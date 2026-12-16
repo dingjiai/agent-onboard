@@ -691,3 +691,36 @@ func TestClaudeWriterRepairsCorruptJSONAfterBackup(t *testing.T) {
 		t.Fatalf("repaired .claude.json invalid: %v", err)
 	}
 }
+
+func TestClaudePresetControlsAndDiskReflection(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".claude")
+	statePath := filepath.Join(filepath.Dir(home), ".claude.json")
+	w := NewClaudeWriter(home)
+	w.StatePath = statePath
+
+	for _, r := range DefaultRules() {
+		if r.Control == config.PresetControlSelect && len(r.Options) > config.MaxSelectPresetOptions {
+			t.Fatalf("claude select preset %q exceeds MaxSelectPresetOptions (%d)", r.Key, len(r.Options))
+		}
+	}
+
+	if _, err := w.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"theme": true, "showThinkingSummaries": false},
+		Values:   map[string]string{"theme": "light"},
+		Explicit: true,
+	}); err != nil {
+		t.Fatalf("ApplyPresets: %v", err)
+	}
+	items := w.PresetItems("windows", "zh-CN", map[string]bool{"showThinkingSummaries": false})
+	byKey := map[string]config.PresetItem{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	if byKey["theme"].Control != config.PresetControlSelect || byKey["theme"].Value != "light" {
+		t.Fatalf("expected theme select reflected as light, got %+v", byKey["theme"])
+	}
+	if byKey["showThinkingSummaries"].Enabled {
+		t.Fatalf("expected disabled showThinkingSummaries=false, got %+v", byKey["showThinkingSummaries"])
+	}
+}

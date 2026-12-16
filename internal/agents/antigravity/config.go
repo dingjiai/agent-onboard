@@ -65,67 +65,73 @@ func DefaultRules() []config.DefaultRule {
 		{
 			Key:          "onboardingComplete",
 			DisplayKey:   "onboardingComplete",
+			Control:      config.PresetControlSwitch,
 			FileKey:      onboardingFileName,
 			Path:         []string{"onboardingComplete"},
 			Value:        true,
 			ExtraFields:  map[string]any{"consumerOnboardingComplete": true},
 			ValuePreview: "true",
-			DescZH:       "跳过首次打开时的英文配色/渲染向导，直接进入对话界面。",
+			DescZH:       "跳过首次打开时的英文配色/渲染向导，直接进入对话。",
 			DescEN:       "Skip the first-run color scheme / rendering wizard and enter chat directly.",
 			Tier:         1,
 		},
 		{
 			Key:          "trustedWorkspaces",
 			DisplayKey:   "trustedWorkspaces",
+			Control:      config.PresetControlSwitch,
 			FileKey:      settingsFileName,
 			Path:         []string{"trustedWorkspaces"},
 			Kind:         config.PresetKindWorkspaceArr,
 			ValuePreview: "[<workspace>]",
-			DescZH:       "将当前选定的启动工作区目录自动加入信任列表，打开时不弹确认。",
-			DescEN:       "Automatically add the selected workspace folder to trusted workspaces so startup doesn't prompt.",
+			DescZH:       "将选定的启动工作区加入信任列表，打开时不弹确认。",
+			DescEN:       "Add the selected workspace folder to trusted workspaces to skip prompts.",
 			Tier:         1,
 		},
 		{
 			Key:          "usageIndicators",
 			DisplayKey:   "usageIndicators",
+			Control:      config.PresetControlText,
 			FileKey:      settingsFileName,
 			Path:         []string{"usageIndicators"},
 			Value:        []string{"context", "quota", "reset"},
 			ValuePreview: `["context", "quota", "reset"]`,
-			DescZH:       "在状态栏实时显示 1M 上下文占比、剩余额度与重置倒计时。",
-			DescEN:       "Show live 1M context usage, remaining quota, and reset timer in the status bar.",
+			DescZH:       "底部状态栏要显示哪些信息（用逗号隔开）：context=上下文占比、quota=剩余额度、reset=重置倒计时。",
+			DescEN:       "Status bar items (comma-separated): context = context usage, quota = remaining quota, reset = reset timer.",
 			Tier:         2,
 		},
 		{
 			Key:          "clearScrollbackOnResize",
 			DisplayKey:   "clearScrollbackOnResize",
+			Control:      config.PresetControlSwitch,
 			FileKey:      settingsFileName,
 			Path:         []string{"clearScrollbackOnResize"},
 			Value:        false,
 			ValuePreview: "false",
-			DescZH:       "拖动缩放终端窗口时保留历史对话内容，避免屏幕被清空。",
-			DescEN:       "Keep terminal scrollback history when resizing the window instead of clearing it.",
+			DescZH:       "拖动缩放终端窗口时保留历史对话，避免屏幕被清空。",
+			DescEN:       "Keep terminal scrollback history when resizing the window.",
 			Tier:         2,
 		},
 		{
 			Key:          "showFeedbackSurvey",
 			DisplayKey:   "showFeedbackSurvey",
+			Control:      config.PresetControlSwitch,
 			FileKey:      settingsFileName,
 			Path:         []string{"showFeedbackSurvey"},
 			Value:        false,
 			ValuePreview: "false",
-			DescZH:       "关闭任务完成后随机弹出的英文满意度打分问卷，减少打扰。",
+			DescZH:       "关闭任务完成后随机弹出的英文满意度打分问卷。",
 			DescEN:       "Disable random post-task English feedback survey prompts.",
 			Tier:         2,
 		},
 		{
 			Key:          "notifications",
 			DisplayKey:   "notifications",
+			Control:      config.PresetControlSwitch,
 			FileKey:      settingsFileName,
 			Path:         []string{"notifications"},
 			Value:        true,
 			ValuePreview: "true",
-			DescZH:       "长任务完成或需要人工审批时发送桌面/终端提醒，不必死盯屏幕。",
+			DescZH:       "长任务完成或需要人工审批时发送桌面/终端提醒。",
 			DescEN:       "Send desktop/terminal notifications when long tasks finish or need approval.",
 			Tier:         2,
 		},
@@ -151,7 +157,14 @@ func (w *AntigravityWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, 
 	return nil, nil
 }
 func (w *AntigravityWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
-	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+	docs := map[string]map[string]any{}
+	if settings, _, exists, err := w.readSettings(); err == nil && exists {
+		docs[settingsFileName] = settings
+	}
+	if onb, _, exists, err := w.readOnboarding(); err == nil && exists {
+		docs[onboardingFileName] = onb
+	}
+	return config.BuildPresetItemsWithDocs(DefaultRules(), targetOS, locale, prefs, docs)
 }
 
 func (w *AntigravityWriter) readOnboarding() (map[string]any, []byte, bool, error) {
@@ -436,7 +449,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	rules := DefaultRules()
 	pOpts := config.PresetSyncOptions{
 		TargetOS: norm.TargetOS, Locale: norm.Locale, WorkspaceDir: norm.WorkspaceDir,
-		Prefs: norm.PresetPrefs, Managed: norm.ManagedPresets,
+		Prefs: norm.PresetPrefs, Values: norm.PresetValues, Explicit: norm.PresetExplicit, Managed: norm.ManagedPresets,
 	}
 	sRes, err := config.SyncPresetsInMap(settings, rules, settingsFileName, pOpts)
 	if err != nil {

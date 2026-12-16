@@ -66,3 +66,62 @@ func TestAppAdapterMetaAndSharedCodexConfig(t *testing.T) {
 		t.Fatalf("WrapUpHints.LaunchCommand = %q, want Codex App", hints.LaunchCommand)
 	}
 }
+
+func TestCodexCLIAndAppHaveSeparatePresetManifestsAndDiskReflection(t *testing.T) {
+	sharedHome := filepath.Join(t.TempDir(), "codex-presets")
+	deps := agent.RuntimeDeps{ConfigHomeOverride: sharedHome}
+	cliW, err := NewCLI().Config(deps)
+	if err != nil {
+		t.Fatalf("CLI Config: %v", err)
+	}
+	appW, err := NewApp().Config(deps)
+	if err != nil {
+		t.Fatalf("App Config: %v", err)
+	}
+
+	cliItems := cliW.PresetItems("windows", "zh-CN", nil)
+	appItems := appW.PresetItems("windows", "zh-CN", nil)
+	if len(cliItems) != 4 {
+		t.Fatalf("expected 4 codex-cli presets on windows, got %d", len(cliItems))
+	}
+	if len(appItems) != 2 {
+		t.Fatalf("expected 2 codex-app presets on windows (no CLI-only rules), got %d", len(appItems))
+	}
+	for _, it := range appItems {
+		if it.Key == "projects.trust" || it.Key == "notice.hide_world_writable_warning" {
+			t.Fatalf("codex-app preset list must not include CLI-only key %q", it.Key)
+		}
+		if it.Control == config.PresetControlSelect && len(it.Options) > config.MaxSelectPresetOptions {
+			t.Fatalf("select preset %q exceeds MaxSelectPresetOptions (%d)", it.Key, len(it.Options))
+		}
+	}
+	for _, it := range cliItems {
+		if it.Control == config.PresetControlSelect && len(it.Options) > config.MaxSelectPresetOptions {
+			t.Fatalf("select preset %q exceeds MaxSelectPresetOptions (%d)", it.Key, len(it.Options))
+		}
+	}
+
+	// Explicit value edit via codex-app writes to shared config.toml and reflects on read-back.
+	if _, err := appW.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{WindowsSandboxDefaultKey: true, "project_doc_fallback_filenames": true},
+		Values: map[string]string{
+			WindowsSandboxDefaultKey:         "elevated",
+			"project_doc_fallback_filenames": "CLAUDE.md, CURSOR.md",
+		},
+		Explicit: true,
+	}); err != nil {
+		t.Fatalf("appW.ApplyPresets: %v", err)
+	}
+	reflected := appW.PresetItems("windows", "zh-CN", nil)
+	gotVals := map[string]string{}
+	for _, it := range reflected {
+		gotVals[it.Key] = it.Value
+	}
+	if gotVals[WindowsSandboxDefaultKey] != "elevated" {
+		t.Fatalf("expected reflected windows.sandbox=elevated, got %q", gotVals[WindowsSandboxDefaultKey])
+	}
+	if gotVals["project_doc_fallback_filenames"] != "CLAUDE.md, CURSOR.md" {
+		t.Fatalf("expected reflected fallbacks='CLAUDE.md, CURSOR.md', got %q", gotVals["project_doc_fallback_filenames"])
+	}
+}

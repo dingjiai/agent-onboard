@@ -41,6 +41,8 @@ type WriteOptions struct {
 	WorkspaceDir    string
 	Locale          string
 	PresetPrefs     map[string]bool
+	PresetValues    map[string]string
+	PresetExplicit  bool
 	ManagedPresets  []string
 }
 

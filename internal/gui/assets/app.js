@@ -43,7 +43,7 @@
     activeModelSlot: 'inpModel',
     loadedBaseURL: '',
     slotsTouched: false,
-    presetDraftByScope: {},
+    presetDraftByTarget: {},
     probedModelsByScope: {},
     logOpen: false,
     logs: [],
@@ -292,7 +292,8 @@
   const setBusy = (busy, label) => {
     const locked = busy || exiting;
     state.busy = locked;
-    document.querySelectorAll('.env-rows input[type="checkbox"]').forEach((box) => { box.disabled = locked; });
+    document.querySelectorAll('.env-rows input[type="checkbox"], #advPresetsList input, #advPresetsList button').forEach((el) => { el.disabled = locked; });
+    if (locked && typeof closePresetSelectMenu === 'function') closePresetSelectMenu();
     document.querySelectorAll('button').forEach((b) => {
       if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
@@ -1080,68 +1081,313 @@
   const getTargetPresets = (tg = currentTargetObj()) => (Array.isArray(tg?.presets) ? tg.presets : []);
 
   const readEffectivePresets = (tg = currentTargetObj()) => {
-    const scope = scopeOf(tg);
+    const tid = tg?.target_id || '';
     const items = getTargetPresets(tg);
-    const draft = state.presetDraftByScope[scope];
-    const map = {};
+    const draft = state.presetDraftByTarget[tid];
+    const toggles = {};
+    const values = {};
     for (const it of items) {
-      map[it.key] = draft && Object.prototype.hasOwnProperty.call(draft, it.key) ? Boolean(draft[it.key]) : Boolean(it.enabled);
+      const ctrl = it.control || 'switch';
+      if (ctrl === 'select' || ctrl === 'text') {
+        const val = draft?.values && Object.prototype.hasOwnProperty.call(draft.values, it.key)
+          ? String(draft.values[it.key] ?? '')
+          : String(it.value ?? '');
+        values[it.key] = val;
+        toggles[it.key] = val.trim() !== '';
+      } else {
+        toggles[it.key] = draft?.toggles && Object.prototype.hasOwnProperty.call(draft.toggles, it.key)
+          ? Boolean(draft.toggles[it.key])
+          : Boolean(it.enabled);
+      }
     }
-    return map;
+    return { toggles, values };
   };
 
-  const renderPresetGrid = (tg = currentTargetObj()) => {
+  const hidePresetTip = () => {
+    const tip = $('presetFloatTip');
+    if (tip) tip.hidden = true;
+  };
+
+  const showPresetTipAt = (anchorEl, headText, descText, preferPlacement = 'auto') => {
+    const tip = $('presetFloatTip');
+    const shell = $('advConfigDialog')?.querySelector('.dialog-std');
+    if (!tip || !shell || !anchorEl) return;
+    tip.textContent = '';
+    const kv = document.createElement('div');
+    kv.className = 'preset-tip-kv';
+    kv.textContent = headText;
+    const desc = document.createElement('div');
+    desc.className = 'preset-tip-desc';
+    desc.textContent = descText;
+    tip.append(kv, desc);
+    tip.hidden = false;
+
+    const shellRect = shell.getBoundingClientRect();
+    const aRect = anchorEl.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const relTop = aRect.top - shellRect.top;
+    const relBottom = aRect.bottom - shellRect.top;
+    const placeAbove = preferPlacement === 'above'
+      ? relTop >= tipRect.height + 8
+      : preferPlacement === 'below'
+        ? relBottom + tipRect.height + 8 > shellRect.height
+        : relTop >= tipRect.height + 10;
+    const top = placeAbove ? relTop - tipRect.height - 6 : relBottom + 6;
+    tip.style.top = `${Math.max(6, Math.min(shellRect.height - tipRect.height - 6, Math.round(top)))}px`;
+  };
+
+  const showPresetTip = (rowEl, it) => {
+    if (openSelectState) return;
+    const isEN = locale === 'en';
+    let descText = isEN ? (it.desc_en || it.desc_zh || '') : (it.desc_zh || it.desc_en || '');
+    if ((it.control || 'switch') === 'select') {
+      const btn = rowEl?.querySelector('button[data-preset-control="select"]');
+      const curVal = String(btn?.dataset.value ?? '');
+      const opts = Array.isArray(it.options) ? it.options : [];
+      const opt = opts.find((o) => o.value === curVal);
+      const optDesc = curVal === ''
+        ? t('cfg.presetUnsetDesc')
+        : (opt ? (isEN ? (opt.desc_en || opt.desc_zh || '') : (opt.desc_zh || opt.desc_en || '')) : '');
+      if (optDesc) {
+        descText = descText ? `${descText}\n${curVal || t('cfg.presetUnsetOption')}：${optDesc}` : optDesc;
+      }
+    }
+    showPresetTipAt(rowEl, it.display_key || it.key, descText, 'auto');
+  };
+
+  let openSelectState = null;
+  const closePresetSelectMenu = () => {
+    const menu = $('presetSelectMenu');
+    if (menu) {
+      menu.hidden = true;
+      menu.textContent = '';
+    }
+    if (openSelectState?.trigger) {
+      openSelectState.trigger.setAttribute('aria-expanded', 'false');
+    }
+    openSelectState = null;
+    hidePresetTip();
+  };
+
+  const setSelectBtnValue = (btn, val, opts = []) => {
+    const v = String(val ?? '');
+    btn.dataset.value = v;
+    const valEl = btn.querySelector('.preset-select-val');
+    if (!valEl) return;
+    const isEN = locale === 'en';
+    const matched = opts.find((o) => o.value === v);
+    const lbl = v === ''
+      ? t('cfg.presetUnsetOption')
+      : matched
+        ? (isEN ? (matched.label_en || matched.label_zh || matched.value) : (matched.label_zh || matched.label_en || matched.value))
+        : v;
+    valEl.textContent = lbl;
+    valEl.classList.toggle('is-unset', v === '');
+  };
+
+  const openPresetSelectMenu = (btn, it) => {
+    const menu = $('presetSelectMenu');
+    const shell = $('advConfigDialog')?.querySelector('.dialog-std');
+    if (!menu || !shell || state.busy) return;
+    if (openSelectState?.trigger === btn) {
+      closePresetSelectMenu();
+      return;
+    }
+    closePresetSelectMenu();
+    const isEN = locale === 'en';
+    const curVal = String(btn.dataset.value ?? '');
+    const baseOpts = Array.isArray(it.options) ? it.options : [];
+    const entries = baseOpts.map((o) => ({
+      value: o.value,
+      label: isEN ? (o.label_en || o.label_zh || o.value) : (o.label_zh || o.label_en || o.value),
+      desc: isEN ? (o.desc_en || o.desc_zh || '') : (o.desc_zh || o.desc_en || ''),
+      unset: false,
+    }));
+    if (curVal !== '' && !entries.some((e) => e.value === curVal)) {
+      entries.push({ value: curVal, label: curVal, desc: '', unset: false });
+    }
+    entries.push({
+      value: '',
+      label: t('cfg.presetUnsetOption'),
+      desc: t('cfg.presetUnsetDesc'),
+      unset: true,
+    });
+
+    menu.textContent = '';
+    const shellRect = shell.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const spaceBelow = shellRect.bottom - btnRect.bottom - 10;
+    const spaceAbove = btnRect.top - shellRect.top - 10;
+    const estHeight = Math.min(184, entries.length * 26 + 8);
+    const openUp = spaceBelow < estHeight && spaceAbove > spaceBelow;
+    const tipPlacement = openUp ? 'below' : 'above';
+
+    for (const ent of entries) {
+      const optBtn = document.createElement('button');
+      optBtn.type = 'button';
+      optBtn.className = 'preset-select-opt' + (ent.unset ? ' is-unset' : '') + (ent.value === curVal ? ' is-selected' : '');
+      optBtn.setAttribute('role', 'option');
+      optBtn.setAttribute('aria-selected', ent.value === curVal ? 'true' : 'false');
+      optBtn.textContent = ent.label;
+      const showOptTip = () => {
+        const keyHead = ent.unset
+          ? `${it.display_key || it.key}（${ent.label}）`
+          : `${it.display_key || it.key} = ${ent.value}`;
+        const fallbackDesc = isEN ? (it.desc_en || it.desc_zh || '') : (it.desc_zh || it.desc_en || '');
+        showPresetTipAt(btn, keyHead, ent.desc || fallbackDesc, tipPlacement);
+      };
+      optBtn.addEventListener('mouseenter', showOptTip);
+      optBtn.addEventListener('focus', showOptTip);
+      optBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setSelectBtnValue(btn, ent.value, baseOpts);
+        closePresetSelectMenu();
+        btn.focus();
+      });
+      menu.appendChild(optBtn);
+    }
+
+    menu.style.right = `${Math.max(8, Math.round(shellRect.right - btnRect.right))}px`;
+    menu.style.width = `${Math.round(btnRect.width)}px`;
+    menu.hidden = false;
+    const menuH = menu.getBoundingClientRect().height;
+    const top = openUp
+      ? Math.max(6, Math.round(btnRect.top - shellRect.top - menuH - 4))
+      : Math.min(shellRect.height - menuH - 6, Math.round(btnRect.bottom - shellRect.top + 4));
+    menu.style.top = `${top}px`;
+    btn.setAttribute('aria-expanded', 'true');
+    openSelectState = { trigger: btn, item: it };
+  };
+
+  document.addEventListener('mousedown', (e) => {
+    if (!openSelectState) return;
+    const menu = $('presetSelectMenu');
+    if (menu?.contains(e.target) || openSelectState.trigger?.contains(e.target)) return;
+    closePresetSelectMenu();
+  });
+
+  const renderPresetList = (tg = currentTargetObj()) => {
     const wrap = $('advPresetsWrap');
-    const grid = $('advPresetsGrid');
-    if (!wrap || !grid) return;
+    const list = $('advPresetsList');
+    const titleEl = $('advPresetsTitle');
+    if (!wrap || !list) return;
+    closePresetSelectMenu();
     const items = getTargetPresets(tg);
-    grid.innerHTML = '';
+    list.innerHTML = '';
     if (!items.length) {
       wrap.hidden = true;
       return;
     }
     wrap.hidden = false;
+    if (titleEl) titleEl.textContent = tg?.config_file_label || 'config';
     const effective = readEffectivePresets(tg);
     for (const it of items) {
-      const label = document.createElement('label');
-      label.className = 'preset-item';
-      const chk = document.createElement('input');
-      chk.type = 'checkbox';
-      chk.className = 'input';
-      chk.dataset.presetKey = it.key;
-      chk.checked = Boolean(effective[it.key]);
-      chk.disabled = state.busy;
+      const ctrl = it.control || 'switch';
+      const isField = ctrl === 'select' || ctrl === 'text';
+      const row = document.createElement('div');
+      row.className = 'preset-row';
+      row.addEventListener('mouseenter', () => showPresetTip(row, it));
+      row.addEventListener('mouseleave', () => { if (!openSelectState) hidePresetTip(); });
+      row.addEventListener('focusin', () => showPresetTip(row, it));
+      row.addEventListener('focusout', () => { if (!openSelectState) hidePresetTip(); });
+
+      const keyLabel = it.display_key || it.key;
       const keySpan = document.createElement('span');
-      keySpan.className = 'preset-key';
-      keySpan.textContent = it.display_key || it.key;
-      const tip = document.createElement('span');
-      tip.className = 'preset-tip';
-      tip.setAttribute('role', 'tooltip');
-      const kv = document.createElement('div');
-      kv.className = 'preset-tip-kv';
-      kv.textContent = `${it.display_key || it.key} = ${it.value_preview || ''}`;
-      const desc = document.createElement('div');
-      desc.className = 'preset-tip-desc';
-      desc.textContent = locale === 'en' ? (it.desc_en || it.desc_zh || '') : (it.desc_zh || it.desc_en || '');
-      tip.append(kv, desc);
-      label.append(chk, keySpan, tip);
-      grid.appendChild(label);
+      keySpan.className = 'preset-row-key';
+      keySpan.textContent = keyLabel;
+
+      const ctrlWrap = document.createElement('div');
+      ctrlWrap.className = 'preset-row-ctrl' + (isField ? ' is-field' : '');
+      const inputId = `presetCtrl_${it.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      if (ctrl === 'select') {
+        const btn = document.createElement('button');
+        btn.id = inputId;
+        btn.type = 'button';
+        btn.className = 'input preset-select-btn';
+        btn.dataset.presetKey = it.key;
+        btn.dataset.presetControl = 'select';
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-label', keyLabel);
+        btn.disabled = state.busy;
+        const valSpan = document.createElement('span');
+        valSpan.className = 'preset-select-val';
+        const caret = document.createElement('span');
+        caret.className = 'preset-select-caret';
+        caret.setAttribute('aria-hidden', 'true');
+        caret.textContent = '▾';
+        btn.append(valSpan, caret);
+        setSelectBtnValue(btn, String(effective.values[it.key] ?? ''), Array.isArray(it.options) ? it.options : []);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openPresetSelectMenu(btn, it);
+        });
+        ctrlWrap.appendChild(btn);
+      } else if (ctrl === 'text') {
+        const inp = document.createElement('input');
+        inp.id = inputId;
+        inp.type = 'text';
+        inp.className = 'input';
+        inp.autocomplete = 'off';
+        inp.spellcheck = false;
+        inp.dataset.presetKey = it.key;
+        inp.dataset.presetControl = 'text';
+        inp.setAttribute('aria-label', keyLabel);
+        inp.placeholder = t('cfg.presetTextPlaceholder');
+        inp.value = String(effective.values[it.key] ?? '');
+        inp.disabled = state.busy;
+        ctrlWrap.appendChild(inp);
+      } else {
+        const sw = document.createElement('input');
+        sw.id = inputId;
+        sw.type = 'checkbox';
+        sw.setAttribute('role', 'switch');
+        sw.className = 'ao-switch';
+        sw.dataset.presetKey = it.key;
+        sw.dataset.presetControl = 'switch';
+        sw.setAttribute('aria-label', keyLabel);
+        sw.checked = Boolean(effective.toggles[it.key]);
+        sw.disabled = state.busy;
+        ctrlWrap.appendChild(sw);
+      }
+
+      row.append(keySpan, ctrlWrap);
+      list.appendChild(row);
     }
   };
 
   const collectDialogPresets = () => {
-    const map = {};
-    $('advPresetsGrid')?.querySelectorAll('input[data-preset-key]').forEach((el) => {
-      map[el.dataset.presetKey] = Boolean(el.checked);
+    const toggles = {};
+    const values = {};
+    $('advPresetsList')?.querySelectorAll('[data-preset-key]').forEach((el) => {
+      const key = el.dataset.presetKey;
+      const ctrl = el.dataset.presetControl || 'switch';
+      if (ctrl === 'select') {
+        const v = String(el.dataset.value ?? '').trim();
+        values[key] = v;
+        toggles[key] = v !== '';
+      } else if (ctrl === 'text') {
+        const v = String(el.value || '').trim();
+        values[key] = v;
+        toggles[key] = v !== '';
+      } else {
+        toggles[key] = Boolean(el.checked);
+      }
     });
-    return map;
+    return { toggles, values };
   };
 
   const hasCustomPresets = (tg = currentTargetObj()) => {
     const items = getTargetPresets(tg);
     if (!items.length) return false;
     const eff = readEffectivePresets(tg);
-    return items.some((it) => Boolean(eff[it.key]) !== Boolean(it.default_on));
+    return items.some((it) => {
+      const ctrl = it.control || 'switch';
+      if (ctrl === 'select' || ctrl === 'text') {
+        return String(eff.values[it.key] ?? '').trim() !== String(it.default_value ?? '').trim();
+      }
+      return Boolean(eff.toggles[it.key]) !== Boolean(it.default_on);
+    });
   };
 
   const MODEL_SLOT_IDS = ['inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel'];
@@ -1210,12 +1456,16 @@
     syncSaveBtnState(tg);
   };
 
-  const savePresetsOnlyAction = async (tg, presets) => {
+  const savePresetsOnlyAction = async (tg, collected) => {
     const lbl = groupLabel(tg);
     await act(t('cfg.presetsSaving', { name: lbl }), async () => {
-      const res = await apiPost('/api/presets', { target_id: tg.target_id, presets });
+      const res = await apiPost('/api/presets', {
+        target_id: tg.target_id,
+        presets: collected.toggles,
+        preset_values: collected.values,
+      });
       if (res.ok) {
-        delete state.presetDraftByScope[scopeOf(tg)];
+        delete state.presetDraftByTarget[tg.target_id];
         await refresh(false);
         setStatus(t('cfg.presetsSaved', { name: lbl }), 'ok', false);
       } else {
@@ -1321,29 +1571,38 @@
       $('claudeSlotsDetails').hidden = !supportsModelSlots;
       $('claudeSlotsDetails').open = supportsModelSlots && hasSubModelSlots();
     }
-    renderPresetGrid(tg);
+    renderPresetList(tg);
     if (!isOAuth) renderAdvModelChips(tg);
     advDlg.showModal();
   };
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
   $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
   $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
+  advDlg.addEventListener('cancel', (e) => {
+    if (openSelectState) {
+      e.preventDefault();
+      closePresetSelectMenu();
+    }
+  });
+  advDlg.addEventListener('close', closePresetSelectMenu);
+  advDlg.querySelector('.dialog-std-body')?.addEventListener('scroll', closePresetSelectMenu);
+  $('presetSelectMenu')?.addEventListener('mouseleave', hidePresetTip);
   $('btnAdvDone').addEventListener('click', async () => {
     const tg = currentTargetObj();
-    const presets = collectDialogPresets();
-    if (tg) state.presetDraftByScope[scopeOf(tg)] = presets;
+    const collected = collectDialogPresets();
+    if (tg) state.presetDraftByTarget[tg.target_id] = collected;
     advDlg.close();
     if (!tg) return;
     if (state.advMode === 'oauth') {
-      await savePresetsOnlyAction(tg, presets);
+      await savePresetsOnlyAction(tg, collected);
       return;
     }
     const baseURL = $('inpBaseURL').value.trim();
     if (!baseURL) {
-      await savePresetsOnlyAction(tg, presets);
+      await savePresetsOnlyAction(tg, collected);
       return;
     }
-    await saveConfigAction();
+    await saveConfigAction({ presetExplicit: true });
   });
   $('btnAdvReset').addEventListener('click', () => {
     const tg = currentTargetObj();
@@ -1360,14 +1619,34 @@
       }
     }
     const items = getTargetPresets(tg);
-    const defaults = {};
-    for (const it of items) defaults[it.key] = Boolean(it.default_on);
-    $('advPresetsGrid')?.querySelectorAll('input[data-preset-key]').forEach((el) => {
-      if (Object.prototype.hasOwnProperty.call(defaults, el.dataset.presetKey)) {
-        el.checked = defaults[el.dataset.presetKey];
+    const toggles = {};
+    const values = {};
+    for (const it of items) {
+      const ctrl = it.control || 'switch';
+      if (ctrl === 'select' || ctrl === 'text') {
+        const defVal = String(it.default_value ?? '');
+        values[it.key] = defVal;
+        toggles[it.key] = defVal.trim() !== '';
+      } else {
+        toggles[it.key] = Boolean(it.default_on);
+      }
+    }
+    const itemByKey = Object.fromEntries(items.map((it) => [it.key, it]));
+    closePresetSelectMenu();
+    $('advPresetsList')?.querySelectorAll('[data-preset-key]').forEach((el) => {
+      const key = el.dataset.presetKey;
+      const ctrl = el.dataset.presetControl || 'switch';
+      if (ctrl === 'select') {
+        if (Object.prototype.hasOwnProperty.call(values, key)) {
+          setSelectBtnValue(el, values[key], Array.isArray(itemByKey[key]?.options) ? itemByKey[key].options : []);
+        }
+      } else if (ctrl === 'text') {
+        if (Object.prototype.hasOwnProperty.call(values, key)) el.value = values[key];
+      } else if (Object.prototype.hasOwnProperty.call(toggles, key)) {
+        el.checked = toggles[key];
       }
     });
-    if (tg) state.presetDraftByScope[scopeOf(tg)] = defaults;
+    if (tg) state.presetDraftByTarget[tg.target_id] = { toggles, values };
     updateAdvButton(tg);
     updateLaunchButton(tg);
   });
@@ -1605,7 +1884,7 @@
   const sameEffectiveBaseURL = (a, b, tg = currentTargetObj()) =>
     sameBaseURL(effectiveBaseURL(a, tg), effectiveBaseURL(b, tg));
 
-  const readConfigForm = (tg) => {
+  const readConfigForm = (tg, { presetExplicit = false } = {}) => {
     maybeClearUntouchedSlotsOnBaseChange(tg);
     const gid = tg.group_id || tg.target_id;
     const payload = {
@@ -1623,7 +1902,12 @@
       payload.auth_mode = $('selAuthMode').value || defaultClaudeAuthMode(payload.base_url);
     }
     if (getTargetPresets(tg).length > 0) {
-      payload.presets = readEffectivePresets(tg);
+      const eff = readEffectivePresets(tg);
+      payload.presets = eff.toggles;
+      if (presetExplicit || Boolean(state.presetDraftByTarget[tg.target_id])) {
+        payload.preset_values = eff.values;
+        payload.preset_explicit = true;
+      }
     }
     return payload;
   };
@@ -2432,10 +2716,10 @@
   });
 
   // Card 2 [Save Config]: Pure offline verbatim atomic backup & write (zero HTTP)
-  const saveConfigAction = async () => {
+  const saveConfigAction = async ({ presetExplicit = false } = {}) => {
     const tg = currentTargetObj();
     if (!tg || state.busy) return false;
-    const form = readConfigForm(tg);
+    const form = readConfigForm(tg, { presetExplicit });
     if (!form.base_url && !tg.key_configured && !tg.saved_profile?.has_key) {
       setStatus(t('status.fillBaseURL'), 'err', false);
       $('inpBaseURL').focus();
@@ -2455,7 +2739,7 @@
         state.dirty = false;
         state.slotsTouched = false;
         resetKeyVisibility(true);
-        delete state.presetDraftByScope[scopeOf(tg)];
+        delete state.presetDraftByTarget[tg.target_id];
         delete state.probedModelsByScope[scopeOf(tg)];
         await refresh(false);
         setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
@@ -2465,7 +2749,7 @@
     });
     return saved;
   };
-  $('btnSaveCfg').addEventListener('click', saveConfigAction);
+  $('btnSaveCfg').addEventListener('click', () => saveConfigAction());
 
   // CLI custom workspace folder picker & reset
   $('btnPickWorkspace').addEventListener('click', async () => {
@@ -2517,7 +2801,9 @@
       const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
       if (res.ok) {
         delete state.probedModelsByScope[scObj.scope];
-        delete state.presetDraftByScope[scObj.scope];
+        for (const item of allTargets()) {
+          if (scopeOf(item) === scObj.scope) delete state.presetDraftByTarget[item.target_id];
+        }
         delete state.authTabByScope[scObj.scope];
       }
       state.dirty = false;

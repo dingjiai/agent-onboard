@@ -708,7 +708,8 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 	res, err := e.cfgflowRunner().ConfigureDirect(ctx, a, cfgflow.DirectConfigureInput{
 		Agent: req.Agent, BaseURL: req.BaseURL, APIKey: req.APIKey, Model: req.Model,
 		OpusModel: req.OpusModel, SonnetModel: req.SonnetModel, HaikuModel: req.HaikuModel,
-		AuthMode: req.AuthMode, WorkspaceDir: wsDir, Presets: req.Presets,
+		AuthMode: req.AuthMode, WorkspaceDir: wsDir,
+		Presets: req.Presets, PresetValues: req.PresetValues, PresetExplicit: req.PresetExplicit,
 	})
 	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
 		e.stopCodexDaemonIfNeeded(ctx, a)
@@ -718,12 +719,23 @@ func (e *Engine) ConfigureDirect(ctx context.Context, req DirectConfigureOptions
 
 // ApplyPresets persists optional preset toggle overrides and applies/retracts presets offline.
 func (e *Engine) ApplyPresets(ctx context.Context, targetID string, prefs map[string]bool, updatePrefs bool) (*config.WriteResult, error) {
+	return e.ApplyPresetsWithValues(ctx, targetID, prefs, nil, updatePrefs)
+}
+
+// ApplyPresetsWithValues persists optional preset toggle/value overrides and applies/retracts presets offline.
+func (e *Engine) ApplyPresetsWithValues(
+	ctx context.Context,
+	targetID string,
+	prefs map[string]bool,
+	values map[string]string,
+	updatePrefs bool,
+) (*config.WriteResult, error) {
 	a, err := e.lookupFor(targetID)
 	if err != nil {
 		return nil, err
 	}
 	wsDir, _, _ := e.launchRunner().ResolveEffectiveWorkspaceDir()
-	res, err := e.cfgflowRunner().ApplyPresets(a, wsDir, prefs, updatePrefs)
+	res, err := e.cfgflowRunner().ApplyPresetsWithValues(a, wsDir, prefs, values, updatePrefs)
 	if err == nil && res != nil && len(res.WrittenPaths) > 0 {
 		e.stopCodexDaemonIfNeeded(ctx, a)
 	}

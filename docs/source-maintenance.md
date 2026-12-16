@@ -44,3 +44,21 @@ The reusable multi-furnace real-world test harness lives in [`scripts/bench/`](.
   ```
 
 Compiled test payloads (`scripts/bench/payload/`) and raw run telemetry (`scripts/bench/runs/`) are gitignored so the repository stays clean.
+
+## 3. Out-of-Box Preset Manifests Periodic Review (Monthly & Before Releases)
+
+Preset rules are maintained **explicitly per `target_id`** (never via shared `if isApp` branches):
+- `codex-cli`: `DefaultRules()` in [`internal/agents/codex/defaults.go`](../internal/agents/codex/defaults.go)
+- `codex-app`: `AppDefaultRules()` in [`internal/agents/codex/defaults.go`](../internal/agents/codex/defaults.go)
+- `claude-cli`: `DefaultRules()` in [`internal/agents/claude/defaults.go`](../internal/agents/claude/defaults.go)
+- `antigravity-cli`: `DefaultRules()` in [`internal/agents/antigravity/config.go`](../internal/agents/antigravity/config.go)
+
+When a new desktop App target (e.g., Claude App or Antigravity App) is added in the future, give it its own explicit preset list instead of assuming config-file compatibility with the CLI.
+
+### Inclusion & Pruning Criteria
+1. **Curated high-signal only**: Only include keys that clearly eliminate first-run friction / interruptions or enable broadly beneficial capabilities with zero known downside. Never dump every upstream config key into the UI.
+2. **Control selection rule**:
+   - `switch`: Boolean flags or single-purpose quiet/trust presets.
+   - `select`: Fixed official enums with **<= 20 options** (`config.MaxSelectPresetOptions`), pre-selected to the recommended default and always paired with a client-default unset option.
+   - `text`: Free-form values, comma-separated lists, numbers, or enums with **> 20 options**, pre-filled with the recommended default.
+3. **Periodic upstream audit**: Check official docs, JSON/TOML schemas, and release notes for each client. Remove keys that became official defaults, were renamed, or were deprecated, and verify in an isolated sandbox that the target client launches cleanly with zero unknown-key or schema validation warnings.

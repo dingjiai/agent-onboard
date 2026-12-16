@@ -199,6 +199,7 @@ type TargetRecipe struct {
 	SupportsDevAuth  bool
 	DefaultBaseURL   string
 	SupportsAuthMode bool
+	ConfigFileLabel  string
 	RequiredDeps     []DepRequirement
 	RecommendedDeps  []RecommendedDep
 }
@@ -431,6 +432,7 @@ var (
 			SupportsDevAuth:  true,
 			DefaultBaseURL:   "https://api.openai.com/v1",
 			SupportsAuthMode: false,
+			ConfigFileLabel:  "config.toml",
 			RequiredDeps: []DepRequirement{
 				{ComponentID: ComponentNode, MinVersion: "18.0.0"},
 			},
@@ -467,6 +469,7 @@ var (
 			SupportsDevAuth:  false,
 			DefaultBaseURL:   "https://api.openai.com/v1",
 			SupportsAuthMode: false,
+			ConfigFileLabel:  "config.toml",
 			RequiredDeps:     nil,
 			RecommendedDeps: []RecommendedDep{
 				{
@@ -495,6 +498,7 @@ var (
 			SupportsDevAuth:  false,
 			DefaultBaseURL:   "https://api.anthropic.com",
 			SupportsAuthMode: true,
+			ConfigFileLabel:  "settings.json",
 			RequiredDeps: []DepRequirement{
 				{ComponentID: ComponentNode, MinVersion: "22.0.0"},
 			},
@@ -530,6 +534,7 @@ var (
 			SupportsDevAuth:  false,
 			DefaultBaseURL:   "https://generativelanguage.googleapis.com",
 			SupportsAuthMode: false,
+			ConfigFileLabel:  "settings.json",
 			RequiredDeps:     nil,
 			RecommendedDeps: []RecommendedDep{
 				{

@@ -64,6 +64,22 @@ func (a *AppAdapter) Detect(_ context.Context, deps agent.RuntimeDeps, _ *detect
 	return res, nil
 }
 
+// Config constructs the Codex App configuration Writer using AppDefaultRules().
+func (a *AppAdapter) Config(deps agent.RuntimeDeps) (config.Writer, error) {
+	if deps.ConfigWriterOverride != nil {
+		return deps.ConfigWriterOverride, nil
+	}
+	home, err := a.ConfigHome(deps)
+	if err != nil {
+		return nil, err
+	}
+	w := NewCodexAppWriter(home)
+	if deps.LookupEnv != nil {
+		w.LookupEnv = deps.LookupEnv
+	}
+	return w, nil
+}
+
 // Install is driven centrally by Engine's DriverMSStore pipeline (installStoreAppComponent).
 func (a *AppAdapter) Install(context.Context, agent.RuntimeDeps, *agent.DetectResult, *state.State) error {
 	return errors.New("codex-app installation is driven by engine DriverMSStore")
@@ -78,6 +94,6 @@ func (a *AppAdapter) WrapUpHints(_ *agent.DetectResult, writeRes *config.WriteRe
 	return agent.WrapUpInfo{
 		LaunchCommand:    "Codex App",
 		SamplePrompt:     i18n.T("帮我介绍一下当前文件夹里都有什么文件，并用通俗中文解释", "Summarize the files in the current directory in plain English"),
-		ExtraLaunchNotes: config.CollectWrapUpNotes(DefaultRules(), applied),
+		ExtraLaunchNotes: config.CollectWrapUpNotes(AppDefaultRules(), applied),
 	}
 }

@@ -336,3 +336,102 @@ func TestSyncPresetsExtraFieldsIndependentManagedTokens(t *testing.T) {
 		t.Fatalf("expected managed consumerOnboardingComplete deleted, got %+v", doc2)
 	}
 }
+
+func TestPresetControlsFormatParseReflectAndExplicitSync(t *testing.T) {
+	rules := []DefaultRule{
+		{
+			Key:     "theme",
+			Control: PresetControlSelect,
+			Options: []PresetOption{{Value: "dark"}, {Value: "light"}},
+			FileKey: "settings.json",
+			Path:    []string{"theme"},
+			Value:   "dark",
+		},
+		{
+			Key:     "fallbacks",
+			Control: PresetControlText,
+			FileKey: "settings.json",
+			Path:    []string{"fallbacks"},
+			Value:   []string{"CLAUDE.md", "GEMINI.md"},
+		},
+		{
+			Key:     "survey",
+			Control: PresetControlSwitch,
+			FileKey: "settings.json",
+			Path:    []string{"feedbackSurveyRate"},
+			Value:   0,
+		},
+	}
+
+	// 1. ParsePresetValue handles comma lists (ASCII + Chinese comma), empty retract, and control chars.
+	parsed, empty, err := ParsePresetValue(rules[1], " CLAUDE.md，CURSOR.md , CLAUDE.md ")
+	if err != nil || empty {
+		t.Fatalf("ParsePresetValue list failed: val=%#v empty=%v err=%v", parsed, empty, err)
+	}
+	if FormatPresetValue(parsed) != "CLAUDE.md, CURSOR.md" {
+		t.Fatalf("FormatPresetValue = %q, want %q", FormatPresetValue(parsed), "CLAUDE.md, CURSOR.md")
+	}
+	if _, empty, err := ParsePresetValue(rules[1], "   "); err != nil || !empty {
+		t.Fatalf("expected empty=true for blank input, got empty=%v err=%v", empty, err)
+	}
+	if _, _, err := ParsePresetValue(rules[0], "bad\nval"); err == nil {
+		t.Fatal("expected control character rejection")
+	}
+
+	// 2. BuildPresetItemsWithDocs reflects real on-disk values (including JSON float64(0) == int(0)).
+	docs := map[string]map[string]any{
+		"settings.json": {
+			"theme":              "light",
+			"fallbacks":          []any{"AGENTS.md", "CLAUDE.md"},
+			"feedbackSurveyRate": float64(0),
+		},
+	}
+	items := BuildPresetItemsWithDocs(rules, "windows", "zh-CN", nil, docs)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(items))
+	}
+	if items[0].Control != PresetControlSelect || items[0].Value != "light" || items[0].DefaultValue != "dark" {
+		t.Fatalf("unexpected select item: %+v", items[0])
+	}
+	if items[1].Control != PresetControlText || items[1].Value != "AGENTS.md, CLAUDE.md" || items[1].DefaultValue != "CLAUDE.md, GEMINI.md" {
+		t.Fatalf("unexpected text item: %+v", items[1])
+	}
+	if items[2].Control != PresetControlSwitch || !items[2].Enabled {
+		t.Fatalf("expected numeric float64(0) to match int(0) switch rule: %+v", items[2])
+	}
+
+	// 3. Explicit=false keeps pre-existing user custom values intact (Set-if-Absent).
+	doc := map[string]any{"theme": "light", "feedbackSurveyRate": float64(0)}
+	resNoOp, err := SyncPresetsInMap(doc, rules, "settings.json", PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"theme": true, "fallbacks": true, "survey": true},
+		Explicit: false,
+	})
+	if err != nil {
+		t.Fatalf("SyncPresetsInMap non-explicit: %v", err)
+	}
+	if doc["theme"] != "light" {
+		t.Fatalf("non-explicit sync overwrote existing theme: %+v", doc)
+	}
+
+	// 4. Explicit=true writes user-edited values, retracts cleared inputs, and toggles switches WYSIWYG.
+	resEdit, err := SyncPresetsInMap(doc, rules, "settings.json", PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"theme": true, "fallbacks": false, "survey": false},
+		Values:   map[string]string{"theme": "dark", "fallbacks": ""},
+		Explicit: true,
+		Managed:  resNoOp.Managed,
+	})
+	if err != nil || !resEdit.Modified {
+		t.Fatalf("SyncPresetsInMap explicit edit failed: res=%+v err=%v", resEdit, err)
+	}
+	if doc["theme"] != "dark" {
+		t.Fatalf("expected explicit theme update to dark, got %#v", doc["theme"])
+	}
+	if _, exists := doc["fallbacks"]; exists {
+		t.Fatalf("expected cleared text preset deleted, got %#v", doc["fallbacks"])
+	}
+	if _, exists := doc["feedbackSurveyRate"]; exists {
+		t.Fatalf("expected explicitly disabled switch key deleted, got %#v", doc["feedbackSurveyRate"])
+	}
+}

@@ -190,7 +190,20 @@ func (w *ClaudeWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview
 }
 
 func (w *ClaudeWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
-	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+	docs := map[string]map[string]any{}
+	if home, err := w.homeDir(); err == nil {
+		if raw, exists, rErr := config.ReadOptional(filepath.Join(home, settingsFileName)); rErr == nil && exists {
+			if obj, pErr := config.ParseJSONObject(raw, settingsFileName); pErr == nil {
+				docs[settingsFileName] = obj
+			}
+		}
+		if raw, exists, rErr := config.ReadOptional(w.stateFilePath()); rErr == nil && exists {
+			if obj, pErr := config.ParseJSONObject(raw, stateFileName); pErr == nil {
+				docs[stateFileName] = obj
+			}
+		}
+	}
+	return config.BuildPresetItemsWithDocs(DefaultRules(), targetOS, locale, prefs, docs)
 }
 
 func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
@@ -378,7 +391,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	rules := DefaultRules()
 	pOpts := config.PresetSyncOptions{
 		TargetOS: opts.TargetOS, Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
-		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
+		Prefs: opts.PresetPrefs, Values: opts.PresetValues, Explicit: opts.PresetExplicit, Managed: opts.ManagedPresets,
 	}
 	sRes, err := config.SyncPresetsInMap(settingsObj, rules, settingsFileName, pOpts)
 	if err != nil {

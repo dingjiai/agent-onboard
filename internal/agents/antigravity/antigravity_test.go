@@ -398,3 +398,29 @@ func TestAntigravityWriterRepairsCorruptSettingsAfterBackup(t *testing.T) {
 		t.Fatalf("repaired settings.json invalid: %v", err)
 	}
 }
+
+func TestAntigravityPresetControlsAndDiskReflection(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "agy")
+	w := NewWriter(dir)
+	for _, r := range DefaultRules() {
+		if r.Control == config.PresetControlSelect && len(r.Options) > config.MaxSelectPresetOptions {
+			t.Fatalf("antigravity select preset %q exceeds MaxSelectPresetOptions (%d)", r.Key, len(r.Options))
+		}
+	}
+	if _, err := w.ApplyPresets(config.PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"usageIndicators": true},
+		Values:   map[string]string{"usageIndicators": "context, reset"},
+		Explicit: true,
+	}); err != nil {
+		t.Fatalf("ApplyPresets: %v", err)
+	}
+	items := w.PresetItems("windows", "zh-CN", nil)
+	byKey := map[string]config.PresetItem{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	if byKey["usageIndicators"].Control != config.PresetControlText || byKey["usageIndicators"].Value != "context, reset" {
+		t.Fatalf("expected usageIndicators reflected as 'context, reset', got %+v", byKey["usageIndicators"])
+	}
+}

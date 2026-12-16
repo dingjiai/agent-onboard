@@ -26,6 +26,7 @@ var _ config.Writer = (*CodexWriter)(nil)
 type CodexWriter struct {
 	Home      string
 	LookupEnv func(name string) string
+	Rules     []config.DefaultRule
 }
 
 // CodexHome resolves the Codex config directory, honoring CODEX_HOME.
@@ -48,7 +49,21 @@ func NewCodexWriter(home string) *CodexWriter {
 	if trimmed != "" {
 		trimmed = filepath.Clean(trimmed)
 	}
-	return &CodexWriter{Home: trimmed, LookupEnv: os.Getenv}
+	return &CodexWriter{Home: trimmed, LookupEnv: os.Getenv, Rules: DefaultRules()}
+}
+
+// NewCodexAppWriter constructs a CodexWriter using Codex App's independent preset manifest.
+func NewCodexAppWriter(home string) *CodexWriter {
+	w := NewCodexWriter(home)
+	w.Rules = AppDefaultRules()
+	return w
+}
+
+func (w *CodexWriter) rules() []config.DefaultRule {
+	if w != nil && len(w.Rules) > 0 {
+		return w.Rules
+	}
+	return DefaultRules()
 }
 
 func (w *CodexWriter) lookupEnv(name string) string {
@@ -114,7 +129,7 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 	var cachedDoc map[string]any
 	docLoaded := false
 
-	return config.PreviewDefaultRules(DefaultRules(), targetOS, func(rule config.DefaultRule) (bool, error) {
+	return config.PreviewDefaultRules(w.rules(), targetOS, func(rule config.DefaultRule) (bool, error) {
 		if rule.Kind != config.PresetKindScalar {
 			return false, nil
 		}
@@ -139,7 +154,15 @@ func (w *CodexWriter) PreviewDefaults(targetOS string) ([]config.DefaultPreview,
 }
 
 func (w *CodexWriter) PresetItems(targetOS, locale string, prefs map[string]bool) []config.PresetItem {
-	return config.BuildPresetItems(DefaultRules(), targetOS, locale, prefs)
+	var docs map[string]map[string]any
+	if home, err := w.homeDir(); err == nil {
+		if raw, exists, rErr := config.ReadOptional(filepath.Join(home, configFileName)); rErr == nil && exists {
+			if doc, pErr := config.ParseTOMLDoc(raw, configFileName); pErr == nil {
+				docs = map[string]map[string]any{configFileName: doc}
+			}
+		}
+	}
+	return config.BuildPresetItemsWithDocs(w.rules(), targetOS, locale, prefs, docs)
 }
 
 func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.WriteResult, error) {
@@ -156,7 +179,7 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 	if err != nil {
 		return nil, err
 	}
-	pRes, err := config.SyncPresetsInMap(doc, DefaultRules(), configFileName, opts)
+	pRes, err := config.SyncPresetsInMap(doc, w.rules(), configFileName, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +213,7 @@ type mergedCodexTOML struct {
 	managedPresets []string
 }
 
-func mergeConfigTOML(original []byte, opts config.WriteOptions) (mergedCodexTOML, error) {
+func mergeConfigTOML(original []byte, opts config.WriteOptions, rules []config.DefaultRule) (mergedCodexTOML, error) {
 	doc, err := config.ParseTOMLDoc(original, configFileName)
 	if err != nil {
 		return mergedCodexTOML{}, err
@@ -225,9 +248,9 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions) (mergedCodexTOML
 	}
 	config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID, "env_key"})
 
-	pRes, err := config.SyncPresetsInMap(doc, DefaultRules(), configFileName, config.PresetSyncOptions{
+	pRes, err := config.SyncPresetsInMap(doc, rules, configFileName, config.PresetSyncOptions{
 		TargetOS: strings.TrimSpace(opts.TargetOS), Locale: opts.Locale, WorkspaceDir: opts.WorkspaceDir,
-		Prefs: opts.PresetPrefs, Managed: opts.ManagedPresets,
+		Prefs: opts.PresetPrefs, Values: opts.PresetValues, Explicit: opts.PresetExplicit, Managed: opts.ManagedPresets,
 	})
 	if err != nil {
 		return mergedCodexTOML{}, err
@@ -270,7 +293,8 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 
 	backupDir := filepath.Join(home, config.BackupDirName)
 	var warnings []string
-	merged, err := mergeConfigTOML(origConfig, opts)
+	rules := w.rules()
+	merged, err := mergeConfigTOML(origConfig, opts, rules)
 	if err != nil {
 		if !configExisted {
 			return nil, err
@@ -280,7 +304,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 			return nil, bErr
 		}
 		warnings = append(warnings, warn)
-		merged, err = mergeConfigTOML(nil, opts)
+		merged, err = mergeConfigTOML(nil, opts, rules)
 		if err != nil {
 			return nil, err
 		}
