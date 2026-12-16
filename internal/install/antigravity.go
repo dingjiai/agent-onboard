@@ -163,16 +163,23 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	if targetOS == "" {
 		targetOS = runtime.GOOS
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = netutil.NewHTTPClient(5*time.Minute, netutil.ResolveProxy(ctx))
+	manifestClient := opts.HTTPClient
+	if manifestClient == nil {
+		manifestClient = netutil.NewHTTPClient(15*time.Second, netutil.ResolveProxy(ctx))
+		defer manifestClient.CloseIdleConnections()
 	}
-	manifest, err := FetchAntigravityManifest(ctx, client, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
+	manifest, err := FetchAntigravityManifest(ctx, manifestClient, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
 	if err != nil {
 		return nil, wrapAntigravityDownloadError(
 			i18n.T("获取 Antigravity CLI 发布清单失败", "Failed to fetch Antigravity CLI release manifest"),
 			err,
 		)
+	}
+
+	dlClient := opts.HTTPClient
+	if dlClient == nil {
+		dlClient = download.NewHTTPClient(netutil.ResolveProxy(ctx))
+		defer dlClient.CloseIdleConnections()
 	}
 
 	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
@@ -190,7 +197,7 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	defer os.RemoveAll(stageDir)
 
 	dlPath := filepath.Join(stageDir, "payload")
-	if err := downloadAndVerifySHA512(ctx, client, manifest.URL, dlPath, manifest.SHA512); err != nil {
+	if err := downloadAndVerifySHA512(ctx, dlClient, manifest.URL, dlPath, manifest.SHA512); err != nil {
 		return nil, wrapAntigravityDownloadError(
 			i18n.T("下载或校验 Antigravity CLI 安装包失败", "Failed to download or verify Antigravity CLI package"),
 			err,
@@ -239,35 +246,34 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 }
 
 func downloadAndVerifySHA512(ctx context.Context, client *http.Client, rawURL, destPath, wantSHA512 string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err := download.FetchFile(ctx, download.Options{
+		URL:        rawURL,
+		DestPath:   destPath,
+		SkipSHA256: true,
+		HTTPClient: client,
+		MaxRetries: 3,
+	}); err != nil {
+		return err
+	}
+	info, err := os.Stat(destPath)
 	if err != nil {
 		return err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf(i18n.T("下载 Antigravity CLI 失败：HTTP %d", "failed to download Antigravity CLI: HTTP %d"), resp.StatusCode)
-	}
-	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	h := sha512.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxAntigravityBinaryBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if n > maxAntigravityBinaryBytes {
+	if info.Size() > maxAntigravityBinaryBytes {
+		_ = os.Remove(destPath)
 		return errors.New(i18n.T("下载的 Antigravity CLI 体积超过安全上限", "downloaded Antigravity CLI exceeds safety size limit"))
 	}
+	f, err := os.Open(destPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha512.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
 	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, wantSHA512) {
+		_ = os.Remove(destPath)
 		return fmt.Errorf(i18n.T("Antigravity CLI SHA-512 校验失败（期望 %s，实际 %s）", "Antigravity CLI SHA-512 mismatch (want %s, got %s)"), wantSHA512[:16]+"...", got[:16]+"...")
 	}
 	return nil

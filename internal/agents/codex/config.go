@@ -268,14 +268,27 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 
+	backupDir := filepath.Join(home, config.BackupDirName)
+	var warnings []string
 	merged, err := mergeConfigTOML(origConfig, opts)
 	if err != nil {
-		return nil, err
+		if !configExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(backupDir, configFileName, origConfig, configFileName)
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		merged, err = mergeConfigTOML(nil, opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	res, err := config.CommitFiles(config.CommitRequest{
 		ClientDisplayName: "Codex",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
+		BackupDir:         backupDir,
 		Files: []config.StagedWrite{{
 			Key:          configFileName,
 			TargetPath:   configPath,
@@ -291,6 +304,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	}
 	res.AppliedDefaults = merged.applied
 	res.ManagedPresets = merged.managedPresets
+	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
 }
 

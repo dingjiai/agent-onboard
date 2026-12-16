@@ -639,3 +639,55 @@ func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeWriterRepairsCorruptJSONAfterBackup(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".claude")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	brokenSettings := []byte("{broken json truncated")
+	brokenState := []byte("{broken state")
+	if err := os.WriteFile(filepath.Join(home, settingsFileName), brokenSettings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(filepath.Dir(home), stateFileName)
+	if err := os.WriteFile(statePath, brokenState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewClaudeWriter(home)
+	w.StatePath = statePath
+	res, err := w.Write(config.WriteOptions{
+		BaseURL: "https://relay.example.com",
+		APIKey:  "sk-ant-repair-test",
+		Model:   "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("Write should back up and repair corrupt JSON: %v", err)
+	}
+	if len(res.Warnings) < 2 {
+		t.Fatalf("expected warnings for both corrupt settings.json and .claude.json, got %v", res.Warnings)
+	}
+	gotBak, err := os.ReadFile(filepath.Join(home, config.BackupDirName, settingsFileName+".corrupt"))
+	if err != nil || string(gotBak) != string(brokenSettings) {
+		t.Fatalf("settings.json.corrupt mismatch: (%q, %v)", string(gotBak), err)
+	}
+	gotStateBak, err := os.ReadFile(filepath.Join(home, config.BackupDirName, stateFileName+".corrupt"))
+	if err != nil || string(gotStateBak) != string(brokenState) {
+		t.Fatalf(".claude.json.corrupt mismatch: (%q, %v)", string(gotStateBak), err)
+	}
+	repairedSettings, err := os.ReadFile(filepath.Join(home, settingsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.ParseJSONObject(repairedSettings, settingsFileName); err != nil {
+		t.Fatalf("repaired settings.json invalid: %v", err)
+	}
+	repairedState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.ParseJSONObject(repairedState, stateFileName); err != nil {
+		t.Fatalf("repaired .claude.json invalid: %v", err)
+	}
+}

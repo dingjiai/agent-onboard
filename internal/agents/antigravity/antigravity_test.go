@@ -367,3 +367,34 @@ func TestAntigravityDetectEmitsCheckItem(t *testing.T) {
 		t.Fatalf("unexpected installed CheckItems: %+v", installed.CheckItems)
 	}
 }
+
+func TestAntigravityWriterRepairsCorruptSettingsAfterBackup(t *testing.T) {
+	dir := t.TempDir()
+	broken := []byte("{broken json")
+	if err := os.WriteFile(filepath.Join(dir, settingsFileName), broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWriter(dir)
+	res, err := w.Write(config.WriteOptions{
+		BaseURL: "https://generativelanguage.googleapis.com",
+		APIKey:  "AIzaRepairTestKey",
+		Model:   "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("Write should back up and repair corrupt Antigravity settings.json: %v", err)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatalf("expected warning when repairing corrupt settings.json")
+	}
+	gotBak, err := os.ReadFile(filepath.Join(dir, config.BackupDirName, settingsFileName+".corrupt"))
+	if err != nil || string(gotBak) != string(broken) {
+		t.Fatalf("settings.json.corrupt mismatch: (%q, %v)", string(gotBak), err)
+	}
+	repaired, err := os.ReadFile(filepath.Join(dir, settingsFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.ParseJSONObject(repaired, settingsFileName); err != nil {
+		t.Fatalf("repaired settings.json invalid: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -55,6 +56,23 @@ func ReadOptional(path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	return data, true, nil
+}
+
+// BackupCorruptFile saves raw bytes of an unparseable config file to <backupDir>/<fileKey>.corrupt
+// (mode 0600) so Write can rebuild a valid replacement without losing the user's broken file.
+func BackupCorruptFile(backupDir, fileKey string, raw []byte, displayName string) (string, error) {
+	if err := validateFlatKey(fileKey); err != nil {
+		return "", err
+	}
+	corruptPath := filepath.Join(backupDir, fileKey+".corrupt")
+	if err := writeAtomicFn(corruptPath, raw, 0o600); err != nil {
+		return "", fmt.Errorf(i18n.T("备份损坏的 %s 失败：%w", "failed to back up malformed %s: %w"), displayName, err)
+	}
+	return i18n.Tf(
+		"检测到现有 %s 格式损坏，已将原文件备份至 %s 并自动重建合法配置。",
+		"Existing %s was malformed; backed up the original file to %s and rebuilt a valid config.",
+		displayName, corruptPath,
+	), nil
 }
 
 // ParseJSONObject checks for UTF-16 BOM, strips UTF-8 BOM, and parses raw as a single JSON object.

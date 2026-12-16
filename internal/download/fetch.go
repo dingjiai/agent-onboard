@@ -21,6 +21,10 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
+// DefaultUserAgent identifies agent-onboard to upstream mirrors (avoiding WAF 403s
+// triggered by Go's default "Go-http-client/1.1" header on mirrors such as TUNA).
+const DefaultUserAgent = "agent-onboard/1.0"
+
 // DefaultIdleTimeout bounds how long a download may stall without progress before retry.
 var DefaultIdleTimeout = 45 * time.Second
 
@@ -375,6 +379,7 @@ func fetchBytesOnce(ctx context.Context, client *http.Client, targetURL string, 
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", DefaultUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -451,6 +456,7 @@ func downloadOnce(ctx context.Context, client *http.Client, targetURL, partPath 
 	if err != nil {
 		return false, err
 	}
+	req.Header.Set("User-Agent", DefaultUserAgent)
 	if existingSize > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existingSize))
 	}

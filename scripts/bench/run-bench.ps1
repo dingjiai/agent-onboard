@@ -1,0 +1,318 @@
+# Host orchestrator for agent-onboard exhaustive Windows Sandbox + WSL bench suite.
+# Zero changes to tracked repo files: all artifacts live under .vm/bench/ (gitignored).
+#
+# Usage:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .vm\bench\run-bench.ps1 -Profile smoke
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .vm\bench\run-bench.ps1 -Profile full
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .vm\bench\run-bench.ps1 -Profile full -Furnaces f1,f2,f3a,f3b,f4,f5,wsl
+
+param(
+    [ValidateSet('smoke', 'full')][string]$Profile = 'full',
+    [string[]]$Furnaces = @('f1', 'f2', 'f3a', 'f3b', 'f4', 'f5', 'wsl'),
+    [int]$FurnaceTimeoutMinutes = 75,
+    [string]$WslDistro = '',
+    [switch]$SkipBuild,
+    [switch]$OpenReportDir
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$benchRoot = $PSScriptRoot
+$repoRoot  = (Resolve-Path -LiteralPath (Join-Path $benchRoot '..\..')).Path
+$payloadDir = Join-Path $benchRoot 'payload'
+$runId     = "run-" + (Get-Date).ToString('yyyyMMdd-HHmmss') + "-$Profile"
+$runDir    = Join-Path (Join-Path $benchRoot 'runs') $runId
+
+New-Item -ItemType Directory -Force -Path $payloadDir, $runDir | Out-Null
+
+function Build-BenchBinaries {
+    Write-Host "[1/4] Building candidate agent-onboard and bench-helper binaries..."
+    $helperSrc = Join-Path $benchRoot 'helper'
+    $origCgo  = $env:CGO_ENABLED
+    $origGoos = $env:GOOS
+    $origArch = $env:GOARCH
+    try {
+        $env:CGO_ENABLED = '0'
+
+        # Windows amd64 agent-onboard (main, old=0.2.10, new=0.2.99)
+        $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+        Push-Location -LiteralPath $repoRoot
+        & go build -ldflags "-s -w -X 'main.version=0.2.19-bench'" -o (Join-Path $payloadDir 'agent-onboard.exe') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build windows main failed" }
+        & go build -ldflags "-s -w -X 'main.version=0.2.10'" -o (Join-Path $payloadDir 'agent-onboard-old.exe') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build windows old failed" }
+        & go build -ldflags "-s -w -X 'main.version=0.2.99'" -o (Join-Path $payloadDir 'agent-onboard-new.exe') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build windows new failed" }
+
+        # Linux amd64 agent-onboard (main, old, new) for WSL
+        $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
+        & go build -ldflags "-s -w -X 'main.version=0.2.19-bench'" -o (Join-Path $payloadDir 'agent-onboard-linux') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build linux main failed" }
+        & go build -ldflags "-s -w -X 'main.version=0.2.10'" -o (Join-Path $payloadDir 'agent-onboard-linux-old') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build linux old failed" }
+        & go build -ldflags "-s -w -X 'main.version=0.2.99'" -o (Join-Path $payloadDir 'agent-onboard-linux-new') ./cmd/agent-onboard
+        if ($LASTEXITCODE -ne 0) { throw "go build linux new failed" }
+        Pop-Location
+
+        # bench-helper (Windows + Linux)
+        Push-Location -LiteralPath $helperSrc
+        $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+        & go build -ldflags "-s -w" -o (Join-Path $payloadDir 'bench-helper.exe') .
+        if ($LASTEXITCODE -ne 0) { throw "go build bench-helper.exe failed" }
+        $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
+        & go build -ldflags "-s -w" -o (Join-Path $payloadDir 'bench-helper-linux') .
+        if ($LASTEXITCODE -ne 0) { throw "go build bench-helper-linux failed" }
+        Pop-Location
+    } finally {
+        $env:CGO_ENABLED = $origCgo
+        $env:GOOS = $origGoos
+        $env:GOARCH = $origArch
+    }
+
+    # Sync runner scripts into payload/scripts
+    $dstScripts = Join-Path $payloadDir 'scripts'
+    if (Test-Path -LiteralPath $dstScripts) { Remove-Item -LiteralPath $dstScripts -Recurse -Force }
+    Copy-Item -LiteralPath (Join-Path $benchRoot 'scripts') -Destination $dstScripts -Recurse -Force
+    Write-Host "Binaries & payload ready in $payloadDir"
+}
+
+function Stop-WindowsSandboxCleanly {
+    param([int]$GraceSeconds = 20, [int]$CooldownSeconds = 15)
+    $names = @('WindowsSandboxClient', 'WindowsSandbox', 'WindowsSandboxServer', 'WindowsSandboxRemoteSession', 'vmmemCmZygote')
+    $deadline = (Get-Date).AddSeconds($GraceSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $alive = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+        if ($alive.Count -eq 0) { break }
+        Start-Sleep -Seconds 1
+    }
+    foreach ($n in @('WindowsSandboxClient', 'WindowsSandbox', 'WindowsSandboxRemoteSession')) {
+        Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    # Wait for background container teardown (vmmemCmZygote / WindowsSandboxServer) before next launch
+    $teardownDeadline = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $teardownDeadline) {
+        $bg = @(Get-Process -Name 'WindowsSandboxServer', 'vmmemCmZygote' -ErrorAction SilentlyContinue)
+        if ($bg.Count -eq 0) { break }
+        Start-Sleep -Seconds 2
+    }
+    if ($CooldownSeconds -gt 0) {
+        Start-Sleep -Seconds $CooldownSeconds
+    }
+}
+
+function Invoke-SandboxFurnace {
+    param(
+        [Parameter(Mandatory = $true)][string]$Furnace,
+        [bool]$EnableNetworking = $true
+    )
+    Write-Host ""
+    Write-Host "============================================================"
+    Write-Host " Launching Windows Sandbox Furnace: $Furnace (Net=$EnableNetworking, Profile=$Profile)"
+    Write-Host " Output: $runDir"
+    Write-Host "============================================================"
+
+    # Ensure no leftover sandbox instance is running
+    Stop-WindowsSandboxCleanly -GraceSeconds 10 -CooldownSeconds 5
+
+    $netVal = if ($EnableNetworking) { 'Enable' } else { 'Disable' }
+    $wsbPath = Join-Path $runDir "furnace-$Furnace.wsb"
+    $doneFlag = Join-Path $runDir "done-$Furnace.json"
+    $consoleLog = Join-Path $runDir "console-$Furnace.log"
+    Remove-Item -LiteralPath $doneFlag, $consoleLog -Force -ErrorAction SilentlyContinue
+
+    $wsbXml = @"
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>$netVal</Networking>
+  <MemoryInMB>6144</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>$payloadDir</HostFolder>
+      <SandboxFolder>C:\bench-in</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>$repoRoot</HostFolder>
+      <SandboxFolder>C:\repo-ro</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>$runDir</HostFolder>
+      <SandboxFolder>C:\bench-out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\bench-in\scripts\sandbox-bootstrap.ps1 -Furnace $Furnace -Profile $Profile</Command>
+  </LogonCommand>
+</Configuration>
+"@
+    Set-Content -LiteralPath $wsbPath -Value $wsbXml -Encoding ASCII
+
+    $maxBootAttempts = 3
+    $booted = $false
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($attempt = 1; $attempt -le $maxBootAttempts; $attempt++) {
+        Write-Host "  Launching Sandbox attempt $attempt/$maxBootAttempts for furnace $Furnace..."
+        Start-Process -FilePath 'WindowsSandbox.exe' -ArgumentList "`"$wsbPath`""
+        $bootDeadline = (Get-Date).AddSeconds(65)
+        while ((Get-Date) -lt $bootDeadline) {
+            if ((Test-Path -LiteralPath $consoleLog) -or (Test-Path -LiteralPath $doneFlag)) {
+                $booted = $true
+                break
+            }
+            Start-Sleep -Seconds 2
+        }
+        if ($booted) { break }
+        Write-Warning "Sandbox boot attempt $attempt/$maxBootAttempts did not start console-$Furnace.log within 65s (Windows Sandbox container busy). Retrying after cooldown..."
+        Stop-WindowsSandboxCleanly -GraceSeconds 5 -CooldownSeconds 20
+    }
+    if (-not $booted) {
+        Write-Warning "Furnace $Furnace failed to boot Windows Sandbox after $maxBootAttempts attempts."
+        Stop-WindowsSandboxCleanly -GraceSeconds 5 -CooldownSeconds 10
+        return
+    }
+
+    $deadline = (Get-Date).AddMinutes($FurnaceTimeoutMinutes)
+    $lastLines = 0
+    $resultsFile = Join-Path $runDir 'results.jsonl'
+
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path -LiteralPath $resultsFile) {
+            $curLines = @(Get-Content -LiteralPath $resultsFile -ErrorAction SilentlyContinue).Count
+            if ($curLines -gt $lastLines) {
+                $newEntries = @(Get-Content -LiteralPath $resultsFile -ErrorAction SilentlyContinue)[$lastLines..($curLines - 1)]
+                foreach ($line in $newEntries) {
+                    try {
+                        $o = $line | ConvertFrom-Json
+                        Write-Host ("  [{0}] {1} ({2}ms) {3}" -f $o.status, $o.case_id, $o.duration_ms, $o.summary)
+                    } catch {}
+                }
+                $lastLines = $curLines
+            }
+        }
+        if (Test-Path -LiteralPath $doneFlag) {
+            $sw.Stop()
+            $info = Get-Content -LiteralPath $doneFlag -Raw | ConvertFrom-Json
+            Write-Host ("Furnace {0} finished in {1:N1}m: status={2} pass={3} fail={4} warn={5} skip={6}" -f $Furnace, $sw.Elapsed.TotalMinutes, $info.status, $info.pass, $info.fail, $info.warn, $info.skip)
+            Start-Sleep -Seconds 5
+            Stop-WindowsSandboxCleanly -GraceSeconds 20 -CooldownSeconds 15
+            return
+        }
+        Start-Sleep -Seconds 5
+    }
+
+    $sw.Stop()
+    Write-Warning "Furnace $Furnace timed out after $FurnaceTimeoutMinutes minutes! Terminating Sandbox..."
+    Stop-WindowsSandboxCleanly -GraceSeconds 10 -CooldownSeconds 15
+}
+
+function Convert-ToWslPath([string]$WinPath) {
+    $full = (Resolve-Path -LiteralPath $WinPath).Path
+    $drive = $full.Substring(0, 1).ToLowerInvariant()
+    $rest = ($full.Substring(2)) -replace '\\', '/'
+    return "/mnt/$drive$rest"
+}
+
+function Find-UsableWslDistro {
+    if ($WslDistro) { return $WslDistro }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $raw = & wsl.exe -l -q 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $raw) { return '' }
+        foreach ($line in $raw) {
+            # wsl.exe -l -q emits UTF-16LE with NUL bytes in PS 5.1
+            $name = ($line -replace "`0", '').Trim()
+            if (-not $name) { continue }
+            if ($name -match '(?i)^docker-desktop') { continue }
+            return $name
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return ''
+}
+
+function Invoke-WslSuite {
+    Write-Host ""
+    Write-Host "============================================================"
+    Write-Host " Launching Linux Suite (Profile=$Profile)"
+    Write-Host "============================================================"
+    $distro = Find-UsableWslDistro
+    if ($distro) {
+        Write-Host "  Using WSL distribution: $distro"
+        $inWsl     = Convert-ToWslPath $payloadDir
+        $repoWsl   = Convert-ToWslPath $repoRoot
+        $outWsl    = Convert-ToWslPath $runDir
+        $scriptWsl = Convert-ToWslPath (Join-Path $benchRoot 'scripts\w1-wsl-linux.sh')
+        & wsl.exe -d $distro -- bash $scriptWsl $inWsl $repoWsl $outWsl $Profile
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "WSL suite exited with code $LASTEXITCODE (results preserved in $runDir)"
+        }
+        return
+    }
+
+    # Fallback: disposable Docker ubuntu:24.04 container when only docker-desktop exists in WSL
+    $hasDocker = [bool](Get-Command 'docker.exe' -ErrorAction SilentlyContinue)
+    if ($hasDocker) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & docker.exe info 2>&1 | Out-Null
+        $dockerUp = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prevEap
+        if ($dockerUp) {
+            Write-Host "  No non-Docker WSL distro found; running Linux suite in disposable Docker ubuntu:24.04 container..."
+            $cmd = 'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bash ca-certificates curl python3 tar gzip >/dev/null && bash /bench-in/scripts/w1-wsl-linux.sh /bench-in /repo-ro /bench-out ' + $Profile
+            & docker.exe run --rm `
+                -v "${payloadDir}:/bench-in:ro" `
+                -v "${repoRoot}:/repo-ro:ro" `
+                -v "${runDir}:/bench-out:rw" `
+                ubuntu:24.04 bash -lc $cmd
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Docker Linux suite exited with code $LASTEXITCODE (results preserved in $runDir)"
+            }
+            return
+        }
+    }
+
+    Write-Warning "Skipped Linux suite: no Ubuntu/Debian WSL distro installed (only docker-desktop found) and Docker daemon is not running. Install Ubuntu via 'wsl --install -d Ubuntu' or start Docker Desktop."
+}
+
+# Normalize comma-separated furnace list if user passed -Furnaces "f1,f2"
+$furnaceList = @()
+foreach ($f in $Furnaces) {
+    foreach ($part in ($f -split ',')) {
+        $t = $part.Trim().ToLowerInvariant()
+        if ($t) { $furnaceList += $t }
+    }
+}
+
+if (-not $SkipBuild) {
+    Build-BenchBinaries
+}
+
+$totalSw = [System.Diagnostics.Stopwatch]::StartNew()
+foreach ($f in $furnaceList) {
+    switch ($f) {
+        'f1'  { Invoke-SandboxFurnace -Furnace 'f1'  -EnableNetworking $true }
+        'f2'  { Invoke-SandboxFurnace -Furnace 'f2'  -EnableNetworking $true }
+        'f3a' { Invoke-SandboxFurnace -Furnace 'f3a' -EnableNetworking $true }
+        'f3b' { Invoke-SandboxFurnace -Furnace 'f3b' -EnableNetworking $false }
+        'f4'    { Invoke-SandboxFurnace -Furnace 'f4'  -EnableNetworking $true }
+        'f5'    { Invoke-SandboxFurnace -Furnace 'f5'  -EnableNetworking $true }
+        'wsl'   { Invoke-WslSuite }
+        'linux' { Invoke-WslSuite }
+        default { Write-Warning "Unknown furnace id: $f (valid: f1,f2,f3a,f3b,f4,f5,wsl,linux)" }
+    }
+}
+$totalSw.Stop()
+
+Write-Host ""
+Write-Host "[4/4] Generating aggregated report..."
+& (Join-Path $benchRoot 'build-report.ps1') -RunDir $runDir
+Write-Host ("ALL DONE in {0:N1} minutes! Report: {1}" -f $totalSw.Elapsed.TotalMinutes, (Join-Path $runDir 'report.md'))
+if ($OpenReportDir) {
+    Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$runDir`""
+}

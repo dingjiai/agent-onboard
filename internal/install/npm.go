@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
@@ -68,7 +69,7 @@ func FetchLatestNpmMeta(ctx context.Context, client *http.Client, registries []s
 		defer client.CloseIdleConnections()
 	}
 	if useDefaultPool {
-		registries = netutil.RankMirrors(ctx, client, DefaultNpmRegistries, nil, netutil.RankOptions{
+		registries = netutil.RankMirrors(ctx, client, DefaultNpmRegistries, catalog.NpmRegistryProbeURL, netutil.RankOptions{
 			CacheKey: proxyCfg.CacheKey(),
 		})
 	}

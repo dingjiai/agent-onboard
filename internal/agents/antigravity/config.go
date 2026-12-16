@@ -390,9 +390,18 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	if err != nil {
 		return nil, err
 	}
+	var warnings []string
 	settings, origSettings, settingsExisted, err := w.readSettings()
 	if err != nil {
-		return nil, err
+		if !settingsExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(w.backupDir, settingsFileName, origSettings, "Antigravity settings.json")
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		settings = map[string]any{}
 	}
 	origEnv, envExisted, err := config.ReadOptional(w.envPath())
 	if err != nil {
@@ -410,9 +419,19 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 			createdPaths = append(createdPaths, []string{"model"})
 		}
 	}
+	onbRepaired := false
 	onb, origOnb, onbExisted, err := w.readOnboarding()
 	if err != nil {
-		return nil, err
+		if !onbExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(w.backupDir, onboardingFileName, origOnb, onboardingFileName)
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		onb = map[string]any{}
+		onbRepaired = true
 	}
 	rules := DefaultRules()
 	pOpts := config.PresetSyncOptions{
@@ -437,10 +456,10 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedPaths: createdPaths},
 		{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
 	}
-	if oRes.Modified {
-		if len(onb) == 0 && onbExisted {
+	if oRes.Modified || onbRepaired {
+		if len(onb) == 0 && onbExisted && !onbRepaired {
 			files = append(files, config.StagedWrite{Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache, OrigData: origOnb, OrigExisted: true, Delete: true})
-		} else if len(onb) > 0 {
+		} else if len(onb) > 0 || onbRepaired {
 			rawOnb, mErr := config.MarshalJSONObject(onb)
 			if mErr != nil {
 				return nil, mErr
@@ -459,6 +478,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	res.BaseURL = norm.BaseURL
 	res.AppliedDefaults = append(sRes.Applied, oRes.Applied...)
 	res.ManagedPresets = oRes.Managed
+	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
 }
 

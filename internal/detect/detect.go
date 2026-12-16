@@ -259,11 +259,15 @@ func RunHost(ctx context.Context, opts Options) *Report {
 	// 5 & 6. Run Package Registry Reachability concurrently with local Node.js Runtime detection.
 	explicitMirrorURL := strings.TrimSpace(opts.MirrorCheckURL)
 	var mirrorCandidates []string
+	usedDefaultPool := false
 	if explicitMirrorURL == "" {
 		if len(opts.MirrorCheckURLs) > 0 {
 			mirrorCandidates = append([]string(nil), opts.MirrorCheckURLs...)
 		} else {
-			mirrorCandidates = append([]string(nil), DefaultMirrorCheckURLs...)
+			usedDefaultPool = true
+			for _, u := range DefaultMirrorCheckURLs {
+				mirrorCandidates = append(mirrorCandidates, catalog.NpmRegistryProbeURL(u))
+			}
 		}
 	}
 	client := opts.HTTPClient
@@ -304,6 +308,9 @@ func RunHost(ctx context.Context, opts Options) *Report {
 		chosenURL := res.URL
 		if chosenURL == "" && len(mirrorCandidates) > 0 {
 			chosenURL = mirrorCandidates[0]
+		}
+		if usedDefaultPool {
+			chosenURL = strings.TrimSuffix(chosenURL, "/-/ping")
 		}
 		mirrorCh <- mirrorResult{
 			url:        chosenURL,

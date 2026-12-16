@@ -110,10 +110,24 @@ var (
 	}
 	DefaultPwshMirrors = []string{
 		"https://github.com/PowerShell/PowerShell/releases/download",
-		"https://ghfast.top/https://github.com/PowerShell/PowerShell/releases/download",
 		"https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download",
+		"https://gh-proxy.org/https://github.com/PowerShell/PowerShell/releases/download",
 	}
 )
+
+// NpmRegistryProbeURL returns the standard npm health-check endpoint (/-/ping)
+// for a registry base URL so registries without a bare root landing page
+// (such as Tencent Cloud's /npm mirror) report reachability accurately.
+func NpmRegistryProbeURL(base string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(base), "/")
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasSuffix(trimmed, "/-/ping") {
+		return trimmed
+	}
+	return trimmed + "/-/ping"
+}
 
 // ComponentSpec defines a single component in GlobalCatalog (single source of truth
 // for probing, version comparison, mirror racing, installation, update, and uninstall).

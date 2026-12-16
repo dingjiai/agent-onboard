@@ -150,17 +150,33 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 		t.Fatalf("expected newly created config.toml removed on Restore")
 	}
 
-	// Corrupt config.toml fails closed; AllowEmptyModel clears stale model without writing empty string.
+	// Corrupt config.toml is backed up to backup-agent-onboard/config.toml.corrupt and repaired into valid TOML.
 	dir2 := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir2, "config.toml"), []byte("[broken\n"), 0o600); err != nil {
+	brokenTOML := []byte("[broken\n")
+	if err := os.WriteFile(filepath.Join(dir2, "config.toml"), brokenTOML, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewCodexWriter(dir2).Write(config.WriteOptions{
+	res2, err := NewCodexWriter(dir2).Write(config.WriteOptions{
 		BaseURL: "https://api.example.com/v1",
 		APIKey:  "sk-test",
 		Model:   "gpt-5-codex",
-	}); err == nil {
-		t.Fatalf("expected corrupt config.toml to fail closed")
+	})
+	if err != nil {
+		t.Fatalf("expected corrupt config.toml to be backed up and repaired, got err: %v", err)
+	}
+	if len(res2.Warnings) == 0 {
+		t.Fatalf("expected warning when repairing corrupt config.toml")
+	}
+	corruptBak, err := os.ReadFile(filepath.Join(dir2, config.BackupDirName, "config.toml.corrupt"))
+	if err != nil || string(corruptBak) != string(brokenTOML) {
+		t.Fatalf("expected corrupt backup preserved, got (%q, %v)", string(corruptBak), err)
+	}
+	repairedRaw, err := os.ReadFile(filepath.Join(dir2, "config.toml"))
+	if err != nil {
+		t.Fatalf("read repaired config.toml: %v", err)
+	}
+	if _, err := config.ParseTOMLDoc(repairedRaw, "config.toml"); err != nil {
+		t.Fatalf("repaired config.toml must be valid TOML: %v", err)
 	}
 
 	dir3 := t.TempDir()

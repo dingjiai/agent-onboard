@@ -8,3 +8,5 @@
 *供应商*.txt
 *.secret*
 AUDIT_*.md
+/scripts/bench/payload/
+/scripts/bench/runs/

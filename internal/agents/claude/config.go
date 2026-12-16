@@ -286,9 +286,22 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
 	}
 
+	backupDir := filepath.Join(home, config.BackupDirName)
+	var (
+		warnings             []string
+		settingsCreatedPaths = [][]string{{"env", "ANTHROPIC_BASE_URL"}}
+	)
 	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
 	if err != nil {
-		return nil, err
+		if !settingsExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(backupDir, settingsFileName, origSettings, settingsFileName)
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		settingsObj = map[string]any{}
 	}
 	if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_BASE_URL"}, opts.BaseURL); err != nil {
 		return nil, err
@@ -298,10 +311,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if effectiveAuthMode == config.AuthModeDefault {
 		effectiveAuthMode = DefaultAuthModeForBaseURL(opts.BaseURL)
 	}
-	var (
-		warnings             []string
-		settingsCreatedPaths = [][]string{{"env", "ANTHROPIC_BASE_URL"}}
-	)
 	if effectiveAuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
 			warnings = append(warnings, i18n.T(
@@ -381,9 +390,19 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 
+	stateRepaired := false
 	stateObj, err := config.ParseJSONObject(origState, stateFileName)
 	if err != nil {
-		return nil, err
+		if !stateExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(backupDir, stateFileName, origState, stateFileName)
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		stateObj = map[string]any{}
+		stateRepaired = true
 	}
 	pOpts.Managed = sRes.Managed
 	stRes, err := config.SyncPresetsInMap(stateObj, rules, stateFileName, pOpts)
@@ -391,7 +410,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, err
 	}
 	var approvedFingerprints []string
-	stateModified := stRes.Modified
+	stateModified := stRes.Modified || stateRepaired
 	if effectiveAuthMode != config.AuthModeBearer {
 		addedFP, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
 		if changed {

@@ -23,12 +23,7 @@ func SelfBinaryName(targetOS string) string {
 }
 
 // DefaultNodeMirrors is the global candidate pool of portable Node.js release mirrors.
-var DefaultNodeMirrors = []string{
-	"https://nodejs.org/dist",
-	"https://npmmirror.com/mirrors/node",
-	"https://mirrors.cloud.tencent.com/nodejs-release",
-	"https://mirrors.tuna.tsinghua.edu.cn/nodejs-release",
-}
+var DefaultNodeMirrors = catalog.DefaultNodeMirrors
 
 // DefaultNpmRegistries is the global candidate pool of npm registries for CLI installation.
 var DefaultNpmRegistries = catalog.DefaultNpmRegistries

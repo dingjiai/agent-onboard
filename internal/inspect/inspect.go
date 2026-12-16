@@ -1145,7 +1145,7 @@ func (r *Runner) resolvedNpmRegistries(ctx context.Context, client *http.Client,
 	if explicit := strings.TrimSpace(r.NpmRegistry); explicit != "" {
 		return []string{explicit}
 	}
-	return netutil.RankMirrors(ctx, client, install.DefaultNpmRegistries, nil, netutil.RankOptions{
+	return netutil.RankMirrors(ctx, client, install.DefaultNpmRegistries, catalog.NpmRegistryProbeURL, netutil.RankOptions{
 		CacheKey: proxyCfg.CacheKey(),
 	})
 }

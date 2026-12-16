@@ -13,10 +13,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
+	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -126,5 +130,79 @@ func TestInstallAntigravityCLINetworkFailureReturnsStructuredUserError(t *testin
 	}
 	if len(ue.Fix) < 2 {
 		t.Fatalf("expected classified network hint + Google server hint in Fix, got %v", ue.Fix)
+	}
+}
+
+func TestInstallAntigravityCLIMidStreamDropResumesAndVerifiesSHA512(t *testing.T) {
+	origDelay := download.RetryBaseDelay
+	download.RetryBaseDelay = time.Millisecond
+	t.Cleanup(func() { download.RetryBaseDelay = origDelay })
+
+	payload := bytes.Repeat([]byte("AGY-BIN-PAYLOAD-"), 2048) // 32 KiB
+	sum := sha512.Sum512(payload)
+	wantHash := hex.EncodeToString(sum[:])
+
+	var dlAttempts atomic.Int32
+	var sawRangeHeader atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifests/windows_amd64.json":
+			_ = json.NewEncoder(w).Encode(AntigravityManifest{
+				Version: "1.6.0",
+				URL:     srv.URL + "/bin/agy.exe",
+				SHA512:  wantHash,
+			})
+		case "/bin/agy.exe":
+			attempt := dlAttempts.Add(1)
+			if attempt == 1 {
+				// Advertise full Content-Length then truncate mid-stream (unexpected EOF)
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(payload[:4096])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=4096-") {
+				sawRangeHeader.Store(true)
+				rest := payload[4096:]
+				w.Header().Set("Content-Range", "bytes 4096-"+strconv.Itoa(len(payload)-1)+"/"+strconv.Itoa(len(payload)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(rest)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(rest)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
+		AppHome:         t.TempDir(),
+		ManifestBaseURL: srv.URL + "/manifests",
+		TargetOS:        "windows",
+		TargetArch:      "amd64",
+		HTTPClient:      srv.Client(),
+		PathStore:       &agyTestPathStore{},
+	})
+	if err != nil {
+		t.Fatalf("InstallAntigravityCLI after mid-stream drop failed: %v", err)
+	}
+	if !sawRangeHeader.Load() || dlAttempts.Load() < 2 {
+		t.Fatalf("expected Range resume on attempt >=2, got attempts=%d sawRange=%v", dlAttempts.Load(), sawRangeHeader.Load())
+	}
+	got, err := os.ReadFile(res.BinaryPath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed binary mismatch: err=%v len=%d", err, len(got))
 	}
 }
