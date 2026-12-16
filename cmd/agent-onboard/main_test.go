@@ -208,7 +208,7 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	menuInput := strings.NewReader("3\n1\ny\n")
+	menuInput := strings.NewReader("y\n")
 	pauseInput := strings.NewReader("\n")
 	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
 
@@ -287,8 +287,8 @@ func TestExplorerDoubleClickUninstallPostPauseSelfDeleteOrder(t *testing.T) {
 		},
 	}
 
-	if code := runWithDeps(nil, deps); code != 0 {
-		t.Fatalf("runWithDeps(nil) exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	if code := runWithDeps([]string{"uninstall", "--target", "self"}, deps); code != 0 {
+		t.Fatalf("runWithDeps(uninstall self) exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
 	}
 
 	wantOrder := []string{

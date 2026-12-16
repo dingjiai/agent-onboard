@@ -110,62 +110,150 @@ func formatMenuVersion(ver string) string {
 	return trimmed
 }
 
-func printModularMenu(ctx context.Context, eng *engine.Engine) {
-	installedGroups := eng.InstalledTargetGroupsFast(ctx)
-	authenticated := eng.AuthenticatedAgents()
-
-	var statusText string
-	if len(installedGroups) > 0 {
-		statusText = i18n.Tf("已装: %s", "Installed: %s", strings.Join(installedGroups, ", "))
-	} else {
-		statusText = i18n.T("尚未安装 AI 助手", "No AI assistants installed")
+func sortTargetsLikeGUI(targets []engine.TargetStatus) []engine.TargetStatus {
+	if len(targets) <= 1 {
+		return targets
 	}
-	subtitle := statusText
-	if ver := formatMenuVersion(eng.Version); ver != "" {
-		subtitle = ver + "  ·  " + statusText
+	var groupOrder []string
+	grouped := make(map[string][]engine.TargetStatus, len(targets))
+	for _, tg := range targets {
+		gid := tg.GroupID
+		if gid == "" {
+			gid = tg.TargetID
+		}
+		if _, seen := grouped[gid]; !seen {
+			groupOrder = append(groupOrder, gid)
+		}
+		grouped[gid] = append(grouped[gid], tg)
 	}
-
-	installTier := ui.MenuTierDefault
-	accountTier := ui.MenuTierMuted
-	if len(installedGroups) == 0 {
-		installTier = ui.MenuTierPrimary
-	} else if len(authenticated) == 0 {
-		accountTier = ui.MenuTierPrimary
+	out := make([]engine.TargetStatus, 0, len(targets))
+	for _, gid := range groupOrder {
+		items := grouped[gid]
+		for _, tg := range items {
+			if tg.Kind == string(catalog.TargetKindApp) {
+				out = append(out, tg)
+			}
+		}
+		for _, tg := range items {
+			if tg.Kind != string(catalog.TargetKindApp) {
+				out = append(out, tg)
+			}
+		}
 	}
-
-	items := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("安装组件", "Install"), Desc: "Codex / Claude / Antigravity", Tier: installTier},
-		{Key: "2", Title: i18n.T("检查升级", "Check Updates"), Desc: i18n.T("已装助手、运行依赖与工具本体", "Installed assistants, runtimes, and CLI tool")},
-		{Key: "3", Title: i18n.T("卸载程序", "Uninstall"), Desc: i18n.T("只卸载所选程序，保留配置和密钥", "Remove one program, keep configs and keys")},
-		{Key: "4", Title: i18n.T("账号配置", "Account Setup"), Desc: i18n.T("API Key / 官方登录 / 测连通", "API Key / Official Login / Test Connection"), SpaceBefore: true, Tier: accountTier},
-		{Key: "5", Title: i18n.T("环境体检", "Diagnostics"), Desc: i18n.T("设备状态 / 详细体检", "Device status / detailed checks"), Tier: ui.MenuTierMuted},
-		{Key: "0", Title: i18n.T("退出", "Exit"), Tier: ui.MenuTierMuted},
-	}
-	eng.UI.Menu("agent-onboard", subtitle, items)
+	return out
 }
 
-func printModularMenuReturnHint(eng *engine.Engine) {
-	eng.UI.Info(i18n.T(
-		"已返回主菜单（1安装 2升级 3卸载 4配置 5体检 0退出）。",
-		"Returned to main menu (1 Install · 2 Updates · 3 Uninstall · 4 Account · 5 Diagnostics · 0 Exit).",
+func formatAuthCheckTags(p *ui.Printer, tg engine.TargetStatus) string {
+	hasAPIKey := tg.KeyConfigured || (tg.SavedProfile != nil && tg.SavedProfile.HasKey)
+	hasOAuth := tg.OAuthConfigured || tg.CredentialState == config.CredOfficialOAuth
+	var tags []string
+	if hasAPIKey {
+		tags = append(tags, p.CheckTag("API Key"))
+	}
+	if hasOAuth {
+		tags = append(tags, p.CheckTag(i18n.T("官方登录", "Official Login")))
+	}
+	return strings.Join(tags, "  ")
+}
+
+func formatHomeOverviewLines(p *ui.Printer, targets []engine.TargetStatus) []string {
+	var ready []engine.TargetStatus
+	for _, tg := range targets {
+		if tg.CanLaunch {
+			ready = append(ready, tg)
+		}
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	maxName, maxVer := 0, 0
+	for _, tg := range ready {
+		maxName = max(maxName, ui.DisplayWidth(tg.DisplayName))
+		maxVer = max(maxVer, ui.DisplayWidth(formatMenuVersion(tg.Version)))
+	}
+	lines := make([]string, 0, len(ready))
+	for _, tg := range ready {
+		namePart := ui.PadRightDisplay(tg.DisplayName, maxName)
+		verStr := formatMenuVersion(tg.Version)
+		authStr := formatAuthCheckTags(p, tg)
+
+		line := p.GreenCheck() + " " + p.BoldText(namePart)
+		switch {
+		case maxVer > 0 && authStr != "":
+			line += "  " + p.DimText(ui.PadRightDisplay(verStr, maxVer)) + "  " + p.DimText("·") + "  " + authStr
+		case verStr != "":
+			line += "  " + p.DimText(verStr)
+		case authStr != "":
+			line += "  " + p.DimText("·") + "  " + authStr
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func printCitizenHomeMenu(ctx context.Context, eng *engine.Engine) []engine.TargetStatus {
+	var targets []engine.TargetStatus
+	if summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{}); err == nil && summary != nil {
+		targets = sortTargetsLikeGUI(summary.Targets)
+	}
+	overview := formatHomeOverviewLines(eng.UI, targets)
+
+	items := make([]ui.MenuItem, 0, len(targets)+1)
+	for i, tg := range targets {
+		badge, badgeSt := i18n.T("未安装", "Not installed"), ui.StatusMuted
+		if tg.CanLaunch {
+			badge, badgeSt = i18n.T("已安装", "Installed"), ui.StatusOK
+		}
+		items = append(items, ui.MenuItem{
+			Key:         strconv.Itoa(i + 1),
+			Title:       tg.DisplayName,
+			Badge:       badge,
+			BadgeStatus: badgeSt,
+		})
+	}
+	items = append(items, ui.MenuItem{
+		Key:         "0",
+		Title:       i18n.T("退出", "Exit"),
+		SpaceBefore: true,
+		Tier:        ui.MenuTierMuted,
+	})
+	eng.UI.MenuWithOverview("agent-onboard", formatMenuVersion(eng.Version), overview, items)
+	return targets
+}
+
+func printCitizenHomeReturnHint(eng *engine.Engine, targets []engine.TargetStatus) {
+	parts := make([]string, 0, len(targets)+1)
+	for i, tg := range targets {
+		parts = append(parts, fmt.Sprintf("%d %s", i+1, tg.DisplayName))
+	}
+	parts = append(parts, "0 "+i18n.T("退出", "Exit"))
+	eng.UI.Info(i18n.Tf(
+		"已返回主菜单（%s）。",
+		"Returned to main menu (%s).",
+		strings.Join(parts, " · "),
 	))
 }
 
 func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 	eng.UI.ClearScreen()
-	printModularMenu(ctx, eng)
+	targets := printCitizenHomeMenu(ctx, eng)
 
 	needRedraw := false
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if needRedraw && eng.UI.CanClearScreen() {
-			eng.UI.ClearScreen()
-			printModularMenu(ctx, eng)
+		if needRedraw {
+			if eng.UI.CanClearScreen() {
+				eng.UI.ClearScreen()
+				targets = printCitizenHomeMenu(ctx, eng)
+			} else {
+				printCitizenHomeReturnHint(eng, targets)
+			}
 			needRedraw = false
 		}
-		ch, err := eng.UI.PromptKey(i18n.T("\n  请选择 [0-5]: ", "\n  Select [0-5]: "), "012345q", false)
+		prompt := i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(targets))
+		ch, err := eng.UI.PromptKey(prompt, allowedDigits(len(targets))+"q", false)
 		if err != nil {
 			return normalizeMenuExitErr(err)
 		}
@@ -173,52 +261,563 @@ func runModularMenu(ctx context.Context, eng *engine.Engine) error {
 			eng.UI.Info(i18n.T("多次输入无效，已退出。", "Too many invalid inputs; exiting."))
 			return nil
 		}
-
-		var (
-			needPause  bool
-			shouldExit bool
-			readErr    error
-			opErr      error
-		)
-		switch ch {
-		case '1':
-			var acted bool
-			acted, readErr, opErr = runMenuInstall(ctx, eng)
-			needPause = acted
-			if readErr == nil && opErr == nil && acted {
-				eng.UI.Info(i18n.T("安装步骤已完成。如需配置接口与密钥，请在主菜单选择 [4] 账号配置。", "Installation finished. Select [4] Account Setup from the main menu to configure your endpoint and key."))
-			}
-		case '2':
-			needPause, readErr, opErr = runMenuUpgrade(ctx, eng)
-		case '3':
-			shouldExit, needPause, readErr, opErr = runMenuUninstall(ctx, eng)
-		case '4':
-			needPause, readErr, opErr = runMenuAccount(ctx, eng)
-		case '5':
-			needPause, readErr, opErr = runMenuInspect(ctx, eng)
-		case '0', 'q':
+		if ch == '0' || ch == 'q' {
 			eng.UI.Info(i18n.T("已退出。", "Exited."))
 			return nil
 		}
+
+		idx := int(ch - '0')
+		if idx < 1 || idx > len(targets) {
+			continue
+		}
+		readErr, opErr := runCitizenMenu(ctx, eng, targets[idx-1].TargetID, targets[idx-1].DisplayName)
 		if readErr != nil {
 			return normalizeMenuExitErr(readErr)
 		}
 		if opErr != nil {
 			eng.UI.RenderError(opErr)
-			needPause = true
-		}
-		if shouldExit {
-			return nil
-		}
-		if eng.UI.CanClearScreen() {
-			if needPause {
+			if eng.UI.CanClearScreen() {
 				if pErr := waitReturnToMain(eng.UI); pErr != nil {
 					return normalizeMenuExitErr(pErr)
 				}
 			}
-			needRedraw = true
+		}
+		needRedraw = true
+	}
+}
+
+func waitContinueInCitizen(p *ui.Printer) error {
+	_, err := p.PromptKey(
+		i18n.T("\n  按回车或 [0] 继续...", "\n  Press Enter or [0] to continue..."),
+		"0",
+		true,
+	)
+	return err
+}
+
+func findTargetInSummary(summary *engine.DeviceSummary, targetID string) (engine.TargetStatus, bool) {
+	if summary == nil {
+		return engine.TargetStatus{}, false
+	}
+	for _, tg := range summary.Targets {
+		if tg.TargetID == targetID {
+			return tg, true
+		}
+	}
+	return engine.TargetStatus{}, false
+}
+
+func inspectCitizenWithUpdates(ctx context.Context, eng *engine.Engine, targetID string) (*engine.DeviceSummary, engine.TargetStatus, bool, error) {
+	summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{})
+	if err != nil || summary == nil {
+		return nil, engine.TargetStatus{}, false, err
+	}
+	tg, ok := findTargetInSummary(summary, targetID)
+	if !ok {
+		return summary, engine.TargetStatus{}, false, nil
+	}
+
+	subset := make(map[string]inspect.ComponentStatus)
+	addComp := func(id string) {
+		if c, exists := summary.Components[id]; exists && c.Installed && c.DynamicRemote {
+			subset[id] = c
+		}
+	}
+	addComp(tg.TargetID)
+	for _, d := range tg.RequiredDeps {
+		addComp(d.ID)
+	}
+	for _, d := range tg.RecommendedDeps {
+		addComp(d.ID)
+	}
+	if len(subset) > 0 {
+		updates := eng.CheckComponentUpdatesOnly(ctx, subset, "")
+		inspect.ApplyComponentUpdates(summary, updates)
+		tg, _ = findTargetInSummary(summary, targetID)
+	}
+	return summary, tg, true, nil
+}
+
+func formatVersionArrow(cur, latest string) string {
+	c := formatMenuVersion(cur)
+	if c == "" {
+		c = i18n.T("已安装", "installed")
+	}
+	l := formatMenuVersion(latest)
+	if l == "" {
+		return c
+	}
+	return c + " → " + l
+}
+
+func buildCitizenOverviewRows(p *ui.Printer, summary *engine.DeviceSummary, tg engine.TargetStatus) []ui.CardRow {
+	var rows []ui.CardRow
+
+	mainRow := ui.CardRow{Label: i18n.T("主程序", "Client")}
+	mainComp := summary.Components[tg.TargetID]
+	switch {
+	case !tg.Installed:
+		mainRow.Status = ui.StatusMuted
+		mainRow.Value = i18n.T("未安装", "Not installed")
+	case !tg.CanLaunch:
+		mainRow.Status = ui.StatusWarn
+		mainRow.Value = formatMenuVersion(tg.Version)
+		if mainRow.Value == "" {
+			mainRow.Value = i18n.T("已安装", "Installed")
+		}
+		mainRow.Subtext = i18n.T("缺必装依赖", "Missing required dependency")
+	case tg.UpdateAvailable:
+		mainRow.Status = ui.StatusWarn
+		mainRow.Value = formatVersionArrow(tg.Version, tg.LatestVersion)
+		if !tg.Managed && mainComp.Driver == string(catalog.DriverNpm) {
+			mainRow.Subtext = i18n.T("外部安装，可切换托管版", "External install; switchable to managed")
+		} else if !tg.Managed && mainComp.Driver != string(catalog.DriverMSStore) {
+			mainRow.Subtext = i18n.T("请通过原安装方式更新", "Update via original install method")
 		} else {
-			printModularMenuReturnHint(eng)
+			mainRow.Subtext = i18n.T("可更新", "Update available")
+		}
+	default:
+		mainRow.Status = ui.StatusOK
+		mainRow.Value = formatMenuVersion(tg.Version)
+		if mainRow.Value == "" {
+			mainRow.Value = i18n.T("已安装", "Installed")
+		}
+		if tg.ConfirmedLatest {
+			mainRow.Subtext = i18n.T("已是最新", "Up to date")
+		}
+	}
+	rows = append(rows, mainRow)
+
+	if len(tg.RequiredDeps) > 0 {
+		parts := make([]string, 0, len(tg.RequiredDeps))
+		st := ui.StatusOK
+		for _, d := range tg.RequiredDeps {
+			switch {
+			case !d.Installed:
+				st = ui.StatusMuted
+				if d.MinVersion != "" {
+					parts = append(parts, i18n.Tf("%s 未安装（需 ≥%s）", "%s not installed (requires ≥%s)", d.Name, d.MinVersion))
+				} else {
+					parts = append(parts, i18n.Tf("%s 未安装", "%s not installed", d.Name))
+				}
+			case !d.MeetsMin:
+				st = ui.StatusWarn
+				parts = append(parts, i18n.Tf("%s %s（需 ≥%s）", "%s %s (requires ≥%s)", d.Name, formatMenuVersion(d.Version), d.MinVersion))
+			case d.UpdateAvailable && d.Managed:
+				if st == ui.StatusOK {
+					st = ui.StatusWarn
+				}
+				parts = append(parts, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+			default:
+				ver := formatMenuVersion(d.Version)
+				if ver != "" {
+					parts = append(parts, d.Name+" "+ver)
+				} else {
+					parts = append(parts, d.Name)
+				}
+			}
+		}
+		rows = append(rows, ui.CardRow{
+			Label:  i18n.T("必装依赖", "Required"),
+			Status: st,
+			Value:  strings.Join(parts, "  ·  "),
+		})
+	}
+
+	if authTags := formatAuthCheckTags(p, tg); authTags != "" {
+		rows = append(rows, ui.CardRow{
+			Label:  i18n.T("账号", "Account"),
+			Status: ui.StatusOK,
+			Value:  authTags,
+		})
+	}
+
+	if len(tg.RecommendedDeps) > 0 {
+		parts := make([]string, 0, len(tg.RecommendedDeps))
+		allInstalled, anyUpdate := true, false
+		for _, d := range tg.RecommendedDeps {
+			switch {
+			case !d.Installed:
+				allInstalled = false
+				parts = append(parts, i18n.Tf("%s 未装", "%s not installed", d.Name))
+			case d.UpdateAvailable:
+				anyUpdate = true
+				parts = append(parts, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+			default:
+				parts = append(parts, d.Name+" ✓")
+			}
+		}
+		st := ui.StatusMuted
+		if allInstalled && anyUpdate {
+			st = ui.StatusWarn
+		} else if allInstalled {
+			st = ui.StatusOK
+		}
+		rows = append(rows, ui.CardRow{
+			Label:  i18n.T("推荐依赖", "Recommended"),
+			Status: st,
+			Value:  strings.Join(parts, "  ·  "),
+		})
+	}
+
+	return rows
+}
+
+type citizenPrimaryMode int
+
+const (
+	primaryInstall citizenPrimaryMode = iota
+	primaryUpdate
+	primaryManualOnly
+	primaryUpToDate
+)
+
+type citizenPrimaryAction struct {
+	mode           citizenPrimaryMode
+	item           ui.MenuItem
+	installMain    bool
+	installDepIDs  []string
+	autoUpdateIDs  []string
+	externalNpmIDs []string
+	manualNotices  []string
+}
+
+func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatus) citizenPrimaryAction {
+	act := citizenPrimaryAction{item: ui.MenuItem{Key: "1"}}
+	mainComp := summary.Components[tg.TargetID]
+
+	if !tg.CanLaunch {
+		var missingDepIDs, missingDepNames, manualBelowMin []string
+		for _, d := range tg.RequiredDeps {
+			if !d.Installed {
+				missingDepIDs = append(missingDepIDs, d.ID)
+				missingDepNames = append(missingDepNames, d.Name)
+			} else if !d.MeetsMin {
+				if d.Managed {
+					missingDepIDs = append(missingDepIDs, d.ID)
+					missingDepNames = append(missingDepNames, d.Name)
+				} else {
+					manualBelowMin = append(manualBelowMin, i18n.Tf(
+						"已检测到外部 %s %s，低于 %s 要求的最低版本 %s，请先通过原方式升级。",
+						"External %s %s is below the minimum %s required by %s; please upgrade it via its original method.",
+						d.Name, formatMenuVersion(d.Version), tg.DisplayName, d.MinVersion,
+					))
+				}
+			}
+		}
+		if tg.Installed && len(missingDepIDs) == 0 && len(manualBelowMin) > 0 {
+			act.mode = primaryManualOnly
+			act.manualNotices = manualBelowMin
+			act.item.Title = i18n.T("一键安装", "One-Click Install")
+			act.item.Badge = i18n.T("需升级依赖", "Upgrade dep")
+			act.item.BadgeStatus = ui.StatusWarn
+			act.item.Tier = ui.MenuTierMuted
+			act.item.Desc = i18n.T("外部必装依赖版本过低，请先通过原方式升级", "External required dependency is below minimum version")
+			return act
+		}
+		act.mode = primaryInstall
+		act.installMain = !tg.Installed
+		act.installDepIDs = missingDepIDs
+		act.manualNotices = manualBelowMin
+		act.item.Title = i18n.T("一键安装", "One-Click Install")
+		act.item.Tier = ui.MenuTierPrimary
+		switch {
+		case !tg.Installed && len(missingDepNames) > 0:
+			act.item.Desc = i18n.Tf("安装 %s 并补齐 %s", "Install %s and %s", tg.DisplayName, strings.Join(missingDepNames, i18n.T("、", ", ")))
+		case !tg.Installed:
+			act.item.Desc = i18n.Tf("安装 %s", "Install %s", tg.DisplayName)
+		default:
+			act.item.Desc = i18n.Tf("补齐必装依赖：%s", "Install required dependencies: %s", strings.Join(missingDepNames, i18n.T("、", ", ")))
+		}
+		return act
+	}
+
+	var updateLabels []string
+	checkUpdatable := func(id, name string, installed, managed, updateAvail bool, curVer, latestVer string) {
+		c := summary.Components[id]
+		if !installed || !updateAvail || c.UpdateFailed {
+			return
+		}
+		switch {
+		case managed || c.Driver == string(catalog.DriverMSStore):
+			act.autoUpdateIDs = append(act.autoUpdateIDs, id)
+			updateLabels = append(updateLabels, name+" "+formatVersionArrow(curVer, latestVer))
+		case c.Driver == string(catalog.DriverNpm):
+			act.externalNpmIDs = append(act.externalNpmIDs, id)
+			updateLabels = append(updateLabels, name+" "+formatVersionArrow(curVer, latestVer))
+		default:
+			act.manualNotices = append(act.manualNotices, i18n.Tf(
+				"%s 有新版 %s，请通过原安装方式更新。",
+				"%s %s is available. Update it using the original installation method.",
+				name, formatMenuVersion(latestVer),
+			))
+		}
+	}
+	for _, d := range tg.RequiredDeps {
+		checkUpdatable(d.ID, d.Name, d.Installed, d.Managed, d.UpdateAvailable, d.Version, d.LatestVersion)
+	}
+	checkUpdatable(tg.TargetID, tg.DisplayName, tg.Installed, tg.Managed, tg.UpdateAvailable, tg.Version, tg.LatestVersion)
+
+	if len(act.autoUpdateIDs) > 0 || len(act.externalNpmIDs) > 0 {
+		act.mode = primaryUpdate
+		act.item.Title = i18n.T("一键更新", "One-Click Update")
+		act.item.Badge = i18n.T("可更新", "Update")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Tier = ui.MenuTierPrimary
+		act.item.Desc = strings.Join(updateLabels, "  ·  ")
+		return act
+	}
+	if len(act.manualNotices) > 0 {
+		act.mode = primaryManualOnly
+		act.item.Title = i18n.T("一键更新", "One-Click Update")
+		act.item.Badge = i18n.T("需手动更新", "Manual update")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Tier = ui.MenuTierMuted
+		act.item.Desc = i18n.T("外部安装组件有新版，请通过原方式更新", "External component has an update; update via original method")
+		return act
+	}
+
+	act.mode = primaryUpToDate
+	act.item.Title = i18n.T("一键安装", "One-Click Install")
+	act.item.Tier = ui.MenuTierMuted
+	if mainComp.UpdateFailed {
+		act.item.Badge = i18n.T("已安装", "Installed")
+	} else {
+		act.item.Badge = i18n.T("已最新", "Up to date")
+	}
+	return act
+}
+
+type citizenRecMode int
+
+const (
+	recInstall citizenRecMode = iota
+	recUpdate
+	recManualOnly
+	recUpToDate
+)
+
+type citizenRecAction struct {
+	visible       bool
+	mode          citizenRecMode
+	item          ui.MenuItem
+	targetIDs     []string
+	manualNotices []string
+}
+
+func evaluateCitizenRec(summary *engine.DeviceSummary, tg engine.TargetStatus) citizenRecAction {
+	if len(tg.RecommendedDeps) == 0 {
+		return citizenRecAction{}
+	}
+	act := citizenRecAction{visible: true, item: ui.MenuItem{Key: "2"}}
+	var missingIDs, missingNames []string
+	var updateIDs, updateLabels, manualNotices []string
+	for _, d := range tg.RecommendedDeps {
+		if !d.Installed {
+			missingIDs = append(missingIDs, d.ID)
+			missingNames = append(missingNames, d.Name)
+			continue
+		}
+		c := summary.Components[d.ID]
+		if !d.UpdateAvailable || c.UpdateFailed {
+			continue
+		}
+		if d.Managed || c.Driver == string(catalog.DriverMSStore) {
+			updateIDs = append(updateIDs, d.ID)
+			updateLabels = append(updateLabels, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+		} else {
+			manualNotices = append(manualNotices, i18n.Tf(
+				"%s 有新版 %s，请通过原安装方式更新。",
+				"%s %s is available. Update it using the original installation method.",
+				d.Name, formatMenuVersion(d.LatestVersion),
+			))
+		}
+	}
+
+	if len(missingIDs) > 0 {
+		act.mode = recInstall
+		act.targetIDs = missingIDs
+		act.item.Title = i18n.T("安装推荐依赖", "Install Recommended Deps")
+		act.item.Desc = i18n.Tf("补装 %s", "Install %s", strings.Join(missingNames, i18n.T("、", ", ")))
+		return act
+	}
+	if len(updateIDs) > 0 {
+		act.mode = recUpdate
+		act.targetIDs = updateIDs
+		act.manualNotices = manualNotices
+		act.item.Title = i18n.T("更新推荐依赖", "Update Recommended Deps")
+		act.item.Badge = i18n.T("可更新", "Update")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Desc = strings.Join(updateLabels, "  ·  ")
+		return act
+	}
+	if len(manualNotices) > 0 {
+		act.mode = recManualOnly
+		act.manualNotices = manualNotices
+		act.item.Title = i18n.T("更新推荐依赖", "Update Recommended Deps")
+		act.item.Badge = i18n.T("需手动更新", "Manual update")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Tier = ui.MenuTierMuted
+		act.item.Desc = i18n.T("外部推荐依赖有新版，请通过原方式更新", "External recommended deps have updates; update via original method")
+		return act
+	}
+
+	act.mode = recUpToDate
+	act.item.Title = i18n.T("安装推荐依赖", "Install Recommended Deps")
+	act.item.Badge = i18n.T("已最新", "Up to date")
+	act.item.Tier = ui.MenuTierMuted
+	return act
+}
+
+func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus, act citizenPrimaryAction) (readErr error, opErr error) {
+	switch act.mode {
+	case primaryUpToDate:
+		eng.UI.OK(i18n.T("主程序及必装依赖均已是最新版本。", "Client and required dependencies are already up to date."))
+		return nil, nil
+	case primaryManualOnly:
+		for _, msg := range act.manualNotices {
+			eng.UI.Warn(msg)
+		}
+		return nil, nil
+	case primaryInstall:
+		if act.installMain {
+			res, err := eng.RunInstallWithDependencies(ctx, tg.TargetID)
+			renderInstallResults(eng, res)
+			return nil, err
+		}
+		if len(act.installDepIDs) > 0 {
+			res, err := eng.RunInstallComponents(ctx, act.installDepIDs)
+			renderInstallResults(eng, res)
+			return nil, err
+		}
+		return nil, nil
+	case primaryUpdate:
+		var firstErr error
+		if len(act.autoUpdateIDs) > 0 {
+			res, err := eng.RunInstallComponents(ctx, act.autoUpdateIDs)
+			renderInstallResults(eng, res)
+			if err != nil {
+				firstErr = err
+			}
+		}
+		for _, id := range act.externalNpmIDs {
+			c := summary.Components[id]
+			ok, confirmErr := eng.UI.Confirm(i18n.Tf(
+				"%s 无法确认可原地更新。是否保留原版并另装托管版后切换？(y/N): ",
+				"%s cannot be confirmed for in-place updating. Keep the original and install a managed copy, then switch? (y/N): ",
+				c.Name,
+			))
+			if confirmErr != nil {
+				return confirmErr, firstErr
+			}
+			if !ok {
+				continue
+			}
+			res, err := eng.RunInstallExternalTakeover(ctx, id, c.Location, c.Version)
+			renderInstallResults(eng, res)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		for _, msg := range act.manualNotices {
+			eng.UI.Warn(msg)
+		}
+		return nil, firstErr
+	}
+	return nil, nil
+}
+
+func execCitizenRec(ctx context.Context, eng *engine.Engine, act citizenRecAction) error {
+	switch act.mode {
+	case recUpToDate:
+		eng.UI.OK(i18n.T("所有推荐依赖均已安装且为最新版本。", "All recommended dependencies are already installed and up to date."))
+		return nil
+	case recManualOnly:
+		for _, msg := range act.manualNotices {
+			eng.UI.Warn(msg)
+		}
+		return nil
+	case recInstall, recUpdate:
+		res, err := eng.RunInstallComponents(ctx, act.targetIDs)
+		renderInstallResults(eng, res)
+		for _, msg := range act.manualNotices {
+			eng.UI.Warn(msg)
+		}
+		return err
+	}
+	return nil
+}
+
+func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackName string) (readErr error, opErr error) {
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err(), nil
+		}
+		eng.UI.ClearScreen()
+		eng.UI.Muted(i18n.Tf("正在读取 %s 状态与更新...", "Checking %s status and updates...", fallbackName))
+		summary, tg, found, err := inspectCitizenWithUpdates(ctx, eng, targetID)
+		if err != nil {
+			eng.UI.ClearScreen()
+			return nil, err
+		}
+		if !found {
+			eng.UI.ClearScreen()
+			return nil, errors.New(i18n.Tf("未找到目标组件：%s", "target component not found: %s", targetID))
+		}
+		fallbackName = tg.DisplayName
+
+		primary := evaluateCitizenPrimary(summary, tg)
+		rec := evaluateCitizenRec(summary, tg)
+
+		eng.UI.ClearScreen()
+		eng.UI.CardStart("← " + tg.DisplayName)
+		eng.UI.CardRows(buildCitizenOverviewRows(eng.UI, summary, tg))
+		eng.UI.CardLine("")
+
+		items := []ui.MenuItem{primary.item}
+		maxChoice := 1
+		if rec.visible {
+			items = append(items, rec.item)
+			maxChoice = 2
+		}
+		items = append(items, ui.MenuItem{
+			Key:         "0",
+			Title:       i18n.T("返回主菜单", "Back to Main Menu"),
+			SpaceBefore: true,
+			Tier:        ui.MenuTierMuted,
+		})
+		eng.UI.MenuItems(items)
+
+		choice, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", maxChoice), maxChoice)
+		if rErr != nil {
+			return rErr, nil
+		}
+		if choice == 0 {
+			return nil, nil
+		}
+
+		var (
+			execReadErr error
+			execErr     error
+		)
+		switch choice {
+		case 1:
+			execReadErr, execErr = execCitizenPrimary(ctx, eng, summary, tg, primary)
+		case 2:
+			if rec.visible {
+				execErr = execCitizenRec(ctx, eng, rec)
+			}
+		}
+		if execReadErr != nil {
+			return execReadErr, nil
+		}
+		if execErr != nil {
+			eng.UI.RenderError(execErr)
+		}
+		if eng.UI.CanClearScreen() {
+			if pErr := waitContinueInCitizen(eng.UI); pErr != nil {
+				return pErr, nil
+			}
 		}
 	}
 }
