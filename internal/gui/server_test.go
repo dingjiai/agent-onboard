@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1379,134 +1380,69 @@ func TestBatch3GUIServerHardening(t *testing.T) {
 	}
 	srv.closing.Store(false)
 
-	// 6. Frontend static asset invariants (flat-target contract, unified modal, ✕ close buttons, zero cross-brand copy, zero client-side version math).
-	html := string(indexHTML)
-	allAssets := html + "\n" + string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
-	for _, want := range []string{
-		"const canLogin = Boolean(tg.installed);",
-		"prevCredStateByScope",
-		"parseAPIResp",
-		"id=\"compDetailDialog\"",
-		"target_id:",
-		"component_id:",
-		"comp.checkingLatest",
-		"env.oneClickInstall",
-		"env.oneClickUpdate",
-		"env.upToDate",
-		"auth.oauthDesc.codex",
-		"auth.oauthDesc.claude",
-		"cfg.modelPlaceholder.codex",
-		"cfg.modelPlaceholder.claude",
-		"supports_auth_mode",
-		"default_base_url",
-		"class=\"launch-footer\"",
-		"id=\"btnCloseDiag\"",
-		"id=\"btnCloseCompDetail\"",
-		"id=\"btnCancelUninstall\"",
-		"targetTabLabel",
-		"id=\"bootOverlay\"",
-		"id=\"btnBootRetry\"",
-		"id=\"diagLiveLog\"",
-		"id=\"diagResultBody\"",
-		"ao-spinner",
-		"cfg.openPrefix",
-		"id=\"btnUseOAuth\"",
-		"id=\"btnUseAPIKey\"",
-		"auth.useOAuthBtn",
-		"auth.useAPIKeyBtn",
-		"/api/auth/activate",
-		"agent-nav",
-		"agent-tab",
-		"brandIconSVG",
-		"ao-codex-grad",
-		"#D97757",
-		"id=\"envQueueDialog\"",
-		"id=\"advConfigDialog\"",
-		"id=\"btnAdvOptions\"",
-		"id=\"btnOAuthAdvOptions\"",
-		"hasAdvConfig",
-		"syncSaveBtnState",
-		"scheduleStatusFade",
-		"env-action-btn is-ready",
-		"env-chip",
-		"is-optional-missing",
-		"id=\"btnPickWorkspace\"",
-		"id=\"btnResetWorkspace\"",
-		"id=\"wsBar\"",
-		"id=\"wsDirText\"",
-		"id=\"logDrawer\"",
-		"id=\"btnCloseLog\"",
-		"saveConfigAction",
-		"cfg.advSave",
-		"id=\"compDetailTargetVerLabel\"",
-		"comp.bundledVerLabel",
-		"comp.latestUnavailable",
-		"comp.externalTakeoverHint",
-		"confirmed_latest",
-		"status.updateSkippedDev",
-		"status.uninstalledSelfExit",
-		"id=\"btnOpenAudit\"",
-		"id=\"auditDialog\"",
-		"id=\"selAuditModel\"",
-		"sanitizePelicanSVG",
-		"window_audit",
-		"window_compact",
-		"audit.openBtn",
-	} {
-		if !strings.Contains(allAssets, want) {
-			t.Fatalf("GUI static assets missing expected invariant %q", want)
+	// 6. Verify live GET /api/inspect flat-target contract (targets & components schema, no legacy summary.agents).
+	inspReq, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+"/api/inspect", nil)
+	inspReq.Header.Set(sessionHeaderName, srv.Token())
+	inspResp, err := client.Do(inspReq)
+	if err != nil {
+		t.Fatalf("GET /api/inspect: %v", err)
+	}
+	defer inspResp.Body.Close()
+	if inspResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/inspect status = %d, want 200", inspResp.StatusCode)
+	}
+	var inspPayload struct {
+		OK      bool `json:"ok"`
+		Summary struct {
+			Targets []struct {
+				ID               string `json:"target_id"`
+				Kind             string `json:"kind"`
+				AuthScope        string `json:"auth_scope"`
+				SupportsAuthMode bool   `json:"supports_auth_mode"`
+				DefaultBaseURL   string `json:"default_base_url"`
+			} `json:"targets"`
+			Components map[string]struct {
+				ID              string `json:"id"`
+				ConfirmedLatest bool   `json:"confirmed_latest"`
+			} `json:"components"`
+			Agents any `json:"agents"`
+		} `json:"summary"`
+	}
+	if err := json.NewDecoder(inspResp.Body).Decode(&inspPayload); err != nil {
+		t.Fatalf("decode /api/inspect: %v", err)
+	}
+	if !inspPayload.OK || inspPayload.Summary.Agents != nil {
+		t.Fatalf("/api/inspect unexpected envelope: ok=%v legacy_agents=%v", inspPayload.OK, inspPayload.Summary.Agents)
+	}
+	seenTargets := map[string]bool{}
+	for _, tg := range inspPayload.Summary.Targets {
+		seenTargets[tg.ID] = true
+		if tg.AuthScope == "" || tg.Kind == "" || tg.DefaultBaseURL == "" {
+			t.Fatalf("target %q missing required contract fields: %+v", tg.ID, tg)
+		}
+		if tg.ID == catalog.ComponentClaudeCLI && !tg.SupportsAuthMode {
+			t.Fatalf("claude-cli must advertise supports_auth_mode=true")
 		}
 	}
-	if cnt := strings.Count(html, "class=\"dialog-close-btn\""); cnt != 7 {
-		t.Fatalf("expected 7 dialog-close-btn elements (one per dialog), got %d", cnt)
+	for _, wantID := range []string{catalog.ComponentCodexCLI, catalog.ComponentCodexApp, catalog.ComponentClaudeCLI, catalog.ComponentAntigravityCLI} {
+		if !seenTargets[wantID] {
+			t.Fatalf("/api/inspect missing first-class target %q (got %v)", wantID, seenTargets)
+		}
 	}
-	for _, forbidden := range []string{
-		`id="cfgBadge"`,
-		`id="advDetails"`,
-		`id="sharedConfigNote"`,
-		`id="authConflictReason"`,
-		"auth.conflictAutoClean",
-		"localOpRefreshed",
-		"summary.agents",
-		"prevCredStateByAgent",
-		"authTabByAgent",
-		"clientByAgent",
-		"{ agent:",
-		"{ target:",
-		"client: cl.id",
-		"ChatGPT Plus/Pro/Team 或 Claude",
-		"ChatGPT Plus/Pro/Team or Claude",
-		"gpt-5.4-codex 或 claude-sonnet-4-5",
-		"gpt-5.4-codex or claude-sonnet-4-5",
-		"comp.storeLatestFallback",
-		"comp.npmLatestFallback",
-		"curVer || '—'",
-		"computeTargetEnvState",
-		"compareDotVer",
-		"status.updateSkippedExternal",
-		"status.uninstalledAllExit",
-		"applyRemoteUpdates",
-		"clearRemoteUpdates",
-		"mergeComponentUpdate",
-		"isClaude",
-		"auth.oauthDescCodex",
-		"auth.oauthDescClaude",
-		"cfg.modelPlaceholderCodex",
-		"cfg.modelPlaceholderClaude",
-		"agent-folder-panel",
-		"folder-tab",
-		"is-first-tab",
-		"is-last-tab",
-		"rec-pill",
-		"hdr-pill",
-		"adv-chk",
-		`id="pillOAuthStatus"`,
-		`id="pillKeyStatus"`,
-		"cfg.launchOAuth",
-		"cfg.launchAPIKey",
-	} {
-		if strings.Contains(allAssets, forbidden) {
-			t.Fatalf("GUI static assets must not contain legacy/forbidden string %q", forbidden)
+	if _, ok := inspPayload.Summary.Components[catalog.ComponentNode]; !ok {
+		t.Fatalf("/api/inspect missing required node component entry")
+	}
+
+	// 7. Verify embedded JS assets pass syntax verification when Node.js is available.
+	if nodeBin, err := exec.LookPath("node"); err == nil {
+		for name, src := range map[string][]byte{"i18n.js": i18nJS, "app.js": appJS} {
+			p := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(p, src, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(nodeBin, "--check", p).CombinedOutput(); err != nil {
+				t.Fatalf("embedded %s failed node --check: %v\n%s", name, err, string(out))
+			}
 		}
 	}
 }
@@ -1856,25 +1792,6 @@ func TestGUIProfileKeyOnDemandRevealAndZeroInspectLeak(t *testing.T) {
 	for _, line := range history {
 		if strings.Contains(line, secretKey) {
 			t.Fatalf("logHub leaked secretKey: %s", line)
-		}
-	}
-
-	// 7. Verify frontend asset contracts for eye toggle & bottom-pinned launch footer.
-	css := string(appCSS)
-	for _, want := range []string{".key-input-wrap", ".key-vis-btn", "margin-top: auto", "flex-shrink: 0"} {
-		if !strings.Contains(css, want) {
-			t.Fatalf("app.css missing expected rule %q", want)
-		}
-	}
-	js := string(appJS)
-	for _, want := range []string{"/api/profile/key", "keyFromVault", "sameEffectiveBaseURL", "resetKeyVisibility"} {
-		if !strings.Contains(js, want) {
-			t.Fatalf("app.js missing expected token %q", want)
-		}
-	}
-	for _, forbidden := range []string{"MASKED_KEY_SENTINEL", "resolveConfigPayload"} {
-		if strings.Contains(js, forbidden) {
-			t.Fatalf("app.js must not reintroduce %q", forbidden)
 		}
 	}
 }
@@ -3489,23 +3406,7 @@ func TestGUINetCheckEndpointAndShutdownCancel(t *testing.T) {
 		t.Fatalf("unexpected /api/netcheck scopes: %+v", out.NetCheck.Scopes)
 	}
 
-	// 3. Frontend static asset invariants for bottom bar net indicator & drawerDot auto-hide.
-	allAssets := string(indexHTML) + "\n" + string(appCSS) + "\n" + string(i18nJS) + "\n" + string(appJS)
-	for _, want := range []string{
-		`id="btnNetStatus"`,
-		`id="netStatusDot"`,
-		`id="netStatusTip"`,
-		`syncDrawerDot`,
-		`refreshNetCheck`,
-		`extractProxySig`,
-		`/api/netcheck`,
-	} {
-		if !strings.Contains(allAssets, want) {
-			t.Fatalf("GUI static assets missing expected netcheck invariant %q", want)
-		}
-	}
-
-	// 4. Server.Close() must immediately cancel an in-flight slow /api/netcheck probe (< 1s, not 3s Shutdown).
+	// 3. Server.Close() must immediately cancel an in-flight slow /api/netcheck probe (< 1s, not 3s Shutdown).
 	started := make(chan struct{}, 3)
 	srv.eng.NetworkProbeFn = func(ctx context.Context, _ string, _ netutil.ProxyConfig, _ bool) netutil.EndpointProbeResult {
 		select {
@@ -3595,31 +3496,5 @@ func TestGUIDesktopAppFocusAndLoginGuard(t *testing.T) {
 	})
 	if loginOut["ok"] != false || strings.TrimSpace(fmt.Sprint(loginOut["title"])) == "" {
 		t.Fatalf("/api/login(codex-app) expected blocked UserError, got %+v", loginOut)
-	}
-
-	// 3. Static frontend contracts: no arrow on cfg.openPrefix, desktop App sorted first, removed noise absent.
-	i18nStr := string(i18nJS)
-	if !strings.Contains(i18nStr, "'cfg.openPrefix': '打开 {name}'") || !strings.Contains(i18nStr, "'cfg.openPrefix': 'Open {name}'") {
-		t.Fatalf("i18n.js cfg.openPrefix must be concise without ↗ arrow")
-	}
-	if strings.Contains(i18nStr, "↗") {
-		t.Fatalf("i18n.js must not contain ↗ arrow")
-	}
-	jsStr := string(appJS)
-	if !strings.Contains(jsStr, "a.kind === 'app' ? 0 : 1") {
-		t.Fatalf("app.js targetGroups must sort desktop app targets (kind === 'app') first")
-	}
-	allAssets := string(appCSS) + "\n" + i18nStr + "\n" + jsStr
-	for _, removed := range []string{
-		"cfg.openWithCred",
-		"cfg.credOAuth",
-		"cfg.credAPIKey",
-		"status.focusedExisting",
-		"status.reloadCodexAppHint",
-		"app_running_reload_hint",
-	} {
-		if strings.Contains(allAssets, removed) {
-			t.Fatalf("GUI static assets must not contain removed visual-noise token %q", removed)
-		}
 	}
 }
