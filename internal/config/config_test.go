@@ -434,4 +434,49 @@ func TestPresetControlsFormatParseReflectAndExplicitSync(t *testing.T) {
 	if _, exists := doc["feedbackSurveyRate"]; exists {
 		t.Fatalf("expected explicitly disabled switch key deleted, got %#v", doc["feedbackSurveyRate"])
 	}
+
+	// 5. DefaultOff & DefaultLocalePrefix + json.Number matching.
+	optRules := []DefaultRule{
+		{
+			Key:                 "language",
+			Control:             PresetControlText,
+			FileKey:             "settings.json",
+			Path:                []string{"language"},
+			Value:               "简体中文",
+			DefaultLocalePrefix: "zh",
+		},
+		{
+			Key:        "showThinking",
+			Control:    PresetControlSwitch,
+			DefaultOff: true,
+			FileKey:    "settings.json",
+			Path:       []string{"showThinking"},
+			Value:      true,
+		},
+		{
+			Key:     "survey",
+			Control: PresetControlSwitch,
+			FileKey: "settings.json",
+			Path:    []string{"feedbackSurveyRate"},
+			Value:   0,
+		},
+	}
+	parsedJSON, err := ParseJSONObject([]byte(`{"feedbackSurveyRate": 0}`), "settings.json")
+	if err != nil {
+		t.Fatalf("ParseJSONObject: %v", err)
+	}
+	zhItems := BuildPresetItemsWithDocs(optRules, "windows", "zh-CN", nil, map[string]map[string]any{"settings.json": parsedJSON})
+	if zhItems[0].DefaultValue != "简体中文" || zhItems[0].Value != "简体中文" || !zhItems[0].DefaultOn {
+		t.Fatalf("expected zh-CN language default '简体中文', got %+v", zhItems[0])
+	}
+	if zhItems[1].DefaultOn || zhItems[1].Enabled {
+		t.Fatalf("expected DefaultOff rule disabled by default, got %+v", zhItems[1])
+	}
+	if !zhItems[2].Enabled {
+		t.Fatalf("expected json.Number(0) on disk to match int(0) switch rule, got %+v", zhItems[2])
+	}
+	enItems := BuildPresetItemsWithDocs(optRules, "windows", "en", nil, nil)
+	if enItems[0].DefaultOn || enItems[0].DefaultValue != "" || enItems[0].Value != "" {
+		t.Fatalf("expected en locale language default empty, got %+v", enItems[0])
+	}
 }

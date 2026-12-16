@@ -39,6 +39,7 @@
     dirty: false,
     keyRevealed: false,
     keyFromVault: false,
+    keyMaskedSaved: false,
     advMode: 'apikey',
     activeModelSlot: 'inpModel',
     loadedBaseURL: '',
@@ -107,6 +108,7 @@
   };
 
   let keyFetchPending = false;
+  const SAVED_KEY_MASK = '****************';
   const EYE_OPEN_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
   const EYE_OFF_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
 
@@ -123,10 +125,18 @@
       btn.disabled = state.busy || keyFetchPending;
     }
   };
-  const resetKeyVisibility = (clearIfVault = true) => {
+  const resetKeyVisibility = (clearIfVault = true, restoreSavedMask = false) => {
     const inp = $('inpAPIKey');
-    if (clearIfVault && state.keyFromVault && inp) {
-      inp.value = '';
+    if (inp) {
+      if (restoreSavedMask) {
+        inp.value = SAVED_KEY_MASK;
+        state.keyMaskedSaved = true;
+      } else if (clearIfVault && (state.keyFromVault || state.keyMaskedSaved)) {
+        inp.value = '';
+        state.keyMaskedSaved = false;
+      }
+    } else {
+      state.keyMaskedSaved = false;
     }
     state.keyRevealed = false;
     state.keyFromVault = false;
@@ -135,7 +145,16 @@
   updateKeyVisUI();
 
   const setView = (v) => {
-    if (v !== 'main') resetKeyVisibility(true);
+    if (v !== 'main' && (state.keyFromVault || state.keyRevealed)) {
+      const tg = currentTargetObj();
+      const hasKey = Boolean(tg?.key_configured) || Boolean(tg?.saved_profile?.has_key);
+      if (state.keyFromVault) {
+        resetKeyVisibility(true, hasKey && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg));
+      } else {
+        state.keyRevealed = false;
+        updateKeyVisUI();
+      }
+    }
     state.view = v;
     $('mainView').hidden = v !== 'main';
     $('maintView').hidden = v !== 'maint';
@@ -704,8 +723,7 @@
       state.loadedBaseURL = nextBaseURL;
       state.slotsTouched = false;
       if (!keepVaultReveal) {
-        resetKeyVisibility(true);
-        $('inpAPIKey').value = '';
+        resetKeyVisibility(true, hasAPIKey);
       }
       $('inpModel').value = cfgSrc.model || '';
       $('inpOpusModel').value = supportsModelSlots ? (cfgSrc.opus_model || '') : '';
@@ -718,11 +736,9 @@
     }
     updateKeyVisUI();
     updateAdvButton(tg);
-    $('inpAPIKey').placeholder = hasAPIKey
-      ? t('cfg.apiKeyConfiguredPlaceholder')
-      : t('cfg.apiKeyPlaceholder');
+    $('inpAPIKey').placeholder = '';
     $('inpBaseURL').placeholder = tg.default_base_url || '';
-    $('inpModel').placeholder = tOrEmpty('cfg.modelPlaceholder.' + gid);
+    $('inpModel').placeholder = '';
     updateLaunchButton(tg);
   };
 
@@ -1663,8 +1679,8 @@
     if (!el) return;
     const isSubSlot = SUB_MODEL_SLOT_IDS.includes(id);
     const onMod = () => {
-      if (id === 'inpBaseURL' && state.keyFromVault && !sameEffectiveBaseURL(state.loadedBaseURL, el.value, currentTargetObj())) {
-        resetKeyVisibility(true);
+      if (id === 'inpBaseURL' && (state.keyFromVault || state.keyMaskedSaved) && !sameEffectiveBaseURL(state.loadedBaseURL, el.value, currentTargetObj())) {
+        resetKeyVisibility(true, false);
       }
       if (isSubSlot) state.slotsTouched = true;
       state.dirty = true;
@@ -1688,11 +1704,31 @@
 
   const keyInp = $('inpAPIKey');
   const onKeyInput = () => {
+    state.keyMaskedSaved = false;
     state.keyFromVault = false;
     state.dirty = true;
     updateAdvButton();
     updateLaunchButton();
   };
+  keyInp.addEventListener('focus', () => {
+    if (state.keyMaskedSaved) keyInp.select();
+  });
+  keyInp.addEventListener('mouseup', (e) => {
+    if (state.keyMaskedSaved) e.preventDefault();
+  });
+  keyInp.addEventListener('keydown', (e) => {
+    if (!state.keyMaskedSaved) return;
+    if (e.key === 'Backspace' || e.key === 'Delete' || (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+      keyInp.value = '';
+      state.keyMaskedSaved = false;
+    }
+  });
+  keyInp.addEventListener('paste', () => {
+    if (state.keyMaskedSaved) {
+      keyInp.value = '';
+      state.keyMaskedSaved = false;
+    }
+  });
   keyInp.addEventListener('input', onKeyInput);
   keyInp.addEventListener('change', onKeyInput);
 
@@ -1700,28 +1736,30 @@
     if (state.busy || keyFetchPending) return;
     const tg = currentTargetObj();
     if (!tg) return;
+    const hasAPIKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile && tg.saved_profile.has_key);
     if (state.keyRevealed) {
       if (state.keyFromVault) {
-        resetKeyVisibility(true);
+        const keepMask = hasAPIKey && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg);
+        resetKeyVisibility(true, keepMask);
       } else {
         state.keyRevealed = false;
         updateKeyVisUI();
       }
       return;
     }
-    const hasAPIKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile && tg.saved_profile.has_key);
-    if (hasAPIKey && keyInp.value === '' && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg)) {
+    if (hasAPIKey && (state.keyMaskedSaved || keyInp.value === '') && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg)) {
       const reqScope = scopeOf(tg);
       const reqTargetId = tg.target_id;
       keyFetchPending = true;
       updateKeyVisUI();
       try {
         const res = await apiPost('/api/profile/key', { target_id: reqTargetId });
-        if (state.busy || state.view !== 'main' || scopeOf(currentTargetObj()) !== reqScope || keyInp.value !== '' || !sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, currentTargetObj())) {
+        if (state.busy || state.view !== 'main' || scopeOf(currentTargetObj()) !== reqScope || (!state.keyMaskedSaved && keyInp.value !== '') || !sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, currentTargetObj())) {
           return;
         }
         if (res.ok && res.found && res.api_key) {
           keyInp.value = res.api_key;
+          state.keyMaskedSaved = false;
           state.keyFromVault = true;
           state.keyRevealed = true;
           updateKeyVisUI();
@@ -1890,7 +1928,7 @@
     const payload = {
       target_id: tg.target_id,
       base_url: $('inpBaseURL').value.trim(),
-      api_key: state.keyFromVault ? '' : $('inpAPIKey').value.trim(),
+      api_key: (state.keyFromVault || state.keyMaskedSaved) ? '' : $('inpAPIKey').value.trim(),
       model: $('inpModel').value.trim(),
     };
     if (gid === 'claude') {

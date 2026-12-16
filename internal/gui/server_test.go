@@ -2978,8 +2978,8 @@ func TestGUIClaudeModelSlotsRoundTrip(t *testing.T) {
 	if tg.SavedProfile == nil || tg.SavedProfile.HaikuModel != "glm-4-flash" {
 		t.Fatalf("inspect claude saved_profile mismatch: %+v", tg.SavedProfile)
 	}
-	if len(tg.Presets) != 6 {
-		t.Fatalf("expected 6 Claude presets in /api/inspect, got %d", len(tg.Presets))
+	if len(tg.Presets) != 10 {
+		t.Fatalf("expected 10 Claude presets in /api/inspect, got %d", len(tg.Presets))
 	}
 }
 

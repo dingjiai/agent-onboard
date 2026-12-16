@@ -81,21 +81,27 @@ func TestCodexCLIAndAppHaveSeparatePresetManifestsAndDiskReflection(t *testing.T
 
 	cliItems := cliW.PresetItems("windows", "zh-CN", nil)
 	appItems := appW.PresetItems("windows", "zh-CN", nil)
-	if len(cliItems) != 4 {
-		t.Fatalf("expected 4 codex-cli presets on windows, got %d", len(cliItems))
+	if len(cliItems) != 8 {
+		t.Fatalf("expected 8 codex-cli presets on windows, got %d", len(cliItems))
 	}
-	if len(appItems) != 2 {
-		t.Fatalf("expected 2 codex-app presets on windows (no CLI-only rules), got %d", len(appItems))
+	if len(appItems) != 5 {
+		t.Fatalf("expected 5 codex-app presets on windows (no CLI-only rules), got %d", len(appItems))
 	}
 	for _, it := range appItems {
-		if it.Key == "projects.trust" || it.Key == "notice.hide_world_writable_warning" {
+		if it.Key == "projects.trust" || it.Key == "notice.hide_world_writable_warning" || it.Key == "file_opener" {
 			t.Fatalf("codex-app preset list must not include CLI-only key %q", it.Key)
+		}
+		if it.Key == "model_reasoning_effort" {
+			t.Fatalf("codex-app must not include model_reasoning_effort")
 		}
 		if it.Control == config.PresetControlSelect && len(it.Options) > config.MaxSelectPresetOptions {
 			t.Fatalf("select preset %q exceeds MaxSelectPresetOptions (%d)", it.Key, len(it.Options))
 		}
 	}
 	for _, it := range cliItems {
+		if it.Key == "model_reasoning_effort" {
+			t.Fatalf("codex-cli must not include model_reasoning_effort")
+		}
 		if it.Control == config.PresetControlSelect && len(it.Options) > config.MaxSelectPresetOptions {
 			t.Fatalf("select preset %q exceeds MaxSelectPresetOptions (%d)", it.Key, len(it.Options))
 		}

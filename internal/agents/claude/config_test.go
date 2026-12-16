@@ -362,14 +362,31 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	w := NewClaudeWriter(home)
 	w.StatePath = statePath
 
-	// DefaultRules now has 6 presets (autoCompactWindow and language removed).
+	// DefaultRules has 10 curated presets (9 default/locale-gated + 1 default-off permissions.defaultMode).
 	items := w.PresetItems("windows", "zh-CN", nil)
-	if len(items) != 6 {
-		t.Fatalf("expected 6 Claude presets, got %d", len(items))
+	if len(items) != 10 {
+		t.Fatalf("expected 10 Claude presets, got %d", len(items))
 	}
+	byKey := map[string]config.PresetItem{}
 	for _, it := range items {
-		if it.Key == "language" || it.Key == "autoCompactWindow" {
+		if it.Key == "autoCompactWindow" {
 			t.Fatalf("removed preset %q must not appear in DefaultRules", it.Key)
+		}
+		byKey[it.Key] = it
+	}
+	if byKey["language"].Value != "简体中文" || !byKey["language"].DefaultOn {
+		t.Fatalf("expected zh-CN language default '简体中文', got %+v", byKey["language"])
+	}
+	if byKey["permissions.defaultMode"].DefaultOn || byKey["permissions.defaultMode"].Value != "" {
+		t.Fatalf("expected permissions.defaultMode default-off, got %+v", byKey["permissions.defaultMode"])
+	}
+	if len(byKey["theme"].Options) != 7 {
+		t.Fatalf("expected 7 official Claude theme options, got %d", len(byKey["theme"].Options))
+	}
+	enItems := w.PresetItems("windows", "en", nil)
+	for _, it := range enItems {
+		if it.Key == "language" && (it.DefaultOn || it.Value != "") {
+			t.Fatalf("expected en locale language unset by default, got %+v", it)
 		}
 	}
 
@@ -391,6 +408,12 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	setObj, _ := config.ParseJSONObject(rawSet, settingsFileName)
 	if setObj["showThinkingSummaries"] != false {
 		t.Fatalf("expected user showThinkingSummaries=false preserved, got %v", setObj["showThinkingSummaries"])
+	}
+	if v, ok, _ := config.GetMapPath(setObj, []string{"attribution", "commit"}); !ok || v != "" {
+		t.Fatalf("expected attribution.commit=\"\" applied by default, got (%#v, %v)", v, ok)
+	}
+	if _, ok, _ := config.GetMapPath(setObj, []string{"permissions", "defaultMode"}); ok {
+		t.Fatalf("DefaultOff permissions.defaultMode must not be written by default: %+v", setObj)
 	}
 
 	// Uncheck showThinkingSummaries and feedbackSurveyRate: user setting stays, managed feedbackSurveyRate is retracted.

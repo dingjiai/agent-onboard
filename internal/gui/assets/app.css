@@ -130,6 +130,7 @@ input, textarea, [data-allow-copy] { user-select: text; }
 .dialog-std-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
 /* Compact single-line preset list & hover tooltip */
 .preset-section { display: flex; flex-direction: column; gap: 5px; }
+#advAPIKeyFields:not([hidden]) + .preset-section { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--border); }
 .preset-section-title { font-size: 12px; font-family: Consolas, "Cascadia Mono", monospace; }
 .preset-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); }
 .preset-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 29px; padding: 3px 8px; border-bottom: 1px solid var(--border); transition: background .1s; }
@@ -210,8 +211,9 @@ html[lang="en"] .env-k { min-width: 78px; }
 .net-tip-val.warn { color: #b45309; }
 .net-tip-val.err { color: var(--destructive); }
 .net-tip-foot { font-size: 10px; color: var(--muted-foreground); padding-top: 5px; margin-top: 5px; border-top: 1px solid var(--border); }
-.log-toggle-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; cursor: pointer; flex-shrink: 0; }
-.log-toggle-btn.icon-action-btn { width: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.log-toggle-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+.log-toggle-btn.icon-action-btn { width: 22px; padding: 0; }
+.log-toggle-btn.icon-action-btn svg { display: block; transform: translateY(1px); }
 .log-toggle-btn:hover:not(:disabled), .log-toggle-btn.is-active { background: var(--accent); color: var(--foreground); font-weight: 500; }
 .log-toggle-btn:disabled { opacity: .45; cursor: default; }
 .status-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }

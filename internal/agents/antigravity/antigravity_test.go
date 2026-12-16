@@ -416,11 +416,20 @@ func TestAntigravityPresetControlsAndDiskReflection(t *testing.T) {
 		t.Fatalf("ApplyPresets: %v", err)
 	}
 	items := w.PresetItems("windows", "zh-CN", nil)
+	if len(items) != 8 {
+		t.Fatalf("expected 8 Antigravity presets, got %d", len(items))
+	}
 	byKey := map[string]config.PresetItem{}
 	for _, it := range items {
 		byKey[it.Key] = it
 	}
 	if byKey["usageIndicators"].Control != config.PresetControlText || byKey["usageIndicators"].Value != "context, reset" {
 		t.Fatalf("expected usageIndicators reflected as 'context, reset', got %+v", byKey["usageIndicators"])
+	}
+	if byKey["colorScheme"].Control != config.PresetControlSelect || len(byKey["colorScheme"].Options) != 9 || byKey["colorScheme"].DefaultValue != "adaptive" {
+		t.Fatalf("unexpected colorScheme preset: %+v", byKey["colorScheme"])
+	}
+	if byKey["showThinking"].DefaultOn || byKey["showThinking"].Enabled {
+		t.Fatalf("expected showThinking default-off and not written automatically: %+v", byKey["showThinking"])
 	}
 }

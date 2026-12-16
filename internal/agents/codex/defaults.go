@@ -47,21 +47,26 @@ func windowsSandboxRule() config.DefaultRule {
 		Options: []config.PresetOption{
 			{
 				Value:  "unelevated",
-				DescZH: "免管理员权限运行沙箱，日常够用且不会弹管理员提权窗口（推荐）。",
-				DescEN: "Runs sandbox without admin rights; skips UAC elevation prompts (recommended).",
+				DescZH: "免管理员权限运行沙箱，兼容所有 Win10/Win11，不会弹管理员提权窗口（推荐）。",
+				DescEN: "Runs sandbox without admin rights; works on all Win10/11 and skips UAC prompts (recommended).",
 			},
 			{
 				Value:  "elevated",
-				DescZH: "管理员级强隔离沙箱，安全隔离更严格，但初始化时需要管理员授权。",
+				DescZH: "管理员级强隔离沙箱，文件与网络隔离更严格，但首次初始化需要管理员授权。",
 				DescEN: "Stronger admin-level sandbox isolation; requires administrator approval to initialize.",
+			},
+			{
+				Value:  "mxc",
+				DescZH: "Windows 11 新版原生容器沙箱，免管理员且隔离更强（仅支持 Win11 24H2/25H2 新版）。",
+				DescEN: "Windows 11 native execution container sandbox (no admin, stronger isolation; Win11 24H2/25H2+ only).",
 			},
 		},
 		FileKey:      configFileName,
 		Path:         []string{"windows", "sandbox"},
 		Value:        windowsSandboxDefaultVal,
 		ValuePreview: `"unelevated"`,
-		DescZH:       "默认启用 Windows 免管理员沙箱，跳过首启权限选择。",
-		DescEN:       "Enable non-admin Windows sandbox to skip the first-run elevation prompt.",
+		DescZH:       "选择 Windows 沙箱隔离方式；默认启用免管理员沙箱，跳过首启权限选择。",
+		DescEN:       "Choose Windows sandbox mode; defaults to non-admin sandbox to skip the first-run prompt.",
 		Tier:         2,
 		TargetOS:     "windows",
 		ApplyLabel: i18n.T(
@@ -90,6 +95,102 @@ func projectDocFallbackRule() config.DefaultRule {
 		ValuePreview: `["CLAUDE.md", "GEMINI.md"]`,
 		DescZH:       "项目里没有 AGENTS.md 时，自动去读这里填的规则文件（多个用逗号隔开，如 CLAUDE.md, GEMINI.md）。",
 		DescEN:       "Rule files read automatically when AGENTS.md is absent (comma-separated, e.g. CLAUDE.md, GEMINI.md).",
+		Tier:         2,
+	}
+}
+
+func sandboxModeRule() config.DefaultRule {
+	return config.DefaultRule{
+		Key:        "sandbox_mode",
+		DisplayKey: "sandbox_mode",
+		Control:    config.PresetControlSelect,
+		Options: []config.PresetOption{
+			{
+				Value:  "workspace-write",
+				DescZH: "只允许修改当前项目目录内的文件，兼顾实用与安全（默认推荐）。",
+				DescEN: "Allows editing files only inside the current project workspace (recommended).",
+			},
+			{
+				Value:  "read-only",
+				DescZH: "只读模式：只能看代码和提建议，绝不会改你的文件或执行写入命令。",
+				DescEN: "Read-only mode: inspects code and suggests changes without modifying files.",
+			},
+			{
+				Value:  "danger-full-access",
+				DescZH: "关闭沙箱限制，允许访问本机任意文件和网络（高风险，仅建议虚拟机内使用）。",
+				DescEN: "Disables sandbox restrictions with full disk and network access (high risk; VMs only).",
+			},
+		},
+		FileKey:      configFileName,
+		Path:         []string{"sandbox_mode"},
+		Value:        "workspace-write",
+		ValuePreview: `"workspace-write"`,
+		DescZH:       "控制 Codex 能动你电脑上的哪些文件，默认只允许修改当前项目目录，防止误改系统文件。",
+		DescEN:       "Controls filesystem access scope; defaults to current workspace only for safety.",
+		Tier:         2,
+	}
+}
+
+func approvalPolicyRule() config.DefaultRule {
+	return config.DefaultRule{
+		Key:        "approval_policy",
+		DisplayKey: "approval_policy",
+		Control:    config.PresetControlSelect,
+		Options: []config.PresetOption{
+			{
+				Value:  "on-request",
+				DescZH: "安全范围内的操作自动执行，遇到跨目录、联网或敏感操作时再弹窗问你确认（默认推荐）。",
+				DescEN: "Runs safe workspace actions automatically and asks approval for elevated or external actions (recommended).",
+			},
+			{
+				Value:  "never",
+				DescZH: "全程不弹窗询问；超出沙箱权限的操作会被直接拦截（适合自动化场景）。",
+				DescEN: "Never prompts for approval; actions outside sandbox permissions are blocked directly.",
+			},
+		},
+		FileKey:      configFileName,
+		Path:         []string{"approval_policy"},
+		Value:        "on-request",
+		ValuePreview: `"on-request"`,
+		DescZH:       "控制 Codex 执行命令前什么时候停下来向你确认，默认仅在涉及高风险操作时询问。",
+		DescEN:       "Controls when Codex pauses to ask before running commands.",
+		Tier:         2,
+	}
+}
+
+func webSearchRule() config.DefaultRule {
+	return config.DefaultRule{
+		Key:        "web_search",
+		DisplayKey: "web_search",
+		Control:    config.PresetControlSelect,
+		Options: []config.PresetOption{
+			{
+				Value:  "cached",
+				DescZH: "通过官方搜索缓存查资料，速度快且降低网页注入风险（默认推荐）。",
+				DescEN: "Searches via official cached web index; fast with lower prompt-injection risk (recommended).",
+			},
+			{
+				Value:  "live",
+				DescZH: "实时联网搜索最新网页与文档，查新框架报错最准（等同于命令行加 --search）。",
+				DescEN: "Live web search for up-to-date docs and errors (equivalent to --search).",
+			},
+			{
+				Value:  "indexed",
+				DescZH: "仅在搜索索引允许的范围内访问外部网页，兼顾时效与边界控制。",
+				DescEN: "Limits web access to indexed pages for balanced freshness and safety.",
+			},
+			{
+				Value:  "disabled",
+				DescZH: "完全关闭联网搜索功能（适合内网或强隐私要求场景）。",
+				DescEN: "Completely disables web search (ideal for private or offline-first workflows).",
+			},
+		},
+		FileKey:      configFileName,
+		Path:         []string{"web_search"},
+		Value:        "cached",
+		ValuePreview: `"cached"`,
+		DescZH:       "控制 Codex 查资料时的联网搜索方式，默认使用安全的缓存搜索，也可切为实时联网或关闭。",
+		DescEN:       "Controls how Codex searches the web when looking up docs or answers.",
 		Tier:         2,
 	}
 }
@@ -126,6 +227,48 @@ func DefaultRules() []config.DefaultRule {
 			TargetOS:     "windows",
 		},
 		projectDocFallbackRule(),
+		sandboxModeRule(),
+		approvalPolicyRule(),
+		webSearchRule(),
+		{
+			Key:        "file_opener",
+			DisplayKey: "file_opener",
+			Control:    config.PresetControlSelect,
+			Options: []config.PresetOption{
+				{
+					Value:  "vscode",
+					DescZH: "点击终端里的文件路径直接用 VS Code 打开对应行号（默认推荐）。",
+					DescEN: "Open clickable file links in VS Code (recommended).",
+				},
+				{
+					Value:  "cursor",
+					DescZH: "点击终端里的文件路径直接用 Cursor 打开。",
+					DescEN: "Open clickable file links in Cursor.",
+				},
+				{
+					Value:  "windsurf",
+					DescZH: "点击终端里的文件路径直接用 Windsurf 打开。",
+					DescEN: "Open clickable file links in Windsurf.",
+				},
+				{
+					Value:  "vscode-insiders",
+					DescZH: "点击终端里的文件路径直接用 VS Code Insiders 打开。",
+					DescEN: "Open clickable file links in VS Code Insiders.",
+				},
+				{
+					Value:  "none",
+					DescZH: "不生成编辑器跳转链接，按纯文本显示路径。",
+					DescEN: "Disable editor URI links and show plain paths.",
+				},
+			},
+			FileKey:      configFileName,
+			Path:         []string{"file_opener"},
+			Value:        "vscode",
+			ValuePreview: `"vscode"`,
+			DescZH:       "设置在终端里点击 Codex 提到的文件名时，用哪款代码编辑器直接跳转打开。",
+			DescEN:       "Choose which editor opens clickable file links in Codex CLI output.",
+			Tier:         2,
+		},
 	}
 }
 
@@ -134,6 +277,9 @@ func AppDefaultRules() []config.DefaultRule {
 	return []config.DefaultRule{
 		windowsSandboxRule(),
 		projectDocFallbackRule(),
+		sandboxModeRule(),
+		approvalPolicyRule(),
+		webSearchRule(),
 	}
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -43,25 +44,27 @@ type PresetOption struct {
 // DefaultRule declaratively specifies an out-of-box Set-if-Absent default or toggleable preset
 // so PreviewDefaults, Write, ApplyPresets, and GUI advanced options derive from a single table.
 type DefaultRule struct {
-	Key               string
-	DisplayKey        string
-	Control           PresetControl
-	Options           []PresetOption
-	FileKey           string
-	Path              []string
-	Value             any
-	ExtraFields       map[string]any
-	Kind              PresetKind
-	WorkspaceSlash    bool
-	WorkspaceLowerWin bool
-	ValuePreview      string
-	DescZH            string
-	DescEN            string
-	Tier              int
-	TargetOS          string
-	ApplyLabel        string
-	KeptLabel         string
-	WrapUpNote        string
+	Key                 string
+	DisplayKey          string
+	Control             PresetControl
+	Options             []PresetOption
+	FileKey             string
+	Path                []string
+	Value               any
+	ExtraFields         map[string]any
+	Kind                PresetKind
+	WorkspaceSlash      bool
+	WorkspaceLowerWin   bool
+	ValuePreview        string
+	DescZH              string
+	DescEN              string
+	DefaultOff          bool
+	DefaultLocalePrefix string
+	Tier                int
+	TargetOS            string
+	ApplyLabel          string
+	KeptLabel           string
+	WrapUpNote          string
 }
 
 // PresetItem is the secret-free, UI-ready view of a single preset rule.
@@ -151,6 +154,8 @@ func FormatPresetValue(v any) string {
 		return strconv.FormatInt(int64(x), 10)
 	case uint64:
 		return strconv.FormatUint(x, 10)
+	case json.Number:
+		return x.String()
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	default:
@@ -237,6 +242,9 @@ func toFloat64(v any) (float64, bool) {
 		return float64(x), true
 	case uint64:
 		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
 	case float64:
 		return x, true
 	case float32:
@@ -306,8 +314,14 @@ func (r DefaultRule) AppliesToOS(targetOS string) bool {
 	return strings.EqualFold(want, strings.TrimSpace(targetOS))
 }
 
-// DefaultPresetEnabled reports whether r is checked by default for locale.
+// DefaultPresetEnabled reports whether r is enabled by default for locale.
 func DefaultPresetEnabled(r DefaultRule, locale string) bool {
+	if r.DefaultOff {
+		return false
+	}
+	if pfx := strings.ToLower(strings.TrimSpace(r.DefaultLocalePrefix)); pfx != "" {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), pfx)
+	}
 	return true
 }
 
@@ -345,9 +359,11 @@ func BuildPresetItemsWithDocs(
 		defVal := ""
 		curVal := ""
 		if ctrl == PresetControlSelect || ctrl == PresetControlText {
-			defVal = FormatPresetValue(r.Value)
+			if defOn {
+				defVal = FormatPresetValue(r.Value)
+			}
 			if enabled {
-				curVal = defVal
+				curVal = FormatPresetValue(r.Value)
 			}
 		}
 		if r.Kind == PresetKindScalar && docs != nil {
