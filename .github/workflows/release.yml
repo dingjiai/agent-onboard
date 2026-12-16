@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,6 +12,7 @@ permissions:
 jobs:
   build-and-package:
     name: Build, Sign, Gate & Stage Windows Release
+    if: github.event_name == 'push'
     runs-on: windows-latest
     permissions:
       contents: read
@@ -464,7 +466,12 @@ jobs:
     needs:
       - build-and-package
       - promote-r2-channel
-    if: needs.build-and-package.outputs.r2_enabled == 'true'
+    if: |
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.build-and-package.result == 'success' &&
+        needs.build-and-package.outputs.r2_enabled == 'true' &&
+        needs.promote-r2-channel.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -474,6 +481,7 @@ jobs:
       - name: Deploy web/worker.js via Wrangler & verify edge routes
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -481,8 +489,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "CLOUDFLARE_API_TOKEN secret is required for manual Worker deployment." >&2
+              exit 1
+            fi
             echo "CLOUDFLARE_API_TOKEN not configured; skipping Cloudflare Worker deployment."
             exit 0
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ] || [ -z "${R2_PUBLIC_BASE_URL:-}" ]; then
+            echo "R2_ACCOUNT_ID and R2_PUBLIC_BASE_URL secrets are required for Worker deployment." >&2
+            exit 1
           fi
 
           npx --yes wrangler@4 deploy
@@ -490,8 +506,13 @@ jobs:
           base="${R2_PUBLIC_BASE_URL%/}"
           sleep 2
           manifest_body="$(curl -fsSL --max-time 15 "${base}/manifest.json")"
-          if ! printf '%s' "${manifest_body}" | grep -Fq "\"${REF_NAME}\""; then
-            echo "Edge verification failed: ${base}/manifest.json does not contain ${REF_NAME}." >&2
+          if [ "${EVENT_NAME}" = "push" ]; then
+            if ! printf '%s' "${manifest_body}" | grep -Fq "\"${REF_NAME}\""; then
+              echo "Edge verification failed: ${base}/manifest.json does not contain ${REF_NAME}." >&2
+              exit 1
+            fi
+          elif ! printf '%s' "${manifest_body}" | grep -Fq '"version"'; then
+            echo "Edge verification failed: ${base}/manifest.json missing version field." >&2
             exit 1
           fi
           beta_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${base}/beta")"
@@ -499,4 +520,4 @@ jobs:
             echo "Edge verification failed: expected ${base}/beta HTTP 404, got ${beta_code}." >&2
             exit 1
           fi
-          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json=${REF_NAME}, /beta=404)."
+          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json OK, /beta=404)."
