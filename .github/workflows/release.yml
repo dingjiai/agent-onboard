@@ -458,3 +458,45 @@ jobs:
             -Version $env:REF_NAME `
             -DistDir dist `
             -IsSigned:$isSigned
+
+  deploy-cloudflare-worker:
+    name: Deploy Cloudflare Worker Edge Router
+    needs:
+      - build-and-package
+      - promote-r2-channel
+    if: needs.build-and-package.outputs.r2_enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Deploy web/worker.js via Wrangler & verify edge routes
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "CLOUDFLARE_API_TOKEN not configured; skipping Cloudflare Worker deployment."
+            exit 0
+          fi
+
+          npx --yes wrangler@4 deploy
+
+          base="${R2_PUBLIC_BASE_URL%/}"
+          sleep 2
+          manifest_body="$(curl -fsSL --max-time 15 "${base}/manifest.json")"
+          if ! printf '%s' "${manifest_body}" | grep -Fq "\"${REF_NAME}\""; then
+            echo "Edge verification failed: ${base}/manifest.json does not contain ${REF_NAME}." >&2
+            exit 1
+          fi
+          beta_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${base}/beta")"
+          if [ "${beta_code}" != "404" ]; then
+            echo "Edge verification failed: expected ${base}/beta HTTP 404, got ${beta_code}." >&2
+            exit 1
+          fi
+          echo "Verified live Cloudflare Worker edge routes (${base}/manifest.json=${REF_NAME}, /beta=404)."

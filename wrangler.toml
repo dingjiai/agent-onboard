@@ -1,5 +1,6 @@
 # Cloudflare Worker deployment configuration for agent-onboard edge router (web/worker.js).
-# Place at repository root and deploy via:
+# Auto-deployed on stable tag releases by .github/workflows/release.yml when secrets.CLOUDFLARE_API_TOKEN is set
+# (reuses secrets.R2_ACCOUNT_ID as CLOUDFLARE_ACCOUNT_ID), or deploy manually via:
 #   npx wrangler deploy
 
 name = "agent-onboard-edge"
