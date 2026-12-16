@@ -879,10 +879,10 @@ func TestCitizenHomeOverviewOrderingAndAuthBadges(t *testing.T) {
 			t.Fatalf("RunInteractiveMenu failed: %v", err)
 		}
 		got := out.String()
-		// Codex CLI is ready (Node 20 >= 18) with both API Key and Official Login.
-		for _, want := range []string{"✓ API Key", "✓ 官方登录", "v0.114.0", "v0.1.0"} {
+		// Codex CLI is ready (Node 20 >= 18) with both API Key and Official Login, rendered uniformly in dim with left bar.
+		for _, want := range []string{"\x1b[2m| ✓ Codex CLI", "✓ API Key  ✓ 官方登录", "v0.114.0", "\x1b[2m| ✓ Antigravity CLI", "v0.1.0"} {
 			if !strings.Contains(got, want) {
-				t.Fatalf("expected %q in home output:\n%s", want, got)
+				t.Fatalf("expected %q in home output:\n%q", want, got)
 			}
 		}
 		// Claude Code lacks Node >= 22 -> must NOT appear in overview (no v2.1.76) and must show [未安装].
@@ -926,6 +926,13 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		}))
 		defer srv.Close()
 
+		mockClient := &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(req.URL.String(), srv.URL) {
+				return srv.Client().Transport.RoundTrip(req)
+			}
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
+		})}
+
 		// 1) Ready & outdated (codex 0.100.0 -> 0.200.0), 1 of 3 rec deps installed (git installed, pwsh & wt missing).
 		// Flow: Home [1] Codex CLI -> Level-2 [0] Back -> Home [0] Exit.
 		var out, errOut bytes.Buffer
@@ -938,7 +945,7 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			e.Version = "v0.2.20"
 			e.UI = p
 			e.Registry = agent.NewRegistry(codex.NewCLI())
-			e.HTTPClient = srv.Client()
+			e.HTTPClient = mockClient
 			e.NpmRegistry = srv.URL
 			e.NodeMirrorBase = srv.URL + "/node"
 			e.ProxyOverride = &direct
@@ -974,15 +981,16 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		}
 		for _, want := range []string{
 			"← Codex CLI",
+			dim + "| 主程序",
+			"⚠ v0.100.0 → v0.200.0",
 			green + "[1]",
 			"一键更新",
-			"v0.100.0 → v0.200.0",
 			"安装推荐依赖",
 			"补装 PowerShell 7、Windows Terminal",
 			"返回主菜单",
 		} {
 			if !strings.Contains(got, want) {
-				t.Fatalf("expected %q in level-2 menu output:\n%s", want, got)
+				t.Fatalf("expected %q in level-2 menu output:\n%q", want, got)
 			}
 		}
 		// Must not re-suggest already-installed Git in the install description.
@@ -1003,7 +1011,7 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			e.Version = "v0.2.20"
 			e.UI = pLatest
 			e.Registry = agent.NewRegistry(codex.NewCLI())
-			e.HTTPClient = srv.Client()
+			e.HTTPClient = mockClient
 			e.NpmRegistry = srv.URL
 			e.NodeMirrorBase = srv.URL + "/node"
 			e.ProxyOverride = &direct
@@ -1061,6 +1069,117 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		rec := evaluateCitizenRec(summary, tg)
 		if !rec.visible || rec.mode != recUpdate || !reflect.DeepEqual(rec.targetIDs, []string{catalog.ComponentGit}) || rec.item.Title != "更新推荐依赖" {
 			t.Fatalf("unexpected evaluateCitizenRec for outdated Git: %+v", rec)
+		}
+	})
+
+	t.Run("level-2 includes uninstall, account level-3, and pure launch without requiring config", func(t *testing.T) {
+		root := t.TempDir()
+		codexHome := filepath.Join(root, "codex")
+		desktopDir := filepath.Join(root, "Desktop")
+		if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var launched []engine.WorkspaceLaunchRequest
+
+		// Flow:
+		//   Home [1] Codex CLI
+		//   -> Level-2 [5] Launch (works even with ZERO config!)
+		//   -> Level-2 [4] Account & Config -> Level-3 [2] API Key -> [2] Manual Skip (prints path without writing) -> Level-3 [0] Back
+		//   -> Level-2 [0] Back -> Home [0] Exit
+		input := "1\n5\n4\n2\n2\n0\n0\n0\n"
+		var out, errOut bytes.Buffer
+		p := ui.NewPrinter(strings.NewReader(input), &out, &errOut)
+		p.IsTTYFunc = func() bool { return true }
+		p.ForceRichStyle = boolPtr(true)
+
+		mock404 := &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
+		})}
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.Version = "v0.2.20"
+			e.UI = p
+			e.Registry = agent.NewRegistry(codex.NewCLI())
+			e.SetAgentHome("codex", codexHome)
+			e.HTTPClient = mock404
+			e.ProxyOverride = &direct
+			e.WorkspacePaths.DesktopDirFn = func() (string, error) { return desktopDir, nil }
+			e.LaunchWorkspaceFn = func(req engine.WorkspaceLaunchRequest) error {
+				launched = append(launched, req)
+				return nil
+			}
+			e.DetectAppxFn = func(context.Context, detect.AppxMatchOptions) (detect.AppxPackageInfo, bool) {
+				return detect.AppxPackageInfo{}, false
+			}
+			e.ProbeComponentFn = func(_ context.Context, id string) (engine.ComponentProbeResult, bool) {
+				switch id {
+				case catalog.ComponentCodexCLI:
+					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "0.200.0", Location: `C:\managed\codex.cmd`}, true
+				case catalog.ComponentNode:
+					return engine.ComponentProbeResult{ID: id, Installed: true, Managed: true, Version: "26.15.0", Location: `C:\managed\node.exe`}, true
+				default:
+					return engine.ComponentProbeResult{ID: id, Installed: false}, true
+				}
+			}
+			e.DetectOpts = &detect.Options{
+				OSOverride: &win11,
+				LookToolFn: func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+			}
+		})
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu scheme-1 full flow failed: %v", err)
+		}
+		if len(launched) != 1 || launched[0].BinaryName != "codex" {
+			t.Fatalf("expected [5] Launch to open codex without config, got %+v", launched)
+		}
+		if _, err := os.Stat(codexHome); !os.IsNotExist(err) {
+			t.Fatalf("manual path view must not create codexHome: %v", err)
+		}
+		got := out.String()
+		for _, want := range []string{
+			"← Codex CLI",
+			"登录认证",
+			"[3]", "卸载",
+			"[4]", "登录认证",
+			"[5]", "启动",
+			"← Codex CLI · 登录认证",
+			dim + "| 当前生效",
+			"官方账号",
+			"第三方 API Key",
+			"检测连通",
+			filepath.Join(codexHome, "config.toml"),
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("expected %q in scheme-1 flow output:\n%s", want, got)
+			}
+		}
+
+		// Verify API key prefix masking & official account display in level-2 overview (never leaks full secret).
+		const fullSecret = "sk-proj-ab9876543210secret"
+		if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
+			BaseURL: "https://api.example.com/v1",
+			APIKey:  fullSecret,
+			Model:   "gpt-5.4-codex",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"`+fullSecret+`","tokens":{"access_token":"tok-123"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		eng.UI = ui.NewPrinter(strings.NewReader("1\n0\n0\n"), &out, &errOut)
+		eng.UI.IsTTYFunc = func() bool { return true }
+		eng.UI.ForceRichStyle = boolPtr(true)
+		if err := RunInteractiveMenu(context.Background(), eng); err != nil {
+			t.Fatalf("RunInteractiveMenu auth prefix flow failed: %v", err)
+		}
+		authOut := out.String()
+		if strings.Contains(authOut, fullSecret) {
+			t.Fatalf("level-2 overview leaked full API key!")
+		}
+		for _, want := range []string{"| 登录认证", "✓ 官方账号", "✓ API Key (sk-proj-ab...)"} {
+			if !strings.Contains(authOut, want) {
+				t.Fatalf("expected %q in level-2 overview:\n%s", want, authOut)
+			}
 		}
 	})
 }

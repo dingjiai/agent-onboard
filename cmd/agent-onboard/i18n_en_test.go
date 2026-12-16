@@ -167,9 +167,9 @@ func TestEnglishModeZeroHanRegression(t *testing.T) {
 		assertNoHan(t, "inspect summary render", out.String()+errOut.String())
 	}
 
-	// 4. Interactive main menu first-screen and citizen submenus ([1]->[0], [2]->[0], [0] Exit)
+	// 4. Interactive main menu first-screen, citizen level-2, and level-3 account menu ([1]->[4]->[0]->[0], [2]->[0], [0] Exit)
 	{
-		eng, out, errOut := newEnglishTestEngine(t, "1\n0\n2\n0\n0\n", true)
+		eng, out, errOut := newEnglishTestEngine(t, "1\n4\n0\n0\n2\n0\n0\n", true)
 		if err := cli.RunInteractiveMenu(context.Background(), eng); err != nil {
 			t.Fatalf("RunInteractiveMenu EN failed: %v", err)
 		}

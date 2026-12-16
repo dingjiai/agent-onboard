@@ -143,20 +143,64 @@ func sortTargetsLikeGUI(targets []engine.TargetStatus) []engine.TargetStatus {
 	return out
 }
 
-func formatAuthCheckTags(p *ui.Printer, tg engine.TargetStatus) string {
+func maskKeyPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	switch {
+	case len(runes) >= 14:
+		n := 8
+		if strings.HasPrefix(s, "sk-") || strings.HasPrefix(s, "rk-") {
+			n = 10 // at most 7 chars after "sk-"/"rk-", safely below redaction token length
+		}
+		return string(runes[:n]) + "..."
+	case len(runes) >= 8:
+		return string(runes[:len(runes)/2]) + "..."
+	default:
+		return "***"
+	}
+}
+
+func formatAuthCheckTags(tg engine.TargetStatus) string {
 	hasAPIKey := tg.KeyConfigured || (tg.SavedProfile != nil && tg.SavedProfile.HasKey)
 	hasOAuth := tg.OAuthConfigured || tg.CredentialState == config.CredOfficialOAuth
 	var tags []string
 	if hasAPIKey {
-		tags = append(tags, p.CheckTag("API Key"))
+		tags = append(tags, "✓ API Key")
 	}
 	if hasOAuth {
-		tags = append(tags, p.CheckTag(i18n.T("官方登录", "Official Login")))
+		tags = append(tags, "✓ "+i18n.T("官方登录", "Official Login"))
 	}
 	return strings.Join(tags, "  ")
 }
 
-func formatHomeOverviewLines(p *ui.Printer, targets []engine.TargetStatus) []string {
+func formatCitizenAuthSummary(eng *engine.Engine, tg engine.TargetStatus) (ui.StatusKind, string) {
+	hasAPIKey := tg.KeyConfigured || (tg.SavedProfile != nil && tg.SavedProfile.HasKey)
+	hasOAuth := tg.OAuthConfigured || tg.CredentialState == config.CredOfficialOAuth
+	var parts []string
+	if hasOAuth {
+		parts = append(parts, "✓ "+i18n.T("官方账号", "Official Account"))
+	}
+	if hasAPIKey {
+		label := "✓ API Key"
+		if eng != nil {
+			if rawKey, ok, _ := eng.ReadSavedAPIKey(tg.TargetID); ok {
+				if masked := maskKeyPrefix(rawKey); masked != "" {
+					label += " (" + masked + ")"
+				}
+			}
+		}
+		parts = append(parts, label)
+	}
+	if len(parts) == 0 {
+		return ui.StatusMuted, i18n.T("未配置", "Not configured")
+	}
+	return "", strings.Join(parts, "  ·  ")
+}
+
+func formatHomeOverviewLines(targets []engine.TargetStatus) []string {
 	var ready []engine.TargetStatus
 	for _, tg := range targets {
 		if tg.CanLaunch {
@@ -175,16 +219,16 @@ func formatHomeOverviewLines(p *ui.Printer, targets []engine.TargetStatus) []str
 	for _, tg := range ready {
 		namePart := ui.PadRightDisplay(tg.DisplayName, maxName)
 		verStr := formatMenuVersion(tg.Version)
-		authStr := formatAuthCheckTags(p, tg)
+		authStr := formatAuthCheckTags(tg)
 
-		line := p.GreenCheck() + " " + p.BoldText(namePart)
+		line := "✓ " + namePart
 		switch {
 		case maxVer > 0 && authStr != "":
-			line += "  " + p.DimText(ui.PadRightDisplay(verStr, maxVer)) + "  " + p.DimText("·") + "  " + authStr
+			line += "  " + ui.PadRightDisplay(verStr, maxVer) + "  ·  " + authStr
 		case verStr != "":
-			line += "  " + p.DimText(verStr)
+			line += "  " + verStr
 		case authStr != "":
-			line += "  " + p.DimText("·") + "  " + authStr
+			line += "  ·  " + authStr
 		}
 		lines = append(lines, line)
 	}
@@ -196,7 +240,7 @@ func printCitizenHomeMenu(ctx context.Context, eng *engine.Engine) []engine.Targ
 	if summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{}); err == nil && summary != nil {
 		targets = sortTargetsLikeGUI(summary.Targets)
 	}
-	overview := formatHomeOverviewLines(eng.UI, targets)
+	overview := formatHomeOverviewLines(targets)
 
 	items := make([]ui.MenuItem, 0, len(targets)+1)
 	for i, tg := range targets {
@@ -350,7 +394,43 @@ func formatVersionArrow(cur, latest string) string {
 	return c + " → " + l
 }
 
-func buildCitizenOverviewRows(p *ui.Printer, summary *engine.DeviceSummary, tg engine.TargetStatus) []ui.CardRow {
+func overviewRowIcon(st ui.StatusKind) string {
+	switch st {
+	case ui.StatusOK:
+		return "✓"
+	case ui.StatusWarn:
+		return "⚠"
+	case ui.StatusFail:
+		return "✗"
+	case ui.StatusMuted:
+		return "○"
+	default:
+		return ""
+	}
+}
+
+func formatCitizenOverviewLines(eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) []string {
+	rows := buildCitizenOverviewRows(eng, summary, tg)
+	maxLabel := 0
+	for _, r := range rows {
+		maxLabel = max(maxLabel, ui.DisplayWidth(r.Label))
+	}
+	lines := make([]string, 0, len(rows))
+	for _, r := range rows {
+		label := ui.PadRightDisplay(r.Label, maxLabel)
+		val := r.Value
+		if icon := overviewRowIcon(r.Status); icon != "" {
+			val = icon + " " + val
+		}
+		if r.Subtext != "" {
+			val += "  " + r.Subtext
+		}
+		lines = append(lines, label+"  "+val)
+	}
+	return lines
+}
+
+func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) []ui.CardRow {
 	var rows []ui.CardRow
 
 	mainRow := ui.CardRow{Label: i18n.T("主程序", "Client")}
@@ -424,39 +504,28 @@ func buildCitizenOverviewRows(p *ui.Printer, summary *engine.DeviceSummary, tg e
 		})
 	}
 
-	if authTags := formatAuthCheckTags(p, tg); authTags != "" {
-		rows = append(rows, ui.CardRow{
-			Label:  i18n.T("账号", "Account"),
-			Status: ui.StatusOK,
-			Value:  authTags,
-		})
-	}
+	authSt, authVal := formatCitizenAuthSummary(eng, tg)
+	rows = append(rows, ui.CardRow{
+		Label:  i18n.T("登录认证", "Login & Auth"),
+		Status: authSt,
+		Value:  authVal,
+	})
 
 	if len(tg.RecommendedDeps) > 0 {
 		parts := make([]string, 0, len(tg.RecommendedDeps))
-		allInstalled, anyUpdate := true, false
 		for _, d := range tg.RecommendedDeps {
 			switch {
 			case !d.Installed:
-				allInstalled = false
 				parts = append(parts, i18n.Tf("%s 未装", "%s not installed", d.Name))
 			case d.UpdateAvailable:
-				anyUpdate = true
-				parts = append(parts, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+				parts = append(parts, "⚠ "+d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
 			default:
-				parts = append(parts, d.Name+" ✓")
+				parts = append(parts, "✓ "+d.Name)
 			}
 		}
-		st := ui.StatusMuted
-		if allInstalled && anyUpdate {
-			st = ui.StatusWarn
-		} else if allInstalled {
-			st = ui.StatusOK
-		}
 		rows = append(rows, ui.CardRow{
-			Label:  i18n.T("推荐依赖", "Recommended"),
-			Status: st,
-			Value:  strings.Join(parts, "  ·  "),
+			Label: i18n.T("推荐依赖", "Recommended"),
+			Value: strings.Join(parts, "  ·  "),
 		})
 	}
 
@@ -748,6 +817,306 @@ func execCitizenRec(ctx context.Context, eng *engine.Engine, act citizenRecActio
 	return nil
 }
 
+type citizenMenuActionKind int
+
+const (
+	citizenActPrimary citizenMenuActionKind = iota
+	citizenActRec
+	citizenActUninstall
+	citizenActAccount
+	citizenActLaunch
+)
+
+type citizenMenuEntry struct {
+	kind citizenMenuActionKind
+	item ui.MenuItem
+}
+
+func buildCitizenMenuEntries(tg engine.TargetStatus, primary citizenPrimaryAction, rec citizenRecAction) []citizenMenuEntry {
+	entries := []citizenMenuEntry{{kind: citizenActPrimary, item: primary.item}}
+	if rec.visible {
+		entries = append(entries, citizenMenuEntry{kind: citizenActRec, item: rec.item})
+	}
+
+	uninstallItem := ui.MenuItem{
+		Title: i18n.T("卸载", "Uninstall"),
+		Desc:  i18n.Tf("仅移除 %s，保留依赖与配置", "Remove %s only; keep deps and configs", tg.DisplayName),
+	}
+	if !tg.Installed {
+		uninstallItem.Desc = ""
+		uninstallItem.Badge = i18n.T("未安装", "Not installed")
+		uninstallItem.Tier = ui.MenuTierMuted
+	}
+	entries = append(entries, citizenMenuEntry{kind: citizenActUninstall, item: uninstallItem})
+
+	entries = append(entries, citizenMenuEntry{
+		kind: citizenActAccount,
+		item: ui.MenuItem{
+			Title:       i18n.T("登录认证", "Login & Auth"),
+			Desc:        i18n.T("官方账号 / 第三方 API Key / 检测连通", "Official Account / Third-Party API Key / Test Connection"),
+			SpaceBefore: true,
+		},
+	})
+
+	launchItem := ui.MenuItem{
+		Title: i18n.T("启动", "Launch"),
+		Desc:  tg.LaunchLabel,
+	}
+	if !tg.CanLaunch {
+		launchItem.Desc = ""
+		launchItem.Badge = i18n.T("未安装", "Not installed")
+		launchItem.Tier = ui.MenuTierMuted
+	}
+	entries = append(entries, citizenMenuEntry{kind: citizenActLaunch, item: launchItem})
+
+	for i := range entries {
+		entries[i].item.Key = strconv.Itoa(i + 1)
+	}
+	return entries
+}
+
+func execCitizenUninstall(ctx context.Context, eng *engine.Engine, summary *engine.DeviceSummary, tg engine.TargetStatus) error {
+	if !tg.Installed {
+		eng.UI.Info(i18n.Tf("%s 尚未安装，无需卸载。", "%s is not installed.", tg.DisplayName))
+		return nil
+	}
+	opts := engine.UninstallOptions{Target: tg.TargetID}
+	if comp, ok := summary.Components[tg.TargetID]; ok {
+		expected := engine.ComponentStatusProbe(comp)
+		opts.Expected = &expected
+	}
+	return eng.RunUninstall(ctx, opts)
+}
+
+func execCitizenLaunch(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus) error {
+	if !tg.CanLaunch {
+		eng.UI.Warn(i18n.Tf("%s 尚未完成安装（或缺少必装依赖），请先选择 [1] 一键安装。", "%s is not ready yet (missing client or required dependency). Select [1] One-Click Install first.", tg.DisplayName))
+		return nil
+	}
+	target, err := eng.LaunchTarget(ctx, tg.TargetID)
+	if err != nil {
+		return err
+	}
+	if tg.Kind == string(catalog.TargetKindApp) {
+		eng.UI.OK(i18n.Tf("已为你启动客户端：%s", "Launched client: %s", target))
+	} else {
+		eng.UI.OK(i18n.Tf("已为你启动 %s（工作目录：%s）", "Launched %s (workspace: %s)", tg.DisplayName, target))
+	}
+	return nil
+}
+
+func formatAccountOverviewLines(eng *engine.Engine, tg engine.TargetStatus) []string {
+	hasVaultKey := tg.SavedProfile != nil && tg.SavedProfile.HasKey
+	var keyPrefix string
+	if eng != nil {
+		if rawKey, ok, _ := eng.ReadSavedAPIKey(tg.TargetID); ok {
+			keyPrefix = maskKeyPrefix(rawKey)
+		}
+	}
+	var rows []ui.CardRow
+
+	activeRow := ui.CardRow{Label: i18n.T("当前生效", "Active")}
+	switch tg.CredentialState {
+	case config.CredOfficialOAuth:
+		activeRow.Status = ui.StatusOK
+		activeRow.Value = i18n.T("官方账号", "Official Account")
+		if hasVaultKey {
+			if keyPrefix != "" {
+				activeRow.Subtext = i18n.Tf("保险箱已存 API Key (%s)", "Vaulted API Key (%s)", keyPrefix)
+			} else {
+				activeRow.Subtext = i18n.T("保险箱已存 API Key", "API Key saved in vault")
+			}
+		}
+	case config.CredAPIKey:
+		activeRow.Status = ui.StatusOK
+		activeRow.Value = i18n.T("第三方 API Key", "Third-Party API Key")
+		if keyPrefix != "" {
+			activeRow.Value += " (" + keyPrefix + ")"
+		}
+		if tg.OAuthConfigured {
+			activeRow.Subtext = i18n.T("本地已有官方账号", "Local official account available")
+		} else if strings.TrimSpace(tg.Model) != "" {
+			activeRow.Subtext = tg.Model
+		}
+	case config.CredConflict:
+		activeRow.Status = ui.StatusWarn
+		activeRow.Value = i18n.T("认证冲突", "Auth conflict")
+		activeRow.Subtext = strings.TrimSpace(tg.ConflictReason)
+	default:
+		activeRow.Status = ui.StatusMuted
+		activeRow.Value = i18n.T("未配置", "Not configured")
+		if hasVaultKey {
+			if keyPrefix != "" {
+				activeRow.Subtext = i18n.Tf("保险箱已存 API Key (%s)", "Vaulted API Key (%s)", keyPrefix)
+			} else {
+				activeRow.Subtext = i18n.T("保险箱已存 API Key", "API Key saved in vault")
+			}
+		}
+	}
+	rows = append(rows, activeRow)
+
+	if tg.SharedAuthNote {
+		rows = append(rows, ui.CardRow{
+			Label: i18n.T("配置共用", "Shared"),
+			Value: i18n.T("Codex App 与 Codex CLI 共用 ~/.codex", "Codex App and Codex CLI share ~/.codex"),
+		})
+	}
+
+	maxLabel := 0
+	for _, r := range rows {
+		maxLabel = max(maxLabel, ui.DisplayWidth(r.Label))
+	}
+	lines := make([]string, 0, len(rows))
+	for _, r := range rows {
+		label := ui.PadRightDisplay(r.Label, maxLabel)
+		val := r.Value
+		if icon := overviewRowIcon(r.Status); icon != "" {
+			val = icon + " " + val
+		}
+		if r.Subtext != "" {
+			val += "  " + r.Subtext
+		}
+		lines = append(lines, label+"  "+val)
+	}
+	return lines
+}
+
+func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter agent.Adapter, tg engine.TargetStatus) (acted bool, readErr error, err error) {
+	hasVaultKey := tg.SavedProfile != nil && tg.SavedProfile.HasKey
+	if hasVaultKey && tg.CredentialState != config.CredAPIKey {
+		items := []ui.MenuItem{
+			{Key: "1", Title: i18n.T("秒切回保险箱已存 API Key", "Switch back to vaulted API Key"), Desc: i18n.T("推荐，免重填直接切回第三方 API Key", "Recommended; switch back without re-entering credentials"), Tier: ui.MenuTierPrimary},
+			{Key: "2", Title: i18n.T("重新配置 BaseURL 与 Key", "Configure new Base URL & Key"), Desc: i18n.T("离线原样安全写入（不发网络请求）", "Offline verbatim save (no network requests)")},
+			{Key: "3", Title: i18n.T("自行配置（查看路径）", "Manual Setup (Show Paths)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
+			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+		}
+		eng.UI.ClearScreen()
+		eng.UI.MenuWithOverview("← "+tg.DisplayName+" · "+i18n.T("第三方 API Key", "Third-Party API Key"), "", nil, items)
+		mode, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-3]: ", "\n  Select [0-3]: "), 3)
+		if rErr != nil {
+			return false, rErr, nil
+		}
+		switch mode {
+		case 1:
+			res, aErr := eng.ActivateSavedAPIKey(ctx, tg.TargetID)
+			if aErr != nil {
+				return true, nil, aErr
+			}
+			if res != nil {
+				eng.UI.OK(i18n.Tf("已切回 %s 的第三方 API Key 配置。", "Switched %s back to third-party API Key.", tg.DisplayName))
+			}
+			return true, nil, nil
+		case 2:
+			return true, nil, eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: tg.TargetID})
+		case 3:
+			PrintManualConfigPaths(eng, adapter)
+			return true, nil, nil
+		default:
+			return false, nil, nil
+		}
+	}
+	return runConfigureForAdapter(ctx, eng, adapter)
+}
+
+func runCitizenVerifyAction(ctx context.Context, eng *engine.Engine, tg engine.TargetStatus) (acted bool, readErr error, err error) {
+	eng.UI.ClearScreen()
+	if tg.KeyConfigured || tg.Configured {
+		items := []ui.MenuItem{
+			{Key: "1", Title: i18n.T("检测当前已保存配置", "Test Saved Config"), Desc: i18n.T("纯内存探测本地配置的连通性与可用模型", "In-memory check of saved endpoint and models")},
+			{Key: "2", Title: i18n.T("检测临时 URL + Key", "Test Temporary URL + Key"), Desc: i18n.T("纯内存临时检测，不改动本地配置", "In-memory test without changing local config")},
+			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+		}
+		eng.UI.MenuWithOverview("← "+tg.DisplayName+" · "+i18n.T("检测连通", "Test Connection"), "", nil, items)
+		choice, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-2]: ", "\n  Select [0-2]: "), 2)
+		if rErr != nil || choice == 0 {
+			return false, rErr, nil
+		}
+		if choice == 1 {
+			return true, nil, eng.RunVerifyWithOptions(ctx, engine.VerifyOptions{Agent: tg.TargetID})
+		}
+		eng.UI.ClearScreen()
+	}
+	return runTempVerifyForTarget(ctx, eng, tg.TargetID)
+}
+
+func runCitizenAccountMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackName string) (readErr error, opErr error) {
+	adapter, ok := menuRegistry(eng).Get(targetID)
+	if !ok {
+		return nil, errors.New(i18n.Tf("未找到助手适配器：%s", "assistant adapter not found: %s", targetID))
+	}
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err(), nil
+		}
+		summary, err := eng.InspectDeviceWithOptions(ctx, engine.InspectOptions{})
+		if err != nil {
+			return nil, err
+		}
+		tg, found := findTargetInSummary(summary, targetID)
+		if !found {
+			return nil, errors.New(i18n.Tf("未找到目标组件：%s", "target component not found: %s", targetID))
+		}
+		fallbackName = tg.DisplayName
+
+		hasVaultKey := tg.SavedProfile != nil && tg.SavedProfile.HasKey
+		oauthDesc := i18n.T("清理第三方冲突并登录官方账号", "Clear third-party conflicts and sign in officially")
+		if tg.CredentialState == config.CredOfficialOAuth {
+			oauthDesc = i18n.T("已登录 · 重新登录或切换官方账号", "Signed in · Re-login or switch official account")
+		} else if tg.OAuthConfigured {
+			oauthDesc = i18n.T("秒切回本地官方账号 / 重新登录", "Switch back to local official session / re-login")
+		}
+		apiKeyDesc := i18n.T("离线写入 BaseURL 与 Key / 查看配置路径", "Offline Base URL & Key setup / config paths")
+		if hasVaultKey && tg.CredentialState != config.CredAPIKey {
+			apiKeyDesc = i18n.T("秒切回保险箱 Key / 重新配置 / 查看路径", "Switch back to vaulted Key / reconfigure / paths")
+		}
+
+		items := []ui.MenuItem{
+			{Key: "1", Title: i18n.T("官方账号", "Official Account"), Desc: oauthDesc},
+			{Key: "2", Title: i18n.T("第三方 API Key", "Third-Party API Key"), Desc: apiKeyDesc},
+			{Key: "3", Title: i18n.T("检测连通", "Test Connection"), Desc: i18n.T("纯内存测当前配置或临时 Key（不改配置）", "In-memory test of saved or temporary URL + Key")},
+			{Key: "0", Title: i18n.T("返回上一级", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
+		}
+
+		eng.UI.ClearScreen()
+		eng.UI.MenuWithOverview("← "+fallbackName+" · "+i18n.T("登录认证", "Login & Auth"), "", formatAccountOverviewLines(eng, tg), items)
+
+		choice, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-3]: ", "\n  Select [0-3]: "), 3)
+		if rErr != nil {
+			return rErr, nil
+		}
+		if choice == 0 {
+			return nil, nil
+		}
+
+		var (
+			acted       bool
+			execReadErr error
+			execErr     error
+		)
+		switch choice {
+		case 1:
+			eng.UI.ClearScreen()
+			acted, execReadErr, execErr = runOfficialLoginForAdapter(ctx, eng, adapter)
+		case 2:
+			acted, execReadErr, execErr = runCitizenAPIKeyAction(ctx, eng, adapter, tg)
+		case 3:
+			acted, execReadErr, execErr = runCitizenVerifyAction(ctx, eng, tg)
+		}
+		if execReadErr != nil {
+			return execReadErr, nil
+		}
+		if execErr != nil {
+			eng.UI.RenderError(execErr)
+			acted = true
+		}
+		if acted && eng.UI.CanClearScreen() {
+			if pErr := waitContinueInCitizen(eng.UI); pErr != nil {
+				return pErr, nil
+			}
+		}
+	}
+}
+
 func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackName string) (readErr error, opErr error) {
 	for {
 		if ctx.Err() != nil {
@@ -768,17 +1137,11 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 
 		primary := evaluateCitizenPrimary(summary, tg)
 		rec := evaluateCitizenRec(summary, tg)
+		entries := buildCitizenMenuEntries(tg, primary, rec)
 
-		eng.UI.ClearScreen()
-		eng.UI.CardStart("← " + tg.DisplayName)
-		eng.UI.CardRows(buildCitizenOverviewRows(eng.UI, summary, tg))
-		eng.UI.CardLine("")
-
-		items := []ui.MenuItem{primary.item}
-		maxChoice := 1
-		if rec.visible {
-			items = append(items, rec.item)
-			maxChoice = 2
+		items := make([]ui.MenuItem, 0, len(entries)+1)
+		for _, e := range entries {
+			items = append(items, e.item)
 		}
 		items = append(items, ui.MenuItem{
 			Key:         "0",
@@ -786,9 +1149,11 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 			SpaceBefore: true,
 			Tier:        ui.MenuTierMuted,
 		})
-		eng.UI.MenuItems(items)
 
-		choice, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", maxChoice), maxChoice)
+		eng.UI.ClearScreen()
+		eng.UI.MenuWithOverview("← "+tg.DisplayName, "", formatCitizenOverviewLines(eng, summary, tg), items)
+
+		choice, rErr := promptNumberChoice(eng.UI, i18n.Tf("\n  请选择 [0-%d]: ", "\n  Select [0-%d]: ", len(entries)), len(entries))
 		if rErr != nil {
 			return rErr, nil
 		}
@@ -797,24 +1162,31 @@ func runCitizenMenu(ctx context.Context, eng *engine.Engine, targetID, fallbackN
 		}
 
 		var (
+			needPause   = true
 			execReadErr error
 			execErr     error
 		)
-		switch choice {
-		case 1:
+		switch entries[choice-1].kind {
+		case citizenActPrimary:
 			execReadErr, execErr = execCitizenPrimary(ctx, eng, summary, tg, primary)
-		case 2:
-			if rec.visible {
-				execErr = execCitizenRec(ctx, eng, rec)
-			}
+		case citizenActRec:
+			execErr = execCitizenRec(ctx, eng, rec)
+		case citizenActUninstall:
+			execErr = execCitizenUninstall(ctx, eng, summary, tg)
+		case citizenActAccount:
+			needPause = false
+			execReadErr, execErr = runCitizenAccountMenu(ctx, eng, tg.TargetID, tg.DisplayName)
+		case citizenActLaunch:
+			execErr = execCitizenLaunch(ctx, eng, tg)
 		}
 		if execReadErr != nil {
 			return execReadErr, nil
 		}
 		if execErr != nil {
 			eng.UI.RenderError(execErr)
+			needPause = true
 		}
-		if eng.UI.CanClearScreen() {
+		if needPause && eng.UI.CanClearScreen() {
 			if pErr := waitContinueInCitizen(eng.UI); pErr != nil {
 				return pErr, nil
 			}
@@ -1177,7 +1549,10 @@ func runMenuOfficialLogin(ctx context.Context, eng *engine.Engine) (needPause bo
 		}
 		adapter = all[idx-1]
 	}
+	return runOfficialLoginForAdapter(ctx, eng, adapter)
+}
 
+func runOfficialLoginForAdapter(ctx context.Context, eng *engine.Engine, adapter agent.Adapter) (needPause bool, readErr error, err error) {
 	targetID := adapter.Meta().ID
 	if st, ok := eng.InspectAuth(adapter); ok && st.OAuthPresent {
 		if st.State == config.CredOfficialOAuth {
@@ -1285,7 +1660,10 @@ func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (nee
 	if pErr != nil || rErr != nil || target == nil {
 		return pErr != nil, rErr, pErr
 	}
+	return runTempVerifyForTarget(ctx, eng, target.Meta().ID)
+}
 
+func runTempVerifyForTarget(ctx context.Context, eng *engine.Engine, targetID string) (needPause bool, readErr error, err error) {
 	rawBase, bErr := eng.UI.PromptLine(i18n.T("请输入待测接口地址（BaseURL，纯内存检测不落盘）：", "Enter Base URL to test (in-memory, not saved): "))
 	if bErr != nil {
 		return false, bErr, nil
@@ -1309,7 +1687,7 @@ func runMenuVerify(ctx context.Context, eng *engine.Engine, forceTemp bool) (nee
 	if mErr != nil {
 		return false, mErr, nil
 	}
-	res, err := eng.TestConfigDirect(ctx, engine.DirectConfigureOptions{Agent: target.Meta().ID, BaseURL: rawBase, APIKey: rawKey, Model: strings.TrimSpace(rawModel)})
+	res, err := eng.TestConfigDirect(ctx, engine.DirectConfigureOptions{Agent: targetID, BaseURL: rawBase, APIKey: rawKey, Model: strings.TrimSpace(rawModel)})
 	if err != nil {
 		return true, nil, err
 	}
@@ -1375,7 +1753,10 @@ func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, read
 	if pErr != nil || rErr != nil || target == nil {
 		return false, rErr, pErr
 	}
+	return runConfigureForAdapter(ctx, eng, target)
+}
 
+func runConfigureForAdapter(ctx context.Context, eng *engine.Engine, target agent.Adapter) (acted bool, readErr error, err error) {
 	meta := target.Meta()
 	modeItems := []ui.MenuItem{
 		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},

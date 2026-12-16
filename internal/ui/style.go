@@ -295,7 +295,11 @@ func (p *Printer) menuWithHeader(title, subtitle, sep string, overview []string,
 	}
 	for _, line := range overview {
 		safeLine := redact.ScrubLogText(line, secrets...)
-		fmt.Fprintf(p.Out, "  %s\n", safeLine)
+		if p.RichStyle() {
+			fmt.Fprintf(p.Out, "  %s\n", ansiDim+"| "+safeLine+ansiReset)
+		} else {
+			fmt.Fprintf(p.Out, "  | %s\n", safeLine)
+		}
 	}
 	fmt.Fprintln(p.Out)
 	p.Logger.logPreScrubbed("card", safeTitle)
@@ -356,37 +360,6 @@ func (p *Printer) MenuItems(items []MenuItem) {
 		}
 		fmt.Fprintf(p.Out, "  %s\n", line)
 	}
-}
-
-func (p *Printer) GreenCheck() string {
-	if p.RichStyle() {
-		return ansiBoldGrn + "✓" + ansiReset
-	}
-	return "✓"
-}
-
-func (p *Printer) CheckTag(label string) string {
-	safe := redact.ScrubLogText(label, p.Secrets()...)
-	if p.RichStyle() {
-		return ansiGreen + "✓ " + safe + ansiReset
-	}
-	return "✓ " + safe
-}
-
-func (p *Printer) BoldText(s string) string {
-	safe := redact.ScrubLogText(s, p.Secrets()...)
-	if p.RichStyle() {
-		return ansiBoldWht + safe + ansiReset
-	}
-	return safe
-}
-
-func (p *Printer) DimText(s string) string {
-	safe := redact.ScrubLogText(s, p.Secrets()...)
-	if p.RichStyle() {
-		return ansiDim + safe + ansiReset
-	}
-	return safe
 }
 
 func (p *Printer) Muted(msg string) {
