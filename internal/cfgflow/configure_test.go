@@ -689,3 +689,44 @@ func TestSharedScopeRestorePreservesUserFieldsAndProtectsCorruptBackup(t *testin
 		t.Fatalf("expected managed presets still cleared in state.json after config restore, err=%v presets=%v", sErr, stAfter.ScopeManagedPresets("codex"))
 	}
 }
+
+type permDeniedWriter struct{ config.Writer }
+
+func (w permDeniedWriter) Write(config.WriteOptions) (*config.WriteResult, error) {
+	return nil, &os.PathError{Op: "open", Path: filepath.Join(w.BackupDir(), ".agent-onboard-123456"), Err: os.ErrPermission}
+}
+
+func TestConfigureDirectPermissionErrorWrappedAsUserError(t *testing.T) {
+	appHome := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "codex-readonly")
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{"codex-cli": codexHome},
+		TargetOS:   "windows",
+		ConfigWriterFn: func(home string) config.Writer {
+			return permDeniedWriter{Writer: codex.NewCodexWriter(home)}
+		},
+	}
+
+	_, err := r.ConfigureDirect(context.Background(), codex.NewCLI(), DirectConfigureInput{
+		Agent:   "codex-cli",
+		BaseURL: "https://relay.example.com/v1",
+		APIKey:  "sk-perm-test-1234",
+		Model:   "gpt-5.4",
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError on permission denied, got %T: %v", err, err)
+	}
+	if !strings.Contains(ue.Cause, codexHome) {
+		t.Fatalf("expected Cause to mention config dir %q, got %q", codexHome, ue.Cause)
+	}
+	if strings.Contains(ue.Cause, ".agent-onboard-") {
+		t.Fatalf("Cause must not leak internal temp filename: %q", ue.Cause)
+	}
+	if len(ue.Fix) == 0 {
+		t.Fatalf("expected actionable Fix steps for permission error, got none")
+	}
+}

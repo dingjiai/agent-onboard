@@ -150,6 +150,7 @@ type Options struct {
 	LookToolFn      func(ctx context.Context, name string, extraDirs []string, versionArg string) (path string, version string, ok bool)
 	NowFn           func() time.Time
 	ExePathFn       func() (string, error)
+	MinNodeMajor    int
 }
 
 func RunHost(ctx context.Context, opts Options) *Report {
@@ -394,7 +395,11 @@ func RunHost(ctx context.Context, opts Options) *Report {
 
 	if nodeOK {
 		r.NodeFound, r.NodePath, r.NodeVersion, r.NodeMajor = true, nodePath, nodeVer, ParseNodeMajor(nodeVer)
-		if r.NodeMajor >= MinNodeMajor {
+		minNodeMajor := opts.MinNodeMajor
+		if minNodeMajor <= 0 {
+			minNodeMajor = MinNodeMajor
+		}
+		if r.NodeMajor >= minNodeMajor {
 			r.Items = append(r.Items, CheckItem{
 				ID:     CheckIDNode,
 				Name:   CheckNameNodeJS,
@@ -407,9 +412,9 @@ func RunHost(ctx context.Context, opts Options) *Report {
 				Name:   CheckNameNodeJS,
 				Status: StatusWarn,
 				Detail: i18n.Tf(
-					"已检测到 %s，低于要求的 v%d，请更新这份 Node.js。",
-					"Detected %s (requires v%d+). Update this Node.js installation.",
-					nodeVer, MinNodeMajor,
+					"已检测到 %s（%s），低于要求的 v%d，请更新这份 Node.js。",
+					"Detected %s (%s), below required v%d+. Update this Node.js installation.",
+					nodeVer, nodePath, minNodeMajor,
 				),
 			})
 		}

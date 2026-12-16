@@ -298,3 +298,21 @@ func TestLaunchAntigravityInjectsRuntimeEnvWithoutLeakingToArgsOrGlobalEnv(t *te
 		t.Fatal("ExecOfficialLogin must not inject GOOGLE_GEMINI_BASE_URL into login env")
 	}
 }
+
+func TestBuildWorkspaceEnvStripsInternalGUIWorkerVars(t *testing.T) {
+	t.Setenv("AGENT_ONBOARD_GUI_WORKER", "1")
+	t.Setenv("AGENT_ONBOARD_GUI_POS", "100,200")
+	t.Setenv("AGENT_ONBOARD_ORIG_EXE", `C:\bin\agent-onboard.exe`)
+
+	r := &Runner{
+		TargetOS:         "windows",
+		PathStore:        &memPathStore{},
+		MachinePathStore: &memPathStore{},
+	}
+	merged := r.BuildWorkspaceEnv(WorkspaceLaunchRequest{TargetOS: "windows"})
+	for _, key := range []string{"AGENT_ONBOARD_GUI_WORKER", "AGENT_ONBOARD_GUI_POS", "AGENT_ONBOARD_ORIG_EXE"} {
+		if val, ok := cmdutil.LookupEnv(merged, key); ok {
+			t.Fatalf("BuildWorkspaceEnv leaked internal env %s=%q into child terminal", key, val)
+		}
+	}
+}

@@ -298,6 +298,7 @@ type managedNodeReq struct {
 	proxyCfg       netutil.ProxyConfig
 	targetOS       string
 	targetArch     string
+	minVersion     string
 	requiredEngine string
 }
 
@@ -319,13 +320,32 @@ func (r *Runner) probeNodeForInstall(ctx context.Context, before *detect.Report)
 func (r *Runner) ensureManagedNodeLocked(ctx context.Context, st *state.State, node ComponentProbe, req managedNodeReq) error {
 	expected := install.NodeBinaryPath(install.RuntimeDir(r.AppHome, catalog.ComponentNode), req.targetOS)
 	if node.Installed && (!node.Managed || !fsutil.SamePath(expected, node.Location)) {
-		cause := i18n.T("请通过原安装方式更新 Node.js。", "Update Node.js using its original installation method.")
-		if matched, ok := install.MatchesNodeEngine(req.requiredEngine, node.Version); ok && !matched {
-			cause = i18n.Tf("请通过原安装方式将 Node.js 更新至满足 %s 后重试。", "Use the original installation method to update Node.js to satisfy %s, then retry.", req.requiredEngine)
+		reqLabel := ""
+		if req.minVersion != "" && !catalog.MeetsMinVersion(node.Version, req.minVersion) {
+			reqLabel = ">=" + req.minVersion
+		}
+		if req.requiredEngine != "" {
+			if matched, ok := install.MatchesNodeEngine(req.requiredEngine, node.Version); ok && !matched {
+				if reqLabel == "" || (req.minVersion != "" && catalog.IsUpdateAvailable(req.minVersion, strings.TrimLeft(req.requiredEngine, ">=^~vV "))) {
+					reqLabel = req.requiredEngine
+				}
+			}
+		}
+		locNote := ""
+		if loc := strings.TrimSpace(node.Location); loc != "" {
+			locNote = i18n.Tf("（位置：%s）", " (location: %s)", loc)
+		}
+		cause := i18n.Tf("当前生效的是外部安装的 Node.js%s，请通过原安装方式更新。", "Active Node.js is an external installation%s; update it using its original installation method.", locNote)
+		if reqLabel != "" {
+			cause = i18n.Tf("当前生效的是外部安装的 Node.js%s，请通过原安装方式更新至满足 %s 后重试。", "Active Node.js is an external installation%s; update it to satisfy %s using its original installation method, then retry.", locNote, reqLabel)
 		}
 		return &ui.UserError{
 			Title: i18n.T("无法原地更新这份 Node.js", "Cannot update this Node.js installation in place"),
 			Cause: cause,
+			Fix: []string{
+				i18n.T("前往 https://nodejs.org 下载安装新版 LTS，或通过原包管理器（如 winget / nvm / fnm / brew）升级该 Node.js。", "Download a newer LTS from https://nodejs.org, or upgrade it via its original manager (such as winget / nvm / fnm / brew)."),
+				i18n.T("升级或卸载该旧版 Node.js 后，重新运行安装命令即可。", "After upgrading or removing the old Node.js, re-run the install command."),
+			},
 		}
 	}
 	if node.Installed {
@@ -406,9 +426,17 @@ func (r *Runner) installNpmTargetLocked(
 			remoteVer := catalog.NormalizeVersion(npmMeta.Version)
 			if remoteVer != "" && catalog.IsUpdateAvailable(det.Version, remoteVer) {
 				if policy.takeover == nil {
+					locNote := ""
+					if loc := strings.TrimSpace(det.Location); loc != "" {
+						locNote = i18n.Tf("（位置：%s）", " (location: %s)", loc)
+					}
 					return rep, det, "", false, &ui.UserError{
 						Title: i18n.Tf("检测到外部安装的 %s", "Detected an external installation of %s", meta.DisplayName),
-						Cause: i18n.T("请使用原安装方式更新，或明确选择“另装并切换”。本次不会自动切换。", "Update using the original installation method, or explicitly choose “install and switch”. This operation will not switch automatically."),
+						Cause: i18n.Tf("当前生效的是外部安装的副本%s，普通安装不会自动覆盖或切换默认入口。", "The active copy is an external installation%s; standard install will not overwrite or switch your default command automatically.", locNote),
+						Fix: []string{
+							i18n.T("若希望继续使用当前外部副本，请通过原安装方式（如全局 npm）更新。", "To keep using this external copy, update it through its original installation method (such as global npm)."),
+							i18n.T("若希望由 agent-onboard 接管，请在图形界面组件详情或运行 agent-onboard --cli 进入「[2] 检查更新」后明确选择「另装并切换」。", "To switch to a managed copy, open component details in the GUI or run `agent-onboard --cli` -> [2] Check Updates and explicitly choose 'Install and switch'."),
+						},
 					}
 				}
 				det.NeedsInstall, managedVersion = true, remoteVer
@@ -482,7 +510,7 @@ func (r *Runner) installNpmTargetLocked(
 			}
 			if err := r.ensureManagedNodeLocked(ctx, st, node, managedNodeReq{
 				client: dlClient, proxyCfg: proxyCfg, targetOS: targetOS, targetArch: rep.OS.GOARCH,
-				requiredEngine: requiredEngine,
+				minVersion: minNodeVer, requiredEngine: requiredEngine,
 			}); err != nil {
 				return rep, det, "", false, err
 			}

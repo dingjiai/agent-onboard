@@ -19,14 +19,15 @@ const (
 
 // UserError represents a structured, human-friendly error.
 type UserError struct {
-	Code        string
-	Title       string
-	Cause       string
-	Fix         []string
-	DocURL      string
-	FallbackURL string
-	ExitCode    int
-	Err         error
+	Code         string
+	Title        string
+	Cause        string
+	Fix          []string
+	DocURL       string
+	FallbackURL  string
+	ExitCode     int
+	FixesPrinted bool
+	Err          error
 }
 
 func (e *UserError) Detail() string {
@@ -123,7 +124,7 @@ func renderErrorTo(w io.Writer, rich bool, leadNewline bool, err error, secrets 
 				fmt.Fprintf(w, "    %s%s\n", i18n.T("详情：", "Detail: "), detail)
 			}
 		}
-		if len(ue.Fix) > 0 {
+		if len(ue.Fix) > 0 && !ue.FixesPrinted {
 			fmt.Fprintf(w, "    %s\n", i18n.T("建议处理：", "Suggested Fix:"))
 			for i, step := range ue.Fix {
 				fmt.Fprintf(w, "      %d. %s\n", i+1, redact.ScrubLogText(step, secrets...))
@@ -147,7 +148,7 @@ func renderErrorTo(w io.Writer, rich bool, leadNewline bool, err error, secrets 
 			fmt.Fprintf(w, "    %s\n", ansiDim+i18n.T("详情：", "Detail: ")+detail+ansiReset)
 		}
 	}
-	if len(ue.Fix) > 0 {
+	if len(ue.Fix) > 0 && !ue.FixesPrinted {
 		fmt.Fprintf(w, "    %s\n", ansiBold+i18n.T("建议处理：", "Suggested Fix:")+ansiReset)
 		for i, step := range ue.Fix {
 			fmt.Fprintf(w, "      %d. %s\n", i+1, redact.ScrubLogText(step, secrets...))

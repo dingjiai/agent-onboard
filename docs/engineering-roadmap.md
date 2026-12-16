@@ -347,6 +347,22 @@
   12. **【S1 列表不一致】干净机 `doctor` 漏列 `Antigravity CLI`**：干净沙盒 `doctor` 列出了 `Codex CLI` / `Codex App` / `Claude Code CLI` 三项未安装提示，[antigravity/adapter.go](../internal/agents/antigravity/adapter.go#L100-L106) 未安装时未追加 `CheckItem`。
   13. **【S8 429 限流建议偏差】`verify` 遇 HTTP 429 未提示限流重试**：401/402 诊断精准，但 429（RPM 限流）落入通用建议（切换 `--model` / 查模型权限），未提示请求过频与稍后重试。
 
+#### 8C 实施与复测记录（2026-12-16 · Wave 1–5 全部 13 项问题收口）
+
+- **官方文档核实（问题 #4 确认非缺陷）**：经核查 Anthropic Claude Code 官方 Windows 文档，原生 Windows 下 Git for Windows（Git Bash）为推荐依赖，未安装时 Claude Code 自动回退至 PowerShell；因此维持 `ComponentGit` 在 `RecommendedDeps`（不作为硬依赖强制随 `claude-cli` 安装）为正确设计。
+- **五波次工程级修复（生产代码净增 ~180 行，零新 `.go` 文件、零 `Engine` 字段新增、零新依赖）**：
+  1. **Wave 1 · 进程边界隔离（#1）**：[main.go](../cmd/agent-onboard/main.go) 将 `guiWorker` 收窄为 `isGUI && !inv.JSONMode`；[launch.go](../internal/launch/launch.go) `BuildWorkspaceEnv` 自动剥离 `AGENT_ONBOARD_GUI_WORKER` / `AGENT_ONBOARD_GUI_POS` / `AGENT_ONBOARD_ORIG_EXE`，阻断 GUI 子终端误弹模态弹窗。
+  2. **Wave 2 · 有界并发探测与焦点刷新节流（#2）**：[probe.go](../internal/inspect/probe.go) `probeAllComponentsOnce` 改为预分配切片 + `sync.WaitGroup` 并发探测（结果确定性不变、子进程数零增加）；[app.js](../internal/gui/assets/app.js) `window.focus` 刷新节流由 `1500 ms` 调至 `5000 ms`。
+  3. **Wave 3 · 安装缓存零残留不变量（#3）**：[npm.go](../internal/install/npm.go) 创建 `cache/npm-cache` 后立即 `defer fsutil.RemoveStrictDescendant(appHome, npmCacheDir)`，无论成败均彻底清理临时 npm 缓存。
+  4. **Wave 4 · 依赖真值统一与 3C 文案诚实（#5, #6, #7-Node）**：[detect.go](../internal/detect/detect.go) 与 [doctor.go](../internal/inspect/doctor.go) 按目标助手声明的最低 Node 版本校验（Claude `>=22`、Codex `>=18`）；[setup/install.go](../internal/setup/install.go) 取更严版本门槛并附带外部 `node` 路径及可执行建议；[codex/defaults.go](../internal/agents/codex/defaults.go) 与 [claude/defaults.go](../internal/agents/claude/defaults.go) 统一改为“可通过还原配置恢复 / reversible via restore”。
+  5. **Wave 5 · 错误硬化、快速失败与输出一致（#7-CLI, #8–#13 + 顺带修补 `antigravity-cli` 断流报错）**：[selfupdate/update.go](../internal/selfupdate/update.go) 对 `proxy`/`dns` 分类错误跳过单镜像 3 次退避重试并前置代理排查建议；[setup/update.go](../internal/setup/update.go) 移除冗余 `r.UI.Warn`；[setup/install.go](../internal/setup/install.go) 外部 CLI 拒绝补齐路径与接管指引；[cfgflow/configure.go](../internal/cfgflow/configure.go) 将 `os.ErrPermission` 封装为结构化 `*ui.UserError`（原因不泄露 `.agent-onboard-*` 临时文件名）；[ui/errors.go](../internal/ui/errors.go) + [doctor.go](../internal/inspect/doctor.go) 新增 `FixesPrinted` 消除 stderr 建议复读并将失效锚点 `#v1-scope-windows` 更新为 `#readme`；[antigravity/adapter.go](../internal/agents/antigravity/adapter.go) 补齐 `target_cli:antigravity-cli` 检查项；[netprobe/verify.go](../internal/netprobe/verify.go) 为非额度类 HTTP 429 提供专属限流结论与重试建议；[install/antigravity.go](../internal/install/antigravity.go) 将清单/安装包网络下载失败统一封装为带网络分类建议的 `*ui.UserError`。
+- **修复前后实测对比（宿主机 + Windows 11 沙盒 Build 26100 V2 全量复测）**：
+  - **Wave 1（#1）**：`AGENT_ONBOARD_GUI_WORKER=1` 下 `doctor --agent codex --json` 由**挂死超时 `5016.2 ms`（stderr=0B）**降至 **`68.0 ms` 正常退出（`exit=60`, `timed_out=False`, stderr=455B）**。
+  - **Wave 2（#2）**：宿主机多助手 `InspectDevice(full)` 中位由 **`~716.0 ms` → `299.0 ms`**（提速 **2.4x**），`ComponentsOnly` **`276.0 ms`**（**2.6x**），`GET /api/inspect`（5x）中位 **`297.7 ms`**；沙盒已装多助手后网络平稳段 `doctor --agent claude` 由 **`533.1 ms` → `280.8 ms`**（**-47.3%**）、`antigravity-cli` 由 **`468.4 ms` → `252.6 ms`**（**-46.1%**）（复测期间沙盒外网曾出现约 105 s 瞬断导致 `antigravity-cli` 下载超时与前段 `doctor` 撞上 3 s `mirrorProbeTimeout`，外网恢复后立即稳定在 250–285 ms）。
+  - **Wave 3（#3）**：装完 Codex + Claude 后 `cache/` 由 **`344.89 MiB` → `0 MiB`**，全卸载后 `%LOCALAPPDATA%\agent-onboard` 残留由 **`344.9 MiB` → `0 MiB`**（仅保留 2 个 0 字节 `empty*.npmrc` 占位文件）。
+  - **Wave 4 & 5（#5–#13）**：死代理 `update --check` 由 **`6043 ms` → `37.2 ms`**（提速 **160x**，`stdout=0B`、首条建议指向代理）；Node `v20.11.0` 对 Codex 放行、对 Claude 准确报 `>=22.0.0` + 路径 + 建议；S1 列出 `Antigravity CLI`、S2/S6/S8 429 与 S4 去重及 `#readme` 锚点全数通过；Suite 5 三份配置 SHA-256 逐字节保全、最后助手卸载保留 Node、独立自卸载与 GUI 0 孤儿进程全部零回归。
+- **验证与回退**：Windows amd64 隔离环境 `gofmt -l .`、`git diff --check`、Windows/Linux/macOS 三平台 `go vet ./...`、`node --check internal/gui/assets/app.js`、AST 架构与 Engine 棘轮及全仓隔离单测全部通过；发布版 `windows/amd64` 体积 **11.20 MiB**。无状态迁移、无新依赖，可按波次独立回退。下一步推进[第九阶段 9A](#9-测试交付与开源维护)。
+
 ### 9. 测试、交付与开源维护
 
 **为什么贯穿全程**：模拟、交叉构建、原生执行和真实交付回答的问题不同。当前 2B 的 VM 阻塞和 npm 命令替身就是两个例子。每阶段都执行适用门禁，不等到第九阶段才补证据。

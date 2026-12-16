@@ -179,6 +179,13 @@ func TestUserErrorDetailErrorAndRenderRedaction(t *testing.T) {
 			t.Fatalf("RenderError leaked secret %q:\n%s", leaked, rendered)
 		}
 	}
+
+	var dedupBuf bytes.Buffer
+	ue.FixesPrinted = true
+	RenderError(&dedupBuf, ue)
+	if strings.Contains(dedupBuf.String(), "稍后重试") {
+		t.Fatalf("RenderError should omit Fix list when FixesPrinted=true, got:\n%s", dedupBuf.String())
+	}
 }
 
 func TestShouldPauseForConsole(t *testing.T) {

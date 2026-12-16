@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/detect"
@@ -147,12 +148,26 @@ func (r *Runner) probeAllComponentsOnce(
 	rep *detect.Report,
 	lookOverride func(context.Context, string, []string, string) (string, string, bool),
 ) map[string]ComponentProbeResult {
-	out := make(map[string]ComponentProbeResult, len(catalog.AllComponents()))
-	for _, spec := range catalog.AllComponents() {
-		if !spec.SupportsPlatform(targetOS) {
-			continue
+	all := catalog.AllComponents()
+	specs := make([]catalog.ComponentSpec, 0, len(all))
+	for _, spec := range all {
+		if spec.SupportsPlatform(targetOS) {
+			specs = append(specs, spec)
 		}
-		out[spec.ID] = r.probeComponentWithState(ctx, spec, targetOS, st, rep, lookOverride)
+	}
+	results := make([]ComponentProbeResult, len(specs))
+	var wg sync.WaitGroup
+	for i, spec := range specs {
+		wg.Add(1)
+		go func(idx int, sp catalog.ComponentSpec) {
+			defer wg.Done()
+			results[idx] = r.probeComponentWithState(ctx, sp, targetOS, st, rep, lookOverride)
+		}(i, spec)
+	}
+	wg.Wait()
+	out := make(map[string]ComponentProbeResult, len(specs))
+	for i, spec := range specs {
+		out[spec.ID] = results[i]
 	}
 	return out
 }

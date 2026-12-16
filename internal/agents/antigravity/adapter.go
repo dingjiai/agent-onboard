@@ -98,11 +98,24 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 		lookFn = deps.LookToolFn
 	}
 	res := &agent.DetectResult{TargetID: TargetID}
+	displayName := a.Meta().DisplayName
 	if bin, ver, ok := lookFn(ctx, BinaryName, extraDirs, "--version"); ok {
 		res.Installed, res.Location, res.Version = true, bin, catalog.NormalizeVersion(ver)
 		res.Managed = managedDir != "" && fsutil.IsSameOrDescendant(managedDir, bin)
+		res.CheckItems = append(res.CheckItems, detect.CheckItem{
+			ID:     "target_cli:" + TargetID,
+			Name:   displayName,
+			Status: detect.StatusPass,
+			Detail: i18n.Tf("已安装 %s（%s）", "Installed %s (%s)", res.Version, bin),
+		})
 	} else {
 		res.NeedsInstall = true
+		res.CheckItems = append(res.CheckItems, detect.CheckItem{
+			ID:     "target_cli:" + TargetID,
+			Name:   displayName,
+			Status: detect.StatusWarn,
+			Detail: i18n.T("未检测到 Antigravity CLI，将自动下载安装原生客户端 agy。", "Antigravity CLI not detected; native binary agy will be installed automatically."),
+		})
 	}
 
 	if !deps.SkipConfigRead {

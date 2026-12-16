@@ -657,7 +657,11 @@ func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifest
 		RetryBaseDelay: retryBaseDelay,
 		ShouldStopRetry: func(err error) bool {
 			var policyErr *URLPolicyError
-			return errors.As(err, &policyErr)
+			if errors.As(err, &policyErr) {
+				return true
+			}
+			cat, _ := netutil.ClassifyNetworkError(err, netutil.ProxyConfig{})
+			return cat == "proxy" || cat == "dns"
 		},
 		Validate: func(body []byte) error {
 			var m Manifest
@@ -683,10 +687,15 @@ func fetchManifestFromMirrors(ctx context.Context, client *http.Client, manifest
 			err,
 		)
 	}
-	return nil, updateUserErr(
-		i18n.T("检查更新失败", "Update check failed"),
-		i18n.Tf("尝试 %d 个更新清单源均未成功。", "All %d update manifest source(s) failed.", len(manifestURLs)),
-		i18n.T("请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。", "Check your network connection, or visit https://github.com/dingjiai/agent-onboard/releases for the latest version."),
-		err,
-	)
+	fixes := []string{}
+	if _, netHint := netutil.ClassifyNetworkError(err, netutil.ProxyConfig{}); strings.TrimSpace(netHint) != "" {
+		fixes = append(fixes, netHint)
+	}
+	fixes = append(fixes, i18n.T("请检查网络连接，或访问 https://github.com/dingjiai/agent-onboard/releases 查看最新版本。", "Check your network connection, or visit https://github.com/dingjiai/agent-onboard/releases for the latest version."))
+	return nil, &ui.UserError{
+		Title: i18n.T("检查更新失败", "Update check failed"),
+		Cause: i18n.Tf("尝试 %d 个更新清单源均未成功。", "All %d update manifest source(s) failed.", len(manifestURLs)),
+		Fix:   fixes,
+		Err:   err,
+	}
 }

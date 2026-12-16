@@ -2813,7 +2813,7 @@
     if (state.view !== 'main' && state.view !== 'maint') return;
     if ($('diagDialog').open || $('auditDialog').open || $('compDetailDialog').open || $('uninstallDialog').open || $('uninstallConfirmDialog').open || $('envQueueDialog').open || $('advConfigDialog').open) return;
     let proxyChanged = false;
-    if (Date.now() - state.lastInspectAt >= 1500) {
+    if (Date.now() - state.lastInspectAt >= 5000) {
       const prevSig = state.lastProxySig;
       const ok = await refresh(false);
       if (ok && prevSig && state.lastProxySig && state.lastProxySig !== prevSig) {

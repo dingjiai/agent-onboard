@@ -229,8 +229,8 @@ func (n *NpmPackageInstaller) Install(ctx context.Context) error {
 }
 
 // InstallVersion incrementally installs or upgrades the npm package to targetVersion
-// (e.g. "0.175.0") inside the isolated managed prefix, reusing npm-cache and refreshing
-// Windows .cmd shims without touching Node.js, Git, or user config files.
+// (e.g. "0.175.0") inside the isolated managed prefix, removing temporary npm-cache on exit
+// and refreshing Windows .cmd shims without touching Node.js, Git, or user config files.
 func (n *NpmPackageInstaller) InstallVersion(ctx context.Context, targetVersion string) error {
 	return n.installPackage(ctx, strings.TrimSpace(targetVersion))
 }
@@ -259,6 +259,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
 		return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 	}
+	defer func() { _ = fsutil.RemoveStrictDescendant(appHome, npmCacheDir) }()
 	emptyNpmrc := filepath.Join(cacheDir, "empty.npmrc")
 	emptyGlobalNpmrc := filepath.Join(cacheDir, "empty-global.npmrc")
 	if err := ensureEmptyFile(emptyNpmrc); err != nil {

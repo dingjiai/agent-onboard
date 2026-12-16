@@ -229,7 +229,6 @@ func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 		if opts.CheckOnly {
 			res, err := selfupdate.Check(ctx, cfg)
 			if err != nil {
-				r.UI.Warn(i18n.T("检查 agent-onboard 本体更新失败：", "Failed to check agent-onboard update: ") + err.Error())
 				return err
 			}
 			if !res.UpdateAvailable {
@@ -241,7 +240,6 @@ func (r *Runner) RunUpdate(ctx context.Context, opts UpdateOptions) error {
 		}
 		res, err := selfupdate.Apply(ctx, cfg)
 		if err != nil {
-			r.UI.Warn(i18n.T("更新 agent-onboard 本体失败：", "Failed to update agent-onboard: ") + err.Error())
 			return err
 		}
 		if !res.Applied {

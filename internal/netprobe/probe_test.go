@@ -669,3 +669,45 @@ func TestTestConfigDirectLeavesDiskUntouchedOnSuccessAndFailure(t *testing.T) {
 		t.Fatalf("TestConfigDirect mutated disk on failure:\nbefore=%v\nafter=%v", before, after)
 	}
 }
+
+func TestRunVerifyHTTP429RateLimitReturnsDedicatedFix(t *testing.T) {
+	direct := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"}]}`))
+		case "/v1/responses":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded, slow down","type":"rate_limit_error"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("AGENT_ONBOARD_API_KEY", "sk-rate-limit-test-key")
+	var out bytes.Buffer
+	r := &Runner{
+		UI:            ui.NewPrinter(strings.NewReader(""), &out, &out),
+		HTTPClient:    srv.Client(),
+		ProxyOverride: &direct,
+	}
+	err := r.RunVerifyWithOptions(context.Background(), codex.NewCLI(), VerifyOptions{
+		Agent:             "codex-cli",
+		BaseURL:           srv.URL + "/v1",
+		Model:             "gpt-5.4",
+		AllowInsecureHTTP: true,
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError on HTTP 429, got %T: %v", err, err)
+	}
+	joinedFix := strings.Join(ue.Fix, "\n")
+	if !strings.Contains(joinedFix, "限流") && !strings.Contains(strings.ToLower(joinedFix), "rate") {
+		t.Fatalf("expected dedicated 429 rate-limit Fix, got %v", ue.Fix)
+	}
+	rendered := out.String()
+	if !strings.Contains(rendered, "限流") && !strings.Contains(strings.ToLower(rendered), "rate") {
+		t.Fatalf("expected rendered verdict subtext to mention rate limit, got:\n%s", rendered)
+	}
+}

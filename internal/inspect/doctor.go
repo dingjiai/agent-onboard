@@ -136,6 +136,13 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 	if dOpts.ExePathFn == nil {
 		dOpts.ExePathFn = r.ExePathFn
 	}
+	if dOpts.MinNodeMajor <= 0 && targetAdapter != nil {
+		if minVer := agent.RequiredNodeMinVersion(targetAdapter.Meta().ID); minVer != "" {
+			if major := detect.ParseNodeMajor(minVer); major > 0 {
+				dOpts.MinNodeMajor = major
+			}
+		}
+	}
 
 	rep := detect.RunHost(ctx, dOpts)
 	rep.Agents = map[string]detect.AgentReport{}
@@ -372,6 +379,7 @@ func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, pref
 		Report:        rep,
 	}
 
+	fixesPrinted := false
 	if !opts.JSON {
 		for _, item := range rep.Items {
 			line := fmt.Sprintf("%s%s%s", item.Name, i18n.T("：", ": "), item.Detail)
@@ -387,6 +395,7 @@ func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, pref
 
 		primaryFix, otherFixes := SelectDoctorFixes(rep.Items)
 		if primaryFix != "" {
+			fixesPrinted = true
 			if rep.HasBlockingFailure() {
 				r.UI.Printf(i18n.T("\n  主要修复建议（根因优先）：%s\n", "\n  Primary fix (root cause first): %s\n"), primaryFix)
 			} else {
@@ -430,10 +439,11 @@ func (r *Runner) runDoctorInternal(ctx context.Context, opts DoctorOptions, pref
 			}
 		}
 		return rep, agentDets, &ui.UserError{
-			Title:  i18n.T("当前电脑环境暂不满足自动安装条件，已安全退出", "Environment does not meet auto-install requirements"),
-			Cause:  strings.Join(causes, i18n.T("；", "; ")),
-			Fix:    fixes,
-			DocURL: "https://github.com/dingjiai/agent-onboard#v1-scope-windows", ExitCode: ui.ExitEnvBlocked,
+			Title:        i18n.T("当前电脑环境暂不满足自动安装条件，已安全退出", "Environment does not meet auto-install requirements"),
+			Cause:        strings.Join(causes, i18n.T("；", "; ")),
+			Fix:          fixes,
+			FixesPrinted: fixesPrinted,
+			DocURL:       "https://github.com/dingjiai/agent-onboard#readme", ExitCode: ui.ExitEnvBlocked,
 		}
 	}
 	return rep, agentDets, nil

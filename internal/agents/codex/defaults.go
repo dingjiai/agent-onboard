@@ -54,8 +54,8 @@ func DefaultRules() []config.DefaultRule {
 			Tier:         2,
 			TargetOS:     "windows",
 			ApplyLabel: i18n.T(
-				"Windows 免管理员沙箱（unelevated，避免首次打开弹出英文选择界面；卸载时自动撤回）",
-				"Windows non-admin sandbox (unelevated, avoids first-run elevation prompt; reverted on uninstall)",
+				"Windows 免管理员沙箱（unelevated，避免首次打开弹出英文选择界面；可通过还原配置恢复）",
+				"Windows non-admin sandbox (unelevated, avoids first-run elevation prompt; reversible via restore)",
 			),
 			KeptLabel: i18n.T(
 				"检测到你已配置过 Windows 沙箱模式，将保持原样不修改",

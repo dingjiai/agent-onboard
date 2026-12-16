@@ -624,6 +624,12 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 				gotCmd = name
 				gotArgs = append([]string{}, args...)
 				gotEnv = append([]string{}, extraEnv...)
+				// Verify npm-cache exists during npm install and simulate a downloaded tarball inside it.
+				cacheDir := filepath.Join(appHome, "cache", "npm-cache")
+				if info, statErr := os.Stat(cacheDir); statErr != nil || !info.IsDir() {
+					return "", errors.New("expected npm-cache dir during install")
+				}
+				_ = os.WriteFile(filepath.Join(cacheDir, "dummy.tgz"), []byte("tarball"), 0o600)
 				if runtime.GOOS == "windows" {
 					alphaDir := ManagedInstallDir(appHome, "agents/alpha/npm")
 					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.ps1"), []byte("ps1"), 0o644)
@@ -653,8 +659,8 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 	if err != nil || info.Size() != 0 {
 		t.Fatalf("expected empty.npmrc to exist and be 0 bytes, err=%v info=%v", err, info)
 	}
-	if info, err := os.Stat(filepath.Join(appHome, "cache", "npm-cache")); err != nil || !info.IsDir() {
-		t.Fatalf("expected npm-cache dir to exist, err=%v", err)
+	if _, err := os.Stat(filepath.Join(appHome, "cache", "npm-cache")); !os.IsNotExist(err) {
+		t.Fatalf("expected npm-cache cleaned up after install, stat err=%v", err)
 	}
 	if runtime.GOOS == "windows" {
 		patchedCmd, err := os.ReadFile(filepath.Join(ManagedInstallDir(appHome, "agents/alpha/npm"), "alpha.cmd"))

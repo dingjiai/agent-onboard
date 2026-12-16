@@ -11,6 +11,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -332,5 +333,37 @@ func TestAntigravityAdapterMetaAndLookupEnv(t *testing.T) {
 	}
 	if st.State != config.CredAPIKey || !st.KeyConfigured || st.OAuthPresent {
 		t.Fatalf("expected isolated CredAPIKey from LookupEnv without host keyring leak, got %+v", st)
+	}
+}
+
+func TestAntigravityDetectEmitsCheckItem(t *testing.T) {
+	adapter := NewCLI()
+
+	missing, err := adapter.Detect(context.Background(), agent.RuntimeDeps{
+		AppHome:        t.TempDir(),
+		TargetOS:       "windows",
+		SkipConfigRead: true,
+		LookToolFn:     func(context.Context, string, []string, string) (string, string, bool) { return "", "", false },
+	}, nil)
+	if err != nil {
+		t.Fatalf("Detect(missing): %v", err)
+	}
+	if len(missing.CheckItems) != 1 || missing.CheckItems[0].ID != "target_cli:"+TargetID || missing.CheckItems[0].Name != "Antigravity CLI" || missing.CheckItems[0].Status != detect.StatusWarn {
+		t.Fatalf("unexpected missing CheckItems: %+v", missing.CheckItems)
+	}
+
+	installed, err := adapter.Detect(context.Background(), agent.RuntimeDeps{
+		AppHome:        t.TempDir(),
+		TargetOS:       "windows",
+		SkipConfigRead: true,
+		LookToolFn: func(context.Context, string, []string, string) (string, string, bool) {
+			return `C:\agy\agy.exe`, "0.5.0", true
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Detect(installed): %v", err)
+	}
+	if len(installed.CheckItems) != 1 || installed.CheckItems[0].ID != "target_cli:"+TargetID || installed.CheckItems[0].Status != detect.StatusPass {
+		t.Fatalf("unexpected installed CheckItems: %+v", installed.CheckItems)
 	}
 }

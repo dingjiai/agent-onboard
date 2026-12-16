@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
 	"github.com/dingjiai/agent-onboard/internal/agents/antigravity"
@@ -533,5 +534,38 @@ func TestFormatTargetDepsSummaryIcons(t *testing.T) {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("plain summary = %q, missing %q", plain, want)
 		}
+	}
+}
+
+func TestProbeAllComponentsOnceRunsConcurrently(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	r := &Runner{
+		AppHome: t.TempDir(),
+		ProbeComponentFn: func(_ context.Context, id string) (ComponentProbeResult, bool) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+			inFlight.Add(-1)
+			return ComponentProbeResult{ID: id, Installed: true, Version: "1.0.0"}, true
+		},
+	}
+
+	start := time.Now()
+	got := r.probeAllComponentsOnce(context.Background(), "windows", nil, nil, nil)
+	elapsed := time.Since(start)
+	if len(got) < 4 {
+		t.Fatalf("expected >=4 probed components, got %d", len(got))
+	}
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected concurrent component probes (maxInFlight >= 2), got %d", maxInFlight.Load())
+	}
+	if elapsed >= 220*time.Millisecond {
+		t.Fatalf("expected concurrent probing far faster than serial sum, took %v", elapsed)
 	}
 }

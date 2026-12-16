@@ -471,6 +471,22 @@ func (r *Runner) commitOfflineConfiguration(
 
 	writeRes, err := writer.Write(writeOpts)
 	if err != nil {
+		low := strings.ToLower(err.Error())
+		if errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "permission denied") {
+			cfgDir, _ := adapter.ConfigHome(deps)
+			if strings.TrimSpace(cfgDir) == "" {
+				cfgDir = strings.Join(writer.TargetPaths(), ", ")
+			}
+			return nil, &ui.UserError{
+				Title: i18n.Tf("无法写入 %s 配置文件：目录权限不足", "Cannot write %s configuration: permission denied", meta.DisplayName),
+				Cause: i18n.Tf("目标配置目录 %s 当前不可写。", "Target configuration directory %s is not writable.", cfgDir),
+				Fix: []string{
+					i18n.Tf("请检查目录写权限，或确认安全软件（如 Windows 受控文件夹访问）未拦截写入：%s", "Check folder write permissions and ensure security software (such as Windows Controlled Folder Access) is not blocking writes to: %s", cfgDir),
+					i18n.T("修复目录权限后重新保存即可（本次未产生部分写入）。", "After fixing folder permissions, save again (no partial files were written)."),
+				},
+				Err: err,
+			}
+		}
 		return nil, err
 	}
 	if err := profile.Save(r.AppHome, profile.SavedProfile{

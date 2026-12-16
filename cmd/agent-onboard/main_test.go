@@ -796,3 +796,34 @@ func TestRunWithDepsDefersDoubleSIGINTDuringForegroundChild(t *testing.T) {
 		t.Fatal("foreground child counter must be 0 after exit")
 	}
 }
+
+func TestRunWithDepsNonGUISubcommandIgnoresGUIWorkerEnv(t *testing.T) {
+	var out, errOut bytes.Buffer
+	boxCalled := false
+
+	deps := runDeps{
+		stdin:       &bytes.Buffer{},
+		stdout:      &out,
+		stderr:      &errOut,
+		isGUIWorker: func() bool { return true },
+		showErrorBox: func(_, _ string) {
+			boxCalled = true
+		},
+		initPrinter: func(_ cli.Invocation, _ []string) (*ui.Printer, func()) {
+			return ui.NewPrinter(&bytes.Buffer{}, &out, &errOut), func() {}
+		},
+		runApp: func(_ context.Context, _ *ui.Printer, _ cli.Invocation, _ error) error {
+			return &ui.UserError{Title: "env blocked", Cause: "proxy refused", ExitCode: ui.ExitEnvBlocked}
+		},
+	}
+
+	if code := runWithDeps([]string{"doctor", "--json"}, deps); code != ui.ExitEnvBlocked {
+		t.Fatalf("exit code = %d, want %d", code, ui.ExitEnvBlocked)
+	}
+	if boxCalled {
+		t.Fatal("non-GUI subcommand must never pop up modal showErrorBox even when AGENT_ONBOARD_GUI_WORKER=1 is inherited")
+	}
+	if !strings.Contains(errOut.String(), "env blocked") {
+		t.Fatalf("expected error rendered to stderr, got %q", errOut.String())
+	}
+}

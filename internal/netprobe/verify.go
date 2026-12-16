@@ -2,6 +2,7 @@ package netprobe
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strings"
 
@@ -86,6 +87,11 @@ func (r *Runner) RunVerifyWithOptions(ctx context.Context, adapter agent.Adapter
 				i18n.T("请登录服务商后台检查账户余额、额度或预扣费设置（0 元/欠费会导致接口可连通但对话被拒）。", "Check your provider billing dashboard for account balance or quota limits (zero balance can allow gateway auth while rejecting chat)."),
 				i18n.T("充值或恢复额度后重新运行 agent-onboard verify 即可。", "Top up or restore quota, then re-run `agent-onboard verify`."),
 			}
+		} else if res.ChatStatusCode == http.StatusTooManyRequests {
+			fixes = []string{
+				i18n.T("服务商触发了请求频率限制（HTTP 429），请等待几秒后重试。", "Provider rate limit reached (HTTP 429); wait a few seconds and try again."),
+				i18n.T("如持续限流，可通过 --model <模型ID> 切换其他模型，或在服务商后台检查并发/RPM 配额。", "If rate limiting persists, try another model with `--model <model-id>` or check your provider RPM/concurrency quota."),
+			}
 		}
 		title := i18n.T("接口与密钥连通正常，但大模型对话未通过", "Endpoint & key OK, but live model chat failed")
 		if res.ChatStatusCode > 0 {
@@ -119,6 +125,8 @@ func (r *Runner) RenderTestConfigResult(res *TestConfigResult) {
 		sub := ""
 		if res.QuotaLikely {
 			sub = i18n.T("提示：命中余额/额度/欠费关键词，请检查服务商账户余额是否充足。", "Hint: account balance/quota may be exhausted; check your provider billing dashboard.")
+		} else if res.ChatStatusCode == http.StatusTooManyRequests {
+			sub = i18n.T("提示：触发请求频率限制（RPM/TPM），等待几秒后重试即可。", "Hint: request rate limit (RPM/TPM) reached; wait a few seconds and retry.")
 		}
 		rows = append(rows, ui.CardRow{Label: i18n.T("检测结论", "Verdict"), Value: verdict, Status: ui.StatusWarn, Subtext: sub})
 	}

@@ -153,7 +153,7 @@ func runWithDeps(args []string, deps runDeps) int {
 
 	autoGUI := parseErr == nil && inv.Command == cli.CommandDefault && !inv.ForceCLI && deps.shouldAutoGUI != nil && deps.shouldAutoGUI()
 	isGUI := parseErr == nil && (inv.Command == cli.CommandGUI || autoGUI)
-	guiWorker := deps.isGUIWorker != nil && deps.isGUIWorker()
+	guiWorker := isGUI && !inv.JSONMode && deps.isGUIWorker != nil && deps.isGUIWorker()
 	if isGUI && !guiWorker && deps.detachGUI != nil {
 		if detached, detachErr := deps.detachGUI(); detachErr == nil && detached {
 			return 0

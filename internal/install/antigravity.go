@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 const (
@@ -168,7 +169,10 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 	}
 	manifest, err := FetchAntigravityManifest(ctx, client, opts.ManifestBaseURL, targetOS, opts.TargetArch, opts.IsMusl)
 	if err != nil {
-		return nil, fmt.Errorf(i18n.T("获取 Antigravity CLI 发布清单失败：%w", "failed to fetch Antigravity CLI manifest: %w"), err)
+		return nil, wrapAntigravityDownloadError(
+			i18n.T("获取 Antigravity CLI 发布清单失败", "Failed to fetch Antigravity CLI release manifest"),
+			err,
+		)
 	}
 
 	spec, _ := catalog.GetComponent(catalog.ComponentAntigravityCLI)
@@ -187,7 +191,10 @@ func InstallAntigravityCLI(ctx context.Context, st *state.State, opts Antigravit
 
 	dlPath := filepath.Join(stageDir, "payload")
 	if err := downloadAndVerifySHA512(ctx, client, manifest.URL, dlPath, manifest.SHA512); err != nil {
-		return nil, err
+		return nil, wrapAntigravityDownloadError(
+			i18n.T("下载或校验 Antigravity CLI 安装包失败", "Failed to download or verify Antigravity CLI package"),
+			err,
+		)
 	}
 
 	srcBin, binPath := dlPath, filepath.Join(managedDir, "agy.exe")
@@ -285,4 +292,28 @@ func findExtractedAntigravityBinary(dir string) (string, error) {
 		return "", errors.New(i18n.T("压缩包中未找到 antigravity 可执行文件", "antigravity binary not found in archive"))
 	}
 	return found, nil
+}
+
+func wrapAntigravityDownloadError(cause string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *ui.UserError
+	if errors.As(err, &ue) {
+		return err
+	}
+	var fix []string
+	if _, hint := netutil.ClassifyNetworkError(err, netutil.ProxyConfig{}); strings.TrimSpace(hint) != "" {
+		fix = append(fix, hint)
+	}
+	fix = append(fix, i18n.T(
+		"Antigravity CLI 官方安装包托管在 Google 服务器；如当前网络不稳定或受限，请检查代理/VPN 连接后重试。",
+		"Antigravity CLI binaries are hosted on Google servers; if your connection is unstable or restricted, check your proxy/VPN and retry.",
+	))
+	return &ui.UserError{
+		Title: i18n.T("下载 Antigravity CLI 失败", "Failed to download Antigravity CLI"),
+		Cause: cause,
+		Fix:   fix,
+		Err:   err,
+	}
 }

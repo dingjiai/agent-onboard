@@ -512,3 +512,101 @@ func TestRunInstallPreflightSingleCallbackAndSaveFailureHonesty(t *testing.T) {
 		}
 	})
 }
+
+func TestInstallRefusalIncludesLocationMinVersionAndFix(t *testing.T) {
+	t.Run("external_old_node_reports_claude_min_22_and_location", func(t *testing.T) {
+		nodePath := filepath.Join(t.TempDir(), "node.exe")
+		runner := &Runner{
+			AppHome: t.TempDir(), TargetOS: "windows", TargetArch: "amd64",
+			Registry:         agent.NewRegistry(claude.NewCLI()),
+			UI:               ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			PathStore:        &memSetupPathStore{},
+			MachinePathStore: &memSetupPathStore{},
+			ProxyOverride:    &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			NpmRegistry:      "https://npm.test/", NodeMirrorBase: "https://node.test/",
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"version":"2.1.0","engines":{"node":">=18.0.0"}}`)),
+				}, nil
+			})},
+			ProbeComponentFn: func(_ context.Context, id string) ComponentProbe {
+				if id == catalog.ComponentNode {
+					return ComponentProbe{Installed: true, Managed: false, Version: "20.11.0", Location: nodePath}
+				}
+				return ComponentProbe{}
+			},
+			PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+				return &detect.Report{
+					OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+					NodeFound:   true,
+					NodeVersion: "v20.11.0",
+					NodePath:    nodePath,
+				}, map[string]*agent.DetectResult{catalog.ComponentClaudeCLI: {TargetID: catalog.ComponentClaudeCLI, NeedsInstall: true}}, nil
+			},
+		}
+
+		_, err := runner.RunInstallWithOptions(context.Background(), claude.NewCLI())
+		var ue *ui.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+		}
+		if !strings.Contains(ue.Cause, "22.0.0") {
+			t.Fatalf("expected Cause to require >=22.0.0 for Claude, got %q", ue.Cause)
+		}
+		if !strings.Contains(ue.Cause, nodePath) {
+			t.Fatalf("expected Cause to include external node path %q, got %q", nodePath, ue.Cause)
+		}
+		if len(ue.Fix) == 0 {
+			t.Fatalf("expected actionable Fix steps for external old Node, got none")
+		}
+	})
+
+	t.Run("external_cli_refusal_includes_location_and_fix", func(t *testing.T) {
+		extBin := filepath.Join(t.TempDir(), "codex.cmd")
+		runner := &Runner{
+			AppHome: t.TempDir(), TargetOS: "windows", TargetArch: "amd64",
+			Registry:         agent.NewRegistry(codex.NewCLI()),
+			UI:               ui.NewPrinter(strings.NewReader(""), io.Discard, io.Discard),
+			PathStore:        &memSetupPathStore{},
+			MachinePathStore: &memSetupPathStore{},
+			ProxyOverride:    &netutil.ProxyConfig{Mode: netutil.ProxyModeDirect},
+			NpmRegistry:      "https://npm.test/",
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"version":"0.200.0"}`)),
+				}, nil
+			})},
+			PreflightFn: func(context.Context, string, bool) (*detect.Report, map[string]*agent.DetectResult, error) {
+				return &detect.Report{
+						OS:          detect.OSInfo{GOOS: "windows", GOARCH: "amd64", Supported: true},
+						NodeFound:   true,
+						NodeVersion: "v22.14.0",
+					}, map[string]*agent.DetectResult{
+						catalog.ComponentCodexCLI: {
+							TargetID:  catalog.ComponentCodexCLI,
+							Installed: true,
+							Managed:   false,
+							Version:   "0.118.0",
+							Location:  extBin,
+						},
+					}, nil
+			},
+		}
+
+		_, err := runner.RunInstallWithOptions(context.Background(), codex.NewCLI())
+		var ue *ui.UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError, got %T: %v", err, err)
+		}
+		if !strings.Contains(ue.Cause, extBin) {
+			t.Fatalf("expected Cause to include external CLI location %q, got %q", extBin, ue.Cause)
+		}
+		if len(ue.Fix) == 0 {
+			t.Fatalf("expected actionable Fix steps for external CLI refusal, got none")
+		}
+	})
+}

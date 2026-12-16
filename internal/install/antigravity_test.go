@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/state"
+	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
 type agyTestPathStore struct{ val string }
@@ -98,5 +100,31 @@ func TestAntigravityPlatformKeyAndInstall(t *testing.T) {
 		AppHome: t.TempDir(), ManifestBaseURL: srv.URL + "/manifests", TargetOS: "linux", TargetArch: "amd64", HTTPClient: srv.Client(), PathStore: &agyTestPathStore{},
 	}); err == nil || !strings.Contains(err.Error(), "SHA-512") {
 		t.Fatalf("expected SHA-512 mismatch error, got %v", err)
+	}
+}
+
+type agyRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f agyRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestInstallAntigravityCLINetworkFailureReturnsStructuredUserError(t *testing.T) {
+	client := &http.Client{
+		Transport: agyRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("read tcp 127.0.0.1:50000->142.251.41.27:443: wsarecv: i/o timeout")
+		}),
+	}
+	_, err := InstallAntigravityCLI(context.Background(), state.New("test"), AntigravityInstallOptions{
+		AppHome:    t.TempDir(),
+		TargetOS:   "windows",
+		TargetArch: "amd64",
+		HTTPClient: client,
+		PathStore:  &agyTestPathStore{},
+	})
+	var ue *ui.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *ui.UserError on network failure, got %T: %v", err, err)
+	}
+	if len(ue.Fix) < 2 {
+		t.Fatalf("expected classified network hint + Google server hint in Fix, got %v", ue.Fix)
 	}
 }

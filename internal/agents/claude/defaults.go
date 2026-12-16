@@ -25,7 +25,7 @@ const (
 	DefaultKeyOnboarding     = "hasCompletedOnboarding"
 	customAPIKeyResponsesKey = "customApiKeyResponses"
 
-	onboardingPreviewApplyLabel = "跳过首次英文引导（hasCompletedOnboarding=true，避免首次打开弹出英文登录向导；卸载时自动撤回）"
+	onboardingPreviewApplyLabel = "跳过首次英文引导（hasCompletedOnboarding=true，避免首次打开弹出英文登录向导；可通过还原配置恢复）"
 	onboardingPreviewKeptLabel  = "检测到你已配置过首启引导状态，将保持原样不修改"
 )
 
@@ -45,7 +45,7 @@ func DefaultRules() []config.DefaultRule {
 			TargetOS:     "",
 			ApplyLabel: i18n.T(
 				onboardingPreviewApplyLabel,
-				"Skip first-run onboarding wizard (hasCompletedOnboarding=true; reverted on uninstall)",
+				"Skip first-run onboarding wizard (hasCompletedOnboarding=true; reversible via restore)",
 			),
 			KeptLabel: i18n.T(
 				onboardingPreviewKeptLabel,

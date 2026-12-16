@@ -276,7 +276,7 @@ func (r *Runner) BuildWorkspaceEnv(req WorkspaceLaunchRequest) []string {
 	}
 	addEntries(false, os.Getenv("PATH"))
 
-	unset := append([]string{"NODE_OPTIONS"}, req.UnsetEnv...)
+	unset := append([]string{"NODE_OPTIONS", "AGENT_ONBOARD_GUI_WORKER", "AGENT_ONBOARD_GUI_POS", "AGENT_ONBOARD_ORIG_EXE"}, req.UnsetEnv...)
 	base := os.Environ()
 	if userEnv := readPlatformUserEnv(r.PathStore == nil); len(userEnv) > 0 {
 		userPairs := make([]string, 0, len(userEnv))

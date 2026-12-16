@@ -573,3 +573,42 @@ func TestEvaluateUpdateIrreducibleSelfUpdateSemantics(t *testing.T) {
 		}
 	}
 }
+
+type roundTripErrFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripErrFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchManifestFastFailsOnProxyError(t *testing.T) {
+	var attempts atomic.Int32
+	client := &http.Client{
+		Transport: roundTripErrFunc(func(req *http.Request) (*http.Response, error) {
+			attempts.Add(1)
+			return nil, errors.New(`Get "` + req.URL.String() + `": proxyconnect tcp: dial tcp 127.0.0.1:1: connectex: No connection could be made`)
+		}),
+	}
+	start := time.Now()
+	_, err := Check(context.Background(), Config{
+		CurrentVersion: "0.2.18",
+		UpdateBases:    []string{"https://mirror-a.example.com", "https://mirror-b.example.com"},
+		HTTPClient:     client,
+		TargetPlatform: "windows-amd64",
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error on dead proxy")
+	}
+	// Fast-fail must NOT spend 3 retries * backoff per mirror: exactly 1 attempt per mirror.
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected 2 total attempts (1 per mirror without retry), got %d", got)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected fast-fail without retry backoff, took %v", elapsed)
+	}
+	var ue *ui.UserError
+	if !errors.As(err, &ue) || len(ue.Fix) == 0 {
+		t.Fatalf("expected *ui.UserError with Fix, got %T: %v", err, err)
+	}
+	if !strings.Contains(ue.Fix[0], "代理") && !strings.Contains(strings.ToLower(ue.Fix[0]), "proxy") {
+		t.Fatalf("expected proxy hint first in Fix, got %v", ue.Fix)
+	}
+}
