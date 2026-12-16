@@ -13,7 +13,7 @@ Before modifying code, follow all three repository-wide rule constitutions:
 |---|---|---|
 | **Inspect / Doctor** | Read-only environment detection, version/update checks, redacted doctor & JSON output | Writing user config files or mutating PATH |
 | **Install / Update / Uninstall** | Managing runtimes (`node`, `git`, `pwsh`), CLIs, Store apps, `state.json`, managed PATH | Reading/writing `~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/antigravity-cli`; implicit self-copy of `agent-onboard.exe` |
-| **Configure / Official Login** | Offline verbatim config write, `.bak` backup/restore, `0600` profile vault, OAuth/API-key switching | Any HTTP request, URL rewriting (`/v1` add/strip), writing `CLAUDE_CODE_GIT_BASH_PATH`, installing runtimes |
+| **Configure / Official Login** | Offline verbatim config write, atomic commit, corrupt-file rescue, `0600` profile vault, OAuth/API-key switching | Any HTTP request, URL rewriting (`/v1` add/strip), writing `CLAUDE_CODE_GIT_BASH_PATH`, installing runtimes |
 | **Active Probe (`⚡ 检测` / `verify`)** | Pure in-memory URL/auth probing, model discovery, minimal chat & 402/quota diagnosis | Writing config files or modifying installation state |
 | **Launch (`workspace` / GUI Launch)** | Checking main binary + required deps, launching terminal/app, injecting child-process env (`CLAUDE_CODE_GIT_BASH_PATH`) | Checking Card 2 config/API keys/network connectivity |
 

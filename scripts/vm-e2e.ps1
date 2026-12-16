@@ -247,7 +247,7 @@ try {
         Start-Sleep -Milliseconds 500
     }
 
-    Write-Output ">>> STEP 5: REMOVE CODEX, THEN NODE, THEN EXPLICITLY RESTORE CONFIG"
+    Write-Output ">>> STEP 5: REMOVE CODEX, THEN NODE (PRESERVING USER CONFIG)"
     $config = "$env:USERPROFILE\.codex\config.toml"
     $configHash = (Get-FileHash -LiteralPath $config).Hash
     & $exe uninstall --target codex-cli --yes
@@ -256,22 +256,11 @@ try {
     & $exe uninstall --target node --yes
     if ($LASTEXITCODE -ne 0 -or (Test-Path "$env:LOCALAPPDATA\agent-onboard\runtimes\node")) { throw "卸载 Node 失败" }
     if ((Get-FileHash -LiteralPath $config).Hash -ne $configHash) { throw "卸载改动了 Codex 配置" }
-    & $exe configure --agent codex --restore --yes
-    if ($LASTEXITCODE -ne 0) { throw "显式还原 Codex 配置失败" }
     $finalUserPath = ([Environment]::GetEnvironmentVariable('Path', 'User') -replace ';+$', '')
     $normOrigPath = ($origUserPath -replace ';+$', '')
     Write-Output "FinalUserPath=$finalUserPath"
     if ($finalUserPath -ne $normOrigPath) {
         throw "卸载后用户 PATH 未完全还原！期望=$normOrigPath 实际=$finalUserPath"
-    }
-    foreach ($managedCodexPath in @(
-        "$env:USERPROFILE\.codex\config.toml",
-        "$env:USERPROFILE\.codex\auth.json",
-        "$env:USERPROFILE\.codex\backup-agent-onboard"
-    )) {
-        if (Test-Path -LiteralPath $managedCodexPath) {
-            throw "显式还原后新建的受管 Codex 配置项未移除：$managedCodexPath"
-        }
     }
     if (Test-Path "$env:USERPROFILE\.claude") {
         throw "卸载后 %USERPROFILE%\.claude 存在意外残留！"
@@ -586,10 +575,6 @@ try {
     if ($mergedToml -notmatch 'approval_policy' -or $mergedToml -notmatch 'solarized') {
         throw "合并后丢失了原自定义键值或 section：$mergedToml"
     }
-    $bakToml = [System.IO.File]::ReadAllText("$codexDir\backup-agent-onboard\config.toml.bak", (New-Object System.Text.UTF8Encoding($false)))
-    if ($bakToml -ne $origToml) {
-        throw "首次备份未完整保留原始 config.toml（含中文注释）：$bakToml"
-    }
     if ($mergedAuth -ne $origAuth) {
         throw "auth.json 必须保持字节级零改动：$mergedAuth"
     }
@@ -614,19 +599,6 @@ try {
     if (-not (Test-Path $vaultFile)) {
         throw "login --prepare-only 后未生成本地密钥保险箱快照：$vaultFile"
     }
-
-    # v0.2 .bak restore: even after editing live config.toml, configure --restore --yes restores exact original bytes
-    $tamperedToml = $mergedToml -replace "model = ['""]gpt-5\.4-codex['""]", "model = 'tampered-by-user'"
-    if ($tamperedToml -eq $mergedToml) { throw "未能定位受管 model 字段进行修改测试：$mergedToml" }
-    [System.IO.File]::WriteAllText("$codexDir\config.toml", $tamperedToml, (New-Object System.Text.UTF8Encoding($false)))
-
-    & $selfExe configure --restore --yes
-    if ($LASTEXITCODE -ne 0) { throw "configure --restore --yes 失败" }
-    $restoredToml = [System.IO.File]::ReadAllText("$codexDir\config.toml", (New-Object System.Text.UTF8Encoding($false)))
-    $restoredAuth = [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false)))
-    if ($restoredToml -ne $origToml) { throw "还原后 config.toml 与原文件不一致！" }
-    if ($restoredAuth -ne $origAuth) { throw "还原后 auth.json 与原文件不一致！" }
-    if (Test-Path $vaultFile) { throw "configure --restore --yes 后未同步删除本地密钥保险箱：$vaultFile" }
 
     Write-Output ">>> SCENARIO 4A: EXISTING NODE >= 18 REUSE & SAFE UNINSTALL"
     $node20Dir = "$aoDir\user-node20"

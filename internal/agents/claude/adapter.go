@@ -65,10 +65,6 @@ func (a *Adapter) Meta() agent.Meta {
 			".claude.json",
 			".credentials.json",
 		},
-		ExcludedDirNames: []string{
-			config.BackupDirName,
-			"backups",
-		},
 		SecretEnvVars: []string{
 			"ANTHROPIC_API_KEY",
 			"ANTHROPIC_AUTH_TOKEN",

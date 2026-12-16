@@ -33,7 +33,7 @@ No VPN · No Pre-installed Node.js · No Admin Rights · Zero Built-in Vendors �
 | **Official OAuth Login & Lossless Dual-Auth Switching** | Physically isolates Codex third-party credentials in `config.toml` (leaving `auth.json` untouched), snapshots API keys into a local private vault (`profiles/<auth_scope>.json`) for `<10ms` zero-network switching between Official OAuth and API Key, enforces a 3.5s pre-login reachability/geo-block gate (warning and allowing non-Cloudflare responses), and supports `--relogin`, `--device-auth`, and `--prepare-only`. |
 | **Zero Admin Rights for Install** | Installs and managed runtimes live exclusively under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only (no admin rights needed); when explicitly uninstalling an existing system-wide PC installation on Windows, UAC elevation is requested on demand after user confirmation. |
 | **Vendor-Neutral** | Bring your own API BaseURL and API Key — no commercial vendor presets or affiliate links are bundled. |
-| **100% Offline Verbatim Save & Pure In-Memory Probing** | Installing or uninstalling runtimes and CLIs touches **zero** user config files. Saving configuration (GUI Save / `agent-onboard configure`) is **100% offline verbatim** (zero HTTP requests, zero URL rewriting, atomic write with immutable `.bak` backup and `0600` local vault sync). Active probing (GUI `⚡ Test` / CLI `verify`) runs **100% in memory** with zero disk writes: URL/auth detection (including `x-api-key` / `Bearer` dual-auth for Claude), model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis. |
+| **100% Offline Verbatim Save & Pure In-Memory Probing** | Installing or uninstalling runtimes and CLIs touches **zero** user config files. Saving configuration (GUI Save / `agent-onboard configure`) is **100% offline verbatim** (zero HTTP requests, zero URL rewriting, atomic multi-file commit with rollback on error and `0600` local vault sync). Active probing (GUI `⚡ Test` / CLI `verify`) runs **100% in memory** with zero disk writes: URL/auth detection (including `x-api-key` / `Bearer` dual-auth for Claude), model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis. |
 | **Managed updates and explicit uninstall** | Normal, combined, and single-component operations never silently take over an existing external CLI. An external CLI can only be kept alongside a managed copy and switched explicitly from the GUI or after an interactive CLI confirmation. Node.js has no install-and-switch fallback. An explicit switch may change `PATH` precedence for new terminals. To remove an external installation, explicitly select it in the uninstall dialog and confirm its location. |
 
 ## Supported Platforms & Targets
@@ -119,7 +119,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--target <id>]` | Output structured, secret-free JSON diagnostics (`schema_version: 3`) |
 | `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Install required dependencies (portable Node.js LTS where needed) and the selected target with zero user config writes (supports `codex\|claude\|agy` shorthand & `--agent`) |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Switch back to an existing local official OAuth session in `<10ms` (auto-saving active API Key to local vault), or verify reachability/region (3.5s, warning on non-Cloudflare responses) and launch official OAuth login (`--relogin`, `--device-auth`, `--prepare-only`) |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save offline verbatim or restore target API Key settings (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`, `--restore`, `--force`) |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Save target API Key settings offline verbatim (`--base-url <URL>`, `--model <ID>`, `--auth-mode <x_api_key\|bearer>`, `--yes`) |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Run pure in-memory two-phase connectivity diagnosis (model discovery + minimal live dialogue probe; supports `--base-url`, `--model`, `--auth-mode`, `--allow-insecure-http`) |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | Launch a workspace terminal (preferring `wt.exe` + `pwsh.exe` on Windows) or open the `codex-app` desktop app |
 | `agent-onboard uninstall --target <id>` | Remove one program: `codex-cli`, `codex-app`, `claude-cli`, `antigravity-cli`, `node`, `git`, `pwsh`, `wt`, or `self`. In a terminal, omit the target to choose from a menu. Scripts must specify `--target` or `--agent` and use `--yes` to skip confirmation. |
@@ -129,7 +129,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 ## Security & Trust Principles
 
 - **Secrets never enter CLI arguments, logs, or shell history**: Plaintext CLI secret flags and embedded `user:pass@` BaseURL credentials are rejected upfront. Public-internet plaintext `http://` gateways require explicit confirmation.
-- **Immutable first-touch `.bak` backups & atomic commit**: Existing config files are backed up prior to first modification with atomic writes, rollback on failure, and schema-versioned backup manifests.
+- **Atomic config commit & corrupt-file rescue**: Config writes merge non-destructively into existing files using atomic replacement with multi-file rollback on error; malformed existing files are saved to `<file>.corrupt` before rebuilding valid config.
 - **Unified diagnostic redaction (`internal/redact`)**: Diagnostic logs (`logs/run-*.jsonl`), terminal errors, and `doctor --json` output scrub credentials, proxy userinfo, and local path PII (`<APPHOME>`, `<HOME>`, `<TEMP>`) through a single zero-dependency redaction engine.
 - **Checksum, SemVer 2.0.0 & redirect verification before run**: Runtime archives, `scripts/install.ps1`, and `agent-onboard update` validate 64-hex SHA-256 digests before extraction or execution, enforce strict SemVer 2.0.0 anti-downgrade rules, and block `https://` → `http://` redirect downgrades.
 - **Least-privilege user-space installs**: Embedded `asInvoker` manifest; all installs and managed runtimes live under `%LOCALAPPDATA%\agent-onboard` (fenced by `fsutil.EnsureStrictDescendant`) and user-level `HKCU\Environment\Path`. UAC elevation is only requested on demand when the user explicitly confirms uninstalling an existing system-directory installation on Windows.
@@ -147,13 +147,13 @@ internal/
   engine/                  Wires operations and coordinates sign-in, rollback, and single-item uninstall
   inspect/                 Read-only environment detection, version/update checks, and doctor reports
   setup/                   Runtime & target install/update/uninstall, state.json, managed PATH (zero user config writes)
-  cfgflow/                 100% offline verbatim config save, .bak backup/restore, 0600 vault, Official OAuth/API-Key switching
+  cfgflow/                 100% offline verbatim config save, 0600 vault, Official OAuth/API-Key switching and pre-login rollback
   netprobe/                Pure in-memory active network probing (URL/auth detection, model discovery, minimal chat & 402 diagnosis)
   launch/                  Binary and dependency checks, working directories, terminal/app launch, and child-process environment
   agent/                   Adapter contract, declarative Meta, and agent Registry
   agents/{codex,claude,antigravity}/ First-class flat target adapters (codex-cli / codex-app / claude-cli / antigravity-cli)
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
-  config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
+  config/                  Standard encoding/json & stable go-toml/v2 merge, corrupt-file rescue, atomic commit
   profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json) for <10ms lossless switching
   install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), Antigravity CLI native installer, unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
   detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, Win32 PE ProductVersion reader, and AppX/MSIX detection
@@ -202,7 +202,7 @@ Run `irm https://get.dingjiai.com | iex` in Windows PowerShell or double-click `
 `agent-onboard` automatically detects any existing system Git Bash; if missing, simply click the `+ Git` recommended-dependency pill on the Claude Code card in the GUI workbench (no admin rights required) to download and SHA-256 verify PortableGit into `%LOCALAPPDATA%\agent-onboard`. When launching a Claude Code terminal (`workspace` or GUI Launch), `agent-onboard` dynamically detects `bash.exe` on disk and injects `CLAUDE_CODE_GIT_BASH_PATH` strictly into the child terminal process's in-memory environment — never writing it to `~/.claude/settings.json`.
 
 **How do I safely configure and test a third-party OpenAI / Anthropic / Gemini-compatible BaseURL and API Key?**
-Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline verbatim** with zero HTTP requests or URL rewriting, automatically capturing immutable `.bak` backups before writing. Clicking `⚡ Test` in the GUI or running `agent-onboard verify` performs a **pure in-memory active probe** (URL/auth detection, model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis) without modifying any config files on disk.
+Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline verbatim** with zero HTTP requests or URL rewriting, merging non-destructively via atomic writes. Clicking `⚡ Test` in the GUI or running `agent-onboard verify` performs a **pure in-memory active probe** (URL/auth detection, model discovery, minimal live dialogue check, and HTTP 402/quota diagnosis) without modifying any config files on disk.
 
 **Is my API Key safe? Are there built-in commercial relays or telemetry?**
 `agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
@@ -211,7 +211,7 @@ Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline v
 Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 3.5s reachability/geo-block preflight).
 
 **Can I remove agent-onboard and keep my assistants?**
-Yes. Choose **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. This removes the installed tool and the running standalone copy, not your assistants, dependencies, configs, credentials, backups, or work. To restore a particular assistant's original config, use **Restore Initial Backup** in Settings or run, for example, `agent-onboard configure --agent codex --restore`. Do this before removing the tool if you still need it.
+Yes. Choose **agent-onboard** in the uninstall dialog or run `agent-onboard uninstall --target self`. This removes the installed tool and the running standalone copy, not your assistants, dependencies, configs, credentials, or work.
 
 ## License
 

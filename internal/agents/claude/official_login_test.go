@@ -111,15 +111,6 @@ func TestClaudePrepareOfficialLoginLosslessAndIdempotent(t *testing.T) {
 		t.Fatalf("official user model should be preserved, got %v", obj2["model"])
 	}
 
-	// Restore must revert to the original pre-first-touch settings.json.
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore failed: %v", err)
-	}
-	restored, err := os.ReadFile(settingsPath)
-	if err != nil || string(restored) != origUser {
-		t.Fatalf("Restore mismatch: got %q, want %q (err=%v)", string(restored), origUser, err)
-	}
-
 	// AllowEmptyModel clears stale model & env.ANTHROPIC_MODEL without writing empty strings.
 	homeEmpty := t.TempDir()
 	we := NewClaudeWriter(homeEmpty)

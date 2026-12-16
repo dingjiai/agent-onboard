@@ -95,10 +95,9 @@ type PresetSyncOptions struct {
 
 // PresetSyncResult summarizes mutations produced by SyncPresetsInMap.
 type PresetSyncResult struct {
-	Modified     bool
-	Applied      []string
-	CreatedPaths [][]string
-	Managed      []string
+	Modified bool
+	Applied  []string
+	Managed  []string
 }
 
 // DotPath returns the dotted path representation of r.Path (or r.Key when Path is empty).
@@ -552,7 +551,6 @@ func SyncPresetsInMap(
 				if applied {
 					res.Modified = true
 					res.Applied = append(res.Applied, rule.Key)
-					res.CreatedPaths = append(res.CreatedPaths, fullPath)
 					managed = addManagedToken(managed, prefix+actualKey)
 				}
 			} else {
@@ -615,9 +613,6 @@ func SyncPresetsInMap(
 					}
 					res.Modified = true
 					res.Applied = append(res.Applied, rule.Key)
-					if !existed {
-						res.CreatedPaths = append(res.CreatedPaths, append([]string(nil), path...))
-					}
 					managed = addManagedToken(managed, prefix+wsVal)
 				}
 			} else {
@@ -699,7 +694,6 @@ func SyncPresetsInMap(
 							res.Modified = true
 							res.Applied = append(res.Applied, rule.Key)
 							if created {
-								res.CreatedPaths = append(res.CreatedPaths, append([]string(nil), path...))
 								managed = addManagedToken(managed, rule.Key)
 							}
 						}
@@ -713,7 +707,6 @@ func SyncPresetsInMap(
 					return res, err
 				}
 				if created {
-					res.CreatedPaths = append(res.CreatedPaths, append([]string(nil), path...))
 					managed = addManagedToken(managed, rule.Key)
 				}
 				extraApplied := false
@@ -730,7 +723,6 @@ func SyncPresetsInMap(
 							return res, eErr
 						}
 						if ec {
-							res.CreatedPaths = append(res.CreatedPaths, ep)
 							managed = addManagedToken(managed, rule.Key+"+"+ek)
 						}
 						if ea {

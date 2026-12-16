@@ -105,14 +105,6 @@ func (w *ClaudeWriter) homeDir() (string, error) {
 
 func (w *ClaudeWriter) ClientID() string { return AgentID }
 
-func (w *ClaudeWriter) BackupDir() string {
-	home, err := w.homeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, config.BackupDirName)
-}
-
 func (w *ClaudeWriter) stateFilePath() string {
 	if p := strings.TrimSpace(w.StatePath); p != "" {
 		return filepath.Clean(p)
@@ -122,19 +114,6 @@ func (w *ClaudeWriter) stateFilePath() string {
 		return ""
 	}
 	return ResolveClaudeStateFile(home)
-}
-
-func (w *ClaudeWriter) stateScope(home, statePath string) config.TargetScope {
-	stateParent := filepath.Dir(statePath)
-	if fsutil.SamePath(stateParent, home) {
-		return config.ScopeConfigHome
-	}
-	if uh, err := userHomeDirFn(); err == nil && strings.TrimSpace(uh) != "" {
-		if fsutil.SamePath(stateParent, filepath.Clean(uh)) {
-			return config.ScopeUserHome
-		}
-	}
-	return config.ScopeConfigHome
 }
 
 func (w *ClaudeWriter) TargetPaths() []string {
@@ -241,7 +220,7 @@ func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Writ
 		return nil, err
 	}
 	if !sRes.Modified && !stRes.Modified {
-		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: stRes.Managed}, nil
+		return &config.WriteResult{ManagedPresets: stRes.Managed}, nil
 	}
 	var files []config.StagedWrite
 	if sRes.Modified {
@@ -250,8 +229,7 @@ func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Writ
 			return nil, mErr
 		}
 		files = append(files, config.StagedWrite{
-			Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome,
-			OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw, CreatedPaths: sRes.CreatedPaths,
+			TargetPath: settingsPath, OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw,
 		})
 	}
 	if stRes.Modified {
@@ -260,13 +238,10 @@ func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Writ
 			return nil, mErr
 		}
 		files = append(files, config.StagedWrite{
-			Key: stateFileName, TargetPath: statePath, Scope: w.stateScope(home, statePath),
-			OrigData: origState, OrigExisted: stateExisted, NewData: raw, CreatedPaths: stRes.CreatedPaths,
+			TargetPath: statePath, OrigData: origState, OrigExisted: stateExisted, NewData: raw,
 		})
 	}
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName), Files: files,
-	})
+	res, err := config.CommitFiles(files)
 	if err != nil {
 		return nil, err
 	}
@@ -275,9 +250,9 @@ func (w *ClaudeWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Writ
 	return res, nil
 }
 
-// Write backs up original files on first touch (.bak), atomically writes settings.json
-// (exclusively persisting ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, top-level "model",
-// and optional env.ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL mappings) and .claude.json.
+// Write atomically writes settings.json (exclusively persisting ANTHROPIC_API_KEY or
+// ANTHROPIC_AUTH_TOKEN, top-level "model", and optional env.ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL
+// mappings) and .claude.json.
 func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -299,17 +274,13 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), stateFileName, err)
 	}
 
-	backupDir := filepath.Join(home, config.BackupDirName)
-	var (
-		warnings             []string
-		settingsCreatedPaths = [][]string{{"env", "ANTHROPIC_BASE_URL"}}
-	)
+	var warnings []string
 	settingsObj, err := config.ParseJSONObject(origSettings, settingsFileName)
 	if err != nil {
 		if !settingsExisted {
 			return nil, err
 		}
-		warn, bErr := config.BackupCorruptFile(backupDir, settingsFileName, origSettings, settingsFileName)
+		warn, bErr := config.BackupCorruptFile(settingsPath, origSettings, settingsFileName)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -327,43 +298,34 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if effectiveAuthMode == config.AuthModeBearer {
 		if prevKey, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}); prevKey != "" {
 			warnings = append(warnings, i18n.T(
-				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY（原值已保存在备份中），避免与 Bearer 鉴权冲突。",
-				"Removed conflicting ANTHROPIC_API_KEY from settings.json (original saved in backup) to avoid conflict with Bearer auth.",
+				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_API_KEY，避免与 Bearer 鉴权冲突。",
+				"Removed conflicting ANTHROPIC_API_KEY from settings.json to avoid conflict with Bearer auth.",
 			))
 		}
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}, opts.APIKey); err != nil {
 			return nil, err
 		}
-		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}) {
-			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_API_KEY"})
-		}
-		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
+		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"})
 	} else {
 		if prevToken, _ := readStringMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}); prevToken != "" {
 			warnings = append(warnings, i18n.T(
-				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_AUTH_TOKEN（原值已保存在备份中），避免与 ANTHROPIC_API_KEY 鉴权冲突。",
-				"Removed conflicting ANTHROPIC_AUTH_TOKEN from settings.json (original saved in backup) to avoid conflict with ANTHROPIC_API_KEY auth.",
+				"已自动清理 settings.json 中冲突的旧 ANTHROPIC_AUTH_TOKEN，避免与 ANTHROPIC_API_KEY 鉴权冲突。",
+				"Removed conflicting ANTHROPIC_AUTH_TOKEN from settings.json to avoid conflict with ANTHROPIC_API_KEY auth.",
 			))
 		}
 		if err := config.SetMapPath(settingsObj, []string{"env", "ANTHROPIC_API_KEY"}, opts.APIKey); err != nil {
 			return nil, err
 		}
-		if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"}) {
-			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
-		}
-		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_API_KEY"})
+		config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_AUTH_TOKEN"})
 	}
 
-	if config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"}) {
-		settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", "ANTHROPIC_MODEL"})
-	}
+	config.DeleteMapPath(settingsObj, []string{"env", "ANTHROPIC_MODEL"})
 	if opts.Model != "" {
 		if err := config.SetMapPath(settingsObj, []string{"model"}, opts.Model); err != nil {
 			return nil, err
 		}
-		settingsCreatedPaths = append(settingsCreatedPaths, []string{"model"})
-	} else if config.DeleteMapPath(settingsObj, []string{"model"}) {
-		settingsCreatedPaths = append(settingsCreatedPaths, []string{"model"})
+	} else {
+		config.DeleteMapPath(settingsObj, []string{"model"})
 	}
 
 	autoFallbackSlots := isNonClaudePrimaryModel(opts.Model)
@@ -383,9 +345,8 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 			if err := config.SetMapPath(settingsObj, []string{"env", slot.envKey}, val); err != nil {
 				return nil, err
 			}
-			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", slot.envKey})
-		} else if config.DeleteMapPath(settingsObj, []string{"env", slot.envKey}) {
-			settingsCreatedPaths = append(settingsCreatedPaths, []string{"env", slot.envKey})
+		} else {
+			config.DeleteMapPath(settingsObj, []string{"env", slot.envKey})
 		}
 	}
 	rules := DefaultRules()
@@ -397,7 +358,6 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	settingsCreatedPaths = append(settingsCreatedPaths, sRes.CreatedPaths...)
 	newSettings, err := config.MarshalJSONObject(settingsObj)
 	if err != nil {
 		return nil, err
@@ -409,7 +369,7 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		if !stateExisted {
 			return nil, err
 		}
-		warn, bErr := config.BackupCorruptFile(backupDir, stateFileName, origState, stateFileName)
+		warn, bErr := config.BackupCorruptFile(statePath, origState, stateFileName)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -422,15 +382,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 	if err != nil {
 		return nil, err
 	}
-	var approvedFingerprints []string
 	stateModified := stRes.Modified || stateRepaired
 	if effectiveAuthMode != config.AuthModeBearer {
-		addedFP, changed := approveCustomAPIKeyTail20(stateObj, opts.APIKey)
-		if changed {
+		if approveCustomAPIKeyTail20(stateObj, opts.APIKey) {
 			stateModified = true
-		}
-		if addedFP != "" {
-			approvedFingerprints = append(approvedFingerprints, addedFP)
 		}
 	}
 
@@ -442,30 +397,19 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 		}
 	}
 
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{
-			{
-				Key:          settingsFileName,
-				TargetPath:   settingsPath,
-				Scope:        config.ScopeConfigHome,
-				OrigData:     origSettings,
-				OrigExisted:  settingsExisted,
-				NewData:      newSettings,
-				CreatedPaths: settingsCreatedPaths,
-			},
-			{
-				Key:                     stateFileName,
-				TargetPath:              statePath,
-				Scope:                   w.stateScope(home, statePath),
-				OrigData:                origState,
-				OrigExisted:             stateExisted,
-				NewData:                 newState,
-				SkipWrite:               !stateModified,
-				CreatedPaths:            stRes.CreatedPaths,
-				ApprovedKeyFingerprints: approvedFingerprints,
-			},
+	res, err := config.CommitFiles([]config.StagedWrite{
+		{
+			TargetPath:  settingsPath,
+			OrigData:    origSettings,
+			OrigExisted: settingsExisted,
+			NewData:     newSettings,
+		},
+		{
+			TargetPath:  statePath,
+			OrigData:    origState,
+			OrigExisted: stateExisted,
+			NewData:     newState,
+			SkipWrite:   !stateModified,
 		},
 	})
 	if err != nil {
@@ -480,11 +424,10 @@ func (w *ClaudeWriter) Write(opts config.WriteOptions) (*config.WriteResult, err
 // approveCustomAPIKeyTail20 records the last 20 characters of apiKey in
 // stateObj["customApiKeyResponses"]["approved"] (matching Claude Code's slice(-20) key fingerprint)
 // so first launch never interrupts the user with an English custom-key confirmation screen.
-// Returns the newly appended fingerprint (if added in this call) and whether stateObj changed.
-func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (addedFingerprint string, modified bool) {
+func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) bool {
 	fp := apiKeyTail20(apiKey)
 	if fp == "" || stateObj == nil {
-		return "", false
+		return false
 	}
 	rawContainer, hadTop := stateObj[customAPIKeyResponsesKey]
 	container, ok := rawContainer.(map[string]any)
@@ -538,9 +481,8 @@ func approveCustomAPIKeyTail20(stateObj map[string]any, apiKey string) (addedFin
 		approved = append(approved, fp)
 		container["approved"] = approved
 		addedApproved = true
-		addedFingerprint = fp
 	}
-	return addedFingerprint, createdTopKey || addedApproved || removedRejected
+	return createdTopKey || addedApproved || removedRejected
 }
 
 func apiKeyTail20(key string) string {
@@ -549,31 +491,6 @@ func apiKeyTail20(key string) string {
 		return s[len(s)-20:]
 	}
 	return s
-}
-
-// Restore restores settings.json and .claude.json from their initial .bak snapshots.
-func (w *ClaudeWriter) Restore(opts config.RestoreOptions) error {
-	home, err := w.homeDir()
-	if err != nil {
-		return err
-	}
-	var userHome string
-	if uh, uhErr := userHomeDirFn(); uhErr == nil && strings.TrimSpace(uh) != "" {
-		userHome = filepath.Clean(strings.TrimSpace(uh))
-	}
-	var overrides map[string]string
-	if sp := strings.TrimSpace(w.StatePath); sp != "" {
-		overrides = map[string]string{stateFileName: filepath.Clean(sp)}
-	}
-	return config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName:     "Claude Code",
-		ConfigHome:            home,
-		UserHome:              userHome,
-		BackupDir:             filepath.Join(home, config.BackupDirName),
-		Force:                 opts.Force,
-		ValidateOnly:          opts.ValidateOnly,
-		ExplicitPathOverrides: overrides,
-	})
 }
 
 const defaultAnthropicBaseURL = "https://api.anthropic.com"
@@ -894,7 +811,7 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	var deletedPaths [][]string
+	changed := false
 	for _, k := range []string{
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_API_KEY",
@@ -907,25 +824,19 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		"ANTHROPIC_SMALL_FAST_MODEL",
 		"CLAUDE_CODE_SUBAGENT_MODEL",
 	} {
-		if config.DeleteMapPath(obj, []string{"env", k}) {
-			deletedPaths = append(deletedPaths, []string{"env", k})
-		}
+		changed = config.DeleteMapPath(obj, []string{"env", k}) || changed
 	}
-	if len(deletedPaths) > 0 {
-		if config.DeleteMapPath(obj, []string{"model"}) {
-			deletedPaths = append(deletedPaths, []string{"model"})
-		}
+	if changed {
+		config.DeleteMapPath(obj, []string{"model"})
 	} else {
 		topModel, err := readStringMapPath(obj, []string{"model"})
 		if err != nil {
 			return nil, err
 		}
 		if topModel != "" && isNonClaudePrimaryModel(topModel) {
-			if config.DeleteMapPath(obj, []string{"model"}) {
-				deletedPaths = append(deletedPaths, []string{"model"})
-			}
+			changed = config.DeleteMapPath(obj, []string{"model"})
 		}
-		if len(deletedPaths) == 0 {
+		if !changed {
 			appendEnvConflictWarning()
 			return out, nil
 		}
@@ -934,10 +845,9 @@ func (w *ClaudeWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Claude Code", BackupDir: filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{{Key: settingsFileName, TargetPath: settingsPath, Scope: config.ScopeConfigHome, OrigData: orig, OrigExisted: true, NewData: newData, CreatedPaths: deletedPaths}},
-	})
+	res, err := config.CommitFiles([]config.StagedWrite{{
+		TargetPath: settingsPath, OrigData: orig, OrigExisted: true, NewData: newData,
+	}})
 	if err != nil {
 		return nil, err
 	}

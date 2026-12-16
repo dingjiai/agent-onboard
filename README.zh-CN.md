@@ -33,7 +33,7 @@
 | **官方 OAuth 登录 & 双轨无损秒切** | Codex 第三方凭证物理隔离至 `config.toml`（零触碰 `auth.json`），将 API Key 快照存入本机私密保险箱（`profiles/<auth_scope>.json`）实现官方 OAuth 与 API Key 之间 `<10ms` 零网络无损互切；内置登录前 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行），支持 `--relogin`、`--device-auth`、`--prepare-only` 及只读注册表冲突告警。 |
 | **安装免管理员权限** | 所有安装与托管运行时默认仅落在用户目录 `%LOCALAPPDATA%\agent-onboard`，仅修改当前用户级 `HKCU\Environment\Path`（托管目录自动前移置顶）；仅当用户在 Windows 明确确认卸载位于系统目录的电脑原有软件时，才按需弹出 UAC 管理员授权。 |
 | **完全中立无内置渠道** | 自带任意兼容的 API BaseURL 与 API Key，不捆绑任何商业渠道预设或推广链接。 |
-| **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，保留不可变 `.bak` 备份并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
+| **100% 离线原样保存 & 纯内存探活** | 安装与卸载全程**零触碰**用户配置文件；保存配置（GUI 保存按钮 / `agent-onboard configure`）为 **100% 离线原样写入**（零网络请求、不改写 URL，原子提交合并并同步本机 `0600` 保险箱）；主动探活（图形工作台「⚡ 检测」按钮 / CLI `verify`）严格**纯内存执行、零磁盘写入**，覆盖 URL/鉴权自动探测（含 Claude `x-api-key` / `Bearer` 双鉴权）、模型发现、极小额真实对话验活与 HTTP 402/额度诊断。 |
 | **托管更新与逐项卸载** | 普通安装、组合安装和单项更新不会自动接管电脑原有的 CLI；外部 CLI 只能在 GUI 明确点击「另装并切换」或 CLI 交互确认后保留原版并切换到托管版。Node.js 不提供另装切换兜底。由于明确切换会改变 `PATH` 优先级，新开的终端可能优先使用托管版。若要移除原有版本，请在卸载窗口中单独选择并核对安装路径。 |
 
 ## 支持平台与一等公民目标
@@ -119,7 +119,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 | `agent-onboard doctor --json [--target <id>]` | 输出结构化、不含任何密钥的 JSON 诊断结果（`schema_version: 3`） |
 | `agent-onboard install [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 按目标配方安装必装依赖（如需便携版 Node.js LTS）与目标主程序，零触碰用户配置目录（支持简写 `codex\|claude\|agy`，兼容 `--agent`） |
 | `agent-onboard login [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 本地已有官方 OAuth 凭证时 `<10ms` 秒切回官方账号（原 API Key 自动存入本地保险箱）；否则经 3.5s 连通性/锁区预检（非 Cloudflare 响应告警放行）后启动官方登录（`--relogin`、`--device-auth`、`--prepare-only`） |
-| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入或恢复目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`、`--restore`、`--force`） |
+| `agent-onboard configure [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 离线原样写入目标 API Key 设置（`--base-url`、`--model`、`--auth-mode <x_api_key\|bearer>`、`--yes`） |
 | `agent-onboard verify [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 执行纯内存两阶段连通性诊断（可用模型探测 + 极小额真实对话验活；支持 `--base-url`、`--model`、`--auth-mode`、`--allow-insecure-http`） |
 | `agent-onboard workspace [--target codex-cli\|codex-app\|claude-cli\|antigravity-cli]` | 启动工作区终端（Windows 优选 `wt.exe` + `pwsh.exe`），或直接拉起 `codex-app` 桌面端 |
 | `agent-onboard uninstall --target <id>` | 一次卸载一个程序：`codex-cli`、`codex-app`、`claude-cli`、`antigravity-cli`、`node`、`git`、`pwsh`、`wt` 或 `self`。交互终端可省略目标，从菜单选择。脚本须显式指定 `--target` 或 `--agent`，并用 `--yes` 跳过确认。 |
@@ -129,7 +129,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 ## 安全与信任原则
 
 - **密钥绝不进入命令行参数、日志或终端历史**：显式拒绝明文密钥参数及内嵌 `user:pass@` 的 BaseURL；公网明文 `http://` 网关须经显式二次确认。
-- **不可变写前 `.bak` 备份与原子提交**：首次修改前自动备份原配置文件，写入采用原子替换与失败自动回滚，并校验备份清单版本兼容性。
+- **原子提交与损坏文件抢救备份**：配置写入以无损合并和原子替换方式落盘，多文件写入失败自动回滚；遇到语法损坏的既有配置文件时自动保留 `<文件>.corrupt` 后重建合法配置。
 - **单一脱敏底座（`internal/redact`）**：运行日志（`logs/run-*.jsonl`）、终端报错与 `doctor --json` 输出统一清洗凭据、代理账密及本机路径隐私（`<APPHOME>`、`<HOME>`、`<TEMP>`）。
 - **先校验后执行（SHA-256 + 严格 SemVer 2.0.0 + 逐跳 HTTPS 校验）**：运行时归档、`scripts/install.ps1` 与 `agent-onboard update` 均强制校验 SHA-256 与防降级门禁。
 - **最小权限原则**：内嵌 `asInvoker` 清单，安装与托管运行时全程免管理员并受 `fsutil.EnsureStrictDescendant` 目录围栏保护；仅当用户显式确认卸载位于 Windows 系统目录的电脑原有软件时按需弹出 UAC 授权。
@@ -147,13 +147,13 @@ internal/
   engine/                  装配业务操作，协调官方登录、回滚和单项卸载
   inspect/                 只读环境检测、版本/更新检查与 doctor 诊断
   setup/                   运行时与目标主程序安装/更新/卸载、state.json 与受管 PATH（零用户配置写入）
-  cfgflow/                 100% 离线原样配置写入、.bak 备份还原、0600 本地保险箱与官方 OAuth/API Key 互切
+  cfgflow/                 100% 离线原样配置写入、0600 本地保险箱、官方 OAuth/API Key 互切与登录失败回滚
   netprobe/                纯内存主动网络探活（URL/鉴权探测、模型列表发现、极小额对话与 402/额度诊断，不写盘）
   launch/                  主程序与依赖检查、工作目录、终端/应用拉起和子进程环境
   agent/                   Adapter 契约、声明式 Meta 与助手注册表 Registry
   agents/{codex,claude,antigravity}/ 扁平一等公民目标实现（codex-cli / codex-app / claude-cli / antigravity-cli）
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
-  config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、不可变 .bak 备份与原子提交
+  config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、损坏文件抢救备份与原子提交
   profile/                 本机 0600 私密 API Key 保险箱（<AppHome>/profiles/<auth_scope>.json），支撑 <10ms 无损切换
   install/                 便携版 Node.js LTS、PortableGit、便携版 PowerShell 7（pwsh）、Antigravity CLI 原生安装器、通用 msstore 驱动（Codex App / Windows Terminal）、PATH 前移置顶与 .cmd 垫片重绑
   detect/                  助手无关的只读系统、代理、时钟、镜像连通性、Win32 PE 版本号直读与 AppX/MSIX 包探测
@@ -202,7 +202,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -P
 `agent-onboard` 会自动检测系统已装的 Git Bash；若本机未安装，只需在图形工作台 Claude Code 页面的「推荐依赖」栏点击 `+ Git` 胶囊（无需管理员权限），即可一键下载并经 SHA-256 校验托管安装便携版 PortableGit。启动 Claude Code 终端（`workspace` 或 GUI 启动按钮）时，程序会动态探测磁盘上已有的 `bash.exe`，仅在子终端进程内存中动态注入 `CLAUDE_CODE_GIT_BASH_PATH`，绝不向 `~/.claude/settings.json` 写入该路径。
 
 **如何安全配置并实测第三方 OpenAI / Anthropic / Gemini 兼容 BaseURL 与 API Key？**
-保存配置（GUI 保存按钮或 `agent-onboard configure`）为 **100% 离线原样写入**，绝不发起网络请求或改写 URL，写入前自动保留不可变 `.bak` 备份；点击图形工作台「⚡ 检测」或运行 `agent-onboard verify` 则执行**纯内存主动探活**（URL/鉴权识别、模型列表发现、极小额真实对话验活与 HTTP 402/额度诊断），全程不修改任何磁盘配置文件。
+保存配置（GUI 保存按钮或 `agent-onboard configure`）为 **100% 离线原样写入**，绝不发起网络请求或改写 URL，采用无损合并与原子落盘；点击图形工作台「⚡ 检测」或运行 `agent-onboard verify` 则执行**纯内存主动探活**（URL/鉴权识别、模型列表发现、极小额对话验活与 HTTP 402/额度诊断），全程不修改任何磁盘配置文件。
 
 **API Key 安全吗？是否内置商业中转或遥测？**
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
@@ -211,7 +211,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -P
 可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 3.5s 连通性/锁区预检后重新登录）。
 
 **能只卸载 agent-onboard，保留助手吗？**
-可以。在卸载窗口选择 **agent-onboard**，或运行 `agent-onboard uninstall --target self`。这只移除已安装的工具本体和当前运行的独立副本，保留助手、运行依赖、配置、密钥、备份和工作文件。如需还原某个助手的初始配置，请在移除工具前单独使用设置页的「还原初始配置备份」，或运行相应命令，例如 `agent-onboard configure --agent codex --restore`。
+可以。在卸载窗口选择 **agent-onboard**，或运行 `agent-onboard uninstall --target self`。这只移除已安装的工具本体和当前运行的独立副本，保留助手、运行依赖、配置、密钥和工作文件。
 
 ## 开源协议
 

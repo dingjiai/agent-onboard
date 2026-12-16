@@ -32,7 +32,6 @@ func SetTestHooks(
 // AntigravityWriter manages ~/.gemini/antigravity-cli/settings.json and 0600 .agent-onboard.env.
 type AntigravityWriter struct {
 	configDir string
-	backupDir string
 	LookupEnv func(string) string
 }
 
@@ -43,7 +42,6 @@ func NewWriter(configDir string) *AntigravityWriter {
 	}
 	return &AntigravityWriter{
 		configDir: dir,
-		backupDir: filepath.Join(dir, config.BackupDirName),
 		LookupEnv: os.Getenv,
 	}
 }
@@ -224,7 +222,6 @@ func (w *AntigravityWriter) TargetPaths() []string {
 func (w *AntigravityWriter) OfficialLoginPaths() []string {
 	return []string{w.settingsPath(), w.envPath(), w.onboardingPath()}
 }
-func (w *AntigravityWriter) BackupDir() string { return w.backupDir }
 func (w *AntigravityWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) {
 	return nil, nil
 }
@@ -272,7 +269,7 @@ func (w *AntigravityWriter) ApplyPresets(opts config.PresetSyncOptions) (*config
 		return nil, err
 	}
 	if !sRes.Modified && !oRes.Modified {
-		return &config.WriteResult{BackupDir: w.backupDir, ManagedPresets: oRes.Managed}, nil
+		return &config.WriteResult{ManagedPresets: oRes.Managed}, nil
 	}
 	var staged []config.StagedWrite
 	if sRes.Modified {
@@ -281,15 +278,13 @@ func (w *AntigravityWriter) ApplyPresets(opts config.PresetSyncOptions) (*config
 			return nil, mErr
 		}
 		staged = append(staged, config.StagedWrite{
-			Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome,
-			OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw, CreatedPaths: sRes.CreatedPaths,
+			TargetPath: w.settingsPath(), OrigData: origSettings, OrigExisted: settingsExisted, NewData: raw,
 		})
 	}
 	if oRes.Modified {
 		if len(onb) == 0 && onbExisted {
 			staged = append(staged, config.StagedWrite{
-				Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache,
-				OrigData: origOnb, OrigExisted: true, Delete: true,
+				TargetPath: w.onboardingPath(), OrigData: origOnb, OrigExisted: true, Delete: true,
 			})
 		} else if len(onb) > 0 {
 			raw, mErr := config.MarshalJSONObject(onb)
@@ -297,15 +292,14 @@ func (w *AntigravityWriter) ApplyPresets(opts config.PresetSyncOptions) (*config
 				return nil, mErr
 			}
 			staged = append(staged, config.StagedWrite{
-				Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache,
-				OrigData: origOnb, OrigExisted: onbExisted, NewData: raw, CreatedPaths: oRes.CreatedPaths,
+				TargetPath: w.onboardingPath(), OrigData: origOnb, OrigExisted: onbExisted, NewData: raw,
 			})
 		}
 	}
 	if len(staged) == 0 {
-		return &config.WriteResult{BackupDir: w.backupDir, ManagedPresets: oRes.Managed}, nil
+		return &config.WriteResult{ManagedPresets: oRes.Managed}, nil
 	}
-	res, err := config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
+	res, err := config.CommitFiles(staged)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +475,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		if !settingsExisted {
 			return nil, err
 		}
-		warn, bErr := config.BackupCorruptFile(w.backupDir, settingsFileName, origSettings, "Antigravity settings.json")
+		warn, bErr := config.BackupCorruptFile(w.settingsPath(), origSettings, "Antigravity settings.json")
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -493,16 +487,10 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	settings["modelProvider"] = providerValueGemini
-	_, hadModel := settings["model"]
-	createdPaths := [][]string{{"modelProvider"}}
 	if norm.Model != "" {
 		settings["model"] = norm.Model
-		createdPaths = append(createdPaths, []string{"model"})
 	} else {
 		delete(settings, "model")
-		if hadModel {
-			createdPaths = append(createdPaths, []string{"model"})
-		}
 	}
 	onbRepaired := false
 	onb, origOnb, onbExisted, err := w.readOnboarding()
@@ -510,7 +498,7 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		if !onbExisted {
 			return nil, err
 		}
-		warn, bErr := config.BackupCorruptFile(w.backupDir, onboardingFileName, origOnb, onboardingFileName)
+		warn, bErr := config.BackupCorruptFile(w.onboardingPath(), origOnb, onboardingFileName)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -527,7 +515,6 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	if err != nil {
 		return nil, err
 	}
-	createdPaths = append(createdPaths, sRes.CreatedPaths...)
 	pOpts.Managed = sRes.Managed
 	oRes, err := config.SyncPresetsInMap(onb, rules, onboardingFileName, pOpts)
 	if err != nil {
@@ -538,25 +525,21 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	files := []config.StagedWrite{
-		{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON, CreatedPaths: createdPaths},
-		{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
+		{TargetPath: w.settingsPath(), OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON},
+		{TargetPath: w.envPath(), OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
 	}
 	if oRes.Modified || onbRepaired {
 		if len(onb) == 0 && onbExisted && !onbRepaired {
-			files = append(files, config.StagedWrite{Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache, OrigData: origOnb, OrigExisted: true, Delete: true})
+			files = append(files, config.StagedWrite{TargetPath: w.onboardingPath(), OrigData: origOnb, OrigExisted: true, Delete: true})
 		} else if len(onb) > 0 || onbRepaired {
 			rawOnb, mErr := config.MarshalJSONObject(onb)
 			if mErr != nil {
 				return nil, mErr
 			}
-			files = append(files, config.StagedWrite{Key: onboardingFileName, TargetPath: w.onboardingPath(), Scope: config.ScopeConfigCache, OrigData: origOnb, OrigExisted: onbExisted, NewData: rawOnb, CreatedPaths: oRes.CreatedPaths})
+			files = append(files, config.StagedWrite{TargetPath: w.onboardingPath(), OrigData: origOnb, OrigExisted: onbExisted, NewData: rawOnb})
 		}
 	}
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Antigravity CLI",
-		BackupDir:         w.backupDir,
-		Files:             files,
-	})
+	res, err := config.CommitFiles(files)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +561,7 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 	}
 	_, hasProvider := settings["modelProvider"]
 	if !hasProvider && !envExisted {
-		return &config.WriteResult{BackupDir: w.backupDir}, nil
+		return &config.WriteResult{}, nil
 	}
 	var staged []config.StagedWrite
 	if settingsExisted && hasProvider {
@@ -587,20 +570,10 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 		if mErr != nil {
 			return nil, mErr
 		}
-		staged = append(staged, config.StagedWrite{Key: settingsFileName, TargetPath: w.settingsPath(), Scope: config.ScopeConfigHome, OrigData: origSettings, OrigExisted: true, NewData: raw, CreatedPaths: [][]string{{"modelProvider"}}})
+		staged = append(staged, config.StagedWrite{TargetPath: w.settingsPath(), OrigData: origSettings, OrigExisted: true, NewData: raw})
 	}
 	if envExisted {
-		staged = append(staged, config.StagedWrite{Key: envFileName, TargetPath: w.envPath(), Scope: config.ScopeConfigHome, OrigData: origEnv, OrigExisted: true, Delete: true})
+		staged = append(staged, config.StagedWrite{TargetPath: w.envPath(), OrigData: origEnv, OrigExisted: true, Delete: true})
 	}
-	return config.CommitFiles(config.CommitRequest{ClientDisplayName: "Antigravity CLI", BackupDir: w.backupDir, Files: staged})
-}
-
-func (w *AntigravityWriter) Restore(opts config.RestoreOptions) error {
-	return config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Antigravity CLI",
-		ConfigHome:        w.configDir,
-		BackupDir:         w.backupDir,
-		Force:             opts.Force,
-		ValidateOnly:      opts.ValidateOnly,
-	})
+	return config.CommitFiles(staged)
 }

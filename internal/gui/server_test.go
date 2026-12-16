@@ -941,12 +941,12 @@ func TestGUITestConfigTwoPhaseHalfPassAndURLCorrected(t *testing.T) {
 func TestGUISettingsLayoutAndTargetUninstallNoSelfExit(t *testing.T) {
 	// 1. Verify HTML layout migration: settings moved out of titlebar, no maintAgentHint, new uninstall dialog present.
 	html := string(indexHTML)
-	for _, forbidden := range []string{`id="btnToggleMaint"`, `id="maintAgentHint"`, `id="btnUninstallOne"`, `id="btnUninstallAll"`} {
+	for _, forbidden := range []string{`id="btnToggleMaint"`, `id="maintAgentHint"`, `id="btnUninstallOne"`, `id="btnUninstallAll"`, `id="restoreBtns"`} {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("index.html should not contain legacy element %s", forbidden)
 		}
 	}
-	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="restoreBtns"`, `id="uninstallDialog"`, `id="uninstallNotice"`, `id="uninstallBody"`, `id="uninstallConfirmDialog"`} {
+	for _, required := range []string{`id="btnOpenSettings"`, `id="btnBackMain"`, `id="uninstallDialog"`, `id="uninstallNotice"`, `id="uninstallBody"`, `id="uninstallConfirmDialog"`} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("index.html missing expected element %s", required)
 		}
@@ -3276,7 +3276,6 @@ func TestGUIDisallowUnknownFieldsRejects400(t *testing.T) {
 	}{
 		{"install_components", "/api/install", `{"components":["codex-cli"]}`},
 		{"install_empty", "/api/install", `{}`},
-		{"restore_force", "/api/restore", `{"target_id":"codex-cli","force":true}`},
 		{"uninstall_force", "/api/uninstall", `{"target_id":"codex-cli","force":true}`},
 		{"update_check_only", "/api/update", `{"check_only":true}`},
 		{"test_presets", "/api/test", `{"target_id":"codex-cli","base_url":"https://api.example.com/v1","api_key":"sk-123","presets":{"a":true}}`},

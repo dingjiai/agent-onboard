@@ -18,7 +18,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/agents/claude"
 	"github.com/dingjiai/agent-onboard/internal/agents/codex"
 	"github.com/dingjiai/agent-onboard/internal/catalog"
-	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/engine"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
@@ -148,7 +147,7 @@ func TestCLIRejectsPlaintextAPIKeyFlag(t *testing.T) {
 	}
 }
 
-func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
+func TestCLIRetiredRestoreFlagsRejectedWithoutNetworkOrInstall(t *testing.T) {
 	var netHits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		netHits++
@@ -156,44 +155,12 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	appHome := t.TempDir()
-	codexHome := t.TempDir()
-	claudeHome := t.TempDir()
-
-	origCodex := "model = \"orig-model\"\n"
-	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(origCodex), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cw, err := codex.New().Config(agent.RuntimeDeps{ConfigHomeOverride: codexHome})
-	if err != nil {
-		t.Fatalf("resolve codex config writer: %v", err)
-	}
-	if _, err := cw.Write(config.WriteOptions{
-		BaseURL: "https://api.example.com/v1",
-		APIKey:  "sk-restore-test-123456",
-		Model:   "gpt-5.4-codex",
-	}); err != nil {
-		t.Fatalf("seed codex config: %v", err)
-	}
-
-	clw := claude.NewClaudeWriter(claudeHome)
-	if _, err := clw.Write(config.WriteOptions{
-		BaseURL: "https://api.example.com",
-		APIKey:  "sk-restore-claude-123456",
-		Model:   "claude-sonnet-4-5",
-	}); err != nil {
-		t.Fatalf("seed claude config: %v", err)
-	}
-
 	var runnerCalls int
 	var out, errOut bytes.Buffer
 	app := &App{
 		Engine: newIsolatedCLIEngine(t, func(e *engine.Engine) {
 			e.Version = "0.2.0-test"
 			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-			e.AppHome = appHome
-			e.SetAgentHome("codex", codexHome)
-			e.SetAgentHome("claude", claudeHome)
 			e.HTTPClient = srv.Client()
 			e.NodeMirrorBase = srv.URL + "/node"
 			e.NpmRegistry = srv.URL + "/npm/"
@@ -204,31 +171,17 @@ func TestCLIRootRestoreShortCircuitsToConfigureWithoutInstalling(t *testing.T) {
 		}),
 	}
 
-	// Root command no longer accepts implicit configure/restore flags.
-	if err := app.Run(context.Background(), []string{"--restore", "--yes"}); err == nil {
-		t.Fatalf("expected root --restore --yes to be rejected without configure subcommand")
+	for _, args := range [][]string{
+		{"--restore", "--yes"},
+		{"configure", "--restore", "--yes"},
+		{"configure", "--agent", "claude", "--restore", "--force", "--yes"},
+	} {
+		if err := app.Run(context.Background(), args); err == nil {
+			t.Fatalf("expected %v to be rejected", args)
+		}
 	}
-
-	if err := app.Run(context.Background(), []string{"configure", "--restore", "--yes"}); err != nil {
-		t.Fatalf("configure --restore --yes failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
-	}
-	gotCodex, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotCodex) != origCodex {
-		t.Fatalf("codex config.toml not restored: got %q want %q", string(gotCodex), origCodex)
-	}
-
-	if err := app.Run(context.Background(), []string{"configure", "--agent", "claude", "--restore", "--yes"}); err != nil {
-		t.Fatalf("configure --agent claude --restore --yes failed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(claudeHome, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created claude settings.json deleted by configure --restore")
-	}
-
 	if netHits != 0 || runnerCalls != 0 {
-		t.Fatalf("configure --restore must perform zero network/install calls: netHits=%d runnerCalls=%d", netHits, runnerCalls)
+		t.Fatalf("rejected restore flags must perform zero network/install calls: netHits=%d runnerCalls=%d", netHits, runnerCalls)
 	}
 }
 
@@ -378,12 +331,6 @@ func TestEndToEndOnboardingVerifyAndUninstallIsolated(t *testing.T) {
 	}
 	if after, err := os.ReadFile(configPath); err != nil || !bytes.Equal(before, after) {
 		t.Fatal("uninstall changed config.toml")
-	}
-	if err := app.Run(context.Background(), []string{"configure", "--agent", "codex", "--restore", "--yes"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatal("expected generated config removed by explicit restore")
 	}
 	if err := app.Run(context.Background(), []string{"uninstall", "--target", "node", "--yes"}); err != nil {
 		t.Fatal(err)
@@ -869,8 +816,8 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		{"uninstall", "--all=false", "--agent", "claude", "--yes"},
 	} {
 		err := app.Run(context.Background(), args)
-		if err == nil || !strings.Contains(err.Error(), "uninstall --target <id>") || !strings.Contains(err.Error(), "configure --agent <id> --restore") {
-			t.Fatalf("%v: expected single-target and restore guidance, got %v", args, err)
+		if err == nil || !strings.Contains(err.Error(), "uninstall --target <id>") {
+			t.Fatalf("%v: expected single-target uninstall guidance, got %v", args, err)
 		}
 	}
 	for _, p := range []string{
@@ -893,15 +840,18 @@ func TestCLIEndToEndClaudeAgentAndAllUninstall(t *testing.T) {
 		{[]string{"install", "--help"}, []string{"--agent"}},
 		{[]string{"configure", "--help"}, []string{"--agent"}},
 		{[]string{"verify", "--help"}, []string{"--agent"}},
-		{[]string{"uninstall", "--help"}, []string{"--agent", "--target", "--restore"}},
+		{[]string{"uninstall", "--help"}, []string{"--agent", "--target"}},
 	} {
 		var hOut, hErr bytes.Buffer
 		app.Engine.UI = ui.NewPrinter(strings.NewReader(""), &hOut, &hErr)
 		if err := app.Run(context.Background(), tc.args); err != nil {
 			t.Fatalf("%v failed: %v", tc.args, err)
 		}
-		if tc.args[0] == "uninstall" && (strings.Contains(hOut.String(), "--all") || strings.Contains(hOut.String(), "--force")) {
+		if tc.args[0] == "uninstall" && (strings.Contains(hOut.String(), "--all") || strings.Contains(hOut.String(), "--force") || strings.Contains(hOut.String(), "--restore")) {
 			t.Fatal("help advertises retired uninstall flags")
+		}
+		if tc.args[0] == "configure" && (strings.Contains(hOut.String(), "--restore") || strings.Contains(hOut.String(), "--force")) {
+			t.Fatal("help advertises retired configure restore flags")
 		}
 		for _, w := range tc.want {
 			if !strings.Contains(hOut.String(), w) {

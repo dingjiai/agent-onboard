@@ -85,7 +85,6 @@ type ManagedTarget struct {
 	Channel        string    `json:"channel,omitempty"`
 	PathEntries    []string  `json:"path_entries,omitempty"`
 	ConfigHome     string    `json:"config_home,omitempty"`
-	BackupDir      string    `json:"backup_dir,omitempty"`
 	CompletedSteps []string  `json:"completed_steps,omitempty"`
 	InstalledAt    time.Time `json:"installed_at,omitempty"`
 }

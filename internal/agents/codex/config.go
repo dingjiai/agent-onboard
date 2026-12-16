@@ -87,14 +87,6 @@ func (w *CodexWriter) homeDir() (string, error) {
 
 func (w *CodexWriter) ClientID() string { return AgentID }
 
-func (w *CodexWriter) BackupDir() string {
-	home, err := w.homeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, config.BackupDirName)
-}
-
 func (w *CodexWriter) TargetPaths() []string {
 	home, err := w.homeDir()
 	if err != nil {
@@ -106,8 +98,7 @@ func (w *CodexWriter) TargetPaths() []string {
 }
 
 // OfficialLoginPaths returns all files that PrepareOfficialLogin may clean so cfgflow
-// can capture an atomic in-memory PreLoginSnapshot (including auth.json) without adding
-// auth.json to TargetPaths() or backup-agent-onboard/manifest.json.
+// can capture an atomic in-memory PreLoginSnapshot (including auth.json).
 func (w *CodexWriter) OfficialLoginPaths() []string {
 	home, err := w.homeDir()
 	if err != nil {
@@ -184,20 +175,15 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 		return nil, err
 	}
 	if !pRes.Modified {
-		return &config.WriteResult{BackupDir: filepath.Join(home, config.BackupDirName), ManagedPresets: pRes.Managed}, nil
+		return &config.WriteResult{ManagedPresets: pRes.Managed}, nil
 	}
 	newConfig, err := config.MarshalTOMLDoc(doc)
 	if err != nil {
 		return nil, err
 	}
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Files: []config.StagedWrite{{
-			Key: configFileName, TargetPath: configPath, Scope: config.ScopeConfigHome,
-			OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig, CreatedPaths: pRes.CreatedPaths,
-		}},
-	})
+	res, err := config.CommitFiles([]config.StagedWrite{{
+		TargetPath: configPath, OrigData: origConfig, OrigExisted: configExisted, NewData: newConfig,
+	}})
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +195,6 @@ func (w *CodexWriter) ApplyPresets(opts config.PresetSyncOptions) (*config.Write
 type mergedCodexTOML struct {
 	configBytes    []byte
 	applied        []string
-	createdPaths   [][]string
 	managedPresets []string
 }
 
@@ -219,12 +204,10 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, rules []config.D
 		return mergedCodexTOML{}, err
 	}
 	model := strings.TrimSpace(opts.Model)
-	var createdPaths [][]string
 	if model != "" {
 		if err := config.SetMapPath(doc, []string{"model"}, model); err != nil {
 			return mergedCodexTOML{}, err
 		}
-		createdPaths = append(createdPaths, []string{"model"})
 	} else {
 		delete(doc, "model")
 	}
@@ -259,22 +242,16 @@ func mergeConfigTOML(original []byte, opts config.WriteOptions, rules []config.D
 	if err != nil {
 		return mergedCodexTOML{}, err
 	}
-	createdPaths = append(createdPaths,
-		[]string{"model_provider"},
-		[]string{"model_providers", CodexProviderID},
-	)
-	createdPaths = append(createdPaths, pRes.CreatedPaths...)
 	return mergedCodexTOML{
 		configBytes:    out,
 		applied:        pRes.Applied,
-		createdPaths:   createdPaths,
 		managedPresets: pRes.Managed,
 	}, nil
 }
 
-// Write backs up pre-existing config.toml on first touch (.bak), merges isolated
-// third-party provider settings (experimental_bearer_token + requires_openai_auth=false)
-// and active DefaultRules, and atomically commits config.toml without touching auth.json.
+// Write merges isolated third-party provider settings (experimental_bearer_token +
+// requires_openai_auth=false) and active DefaultRules, and atomically commits config.toml
+// without touching auth.json.
 func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -291,7 +268,6 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		return nil, fmt.Errorf(i18n.T("读取 %s 失败：%w", "failed to read %s: %w"), configFileName, err)
 	}
 
-	backupDir := filepath.Join(home, config.BackupDirName)
 	var warnings []string
 	rules := w.rules()
 	merged, err := mergeConfigTOML(origConfig, opts, rules)
@@ -299,7 +275,7 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		if !configExisted {
 			return nil, err
 		}
-		warn, bErr := config.BackupCorruptFile(backupDir, configFileName, origConfig, configFileName)
+		warn, bErr := config.BackupCorruptFile(configPath, origConfig, configFileName)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -310,19 +286,12 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 		}
 	}
 
-	res, err := config.CommitFiles(config.CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         backupDir,
-		Files: []config.StagedWrite{{
-			Key:          configFileName,
-			TargetPath:   configPath,
-			Scope:        config.ScopeConfigHome,
-			OrigData:     origConfig,
-			OrigExisted:  configExisted,
-			NewData:      merged.configBytes,
-			CreatedPaths: merged.createdPaths,
-		}},
-	})
+	res, err := config.CommitFiles([]config.StagedWrite{{
+		TargetPath:  configPath,
+		OrigData:    origConfig,
+		OrigExisted: configExisted,
+		NewData:     merged.configBytes,
+	}})
 	if err != nil {
 		return nil, err
 	}
@@ -330,22 +299,6 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	res.ManagedPresets = merged.managedPresets
 	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
-}
-
-// Restore restores config.toml from its initial .bak snapshot (or deletes newly created config.toml)
-// without touching auth.json.
-func (w *CodexWriter) Restore(opts config.RestoreOptions) error {
-	home, err := w.homeDir()
-	if err != nil {
-		return err
-	}
-	return config.RestoreFiles(config.RestoreRequest{
-		ClientDisplayName: "Codex",
-		ConfigHome:        home,
-		BackupDir:         filepath.Join(home, config.BackupDirName),
-		Force:             opts.Force,
-		ValidateOnly:      opts.ValidateOnly,
-	})
 }
 
 const defaultOpenAIBaseURL = "https://api.openai.com/v1"
@@ -642,9 +595,7 @@ func (w *CodexWriter) InspectAuth() (config.AuthStatus, error) {
 }
 
 // PrepareOfficialLogin strips third-party provider routing and preferred_auth_method="apikey"
-// from config.toml (committed via config.CommitFiles) and clears residual OPENAI_API_KEY /
-// auth_mode="apikey" from auth.json via direct atomic write (intentionally excluded from
-// backup-agent-onboard/manifest.json so OAuth token rotations never trigger restore/uninstall conflicts).
+// from config.toml and clears residual OPENAI_API_KEY / auth_mode="apikey" from auth.json.
 func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	home, err := w.homeDir()
 	if err != nil {
@@ -652,7 +603,7 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 	}
 	out := &config.WriteResult{}
 
-	// 1. Clean conflicting third-party routing / preferred_auth_method from config.toml (with .bak backup).
+	// 1. Clean conflicting third-party routing / preferred_auth_method from config.toml.
 	configPath := filepath.Join(home, configFileName)
 	origConfig, configExisted, err := config.ReadOptional(configPath)
 	if err != nil {
@@ -665,28 +616,20 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		var configDeletedPaths [][]string
+		changed := false
 		rawProvider := mapStr(doc, "model_provider")
 		if rawProvider != "" && !strings.EqualFold(rawProvider, "openai") {
-			if config.DeleteMapPath(doc, []string{"model_provider"}) {
-				configDeletedPaths = append(configDeletedPaths, []string{"model_provider"})
-			}
+			changed = config.DeleteMapPath(doc, []string{"model_provider"}) || changed
 		}
 		if strings.EqualFold(mapStr(doc, "preferred_auth_method"), "apikey") {
-			if config.DeleteMapPath(doc, []string{"preferred_auth_method"}) {
-				configDeletedPaths = append(configDeletedPaths, []string{"preferred_auth_method"})
-			}
+			changed = config.DeleteMapPath(doc, []string{"preferred_auth_method"}) || changed
 		}
 		if topBase := mapStr(doc, "openai_base_url"); topBase != "" && !isChatGPTBaseURL(topBase) {
-			if config.DeleteMapPath(doc, []string{"openai_base_url"}) {
-				configDeletedPaths = append(configDeletedPaths, []string{"openai_base_url"})
-			}
+			changed = config.DeleteMapPath(doc, []string{"openai_base_url"}) || changed
 		}
 		if providers, ok := doc["model_providers"].(map[string]any); ok {
 			if _, hasManagedCustom := providers[CodexProviderID]; hasManagedCustom {
-				if config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) {
-					configDeletedPaths = append(configDeletedPaths, []string{"model_providers", CodexProviderID})
-				}
+				changed = config.DeleteMapPath(doc, []string{"model_providers", CodexProviderID}) || changed
 			}
 			// Re-check model_providers (may have been pruned if custom was the sole entry).
 			if providers, ok = doc["model_providers"].(map[string]any); ok {
@@ -695,60 +638,43 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 						continue
 					}
 					if sec, ok := v.(map[string]any); ok {
-						if config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) {
-							configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "experimental_bearer_token"})
-						}
-						if config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) {
-							configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "env_key"})
-						}
+						changed = config.DeleteMapPath(doc, []string{"model_providers", k, "experimental_bearer_token"}) || changed
+						changed = config.DeleteMapPath(doc, []string{"model_providers", k, "env_key"}) || changed
 						if b := mapStr(sec, "base_url"); b != "" && !isChatGPTBaseURL(b) {
-							if config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) {
-								configDeletedPaths = append(configDeletedPaths, []string{"model_providers", k, "base_url"})
-							}
+							changed = config.DeleteMapPath(doc, []string{"model_providers", k, "base_url"}) || changed
 						}
 					}
 				}
 			}
 		}
-		if len(configDeletedPaths) > 0 {
-			if config.DeleteMapPath(doc, []string{"model"}) {
-				configDeletedPaths = append(configDeletedPaths, []string{"model"})
-			}
+		if changed {
+			config.DeleteMapPath(doc, []string{"model"})
 			newConfig, err := config.MarshalTOMLDoc(doc)
 			if err != nil {
 				return nil, err
 			}
 			stagedFiles = append(stagedFiles, config.StagedWrite{
-				Key:          configFileName,
-				TargetPath:   configPath,
-				Scope:        config.ScopeConfigHome,
-				OrigData:     origConfig,
-				OrigExisted:  true,
-				NewData:      newConfig,
-				CreatedPaths: configDeletedPaths,
+				TargetPath:  configPath,
+				OrigData:    origConfig,
+				OrigExisted: true,
+				NewData:     newConfig,
 			})
 			configCleaned = true
 		}
 	}
 	if len(stagedFiles) > 0 {
-		res, err := config.CommitFiles(config.CommitRequest{
-			ClientDisplayName: "Codex",
-			BackupDir:         filepath.Join(home, config.BackupDirName),
-			Files:             stagedFiles,
-		})
+		res, err := config.CommitFiles(stagedFiles)
 		if err != nil {
 			return nil, err
 		}
 		out.WrittenPaths = append(out.WrittenPaths, res.WrittenPaths...)
-		out.BackupDir = res.BackupDir
 		out.Warnings = append(out.Warnings, res.Warnings...)
 		if configCleaned {
 			out.Warnings = append(out.Warnings, i18n.T("已清理 config.toml 中的第三方 Provider 路由配置，以便使用官方账号登录。", "Cleared third-party provider routing from config.toml for official login."))
 		}
 	}
 
-	// 2. Clean residual OPENAI_API_KEY / auth_mode="apikey" in auth.json via direct atomic write
-	// (never registered in manifest.json so Codex CLI OAuth token refreshes never break restore/uninstall).
+	// 2. Clean residual OPENAI_API_KEY / auth_mode="apikey" in auth.json via direct atomic write.
 	authPath := filepath.Join(home, authFileName)
 	origAuth, authExisted, err := config.ReadOptional(authPath)
 	if err != nil {

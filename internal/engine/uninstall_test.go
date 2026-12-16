@@ -412,8 +412,6 @@ func TestDualAgentUninstallPreservesSharedNodeAndConfig(t *testing.T) {
 		filepath.Join(codexHome, "config.toml"),
 		filepath.Join(claudeHome, "settings.json"),
 		filepath.Join(claudeHome, ".claude.json"),
-		filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
-		filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
 		install.RuntimeDir(appHome, "node"),
 		filepath.Join(appHome, "state.json"),
 	} {
@@ -426,7 +424,7 @@ func TestDualAgentUninstallPreservesSharedNodeAndConfig(t *testing.T) {
 	}
 }
 
-func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) {
+func TestDualAgentRejectsAmbiguousUninstallAndPreservesConfigs(t *testing.T) {
 	appHome := filepath.Join(t.TempDir(), "agent-onboard")
 	codexHome := t.TempDir()
 	claudeHome := t.TempDir()
@@ -449,22 +447,20 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 	if err := os.WriteFile(authPath, []byte(originalAuth), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	codexRes, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
+	if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
 		BaseURL:  "https://api.example.com/v1",
 		APIKey:   "sk-codex-failclosed-12345678",
 		Model:    "gpt-5.4-codex",
 		TargetOS: "windows",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	claudeRes, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
+	if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
 		BaseURL:  "https://api.anthropic.example.com",
 		APIKey:   "sk-claude-failclosed-12345678",
 		Model:    "claude-sonnet-4-5",
 		TargetOS: "windows",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -477,14 +473,12 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 	agCodex.ManagedInstall = true
 	agCodex.InstallDir = codexDir
 	agCodex.ConfigHome = codexHome
-	agCodex.BackupDir = codexRes.BackupDir
 	st.AddTargetPathEntry("codex-cli", codexDir)
 
 	agClaude := st.EnsureTarget("claude-cli")
 	agClaude.ManagedInstall = true
 	agClaude.InstallDir = claudeDir
 	agClaude.ConfigHome = claudeHome
-	agClaude.BackupDir = claudeRes.BackupDir
 	st.AddTargetPathEntry("claude-cli", claudeDir)
 
 	if err := state.Save(appHome, st); err != nil {
@@ -506,7 +500,7 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 	})
 
 	before := userStore.val
-	err = eng.RunUninstall(context.Background(), UninstallOptions{Yes: true})
+	err := eng.RunUninstall(context.Background(), UninstallOptions{Yes: true})
 	if err == nil || !strings.Contains(err.Error(), "--target") {
 		t.Fatalf("expected Fail-Closed refusal for ambiguous uninstall --yes, got: %v", err)
 	}
@@ -524,14 +518,6 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 	if err := eng.RunUninstall(context.Background(), UninstallOptions{Agent: "codex", All: true, Yes: true}); err == nil {
 		t.Fatalf("expected conflict error when both --agent and --all are set")
 	}
-
-	codexManifest := filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)
-	if err := os.WriteFile(codexManifest, []byte("{corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err == nil {
-		t.Fatal("restore must reject a corrupt manifest")
-	}
 	if userStore.val != before {
 		t.Fatal("rejected requests changed PATH")
 	}
@@ -539,10 +525,7 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(codexDir); !os.IsNotExist(err) {
-		t.Fatal("broken backup must not block binary removal")
-	}
-	if data, err := os.ReadFile(codexManifest); err != nil || string(data) != "{corrupt" {
-		t.Fatal("uninstall changed broken backup")
+		t.Fatal("expected codex binary removed")
 	}
 	if data, err := os.ReadFile(authPath); err != nil || string(data) != originalAuth {
 		t.Fatal("uninstall changed existing auth.json")
@@ -558,119 +541,6 @@ func TestDualAgentRejectsAmbiguousUninstallAndIgnoresBrokenBackup(t *testing.T) 
 		if _, statErr := os.Stat(p); statErr != nil {
 			t.Fatal(statErr)
 		}
-	}
-}
-
-func TestExplicitRestoreRejectsTamperedClaudeWithoutChangingCodex(t *testing.T) {
-	appHome := filepath.Join(t.TempDir(), "agent-onboard")
-	codexHome := t.TempDir()
-	claudeHome := t.TempDir()
-	existingPath := filepath.Join(t.TempDir(), "sysbin")
-
-	nodeDir := install.RuntimeDir(appHome, "node")
-	codexDir := filepath.Join(appHome, "agents", "codex", "npm")
-	claudeDir := filepath.Join(appHome, "agents", "claude", "npm")
-	for _, d := range []string{nodeDir, codexDir, claudeDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	codexRes, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
-		BaseURL:  "https://api.example.com/v1",
-		APIKey:   "sk-atomic-codex-12345678",
-		Model:    "gpt-5.4-codex",
-		TargetOS: "windows",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claudeRes, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
-		BaseURL:  "https://api.anthropic.example.com",
-		APIKey:   "sk-atomic-claude-12345678",
-		Model:    "claude-sonnet-4-5",
-		TargetOS: "windows",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Corrupt ONLY the second agent's backup manifest (Claude) while keeping Codex 100% intact.
-	claudeSettingsPath := filepath.Join(claudeHome, "settings.json")
-	claudeManifestPath := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
-	manifest, err := os.ReadFile(claudeManifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(claudeManifestPath, []byte("{corrupt"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	st := state.New("0.3.0-test")
-	rt := st.EnsureRuntime("node")
-	rt.InstallDir = nodeDir
-	st.AddRuntimePathEntry("node", nodeDir)
-
-	agCodex := st.EnsureTarget("codex-cli")
-	agCodex.ManagedInstall = true
-	agCodex.InstallDir = codexDir
-	agCodex.ConfigHome = codexHome
-	agCodex.BackupDir = codexRes.BackupDir
-	st.AddTargetPathEntry("codex-cli", codexDir)
-
-	agClaude := st.EnsureTarget("claude-cli")
-	agClaude.ManagedInstall = true
-	agClaude.InstallDir = claudeDir
-	agClaude.ConfigHome = claudeHome
-	agClaude.BackupDir = claudeRes.BackupDir
-	st.AddTargetPathEntry("claude-cli", claudeDir)
-
-	if err := state.Save(appHome, st); err != nil {
-		t.Fatal(err)
-	}
-
-	origPathVal := strings.Join([]string{claudeDir, codexDir, nodeDir, existingPath}, string(os.PathListSeparator))
-	userStore := &memPathStore{val: origPathVal}
-	var out, errOut bytes.Buffer
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "0.3.0-test"
-		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-		e.AppHome = appHome
-		e.SetAgentHome("codex", codexHome)
-		e.SetAgentHome("claude", claudeHome)
-		e.PathStore = userStore
-	})
-
-	restore := ConfigureOptions{Agent: "claude", Restore: true, Yes: true}
-	if err := eng.RunConfigure(context.Background(), restore); err == nil {
-		t.Fatal("expected restore to reject the corrupt Claude manifest")
-	}
-	if err := os.WriteFile(claudeManifestPath, manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(claudeSettingsPath, []byte(`{"user_added":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng.RunConfigure(context.Background(), restore); err == nil || !strings.Contains(err.Error(), "settings.json") {
-		t.Errorf("expected restore to reject invalid live settings.json, got %v", err)
-	}
-
-	for _, mustRemain := range []string{
-		filepath.Join(codexHome, "config.toml"),
-		filepath.Join(codexHome, config.BackupDirName, config.ManifestFile),
-		claudeSettingsPath,
-		filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
-		nodeDir,
-		codexDir,
-		claudeDir,
-		filepath.Join(appHome, "state.json"),
-	} {
-		if _, statErr := os.Stat(mustRemain); statErr != nil {
-			t.Fatalf("two-phase atomic pre-check violated: %s was mutated/removed on failure: %v", mustRemain, statErr)
-		}
-	}
-	if userStore.val != origPathVal {
-		t.Fatalf("user PATH mutated on failed pre-check: got %q want %q", userStore.val, origPathVal)
 	}
 }
 
@@ -824,34 +694,7 @@ func TestCorruptStateRecoveryInUninstallAndInstall(t *testing.T) {
 	})
 }
 
-func TestOrphanBackupDirWithoutManifestDoesNotWedgeUninstall(t *testing.T) {
-	appHome := t.TempDir()
-	codexHome := t.TempDir()
-	claudeHome := t.TempDir()
-
-	// Simulate an orphan manifest-less backup directory left by an interrupted run.
-	if err := os.MkdirAll(filepath.Join(codexHome, config.BackupDirName), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(claudeHome, config.BackupDirName), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	var out, errOut bytes.Buffer
-	eng := testEngineBuilder(t, func(e *Engine) {
-		e.Version = "0.2.0"
-		e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-		e.AppHome = appHome
-		e.SetAgentHome("codex", codexHome)
-		e.SetAgentHome("claude", claudeHome)
-	})
-
-	if err := eng.RunUninstall(context.Background(), UninstallOptions{Target: "self", Yes: true}); err != nil {
-		t.Fatalf("RunUninstall must not be wedged by orphan manifest-less backup dirs: %v", err)
-	}
-}
-
-func TestStoreUninstallFailurePreservesConfigBackups(t *testing.T) {
+func TestStoreUninstallFailurePreservesConfigs(t *testing.T) {
 	appHome := t.TempDir()
 	codexHome := t.TempDir()
 
@@ -871,7 +714,6 @@ func TestStoreUninstallFailurePreservesConfigBackups(t *testing.T) {
 	appTg.InstallKind = state.InstallKindMSStore
 	appTg.ManagedInstall = true
 	appTg.PackageName = catalog.AppxNameCodexApp
-	appTg.BackupDir = cw.BackupDir()
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatalf("state.Save: %v", err)
 	}
@@ -900,15 +742,12 @@ func TestStoreUninstallFailurePreservesConfigBackups(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(codexHome, "config.toml")); statErr != nil {
 		t.Fatal(statErr)
 	}
-	if _, statErr := os.Stat(filepath.Join(cw.BackupDir(), config.ManifestFile)); statErr != nil {
-		t.Fatal(statErr)
-	}
 	if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); statErr != nil {
 		t.Fatal(statErr)
 	}
 }
 
-func TestUninstallSelfDoesNotInferSiblingFromBackup(t *testing.T) {
+func TestUninstallSelfDoesNotInferSibling(t *testing.T) {
 	root := t.TempDir()
 	codexHome := filepath.Join(root, "codex")
 	appHome := filepath.Join(root, "app")
@@ -932,13 +771,6 @@ func TestUninstallSelfDoesNotInferSiblingFromBackup(t *testing.T) {
 	tgApp := sharedState.EnsureTarget(catalog.ComponentCodexApp)
 	tgApp.AuthScope = catalog.AuthScopeCodex
 	tgApp.ManagedInstall = true
-	backupDir := filepath.Join(codexHome, ".agent-onboard-backup")
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(backupDir, config.ManifestFile), []byte(`{"version":2}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := state.Save(appHome, sharedState); err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +778,7 @@ func TestUninstallSelfDoesNotInferSiblingFromBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := state.Load(appHome, engApp.Version)
-	if err != nil || saved.Targets[catalog.ComponentCodexCLI] != nil || !saved.HasManagedTarget(catalog.ComponentCodexApp) || saved.Targets[catalog.ComponentCodexApp].BackupDir != "" {
-		t.Fatalf("uninstall inferred install or backup records: %+v, %v", saved, err)
+	if err != nil || saved.Targets[catalog.ComponentCodexCLI] != nil || !saved.HasManagedTarget(catalog.ComponentCodexApp) {
+		t.Fatalf("uninstall inferred unexpected records: %+v, %v", saved, err)
 	}
 }

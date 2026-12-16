@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -171,7 +170,6 @@ type TargetStatus struct {
 	SavedProfile      *profile.Summary       `json:"saved_profile,omitempty"`
 	EnvKeyVars        []string               `json:"env_key_vars,omitempty"`
 	RegistryConflicts []RegistryConflictItem `json:"registry_conflicts,omitempty"`
-	HasBackup         bool                   `json:"has_backup"`
 	ConfigFileLabel   string                 `json:"config_file_label,omitempty"`
 	Presets           []config.PresetItem    `json:"presets,omitempty"`
 }
@@ -290,10 +288,6 @@ func (r *Runner) readConfigSnapshot(home string, writer config.Writer) *agent.Co
 			snap.ConfigExists = true
 			break
 		}
-	}
-	if dir := strings.TrimSpace(writer.BackupDir()); dir != "" {
-		info, err := os.Stat(filepath.Join(dir, config.ManifestFile))
-		snap.HasBackup = err == nil && !info.IsDir()
 	}
 	auth, authErr := writer.InspectAuth()
 	if authErr == nil {
@@ -490,7 +484,7 @@ func (r *Runner) InspectDeviceWithOptions(ctx context.Context, opts InspectOptio
 			}
 		}
 		if snap != nil {
-			ts.ConfigDir, ts.ConfigPaths, ts.ConfigExists, ts.HasBackup = snap.ConfigDir, snap.ConfigPaths, snap.ConfigExists, snap.HasBackup
+			ts.ConfigDir, ts.ConfigPaths, ts.ConfigExists = snap.ConfigDir, snap.ConfigPaths, snap.ConfigExists
 			ts.Configured = ts.Configured || snap.Configured
 			ts.BaseURL, ts.Model, ts.AuthMode, ts.KeyConfigured = snap.BaseURL, snap.Model, snap.AuthMode, snap.KeyConfigured
 			ts.OpusModel, ts.SonnetModel, ts.HaikuModel = snap.OpusModel, snap.SonnetModel, snap.HaikuModel

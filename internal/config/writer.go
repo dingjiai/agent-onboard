@@ -80,20 +80,13 @@ func NormalizeWriteOptions(opts WriteOptions) (WriteOptions, error) {
 	return opts, nil
 }
 
-// WriteResult describes what paths were written and where the backup lives.
+// WriteResult describes what paths were written and any warnings or applied presets.
 type WriteResult struct {
 	WrittenPaths    []string
-	BackupDir       string
 	Warnings        []string
 	AppliedDefaults []string
 	ManagedPresets  []string
 	BaseURL         string
-}
-
-// RestoreOptions controls configuration rollback behavior.
-type RestoreOptions struct {
-	Force        bool
-	ValidateOnly bool
 }
 
 // CurrentConfig captures the currently configured connection details read back from disk.
@@ -157,10 +150,8 @@ func OfficialLoginSnapshotPaths(w Writer) []string {
 type Writer interface {
 	ClientID() string
 	TargetPaths() []string
-	BackupDir() string
 	PreviewDefaults(targetOS string) ([]DefaultPreview, error)
 	Write(opts WriteOptions) (*WriteResult, error)
-	Restore(opts RestoreOptions) error
 	ReadCurrent() (*CurrentConfig, error)
 	InspectAuth() (AuthStatus, error)
 	PrepareOfficialLogin() (*WriteResult, error)

@@ -97,7 +97,6 @@ type AgentReport struct {
 	CredentialState string `json:"credential_state,omitempty"`
 	OAuthConfigured bool   `json:"oauth_configured,omitempty"`
 	ConflictReason  string `json:"conflict_reason,omitempty"`
-	HasBackup       bool   `json:"has_backup,omitempty"`
 }
 
 type Report struct {

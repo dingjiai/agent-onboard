@@ -355,8 +355,6 @@ func bindConfigureFlags(fs *flag.FlagSet, inv *Invocation) {
 	fs.StringVar(&inv.Configure.Model, "model", "", "")
 	fs.StringVar(&inv.Configure.AuthMode, "auth-mode", "", "")
 	fs.BoolVar(&inv.Configure.Yes, "yes", false, "")
-	fs.BoolVar(&inv.Configure.Restore, "restore", false, "")
-	fs.BoolVar(&inv.Configure.Force, "force", false, "")
 }
 
 // ExtractLeadingAgentFlag extracts a leading `--agent <id>` or `--target <id>` placed before any subcommand.

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/agent"
-	"github.com/dingjiai/agent-onboard/internal/catalog"
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/profile"
@@ -20,7 +19,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
-// ConfigureOptions controls offline local configuration and restore behavior.
+// ConfigureOptions controls offline local configuration behavior.
 type ConfigureOptions struct {
 	Agent        string
 	BaseURL      string
@@ -28,8 +27,6 @@ type ConfigureOptions struct {
 	AuthMode     string
 	WorkspaceDir string
 	Yes          bool
-	Restore      bool
-	Force        bool
 }
 
 // DirectConfigureInput supplies explicit connection values for offline verbatim config writes.
@@ -48,9 +45,7 @@ type DirectConfigureInput struct {
 	PresetExplicit bool
 }
 
-var deleteProfileFn = profile.Delete
-
-// Runner performs strictly offline configuration writes, backup/restore, and local 0600 vault operations.
+// Runner performs strictly offline configuration writes and local 0600 vault operations.
 // It never performs network I/O or installs runtimes.
 type Runner struct {
 	Version        string
@@ -137,55 +132,6 @@ func resolveEffectiveAuthMode(meta agent.Meta, explicit, baseURL string, saved *
 		return saved.AuthMode
 	}
 	return defaultAnthropicAuthMode(baseURL)
-}
-
-func recordTargetBackupMeta(st *state.State, adapter agent.Adapter, deps agent.RuntimeDeps, backupDir string) bool {
-	if st == nil || adapter == nil || strings.TrimSpace(backupDir) == "" {
-		return false
-	}
-	tg := st.EnsureTarget(adapter.Meta().ID)
-	scope := agent.AuthScope(adapter)
-	if tg.AuthScope == "" {
-		tg.AuthScope = scope
-	}
-	if cfgHome, hErr := adapter.ConfigHome(deps); hErr == nil && cfgHome != "" {
-		tg.ConfigHome = cfgHome
-	}
-	tg.BackupDir = backupDir
-	return true
-}
-
-func clearScopeBackupDirs(st *state.State, scope, matchBackupDir string) bool {
-	if st == nil || strings.TrimSpace(scope) == "" {
-		return false
-	}
-	changed := false
-	for id, tg := range st.Targets {
-		if tg == nil {
-			continue
-		}
-		tgScope := strings.TrimSpace(tg.AuthScope)
-		if tgScope == "" {
-			if recipe, ok := catalog.GetTargetRecipe(id); ok {
-				tgScope = strings.TrimSpace(recipe.AuthScope)
-			}
-		}
-		if !strings.EqualFold(tgScope, scope) {
-			continue
-		}
-		if matchBackupDir != "" && tg.BackupDir != matchBackupDir {
-			continue
-		}
-		if tg.BackupDir != "" {
-			tg.BackupDir = ""
-			changed = true
-		}
-		if !tg.ManagedInstall && strings.TrimSpace(tg.InstallDir) == "" && len(tg.PathEntries) == 0 {
-			delete(st.Targets, id)
-			changed = true
-		}
-	}
-	return changed
 }
 
 func (r *Runner) loadReusableProfile(adapter agent.Adapter, w config.Writer) (*config.CurrentConfig, bool) {
@@ -275,14 +221,9 @@ func (r *Runner) ConfigureDirect(_ context.Context, adapter agent.Adapter, req D
 	return res, err
 }
 
-// RunConfigure performs strictly offline, verbatim local configuration (or backup restore).
+// RunConfigure performs strictly offline, verbatim local configuration.
 func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts ConfigureOptions) error {
 	return r.withLock(func() error {
-		if opts.Restore {
-			_, err := r.runRestoreInternal(adapter, opts)
-			return err
-		}
-
 		meta := adapter.Meta()
 		targetOS := r.targetOS()
 		deps := r.offlineDeps(adapter)
@@ -521,19 +462,18 @@ func (r *Runner) commitOfflineConfiguration(
 		}
 	}
 
-	recordTargetBackupMeta(st, adapter, deps, writeRes.BackupDir)
 	st.SetScopeManagedPresets(scope, writeRes.ManagedPresets)
 	st.MarkTargetStep(meta.ID, "configure")
 	st.MarkStep("configure")
 	if saveErr := state.Save(r.AppHome, st); saveErr != nil {
 		return nil, fmt.Errorf(i18n.T("配置已写入，但保存托管状态文件失败：%w", "config written, but failed to save state file: %w"), saveErr)
 	}
-	r.UI.OK(i18n.T("配置已离线保存！备份保存在：", "Configuration saved offline! Backup stored at: ") + writeRes.BackupDir)
+	r.UI.OK(i18n.T("配置已离线保存！", "Configuration saved offline!"))
 	return writeRes, nil
 }
 
 // ApplyPresets persists optional user preset overrides (when updatePrefs is true) and
-// applies/retracts toggleable presets strictly offline with first-touch backup protection.
+// applies/retracts toggleable presets strictly offline.
 func (r *Runner) ApplyPresets(adapter agent.Adapter, workspaceDir string, prefs map[string]bool, updatePrefs bool) (*config.WriteResult, error) {
 	return r.ApplyPresetsWithValues(adapter, workspaceDir, prefs, nil, updatePrefs)
 }
@@ -582,9 +522,6 @@ func (r *Runner) ApplyPresetsWithValues(
 			st.SetScopeManagedPresets(scope, res.ManagedPresets)
 		}
 		wroteFiles := res != nil && len(res.WrittenPaths) > 0
-		if wroteFiles && res.BackupDir != "" {
-			recordTargetBackupMeta(st, adapter, deps, res.BackupDir)
-		}
 		if updatePrefs || wroteFiles || !slices.Equal(prevManaged, st.ScopeManagedPresets(scope)) {
 			if saveErr := state.Save(r.AppHome, st); saveErr != nil {
 				return saveErr
@@ -593,56 +530,6 @@ func (r *Runner) ApplyPresetsWithValues(
 		return nil
 	})
 	return out, err
-}
-
-func (r *Runner) runRestoreInternal(adapter agent.Adapter, opts ConfigureOptions) (bool, error) {
-	meta := adapter.Meta()
-	writer, err := adapter.Config(r.offlineDeps(adapter))
-	if err != nil {
-		return false, err
-	}
-	if !opts.Yes {
-		ok, err := r.UI.Confirm(i18n.Tf("确认将 %s 配置还原到首次写入前的备份？(y/N): ", "Restore %s configuration to its initial backup? (y/N): ", meta.DisplayName))
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			r.UI.Info(i18n.T("已取消还原。", "Restore canceled."))
-			return true, nil
-		}
-	}
-	if err := writer.Restore(config.RestoreOptions{Force: opts.Force}); err != nil {
-		return false, err
-	}
-	var vaultErr error
-	if strings.TrimSpace(r.AppHome) != "" {
-		if err := deleteProfileFn(r.AppHome, agent.AuthScope(adapter)); err != nil {
-			vaultErr = fmt.Errorf(i18n.T("配置已还原，但清理密钥保险箱失败：%w", "config restored, but failed to clear saved API key profile: %w"), err)
-		}
-	}
-	st, stErr := r.loadOrRecoverState()
-	if stErr != nil {
-		return false, errors.Join(fmt.Errorf(i18n.T("配置已还原，但读取托管状态文件失败：%w", "config restored, but failed to load state file: %w"), stErr), vaultErr)
-	}
-	changed := false
-	scope := agent.AuthScope(adapter)
-	if len(st.ScopeManagedPresets(scope)) > 0 {
-		st.SetScopeManagedPresets(scope, nil)
-		changed = true
-	}
-	if clearScopeBackupDirs(st, scope, "") {
-		changed = true
-	}
-	if changed {
-		if saveErr := state.Save(r.AppHome, st); saveErr != nil {
-			return false, errors.Join(fmt.Errorf(i18n.T("配置已还原，但更新托管状态文件失败：%w", "config restored, but failed to update state file: %w"), saveErr), vaultErr)
-		}
-	}
-	if vaultErr != nil {
-		return false, vaultErr
-	}
-	r.UI.OK(i18n.Tf("%s 配置已成功还原至备份版本。", "%s configuration restored from backup.", meta.DisplayName))
-	return false, nil
 }
 
 // ConfigPaths returns the read-only target config paths (or config home directory) for adapter.

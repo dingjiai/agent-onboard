@@ -71,8 +71,8 @@ func TestCodexAdapterMetaAndConfigHome(t *testing.T) {
 	if err != nil || w == nil {
 		t.Fatalf("Config: %v", err)
 	}
-	if w.BackupDir() != filepath.Join(filepath.Clean(overrideDir), config.BackupDirName) {
-		t.Fatalf("BackupDir = %q", w.BackupDir())
+	if len(w.TargetPaths()) == 0 || w.TargetPaths()[0] != filepath.Join(filepath.Clean(overrideDir), configFileName) {
+		t.Fatalf("TargetPaths = %v", w.TargetPaths())
 	}
 }
 

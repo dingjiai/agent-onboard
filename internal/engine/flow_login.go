@@ -34,7 +34,6 @@ type OfficialLoginResult struct {
 	LaunchedDesktopApp bool              `json:"launched_desktop_app,omitempty"`
 	CleanedConflict    bool              `json:"cleaned_conflict,omitempty"`
 	SavedToVault       bool              `json:"saved_to_vault,omitempty"`
-	BackupDir          string            `json:"backup_dir,omitempty"`
 	AuthStatus         config.AuthStatus `json:"auth_status"`
 	Warnings           []string          `json:"warnings,omitempty"`
 }
@@ -156,7 +155,6 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 	}
 	res.SavedToVault = prepRes.SavedToVault
 	res.CleanedConflict = prepRes.CleanedConflict
-	res.BackupDir = prepRes.BackupDir
 	res.Warnings = append(res.Warnings, prepRes.Warnings...)
 	for _, w := range prepRes.Warnings {
 		if strings.TrimSpace(w) != "" {

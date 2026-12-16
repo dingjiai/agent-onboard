@@ -15,10 +15,10 @@ Every change in this repository MUST preserve strict orthogonal separation betwe
 3. **Install / Update / Uninstall (Card 1) = Zero User Config Touches & Zero Implicit Self-Copy**:
    - Installing, updating, or uninstalling runtimes (`node`, `git`, `pwsh`) or CLIs/Apps MUST NEVER read, create, modify, or back up `~/.codex`, `~/.claude`, `~/.claude.json`, or `~/.gemini/antigravity-cli`.
    - NEVER reintroduce `EnsureBaseline` / `ensureAgentBaselineAfterInstall`, Git-to-Claude `settings.json` syncing, or implicit `agent-onboard.exe` self-copy during CLI installs. Self-installation and `PATH` registration belong solely to `scripts/install.ps1` and `selfupdate`.
-   - **Strict Write Authority**: Only explicit user-triggered Card 2 / CLI `configure` / `login` / config-restore actions may write `~/.codex`, `~/.claude` / `~/.claude.json`, or `~/.gemini/antigravity-cli`.
+   - **Strict Write Authority**: Only explicit user-triggered Card 2 / CLI `configure` / `login` actions may write `~/.codex`, `~/.claude` / `~/.claude.json`, or `~/.gemini/antigravity-cli`.
 4. **Save Config (Card 2 & CLI `configure`) = 100% Offline Verbatim Write**:
    - Saving configuration MUST NEVER issue HTTP requests, rewrite/complete user URLs (no `/v1` stripping or appending), or block on offline/plaintext HTTP checks.
-   - Only trim whitespace and enforce basic non-empty + serialization safety, then back up `.bak`, atomically write config files, and sync the `0600` local profile vault.
+   - Only trim whitespace and enforce basic non-empty + serialization safety, then atomically write config files and sync the `0600` local profile vault.
    - `ClaudeWriter.Write` MUST NEVER write `CLAUDE_CODE_GIT_BASH_PATH` to `settings.json` (avoiding dangling paths when Git is uninstalled independently).
 5. **`⚡ 检测` Button & CLI `verify` = 100% In-Memory Active Network Probe**:
    - Owns all active network diagnostics: URL sanitization & `/v1` auto-completion probing, `x-api-key` vs `Bearer` dual-auth detection, model listing, and minimal live chat ("你好") + HTTP 402/quota diagnosis.

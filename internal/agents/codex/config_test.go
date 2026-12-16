@@ -103,25 +103,9 @@ experimental_bearer_token = "sk-legacy-plaintext"
 	if len(res2.AppliedDefaults) != 0 {
 		t.Fatalf("expected windows.sandbox already set on second Write, got %v", res2.AppliedDefaults)
 	}
-
-	// User edits config.toml after Write -> Restore still restores initial .bak cleanly!
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), append(gotTOMLBytes, []byte("\n# user tweak\n")...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-
-	restoredTOML, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
-	if string(restoredTOML) != origTOML {
-		t.Fatalf("restored config.toml mismatch:\ngot:\n%s\nwant:\n%s", string(restoredTOML), origTOML)
-	}
-	restoredAuth, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
-	if string(restoredAuth) != origAuth {
-		t.Fatalf("restored auth.json mismatch:\ngot:\n%s\nwant:\n%s", string(restoredAuth), origAuth)
-	}
-	if _, err := os.Stat(w.BackupDir()); !os.IsNotExist(err) {
-		t.Fatalf("expected backup dir removed after restore")
+	gotAuthAfter, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if string(gotAuthAfter) != origAuth {
+		t.Fatalf("Write() must not modify auth.json:\ngot:\n%s\nwant:\n%s", string(gotAuthAfter), origAuth)
 	}
 }
 
@@ -143,14 +127,8 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 	if paths := w.TargetPaths(); len(paths) != 1 || filepath.Base(paths[0]) != "config.toml" {
 		t.Fatalf("TargetPaths() = %v, want only [config.toml]", paths)
 	}
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore fresh: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "config.toml")); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created config.toml removed on Restore")
-	}
 
-	// Corrupt config.toml is backed up to backup-agent-onboard/config.toml.corrupt and repaired into valid TOML.
+	// Corrupt config.toml is backed up to config.toml.corrupt and repaired into valid TOML.
 	dir2 := t.TempDir()
 	brokenTOML := []byte("[broken\n")
 	if err := os.WriteFile(filepath.Join(dir2, "config.toml"), brokenTOML, 0o600); err != nil {
@@ -167,7 +145,7 @@ func TestCodexWriterFreshInstallAndFailClosedValidation(t *testing.T) {
 	if len(res2.Warnings) == 0 {
 		t.Fatalf("expected warning when repairing corrupt config.toml")
 	}
-	corruptBak, err := os.ReadFile(filepath.Join(dir2, config.BackupDirName, "config.toml.corrupt"))
+	corruptBak, err := os.ReadFile(filepath.Join(dir2, "config.toml.corrupt"))
 	if err != nil || string(corruptBak) != string(brokenTOML) {
 		t.Fatalf("expected corrupt backup preserved, got (%q, %v)", string(corruptBak), err)
 	}
@@ -314,17 +292,5 @@ func TestCodexPresetsDottedWorkspaceAndSandboxPreservation(t *testing.T) {
 	}
 	if _, ok, _ := config.GetMapPath(doc2, []string{"project_doc_fallback_filenames"}); ok {
 		t.Fatalf("expected managed project_doc_fallback_filenames retracted: %s", string(raw2))
-	}
-
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	restored, _ := os.ReadFile(filepath.Join(dir, configFileName))
-	rDoc, _ := config.ParseTOMLDoc(restored, configFileName)
-	if _, ok, _ := config.GetMapPath(rDoc, []string{"projects", `c:\users\a.b\my.repo`, "trust_level"}); ok {
-		t.Fatalf("expected dotted workspace project removed on Restore: %s", string(restored))
-	}
-	if v, ok, _ := config.GetMapPath(rDoc, []string{"windows", "sandbox"}); !ok || v != "elevated" {
-		t.Fatalf("expected user elevated sandbox intact after Restore: %s", string(restored))
 	}
 }

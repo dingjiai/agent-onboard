@@ -63,7 +63,7 @@ func printRootHelp(w io.Writer) {
   agent-onboard doctor           只读环境体检（支持 --json 输出脱敏诊断报告）
   agent-onboard install          按目标配方安装必装依赖（Node.js LTS）与目标主程序（零触碰用户配置目录）
   agent-onboard login            清理第三方 Key 冲突并启动官方 OAuth 账号登录
-  agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网，支持 --restore 还原）
+  agent-onboard configure        离线原样保存接口地址、API Key 或默认模型（零联网）
   agent-onboard verify           发一条极小消息实测对话是否通畅（会产生极少正常费用）
   agent-onboard workspace        在桌面 AI-Workspace 目录新开终端并启动已安装的 AI 助手
   agent-onboard uninstall        逐项卸载已装主程序或依赖（保留用户配置；详见 uninstall --help）
@@ -85,7 +85,7 @@ Usage:
   agent-onboard doctor           Read-only environment diagnostics (supports --json for redacted machine-readable output)
   agent-onboard install          Install required dependencies (portable Node.js LTS) and target app/CLI (zero user config writes)
   agent-onboard login            Clear conflicting third-party keys and launch official OAuth login
-  agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests; supports --restore)
+  agent-onboard configure        Save API base URL, API Key, or default model offline verbatim (no network requests)
   agent-onboard verify           Send a minimal test message to verify live chat connectivity (incurs a tiny normal API cost)
   agent-onboard workspace        Open a new terminal in Desktop/AI-Workspace and launch the installed AI assistant
   agent-onboard uninstall        Uninstall installed clients or dependencies (preserves user configs; see uninstall --help)
@@ -144,33 +144,29 @@ Options:
 func printConfigureHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard configure [选项]
 
-离线原样写入或还原指定 AI 助手的接入参数（零网络请求、不改写 URL，写前自动备份原配置）。
+离线原样写入指定 AI 助手的接入参数（零网络请求、不改写 URL）。
 
 选项：
   --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
   --base-url <URL>            指定 API 接口地址（原样写入）
   --model <ID>                指定默认模型（可留空）
   --auth-mode <模式>          Claude 鉴权头模式：x_api_key（默认）或 bearer
-  --restore                   还原首次写入前的配置备份
-  --force                     配合 --restore 使用，忽略手动修改校验强制还原
   --yes                       跳过交互确认（脚本无交互运行时必需）`, `Usage: agent-onboard configure [options]
 
-Write or restore connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting, automatic backup before writing).
+Write connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting).
 
 Options:
   --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
   --base-url <URL>            Specify the API base URL (written verbatim)
   --model <ID>                Specify the default model (optional)
   --auth-mode <mode>          Claude auth header mode: x_api_key (default) or bearer
-  --restore                   Restore the configuration backup from before the first write
-  --force                     Use with --restore to bypass manual-edit check and force restore
   --yes                       Skip interactive confirmation (required for non-interactive scripts)`))
 }
 
 func printVerifyHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard verify [选项]
 
-执行纯内存两阶段连通性诊断（网关/鉴权/模型列表 + 极小额真实对话探针，不修改本地配置或备份）。
+执行纯内存两阶段连通性诊断（网关/鉴权/模型列表 + 极小额真实对话探针，不修改本地配置）。
 不传 --base-url 时自动读取当前助手已保存配置；传入 --base-url 时按临时配置做纯内存检测。
 
 选项：
@@ -182,7 +178,7 @@ func printVerifyHelp(w io.Writer) {
 
 安全：禁止通过命令行参数传入 API Key；临时检测请通过环境变量 AGENT_ONBOARD_API_KEY 或交互无回显输入提供密钥。`, `Usage: agent-onboard verify [options]
 
-Run an in-memory two-stage connectivity check (gateway/auth/model list + minimal live chat probe; does not modify local configs or backups).
+Run an in-memory two-stage connectivity check (gateway/auth/model list + minimal live chat probe; does not modify local configs).
 Without --base-url, reads the current assistant's saved config; with --base-url, tests the temporary config in memory.
 
 Options:
@@ -212,8 +208,7 @@ Options:
 func printUninstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard uninstall [选项]
 
-只卸载所选程序，保留其他程序、配置、密钥和备份。交互终端可直接运行并选择一项。
-如需还原配置，请单独运行 agent-onboard configure --agent <id> --restore。
+只卸载所选程序，保留其他程序、配置和密钥。交互终端可直接运行并选择一项。
 
 选项：
   --target <id>        codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt
@@ -221,9 +216,8 @@ func printUninstallHelp(w io.Writer) {
   --agent <名称>       仅卸载指定主程序并保留用户配置（支持简写 codex / claude / agy）
   --yes                跳过确认，必须明确指定 --target 或 --agent`, `Usage: agent-onboard uninstall [options]
 
-Remove only the selected program. Keep other programs, configs, keys, and backups.
+Remove only the selected program. Keep other programs, configs, and keys.
 In a terminal, run without options to choose one item.
-To restore config separately, run agent-onboard configure --agent <id> --restore.
 
 Options:
   --target <id>        codex-cli / codex-app / claude-cli / antigravity-cli / node / git / pwsh / wt

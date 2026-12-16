@@ -46,8 +46,8 @@ func TestConfigureDirectOfflineVerbatimAndProfileVault(t *testing.T) {
 	if !r.HasAPIKey(adapter) {
 		t.Fatal("expected HasAPIKey=true after ConfigureDirect")
 	}
-	if _, err := os.Stat(filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)); err != nil {
-		t.Fatal("expected backup manifest on disk after ConfigureDirect")
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatal("expected config.toml on disk after ConfigureDirect")
 	}
 	if _, err := os.Stat(filepath.Join(appHome, "profiles", "codex.json")); err != nil {
 		t.Fatalf("expected 0600 profile vault written: %v", err)
@@ -107,20 +107,13 @@ func TestActivateOfficialAuthSnapshotsAuthJSONAndRollbackRestoresAuthJSON(t *tes
 		t.Fatalf("RollbackOfficialLogin did not restore config.toml:\ngot:  %s\nwant: %s", string(gotCfg), origCfg)
 	}
 
-	// 2. ActivateOfficialAuth snapshots key to vault, cleans auth.json + config.toml, leaves auth.json out of manifest.json, and reaches CredOfficialOAuth.
+	// 2. ActivateOfficialAuth snapshots key to vault, cleans auth.json + config.toml, and reaches CredOfficialOAuth.
 	swRes, err := r.ActivateOfficialAuth(context.Background(), adapter)
 	if err != nil {
 		t.Fatalf("ActivateOfficialAuth failed: %v", err)
 	}
 	if !swRes.SavedToVault || !swRes.CleanedConflict || swRes.AuthStatus.State != config.CredOfficialOAuth {
 		t.Fatalf("unexpected ActivateOfficialAuth result: %+v", swRes)
-	}
-	idx, err := config.ReadBackupIndex(filepath.Join(codexHome, config.BackupDirName))
-	if err != nil {
-		t.Fatalf("ReadBackupIndex failed: %v", err)
-	}
-	if _, indexed := idx.Files["auth.json"]; indexed {
-		t.Fatalf("auth.json must NOT be indexed in manifest.json: %+v", idx.Files)
 	}
 }
 
@@ -178,40 +171,6 @@ func TestActivateSavedAPIKeyRespectsPresetPrefsAndManaged(t *testing.T) {
 	}
 	if len(st.ScopeManagedPresets(agent.AuthScope(adapter))) == 0 {
 		t.Fatalf("expected ManagedPresets persisted after ActivateSavedAPIKeyWithWorkspace")
-	}
-}
-
-func TestExplicitRestoreClearsManagedPresets(t *testing.T) {
-	appHome := t.TempDir()
-	codexHome := filepath.Join(t.TempDir(), "codex")
-	r := &Runner{
-		Version:    "0.2.0-test",
-		UI:         ui.NewPrinter(nil, nil, nil),
-		AppHome:    appHome,
-		AgentHomes: map[string]string{"codex": codexHome},
-		TargetOS:   "windows",
-	}
-	adapter := codex.New()
-	if _, err := r.ApplyPresets(adapter, `C:\Users\a.b\proj`, nil, false); err != nil {
-		t.Fatalf("ApplyPresets: %v", err)
-	}
-	st, err := state.LoadReadOnly(appHome, "0.2.0-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	scope := agent.AuthScope(adapter)
-	if len(st.ScopeManagedPresets(scope)) == 0 {
-		t.Fatal("expected non-empty ManagedPresets before restore")
-	}
-	if err := r.RunConfigure(context.Background(), adapter, ConfigureOptions{Restore: true, Yes: true}); err != nil {
-		t.Fatal(err)
-	}
-	st, err = state.LoadReadOnly(appHome, r.Version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(st.ScopeManagedPresets(scope)) != 0 {
-		t.Fatalf("expected stored ManagedPresets cleared, got %v", st.ScopeManagedPresets(scope))
 	}
 }
 
@@ -366,33 +325,17 @@ func TestResolveEffectiveAuthModeRequiresSameOrigin(t *testing.T) {
 	}
 }
 
-func TestRollbackOfficialLoginRetainsRecoveryFilesOnFailure(t *testing.T) {
-	for _, fault := range []string{"lock", "target", "manifest", "state"} {
+func TestRollbackOfficialLoginSurfacesFailuresWithoutSecretLeak(t *testing.T) {
+	for _, fault := range []string{"lock", "target", "state"} {
 		t.Run(fault, func(t *testing.T) {
 			runner := &Runner{AppHome: t.TempDir()}
-			backup := t.TempDir()
-			snapshot := &PreLoginSnapshot{
-				backupDir:       backup,
-				hadBackupDir:    fault == "manifest",
-				manifestPath:    filepath.Join(backup, config.ManifestFile),
-				manifestExisted: fault == "manifest",
-				manifestData:    []byte(`{}`),
-				scope:           "codex",
-			}
-			recovery := filepath.Join(backup, "config.toml.bak")
-			if err := os.WriteFile(recovery, []byte("original"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			snapshot := &PreLoginSnapshot{scope: "codex"}
 			lockErr := errors.New("lock unavailable")
 			switch fault {
 			case "lock":
 				runner.WithLock = func(func() error) error { return lockErr }
 			case "target":
 				snapshot.targets = []fileSnap{{path: t.TempDir(), existed: true, data: []byte("private-value")}}
-			case "manifest":
-				if err := os.Mkdir(snapshot.manifestPath, 0o700); err != nil {
-					t.Fatal(err)
-				}
 			case "state":
 				if err := os.Mkdir(filepath.Join(runner.AppHome, "state.json"), 0o700); err != nil {
 					t.Fatal(err)
@@ -401,9 +344,6 @@ func TestRollbackOfficialLoginRetainsRecoveryFilesOnFailure(t *testing.T) {
 			err := runner.RollbackOfficialLogin(codex.New(), snapshot)
 			if err == nil || strings.Contains(err.Error(), "private-value") || (fault == "lock" && !errors.Is(err, lockErr)) {
 				t.Fatalf("unexpected rollback result: %v", err)
-			}
-			if data, err := os.ReadFile(recovery); err != nil || string(data) != "original" {
-				t.Fatalf("recovery material lost: %v", err)
 			}
 		})
 	}
@@ -567,7 +507,7 @@ func TestConfigureDirectVerbatimCustomPathsAndClaudeNoGitBash(t *testing.T) {
 	}
 }
 
-func TestSharedScopeRestorePreservesUserFieldsAndProtectsCorruptBackup(t *testing.T) {
+func TestSharedScopeConfigVisibleAcrossTargetsAndPreservesUserFields(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("CODEX_API_KEY", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -597,7 +537,7 @@ func TestSharedScopeRestorePreservesUserFieldsAndProtectsCorruptBackup(t *testin
 		TargetOS: "windows",
 	}
 
-	// 1. Configure via codex-cli -> shared scope is immediately visible to codex-app.
+	// Configure via codex-cli -> shared scope is immediately visible to codex-app and preserves user tables.
 	if _, err := r.ConfigureDirect(context.Background(), cliAdapter, DirectConfigureInput{
 		Agent:   "codex-cli",
 		BaseURL: "https://relay.example.com/custom",
@@ -609,91 +549,23 @@ func TestSharedScopeRestorePreservesUserFieldsAndProtectsCorruptBackup(t *testin
 	if st, ok := r.InspectAuth(appAdapter); !ok || st.State != config.CredAPIKey || st.BaseURL != "https://relay.example.com/custom" {
 		t.Fatalf("expected codex-app to share codex-cli config, got ok=%v st=%+v", ok, st)
 	}
-
-	// User adds a new custom TOML table after onboarding.
-	curRaw, err := os.ReadFile(cfgPath)
+	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withLaterUser := string(curRaw) + "\n[mcp_servers.later]\ncommand = \"uvx\"\n"
-	if err := os.WriteFile(cfgPath, []byte(withLaterUser), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// 2. Corrupt backup manifest -> Restore must fail closed, keeping current config, .bak, and vault intact.
-	manifestPath := filepath.Join(codexHome, config.BackupDirName, config.ManifestFile)
-	origManifest, err := os.ReadFile(manifestPath)
+	doc, err := config.ParseTOMLDoc(raw, "config.toml")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifestPath, []byte("{corrupt-manifest"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.RunConfigure(context.Background(), appAdapter, ConfigureOptions{Restore: true, Yes: true}); err == nil {
-		t.Fatal("expected Restore to fail on corrupt manifest.json")
-	}
-	if got, _ := os.ReadFile(cfgPath); string(got) != withLaterUser {
-		t.Fatalf("corrupt backup restore mutated live config.toml:\n%s", string(got))
-	}
-	if prof, err := profile.Load(appHome, "codex"); err != nil || prof == nil {
-		t.Fatalf("corrupt backup restore deleted vault profile: prof=%+v err=%v", prof, err)
-	}
-
-	// 3. Valid manifest restored via codex-app cleans managed keys + vault while preserving both original and later user fields.
-	if err := os.WriteFile(manifestPath, origManifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.RunConfigure(context.Background(), appAdapter, ConfigureOptions{Restore: true, Yes: true}); err != nil {
-		t.Fatalf("RunConfigure(codex-app, Restore): %v", err)
-	}
-	restoredRaw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := config.ParseTOMLDoc(restoredRaw, "config.toml")
-	if err != nil {
-		t.Fatalf("parse restored config.toml: %v", err)
+		t.Fatalf("parse config.toml: %v", err)
 	}
 	if v, ok, _ := config.GetMapPath(doc, []string{"mcp_servers", "orig", "command"}); !ok || v != "npx" {
-		t.Fatalf("original user mcp_servers.orig lost after restore: %+v", doc)
-	}
-	if v, ok, _ := config.GetMapPath(doc, []string{"mcp_servers", "later", "command"}); !ok || v != "uvx" {
-		t.Fatalf("post-write user mcp_servers.later lost after restore: %+v", doc)
-	}
-	if _, exists := doc["model_provider"]; exists {
-		t.Fatalf("managed model_provider not removed on restore: %+v", doc)
-	}
-	if prof, err := profile.Load(appHome, "codex"); err != nil || prof != nil {
-		t.Fatalf("expected shared vault deleted on restore, got prof=%+v err=%v", prof, err)
-	}
-
-	// 4. If profile.Delete fails after config restore, RunConfigure must report the error honestly
-	// while still clearing managed state metadata.
-	if _, err := r.ConfigureDirect(context.Background(), cliAdapter, DirectConfigureInput{
-		Agent:   "codex-cli",
-		BaseURL: "https://relay.example.com/custom",
-		APIKey:  "sk-vault-delete-fail-5b",
-		Model:   "gpt-5.4",
-	}); err != nil {
-		t.Fatalf("re-configure for vault failure test: %v", err)
-	}
-	prevDel := deleteProfileFn
-	vaultDelErr := errors.New("vault permission denied")
-	deleteProfileFn = func(string, string) error { return vaultDelErr }
-	t.Cleanup(func() { deleteProfileFn = prevDel })
-	err = r.RunConfigure(context.Background(), cliAdapter, ConfigureOptions{Restore: true, Yes: true})
-	if !errors.Is(err, vaultDelErr) {
-		t.Fatalf("expected vault deletion failure surfaced honestly, got %v", err)
-	}
-	if stAfter, sErr := state.LoadReadOnly(appHome, r.Version); sErr != nil || len(stAfter.ScopeManagedPresets("codex")) != 0 {
-		t.Fatalf("expected managed presets still cleared in state.json after config restore, err=%v presets=%v", sErr, stAfter.ScopeManagedPresets("codex"))
+		t.Fatalf("original user mcp_servers.orig lost after write: %+v", doc)
 	}
 }
 
 type permDeniedWriter struct{ config.Writer }
 
 func (w permDeniedWriter) Write(config.WriteOptions) (*config.WriteResult, error) {
-	return nil, &os.PathError{Op: "open", Path: filepath.Join(w.BackupDir(), ".agent-onboard-123456"), Err: os.ErrPermission}
+	return nil, &os.PathError{Op: "open", Path: filepath.Join(filepath.Dir(w.TargetPaths()[0]), ".agent-onboard-123456"), Err: os.ErrPermission}
 }
 
 func TestConfigureDirectPermissionErrorWrappedAsUserError(t *testing.T) {

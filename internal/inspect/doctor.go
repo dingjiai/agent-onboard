@@ -319,7 +319,7 @@ func (r *Runner) collectDoctor(ctx context.Context, opts DoctorOptions, prefligh
 		agentDets[id] = det
 		agRep := detect.AgentReport{AgentID: id, Installed: det.Installed, Version: det.Version, BinaryPath: det.Location, Configured: det.Configured}
 		if snap := det.ConfigSnapshot; snap != nil {
-			agRep.CredentialState, agRep.OAuthConfigured, agRep.ConflictReason, agRep.HasBackup = string(snap.CredentialState), snap.OAuthConfigured, snap.ConflictReason, snap.HasBackup
+			agRep.CredentialState, agRep.OAuthConfigured, agRep.ConflictReason = string(snap.CredentialState), snap.OAuthConfigured, snap.ConflictReason
 		}
 		rep.Agents[id] = agRep
 		if det.Installed {

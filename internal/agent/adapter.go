@@ -39,7 +39,6 @@ type Meta struct {
 	InstallSourceLabel string
 	Protocol           provider.Protocol
 	SensitiveFileNames []string
-	ExcludedDirNames   []string
 	SecretEnvVars      []string
 	ConflictEnvVars    []string
 	SupportsLiveVerify bool
@@ -73,7 +72,6 @@ type ConfigSnapshot struct {
 	ConfigDir       string
 	ConfigPaths     []string
 	ConfigExists    bool
-	HasBackup       bool
 	Configured      bool
 	BaseURL         string
 	Model           string

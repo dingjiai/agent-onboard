@@ -235,7 +235,6 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/api/audit", s.withAuth(http.MethodPost, s.handleAuditModel))
 	mux.HandleFunc("/api/login", s.withAuth(http.MethodPost, s.handleLogin))
 	mux.HandleFunc("/api/auth/activate", s.withAuth(http.MethodPost, s.handleAuthActivate))
-	mux.HandleFunc("/api/restore", s.withAuth(http.MethodPost, s.handleRestore))
 	mux.HandleFunc("/api/workspace", s.withAuth(http.MethodPost, s.handleWorkspace))
 	mux.HandleFunc("/api/workspace/dir", s.withAuth(http.MethodPost, s.handleWorkspaceDir))
 	mux.HandleFunc("/api/update", s.withAuth(http.MethodPost, s.handleUpdate))
@@ -1249,7 +1248,6 @@ func (s *Server) handleConfigure(w http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, http.StatusOK, map[string]any{
 			"ok":            true,
 			"written_paths": res.WrittenPaths,
-			"backup_dir":    res.BackupDir,
 			"warnings":      res.Warnings,
 			"base_url":      redact.ScrubLogText(res.BaseURL, secrets...),
 		})
@@ -1300,7 +1298,6 @@ func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{"ok": true}
 		if res != nil {
 			resp["written_paths"] = res.WrittenPaths
-			resp["backup_dir"] = res.BackupDir
 		}
 		writeJSON(rw, http.StatusOK, resp)
 	})
@@ -1441,18 +1438,6 @@ func (s *Server) handleAuthActivate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
-}
-
-func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
-	var req targetIDReq
-	if !decodeOrBadRequest(w, r, &req) {
-		return
-	}
-	targetID := catalog.ResolveAlias(req.TargetID)
-	s.withExclusiveOp(w, func(rw http.ResponseWriter) {
-		err := s.eng.RunConfigure(r.Context(), engine.ConfigureOptions{Agent: targetID, Restore: true, Yes: true})
-		writeErrJSON(rw, http.StatusOK, err, s.eng.UI.Secrets())
 	})
 }
 

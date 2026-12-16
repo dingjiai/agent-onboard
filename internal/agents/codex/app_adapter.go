@@ -43,7 +43,6 @@ func (a *AppAdapter) Meta() agent.Meta {
 		InstallSourceLabel: i18n.T("Microsoft Store / MSIX", "Microsoft Store / MSIX"),
 		Protocol:           provider.ProtocolOpenAIResponses,
 		SensitiveFileNames: []string{authFileName, configFileName},
-		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{codexEnvKey, codexAPIKeyEnv},
 		ConflictEnvVars:    []string{codexEnvKey, codexAPIKeyEnv, "OPENAI_BASE_URL"},
 		SupportsLiveVerify: true,

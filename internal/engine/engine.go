@@ -747,7 +747,7 @@ func (e *Engine) RunConfigure(ctx context.Context, opts ConfigureOptions) error 
 	if err != nil {
 		return err
 	}
-	if !opts.Restore && strings.TrimSpace(opts.WorkspaceDir) == "" {
+	if strings.TrimSpace(opts.WorkspaceDir) == "" {
 		if wsDir, _, wErr := e.launchRunner().ResolveEffectiveWorkspaceDir(); wErr == nil {
 			opts.WorkspaceDir = wsDir
 		}

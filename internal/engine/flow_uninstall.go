@@ -23,7 +23,7 @@ func (e *Engine) RunUninstall(ctx context.Context, opts UninstallOptions) error 
 		}
 		return &ui.UserError{
 			Title: title,
-			Cause: i18n.T("单项卸载：agent-onboard uninstall --target <id>。如需还原配置，请单独运行 agent-onboard configure --agent <id> --restore。", "Remove one program: agent-onboard uninstall --target <id>. To restore configuration separately, run agent-onboard configure --agent <id> --restore."),
+			Cause: i18n.T("单项卸载：agent-onboard uninstall --target <id>。", "Remove one program: agent-onboard uninstall --target <id>."),
 		}
 	}
 	if agentID != "" {

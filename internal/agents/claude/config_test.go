@@ -92,36 +92,6 @@ func TestClaudeWriterSiblingStateAndFirstTouchBakRestore(t *testing.T) {
 	if cur.BaseURL != "https://api.anthropic-relay.com/v1" || cur.APIKey != fullKey || cur.Model != "claude-sonnet-4-5" || cur.AuthMode != config.AuthModeXAPIKey {
 		t.Fatalf("ReadCurrent = %+v", cur)
 	}
-
-	// Simulate Claude Code subsequently writing runtime session data into newly created ~/.claude.json.
-	if err := os.WriteFile(siblingStatePath, []byte(`{"hasCompletedOnboarding":true,"customApiKeyResponses":{"approved":["`+wantTail20+`"]},"numStartups":3,"userID":"u-1"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Restore removes both hasCompletedOnboarding and customApiKeyResponses while keeping userID/numStartups!
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(defaultDir, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created settings.json removed on Restore")
-	}
-	afterStateRaw, err := os.ReadFile(siblingStatePath)
-	if err != nil {
-		t.Fatalf("expected ~/.claude.json preserved with runtime data: %v", err)
-	}
-	afterState, err := config.ParseJSONObject(afterStateRaw, ".claude.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := afterState[DefaultKeyOnboarding]; exists {
-		t.Fatalf("expected hasCompletedOnboarding removed on Restore: %+v", afterState)
-	}
-	if _, exists := afterState["customApiKeyResponses"]; exists {
-		t.Fatalf("expected customApiKeyResponses removed on Restore: %+v", afterState)
-	}
-	if afterState["userID"] != "u-1" {
-		t.Fatalf("expected userID preserved: %+v", afterState)
-	}
 }
 
 func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T) {
@@ -185,14 +155,6 @@ func TestClaudeWriterExistingConfigPreservationAndAuthTokenWarning(t *testing.T)
 	objAfterBearer, _ := config.ParseJSONObject(rawAfterBearer, "settings.json")
 	if _, hasXKey, _ := config.GetMapPath(objAfterBearer, []string{"env", "ANTHROPIC_API_KEY"}); hasXKey {
 		t.Fatalf("expected ANTHROPIC_API_KEY removed in AuthModeBearer: %s", string(rawAfterBearer))
-	}
-
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	restoredSettings, _ := os.ReadFile(filepath.Join(home, "settings.json"))
-	if string(restoredSettings) != origSettings {
-		t.Fatalf("restored settings.json = %q, want %q", string(restoredSettings), origSettings)
 	}
 }
 
@@ -279,64 +241,8 @@ func TestClaudeRelayGeminiAndGPTCatalogRanking(t *testing.T) {
 	}
 }
 
-func TestClaudeSecondaryWriteMergesCreatedKeysAndClearsRejectedFingerprint(t *testing.T) {
-	root := t.TempDir()
-	home := filepath.Join(root, ".claude")
-	statePath := filepath.Join(root, ".claude.json")
-	w := NewClaudeWriter(home)
-	w.StatePath = statePath
-
-	// First write with Bearer creates .claude.json with only hasCompletedOnboarding.
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:  "https://open.bigmodel.cn/api/anthropic",
-		APIKey:   "zhipu-bearer-token-1234567890",
-		Model:    "glm-4.7",
-		AuthMode: config.AuthModeBearer,
-	}); err != nil {
-		t.Fatalf("first Write (Bearer): %v", err)
-	}
-
-	// Second write switches to x-api-key and adds customApiKeyResponses.
+func TestClaudeApproveCustomAPIKeyClearsRejectedFingerprint(t *testing.T) {
 	xKey := "sk-ant-second-write-fingerprint-9876543210"
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:  "https://api.anthropic.com",
-		APIKey:   xKey,
-		Model:    "claude-sonnet-4-5",
-		AuthMode: config.AuthModeXAPIKey,
-	}); err != nil {
-		t.Fatalf("second Write (x-api-key): %v", err)
-	}
-
-	// Simulate user/Claude runtime adding another key to .claude.json so Restore performs key-level cleanup.
-	rawState, _ := os.ReadFile(statePath)
-	stateObj, err := config.ParseJSONObject(rawState, ".claude.json")
-	if err != nil {
-		t.Fatalf("ParseJSONObject: %v", err)
-	}
-	stateObj["userCustomPref"] = "keep"
-	patched, _ := config.MarshalJSONObject(stateObj)
-	if err := os.WriteFile(statePath, patched, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	afterRaw, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatalf("expected .claude.json kept for userCustomPref: %v", err)
-	}
-	afterObj, err := config.ParseJSONObject(afterRaw, ".claude.json")
-	if err != nil {
-		t.Fatalf("ParseJSONObject after restore: %v", err)
-	}
-	if _, exists := afterObj[customAPIKeyResponsesKey]; exists {
-		t.Fatalf("expected customApiKeyResponses removed on Restore, got %+v", afterObj)
-	}
-	if afterObj["userCustomPref"] != "keep" {
-		t.Fatalf("expected userCustomPref preserved, got %+v", afterObj)
-	}
-
 	// approveCustomAPIKeyTail20 must remove matching fingerprint from rejected slice.
 	fp := apiKeyTail20(xKey)
 	obj := map[string]any{
@@ -345,7 +251,7 @@ func TestClaudeSecondaryWriteMergesCreatedKeysAndClearsRejectedFingerprint(t *te
 			"rejected": []any{fp, "other-fp"},
 		},
 	}
-	_, modified := approveCustomAPIKeyTail20(obj, xKey)
+	modified := approveCustomAPIKeyTail20(obj, xKey)
 	if !modified {
 		t.Fatalf("expected modified=true when removing fingerprint from rejected")
 	}
@@ -432,16 +338,9 @@ func TestClaudePresetsDottedWorkspaceAndLocaleDefault(t *testing.T) {
 	if _, exists := setObj2["feedbackSurveyRate"]; exists {
 		t.Fatalf("expected managed feedbackSurveyRate retracted, got %+v", setObj2)
 	}
-
-	if err := w.Restore(config.RestoreOptions{}); err != nil {
-		t.Fatalf("Restore: %v", err)
-	}
-	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created .claude.json deleted on Restore, err=%v", err)
-	}
 }
 
-func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
+func TestClaudeFourSlotModelMappingFallbackAndCollapse(t *testing.T) {
 	t.Run("isNonClaudePrimaryModel classification", func(t *testing.T) {
 		for _, claudeLike := range []string{
 			"", "   ", "default", "best", "opus", "sonnet", "haiku", "fable", "opusplan", "inherit",
@@ -559,17 +458,9 @@ func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
 		if _, exists := env4["ANTHROPIC_DEFAULT_HAIKU_MODEL"]; exists {
 			t.Fatalf("alias primary model must not keep/fallback haiku slot: %+v", env4)
 		}
-
-		// 5. Restore on newly created settings.json deletes it cleanly (empty env pruned).
-		if err := w.Restore(config.RestoreOptions{}); err != nil {
-			t.Fatalf("Restore: %v", err)
-		}
-		if _, err := os.Stat(filepath.Join(home, settingsFileName)); !os.IsNotExist(err) {
-			t.Fatalf("expected newly created settings.json deleted on Restore, err=%v", err)
-		}
 	})
 
-	t.Run("read precedence env.ANTHROPIC_MODEL > model and key-level Restore of pre-existing slots", func(t *testing.T) {
+	t.Run("read precedence env.ANTHROPIC_MODEL > model and stale slot cleanup", func(t *testing.T) {
 		home := t.TempDir()
 		w := NewClaudeWriter(home)
 		w.StatePath = filepath.Join(home, ".claude.json")
@@ -603,27 +494,6 @@ func TestClaudeFourSlotModelMappingFallbackCollapseAndRestore(t *testing.T) {
 		}
 		if _, exists := envAfter["ANTHROPIC_DEFAULT_HAIKU_MODEL"]; exists {
 			t.Fatalf("expected stale ANTHROPIC_DEFAULT_HAIKU_MODEL cleaned: %+v", envAfter)
-		}
-
-		// User later adds a custom field -> Restore(Force: false) performs key-level restore and MUST recover
-		// original env.ANTHROPIC_MODEL and env.ANTHROPIC_DEFAULT_HAIKU_MODEL while keeping user addition.
-		objAfter["userAdded"] = "keep-me"
-		patched, _ := config.MarshalJSONObject(objAfter)
-		if err := os.WriteFile(settingsPath, patched, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
-			t.Fatalf("Restore(Force:false): %v", err)
-		}
-		restoredRaw, _ := os.ReadFile(settingsPath)
-		restoredObj, _ := config.ParseJSONObject(restoredRaw, settingsFileName)
-		restoredEnv, _ := restoredObj["env"].(map[string]any)
-		if restoredObj["userAdded"] != "keep-me" || restoredObj["model"] != "claude-sonnet-4-5" ||
-			restoredEnv["ANTHROPIC_MODEL"] != "env-override-model" || restoredEnv["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "old-haiku" {
-			t.Fatalf("key-level restore lost pre-existing keys: %+v", restoredObj)
-		}
-		if _, exists := restoredEnv["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"]; exists {
-			t.Fatalf("expected gatewayModelDiscovery preset reverted on Restore: %+v", restoredEnv)
 		}
 	})
 
@@ -691,11 +561,11 @@ func TestClaudeWriterRepairsCorruptJSONAfterBackup(t *testing.T) {
 	if len(res.Warnings) < 2 {
 		t.Fatalf("expected warnings for both corrupt settings.json and .claude.json, got %v", res.Warnings)
 	}
-	gotBak, err := os.ReadFile(filepath.Join(home, config.BackupDirName, settingsFileName+".corrupt"))
+	gotBak, err := os.ReadFile(filepath.Join(home, settingsFileName+".corrupt"))
 	if err != nil || string(gotBak) != string(brokenSettings) {
 		t.Fatalf("settings.json.corrupt mismatch: (%q, %v)", string(gotBak), err)
 	}
-	gotStateBak, err := os.ReadFile(filepath.Join(home, config.BackupDirName, stateFileName+".corrupt"))
+	gotStateBak, err := os.ReadFile(statePath + ".corrupt")
 	if err != nil || string(gotStateBak) != string(brokenState) {
 		t.Fatalf(".claude.json.corrupt mismatch: (%q, %v)", string(gotStateBak), err)
 	}

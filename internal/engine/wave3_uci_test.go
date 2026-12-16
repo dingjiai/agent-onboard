@@ -282,7 +282,6 @@ func TestWave3_UCI8_UninstallSelfUnlinksInstanceLockAndKeepsClients(t *testing.T
 	tg.ManagedInstall = true
 	tg.InstallDir = filepath.Join(appHome, "agents", "codex-cli", "npm")
 	tg.ConfigHome = codexHome
-	tg.BackupDir = filepath.Join(codexHome, config.BackupDirName)
 	if err := state.Save(appHome, st); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +305,7 @@ func TestWave3_UCI8_UninstallSelfUnlinksInstanceLockAndKeepsClients(t *testing.T
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Fatalf("UCI-8 violated: .agent-onboard.lock remained after self uninstall: %v", err)
 	}
-	for _, kept := range []string{tg.InstallDir, tg.BackupDir, filepath.Join(codexHome, "config.toml")} {
+	for _, kept := range []string{tg.InstallDir, filepath.Join(codexHome, "config.toml")} {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatal(err)
 		}
@@ -672,7 +671,7 @@ func TestWave3_RT_NEW_2_ConfigureBaseURLTransportPolicy(t *testing.T) {
 }
 
 func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
-	t.Run("ENG_P1_2_ExplicitRestoreFailsClosedOnAdapterConfigError", func(t *testing.T) {
+	t.Run("ENG_P1_2_ConfigureFailsClosedOnAdapterConfigError", func(t *testing.T) {
 		appHome := t.TempDir()
 		st := state.New("0.2.0-test")
 		st.EnsureTarget("broken").ManagedInstall = true
@@ -683,12 +682,12 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			e.AppHome = appHome
 			e.Registry = agent.NewRegistry(&failingDetectAdapter{home: t.TempDir()})
 		})
-		err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "broken", Restore: true, Yes: true})
+		err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "broken", Yes: true})
 		if err == nil || !strings.Contains(err.Error(), "simulated config writer init error") {
-			t.Fatalf("expected Phase-1 fail-closed error from Adapter.Config, got: %v", err)
+			t.Fatalf("expected fail-closed error from Adapter.Config, got: %v", err)
 		}
 		if _, statErr := os.Stat(filepath.Join(appHome, "state.json")); statErr != nil {
-			t.Fatalf("state.json must remain untouched when Phase 1 fails closed: %v", statErr)
+			t.Fatalf("state.json must remain untouched when Adapter.Config fails closed: %v", statErr)
 		}
 	})
 
@@ -756,7 +755,6 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 		tg.ManagedInstall = true
 		tg.InstallDir = codexNpmDir
 		tg.ConfigHome = codexHome
-		tg.BackupDir = filepath.Join(codexHome, config.BackupDirName)
 		if err := state.Save(appHome, st); err != nil {
 			t.Fatal(err)
 		}
@@ -782,84 +780,10 @@ func TestWave3_ENG_P1_2_3_4_6_And_A_NEW_2_3_4_Regressions(t *testing.T) {
 			binDir,
 			filepath.Join(appHome, "state.json"),
 			filepath.Join(claudeHome, "settings.json"),
-			filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile),
 		} {
 			if _, err := os.Stat(mustStay); err != nil {
 				t.Fatalf("ENG-P1-3/A-NEW-3 violated: %s was wiped during single-agent codex uninstall: %v", mustStay, err)
 			}
-		}
-	})
-
-	t.Run("ExplicitRestoreRejectsCorruptBackupAndRetriesIndependently", func(t *testing.T) {
-		appHome := filepath.Join(t.TempDir(), "agent-onboard")
-		codexHome := t.TempDir()
-		claudeHome := t.TempDir()
-
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("approval_policy = \"on-request\"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(claudeHome, "settings.json"), []byte("{\"theme\":\"dark\"}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := codex.NewCodexWriter(codexHome).Write(config.WriteOptions{
-			BaseURL: "https://api.example.com/v1",
-			APIKey:  "sk-precheck-codex-1234",
-			Model:   "gpt-5.4-codex",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := claude.NewClaudeWriter(claudeHome).Write(config.WriteOptions{
-			BaseURL: "https://api.anthropic.example.com",
-			APIKey:  "sk-precheck-claude-1234",
-			Model:   "claude-sonnet-4-5",
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		codexManagedSnapshot, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		claudeManifest := filepath.Join(claudeHome, config.BackupDirName, config.ManifestFile)
-		goodClaudeManifest, err := os.ReadFile(claudeManifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(claudeManifest, []byte("{corrupt"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.AppHome = appHome
-			e.SetAgentHome("codex", codexHome)
-			e.SetAgentHome("claude", claudeHome)
-			e.ExePathFn = nil
-			{
-				exeVal := filepath.Join(t.TempDir(), "external.exe")
-				e.ExePathFn = func() (string, error) { return exeVal, nil }
-			}
-		})
-
-		restore := ConfigureOptions{Agent: "claude", Restore: true, Yes: true}
-		if err := eng.RunConfigure(context.Background(), restore); err == nil {
-			t.Fatalf("expected pre-validation failure on corrupt Claude manifest.json")
-		}
-
-		gotCodexAfterFail, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
-		if err != nil || !bytes.Equal(gotCodexAfterFail, codexManagedSnapshot) {
-			t.Fatalf("Codex config.toml was mutated despite Claude manifest pre-check failure")
-		}
-
-		if err := os.WriteFile(claudeManifest, goodClaudeManifest, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := eng.RunConfigure(context.Background(), restore); err != nil {
-			t.Fatalf("retry restore failed: %v", err)
-		}
-		if data, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err != nil || !bytes.Equal(data, codexManagedSnapshot) {
-			t.Fatal("Claude restore changed Codex config")
 		}
 	})
 

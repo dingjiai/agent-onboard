@@ -70,7 +70,6 @@ func (a *cliAdapter) Meta() agent.Meta {
 		InstallSourceLabel: "Antigravity CLI (agy)",
 		Protocol:           provider.ProtocolGeminiGenerateContent,
 		SensitiveFileNames: []string{settingsFileName, envFileName, oauthTokenFileName},
-		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{envKeyAPIKey},
 		ConflictEnvVars:    []string{envKeyAPIKey, envKeyBaseURL},
 		SupportsLiveVerify: true,
@@ -121,8 +120,7 @@ func (a *cliAdapter) Detect(ctx context.Context, deps agent.RuntimeDeps, _ *dete
 	if !deps.SkipConfigRead {
 		if w, err := a.Config(deps); err == nil && w != nil {
 			cfgDir, _ := a.ConfigHome(deps)
-			_, manifestErr := os.Stat(filepath.Join(w.BackupDir(), "manifest.json"))
-			cs := &agent.ConfigSnapshot{ConfigDir: cfgDir, ConfigPaths: w.TargetPaths(), HasBackup: manifestErr == nil}
+			cs := &agent.ConfigSnapshot{ConfigDir: cfgDir, ConfigPaths: w.TargetPaths()}
 			for _, p := range w.TargetPaths() {
 				if _, sErr := os.Stat(p); sErr == nil {
 					cs.ConfigExists = true

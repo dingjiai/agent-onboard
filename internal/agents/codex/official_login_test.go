@@ -103,17 +103,6 @@ func TestCodexPrepareOfficialLoginAPIKeyOnlyAndCaseInsensitiveOpenAI(t *testing.
 	if len(prepRes.WrittenPaths) != 2 || len(prepRes.Warnings) < 2 {
 		t.Fatalf("expected 2 written paths (config.toml + auth.json) and warnings, got %+v", prepRes)
 	}
-	// auth.json must NOT be recorded in backup-agent-onboard/manifest.json or .bak.
-	idx, err := config.ReadBackupIndex(w.BackupDir())
-	if err != nil {
-		t.Fatalf("ReadBackupIndex failed: %v", err)
-	}
-	if _, indexed := idx.Files[authFileName]; indexed {
-		t.Fatalf("auth.json must NOT be indexed in manifest.json: %+v", idx.Files)
-	}
-	if _, err := os.Stat(filepath.Join(w.BackupDir(), authFileName+".bak")); !os.IsNotExist(err) {
-		t.Fatalf("auth.json.bak must NOT be created")
-	}
 }
 
 func TestCodexPrepareOfficialLoginPreservesUserCustomProviders(t *testing.T) {
@@ -198,43 +187,7 @@ func TestCodexPrepareOfficialLoginPreservesUserCustomProviders(t *testing.T) {
 	}
 }
 
-func TestCodexTopLevelOpenAIBaseURLAndMultiStepRestorePreservesOAuth(t *testing.T) {
-	home := t.TempDir()
-	w := NewCodexWriter(home)
-
-	// 1. Write -> PrepareOfficialLogin + OAuth login -> Write again -> Restore(!Force) must NOT leave auth_mode="apikey" locking out OAuth.
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:  "https://relay.example.com/v1",
-		APIKey:   "sk-relay-1",
-		Model:    "gpt-5.4",
-		TargetOS: "linux",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.PrepareOfficialLogin(); err != nil {
-		t.Fatal(err)
-	}
-	authPath := filepath.Join(home, authFileName)
-	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"oauth-acc","refresh_token":"oauth-ref"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write(config.WriteOptions{
-		BaseURL:  "https://relay2.example.com/v1",
-		APIKey:   "sk-relay-2",
-		Model:    "gpt-5.4",
-		TargetOS: "linux",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Restore(config.RestoreOptions{Force: false}); err != nil {
-		t.Fatalf("Restore(!Force) failed: %v", err)
-	}
-	st, err := w.InspectAuth()
-	if err != nil || st.State != config.CredOfficialOAuth || !st.OAuthPresent {
-		t.Fatalf("expected OAuth preserved and unlocked after Restore(!Force), got st=%+v err=%v", st, err)
-	}
-
-	// 2. PrepareOfficialLogin must clean top-level openai_base_url.
+func TestCodexPrepareOfficialLoginCleansTopLevelOpenAIBaseURL(t *testing.T) {
 	home2 := t.TempDir()
 	w2 := NewCodexWriter(home2)
 	cfgPath2 := filepath.Join(home2, configFileName)

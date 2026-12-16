@@ -7,13 +7,83 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 	toml "github.com/pelletier/go-toml/v2"
 )
+
+// writeAtomicFn defaults to fsutil.AtomicWriteFile and allows unit tests to inject write faults.
+var writeAtomicFn = fsutil.AtomicWriteFile
+
+// StagedWrite describes one file to atomically write or delete.
+type StagedWrite struct {
+	TargetPath  string
+	OrigData    []byte
+	OrigExisted bool
+	NewData     []byte
+	SkipWrite   bool
+	Delete      bool
+}
+
+// CommitFiles atomically writes or deletes the staged config files, rolling back any
+// earlier writes in this call if a later step fails.
+func CommitFiles(files []StagedWrite) (*WriteResult, error) {
+	type appliedWrite struct {
+		path        string
+		origData    []byte
+		origExisted bool
+	}
+	var (
+		applied      []appliedWrite
+		writtenPaths []string
+	)
+	rollbackApplied := func() {
+		for i := len(applied) - 1; i >= 0; i-- {
+			item := applied[i]
+			if item.origExisted {
+				_ = writeAtomicFn(item.path, item.origData, 0o600)
+			} else {
+				_ = fsutil.RemoveFilePreservingSymlink(item.path)
+			}
+		}
+	}
+
+	for _, f := range files {
+		if f.SkipWrite {
+			continue
+		}
+		if f.Delete {
+			if f.OrigExisted {
+				if err := fsutil.RemoveFilePreservingSymlink(f.TargetPath); err != nil {
+					rollbackApplied()
+					return nil, fmt.Errorf(i18n.T("移除配置文件 %s 失败：%w", "failed to remove config file %s: %w"), f.TargetPath, err)
+				}
+				applied = append(applied, appliedWrite{
+					path:        f.TargetPath,
+					origData:    f.OrigData,
+					origExisted: true,
+				})
+				writtenPaths = append(writtenPaths, f.TargetPath)
+			}
+			continue
+		}
+		if err := writeAtomicFn(f.TargetPath, f.NewData, 0o600); err != nil {
+			rollbackApplied()
+			return nil, fmt.Errorf(i18n.T("写入配置文件 %s 失败：%w", "failed to write config file %s: %w"), f.TargetPath, err)
+		}
+		applied = append(applied, appliedWrite{
+			path:        f.TargetPath,
+			origData:    f.OrigData,
+			origExisted: f.OrigExisted,
+		})
+		writtenPaths = append(writtenPaths, f.TargetPath)
+	}
+
+	return &WriteResult{WrittenPaths: writtenPaths}, nil
+}
 
 var (
 	utf8BOM    = []byte{0xEF, 0xBB, 0xBF}
@@ -58,13 +128,10 @@ func ReadOptional(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-// BackupCorruptFile saves raw bytes of an unparseable config file to <backupDir>/<fileKey>.corrupt
+// BackupCorruptFile saves raw bytes of an unparseable config file to <targetPath>.corrupt
 // (mode 0600) so Write can rebuild a valid replacement without losing the user's broken file.
-func BackupCorruptFile(backupDir, fileKey string, raw []byte, displayName string) (string, error) {
-	if err := validateFlatKey(fileKey); err != nil {
-		return "", err
-	}
-	corruptPath := filepath.Join(backupDir, fileKey+".corrupt")
+func BackupCorruptFile(targetPath string, raw []byte, displayName string) (string, error) {
+	corruptPath := strings.TrimSpace(targetPath) + ".corrupt"
 	if err := writeAtomicFn(corruptPath, raw, 0o600); err != nil {
 		return "", fmt.Errorf(i18n.T("备份损坏的 %s 失败：%w", "failed to back up malformed %s: %w"), displayName, err)
 	}

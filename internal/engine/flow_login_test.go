@@ -316,9 +316,6 @@ func TestRunOfficialLoginRollsBackAPIKeyOnSyncFailure(t *testing.T) {
 		strings.Contains(err.Error(), "已自动恢复") || strings.Contains(err.Error(), "restored automatically") || strings.Contains(err.Error(), "sk-ant-keep-me-on-cancel") {
 		t.Fatalf("expected login and rollback failures without success message or credentials, got %v", err)
 	}
-	if _, err := config.ReadBackupIndex(cw.BackupDir()); err != nil {
-		t.Fatalf("recovery files lost: %v", err)
-	}
 }
 
 func TestRunLoginCLINonTTYGuard(t *testing.T) {
@@ -483,14 +480,6 @@ func TestConfigureRestoreDeletesVaultAndBaseURLChangeRefusesKeyReuse(t *testing.
 		APIKey:  "",
 	}); err == nil {
 		t.Fatalf("expected BaseURL change with empty APIKey to be rejected when falling back to vault")
-	}
-
-	// Explicit configure --restore must delete profiles/codex.json.
-	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err != nil {
-		t.Fatalf("RunConfigure(--restore) failed: %v", err)
-	}
-	if p, err := profile.Load(eng.AppHome, "codex"); err != nil || p != nil {
-		t.Fatalf("expected vault profile deleted after explicit restore, got p=%+v err=%v", p, err)
 	}
 }
 

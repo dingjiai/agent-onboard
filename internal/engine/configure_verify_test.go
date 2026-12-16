@@ -18,7 +18,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 	"github.com/dingjiai/agent-onboard/internal/detect"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
-	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -121,32 +120,7 @@ func TestRunConfigureNonTTYCancelRetryRestoreAndOverrides(t *testing.T) {
 		t.Fatalf("expected --model override gpt-4.1, got %q", cur.Model)
 	}
 
-	// 4. Clean first-touch .bak restore: even after user edits top-level model in config.toml, restore cleanly reverts to pre-write state.
-	cfgPath := filepath.Join(codexHome3, "config.toml")
-	rawCfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfgDoc, err := config.ParseTOMLDoc(rawCfg, "config.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfgDoc["model"] = "user-edited"
-	editedCfg, err := config.MarshalTOMLDoc(cfgDoc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, editedCfg, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := eng3.RunConfigure(context.Background(), ConfigureOptions{Restore: true, Yes: true}); err != nil {
-		t.Fatalf("expected restore to succeed cleanly: %v", err)
-	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("expected freshly created config.toml removed after restore")
-	}
-
-	// 5. Offline configure writes verbatim URL even when endpoint has no /models route.
+	// 4. Offline configure writes verbatim URL even when endpoint has no /models route.
 	codexHome5 := t.TempDir()
 	var out5, errOut5 bytes.Buffer
 	eng5 := testEngineBuilder(t, func(e *Engine) {
@@ -541,33 +515,6 @@ func TestConfigurePreviewDefaultsFailsClosedOnCorruptConfigAndRestoreCleansState
 		}
 		if strings.Contains(out.String(), "确认写入配置") {
 			t.Fatalf("must fail BEFORE confirmation prompt when PreviewDefaults errors:\n%s", out.String())
-		}
-	})
-
-	t.Run("configure --restore cleans state.json backup references", func(t *testing.T) {
-		appHome := t.TempDir()
-		homeRoot := t.TempDir()
-		var out, errOut bytes.Buffer
-		eng := testEngineBuilder(t, func(e *Engine) {
-			e.Version = "0.3.0-test"
-			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
-			e.AppHome = appHome
-			e.AgentHomeRoot = homeRoot
-			e.HTTPClient = srv.Client()
-		})
-		t.Setenv("AGENT_ONBOARD_API_KEY", "sk-restore-state-12345678")
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", BaseURL: srv.URL + "/anthropic", Yes: true}); err != nil {
-			t.Fatalf("configure claude failed: %v", err)
-		}
-		if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "claude", Restore: true, Yes: true}); err != nil {
-			t.Fatalf("configure --restore claude failed: %v", err)
-		}
-		st, err := state.Load(appHome, eng.Version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, exists := st.Targets["claude-cli"]; exists {
-			t.Fatalf("expected config-only Targets[claude-cli] cleared after configure --restore")
 		}
 	})
 }

@@ -751,37 +751,6 @@
       resetWsBtn.disabled = state.busy || !isCustomWs;
       resetWsBtn.title = isCustomWs ? t('maint.wsResetTitle') : t('maint.wsAlreadyDefault');
     }
-
-    const restoreBox = $('restoreBtns');
-    restoreBox.innerHTML = '';
-    const scopeMap = new Map();
-    for (const item of allTargets()) {
-      const sc = scopeOf(item);
-      if (!scopeMap.has(sc)) {
-        scopeMap.set(sc, {
-          scope: sc,
-          repTargetId: item.target_id,
-          label: groupLabel(item),
-          hasBackup: Boolean(item.has_backup),
-        });
-      } else if (item.has_backup) {
-        scopeMap.get(sc).hasBackup = true;
-      }
-    }
-    for (const scObj of scopeMap.values()) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn';
-      btn.dataset.variant = 'outline';
-      btn.dataset.size = 'xs';
-      btn.textContent = scObj.label;
-      btn.disabled = state.busy || !scObj.hasBackup;
-      btn.title = scObj.hasBackup
-        ? t('maint.restoreHasBackup', { name: scObj.label })
-        : t('maint.restoreNoBackup', { name: scObj.label });
-      btn.addEventListener('click', () => runRestoreForScope(scObj));
-      restoreBox.appendChild(btn);
-    }
   };
 
   let diagnosticsRequest;
@@ -2814,23 +2783,6 @@
   });
 
   // Maintenance actions
-  const runRestoreForScope = async (scObj) => {
-    if (!scObj || state.busy || !scObj.hasBackup) return;
-    await act(t('status.restoring', { name: scObj.label }), async () => {
-      const res = await apiPost('/api/restore', { target_id: scObj.repTargetId });
-      if (res.ok) {
-        for (const item of allTargets()) {
-          if (scopeOf(item) === scObj.scope) delete state.presetDraftByTarget[item.target_id];
-        }
-        delete state.authTabByScope[scObj.scope];
-      }
-      state.dirty = false;
-      resetKeyVisibility(true);
-      await refresh(false);
-      setStatus(res.ok ? t('status.restoredOk', { name: scObj.label }) : (res.title || res.error || t('status.restoreFailed')), res.ok ? 'ok' : 'err', !res.ok);
-    });
-  };
-
   const requestSelfUpdate = async (download) => {
     if (state.busy) return;
     const label = download ? t('status.downloadingUpdate', { ver: state.updateVersion }) : t('status.checkingUpdate');

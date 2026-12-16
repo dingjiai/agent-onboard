@@ -501,7 +501,7 @@ func runMenuUninstall(ctx context.Context, eng *engine.Engine) (shouldExit bool,
 func runMenuAccount(ctx context.Context, eng *engine.Engine) (needPause bool, readErr error, err error) {
 	eng.UI.ClearScreen()
 	items := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("离线写入 BaseURL 与 Key / 查看路径 / 还原备份", "Offline Base URL & Key setup / paths / restore backup")},
+		{Key: "1", Title: i18n.T("配置密钥", "Configure API Key"), Desc: i18n.T("离线写入 BaseURL 与 Key / 查看配置路径", "Offline Base URL & Key setup / config paths")},
 		{Key: "2", Title: i18n.T("官方登录", "Official Login"), Desc: i18n.T("清理第三方冲突并登录 ChatGPT / Claude / Antigravity", "Clear third-party conflicts and sign in officially")},
 		{Key: "3", Title: i18n.T("检测连通", "Test Connection"), Desc: i18n.T("纯内存测本地配置或临时 URL + Key（不改配置）", "In-memory test of saved or temporary URL + Key")},
 		{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true, Tier: ui.MenuTierMuted},
@@ -779,15 +779,14 @@ func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, read
 
 	meta := target.Meta()
 	modeItems := []ui.MenuItem{
-		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线备份后原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline backup and verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
+		{Key: "1", Title: i18n.T("工具帮我配置", "Guided Setup"), Desc: i18n.T("输入 BaseURL 与 API Key，离线原样安全写入（不发网络请求）", "Enter Base URL and API Key; offline verbatim save (no network requests)"), Badge: i18n.T("推荐", "Recommended"), BadgeStatus: ui.StatusOK},
 		{Key: "2", Title: i18n.T("自行配置（跳过）", "Manual Setup (Skip)"), Desc: i18n.T("仅展示配置文件所在路径，不做任何写入", "Show config file paths only without writing anything")},
-		{Key: "3", Title: i18n.T("还原配置备份", "Restore Backup"), Desc: i18n.T("恢复到首次写入前的原始配置", "Restore original config files saved before first write")},
 		{Key: "0", Title: i18n.T("返回", "Back"), SpaceBefore: true},
 	}
 	eng.UI.ClearScreen()
 	eng.UI.Menu(i18n.Tf("配置 %s — 选择方式", "Configure %s — Choose Mode", meta.DisplayName), "", modeItems)
 
-	mode, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-3]: ", "\n  Select [0-3]: "), 3)
+	mode, rErr := promptNumberChoice(eng.UI, i18n.T("\n  请选择 [0-2]: ", "\n  Select [0-2]: "), 2)
 	if rErr != nil {
 		return false, rErr, nil
 	}
@@ -797,8 +796,6 @@ func runMenuConfigure(ctx context.Context, eng *engine.Engine) (acted bool, read
 	case 2:
 		PrintManualConfigPaths(eng, target)
 		return true, nil, nil
-	case 3:
-		return true, nil, eng.RunConfigure(ctx, engine.ConfigureOptions{Agent: meta.ID, Restore: true})
 	default:
 		return false, nil, nil
 	}

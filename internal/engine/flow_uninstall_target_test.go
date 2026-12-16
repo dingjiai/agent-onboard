@@ -210,7 +210,7 @@ func TestInstalledEnvDynamicProtectionAndRecommendedAlwaysRemovable(t *testing.T
 	}
 }
 
-func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testing.T) {
+func TestUninstallTargetLifecycleAuthScopeAndConfigPreservation(t *testing.T) {
 	root := t.TempDir()
 	appHome := filepath.Join(root, "app")
 	codexHome := filepath.Join(root, "codex")
@@ -243,7 +243,7 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 		t.Fatalf("profile.Save: %v", err)
 	}
 
-	// Seed v3 state.json with managed node, codex-cli (holding BackupDir), and managed codex-app (no BackupDir yet).
+	// Seed v3 state.json with managed node, codex-cli, and managed codex-app.
 	st := state.New("0.5.0-test")
 	nodeRT := st.EnsureRuntime(catalog.ComponentNode)
 	nodeRT.InstallDir = managedNodeDir
@@ -252,7 +252,6 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 	tgCLI.AuthScope = catalog.AuthScopeCodex
 	tgCLI.ManagedInstall = true
 	tgCLI.InstallDir = managedCodexDir
-	tgCLI.BackupDir = cw.BackupDir()
 	tgCLI.ConfigHome = codexHome
 	st.AddTargetPathEntry(catalog.ComponentCodexCLI, managedCodexDir)
 	tgApp := st.EnsureTarget(catalog.ComponentCodexApp)
@@ -327,16 +326,6 @@ func TestUninstallTargetLifecycleAuthScopeRefcountAndBackupPreservation(t *testi
 	}
 	if _, err := os.Stat(managedNodeDir); !os.IsNotExist(err) {
 		t.Fatalf("expected managed node dir removed, err=%v", err)
-	}
-
-	if err := eng.RunConfigure(context.Background(), ConfigureOptions{Agent: "codex", Restore: true, Yes: true}); err != nil {
-		t.Fatalf("explicit restore after uninstall: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); !os.IsNotExist(err) {
-		t.Fatal("expected explicit restore to remove generated config")
-	}
-	if p, _ := profile.Load(appHome, catalog.AuthScopeCodex); p != nil {
-		t.Fatal("expected explicit restore to remove Codex profile")
 	}
 }
 

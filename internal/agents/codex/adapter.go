@@ -59,7 +59,6 @@ func (a *Adapter) Meta() agent.Meta {
 		InstallSourceLabel: i18n.T("npm 软件源", "npm registry"),
 		Protocol:           provider.ProtocolOpenAIResponses,
 		SensitiveFileNames: []string{authFileName, configFileName},
-		ExcludedDirNames:   []string{config.BackupDirName},
 		SecretEnvVars:      []string{codexEnvKey, codexAPIKeyEnv},
 		ConflictEnvVars:    []string{codexEnvKey, codexAPIKeyEnv, "OPENAI_BASE_URL"},
 		SupportsLiveVerify: true,

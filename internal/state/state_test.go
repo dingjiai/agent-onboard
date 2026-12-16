@@ -33,7 +33,6 @@ func TestStateRoundTripAndExclusivePathsV3(t *testing.T) {
 	tgCodex.InstallKind = InstallKindNpm
 	tgCodex.ManagedInstall = true
 	tgCodex.InstallDir = codexDir
-	tgCodex.BackupDir = filepath.Join(dir, "codex-backup")
 	s.AddTargetPathEntry("codex-cli", codexDir)
 	s.MarkTargetStep("codex-cli", "install")
 

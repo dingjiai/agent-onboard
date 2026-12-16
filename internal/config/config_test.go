@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -77,9 +76,8 @@ trust_level = "trusted"
 	}
 }
 
-func TestFirstTouchBakNeverOverwrittenAndRollbackOnWriteFailure(t *testing.T) {
+func TestCommitFilesAtomicRollbackOnWriteFailure(t *testing.T) {
 	home := t.TempDir()
-	backupDir := filepath.Join(home, BackupDirName)
 	cfgPath := filepath.Join(home, "config.toml")
 	authPath := filepath.Join(home, "auth.json")
 
@@ -88,43 +86,14 @@ func TestFirstTouchBakNeverOverwrittenAndRollbackOnWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First commit backs up origCfg -> config.toml.bak and records auth.json as OriginalExisted=false.
-	_, err := CommitFiles(CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         backupDir,
-		Files: []StagedWrite{
-			{Key: "config.toml", TargetPath: cfgPath, OrigData: origCfg, OrigExisted: true, NewData: []byte("model = \"v1\"\n")},
-			{Key: "auth.json", TargetPath: authPath, OrigExisted: false, NewData: []byte("{\"OPENAI_API_KEY\":\"k1\"}\n")},
-		},
-	})
-	if err != nil {
+	if _, err := CommitFiles([]StagedWrite{
+		{TargetPath: cfgPath, OrigData: origCfg, OrigExisted: true, NewData: []byte("model = \"v1\"\n")},
+		{TargetPath: authPath, OrigExisted: false, NewData: []byte("{\"OPENAI_API_KEY\":\"k1\"}\n")},
+	}); err != nil {
 		t.Fatalf("first CommitFiles: %v", err)
 	}
 
-	// Second commit MUST NOT overwrite config.toml.bak or mark auth.json as pre-existing!
-	curCfg, _ := os.ReadFile(cfgPath)
-	curAuth, _ := os.ReadFile(authPath)
-	_, err = CommitFiles(CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         backupDir,
-		Files: []StagedWrite{
-			{Key: "config.toml", TargetPath: cfgPath, OrigData: curCfg, OrigExisted: true, NewData: []byte("model = \"v2\"\n")},
-			{Key: "auth.json", TargetPath: authPath, OrigData: curAuth, OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n")},
-		},
-	})
-	if err != nil {
-		t.Fatalf("second CommitFiles: %v", err)
-	}
-
-	bakBytes, err := os.ReadFile(filepath.Join(backupDir, "config.toml.bak"))
-	if err != nil || string(bakBytes) != string(origCfg) {
-		t.Fatalf("config.toml.bak overwritten! got=%q want=%q (err=%v)", string(bakBytes), string(origCfg), err)
-	}
-	if _, err := os.Stat(filepath.Join(backupDir, "auth.json.bak")); !os.IsNotExist(err) {
-		t.Fatalf("auth.json.bak should not exist for newly created file")
-	}
-
-	// Inject fault on second file during a third commit -> config.toml rolls back to v2!
+	// Inject fault on second file -> config.toml rolls back to v1!
 	prevWriter := writeAtomicFn
 	writeAtomicFn = func(path string, data []byte, mode os.FileMode) error {
 		if path == authPath {
@@ -132,72 +101,22 @@ func TestFirstTouchBakNeverOverwrittenAndRollbackOnWriteFailure(t *testing.T) {
 		}
 		return prevWriter(path, data, mode)
 	}
-	_, err = CommitFiles(CommitRequest{
-		ClientDisplayName: "Codex",
-		BackupDir:         backupDir,
-		Files: []StagedWrite{
-			{Key: "config.toml", TargetPath: cfgPath, OrigData: []byte("model = \"v2\"\n"), OrigExisted: true, NewData: []byte("model = \"v3\"\n")},
-			{Key: "auth.json", TargetPath: authPath, OrigData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n"), OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k3\"}\n")},
-		},
+	_, err := CommitFiles([]StagedWrite{
+		{TargetPath: cfgPath, OrigData: []byte("model = \"v1\"\n"), OrigExisted: true, NewData: []byte("model = \"v2\"\n")},
+		{TargetPath: authPath, OrigData: []byte("{\"OPENAI_API_KEY\":\"k1\"}\n"), OrigExisted: true, NewData: []byte("{\"OPENAI_API_KEY\":\"k2\"}\n")},
 	})
 	writeAtomicFn = prevWriter
 	if err == nil {
 		t.Fatalf("expected CommitFiles to fail on injected fault")
 	}
 	afterRollback, _ := os.ReadFile(cfgPath)
-	if string(afterRollback) != "model = \"v2\"\n" {
-		t.Fatalf("expected config.toml rolled back to v2, got %q", string(afterRollback))
-	}
-
-	// Even if user subsequently edited config.toml directly, Restore succeeds without tamper-blocking!
-	if err := os.WriteFile(cfgPath, []byte("model = \"user-edited\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestoreFiles(RestoreRequest{
-		ClientDisplayName: "Codex",
-		ConfigHome:        home,
-		BackupDir:         backupDir,
-	}); err != nil {
-		t.Fatalf("RestoreFiles: %v", err)
-	}
-	restoredCfg, err := os.ReadFile(cfgPath)
-	if err != nil || string(restoredCfg) != string(origCfg) {
-		t.Fatalf("restored config.toml = %q, want %q (err=%v)", string(restoredCfg), string(origCfg), err)
-	}
-	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
-		t.Fatalf("expected newly created auth.json removed on restore")
-	}
-	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
-		t.Fatalf("expected backupDir removed after restore")
+	if string(afterRollback) != "model = \"v1\"\n" {
+		t.Fatalf("expected config.toml rolled back to v1, got %q", string(afterRollback))
 	}
 }
 
-func TestRestoreScopeContainmentRejectsTraversal(t *testing.T) {
+func TestSyncPresetsDottedWorkspacePath(t *testing.T) {
 	home := t.TempDir()
-	backupDir := filepath.Join(home, BackupDirName)
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	evilManifest := `{"schema_version":1,"files":{"../evil.json":{"scope":"config_home","original_existed":false}}}`
-	if err := os.WriteFile(filepath.Join(backupDir, ManifestFile), []byte(evilManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestoreFiles(RestoreRequest{ConfigHome: home, BackupDir: backupDir}); err == nil {
-		t.Fatalf("expected path traversal key in manifest rejected")
-	}
-
-	nonClaudeUserScope := `{"schema_version":1,"files":{"settings.json":{"scope":"user_home","original_existed":false}}}`
-	if err := os.WriteFile(filepath.Join(backupDir, ManifestFile), []byte(nonClaudeUserScope), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestoreFiles(RestoreRequest{ConfigHome: home, UserHome: t.TempDir(), BackupDir: backupDir}); err == nil || !strings.Contains(err.Error(), "校验未通过") {
-		t.Fatalf("expected user_home scope on settings.json rejected, got %v", err)
-	}
-}
-
-func TestSyncPresetsAndRestoreDottedWorkspacePath(t *testing.T) {
-	home := t.TempDir()
-	backupDir := filepath.Join(home, BackupDirName)
 	rules := []DefaultRule{
 		{Key: "theme", FileKey: "state.json", Path: []string{"theme"}, Value: "dark"},
 		{Key: "projects.trust", FileKey: "state.json", Path: []string{"projects", "hasTrustDialogAccepted"}, Value: true, Kind: PresetKindWorkspaceMap, WorkspaceSlash: true},
@@ -233,14 +152,9 @@ func TestSyncPresetsAndRestoreDottedWorkspacePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CommitFiles(CommitRequest{
-		ClientDisplayName: "Test",
-		BackupDir:         backupDir,
-		Files: []StagedWrite{{
-			Key: "state.json", TargetPath: statePath, Scope: ScopeConfigHome,
-			OrigData: orig, OrigExisted: true, NewData: newData, CreatedPaths: sRes.CreatedPaths,
-		}},
-	}); err != nil {
+	if _, err := CommitFiles([]StagedWrite{{
+		TargetPath: statePath, OrigData: orig, OrigExisted: true, NewData: newData,
+	}}); err != nil {
 		t.Fatalf("CommitFiles: %v", err)
 	}
 
@@ -261,25 +175,6 @@ func TestSyncPresetsAndRestoreDottedWorkspacePath(t *testing.T) {
 	}
 	if tw, _ := doc["trustedWorkspaces"].([]string); len(tw) != 1 || tw[0] != `D:\user.keep` {
 		t.Fatalf("expected user trustedWorkspaces preserved, got %#v", doc["trustedWorkspaces"])
-	}
-
-	// RestoreFiles must cleanly remove dotted-path CreatedPaths without splitting on '.' and preserve post-write user edits.
-	if err := RestoreFiles(RestoreRequest{ClientDisplayName: "Test", ConfigHome: home, BackupDir: backupDir}); err != nil {
-		t.Fatalf("RestoreFiles: %v", err)
-	}
-	restoredRaw, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restoredDoc, err := ParseJSONObject(restoredRaw, "state.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := restoredDoc["projects"]; exists {
-		t.Fatalf("expected dotted workspace project removed on RestoreFiles, got %+v", restoredDoc)
-	}
-	if restoredDoc["theme"] != "light" {
-		t.Fatalf("expected user theme preserved after restore, got %+v", restoredDoc)
 	}
 }
 
@@ -478,5 +373,29 @@ func TestPresetControlsFormatParseReflectAndExplicitSync(t *testing.T) {
 	enItems := BuildPresetItemsWithDocs(optRules, "windows", "en", nil, nil)
 	if enItems[0].DefaultOn || enItems[0].DefaultValue != "" || enItems[0].Value != "" {
 		t.Fatalf("expected en locale language default empty, got %+v", enItems[0])
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://api.example.com", "https://api.example.com/v1", true},
+		{"https://API.EXAMPLE.COM:443/v1", "https://api.example.com/v2", true},
+		{"http://localhost:80/a", "http://localhost/b", true},
+		{"http://[::1]:8080/v1", "http://[::1]:8080/v2", true},
+		{"http://api.example.com/v1", "https://api.example.com/v1", false},
+		{"https://api.example.com:8443/v1", "https://api.example.com/v1", false},
+		{"https://a.example.com/v1", "https://b.example.com/v1", false},
+		{"https://user:pass@api.example.com/v1", "https://api.example.com/v1", false},
+		{"", "https://api.example.com", false},
+		{"", "", false},
+		{"api.example.com/v1", "https://api.example.com/v1", false},
+	}
+	for _, tc := range cases {
+		if got := SameOrigin(tc.a, tc.b); got != tc.want {
+			t.Errorf("SameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

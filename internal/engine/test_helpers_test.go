@@ -72,20 +72,13 @@ func (s *stubWarningWriter) TargetPaths() []string {
 func (s *stubWarningWriter) Write(opts config.WriteOptions) (*config.WriteResult, error) {
 	return &config.WriteResult{
 		WrittenPaths: s.TargetPaths(),
-		BackupDir:    filepath.Join(s.codexHome, "backup-agent-onboard"),
 		Warnings:     append([]string(nil), s.warnings...),
 	}, nil
-}
-
-func (s *stubWarningWriter) BackupDir() string {
-	return filepath.Join(s.codexHome, "backup-agent-onboard")
 }
 
 func (s *stubWarningWriter) PreviewDefaults(string) ([]config.DefaultPreview, error) {
 	return nil, nil
 }
-
-func (s *stubWarningWriter) Restore(config.RestoreOptions) error { return nil }
 
 func (s *stubWarningWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	return nil, errors.New("unused")

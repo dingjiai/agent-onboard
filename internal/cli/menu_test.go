@@ -58,7 +58,7 @@ func TestModularMenuSelfConfigureSkipPrintsPathWithoutWriting(t *testing.T) {
 		t.Fatalf("self-configure skip must not create codexHome: %v", err)
 	}
 	got := out.String()
-	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线备份后原样安全写入", "Codex / Claude / Antigravity", filepath.Join(codexHome, "config.toml")} {
+	for _, want := range []string{"自行配置（跳过）", "已跳过自动配置", "离线原样安全写入", "Codex / Claude / Antigravity", filepath.Join(codexHome, "config.toml")} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in output:\n%s", want, got)
 		}
