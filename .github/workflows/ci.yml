@@ -28,6 +28,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Check Go formatting (gofmt)
+        if: runner.os == 'Linux'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -37,22 +38,45 @@ jobs:
             exit 1
           }
 
-      - name: Run go vet (4-platform cross-check)
+      - name: Check JS & POSIX shell syntax
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check internal/gui/assets/i18n.js
+          node --check internal/gui/assets/app.js
+          sh -n scripts/install.sh
+
+      - name: Run 6-platform go vet & static cross-build (CGO_ENABLED=0)
+        if: runner.os == 'Linux'
         shell: pwsh
+        env:
+          CGO_ENABLED: "0"
         run: |
           $ErrorActionPreference = 'Stop'
           $targets = @(
-            @{ GOOS = 'linux';   GOARCH = 'amd64' },
-            @{ GOOS = 'windows'; GOARCH = 'amd64' },
-            @{ GOOS = 'windows'; GOARCH = 'arm64' },
-            @{ GOOS = 'darwin';  GOARCH = 'arm64' }
+            @{ GOOS = 'linux';   GOARCH = 'amd64'; Ext = '' },
+            @{ GOOS = 'linux';   GOARCH = 'arm64'; Ext = '' },
+            @{ GOOS = 'windows'; GOARCH = 'amd64'; Ext = '.exe' },
+            @{ GOOS = 'windows'; GOARCH = 'arm64'; Ext = '.exe' },
+            @{ GOOS = 'darwin';  GOARCH = 'amd64'; Ext = '' },
+            @{ GOOS = 'darwin';  GOARCH = 'arm64'; Ext = '' }
           )
           foreach ($t in $targets) {
-            Write-Host "Running go vet for $($t.GOOS)/$($t.GOARCH)..."
+            Write-Host "Checking $($t.GOOS)/$($t.GOARCH) (go vet + static build)..."
             $env:GOOS = $t.GOOS
             $env:GOARCH = $t.GOARCH
             & go vet ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $outBin = Join-Path ([System.IO.Path]::GetTempPath()) "agent-onboard-ci-$($t.GOOS)-$($t.GOARCH)$($t.Ext)"
+            try {
+              & go build -trimpath -o $outBin ./cmd/agent-onboard
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              if (Test-Path -LiteralPath $outBin) {
+                Remove-Item -LiteralPath $outBin -Force -ErrorAction SilentlyContinue
+              }
+            }
           }
 
       - name: Run Go tests with race detector (Unix)
@@ -70,22 +94,6 @@ jobs:
         run: |
           & go test -race -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Verify release-mode static binary build (CGO_ENABLED=0)
-        shell: pwsh
-        env:
-          CGO_ENABLED: "0"
-        run: |
-          $ext = if ($IsWindows -or $env:OS -eq 'Windows_NT') { '.exe' } else { '' }
-          $outBin = Join-Path ([System.IO.Path]::GetTempPath()) "agent-onboard-ci$ext"
-          try {
-            & go build -trimpath -o $outBin ./cmd/agent-onboard
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if (Test-Path -LiteralPath $outBin) {
-              Remove-Item -LiteralPath $outBin -Force -ErrorAction SilentlyContinue
-            }
-          }
 
       - name: Run delivery & bootstrap suite (Windows PowerShell 5.1)
         if: runner.os == 'Windows'
