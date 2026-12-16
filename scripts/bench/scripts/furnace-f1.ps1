@@ -32,6 +32,7 @@ try {
         @{ id = 'f1-cli-reject-userpass'; args = @('configure', '--agent', 'codex', '--yes', '--base-url', "https://u:$($script:BenchSecretProxy)@example.com/v1"); expectZero = $false; desc = 'reject embedded user:pass@ URL' },
         @{ id = 'f1-cli-reject-all';      args = @('uninstall', '--all', '--yes'); expectZero = $false; desc = 'reject retired --all uninstall' },
         @{ id = 'f1-cli-reject-force';    args = @('uninstall', '--force', '--yes'); expectZero = $false; desc = 'reject retired --force uninstall' },
+        @{ id = 'f1-cli-reject-restore';  args = @('configure', '--target', 'codex-cli', '--restore', '--yes'); expectZero = $false; desc = 'reject retired --restore configure' },
         @{ id = 'f1-cli-reject-conflict'; args = @('uninstall', '--target', 'codex-cli', '--agent', 'claude'); expectZero = $false; desc = 'reject --target + --agent conflict' },
         @{ id = 'f1-cli-reject-devauth';  args = @('login', '--agent', 'claude', '--device-auth'); expectZero = $false; desc = 'reject --device-auth on claude' },
         @{ id = 'f1-cli-reject-badauth';  args = @('configure', '--agent', 'claude', '--auth-mode', 'invalid'); expectZero = $false; desc = 'reject invalid --auth-mode' },

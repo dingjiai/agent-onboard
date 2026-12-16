@@ -186,6 +186,7 @@ run_case "wsl-install-sh-bash-syntax" "delivery" "install.sh" "" "direct" 1 1 1 
 run_case "wsl-cli-version" "cli-guard" "" "" "direct" 1 1 1 "$EXE" version
 run_case "wsl-cli-reject-secret-k" "cli-guard" "" "" "direct" 1 1 0 "$EXE" configure --agent codex -k "$SECRET_CODEX"
 run_case "wsl-cli-reject-all-uninstall" "cli-guard" "" "" "direct" 1 1 0 "$EXE" uninstall --all --yes
+run_case "wsl-cli-reject-restore" "cli-guard" "" "" "direct" 1 1 0 "$EXE" configure --target codex-cli --restore --yes
 run_case "wsl-doctor-clean-json" "inspect" "" "" "direct" 1 1 1 "$EXE" doctor --json
 
 # 3. Install all 3 Linux targets (assert ZERO user config writes!)
@@ -369,16 +370,16 @@ mkdir -p "$HOME/.claude" "$HOME/.codex"
 printf '{broken json truncated' > "$HOME/.claude/settings.json"
 printf '[broken toml\n' > "$HOME/.codex/config.toml"
 run_case "wsl-dirty-corrupt-claude-repair" "dirty-config" "claude-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CLAUDE" "$EXE" configure --target claude-cli --yes --base-url "$MOCK_HTTP/mode/ok" --model claude-sonnet-4-5
-if [ -f "$HOME/.claude/settings.json.corrupt" ]; then
-  record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "PASS" 1 0 "corrupt settings.json backed up & repaired" "" "" "true"
+if [ -f "$HOME/.claude/settings.json.corrupt" ] && [ ! -d "$HOME/.claude/backup-agent-onboard" ]; then
+  record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "PASS" 1 0 "corrupt settings.json backed up in-place & no backup dir" "" "" "true"
 else
-  record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "FAIL" 1 1 "missing settings.json.corrupt" "backup missing" "" "true"
+  record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "FAIL" 1 1 "missing settings.json.corrupt or unexpected backup dir" "backup check failed" "" "true"
 fi
 run_case "wsl-dirty-corrupt-codex-repair" "dirty-config" "codex-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CODEX" "$EXE" configure --target codex-cli --yes --base-url "$MOCK_HTTP/mode/ok/v1" --model gpt-5.4
-if [ -f "$HOME/.codex/config.toml.corrupt" ]; then
-  record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "PASS" 1 0 "corrupt config.toml backed up & repaired" "" "" "true"
+if [ -f "$HOME/.codex/config.toml.corrupt" ] && [ ! -d "$HOME/.codex/backup-agent-onboard" ]; then
+  record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "PASS" 1 0 "corrupt config.toml backed up in-place & no backup dir" "" "" "true"
 else
-  record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "FAIL" 1 1 "missing config.toml.corrupt" "backup missing" "" "true"
+  record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "FAIL" 1 1 "missing config.toml.corrupt or unexpected backup dir" "backup check failed" "" "true"
 fi
 
 CN_DIR="$ISOLATED_ROOT/测试 空间 (v1)"

@@ -69,8 +69,9 @@ try {
         $authHashAfter = Get-Sha256Hex $authPath
         $newCfg = Get-Content -LiteralPath $cfgPath -Raw
         $customKept = $newCfg.Contains('custom_flag')
-        $ok = ($r.ExitCode -eq 0) -and ($authHashBefore -eq $authHashAfter) -and $customKept
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "authUntouched=$($authHashBefore -eq $authHashAfter) customKept=$customKept"; Output = $r.Combined }
+        $noBackupDir = -not (Test-Path -LiteralPath (Join-Path $codexDir 'backup-agent-onboard'))
+        $ok = ($r.ExitCode -eq 0) -and ($authHashBefore -eq $authHashAfter) -and $customKept -and $noBackupDir
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "authUntouched=$($authHashBefore -eq $authHashAfter) customKept=$customKept noBackupDir=$noBackupDir"; Output = $r.Combined }
     }
 
     Invoke-BenchCase -CaseId 'f4-dirty-config-claude-utf8-bom' -Suite 'f4' -Dimension 'dirty-config' -Target 'claude-cli' -Body {
