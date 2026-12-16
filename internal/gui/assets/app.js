@@ -972,11 +972,16 @@
     setStatus(t('reg.copied'), 'ok', false);
   });
 
+  const hideSavedKeyForTabSwitch = (tg) => {
+    const hasKey = Boolean(tg?.key_configured) || Boolean(tg?.saved_profile?.has_key);
+    const restoreMask = (state.keyFromVault || state.keyMaskedSaved) && hasKey && sameEffectiveBaseURL(state.loadedBaseURL, $('inpBaseURL').value, tg);
+    resetKeyVisibility(true, restoreMask);
+  };
   $('authModeSeg').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-auth-tab]');
     const tg = currentTargetObj();
     if (!btn || !tg || state.busy) return;
-    if (btn.dataset.authTab !== 'apikey') resetKeyVisibility(true);
+    if (btn.dataset.authTab !== 'apikey') hideSavedKeyForTabSwitch(tg);
     state.authTabByScope[scopeOf(tg)] = btn.dataset.authTab;
     render();
   });
@@ -984,7 +989,7 @@
     const btn = e.target.closest('[data-auth-choose]');
     const tg = currentTargetObj();
     if (!btn || !tg || state.busy) return;
-    if (btn.dataset.authChoose !== 'apikey') resetKeyVisibility(true);
+    if (btn.dataset.authChoose !== 'apikey') hideSavedKeyForTabSwitch(tg);
     state.authTabByScope[scopeOf(tg)] = btn.dataset.authChoose;
     render();
   });
@@ -1151,19 +1156,12 @@
     hidePresetTip();
   };
 
-  const setSelectBtnValue = (btn, val, opts = []) => {
+  const setSelectBtnValue = (btn, val) => {
     const v = String(val ?? '');
     btn.dataset.value = v;
     const valEl = btn.querySelector('.preset-select-val');
     if (!valEl) return;
-    const isEN = locale === 'en';
-    const matched = opts.find((o) => o.value === v);
-    const lbl = v === ''
-      ? t('cfg.presetUnsetOption')
-      : matched
-        ? (isEN ? (matched.label_en || matched.label_zh || matched.value) : (matched.label_zh || matched.label_en || matched.value))
-        : v;
-    valEl.textContent = lbl;
+    valEl.textContent = v === '' ? t('cfg.presetUnsetOption') : v;
     valEl.classList.toggle('is-unset', v === '');
   };
 
@@ -1181,7 +1179,7 @@
     const baseOpts = Array.isArray(it.options) ? it.options : [];
     const entries = baseOpts.map((o) => ({
       value: o.value,
-      label: isEN ? (o.label_en || o.label_zh || o.value) : (o.label_zh || o.label_en || o.value),
+      label: o.value,
       desc: isEN ? (o.desc_en || o.desc_zh || '') : (o.desc_zh || o.desc_en || ''),
       unset: false,
     }));
@@ -1222,7 +1220,7 @@
       optBtn.addEventListener('focus', showOptTip);
       optBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        setSelectBtnValue(btn, ent.value, baseOpts);
+        setSelectBtnValue(btn, ent.value);
         closePresetSelectMenu();
         btn.focus();
       });
@@ -1299,7 +1297,7 @@
         caret.setAttribute('aria-hidden', 'true');
         caret.textContent = '▾';
         btn.append(valSpan, caret);
-        setSelectBtnValue(btn, String(effective.values[it.key] ?? ''), Array.isArray(it.options) ? it.options : []);
+        setSelectBtnValue(btn, String(effective.values[it.key] ?? ''));
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           openPresetSelectMenu(btn, it);
@@ -1396,7 +1394,7 @@
     const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
     return $('inpModel').value.trim() !== ''
       || (supportsModelSlots && hasSubModelSlots())
-      || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value === 'bearer')
+      || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value !== defaultClaudeAuthMode($('inpBaseURL').value.trim()))
       || hasCustomPresets(tg);
   };
   const syncSaveBtnState = (tg = currentTargetObj()) => {
@@ -1456,6 +1454,7 @@
   };
 
   const advDlg = $('advConfigDialog');
+  let advSnapshot = null;
   const openAdvDialog = (mode) => {
     if (state.busy) return;
     const tg = currentTargetObj();
@@ -1470,46 +1469,85 @@
       $('claudeSlotsDetails').hidden = !supportsModelSlots;
       $('claudeSlotsDetails').open = supportsModelSlots && hasSubModelSlots();
     }
+    advSnapshot = isOAuth ? null : {
+      model: $('inpModel').value,
+      slots: SUB_MODEL_SLOT_IDS.map((id) => $(id)?.value ?? ''),
+      authMode: $('selAuthMode').value,
+      dirty: state.dirty,
+      slotsTouched: state.slotsTouched,
+    };
     renderPresetList(tg);
+    advDlg.returnValue = '';
     advDlg.showModal();
   };
   $('btnAdvOptions').addEventListener('click', () => openAdvDialog('apikey'));
   $('btnOAuthAdvOptions').addEventListener('click', () => openAdvDialog('oauth'));
-  $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close());
+  $('btnCloseAdvConfig').addEventListener('click', () => advDlg.close('cancel'));
   advDlg.addEventListener('cancel', (e) => {
     if (openSelectState) {
       e.preventDefault();
       closePresetSelectMenu();
     }
   });
-  advDlg.addEventListener('close', closePresetSelectMenu);
+  advDlg.addEventListener('close', () => {
+    closePresetSelectMenu();
+    if (advDlg.returnValue !== 'done' && advSnapshot) {
+      $('inpModel').value = advSnapshot.model;
+      SUB_MODEL_SLOT_IDS.forEach((id, i) => {
+        const el = $(id);
+        if (el) el.value = advSnapshot.slots[i];
+      });
+      $('selAuthMode').value = advSnapshot.authMode;
+      state.dirty = advSnapshot.dirty;
+      state.slotsTouched = advSnapshot.slotsTouched;
+      const tg = currentTargetObj();
+      updateAdvButton(tg);
+      updateLaunchButton(tg);
+    }
+    advSnapshot = null;
+  });
   advDlg.querySelector('.dialog-std-body')?.addEventListener('scroll', closePresetSelectMenu);
   $('presetSelectMenu')?.addEventListener('mouseleave', hidePresetTip);
   $('btnAdvDone').addEventListener('click', async () => {
     const tg = currentTargetObj();
     const collected = collectDialogPresets();
+    const apikeyFieldsChanged = Boolean(advSnapshot) && (
+      $('inpModel').value !== advSnapshot.model
+      || SUB_MODEL_SLOT_IDS.some((id, i) => ($(id)?.value ?? '') !== advSnapshot.slots[i])
+      || $('selAuthMode').value !== advSnapshot.authMode
+    );
+    const mode = state.advMode;
     if (tg) state.presetDraftByTarget[tg.target_id] = collected;
-    advDlg.close();
+    advDlg.close('done');
     if (!tg) return;
-    if (state.advMode === 'oauth') {
+    if (mode === 'oauth') {
       await savePresetsOnlyAction(tg, collected);
       return;
     }
-    const baseURL = $('inpBaseURL').value.trim();
-    if (!baseURL) {
+    const credState = tg.credential_state || ((tg.configured && tg.key_configured) ? 'api_key' : 'unconfigured');
+    const baseInput = $('inpBaseURL').value;
+    const hasSavedKey = Boolean(tg.key_configured) || Boolean(tg.saved_profile?.has_key);
+    const enteredKey = (state.keyFromVault || state.keyMaskedSaved) ? '' : $('inpAPIKey').value.trim();
+    const keyReady = enteredKey !== '' || (hasSavedKey && sameEffectiveBaseURL(state.loadedBaseURL, baseInput, tg));
+    if (credState === 'api_key' && effectiveBaseURL(baseInput, tg) !== '' && keyReady) {
+      await saveConfigAction({ presetExplicit: true });
+      return;
+    }
+    if (credState !== 'api_key' && !apikeyFieldsChanged && getTargetPresets(tg).length > 0) {
       await savePresetsOnlyAction(tg, collected);
       return;
     }
-    await saveConfigAction({ presetExplicit: true });
+    if (!hasSubModelSlots()) state.slotsTouched = false;
+    state.dirty = true;
+    updateAdvButton(tg);
+    updateLaunchButton(tg);
   });
   $('btnAdvReset').addEventListener('click', () => {
     const tg = currentTargetObj();
     if (state.advMode === 'apikey') {
       $('inpModel').value = '';
       clearSubModelSlots();
-      state.slotsTouched = false;
       $('selAuthMode').value = defaultClaudeAuthMode($('inpBaseURL').value.trim());
-      state.dirty = true;
     }
     const items = getTargetPresets(tg);
     const toggles = {};
@@ -1524,14 +1562,13 @@
         toggles[it.key] = Boolean(it.default_on);
       }
     }
-    const itemByKey = Object.fromEntries(items.map((it) => [it.key, it]));
     closePresetSelectMenu();
     $('advPresetsList')?.querySelectorAll('[data-preset-key]').forEach((el) => {
       const key = el.dataset.presetKey;
       const ctrl = el.dataset.presetControl || 'switch';
       if (ctrl === 'select') {
         if (Object.prototype.hasOwnProperty.call(values, key)) {
-          setSelectBtnValue(el, values[key], Array.isArray(itemByKey[key]?.options) ? itemByKey[key].options : []);
+          setSelectBtnValue(el, values[key]);
         }
       } else if (ctrl === 'text') {
         if (Object.prototype.hasOwnProperty.call(values, key)) el.value = values[key];
@@ -1539,9 +1576,6 @@
         el.checked = toggles[key];
       }
     });
-    if (tg) state.presetDraftByTarget[tg.target_id] = { toggles, values };
-    updateAdvButton(tg);
-    updateLaunchButton(tg);
   });
 
   $('btnOfficialLogin').addEventListener('click', () => {
@@ -1587,7 +1621,10 @@
   });
   keyInp.addEventListener('keydown', (e) => {
     if (!state.keyMaskedSaved) return;
-    if (e.key === 'Backspace' || e.key === 'Delete' || (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      keyInp.value = '';
+      onKeyInput();
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       keyInp.value = '';
       state.keyMaskedSaved = false;
     }
@@ -2088,8 +2125,14 @@
       }
       case 'billing_speed': {
         if (skipped) return { status: 'skip', detail: t('audit.chkSkippedDetail') };
-        const f = byId.billing_speed || byId.pelican_svg;
-        if (f) return { status: statusFromFinding(f), detail: fmtFinding(f) };
+        if (!byId.streaming && !rep.stream?.used_stream && byId.pelican_svg) {
+          return { status: 'skip', detail: t(chk.descKey) };
+        }
+        const hits = [byId.billing_speed, byId.pelican_svg].filter(Boolean);
+        if (hits.length) {
+          const status = hits.some((h) => statusFromFinding(h) === 'fail') ? 'fail' : 'warn';
+          return { status, detail: hits.map(fmtFinding).join(' / ') };
+        }
         const st = rep.stream || {};
         return { status: 'pass', detail: t('audit.chkSpeedOk', { ttft: st.true_ttft_ms || 0, tps: st.tokens_per_sec || 0, cps: st.chars_per_sec || 0 }) };
       }

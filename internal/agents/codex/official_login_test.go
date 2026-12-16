@@ -212,3 +212,28 @@ func TestCodexPrepareOfficialLoginCleansTopLevelOpenAIBaseURL(t *testing.T) {
 		t.Fatalf("expected CredOfficialOAuth after cleaning openai_base_url, got st=%+v err=%v", st2, err)
 	}
 }
+
+func TestCodexPrepareOfficialLoginCorruptAuthJSONLeavesConfigTOMLUntouched(t *testing.T) {
+	home := t.TempDir()
+	w := NewCodexWriter(home)
+	cfgPath := filepath.Join(home, configFileName)
+	authPath := filepath.Join(home, authFileName)
+	origCfg := "model = \"gpt-5.4\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nexperimental_bearer_token = \"sk-test-123\"\n"
+	if err := os.WriteFile(cfgPath, []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := w.PrepareOfficialLogin(); err == nil {
+		t.Fatal("expected PrepareOfficialLogin error when auth.json is corrupt")
+	}
+	afterCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config.toml: %v", err)
+	}
+	if string(afterCfg) != origCfg {
+		t.Fatalf("config.toml must remain untouched when auth.json parse fails:\ngot:\n%s\nwant:\n%s", string(afterCfg), origCfg)
+	}
+}

@@ -343,7 +343,7 @@ func (r *Runner) RunConfigure(_ context.Context, adapter agent.Adapter, opts Con
 		if pErr != nil {
 			return pErr
 		}
-		r.UI.Printf(i18n.T("\n即将离线原样写入以下 %s 配置（写前自动备份原配置）：\n", "\nWriting %s configuration offline verbatim (existing files backed up automatically):\n"), meta.DisplayName)
+		r.UI.Printf(i18n.T("\n即将离线原样写入以下 %s 配置：\n", "\nWriting %s configuration offline verbatim:\n"), meta.DisplayName)
 		r.UI.Printf(i18n.T("  • 目标文件：%s\n", "  • Target files: %s\n"), strings.Join(writer.TargetPaths(), ", "))
 		r.UI.Printf(i18n.T("  • 接口地址：%s\n", "  • Base URL: %s\n"), baseURL)
 		r.UI.Printf(i18n.T("  • API Key ：%s\n", "  • API Key: %s\n"), redact.MaskSecret(apiKey))
@@ -447,15 +447,19 @@ func (r *Runner) commitOfflineConfiguration(
 		}
 		return nil, err
 	}
+	effectiveBaseURL := strings.TrimSpace(writeRes.BaseURL)
+	if effectiveBaseURL == "" {
+		effectiveBaseURL = strings.TrimSpace(writeOpts.BaseURL)
+	}
 	if err := profile.Save(r.AppHome, profile.SavedProfile{
-		AgentID: scope, BaseURL: strings.TrimSpace(writeOpts.BaseURL),
+		AgentID: scope, BaseURL: effectiveBaseURL,
 		APIKey: strings.TrimSpace(writeOpts.APIKey), Model: strings.TrimSpace(writeOpts.Model),
 		OpusModel: strings.TrimSpace(writeOpts.OpusModel), SonnetModel: strings.TrimSpace(writeOpts.SonnetModel), HaikuModel: strings.TrimSpace(writeOpts.HaikuModel),
-		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(strings.TrimSpace(writeOpts.BaseURL)), "http://"),
+		AuthMode: writeOpts.AuthMode, AllowInsecureHTTP: strings.HasPrefix(strings.ToLower(effectiveBaseURL), "http://"),
 	}); err != nil {
 		return nil, fmt.Errorf(i18n.T("配置已写入，但保存密钥保险箱失败：%w", "config written, but failed to save profile vault: %w"), err)
 	}
-	writeRes.BaseURL = strings.TrimSpace(writeOpts.BaseURL)
+	writeRes.BaseURL = effectiveBaseURL
 	for _, w := range writeRes.Warnings {
 		if trimmed := strings.TrimSpace(w); trimmed != "" {
 			r.UI.Warn(trimmed)

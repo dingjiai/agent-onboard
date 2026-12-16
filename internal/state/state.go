@@ -460,31 +460,6 @@ func (s *State) ScopePresetPrefs(scope string) map[string]bool {
 	return out
 }
 
-func (s *State) SetScopePresetPrefs(scope string, prefs map[string]bool) {
-	scope = strings.TrimSpace(scope)
-	if s == nil || scope == "" {
-		return
-	}
-	if len(prefs) == 0 {
-		delete(s.PresetPrefs, scope)
-		return
-	}
-	if s.PresetPrefs == nil {
-		s.PresetPrefs = map[string]map[string]bool{}
-	}
-	cp := make(map[string]bool, len(prefs))
-	for k, v := range prefs {
-		if tk := strings.TrimSpace(k); tk != "" {
-			cp[tk] = v
-		}
-	}
-	if len(cp) == 0 {
-		delete(s.PresetPrefs, scope)
-		return
-	}
-	s.PresetPrefs[scope] = cp
-}
-
 // MergeScopePresetPrefs updates only the provided preset preference keys for scope,
 // preserving existing keys owned by sibling targets that share the same config file.
 func (s *State) MergeScopePresetPrefs(scope string, prefs map[string]bool) {

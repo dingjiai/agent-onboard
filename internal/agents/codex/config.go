@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
-	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -198,10 +197,9 @@ type mergedCodexTOML struct {
 	managedPresets []string
 }
 
-func mergeConfigTOML(original []byte, opts config.WriteOptions, rules []config.DefaultRule) (mergedCodexTOML, error) {
-	doc, err := config.ParseTOMLDoc(original, configFileName)
-	if err != nil {
-		return mergedCodexTOML{}, err
+func mergeConfigTOML(doc map[string]any, opts config.WriteOptions, rules []config.DefaultRule) (mergedCodexTOML, error) {
+	if doc == nil {
+		doc = map[string]any{}
 	}
 	model := strings.TrimSpace(opts.Model)
 	if model != "" {
@@ -269,21 +267,23 @@ func (w *CodexWriter) Write(opts config.WriteOptions) (*config.WriteResult, erro
 	}
 
 	var warnings []string
-	rules := w.rules()
-	merged, err := mergeConfigTOML(origConfig, opts, rules)
-	if err != nil {
-		if !configExisted {
-			return nil, err
-		}
-		warn, bErr := config.BackupCorruptFile(configPath, origConfig, configFileName)
-		if bErr != nil {
-			return nil, bErr
-		}
-		warnings = append(warnings, warn)
-		merged, err = mergeConfigTOML(nil, opts, rules)
+	var doc map[string]any
+	if configExisted {
+		doc, err = config.ParseTOMLDoc(origConfig, configFileName)
 		if err != nil {
-			return nil, err
+			warn, bErr := config.BackupCorruptFile(configPath, origConfig, configFileName)
+			if bErr != nil {
+				return nil, bErr
+			}
+			warnings = append(warnings, warn)
+			doc = map[string]any{}
 		}
+	} else {
+		doc = map[string]any{}
+	}
+	merged, err := mergeConfigTOML(doc, opts, w.rules())
+	if err != nil {
+		return nil, err
 	}
 
 	res, err := config.CommitFiles([]config.StagedWrite{{
@@ -662,24 +662,14 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 			configCleaned = true
 		}
 	}
-	if len(stagedFiles) > 0 {
-		res, err := config.CommitFiles(stagedFiles)
-		if err != nil {
-			return nil, err
-		}
-		out.WrittenPaths = append(out.WrittenPaths, res.WrittenPaths...)
-		out.Warnings = append(out.Warnings, res.Warnings...)
-		if configCleaned {
-			out.Warnings = append(out.Warnings, i18n.T("已清理 config.toml 中的第三方 Provider 路由配置，以便使用官方账号登录。", "Cleared third-party provider routing from config.toml for official login."))
-		}
-	}
-
-	// 2. Clean residual OPENAI_API_KEY / auth_mode="apikey" in auth.json via direct atomic write.
+	// 2. Stage cleaning residual OPENAI_API_KEY / auth_mode="apikey" in auth.json before committing,
+	// so corrupt auth.json or commit errors never leave config.toml partially modified.
 	authPath := filepath.Join(home, authFileName)
 	origAuth, authExisted, err := config.ReadOptional(authPath)
 	if err != nil {
 		return nil, err
 	}
+	var authCleaned bool
 	if authExisted {
 		authObj, err := config.ParseJSONObject(origAuth, authFileName)
 		if err != nil {
@@ -700,10 +690,26 @@ func (w *CodexWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := fsutil.AtomicWriteFile(authPath, cleanedAuth, 0o600); err != nil {
-				return nil, fmt.Errorf(i18n.T("清理 %s 失败：%w", "failed to clean %s: %w"), authFileName, err)
-			}
-			out.WrittenPaths = append(out.WrittenPaths, authPath)
+			stagedFiles = append(stagedFiles, config.StagedWrite{
+				TargetPath:  authPath,
+				OrigData:    origAuth,
+				OrigExisted: true,
+				NewData:     cleanedAuth,
+			})
+			authCleaned = true
+		}
+	}
+	if len(stagedFiles) > 0 {
+		res, err := config.CommitFiles(stagedFiles)
+		if err != nil {
+			return nil, err
+		}
+		out.WrittenPaths = append(out.WrittenPaths, res.WrittenPaths...)
+		out.Warnings = append(out.Warnings, res.Warnings...)
+		if configCleaned {
+			out.Warnings = append(out.Warnings, i18n.T("已清理 config.toml 中的第三方 Provider 路由配置，以便使用官方账号登录。", "Cleared third-party provider routing from config.toml for official login."))
+		}
+		if authCleaned {
 			out.Warnings = append(out.Warnings, i18n.T(
 				"已清理 ~/.codex/auth.json 中残留的 OPENAI_API_KEY / auth_mode 配置，保留官方 OAuth 会话（原 API Key 已快照至本地保险箱）。",
 				"Cleared residual OPENAI_API_KEY / auth_mode from ~/.codex/auth.json while preserving your official OAuth session (original API key was saved to the local vault).",

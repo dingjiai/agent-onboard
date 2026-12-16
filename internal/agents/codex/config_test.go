@@ -294,3 +294,35 @@ func TestCodexPresetsDottedWorkspaceAndSandboxPreservation(t *testing.T) {
 		t.Fatalf("expected managed project_doc_fallback_filenames retracted: %s", string(raw2))
 	}
 }
+
+func TestCodexWritePresetValidationErrorDoesNotCorruptValidConfig(t *testing.T) {
+	dir := t.TempDir()
+	w := NewCodexWriter(dir)
+	cfgPath := filepath.Join(dir, configFileName)
+	orig := "approval_policy = \"on-request\"\n[mcp_servers.demo]\ncommand = \"npx\"\n"
+	if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := w.Write(config.WriteOptions{
+		BaseURL:        "https://relay.example.com/v1",
+		APIKey:         "sk-valid-key-1234",
+		Model:          "gpt-5.4",
+		TargetOS:       "windows",
+		PresetExplicit: true,
+		PresetValues:   map[string]string{"project_doc_fallback_filenames": "bad\nval"},
+	})
+	if err == nil {
+		t.Fatal("expected preset validation error from Write, got nil")
+	}
+	if _, statErr := os.Stat(cfgPath + ".corrupt"); !os.IsNotExist(statErr) {
+		t.Fatalf("valid config.toml must not be backed up as .corrupt on preset validation error, statErr=%v", statErr)
+	}
+	after, rErr := os.ReadFile(cfgPath)
+	if rErr != nil {
+		t.Fatalf("read config.toml: %v", rErr)
+	}
+	if string(after) != orig {
+		t.Fatalf("valid config.toml was mutated on preset validation error:\ngot:\n%s\nwant:\n%s", string(after), orig)
+	}
+}

@@ -664,7 +664,7 @@ exit /b 0
         (& node -v) -notmatch '^v16\.20\.2') {
         throw "不兼容的外部 Node 不应触发接管、安装或 PATH 变更"
     }
-    if ([System.IO.File]::ReadAllText("$codexDir\config.toml") -cne $origToml -or [System.IO.File]::ReadAllText("$codexDir\auth.json") -cne $origAuth) {
+    if ([System.IO.File]::ReadAllText("$codexDir\config.toml", (New-Object System.Text.UTF8Encoding($false))) -cne $postPrepareToml -or [System.IO.File]::ReadAllText("$codexDir\auth.json", (New-Object System.Text.UTF8Encoding($false))) -cne $origAuth) {
         throw "卸载改动了原有 Codex 配置"
     }
     if (Test-Path "$env:USERPROFILE\.claude") {

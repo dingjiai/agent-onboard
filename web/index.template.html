@@ -64,7 +64,7 @@
           "name": "How can I safely configure and test a third-party OpenAI, Anthropic, or Gemini-compatible BaseURL and API Key?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Saving configuration (Save / 'agent-onboard configure') is 100% offline verbatim with immutable .bak backups and zero HTTP requests; active probing ('⚡ Test' / 'agent-onboard verify') runs purely in memory (model discovery, minimal live dialogue, and HTTP 402/quota diagnosis) without modifying any files on disk."
+            "text": "Saving configuration (Save / 'agent-onboard configure') is 100% offline verbatim with atomic writes and zero HTTP requests; active probing ('⚡ Test' / 'agent-onboard verify') runs purely in memory (model discovery, minimal live dialogue, and HTTP 402/quota diagnosis) without modifying any files on disk."
           }
         },
         {
@@ -88,7 +88,7 @@
           "name": "Can I remove agent-onboard and keep my assistants?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, dependencies, configs, keys, and backups stay in place. Restoring a config is a separate action in Settings."
+            "text": "Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, dependencies, configs, and keys stay in place."
           }
         }
       ]
@@ -512,7 +512,7 @@ details.faq-item p {
             <tr>
               <td data-i18n="cmpR4Dim">卸载与清理</td>
               <td data-i18n="cmpR4Old">全局 npm 包、旧配置与系统 PATH 残留难清理，容易误伤原有环境</td>
-              <td data-i18n="cmpR4New">只移除所选程序及其独占 PATH 入口，保留其他程序、配置和备份</td>
+              <td data-i18n="cmpR4New">只移除所选程序及其独占 PATH 入口，保留其他程序、配置和密钥</td>
             </tr>
           </tbody>
         </table>
@@ -534,7 +534,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq3Q">如何安全配置并实测第三方 OpenAI / Anthropic / Gemini 兼容 BaseURL 与 API Key？</summary>
-          <p data-i18n="faq3A">保存配置（GUI 保存按钮 / agent-onboard configure）为 100% 离线原样写入，绝不发起网络请求或改写 URL，写入前自动保留不可变 .bak 备份；点击「⚡ 检测」或运行 agent-onboard verify 则执行纯内存探活（模型列表发现 + 极小额真实对话验活 + 402/额度诊断），全程不触碰磁盘配置。</p>
+          <p data-i18n="faq3A">保存配置（GUI 保存按钮 / agent-onboard configure）为 100% 离线原样写入，绝不发起网络请求或改写 URL，采用原子写入与合并更新；点击「⚡ 检测」或运行 agent-onboard verify 则执行纯内存探活（模型列表发现 + 极小额真实对话验活 + 402/额度诊断），全程不触碰磁盘配置。</p>
         </details>
         <details class="faq-item">
           <summary data-i18n="faq4Q">API Key 安全吗？是否内置商业中转或遥测？</summary>
@@ -546,7 +546,7 @@ details.faq-item p {
         </details>
         <details class="faq-item">
           <summary data-i18n="faq6Q">能只卸载 agent-onboard，保留助手吗？</summary>
-          <p data-i18n="faq6A">可以。在卸载窗口选择 agent-onboard，或运行 agent-onboard uninstall --target self。已装助手、运行依赖、配置、密钥和备份都会保留。还原配置是设置页里的独立操作。</p>
+          <p data-i18n="faq6A">可以。在卸载窗口选择 agent-onboard，或运行 agent-onboard uninstall --target self。已装助手、运行依赖、配置和密钥都会保留。</p>
         </details>
       </div>
     </section>
@@ -596,20 +596,20 @@ details.faq-item p {
     cmpR3New: 'Isolates Codex keys in config.toml (untouched auth.json), <10ms lossless Official OAuth / API Key switching, 100% offline verbatim save, pure in-memory ⚡ Test / verify probing (read-only on disk), and read-only registry conflict alerts',
     cmpR4Dim: 'Uninstall & Cleanup',
     cmpR4Old: 'Global npm packages, stray configs, and PATH entries are hard to revert cleanly',
-    cmpR4New: 'Remove only the selected program and its exclusive PATH entries. Keep other programs, configs, and backups.',
+    cmpR4New: 'Remove only the selected program and its exclusive PATH entries. Keep other programs, configs, and keys.',
     faqTitle: 'FAQ',
     faq1Q: 'How do I install Codex CLI and Claude Code on Windows without WSL or admin rights?',
     faq1A: 'Run the PowerShell command above or double-click agent-onboard.exe. Everything installs under %LOCALAPPDATA%\\agent-onboard with user-level HKCU\\Environment\\Path only — no WSL and no UAC elevation needed.',
     faq2Q: 'How does agent-onboard fix the missing Git Bash error for Claude Code on Windows?',
     faq2A: 'agent-onboard detects any existing system Git Bash; if missing, click the + Git recommended-dependency pill on the Claude Code card in the GUI workbench to download and SHA-256 verify PortableGit in user space; launching Claude Code dynamically injects CLAUDE_CODE_GIT_BASH_PATH into the child terminal environment (without modifying ~/.claude/settings.json).',
     faq3Q: 'How can I safely configure and test a third-party OpenAI / Anthropic / Gemini-compatible BaseURL and API Key?',
-    faq3A: 'Saving configuration (GUI Save / agent-onboard configure) is 100% offline verbatim with immutable .bak backups and zero HTTP requests; clicking ⚡ Test or running agent-onboard verify runs pure in-memory active probing (model discovery, minimal live dialogue, and HTTP 402/quota diagnosis) without modifying any files on disk.',
+    faq3A: 'Saving configuration (GUI Save / agent-onboard configure) is 100% offline verbatim with atomic writes and zero HTTP requests; clicking ⚡ Test or running agent-onboard verify runs pure in-memory active probing (model discovery, minimal live dialogue, and HTTP 402/quota diagnosis) without modifying any files on disk.',
     faq4Q: 'Is my API Key safe? Are there built-in commercial relays or telemetry?',
     faq4A: 'MIT open-source, vendor-neutral, and zero telemetry. API keys are stored strictly locally and never uploaded or logged. All binaries and runtimes enforce 64-hex SHA-256 verification.',
     faq5Q: 'Can I use official ChatGPT / Claude OAuth login instead of a third-party API Key?',
     faq5A: 'Yes. Codex third-party credentials are physically isolated in config.toml without touching auth.json. Switching to Official OAuth via the GUI or agent-onboard login automatically snapshots your active API Key into a local private vault, enabling <10ms lossless one-click switching between Official OAuth and API Key without re-entering keys or re-logging in.',
     faq6Q: 'Can I remove agent-onboard and keep my assistants?',
-    faq6A: 'Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, dependencies, configs, keys, and backups stay in place. Restoring a config is a separate action in Settings.',
+    faq6A: 'Yes. Choose agent-onboard in the uninstall dialog or run agent-onboard uninstall --target self. Your assistants, dependencies, configs, and keys stay in place.',
     altTitle: 'Fallback Script Entries',
     altDirect: 'Direct .ps1 entry (for proxy or scripted environments):',
     altDoh: 'DNS-over-HTTPS fallback when DNS is blocked (Windows 11 / curl 7.62+):',

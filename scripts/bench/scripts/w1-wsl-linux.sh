@@ -205,11 +205,10 @@ run_case "wsl-verify-codex-429" "verify" "codex-cli" "" "direct" 1 1 0 env AGENT
 run_case "wsl-verify-claude-dual-bearer" "verify" "claude-cli" "" "direct" 1 1 1 env AGENT_ONBOARD_API_KEY="$SECRET_CLAUDE" "$EXE" verify --target claude-cli --base-url "$MOCK_HTTP/mode/bearer-only" --model claude-sonnet-4-5 --auth-mode x_api_key
 run_case "wsl-verify-agy-200" "verify" "antigravity-cli" "" "direct" 1 1 1 env AGENT_ONBOARD_API_KEY="$SECRET_GEMINI" "$EXE" verify --target antigravity-cli --base-url "$MOCK_HTTP/mode/ok" --model gemini-2.5-pro
 
-# 5. OAuth lossless switch & restore
+# 5. OAuth lossless switch
 mkdir -p "$HOME/.codex"
 printf '{"tokens":{"access_token":"wsl-oauth-token"}}\n' > "$HOME/.codex/auth.json"
 run_case "wsl-login-codex-oauth-switch" "login" "codex-cli" "" "direct" 1 0 1 "$EXE" login --target codex-cli
-run_case "wsl-configure-restore-codex" "configure" "codex-cli" "" "direct" 1 0 1 "$EXE" configure --target codex-cli --restore --yes
 
 # 6. Linux HTTPS self-update security tests (using SSL_CERT_FILE for ephemeral loopback CA)
 UPD_DIR="$ISOLATED_ROOT/upd"
@@ -370,13 +369,13 @@ mkdir -p "$HOME/.claude" "$HOME/.codex"
 printf '{broken json truncated' > "$HOME/.claude/settings.json"
 printf '[broken toml\n' > "$HOME/.codex/config.toml"
 run_case "wsl-dirty-corrupt-claude-repair" "dirty-config" "claude-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CLAUDE" "$EXE" configure --target claude-cli --yes --base-url "$MOCK_HTTP/mode/ok" --model claude-sonnet-4-5
-if [ -f "$HOME/.claude/backup-agent-onboard/settings.json.corrupt" ]; then
+if [ -f "$HOME/.claude/settings.json.corrupt" ]; then
   record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "PASS" 1 0 "corrupt settings.json backed up & repaired" "" "" "true"
 else
   record_result "wsl-dirty-corrupt-claude-bak" "wsl" 1 "dirty-config" "claude-cli" "" "direct" "FAIL" 1 1 "missing settings.json.corrupt" "backup missing" "" "true"
 fi
 run_case "wsl-dirty-corrupt-codex-repair" "dirty-config" "codex-cli" "" "direct" 1 0 1 env AGENT_ONBOARD_API_KEY="$SECRET_CODEX" "$EXE" configure --target codex-cli --yes --base-url "$MOCK_HTTP/mode/ok/v1" --model gpt-5.4
-if [ -f "$HOME/.codex/backup-agent-onboard/config.toml.corrupt" ]; then
+if [ -f "$HOME/.codex/config.toml.corrupt" ]; then
   record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "PASS" 1 0 "corrupt config.toml backed up & repaired" "" "" "true"
 else
   record_result "wsl-dirty-corrupt-codex-bak" "wsl" 1 "dirty-config" "codex-cli" "" "direct" "FAIL" 1 1 "missing config.toml.corrupt" "backup missing" "" "true"

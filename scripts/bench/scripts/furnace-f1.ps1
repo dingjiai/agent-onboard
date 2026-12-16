@@ -82,7 +82,7 @@ try {
         return @{ Status = $st; ExitCode = $r.ExitCode; Summary = "sandbox Store/Direct behavior exit=$($r.ExitCode)"; Output = $r.Combined }
     }
 
-    # 5. Offline verbatim configure + .bak backup + vault + --restore for all 3 scopes
+    # 5. Offline verbatim configure + vault for all 3 scopes
     $cfgScopes = @(
         @{ target = 'codex-cli';       url = "$($mock.HttpBase)/mode/ok/v1"; key = $script:BenchSecretCodex;  model = 'gpt-5.4';           extra = @(); cfgFile = (Join-Path $env:USERPROFILE '.codex\config.toml') },
         @{ target = 'claude-cli';      url = "$($mock.HttpBase)/mode/ok";    key = $script:BenchSecretClaude; model = 'claude-sonnet-4-5'; extra = @('--auth-mode', 'x_api_key'); cfgFile = (Join-Path $env:USERPROFILE '.claude\settings.json') },
@@ -141,14 +141,7 @@ try {
         return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "oauth switch exit=$($r.ExitCode) authPreserved=$authStillThere"; Output = $r.Combined }
     }
 
-    # 8. Config restore test
-    Invoke-BenchCase -CaseId 'f1-configure-restore-codex' -Suite 'f1' -Dimension 'configure' -Target 'codex-cli' -Body {
-        $r = Invoke-BenchProcess -FilePath $exe -Arguments @('configure', '--target', 'codex-cli', '--restore', '--yes') -TimeoutSec 30
-        $ok = ($r.ExitCode -eq 0)
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "restore exit=$($r.ExitCode)"; Output = $r.Combined }
-    }
-
-    # 9. Self-update security & real upgrade tests
+    # 8. Self-update security & real upgrade tests
     Invoke-BenchCase -CaseId 'f1-update-reject-http-manifest' -Suite 'f1' -Dimension 'selfupdate' -AssertZeroConfigWrite -Body {
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('update', '--check', '--manifest', 'http://example.invalid/manifest.json') -TimeoutSec 30
         $ok = ($r.ExitCode -ne 0)

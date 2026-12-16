@@ -1,5 +1,5 @@
 # Furnace F3B: Hardware-Level Offline Sandbox (<Networking>Disable</Networking>)
-# Proves offline verbatim configure, <10ms OAuth switch, restore, doctor, workspace, uninstall work with ZERO NIC,
+# Proves offline verbatim configure, <10ms OAuth switch, doctor, workspace, uninstall work with ZERO NIC,
 # and online commands (install, update --check, verify public URL) fail cleanly without panic or hang.
 param([string]$Profile = 'full')
 
@@ -59,13 +59,7 @@ Invoke-BenchCase -CaseId 'f3b-offline-login-oauth-switch' -Suite 'f3b' -Dimensio
     return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "offline oauth switch $($r.DurationMs)ms"; Output = $r.Combined }
 }
 
-# 4. Offline restore backup
-Invoke-BenchCase -CaseId 'f3b-offline-configure-restore' -Suite 'f3b' -Dimension 'offline' -Target 'codex-cli' -NetworkProfile 'hardware-offline' -Body {
-    $r = Invoke-BenchProcess -FilePath $exe -Arguments @('configure', '--target', 'codex-cli', '--restore', '--yes') -TimeoutSec 20
-    return @{ Status = $(if ($r.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "offline restore exit=$($r.ExitCode)"; Output = $r.Combined }
-}
-
-# 5. Online commands must fail fast & gracefully when completely offline (no panic, no timeout)
+# 4. Online commands must fail fast & gracefully when completely offline (no panic, no timeout)
 foreach ($cmd in @(
     @{ id = 'f3b-offline-update-check-failfast'; args = @('update', '--check') },
     @{ id = 'f3b-offline-install-codex-failfast'; args = @('install', '--target', 'codex-cli') },

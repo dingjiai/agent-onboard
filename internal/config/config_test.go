@@ -376,6 +376,49 @@ func TestPresetControlsFormatParseReflectAndExplicitSync(t *testing.T) {
 	}
 }
 
+func TestRetractManagedScalarPreservesUserModifiedValue(t *testing.T) {
+	rules := []DefaultRule{
+		{
+			Key:     "showThinkingSummaries",
+			Control: PresetControlSwitch,
+			FileKey: "settings.json",
+			Path:    []string{"showThinkingSummaries"},
+			Value:   true,
+		},
+	}
+
+	// 1. Agent-onboard applies switch preset initially (tracked in Managed).
+	doc := map[string]any{}
+	res1, err := SyncPresetsInMap(doc, rules, "settings.json", PresetSyncOptions{TargetOS: "windows"})
+	if err != nil || !res1.Modified || doc["showThinkingSummaries"] != true {
+		t.Fatalf("initial apply failed: res=%+v err=%v doc=%+v", res1, err, doc)
+	}
+
+	// 2. User manually edits the key to a non-preset value (false).
+	doc["showThinkingSummaries"] = false
+
+	// 3. Disabling the preset (explicit or implicit) must drop the managed token
+	// without deleting the user's manual value.
+	res2, err := SyncPresetsInMap(doc, rules, "settings.json", PresetSyncOptions{
+		TargetOS: "windows",
+		Prefs:    map[string]bool{"showThinkingSummaries": false},
+		Explicit: true,
+		Managed:  res1.Managed,
+	})
+	if err != nil {
+		t.Fatalf("retract failed: %v", err)
+	}
+	if res2.Modified {
+		t.Fatalf("expected Modified=false when user altered managed value, got res=%+v", res2)
+	}
+	if v, exists := doc["showThinkingSummaries"]; !exists || v != false {
+		t.Fatalf("expected user-modified showThinkingSummaries=false preserved, got exists=%v val=%#v", exists, v)
+	}
+	if len(res2.Managed) != 0 {
+		t.Fatalf("expected managed token removed even when user value preserved, got %v", res2.Managed)
+	}
+}
+
 func TestSameOrigin(t *testing.T) {
 	cases := []struct {
 		a, b string

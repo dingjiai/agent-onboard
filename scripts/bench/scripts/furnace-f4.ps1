@@ -67,11 +67,10 @@ try {
 
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('configure', '--target', 'codex-cli', '--yes', '--base-url', "$($mock.HttpBase)/mode/ok/v1", '--model', 'gpt-5.4') -Env @{ AGENT_ONBOARD_API_KEY = $script:BenchSecretCodex } -TimeoutSec 30
         $authHashAfter = Get-Sha256Hex $authPath
-        $bakExists = Test-Path -LiteralPath (Join-Path $codexDir 'backup-agent-onboard\config.toml.bak')
         $newCfg = Get-Content -LiteralPath $cfgPath -Raw
         $customKept = $newCfg.Contains('custom_flag')
-        $ok = ($r.ExitCode -eq 0) -and ($authHashBefore -eq $authHashAfter) -and $bakExists -and $customKept
-        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "authUntouched=$($authHashBefore -eq $authHashAfter) bak=$bakExists customKept=$customKept"; Output = $r.Combined }
+        $ok = ($r.ExitCode -eq 0) -and ($authHashBefore -eq $authHashAfter) -and $customKept
+        return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "authUntouched=$($authHashBefore -eq $authHashAfter) customKept=$customKept"; Output = $r.Combined }
     }
 
     Invoke-BenchCase -CaseId 'f4-dirty-config-claude-utf8-bom' -Suite 'f4' -Dimension 'dirty-config' -Target 'claude-cli' -Body {
@@ -91,7 +90,7 @@ try {
         $claudeDir = Join-Path $env:USERPROFILE '.claude'
         New-Item -ItemType Directory -Force -Path $claudeDir | Out-Null
         $cfgPath = Join-Path $claudeDir 'settings.json'
-        $corruptBak = Join-Path $claudeDir 'backup-agent-onboard\settings.json.corrupt'
+        $corruptBak = Join-Path $claudeDir 'settings.json.corrupt'
         Remove-Item -LiteralPath $corruptBak -Force -ErrorAction SilentlyContinue
         Set-Content -LiteralPath $cfgPath -Value '{broken json truncated' -Encoding ASCII
         $r = Invoke-BenchProcess -FilePath $exe -Arguments @('configure', '--target', 'claude-cli', '--yes', '--base-url', "$($mock.HttpBase)/mode/ok", '--model', 'claude-sonnet-4-5') -Env @{ AGENT_ONBOARD_API_KEY = $script:BenchSecretClaude } -TimeoutSec 30

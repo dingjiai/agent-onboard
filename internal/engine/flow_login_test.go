@@ -563,8 +563,8 @@ func TestRunLoginCLIFastPathAndReloginAndUninstallRetention(t *testing.T) {
 	if !slices.ContainsFunc(runnerCalls, func(c string) bool { return strings.Contains(c, "OpenAI.Codex_1.0") }) {
 		t.Fatalf("expected managed Codex App uninstall via eng.Runner for OpenAI.Codex_1.0, got calls=%v", runnerCalls)
 	}
-	if !profile.HasAny(eng.AppHome) {
-		t.Fatal("removing the last Codex client must preserve profiles")
+	if p, err := profile.Load(eng.AppHome, "codex"); err != nil || p == nil {
+		t.Fatalf("removing the last Codex client must preserve profiles: p=%+v err=%v", p, err)
 	}
 }
 

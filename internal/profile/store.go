@@ -203,36 +203,3 @@ func LoadSummary(appHome, agentID string) (*Summary, error) {
 	}
 	return sum, nil
 }
-
-// Delete removes the saved profile for agentID and prunes the profiles directory if empty.
-func Delete(appHome, agentID string) error {
-	target, err := Path(appHome, agentID)
-	if err != nil {
-		return err
-	}
-	if err := fsutil.RemoveAllWithRetry(target); err != nil {
-		return err
-	}
-	if dir := Dir(appHome); dir != "" {
-		_ = os.Remove(dir) // only succeeds if empty
-	}
-	return nil
-}
-
-// HasAny reports whether <AppHome>/profiles contains any saved profile files.
-func HasAny(appHome string) bool {
-	dir := Dir(appHome)
-	if dir == "" {
-		return false
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
-			return true
-		}
-	}
-	return false
-}

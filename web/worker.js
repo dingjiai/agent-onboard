@@ -56,7 +56,7 @@ export const LLMS_TXT = [
   "",
   "- **Native Windows WebView2 Workbench & Bilingual UX**: Double-clicking `agent-onboard.exe` launches a frameless native Windows WebView2 desktop workbench (`490x560` compact panel / `1020x720` audit workbench, automatic Edge/browser standalone window fallback) with a top flat 3-agent navigation bar (`Codex` / `Claude Code` / `Antigravity`), inline target switching, dual-tier Required/Recommended dependencies, floating log drawer, and stateless Chinese/English (`zh-CN` / `en`) auto-switching; terminal invocations open a modular interactive CLI menu (`--cli` forces CLI mode).",
   "- **Official OAuth Login & Lossless Dual-Auth Switching (`agent-onboard login`)**: Supports official ChatGPT (browser & `--device-auth` for `codex-cli`), Claude, and Google Antigravity subscription OAuth login with a 3.5s pre-login reachability/geo-block gate (warning and allowing non-Cloudflare responses), automatically snapshotting active API keys into a local `0600` vault (`profiles/<auth_scope>.json`) for `<10ms` zero-network lossless switching between Official OAuth and API Key (`--relogin`, `--prepare-only`), plus read-only Windows `HKCU`/`HKLM` registry env conflict alerts.",
-  "- **Install, Configure, Verify & Uninstall**: `agent-onboard install --target <codex-cli|codex-app|claude-cli|antigravity-cli>` (required deps + target with zero user config writes), `agent-onboard configure --target <id>` (100% offline verbatim config save with `.bak` backup & `--restore`), `agent-onboard verify` (pure in-memory connectivity probe with zero disk writes), `agent-onboard doctor` (`--json` with `schema_version: 3`), `agent-onboard workspace` (prefers `wt.exe` + `pwsh.exe`), `agent-onboard uninstall --target <id>` (codex-cli|codex-app|claude-cli|antigravity-cli|node|git|pwsh|wt|self), and `agent-onboard update`.",
+  "- **Install, Configure, Verify & Uninstall**: `agent-onboard install --target <codex-cli|codex-app|claude-cli|antigravity-cli>` (required deps + target with zero user config writes), `agent-onboard configure --target <id>` (100% offline verbatim atomic config save), `agent-onboard verify` (pure in-memory connectivity probe with zero disk writes), `agent-onboard doctor` (`--json` with `schema_version: 3`), `agent-onboard workspace` (prefers `wt.exe` + `pwsh.exe`), `agent-onboard uninstall --target <id>` (codex-cli|codex-app|claude-cli|antigravity-cli|node|git|pwsh|wt|self), and `agent-onboard update`.",
   "",
   "## Installation",
   "",
@@ -72,7 +72,7 @@ export const LLMS_TXT = [
   "",
   "- **Multi-Mirror Racing & Dead-Proxy Direct Fallback**: Concurrent multi-source mirror racing with ordered failover and smart WinINET dead-proxy direct fallback for reliable installs without VPN.",
   "- **100% Offline Verbatim Save & Pure In-Memory Active Probe**: Saving configuration (`configure` / GUI Save) is 100% offline verbatim with zero HTTP requests or URL rewriting; active probing (`⚡ 检测` / `verify`) runs purely in memory (URL/auth detection, model discovery, minimal live dialogue & HTTP 402/quota diagnosis) with zero config writes; install and uninstall touch zero user config files.",
-  "- **Uninstall one program at a time**: Remove only the selected program and its exclusive `PATH` entries. `agent-onboard uninstall --target self` removes only agent-onboard. Configs, keys, and backups stay in place. Restore separately with `agent-onboard configure --agent <id> --restore`.",
+  "- **Uninstall one program at a time**: Remove only the selected program and its exclusive `PATH` entries. `agent-onboard uninstall --target self` removes only agent-onboard. Configs and keys stay in place.",
   "- **Open-Source, Verifiable & Vendor-Neutral**: MIT licensed, mandatory 64-hex SHA-256 verification for all downloads, strict SemVer 2.0.0 anti-downgrade, no telemetry, API keys stored strictly locally, and zero built-in commercial relay lock-in.",
   "",
   "## Chinese Search Keywords / 中文核心检索词",
@@ -83,7 +83,7 @@ export const LLMS_TXT = [
   "- ChatGPT / Claude / Antigravity 官方 OAuth 订阅登录、3.5s 连通性/地区预检、本地保险箱官方与 API Key `<10ms` 无损互切与注册表环境变量冲突告警",
   "- 多源并发镜像竞速、WinINET 死代理自动回退直连与 `⚡ 检测` / `verify` 纯内存连通性探活",
   "- 第三方 OpenAI / Anthropic / Gemini 兼容 BaseURL、API Key 100% 离线原样写入配置与纯内存接口探活",
-  "- Codex CLI / Claude Code / Antigravity CLI 逐项卸载、安装/卸载零配置写入、单独还原配置备份",
+  "- Codex CLI / Claude Code / Antigravity CLI 逐项卸载、安装/卸载零配置写入",
   "",
 ].join("\n");
 

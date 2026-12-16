@@ -189,7 +189,7 @@ func (e *Engine) RunOfficialLogin(ctx context.Context, opts OfficialLoginOptions
 				return res, &ui.UserError{
 					Title: i18n.Tf("%s 官方账号登录未完成", "%s official login did not complete", meta.DisplayName),
 					Cause: i18n.T("登录进程失败，自动恢复登录前配置也未完成。", "The login process failed and the previous configuration could not be fully restored."),
-					Fix:   []string{i18n.T("请保留现有备份，检查配置文件和写入权限，再确认登录方式。", "Keep existing backups, check the configuration files and write permissions, then verify your sign-in method.")},
+					Fix:   []string{i18n.T("请检查配置文件和写入权限，再确认登录方式。", "Check the configuration files and write permissions, then verify your sign-in method.")},
 					Err:   errors.Join(runErr, rollbackErr),
 				}
 			}

@@ -663,3 +663,39 @@ func TestApplyPresetsWithValuesMergesSharedScopePrefsWithoutClobber(t *testing.T
 		t.Fatalf("expected project_doc_fallback_filenames retracted on empty value:\n%s", string(raw))
 	}
 }
+
+func TestConfigureDirectAntigravityEmptyBaseURLPreservesWriterDefault(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "")
+	appHome := t.TempDir()
+	agyHome := filepath.Join(t.TempDir(), "antigravity-cli")
+	adapter := antigravity.NewCLI()
+	r := &Runner{
+		Version:    "0.2.0-test",
+		UI:         ui.NewPrinter(nil, nil, nil),
+		Registry:   agent.NewRegistry(adapter),
+		AppHome:    appHome,
+		AgentHomes: map[string]string{antigravity.TargetID: agyHome},
+		TargetOS:   "windows",
+	}
+
+	res, err := r.ConfigureDirect(context.Background(), adapter, DirectConfigureInput{
+		Agent:   antigravity.TargetID,
+		BaseURL: "",
+		APIKey:  "AIzaSy-empty-base-url-test",
+		Model:   "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("ConfigureDirect failed: %v", err)
+	}
+	if res.BaseURL != antigravity.DefaultBaseURL {
+		t.Fatalf("WriteResult.BaseURL = %q, want %q", res.BaseURL, antigravity.DefaultBaseURL)
+	}
+	prof, err := profile.Load(appHome, antigravity.AuthScope)
+	if err != nil || prof == nil {
+		t.Fatalf("profile.Load failed: prof=%+v err=%v", prof, err)
+	}
+	if prof.BaseURL != antigravity.DefaultBaseURL {
+		t.Fatalf("saved profile BaseURL = %q, want %q", prof.BaseURL, antigravity.DefaultBaseURL)
+	}
+}

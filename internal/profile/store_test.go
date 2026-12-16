@@ -11,7 +11,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/config"
 )
 
-func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
+func TestProfileStoreSaveLoadSummaryAndCanonicalization(t *testing.T) {
 	appHome := t.TempDir()
 
 	if AuthScopeForTarget("codex-app") != "codex" || AuthScopeForTarget("  Codex-CLI ") != "codex" || AuthScopeForTarget("codex") != "codex" {
@@ -19,9 +19,6 @@ func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
 	}
 	if AuthScopeForTarget("claude") != "claude-cli" || AuthScopeForTarget("claude-cli") != "claude-cli" {
 		t.Fatalf("expected claude targets mapped to claude-cli auth_scope")
-	}
-	if HasAny(appHome) {
-		t.Fatalf("expected HasAny=false on empty appHome")
 	}
 	if p, err := Load(appHome, "codex"); err != nil || p != nil {
 		t.Fatalf("expected (nil, nil) on missing profile, got (%+v, %v)", p, err)
@@ -38,9 +35,6 @@ func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
 		t.Fatalf("Save() failed: %v", err)
 	}
 
-	if !HasAny(appHome) {
-		t.Fatalf("expected HasAny=true after Save")
-	}
 	profilePath := filepath.Join(appHome, "profiles", "codex.json")
 	info, err := os.Stat(profilePath)
 	if err != nil {
@@ -75,16 +69,6 @@ func TestProfileStoreSaveLoadSummaryDeleteAndCanonicalization(t *testing.T) {
 	rawSum, _ := json.Marshal(sum)
 	if strings.Contains(string(rawSum), secretKey) || strings.Contains(string(rawSum), "987654321") {
 		t.Fatalf("Summary leaked secret key: %s", string(rawSum))
-	}
-
-	if err := Delete(appHome, "codex-app"); err != nil {
-		t.Fatalf("Delete() failed: %v", err)
-	}
-	if HasAny(appHome) {
-		t.Fatalf("expected HasAny=false after Delete")
-	}
-	if _, err := os.Stat(filepath.Join(appHome, "profiles")); !os.IsNotExist(err) {
-		t.Fatalf("expected empty profiles/ dir pruned after Delete, err=%v", err)
 	}
 
 	// Verify model slots trim, persist, project to Summary, and omit empty keys cleanly.

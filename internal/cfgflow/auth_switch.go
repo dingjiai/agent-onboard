@@ -283,11 +283,7 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 			out.Snapshot, out.CleanedConflict = curSnap, true
 			out.Warnings = append(out.Warnings, prepRes.Warnings...)
 		}
-		st, stErr := r.loadOrRecoverState()
-		if stErr != nil {
-			return stErr
-		}
-		if st != nil {
+		if stSnap != nil {
 			// Record target paths (e.g. ~/.claude.json) that did not exist prior to
 			// ApplyPresets so RollbackOfficialLogin removes newly created orphan files
 			// without ever whole-file overwriting a pre-existing runtime state file.
@@ -316,8 +312,8 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				TargetOS:     r.targetOS(),
 				Locale:       i18n.Current(),
 				WorkspaceDir: strings.TrimSpace(workspaceDir),
-				Prefs:        st.ScopePresetPrefs(scope),
-				Managed:      st.ScopeManagedPresets(scope),
+				Prefs:        stSnap.ScopePresetPrefs(scope),
+				Managed:      stSnap.ScopeManagedPresets(scope),
 			})
 			if pErr != nil {
 				return pErr
@@ -340,8 +336,8 @@ func (r *Runner) PrepareOfficialLoginWithWorkspace(adapter agent.Adapter, worksp
 				if out.Snapshot == nil {
 					out.Snapshot = curSnap
 				}
-				st.SetScopeManagedPresets(scope, pRes.ManagedPresets)
-				if saveErr := state.Save(r.AppHome, st); saveErr != nil {
+				stSnap.SetScopeManagedPresets(scope, pRes.ManagedPresets)
+				if saveErr := state.Save(r.AppHome, stSnap); saveErr != nil {
 					return saveErr
 				}
 			}

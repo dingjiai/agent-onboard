@@ -34,11 +34,9 @@ const (
 
 // PresetOption describes a single selectable value for a PresetControlSelect rule.
 type PresetOption struct {
-	Value   string `json:"value"`
-	LabelZH string `json:"label_zh,omitempty"`
-	LabelEN string `json:"label_en,omitempty"`
-	DescZH  string `json:"desc_zh,omitempty"`
-	DescEN  string `json:"desc_en,omitempty"`
+	Value  string `json:"value"`
+	DescZH string `json:"desc_zh,omitempty"`
+	DescEN string `json:"desc_en,omitempty"`
 }
 
 // DefaultRule declaratively specifies an out-of-box Set-if-Absent default or toggleable preset
@@ -55,7 +53,6 @@ type DefaultRule struct {
 	Kind                PresetKind
 	WorkspaceSlash      bool
 	WorkspaceLowerWin   bool
-	ValuePreview        string
 	DescZH              string
 	DescEN              string
 	DefaultOff          bool
@@ -72,7 +69,6 @@ type PresetItem struct {
 	Key          string         `json:"key"`
 	DisplayKey   string         `json:"display_key"`
 	Control      PresetControl  `json:"control"`
-	ValuePreview string         `json:"value_preview"`
 	DefaultValue string         `json:"default_value,omitempty"`
 	Value        string         `json:"value,omitempty"`
 	Options      []PresetOption `json:"options,omitempty"`
@@ -190,42 +186,6 @@ func ParsePresetValue(rule DefaultRule, raw string) (val any, empty bool, err er
 			return nil, true, nil
 		}
 		return items, false, nil
-	case int:
-		n, pErr := strconv.Atoi(trimmed)
-		if pErr != nil {
-			return nil, false, fmt.Errorf(
-				i18n.T("预设项 %s 需要整数值", "preset %s requires an integer value"),
-				rule.EffectiveDisplayKey(),
-			)
-		}
-		return n, false, nil
-	case int64:
-		n, pErr := strconv.ParseInt(trimmed, 10, 64)
-		if pErr != nil {
-			return nil, false, fmt.Errorf(
-				i18n.T("预设项 %s 需要整数值", "preset %s requires an integer value"),
-				rule.EffectiveDisplayKey(),
-			)
-		}
-		return n, false, nil
-	case float64:
-		f, pErr := strconv.ParseFloat(trimmed, 64)
-		if pErr != nil {
-			return nil, false, fmt.Errorf(
-				i18n.T("预设项 %s 需要数值", "preset %s requires a numeric value"),
-				rule.EffectiveDisplayKey(),
-			)
-		}
-		return f, false, nil
-	case bool:
-		b, pErr := strconv.ParseBool(strings.ToLower(trimmed))
-		if pErr != nil {
-			return nil, false, fmt.Errorf(
-				i18n.T("预设项 %s 需要布尔值（true/false）", "preset %s requires a boolean value (true/false)"),
-				rule.EffectiveDisplayKey(),
-			)
-		}
-		return b, false, nil
 	default:
 		return trimmed, false, nil
 	}
@@ -334,11 +294,6 @@ func ResolvePresetEnabled(r DefaultRule, prefs map[string]bool, locale string) b
 	return DefaultPresetEnabled(r, locale)
 }
 
-// BuildPresetItems filters rules for targetOS and evaluates effective enabled states for UI rendering.
-func BuildPresetItems(rules []DefaultRule, targetOS, locale string, prefs map[string]bool) []PresetItem {
-	return BuildPresetItemsWithDocs(rules, targetOS, locale, prefs, nil)
-}
-
 // BuildPresetItemsWithDocs builds UI-ready PresetItem views, reflecting actual on-disk scalar values
 // from docs (keyed by rule.FileKey) when present and falling back to rule defaults otherwise.
 func BuildPresetItemsWithDocs(
@@ -389,7 +344,6 @@ func BuildPresetItemsWithDocs(
 			Key:          r.Key,
 			DisplayKey:   r.EffectiveDisplayKey(),
 			Control:      ctrl,
-			ValuePreview: r.ValuePreview,
 			DefaultValue: defVal,
 			Value:        curVal,
 			Options:      opts,
@@ -495,13 +449,15 @@ func syncScalarField(doc map[string]any, path []string, val any, explicit bool) 
 }
 
 func retractScalarField(doc map[string]any, path []string, expected any, token string, explicit bool, managed []string) (bool, []string) {
-	if slices.Contains(managed, token) {
-		return DeleteMapPath(doc, path), removeManagedToken(managed, token)
+	isManaged := slices.Contains(managed, token)
+	if !isManaged && !explicit {
+		return false, managed
 	}
-	if explicit {
-		if curVal, existed, gErr := GetMapPath(doc, path); gErr == nil && existed && presetValuesEqual(curVal, expected) {
-			return DeleteMapPath(doc, path), managed
-		}
+	if isManaged {
+		managed = removeManagedToken(managed, token)
+	}
+	if curVal, existed, gErr := GetMapPath(doc, path); gErr == nil && existed && presetValuesEqual(curVal, expected) {
+		return DeleteMapPath(doc, path), managed
 	}
 	return false, managed
 }
