@@ -136,7 +136,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## 架构与目录结构
 
-以下是当前 Go 包的职责分工。接手开发时，先读[产品与工程共识](docs/product-decisions.md)、[工程路线图与五轮决策](docs/engineering-roadmap.md)和[第一阶段续接卡](docs/audit/2026-12-13-inspection-notes.md)。路线图描述目标，不是当前版本操作说明。[软件包生命周期审计](docs/audit/2026-12-13-package-lifecycle.md)保留原始证据，[早期架构提案](docs/architecture.md)已暂停。
+以下是当前 Go 包的职责分工。贡献者与 AI 协作开发请先读 [AGENTS.md](AGENTS.md)、[HANDOFF.md](HANDOFF.md)、[产品与工程共识](docs/product-decisions.md) 与 [工程路线图与五轮决策](docs/engineering-roadmap.md)。路线图记录分阶段工程进度与取舍，不是终端用户操作说明；历史审计证据归档在 `docs/audit/`，[早期架构提案](docs/architecture.md)已暂停。
 
 ```text
 cmd/agent-onboard/         装配根、控制台/信号生命周期、双击 GUI 错误恢复与退出延迟自删钩子
@@ -155,9 +155,9 @@ internal/
   selfupdate/              严格 SemVer 2.0.0、逐跳 HTTPS 重定向策略与原子自更新
   config/                  标准库 encoding/json 与稳定版 go-toml/v2 合并、不可变 .bak 备份与原子提交
   profile/                 本机 0600 私密 API Key 保险箱（<AppHome>/profiles/<auth_scope>.json），支撑 <10ms 无损切换
-  install/                 便携版 Node.js LTS、PortableGit、便携版 PowerShell 7（pwsh）、通用 msstore 驱动（Codex App / Windows Terminal）、PATH 前移置顶与 .cmd 垫片重绑
+  install/                 便携版 Node.js LTS、PortableGit、便携版 PowerShell 7（pwsh）、Antigravity CLI 原生安装器、通用 msstore 驱动（Codex App / Windows Terminal）、PATH 前移置顶与 .cmd 垫片重绑
   detect/                  助手无关的只读系统、代理、时钟、镜像连通性、Win32 PE 版本号直读与 AppX/MSIX 包探测
-  provider/ & verify/      BaseURL 传输安全分级、OpenAI/Anthropic 双鉴权零扣费预检、真实对话验活探针
+  provider/ & verify/      BaseURL 传输安全分级、OpenAI/Anthropic/Gemini 零扣费预检与模型发现、真实对话验活探针
   download/ & netutil/     支持断点续传与 SHA-256 校验的下载器、配额保护 ZIP 解压、多源并发镜像竞速、WinINET 死代理回退与 NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid 进程树执行器、v3 扁平 Targets + Runtimes 状态存储与磁盘重建
   i18n/                    无状态中英双语（zh-CN / en）自动检测与文案目录
@@ -165,27 +165,37 @@ internal/
 scripts/, web/, winres/    引导脚本 install.ps1 与 install.sh、发布/R2 脚本、Cloudflare Worker 边缘分流、test-delivery.ps1、PE 资源
 ```
 
-## 本地开发与测试
+## 本地开发、测试与贡献
 
-所有本地 Go 单元测试与 PowerShell 交付测试均运行在严格隔离的临时目录（`t.TempDir()`、`httptest.NewServer`）中，绝不触碰宿主机真实配置或注册表：
+需要 **Go 1.23+**（见 [go.mod](go.mod)；CI 锁定 Go 1.23，若本机安装了更高版本 Go，提交前可用 `GOTOOLCHAIN=go1.23.6 gofmt -l .` 核对格式）。所有 Go 单元测试均运行在严格隔离的临时目录（`t.TempDir()`、`httptest.NewServer`）中，绝不触碰宿主机 `~/.codex`、`~/.claude`、`~/.claude.json`、`~/.gemini/antigravity-cli`、`%LOCALAPPDATA%\agent-onboard` 或 `HKCU\Environment\Path`：
 
 ```powershell
+# 1. 格式、静态检查与隔离竞态单测（CI 另覆盖 6 平台交叉 vet 与静态构建）
 gofmt -l .
 go vet ./...
-go test -count=1 ./...
+go test -race -count=1 ./...
 
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
+# 2. 交付与工作流脚本静态检查（宿主机安全；完整交付套件在 CI Windows runner 或可丢弃沙盒/VM 执行）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1 -CheckStaticOnly
+
+# 3. 本地候选构建（输出 6 平台二进制、checksums.txt 与 manifest.json 至 dist/）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Phase all -Version v0.0.0-dev
 ```
+
+- **新增 AI 助手的最小改动清单**：在 `internal/catalog/` 注册组件与目标配方 → 在 `internal/agents/<name>/` 实现 `agent.Adapter` 与 100% 离线原样写入的 `config.Writer`（遵守 `internal/arch_boundary_test.go` 的 AST 导入边界）→ 在 `cmd/agent-onboard/` 注册装配 → 在对应子包补充隔离单测。
+- **对外只发布正式版**：公开 tag 发布仅接受严格 `vX.Y.Z`（拒绝预发布与构建元数据），候选构建（如 `v0.0.0-dev`）仅用于内部验证，不进入公开分发通道。
+- **AI 协作规范**：提交前请遵守 [AGENTS.md](AGENTS.md) 与 `.agents/rules/*.md`（模块正交边界、零残留测试纪律、`Engine` 反膨胀棘轮）。
 
 ## 安全与校验说明
 
-- **GitHub Actions 开源构建与强制 SHA-256 校验**：每个发布版本均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
-- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置与 `0600` 私密保险箱（`<AppHome>/profiles`），永不上传或写入日志。
+- **GitHub Actions 开源构建与强制 SHA-256 校验**：每个正式发布版本（`vX.Y.Z`）均由公开的 [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) 从对应 Git Tag 源码编译生成并附带 `checksums.txt` 与 `manifest.json`。
+- **隐私声明**：除非用户明确触发配置探测/验活，本程序不会向任何网络系统传输遥测信息。API Key 仅保存在本机配置（`~/.codex/config.toml`、`~/.claude/settings.json`、`~/.gemini/antigravity-cli/.agent-onboard.env`）与 `0600` 私密保险箱（`<AppHome>/profiles`），永不上传或写入日志。
+- **安全漏洞反馈**：请通过 [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) 私密上报（切勿在公开 Issue 中粘贴真实密钥或利用载荷）。
 - **点谁卸谁**：在卸载窗口核对安装位置后确认。即使卸掉最后一个助手，Node.js 和 Git 也会保留。只清理所选程序独占的 `PATH` 入口。
 
 ## 常见问题与 Windows 排障
 
-**Windows 不装 WSL、没有管理员权限，如何安装 Codex CLI 与 Claude Code？**
+**Windows 不装 WSL、没有管理员权限，如何安装 Codex CLI、Claude Code 与 Antigravity CLI？**
 在 Windows PowerShell 中执行 `irm https://get.dingjiai.com | iex` 或直接双击 `agent-onboard.exe`。所有托管运行时与 CLI 仅安装在用户目录 `%LOCALAPPDATA%\agent-onboard` 下，仅更新当前用户级 `HKCU\Environment\Path`，全程无需 WSL 或 UAC 提权。
 
 **Claude Code 在 Windows 报错缺少 Git Bash 怎么解决？**
@@ -197,7 +207,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
 **API Key 安全吗？是否内置商业中转或遥测？**
 本项目采用 MIT 开源协议，完全中立、零内置商业中转预设、零遥测上报。API Key 仅保存在本机助手配置目录，绝不上传或写入日志；所有二进制与运行时包均强制校验 64 位 SHA-256。
 
-**可以直接使用官方 ChatGPT / Claude 订阅账号登录吗？**
+**可以直接使用官方 ChatGPT / Claude / Google Antigravity 订阅账号登录吗？**
 可以。Codex 第三方凭证物理隔离在 `config.toml` 中，绝不改写官方 `auth.json`。运行 `agent-onboard login` 或在图形工作台切换「官方账号登录」时，当前 API Key 会自动安全快照至本机保险箱，支持官方账号与 API Key `<10ms` 毫秒级一键无损互切，无需重复输入密钥或重新登录（附加 `--relogin` 可经 3.5s 连通性/锁区预检后重新登录）。
 
 **能只卸载 agent-onboard，保留助手吗？**

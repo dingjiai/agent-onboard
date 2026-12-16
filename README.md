@@ -136,7 +136,7 @@ curl.exe -fsSL --doh-url https://1.1.1.1/dns-query https://get.dingjiai.com/inst
 
 ## Architecture & Package Layout
 
-The map below describes the current Go packages. Start with the [product principles](docs/product-decisions.md), [engineering roadmap and decisions](docs/engineering-roadmap.md), and [Phase 1 handoff](docs/audit/2026-12-13-inspection-notes.md) (in Chinese). The roadmap describes intended behavior, not current usage. The [package lifecycle review](docs/audit/2026-12-13-package-lifecycle.md) records the original evidence. The [earlier architecture proposal](docs/architecture.md) is on hold.
+The map below describes the current Go packages. Contributors and AI agents should start with [AGENTS.md](AGENTS.md), [HANDOFF.md](HANDOFF.md), the [product principles](docs/product-decisions.md), and the [engineering roadmap](docs/engineering-roadmap.md) (Chinese). The roadmap tracks phased engineering progress and decisions, not end-user usage. Historical audits live in `docs/audit/` and the [earlier architecture proposal](docs/architecture.md) is archived/on hold.
 
 ```text
 cmd/agent-onboard/         Composition root, console/signal lifecycle, post-pause self-delete hook, Registry wiring
@@ -155,9 +155,9 @@ internal/
   selfupdate/              Strict SemVer 2.0.0, per-hop HTTPS redirect policy, atomic self-update
   config/                  Standard encoding/json & stable go-toml/v2 merge, immutable .bak backup, atomic commit
   profile/                 Local 0600 private API Key vault (<AppHome>/profiles/<auth_scope>.json) for <10ms lossless switching
-  install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
+  install/                 Portable Node.js LTS, PortableGit, portable PowerShell 7 (pwsh), Antigravity CLI native installer, unified msstore driver (Codex App & Windows Terminal), PATH front-hoisting & .cmd shim rebinding
   detect/                  Agent-agnostic read-only OS, proxy, clock, mirror, Win32 PE ProductVersion reader, and AppX/MSIX detection
-  provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic dual-auth preflight, live probes
+  provider/ & verify/      BaseURL transport classification, zero-billing OpenAI/Anthropic/Gemini preflight & model discovery, live probes
   download/ & netutil/     Resumable SHA-256 HTTP fetcher, quota-guarded ZIP extractor, local proxy sniffer, geo-block probe, WinINET & NO_PROXY
   cmdutil/ & state/        Win32 JobObject / Unix pgid process-tree runner, v3 flat Targets + Runtimes state store & disk fallback
   i18n/                    Stateless bilingual (zh-CN / en) locale auto-detection & message catalog
@@ -165,27 +165,37 @@ internal/
 scripts/, web/, winres/    Bootstrap install.ps1 & install.sh, release/R2 builders, Cloudflare Worker router, test-delivery.ps1, PE winres
 ```
 
-## Development & Testing
+## Development, Testing & Contributing
 
-All local Go unit tests and PowerShell delivery tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `%LOCALAPPDATA%\agent-onboard`, Node/agent installations, or `HKCU\Environment\Path`:
+Requires **Go 1.23+** (see [go.mod](go.mod); CI runs Go 1.23 — if your machine uses a newer Go toolchain, verify formatting with `GOTOOLCHAIN=go1.23.6 gofmt -l .`). All Go unit tests run inside isolated temporary directories (`t.TempDir()`, `httptest.NewServer`), never touching the host's `~/.codex`, `~/.claude`, `~/.claude.json`, `~/.gemini/antigravity-cli`, `%LOCALAPPDATA%\agent-onboard`, or `HKCU\Environment\Path`:
 
 ```powershell
+# 1. Format, 6-platform vet (matching CI), and isolated unit tests
 gofmt -l .
 go vet ./...
-go test -count=1 ./...
+go test -race -count=1 ./...
 
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1
+# 2. Static check of delivery/workflow scripts (safe on any host; full suite runs in CI or a disposable Windows Sandbox/VM)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-delivery.ps1 -CheckStaticOnly
+
+# 3. Local candidate build (6-platform binaries + checksums + manifest into dist/)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Phase all -Version v0.0.0-dev
 ```
+
+- **Adding a new AI assistant**: Register component & recipe metadata in `internal/catalog/`, implement an `agent.Adapter` + `config.Writer` under `internal/agents/<name>/` (keeping config writes 100% offline verbatim and obeying the AST import boundaries in `internal/arch_boundary_test.go`), wire it in `cmd/agent-onboard/`, and add co-located subpackage tests.
+- **Public releases are stable-only**: Tagged releases accept strict `vX.Y.Z` only; candidate builds (`vX.Y.Z-dev`) are strictly for internal verification and never published to public channels.
+- **AI collaboration rules**: Follow [AGENTS.md](AGENTS.md) and `.agents/rules/*.md` (orthogonal module boundaries, zero-trace testing hygiene, and Engine anti-bloat ratchets).
 
 ## Security & Verification
 
-- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every release binary is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
-- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, and the `0600` vault `<AppHome>/profiles`), and are never uploaded or logged.
+- **Open-source GitHub Actions builds & mandatory SHA-256 verification**: Every stable release binary (`vX.Y.Z`) is compiled directly in public [GitHub Actions](https://github.com/dingjiai/agent-onboard/actions/workflows/release.yml) from tagged source commits with published `checksums.txt` and `manifest.json` SHA-256 digests.
+- **Privacy**: This program does not transmit telemetry or personal data to any networked system unless specifically requested by the user. API keys are stored strictly on the local machine (`~/.codex/config.toml`, `~/.claude/settings.json`, `~/.gemini/antigravity-cli/.agent-onboard.env`, and the `0600` vault `<AppHome>/profiles`), and are never uploaded or logged.
+- **Reporting security issues**: Please report suspected vulnerabilities via [GitHub Security Advisories](https://github.com/dingjiai/agent-onboard/security/advisories/new) (or open a minimal issue without posting secrets/exploits if private reporting is unavailable).
 - **Uninstall one program at a time**: Check the location in the uninstall dialog before confirming. Removing the last assistant leaves Node.js and Git in place. Only `PATH` entries exclusive to the selected program are removed.
 
 ## FAQ & Windows Common Issues
 
-**How do I install OpenAI Codex CLI and Claude Code on Windows without WSL or admin rights?**
+**How do I install OpenAI Codex CLI, Claude Code, and Antigravity CLI on Windows without WSL or admin rights?**
 Run `irm https://get.dingjiai.com | iex` in Windows PowerShell or double-click `agent-onboard.exe`. All managed runtimes and CLIs install strictly in user space under `%LOCALAPPDATA%\agent-onboard` and update user-level `HKCU\Environment\Path` only — no WSL and no UAC elevation required.
 
 **How does `agent-onboard` fix the missing Git Bash error for Claude Code on Windows?**
@@ -197,7 +207,7 @@ Saving configuration (GUI Save or `agent-onboard configure`) is **100% offline v
 **Is my API Key safe? Are there built-in commercial relays or telemetry?**
 `agent-onboard` is MIT open-source, completely vendor-neutral, and collects zero telemetry. API keys are stored strictly on your local machine and never uploaded or logged; all downloads enforce 64-hex SHA-256 verification.
 
-**Can I use my official ChatGPT / Claude subscription instead of a third-party API Key?**
+**Can I use my official ChatGPT / Claude / Google Antigravity subscription instead of a third-party API Key?**
 Yes. Codex third-party credentials are physically isolated in `config.toml` without touching `auth.json`. Run `agent-onboard login` (or use the GUI) to snapshot your active API Key into the local private vault and switch to Official OAuth in `<10ms`, and switch back to your saved API Key anytime without re-entering credentials or re-logging in (`--relogin` forces a fresh sign-in after a 3.5s reachability/geo-block preflight).
 
 **Can I remove agent-onboard and keep my assistants?**

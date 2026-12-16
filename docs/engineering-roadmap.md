@@ -374,6 +374,14 @@
 
 **验收与回退**：新环境能按文档复现检查，逐项标注通过、失败或未测。非正式标签不能公开发布或改变正式渠道，签名或校验失败必须阻断。若新 CI 漏检，恢复原有检查并保留新增覆盖；分发验证失败则暂停发布，保留上一个已验证的正式入口，不能降低门禁换取通过。
 
+#### 第九阶段（9A～9D）实施与验证记录（2026-12-16）
+
+- **9A（测试独立性与脆弱源码断言清理 · `15fba59`）**：在剥离宿主 `npm`/`node`/`git`/助手的最小 `PATH` 隔离环境下实跑证实 `internal/engine`、`internal/setup`、`internal/gui`、`internal/selfupdate` 100% 独立通过（所有接管测试已自带临时 `npm.cmd` 替身）；清理 [server_test.go](../internal/gui/server_test.go) 中 4 处锁死内部 JS 函数名/表达式空格/精确按钮计数的脆弱字符串断言（净删 125 行），改以 `/api/inspect` 真实 JSON 契约验证与 `node --check` 嵌入式 JS 语法检验替代，完整保留 `i18n.js` 键对称与英文零汉字扫描及安全/鉴权守卫。
+- **9B（CI 6 平台交叉门禁对齐 · `0ff3261`）**：将 [ci.yml](../.github/workflows/ci.yml) 的 `gofmt`、6 平台 `go vet`（补齐 `linux/arm64` 与 `darwin/amd64`）、6 平台 `CGO_ENABLED=0 go build -trimpath` 交叉编译、`node --check`（`i18n.js` / `app.js`）与 `sh -n scripts/install.sh` 收口到 `ubuntu-latest` 单次执行（消除三 runner 重复轮次），保留三平台原生 `go test -race -count=1 ./...` 与 Windows PS 5.1 / PS 7+ 完整交付测试；同步将 [release.yml](../.github/workflows/release.yml) 前置 `go vet` 升级为 6 平台全覆盖。
+- **9C（对外只发布正式版与发布侧防降级 · `e6c2519`）**：[release.yml](../.github/workflows/release.yml)、[publish-r2.ps1](../scripts/publish-r2.ps1) 与 [build-web.ps1](../scripts/build-web.ps1) 严格仅接受正式版 `vX.Y.Z`（拒绝预发布、构建元数据与非法标签），退役公开 `beta/*` 推送、`-Beta` 模板与 `web/worker.js` `/beta*` 路由（返回 `404`，保留 `Disallow: /beta` 与 `/releases/<ver>/*` 只读归档）；为 `publish-r2.ps1 -Mode promote-channel` 补齐线上 `manifest.json` 发布侧防降级门禁，为 `scripts/install.ps1` 补齐拒绝远端预发布清单拦截，移除 README 徽章 `?include_prereleases`；完整保留 `internal/selfupdate/semver.go` 对历史 `rc`/`beta`/`dev` 用户平滑升正式版的能力与正式版签名/SHA-256 校验。
+- **9D（权威文档与帮助对齐）**：同步 [README.md](../README.md)、[README.zh-CN.md](../README.zh-CN.md)、[HANDOFF.md](../HANDOFF.md)、[AGENTS.md](../AGENTS.md)、`.agents/rules/*.md`、[docs/product-decisions.md](product-decisions.md)、[web/index.template.html](../web/index.template.html) 与 [help.go](../internal/cli/help.go)（补齐 Antigravity CLI、`--target / --agent` 统一、贡献者复现/新增助手/安全上报指引及 `test-delivery.ps1` 运行边界），并为 3 份 2026-12-13 历史审计快照添加顶部归档横幅。
+- **验证与未测项**：全 6 平台 `go vet` + `CGO_ENABLED=0 go build`、`test-delivery.ps1 -CheckStaticOnly`、隔离 mock R2/Web 构建测试、`wave5_closure_test.go`（`worker.js`）、`selfupdate` 与 `gui`/`cli` 隔离测试全部通过。未测项：真实 GitHub Actions 三平台 CI 与正式 Tag 发布演练待推送远端后由 CI 验证；真实 Linux / macOS 终端交互与 Windows 鼠标人工点击闭环见 [HANDOFF.md](../HANDOFF.md) 尾项清单。
+
 ## 三、第一轮：安装与更新决策记录
 
 2026-12-14。以下记录产品选择，不代表基线已经支持。技术实现建议和待确认例外单独标明。
@@ -486,5 +494,5 @@
 
 - **第二、三阶段**：全局升级、全量清理已退出。遵守[测试清场规则](../.agents/rules/testing-hygiene.md)，使用隔离目录或恢复快照，不能为了清场恢复产品里的批量删除。
 - **第五阶段**：[架构规则](../.agents/rules/architecture-decoupling.md)禁止启动模块读写配置或用凭据校验拦截启动。若确有特定助手需要子进程注入，先核对现有传递路径与边界，不放宽为通用配置读取。
-- **第六阶段**：[仓库职责表](../AGENTS.md)仍描述诊断包导出。移除 ZIP 时同步更新职责表、帮助、网站和测试；主动检测、只读体检及日志脱敏仍保留。
+- **第六阶段**：诊断 ZIP 导出已退役；[仓库职责表](../AGENTS.md)、帮助、网站和测试已同步移除，保留体检、`doctor --json`、脱敏日志与主动检测。
 - **全程**：继续遵守[减法规则](../.agents/rules/anti-bloat.md)中的 Engine 字段冻结、测试归属和新增依赖审批。约十个程序包括主程序与依赖，不等于要求扩展到十个助手，更不需要插件框架。

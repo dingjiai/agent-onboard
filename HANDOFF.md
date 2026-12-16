@@ -1,16 +1,10 @@
 # agent-onboard 工程交接
 
-**2026-12-16：第一至第七阶段全部收口并于 `5edb87d` 正式发布 `v0.2.18`（三平台 CI 全绿、Windows 11 沙盒 9/9 自动化闭环与 GUI 抽查通过、GitHub Releases 与 Cloudflare R2 已上线），下一步推进[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)。** 日常开发优先在本地隔离环境快速推进核心事实源与单测回归；真机人工交互与交付脚本在干净可回滚 Windows 沙盒/VM 执行，剩余未完成项见下方清单。
-- **3A（`436150d`）**：确认与执行锁定同一卸载副本（GUI `inventory_id`、CLI 确认前后二次复核、`setup` 锁内快照校验，杜绝误删切换后的副本 B 或假报已消失副本卸载成功）。
-- **3B（`d0e34e1`）**：只卸载 `agent-onboard` 本体（覆盖 `<AppHome>/bin` 已装本体及外部独立运行的单文件 `agent-onboard*.exe`），彻底脱离 `executeFullTeardownLocked` 全量清理与配置还原，解除“仍有托管组件在机”的卸载拦截，严格保留同目录其他文件、外层目录、已装助手与运行依赖、组件 `PATH`、用户配置、`.bak` 备份与 `profiles/*` 账号保险箱。
-
-- **3C（`3399428`）**：退出批量卸载和连带配置还原。`uninstall --all`、卸载的 `--force` 及无明确目标的 `uninstall --yes` 均拒绝；不会从环境变量或仅剩的助手猜目标。最后一个助手卸掉也保留依赖。还原只走独立配置操作。
-
-**验收线**：按[清单](docs/engineering-roadmap.md#第三阶段-windows-vm-集中验收待执行)从干净的 `3399428` 构建，不混入开发线改动。发现缺陷优先复现、修复并同步；影响卸载的后续改动须重测相应场景。2B 旧结果不能替代本轮实测。
+**2026-12-16：主路线图第一至第九阶段（1A～9D）已全部工程收口并完成本地隔离与 Windows 11 沙盒复测。** 当前 `main` 分支在 `v0.2.18`（`5edb87d`）之后已累积第八阶段（8A/8B/8C 性能基线与 13 项沙盒缺陷根治）及第九阶段（9A 测试独立、9B 六平台 CI 矩阵、9C 正式版单渠道收敛、9D 文档对齐）提交，待推送远端触发三平台 CI 并视需打下一正式版 Tag；剩余尾项见下方清单。
 
 新会话可以直接从这句话开始：
 
-> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对工作区和提交状态，继续按[第八阶段](docs/engineering-roadmap.md#8-产品体验与性能)推进：先建立可重复的产品体验与性能基线（8A），再按场景梳理新手卡点（8B），最后一次只改一个经量化的瓶颈（8C）。不在宿主机运行真实卸载或 `scripts/test-delivery.ps1`。
+> 阅读 `HANDOFF.md` 与 `docs/engineering-roadmap.md`，核对 `git status` 和提交状态，对照下方剩余尾项（第二阶段挂账评估项、真机人工交互验收或下一次正式版发布准备）与作者确认下一步。不在宿主机运行真实卸载或完整版 `scripts/test-delivery.ps1`（静态检查 `-CheckStaticOnly` 可在宿主机安全运行）。
 
 ## 开机或换电脑后，先确认拿到了哪一版
 
@@ -45,20 +39,20 @@ git diff --stat HEAD
 | `730edd6` | 第五阶段（5A～5C，独立子代理复审通过）：保存/检测严格隔离回归、还原保险箱失败诚实上报、GUI 无配置平等认证入口、启动消除隐性配置读取与 Antigravity 运行环境注入隔离。 |
 | `a8d5bc0` | 第六阶段（6A～6C，独立子代理复审 + Windows 11 沙盒 9/9 真机实测）：工作区定位下沉 `fsutil`、彻底退役诊断 ZIP、模型审计全鉴权/额度失败短路（8→5 请求）。 |
 | `5edb87d` | 第七阶段（7A～7C + Go 1.23 `gofmt` 修复，`v0.2.18` 正式发布、三平台 CI 全绿）：Windows 平台调用复用 `x/sys` 保留回退、`path_rc.go` 与 `install.sh` 防吞行状态机与原子写回、Linux 交互前台启动与信号/GUI 隔离、消除 `install` 对 `selfupdate` 版本转发并固化不可合并反例。 |
+| `363d2d4`、`5d6252a`、`3a40fa6` | 第八阶段（8A～8C）：宿主机 + Windows 11 沙盒多轮全功能基线，五波次根治 13 项实测缺陷（`GUI_WORKER` 弹窗挂死、`probeAllComponentsOnce` 并发探测提速 ~2x、`npm-cache` 344.9 MiB→0 MiB 清理、Claude Node `>=22` 门槛统一、死代理 `update --check` 6s→37ms、S6 权限封装、429 限流与 Antigravity 下载错误硬化）。 |
+| `15fba59`、`0ff3261`、`e6c2519` + 9D | 第九阶段（9A～9D）：清理 `server_test.go` 脆弱 JS 源码表达式断言并验证无宿主 `npm` 独立单测；CI 补齐 6 平台交叉 `vet`/`build` 并去除三 runner 重复轮次；发布流程与 R2/Worker 收敛为正式版单渠道并补齐 R2 防降级；全面对齐中英文文档、帮助文案与历史审计归档头标。 |
 
-## 本次迭代剩余未完成清单（截至 `v0.2.18` / `5edb87d`）
+## 剩余可选尾项与真机验收清单
 
-换电脑接续时直接从以下三类未完成项选下一步：
+主路线图 1～9 阶段已完成，后续按需从以下两类挑拣推进：
 
-1. **主路线图剩余两个阶段**：
-   - **[第 8 阶段 · 产品体验与性能](docs/engineering-roadmap.md#8-产品体验与性能)**：`8A` 建立可重复基线（冷/热启动、首屏可操作、查新耗时、体积/内存/子进程与退出残留）；`8B` 走全场景梳理中英文新手卡点（干净机、已有安装、依赖过旧、代理/断网、无管理员权限、下载中断、登录/额度失败、卸载重装）；`8C` 一次只改一个经量化的真实瓶颈。
-   - **[第 9 阶段 · 测试、交付与开源维护](docs/engineering-roadmap.md#9-测试交付与开源维护)**：`9A` 替换 `internal/gui/server_test.go` 中锁死 JS 源码表达式的断言并核对无宿主 npm 接管测试；`9B` 补齐 `.github/workflows/ci.yml` 交叉检查对 `linux/arm64` 与 `darwin/amd64` 的缺口并精简重复轮次；`9C` 收窄 `release.yml` / `publish-r2.ps1` 为只对外发布正式版（退役公开 beta/预发布分发，保留旧版识别与防降级）；`9D` 按真实命令全面对齐中英文文档与贡献者复现指南。
-2. **前期刻意挂账的 4 项独立评估（[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)）**：
+1. **前期刻意挂账的 4 项独立评估（[第二阶段后续](docs/engineering-roadmap.md#第二阶段后续)）**：
    - 多版本并存时的 `npm` 实际命令定位核对；
    - 升级已有 Node.js 跨大版本时的界面内轻量提示（不加额外确认弹窗）；
    - 区分「安装依赖」与「运行依赖」（避免原生独立二进制如 `claude` 因 npm 安装门槛被误拦启动）；
    - 各软件安装渠道长期对照（Node / Git / PowerShell / WT / Codex App 及三款助手的官方原生、便携、Store 路线评估）。
-3. **真机与人工交互验收尾项**：
+2. **真机与远端发布尾项**：
+   - **推送远端验证 CI**：推送 `main` 后确认 GitHub Actions 三平台 CI（含新增 6 平台交叉检查、JS/Shell 语法检查及 PS 5.1/7+ 完整交付测试）全绿；
    - **Windows 真实 WebView2 人工点击全闭环**：在干净可回滚 Windows 沙盒/VM 里用鼠标完整跑通「一键安装 → 配置 API Key / 官方登录 → 检测 → 启动助手对话「你好」→ 单独卸载 → 副本漂移拦截与 UAC 取消弹窗」；
    - **真实 Linux / macOS 终端手工实测**：验证第 7 阶段新增的 Linux 前台启动实时按键体验（`Ctrl-C` / `SIGTERM`），以及 macOS 真实 `Terminal.app` 自动化权限（`-1743`）与 `scripts/install.sh` 真机流程。
 
@@ -79,7 +73,7 @@ git diff --stat HEAD
 
 1. **极简反膨胀纪律（最高优先级）**：作者明确要求“项目要干干净净、极简”。每次写完实现提交前必须做一次减法自审，拒绝包装接口、伪通用辅助函数、防御性深拷贝和重复样板代码；`engine.Engine` 字段数（上限 43/39）与 `internal/engine/*_test.go` 文件数（上限 18）严格受 `internal/arch_boundary_test.go` AST 棘轮冻结（只能在现有测试文件内原地修改，新单测下沉到对应子包）。
 2. **3B 已定型的独立单文件卸载语义（方案 A）**：卸载 `self` 时，同时清理 `<AppHome>/bin/agent-onboard[.exe]`（及暂存残留、本体独占 `PATH`）与当前运行的外部独立单文件 `agent-onboard*.exe`（排除 `*.test` / `*.test.exe` 测试运行器），但目录只允许非递归 `os.Remove`（非空自动保留），绝不误删 `Downloads` 或 `bin` 下的同目录其他文件，绝不触碰 `agents/*`、`runtimes/*`、`profiles/*`、用户配置文件、`.bak` 备份与组件 `PATH`，绝不触发配置还原。
-3. **VM 节奏与宿主机红线**：作者决定第三阶段（3A → 3B → 3C）代码开发期间暂不每次进 Windows VM，待 3C 完成后一次性进可回滚 VM 集中实测。**严禁在宿主机运行 `scripts/test-delivery.ps1` 或真实卸载命令**；所有本地 `go test` 必须在隔离的临时 `USERPROFILE` / `HOME` / `LOCALAPPDATA` / `APPDATA` 下运行并在 `finally` 中清零。
+3. **VM 节奏与宿主机红线**：**严禁在宿主机运行真实卸载命令或完整版 `scripts/test-delivery.ps1`**（`scripts/test-delivery.ps1 -CheckStaticOnly` 仅做静态检查，宿主机安全；完整交付套件交由 CI Windows runner 或可丢弃沙盒/VM 执行）；所有本地 `go test` 必须在隔离的临时 `USERPROFILE` / `HOME` / `LOCALAPPDATA` / `APPDATA` 下运行并在 `finally` 中清零。
 4. **第二阶段后续评估项保留不丢**：`npm` 实际命令定位、Node 跨大版本影响提示、安装预检范围收窄评估、各安装渠道长期对照，以及 2B 未测的人工 WebView/TTY 成功安装与 macOS/Linux 实机项，均在 [第二阶段后续](docs/engineering-roadmap.md#第二阶段后续) 独立挂账，不混入 3C。
 
 ## 当前与后续阶段怎么接

@@ -11,11 +11,11 @@ Every change in this repository MUST preserve strict orthogonal separation betwe
    - Windows `.exe` is only the initial desktop target; core logic (catalog, config, profile vault, provider/verify probing, redact) must remain 100% pure cross-platform with zero `golang.org/x/sys/windows` or desktop `os/exec` dependencies.
    - Isolate OS-specific behavior (registry/PATH, Store/Appx, PE version reading, terminal/app launching) behind `*_windows.go` / `*_other.go` / `*_unix.go` platform files; do not scatter `if targetOS == "windows"` across pure business logic.
 2. **Row 1 Brand Tabs = Pure Frontend Grouping**:
-   - Top-row brand tabs (`Codex` / `Claude Code`) are strictly client-side UI filters with zero backend state and zero HTTP requests. All backend operations act on an explicit first-class `target_id`.
+   - Top-row brand tabs (`Codex` / `Claude Code` / `Antigravity`) are strictly client-side UI filters with zero backend state and zero HTTP requests. All backend operations act on an explicit first-class `target_id`.
 3. **Install / Update / Uninstall (Card 1) = Zero User Config Touches & Zero Implicit Self-Copy**:
-   - Installing, updating, or uninstalling runtimes (`node`, `git`, `pwsh`) or CLIs/Apps MUST NEVER read, create, modify, or back up `~/.codex`, `~/.claude`, or `~/.claude.json`.
+   - Installing, updating, or uninstalling runtimes (`node`, `git`, `pwsh`) or CLIs/Apps MUST NEVER read, create, modify, or back up `~/.codex`, `~/.claude`, `~/.claude.json`, or `~/.gemini/antigravity-cli`.
    - NEVER reintroduce `EnsureBaseline` / `ensureAgentBaselineAfterInstall`, Git-to-Claude `settings.json` syncing, or implicit `agent-onboard.exe` self-copy during CLI installs. Self-installation and `PATH` registration belong solely to `scripts/install.ps1` and `selfupdate`.
-   - **Strict Write Authority**: Only explicit user-triggered Card 2 / CLI `configure` / `login` / config-restore actions may write `~/.codex` or `~/.claude` / `~/.claude.json`.
+   - **Strict Write Authority**: Only explicit user-triggered Card 2 / CLI `configure` / `login` / config-restore actions may write `~/.codex`, `~/.claude` / `~/.claude.json`, or `~/.gemini/antigravity-cli`.
 4. **Save Config (Card 2 & CLI `configure`) = 100% Offline Verbatim Write**:
    - Saving configuration MUST NEVER issue HTTP requests, rewrite/complete user URLs (no `/v1` stripping or appending), or block on offline/plaintext HTTP checks.
    - Only trim whitespace and enforce basic non-empty + serialization safety, then back up `.bak`, atomically write config files, and sync the `0600` local profile vault.

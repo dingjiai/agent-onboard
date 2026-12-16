@@ -1,5 +1,8 @@
 # `agent-onboard` 第一性原理与对抗式全仓审计报告（2026-12）
 
+> [!NOTE]
+> **历史归档快照（2026-12-13 · 基线 `5b515e6`）**：本文件仅保留全仓审计原始基线记录，不反映当前代码体量与已收口阶段；现行规范与最新进度请以 [HANDOFF.md](../../HANDOFF.md)、[产品共识](../product-decisions.md) 与 [工程路线图](../engineering-roadmap.md) 为准。
+
 > **审计基线**：HEAD `5b515e6`（`2026-12-07` 至 `2026-12-13` 共 180 次提交）
 > **审计方法**：全仓静态量化分析 + 5 个领域独立深度审计 + 6 份跨组对抗式源码逐行核验（只读，未修改任何代码、测试或脚本）。所有收录的缺陷与重构方案均已对照源码 `file:line`、生产调用链、仓库铁律（`AGENTS.md` / `.agents/rules/*.md`）以及外部权威规范（OpenAI Codex CLI、Anthropic Claude Code、Google Gemini API、`farion1231/cc-switch`）完成二次核实；被证伪或存在破坏风险的建议已单独归入第 6 章，防止误改。
 

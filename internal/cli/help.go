@@ -117,25 +117,25 @@ func printDoctorHelp(w io.Writer) {
 只读检查系统版本、架构、系统代理、环境健康度、系统时间、磁盘空间、软件源连通性、Node.js 以及已支持 AI 助手（Codex CLI/App、Claude Code、Antigravity CLI）状态，不修改任何文件。
 
 选项：
-  --agent <名称>          仅诊断指定助手（不填则诊断全部已支持助手）
-  --json                  以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）`, `Usage: agent-onboard doctor [options]
+  --target / --agent <名称>   仅诊断指定助手（不填则诊断全部已支持助手；支持简写 codex / claude / agy）
+  --json                      以机器可读的 JSON 格式输出诊断报告（不输出额外提示文本）`, `Usage: agent-onboard doctor [options]
 
 Read-only check of OS version, architecture, system proxy, environment health, system clock, disk space, mirror connectivity, Node.js, and supported AI assistants (Codex CLI/App, Claude Code, Antigravity CLI) without modifying any files.
 
 Options:
-  --agent <name>          Diagnose only the specified assistant (diagnoses all supported assistants if omitted)
-  --json                  Output the diagnostic report in machine-readable JSON format (no extra prompt text)`))
+  --target / --agent <name>   Diagnose only the specified assistant (diagnoses all supported assistants if omitted; shorthand: codex / claude / agy)
+  --json                      Output the diagnostic report in machine-readable JSON format (no extra prompt text)`))
 }
 
 func printInstallHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard install [选项]
 
-自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex 或 ~/.claude（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
+自动并发竞速优选高速源，按目标配方安装或升级必装依赖（便携版 Node.js LTS）与目标主程序；仅修改当前用户级目录与 PATH，绝不读写 ~/.codex、~/.claude 或 ~/.gemini/antigravity-cli（推荐依赖 git / pwsh / wt 可在工作台按需单独安装）。
 
 选项：
   --target / --agent <名称>   指定目标：codex-cli（默认）、codex-app、claude-cli 或 antigravity-cli（支持简写 codex / claude / agy）`, `Usage: agent-onboard install [options]
 
-Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex or ~/.claude (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
+Automatically race fast mirrors to install or upgrade required dependencies (portable Node.js LTS) and the selected target — modifying only user-level directories and PATH without touching ~/.codex, ~/.claude, or ~/.gemini/antigravity-cli (recommended dependencies git / pwsh / wt can be installed on demand via the GUI workbench).
 
 Options:
   --target / --agent <name>   Target: codex-cli (default), codex-app, claude-cli, or antigravity-cli (shorthand: codex / claude / agy)`))
@@ -147,24 +147,24 @@ func printConfigureHelp(w io.Writer) {
 离线原样写入或还原指定 AI 助手的接入参数（零网络请求、不改写 URL，写前自动备份原配置）。
 
 选项：
-  --agent <名称>         指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
-  --base-url <URL>       指定 API 接口地址（原样写入）
-  --model <ID>           指定默认模型（可留空）
-  --auth-mode <模式>     Claude 鉴权头模式：x_api_key（默认）或 bearer
-  --restore              还原首次写入前的配置备份
-  --force                配合 --restore 使用，忽略手动修改校验强制还原
-  --yes                  跳过交互确认（脚本无交互运行时必需）`, `Usage: agent-onboard configure [options]
+  --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
+  --base-url <URL>            指定 API 接口地址（原样写入）
+  --model <ID>                指定默认模型（可留空）
+  --auth-mode <模式>          Claude 鉴权头模式：x_api_key（默认）或 bearer
+  --restore                   还原首次写入前的配置备份
+  --force                     配合 --restore 使用，忽略手动修改校验强制还原
+  --yes                       跳过交互确认（脚本无交互运行时必需）`, `Usage: agent-onboard configure [options]
 
 Write or restore connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting, automatic backup before writing).
 
 Options:
-  --agent <name>         Target assistant: codex (default), claude, or antigravity (shorthand: agy)
-  --base-url <URL>       Specify the API base URL (written verbatim)
-  --model <ID>           Specify the default model (optional)
-  --auth-mode <mode>     Claude auth header mode: x_api_key (default) or bearer
-  --restore              Restore the configuration backup from before the first write
-  --force                Use with --restore to bypass manual-edit check and force restore
-  --yes                  Skip interactive confirmation (required for non-interactive scripts)`))
+  --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
+  --base-url <URL>            Specify the API base URL (written verbatim)
+  --model <ID>                Specify the default model (optional)
+  --auth-mode <mode>          Claude auth header mode: x_api_key (default) or bearer
+  --restore                   Restore the configuration backup from before the first write
+  --force                     Use with --restore to bypass manual-edit check and force restore
+  --yes                       Skip interactive confirmation (required for non-interactive scripts)`))
 }
 
 func printVerifyHelp(w io.Writer) {
@@ -174,11 +174,11 @@ func printVerifyHelp(w io.Writer) {
 不传 --base-url 时自动读取当前助手已保存配置；传入 --base-url 时按临时配置做纯内存检测。
 
 选项：
-  --agent <名称>         指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
-  --base-url <URL>       指定临时待测接口地址（纯内存检测，不写入本地文件）
-  --model <ID>           指定待测模型（留空自动挑选）
-  --auth-mode <模式>     Claude 鉴权头偏好：x_api_key（默认）或 bearer
-  --allow-insecure-http  允许公网明文 http:// 接口地址进行检测
+  --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
+  --base-url <URL>            指定临时待测接口地址（纯内存检测，不写入本地文件）
+  --model <ID>                指定待测模型（留空自动挑选）
+  --auth-mode <模式>          Claude 鉴权头偏好：x_api_key（默认）或 bearer
+  --allow-insecure-http       允许公网明文 http:// 接口地址进行检测
 
 安全：禁止通过命令行参数传入 API Key；临时检测请通过环境变量 AGENT_ONBOARD_API_KEY 或交互无回显输入提供密钥。`, `Usage: agent-onboard verify [options]
 
@@ -186,11 +186,11 @@ Run an in-memory two-stage connectivity check (gateway/auth/model list + minimal
 Without --base-url, reads the current assistant's saved config; with --base-url, tests the temporary config in memory.
 
 Options:
-  --agent <name>         Target assistant: codex (default), claude, or antigravity (shorthand: agy)
-  --base-url <URL>       Specify a temporary API URL to test (in-memory only; does not write local files)
-  --model <ID>           Specify the model to test (auto-selected if omitted)
-  --auth-mode <mode>     Claude auth header hint: x_api_key (default) or bearer
-  --allow-insecure-http  Allow testing public plaintext http:// API URLs
+  --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
+  --base-url <URL>            Specify a temporary API URL to test (in-memory only; does not write local files)
+  --model <ID>                Specify the model to test (auto-selected if omitted)
+  --auth-mode <mode>          Claude auth header hint: x_api_key (default) or bearer
+  --allow-insecure-http       Allow testing public plaintext http:// API URLs
 
 Security: Passing API Keys via CLI flags is forbidden; for temporary checks, provide the key via AGENT_ONBOARD_API_KEY or hidden interactive input.`))
 }
@@ -251,13 +251,13 @@ Options:
 func printLoginHelp(w io.Writer) {
 	fmt.Fprintln(w, i18n.T(`用法：agent-onboard login [选项]
 若本机已存在官方 OAuth 凭证则 <10ms 秒切回官方账号（原 API Key 自动快照进保险箱）；否则经 3.5s 连通性/地区检测后启动官方 OAuth 登录：
-  --agent <名称>     目标助手：codex / codex-app / claude / antigravity（简写 agy）
-  --relogin          忽略本地已有官方凭证，强制重新登录或切换官方账号
-  --device-auth      Codex 设备码登录（codex login --device-auth）
-  --prepare-only     仅备份并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
+  --target / --agent <名称>   目标助手：codex / codex-app / claude / antigravity（简写 agy）
+  --relogin                   忽略本地已有官方凭证，强制重新登录或切换官方账号
+  --device-auth               Codex 设备码登录（codex login --device-auth）
+  --prepare-only              仅备份并清理第三方路由配置，不拉起登录进程`, `Usage: agent-onboard login [options]
 Switches back to an existing local official OAuth session in <10ms (saving any active API Key to the local vault), or checks reachability/region (3.5s) and launches official OAuth login:
-  --agent <name>     Target assistant: codex / codex-app / claude / antigravity (shorthand: agy)
-  --relogin          Ignore existing local OAuth session and force a fresh official login
-  --device-auth      Use device-code auth for Codex (codex login --device-auth)
-  --prepare-only     Only back up and clear third-party routing without launching login`))
+  --target / --agent <name>   Target assistant: codex / codex-app / claude / antigravity (shorthand: agy)
+  --relogin                   Ignore existing local OAuth session and force a fresh official login
+  --device-auth               Use device-code auth for Codex (codex login --device-auth)
+  --prepare-only              Only back up and clear third-party routing without launching login`))
 }
