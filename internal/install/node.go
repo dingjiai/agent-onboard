@@ -240,10 +240,11 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 	out, err := runBoundedVersionProbe(ctx, n.Runner, nodeVersionProbeTimeout, stageNodeExe, []string{"-v"}, []string{"NODE_OPTIONS="})
 	if err != nil {
 		_ = fsutil.RemoveStrictDescendant(paths.appHome, paths.stageDir)
+		trimmedOut := strings.TrimSpace(out)
 		return &ui.UserError{
 			Title: i18n.T("Node.js 安装后自检未通过", "Node.js post-install self-check failed"),
-			Cause: i18n.Tf("执行 %s -v 失败：%v（%s）", "Failed to run %s -v: %v (%s)", stageNodeExe, err, strings.TrimSpace(out)),
-			Fix:   []string{i18n.T("请检查是否有安全软件拦截了新解压的 Node.js 可执行文件。", "Check whether security software blocked the newly extracted Node.js binary.")},
+			Cause: i18n.Tf("执行 %s -v 失败：%v（%s）", "Failed to run %s -v: %v (%s)", stageNodeExe, err, trimmedOut),
+			Fix:   nodeSelfCheckFixHints(spec.goos, trimmedOut),
 			Err:   err,
 		}
 	}
@@ -480,4 +481,25 @@ func fetchText(ctx context.Context, client *http.Client, targetURL string) (stri
 		return "", err
 	}
 	return string(body), nil
+}
+
+func nodeSelfCheckFixHints(goos, stderrOut string) []string {
+	low := strings.ToLower(stderrOut)
+	if goos == "linux" && strings.Contains(low, "libatomic.so") {
+		return []string{
+			i18n.T(
+				"极简 Linux 系统缺少 Node.js 所需的共享库 libatomic.so.1，请先安装对应系统包后重试（Debian/Ubuntu：sudo apt-get install -y libatomic1；RHEL/Fedora：sudo dnf install -y libatomic；Alpine：apk add libatomic）。",
+				"This minimal Linux system is missing libatomic.so.1 required by Node.js. Install it first and retry (Debian/Ubuntu: sudo apt-get install -y libatomic1; RHEL/Fedora: sudo dnf install -y libatomic; Alpine: apk add libatomic).",
+			),
+		}
+	}
+	if goos == "linux" && strings.Contains(low, "error while loading shared libraries") {
+		return []string{
+			i18n.T(
+				"当前 Linux 系统缺少 Node.js 所需的动态共享库，请按上方报错安装对应的系统运行库包后重试。",
+				"This Linux system is missing a shared library required by Node.js. Install the missing system runtime package shown above and retry.",
+			),
+		}
+	}
+	return []string{i18n.T("请检查是否有安全软件拦截了新解压的 Node.js 可执行文件。", "Check whether security software blocked the newly extracted Node.js binary.")}
 }

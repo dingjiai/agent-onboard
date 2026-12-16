@@ -264,7 +264,7 @@ function Invoke-WslSuite {
         $ErrorActionPreference = $prevEap
         if ($dockerUp) {
             Write-Host "  No non-Docker WSL distro found; running Linux suite in disposable Docker ubuntu:24.04 container..."
-            $cmd = 'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bash ca-certificates curl python3 tar gzip >/dev/null && bash /bench-in/scripts/w1-wsl-linux.sh /bench-in /repo-ro /bench-out ' + $Profile
+            $cmd = 'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bash ca-certificates curl libatomic1 python3 tar gzip >/dev/null && bash /bench-in/scripts/w1-wsl-linux.sh /bench-in /repo-ro /bench-out ' + $Profile
             & docker.exe run --rm `
                 -v "${payloadDir}:/bench-in:ro" `
                 -v "${repoRoot}:/repo-ro:ro" `

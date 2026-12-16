@@ -246,7 +246,7 @@ fake_bin = os.path.join(root, "pty-bin")
 os.makedirs(fake_bin, exist_ok=True)
 fake_codex = os.path.join(fake_bin, "codex")
 with open(fake_codex, "w") as f:
-    f.write("#!/bin/sh\necho READY_PTY\nsleep 15\n")
+    f.write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.1.0\"; exit 0; fi\necho READY_PTY\nsleep 15\n")
 os.chmod(fake_codex, 0o755)
 fake_node = os.path.join(fake_bin, "node")
 with open(fake_node, "w") as f:
@@ -254,9 +254,13 @@ with open(fake_node, "w") as f:
 os.chmod(fake_node, 0o755)
 
 env = os.environ.copy()
+pty_home = os.path.join(root, "pty-home")
+os.makedirs(os.path.join(pty_home, ".config"), exist_ok=True)
+env["HOME"] = pty_home
+env["XDG_CONFIG_HOME"] = os.path.join(pty_home, ".config")
 env["PATH"] = fake_bin + ":" + env.get("PATH", "")
 master, slave = pty.openpty()
-p = subprocess.Popen([exe, "workspace", "--target", "codex-cli"], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
+p = subprocess.Popen([exe, "workspace", "--target", "codex-cli"], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True)
 os.close(slave)
 buf = b""
 deadline = time.time() + 10

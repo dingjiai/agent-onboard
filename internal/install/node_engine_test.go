@@ -277,3 +277,18 @@ func TestNodeArchiveSpecAndBinPathsAcrossPlatforms(t *testing.T) {
 		t.Fatalf("4-part Windows version is not valid npm range and must fail-open (true, false), got (%v, %v)", matched, ok)
 	}
 }
+
+func TestNodeSelfCheckFixHints(t *testing.T) {
+	hints := nodeSelfCheckFixHints("linux", "node: error while loading shared libraries: libatomic.so.1: cannot open shared object file")
+	if len(hints) == 0 || !strings.Contains(hints[0], "libatomic1") {
+		t.Fatalf("expected libatomic1 install hint on Linux, got %v", hints)
+	}
+	gen := nodeSelfCheckFixHints("linux", "node: error while loading shared libraries: libstdc++.so.6: cannot open")
+	if len(gen) == 0 || strings.Contains(gen[0], "security software") || strings.Contains(gen[0], "安全软件") {
+		t.Fatalf("expected shared-library hint instead of AV hint on Linux, got %v", gen)
+	}
+	win := nodeSelfCheckFixHints("windows", "access denied")
+	if len(win) == 0 || (!strings.Contains(win[0], "security software") && !strings.Contains(win[0], "安全软件")) {
+		t.Fatalf("expected security software hint on Windows, got %v", win)
+	}
+}
