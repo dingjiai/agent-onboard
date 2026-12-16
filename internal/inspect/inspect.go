@@ -1017,19 +1017,27 @@ func FormatTargetDepsSummary(deps []ComponentDepStatus, rich bool) string {
 	}
 	parts := make([]string, 0, len(deps))
 	for _, d := range deps {
-		icon := i18n.T("[未装]", "[Missing]")
-		if rich {
-			icon = "○"
-		}
-		if d.MeetsMin && !d.UpdateAvailable {
+		var icon string
+		switch {
+		case d.MeetsMin && !d.UpdateAvailable:
 			icon = i18n.T("[就绪]", "[Ready]")
 			if rich {
 				icon = "✓"
 			}
-		} else if d.Installed {
+		case d.MeetsMin && d.UpdateAvailable:
 			icon = i18n.T("[可升]", "[Update]")
 			if rich {
+				icon = "↑"
+			}
+		case d.Installed:
+			icon = i18n.T("[过旧]", "[Outdated]")
+			if rich {
 				icon = "⚠"
+			}
+		default:
+			icon = i18n.T("[未装]", "[Missing]")
+			if rich {
+				icon = "○"
 			}
 		}
 		detail := strings.TrimSpace(d.Version)

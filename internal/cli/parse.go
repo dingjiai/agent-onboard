@@ -195,10 +195,13 @@ var subcmdSpecs = map[string]subcmdSpec{
 	},
 }
 
-func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, spec subcmdSpec) (Invocation, error) {
-	inv := Invocation{Command: spec.kind, EnableDiagLog: spec.diagOnErr}
+func parseWithSpec(name, leadingAgent, leadingTarget string, forceCLI bool, flagArgs []string, spec subcmdSpec) (Invocation, error) {
+	inv := Invocation{Command: spec.kind, ForceCLI: forceCLI, EnableDiagLog: spec.diagOnErr}
 	var agentFlag agentFlagValue
 	showHelp, err := runSubcommandFlagSet(name, flagArgs, spec.excess, func(fs *flag.FlagSet) {
+		if name != "gui" {
+			fs.BoolVar(&inv.ForceCLI, "cli", forceCLI, "")
+		}
 		if !spec.noAgent {
 			fs.Var(&agentFlag, "agent", "")
 			if name != "uninstall" {
@@ -221,6 +224,9 @@ func parseWithSpec(name, leadingAgent, leadingTarget string, flagArgs []string, 
 			cmd, topic = spec.kind, spec.kind
 		}
 		return helpInvocation(cmd, topic), nil
+	}
+	if spec.kind == CommandGUI && forceCLI {
+		return errInvocation(spec.kind, spec.diagOnErr), flagError(name, errors.New(i18n.T("gui 命令不支持 --cli 参数", "command gui does not support the --cli option")))
 	}
 	if !spec.noAgent {
 		if name == "uninstall" {
@@ -331,7 +337,7 @@ func Parse(args []string) (Invocation, error) {
 	}
 
 	if spec, ok := subcmdSpecs[first]; ok {
-		return parseWithSpec(first, leadingAgent, leadingTarget, rest[1:], spec)
+		return parseWithSpec(first, leadingAgent, leadingTarget, forceCLI, rest[1:], spec)
 	}
 	if strings.HasPrefix(first, "-") {
 		return errInvocation("", true), flagError("agent-onboard", errors.New(i18n.T("顶层命令不接受配置参数，请先指定子命令（如 configure / install / verify）", "root command does not accept subcommand flags; specify a subcommand such as configure, install, or verify")))

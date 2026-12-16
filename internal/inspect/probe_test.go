@@ -513,3 +513,25 @@ func TestCollectInstallPreflightScopedAndSkipsConfigs(t *testing.T) {
 		t.Fatalf("RunInstallPreflight with unwritable AppHome err = %v, want ExitEnvBlocked", err)
 	}
 }
+
+func TestFormatTargetDepsSummaryIcons(t *testing.T) {
+	deps := []ComponentDepStatus{
+		{Name: "Ready", Installed: true, MeetsMin: true, UpdateAvailable: false, Version: "22.14.0"},
+		{Name: "Updatable", Installed: true, MeetsMin: true, UpdateAvailable: true, Version: "18.20.4"},
+		{Name: "TooOld", Installed: true, MeetsMin: false, UpdateAvailable: true, Version: "16.20.2"},
+		{Name: "Missing", Installed: false, MeetsMin: false},
+	}
+
+	rich := FormatTargetDepsSummary(deps, true)
+	for _, want := range []string{"✓ Ready 22.14.0", "↑ Updatable 18.20.4", "⚠ TooOld 16.20.2", "○ Missing"} {
+		if !strings.Contains(rich, want) {
+			t.Fatalf("rich summary = %q, missing %q", rich, want)
+		}
+	}
+	plain := FormatTargetDepsSummary(deps, false)
+	for _, want := range []string{"[就绪] Ready 22.14.0", "[可升] Updatable 18.20.4", "[过旧] TooOld 16.20.2", "[未装] Missing"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("plain summary = %q, missing %q", plain, want)
+		}
+	}
+}

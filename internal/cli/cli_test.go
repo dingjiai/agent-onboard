@@ -1339,10 +1339,24 @@ func TestBatch3CLISymmetryHelpVersionLogin(t *testing.T) {
 		t.Fatal("expected conflicting --agent and --target on uninstall to fail")
 	}
 
-	// 7. Consecutive leading `--cli --cli` strips cleanly; non-leading `--cli` is preserved as flag value.
+	// 7. Consecutive leading `--cli --cli` strips cleanly; trailing `--cli` works on CLI subcommands,
+	// rejects `gui`, and is preserved when passed as another flag's value.
 	invCLI, err := Parse([]string{"--cli", "--cli"})
 	if err != nil || invCLI.Command != CommandDefault || !invCLI.ForceCLI {
 		t.Fatalf("expected `--cli --cli` -> CommandDefault with ForceCLI=true, got inv=%+v err=%v", invCLI, err)
+	}
+	invDocCLI, err := Parse([]string{"doctor", "--agent", "codex", "--cli", "--json"})
+	if err != nil || invDocCLI.Command != CommandDoctor || !invDocCLI.ForceCLI || invDocCLI.Doctor.Agent != "codex" || !invDocCLI.Doctor.JSON {
+		t.Fatalf("expected `doctor --agent codex --cli --json` to succeed, got inv=%+v err=%v", invDocCLI, err)
+	}
+	invLeadDocCLI, err := Parse([]string{"--cli", "doctor"})
+	if err != nil || invLeadDocCLI.Command != CommandDoctor || !invLeadDocCLI.ForceCLI {
+		t.Fatalf("expected `--cli doctor` to succeed with ForceCLI=true, got inv=%+v err=%v", invLeadDocCLI, err)
+	}
+	for _, bad := range [][]string{{"gui", "--cli"}, {"--cli", "gui"}} {
+		if _, err := Parse(bad); err == nil {
+			t.Fatalf("expected %v to be rejected", bad)
+		}
 	}
 	invCfgCLI, err := Parse([]string{"configure", "--model", "--cli"})
 	if err != nil || invCfgCLI.Command != CommandConfigure || invCfgCLI.ForceCLI || invCfgCLI.Configure.Model != "--cli" {
