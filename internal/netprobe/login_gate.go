@@ -236,13 +236,13 @@ func summarizeOfficialProxy(cfg netutil.ProxyConfig) OfficialProxySummary {
 		if safePAC != "" {
 			return OfficialProxySummary{
 				Mode:    mode,
-				Label:   i18n.Tf("未启用系统代理（检测到 PAC：%s；使用系统默认网络 / TUN）", "No system proxy (PAC detected: %s; using system network / TUN)", safePAC),
+				Label:   i18n.Tf("未启用系统代理（检测到 PAC：%s；使用系统默认网络 或 TUN）", "No system proxy (PAC detected: %s; using system network or TUN)", safePAC),
 				Address: safePAC,
 			}
 		}
 		return OfficialProxySummary{
 			Mode:  mode,
-			Label: i18n.T("未启用系统代理（使用系统默认网络 / TUN）", "No system proxy (using system network / TUN)"),
+			Label: i18n.T("未启用系统代理（使用系统默认网络 或 TUN）", "No system proxy (using system network or TUN)"),
 		}
 	}
 }

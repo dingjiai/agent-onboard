@@ -856,7 +856,7 @@
 
   const NET_SCOPE_ROWS = [
     { scope: 'codex', label: 'OpenAI (Codex)' },
-    { scope: 'claude-cli', label: 'Claude' },
+    { scope: 'claude-cli', label: 'Anthropic (Claude)' },
     { scope: 'antigravity-cli', label: 'Google (Antigravity)' },
   ];
 
