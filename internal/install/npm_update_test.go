@@ -94,8 +94,8 @@ func TestNpmPackageInstallerInstallVersionUsesCacheAndPinnedSpec(t *testing.T) {
 	if !strings.Contains(joined, "@openai/codex@0.175.0") {
 		t.Fatalf("expected pinned package spec @openai/codex@0.175.0 in args: %v", gotArgs)
 	}
-	if !strings.Contains(joined, "--prefix "+installDir) {
-		t.Fatalf("expected --prefix %s in args: %v", installDir, gotArgs)
+	if !strings.Contains(joined, "--prefix "+installDir+".staging") {
+		t.Fatalf("expected --prefix %s.staging in args: %v", installDir, gotArgs)
 	}
 	wantCache := "npm_config_cache=" + filepath.Join(appHome, "cache", "npm-cache")
 	foundCache := false

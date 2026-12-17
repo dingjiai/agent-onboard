@@ -52,7 +52,11 @@ export XDG_DATA_HOME="$HOME/.local/share"
 export XDG_CACHE_HOME="$HOME/.cache"
 export AGENT_ONBOARD_CLI="1"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-# Strip Windows interop /mnt/<drive>/... PATH entries so host Windows CLIs never pollute WSL tests.
+# Build an isolated sysbin directory containing ONLY allowlisted POSIX/system tools
+# (excluding Windows /mnt/<drive> interop, host /usr/bin/node, npm, npx, and host CLIs)
+# so managed Node.js and CLI install/uninstall paths are exercised cleanly.
+SYSBIN_DIR="$ISOLATED_ROOT/sysbin"
+mkdir -p "$SYSBIN_DIR"
 CLEAN_PATH=""
 IFS=':' read -r -a _path_parts <<< "$PATH"
 for _p in "${_path_parts[@]}"; do
@@ -61,7 +65,18 @@ for _p in "${_path_parts[@]}"; do
   esac
   CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$_p"
 done
-export PATH="${CLEAN_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+_probe_path="${CLEAN_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+for _tool in \
+  bash sh tar gzip gunzip xz curl python3 grep awk sed mktemp chmod rm cp mv mkdir cat \
+  find sort sha256sum du date sleep env kill seq dirname basename uname readlink tr \
+  head tail wc ln which id ps cut tee true false test '[' printf timeout stty realpath \
+  touch stat ls df pwd whoami hostname xargs mkfifo tput clear getconf; do
+  _resolved="$(PATH="$_probe_path" type -P "$_tool" 2>/dev/null || true)"
+  if [ -n "$_resolved" ] && [ -x "$_resolved" ]; then
+    ln -sf "$_resolved" "$SYSBIN_DIR/$_tool"
+  fi
+done
+export PATH="$SYSBIN_DIR"
 BASE_PATH="$PATH"
 
 now_ms() {
@@ -80,7 +95,7 @@ json_escape() {
 
 config_fingerprint() {
   local out=""
-  for p in "$HOME/.codex" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.gemini/antigravity-cli"; do
+  for p in "$HOME/.codex" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/config"; do
     if [ -e "$p" ]; then
       out+="$(find "$p" -type f ! -path '*/.codex/tmp/*' -exec sha256sum {} + 2>/dev/null | sort)"
     fi
@@ -197,6 +212,7 @@ run_case "wsl-cli-version" "cli-guard" "" "" "direct" 1 1 1 "$EXE" version
 run_case "wsl-cli-reject-secret-k" "cli-guard" "" "" "direct" 1 1 0 "$EXE" configure --agent codex -k "$SECRET_CODEX"
 run_case "wsl-cli-reject-all-uninstall" "cli-guard" "" "" "direct" 1 1 0 "$EXE" uninstall --all --yes
 run_case "wsl-cli-reject-restore" "cli-guard" "" "" "direct" 1 1 0 "$EXE" configure --target codex-cli --restore --yes
+run_case "wsl-cli-reject-workspace" "cli-guard" "" "" "direct" 1 1 0 "$EXE" workspace --target codex-cli
 run_case "wsl-doctor-clean-json" "inspect" "" "" "direct" 1 1 1 "$EXE" doctor --json
 
 # 3. Install all 3 Linux targets (assert ZERO user config writes!)
@@ -243,72 +259,80 @@ else
   record_result "wsl-rc-custom-export-preserved" "wsl" 1 "dirty-system" "bashrc" "" "direct" "FAIL" 1 1 "custom export corrupted!" "missing export in .bashrc" "" "true"
 fi
 
-# 8. Linux Foreground Interactive PTY Launch test (workspace + SIGINT / SIGTERM)
+# 8. Linux Interactive Citizen-Menu PTY test (zero-arg TTY render + clean quit + zero config write)
 if command -v python3 >/dev/null 2>&1; then
+  fp_pty_before="$(config_fingerprint)"
   t0="$(now_ms)"
   set +e
   python3 - "$EXE" "$ISOLATED_ROOT" <<'PYEOF' >"$ISOLATED_ROOT/pty.log" 2>&1
-import os, pty, select, signal, subprocess, sys, time
+import os, pty, select, subprocess, sys, time
 exe = sys.argv[1]
 root = sys.argv[2]
-# Create a fake codex binary that waits for SIGINT so we test foreground TTY forwarding cleanly
-fake_bin = os.path.join(root, "pty-bin")
-os.makedirs(fake_bin, exist_ok=True)
-fake_codex = os.path.join(fake_bin, "codex")
-with open(fake_codex, "w") as f:
-    f.write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.1.0\"; exit 0; fi\necho READY_PTY\nsleep 15\n")
-os.chmod(fake_codex, 0o755)
-fake_node = os.path.join(fake_bin, "node")
-with open(fake_node, "w") as f:
-    f.write("#!/bin/sh\necho v22.12.0\n")
-os.chmod(fake_node, 0o755)
 
 env = os.environ.copy()
 pty_home = os.path.join(root, "pty-home")
 os.makedirs(os.path.join(pty_home, ".config"), exist_ok=True)
 env["HOME"] = pty_home
 env["XDG_CONFIG_HOME"] = os.path.join(pty_home, ".config")
-env["PATH"] = fake_bin + ":" + env.get("PATH", "")
+env["AGENT_ONBOARD_CLI"] = "1"
 master, slave = pty.openpty()
-p = subprocess.Popen([exe, "workspace", "--target", "codex-cli"], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True)
+p = subprocess.Popen([exe], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True)
 os.close(slave)
 buf = b""
-deadline = time.time() + 10
+menu_ready = False
+deadline = time.time() + 15
 while time.time() < deadline:
     r, _, _ = select.select([master], [], [], 0.2)
     if r:
         try:
             chunk = os.read(master, 4096)
-            if not chunk: break
+            if not chunk:
+                break
             buf += chunk
-            if b"READY_PTY" in buf:
-                # Send Ctrl-C (\x03) over PTY
-                os.write(master, b"\x03")
+            if b"Select [0-" in buf or "请选择 [0-".encode("utf-8") in buf:
+                menu_ready = True
+                os.write(master, b"0\n")
                 break
         except OSError:
             break
     if p.poll() is not None:
         break
+if not menu_ready and p.poll() is None:
+    os.write(master, b"\x03")
 try:
-    p.wait(timeout=5)
+    exit_code = p.wait(timeout=5)
 except subprocess.TimeoutExpired:
     p.terminate()
-    p.wait(timeout=5)
+    exit_code = p.wait(timeout=5)
+while True:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if not r:
+        break
+    try:
+        chunk = os.read(master, 4096)
+        if not chunk:
+            break
+        buf += chunk
+    except OSError:
+        break
 os.close(master)
+print("PTY_EXIT:", exit_code)
 print("PTY_OUTPUT:", buf.decode("utf-8", "replace"))
-sys.exit(0 if b"READY_PTY" in buf else 1)
+cfg_touched = any(os.path.exists(os.path.join(pty_home, rel)) for rel in (".codex", ".claude", ".claude.json", ".gemini"))
+sys.exit(0 if (menu_ready and exit_code == 0 and not cfg_touched) else 1)
 PYEOF
   rc=$?
   set -e
   t1="$(now_ms)"
-  if [ "$rc" -eq 0 ]; then
-    record_result "wsl-pty-foreground-launch-sigint" "wsl" 1 "linux-pty" "codex-cli" "" "direct" "PASS" $((t1-t0)) 0 "PTY foreground launch + Ctrl-C clean exit" "" "" "true"
+  fp_pty_after="$(config_fingerprint)"
+  if [ "$rc" -eq 0 ] && [ "$fp_pty_before" = "$fp_pty_after" ]; then
+    record_result "wsl-pty-interactive-menu-quit" "wsl" 1 "linux-pty" "menu" "" "direct" "PASS" $((t1-t0)) 0 "PTY citizen menu render + clean exit (zero config write)" "" "" "true"
   else
-    cp "$ISOLATED_ROOT/pty.log" "$ARTIFACTS_DIR/wsl-pty-foreground-launch-sigint.log"
-    record_result "wsl-pty-foreground-launch-sigint" "wsl" 1 "linux-pty" "codex-cli" "" "direct" "FAIL" $((t1-t0)) "$rc" "PTY test failed" "exit=$rc" "$ARTIFACTS_DIR/wsl-pty-foreground-launch-sigint.log" "true"
+    cp "$ISOLATED_ROOT/pty.log" "$ARTIFACTS_DIR/wsl-pty-interactive-menu-quit.log"
+    record_result "wsl-pty-interactive-menu-quit" "wsl" 1 "linux-pty" "menu" "" "direct" "FAIL" $((t1-t0)) "$rc" "PTY menu test failed" "exit=$rc" "$ARTIFACTS_DIR/wsl-pty-interactive-menu-quit.log" "true"
   fi
 else
-  record_result "wsl-pty-foreground-launch-sigint" "wsl" 1 "linux-pty" "codex-cli" "" "direct" "SKIP" 0 0 "python3 not available in WSL" "" "" "true"
+  record_result "wsl-pty-interactive-menu-quit" "wsl" 1 "linux-pty" "menu" "" "direct" "SKIP" 0 0 "python3 not available in WSL" "" "" "true"
 fi
 
 # 9. Single-mirror isolation on Linux via fault-proxy (zero sudo needed!)
@@ -368,10 +392,10 @@ PROXY_PID=""
 run_case "wsl-deadproxy-update-check" "network-proxy" "self" "" "dead-proxy-refused" 1 1 0 \
   env HTTP_PROXY="http://127.0.0.1:17890" HTTPS_PROXY="http://127.0.0.1:17890" "$EXE" update --check
 
+reset_app_state 0
 start_proxy 18912 -latency-ms 500 -throttle-kbps 400 -drop-first-kb 512 -drop-count 1
-"$EXE" uninstall --target antigravity-cli --yes >/dev/null 2>&1 || true
-run_case "wsl-flaky-drop-install-agy" "network-flaky" "antigravity-cli" "google-cloudrun" "latency500ms-drop1" 1 1 1 \
-  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" "$EXE" install --target antigravity-cli
+run_case "wsl-flaky-drop-install-node" "network-flaky" "node" "domestic-race" "latency500ms-drop1" 1 1 1 \
+  env HTTP_PROXY="http://127.0.0.1:18912" HTTPS_PROXY="http://127.0.0.1:18912" "$EXE" install --target node
 [ -n "$PROXY_PID" ] && kill "$PROXY_PID" 2>/dev/null || true
 PROXY_PID=""
 
@@ -401,12 +425,12 @@ run_case "wsl-chinese-space-path-doctor" "dirty-system" "" "" "direct" 1 1 1 "$C
 # 12. Multi-round Linux lifecycle soak
 for round in $(seq 1 "$SOAK_ROUNDS"); do
   reset_app_state 0
-  run_case "wsl-soak-r${round}-install-uninstall" "soak" "codex+agy" "all-open-race" "direct" "$round" 1 1 bash -c '
+  run_case "wsl-soak-r${round}-install-uninstall" "soak" "codex+claude" "all-open-race" "direct" "$round" 1 1 bash -c '
     set -e
     "$1" install --target codex-cli
-    "$1" install --target antigravity-cli
+    "$1" install --target claude-cli
     "$1" uninstall --target codex-cli --yes
-    "$1" uninstall --target antigravity-cli --yes
+    "$1" uninstall --target claude-cli --yes
     if [ -d "$HOME/.config/agent-onboard/runtimes/node" ]; then
       "$1" uninstall --target node --yes
     fi

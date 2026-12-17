@@ -247,6 +247,12 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		calls = append(calls, append([]string{name}, args...))
 		if len(args) > 0 && (args[0] == npmCliJS || args[0] == "install") {
 			prefix := agent.ManagedInstallDir(appHome, ManagedSubdir)
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--prefix" {
+					prefix = args[i+1]
+					break
+				}
+			}
 			binDir := prefix
 			if runtime.GOOS != "windows" {
 				binDir = filepath.Join(prefix, "bin")
@@ -281,8 +287,8 @@ func TestClaudeAdapterInstallDelegatesToNpmPackageInstaller(t *testing.T) {
 		t.Fatalf("npm package: catalog %q, adapter %q", spec.NpmPackage, a.Meta().NpmPackage)
 	}
 	expectedDir := agent.ManagedInstallDir(appHome, spec.ManagedSubdir)
-	if !slices.Contains(calls[0], spec.NpmPackage) || !slices.Contains(calls[0], expectedDir) {
-		t.Fatalf("expected %q in %q, got %v", spec.NpmPackage, expectedDir, calls[0])
+	if !slices.Contains(calls[0], spec.NpmPackage) || !slices.Contains(calls[0], expectedDir+".staging") {
+		t.Fatalf("expected %q in staging prefix %q, got %v", spec.NpmPackage, expectedDir+".staging", calls[0])
 	}
 
 	tg := st.Targets[TargetID]

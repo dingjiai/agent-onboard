@@ -13,7 +13,6 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/install"
-	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
 
@@ -211,14 +210,8 @@ func (r *Runner) installStandaloneNodeLocked(ctx context.Context) (ComponentInst
 	expectedNode := install.NodeBinaryPath(install.RuntimeDir(r.AppHome, catalog.ComponentNode), targetOS)
 	if _, parsedOK := catalog.ParseVersion(node.Version); node.Installed && node.Managed && fsutil.SamePath(expectedNode, node.Location) && parsedOK {
 		if nodeSpec, ok := catalog.GetComponent(catalog.ComponentNode); ok {
-			mirrors := nodeSpec.Mirrors
-			if strings.TrimSpace(r.NodeMirrorBase) == "" && len(mirrors) > 1 {
-				mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
-					return strings.TrimRight(base, "/") + "/index.json"
-				}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
-			}
 			checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			targetVer, checkErr := install.FetchLatestNodeLTSVersion(checkCtx, client, r.NodeMirrorBase, mirrors, targetOS, targetArch)
+			targetVer, checkErr := install.FetchLatestNodeLTSVersion(checkCtx, client, r.NodeMirrorBase, nodeSpec.Mirrors, targetOS, targetArch)
 			cancel()
 			if ctx.Err() != nil {
 				return ComponentInstallResult{ID: catalog.ComponentNode, DisplayName: "Node.js", Success: false, Detail: ctx.Err().Error()}, ctx.Err()

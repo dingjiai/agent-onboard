@@ -409,8 +409,8 @@ func generateLoopbackCert() (tls.Certificate, []byte, error) {
 func runFaultProxy(args []string) error {
 	fs := flag.NewFlagSet("fault-proxy", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:18888", "listen address")
-	allowHosts := fs.String("allow-hosts", "", "comma-separated allowed destination host suffixes (empty = allow all)")
-	blockHosts := fs.String("block-hosts", "", "comma-separated blocked destination host suffixes")
+	allowHosts := fs.String("allow-hosts", "", "comma-separated allowed destination hosts (exact match, or .suffix for subdomains; empty = allow all)")
+	blockHosts := fs.String("block-hosts", "", "comma-separated blocked destination hosts (exact match, or .suffix for subdomains)")
 	latencyMs := fs.Int("latency-ms", 0, "artificial delay per request in milliseconds")
 	throttleKB := fs.Int("throttle-kbps", 0, "bandwidth cap in KB/s (0 = unlimited)")
 	dropAfterKB := fs.Int("drop-first-kb", 0, "on first N connections, forcibly reset TCP after N KB to test resume")
@@ -441,7 +441,13 @@ func runFaultProxy(args []string) error {
 			h = h[:idx]
 		}
 		for _, pat := range patterns {
-			if h == pat || strings.HasSuffix(h, "."+pat) {
+			if strings.HasPrefix(pat, ".") {
+				if strings.HasSuffix(h, pat) {
+					return true
+				}
+				continue
+			}
+			if h == pat {
 				return true
 			}
 		}

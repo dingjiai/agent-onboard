@@ -616,7 +616,7 @@ func UninstallExternalSingleBinary(ctx context.Context, appHome, expectedBase, e
 	baseStem := strings.TrimSuffix(strings.ToLower(filepath.Base(clean)), ".exe")
 	wantStem := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(expectedBase)), ".exe")
 	if wantStem == "" || baseStem != wantStem {
-		return fmt.Errorf(i18n.T("外部文件路径与预期可执行文件名不匹配：%s", "external binary path does not match expected executable %q: %s"), expectedBase, clean)
+		return fmt.Errorf(i18n.T("外部文件路径与预期可执行文件名 %q 不匹配：%s", "external binary path does not match expected executable %q: %s"), expectedBase, clean)
 	}
 	parentDir := filepath.Dir(clean)
 	if isProtectedWindowsDir(parentDir) {

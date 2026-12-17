@@ -464,6 +464,8 @@ func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary,
 		}
 		if tg.ConfirmedLatest {
 			mainRow.Subtext = i18n.T("已是最新", "Up to date")
+		} else if mainComp.UpdateFailed {
+			mainRow.Subtext = i18n.T("未能检查更新", "Could not check for updates")
 		}
 	}
 	rows = append(rows, mainRow)
@@ -488,6 +490,15 @@ func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary,
 					st = ui.StatusWarn
 				}
 				parts = append(parts, d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+			case summary.Components[d.ID].UpdateFailed:
+				if st == ui.StatusOK {
+					st = ui.StatusWarn
+				}
+				label := d.Name
+				if ver := formatMenuVersion(d.Version); ver != "" {
+					label += " " + ver
+				}
+				parts = append(parts, label+i18n.T("（未能检查更新）", " (check failed)"))
 			default:
 				ver := formatMenuVersion(d.Version)
 				if ver != "" {
@@ -519,6 +530,8 @@ func buildCitizenOverviewRows(eng *engine.Engine, summary *engine.DeviceSummary,
 				parts = append(parts, i18n.Tf("%s 未装", "%s not installed", d.Name))
 			case d.UpdateAvailable:
 				parts = append(parts, "⚠ "+d.Name+" "+formatVersionArrow(d.Version, d.LatestVersion))
+			case summary.Components[d.ID].UpdateFailed:
+				parts = append(parts, "⚠ "+d.Name+i18n.T("（未能检查更新）", " (check failed)"))
 			default:
 				parts = append(parts, "✓ "+d.Name)
 			}
@@ -538,6 +551,7 @@ const (
 	primaryInstall citizenPrimaryMode = iota
 	primaryUpdate
 	primaryManualOnly
+	primaryCheckFailed
 	primaryUpToDate
 )
 
@@ -553,7 +567,6 @@ type citizenPrimaryAction struct {
 
 func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatus) citizenPrimaryAction {
 	act := citizenPrimaryAction{item: ui.MenuItem{Key: "1"}}
-	mainComp := summary.Components[tg.TargetID]
 
 	if !tg.CanLaunch {
 		var missingDepIDs, missingDepNames, manualBelowMin []string
@@ -602,9 +615,17 @@ func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatu
 	}
 
 	var updateLabels []string
+	checkFailed := false
 	checkUpdatable := func(id, name string, installed, managed, updateAvail bool, curVer, latestVer string) {
 		c := summary.Components[id]
-		if !installed || !updateAvail || c.UpdateFailed {
+		if !installed {
+			return
+		}
+		if c.UpdateFailed {
+			checkFailed = true
+			return
+		}
+		if !updateAvail {
 			return
 		}
 		switch {
@@ -646,14 +667,20 @@ func evaluateCitizenPrimary(summary *engine.DeviceSummary, tg engine.TargetStatu
 		return act
 	}
 
+	if checkFailed {
+		act.mode = primaryCheckFailed
+		act.item.Title = i18n.T("一键安装", "One-Click Install")
+		act.item.Badge = i18n.T("未能检查更新", "Check failed")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Tier = ui.MenuTierMuted
+		act.item.Desc = i18n.T("已安装，但未能获取最新版本信息", "Installed, but could not check for updates")
+		return act
+	}
+
 	act.mode = primaryUpToDate
 	act.item.Title = i18n.T("一键安装", "One-Click Install")
 	act.item.Tier = ui.MenuTierMuted
-	if mainComp.UpdateFailed {
-		act.item.Badge = i18n.T("已安装", "Installed")
-	} else {
-		act.item.Badge = i18n.T("已最新", "Up to date")
-	}
+	act.item.Badge = i18n.T("已最新", "Up to date")
 	return act
 }
 
@@ -663,6 +690,7 @@ const (
 	recInstall citizenRecMode = iota
 	recUpdate
 	recManualOnly
+	recCheckFailed
 	recUpToDate
 )
 
@@ -681,6 +709,7 @@ func evaluateCitizenRec(summary *engine.DeviceSummary, tg engine.TargetStatus) c
 	act := citizenRecAction{visible: true, item: ui.MenuItem{Key: "2"}}
 	var missingIDs, missingNames []string
 	var updateIDs, updateLabels, manualNotices []string
+	checkFailed := false
 	for _, d := range tg.RecommendedDeps {
 		if !d.Installed {
 			missingIDs = append(missingIDs, d.ID)
@@ -688,7 +717,11 @@ func evaluateCitizenRec(summary *engine.DeviceSummary, tg engine.TargetStatus) c
 			continue
 		}
 		c := summary.Components[d.ID]
-		if !d.UpdateAvailable || c.UpdateFailed {
+		if c.UpdateFailed {
+			checkFailed = true
+			continue
+		}
+		if !d.UpdateAvailable {
 			continue
 		}
 		if d.Managed || c.Driver == string(catalog.DriverMSStore) {
@@ -731,6 +764,16 @@ func evaluateCitizenRec(summary *engine.DeviceSummary, tg engine.TargetStatus) c
 		return act
 	}
 
+	if checkFailed {
+		act.mode = recCheckFailed
+		act.item.Title = i18n.T("安装推荐依赖", "Install Recommended Deps")
+		act.item.Badge = i18n.T("未能检查更新", "Check failed")
+		act.item.BadgeStatus = ui.StatusWarn
+		act.item.Tier = ui.MenuTierMuted
+		act.item.Desc = i18n.T("已安装，但未能获取最新版本信息", "Installed, but could not check for updates")
+		return act
+	}
+
 	act.mode = recUpToDate
 	act.item.Title = i18n.T("安装推荐依赖", "Install Recommended Deps")
 	act.item.Badge = i18n.T("已最新", "Up to date")
@@ -742,6 +785,9 @@ func execCitizenPrimary(ctx context.Context, eng *engine.Engine, summary *engine
 	switch act.mode {
 	case primaryUpToDate:
 		eng.UI.OK(i18n.T("主程序及必装依赖均已是最新版本。", "Client and required dependencies are already up to date."))
+		return nil, nil
+	case primaryCheckFailed:
+		eng.UI.Warn(i18n.T("主程序或必装依赖未能检查更新，请检查网络或代理后重试。", "Could not check for updates for the client or required dependencies. Check your network/proxy and try again."))
 		return nil, nil
 	case primaryManualOnly:
 		for _, msg := range act.manualNotices {
@@ -808,6 +854,9 @@ func execCitizenRec(ctx context.Context, eng *engine.Engine, tg engine.TargetSta
 	switch act.mode {
 	case recUpToDate:
 		eng.UI.OK(i18n.T("所有推荐依赖均已安装且为最新版本。", "All recommended dependencies are already installed and up to date."))
+		return nil
+	case recCheckFailed:
+		eng.UI.Warn(i18n.T("推荐依赖未能检查更新，请检查网络或代理后重试。", "Could not check for updates for recommended dependencies. Check your network/proxy and try again."))
 		return nil
 	case recManualOnly:
 		for _, msg := range act.manualNotices {

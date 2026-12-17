@@ -9,7 +9,7 @@ $mock = Start-BenchMockAPI -HttpPort 18085 -HttpsPort 18448
 
 try {
     # 1. Create a genuine Non-Admin Standard User inside Windows Sandbox & run lifecycle under non-elevated credentials!
-    Invoke-BenchCase -CaseId 'f5-nonadmin-standard-user-lifecycle' -Suite 'f5' -Dimension 'permissions' -Target 'codex-cli+agy' -Body {
+    Invoke-BenchCase -CaseId 'f5-nonadmin-standard-user-lifecycle' -Suite 'f5' -Dimension 'permissions' -Target 'codex-cli' -Body {
         $stdUser = 'ao_stduser'
         $stdPass = 'BenchStd!2026#'
         $prevEap = $ErrorActionPreference
@@ -39,10 +39,11 @@ try {
 `$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 `$log += "IS_ADMIN=`$isAdmin"
 & '$stdExe' doctor --json | Out-Null; `$log += "DOCTOR=`$LASTEXITCODE"
-& '$stdExe' install --target antigravity-cli 2>&1 | Out-Null; `$log += "INSTALL_AGY=`$LASTEXITCODE"
+& '$stdExe' install --target codex-cli 2>&1 | Out-Null; `$log += "INSTALL_CODEX=`$LASTEXITCODE"
 & '$stdExe' configure --target codex-cli --yes --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "CFG=`$LASTEXITCODE"
 & '$stdExe' verify --target codex-cli --base-url '$($mock.HttpBase)/mode/ok/v1' --model gpt-5.4 2>&1 | Out-Null; `$log += "VERIFY=`$LASTEXITCODE"
-& '$stdExe' uninstall --target antigravity-cli --yes 2>&1 | Out-Null; `$log += "UNINSTALL_AGY=`$LASTEXITCODE"
+& '$stdExe' uninstall --target codex-cli --yes 2>&1 | Out-Null; `$log += "UNINSTALL_CODEX=`$LASTEXITCODE"
+& '$stdExe' uninstall --target node --yes 2>&1 | Out-Null; `$log += "UNINSTALL_NODE=`$LASTEXITCODE"
 Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
 "@
         Set-Content -LiteralPath $stdScript -Value $body -Encoding ASCII
@@ -51,7 +52,7 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
         $cred = New-Object System.Management.Automation.PSCredential ($stdUser, $secPass)
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $stdScript) -Credential $cred -WorkingDirectory $sharedWork -Wait -PassThru -WindowStyle Hidden
         $resText = if (Test-Path -LiteralPath $stdResult) { Get-Content -LiteralPath $stdResult -Raw } else { 'NO_RESULT_FILE' }
-        $ok = ($resText -match 'IS_ADMIN=False') -and ($resText -match 'DOCTOR=0') -and ($resText -match 'INSTALL_AGY=0') -and ($resText -match 'CFG=0') -and ($resText -match 'VERIFY=0') -and ($resText -match 'UNINSTALL_AGY=0')
+        $ok = ($resText -match 'IS_ADMIN=False') -and ($resText -match 'DOCTOR=0') -and ($resText -match 'INSTALL_CODEX=0') -and ($resText -match 'CFG=0') -and ($resText -match 'VERIFY=0') -and ($resText -match 'UNINSTALL_CODEX=0') -and ($resText -match 'UNINSTALL_NODE=0')
         return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $p.ExitCode; Summary = "stdUser non-admin lifecycle ok=$ok"; Output = $resText }
     }
 
@@ -73,14 +74,14 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
     }
 
     # 3. Antivirus File-Lock Contention Simulation during install, self-update, and self-uninstall
-    Invoke-BenchCase -CaseId 'f5-av-lock-during-install-and-uninstall' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'antigravity-cli' -AssertZeroConfigWrite -Body {
+    Invoke-BenchCase -CaseId 'f5-av-lock-during-install-and-uninstall' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
         Reset-SandboxAppState
         $appHome = Join-Path $env:LOCALAPPDATA 'agent-onboard'
         New-Item -ItemType Directory -Force -Path $appHome | Out-Null
-        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $appHome, '-duration', '180', '-hold-ms', '80', '-interval-ms', '30') -WindowStyle Hidden -PassThru
+        $avProc = Start-Process -FilePath $script:HelperExe -ArgumentList @('av-lock', '-dir', $appHome, '-duration', '300', '-hold-ms', '80', '-interval-ms', '30') -WindowStyle Hidden -PassThru
         try {
-            $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 300
-            $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'antigravity-cli', '--yes') -TimeoutSec 120
+            $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+            $r2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 120
             $ok = ($r1.ExitCode -eq 0) -and ($r2.ExitCode -eq 0)
             return @{ Status = $(if ($ok) { 'PASS' } else { 'WARN' }); ExitCode = $r2.ExitCode; Summary = "under AV lock: install=$($r1.ExitCode) uninstall=$($r2.ExitCode)"; Output = ("INSTALL:`n" + $r1.Combined + "`nUNINSTALL:`n" + $r2.Combined) }
         } finally {
@@ -105,13 +106,14 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
     }
 
     # 4. Simulated AV Quarantine (binary deleted after install -> doctor / reinstall must recover cleanly)
-    Invoke-BenchCase -CaseId 'f5-av-quarantine-recovery' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'antigravity-cli' -AssertZeroConfigWrite -Body {
+    Invoke-BenchCase -CaseId 'f5-av-quarantine-recovery' -Suite 'f5' -Dimension 'antivirus-sim' -Target 'codex-cli' -AssertZeroConfigWrite -Body {
         Reset-SandboxAppState
-        $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 300
-        # Simulate AV silently deleting agy.exe
-        Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'agent-onboard') -Filter 'agy.exe' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
-        $rDoc = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'antigravity-cli') -TimeoutSec 45
-        $rReinstall = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 300
+        $r1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
+        # Simulate AV silently deleting managed codex shims under agents\codex-cli\npm
+        $codexNpmDir = Join-Path $env:LOCALAPPDATA 'agent-onboard\agents\codex-cli\npm'
+        Get-ChildItem -Path $codexNpmDir -Filter 'codex*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+        $rDoc = Invoke-BenchProcess -FilePath $exe -Arguments @('doctor', '--json', '--target', 'codex-cli') -TimeoutSec 45
+        $rReinstall = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
         $ok = ($r1.ExitCode -eq 0) -and ($rDoc.ExitCode -eq 0) -and ($rReinstall.ExitCode -eq 0)
         return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $rReinstall.ExitCode; Summary = "quarantine recovery doctor=$($rDoc.ExitCode) reinstall=$($rReinstall.ExitCode)"; Output = ($rDoc.Combined + "`nREINSTALL:`n" + $rReinstall.Combined) }
     }
@@ -121,16 +123,14 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
         Reset-SandboxAppState
         $pathBaseline = Get-UserPathValue
 
-        Invoke-BenchCase -CaseId "f5-soak-r$round-full-lifecycle" -Suite 'f5' -Round $round -Dimension 'soak' -Target 'codex+claude+agy' -Body {
+        Invoke-BenchCase -CaseId "f5-soak-r$round-full-lifecycle" -Suite 'f5' -Round $round -Dimension 'soak' -Target 'codex+claude' -Body {
             $steps = @()
             $rInst1 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'codex-cli') -TimeoutSec 420
             $steps += "inst_codex=$($rInst1.ExitCode)($($rInst1.DurationMs)ms)"
             $rInst2 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'claude-cli') -TimeoutSec 420
             $steps += "inst_claude=$($rInst2.ExitCode)($($rInst2.DurationMs)ms)"
-            $rInst3 = Invoke-BenchProcess -FilePath $exe -Arguments @('install', '--target', 'antigravity-cli') -TimeoutSec 420
-            $steps += "inst_agy=$($rInst3.ExitCode)($($rInst3.DurationMs)ms)"
 
-            # Verify zero user configs touched after all 3 installs
+            # Verify zero user configs touched after installs
             $cfgAfterInstall = Get-ConfigDigestMap
             $zeroCfg = ($cfgAfterInstall.Count -eq 0)
             $steps += "zeroCfgAfterInstall=$zeroCfg"
@@ -145,28 +145,27 @@ Set-Content -LiteralPath '$stdResult' -Value (`$log -join "`n") -Encoding ASCII
             $rVer3 = Invoke-BenchProcess -FilePath $exe -Arguments @('verify', '--target', 'antigravity-cli', '--base-url', "$($mock.HttpBase)/mode/ok", '--model', 'gemini-2.5-pro') -Env @{ AGENT_ONBOARD_API_KEY = $script:BenchSecretGemini } -TimeoutSec 45
             $steps += "verify=$($rVer1.ExitCode)/$($rVer2.ExitCode)/$($rVer3.ExitCode)"
 
-            # Uninstall all 4 components cleanly
+            # Uninstall all 3 components cleanly
             $rUn1 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'codex-cli', '--yes') -TimeoutSec 90
             $rUn2 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'claude-cli', '--yes') -TimeoutSec 90
-            $rUn3 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'antigravity-cli', '--yes') -TimeoutSec 90
             $rUn4 = Invoke-BenchProcess -FilePath $exe -Arguments @('uninstall', '--target', 'node', '--yes') -TimeoutSec 90
-            $steps += "uninst=$($rUn1.ExitCode)/$($rUn2.ExitCode)/$($rUn3.ExitCode)/$($rUn4.ExitCode)"
+            $steps += "uninst=$($rUn1.ExitCode)/$($rUn2.ExitCode)/$($rUn4.ExitCode)"
 
             $pathAfter = Get-UserPathValue
             $pathClean = ($pathAfter -notmatch '(?i)agent-onboard')
             $steps += "pathClean=$pathClean"
 
-            $allOk = $zeroCfg -and $pathClean -and ($rInst1.ExitCode -eq 0) -and ($rInst2.ExitCode -eq 0) -and ($rInst3.ExitCode -eq 0) `
+            $allOk = $zeroCfg -and $pathClean -and ($rInst1.ExitCode -eq 0) -and ($rInst2.ExitCode -eq 0) `
                 -and ($rCfg1.ExitCode -eq 0) -and ($rCfg2.ExitCode -eq 0) -and ($rCfg3.ExitCode -eq 0) `
                 -and ($rVer1.ExitCode -eq 0) -and ($rVer2.ExitCode -eq 0) -and ($rVer3.ExitCode -eq 0) `
-                -and ($rUn1.ExitCode -eq 0) -and ($rUn2.ExitCode -eq 0) -and ($rUn3.ExitCode -eq 0) -and ($rUn4.ExitCode -eq 0)
+                -and ($rUn1.ExitCode -eq 0) -and ($rUn2.ExitCode -eq 0) -and ($rUn4.ExitCode -eq 0)
             $summaryStr = ($steps -join ' | ')
             $outParts = @($summaryStr)
             foreach ($pair in @(
-                @{ n = 'inst_codex'; r = $rInst1 }, @{ n = 'inst_claude'; r = $rInst2 }, @{ n = 'inst_agy'; r = $rInst3 },
+                @{ n = 'inst_codex'; r = $rInst1 }, @{ n = 'inst_claude'; r = $rInst2 },
                 @{ n = 'cfg_codex'; r = $rCfg1 }, @{ n = 'cfg_claude'; r = $rCfg2 }, @{ n = 'cfg_agy'; r = $rCfg3 },
                 @{ n = 'ver_codex'; r = $rVer1 }, @{ n = 'ver_claude'; r = $rVer2 }, @{ n = 'ver_agy'; r = $rVer3 },
-                @{ n = 'uninst_codex'; r = $rUn1 }, @{ n = 'uninst_claude'; r = $rUn2 }, @{ n = 'uninst_agy'; r = $rUn3 }, @{ n = 'uninst_node'; r = $rUn4 }
+                @{ n = 'uninst_codex'; r = $rUn1 }, @{ n = 'uninst_claude'; r = $rUn2 }, @{ n = 'uninst_node'; r = $rUn4 }
             )) {
                 if ($pair.r.ExitCode -ne 0) {
                     $outParts += ("--- FAIL {0} (exit={1}, {2}ms) ---`n{3}" -f $pair.n, $pair.r.ExitCode, $pair.r.DurationMs, $pair.r.Combined)

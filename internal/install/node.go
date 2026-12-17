@@ -149,6 +149,10 @@ func resolveNodeArchiveSpec(targetOS, targetArch string) (nodeArchiveSpec, error
 	}
 }
 
+func nodeIndexProbeURL(base string) string {
+	return strings.TrimRight(base, "/") + "/index.json"
+}
+
 // FetchLatestNodeLTSVersion queries Node.js /index.json across mirrors in priority order
 // and returns the normalized latest LTS version (without leading "v").
 func FetchLatestNodeLTSVersion(ctx context.Context, client *http.Client, explicitBase string, mirrors []string, targetOS, targetArch string) (string, error) {
@@ -156,8 +160,19 @@ func FetchLatestNodeLTSVersion(ctx context.Context, client *http.Client, explici
 	if spec, err := resolveNodeArchiveSpec(targetOS, targetArch); err == nil {
 		fileTag = spec.fileTag
 	}
+	resolved := resolveMirrors(explicitBase, mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
+	if strings.TrimSpace(explicitBase) == "" && len(resolved) > 1 {
+		proxyCfg := netutil.ResolveProxy(ctx)
+		if client == nil {
+			client = netutil.NewHTTPClient(0, proxyCfg)
+			defer client.CloseIdleConnections()
+		}
+		resolved = netutil.RankMirrors(ctx, client, resolved, nodeIndexProbeURL, netutil.RankOptions{
+			CacheKey: proxyCfg.CacheKey(),
+		})
+	}
 	var lastErr error
-	for _, m := range resolveMirrors(explicitBase, mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase) {
+	for _, m := range resolved {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -197,9 +212,7 @@ func (n *NodeInstaller) Install(ctx context.Context) error {
 
 	mirrors := resolveMirrors(n.MirrorBaseURL, n.Mirrors, DefaultNodeMirrors, DefaultNodeMirrorBase)
 	if strings.TrimSpace(n.MirrorBaseURL) == "" && len(n.Mirrors) == 0 && len(mirrors) > 1 {
-		mirrors = netutil.RankMirrors(ctx, client, mirrors, func(base string) string {
-			return strings.TrimRight(base, "/") + "/index.json"
-		}, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
+		mirrors = netutil.RankMirrors(ctx, client, mirrors, nodeIndexProbeURL, netutil.RankOptions{CacheKey: proxyCfg.CacheKey()})
 	}
 	archivePath, err := n.downloadPortableNodeArchive(ctx, client, mirrors, spec, paths.cacheDir)
 	if err != nil {

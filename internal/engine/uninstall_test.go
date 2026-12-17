@@ -297,13 +297,13 @@ func TestDualAgentUninstallPreservesSharedNodeAndConfig(t *testing.T) {
 		e.Runner = func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "@openai/codex") {
-				dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+				dir := npmPrefixArg(args, filepath.Join(appHome, "agents", "codex-cli", "npm"))
 				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "installed codex", nil
 			}
 			if strings.Contains(joined, "@anthropic-ai/claude-code") {
-				dir := filepath.Join(appHome, "agents", "claude-cli", "npm")
+				dir := npmPrefixArg(args, filepath.Join(appHome, "agents", "claude-cli", "npm"))
 				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "claude.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "installed claude", nil

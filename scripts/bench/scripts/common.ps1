@@ -50,7 +50,8 @@ function Get-UserConfigPaths {
         (Join-Path $homeDir '.codex'),
         (Join-Path $homeDir '.claude'),
         (Join-Path $homeDir '.claude.json'),
-        (Join-Path $homeDir '.gemini\antigravity-cli')
+        (Join-Path $homeDir '.gemini\antigravity-cli'),
+        (Join-Path $homeDir '.gemini\config')
     )
 }
 

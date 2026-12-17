@@ -87,7 +87,7 @@ try {
     $cfgScopes = @(
         @{ target = 'codex-cli';       url = "$($mock.HttpBase)/mode/ok/v1"; key = $script:BenchSecretCodex;  model = 'gpt-5.4';           extra = @(); cfgFile = (Join-Path $env:USERPROFILE '.codex\config.toml') },
         @{ target = 'claude-cli';      url = "$($mock.HttpBase)/mode/ok";    key = $script:BenchSecretClaude; model = 'claude-sonnet-4-5'; extra = @('--auth-mode', 'x_api_key'); cfgFile = (Join-Path $env:USERPROFILE '.claude\settings.json') },
-        @{ target = 'antigravity-cli'; url = "$($mock.HttpBase)/mode/ok";    key = $script:BenchSecretGemini; model = 'gemini-2.5-pro';    extra = @(); cfgFile = (Join-Path $env:USERPROFILE '.gemini\antigravity-cli\settings.json') }
+        @{ target = 'antigravity-cli'; url = "$($mock.HttpBase)/mode/ok";    key = $script:BenchSecretGemini; model = 'gemini-2.5-pro';    extra = @(); cfgFile = (Join-Path $env:USERPROFILE '.gemini\config\config.json') }
     )
     foreach ($cs in $cfgScopes) {
         Invoke-BenchCase -CaseId "f1-configure-$($cs.target)" -Suite 'f1' -Dimension 'configure' -Target $cs.target -Body {
@@ -100,6 +100,13 @@ try {
                 if ($raw -match 'CLAUDE_CODE_GIT_BASH_PATH') {
                     $ok = $false
                     $extraCheck = 'VIOLATION: CLAUDE_CODE_GIT_BASH_PATH written to settings.json'
+                }
+            }
+            if ($ok -and $cs.target -eq 'antigravity-cli') {
+                $legacyEnv = Join-Path $env:USERPROFILE '.gemini\antigravity-cli\.agent-onboard.env'
+                if (Test-Path -LiteralPath $legacyEnv) {
+                    $ok = $false
+                    $extraCheck = 'VIOLATION: legacy .agent-onboard.env created'
                 }
             }
             return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "verbatim save $extraCheck"; Output = $r.Combined }

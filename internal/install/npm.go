@@ -246,14 +246,26 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		pkgSpec = pkgName + "@" + targetVersion
 	}
 	label, appHome, installDir := n.DisplayName(), strings.TrimSpace(n.AppHome), n.resolvedInstallDir()
+	stageDir := installDir + ".staging"
 	if appHome != "" {
 		if _, err := fsutil.EnsureStrictDescendant(appHome, installDir); err != nil {
 			return fmt.Errorf(i18n.T("校验 %s 安装目录安全边界失败：%w", "failed to verify %s install directory safety boundary: %w"), label, err)
 		}
+		if _, err := fsutil.EnsureStrictDescendant(appHome, stageDir); err != nil {
+			return fmt.Errorf(i18n.T("校验 %s 暂存目录安全边界失败：%w", "failed to verify %s staging directory safety boundary: %w"), label, err)
+		}
 	}
-	if err := os.MkdirAll(installDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
 		return fmt.Errorf(i18n.T("创建 %s 安装目录失败：%w", "failed to create %s install directory: %w"), label, err)
 	}
+	removeStage := func() {
+		if appHome != "" {
+			_ = fsutil.RemoveStrictDescendant(appHome, stageDir)
+		} else {
+			_ = fsutil.RemoveAllWithRetry(stageDir)
+		}
+	}
+	defer removeStage()
 
 	cacheDir := filepath.Join(n.AppHome, "cache")
 	npmCacheDir := filepath.Join(cacheDir, "npm-cache")
@@ -283,6 +295,8 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	}
 	extraEnv := []string{
 		"CI=1", "FORCE_COLOR=0", "npm_config_yes=true", "npm_config_update_notifier=false",
+		"npm_config_fetch_timeout=60000", "npm_config_fetch_retries=1",
+		"npm_config_fetch_retry_mintimeout=2000", "npm_config_fetch_retry_maxtimeout=5000",
 		"npm_config_userconfig=" + emptyNpmrc, "npm_config_globalconfig=" + emptyGlobalNpmrc, "npm_config_cache=" + npmCacheDir,
 	}
 	if _, ok := os.LookupEnv("NODE_USE_SYSTEM_CA"); !ok {
@@ -291,48 +305,46 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 	extraEnv = append(extraEnv, proxyCfg.ChildProxyEnv()...)
 
 	registries := n.resolvedRegistries()
-	if strings.TrimSpace(n.NpmRegistry) == "" && len(n.NpmRegistries) == 0 && len(registries) > 1 && n.Runner == nil {
+	if strings.TrimSpace(n.NpmRegistry) == "" && len(n.NpmRegistries) == 0 && len(registries) > 1 && (n.Runner == nil || n.HTTPClient != nil) {
 		rankClient := n.HTTPClient
 		if rankClient == nil {
 			rankClient = netutil.NewHTTPClient(0, proxyCfg)
 			defer rankClient.CloseIdleConnections()
 		}
-		registries = netutil.RankMirrors(ctx, rankClient, registries, nil, netutil.RankOptions{
+		registries = netutil.RankMirrors(ctx, rankClient, registries, catalog.NpmRegistryProbeURL, netutil.RankOptions{
 			CacheKey: proxyCfg.CacheKey(),
 		})
 	}
 	agentID, managedNode := strings.TrimSpace(n.AgentID), n.managedNodeDir()
-	saveBestEffort := func() {
-		if n.State != nil && appHome != "" {
-			_ = state.Save(appHome, n.State)
-		}
-	}
 	binDir := installDir
+	stageBinDir := stageDir
 	if runtime.GOOS != "windows" {
 		binDir = filepath.Join(installDir, "bin")
+		stageBinDir = filepath.Join(stageDir, "bin")
 	}
 
 	var summaries []string
 	var rawErrs []error
 	installed := false
 	for i, registry := range registries {
+		removeStage()
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return fmt.Errorf(i18n.T("创建 %s 暂存目录失败：%w", "failed to create %s staging directory: %w"), label, err)
+		}
 		if i > 0 {
-			if err := os.MkdirAll(installDir, 0o755); err != nil {
-				return fmt.Errorf(i18n.T("创建 %s 安装目录失败：%w", "failed to create %s install directory: %w"), label, err)
-			}
 			if err := os.MkdirAll(npmCacheDir, 0o755); err != nil {
 				return fmt.Errorf(i18n.T("创建 npm 隔离缓存目录失败：%w", "failed to create isolated npm cache directory: %w"), err)
 			}
 		}
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		args := append(append([]string{}, prefixArgs...),
-			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", installDir, "--include=optional", "--no-audit", "--no-fund")
+			"install", "-g", pkgSpec, "--registry="+registry, "--prefix", stageDir, "--include=optional", "--no-audit", "--no-fund")
 		var out string
 		var runErr error
 		if n.Runner != nil {
 			out, runErr = n.Runner(installCtx, cmdBin, args, extraEnv)
 		} else {
-			out, runErr = runNpmInstallCommand(installCtx, installDir, cmdBin, args, extraEnv)
+			out, runErr = runNpmInstallCommand(installCtx, stageDir, cmdBin, args, extraEnv)
 		}
 		cancel()
 		if runErr != nil {
@@ -350,23 +362,18 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			continue
 		}
 
-		if n.State != nil && agentID != "" {
-			tg := n.State.EnsureTarget(agentID)
-			tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
-		}
 		if runtime.GOOS == "windows" {
-			if err := n.fixWindowsShims(appHome, installDir, binName, managedNode); err != nil {
-				saveBestEffort()
+			if err := n.fixWindowsShims(appHome, stageDir, binName, managedNode); err != nil {
 				return &ui.UserError{
 					Title: i18n.Tf("加固 %s 启动脚本失败", "Failed to harden %s launcher script", label),
 					Cause: err.Error(),
-					Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + installDir},
+					Fix:   []string{i18n.T("请检查安全软件是否锁定了目录：", "Check whether security software locked directory: ") + stageDir},
 					Err:   err,
 				}
 			}
 		}
 
-		installedBin := n.resolveInstalledBinary(binDir)
+		installedBin := n.resolveInstalledBinary(stageBinDir)
 		verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 		var verOut string
 		var verErr error
@@ -389,7 +396,7 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 			break
 		}
 		// If a mirror succeeded npm install (exit 0) but produced a broken install
-		// (e.g. missing platform optional binary), wipe and fail over to the next mirror.
+		// (e.g. missing platform optional binary), wipe staging and fail over to the next mirror.
 		if i+1 < len(registries) && ctx.Err() == nil {
 			tail := trimTail(redact.ScrubLogText(verOut), 300)
 			if tail != "" {
@@ -400,12 +407,10 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 				rawErrs = append(rawErrs, fmt.Errorf("%s (verify): %w", registry, verErr))
 			}
 			if appHome != "" {
-				_ = fsutil.RemoveStrictDescendant(appHome, installDir)
 				_ = fsutil.RemoveStrictDescendant(appHome, npmCacheDir)
 			}
 			continue
 		}
-		saveBestEffort()
 		return &ui.UserError{
 			Title: i18n.Tf("%s 安装后验证失败", "%s post-install verification failed", label),
 			Cause: i18n.Tf("执行 %s --version 失败：%v（%s）", "Failed to run %s --version: %v (%s)", installedBin, verErr, strings.TrimSpace(verOut)),
@@ -426,13 +431,33 @@ func (n *NpmPackageInstaller) installPackage(ctx context.Context, targetVersion 
 		}
 	}
 
+	if err := replaceDirectoryAtomically(stageDir, installDir, fsutil.RenameWithRetry); err != nil {
+		low := strings.ToLower(err.Error())
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || strings.Contains(low, "access is denied") || strings.Contains(low, "being used by another process")) {
+			return &ui.UserError{
+				Title: i18n.Tf("更新 %s 失败：文件正被占用", "Failed to update %s: files are in use", label),
+				Cause: i18n.Tf("替换 %s 时被系统拒绝访问（%v），通常是因为有终端正在运行 %s。", "Access denied while replacing %s (%v), usually because another terminal is running %s.", installDir, err, label),
+				Fix:   []string{i18n.Tf("请先关闭正在运行 %s 的终端窗口，然后重试。", "Close any terminal running %s, then try again.", label)},
+				Err:   err,
+			}
+		}
+		return fmt.Errorf(i18n.T("部署 %s 目录失败：%w", "failed to deploy %s directory: %w"), label, err)
+	}
+
+	if n.State != nil && agentID != "" {
+		tg := n.State.EnsureTarget(agentID)
+		tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
+	}
+
 	pathStore := n.PathStore
 	if pathStore == nil {
 		pathStore = DefaultUserPathStore()
 	}
 	added, err := PromoteUserPathEntries(pathStore, []string{binDir})
 	if err != nil {
-		saveBestEffort()
+		if n.State != nil && appHome != "" {
+			_ = state.Save(appHome, n.State)
+		}
 		return &ui.UserError{
 			Title: i18n.Tf("将 %s 加入用户 PATH 失败", "Failed to add %s to user PATH", label),
 			Cause: err.Error(),

@@ -22,6 +22,7 @@ import (
 	"github.com/dingjiai/agent-onboard/internal/cmdutil"
 	"github.com/dingjiai/agent-onboard/internal/download"
 	"github.com/dingjiai/agent-onboard/internal/fsutil"
+	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/netutil"
 	"github.com/dingjiai/agent-onboard/internal/state"
 	"github.com/dingjiai/agent-onboard/internal/ui"
@@ -254,8 +255,9 @@ func TestInstallRemovesPowerShellShimsForRestrictedPolicy(t *testing.T) {
 		PathStore:   pathStore,
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
-				_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.ps1"), []byte("ps1-shim"), 0o644)
-				_ = os.WriteFile(filepath.Join(npmGlobal, "alpha.cmd"), []byte("cmd-shim"), 0o644)
+				prefix := npmPrefixArg(args, npmGlobal)
+				_ = os.WriteFile(filepath.Join(prefix, "alpha.ps1"), []byte("ps1-shim"), 0o644)
+				_ = os.WriteFile(filepath.Join(prefix, "alpha.cmd"), []byte("cmd-shim"), 0o644)
 				return "added 1 package", nil
 			}
 			return "alpha-cli 0.174.0\n", nil
@@ -631,7 +633,7 @@ func TestNpmInstallerDirectNodeNpmCliAndIsolation(t *testing.T) {
 				}
 				_ = os.WriteFile(filepath.Join(cacheDir, "dummy.tgz"), []byte("tarball"), 0o600)
 				if runtime.GOOS == "windows" {
-					alphaDir := ManagedInstallDir(appHome, "agents/alpha/npm")
+					alphaDir := npmPrefixArg(args, ManagedInstallDir(appHome, "agents/alpha/npm"))
 					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.ps1"), []byte("ps1"), 0o644)
 					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.cmd"), []byte("@ECHO off\r\nSET dp0=%~dp0\r\nSETLOCAL\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modules\\@vendor\\alpha\\bin\\alpha.js\" %*\r\n"), 0o755)
 				}
@@ -1203,7 +1205,8 @@ func TestNpmPackageInstallerAndIndependentUninstalls(t *testing.T) {
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
 				if runtime.GOOS == "windows" {
-					_ = os.WriteFile(filepath.Join(alphaDir, "alpha.cmd"), []byte(npmShim(`%dp0%\node_modules\@vendor\alpha-cli\bin\alpha.js`)), 0o755)
+					prefix := npmPrefixArg(args, alphaDir)
+					_ = os.WriteFile(filepath.Join(prefix, "alpha.cmd"), []byte(npmShim(`%dp0%\node_modules\@vendor\alpha-cli\bin\alpha.js`)), 0o755)
 				}
 				return "added 1 package", nil
 			}
@@ -1229,8 +1232,9 @@ func TestNpmPackageInstallerAndIndependentUninstalls(t *testing.T) {
 		Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 			if strings.Contains(strings.Join(args, " "), "install -g") {
 				if runtime.GOOS == "windows" {
-					_ = os.WriteFile(filepath.Join(claudeDir, "claude.ps1"), []byte("ps1"), 0o644)
-					_ = os.WriteFile(filepath.Join(claudeDir, "claude.cmd"), []byte(npmShim(`%dp0%\node_modules\@anthropic-ai\claude-code\cli.js`)), 0o755)
+					prefix := npmPrefixArg(args, claudeDir)
+					_ = os.WriteFile(filepath.Join(prefix, "claude.ps1"), []byte("ps1"), 0o644)
+					_ = os.WriteFile(filepath.Join(prefix, "claude.cmd"), []byte(npmShim(`%dp0%\node_modules\@anthropic-ai\claude-code\cli.js`)), 0o755)
 				}
 				return "added 1 package", nil
 			}
@@ -1781,16 +1785,21 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 			if pathStore.val != existingPath {
 				t.Fatalf("pathStore mutated on --version fail: got %q want %q", pathStore.val, existingPath)
 			}
+			if _, err := os.Stat(installDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected installDir not created on --version failure, stat err=%v", err)
+			}
+			if _, err := os.Stat(installDir + ".staging"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected stageDir cleaned up on --version failure, stat err=%v", err)
+			}
+			if st.Targets[tc.agentID] != nil {
+				t.Fatalf("expected in-memory state unmutated on --version failure, got %+v", st.Targets[tc.agentID])
+			}
 			loaded, err := state.Load(appHome, "0.1.0")
 			if err != nil {
 				t.Fatalf("state.Load: %v", err)
 			}
-			ag := loaded.Targets[tc.agentID]
-			if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
-				t.Fatalf("expected persisted agent InstallDir for cleanup, got %+v", ag)
-			}
-			if len(ag.PathEntries) != 0 {
-				t.Fatalf("expected no agent PathEntries recorded on --version failure, got %v", ag.PathEntries)
+			if ag := loaded.Targets[tc.agentID]; ag != nil {
+				t.Fatalf("expected no persisted target state on --version failure, got %+v", ag)
 			}
 		})
 
@@ -1834,7 +1843,7 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 		})
 
 		if runtime.GOOS == "windows" {
-			t.Run(tc.agentID+"_pin_cmd_fails_saves_state", func(t *testing.T) {
+			t.Run(tc.agentID+"_pin_cmd_fails_no_state", func(t *testing.T) {
 				appHome := t.TempDir()
 				setupManagedNode(t, appHome)
 				installDir := ManagedInstallDir(appHome, tc.subdir)
@@ -1854,8 +1863,9 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 					PathStore:   pathStore,
 					Runner: func(_ context.Context, _ string, args []string, _ []string) (string, error) {
 						if strings.Contains(strings.Join(args, " "), "install -g") {
-							// Make <bin>.cmd a directory so os.ReadFile inside PinNpmCmdToManagedNode fails.
-							if err := os.MkdirAll(filepath.Join(installDir, tc.bin+".cmd"), 0o755); err != nil {
+							// Make <bin>.cmd a directory inside staging so os.ReadFile inside PinNpmCmdToManagedNode fails.
+							prefix := npmPrefixArg(args, installDir)
+							if err := os.MkdirAll(filepath.Join(prefix, tc.bin+".cmd"), 0o755); err != nil {
 								return "", err
 							}
 							return "added 1 package", nil
@@ -1869,13 +1879,18 @@ func TestNpmPackageInstallerVerifyBeforePathForMultipleAgents(t *testing.T) {
 				if pathStore.val != existingPath {
 					t.Fatalf("expected PATH untouched on pin failure, got %q", pathStore.val)
 				}
+				if _, err := os.Stat(installDir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected installDir not created on pin failure, stat err=%v", err)
+				}
+				if _, err := os.Stat(installDir + ".staging"); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expected stageDir cleaned up on pin failure, stat err=%v", err)
+				}
 				loaded, err := state.Load(appHome, "0.1.0")
 				if err != nil {
 					t.Fatalf("state.Load: %v", err)
 				}
-				ag := loaded.Targets[tc.agentID]
-				if ag == nil || !ag.ManagedInstall || ag.InstallDir != installDir {
-					t.Fatalf("expected persisted agent InstallDir on pin failure, got %+v", ag)
+				if ag := loaded.Targets[tc.agentID]; ag != nil {
+					t.Fatalf("expected no persisted target state on pin failure, got %+v", ag)
 				}
 			})
 		}
@@ -2338,7 +2353,6 @@ func TestNpmPackageInstallerVerifyFailureFailoverToNextRegistry(t *testing.T) {
 	}
 
 	installDir := ManagedInstallDir(appHome, "agents/codex-cli/npm")
-	marker := filepath.Join(installDir, "broken-optional-dep.txt")
 	pathStore := &memPathStore{}
 	st := state.New("0.2.0")
 
@@ -2356,12 +2370,16 @@ func TestNpmPackageInstallerVerifyFailureFailoverToNextRegistry(t *testing.T) {
 		Runner: func(_ context.Context, _ string, args, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "install -g") {
+				prefix := npmPrefixArg(args, installDir)
+				marker := filepath.Join(prefix, "broken-optional-dep.txt")
 				for _, a := range args {
 					if strings.HasPrefix(a, "--registry=") {
 						reg := strings.TrimPrefix(a, "--registry=")
 						triedRegistries = append(triedRegistries, reg)
 						if reg == "https://mirror1.example/npm" {
-							_ = os.WriteFile(marker, []byte("corrupt"), 0o644)
+							if err := os.WriteFile(marker, []byte("corrupt"), 0o644); err != nil {
+								return "", err
+							}
 						} else if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
 							sawCleanDirOnSecond = true
 						}
@@ -2383,9 +2401,277 @@ func TestNpmPackageInstallerVerifyFailureFailoverToNextRegistry(t *testing.T) {
 		t.Fatalf("triedRegistries = %v, want [mirror1, mirror2]", triedRegistries)
 	}
 	if !sawCleanDirOnSecond {
-		t.Fatalf("expected broken installDir to be cleaned before retrying mirror2")
+		t.Fatalf("expected broken staging dir to be cleaned before retrying mirror2")
 	}
 	if !strings.Contains(pathStore.val, installDir) {
 		t.Fatalf("expected PATH updated after mirror2 verified, got %q", pathStore.val)
+	}
+}
+
+func npmPrefixArg(args []string, fallback string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--prefix" {
+			return args[i+1]
+		}
+	}
+	return fallback
+}
+
+func TestNpmPackageInstallerRanksDefaultRegistriesWithPingProbe(t *testing.T) {
+	netutil.ResetMirrorRankCache()
+	t.Cleanup(netutil.ResetMirrorRankCache)
+
+	var pingHits atomic.Int32
+	tencentLike := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/-/ping" {
+			pingHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer tencentLike.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer slowSrv.Close()
+
+	origDefaults := DefaultNpmRegistries
+	DefaultNpmRegistries = []string{slowSrv.URL, tencentLike.URL}
+	t.Cleanup(func() { DefaultNpmRegistries = origDefaults })
+
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "npm.cmd"), []byte("npm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var firstRegistry string
+	directProxy := netutil.ProxyConfig{Mode: netutil.ProxyModeDirect, Source: "direct", Alive: true}
+	inst := &NpmPackageInstaller{
+		AppHome:     appHome,
+		PackageName: "@openai/codex",
+		BinaryName:  "codex",
+		AgentID:     "codex-cli",
+		State:       state.New("0.2.0"),
+		HTTPClient:  tencentLike.Client(),
+		ProxyConfig: &directProxy,
+		PathStore:   &memPathStore{},
+		Runner: func(_ context.Context, _ string, args, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				for _, a := range args {
+					if strings.HasPrefix(a, "--registry=") {
+						firstRegistry = strings.TrimPrefix(a, "--registry=")
+					}
+				}
+				return "added 1 package", nil
+			}
+			return "codex 0.1.0\n", nil
+		},
+	}
+	if err := inst.Install(context.Background()); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if pingHits.Load() == 0 {
+		t.Fatalf("expected RankMirrors to probe /-/ping via catalog.NpmRegistryProbeURL")
+	}
+	if firstRegistry != tencentLike.URL {
+		t.Fatalf("first registry tried = %q, want fast /-/ping mirror %q", firstRegistry, tencentLike.URL)
+	}
+	cached := netutil.RankMirrors(context.Background(), tencentLike.Client(), DefaultNpmRegistries, nil, netutil.RankOptions{
+		CacheKey: directProxy.CacheKey(),
+	})
+	if len(cached) != 2 || cached[0] != tencentLike.URL {
+		t.Fatalf("expected shared mirror rank cache to keep %q first, got %v", tencentLike.URL, cached)
+	}
+}
+
+func TestFetchLatestNodeLTSVersionRacesMirrors(t *testing.T) {
+	netutil.ResetMirrorRankCache()
+	t.Cleanup(netutil.ResetMirrorRankCache)
+
+	origTextDelay := fetchTextRetryDelay
+	fetchTextRetryDelay = time.Millisecond
+	t.Cleanup(func() { fetchTextRetryDelay = origTextDelay })
+
+	slowDone := make(chan struct{})
+	defer close(slowDone)
+	hangingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-slowDone:
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer hangingSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/index.json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"version":"v24.11.0","lts":"Krypton","files":["win-x64-zip","linux-x64","osx-arm64-tar"]}]`))
+	}))
+	defer fastSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	ver, err := FetchLatestNodeLTSVersion(ctx, fastSrv.Client(), "", []string{hangingSrv.URL, fastSrv.URL}, "windows", "amd64")
+	if err != nil {
+		t.Fatalf("FetchLatestNodeLTSVersion should race past hanging mirror, got error: %v", err)
+	}
+	if ver != "24.11.0" {
+		t.Fatalf("version = %q, want 24.11.0", ver)
+	}
+}
+
+func TestNpmPackageInstallerUpgradePreservesExistingOnFailAndSetsFetchTimeouts(t *testing.T) {
+	appHome := t.TempDir()
+	nodeDir := RuntimeDir(appHome, "node")
+	if err := os.MkdirAll(nodeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nodeDir, "npm.cmd"), []byte("npm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Upgrade failure after mirror1 verify-fail + mirror2 install-fail preserves pre-existing CLI & state.
+	installDir := ManagedInstallDir(appHome, "agents/codex-cli/npm")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSentinel := filepath.Join(installDir, "codex.cmd")
+	if err := os.WriteFile(oldSentinel, []byte("v1-working"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.New("0.2.0")
+	tg := st.EnsureTarget("codex-cli")
+	tg.InstallKind, tg.ManagedInstall, tg.InstallDir = state.InstallKindNpm, true, installDir
+
+	var capturedEnv []string
+	var installCalls int
+	inst := &NpmPackageInstaller{
+		AppHome:       appHome,
+		InstallDir:    installDir,
+		PackageName:   "@openai/codex",
+		BinaryName:    "codex",
+		AgentID:       "codex-cli",
+		State:         st,
+		NpmRegistries: []string{"https://mirror1.example/npm", "https://mirror2.example/npm"},
+		PathStore:     &memPathStore{},
+		Runner: func(_ context.Context, _ string, args, extraEnv []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				installCalls++
+				if capturedEnv == nil {
+					capturedEnv = append([]string(nil), extraEnv...)
+				}
+				if installCalls == 1 {
+					prefix := npmPrefixArg(args, "")
+					_ = os.WriteFile(filepath.Join(prefix, "codex.cmd"), []byte("v2-broken"), 0o755)
+					return "added 1 package", nil
+				}
+				return "npm ERR! network timeout", errors.New("exit status 1")
+			}
+			return "missing optional dep", errors.New("exit status 1")
+		},
+	}
+
+	if err := inst.InstallVersion(context.Background(), "0.2.0"); err == nil {
+		t.Fatalf("expected upgrade to fail when mirror1 fails verify and mirror2 fails install")
+	}
+	gotOld, err := os.ReadFile(oldSentinel)
+	if err != nil || string(gotOld) != "v1-working" {
+		t.Fatalf("expected pre-existing working CLI preserved, err=%v content=%q", err, string(gotOld))
+	}
+	if _, err := os.Stat(installDir + ".staging"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stageDir cleaned up, stat err=%v", err)
+	}
+	for _, want := range []string{
+		"npm_config_fetch_timeout=60000",
+		"npm_config_fetch_retries=1",
+		"npm_config_fetch_retry_mintimeout=2000",
+		"npm_config_fetch_retry_maxtimeout=5000",
+	} {
+		found := false
+		for _, e := range capturedEnv {
+			if e == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected %q in npm extraEnv, got %v", want, capturedEnv)
+		}
+	}
+
+	// 2. Fresh install failure leaves zero installDir and zero state pollution.
+	freshHome := t.TempDir()
+	freshNodeDir := RuntimeDir(freshHome, "node")
+	_ = os.MkdirAll(freshNodeDir, 0o755)
+	_ = os.WriteFile(filepath.Join(freshNodeDir, "npm.cmd"), []byte("npm"), 0o755)
+	freshDir := ManagedInstallDir(freshHome, "agents/codex-cli/npm")
+	freshSt := state.New("0.2.0")
+	freshCalls := 0
+	freshInst := &NpmPackageInstaller{
+		AppHome:       freshHome,
+		InstallDir:    freshDir,
+		PackageName:   "@openai/codex",
+		BinaryName:    "codex",
+		AgentID:       "codex-cli",
+		State:         freshSt,
+		NpmRegistries: []string{"https://mirror1.example/npm", "https://mirror2.example/npm"},
+		PathStore:     &memPathStore{},
+		Runner: func(_ context.Context, _ string, args, _ []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "install -g") {
+				freshCalls++
+				if freshCalls == 1 {
+					return "added 1 package", nil
+				}
+				return "network error", errors.New("exit status 1")
+			}
+			return "broken binary", errors.New("exit status 1")
+		},
+	}
+	if err := freshInst.Install(context.Background()); err == nil {
+		t.Fatalf("expected fresh install failure")
+	}
+	if freshSt.Targets["codex-cli"] != nil {
+		t.Fatalf("expected fresh state unmutated on failed install, got %+v", freshSt.Targets["codex-cli"])
+	}
+	if _, err := os.Stat(freshDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected fresh installDir not created on failure, stat err=%v", err)
+	}
+}
+
+func TestUninstallExternalSingleBinaryMismatchFormatZHAndEN(t *testing.T) {
+	origLocale := i18n.Current()
+	t.Cleanup(func() { i18n.Set(origLocale) })
+
+	root := t.TempDir()
+	appHome := filepath.Join(root, "app")
+	wrongBin := filepath.Join(root, "other.exe")
+
+	for _, loc := range []string{i18n.LocaleZHCN, i18n.LocaleEN} {
+		i18n.Set(loc)
+		err := UninstallExternalSingleBinary(context.Background(), appHome, "agy", wrongBin, "windows", nil)
+		if err == nil {
+			t.Fatalf("[%s] expected mismatch error, got nil", loc)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "%!") {
+			t.Fatalf("[%s] format verb mismatch in error: %s", loc, msg)
+		}
+		if !strings.Contains(msg, "agy") || !strings.Contains(msg, wrongBin) {
+			t.Fatalf("[%s] expected both expectedBase and path in error, got: %s", loc, msg)
+		}
 	}
 }

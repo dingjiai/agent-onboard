@@ -222,6 +222,16 @@ func (c *StoreAppInstaller) productID() string {
 	return CodexProductID
 }
 
+func (c *StoreAppInstaller) withHTTPClient(ctx context.Context) (*StoreAppInstaller, func()) {
+	if c.HTTPClient != nil {
+		return c, func() {}
+	}
+	cl := netutil.NewHTTPClient(5*time.Minute, netutil.ResolveProxy(ctx))
+	cp := *c
+	cp.HTTPClient = cl
+	return &cp, cl.CloseIdleConnections
+}
+
 func (c *StoreAppInstaller) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
@@ -294,10 +304,22 @@ func normalizeMSIXArch(arch string) string {
 	}
 }
 
+type openAITransportError struct{ err error }
+
+func (e *openAITransportError) Error() string { return e.err.Error() }
+func (e *openAITransportError) Unwrap() error { return e.err }
+
+func isOpenAITransportError(err error) bool {
+	var te *openAITransportError
+	return errors.As(err, &te)
+}
+
 // FetchOpenAIUpdateManifest queries OpenAI's authoritative Codex App release feed
 // (<OpenAICDNBase>/windows-release.json) and returns the validated packageVersion
 // and architecture-matched downloadUrl.
 func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (RemoteVersionInfo, error) {
+	c, closeClient := c.withHTTPClient(ctx)
+	defer closeClient()
 	base := strings.TrimRight(strings.TrimSpace(c.OpenAICDNBase), "/")
 	if base == "" {
 		base = DefaultOpenAICDNBase
@@ -311,7 +333,7 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return RemoteVersionInfo{}, err
+		return RemoteVersionInfo{}, &openAITransportError{err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -319,7 +341,7 @@ func (c *StoreAppInstaller) FetchOpenAIUpdateManifest(ctx context.Context) (Remo
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return RemoteVersionInfo{}, err
+		return RemoteVersionInfo{}, &openAITransportError{err: err}
 	}
 	var payload struct {
 		PackageVersion string `json:"packageVersion"`
@@ -413,6 +435,8 @@ func (c *StoreAppInstaller) resolveFE3LatestVersion(ctx context.Context) (Remote
 // ResolveLatestVersion queries Store/FE3 (and concurrently OpenAI's update manifest for Codex App)
 // read-only (no binary download) and returns the highest matching package version for this app.
 func (c *StoreAppInstaller) ResolveLatestVersion(ctx context.Context) (RemoteVersionInfo, error) {
+	c, closeClient := c.withHTTPClient(ctx)
+	defer closeClient()
 	if !c.isCodexPreset() {
 		return c.resolveFE3LatestVersion(ctx)
 	}
@@ -501,6 +525,8 @@ func errContainsAny(err error, tokens ...string) bool {
 
 // Install runs the cascading MSIX installer pipeline for this Microsoft Store app.
 func (c *StoreAppInstaller) Install(ctx context.Context) (*InstallResult, error) {
+	c, closeClient := c.withHTTPClient(ctx)
+	defer closeClient()
 	label := c.displayName()
 	if c.targetOS() != "windows" {
 		return nil, fmt.Errorf(i18n.T("%s 自动安装目前仅支持 Windows 10/11（当前系统：%s）", "Automatic %s installation currently supports Windows 10/11 only (current OS: %s)"), label, c.targetOS())
@@ -644,7 +670,7 @@ func (c *StoreAppInstaller) tryOpenAICDN(ctx context.Context, res *InstallResult
 	c.info(i18n.Tf("第 1 级通道：正在从 OpenAI 官方直链获取 %s 发布信息...", "Tier 1 channel: fetching %s release info from OpenAI official CDN...", label))
 	info, fetchErr := c.FetchOpenAIUpdateManifest(ctx)
 	if fetchErr != nil {
-		if isUpgrade {
+		if isUpgrade || isOpenAITransportError(fetchErr) {
 			res.Attempts = append(res.Attempts, i18n.T("OpenAI CDN 清单：", "OpenAI CDN manifest: ")+fetchErr.Error())
 			c.warn(i18n.T("OpenAI 发布清单获取未成功，将自动回退微软官方 CDN 通道：", "Failed to fetch OpenAI release manifest; falling back to Microsoft CDN channel: ") + fetchErr.Error())
 			return false, false, "", true, nil

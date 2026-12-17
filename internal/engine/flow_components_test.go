@@ -231,7 +231,7 @@ func TestInstallReusesCompatibleNodeUnlessUpdateRequested(t *testing.T) {
 					joined := strings.Join(args, " ")
 					if strings.Contains(joined, "@openai/codex") {
 						npmInstallHits.Add(1)
-						dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+						dir := npmPrefixArg(args, filepath.Join(appHome, "agents", "codex-cli", "npm"))
 						_ = os.MkdirAll(dir, 0o755)
 						_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 						return "added 1 package", nil
@@ -410,7 +410,7 @@ func TestRunInstallSingleComponentDecoupledAndExternalCLITakeover(t *testing.T) 
 			}
 			if strings.Contains(joined, "@openai/codex") {
 				npmInstallHits.Add(1)
-				dir := filepath.Join(appHome, "agents", "codex-cli", "npm")
+				dir := npmPrefixArg(args, filepath.Join(appHome, "agents", "codex-cli", "npm"))
 				_ = os.MkdirAll(dir, 0o755)
 				_ = os.WriteFile(filepath.Join(dir, "codex.cmd"), []byte("@ECHO off\r\nSET \"_prog=node\"\r\n"), 0o755)
 				return "added 1 package", nil
@@ -512,4 +512,13 @@ func TestConfigDirectManualCodexAuthJSONEmptyModel(t *testing.T) {
 	if !res.GatewayOK || !res.ChatOK || res.TestedModel != "gpt-5.4-codex" {
 		t.Fatalf("unexpected TestConfigDirect result: %+v", res)
 	}
+}
+
+func npmPrefixArg(args []string, fallback string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--prefix" {
+			return args[i+1]
+		}
+	}
+	return fallback
 }

@@ -1,5 +1,5 @@
 # Furnace F3B: Hardware-Level Offline Sandbox (<Networking>Disable</Networking>)
-# Proves offline verbatim configure, <10ms OAuth switch, doctor, workspace, uninstall work with ZERO NIC,
+# Proves offline verbatim configure, <10ms OAuth switch, doctor, uninstall work with ZERO NIC,
 # and online commands (install, update --check, verify public URL) fail cleanly without panic or hang.
 param([string]$Profile = 'full')
 
@@ -45,9 +45,12 @@ Invoke-BenchCase -CaseId 'f3b-offline-configure-claude-verbatim' -Suite 'f3b' -D
 
 Invoke-BenchCase -CaseId 'f3b-offline-configure-agy-verbatim' -Suite 'f3b' -Dimension 'offline' -Target 'antigravity-cli' -NetworkProfile 'hardware-offline' -Body {
     $r = Invoke-BenchProcess -FilePath $exe -Arguments @('configure', '--target', 'antigravity-cli', '--yes', '--base-url', $rawUrlNoV1, '--model', 'gemini-2.5-pro') -Env @{ AGENT_ONBOARD_API_KEY = $script:BenchSecretGemini } -TimeoutSec 20
-    $envPath = Join-Path $env:USERPROFILE '.gemini\antigravity-cli\.agent-onboard.env'
-    $ok = ($r.ExitCode -eq 0) -and (Test-Path -LiteralPath $envPath)
-    return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "agy env saved=$ok dur=$($r.DurationMs)ms"; Output = $r.Combined }
+    $cfgPath = Join-Path $env:USERPROFILE '.gemini\config\config.json'
+    $legacyEnv = Join-Path $env:USERPROFILE '.gemini\antigravity-cli\.agent-onboard.env'
+    $raw = if (Test-Path -LiteralPath $cfgPath) { Get-Content -LiteralPath $cfgPath -Raw } else { '' }
+    $verbatim = $raw.Contains($rawUrlNoV1) -and ($raw -match '"wireProtocol"\s*:\s*"genai"') -and (-not (Test-Path -LiteralPath $legacyEnv))
+    $ok = ($r.ExitCode -eq 0) -and $verbatim
+    return @{ Status = $(if ($ok) { 'PASS' } else { 'FAIL' }); ExitCode = $r.ExitCode; Summary = "agy config.json verbatim=$verbatim dur=$($r.DurationMs)ms"; Output = $r.Combined }
 }
 
 # 3. Offline <10ms OAuth Switch (with pre-existing auth.json)

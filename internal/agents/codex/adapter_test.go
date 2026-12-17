@@ -199,8 +199,8 @@ func TestCodexAdapterInstallAndReconcileWhenPresent(t *testing.T) {
 	if !ok || spec.NpmPackage != a.Meta().NpmPackage {
 		t.Fatalf("npm package: catalog %q, adapter %q", spec.NpmPackage, a.Meta().NpmPackage)
 	}
-	if !slices.Contains(seenArgs[0], spec.NpmPackage) || !slices.Contains(seenArgs[0], expectedDir) {
-		t.Fatalf("expected %q in %q, got %v", spec.NpmPackage, expectedDir, seenArgs[0])
+	if !slices.Contains(seenArgs[0], spec.NpmPackage) || !slices.Contains(seenArgs[0], expectedDir+".staging") {
+		t.Fatalf("expected %q in staging prefix %q, got %v", spec.NpmPackage, expectedDir+".staging", seenArgs[0])
 	}
 
 	tg := st.Targets["codex-cli"]

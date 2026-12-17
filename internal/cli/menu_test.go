@@ -988,7 +988,7 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 			case "/@openai/codex/latest":
 				_, _ = w.Write([]byte(`{"version":"0.200.0"}`))
 			case "/node/index.json":
-				_, _ = w.Write([]byte(`[{"version":"v26.15.0","lts":"Krypton"}]`))
+				_, _ = w.Write([]byte(`[{"version":"v26.15.0","lts":"Krypton","files":["win-x64-zip","win-arm64-zip","osx-arm64-tar","osx-x64-tar","linux-x64","linux-arm64"]}]`))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -998,6 +998,10 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		mockClient := &http.Client{Transport: menuTransport(func(req *http.Request) (*http.Response, error) {
 			if strings.HasPrefix(req.URL.String(), srv.URL) {
 				return srv.Client().Transport.RoundTrip(req)
+			}
+			if strings.Contains(req.URL.Host, "displaycatalog") {
+				body := `{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"Packages":[{"PackageFullName":"Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe"}]}}}]}]}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			}
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: req}, nil
 		})}
@@ -1138,6 +1142,98 @@ func TestCitizenLevel2MenuStatesAndRecommendedDepDelta(t *testing.T) {
 		rec := evaluateCitizenRec(summary, tg)
 		if !rec.visible || rec.mode != recUpdate || !reflect.DeepEqual(rec.targetIDs, []string{catalog.ComponentGit}) || rec.item.Title != "更新推荐依赖" {
 			t.Fatalf("unexpected evaluateCitizenRec for outdated Git: %+v", rec)
+		}
+	})
+
+	t.Run("update check failures surface warning badge, overview subtext, and warn message instead of up-to-date", func(t *testing.T) {
+		// A) Main client UpdateFailed == true
+		mainSummary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Name: "Codex CLI", Installed: true, Managed: true, Version: "0.200.0", UpdateFailed: true},
+				catalog.ComponentNode:     {ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: true, Version: "26.15.0", ConfirmedLatest: true},
+			},
+		}
+		mainTg := engine.TargetStatus{
+			TargetID:    catalog.ComponentCodexCLI,
+			DisplayName: "Codex CLI",
+			Installed:   true,
+			Managed:     true,
+			CanLaunch:   true,
+			Version:     "0.200.0",
+			RequiredDeps: []inspect.ComponentDepStatus{
+				{ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: true, MeetsMin: true, Version: "26.15.0", ConfirmedLatest: true},
+			},
+		}
+		mainAct := evaluateCitizenPrimary(mainSummary, mainTg)
+		if mainAct.mode != primaryCheckFailed || mainAct.item.Badge != "未能检查更新" || mainAct.item.BadgeStatus != ui.StatusWarn {
+			t.Fatalf("expected primaryCheckFailed with warn badge for main UpdateFailed, got %+v", mainAct)
+		}
+		mainOverview := strings.Join(formatCitizenOverviewLines(nil, mainSummary, mainTg), "\n")
+		if !strings.Contains(mainOverview, "未能检查更新") || strings.Contains(mainOverview, "已是最新") {
+			t.Fatalf("expected main overview to surface check failure:\n%s", mainOverview)
+		}
+		var out, errOut bytes.Buffer
+		eng := newIsolatedCLIEngine(t, func(e *engine.Engine) {
+			e.UI = ui.NewPrinter(strings.NewReader(""), &out, &errOut)
+		})
+		if readErr, opErr := execCitizenPrimary(context.Background(), eng, mainSummary, mainTg, mainAct); readErr != nil || opErr != nil {
+			t.Fatalf("execCitizenPrimary check-failed returned unexpected err: read=%v op=%v", readErr, opErr)
+		}
+		if !strings.Contains(out.String(), "未能检查更新") || strings.Contains(out.String(), "均已是最新版本") {
+			t.Fatalf("execCitizenPrimary must warn on check failure instead of claiming up-to-date:\n%s", out.String())
+		}
+
+		// B) Required dep (Node.js) UpdateFailed == true while main is ConfirmedLatest
+		depSummary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentCodexCLI: {ID: catalog.ComponentCodexCLI, Name: "Codex CLI", Installed: true, Managed: true, Version: "0.200.0", ConfirmedLatest: true},
+				catalog.ComponentNode:     {ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: true, Version: "26.15.0", UpdateFailed: true},
+			},
+		}
+		depTg := mainTg
+		depTg.ConfirmedLatest = true
+		depTg.RequiredDeps = []inspect.ComponentDepStatus{
+			{ID: catalog.ComponentNode, Name: "Node.js", Installed: true, Managed: true, MeetsMin: true, Version: "26.15.0"},
+		}
+		depAct := evaluateCitizenPrimary(depSummary, depTg)
+		if depAct.mode != primaryCheckFailed || depAct.item.Badge != "未能检查更新" {
+			t.Fatalf("expected primaryCheckFailed when required dep UpdateFailed, got %+v", depAct)
+		}
+		depOverview := strings.Join(formatCitizenOverviewLines(nil, depSummary, depTg), "\n")
+		if !strings.Contains(depOverview, "Node.js v26.15.0（未能检查更新）") {
+			t.Fatalf("expected required dep overview to surface check failure:\n%s", depOverview)
+		}
+
+		// C) Recommended dep (Windows Terminal) UpdateFailed == true
+		recSummary := &engine.DeviceSummary{
+			Components: map[string]inspect.ComponentStatus{
+				catalog.ComponentGit:  {ID: catalog.ComponentGit, Name: "Git", Installed: true, Managed: true, Version: catalog.PinnedGitVersion},
+				catalog.ComponentPwsh: {ID: catalog.ComponentPwsh, Name: "PowerShell 7", Installed: true, Managed: true, Version: catalog.PinnedPwshVersion},
+				catalog.ComponentWT:   {ID: catalog.ComponentWT, Name: "Windows Terminal", Installed: true, Driver: string(catalog.DriverMSStore), Version: "1.22.0", UpdateFailed: true},
+			},
+		}
+		recTg := engine.TargetStatus{
+			TargetID: catalog.ComponentCodexCLI,
+			RecommendedDeps: []inspect.ComponentDepStatus{
+				{ID: catalog.ComponentGit, Name: "Git", Installed: true, Managed: true, Version: catalog.PinnedGitVersion},
+				{ID: catalog.ComponentPwsh, Name: "PowerShell 7", Installed: true, Managed: true, Version: catalog.PinnedPwshVersion},
+				{ID: catalog.ComponentWT, Name: "Windows Terminal", Installed: true, Version: "1.22.0"},
+			},
+		}
+		recAct := evaluateCitizenRec(recSummary, recTg)
+		if !recAct.visible || recAct.mode != recCheckFailed || recAct.item.Badge != "未能检查更新" || recAct.item.BadgeStatus != ui.StatusWarn {
+			t.Fatalf("expected recCheckFailed with warn badge for wt UpdateFailed, got %+v", recAct)
+		}
+		recOverview := strings.Join(formatCitizenOverviewLines(nil, recSummary, recTg), "\n")
+		if !strings.Contains(recOverview, "⚠ Windows Terminal（未能检查更新）") {
+			t.Fatalf("expected recommended dep overview to surface check failure:\n%s", recOverview)
+		}
+		out.Reset()
+		if err := execCitizenRec(context.Background(), eng, recTg, recAct); err != nil {
+			t.Fatalf("execCitizenRec check-failed returned unexpected err: %v", err)
+		}
+		if !strings.Contains(out.String(), "未能检查更新") || strings.Contains(out.String(), "均为最新版本") || strings.Contains(out.String(), "均已安装且为最新版本") {
+			t.Fatalf("execCitizenRec must warn on check failure instead of claiming up-to-date:\n%s", out.String())
 		}
 	})
 

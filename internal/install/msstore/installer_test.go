@@ -1125,3 +1125,101 @@ func TestInstallReturnsSkippedTrueWhenAllChannelsAreUpToDate(t *testing.T) {
 		t.Fatalf("expected res.Skipped == true when all channels report up to date, got %+v", res)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCodexAppOpenAITransportErrorShortCircuitsToMicrosoftCDNAndReusesClient(t *testing.T) {
+	t.Run("Transport timeout on OpenAI manifest short-circuits direct MSIX and cascades to Microsoft CDN", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/v7.0/products"):
+				_, _ = w.Write([]byte(`{"Products":[{"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"FulfillmentData":"{\"WuCategoryId\":\"12345678-aaaa-bbbb-cccc-1234567890ab\"}"}}}]}]}`))
+			case r.URL.Path == "/fe3":
+				bodyBytes, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(bodyBytes), "GetCookie") {
+					_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetCookieResponse><GetCookieResult><EncryptedData>COOKIE</EncryptedData></GetCookieResult></GetCookieResponse></s:Body></s:Envelope>`))
+					return
+				}
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><SyncUpdatesResponse><SyncUpdatesResult><NewUpdates>` +
+					`<UpdateInfo><Xml>&lt;ExtendedProperties PackageMoniker="OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0" /&gt;&lt;UpdateIdentity UpdateID="uid-main" RevisionNumber="1" /&gt;</Xml></UpdateInfo>` +
+					`</NewUpdates></SyncUpdatesResult></SyncUpdatesResponse></s:Body></s:Envelope>`))
+			case r.URL.Path == "/fe3/secured":
+				_, _ = w.Write([]byte(`<s:Envelope><s:Body><GetExtendedUpdateInfo2Response><GetExtendedUpdateInfo2Result><FileLocations>` +
+					`<FileLocation><Url>` + srv.URL + `/cdn/codex.msix</Url></FileLocation>` +
+					`</FileLocations></GetExtendedUpdateInfo2Result></GetExtendedUpdateInfo2Response></s:Body></s:Envelope>`))
+			case r.URL.Path == "/cdn/codex.msix":
+				_, _ = w.Write([]byte("MS_CDN_MSIX_BYTES"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		var manifestHits, rootMSIXHits int
+		baseTransport := srv.Client().Transport
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/openai/windows-release.json" {
+					manifestHits++
+					return nil, context.DeadlineExceeded
+				}
+				if req.URL.Path == "/openai/ChatGPT-x64.msix" {
+					rootMSIXHits++
+					return nil, context.DeadlineExceeded
+				}
+				return baseTransport.RoundTrip(req)
+			}),
+		}
+
+		inst := NewCodexAppInstaller(StoreAppInstaller{
+			AppHome:            t.TempDir(),
+			TargetOS:           "windows",
+			TargetArch:         "amd64",
+			DisplayCatalogBase: srv.URL,
+			FE3Endpoint:        srv.URL + "/fe3",
+			OpenAICDNBase:      srv.URL + "/openai",
+			HTTPClient:         client,
+			Runner:             func(context.Context, string, []string, []string) (string, error) { return "", nil },
+		})
+
+		res, err := inst.Install(context.Background())
+		if err != nil {
+			t.Fatalf("expected fallback to Microsoft CDN on OpenAI transport timeout, got err=%v", err)
+		}
+		if res.Channel != ChannelMicrosoftCDN {
+			t.Fatalf("Channel = %q, want %q", res.Channel, ChannelMicrosoftCDN)
+		}
+		if manifestHits != 1 {
+			t.Fatalf("manifestHits = %d, want 1", manifestHits)
+		}
+		if rootMSIXHits != 0 {
+			t.Fatalf("rootMSIXHits = %d, want 0 (transport timeout must skip unreachable OpenAI MSIX)", rootMSIXHits)
+		}
+	})
+
+	t.Run("withHTTPClient reuses single client when nil and preserves caller client when set", func(t *testing.T) {
+		base := NewCodexAppInstaller(StoreAppInstaller{})
+		scoped, closeFn := base.withHTTPClient(context.Background())
+		defer closeFn()
+		if scoped == base || scoped.HTTPClient == nil {
+			t.Fatalf("expected cloned installer with non-nil HTTPClient")
+		}
+		if base.HTTPClient != nil {
+			t.Fatalf("expected original installer HTTPClient to remain nil")
+		}
+		if scoped.httpClient() != scoped.httpClient() {
+			t.Fatalf("expected repeated httpClient() calls on scoped installer to reuse the same *http.Client")
+		}
+
+		custom := &http.Client{}
+		withCustom := NewCodexAppInstaller(StoreAppInstaller{HTTPClient: custom})
+		same, closeNoop := withCustom.withHTTPClient(context.Background())
+		closeNoop()
+		if same != withCustom || same.httpClient() != custom {
+			t.Fatalf("expected caller-provided HTTPClient preserved unchanged")
+		}
+	})
+}

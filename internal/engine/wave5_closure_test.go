@@ -128,7 +128,7 @@ func TestWave5ClaudeWindowsAutoHostsPortableGitAndOneKeyWorkspaceLauncher(t *tes
 		e.Runner = func(_ context.Context, name string, args []string, _ []string) (string, error) {
 			joined := strings.Join(args, " ")
 			if strings.Contains(joined, "install") && strings.Contains(joined, "@anthropic-ai/claude-code") {
-				npmDir := filepath.Join(appHome, "agents", "claude-cli", "npm")
+				npmDir := npmPrefixArg(args, filepath.Join(appHome, "agents", "claude-cli", "npm"))
 				_ = os.MkdirAll(npmDir, 0o755)
 				_ = os.WriteFile(filepath.Join(npmDir, "claude.cmd"), []byte("@echo 1.0.0\r\n"), 0o755)
 				return "added 1 package\n", nil
