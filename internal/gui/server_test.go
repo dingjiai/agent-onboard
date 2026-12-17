@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -3504,6 +3505,25 @@ func TestGUINetCheckEndpointAndShutdownCancel(t *testing.T) {
 	case <-doneReq:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("in-flight /api/netcheck request did not return after srv.Close()")
+	}
+}
+
+func TestGUIShutdownClosesSpeculativeNewConn(t *testing.T) {
+	srv, _, _ := newTestGUIServer(t)
+	conn, err := net.DialTimeout("tcp", srv.boundAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial speculative TCP conn: %v", err)
+	}
+	defer conn.Close()
+	// Give Serve() a moment to Accept() and register the connection in StateNew.
+	time.Sleep(30 * time.Millisecond)
+
+	closeStart := time.Now()
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close() with idle StateNew conn returned error: %v", err)
+	}
+	if elapsed := time.Since(closeStart); elapsed >= time.Second {
+		t.Fatalf("srv.Close() took %v (>= 1s); StateNew conn should be closed immediately on shutdown", elapsed)
 	}
 }
 
