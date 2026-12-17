@@ -213,6 +213,15 @@
   const scopeOf = (tg) => tg?.auth_scope || tg?.target_id || '';
   const groupLabel = (tg) => tg?.group_name || tg?.display_name || tg?.target_id || '';
   const targetTabLabel = (tg) => (tg?.kind === 'app' ? t('env.targetApp') : t('env.targetCLI'));
+  const updateAuthModeCopy = (tg = currentTargetObj()) => {
+    const isAgy = (tg?.group_id || tg?.target_id) === 'antigravity';
+    const lbl = $('authModeLabel');
+    const optX = $('optAuthModeXAPIKey');
+    const optB = $('optAuthModeBearer');
+    if (lbl) lbl.textContent = t(isAgy ? 'cfg.authModeLabel.antigravity' : 'cfg.authModeLabel');
+    if (optX) optX.textContent = t(isAgy ? 'cfg.authModeXAPIKey.antigravity' : 'cfg.authModeXAPIKey');
+    if (optB) optB.textContent = t(isAgy ? 'cfg.authModeBearer.antigravity' : 'cfg.authModeBearer');
+  };
 
   const updateLogToggleLabel = () => {
     $('btnToggleLog').textContent = state.logOpen ? t('log.hide') : t('log.show');
@@ -259,6 +268,36 @@
     if (kind === 'ok' && $('drawerText').textContent) scheduleStatusFade();
   };
   syncDrawerDot();
+
+  const hideOpWarnings = () => {
+    const bar = $('opWarnBar');
+    if (bar) bar.hidden = true;
+    const txt = $('opWarnText');
+    if (txt) txt.textContent = '';
+  };
+  $('btnCloseOpWarn')?.addEventListener('click', hideOpWarnings);
+  const applyActionSuccess = (okMsg, warnings) => {
+    const list = Array.isArray(warnings)
+      ? warnings.map((w) => String(w || '').trim()).filter(Boolean)
+      : [];
+    if (list.length === 0) {
+      hideOpWarnings();
+      setStatus(okMsg, 'ok', false);
+      return;
+    }
+    const bar = $('opWarnBar');
+    const txt = $('opWarnText');
+    if (bar && txt) {
+      txt.textContent = list.map((w) => `⚠ ${w}`).join('\n');
+      bar.hidden = false;
+    }
+    for (const w of list) {
+      if (!state.logs.slice(-8).some((l) => l.includes(w))) {
+        appendLog(`[WARN] ${w}`);
+      }
+    }
+    setStatus(`${okMsg} · ${list[0]}`, 'warn', false);
+  };
 
   $('btnToggleLog').addEventListener('click', () => setLogOpen(!state.logOpen));
   $('btnCloseLog').addEventListener('click', () => setLogOpen(false));
@@ -312,7 +351,7 @@
     document.querySelectorAll('.env-rows input[type="checkbox"], #advPresetsList input, #advPresetsList button').forEach((el) => { el.disabled = locked; });
     if (locked && typeof closePresetSelectMenu === 'function') closePresetSelectMenu();
     document.querySelectorAll('button').forEach((b) => {
-      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
+      if (['btnMinimize', 'btnClose', 'btnToggleLog', 'btnCloseLog', 'btnOpenSettings', 'btnOpenGitHub', 'btnNetStatus', 'btnBackMain', 'btnCloseDiag', 'btnCopyRegCmd', 'btnCloseOpWarn', 'btnAuditZoom', 'btnCloseAudit', 'btnAuditCancel'].includes(b.id)) return;
       b.disabled = locked;
     });
     ['inpBaseURL', 'inpAPIKey', 'inpModel', 'inpOpusModel', 'inpSonnetModel', 'inpHaikuModel', 'selAuthMode', 'chkDeviceAuth', 'selAuditModel'].forEach((id) => {
@@ -712,6 +751,21 @@
 
     const supportsModelSlots = gid === 'claude';
     $('authModeWrap').hidden = !supportsAuthMode;
+    updateAuthModeCopy(tg);
+    const sharedNoteEl = $('sharedAuthNote');
+    if (sharedNoteEl) {
+      if (tg.shared_auth_note) {
+        const noteKey = tg.auth_scope === 'antigravity-cli'
+          ? 'auth.sharedNote.antigravity'
+          : (tg.auth_scope === 'codex' ? 'auth.sharedNote.codex' : '');
+        const noteText = noteKey ? tOrEmpty(noteKey) : '';
+        sharedNoteEl.textContent = noteText;
+        sharedNoteEl.hidden = !noteText;
+      } else {
+        sharedNoteEl.textContent = '';
+        sharedNoteEl.hidden = true;
+      }
+    }
     $('claudeSlotsDetails').hidden = !supportsModelSlots;
     if (!state.dirty) {
       const cfgSrc = tg.key_configured ? tg : (savedProf || {});
@@ -728,7 +782,7 @@
       $('inpSonnetModel').value = supportsModelSlots ? (cfgSrc.sonnet_model || '') : '';
       $('inpHaikuModel').value = supportsModelSlots ? (cfgSrc.haiku_model || '') : '';
       if (supportsAuthMode) {
-        const mode = cfgSrc.auth_mode || defaultClaudeAuthMode(nextBaseURL);
+        const mode = cfgSrc.auth_mode || defaultAuthMode(tg, nextBaseURL);
         $('selAuthMode').value = mode === 'bearer' ? 'bearer' : 'x_api_key';
       }
     }
@@ -1005,7 +1059,10 @@
         resetKeyVisibility(true);
         await refresh(false);
         const r = res.result || {};
-        setStatus(r.launched_desktop_app ? t('auth.launchedDesktop') : t('auth.launchedWindow', { name: tg.display_name }), 'ok', false);
+        applyActionSuccess(
+          r.launched_desktop_app ? t('auth.launchedDesktop') : t('auth.launchedWindow', { name: tg.display_name }),
+          r.warnings,
+        );
       } else {
         setStatus(res.title || res.error || t('auth.loginFailed'), 'err', true);
       }
@@ -1021,7 +1078,10 @@
         state.dirty = false;
         resetKeyVisibility(true);
         await refresh(false);
-        setStatus(t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }), 'ok', false);
+        applyActionSuccess(
+          t(mode === 'oauth' ? 'auth.switchedOAuth' : 'auth.switchedAPIKey', { name: tg.display_name }),
+          res.result?.warnings,
+        );
       } else {
         setStatus(res.title || res.error || t('status.reqFailed', { msg: '' }), 'err', true);
       }
@@ -1394,7 +1454,7 @@
     const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
     return $('inpModel').value.trim() !== ''
       || (supportsModelSlots && hasSubModelSlots())
-      || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value !== defaultClaudeAuthMode($('inpBaseURL').value.trim()))
+      || (Boolean(tg && tg.supports_auth_mode) && $('selAuthMode').value !== defaultAuthMode(tg, $('inpBaseURL').value.trim()))
       || hasCustomPresets(tg);
   };
   const syncSaveBtnState = (tg = currentTargetObj()) => {
@@ -1465,6 +1525,7 @@
     $('btnAdvDone').textContent = isOAuth ? t('cfg.advDone') : t('cfg.advSave');
     if (!isOAuth) {
       maybeClearUntouchedSlotsOnBaseChange(tg);
+      updateAuthModeCopy(tg);
       const supportsModelSlots = Boolean(tg && (tg.group_id || tg.target_id) === 'claude');
       $('claudeSlotsDetails').hidden = !supportsModelSlots;
       $('claudeSlotsDetails').open = supportsModelSlots && hasSubModelSlots();
@@ -1547,7 +1608,7 @@
     if (state.advMode === 'apikey') {
       $('inpModel').value = '';
       clearSubModelSlots();
-      $('selAuthMode').value = defaultClaudeAuthMode($('inpBaseURL').value.trim());
+      $('selAuthMode').value = defaultAuthMode(tg, $('inpBaseURL').value.trim());
     }
     const items = getTargetPresets(tg);
     const toggles = {};
@@ -1753,6 +1814,7 @@
           if (nextLoc !== locale) {
             locale = nextLoc;
             applyStaticI18n();
+            updateAuthModeCopy();
             setSelfUpdate(state.updateVersion, state.updateReady);
           }
         }
@@ -1805,7 +1867,9 @@
     }
   };
 
-  const defaultClaudeAuthMode = (raw) => {
+  const defaultAuthMode = (tg, raw) => {
+    const gid = tg?.group_id || tg?.target_id || '';
+    if (gid === 'antigravity') return 'x_api_key';
     const s = String(raw || '').trim();
     if (!s) return 'x_api_key';
     try {
@@ -1843,7 +1907,7 @@
       payload.haiku_model = $('inpHaikuModel').value.trim();
     }
     if (tg.supports_auth_mode) {
-      payload.auth_mode = $('selAuthMode').value || defaultClaudeAuthMode(payload.base_url);
+      payload.auth_mode = $('selAuthMode').value || defaultAuthMode(tg, payload.base_url);
     }
     if (getTargetPresets(tg).length > 0) {
       const eff = readEffectivePresets(tg);
@@ -1903,7 +1967,10 @@
     }
 
     $('diagAddr').textContent = res.base_url || '';
-    const authLabel = res.auth_mode === 'bearer' ? 'Bearer' : (res.auth_mode || '');
+    const diagGid = currentTargetObj()?.group_id || currentTargetObj()?.target_id || '';
+    const authLabel = res.auth_mode === 'bearer'
+      ? 'Bearer'
+      : (res.auth_mode === 'x_api_key' ? (diagGid === 'antigravity' ? 'x-goog-api-key' : 'x-api-key') : (res.auth_mode || ''));
     const parts = [t('diag.latency', { ms: res.latency_ms ?? 0 })];
     if (authLabel) parts.push(t('diag.auth', { auth: authLabel }));
     if (res.url_corrected) parts.push(t('diag.urlCorrected'));
@@ -2773,7 +2840,7 @@
         resetKeyVisibility(true);
         delete state.presetDraftByTarget[tg.target_id];
         await refresh(false);
-        setStatus(t('status.savedOk', { name: lbl }), 'ok', false);
+        applyActionSuccess(t('status.savedOk', { name: lbl }), res.warnings);
       } else {
         setStatus(res.title || res.error || t('status.saveFailed'), 'err', true);
       }

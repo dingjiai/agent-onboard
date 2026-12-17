@@ -541,4 +541,47 @@ func TestProbeGeminiModelsNormalizeAndFilter(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("dual_auth_x_goog_api_key_to_bearer_and_reverse", func(t *testing.T) {
+		bearerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid bearer token"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`))
+		}))
+		defer bearerSrv.Close()
+
+		got, err := ProbeModelsWithOptions(context.Background(), bearerSrv.Client(), ProbeModelsOptions{
+			Protocol: ProtocolGeminiGenerateContent,
+			BaseURL:  bearerSrv.URL + "/v1",
+			APIKey:   key,
+		})
+		if err != nil || got.AuthMode != AuthModeBearer || got.ResolvedBaseURL != bearerSrv.URL || !got.URLCorrected || len(got.Models) != 1 {
+			t.Fatalf("x-goog-api-key->Bearer fallback = (%+v, %v)", got, err)
+		}
+
+		googSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-goog-api-key") != key || r.Header.Get("Authorization") != "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"expected x-goog-api-key"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}`))
+		}))
+		defer googSrv.Close()
+
+		got2, err := ProbeModelsWithOptions(context.Background(), googSrv.Client(), ProbeModelsOptions{
+			Protocol:     ProtocolGeminiGenerateContent,
+			BaseURL:      googSrv.URL,
+			APIKey:       key,
+			AuthModeHint: AuthModeBearer,
+		})
+		if err != nil || got2.AuthMode != AuthModeXAPIKey || len(got2.Models) != 1 {
+			t.Fatalf("Bearer->x-goog-api-key fallback = (%+v, %v)", got2, err)
+		}
+	})
 }

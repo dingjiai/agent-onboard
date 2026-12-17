@@ -150,8 +150,8 @@ func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
 		_ = os.WriteFile(bash, []byte("fake"), 0o644)
 	}, []string{"claude"}, []string{"CLAUDE_CODE_GIT_BASH_PATH"})
 
-	// 4. Antigravity CLI third-party API Key post-configure hint differs cleanly on Windows vs Unix,
-	//    and stays silent when unconfigured.
+	// 4. Antigravity CLI third-party API Key post-configure hint confirms native config.json
+	//    on both Windows and Unix, and stays silent when unconfigured.
 	for _, tc := range []struct {
 		name     string
 		osInfo   detect.OSInfo
@@ -163,21 +163,21 @@ func TestWorkspaceSubcommandRemovedAndPostInstallConfigureHints(t *testing.T) {
 			name:     "windows agy api key hint",
 			osInfo:   win11,
 			writeKey: true,
-			want:     []string{"agent-onboard gui", "GEMINI_API_KEY"},
-			forbid:   []string{"source ~/.gemini"},
+			want:     []string{"~/.gemini/config/config.json", "agy", "1.2.15"},
+			forbid:   []string{"GEMINI_API_KEY", ".agent-onboard.env", "source ~/.gemini"},
 		},
 		{
 			name:     "linux agy api key hint",
 			osInfo:   linuxOS,
 			writeKey: true,
-			want:     []string{"source ~/.gemini/antigravity-cli/.agent-onboard.env", "agy"},
-			forbid:   []string{"agent-onboard gui"},
+			want:     []string{"~/.gemini/config/config.json", "agy", "1.2.15"},
+			forbid:   []string{"GEMINI_API_KEY", ".agent-onboard.env", "source ~/.gemini"},
 		},
 		{
 			name:     "linux agy unconfigured stays silent",
 			osInfo:   linuxOS,
 			writeKey: false,
-			forbid:   []string{"GEMINI_API_KEY", ".agent-onboard.env"},
+			forbid:   []string{"config.json", "GEMINI_API_KEY", ".agent-onboard.env"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1338,6 +1338,37 @@ func TestCLIUninstallDriftBetweenSelectionConfirmationAndExecution(t *testing.T)
 			if _, err := os.Stat(p); err != nil {
 				t.Fatalf("expected %s untouched (disappear=%v): %v", p, disappear, err)
 			}
+		}
+	}
+}
+
+func TestAntigravitySharedAuthNoteAndHelpCopy(t *testing.T) {
+	eng := newIsolatedCLIEngine(t, nil)
+
+	codexLines := strings.Join(formatAccountOverviewLines(eng, engine.TargetStatus{
+		TargetID:       catalog.ComponentCodexCLI,
+		AuthScope:      catalog.AuthScopeCodex,
+		SharedAuthNote: true,
+	}), "\n")
+	if !strings.Contains(codexLines, "~/.codex") || strings.Contains(codexLines, "config.json") {
+		t.Fatalf("expected Codex shared note, got:\n%s", codexLines)
+	}
+
+	agyLines := strings.Join(formatAccountOverviewLines(eng, engine.TargetStatus{
+		TargetID:       catalog.ComponentAntigravityCLI,
+		AuthScope:      catalog.AuthScopeAntigravityCLI,
+		SharedAuthNote: true,
+	}), "\n")
+	if !strings.Contains(agyLines, "~/.gemini/config/config.json") || !strings.Contains(agyLines, "1.2.15") || strings.Contains(agyLines, "~/.codex") {
+		t.Fatalf("expected Antigravity shared note, got:\n%s", agyLines)
+	}
+
+	var cfgHelp, verifyHelp bytes.Buffer
+	printConfigureHelp(&cfgHelp)
+	printVerifyHelp(&verifyHelp)
+	for name, out := range map[string]string{"configure": cfgHelp.String(), "verify": verifyHelp.String()} {
+		if !strings.Contains(out, "Claude / Antigravity") {
+			t.Fatalf("%s help must document --auth-mode for both Claude and Antigravity:\n%s", name, out)
 		}
 	}
 }

@@ -22,19 +22,24 @@ import (
 )
 
 const (
-	TargetID            = catalog.ComponentAntigravityCLI
-	AuthScope           = catalog.AuthScopeAntigravityCLI
-	BinaryName          = "agy"
-	DefaultBaseURL      = "https://generativelanguage.googleapis.com"
-	DefaultModel        = "gemini-2.5-pro"
-	ManagedSubdir       = "agents/antigravity-cli/bin"
-	settingsFileName    = "settings.json"
-	onboardingFileName  = "onboarding.json"
-	envFileName         = ".agent-onboard.env"
-	oauthTokenFileName  = "antigravity-oauth-token"
-	envKeyAPIKey        = "GEMINI_API_KEY"
-	envKeyBaseURL       = "GOOGLE_GEMINI_BASE_URL"
-	providerValueGemini = "gemini"
+	TargetID                         = catalog.ComponentAntigravityCLI
+	AuthScope                        = catalog.AuthScopeAntigravityCLI
+	BinaryName                       = "agy"
+	DefaultBaseURL                   = "https://generativelanguage.googleapis.com"
+	DefaultModel                     = "gemini-2.5-pro"
+	ManagedSubdir                    = "agents/antigravity-cli/bin"
+	gatewayConfigFileName            = "config.json"
+	settingsFileName                 = "settings.json"
+	onboardingFileName               = "onboarding.json"
+	envFileName                      = ".agent-onboard.env"
+	oauthTokenFileName               = "antigravity-oauth-token"
+	envKeyAPIKey                     = "GEMINI_API_KEY"
+	envKeyBaseURL                    = "GOOGLE_GEMINI_BASE_URL"
+	providerValueGemini              = "gemini"
+	wireProtocolGenAI                = "genai"
+	headerGoogAPIKey                 = "x-goog-api-key"
+	defaultNonBuiltinMaxTokens       = 131072
+	defaultNonBuiltinMaxOutputTokens = 16384
 )
 
 type cliAdapter struct{}
@@ -69,7 +74,7 @@ func (a *cliAdapter) Meta() agent.Meta {
 		ManagedSubdir:      ManagedSubdir,
 		InstallSourceLabel: "Antigravity CLI (agy)",
 		Protocol:           provider.ProtocolGeminiGenerateContent,
-		SensitiveFileNames: []string{settingsFileName, envFileName, oauthTokenFileName},
+		SensitiveFileNames: []string{gatewayConfigFileName, settingsFileName, envFileName, oauthTokenFileName},
 		SecretEnvVars:      []string{envKeyAPIKey},
 		ConflictEnvVars:    []string{envKeyAPIKey, envKeyBaseURL},
 		SupportsLiveVerify: true,
@@ -174,7 +179,7 @@ func (a *cliAdapter) Verify(ctx context.Context, deps agent.RuntimeDeps, cfg *co
 	if deps.ProxyConfig != nil {
 		proxyArgs = []netutil.ProxyConfig{*deps.ProxyConfig}
 	}
-	return verify.ProbeGeminiGenerateContent(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, model, proxyArgs...)
+	return verify.ProbeGeminiGenerateContentWithAuth(ctx, deps.HTTPClient, cfg.BaseURL, cfg.APIKey, model, cfg.AuthMode, proxyArgs...)
 }
 
 func (a *cliAdapter) WrapUpHints(_ *agent.DetectResult, _ *config.WriteResult) agent.WrapUpInfo {
@@ -182,8 +187,8 @@ func (a *cliAdapter) WrapUpHints(_ *agent.DetectResult, _ *config.WriteResult) a
 		LaunchCommand: BinaryName,
 		SamplePrompt:  "Explain the structure of this repository",
 		ExtraLaunchNotes: []string{i18n.T(
-			"若使用 Google 官方账号登录，与本机 Antigravity 桌面端共享登录态；API Key 模式保存在 .agent-onboard.env 中，从本工具启动工作区时自动注入子进程环境变量。",
-			"Official Google login shares credentials with the local Antigravity desktop app; API Key mode is stored in .agent-onboard.env and injected into the child process when launched from this tool.",
+			"API Key 模式直接写入 ~/.gemini/config/config.json（需 agy >= 1.2.15），任意终端运行 agy 立即生效；该文件与 Antigravity 桌面端/IDE 共用（桌面端需重启生效）。官方 Google 登录与桌面端共享登录态。",
+			"API Key mode is written directly to ~/.gemini/config/config.json (requires agy >= 1.2.15) and takes effect immediately in any terminal; this file is shared with Antigravity Desktop/IDE (restart Desktop to apply). Official Google login also shares credentials with Desktop.",
 		)},
 	}
 }

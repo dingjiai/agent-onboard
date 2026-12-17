@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -439,6 +440,57 @@ func TestSameOrigin(t *testing.T) {
 	for _, tc := range cases {
 		if got := SameOrigin(tc.a, tc.b); got != tc.want {
 			t.Errorf("SameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestBackupCorruptFilePreservesEarlierBackupsWithTimestamp(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+
+	warn1, err := BackupCorruptFile(target, []byte("{bad-1"), "Antigravity config.json")
+	if err != nil {
+		t.Fatalf("first BackupCorruptFile: %v", err)
+	}
+	firstPath := target + ".corrupt"
+	if !strings.Contains(warn1, firstPath) {
+		t.Fatalf("first warning missing %q: %q", firstPath, warn1)
+	}
+
+	warn2, err := BackupCorruptFile(target, []byte("{bad-2"), "Antigravity config.json")
+	if err != nil {
+		t.Fatalf("second BackupCorruptFile: %v", err)
+	}
+	warn3, err := BackupCorruptFile(target, []byte("{bad-3"), "Antigravity config.json")
+	if err != nil {
+		t.Fatalf("third BackupCorruptFile: %v", err)
+	}
+
+	// Earlier .corrupt must remain untouched.
+	got1, err := os.ReadFile(firstPath)
+	if err != nil || string(got1) != "{bad-1" {
+		t.Fatalf("first .corrupt overwritten: got=(%q, %v)", string(got1), err)
+	}
+	matches, err := filepath.Glob(target + ".corrupt*")
+	if err != nil || len(matches) != 3 {
+		t.Fatalf("expected 3 distinct corrupt backup files, got %v (err=%v)", matches, err)
+	}
+	if warn2 == warn3 {
+		t.Fatalf("expected distinct backup paths in warnings, got identical: %q", warn2)
+	}
+	seen := map[string]bool{}
+	for _, p := range matches {
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", p, rErr)
+		}
+		seen[string(raw)] = true
+		if p != firstPath && !strings.Contains(warn2, p) && !strings.Contains(warn3, p) {
+			t.Fatalf("timestamped backup %q not reported in warnings (%q / %q)", p, warn2, warn3)
+		}
+	}
+	for _, want := range []string{"{bad-1", "{bad-2", "{bad-3"} {
+		if !seen[want] {
+			t.Fatalf("missing backup content %q across %v", want, matches)
 		}
 	}
 }

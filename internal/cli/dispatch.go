@@ -287,15 +287,8 @@ func printPostConfigureHintIfNeeded(eng *engine.Engine, agentID string) {
 	if !ok || st.State != config.CredAPIKey {
 		return
 	}
-	if effectiveTargetOS(eng) == "windows" {
-		eng.UI.Info(i18n.T(
-			"提示：Antigravity CLI（agy）的第三方 API Key 保存在本机 0600 文件中，直接敲 agy 不会自动注入；请通过 agent-onboard gui 启动，或在当前终端手动设置 GEMINI_API_KEY（及 GOOGLE_GEMINI_BASE_URL）后再运行 agy。",
-			"Tip: Antigravity CLI (agy) third-party API Key is saved in a local 0600 file and is not auto-injected when running `agy` directly; launch via `agent-onboard gui` or set GEMINI_API_KEY (and GOOGLE_GEMINI_BASE_URL) in your current terminal first.",
-		))
-		return
-	}
 	eng.UI.Info(i18n.T(
-		"提示：Antigravity CLI（agy）的第三方 API Key 保存在本机 0600 文件中，直接敲 agy 不会自动注入；请在当前终端执行 source ~/.gemini/antigravity-cli/.agent-onboard.env 后再运行 agy。",
-		"Tip: Antigravity CLI (agy) third-party API Key is saved in a local 0600 file and is not auto-injected when running `agy` directly; run `source ~/.gemini/antigravity-cli/.agent-onboard.env` in your current terminal before running `agy`.",
+		"提示：已写入 ~/.gemini/config/config.json，可在任意终端直接运行 agy 生效（需 agy >= 1.2.15）；若 Antigravity 桌面端/IDE 已打开，请重启后生效。",
+		"Tip: Saved to ~/.gemini/config/config.json — active immediately for `agy` in any terminal (requires agy >= 1.2.15); restart Antigravity Desktop/IDE if currently open.",
 	))
 }

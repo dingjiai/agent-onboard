@@ -187,7 +187,7 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 
 	st := &auditRunState{opts: opts, client: client, normalizedBase: normBase, endpoint: endpoint}
 	st.useBearerAuth.Store(opts.Protocol == provider.ProtocolOpenAIResponses ||
-		(opts.Protocol == provider.ProtocolAnthropicMessages && opts.AuthMode == config.AuthModeBearer))
+		((opts.Protocol == provider.ProtocolAnthropicMessages || opts.Protocol == provider.ProtocolGeminiGenerateContent) && opts.AuthMode == config.AuthModeBearer))
 
 	auditStart := time.Now()
 	const totalStages = 4
@@ -275,10 +275,10 @@ func RunModelAudit(ctx context.Context, opts AuditRunOptions) (*AuditReport, err
 	}
 
 	authStr := string(config.AuthModeXAPIKey)
-	if opts.Protocol == provider.ProtocolGeminiGenerateContent {
-		authStr = "x-goog-api-key"
-	} else if st.useBearerAuth.Load() {
+	if st.useBearerAuth.Load() {
 		authStr = string(config.AuthModeBearer)
+	} else if opts.Protocol == provider.ProtocolGeminiGenerateContent {
+		authStr = "x-goog-api-key"
 	}
 
 	report := &AuditReport{
@@ -465,6 +465,9 @@ func resolveAuditEndpoint(proto provider.Protocol, rawBase, model string) (strin
 func auditAuthHeaders(proto provider.Protocol, useBearer bool, key string) [][2]string {
 	switch proto {
 	case provider.ProtocolGeminiGenerateContent:
+		if useBearer {
+			return [][2]string{{"Authorization", "Bearer " + key}}
+		}
 		return [][2]string{{"x-goog-api-key", key}}
 	case provider.ProtocolAnthropicMessages:
 		auth := [2]string{"x-api-key", key}
@@ -525,8 +528,8 @@ func (s *auditRunState) callProbe(ctx context.Context, spec auditProbeSpec) (*pa
 		if netErr != nil {
 			return resp, netErr
 		}
-		// Adaptive Anthropic x-api-key <-> Bearer flip on 401/403 (preserved in both Step 1 and Step 2).
-		if s.opts.Protocol == provider.ProtocolAnthropicMessages && resp.AuthFailed && !retriedAuth {
+		// Adaptive x-api-key / x-goog-api-key <-> Bearer flip on 401/403 (preserved in both Step 1 and Step 2).
+		if (s.opts.Protocol == provider.ProtocolAnthropicMessages || s.opts.Protocol == provider.ProtocolGeminiGenerateContent) && resp.AuthFailed && !retriedAuth {
 			retriedAuth = true
 			altResp, altErr := s.doSingleAuditCall(callCtx, endpoint, !useBearer, payload, useStream, spec.IsPelican, spec.CaptureTrace)
 			if altErr != nil {

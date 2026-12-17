@@ -48,10 +48,67 @@ func ProbeResponses(ctx context.Context, httpClient *http.Client, baseURL, apiKe
 	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseResponsesReply)
 }
 
+func isAuthRetryableError(probeErr error) bool {
+	var apiErr *provider.APIError
+	if !errors.As(probeErr, &apiErr) || apiErr == nil {
+		return false
+	}
+	if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
+		return true
+	}
+	if apiErr.StatusCode == http.StatusOK || apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity {
+		return provider.IsAuthFailureMessage(strings.ToLower(apiErr.UpstreamMessage))
+	}
+	return false
+}
+
+func runDualAuthVerifyProbe(
+	ctx context.Context,
+	httpClient *http.Client,
+	spec provider.ProtocolSpec,
+	endpoint string,
+	authMode config.AuthMode,
+	makeHeaders func(config.AuthMode) map[string]string,
+	payload map[string]any,
+	apiKey, model string,
+	proxy []netutil.ProxyConfig,
+	parseFn func([]byte) (id string, reply string, err error),
+) (*ProbeResult, error) {
+	effectiveMode := authMode
+	if effectiveMode != config.AuthModeBearer {
+		effectiveMode = config.AuthModeXAPIKey
+	}
+	res, err := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(effectiveMode), payload, apiKey, model, proxy, parseFn)
+	if err == nil {
+		res.AuthMode = effectiveMode
+		return res, nil
+	}
+	if isAuthRetryableError(err) {
+		altMode := config.AuthModeBearer
+		if effectiveMode == config.AuthModeBearer {
+			altMode = config.AuthModeXAPIKey
+		}
+		retryRes, retryErr := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(altMode), payload, apiKey, model, proxy, parseFn)
+		if retryErr == nil {
+			retryRes.AuthMode = altMode
+			return retryRes, nil
+		}
+		var retryAPIErr *provider.APIError
+		if errors.As(retryErr, &retryAPIErr) && (retryAPIErr.StatusCode == http.StatusPaymentRequired || retryAPIErr.StatusCode == http.StatusTooManyRequests || provider.IsQuotaLikelyError(retryAPIErr.StatusCode, retryErr.Error())) {
+			retryAPIErr.AuthMode = string(altMode)
+			return nil, retryErr
+		}
+		if provider.IsQuotaLikelyError(0, retryErr.Error()) {
+			return nil, retryErr
+		}
+	}
+	return nil, err
+}
+
 // ProbeAnthropicMessagesWithAuth sends a minimal live request to POST <baseWithoutV1>/v1/messages
 // honoring either x-api-key (official) or Authorization: Bearer (OneAPI / NewAPI relays).
-// When authMode is x-api-key (or empty) and the upstream returns HTTP 401/403, it retries once
-// with Authorization: Bearer and records the winning AuthMode on ProbeResult.
+// When authMode fails with HTTP 401/403, it retries once with the alternate auth header
+// and records the winning AuthMode on ProbeResult.
 func ProbeAnthropicMessagesWithAuth(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -79,62 +136,30 @@ func ProbeAnthropicMessagesWithAuth(
 		}
 		return headers
 	}
-
-	effectiveMode := authMode
-	if effectiveMode != config.AuthModeBearer {
-		effectiveMode = config.AuthModeXAPIKey
-	}
-	res, err := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(effectiveMode), payload, apiKey, model, proxy, parseAnthropicReply)
-	if err == nil {
-		res.AuthMode = effectiveMode
-		return res, nil
-	}
-	isAuthRetryable := func(probeErr error) bool {
-		var apiErr *provider.APIError
-		if !errors.As(probeErr, &apiErr) || apiErr == nil {
-			return false
-		}
-		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
-			return true
-		}
-		if apiErr.StatusCode == http.StatusOK || apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity {
-			return provider.IsAuthFailureMessage(strings.ToLower(apiErr.UpstreamMessage))
-		}
-		return false
-	}
-	if isAuthRetryable(err) {
-		altMode := config.AuthModeBearer
-		if effectiveMode == config.AuthModeBearer {
-			altMode = config.AuthModeXAPIKey
-		}
-		retryRes, retryErr := runVerifyProbe(ctx, httpClient, spec, endpoint, makeHeaders(altMode), payload, apiKey, model, proxy, parseAnthropicReply)
-		if retryErr == nil {
-			retryRes.AuthMode = altMode
-			return retryRes, nil
-		}
-		var retryAPIErr *provider.APIError
-		if errors.As(retryErr, &retryAPIErr) && (retryAPIErr.StatusCode == http.StatusPaymentRequired || retryAPIErr.StatusCode == http.StatusTooManyRequests || provider.IsQuotaLikelyError(retryAPIErr.StatusCode, retryErr.Error())) {
-			retryAPIErr.AuthMode = string(altMode)
-			return nil, retryErr
-		}
-		if provider.IsQuotaLikelyError(0, retryErr.Error()) {
-			return nil, retryErr
-		}
-	}
-	return nil, err
+	return runDualAuthVerifyProbe(ctx, httpClient, spec, endpoint, authMode, makeHeaders, payload, apiKey, model, proxy, parseAnthropicReply)
 }
 
 // ProbeGeminiGenerateContent sends a minimal live request to POST <base>/v1beta/models/<model>:generateContent.
 func ProbeGeminiGenerateContent(ctx context.Context, httpClient *http.Client, baseURL, apiKey, model string, proxy ...netutil.ProxyConfig) (*ProbeResult, error) {
+	return ProbeGeminiGenerateContentWithAuth(ctx, httpClient, baseURL, apiKey, model, config.AuthModeXAPIKey, proxy...)
+}
+
+// ProbeGeminiGenerateContentWithAuth sends a minimal live Gemini generateContent request
+// honoring either x-goog-api-key (official/native default) or Authorization: Bearer (third-party relays),
+// retrying once with the alternate header on 401/403 and recording the winning AuthMode.
+func ProbeGeminiGenerateContentWithAuth(
+	ctx context.Context,
+	httpClient *http.Client,
+	baseURL, apiKey, model string,
+	authMode config.AuthMode,
+	proxy ...netutil.ProxyConfig,
+) (*ProbeResult, error) {
 	normalizedBase, err := provider.NormalizeGeminiBaseURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
 	spec := provider.ProtocolMeta[provider.ProtocolGeminiGenerateContent]
 	endpoint := strings.TrimRight(normalizedBase, "/") + "/v1beta/models/" + url.PathEscape(strings.TrimSpace(model)) + ":generateContent"
-	headers := map[string]string{
-		"x-goog-api-key": apiKey,
-	}
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{"role": "user", "parts": []map[string]any{{"text": "Reply with OK"}}},
@@ -143,7 +168,13 @@ func ProbeGeminiGenerateContent(ctx context.Context, httpClient *http.Client, ba
 			"maxOutputTokens": 256,
 		},
 	}
-	return runVerifyProbe(ctx, httpClient, spec, endpoint, headers, payload, apiKey, model, proxy, parseGeminiReply)
+	makeHeaders := func(mode config.AuthMode) map[string]string {
+		if mode == config.AuthModeBearer {
+			return map[string]string{"Authorization": "Bearer " + apiKey}
+		}
+		return map[string]string{"x-goog-api-key": apiKey}
+	}
+	return runDualAuthVerifyProbe(ctx, httpClient, spec, endpoint, authMode, makeHeaders, payload, apiKey, model, proxy, parseGeminiReply)
 }
 
 func runVerifyProbe(

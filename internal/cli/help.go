@@ -146,7 +146,7 @@ func printConfigureHelp(w io.Writer) {
   --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
   --base-url <URL>            指定 API 接口地址（原样写入）
   --model <ID>                指定默认模型（可留空）
-  --auth-mode <模式>          Claude 鉴权头模式：x_api_key（默认）或 bearer
+  --auth-mode <模式>          Claude / Antigravity 鉴权头模式：x_api_key 或 bearer
   --yes                       跳过交互确认（脚本无交互运行时必需）`, `Usage: agent-onboard configure [options]
 
 Write connection settings offline verbatim for the specified AI assistant (zero network requests, no URL rewriting).
@@ -155,7 +155,7 @@ Options:
   --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
   --base-url <URL>            Specify the API base URL (written verbatim)
   --model <ID>                Specify the default model (optional)
-  --auth-mode <mode>          Claude auth header mode: x_api_key (default) or bearer
+  --auth-mode <mode>          Claude / Antigravity auth header mode: x_api_key or bearer
   --yes                       Skip interactive confirmation (required for non-interactive scripts)`))
 }
 
@@ -169,7 +169,7 @@ func printVerifyHelp(w io.Writer) {
   --target / --agent <名称>   指定目标助手：codex（默认）、claude 或 antigravity（简写 agy）
   --base-url <URL>            指定临时待测接口地址（纯内存检测，不写入本地文件）
   --model <ID>                指定待测模型（留空自动挑选）
-  --auth-mode <模式>          Claude 鉴权头偏好：x_api_key（默认）或 bearer
+  --auth-mode <模式>          Claude / Antigravity 鉴权头偏好：x_api_key 或 bearer
   --allow-insecure-http       允许公网明文 http:// 接口地址进行检测
 
 安全：禁止通过命令行参数传入 API Key；临时检测请通过环境变量 AGENT_ONBOARD_API_KEY 或交互无回显输入提供密钥。`, `Usage: agent-onboard verify [options]
@@ -181,7 +181,7 @@ Options:
   --target / --agent <name>   Target assistant: codex (default), claude, or antigravity (shorthand: agy)
   --base-url <URL>            Specify a temporary API URL to test (in-memory only; does not write local files)
   --model <ID>                Specify the model to test (auto-selected if omitted)
-  --auth-mode <mode>          Claude auth header hint: x_api_key (default) or bearer
+  --auth-mode <mode>          Claude / Antigravity auth header hint: x_api_key or bearer
   --allow-insecure-http       Allow testing public plaintext http:// API URLs
 
 Security: Passing API Keys via CLI flags is forbidden; for temporary checks, provide the key via AGENT_ONBOARD_API_KEY or hidden interactive input.`))

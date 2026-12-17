@@ -1,11 +1,15 @@
 package antigravity
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"testing"
 
 	"github.com/dingjiai/agent-onboard/internal/config"
+	"github.com/dingjiai/agent-onboard/internal/fsutil"
 	"github.com/dingjiai/agent-onboard/internal/i18n"
 	"github.com/dingjiai/agent-onboard/internal/ui"
 )
@@ -13,11 +17,10 @@ import (
 var (
 	_ config.Writer = (*AntigravityWriter)(nil)
 
-	checkKeyringFn func(configDir string) bool
-	lookupEnvFn    func(key string) (string, bool)
+	checkKeyringFn      func(configDir string) bool
+	lookupEnvFn         func(key string) (string, bool)
+	adminSettingsPathFn func() string
 )
-
-var shellDQEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
 
 // SetTestHooks overrides platform keyring and env lookup hooks for isolated tests.
 func SetTestHooks(
@@ -29,10 +32,37 @@ func SetTestHooks(
 	return func() { checkKeyringFn, lookupEnvFn = origK, origL }
 }
 
-// AntigravityWriter manages ~/.gemini/antigravity-cli/settings.json and 0600 .agent-onboard.env.
+// SetAdminSettingsPathForTest overrides the system admin_settings.json path in tests.
+func SetAdminSettingsPathForTest(fn func() string) func() {
+	orig := adminSettingsPathFn
+	adminSettingsPathFn = fn
+	return func() { adminSettingsPathFn = orig }
+}
+
+// ResolveGatewayConfigFile resolves ~/.gemini/config/config.json in production
+// (when configDir matches ~/.gemini/antigravity-cli), or <configDir>/config/config.json
+// when configDir is isolated (e.g. SetAgentHome / AgentHomeRoot / t.TempDir()).
+func ResolveGatewayConfigFile(configDir string) string {
+	trimmed := strings.TrimSpace(configDir)
+	if trimmed == "" {
+		return ""
+	}
+	cleanDir := filepath.Clean(trimmed)
+	if uh, err := userHomeDirFn(); err == nil && strings.TrimSpace(uh) != "" {
+		defaultDir := filepath.Clean(filepath.Join(uh, ".gemini", "antigravity-cli"))
+		if fsutil.SamePath(cleanDir, defaultDir) {
+			return filepath.Join(filepath.Clean(uh), ".gemini", "config", gatewayConfigFileName)
+		}
+	}
+	return filepath.Join(cleanDir, "config", gatewayConfigFileName)
+}
+
+// AntigravityWriter manages ~/.gemini/config/config.json (native gateway) and
+// ~/.gemini/antigravity-cli/settings.json (+ legacy .agent-onboard.env cleanup).
 type AntigravityWriter struct {
-	configDir string
-	LookupEnv func(string) string
+	configDir         string
+	GatewayConfigPath string
+	LookupEnv         func(string) string
 }
 
 func NewWriter(configDir string) *AntigravityWriter {
@@ -201,6 +231,12 @@ func DefaultRules() []config.DefaultRule {
 }
 
 func (w *AntigravityWriter) ClientID() string { return TargetID }
+func (w *AntigravityWriter) gatewayConfigPath() string {
+	if p := strings.TrimSpace(w.GatewayConfigPath); p != "" {
+		return filepath.Clean(p)
+	}
+	return ResolveGatewayConfigFile(w.configDir)
+}
 func (w *AntigravityWriter) settingsPath() string {
 	return filepath.Join(w.configDir, settingsFileName)
 }
@@ -209,10 +245,21 @@ func (w *AntigravityWriter) onboardingPath() string {
 }
 func (w *AntigravityWriter) envPath() string { return filepath.Join(w.configDir, envFileName) }
 func (w *AntigravityWriter) TargetPaths() []string {
-	return []string{w.settingsPath(), w.envPath()}
+	var paths []string
+	if gp := w.gatewayConfigPath(); gp != "" {
+		paths = append(paths, gp)
+	}
+	if sp := w.settingsPath(); sp != "" {
+		paths = append(paths, sp)
+	}
+	return paths
 }
 func (w *AntigravityWriter) OfficialLoginPaths() []string {
-	return []string{w.settingsPath(), w.envPath(), w.onboardingPath()}
+	var paths []string
+	if gp := w.gatewayConfigPath(); gp != "" {
+		paths = append(paths, gp)
+	}
+	return append(paths, w.settingsPath(), w.envPath(), w.onboardingPath())
 }
 func (w *AntigravityWriter) PreviewDefaults(_ string) ([]config.DefaultPreview, error) {
 	return nil, nil
@@ -355,14 +402,166 @@ func unquoteEnvValue(v string) string {
 	return v
 }
 
-func formatManagedEnvFile(apiKey, baseURL string) []byte {
-	var b strings.Builder
-	b.WriteString("# Managed by agent-onboard (mode 0600). Do not commit.\n")
-	b.WriteString("export " + envKeyAPIKey + `="` + shellDQEscaper.Replace(apiKey) + "\"\n")
-	if trimmed := strings.TrimSpace(baseURL); trimmed != "" {
-		b.WriteString("export " + envKeyBaseURL + `="` + shellDQEscaper.Replace(trimmed) + "\"\n")
+func (w *AntigravityWriter) isProductionHome() bool {
+	if strings.TrimSpace(w.GatewayConfigPath) != "" || strings.TrimSpace(w.configDir) == "" {
+		return false
 	}
-	return []byte(b.String())
+	def, err := defaultConfigHome()
+	return err == nil && strings.TrimSpace(def) != "" && fsutil.SamePath(w.configDir, def)
+}
+
+func (w *AntigravityWriter) checkAdminSettingsWarning() string {
+	var adminPath string
+	if adminSettingsPathFn != nil {
+		adminPath = strings.TrimSpace(adminSettingsPathFn())
+	} else if !testing.Testing() && w.isProductionHome() {
+		adminPath = strings.TrimSpace(defaultAdminSettingsPath())
+	}
+	if adminPath == "" {
+		return ""
+	}
+	raw, exists, err := config.ReadOptional(adminPath)
+	if err != nil || !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return ""
+	}
+	doc, err := config.ParseJSONObject(raw, "admin_settings.json")
+	if err != nil {
+		return ""
+	}
+	if parseGatewayConfig(doc).enabled {
+		return i18n.Tf(
+			"检测到系统级企业策略文件 %s 已启用 gateway，其优先级高于用户 ~/.gemini/config/config.json 且可能覆盖本地切换或官方登录；请联系管理员或移除该策略文件。",
+			"Detected system-level policy file %s with gateway.enabled=true; it overrides user ~/.gemini/config/config.json and may block local switching or official login.",
+			adminPath,
+		)
+	}
+	return ""
+}
+
+func (w *AntigravityWriter) readGatewayConfig() (map[string]any, []byte, bool, error) {
+	gp := w.gatewayConfigPath()
+	if gp == "" {
+		return map[string]any{}, nil, false, nil
+	}
+	raw, exists, err := config.ReadOptional(gp)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !exists || len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]any{}, raw, exists, nil
+	}
+	obj, err := config.ParseJSONObject(raw, "Antigravity config.json")
+	return obj, raw, exists, err
+}
+
+type gatewayState struct {
+	enabled      bool
+	url          string
+	wireProtocol string
+	apiKey       string
+	authMode     config.AuthMode
+	model        string
+}
+
+func parseGatewayConfig(doc map[string]any) gatewayState {
+	if doc == nil {
+		return gatewayState{}
+	}
+	gw, ok := doc["gateway"].(map[string]any)
+	if !ok || gw == nil {
+		return gatewayState{}
+	}
+	enabled, _ := gw["enabled"].(bool)
+	if !enabled {
+		return gatewayState{}
+	}
+	st := gatewayState{enabled: true}
+	if u, ok := gw["url"].(string); ok {
+		st.url = strings.TrimSpace(u)
+	}
+	if wp, ok := gw["wireProtocol"].(string); ok {
+		st.wireProtocol = strings.TrimSpace(wp)
+	}
+	// Auth precedence matching agy runtime: non-empty gateway.apiKey always sends Bearer;
+	// otherwise fall back to customHeaders["x-goog-api-key"].
+	if k, ok := gw["apiKey"].(string); ok && strings.TrimSpace(k) != "" {
+		st.apiKey = strings.TrimSpace(k)
+		st.authMode = config.AuthModeBearer
+	} else if hdrs, ok := gw["customHeaders"].(map[string]any); ok {
+		for hk, hv := range hdrs {
+			if strings.EqualFold(strings.TrimSpace(hk), headerGoogAPIKey) {
+				if s, ok := hv.(string); ok && strings.TrimSpace(s) != "" {
+					st.apiKey = strings.TrimSpace(s)
+					st.authMode = config.AuthModeXAPIKey
+					break
+				}
+			}
+		}
+	}
+	if modelsObj, ok := doc["models"].(map[string]any); ok {
+		if m, ok := modelsObj["defaultModelId"].(string); ok {
+			st.model = strings.TrimSpace(m)
+		}
+	}
+	return st
+}
+
+func isBuiltinModelFamily(modelID string) bool {
+	low := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.Contains(low, "gemini") || strings.Contains(low, "gpt") || strings.Contains(low, "claude")
+}
+
+func jsonPositiveInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, n > 0
+	case int64:
+		return int(n), n > 0
+	case float64:
+		return int(n), n >= 1
+	case json.Number:
+		if i, err := n.Int64(); err == nil && i > 0 {
+			return int(i), true
+		}
+		if f, err := strconv.ParseFloat(n.String(), 64); err == nil && f >= 1 {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
+func buildGatewayModelEntry(existingDoc map[string]any, modelID string) map[string]any {
+	entry := map[string]any{"modelId": modelID}
+	if modelsObj, ok := existingDoc["models"].(map[string]any); ok {
+		if list, ok := modelsObj["list"].([]any); ok {
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					if id, _ := m["modelId"].(string); strings.EqualFold(strings.TrimSpace(id), modelID) {
+						for k, v := range m {
+							entry[k] = v
+						}
+						entry["modelId"] = modelID
+						break
+					}
+				}
+			}
+		}
+	}
+	if !isBuiltinModelFamily(modelID) {
+		maxTok, hasMaxTok := jsonPositiveInt(entry["maxTokens"])
+		if !hasMaxTok {
+			maxTok = defaultNonBuiltinMaxTokens
+			entry["maxTokens"] = maxTok
+		}
+		if _, hasMaxOut := jsonPositiveInt(entry["maxOutputTokens"]); !hasMaxOut {
+			maxOut := defaultNonBuiltinMaxOutputTokens
+			if half := maxTok / 2; half > 0 && maxOut > half {
+				maxOut = half
+			}
+			entry["maxOutputTokens"] = maxOut
+		}
+	}
+	return entry
 }
 
 func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, err error) {
@@ -381,6 +580,20 @@ func (w *AntigravityWriter) resolveKeyAndURL() (apiKey, baseURL string, err erro
 
 // ReadLiveProfile returns the active API key profile or (nil, nil) when not in API Key mode.
 func (w *AntigravityWriter) ReadLiveProfile() (*config.CurrentConfig, error) {
+	gwDoc, _, _, err := w.readGatewayConfig()
+	if err != nil {
+		return nil, err
+	}
+	if gw := parseGatewayConfig(gwDoc); gw.enabled {
+		if gw.wireProtocol != "" && !strings.EqualFold(gw.wireProtocol, wireProtocolGenAI) {
+			return nil, nil
+		}
+		if gw.url == "" || gw.apiKey == "" {
+			return nil, nil
+		}
+		return &config.CurrentConfig{BaseURL: gw.url, APIKey: gw.apiKey, Model: gw.model, AuthMode: gw.authMode}, nil
+	}
+	// Read-only legacy fallback for un-migrated modelProvider="gemini" + .agent-onboard.env installs.
 	settings, _, _, err := w.readSettings()
 	if err != nil {
 		return nil, err
@@ -411,27 +624,70 @@ func (w *AntigravityWriter) ReadCurrent() (*config.CurrentConfig, error) {
 	}
 	return nil, &ui.UserError{
 		Title: i18n.T("Antigravity CLI 尚未配置 API Key，无法执行验活", "Antigravity CLI is not configured with an API Key"),
-		Cause: i18n.T("当前未启用 modelProvider=\"gemini\" 或缺少有效的 GEMINI_API_KEY。", `modelProvider="gemini" is not enabled or GEMINI_API_KEY is missing.`),
+		Cause: i18n.T("当前 ~/.gemini/config/config.json 未启用 gateway 或缺少有效的 API Key。", "gateway is not enabled in ~/.gemini/config/config.json or API Key is missing."),
 		Fix:   []string{i18n.T("请先运行 agent-onboard configure --agent agy 完成 API Key 配置，或使用 --base-url 执行临时内存检测。", "Run `agent-onboard configure --agent agy` first, or pass --base-url for an in-memory probe.")},
 	}
 }
 
 // InspectAuth evaluates the 4-state authentication model for Antigravity CLI.
 func (w *AntigravityWriter) InspectAuth() (config.AuthStatus, error) {
+	gwDoc, _, _, err := w.readGatewayConfig()
+	if err != nil {
+		return config.AuthStatus{}, err
+	}
 	settings, _, _, err := w.readSettings()
 	if err != nil {
 		return config.AuthStatus{}, err
 	}
-	apiKey, baseURL, err := w.resolveKeyAndURL()
-	if err != nil {
-		return config.AuthStatus{}, err
-	}
 	provider, _ := settings["modelProvider"].(string)
-	model, _ := settings["model"].(string)
-	model = strings.TrimSpace(model)
+	legacyGemini := strings.EqualFold(strings.TrimSpace(provider), providerValueGemini)
 	oauthPresent := checkPlatformKeyring(w.configDir)
 
-	if strings.EqualFold(strings.TrimSpace(provider), providerValueGemini) {
+	if gw := parseGatewayConfig(gwDoc); gw.enabled {
+		if gw.wireProtocol != "" && !strings.EqualFold(gw.wireProtocol, wireProtocolGenAI) {
+			return config.AuthStatus{
+				State: config.CredConflict, BaseURL: gw.url, Model: gw.model, AuthMode: gw.authMode,
+				OAuthPresent: oauthPresent, KeyConfigured: gw.apiKey != "",
+				ConflictReason: i18n.Tf(
+					`config.json 中 gateway.wireProtocol=%q 不是受支持的 "genai" 协议，请重新保存 API Key 或切回官方账号登录。`,
+					`config.json sets unsupported gateway.wireProtocol=%q (expected "genai"); re-save API Key or switch back to official login.`,
+					gw.wireProtocol,
+				),
+			}, nil
+		}
+		if gw.url == "" || gw.apiKey == "" {
+			return config.AuthStatus{
+				State: config.CredConflict, BaseURL: gw.url, Model: gw.model, AuthMode: gw.authMode,
+				OAuthPresent: oauthPresent, KeyConfigured: gw.apiKey != "",
+				ConflictReason: i18n.T(
+					`config.json 已启用 gateway，但缺少有效的接口地址或 API Key；请补填后保存或切回官方账号登录。`,
+					`config.json enables gateway but is missing a valid URL or API Key; complete the config or switch back to official login.`,
+				),
+			}, nil
+		}
+		if legacyGemini {
+			return config.AuthStatus{
+				State: config.CredConflict, BaseURL: gw.url, Model: gw.model, AuthMode: gw.authMode,
+				OAuthPresent: oauthPresent, KeyConfigured: true,
+				ConflictReason: i18n.T(
+					`检测到 config.json 已启用 gateway，但旧版 settings.json 仍残留 modelProvider="gemini"，可能导致 agy 启动报错；请重新保存 API Key 或切回官方账号登录以自动清理。`,
+					`config.json enables gateway while legacy settings.json still has modelProvider="gemini", which can cause agy to fail on launch; re-save API Key or switch to official login to clean up.`,
+				),
+			}, nil
+		}
+		return config.AuthStatus{
+			State: config.CredAPIKey, BaseURL: gw.url, Model: gw.model, AuthMode: gw.authMode,
+			OAuthPresent: oauthPresent, KeyConfigured: true,
+		}, nil
+	}
+
+	model, _ := settings["model"].(string)
+	model = strings.TrimSpace(model)
+	if legacyGemini {
+		apiKey, baseURL, rErr := w.resolveKeyAndURL()
+		if rErr != nil {
+			return config.AuthStatus{}, rErr
+		}
 		if baseURL == "" {
 			baseURL = DefaultBaseURL
 		}
@@ -462,6 +718,84 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		return nil, err
 	}
 	var warnings []string
+
+	gwDoc, origGW, gwExisted, err := w.readGatewayConfig()
+	if err != nil {
+		if !gwExisted {
+			return nil, err
+		}
+		warn, bErr := config.BackupCorruptFile(w.gatewayConfigPath(), origGW, "Antigravity config.json")
+		if bErr != nil {
+			return nil, bErr
+		}
+		warnings = append(warnings, warn)
+		gwDoc = map[string]any{}
+	}
+	var gw map[string]any
+	if existingGW, exists := gwDoc["gateway"]; exists && existingGW != nil {
+		castGW, ok := existingGW.(map[string]any)
+		if !ok {
+			return nil, &ui.UserError{
+				Title: i18n.T("现有 config.json 中存在类型冲突，无法安全合并", "Type conflict in existing config.json; cannot merge safely"),
+				Cause: i18n.T(`配置项 "gateway" 已存在但不是对象结构。`, `Config key "gateway" already exists but is not an object.`),
+				Fix:   []string{i18n.T("请检查并修复 config.json 中的 gateway 字段后重试。", "Inspect and fix the gateway field in config.json and retry.")},
+			}
+		}
+		gw = castGW
+	} else {
+		gw = map[string]any{}
+	}
+	var headers map[string]any
+	if existingHdr, exists := gw["customHeaders"]; exists && existingHdr != nil {
+		castHdr, ok := existingHdr.(map[string]any)
+		if !ok {
+			return nil, &ui.UserError{
+				Title: i18n.T("现有 config.json 中存在类型冲突，无法安全合并", "Type conflict in existing config.json; cannot merge safely"),
+				Cause: i18n.T(`配置项 "gateway.customHeaders" 已存在但不是对象结构。`, `Config key "gateway.customHeaders" already exists but is not an object.`),
+				Fix:   []string{i18n.T("请检查并修复 config.json 中的 gateway.customHeaders 字段后重试。", "Inspect and fix gateway.customHeaders in config.json and retry.")},
+			}
+		}
+		headers = castHdr
+	} else {
+		headers = map[string]any{}
+	}
+	for k := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), headerGoogAPIKey) {
+			delete(headers, k)
+		}
+	}
+	gw["enabled"] = true
+	gw["url"] = norm.BaseURL
+	gw["wireProtocol"] = wireProtocolGenAI
+	if norm.AuthMode == config.AuthModeBearer {
+		gw["apiKey"] = norm.APIKey
+		if len(headers) == 0 {
+			delete(gw, "customHeaders")
+		} else {
+			gw["customHeaders"] = headers
+		}
+	} else {
+		delete(gw, "apiKey")
+		headers[headerGoogAPIKey] = norm.APIKey
+		gw["customHeaders"] = headers
+	}
+	gwDoc["gateway"] = gw
+
+	if norm.Model != "" {
+		entry := buildGatewayModelEntry(gwDoc, norm.Model)
+		gwDoc["models"] = map[string]any{
+			"defaultModelId": norm.Model,
+			"list":           []any{entry},
+		}
+	} else {
+		delete(gwDoc, "models")
+	}
+	gwJSON, err := config.MarshalJSONObject(gwDoc)
+	if err != nil {
+		return nil, err
+	}
+
+	settingsRepaired := false
 	settings, origSettings, settingsExisted, err := w.readSettings()
 	if err != nil {
 		if !settingsExisted {
@@ -473,17 +807,19 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 		}
 		warnings = append(warnings, warn)
 		settings = map[string]any{}
+		settingsRepaired = true
 	}
+	settingsModified := false
+	if _, hasLegacyProvider := settings["modelProvider"]; hasLegacyProvider {
+		delete(settings, "modelProvider")
+		settingsModified = true
+	}
+
 	origEnv, envExisted, err := config.ReadOptional(w.envPath())
 	if err != nil {
 		return nil, err
 	}
-	settings["modelProvider"] = providerValueGemini
-	if norm.Model != "" {
-		settings["model"] = norm.Model
-	} else {
-		delete(settings, "model")
-	}
+
 	onbRepaired := false
 	onb, origOnb, onbExisted, err := w.readOnboarding()
 	if err != nil {
@@ -512,13 +848,23 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	if err != nil {
 		return nil, err
 	}
-	settingsJSON, err := config.MarshalJSONObject(settings)
-	if err != nil {
-		return nil, err
-	}
+
 	files := []config.StagedWrite{
-		{TargetPath: w.settingsPath(), OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON},
-		{TargetPath: w.envPath(), OrigData: origEnv, OrigExisted: envExisted, NewData: formatManagedEnvFile(norm.APIKey, norm.BaseURL)},
+		{TargetPath: w.gatewayConfigPath(), OrigData: origGW, OrigExisted: gwExisted, NewData: gwJSON},
+	}
+	if settingsModified || sRes.Modified || settingsRepaired {
+		settingsJSON, mErr := config.MarshalJSONObject(settings)
+		if mErr != nil {
+			return nil, mErr
+		}
+		files = append(files, config.StagedWrite{
+			TargetPath: w.settingsPath(), OrigData: origSettings, OrigExisted: settingsExisted, NewData: settingsJSON,
+		})
+	}
+	if envExisted {
+		files = append(files, config.StagedWrite{
+			TargetPath: w.envPath(), OrigData: origEnv, OrigExisted: true, Delete: true,
+		})
 	}
 	if oRes.Modified || onbRepaired {
 		if len(onb) == 0 && onbExisted && !onbRepaired {
@@ -538,11 +884,18 @@ func (w *AntigravityWriter) Write(opts config.WriteOptions) (*config.WriteResult
 	res.BaseURL = norm.BaseURL
 	res.AppliedDefaults = append(sRes.Applied, oRes.Applied...)
 	res.ManagedPresets = oRes.Managed
+	if adminWarn := w.checkAdminSettingsWarning(); adminWarn != "" {
+		warnings = append(warnings, adminWarn)
+	}
 	res.Warnings = append(res.Warnings, warnings...)
 	return res, nil
 }
 
 func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) {
+	gwDoc, origGW, gwExisted, err := w.readGatewayConfig()
+	if err != nil {
+		return nil, err
+	}
 	settings, origSettings, settingsExisted, err := w.readSettings()
 	if err != nil {
 		return nil, err
@@ -551,11 +904,28 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 	if err != nil {
 		return nil, err
 	}
+	_, hasGW := gwDoc["gateway"]
+	_, hasModels := gwDoc["models"]
 	_, hasProvider := settings["modelProvider"]
-	if !hasProvider && !envExisted {
-		return &config.WriteResult{}, nil
-	}
+
 	var staged []config.StagedWrite
+	if gwExisted && (hasGW || hasModels) {
+		delete(gwDoc, "gateway")
+		delete(gwDoc, "models")
+		if len(gwDoc) == 0 {
+			staged = append(staged, config.StagedWrite{
+				TargetPath: w.gatewayConfigPath(), OrigData: origGW, OrigExisted: true, Delete: true,
+			})
+		} else {
+			rawGW, mErr := config.MarshalJSONObject(gwDoc)
+			if mErr != nil {
+				return nil, mErr
+			}
+			staged = append(staged, config.StagedWrite{
+				TargetPath: w.gatewayConfigPath(), OrigData: origGW, OrigExisted: true, NewData: rawGW,
+			})
+		}
+	}
 	if settingsExisted && hasProvider {
 		delete(settings, "modelProvider")
 		raw, mErr := config.MarshalJSONObject(settings)
@@ -567,5 +937,18 @@ func (w *AntigravityWriter) PrepareOfficialLogin() (*config.WriteResult, error) 
 	if envExisted {
 		staged = append(staged, config.StagedWrite{TargetPath: w.envPath(), OrigData: origEnv, OrigExisted: true, Delete: true})
 	}
-	return config.CommitFiles(staged)
+
+	var res *config.WriteResult
+	if len(staged) == 0 {
+		res = &config.WriteResult{}
+	} else {
+		res, err = config.CommitFiles(staged)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if adminWarn := w.checkAdminSettingsWarning(); adminWarn != "" {
+		res.Warnings = append(res.Warnings, adminWarn)
+	}
+	return res, nil
 }

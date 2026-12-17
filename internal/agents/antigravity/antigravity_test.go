@@ -72,37 +72,55 @@ func TestAntigravityWriterFourStateAuthAndContracts(t *testing.T) {
 		if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyTestAntigravityKey01234567890123", BaseURL: "https://gw.example.com", Model: "gemini-2.5-pro"}); err != nil {
 			t.Fatalf("Write: %v", err)
 		}
-		if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured {
+		if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || !st.OAuthPresent || !st.KeyConfigured || st.AuthMode != config.AuthModeXAPIKey {
 			t.Fatalf("InspectAuth after Write = (%+v, %v)", st, err)
 		}
-		if cur, err := w.ReadCurrent(); err != nil || cur.BaseURL != "https://gw.example.com" || cur.Model != "gemini-2.5-pro" {
+		if cur, err := w.ReadCurrent(); err != nil || cur.BaseURL != "https://gw.example.com" || cur.Model != "gemini-2.5-pro" || cur.AuthMode != config.AuthModeXAPIKey {
 			t.Fatalf("ReadCurrent = (%+v, %v)", cur, err)
 		}
-		// LaunchEnvProvider returns GEMINI_API_KEY + GOOGLE_GEMINI_BASE_URL when modelProvider=="gemini".
+		// Native gateway mode writes ~/.gemini/config/config.json (or isolated <dir>/config/config.json)
+		// with apiKey omitted and x-goog-api-key in customHeaders; LaunchEnv returns empty (restoring wt.exe).
+		gwRaw, err := os.ReadFile(w.gatewayConfigPath())
+		if err != nil {
+			t.Fatalf("expected gateway config.json written: %v", err)
+		}
+		var gwDoc map[string]any
+		if err := json.Unmarshal(gwRaw, &gwDoc); err != nil {
+			t.Fatalf("unmarshal config.json: %v", err)
+		}
+		gwObj := gwDoc["gateway"].(map[string]any)
+		if _, hasAPIKey := gwObj["apiKey"]; hasAPIKey {
+			t.Fatalf("x_api_key mode must omit gateway.apiKey, got %+v", gwObj)
+		}
+		hdrs := gwObj["customHeaders"].(map[string]any)
+		if hdrs[headerGoogAPIKey] != "AIzaSyTestAntigravityKey01234567890123" || gwObj["wireProtocol"] != wireProtocolGenAI {
+			t.Fatalf("unexpected gateway object: %+v", gwObj)
+		}
 		envProv, ok := NewCLI().(agent.LaunchEnvProvider)
 		if !ok {
 			t.Fatal("expected cliAdapter to implement agent.LaunchEnvProvider")
 		}
-		extra, unset := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir})
-		if extra[envKeyAPIKey] != "AIzaSyTestAntigravityKey01234567890123" || extra[envKeyBaseURL] != "https://gw.example.com" || len(unset) != 0 {
-			t.Fatalf("LaunchEnv = (extra=%+v, unset=%v)", extra, unset)
+		if extra, unset := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir}); len(extra) != 0 || len(unset) != 0 {
+			t.Fatalf("expected empty LaunchEnv in native gateway mode, got (extra=%+v, unset=%v)", extra, unset)
 		}
-		// Verbatim save: DefaultBaseURL is also preserved in .agent-onboard.env.
+		// Empty model omits models key entirely, and DefaultBaseURL is preserved verbatim.
 		if _, err := w.Write(config.WriteOptions{APIKey: "AIzaSyTestAntigravityKey01234567890123", BaseURL: DefaultBaseURL}); err != nil {
-			t.Fatalf("Write(default URL): %v", err)
+			t.Fatalf("Write(default URL, empty model): %v", err)
 		}
-		envRaw, _ := os.ReadFile(w.envPath())
-		if !strings.Contains(string(envRaw), DefaultBaseURL) {
-			t.Fatalf("expected DefaultBaseURL saved verbatim in .agent-onboard.env, got:\n%s", string(envRaw))
+		gwRaw2, _ := os.ReadFile(w.gatewayConfigPath())
+		var gwDoc2 map[string]any
+		_ = json.Unmarshal(gwRaw2, &gwDoc2)
+		if _, hasModels := gwDoc2["models"]; hasModels {
+			t.Fatalf("expected models omitted when Model is empty, got %+v", gwDoc2["models"])
+		}
+		if gwDoc2["gateway"].(map[string]any)["url"] != DefaultBaseURL {
+			t.Fatalf("expected DefaultBaseURL saved verbatim in config.json, got %+v", gwDoc2["gateway"])
 		}
 		if prep, err := w.PrepareOfficialLogin(); err != nil || len(prep.WrittenPaths) == 0 {
 			t.Fatalf("PrepareOfficialLogin = (%+v, %v)", prep, err)
 		}
-		if _, err := os.Stat(w.envPath()); !os.IsNotExist(err) {
-			t.Fatalf("expected .agent-onboard.env removed, err=%v", err)
-		}
-		if extraAfter, _ := envProv.LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir}); len(extraAfter) != 0 {
-			t.Fatalf("expected empty LaunchEnv after PrepareOfficialLogin, got %+v", extraAfter)
+		if _, err := os.Stat(w.gatewayConfigPath()); !os.IsNotExist(err) {
+			t.Fatalf("expected empty config.json removed after PrepareOfficialLogin, err=%v", err)
 		}
 		var m map[string]any
 		raw, _ := os.ReadFile(settingsFile)
@@ -294,4 +312,228 @@ func TestAntigravityPresetControlsAndDiskReflection(t *testing.T) {
 	if byKey["showThinking"].DefaultOn || byKey["showThinking"].Enabled {
 		t.Fatalf("expected showThinking default-off and not written automatically: %+v", byKey["showThinking"])
 	}
+}
+
+func TestAntigravityGatewayResolutionAuthModesModelsMigrationAndConflicts(t *testing.T) {
+	t.Cleanup(SetTestHooks(func(string) bool { return false }, func(string) (string, bool) { return "", false }))
+
+	t.Run("resolve_gateway_config_file_isolation_and_sibling", func(t *testing.T) {
+		if got := ResolveGatewayConfigFile(""); got != "" {
+			t.Fatalf("ResolveGatewayConfigFile(\"\") = %q, want empty", got)
+		}
+		fakeHome := t.TempDir()
+		origHomeFn := userHomeDirFn
+		userHomeDirFn = func() (string, error) { return fakeHome, nil }
+		t.Cleanup(func() { userHomeDirFn = origHomeFn })
+
+		prodDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
+		wantProd := filepath.Join(fakeHome, ".gemini", "config", "config.json")
+		if got := ResolveGatewayConfigFile(prodDir); got != wantProd {
+			t.Fatalf("production ResolveGatewayConfigFile = %q, want %q", got, wantProd)
+		}
+		isolatedDir := t.TempDir()
+		wantIso := filepath.Join(isolatedDir, "config", "config.json")
+		if got := ResolveGatewayConfigFile(isolatedDir); got != wantIso {
+			t.Fatalf("isolated ResolveGatewayConfigFile = %q, want %q", got, wantIso)
+		}
+	})
+
+	t.Run("bearer_vs_x_goog_api_key_preserves_custom_headers_and_unrelated_keys", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		if err := os.MkdirAll(filepath.Dir(w.gatewayConfigPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		seed := `{
+  "plugins": ["keep-me"],
+  "gateway": {
+    "customHeaders": {
+      "X-Goog-Api-Key": "old-variant",
+      "X-Custom-Tenant": "acme"
+    }
+  }
+}`
+		if err := os.WriteFile(w.gatewayConfigPath(), []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// 1. x_api_key mode replaces case-variant header, omits apiKey, preserves X-Custom-Tenant & plugins.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com",
+			APIKey:   "AIzaNewKey1234567890",
+			AuthMode: config.AuthModeXAPIKey,
+			Model:    "gemini-2.5-pro",
+		}); err != nil {
+			t.Fatalf("Write(x_api_key): %v", err)
+		}
+		raw, _ := os.ReadFile(w.gatewayConfigPath())
+		var doc map[string]any
+		_ = json.Unmarshal(raw, &doc)
+		gw := doc["gateway"].(map[string]any)
+		hdrs := gw["customHeaders"].(map[string]any)
+		if _, hasOld := hdrs["X-Goog-Api-Key"]; hasOld || hdrs["x-goog-api-key"] != "AIzaNewKey1234567890" || hdrs["X-Custom-Tenant"] != "acme" {
+			t.Fatalf("unexpected customHeaders in x_api_key mode: %+v", hdrs)
+		}
+		if _, hasAPIKey := gw["apiKey"]; hasAPIKey {
+			t.Fatalf("expected gateway.apiKey omitted in x_api_key mode: %+v", gw)
+		}
+		// Built-in gemini model omits maxTokens/maxOutputTokens.
+		mEntry := doc["models"].(map[string]any)["list"].([]any)[0].(map[string]any)
+		if _, hasMax := mEntry["maxTokens"]; hasMax {
+			t.Fatalf("builtin gemini model should not force maxTokens: %+v", mEntry)
+		}
+
+		// 2. Switching to bearer sets apiKey, deletes x-goog-api-key, preserves X-Custom-Tenant.
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com",
+			APIKey:   "sk-bearer-token-12345",
+			AuthMode: config.AuthModeBearer,
+			Model:    "deepseek-r1",
+		}); err != nil {
+			t.Fatalf("Write(bearer + non-builtin model): %v", err)
+		}
+		st, err := w.InspectAuth()
+		if err != nil || st.State != config.CredAPIKey || st.AuthMode != config.AuthModeBearer || st.Model != "deepseek-r1" {
+			t.Fatalf("InspectAuth(bearer) = (%+v, %v)", st, err)
+		}
+		raw2, _ := os.ReadFile(w.gatewayConfigPath())
+		var doc2 map[string]any
+		_ = json.Unmarshal(raw2, &doc2)
+		gw2 := doc2["gateway"].(map[string]any)
+		if gw2["apiKey"] != "sk-bearer-token-12345" {
+			t.Fatalf("expected gateway.apiKey set in bearer mode: %+v", gw2)
+		}
+		hdrs2 := gw2["customHeaders"].(map[string]any)
+		if _, hasKey := hdrs2["x-goog-api-key"]; hasKey || hdrs2["X-Custom-Tenant"] != "acme" {
+			t.Fatalf("expected x-goog-api-key removed and X-Custom-Tenant preserved: %+v", hdrs2)
+		}
+		// Non-builtin model auto-populates maxTokens=131072, maxOutputTokens=16384.
+		mEntry2 := doc2["models"].(map[string]any)["list"].([]any)[0].(map[string]any)
+		if mEntry2["maxTokens"] != float64(defaultNonBuiltinMaxTokens) || mEntry2["maxOutputTokens"] != float64(defaultNonBuiltinMaxOutputTokens) {
+			t.Fatalf("expected non-builtin model defaults, got %+v", mEntry2)
+		}
+
+		// 3. Preserves user-edited maxTokens/maxOutputTokens on subsequent save.
+		mEntry2["maxTokens"] = 65536
+		mEntry2["maxOutputTokens"] = 8192
+		patched, _ := json.Marshal(doc2)
+		_ = os.WriteFile(w.gatewayConfigPath(), patched, 0o600)
+		if _, err := w.Write(config.WriteOptions{
+			BaseURL:  "https://relay.example.com",
+			APIKey:   "sk-bearer-token-12345",
+			AuthMode: config.AuthModeBearer,
+			Model:    "deepseek-r1",
+		}); err != nil {
+			t.Fatalf("Write(preserve user model limits): %v", err)
+		}
+		raw3, _ := os.ReadFile(w.gatewayConfigPath())
+		var doc3 map[string]any
+		_ = json.Unmarshal(raw3, &doc3)
+		mEntry3 := doc3["models"].(map[string]any)["list"].([]any)[0].(map[string]any)
+		if mEntry3["maxTokens"] != float64(65536) || mEntry3["maxOutputTokens"] != float64(8192) {
+			t.Fatalf("expected user-edited limits preserved, got %+v", mEntry3)
+		}
+
+		// 4. PrepareOfficialLogin deletes gateway + models while preserving unrelated plugins key.
+		if _, err := w.PrepareOfficialLogin(); err != nil {
+			t.Fatalf("PrepareOfficialLogin: %v", err)
+		}
+		raw4, err := os.ReadFile(w.gatewayConfigPath())
+		if err != nil {
+			t.Fatalf("expected config.json kept for unrelated keys: %v", err)
+		}
+		var doc4 map[string]any
+		_ = json.Unmarshal(raw4, &doc4)
+		if _, hasGW := doc4["gateway"]; hasGW {
+			t.Fatalf("expected gateway deleted: %+v", doc4)
+		}
+		if _, hasModels := doc4["models"]; hasModels {
+			t.Fatalf("expected models deleted: %+v", doc4)
+		}
+		if _, hasPlugins := doc4["plugins"]; !hasPlugins {
+			t.Fatalf("expected unrelated plugins key preserved: %+v", doc4)
+		}
+	})
+
+	t.Run("legacy_migration_and_conflicts_and_admin_settings_warning", func(t *testing.T) {
+		dir := t.TempDir()
+		w := NewWriter(dir)
+		// Seed legacy modelProvider="gemini" + .agent-onboard.env.
+		_ = os.WriteFile(w.settingsPath(), []byte(`{"modelProvider":"gemini","model":"legacy-model"}`), 0o600)
+		_ = os.WriteFile(w.envPath(), []byte("export GEMINI_API_KEY=\"AIzaLegacyKey0123456789\"\nexport GOOGLE_GEMINI_BASE_URL=\"https://legacy.example.com\"\n"), 0o600)
+
+		// Read-only legacy fallback works for InspectAuth and LaunchEnv before migration.
+		if st, err := w.InspectAuth(); err != nil || st.State != config.CredAPIKey || st.BaseURL != "https://legacy.example.com" || st.Model != "legacy-model" {
+			t.Fatalf("legacy InspectAuth = (%+v, %v)", st, err)
+		}
+		if extra, _ := NewCLI().(agent.LaunchEnvProvider).LaunchEnv(agent.RuntimeDeps{ConfigHomeOverride: dir}); extra[envKeyAPIKey] != "AIzaLegacyKey0123456789" {
+			t.Fatalf("expected legacy LaunchEnv fallback, got %+v", extra)
+		}
+
+		// Admin policy file warning hook.
+		adminFile := filepath.Join(t.TempDir(), "admin_settings.json")
+		_ = os.WriteFile(adminFile, []byte(`{"gateway":{"enabled":true,"url":"https://corp.example.com"}}`), 0o600)
+		t.Cleanup(SetAdminSettingsPathForTest(func() string { return adminFile }))
+
+		// Write migrates cleanly: removes modelProvider, deletes .agent-onboard.env, emits admin warning, does NOT read legacy settings.model.
+		res, err := w.Write(config.WriteOptions{
+			BaseURL: "https://gw.example.com",
+			APIKey:  "AIzaMigratedKey0123456789",
+			Model:   "",
+		})
+		if err != nil {
+			t.Fatalf("migration Write: %v", err)
+		}
+		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "admin_settings.json") {
+			t.Fatalf("expected admin_settings.json warning, got %v", res.Warnings)
+		}
+		if _, err := os.Stat(w.envPath()); !os.IsNotExist(err) {
+			t.Fatalf("expected legacy .agent-onboard.env deleted on migration, err=%v", err)
+		}
+		stAfter, err := w.InspectAuth()
+		if err != nil || stAfter.State != config.CredAPIKey || stAfter.Model != "" {
+			t.Fatalf("expected empty model (no settings.model fallback) after migration, got (%+v, %v)", stAfter, err)
+		}
+
+		// Dual conflict: gateway.enabled=true + modelProvider="gemini".
+		_ = os.WriteFile(w.settingsPath(), []byte(`{"modelProvider":"gemini"}`), 0o600)
+		if stDual, err := w.InspectAuth(); err != nil || stDual.State != config.CredConflict {
+			t.Fatalf("expected CredConflict for dual gateway+modelProvider, got (%+v, %v)", stDual, err)
+		}
+
+		// Non-genai wireProtocol -> CredConflict.
+		_ = os.WriteFile(w.settingsPath(), []byte(`{}`), 0o600)
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"gateway":{"enabled":true,"url":"https://gw.example.com","wireProtocol":"openai","apiKey":"sk-12345678"}}`), 0o600)
+		if stOpenAI, err := w.InspectAuth(); err != nil || stOpenAI.State != config.CredConflict {
+			t.Fatalf("expected CredConflict for wireProtocol=openai, got (%+v, %v)", stOpenAI, err)
+		}
+		if lp, err := w.ReadLiveProfile(); err != nil || lp != nil {
+			t.Fatalf("expected ReadLiveProfile nil for wireProtocol=openai, got (%+v, %v)", lp, err)
+		}
+
+		// Auth precedence: non-empty apiKey wins over x-goog-api-key (matching agy runtime).
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"gateway":{"enabled":true,"url":"https://gw.example.com","wireProtocol":"genai","apiKey":"sk-bearer-wins","customHeaders":{"x-goog-api-key":"AIzaLoser"}}}`), 0o600)
+		if lp, err := w.ReadLiveProfile(); err != nil || lp == nil || lp.AuthMode != config.AuthModeBearer || lp.APIKey != "sk-bearer-wins" {
+			t.Fatalf("expected apiKey precedence over x-goog-api-key, got (%+v, %v)", lp, err)
+		}
+
+		// Non-object gateway fails closed with UserError.
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{"gateway":"broken"}`), 0o600)
+		var ue *ui.UserError
+		if _, err := w.Write(config.WriteOptions{BaseURL: "https://gw.example.com", APIKey: "AIzaKey123456789"}); !errors.As(err, &ue) {
+			t.Fatalf("expected *ui.UserError for non-object gateway, got %T (%v)", err, err)
+		}
+
+		// Corrupt config.json is backed up and repaired.
+		_ = os.WriteFile(w.gatewayConfigPath(), []byte(`{corrupt`), 0o600)
+		repRes, err := w.Write(config.WriteOptions{BaseURL: "https://gw.example.com", APIKey: "AIzaKey123456789"})
+		if err != nil {
+			t.Fatalf("corrupt config.json repair failed: %v", err)
+		}
+		if _, err := os.Stat(w.gatewayConfigPath() + ".corrupt"); err != nil {
+			t.Fatalf("expected config.json.corrupt created, err=%v", err)
+		}
+		if len(repRes.Warnings) < 2 {
+			t.Fatalf("expected corrupt backup + admin_settings warnings, got %v", repRes.Warnings)
+		}
+	})
 }

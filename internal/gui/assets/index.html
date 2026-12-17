@@ -38,6 +38,10 @@
           <span class="reg-bar-text" id="regConflictText"></span>
           <button class="btn" data-variant="outline" data-size="xs" id="btnCopyRegCmd" style="flex-shrink:0" data-i18n="reg.copyBtn">复制清理命令</button>
         </div>
+        <div class="reg-bar" id="opWarnBar" hidden>
+          <span class="reg-bar-text" id="opWarnText" style="white-space:pre-line;word-break:break-word"></span>
+          <button type="button" class="dialog-close-btn" id="btnCloseOpWarn" title="关闭" aria-label="关闭" data-i18n-title="common.close" data-i18n-aria="common.close" style="flex-shrink:0">✕</button>
+        </div>
 
         <div class="card compact-card" data-size="sm">
           <header class="row-between">
@@ -125,6 +129,7 @@
               </div>
             </div>
           </section>
+          <div class="muted-xs" id="sharedAuthNote" style="padding-top:4px;border-top:1px solid var(--border)" hidden></div>
         </div>
 
         <div class="launch-footer">
@@ -355,10 +360,10 @@
           </div>
         </details>
         <div class="field" id="authModeWrap" style="gap:3px" hidden>
-          <label class="label" for="selAuthMode" style="font-size:12px" data-i18n="cfg.authModeLabel">鉴权头（Claude）</label>
+          <label class="label" for="selAuthMode" style="font-size:12px" id="authModeLabel">鉴权头（Claude）</label>
           <select class="input" id="selAuthMode">
-            <option value="x_api_key" data-i18n="cfg.authModeXAPIKey">x-api-key（ANTHROPIC_API_KEY，默认）</option>
-            <option value="bearer" data-i18n="cfg.authModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN）</option>
+            <option value="x_api_key" id="optAuthModeXAPIKey">x-api-key（ANTHROPIC_API_KEY）</option>
+            <option value="bearer" id="optAuthModeBearer">Bearer Token（ANTHROPIC_AUTH_TOKEN，第三方默认）</option>
           </select>
         </div>
       </div>

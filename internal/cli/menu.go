@@ -943,9 +943,16 @@ func formatAccountOverviewLines(eng *engine.Engine, tg engine.TargetStatus) []st
 	rows = append(rows, activeRow)
 
 	if tg.SharedAuthNote {
+		sharedNote := i18n.T("Codex App 与 Codex CLI 共用 ~/.codex", "Codex App and Codex CLI share ~/.codex")
+		if tg.AuthScope == catalog.AuthScopeAntigravityCLI {
+			sharedNote = i18n.T(
+				"Antigravity CLI 与桌面端/IDE 共用 ~/.gemini/config/config.json（需 agy >= 1.2.15；桌面端需重启生效）",
+				"Antigravity CLI and Desktop/IDE share ~/.gemini/config/config.json (requires agy >= 1.2.15; restart Desktop to apply)",
+			)
+		}
 		rows = append(rows, ui.CardRow{
 			Label: i18n.T("配置共用", "Shared"),
-			Value: i18n.T("Codex App 与 Codex CLI 共用 ~/.codex", "Codex App and Codex CLI share ~/.codex"),
+			Value: sharedNote,
 		})
 	}
 
@@ -990,6 +997,11 @@ func runCitizenAPIKeyAction(ctx context.Context, eng *engine.Engine, adapter age
 				return true, nil, aErr
 			}
 			if res != nil {
+				for _, warn := range res.Warnings {
+					if trimmed := strings.TrimSpace(warn); trimmed != "" {
+						eng.UI.Warn(trimmed)
+					}
+				}
 				eng.UI.OK(i18n.Tf("已切回 %s 的第三方 API Key 配置。", "Switched %s back to third-party API Key.", tg.DisplayName))
 				printPostConfigureHintIfNeeded(eng, tg.TargetID)
 			}

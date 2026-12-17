@@ -48,3 +48,14 @@ func checkPlatformKeyring(configDir string) bool {
 	}
 	return hasNonEmptyOAuthTokenFile(configDir)
 }
+
+func defaultAdminSettingsPath() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "/Library/Application Support/Antigravity/admin_settings.json"
+	case "linux":
+		return "/etc/antigravity/admin_settings.json"
+	default:
+		return ""
+	}
+}
