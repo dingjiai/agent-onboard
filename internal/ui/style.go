@@ -265,6 +265,14 @@ func (p *Printer) CardRows(rows []CardRow) {
 func (p *Printer) CardEnd() {}
 
 func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
+	p.menuWithHeader(title, subtitle, "  ", nil, items)
+}
+
+func (p *Printer) MenuWithOverview(title, subtitle string, overview []string, items []MenuItem) {
+	p.menuWithHeader(title, subtitle, " ", overview, items)
+}
+
+func (p *Printer) menuWithHeader(title, subtitle, sep string, overview []string, items []MenuItem) {
 	secrets := p.Secrets()
 	safeTitle := redact.ScrubLogText(title, secrets...)
 	safeSub := redact.ScrubLogText(strings.TrimSpace(subtitle), secrets...)
@@ -274,19 +282,32 @@ func (p *Printer) Menu(title, subtitle string, items []MenuItem) {
 	}
 	if p.RichStyle() {
 		if safeSub != "" {
-			fmt.Fprintf(p.Out, "%s  %s  %s\n\n", prefix, ansiBoldCyn+safeTitle+ansiReset, ansiDim+safeSub+ansiReset)
+			fmt.Fprintf(p.Out, "%s  %s%s%s\n", prefix, ansiBoldCyn+safeTitle+ansiReset, sep, ansiDim+safeSub+ansiReset)
 		} else {
-			fmt.Fprintf(p.Out, "%s  %s\n\n", prefix, ansiBoldCyn+safeTitle+ansiReset)
+			fmt.Fprintf(p.Out, "%s  %s\n", prefix, ansiBoldCyn+safeTitle+ansiReset)
 		}
 	} else {
 		if safeSub != "" {
-			fmt.Fprintf(p.Out, "%s  %s  %s\n\n", prefix, safeTitle, safeSub)
+			fmt.Fprintf(p.Out, "%s  %s%s%s\n", prefix, safeTitle, sep, safeSub)
 		} else {
-			fmt.Fprintf(p.Out, "%s  %s\n\n", prefix, safeTitle)
+			fmt.Fprintf(p.Out, "%s  %s\n", prefix, safeTitle)
 		}
 	}
+	for _, line := range overview {
+		safeLine := redact.ScrubLogText(line, secrets...)
+		if p.RichStyle() {
+			fmt.Fprintf(p.Out, "  %s\n", ansiDim+"| "+safeLine+ansiReset)
+		} else {
+			fmt.Fprintf(p.Out, "  | %s\n", safeLine)
+		}
+	}
+	fmt.Fprintln(p.Out)
 	p.Logger.logPreScrubbed("card", safeTitle)
+	p.MenuItems(items)
+}
 
+func (p *Printer) MenuItems(items []MenuItem) {
+	secrets := p.Secrets()
 	maxTitle := 0
 	for _, it := range items {
 		maxTitle = max(maxTitle, displayWidth(it.Title))
@@ -410,6 +431,10 @@ func displayWidth(s string) int {
 	}
 	return w
 }
+
+func DisplayWidth(s string) int { return displayWidth(s) }
+
+func PadRightDisplay(s string, targetWidth int) string { return padRightDisplay(s, targetWidth) }
 
 func padRightDisplay(s string, targetWidth int) string {
 	if w := displayWidth(s); w < targetWidth {
